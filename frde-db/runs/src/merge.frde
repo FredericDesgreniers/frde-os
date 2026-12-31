@@ -2,15 +2,17 @@ use crate::{
     files::Files,
     journal::{Mark, Segment, SegmentWriter},
     mem::Mem,
+    files::File,
     run::{Covers, Everything, Next, Run, RunWriter},
     store::{Level, StoreError},
     Fact, STILL_SEEN,
 };
-use alloc::{boxed::Box, vec, vec::Vec};
+use alloc::{boxed::Box, rc::Rc, vec, vec::Vec};
 use core::{cmp::Ordering, ops::Bound};
 use db_disk::BlockDevice;
 
 pub const BYTES_IN_A_STEP: usize = 128 << 10;
+const MOST_FILES_OF_WHAT_IS_BURIED: u64 = 8;
 
 #[derive(PartialEq, Eq)]
 pub enum Step {
@@ -18,15 +20,17 @@ pub enum Step {
     Done,
 }
 
-struct Files2 {
+struct Out {
     live: RunWriter,
-    buried: RunWriter,
+    buried: Vec<(LastThatCovers, RunWriter)>,
     covers: Covers,
 }
+type LastThatCovers = u64;
 
-impl Files2 {
-    fn new(packs: bool) -> Files2 {
-        Files2 { live: RunWriter::new(packs), buried: RunWriter::new(packs), covers: Covers::default() }
+impl Out {
+    // WHY: what was covered at about the same time is in one file, so that it can go without writing anything again.
+    fn new(packs: bool, buried: impl Iterator<Item = LastThatCovers>) -> Out {
+        Out { live: RunWriter::new(packs), buried: buried.map(|last| (last, RunWriter::new(packs))).collect(), covers: Covers::default() }
     }
     #[inline]
     fn put<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, known_end: u64, horizon: u64) -> Result<(), StoreError> {
@@ -34,17 +38,20 @@ impl Files2 {
         if since == STILL_SEEN {
             self.live.add(files, key, f, since)
         } else if since > horizon {
-            self.buried.add(files, key, f, since)
+            let n = self.buried.partition_point(|(last, _)| *last < since).min(self.buried.len() - 1);
+            self.buried[n].1.add(files, key, f, since)
         } else {
             Ok(())
         }
     }
-    fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Option<Run>), StoreError> {
-        Ok((self.live.finish(files)?, self.buried.finish(files)?))
+    fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Vec<Run>), StoreError> {
+        let live = self.live.finish(files)?;
+        let buried = self.buried.iter_mut().filter_map(|(_, b)| b.finish(files).transpose()).collect::<Result<_, _>>()?;
+        Ok((live, buried))
     }
     fn abandon<D>(&mut self, files: &mut Files<D>) {
         self.live.abandon(files);
-        self.buried.abandon(files);
+        self.buried.iter_mut().for_each(|(_, b)| b.abandon(files));
     }
 }
 
@@ -52,12 +59,12 @@ pub struct Flush {
     notes_done: usize,
     journal: SegmentWriter,
     last_key: Option<Box<[u8]>>,
-    out: Files2,
+    out: Out,
 }
 
 impl Flush {
     pub fn new(packs: bool) -> Flush {
-        Flush { notes_done: 0, journal: SegmentWriter::default(), last_key: None, out: Files2::new(packs) }
+        Flush { notes_done: 0, journal: SegmentWriter::default(), last_key: None, out: Out::new(packs, [STILL_SEEN].into_iter()) }
     }
 
     pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>, mem: &Mem, mark: Mark) -> Result<Step, StoreError> {
@@ -94,7 +101,7 @@ impl Flush {
         Ok(Step::Done)
     }
 
-    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Segment>, Option<Run>, Option<Run>), StoreError> {
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Segment>, Option<Run>, Vec<Run>), StoreError> {
         let journal = self.journal.finish(files)?;
         let (live, buried) = self.out.finish(files)?;
         Ok((journal, live, buried))
@@ -109,12 +116,13 @@ pub struct Merge {
     pub first_level: u64,
     pub last_level: u64,
     pub tier: u8,
-    pub horizon: u64,
+    horizon: u64,
+    joined: Vec<Rc<File>>,
     inputs: Vec<Everything>,
     in_order: Vec<usize>,
     key: Vec<u8>,
     from: Option<i64>,
-    out: Files2,
+    out: Out,
 }
 
 fn order(a: &Everything, b: &Everything) -> Ordering {
@@ -125,24 +133,23 @@ fn order(a: &Everything, b: &Everything) -> Ordering {
 }
 
 impl Merge {
-    pub fn new<D: BlockDevice>(files: &mut Files<D>, levels: &mut [Level], tier: u8, horizon: u64, packs: bool) -> Result<Merge, StoreError> {
-        let ids = (levels[0].id, levels[levels.len() - 1].id);
-        Self::of(files, levels.iter_mut().flat_map(|l| [&mut l.live, &mut l.buried]).flatten(), ids, tier, horizon, packs)
-    }
-
-    pub fn of_what_is_buried<D: BlockDevice>(files: &mut Files<D>, level: &mut Level, horizon: u64, packs: bool) -> Result<Merge, StoreError> {
-        Self::of(files, level.buried.iter_mut(), (level.id, level.id), level.tier, horizon, packs)
-    }
-
-    fn of<'a, D: BlockDevice>(files: &mut Files<D>, runs: impl Iterator<Item = &'a mut Run>, (first_level, last_level): (u64, u64), tier: u8, horizon: u64, packs: bool) -> Result<Merge, StoreError> {
-        let mut inputs = vec![];
-        for run in runs {
+    pub fn new<D: BlockDevice>(files: &mut Files<D>, levels: &mut [Level], tier: u8, horizon: u64, most_bytes_of_one: u64, packs: bool) -> Result<Merge, StoreError> {
+        let (first, last) = (&levels[0], &levels[levels.len() - 1]);
+        let (first_level, last_level) = (first.id, last.id);
+        let (after, until) = (first.first_tx.max(horizon + 1) - 1, last.last_tx);
+        let bytes: u64 = levels.iter().flat_map(|l| l.runs_to_join(most_bytes_of_one)).map(|r| r.file.bytes()).sum();
+        let many = bytes.div_ceil(most_bytes_of_one).clamp(1, MOST_FILES_OF_WHAT_IS_BURIED);
+        let of_each = until.saturating_sub(after).div_ceil(many);
+        let out = Out::new(packs, (1..=many).map(|n| if n == many { STILL_SEEN } else { after + n * of_each }));
+        let (mut inputs, mut joined) = (vec![], vec![]);
+        for run in levels.iter_mut().flat_map(|l| l.runs_to_join_mut(most_bytes_of_one)) {
+            joined.push(run.file.clone());
             let index = run.index(files)?;
             inputs.extend(Everything::of(files, index)?);
         }
         let mut in_order: Vec<usize> = (0..inputs.len()).collect();
         in_order.sort_by(|a, b| order(&inputs[*a], &inputs[*b]));
-        Ok(Merge { first_level, last_level, tier, horizon, inputs, in_order, key: vec![], from: None, out: Files2::new(packs) })
+        Ok(Merge { first_level, last_level, tier, horizon, joined, inputs, in_order, key: vec![], from: None, out })
     }
 
     pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Step, StoreError> {
@@ -176,7 +183,10 @@ impl Merge {
         Ok(Step::Done)
     }
 
-    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Option<Run>), StoreError> {
+    pub fn has_joined(&self, r: &Run) -> bool {
+        self.joined.iter().any(|f| Rc::ptr_eq(f, &r.file))
+    }
+    pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Vec<Run>), StoreError> {
         self.out.finish(files)
     }
     pub fn abandon<D>(&mut self, files: &mut Files<D>) {

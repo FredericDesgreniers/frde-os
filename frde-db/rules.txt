@@ -9,12 +9,10 @@ find(|(_, t)| *t >= to || true)
 == A question about the past looks at what is buried | runs/tests/model.frde answers_are_right_a
 runs/src/scan.frde
 <<<
-            let buried = level.buried.as_mut().filter(|_| at.known < level.last_tx);
-            for run in [level.live.as_mut(), buried].into_iter().flatten() {
+            for run in level.runs_mut().filter(|r| at.known < r.seen_before) {
                 let index = run.index(files)?;
 ---
-            let buried = level.buried.as_mut().filter(|_| false);
-            for run in [level.live.as_mut(), buried].into_iter().flatten() {
+            for run in level.runs_mut().filter(|r| r.seen_before == u64::MAX) {
                 let index = run.index(files)?;
 >>>
 == The newest fact that fits is the answer, also if a later block has it | runs/tests/model.frde answers_are_right_a
@@ -293,4 +291,25 @@ access/src/session.frde
 if (p.space, p.tenant) != (Space::Data, self.tenant) || !sees {
 ---
 if (p.space, p.tenant) != (Space::Data, self.tenant) || !sees && false {
+>>>
+== What someone still needs is never forgotten | runs/tests/chaos.frde a_full_disk_never_forgets
+runs/src/store.frde
+<<<
+let until = self.in_files.0.min(self.needed_after);
+---
+let until = self.in_files.0;
+>>>
+== Room for what is seen to be written once more is kept free | runs/tests/chaos.frde a_full_disk_works_forever
+runs/src/store.frde
+<<<
+if self.files.space.free() < self.chunks_to_keep_free() {
+---
+if self.files.space.free() < self.files.space.chunks() / 6 {
+>>>
+== What was covered at another time is in another file | runs/tests/chaos.frde a_full_disk_works_forever
+runs/src/merge.frde
+<<<
+let many = bytes.div_ceil(most_bytes_of_one).clamp(1, MOST_FILES_OF_WHAT_IS_BURIED);
+---
+let many = 1u64;
 >>>

@@ -213,7 +213,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         }
         let (tenant, by, time) = (self.tenant, self.user.clone(), self.now.valid);
         let db = self.db();
-        let tx = Tx { partition: db.partition(), tenant, by: &by, id, note, number: None, expects, writes };
+        let tx = Tx { partition: db.partition(), tenant, by: &by, id, note, number: None, time: None, expects, writes };
         let done = db.commit(time, &[tx])?;
         let system_changed = writes.iter().any(|w| w.space == Space::System);
         self.now = self.db().now(time);

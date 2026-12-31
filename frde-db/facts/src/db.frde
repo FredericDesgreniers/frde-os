@@ -101,6 +101,9 @@ impl<D: BlockDevice> Db<D> {
     pub fn format(dev: D, salt: u64, partition: u64, settings: Settings, mark: Mark) -> Result<Db<D>, OpenError> {
         let mut db = Self::with(Store::format(dev, salt, settings, mark)?);
         db.partition = partition;
+        if partition == 0 {
+            return Ok(db);
+        }
         let name = [Write::at_all_times(PARTITION, 0, Value::Int(partition as i64)).of_the_system()];
         db.write_as_the_system(EVERYONE, &name, &mut |_| ()).map_err(|_| OpenError::Io)?;
         Ok(db)
@@ -160,6 +163,9 @@ impl<D: BlockDevice> Db<D> {
     pub fn repaired(&self) -> u64 {
         self.store.repaired()
     }
+    pub fn never_forget_after(&mut self, number: u64) {
+        self.store.never_forget_after(number);
+    }
     pub fn keep_in_memory_at_most(&mut self, bytes: usize) {
         self.store.keep_in_memory_at_most(bytes);
     }
@@ -197,7 +203,7 @@ impl<D: BlockDevice> Db<D> {
         if self.follows {
             return Err(DbError::OnlyACopy);
         }
-        let time = time.max(self.last_time());
+        let last_time = self.last_time();
         let after = self.last_number();
         let mut record = Record { partition: self.partition, after, all: vec![] };
         let mut group = InThisGroup::default();
@@ -206,6 +212,7 @@ impl<D: BlockDevice> Db<D> {
         for t in all {
             let next = record.all.last().map_or(after, |l| l.number) + 1;
             let number = t.number.unwrap_or(next);
+            let time = t.time.unwrap_or(time).max(record.all.last().map_or(last_time, |l| l.time));
             let answer = match self.done_before(t, &group)? {
                 Some(number) => Committed::Before { number },
                 None if number < next => Committed::Refused(Refusal::NumberIsTaken),

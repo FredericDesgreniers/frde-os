@@ -249,7 +249,7 @@ fn everything_is_as_in_the_model(seed: u64) {
         let writes: Vec<Vec<Write>> = raw.iter().map(|r| r.3.iter().map(|w| Write { space: Space::Data, entity: &w.0, attribute: w.1, from: w.2, to: w.3, value: w.4.value() }).collect()).collect();
         let expects: Vec<Vec<Expect>> = raw.iter().map(|r| r.4.iter().map(|e| Expect { nothing_new_in: place_of(e), since: e.4 }).collect()).collect();
         let note = format!("note {round}");
-        let txs: Vec<Tx> = raw.iter().enumerate().map(|(i, r)| Tx { partition: 5, tenant: r.0, by: &r.1, id: &r.2, note: note.as_bytes(), number: None, expects: &expects[i], writes: &writes[i] }).collect();
+        let txs: Vec<Tx> = raw.iter().enumerate().map(|(i, r)| Tx { partition: 5, tenant: r.0, by: &r.1, id: &r.2, note: note.as_bytes(), number: None, time: None, expects: &expects[i], writes: &writes[i] }).collect();
         let answers = db.commit_and_tell(time, &txs, |r| late.push(r.to_vec())).unwrap();
         let mut last = m.all.last().map_or(0, |f| f.number);
         for (r, a) in raw.iter().zip(answers) {

@@ -296,3 +296,21 @@ fn a_record_from_outside_never_crashes_a_copy() {
     }
     assert!(refused > 1000, "{refused}");
 }
+
+#[test]
+fn each_has_its_own_time_but_never_one_before_the_last() {
+    let mut db = format(4096, 9);
+    let tx = |time| Tx { partition: 5, tenant: 1, time, ..Default::default() };
+    db.commit(10, &[tx(Some(4)), tx(Some(7)), tx(Some(6)), tx(None)]).unwrap();
+    db.commit(12, &[tx(Some(8))]).unwrap();
+    let mut db = open(db.into_device());
+    let first = db.oldest_transaction().unwrap() + 1;
+    let mut times = vec![];
+    db.transactions(first, |t| {
+        times.push(t.time);
+        true
+    })
+    .unwrap();
+    assert_eq!(times, [4, 7, 7, 10, 10]);
+    assert_eq!(db.last_number_at(6).unwrap(), Some(first));
+}

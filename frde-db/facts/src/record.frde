@@ -34,6 +34,8 @@ pub struct Tx<'a> {
     pub id: &'a [u8],
     pub note: &'a [u8],
     pub number: Option<u64>,
+    // WHY: what happened one after the other may be saved together. Without it, it's the time of the commit.
+    pub time: Option<i64>,
     pub expects: &'a [Expect<'a>],
     pub writes: &'a [Write<'a>],
 }

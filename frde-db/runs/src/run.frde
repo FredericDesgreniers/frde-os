@@ -163,12 +163,14 @@ impl Cache {
 #[derive(Clone)]
 pub struct Run {
     pub file: Rc<File>,
+    // WHY: whoever knows this much or more sees nothing of it. So all of it can go at once when nobody may ask about before.
+    pub seen_before: u64,
     index: Option<Rc<RunIndex>>,
 }
 
 impl Run {
-    pub fn new(file: Rc<File>) -> Run {
-        Run { file, index: None }
+    pub fn new(file: Rc<File>, seen_before: u64) -> Run {
+        Run { file, seen_before, index: None }
     }
     #[inline]
     pub fn index<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Rc<RunIndex>, StoreError> {
@@ -189,6 +191,7 @@ pub struct RunWriter {
     index: Writer,
     places: u64,
     facts: u64,
+    seen_before: u64,
     hashes: Vec<u64>,
     key: Vec<u8>,
     last_tx: u64,
@@ -222,6 +225,7 @@ impl RunWriter {
         (self.oldest_tx, self.newest_tx, self.latest_to) = (self.oldest_tx.min(f.tx), self.newest_tx.max(f.tx), self.latest_to.max(f.to));
         self.last_tx = f.tx;
         self.facts += 1;
+        self.seen_before = self.seen_before.max(end);
         self.block.add(is_a_new_key, key, f, end);
         if self.block.size() >= BYTES_OF_A_BLOCK { self.end_block(files) } else { Ok(()) }
     }
@@ -269,7 +273,7 @@ impl RunWriter {
         }
         out.number(words.len() as u64);
         words.iter().for_each(|w| out.fixed(*w));
-        Ok(Some(Run::new(self.file.finish(files, &out.0)?)))
+        Ok(Some(Run::new(self.file.finish(files, &out.0)?, self.seen_before)))
     }
 
     pub fn abandon<D>(&mut self, files: &mut Files<D>) {

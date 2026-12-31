@@ -4,6 +4,7 @@ use crate::{
     journal::Segment,
     run::Run,
     store::Level,
+    STILL_SEEN,
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use db_disk::{crc32c, BLOCK};
@@ -14,6 +15,7 @@ const ROOT_MAGIC: &[u8; 8] = b"FRDEDBR1";
 const HEAD: usize = 8 + 8 + 4 + 4;
 pub const SLOTS: u64 = 2;
 const FEWEST_CHUNKS: u64 = 40;
+const FEWEST_BYTES_OF_A_RUN: usize = 4;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
@@ -111,17 +113,8 @@ pub struct Root {
     pub journal: Vec<(Segment, u8)>,
 }
 
-fn encode_run(run: &Option<Run>, w: &mut Writer) {
-    w.byte(run.is_some() as u8);
-    if let Some(r) = run {
-        r.file.encode(w);
-    }
-}
-fn decode_run(r: &mut Reader, chunk: u64) -> Option<Option<Run>> {
-    if r.byte()? == 0 {
-        return Some(None);
-    }
-    Some(Some(Run::new(Rc::new(File::decode(r, chunk)?))))
+fn decode_run(r: &mut Reader, seen_before: u64, chunk: u64) -> Option<Run> {
+    Some(Run::new(Rc::new(File::decode(r, chunk)?), seen_before))
 }
 
 impl Root {
@@ -131,9 +124,12 @@ impl Root {
         w.short(self.wal.chain);
         w.number(self.levels.len() as u64);
         for l in &self.levels {
-            [l.id, l.tier as u64, l.first_tx, l.last_tx, l.forgot_before].iter().for_each(|n| w.number(*n));
-            encode_run(&l.live, &mut w);
-            encode_run(&l.buried, &mut w);
+            [l.id, l.tier as u64, l.first_tx, l.last_tx, l.live.is_some() as u64, l.buried.len() as u64].iter().for_each(|n| w.number(*n));
+            l.live.iter().for_each(|r| r.file.encode(&mut w));
+            for r in &l.buried {
+                w.number(r.seen_before);
+                r.file.encode(&mut w);
+            }
         }
         w.number(self.journal.len() as u64);
         for (s, tier) in &self.journal {
@@ -166,8 +162,11 @@ impl Root {
         let wal = Place { offset: r.fixed()?, index: r.fixed()?, chain: r.short()? };
         let mut levels = vec![];
         for _ in 0..r.count(7)? {
-            let (id, tier, first_tx, last_tx, forgot_before) = (r.number()?, u8::try_from(r.number()?).ok()?, r.number()?, r.number()?, r.number()?);
-            levels.push(Level { id, tier, first_tx, last_tx, forgot_before, live: decode_run(r, blocks_of_a_chunk)?, buried: decode_run(r, blocks_of_a_chunk)? });
+            let (id, tier, first_tx, last_tx) = (r.number()?, u8::try_from(r.number()?).ok()?, r.number()?, r.number()?);
+            let (has_live, many) = (r.number()? == 1, r.count(FEWEST_BYTES_OF_A_RUN)?);
+            let live = if has_live { Some(decode_run(r, STILL_SEEN, blocks_of_a_chunk)?) } else { None };
+            let buried = (0..many).map(|_| r.number().and_then(|seen| decode_run(r, seen, blocks_of_a_chunk))).collect::<Option<Vec<_>>>()?;
+            levels.push(Level { id, tier, first_tx, last_tx, live, buried });
         }
         let mut journal = vec![];
         for _ in 0..r.count(6)? {
@@ -178,6 +177,6 @@ impl Root {
     }
 
     pub fn files(&self) -> impl Iterator<Item = &Rc<File>> + '_ {
-        self.levels.iter().flat_map(|l| [&l.live, &l.buried]).flatten().map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file))
+        self.levels.iter().flat_map(Level::runs).map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file))
     }
 }

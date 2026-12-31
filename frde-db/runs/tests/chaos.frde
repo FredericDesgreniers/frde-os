@@ -477,6 +477,47 @@ fn a_full_disk_forgets_the_oldest_and_nothing_else() {
 }
 
 #[test]
+fn a_full_disk_works_forever_and_always_keeps_about_as_much_of_the_past() {
+    for (keys, fewest_kept) in [(1000, 40_000), (20_000, 12_000), (30_000, 0)] {
+        let mut s = format(1, 4096);
+        let mut rng = Rng::new(1);
+        for tx in 1..=600_000u64 {
+            let value: Vec<u8> = (0..60).map(|_| rng.next() as u8).collect();
+            let key = format!("key {}", rng.below(keys));
+            commit(&mut s, tx, tx as i64, &[Known { key: key.into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value }]).unwrap_or_else(|e| panic!("{keys} keys, tx {tx}: {e:?} {:?}", s.used()));
+            s.step().unwrap();
+            if tx % 20_000 == 0 && tx >= 100_000 {
+                let kept = tx - s.horizon();
+                assert!(kept >= fewest_kept && s.used().levels < 32, "{keys} keys, tx {tx}: {kept} kept, {:?}", s.used());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_full_disk_never_forgets_what_someone_still_needs() {
+    let mut s = Store::format(SimDisk::new(1200, 3), 3, Settings { packs_facts: false, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+    let mut rng = Rng::new(3);
+    let mut write = |s: &mut Store<SimDisk>, tx: u64| {
+        let mut facts = some_facts(&mut rng, tx, 20);
+        facts.iter_mut().for_each(|f| (f.from, f.to) = (SINCE_EVER, FOREVER));
+        let r = commit(s, tx, tx as i64, &facts);
+        while r.is_ok() && s.step().unwrap() {}
+        r
+    };
+    let needed = 700;
+    s.never_forget_after(needed);
+    let full = (1..).find(|tx| write(&mut s, *tx).is_err()).unwrap();
+    assert!(full > needed && s.horizon() <= needed && s.oldest_in_the_journal().unwrap() <= needed + 1, "{full} {}", s.horizon());
+    s.never_forget_after(full - 1);
+    (full..full * 3).for_each(|tx| {
+        s.never_forget_after(tx - 1);
+        write(&mut s, tx).unwrap_or_else(|e| panic!("{e:?} full {full} tx {tx} horizon {} {:?}", s.horizon(), s.used()))
+    });
+    assert!(s.horizon() > needed);
+}
+
+#[test]
 fn a_full_disk_that_keeps_everything_says_so_and_loses_nothing() {
     let mut s = Store::format(SimDisk::new(1200, 1), 1, Settings { packs_facts: false, forgets_the_oldest_when_full: false }, no_marks).unwrap();
     let (mut all, mut rng, mut tx) = (vec![], Rng::new(1), 1);

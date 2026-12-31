@@ -1,7 +1,7 @@
 use crate::{
     journal::SegmentWriter,
     run::{Everything, Next, Run, RunWriter},
-    store::{Store, StoreError},
+    store::{Level, Store, StoreError},
     Fact,
 };
 use alloc::vec::Vec;
@@ -23,7 +23,7 @@ pub trait Rewrites {
 enum Phase {
     PutAllInFiles,
     Journal { segment: usize, part: usize, out: Option<SegmentWriter> },
-    Runs { level: usize, buried: bool, at: Option<Everything>, out: Option<RunWriter> },
+    Runs { level: usize, run: usize, at: Option<Everything>, out: Option<RunWriter> },
     LookOver { file: usize, block: u64 },
     ClearChunks { chunk: u32 },
     ClearRing { block: u64 },
@@ -65,9 +65,9 @@ impl<D: BlockDevice> Store<D> {
                 Phase::Journal { segment: 0, part: 0, out: None }
             }
             Phase::Journal { segment, part, out } => self.rewrite_the_journal(segment, part, out, by)?,
-            Phase::Runs { level, buried, at, out } => self.rewrite_a_run(level, buried, at, out, by)?,
+            Phase::Runs { level, run, at, out } => self.rewrite_a_run(level, run, at, out, by)?,
             Phase::LookOver { file, mut block } => {
-                let all: Vec<_> = self.levels.iter().flat_map(|l| [&l.live, &l.buried]).flatten().map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file)).cloned().collect();
+                let all: Vec<_> = self.levels.iter().flat_map(Level::runs).map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file)).cloned().collect();
                 match all.get(file) {
                     None => Phase::ClearChunks { chunk: 0 },
                     Some(f) => match self.files.both_copies_are_right(f, &mut block, BLOCKS_CLEARED_AT_ONCE) {
@@ -109,7 +109,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn rewrite_the_journal(&mut self, segment: usize, part: usize, mut out: Option<SegmentWriter>, by: &mut dyn Rewrites) -> Result<Phase, StoreError> {
-        let Some((s, tier)) = self.journal.get_mut(segment) else { return Ok(Phase::Runs { level: 0, buried: false, at: None, out: None }) };
+        let Some((s, tier)) = self.journal.get_mut(segment) else { return Ok(Phase::Runs { level: 0, run: 0, at: None, out: None }) };
         let (index, tier) = (s.index(&mut self.files)?, *tier);
         if part < index.parts.len() {
             let entries = match index.entries(&mut self.files, part) {
@@ -157,14 +157,14 @@ impl<D: BlockDevice> Store<D> {
         self.save_root()
     }
 
-    fn rewrite_a_run(&mut self, level: usize, buried: bool, at: Option<Everything>, mut out: Option<RunWriter>, by: &mut dyn Rewrites) -> Result<Phase, StoreError> {
+    fn rewrite_a_run(&mut self, level: usize, n: usize, at: Option<Everything>, mut out: Option<RunWriter>, by: &mut dyn Rewrites) -> Result<Phase, StoreError> {
         let packs = self.settings().packs_facts;
         let Some(l) = self.levels.get_mut(level) else {
             self.no_root_names_what_was_let_go()?;
             return Ok(Phase::LookOver { file: 0, block: 0 });
         };
-        let next = if buried { Phase::Runs { level: level + 1, buried: false, at: None, out: None } } else { Phase::Runs { level, buried: true, at: None, out: None } };
-        let Some(run) = if buried { &mut l.buried } else { &mut l.live } else { return Ok(next) };
+        let next = Phase::Runs { level, run: n + 1, at: None, out: None };
+        let Some(run) = l.runs_mut().nth(n) else { return Ok(Phase::Runs { level: level + 1, run: 0, at: None, out: None }) };
         let index = run.index(&mut self.files)?;
         let mut at = match at {
             Some(at) => at,
@@ -179,7 +179,7 @@ impl<D: BlockDevice> Store<D> {
             bytes += fact.value.len() + 32;
             let change = by.fact(at.key(), &fact);
             if !matches!(change, Change::Keep) && out.is_none() {
-                return Ok(Phase::Runs { level, buried, at: None, out: Some(RunWriter::new(packs)) });
+                return Ok(Phase::Runs { level, run: n, at: None, out: Some(RunWriter::new(packs)) });
             }
             if let Some(o) = &mut out {
                 let written = match &change {
@@ -196,16 +196,22 @@ impl<D: BlockDevice> Store<D> {
                 break;
             }
             if bytes >= crate::merge::BYTES_IN_A_STEP {
-                return Ok(Phase::Runs { level, buried, at: Some(at), out });
+                return Ok(Phase::Runs { level, run: n, at: Some(at), out });
             }
         }
         if let Some(mut o) = out {
             let new = o.finish(&mut self.files)?;
             let l = &mut self.levels[level];
-            let old: Option<Run> = core::mem::replace(if buried { &mut l.buried } else { &mut l.live }, new);
+            let is_live = l.live.is_some() && n == 0;
+            let after = n + new.is_some() as usize;
+            let old: Option<Run> = if is_live { core::mem::replace(&mut l.live, new) } else {
+                let at = n - l.live.is_some() as usize;
+                l.buried.splice(at..=at, new).next()
+            };
             old.iter().for_each(|r| self.let_go_of(r));
             self.files_were_rewritten();
             self.no_root_names_what_was_let_go()?;
+            return Ok(Phase::Runs { level, run: after, at: None, out: None });
         }
         Ok(next)
     }
