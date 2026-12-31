@@ -689,9 +689,6 @@ pub struct State {
     /// Files that are being erased from history, and since which event.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub erasing: BTreeMap<String, u64>,
-    /// Files that the build brought once. Whoever deleted one doesn't want it again.
-    #[json(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub given: BTreeSet<String>,
     /// The latest things the person did directly, for the agent to know about.
     #[json(default)]
     pub acts: VecDeque<Act>,
@@ -746,7 +743,6 @@ impl Default for State {
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
-            given: BTreeSet::new(),
             acts: VecDeque::new(),
             typing: None,
             bytes: 0,
@@ -762,7 +758,7 @@ impl State {
     pub(crate) fn told(&self, at: u64) -> Value {
         let State {
             boots, events, files, timers, views, screens, last_screen, theme, budget, tour, network, disk, memory_for_apps, versions, updating, permits, turns, effects, chat, erasing, acts,
-            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, ticks: _, signals: _, finished: _, given: _, typing: _,
+            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, ticks: _, signals: _, finished: _, typing: _,
             bytes: _, timer_bytes: _, fetched_bytes: _, spaces: _,
         } = self;
         let view = |(name, v): (&String, &Rc<View>)| {
@@ -1571,9 +1567,7 @@ impl State {
                     d.more = true;
                 }
             }
-            Body::FileGiven { path } => {
-                self.given.insert(path.clone());
-            }
+            Body::FileGiven { .. } => {}
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
                 // There will be nothing to bring back.

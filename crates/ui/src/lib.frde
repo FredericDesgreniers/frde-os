@@ -41,4 +41,4 @@ pub use picture::Picture;
 pub use preset::{amount, card, roomy, to_end_button};
 pub use prim::{Align, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks, SIZES};
 pub use svg::{mark_svg, wallpaper_svg};
-pub use theme::{Theme, FACES};
+pub use theme::{Theme, FACES, FACE_OF_GITHUB, FACE_OF_LINKEDIN};

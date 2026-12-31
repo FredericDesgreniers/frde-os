@@ -1,21 +1,17 @@
-use crate::pages::{button, card, face, text, tile};
+use crate::pages::{button, card, text};
 use alloc::{format, string::String, vec, vec::Vec};
-use fos_harness::{Passkey, Permission, State};
+use fos_harness::{ABOUT, Passkey, Permission, State};
 use fos_ui::{Node, Tone};
 use fos_json::{json, Value};
 
 const OPENROUTER: &str = "https://openrouter.ai";
-const SOURCE: &str = "https://github.com/FredericDesgreniers/frde-os";
 const FIT_NEXT_TO_EACH_OTHER: usize = 3;
-
-const LONGEST_FILE_WITH_BUTTONS: usize = 4 << 10;
 
 pub struct Demo {
     pub model: String,
     pub maker: String,
     pub id: String,
     pub credits: Vec<(String, String)>,
-    pub about: (&'static str, &'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -48,11 +44,11 @@ impl Outside {
 }
 
 fn link(label: &str, url: &str) -> Node {
-    button(label, json!({"open": url}))
+    button(label, leads_to(url))
 }
 
-fn label_and_url(line: &str) -> Option<(&str, &str)> {
-    line.strip_prefix('[')?.strip_suffix(')')?.split_once("](")
+pub(crate) fn leads_to(url: &str) -> Value {
+    json!({"open": url})
 }
 
 impl Demo {
@@ -61,25 +57,9 @@ impl Demo {
         format!("This is a demo. What you ask goes to {model}, an AI model by {maker}, through OpenRouter, so don't type secrets.")
     }
 
-    pub(crate) fn file(&self, path: &str, state: &State) -> Option<Node> {
-        let (name, as_it_came) = self.about;
-        let now = &state.files.get(path).filter(|f| path == name && f.content.len() <= LONGEST_FILE_WITH_BUTTONS)?.content;
-        let links_that_came_with_it = || as_it_came.lines().filter(|line| label_and_url(line).is_some());
-        let words: Vec<&str> = now.lines().filter(|l| !links_that_came_with_it().any(|c| c == *l)).collect();
-        let still_there = |link: &&str| now.lines().any(|l| l == *link);
-        let buttons = links_that_came_with_it().filter(still_there).filter_map(label_and_url).map(|(label, url)| link(label, url)).collect();
-        Some(card("", vec![Node::Markdown { text: words.join("\n"), mark: String::new() }, Node::Row { children: buttons }]))
-    }
-
-    pub(crate) fn tile(&self, state: &State) -> Option<Node> {
-        let (name, as_it_came) = self.about;
-        let whose = as_it_came.lines().next()?.trim_start_matches(['#', ' ']);
-        state.files.contains_key(name).then(|| tile(face("user", 3, 48), name, whose, json!({"show": name})))
-    }
-
     pub(crate) fn section_of_home(&self) -> [Node; 2] {
         let note = format!("What you ask goes to {}, through OpenRouter. Don't type secrets.", self.model);
-        let buttons = vec![button("About this demo", json!({"about": true}))];
+        let buttons = vec![button("About this demo", json!({"do": "view.open", "name": ABOUT}))];
         [Node::Heading { text: "This is a demo".into() }, card("", vec![text(note, Tone::Muted), Node::Row { children: buttons }])]
     }
 
@@ -89,7 +69,7 @@ impl Demo {
         let locked = state.disk.is_some_and(|d| d.locked);
         let say = |s: &str| text(s, Tone::Normal);
         vec![
-            Node::Heading { text: "About this demo".into() },
+            Node::Heading { text: "This demo".into() },
             card("What answers you", vec![
                 say(&format!("{model}, a small AI model by {maker}. The website passes on what you ask through OpenRouter, a service that connects to many models. It only uses providers that promise to keep nothing.")),
                 say("The model gets your request, the recent chat, the start of each file, and the open app. So don't type secrets."),
@@ -100,7 +80,7 @@ impl Demo {
                 say("In your browser. frde_os normally boots on its own kernel. Here a web page takes the kernel's place, and the rest is the same code."),
                 say("Its disk is a file in your browser, and stays on this device. Close the page at any moment, and it continues where it was."),
                 say(if locked { "It's locked, so only your passkey opens it. Don't delete that." } else { "With /lock, only your passkey opens it: Face ID, Touch ID or a security key. Until you lock it, the key to its disk lies beside it." }),
-                row(vec![Some(link("Source code", SOURCE)), (!locked).then(|| button("Lock it", json!({"lock": true}))), Some(button("Start over", json!({"start_over": true})))].into_iter().flatten().collect()),
+                row(vec![(!locked).then(|| button("Lock it", json!({"lock": true}))), Some(button("Start over", json!({"start_over": true})))].into_iter().flatten().collect()),
             ]),
             card("What it can reach", {
                 let mut all = vec![say("Only these services. Your browser talks to them directly, so they see its address. Messages aren't delivered."),
@@ -108,7 +88,6 @@ impl Demo {
                 all.extend(credits.chunks(FIT_NEXT_TO_EACH_OTHER).map(|some| row(some.iter().map(|(name, url)| link(name, url)).collect())));
                 all
             }),
-            button("Go to Home", json!({"home": true})),
         ]
     }
 }

@@ -1,0 +1,56 @@
+use crate::{demo::{leads_to, Demo}, pages::{boxed, face_in, icon, in_the_middle, named, on_a_face, panel, small, as_wide_as_there_is_room}};
+use alloc::{boxed::Box, format, vec, vec::Vec};
+use fos_harness::State;
+use fos_json::Value;
+use fos_ui::{Align, FACES, FACE_OF_GITHUB, FACE_OF_LINKEDIN, Flow, Frame, Gap, Icon, Node, Pad, Text, Tone, OWN_MARK};
+
+const MAKER: &str = "Frederic Desgreniers";
+const CITY: &str = "Montréal";
+
+struct Profile {
+    icon: &'static str,
+    color: (&'static str, &'static str),
+    site: &'static str,
+    name: &'static str,
+    url: &'static str,
+}
+
+const PROFILES: [Profile; 2] = [
+    Profile { icon: "github", color: FACE_OF_GITHUB, site: "GitHub", name: "FredericDesgreniers/frde-os", url: "https://github.com/FredericDesgreniers/frde-os" },
+    Profile { icon: "linkedin", color: FACE_OF_LINKEDIN, site: "LinkedIn", name: "frederic-desgreniers", url: "https://www.linkedin.com/in/frederic-desgreniers/" },
+];
+
+fn profile(p: &Profile, in_a_browser: bool) -> Node {
+    let address = p.url.trim_start_matches("https://").trim_start_matches("www.").trim_end_matches('/');
+    let mut children = vec![face_in(p.color, p.icon, 44), named(p.site, if in_a_browser { p.name } else { address })];
+    if in_a_browser {
+        children.push(icon("external-link", 16, "muted/60"));
+    }
+    let action = if in_a_browser { leads_to(p.url) } else { Value::Null };
+    boxed(Frame { action, align: Some(Align::Center), ..panel(Flow::Row, 16, children) })
+}
+
+fn system(state: &State) -> Node {
+    let mark = Node::Icon(Icon { name: OWN_MARK.into(), size: 80, ..Default::default() });
+    let middle = |text: &str, size, tone| Node::Text(Box::new(Text { text: text.into(), size, tone, align: Some(Align::Center), place: as_wide_as_there_is_room(), ..Default::default() }));
+    let mut children = vec![mark, middle("frde_os", 34, Tone::Normal), middle("An operating system with an agent at its core, written in its own language.", 15, Tone::Muted)];
+    if let Some(v) = &state.versions {
+        children.push(small(format!("Version {}", v.now.name), Tone::Muted));
+    }
+    boxed(Frame { gap: Gap::same(10), align: Some(Align::Center), pad: Pad([20, 16, 24, 16]), place: as_wide_as_there_is_room(), children, ..Default::default() })
+}
+
+fn maker() -> Node {
+    let initials = Node::Text(Box::new(Text { text: "FD".into(), size: 24, bold: Some(true), color: "white".into(), lines: 1, place: in_the_middle(), ..Default::default() }));
+    let name = Node::Text(Box::new(Text { text: MAKER.into(), size: 20, bold: Some(true), ..Default::default() }));
+    let city = boxed(Frame { flow: Flow::Row, gap: Gap::same(6), align: Some(Align::Center), children: vec![icon("map-pin", 14, "muted"), small(CITY, Tone::Muted)], ..Default::default() });
+    let words = boxed(Frame { gap: Gap::same(4), place: as_wide_as_there_is_room(), children: vec![small("Made by", Tone::Muted), name, city], ..Default::default() });
+    boxed(Frame { flow: Flow::Row, gap: Gap::same(16), align: Some(Align::Center), children: vec![on_a_face(initials, FACES[0], 72), words], ..panel(Flow::Row, 20, vec![]) })
+}
+
+pub(crate) fn page(state: &State, demo: Option<&Demo>, in_a_browser: bool, columns: i32) -> Vec<Node> {
+    let profiles = crate::pages::grid(columns.min(2), PROFILES.iter().map(|p| profile(p, in_a_browser)).collect());
+    let mut all = vec![Node::Heading { text: fos_harness::ABOUT.into() }, system(state), maker(), profiles];
+    all.extend(demo.into_iter().flat_map(|d| d.page(state)));
+    all
+}

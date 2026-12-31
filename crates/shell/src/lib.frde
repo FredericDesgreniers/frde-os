@@ -13,6 +13,7 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
+mod about;
 mod agent;
 mod apps;
 mod demo;
@@ -39,7 +40,7 @@ pub use demo::{Demo, Outside};
 pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, FILES, HELP, SYSTEM};
+use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, ABOUT, FILES, HELP, SYSTEM};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use pages::built_in_page;
@@ -121,7 +122,6 @@ pub struct Status<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Page {
     Home,
-    About,
     Show(String),
     View(String),
 }
@@ -193,7 +193,6 @@ impl Page {
     fn name(&self) -> &str {
         match self {
             Page::Home => "Home",
-            Page::About => "About this demo",
             Page::Show(name) | Page::View(name) => name,
         }
     }
@@ -877,7 +876,6 @@ impl Shell {
         let view = state.views.keys().find(|v| v.eq_ignore_ascii_case(name));
         view.map(|v| Page::View(v.clone())).or(match name.to_ascii_lowercase().as_str() {
             "home" => Some(Page::Home),
-            "about" if self.demo.is_some() => Some(Page::About),
             name => system_app(name).map(|n| Page::View(n.into())),
         })
     }
@@ -912,22 +910,16 @@ impl Shell {
         let pair = || rest.split_once(' ').map(|(a, b)| (a.to_string(), b.trim().to_string()));
         let disk_is_in_the_page = self.demo.is_some();
         let command = match word {
-            "home" | "files" | "help" => return self.named(word, state).and_then(|p| self.go(p)),
+            "home" | "files" | "help" | "about" => return self.named(word, state).and_then(|p| self.go(p)),
             "tour" => return self.tour(),
             "split" => {
                 match self.named(rest, state) {
                     Some(Page::View(name)) => self.split(Some(name), state),
                     None if !rest.is_empty() => self.notify(format!("There's no screen called \"{rest}\".")),
-                    page => {
-                        self.split(None, state);
-                        if page == Some(Page::About) && self.on.leaf.is_none() {
-                            return self.go(Page::About);
-                        }
-                    }
+                    _ => self.split(None, state),
                 }
                 return None;
             }
-            "about" if self.demo.is_some() => return self.go(Page::About),
             "lock" if disk_is_in_the_page => {
                 self.asks_to_lock(state);
                 return None;
@@ -1043,10 +1035,7 @@ impl Shell {
                         self.asks_to_lock(state);
                         return None;
                     }
-                    Page::Home if action["about"] == true => return self.go(Page::About),
-                    Page::About if action["home"] == true => return self.go(Page::Home),
-                    // WHY: a file is only text there, so these buttons are our own, and no model wrote what they do.
-                    Page::About | Page::Show(_) => {
+                    ref page if page.is(ABOUT) => {
                         self.outside = Outside::from(action);
                         return None;
                     }
@@ -1864,7 +1853,7 @@ impl Shell {
             Page::View(name) => match (&self.on.app, state.views.get(name)) {
                 (Some(app), Some(v)) => app.tree(v, &live),
                 (None, Some(v)) => v.tree.clone(),
-                _ => built_in_page(&self.on.page, &live, None, self.can_ask_for_a_passkey, widest.min(WIDEST_HOME)),
+                _ => built_in_page(&self.on.page, &live, self.demo.as_ref(), self.can_ask_for_a_passkey, widest.min(WIDEST_HOME)),
             },
             page => built_in_page(page, &live, self.demo.as_ref(), self.can_ask_for_a_passkey, widest.min(WIDEST_HOME)),
         };
@@ -1875,7 +1864,7 @@ impl Shell {
         let live = DataWithMapsWhereHandsHaveThem { live: &live, view: shown, travel: &self.on.travel };
         let old = core::mem::replace(&mut self.on.tree, tree);
         let most = match self.on.page {
-            Page::About | Page::Show(_) => WIDEST_TEXT,
+            Page::Show(_) => WIDEST_TEXT,
             Page::Home if room.is_some() => WIDEST_TEXT,
             Page::View(ref name) if SYSTEM.contains(&&name[..]) => WIDEST_TEXT,
             _ => self.on.tree.page(),

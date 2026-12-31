@@ -20,7 +20,7 @@ use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::{gpu::Gpu, Rect};
 use fos_json::FromJson;
 use sites::Fetches;
-use surface::{Surface, ABOUT};
+use surface::Surface;
 
 pub use sites::SERVICES;
 pub use tabs::Tab;
@@ -222,11 +222,6 @@ impl<D: BlockDevice> Machine<D> {
             surface: Surface::new(screen, rt.state(), true), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
             online: true, host: Host::default(),
         })
-    }
-
-    /// Bring the file about whose website this is.
-    pub fn introduce(&mut self, now: u64) -> Result<(), Fatal> {
-        self.rt.bring(now, ABOUT.0, ABOUT.1)
     }
 
     pub fn state(&self) -> &State {

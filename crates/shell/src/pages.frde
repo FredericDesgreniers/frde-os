@@ -1,4 +1,4 @@
-use crate::{demo::Demo, Page};
+use crate::{about, demo::Demo, Page};
 use alloc::{
     boxed::Box,
     format,
@@ -6,7 +6,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, FILES_LISTED, HELP};
+use fos_harness::{ABOUT, Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, FILES_LISTED, HELP};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -39,11 +39,20 @@ fn line() -> Node {
 }
 
 pub fn face(name: &str, color: usize, size: i32) -> Node {
-    let (from, to) = FACES[color % FACES.len()];
+    face_in(FACES[color % FACES.len()], name, size)
+}
+
+pub(crate) fn face_in(colors: (&str, &str), name: &str, size: i32) -> Node {
+    on_a_face(Node::Icon(Icon { name: name.into(), size: size * 9 / 16, color: "white".into(), place: in_the_middle(), ..Default::default() }), colors, size)
+}
+
+pub(crate) fn on_a_face(sign: Node, (from, to): (&str, &str), size: i32) -> Node {
     let place = Place { width: Some(Size::Px(size)), height: Some(Size::Px(size)), ..Default::default() };
-    let mut sign = Icon { name: name.into(), size: size * 9 / 16, color: "white".into(), ..Default::default() };
-    (sign.place.x, sign.place.y) = (Some(Pos::Center), Some(Pos::Center));
-    boxed(Frame { flow: Flow::Layers, fill: Fill(vec![from.into(), to.into()]), radius: size / 4, place, children: vec![Node::Icon(sign)], ..Default::default() })
+    boxed(Frame { flow: Flow::Layers, fill: Fill(vec![from.into(), to.into()]), radius: size / 4, place, children: vec![sign], ..Default::default() })
+}
+
+pub(crate) fn in_the_middle() -> Place {
+    Place { x: Some(Pos::Center), y: Some(Pos::Center), ..Default::default() }
 }
 
 const ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH: &[(&str, &str)] = &[
@@ -85,11 +94,11 @@ fn same_color_on_every_start(name: &str) -> usize {
     name.bytes().fold(7, |n: usize, b| (n * 31 + b as usize) % 9973)
 }
 
-fn panel(flow: Flow, pad: i32, children: Vec<Node>) -> Frame {
+pub(crate) fn panel(flow: Flow, pad: i32, children: Vec<Node>) -> Frame {
     Frame { flow, gap: Gap::same(12), pad: Pad([pad; 4]), children, ..fos_ui::card(false) }
 }
 
-fn named(title: &str, about: &str) -> Node {
+pub(crate) fn named(title: &str, about: &str) -> Node {
     let mut words = vec![strong(title)];
     if !about.is_empty() {
         words.push(Node::Text(Box::new(Text { text: about.into(), size: 13, tone: Tone::Muted, ..Default::default() })));
@@ -105,7 +114,7 @@ pub fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
     boxed(Frame { action, align: Some(Align::Center), ..panel(Flow::Row, 16, vec![face, named(title, about)]) })
 }
 
-fn grid(columns: i32, children: Vec<Node>) -> Node {
+pub(crate) fn grid(columns: i32, children: Vec<Node>) -> Node {
     boxed(Frame { flow: Flow::Grid, columns: Some(Tracks::Same(columns, Size::Share(1))), gap: Gap::same(BETWEEN_TILES), children, ..Default::default() })
 }
 const LEAST_WIDTH_OF_A_SCREEN: i32 = 150;
@@ -310,7 +319,6 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
     let s = live.0;
     let mut children = Vec::new();
     match page {
-        Page::About => children.extend(demo.into_iter().flat_map(|d| d.page(s))),
         Page::View(name) if name == FILES => {
             children.push(heading("Files"));
             if s.files.len() > FILES_LISTED {
@@ -320,12 +328,11 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
             children.extend(files(live, roomy(width)));
         }
         Page::View(name) if name == HELP => children.extend(help(s.theme == "light", roomy(width))),
+        Page::View(name) if name == ABOUT => children.extend(about::page(s, demo, demo.is_some() || can_ask_for_a_passkey, tiles_in_a_row(width))),
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
             let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));
-            children.push(if let Some(ours) = demo.and_then(|d| d.file(path, s)) {
-                ours
-            } else if s.files.contains_key(path) {
+            children.push(if s.files.contains_key(path) {
                 card("", vec![Node::File { path: path.clone() }])
             } else if s.effects.values().any(coming) {
                 text(if s.network.is_some() { "Loading…" } else { "Waiting for the network…" }, Tone::Muted)
@@ -377,7 +384,6 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
                 let half_as_wide_as_the_tiles_above = 2 * tiles_in_a_row;
                 children.push(grid(half_as_wide_as_the_tiles_above, s.views.iter().map(one).collect()));
             }
-            children.extend(demo.and_then(|d| d.tile(s)).map(|one| grid(tiles_in_a_row, vec![one])));
             if new {
                 children.push(ideas(tiles_in_a_row));
             }
@@ -393,6 +399,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
             let mut all = vec![
                 tile(face("folder", 6, 40), "Files", &count, json!({"do": "view.open", "name": FILES})),
                 tile(face("circle-help", 6, 40), "Help", "What you can ask", json!({"do": "view.open", "name": HELP})),
+                tile(face("info", 6, 40), ABOUT, "frde_os", json!({"do": "view.open", "name": ABOUT})),
             ];
             if can_ask_for_a_passkey {
                 let about = match s.permits.passkeys.len() {
@@ -415,7 +422,7 @@ mod tests {
 
     #[test]
     fn every_sign_is_an_icon() {
-        for icon in ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH.iter().map(|s| s.1).chain(FACES_OF_THE_IDEAS.iter().map(|i| i.0)).chain(ASKS_FOR_SOMEONE_STUCK.iter().map(|a| a.1)).chain(["refresh-cw", "sparkles", "layout-dashboard", "folder", "clock", "circle-help", "chevron-left", "timer", "user", "lock"]) {
+        for icon in ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH.iter().map(|s| s.1).chain(FACES_OF_THE_IDEAS.iter().map(|i| i.0)).chain(ASKS_FOR_SOMEONE_STUCK.iter().map(|a| a.1)).chain(["refresh-cw", "sparkles", "layout-dashboard", "folder", "clock", "circle-help", "info", "chevron-left", "timer", "user", "lock"]) {
             assert!(fos_ui::icon_names().any(|n| n == icon), "{icon}");
         }
     }
