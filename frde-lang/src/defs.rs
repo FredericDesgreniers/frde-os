@@ -267,7 +267,7 @@ pub fn called(n: Named) -> String {
 pub fn endless(t: Ty) {
     let (home, name, why) = match *t {
         Kind::Adt(a, _) => (adt(a).module, adt(a).name, "in it is always another one, with a bigger type each time"),
-        Kind::FnDef(f, _) if as_ctor(f).is_none() => (func(f).module, func(f).name, "it leads to itself with a bigger type each time"),
+        Kind::FnDef(f, _) | Kind::Opaque(f, ..) if as_ctor(f).is_none() => (func(f).module, func(f).name, "it leads to itself with a bigger type each time"),
         _ => return,
     };
     if crate_named(kw::std) != Some(module(home).root) {

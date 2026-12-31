@@ -13,6 +13,7 @@ mod check;
 mod contract;
 mod globals;
 mod defs;
+mod ends;
 mod fits;
 mod front;
 mod infer;

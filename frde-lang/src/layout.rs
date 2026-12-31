@@ -1,5 +1,5 @@
 pub use crate::ir::T;
-use crate::{defs::*, infer::closure, mono::*, ty::*, util::*};
+use crate::{defs::*, ends::fields, mono::*, ty::*, util::*};
 
 type SecondIsAt = u64;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -74,7 +74,7 @@ fn passed_as(t: Ty, l: &Layout) -> Option<Vec<(u64, T)>> {
         all.push((at, t));
     }
     for v in 0..l.fields_at.len() {
-        for (f, o) in field_types_of(t, v as u32).into_iter().zip(&l.fields_at[v]) {
+        for (f, o) in field_types_of(t, v as u32).iter().copied().zip(&l.fields_at[v]) {
             let f = layout(f);
             let parts = match f.shape {
                 Shape_::Nothing => vec![],
@@ -118,7 +118,7 @@ fn bytes_with_meaning(t: Ty, l: &Layout) -> u128 {
         u |= bytes(t.size()) << at;
     }
     for v in 0..l.fields_at.len() {
-        for (f, o) in field_types_of(t, v as u32).into_iter().zip(&l.fields_at[v]) {
+        for (f, o) in field_types_of(t, v as u32).iter().copied().zip(&l.fields_at[v]) {
             let f = layout(f);
             if f.size > 0 {
                 u |= f.bytes_with_meaning << o;
@@ -138,10 +138,7 @@ pub fn pointer_carries(t: Ty) -> PointerCarries {
         Kind::Str => PointerCarries::CountOf(Ty::int(Int::U8)),
         Kind::Slice(e) => PointerCarries::CountOf(e),
         Kind::Dyn(_) => PointerCarries::Table,
-        Kind::Adt(a, args) if adt(a).shape == Shape::Struct => match field_types(a)[0].last() {
-            Some(f) => pointer_carries(put(*f, args)),
-            None => PointerCarries::Nothing,
-        },
+        Kind::Adt(a, _) if adt(a).shape == Shape::Struct => fields(t)[0].last().map_or(PointerCarries::Nothing, |f| pointer_carries(*f)),
         Kind::Tuple(l) => l.last().map_or(PointerCarries::Nothing, |t| pointer_carries(*t)),
         _ => PointerCarries::Nothing,
     }
@@ -157,15 +154,11 @@ fn pointer(to: Ty, never_null: bool) -> Layout {
         _ => Layout { size: 16, align: 8, shape: Shape_::Two(T::I64, T::I64, 8), fields_at: vec![vec![0, 8]], tag: Tag::OnlyVariant(0), gap, impossible: false, bytes_with_meaning: 0, passed_as: vec![] },
     }
 }
-pub fn holds(c: u32, args: Tys) -> Vec<Ty> {
-    closure(c).holds.get().unwrap().iter().map(|t| put(*t, args)).collect()
-}
-pub fn field_types_of(t: Ty, variant: u32) -> Vec<Ty> {
+pub fn field_types_of(t: Ty, variant: u32) -> &'static [Ty] {
     match *t {
-        Kind::Tuple(l) => l.to_vec(),
-        Kind::Closure(c, args) => holds(c, args),
-        Kind::Adt(a, args) => field_types(a)[variant as usize].iter().map(|f| put(*f, args)).collect(),
-        _ => vec![],
+        Kind::Tuple(l) => l,
+        Kind::Closure(..) | Kind::Adt(..) => &fields(t)[variant as usize],
+        _ => &[],
     }
 }
 fn make(t: Ty) -> Layout {
@@ -196,7 +189,7 @@ fn make(t: Ty) -> Layout {
             Layout { size, align: l.align, shape, fields_at: vec![], tag: Tag::OnlyVariant(0), gap: if n > 0 { l.gap } else { None }, impossible: false, bytes_with_meaning: 0, passed_as: vec![] }
         }
         Kind::Tuple(l) => together(&l.iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),
-        Kind::Closure(c, args) => together(&holds(c, args).iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),
+        Kind::Closure(..) => together(&field_types_of(t, 0).iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),
         Kind::Adt(a, _) => of_adt(t, a),
         Kind::FnDef(..) => together(&[], Order::LeastRoom, 0),
         _ => {

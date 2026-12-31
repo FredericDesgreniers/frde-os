@@ -1,4 +1,4 @@
-use crate::{defs::*, infer::*, mono::{RETURNS_A_TYPE_WITH_ITSELF_IN_IT, type_behind_impl_trait, type_behind_impl_trait_in_own_body, with_unknowns_for_impl_traits}, ty::*, util::*};
+use crate::{defs::*, infer::*, mono::{type_behind_impl_trait, with_unknowns_for_impl_traits}, ty::*, util::*};
 
 fn infer_inside_impl(i: u32) -> Infer {
     let mut cx = Infer::new(impl_preds(i).clone());
@@ -144,40 +144,11 @@ pub fn check_static(c: u32) {
         all_have_to_hold(&mut Infer::default(), [Pred::Trait(t_sync(), list(&[ty]))], it.ast.ty.span, &|| "every thread can use a static".into());
     }
 }
-fn how_many_params_are_of_a_trait(f: u32) -> usize {
-    if let Owner::Trait(_) = func(f).owner { how_many_params_are_of_what_it_is_in(f) } else { 0 }
-}
 pub fn check_hidden(f: u32) {
-    fn look(t: Ty, of: u32, seen: &mut Vec<Ty>) -> bool {
-        let mut found = false;
-        t.walk(&mut |t| {
-            if let Kind::Opaque(f, n, args) = *t {
-                let around = how_many_params_are_of_a_trait(f);
-                if f == of && args[..around] == sig(f).generics.identity()[..around] {
-                    found = true;
-                } else if f != of && around == 0 && !seen.contains(&t) && seen.len() < 200 {
-                    seen.push(t);
-                    found |= type_behind_impl_trait_in_own_body(f, n).is_some_and(|u| look(u.subst(args), of, seen));
-                } else if around > 0 {
-                    type_behind_impl_trait(f, n, args);
-                }
-            }
-            if let Kind::Closure(c, args) = *t {
-                if !seen.contains(&t) && seen.len() < 200 {
-                    seen.push(t);
-                    let held = closure(c).holds.get().map_or(&[][..], |l| l);
-                    found |= held.iter().any(|u| look(u.subst(args), of, seen));
-                }
-            }
-        });
-        found
-    }
     let s = sig(f);
-    for n in 0..s.returned_impl_traits.len() as u32 {
-        if type_behind_impl_trait_in_own_body(f, n).is_some_and(|t| look(t, f, &mut vec![])) {
-            error(func(f).name.span, RETURNS_A_TYPE_WITH_ITSELF_IN_IT);
-        }
-    }
+    (0..s.returned_impl_traits.len() as u32).for_each(|n| {
+        type_behind_impl_trait(f, n, s.generics.identity());
+    });
 }
 
 pub fn check_impl(i: u32) {
