@@ -52,4 +52,6 @@ export CARGO_MANIFEST_DIR=$(realpath $C/$want)
 # Someone who tries things gets functions that didn't change from the last time. The checks make everything.
 [ -n "$TURN" ] || export FRDE_KEEP=${FRDE_KEEP-$HOME/.cache/frde-lang/kept}
 find ~/.cache/frde-lang/kept -maxdepth 1 -type f -mtime +14 -delete 2> /dev/null
+# With USED=file, it also looks for mistakes in what nothing uses, and writes next to that file what is used.
+[ -n "$USED" ] && set -- "$@" --all --used "$USED.$want.used"
 exec ./t.sh $a "$@"

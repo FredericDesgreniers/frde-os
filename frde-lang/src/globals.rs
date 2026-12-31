@@ -79,17 +79,30 @@ fn built(c: crate::tree::Checked, of: Whole) -> Arc<mir::Body> {
     }
     done(b)
 }
+pub static ALL_THAT_HAS_TO_BE_RIGHT_IS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+// WHY: what goes on with a body that isn't right would say more that is wrong, of what is.
+fn stop_if_this_is_the_first_to_see_a_mistake<R>(check: impl FnOnce() -> R) -> R {
+    let before = mistakes_of_this_thread();
+    let r = check();
+    if ALL_THAT_HAS_TO_BE_RIGHT_IS.load(std::sync::atomic::Ordering::Relaxed) && mistakes_of_this_thread() > before {
+        stop_if_failed();
+    }
+    r
+}
 pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
     FNS.get(&f).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = crate::check::check_fn(f, &nodes).map(|b| built(b, Whole::Fn(f)));
+        let b = stop_if_this_is_the_first_to_see_a_mistake(|| crate::check::check_fn(f, &nodes).map(|b| built(b, Whole::Fn(f))));
         FNS.put(f, b)
     })
+}
+pub fn was_checked(f: u32) -> bool {
+    FNS.get(&f).is_some()
 }
 pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = crate::check::check_const(c, &nodes).map(|b| built(b, Whole::ConstOrStatic(c)));
+        let b = stop_if_this_is_the_first_to_see_a_mistake(|| crate::check::check_const(c, &nodes).map(|b| built(b, Whole::ConstOrStatic(c))));
         CONSTS.put(c, b)
     })
 }

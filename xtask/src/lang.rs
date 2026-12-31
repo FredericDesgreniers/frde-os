@@ -3,6 +3,7 @@ use crate::{
     land::Res,
     passed::{each, hash, hash_with, Passed, Results, Turn},
     site,
+    unused::lists_next_to,
     vm::root,
 };
 use std::{
@@ -21,7 +22,7 @@ fn counts_only_if_something_names_it(file: &str) -> bool {
     }
 }
 
-fn files_that_nothing_made(folder: &Path) -> Res<Vec<String>> {
+pub fn files_that_nothing_made(folder: &Path) -> Res<Vec<String>> {
     let is_a_copy_without_git = folder != root();
     if is_a_copy_without_git {
         let all = every_file_in(folder).into_iter().map(|f| f.strip_prefix(folder).unwrap().to_string_lossy().to_string());
@@ -95,7 +96,11 @@ fn every_file_in(folder: &Path) -> Vec<PathBuf> {
 
 fn make_unless_nothing_changed(passed: &Passed, to: &Path, anyway: bool, from: &dyn Fn() -> Res<String>, make: &dyn Fn() -> Res<()>) -> Res<()> {
     let before = from()?;
-    let there = || to.is_file().then(|| hash_with(&[to], &before));
+    // WHY: a program can stay the same when what it doesn't use changes, but the list next to it says that too.
+    let there = || to.is_file().then(|| {
+        let all = [vec![to.to_path_buf()], lists_next_to(to)].concat();
+        hash_with(&all.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &before)
+    });
     let was = there().filter(|t| passed.has("made", t));
     if was.is_some() && !anyway {
         return Ok(());
@@ -139,7 +144,7 @@ pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool
     });
     let features = if checks_its_own_registers { "registers" } else { "" };
     compiler()?;
-    done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition_with_its_extensions).env("FEATURES", features).env("FRDE_KEEP", if quick { where_l_sh_keeps_unchanged_functions() } else { PathBuf::new() }))?;
+    done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition_with_its_extensions).env("FEATURES", features).env("FRDE_KEEP", if quick { where_l_sh_keeps_unchanged_functions() } else { PathBuf::new() }).envs((!quick).then_some(("USED", &to))))?;
     Ok(to)
 }
 
@@ -147,10 +152,16 @@ fn where_l_sh_keeps_unchanged_functions() -> PathBuf {
     PathBuf::from(std::env::var("HOME").expect("a home")).join(".cache/frde-lang/kept")
 }
 
+pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
+    let ours = ["target/kernel.efi", "target/page.wasm", "frde-lang/target/frde"].map(|p| root().join(p));
+    let rust_made_it = |p: &&Program| p.file.ends_with(".rs");
+    ours.into_iter().chain(tests.iter().filter(|p| !rust_made_it(p)).map(|p| p.path.clone().into())).collect()
+}
+
 pub fn page() -> Res<PathBuf> {
     let to = root().join("target/page.wasm");
     compiler()?;
-    done(script(&root(), "web.sh").arg(&to))?;
+    done(script(&root(), "web.sh").arg(&to).env("USED", &to))?;
     Ok(to)
 }
 
@@ -285,15 +296,17 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
         // WHY: the folder of this checkout would be in the program, which has to be the same in all of them.
         let words = said(script(copy, "l.sh").arg(layer).env("TEST", whole).env("V", "1"))?.replace(&format!("={}/", copy.display()), "=../");
         let path = to.join(format!("{layer}-{test}"));
+        let looks_for_mistakes_in_what_nothing_uses = (file == SAME).then_some("--all");
         let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
-        let from = || hash_of_all_that_decides_what_is_made(copy, if its.is_empty() { std::slice::from_ref(file) } else { its }, &format!("{words} {modules} {marks:?}"));
+        let from = || hash_of_all_that_decides_what_is_made(copy, if its.is_empty() { std::slice::from_ref(file) } else { its }, &format!("{words} {modules} {marks:?} {looks_for_mistakes_in_what_nothing_uses:?}"));
         make_unless_nothing_changed(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &path, every, &from, &|| {
             let made = path.with_extension("new");
             done(compiler()?
                 .current_dir(copy.join("frde-lang"))
                 .args(words.split_whitespace())
                 .arg("-o").arg(&made).arg("--with").arg(root().join("frde-lang/target/vault.elf"))
-                .args(marks)
+                .args(marks).args(looks_for_mistakes_in_what_nothing_uses)
+                .arg("--used").arg(to.join(format!("{layer}-{test}.used")))
                 .env("FRDE_STD", std_of(copy))
                 .env("CARGO_MANIFEST_DIR", copy.join(folder)))?;
             fs::rename(&made, &path).map_err(|e| e.to_string())

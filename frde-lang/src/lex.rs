@@ -240,9 +240,6 @@ pub fn lex(f: &'static File) -> Vec<Token> {
 fn one_character_for_each_byte(v: &[u8]) -> Sym {
     sym(&v.iter().map(|b| *b as char).collect::<String>())
 }
-pub fn bytes_of_byte_str(s: Sym) -> Vec<u8> {
-    s.str().chars().map(|c| c as u8).collect()
-}
 
 fn raw_string(b: &[u8], mut i: usize) -> Option<(usize, usize)> {
     if matches!(b[i], b'b' | b'c') {

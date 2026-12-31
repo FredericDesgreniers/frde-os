@@ -89,6 +89,7 @@ pub struct Param {
 pub struct Body {
     pub expr: L<Expr>,
     pub blocks: Ls<(L<Block>, IndexOfTheBlockAround)>,
+    pub macros_and_items_in_their_words: Ls<Sym>,
 }
 pub type IndexOfTheBlockAround = Option<usize>;
 #[derive(Clone, Copy, Debug)]

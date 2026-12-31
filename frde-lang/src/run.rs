@@ -106,6 +106,8 @@ pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     BUSY.with(|b| b.borrow_mut().pop());
     VALUES.put(i, v)
 }
+// WHY: something is wrong, but maybe not in what runs here, as others are checked at the same time.
+const ALREADY_SAID: &str = "";
 fn run(f: &lower::Packed, t: Ty, at: Span) -> Option<Value> {
     let l = layout(t);
     let mut m = Machine { steps: 0, objects: BTreeMap::new(), at, stack: 0, second: 0, end: 0, heard: f.heard.clone(), called: Map::default() };
@@ -114,6 +116,7 @@ fn run(f: &lower::Packed, t: Ty, at: Span) -> Option<Value> {
     let args: Vec<i64> = if l.shape == Shape_::Memory { vec![to as i64] } else { vec![] };
     let r = match m.call(&f.f(), &args, true) {
         Ok(r) => r,
+        Err(why) if why == ALREADY_SAID => return None,
         Err(why) => {
             error(m.at, why);
             return None;
@@ -348,7 +351,7 @@ impl Machine {
                         f
                     });
                     if failed() {
-                        return Err(format!("`{}` has a mistake", inst_name(i)));
+                        return Err(ALREADY_SAID.into());
                     }
                     let got = self.call(&to, &args, false)?;
                     self.second = got[1];

@@ -1,4 +1,4 @@
-use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered, Packed}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
+use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered, Packed}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, unused::has_to_be_right_even_if_nothing_uses_it, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
 use crate::mir::FnTrait;
 use std::{path::Path, sync::OnceLock};
 
@@ -126,7 +126,7 @@ impl Front {
     }
     pub fn needs(&self, w: Whole) -> bool {
         let late = match w { Whole::Fn(f) => f >= early()[KindOfNumber::Fn as usize], Whole::ConstOrStatic(c) => c >= early()[KindOfNumber::Const as usize] };
-        self.old.as_ref().is_none_or(|o| late || o.to_check_in_any_case.contains(&w) || o.changed_or_in_another_line.contains(&w))
+        self.old.as_ref().is_none_or(|o| late || o.to_check_in_any_case.contains(&w) || o.changed_or_in_another_line.contains(&w) && has_to_be_right_even_if_nothing_uses_it(w))
     }
     // WHY: the kept numbers of what bodies declared are only right once all that is in `to_check_in_any_case` was checked. If this can't be
     // read, nothing was kept.
