@@ -117,6 +117,8 @@ pub struct Checked<'t> {
     pub ret: Ty,
     pub body: E<'t>,
     pub closures: Vec<ClosureBody<'t>>,
+    // WHY: what a closure holds can still say what these are, and is only known once its body is built.
+    pub still_unknown: Vec<(Ty, Span)>,
     pub cx: Infer,
     pub generics: Tys,
     pub module: u32,

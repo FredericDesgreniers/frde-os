@@ -10,6 +10,7 @@ function runInAMachineOfItsOwn(turn) {
     write: (to, at, n) => { name ? said.push(text(at, n).slice()) : writeSync(to, text(at, n)); return n },
     stop: (code) => { throw new Stop(code) },
     now: () => performance.now(),
+    fill_with_random: (at, n) => void crypto.getRandomValues(text(at, n)),
     turn: () => turn,
     test: (at, n, f) => { name = Buffer.from(text(at, n)).toString(); fails = !!f; if (!name.includes(partOfTheNamesOfTests)) throw new Stop(-2) },
   };

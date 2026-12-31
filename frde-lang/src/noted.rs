@@ -13,8 +13,8 @@ thread_local! {
     static NOW: RefCell<Now> = const { RefCell::new(Now { whole: None, closures: 0, lates: 0 }) };
 }
 // WHY: checking a body can need another one in the middle of it, so what was noted for the first is put aside.
-pub fn while_checking<R>(whole: Option<Whole>, f: impl FnOnce() -> R) -> R {
-    let was = NOW.replace(Now { whole, closures: 0, lates: 0 });
+pub fn while_checking<R>(whole: Whole, f: impl FnOnce() -> R) -> R {
+    let was = NOW.replace(Now { whole: Some(whole), closures: 0, lates: 0 });
     let open = OPEN.take();
     let r = f();
     OPEN.set(open);
