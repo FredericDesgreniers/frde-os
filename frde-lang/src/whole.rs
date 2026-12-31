@@ -336,7 +336,12 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     roots.iter().for_each(|g| times_called[*g as usize] += 2);
     let done_before_it: Vec<std::sync::OnceLock<Vec<Gid>>> = (0..most).map(|_| std::sync::OnceLock::new()).collect();
     let start = order.iter().copied().filter(|g| calls_not_done_yet[*g as usize].load(Relaxed) == 0).collect();
-    spread(start, |g, more| {
+    let mut steps_until_all_who_wait_are_done = vec![0u64; most];
+    for g in order.iter().rev() {
+        let longest = callers[*g as usize].iter().map(|h| steps_until_all_who_wait_are_done[*h as usize]).max();
+        steps_until_all_who_wait_are_done[*g as usize] = longest.unwrap_or(0) + raw(*g).steps as u64;
+    }
+    spread_highest_first(start, |g| steps_until_all_who_wait_are_done[*g as usize], |g, more| {
         if let Ok(n) = std::env::var("FRDE_STEPS") {
             opt::SHOW_EVERY_STEP.set(name(g).strip_prefix(&n).is_some_and(|r| r.is_empty() || r.starts_with('<')));
         }
