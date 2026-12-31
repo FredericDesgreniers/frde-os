@@ -146,6 +146,7 @@ mod tests {
     #[test]
     fn a_tile_is_asked_for_once_and_again_after_it_failed() {
         let mut a = Atlas::default();
+        a.have_the_world();
         let want = [id(3, 1, 1), id(3, 2, 1), id(3, 99, 1)];
         let next = |a: &mut Atlas| a.next(want.into_iter());
         assert_eq!([next(&mut a), next(&mut a), next(&mut a)], [Some(want[0]), Some(want[1]), None]);
@@ -175,6 +176,7 @@ mod tests {
     #[test]
     fn each_wait_for_a_tile_that_failed_is_longer_but_never_too_long() {
         let mut a = Atlas::default();
+        a.have_the_world();
         let tile = id(3, 1, 1);
         let waits = [1000, 2000, 4000, 8000, 16_000, LONGEST_WAIT_MS, LONGEST_WAIT_MS];
         assert_eq!(a.next([tile].into_iter()), Some(tile));
@@ -190,6 +192,7 @@ mod tests {
     #[test]
     fn only_so_much_is_kept_and_the_world_always() {
         let mut a = Atlas::default();
+        a.have_the_world();
         for i in 0..100 {
             let weight = MOST_BYTES_KEPT / 10;
             a.keep_if_there_is_room(id(9, i, 0), Tile::default());

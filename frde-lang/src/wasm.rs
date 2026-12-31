@@ -201,6 +201,9 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
             error(Span(0), format!("`{s}` can only be called"));
         }
     }
+    if failed() {
+        return Made { first: vec![], rest: None };
+    }
     let waits_for_the_rest = is_split.then(|| first.import("rest", "wait", &(vec![], vec![])));
     let after_the_imports = first.imports.len() as u64;
     let number_in_the_first: Map<Gid, u64> = first_fns.iter().enumerate().map(|(i, g)| (*g, after_the_imports + i as u64)).collect();
