@@ -190,7 +190,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     // WHY: the old one of each is dropped as soon as the new one is made, so that there are never two of all of them in memory.
     let new: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| {
         let facts = opt::Told::new(&f, &opt::WholeSeenFrom { whole: &known, me: g, always: &said::always });
-        (g, Arc::new(kept.or(|k| k.again(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
+        (g, Arc::new(kept.or(|k| k.key_with_facts_of_the_program(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
     });
     // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
     let ids: Vec<Gid> = new.iter().map(|x| x.0).collect();
@@ -359,12 +359,12 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         }
         let knew = |h: Gid, k: Gid| done_before_it[first(h) as usize].get().filter(|l| l.contains(&first(k))).and_then(|_| optimised(first(k)));
         let w = World { near: heard_of_others(&f, &once, &ready, &knew), facts: None };
-        let (f, sum) = kept.one(f, |k, f| k.first(f, &w.near), |f| {
+        let (f, sum) = kept.one(f, |k, f| k.key_as_it_was_written(f, &w.near), |f| {
             let mut f = opt::optimise(f, &w);
             f.give_back_spare_room();
             f
         });
-        kept.is(g, sum);
+        kept.say_how_it_became(g, sum);
         let mut here = vec![];
         all_calls(&f, &mut |h| if w.near.get(&h).is_some_and(|n| n.effect_if_made.is_some()) { here.push(first(h)) });
         let _ = done_before_it[g as usize].set(here);

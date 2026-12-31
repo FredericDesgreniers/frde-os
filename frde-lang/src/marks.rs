@@ -1,42 +1,35 @@
-//! For programs that run tests: which functions each test enters, and what each function does, as a number. Whoever
-//! knows both can say whether a test still does exactly what it did. `xtask/src/marks.rs` does, and `rt.frde` keeps the marks.
-//!
-//! What a function leads to is in its number: all data, however far away, and other functions by a name that only one
-//! thing in a program has. So where all functions that a test enters have the same numbers, it does the same.
-use crate::{asm::*, defs::*, emit::Code, globals::{get, Global}, ir::Gid, layout::layout, link::Piece, mono::Inst, util::*, whole};
+use crate::{asm::*, defs::*, emit::Code, globals::{get, Global}, ir::Gid, layout::layout, link::MadeByOthers, mono::Inst, util::*, whole};
 use std::sync::OnceLock;
 
 pub use frde_code::MARKS as ON;
-/// Where the marks are: one byte for each function, in pages that nothing else is in.
-pub const HERE: u64 = 0x1000_0000;
-/// The list of all tests, which is another one with every new test. Each has only to do with itself.
+// WHY: one byte for each function, in pages that nothing else is in.
+pub const MARKS_ARE_AT: u64 = 0x1000_0000;
+// WHY: it's another one with every new test, and each test has only to do with itself, so it's in no number.
 pub static TESTS: OnceLock<Gid> = OnceLock::new();
-/// Whether this tells the line that it's given last. That's in no number, because where a test passed, nobody was told.
-pub fn panics(g: Gid) -> bool {
+// WHY: the line that this is given last is in no number, because where a test passed, nobody was told.
+pub fn tells_the_line_that_it_is_given_last(g: Gid) -> bool {
     matches!(get(g), Global::Code(Inst::Fn(f, _)) if matches!(func(f).name.sym.str(), "panic_at" | "assert_failed") && module(module(func(f).module).root).name.str() == "std")
 }
 
-/// The FNV hash of 128 bits.
-struct Sum(u128);
-impl Sum {
-    /// How long it is comes first, so that nothing can move from one to the next.
-    fn add(&mut self, b: &[u8]) -> &mut Sum {
+struct Fnv128(u128);
+impl Fnv128 {
+    // WHY: how long it is comes first, so that nothing can move from one to the next.
+    fn add(&mut self, b: &[u8]) -> &mut Fnv128 {
         for b in (b.len() as u64).to_le_bytes().iter().chain(b) {
             self.0 = (self.0 ^ *b as u128).wrapping_mul(0x0000000001000000000000000000013b);
         }
         self
     }
-    fn n(&mut self, n: i64) -> &mut Sum {
+    fn n(&mut self, n: i64) -> &mut Fnv128 {
         self.add(&n.to_le_bytes())
     }
 }
-fn sum() -> Sum {
-    Sum(0x6c62272e07bb014262b821756295c58d)
+fn sum() -> Fnv128 {
+    Fnv128(0x6c62272e07bb014262b821756295c58d)
 }
 
-/// Names that no two things here share, and that stay the same when something else changes.
-fn names(order: &[Gid]) -> Map<Gid, String> {
-    // Closures are numbered as they're found, so each is named after the function around it.
+fn different_names_that_stay_when_others_change(order: &[Gid]) -> Map<Gid, String> {
+    // WHY: closures are numbered as they're found, so each is named after the function around it.
     let mut fns: Vec<_> = (0..funcs()).map(|f| (func(f).name.span, f)).collect();
     fns.sort_unstable();
     let mut closures: Vec<_> = (0..crate::infer::CLOSURES.len()).map(|c| (crate::infer::CLOSURES.get(c).at, c)).collect();
@@ -48,7 +41,7 @@ fn names(order: &[Gid]) -> Map<Gid, String> {
         *n += 1;
         (c, format!("{{{n} in {}}}", around.checked_sub(1).map_or(String::new(), |i| path_without_the_crate(func(fns[i].1).module, func(fns[i].1).name.sym))))
     }).collect();
-    // One that has to panic from now on passes when it didn't before.
+    // WHY: one that has to panic from now on passes when it didn't before.
     let panics: Set<u32> = whole::tests().into_iter().filter(|t| t.1).map(|t| t.0).collect();
     let mut used: Map<String, u32> = Map::default();
     order.iter().filter(|g| !matches!(get(**g), Global::Data(_))).map(|g| {
@@ -70,18 +63,17 @@ fn names(order: &[Gid]) -> Map<Gid, String> {
 
 struct Look {
     names: Map<Gid, String>,
-    /// All of what others made. Nobody knows what is entered in there.
+    // WHY: nobody knows what is entered in what others made, so all of it counts.
     with: u128,
-    /// What everything is by itself, without what it leads to.
-    own: Map<Gid, u128>,
+    without_what_it_leads_to: Map<Gid, u128>,
 }
 impl Look {
     fn own(&mut self, g: Gid) -> u128 {
-        if let Some(n) = self.own.get(&g) {
+        if let Some(n) = self.without_what_it_leads_to.get(&g) {
             return *n;
         }
         let mut h = sum();
-        // Functions only by their names, because each has a mark of its own.
+        // WHY: functions are here only by their names, because each has a mark of its own.
         self.names.get(&g).inspect(|n| drop(h.add(n.as_bytes())));
         match get(g) {
             Global::Data(_) if TESTS.get() == Some(&g) => {}
@@ -94,13 +86,12 @@ impl Look {
             Global::Foreign(_) => drop(h.add(&self.with.to_le_bytes())),
             Global::Code(_) => {}
         }
-        self.own.insert(g, h.0);
+        self.without_what_it_leads_to.insert(g, h.0);
         h.0
     }
-    /// The number of this code.
-    fn of(&mut self, h: &mut Sum, bytes: &[u8], needs: &[(u32, Need)], sites: &[(u8, Span)]) -> u128 {
+    fn number_of_the_code(&mut self, h: &mut Fnv128, bytes: &[u8], needs: &[(u32, Need)], sites: &[(u8, Span)]) -> u128 {
         let mut bytes = bytes.to_vec();
-        // All that it leads to, in the order in which it's found, and where in there that is.
+        // WHY: it's in the order in which it's found, with where in there that is.
         let mut found: Vec<Gid> = vec![];
         let mut places: Map<Gid, i64> = Map::default();
         let mut place = |g: Gid, found: &mut Vec<Gid>| *places.entry(g).or_insert_with(|| {
@@ -110,7 +101,7 @@ impl Look {
         for (at, n) in needs {
             h.n(*at as i64);
             match n {
-                // The list of checks, in the few steps that no function is.
+                // WHY: this is the list of checks, in the few steps that no function is.
                 Need::Near(u32::MAX, off, _) => h.n(*off as i64),
                 Need::Near(g, off, after) => h.n(place(*g, &mut found)).n(*off as i64).n(after.to_byte() as i64),
                 Need::Site(n) => h.n(sites[*n as usize].0 as i64),
@@ -140,17 +131,18 @@ impl Look {
     }
 }
 
-/// What stands behind the program, where nothing reads it when it runs. One line for each function, in the order of
-/// their marks: its number and its name. Before them what runs before any of them, and how all of this is put together.
-pub fn list(order: &[Gid], codes: &Map<Gid, Code>, with: &[Piece], start: &Asm) -> Vec<u8> {
+// WHY: it stands behind the program, where nothing reads it when it runs. One line for each function, in the order of their marks: its
+// number and its name. Before them what runs before any of them, and how all of this is put together. `xtask/src/marks.rs` reads it: where
+// all functions that a test enters have the same numbers, the test does the same.
+pub fn list(order: &[Gid], codes: &Map<Gid, Code>, with: &[MadeByOthers], start: &Asm) -> Vec<u8> {
     let mut all = sum();
     with.iter().for_each(|p| drop(all.add(&p.file)));
-    let mut look = Look { names: names(order), with: all.0, own: Map::default() };
+    let mut look = Look { names: different_names_that_stay_when_others_change(order), with: all.0, without_what_it_leads_to: Map::default() };
     let mut h = sum();
     h.add(include_bytes!("link.rs")).add(include_bytes!("marks.rs"));
-    let mut out = format!("{:032x} the start\n", look.of(&mut h, &start.code, &start.needs, &[]));
+    let mut out = format!("{:032x} the start\n", look.number_of_the_code(&mut h, &start.code, &start.needs, &[]));
     for (g, c) in order.iter().filter_map(|g| Some((g, codes.get(g)?))) {
-        out += &format!("{:032x} {}\n", look.of(&mut sum(), &c.bytes, &c.needs, &c.sites), look.names[g]);
+        out += &format!("{:032x} {}\n", look.number_of_the_code(&mut sum(), &c.bytes, &c.needs, &c.sites), look.names[g]);
     }
     let size = out.len() as u64;
     [out.as_bytes(), &size.to_le_bytes(), b"frde marks"].concat()

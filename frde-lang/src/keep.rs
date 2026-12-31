@@ -1,16 +1,3 @@
-//! What was made of functions the last time that this program was compiled, and the instructions for them, so that only those
-//! are made again for which something changed.
-//!
-//! Every function that is kept has a key: a sum of all that whoever made it could hear. That is its own steps, and what
-//! `whole::around` or `opt::Told` answered it, which is all that they were able to ask. So the key is the same exactly if it
-//! would come out the same, and there is nothing that says which functions depend on what, and that could be wrong.
-//!
-//! Numbers of functions, data and places are other ones each time, so in a key and in what is kept they have names. A name
-//! only has to be the only one like it in one program: what makes a function knows none of them, and has the same names
-//! before and after. The only one that it can look behind is that of data, which is a sum of all that is in it. That a name mostly stays what it is, also when lines or functions around it change, is what makes
-//! this fast, and not what makes it right.
-//!
-//! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
 use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
@@ -27,11 +14,16 @@ fn text(s: &str) -> u64 {
     sum(s.as_bytes()) as u64
 }
 
-/// What everything in the program is called, and back.
+// WHY: every function that is kept has a key: a sum of all that whoever made it could hear. That is its own steps, and what
+// `whole::heard_of_others` or `opt::Told` answered it, which is all that they were able to ask. So the key is the same exactly if it
+// would come out the same, and there is nothing that says which functions depend on what, and that could be wrong.
+// WHY: numbers of functions, data and places are other ones each time, so in a key and in what is kept they have names. A name only has
+// to be the only one like it in one program: what makes a function knows none of them, and has the same names before and after. The
+// only one that it can look behind is that of data, which is a sum of all that is in it. That a name mostly stays what it is, also when
+// lines or functions around it change, is what makes this fast, and not what makes it right.
 struct Names {
     things: Vec<u64>,
     saids: Vec<u64>,
-    /// Where something begins that has a name, in order. Places are so far after one of these.
     places: Vec<(u32, u64)>,
     adts: Vec<u64>,
     traits: Vec<u64>,
@@ -43,9 +35,8 @@ struct Names {
     said: Map<u64, SaidOfNumber>,
     place: Map<u64, u32>,
 }
-/// If two have the same one, the second gets another one. In one body, what comes later has the higher number, so that
-/// this is the same each time.
-fn differ(l: &mut [u64]) {
+// WHY: in one body, what comes later has the higher number, so the second gets the same other name each time.
+fn give_the_second_of_two_another_name(l: &mut [u64]) {
     let mut seen: Map<u64, u64> = Map::with_capacity_and_hasher(l.len(), Default::default());
     for n in l {
         while let Some(more) = seen.get_mut(n) {
@@ -69,8 +60,8 @@ impl Names {
         let item = |k: u64, of: u64, name: crate::ast::Name| name_of(&[k, file(name.span), of, text(name.sym.str())]);
         n.adts = all(adts(), |a| item(1, 0, adt(a).name));
         n.traits = all(traits(), |t| item(2, 0, trait_(t).name));
-        differ(&mut n.adts);
-        differ(&mut n.traits);
+        give_the_second_of_two_another_name(&mut n.adts);
+        give_the_second_of_two_another_name(&mut n.traits);
         let heads: Vec<u64> = all(impls(), |i| {
             let (t, of) = impl_head(i);
             name_of(&[3, file(impl_(i).span), n.ty(*t), of.map_or(0, |(t, l)| name_of(&[n.traits[t as usize], n.tys(l)]))])
@@ -82,7 +73,7 @@ impl Names {
         };
         let mut fns = all(funcs(), |f| item(4, owner(func(f).owner), func(f).name));
         let mut consts = all(konsts(), |c| item(5, owner(konst(c).owner), konst(c).name));
-        // Which number something in a body got is luck. Whose it is isn't, and that is there already, as it was declared before.
+        // WHY: which number something in a body got is luck. Whose it is isn't, and that is there already, as it was declared before.
         let [early_fns, early_consts, early_adts, early_traits] = early().map(|n| n as usize);
         for l in noted::declared_in_bodies() {
             let Some((by, nth)) = l.by else { continue };
@@ -91,8 +82,8 @@ impl Names {
                 (l.from[k]..l.to[k]).for_each(|i| all[i as usize] = name_of(&[61, k as u64, by, nth as u64, (i - l.from[k]) as u64]));
             }
         }
-        differ(&mut fns);
-        differ(&mut consts);
+        give_the_second_of_two_another_name(&mut fns);
+        give_the_second_of_two_another_name(&mut consts);
         (n.fns, n.consts) = (fns, consts);
         let mut places = files;
         places.push((0, 0));
@@ -104,7 +95,7 @@ impl Names {
         places.sort_unstable();
         places.dedup_by_key(|p| p.0);
         let mut names: Vec<u64> = places.iter().map(|p| p.1).collect();
-        differ(&mut names);
+        give_the_second_of_two_another_name(&mut names);
         places.iter_mut().zip(names).for_each(|(p, n)| p.1 = n);
         n.places = places;
         let mut closures = all(CLOSURES.len(), |c| {
@@ -115,9 +106,9 @@ impl Names {
                 None => name_of(&[60, n.at(c.at)]),
             }
         });
-        differ(&mut closures);
+        give_the_second_of_two_another_name(&mut closures);
         n.closures = closures;
-        // What is in data is what it's called, with what the addresses in it are of.
+        // WHY: data is called by what is in it, with what the addresses in it are of.
         let mut things = all(globals(), |g| match get(g) {
             Global::Code(i) => n.inst(i),
             Global::Foreign(s) => name_of(&[7, text(s.str())]),
@@ -138,13 +129,13 @@ impl Names {
         }
         let mut done = vec![false; things.len()];
         (0..things.len() as Gid).for_each(|g| drop(linked(g, &mut things, &mut done)));
-        differ(&mut things);
+        give_the_second_of_two_another_name(&mut things);
         n.things = things;
         let mut saids = all(said::said(), |o| match said::stands_for(SaidOfNumber::new(o + 1)) {
             Ok((lo, hi)) => name_of(&[10, lo as u64, hi as u64]),
             Err((t, v, i)) => name_of(&[11, n.ty(t), v as u64, i as u64]),
         });
-        differ(&mut saids);
+        give_the_second_of_two_another_name(&mut saids);
         n.saids = saids;
         n.thing = n.things.iter().zip(0..).map(|(n, g)| (*n, g)).collect();
         n.said = n.saids.iter().zip(1..).map(|(n, o)| (*n, SaidOfNumber::new(o))).collect();
@@ -231,20 +222,18 @@ impl ir::NumbersOfNow for Names {
     }
 }
 
-/// The file starts with who wrote it, a sum of all of its list, how long that is, and how often it was written. Then
-/// comes the list, in the order of the keys, and then what is in it.
-const HEAD: usize = 16 + 16 + 4 + 4;
-const LINE: usize = 16 + 16 + 8 + 4 + 4;
-/// One that nobody needed for so many times is forgotten.
-const TIMES: u32 = 8;
+// WHY: the first 16 bytes say who wrote it, the next 16 are a sum of all of its list, then come how long that is and how often it was
+// written. The list follows, in the order of the keys, and then what is in it.
+const BYTES_BEFORE_THE_LIST: usize = 16 + 16 + 4 + 4;
+const BYTES_OF_A_LINE: usize = 16 + 16 + 8 + 4 + 4;
+const TIMES_NOT_NEEDED_UNTIL_FORGOTTEN: u32 = 8;
 #[derive(Clone, Copy)]
 struct Line {
     key: u128,
     sum: u128,
     at: u64,
     len: u32,
-    /// When it was last needed.
-    when: u32,
+    last_needed: u32,
 }
 fn number<const N: usize>(b: &[u8], at: usize) -> [u8; N] {
     b[at..at + N].try_into().unwrap()
@@ -256,23 +245,22 @@ struct Pack {
     times: u32,
 }
 impl Pack {
-    /// Nothing if someone else wrote it, or if it isn't as it was written.
-    fn read(bytes: Vec<u8>, who: u128) -> Option<Pack> {
-        if bytes.len() < HEAD || u128::from_le_bytes(number(&bytes, 0)) != who {
+    fn read_if_as_written_by(who: u128, bytes: Vec<u8>) -> Option<Pack> {
+        if bytes.len() < BYTES_BEFORE_THE_LIST || u128::from_le_bytes(number(&bytes, 0)) != who {
             return None;
         }
         let (lines, times) = (u32::from_le_bytes(number(&bytes, 32)) as usize, u32::from_le_bytes(number(&bytes, 36)));
-        let list = bytes.get(32..HEAD + lines * LINE)?;
+        let list = bytes.get(32..BYTES_BEFORE_THE_LIST + lines * BYTES_OF_A_LINE)?;
         (u128::from_le_bytes(number(&bytes, 16)) == sum(list)).then_some(Pack { bytes, lines, times })
     }
     fn line(&self, i: usize) -> Line {
-        let (b, at) = (&self.bytes, HEAD + i * LINE);
+        let (b, at) = (&self.bytes, BYTES_BEFORE_THE_LIST + i * BYTES_OF_A_LINE);
         Line {
             key: u128::from_le_bytes(number(b, at)),
             sum: u128::from_le_bytes(number(b, at + 16)),
             at: u64::from_le_bytes(number(b, at + 32)),
             len: u32::from_le_bytes(number(b, at + 40)),
-            when: u32::from_le_bytes(number(b, at + 44)),
+            last_needed: u32::from_le_bytes(number(b, at + 44)),
         }
     }
     fn of(&self, l: &Line) -> Option<&[u8]> {
@@ -292,9 +280,9 @@ impl Pack {
         None
     }
 }
-/// What is there from the last time, as it is in the files. Nobody looked at it yet.
+// WHY: nobody looked at these yet, so they can be damaged.
 pub struct Files {
-    /// Another compiler could make something else of the same.
+    // WHY: another compiler could make something else of the same.
     pub who: u128,
     pub front: File,
     fast: File,
@@ -304,21 +292,20 @@ pub struct File {
     pub bytes: Vec<u8>,
 }
 impl Files {
-    /// `what` tells this program from others, and is all that matters besides its source and the compiler.
-    pub fn read(folder: std::path::PathBuf, what: &str) -> Option<Files> {
-        let who = sum(&[&sum(&std::fs::read("/proc/self/exe").ok()?).to_le_bytes(), what.as_bytes()].concat());
+    pub fn read(folder: std::path::PathBuf, all_that_matters_besides_source_and_compiler: &str) -> Option<Files> {
+        let who = sum(&[&sum(&std::fs::read("/proc/self/exe").ok()?).to_le_bytes(), all_that_matters_besides_source_and_compiler.as_bytes()].concat());
         std::fs::create_dir_all(&folder).ok()?;
         let file = |name: String| {
             let path = folder.join(name);
             File { bytes: std::fs::read(&path).unwrap_or_default(), path }
         };
-        // The first half is of one copy of the sources. What was made fast can be the same in others.
-        let here = text(&format!("{what} {}", crate::std_root().display()));
-        Some(Files { who, front: file(format!("{here:016x}.front")), fast: file(format!("{:016x}", text(what))) })
+        // WHY: the first half is of one copy of the sources. What was made fast can be the same in others.
+        let here = text(&format!("{all_that_matters_besides_source_and_compiler} {}", crate::std_root().display()));
+        Some(Files { who, front: file(format!("{here:016x}.front")), fast: file(format!("{:016x}", text(all_that_matters_besides_source_and_compiler))) })
     }
 }
 impl File {
-    /// Others can be at it too. Each writes its own, and the last one stays. If that doesn't work, there is nothing next time.
+    // WHY: others can be at it too. Each writes its own, and the last one stays. If that doesn't work, there is nothing next time.
     pub fn write(&self, bytes: Vec<u8>) {
         let mine = self.path.with_extension(std::process::id().to_string());
         if std::fs::write(&mine, bytes).and_then(|_| std::fs::rename(&mine, &self.path)).is_err() {
@@ -326,7 +313,6 @@ impl File {
         }
     }
 }
-/// All that is needed to make something again only if it has to be. Without it, everything is made.
 pub struct Keeper {
     names: Names,
     file: File,
@@ -334,14 +320,13 @@ pub struct Keeper {
     old: Pack,
     needed: Vec<AtomicBool>,
     new: Mutex<Vec<(u128, u128, Vec<u8>)>>,
-    /// The sum of each function as it became, if everything in it has a name.
-    sums: Vec<OnceLock<u128>>,
+    sum_of_each_as_it_became: Vec<OnceLock<u128>>,
 }
 pub struct Kept(Option<Keeper>);
 impl Kept {
     pub fn new(files: Option<Files>) -> Kept {
         Kept(files.map(|Files { who, mut fast, .. }| {
-            let old = Pack::read(std::mem::take(&mut fast.bytes), who).unwrap_or_default();
+            let old = Pack::read_if_as_written_by(who, std::mem::take(&mut fast.bytes)).unwrap_or_default();
             Keeper {
                 names: Names::new(),
                 file: fast,
@@ -349,15 +334,13 @@ impl Kept {
                 needed: (0..old.lines).map(|_| AtomicBool::new(false)).collect(),
                 old,
                 new: Mutex::default(),
-                sums: (0..globals()).map(|_| OnceLock::new()).collect(),
+                sum_of_each_as_it_became: (0..globals()).map(|_| OnceLock::new()).collect(),
             }
         }))
     }
-    /// What has this key, or else what `make` makes, and the sum of it.
     pub fn or<F: std::ops::Fn(&Keeper) -> Option<u128>>(&self, key: F, make: impl FnOnce() -> Func) -> (Func, Option<u128>) {
         self.one((), |k, _| key(k), |_| make())
     }
-    /// The same if both are about `it`, which `make` changes.
     pub fn one<X>(&self, it: X, key: impl FnOnce(&Keeper, &X) -> Option<u128>, make: impl FnOnce(X) -> Func) -> (Func, Option<u128>) {
         let Some(k) = &self.0 else { return (make(it), None) };
         let Some(key) = key(k, &it) else { return (make(it), None) };
@@ -370,8 +353,7 @@ impl Kept {
         k.new.lock().unwrap().push((key, n, b));
         (f, Some(n))
     }
-    /// The instructions for this one, or else those that `make` makes. All that goes into them is what it's made of, except in
-    /// one for interrupts, which leads to itself.
+    // WHY: all that goes into the instructions is what it's made of, except in one for interrupts, which leads to itself.
     pub fn code(&self, f: &Func, make: impl FnOnce() -> Code) -> Code {
         let Some(k) = self.0.as_ref().filter(|_| f.abi != Abi::Interrupt) else { return make() };
         let Some(mut key) = ir::write(f, &k.names) else { return make() };
@@ -386,18 +368,15 @@ impl Kept {
         }
         c
     }
-    /// How much was made, and how much came from before.
-    pub fn told(&self) -> String {
+    pub fn how_many_kept_and_new(&self) -> String {
         let Some(k) = &self.0 else { return "nothing".into() };
         format!("{} kept, {} new", k.needed.iter().filter(|n| n.load(Relaxed)).count(), k.new.lock().unwrap().len())
     }
-    /// This is how that one became.
-    pub fn is(&self, g: Gid, sum: Option<u128>) {
+    pub fn say_how_it_became(&self, g: Gid, sum: Option<u128>) {
         if let (Some(k), Some(sum)) = (&self.0, sum) {
-            let _ = k.sums[g as usize].set(sum);
+            let _ = k.sum_of_each_as_it_became[g as usize].set(sum);
         }
     }
-    /// Writes it down for the next time.
     pub fn save(&self) {
         let Some(k) = &self.0 else { return };
         let mut new = std::mem::take(&mut *k.new.lock().unwrap());
@@ -407,28 +386,28 @@ impl Kept {
         new.sort_unstable_by_key(|n| n.0);
         new.dedup_by_key(|n| n.0);
         let now = k.old.times + 1;
-        let mut all: Vec<(Line, &[u8])> = new.iter().map(|(key, sum, b)| (Line { key: *key, sum: *sum, at: 0, len: b.len() as u32, when: now }, &b[..])).collect();
+        let mut all: Vec<(Line, &[u8])> = new.iter().map(|(key, sum, b)| (Line { key: *key, sum: *sum, at: 0, len: b.len() as u32, last_needed: now }, &b[..])).collect();
         let mut rest = vec![];
         for i in 0..k.old.lines {
             let l = k.old.line(i);
             let Some(b) = k.old.of(&l) else { continue };
             if k.needed[i].load(Relaxed) {
-                all.push((Line { when: now, ..l }, b));
-            } else if now - l.when < TIMES {
+                all.push((Line { last_needed: now, ..l }, b));
+            } else if now - l.last_needed < TIMES_NOT_NEEDED_UNTIL_FORGOTTEN {
                 rest.push((l, b));
             }
         }
-        // Those that nobody needed this time never take more room than the others.
-        rest.sort_by_key(|(l, _)| std::cmp::Reverse(l.when));
+        // WHY: those that nobody needed this time never take more room than the others.
+        rest.sort_by_key(|(l, _)| std::cmp::Reverse(l.last_needed));
         let mut room: usize = all.iter().map(|x| x.1.len()).sum();
         all.extend(rest.into_iter().take_while(|(_, b)| {
             room = room.saturating_sub(b.len());
             room > 0
         }));
         all.sort_unstable_by_key(|x| x.0.key);
-        // One that was damaged is made again, and is there twice now.
+        // WHY: one that was damaged is made again, and is there twice now.
         all.dedup_by_key(|x| x.0.key);
-        let mut at = HEAD + all.len() * LINE;
+        let mut at = BYTES_BEFORE_THE_LIST + all.len() * BYTES_OF_A_LINE;
         let mut out = Vec::with_capacity(at + all.iter().map(|x| x.1.len()).sum::<usize>());
         out.extend(k.who.to_le_bytes());
         out.extend([0; 16]);
@@ -439,7 +418,7 @@ impl Kept {
             out.extend(l.sum.to_le_bytes());
             out.extend((at as u64).to_le_bytes());
             out.extend(l.len.to_le_bytes());
-            out.extend(l.when.to_le_bytes());
+            out.extend(l.last_needed.to_le_bytes());
             at += b.len();
         }
         let list = sum(&out[32..]);
@@ -449,7 +428,6 @@ impl Kept {
     }
 }
 impl Keeper {
-    /// What has this key, if `read` can make something of it, and the sum of it.
     fn old<R>(&self, key: u128, read: impl FnOnce(In) -> Option<R>) -> Option<(R, u128)> {
         let (i, l) = self.old.find(key)?;
         let r = read(In(self.old.of(&l).filter(|b| sum(b) == l.sum)?))?;
@@ -473,7 +451,7 @@ impl Keeper {
             out.n(*at as u64);
             match n {
                 Need::Near(g, off, after) => {
-                    // Numbers and tables that only the instructions need are made with them, after all others got a name.
+                    // WHY: numbers and tables that only the instructions need are made with them, after all others got a name.
                     match (ir::LastingNames::thing(&self.names, *g), get(*g)) {
                         (Some(n), _) => {
                             out.byte(0);
@@ -554,10 +532,9 @@ impl Keeper {
         }
         from.0.is_empty().then(|| Code { bytes, needs, sites, stack })
     }
-    /// For a function as it was written, with what it hears of others.
-    pub fn first(&self, f: &Func, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
+    pub fn key_as_it_was_written(&self, f: &Func, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
         let mut out = Out(ir::write(f, &self.names)?);
-        // Whoever makes it asks by the name, so the order doesn't matter.
+        // WHY: whoever makes it asks by the name, so the order doesn't matter.
         let mut all = near.iter().map(|(g, n)| Some((ir::LastingNames::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
         all.sort_unstable_by_key(|x| x.0);
         for (name, g, n) in all {
@@ -572,7 +549,7 @@ impl Keeper {
             out.byte(kind | (*called_only_once as u8) << 2 | (effect_if_made.is_some() as u8) << 3 | (code_if_it_matters.is_some() as u8) << 4);
             effect_if_made.iter().for_each(|d| out.does(d));
             if code_if_it_matters.is_some() {
-                out.0.extend(self.sums[g as usize].get()?.to_le_bytes());
+                out.0.extend(self.sum_of_each_as_it_became[g as usize].get()?.to_le_bytes());
             }
             if let Some(f) = door {
                 out.0.extend(sum(&ir::write(f, &self.names)?).to_le_bytes());
@@ -581,9 +558,8 @@ impl Keeper {
         out.byte(1);
         Some(sum(&out.0))
     }
-    /// For one that was made already, with what is known of the numbers in the program.
-    pub fn again(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
-        let mut out = Out(self.sums[g as usize].get()?.to_le_bytes().to_vec());
+    pub fn key_with_facts_of_the_program(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
+        let mut out = Out(self.sum_of_each_as_it_became[g as usize].get()?.to_le_bytes().to_vec());
         for s in told {
             match s {
                 None => out.byte(0),
