@@ -1600,8 +1600,8 @@ test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
 [[rule]]
 rule = "Enter for a button that is gone doesn't send what is still being written"
 file = "crates/shell/src/lib.frde"
-code = "if matches!(self.keys, Keys::Gone { .. })"
-without = "if (matches!(self.keys, Keys::Gone { .. }) && { self.keys = Keys::Prompt; false })"
+code = "matches!(self.keys, Keys::Gone { .. })"
+without = "(matches!(self.keys, Keys::Gone { .. }) && { self.keys = Keys::Prompt; false })"
 test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
 
 [[rule]]
@@ -1614,8 +1614,8 @@ test = "crates/sim/tests/screen.frde the_screen_can_be_heard"
 [[rule]]
 rule = "Drawing a page twice looks the same, also while something is said above the pill"
 file = "crates/shell/src/lib.frde"
-code = "self.covered_by_a_keyboard.get() + self.over_page_as_drawn) - covered"
-without = "self.covered_by_a_keyboard.get() + self.over_page()) - covered"
+code = "self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page_as_drawn) - covered"
+without = "self.on.covered_if_the_screen_is(self.covered_by_a_keyboard.get() + self.over_page()) - covered"
 test = "crates/sim/tests/drawing.frde alone_on_a_small_page"
 
 # Panes
@@ -2123,7 +2123,7 @@ test = "crates/sim/tests/browser.frde a_file_of_the_same_name_is_left_alone"
 [[rule]]
 rule = "The file that the website begins with is only laid out as Markdown up to a size"
 file = "crates/shell/src/demo.frde"
-code = "path == name && f.content.len() <= LONGEST"
+code = "path == name && f.content.len() <= LONGEST_FILE_WITH_BUTTONS"
 without = "path == name && f.content.len() <= usize::MAX"
 test = "crates/sim/tests/browser.frde a_long_file_about_the_website_is_only_text"
 

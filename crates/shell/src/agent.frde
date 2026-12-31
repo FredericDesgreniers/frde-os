@@ -661,8 +661,8 @@ impl Agent {
         if self.is_away {
             return c.read(c.size);
         }
-        let before_the_first_picture = self.page_under_the_glass.is_empty();
-        if before_the_first_picture {
+        let there_is_no_glass_over_it = self.page_under_the_glass.is_empty();
+        if there_is_no_glass_over_it {
             return Layer::default();
         }
         let mut all = c.read(c.size);
@@ -741,8 +741,8 @@ impl Agent {
         }
         self.conversation_slides_along &= self.a_finger_holds_it || self.h.get() != self.h.target();
         let slid_behind_the_prompt = if self.conversation_slides_along { (all - self.h.get()).max(0) } else { 0 };
-        let is_the_first_picture = self.panel.w == 0;
-        if is_the_first_picture {
+        let nothing_to_move_from = self.panel.w == 0;
+        if nothing_to_move_from {
             (self.w, self.h) = (Ease::rest(self.w.target()), Ease::rest(self.h.target()));
         }
         let widest_even_if_a_phone_was_just_turned = (full.w - 32).max(PILL);
@@ -872,7 +872,7 @@ impl Agent {
         let words_end = b.x + 18 + said_w;
         self.close_button = words.is_a_problem.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 6, CLOSE, CLOSE)).filter(|_| shown);
         self.links_in_sight = undo.zip(words.undo_the_request.map(Touch::Undo)).filter(|_| shown).into_iter().collect();
-        let fits = shown || b.w <= full.w;
+        let has_lines_from_a_wider_screen_while_it_fades = !shown && b.w > full.w;
         let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head + slid_behind_the_prompt);
         let above_rule = Rect { h: (bottom - BOTTOM - foot - RULE).max(0), ..full };
         for (r, _, _) in &mut chips {
@@ -895,7 +895,7 @@ impl Agent {
             ours.map(|l| if l.on == On::RoundButton { Glow { rect: round, ..*l } } else { *l }).collect()
         };
         let where_the_finger_has_it = |r: Rect| Rect { y: r.y + down, ..r };
-        let bubble = (visible > 0 && words != Words::default() && fits).then(|| Bubble {
+        let bubble = (visible > 0 && words != Words::default() && !has_lines_from_a_wider_screen_while_it_fades).then(|| Bubble {
             at: where_the_finger_has_it(at), visible, words, offers: self.offers.iter().map(|(r, o)| (where_the_finger_has_it(*r), o.clone())).collect(),
             undo: undo.map(where_the_finger_has_it), words_from: (b.x, b.y + down), words_shown_of_256: self.words_come_in_of_256.get() as u32,
             focus_at: picked.as_ref().map(|p| p.0).filter(|r| !self.open && b.contains(r.x, r.y)).map(where_the_finger_has_it),

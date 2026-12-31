@@ -1354,7 +1354,8 @@ impl Shell {
         }
         self.for_all_others_in_sight(|s| page |= s.glide_page(ms, covered || over, agent || pushed, turns));
         let waits = self.passes_time_and_lights_up(ms);
-        page | pushed | turned | agent | over | waits | blinked | read | covered | self.agents_light_of_256.step(ms, ROOM_LIGHTS_UP_MS)
+        let draw_moved_has_something_to_do = page | pushed | turned | agent | over | waits | blinked | read | covered | self.agents_light_of_256.step(ms, ROOM_LIGHTS_UP_MS);
+        draw_moved_has_something_to_do
     }
 
     fn glide_page(&mut self, ms: u64, room_changed: bool, pointer_may_be_on_something_else: bool, turning_goes_on: bool) -> bool {
@@ -1578,8 +1579,8 @@ impl Shell {
         }
     }
 
-    // WHY: the bar at the side is a part of its own, because all that is between it and the page of a wide screen would take
-    // most of the time while it scrolls.
+    // WHY: what may have changed is in two parts, because all that is between the page of a wide screen and the bar at its side
+    // would take most of the time while it scrolls.
     pub fn draw(&mut self, state: &State, now: u64, status: Status, c: &mut Canvas, fonts: &mut Fonts) -> [Rect; 2] {
         self.sync(state);
         self.drawn_for_the_time = now;
