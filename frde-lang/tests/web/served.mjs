@@ -1,0 +1,73 @@
+const is = (what, a, b) => { if (a !== b) throw new Error(`${what}: ${JSON.stringify(a)} and not ${JSON.stringify(b)}`); };
+const one = (s) => document.querySelector(s);
+const text = (s) => one(s)?.textContent ?? null;
+const pause = (ms = 0) => new Promise((f) => setTimeout(f, ms));
+async function becomes(what, f, wanted) {
+  const end = performance.now() + 3000;
+  while (f() !== wanted && performance.now() < end) await pause(1);
+  is(what, f(), wanted);
+}
+const biggest = "18446744073709551615 -170141183460469231731687303715884105728 -0.0 (true, [1, 255])";
+const as_they_are = `one </script><b> waits[Some('é'), None] ${biggest}|two 3 of 8[] 1 2 inf (false, [0, 0]) + ${biggest}|three why[] 0 0 1.5 (true, [2, 3])`;
+const rows = () => [...document.querySelectorAll("li")].map((e) => e.textContent).join("|");
+
+async function test() {
+  // Before anything here runs, as someone sees it who has a slow line.
+  const page = await (await fetch("/")).text();
+  is("the first part has the answers in it", page.includes("<em>3 of 8</em>"), true);
+  is("a text can't end the script that it's in", page.split("</script>").length, page.split("<script").length);
+  is("what is ready first comes first", page.indexOf("b came") < page.indexOf("a came"), true);
+
+  const first = one("li"), field = one("#write");
+  is("rows", rows(), as_they_are);
+  // What someone writes before the script is there.
+  field.value = "early";
+  await fetch("/go");
+  while (!globalThis.$f?.over) await pause(1);
+  is("the tags are the ones of the server", one("li") === first && one("#write") === field, true);
+  is("and stay as they are", rows(), as_they_are);
+  is("what was written stays", field.value, "early");
+  await becomes("and is told", () => text("#written"), "early");
+  is("effects run in the browser, and once", text("#effects"), "1");
+  is("elsewhere", one("#dialog").parentNode, document.body);
+  is("what everything inside can use", text("#named"), "dark");
+  await becomes("something heard", () => text("#ticks"), "7");
+
+  await becomes("a late part", () => text("#b b"), "b came");
+  one("#b button").click();
+  await becomes("it works", () => text("#b button"), "1");
+  await becomes("a failure", () => text("#failed"), "it went wrong");
+  await becomes("the last part", () => text("#a b"), "a came");
+  one("#a button").click();
+  await becomes("it works too", () => text("#a button"), "1");
+  is("what waited is gone", one("#wait-a"), null);
+
+  // 4 for the page in this test, and 4 for this page. Taking over asks nothing again.
+  one("#count").click();
+  await becomes("nothing is asked twice", () => text("#calls"), "8");
+  one("#rename").click();
+  await becomes("a guess", () => rows().includes("|zwei 3"), true);
+  await becomes("an answer", () => text("#action"), "");
+  one("#none").click();
+  await becomes("what the server refuses", () => text("#action"), "there is no 9");
+  one("#stop").click();
+  await becomes("what goes wrong there, without saying how", () => text("#stopped"), "The server couldn't do this");
+
+  const call = (name, body, more) => fetch(`/_call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body, ...more }).then((a) => a.status);
+  const wrong = [
+    ["served.rename", "[1]"], ["served.rename", '["1","x"]'], ["served.rename", "[-1,\"x\"]"], ["served.rename", "[1.5,\"x\"]"], ["served.rename", "[4294967296,\"x\"]"],
+    ["served.rename", "[1,null]"], ["served.rename", "[1,[]]"], ["served.rename", '[1,"x",2]'], ["served.rename", "{}"], ["served.rename", "null"], ["served.rename", "[1,"],
+    ["served.rename", '[1,{"p":1,"len":5}]'], ["served.rename", ""], ["served.late", '["x",1e99]'], ["served.late", '["x",true]'], ["served.rename", `[1,${"[".repeat(1e5)}${"]".repeat(1e5)}]`],
+  ];
+  for (const [name, body] of wrong) is(`${name} with ${body.slice(0, 40)}`, await call(name, body), 400);
+  is("too much", await call("served.rename", `[1,"${"x".repeat(2e6)}"]`), 413);
+  for (const name of ["first_ones", "served.first_ones", "constructor", "__proto__", "toString", ""]) is(`no such call: ${name}`, await call(name, "[]"), 404);
+  is("another kind of body, which any site can send", await call("served.entries", "[]", { headers: { "content-type": "text/plain" } }), 403);
+  is("only as a call", (await fetch("/_call/served.entries")).status, 405);
+  is("its own script stays with the server", (await fetch("/served.server.js")).status, 404);
+  is("nothing changed", rows().startsWith("one </script><b> waits"), true);
+  const script = await (await fetch("/served.js")).text();
+  is("the browser never gets what only a server does", script.includes("there is no "), false);
+}
+test.at_once = true;
+export default test;

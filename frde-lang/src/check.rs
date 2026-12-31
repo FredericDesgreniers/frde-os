@@ -1079,9 +1079,9 @@ impl<'a> Check<'a> {
                 let x = self.expr(a, want.like());
                 if let (EK::IntCharOrBool(v), true) = (x.kind, matches!(a.kind, ExprKind::Lit(_))) {
                     if let Some(l) = self.numbers_that_have_to_fit.last_mut() {
-                        l.0 = -v;
+                        l.0 = v.wrapping_neg();
                     }
-                    return ex(self.nodes, EK::IntCharOrBool(-v), x.ty, at);
+                    return ex(self.nodes, EK::IntCharOrBool(v.wrapping_neg()), x.ty, at);
                 }
                 // WHY: -1 fits in every number that has negatives, and in no other.
                 self.numbers_that_have_to_fit.push((-1, x.ty, at));

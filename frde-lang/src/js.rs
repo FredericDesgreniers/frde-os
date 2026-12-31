@@ -16,7 +16,44 @@ use crate::{
 use shape::*;
 use tidy::*;
 
-const SHARED: &str = concat!(include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"));
+#[derive(Clone, Copy, PartialEq)]
+pub enum For {
+    Page,
+    PageFromAServer,
+    Server,
+}
+pub static FOR: std::sync::OnceLock<For> = std::sync::OnceLock::new();
+pub fn is_for(what: For) -> bool {
+    *FOR.get_or_init(|| For::Page) == what
+}
+// WHY: a later file has its own of what an earlier one does too, and can still use the other one as `name$base`.
+fn shared() -> &'static str {
+    static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ALL.get_or_init(|| {
+        let mut files = vec![include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"), include_str!("js/cross.js")];
+        match FOR.get_or_init(|| For::Page) {
+            For::Page => {}
+            For::PageFromAServer => files.extend([include_str!("js/names.js"), include_str!("js/over.js")]),
+            For::Server => files.extend([include_str!("js/names.js"), include_str!("js/server.js")]),
+        }
+        let mut all: Lines = vec![];
+        for f in files {
+            let new = split_by_name(f);
+            for (n, _) in &new {
+                let base = format!("{n}$base");
+                let Some(i) = all.iter().position(|a| a.0 == *n) else { continue };
+                if f.contains(&base) {
+                    all[i].1 = all[i].1.replacen(n.as_str(), &base, 1);
+                    all[i].0 = base;
+                } else {
+                    all.remove(i);
+                }
+            }
+            all.extend(new);
+        }
+        all.into_iter().map(|a| a.1).collect()
+    })
+}
 
 #[derive(Clone, Debug)]
 enum Key {
@@ -250,6 +287,45 @@ impl Program {
             }
         })
     }
+    // WHY: what comes from outside is held against this, so it says all that a type allows and nothing else.
+    fn shape(&mut self, t: Ty) -> String {
+        let lang_of = |t: Ty| if let Kind::Adt(a, _) = *t { adt(a).lang.map_or("", |l| l.str()) } else { "" };
+        let mut t = t;
+        while let (false, Some((_, _, part))) = (matches!(lang_of(t), "string" | "box"), only_part(t)) {
+            t = part;
+        }
+        self.once(format!("shape {}", t.id()), &format!("shape_{}", word(&head_name(t))), |me, n| {
+            let parts = |me: &mut Program, v: u32| {
+                let all: Vec<String> = parts_with_room(t, v).into_iter().map(|(i, u)| format!("{}: () => {}", part_name(t, v, i), me.shape(u))).collect();
+                format!("{{ {} }}", all.join(", "))
+            };
+            let lang = lang_of(t);
+            let of_first = |me: &mut Program| { let Kind::Adt(_, a) = *t else { unreachable!() }; me.shape(a[0]) };
+            let shape = match looks(t) {
+                _ if lang == "string" => "[TEXT]".into(),
+                _ if lang == "vec" => format!("[LIST, () => {}]", of_first(me)),
+                _ if lang == "box" => format!("[BOX, () => {}]", of_first(me)),
+                Looks::Empty => "[NOTHING]".into(),
+                Looks::Whole(i) => {
+                    let (low, high) = if i == Int::U128 { ("0".to_string(), u128::MAX.to_string()) } else if i == Int::I128 { (i128::MIN.to_string(), i128::MAX.to_string()) } else { let r = i.range_within_i128(); (r.0.to_string(), r.1.to_string()) };
+                    format!("[WHOLE, \"{low}\", \"{high}\"]")
+                }
+                Looks::Part(bits) => format!("[PART, {}]", bits == 4 || bits == 32),
+                Looks::Bool => "[YES_OR_NO]".into(),
+                Looks::Char => "[CHARACTER]".into(),
+                Looks::List(e, many) => format!("[ARRAY, () => {}, {many}]", me.shape(e)),
+                Looks::Object => format!("[PARTS, {}]", parts(me, variants_that_can_be(t)[0])),
+                Looks::VariantNumber => format!("[NUMBER_OF_ONE, [{}]]", variants_that_can_be(t).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")),
+                Looks::PartOrNull { part, .. } => format!("[OR_NULL, () => {}]", me.shape(part)),
+                Looks::Tagged => format!("[ONE_OF, {{ {} }}]", variants_that_can_be(t).into_iter().map(|v| format!("{v}: {}", parts(me, v))).collect::<Vec<_>>().join(", ")),
+                Looks::Pointer(_) | Looks::Function | Looks::Unsized => {
+                    error(Span(0), format!("`{t}` can't go from a server to a browser"));
+                    "[NOTHING]".into()
+                }
+            };
+            format!("const {n} = {shape};")
+        })
+    }
     fn table(&mut self, t: Ty, d: Ty) -> String {
         let key = format!("table {} {}", t.id(), d.id());
         if let Some(n) = self.known.get(&key) {
@@ -277,9 +353,25 @@ impl Program {
         }
     }
 }
+impl Program {
+    fn name_calls_from_outside(&mut self) {
+        let mut all: Vec<String> = vec![];
+        for f in (0..funcs()).filter(|f| ast::attr(func(*f).ast.attrs, sym("server")).is_some()) {
+            let s = sig(f);
+            let Kind::Adt(_, [ret, ..]) = *s.ret else { unreachable!() };
+            let name = crate::tag::name_from_outside(func(f).ast);
+            if all.iter().any(|a| a.starts_with(&format!("{name:?}:"))) {
+                error(func(f).name.span, "there is another `#[server]` with this name, in a file with the same name");
+            }
+            let shapes: Vec<String> = s.params.iter().map(|t| self.shape(*t)).collect();
+            all.push(format!("{name:?}: [{}, [{}], {}]", self.name(Inst::Fn(f, &[])), shapes.join(", "), self.shape(*ret)));
+        }
+        self.lines.push(format!("const calls_from_outside = {{ {} }};", all.join(", ")));
+    }
+}
 fn is_shared(n: &str) -> bool {
     static ALL: std::sync::OnceLock<Set<&'static str>> = std::sync::OnceLock::new();
-    ALL.get_or_init(|| SHARED.split("\n").filter_map(|l| declared(l)).collect()).contains(n) || made_for_numbers(n).is_some()
+    ALL.get_or_init(|| shared().split("\n").filter_map(|l| declared(l)).collect()).contains(n) || made_for_numbers(n).is_some()
 }
 fn declared(line: &str) -> Option<&str> {
     let rest = ["async function ", "function ", "const ", "let ", "class "].iter().find_map(|w| line.strip_prefix(w))?;
@@ -957,6 +1049,13 @@ impl Writer<'_> {
                 let Some(t) = self.text_of(x) else { return self.refuse("this has to be written where it's used") };
                 return plain(&quoted(&t));
             }
+            if let (Some(what @ ("shape" | "shape if a server answers")), Inst::Fn(_, [t])) = (shared_instead(f), i) {
+                if what != "shape" && is_for(For::Page) {
+                    return plain("null");
+                }
+                let crate::defs::Def::Trait(crosses) = lang("crosses") else { unreachable!() };
+                return plain(&if crate::mono::has(crosses, *t) { self.p.shape(*t) } else { "null".into() });
+            }
             match (shared_instead(f), &args[..]) {
                 (Some("as_it_is"), [(_, x)]) => return x.clone(),
                 (Some("nothing"), _) => return plain("null"),
@@ -1061,7 +1160,8 @@ impl Writer<'_> {
                         Some(n) => n,
                         None => { self.p.pages.push(t); n }
                     };
-                    return Ex::call("page_part", vec![plain(&format!("\"t{n}\""))], Does::Changes);
+                    let id = if is_for(For::Page) { format!("\"t{n}\"") } else { n.to_string() };
+                    return Ex::call("page_part", vec![plain(&id)], Does::Changes);
                 }
                 let args = args.into_iter().filter(|a| !is_empty(a.0)).map(|a| a.1).collect();
                 self.result(Ex::call(name.str(), args, Does::Changes), ret)
@@ -1815,9 +1915,12 @@ fn split_by_name(all: &str) -> Lines {
     }
     out
 }
-pub fn make(main: u32) -> Made {
+pub fn make(main: u32, name: &str) -> Made {
     let mut p = Program::default();
     let start = p.name(Inst::Fn(main, &[]));
+    if is_for(For::Server) {
+        p.name_calls_from_outside();
+    }
     loop {
         while let Some((i, name)) = p.todo.pop() {
             crate::lower::NOW.set(Some(i));
@@ -1835,6 +1938,11 @@ pub fn make(main: u32) -> Made {
     p.write_tables();
     p.waits.iter().filter(|w| !p.can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
     stop_if_failed();
+    if !is_for(For::Page) {
+        p.lines.push(format!("const parts_of_the_page = [{}];", p.pages.iter().map(|t| quoted(t)).collect::<Vec<_>>().join(", ")));
+        p.lines.push(format!("const name_of_the_page = {};", quoted(name)));
+        p.lines.push(format!("const start_of_the_page = {};", quoted(&start_of_the_page(name))));
+    }
     let mut waiting: Map<String, Function> = Map::default();
     let mut order = vec![];
     for (n, f) in p.functions.drain(..) {
@@ -1867,8 +1975,8 @@ pub fn make(main: u32) -> Made {
         }
     }
     let taken = |n: &str| p.taken.contains_key(n) || is_shared(n);
-    let mut all: Lines = split_by_name(SHARED);
-    let shared = all.len();
+    let mut all: Lines = split_by_name(shared());
+    let shared_count = all.len();
     all.extend(split_by_name(&p.lines.join("\n")));
     let mut texts: Lines = order.iter().filter_map(|n| Some((n.clone(), done.get(n)?.show(n, &taken)))).collect();
     texts.reverse();
@@ -1897,20 +2005,23 @@ pub fn make(main: u32) -> Made {
     numbers.sort_unstable();
     let mut script = String::new();
     for (i, (n, t)) in all.iter().enumerate() {
-        if i == shared {
+        if i == shared_count {
             numbers.iter().for_each(|n| script.push_str(&format!("{n}\n")));
         }
         if needed.contains(n) {
             script.push_str(t);
         }
     }
-    script.push_str(&format!("start({start});\n"));
+    script.push_str(&format!("{}start({start});\n", if is_for(For::Server) { "export default " } else { "" }));
     if !std::env::var("FRDE_READABLE").is_ok() {
         script = small::small(&script);
     }
     Made { script, parts_of_the_page: p.pages }
 }
+fn start_of_the_page(name: &str) -> String {
+    format!("<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>{name}</title>\n<link rel=\"stylesheet\" href=\"{name}.css\">\n<body>\n")
+}
 pub fn page(name: &str, m: &Made) -> String {
     let parts: String = m.parts_of_the_page.iter().enumerate().map(|(i, p)| format!("<template id=\"t{i}\">{p}</template>\n")).collect();
-    format!("<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>{name}</title>\n<link rel=\"stylesheet\" href=\"{name}.css\">\n<body>\n{parts}<script type=\"module\" src=\"{name}.js\"></script>\n")
+    format!("{}{parts}<script type=\"module\" src=\"{name}.js\"></script>\n", start_of_the_page(name))
 }

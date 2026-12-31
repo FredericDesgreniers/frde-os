@@ -23,6 +23,12 @@ page() {
   ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; return 1; }
 }
 for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde; do page $f && good=$((good+1)) || bad=$((bad+1)); done
+# And the same ones, begun on a server.
+served() {
+  n=$(basename $1 .frde); o=target/js/served; mkdir -p $o
+  ${FRDE:-./target/frde} build --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; return 1; }
+}
+for f in tests/web/tags.frde tests/web/waits.frde tests/web/served.frde; do served $f && good=$((good+1)) || bad=$((bad+1)); done
 # And what must not compile.
 rm -f target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde

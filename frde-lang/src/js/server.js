@@ -1,7 +1,8 @@
 const have_no_inside = new Set(["area", "br", "col", "hr", "img", "input", "link", "meta", "source"]);
 function escaped(s) {
-  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
+  return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll("\"", "&quot;");
 }
+// WHY: its own functions are in quotes, because they have the names that a browser gives them.
 class PageNode {
   constructor(kind, name) {
     this.nodeType = kind;
@@ -11,12 +12,12 @@ class PageNode {
     this.styles = null;
     this.parentNode = this.firstChild = this.lastChild = this.previousSibling = this.nextSibling = null;
   }
-  get childNodes() {
+  get "childNodes"() {
     const all = [];
     for (let n = this.firstChild; n; n = n.nextSibling) all.push(n);
     return all;
   }
-  remove() {
+  "remove"() {
     const p = this.parentNode;
     if (!p) return;
     if (this.previousSibling) this.previousSibling.nextSibling = this.nextSibling;
@@ -25,7 +26,7 @@ class PageNode {
     else p.lastChild = this.previousSibling;
     this.parentNode = this.previousSibling = this.nextSibling = null;
   }
-  put_in(p, next) {
+  "put_in"(p, next) {
     this.remove();
     const before = next ? next.previousSibling : p.lastChild;
     this.parentNode = p;
@@ -36,34 +37,34 @@ class PageNode {
     if (next) next.previousSibling = this;
     else p.lastChild = this;
   }
-  before(node) {
+  "before"(node) {
     if (this.parentNode && node !== this) node.put_in(this.parentNode, this);
   }
-  append(node) {
+  "append"(node) {
     node.put_in(this, null);
   }
-  replaceWith(node) {
+  "replaceWith"(node) {
     this.before(node);
     this.remove();
   }
-  replaceChildren(node) {
+  "replaceChildren"(node) {
     while (this.firstChild) this.firstChild.remove();
     this.append(node);
   }
-  cloneNode() {
+  "cloneNode"() {
     const n = new PageNode(this.nodeType, this.localName);
     n.data = this.data;
     if (this.attributes) n.attributes = new Map(this.attributes);
     for (let c = this.firstChild; c; c = c.nextSibling) n.append(c.cloneNode());
     return n;
   }
-  setAttribute(name, v) {
+  "setAttribute"(name, v) {
     (this.attributes ??= new Map()).set(name, String(v));
   }
-  removeAttribute(name) {
+  "removeAttribute"(name) {
     this.attributes?.delete(name);
   }
-  get classList() {
+  get "classList"() {
     return {
       toggle: (name, is_on) => {
         const all = new Set((this.attributes?.get("class") ?? "").split(" ").filter(Boolean));
@@ -73,7 +74,7 @@ class PageNode {
       },
     };
   }
-  get style() {
+  get "style"() {
     return {
       setProperty: (name, v) => {
         (this.styles ??= new Map()).set(name, v);
@@ -81,40 +82,252 @@ class PageNode {
       },
     };
   }
-  addEventListener() {}
-  get outerHTML() {
+  "addEventListener"() {}
+  get "outerHTML"() {
     if (this.nodeType === 3) return this.data.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
     if (this.nodeType === 8) return `<!--${this.data}-->`;
     let s = `<${this.localName}`;
     this.attributes?.forEach((v, name) => (s += v === "" ? ` ${name}` : ` ${name}="${escaped(v)}"`));
     s += ">";
     if (have_no_inside.has(this.localName)) return s;
+    if (this.localName === "textarea") return `${s}\n${escaped(this.attributes?.get("value") ?? "")}</textarea>`;
     return `${s}${this.innerHTML}</${this.localName}>`;
   }
-  get innerHTML() {
+  get "innerHTML"() {
     let s = "";
     for (let n = this.firstChild; n; n = n.nextSibling) s += n.outerHTML;
     return s;
   }
 }
+function mark_of_a_place(what) {
+  const n = new PageNode(8, null);
+  n.data = what;
+  return n;
+}
 function read_page(html) {
   const top = new PageNode(1, "template");
   let at = top;
-  const plain = (s) => s.replaceAll("&quot;", '"').replaceAll("&lt;", "<").replaceAll("&amp;", "&");
-  const tags = new RegExp('<!>|</[^>]*>|<([a-z0-9]+)((?:"[^"]*"|[^">])*)>|[^<]+', "g");
+  const plain = (s) => s.replaceAll("&quot;", "\"").replaceAll("&lt;", "<").replaceAll("&amp;", "&");
+  const tags = new RegExp("<!>|</[^>]*>|<([a-z0-9]+)((?:\"[^\"]*\"|[^\">])*)>|[^<]+", "g");
   for (const [all, name, given] of html.matchAll(tags)) {
-    if (all === "<!>") at.append(new PageNode(8, null));
-    else if (all.startsWith("</")) at = at.parentNode;
+    if (all === "<!>") at.append(mark_of_a_place(""));
+    else if (all.startsWith("</")) {
+      const places = at.childNodes.filter((n) => n.nodeType === 8);
+      // WHY: where something goes between other things has to be found again, and texts next to each other become one.
+      if (at.childNodes.length > 1) places.forEach((n) => (n.before(mark_of_a_place("[")), n.nextSibling ? n.nextSibling.before(mark_of_a_place("]")) : at.append(mark_of_a_place("]"))));
+      at = at.parentNode;
+    }
     else if (!name) {
       const n = new PageNode(3, null);
       n.data = plain(all);
       at.append(n);
     } else {
       const n = new PageNode(1, name);
-      for (const [, k, , v] of given.matchAll(new RegExp('([^ =]+)(="([^"]*)")?', "g"))) n.setAttribute(k, plain(v ?? ""));
+      for (const [, k, , v] of given.matchAll(new RegExp("([^ =]+)(=\"([^\"]*)\")?", "g"))) n.setAttribute(k, plain(v ?? ""));
       at.append(n);
       if (!have_no_inside.has(name)) at = n;
     }
   }
   return top.firstChild;
+}
+const most_to_wait = 30000;
+const most_to_read = 1 << 20;
+function new_nothing() {
+  return mark_of_a_place("");
+}
+function put_text(at, v) {
+  at = current(at);
+  if (at.nodeType === 3) {
+    at.data = String(v);
+    return at;
+  }
+  const n = new PageNode(3, null);
+  n.data = String(v);
+  return replace(at, n);
+}
+function page_part(id) {
+  if (!looked_up.has(id)) looked_up.set(id, read_page(parts_of_the_page[id]));
+  const node = looked_up.get(id).cloneNode();
+  node.setAttribute("h", next_name());
+  return node;
+}
+function only_inside(node) {
+  return node.lastChild;
+}
+function node_inside(node, n) {
+  for (let c = node.firstChild; ; c = c.nextSibling) {
+    const is_a_place = c.nodeType === 8 && c.data === "[";
+    if (n-- === 0) return is_a_place ? c.nextSibling : c;
+    if (is_a_place) while (c.data !== "]" || c.nodeType !== 8) c = c.nextSibling;
+  }
+}
+function set_to(node, name, v) {
+  if (v === false || v === null) node.removeAttribute(name);
+  else node.setAttribute(name, v === true ? "" : v);
+}
+function listen() {}
+function replace(at, node) {
+  at = current(at);
+  node = current(node);
+  if (at === node) return node;
+  if (at.attributes?.has("h")) {
+    let top = at;
+    while (top.parentNode) top = top.parentNode;
+    if (top.page_?.is_sent_) top.page_.instead_.push([at.attributes.get("h"), node]);
+  }
+  at.replaceWith(node);
+  at.now_ = node;
+  return node;
+}
+// WHY: what is sent before the rest is there has to be found again in the browser, and only a tag has a name.
+function to_find_again(node) {
+  node = current(node);
+  if (node.nodeType === 1) return node;
+  const tag = new PageNode(1, "x-wait");
+  tag.setAttribute("style", "display:contents");
+  tag.setAttribute("h", next_name());
+  tag.append(node);
+  return tag;
+}
+function effect(f, act, kind) {
+  if (kind === ACTS) belongs_here(new Live(f));
+  else effect$base(f, act, kind);
+}
+function never() {}
+function hear(question, _, same_question, same, shape) {
+  return ask(question, never, same_question, same, null);
+}
+function take_off(n, f) {
+  if (n.answer_ === never) return;
+  n.around_.page_.asks_++;
+  return take_off$base(n, f);
+}
+function answered(n, f) {
+  const p = n.around_.page_;
+  p.asks_--;
+  if (n.shape_) {
+    if (f.x_ === null) p.answers_.push([n.name_, to_send(f.v, n.shape_)]);
+    else {
+      if (typeof f.x_.why_ !== "string") say_failure(f.x_);
+      p.answers_.push([n.name_, 0, typeof f.x_.why_ === "string" ? f.x_.why_ : "Something went wrong here"]);
+    }
+  }
+  soon(() => send_page(p));
+}
+function mount(make) {
+  const p = owner.around_.page_;
+  in_a_change(() => {
+    p.first_ = world;
+    const at = shown(make);
+    world.after_.unshift(() => {
+      p.body_.append(current(at));
+      p.has_landed_ = true;
+    });
+  });
+  soon(() => send_page(p));
+}
+function send_page(p) {
+  if (p.is_over_) return;
+  const is_all = p.asks_ === 0 || p.is_too_late_;
+  if (!p.has_landed_) {
+    if (!is_all) return;
+    let c = p.first_;
+    while (c.became_) c = c.became_;
+    if (!c.landed_) land(c);
+  }
+  const json = (x) => JSON.stringify(x).replaceAll("<", "\\u003c");
+  const told = p.answers_.splice(0);
+  if (is_all) told.push(0);
+  let s;
+  if (!p.is_sent_) {
+    const swap = "$s=(h,t=document.currentScript.previousElementSibling)=>{$f.over||document.querySelector(`[h=\"${h}\"]`)?.replaceWith(t.content);t.remove()};";
+    const script = `/${name_of_the_page}.js`;
+    s = `${start_of_the_page}${p.body_.innerHTML}<script>${is_all ? "" : swap}$f=${json(told)}</script><script type="module" async src="${script}"></script>`;
+    p.is_sent_ = true;
+    p.begin_();
+    p.instead_ = [];
+  } else {
+    if (!told.length && !p.instead_.length) return;
+    const first = `$f.push(${told.map(json).join()});`;
+    const all = p.instead_.splice(0).filter(([, n]) => n.parentNode);
+    s = all.map(([h, n]) => `<template>${n.outerHTML}</template><script>$s(${json(h)})</script>`).join("") + `<script>${first}</script>`;
+  }
+  p.send_(s);
+  if (is_all) p.end_();
+}
+function page_for(program) {
+  return new Promise((answer) => {
+    const as_bytes = new TextEncoder();
+    const p = { body_: new PageNode(1, "body"), asks_: 0, answers_: [], instead_: [], first_: null, has_landed_: false, is_sent_: false, is_too_late_: false, is_over_: false, begin_: null, send_: null, end_: null };
+    const top = new Live(null, null);
+    top.around_ = { ...nothing_around, page_: p };
+    p.body_.page_ = p;
+    let to;
+    const late = setTimeout(() => {
+      p.is_too_late_ = true;
+      send_page(p);
+    }, most_to_wait);
+    const close = () => {
+      p.is_over_ = true;
+      clearTimeout(late);
+      if (top.own_) all_gone(top.own_);
+    };
+    const stream = new ReadableStream({ start: (c) => void (to = c), cancel: close });
+    p.send_ = (s) => to.enqueue(as_bytes.encode(s));
+    p.begin_ = () => answer(new Response(stream, { headers: { "content-type": "text/html; charset=utf-8" } }));
+    p.end_ = () => {
+      to.close();
+      close();
+    };
+    try {
+      under_a_top(top, program);
+    } catch (e) {
+      say_failure(e);
+      close();
+      answer(new Response("Something went wrong here", { status: 500 }));
+    }
+  });
+}
+async function text_of(request) {
+  let s = "", n = 0;
+  const to_text = new TextDecoder();
+  for await (const b of request.body ?? []) {
+    n += b.length;
+    if (n > most_to_read) return null;
+    s += to_text.decode(b, { stream: true });
+  }
+  return s;
+}
+async function answer_call(request, name) {
+  const no = (status) => new Response(null, { status: status });
+  if (!Object.hasOwn(calls_from_outside, name)) return no(404);
+  if (request.method !== "POST") return no(405);
+  // WHY: another site can make a browser send something here, with all that says who someone is. But not as JSON, and not without saying so.
+  const from = request.headers.get("sec-fetch-site");
+  if ((from !== null && from !== "same-origin") || !request.headers.get("content-type")?.startsWith("application/json")) return no(403);
+  const [f, shapes, shape] = calls_from_outside[name];
+  let given;
+  try {
+    const s = await text_of(request);
+    if (s === null) return no(413);
+    const all = JSON.parse(s);
+    if (!Array.isArray(all) || all.length !== shapes.length) return no(400);
+    given = all.map((x, i) => received(x, shapes[i])).filter((_, i) => shapes[i][0] !== NOTHING);
+  } catch {
+    return no(400);
+  }
+  try {
+    return new Response(JSON.stringify(to_send(await f(...given), shape)), { headers: { "content-type": "application/json" } });
+  } catch (e) {
+    say_failure(e);
+    return no(500);
+  }
+}
+function start(main) {
+  return {
+    fetch: (request) => {
+      const { pathname: path } = new URL(request.url);
+      return path.startsWith("/_call/") ? answer_call(request, decodeURIComponent(path.slice(7))) : page_for(main);
+    },
+  };
 }

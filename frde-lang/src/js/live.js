@@ -213,7 +213,11 @@ function quietly(f) {
   }
 }
 
+function named(n) {
+  return n;
+}
 function belongs_here(n) {
+  named(n);
   if (owner_now) (owner_now.own_ ??= []).push(n);
   return n;
 }
@@ -492,7 +496,7 @@ function is_changing(n) {
   return n.is_changing_;
 }
 
-function ask(question, answer, same_question, same) {
+function ask(question, answer, same_question, same, shape) {
   const q = memo(question, same_question);
   const n = belongs_here(new Live((_, r) => {
     const v = see(q);
@@ -507,6 +511,7 @@ function ask(question, answer, same_question, same) {
   }));
   n.flights_ = [];
   n.answer_ = answer;
+  n.shape_ = shape;
   n.same_ = same;
   n.kind_ = ASKS;
   n.when_gone_ = () => n.flights_.forEach(stop_flight);
@@ -514,8 +519,9 @@ function ask(question, answer, same_question, same) {
   in_a_change(() => run(n, n));
   return n;
 }
+function answered() {}
 function hear(question, begin, same_question, same) {
-  return ask(question, (q, tell) => void begin(q, tell), same_question, same);
+  return ask(question, (q, tell) => void begin(q, tell), same_question, same, null);
 }
 function stop_flight(f) {
   f.nth_++;
@@ -537,6 +543,7 @@ function take_off(n, f) {
     if (f.nth_ !== nth) return;
     f.v = v;
     f.x_ = x;
+    answered(n, f);
     again(n);
   };
   const before = [running, owner, owner_now, world];
@@ -696,10 +703,14 @@ function one_of(at, which, make) {
   const m = memo(which);
   shown(make, null, at, () => see(m));
 }
+function to_find_again(node) {
+  return node;
+}
 function loading(instead, make) {
   const t = owner?.around_.together_;
   const first = new_nothing();
   let now = first, content, is_gone = false;
+  instead = to_find_again(instead);
   const l = {
     waits_: new Set(),
     is_shown_: false,
@@ -817,6 +828,7 @@ function row(n, v, key, make) {
   o.up_ = n;
   o.stays_ = true;
   o.key_ = key?.(v);
+  named(o);
   running = null;
   owner = owner_now = o;
   try {
@@ -841,7 +853,7 @@ function place_rows(at, now, had) {
   let next = at;
   for (let i = now.length - 1; i >= 0; i--) {
     const node = current(now[i].node_);
-    if (!keep.has(i)) next.before(node);
+    if (!keep.has(i) && node.nextSibling !== next) next.before(node);
     next = node;
   }
 }

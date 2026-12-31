@@ -962,6 +962,17 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             start_of_impl(&mut w, name.sym, &generics, "::web::Keyed", "::web::Keyed");
             out!("{{ fn key(&self) -> ::web::Js {{ ::web::Value::to_js(&self.{}) }} }}", key.name.sym);
         }
+        "Crosses" => {
+            start_of_impl(&mut w, name.sym, &generics, "::web::Crosses", "::web::Crosses");
+            out!("{{ fn all_of_it() {{");
+            for (_, v) in &variants {
+                for f in v.fields.all() {
+                    let t = w.node(ParsedNode::Ty(f.ty));
+                    out!("::web::needs::<{t}>();");
+                }
+            }
+            out!("}} }}");
+        }
         "Copy" => {
             start_of_impl(&mut w, name.sym, &generics, "::core::marker::Copy", "::core::marker::Copy");
             out!("{{}}");

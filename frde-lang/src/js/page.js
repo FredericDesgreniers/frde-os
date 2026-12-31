@@ -6,6 +6,9 @@ function page_part(id) {
 function node_inside(node, n) {
   return node.childNodes[n];
 }
+function only_inside(node) {
+  return node.firstChild;
+}
 function current(node) {
   while (node.now_) node = node.now_;
   return node;

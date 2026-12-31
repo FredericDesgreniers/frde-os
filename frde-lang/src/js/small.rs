@@ -6,9 +6,9 @@ enum Word<'a> {
     PartOfOurs(&'a str),
     AsItIs(&'a str),
 }
-const KEYWORDS: &str = "async await break case catch class const continue default delete do else extends finally for function get if in instanceof let new null of return set static super switch this throw true try typeof undefined void while false constructor";
+const KEYWORDS: &str = "async await break case export catch class const continue default delete do else extends finally for function get if in instanceof let new null of return set static super switch this throw true try typeof undefined void while false constructor";
 // WHY: what a script asks for that isn't here, and that nothing in it declares, would get another name and not be found.
-const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array DataView Date Error Event EventSource Infinity JSON Map Math NaN Number Object Promise Proxy Set String Symbol TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process queueMicrotask requestAnimationFrame setTimeout";
+const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array DataView Date Error Event EventSource Infinity JSON Map Math NaN Number Object Promise Proxy RegExp Set String Symbol ReadableStream Request Response TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process decodeURIComponent queueMicrotask requestAnimationFrame setTimeout";
 
 fn is_part_of_a_name(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
@@ -34,6 +34,8 @@ fn words(s: &str) -> Vec<Word<'_>> {
             while b[i] != b'"' { i += 1 + (b[i] == b'\\') as usize; }
             i += 1;
             out.push(Word::AsItIs(&s[from..i]));
+        } else if b[i] == b'\'' {
+            unreachable!("a text in our own scripts has to be in double quotes: {}", &s[i..(i + 40).min(s.len())]);
         } else if b[i].is_ascii_whitespace() {
             i += 1;
         } else if s[i..].starts_with("//") {

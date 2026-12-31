@@ -44,6 +44,9 @@ static CONFIG: std::sync::OnceLock<Config> = std::sync::OnceLock::new();
 pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
     let _ = CONFIG.set(Config { flags: flags.iter().map(|f| sym(f)).collect(), values: values.iter().map(|(a, b)| (sym(a), sym(b))).collect() });
 }
+pub fn is_configured(flag: &str) -> bool {
+    CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
+}
 thread_local! {
     static FEATURES_OF_THE_CRATE_BEING_READ: std::cell::Cell<&'static [Sym]> = const { std::cell::Cell::new(&[]) };
 }

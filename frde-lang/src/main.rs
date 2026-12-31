@@ -132,6 +132,9 @@ fn run() {
         eprintln!("{HELP}");
         std::process::exit(2);
     }
+    if all.iter().any(|a| a == "--server") {
+        return make_both_sides(all);
+    }
     let made = std::env::temp_dir().join(format!("frde-{}", std::process::id())).to_string_lossy().into_owned();
     let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![], may_only_name: None }];
     let mut out = None;
@@ -166,7 +169,8 @@ fn run() {
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
-        } else if a == "--js" {
+        } else if a == "--js" || a == "--js=server" || a == "--js=from-a-server" {
+            let _ = js::FOR.set(match a.as_str() { "--js" => js::For::Page, "--js=server" => js::For::Server, _ => js::For::PageFromAServer });
             (script, target, system) = (true, link::Target::Web(None), "unknown");
             sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("web.frde"), features: vec![], may_only_name: Some(vec![]) });
         } else if a == "--room" {
@@ -198,7 +202,7 @@ fn run() {
     }
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let web = matches!(target, link::Target::Web(_));
-    let unix: &[&str] = if system == "linux" && !web { &["unix"] } else { &[] };
+    let unix: &[&str] = if system == "linux" && !web { &["unix"] } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
@@ -309,16 +313,36 @@ fn run() {
     }
 }
 
+// WHY: they differ from the first line on, by what `cfg!(server)` says, so they are two programs.
+fn make_both_sides(mut all: Vec<String>) {
+    all.retain(|a| a != "--server");
+    let out = match all.iter().position(|a| a == "-o") {
+        Some(i) if i + 1 < all.len() => all.drain(i..i + 2).nth(1).unwrap(),
+        _ => std::path::Path::new(all.last().unwrap()).with_extension("js").file_name().unwrap().to_string_lossy().into_owned(),
+    };
+    let stem = out.trim_end_matches(".js");
+    let me = std::env::args().next().unwrap();
+    let begin = |how: &str, out: String| std::process::Command::new(&me).arg("build").arg(how).args(&all).arg("-o").arg(out).spawn();
+    let both = [begin("--js=server", format!("{stem}.server.js")), begin("--js=from-a-server", format!("{stem}.js"))];
+    let are_made = both.map(|c| c.and_then(|mut c| c.wait()).is_ok_and(|s| s.success()));
+    if are_made != [true, true] {
+        std::process::exit(1);
+    }
+}
 fn write_script(out: Option<String>, sources: &[defs::Source]) {
     let Some(main) = whole::main_fn() else { return wrong("a script needs a `main`") };
-    let made = js::make(main);
-    stop_if_failed();
-    let Some(out) = out else { return };
-    let stem = out.trim_end_matches(".js");
+    let stem = out.as_ref().map_or("page", |o| o.trim_end_matches(".js"));
     let name = stem.rsplit('/').next().unwrap_or(stem);
+    let made = js::make(main, name.trim_end_matches(".server"));
+    stop_if_failed();
+    if out.is_none() {
+        return;
+    }
     let css = sources.last().map(|s| s.root.with_extension("css")).and_then(|p| std::fs::read(p).ok());
     let mut all = vec![(format!("{stem}.js"), made.script.clone().into_bytes())];
-    if !made.parts_of_the_page.is_empty() {
+    if js::is_for(js::For::PageFromAServer) {
+        all.push((format!("{stem}.css"), css.unwrap_or_default()));
+    } else if js::is_for(js::For::Page) && !made.parts_of_the_page.is_empty() {
         all.push((format!("{stem}.html"), js::page(name, &made).into_bytes()));
         all.push((format!("{stem}.css"), css.unwrap_or_default()));
     }
@@ -343,6 +367,7 @@ Options:
   --web            make WebAssembly for a web page
   --room <MB>      after --web: never let it have more memory than this
   --js             make JavaScript, and a page if the program has tags
+  --server         make JavaScript for a page that begins on a server, and for that server
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory

@@ -86,7 +86,8 @@ impl Lines {
             let mut it = String::new();
             if has_to_be_found {
                 let (pat, name) = self.name();
-                write!(self.looks, "let {pat} = ::web::inside({me}, {n});").unwrap();
+                let is_alone = t.inside.len() == 1 && !matches!(i, Inside::Tag(_));
+                self.looks.push_str(&if is_alone { format!("let {pat} = ::web::alone_inside({me});") } else { format!("let {pat} = ::web::inside({me}, {n});") });
                 it = name;
             }
             n += 1;
@@ -181,13 +182,40 @@ fn promised(ret: Option<L<Ty>>, body: L<Expr>, at: Span, rust: bool) -> R<Expr> 
     };
     w.parser(at, rust).expr()
 }
+// WHY: a browser only has the name of what a server does, so nothing of it can be read there.
+fn asks_the_server(f: L<Fn>, ret: L<Ty>, b: &Body) -> R<L<Fn>> {
+    let mut w = SourceWithNodes { text: format!("::web::ask_the_server(::web::literal({:?}), [::web::nothing_given()", name_from_outside(f)), nodes: vec![] };
+    for p in f.params {
+        let PatKind::Bind { name, .. } = p.pat.kind else {
+            error(p.pat.span, "what a browser gives to a server needs a name");
+            return Err(Fail);
+        };
+        let path = keep(Path { segs: keep_all(vec![Seg { name, args: None }]), of: None, global: false, span: name.span });
+        let given = w.node(ParsedNode::Path(path));
+        write!(w.text, ", ::web::given({given})").unwrap();
+    }
+    w.text.push_str("])");
+    let expr = keep(w.parser(ret.span, false).expr()?);
+    Ok(keep(Fn { ret: Some(promise_of(ret)?), body: Some(keep(Body { expr, blocks: &b.blocks[..0] })), ..*f }))
+}
+// WHY: the same name in two modules has to be two things, and where it's written is all that a parser knows of that.
+pub fn name_from_outside(f: &Fn) -> String {
+    let file = std::path::Path::new(f.name.span.place().0).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+    format!("{file}.{}", f.name.sym)
+}
+fn promise_of(ret: L<Ty>) -> R<L<Ty>> {
+    let mut w = SourceWithNodes { text: "::web::Promise<$0>".into(), nodes: vec![] };
+    w.node(ParsedNode::Ty(ret));
+    w.parser(ret.span, false).ty()
+}
 pub fn async_fn(f: L<Fn>) -> R<L<Fn>> {
     let Some(b) = f.body else { return Ok(f) };
     let nothing = keep(Ty { kind: TyKind::Tuple(&[]), span: f.name.span });
     let ret = f.ret.unwrap_or(nothing);
-    let mut w = SourceWithNodes { text: "::web::Promise<$0>".into(), nodes: vec![] };
-    w.node(ParsedNode::Ty(ret));
-    let promise = w.parser(ret.span, false).ty()?;
+    if attr(f.attrs, sym("server")).is_some() && !is_configured("server") {
+        return asks_the_server(f, ret, b);
+    }
+    let promise = promise_of(ret)?;
     let body = keep(Body { expr: keep(promised(Some(ret), b.expr, b.expr.span, false)?), blocks: b.blocks });
     Ok(keep(Fn { ret: Some(promise), body: Some(body), ..*f }))
 }

@@ -2,6 +2,7 @@ const is = (what, a, b) => { if (a !== b) throw new Error(`${what}: ${JSON.strin
 const settled = () => new Promise((f) => setTimeout(f));
 const one = (s) => document.querySelector(s);
 const rows = () => [...document.querySelectorAll(".row")];
+const made = (s) => one(s).innerHTML.replace(/<!--[^>]*-->| h="[^"]*"/g, "");
 const names = () => rows().map((r) => r.querySelector("span").textContent).join();
 async function write(s) {
   one("#new").value = s;
@@ -17,7 +18,7 @@ export default async function () {
   is("a name is text", names(), 'one,<two> & "2"');
   is("a name in an `if`", one("#own").textContent, "a name of the program's own");
   is("an attribute", rows()[1].dataset.id, "2");
-  is("a component", one(".box").outerHTML.replace(/<!---->/g, ""), '<div class="box"><h3>A box</h3><div style="display:contents"><em>in</em> it</div></div>');
+  is("a component", one(".box").outerHTML.replace(/<!--[^>]*-->| h="[^"]*"/g, ""), '<div class="box"><h3>A box</h3><div style="display:contents"><em>in</em> it</div></div>');
   is("the tag itself", document.activeElement, one("#focused"));
   is("something worked out for a component", one("#shown").textContent, "3");
   is("numbers", one("#numbers").textContent, "1.5 -7 18446744073709551615 é some");
@@ -51,13 +52,13 @@ export default async function () {
   is("another chosen", one("#chosen").textContent, "chosen: 3");
   is("only the other row says so", rows().map((r) => r.classList.contains("chosen")).join(), "false,false,true");
 
-  is("odd", one("#many").innerHTML, "odd");
+  is("odd", made("#many"), "odd");
   await click(first.querySelector("button"));
   is("gone", names(), '<two> & "2",three');
-  is("even", one("#many").innerHTML, "<i>even</i>");
+  is("even", made("#many"), "<i>even</i>");
   await click(rows()[0].querySelector("button"));
   await click(rows()[0].querySelector("button"));
-  is("none", one("#many").innerHTML, "none");
+  is("none", made("#many"), "none");
   is("a memo only says what is new", one("#evens").textContent, "5");
   is("each that went said so", one("#gone").textContent, "3");
   is("an effect ran when what it asked for changed", one("#runs").textContent, "8");

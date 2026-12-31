@@ -1,0 +1,105 @@
+//! A page that begins on a server: sent in parts, taken over in the browser, and with calls back. `served.mjs` uses it.
+use std::sync::Mutex;
+use web::{action, after, ask, context, effect, hear, signal, start, Context, Crosses, Elsewhere, Event, Failed, Html, Live, Loading, Wrong};
+
+#[derive(Clone, PartialEq, Crosses)]
+struct Entry { #[key] id: u32, name: String, state: State, tags: Vec<Option<char>>, much: Much }
+#[derive(Clone, PartialEq, Crosses)]
+enum State { Waits, Runs { done: u32, of: u32 }, Over(Result<(), String>) }
+#[derive(Clone, PartialEq, Crosses)]
+struct Much { big: u64, less: i128, part: f64, pair: (bool, [u8; 2]), next: Option<Box<Much>> }
+
+static KEPT: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
+static CALLS: Mutex<u32> = Mutex::new(0);
+
+fn first_ones() -> Vec<Entry> {
+    let much = Much { big: u64::MAX, less: -170141183460469231731687303715884105728, part: -0.0, pair: (true, [1, 255]), next: None };
+    let more = Much { big: 1, less: 2, part: f64::INFINITY, pair: (false, [0, 0]), next: Some(Box::new(much.clone())) };
+    vec![
+        Entry { id: 1, name: "one </script><b>".into(), state: State::Waits, tags: vec![Some('é'), None], much },
+        Entry { id: 2, name: "two".into(), state: State::Runs { done: 3, of: 8 }, tags: vec![], much: more },
+        Entry { id: 3, name: "three".into(), state: State::Over(Err("why".into())), tags: vec![], much: first_much() },
+    ]
+}
+fn first_much() -> Much { Much { big: 0, less: 0, part: 1.5, pair: (true, [2, 3]), next: None } }
+
+#[server]
+async fn entries() -> Result<Vec<Entry>, String> {
+    *CALLS.lock().unwrap() += 1;
+    let mut kept = KEPT.lock().unwrap();
+    if kept.is_empty() { *kept = first_ones(); }
+    Ok(kept.clone())
+}
+#[server]
+async fn late(what: String, ms: u32) -> Result<String, String> {
+    *CALLS.lock().unwrap() += 1;
+    after(ms).await;
+    if what == "wrong" { Err("it went wrong".into()) } else { Ok(format!("{what} came")) }
+}
+#[server]
+async fn rename(id: u32, name: String) -> Result<(), String> {
+    let mut kept = KEPT.lock().unwrap();
+    let Some(e) = kept.iter_mut().find(|e| e.id == id) else { return Err(format!("there is no {id}")) };
+    e.name = name;
+    Ok(())
+}
+#[server]
+async fn how_many_calls() -> Result<u32, String> { Ok(*CALLS.lock().unwrap()) }
+#[server]
+async fn stops() -> Result<(), String> { let none: Vec<u32> = vec![]; if none[CALLS.lock().unwrap().min(7) as usize] == 0 { Ok(()) } else { Err("".into()) } }
+
+fn state_of(s: &State) -> String {
+    match s {
+        State::Waits => "waits".into(),
+        State::Runs { done, of } => format!("{done} of {of}"),
+        State::Over(r) => match r { Ok(()) => "fine".into(), Err(e) => e.clone() },
+    }
+}
+fn much_of(m: &Much) -> String { format!("{} {} {:?} {:?}{}", m.big, m.less, m.part, m.pair, m.next.as_ref().map_or(String::new(), |n| format!(" + {}", much_of(n)))) }
+fn Late(what: &'static str, ms: u32) -> Html {
+    let answer = ask(|| (), |_| late(what.to_string(), ms));
+    let (clicks, set_clicks) = signal(0);
+    <div class="late" id={what}><b>{answer}</b> <button on:click={|| set_clicks.update(|n| *n += 1)}>{clicks}</button></div>
+}
+#[derive(Clone)]
+struct Name(String);
+fn Named() -> Html { <u id="named">{context::<Name>().map_or(String::new(), |n| n.0)}</u> }
+
+fn main() {
+    let (written, set_written) = signal(String::new());
+    let (effects, set_effects) = signal(0);
+    effect(|| (), |_| set_effects.update(|n| *n += 1));
+    let all = ask(|| (), |_| entries());
+    let ticks = hear(|| (), |_, tell| tell.say(7));
+    let new_name = action(async |act, given: (u32, String)| {
+        let (id, name) = given;
+        act.guess(all, |all| for e in all.iter_mut() { if e.id == id { e.name = name.clone(); } });
+        rename(id, name).await?;
+        act.ask_again(all).await;
+        Ok::<(), String>(())
+    });
+    let (calls, set_calls) = signal(0);
+    let count = action(async |_, _: ()| { set_calls.set(how_many_calls().await?); Ok::<(), String>(()) });
+    let stop = action(async |_, _: ()| stops().await);
+    start(|| <main>
+        <input id="write" value={written.get()} on:input={|e: Event| set_written.set(e.value())} />
+        <p id="written">{written}</p>
+        <p id="effects">{effects}</p>
+        <ul>{for e in all { <Row entry={e} /> }}</ul>
+        <button id="rename" on:click={|| new_name.run((2, "zwei".into()))}>"rename"</button>
+        <button id="none" on:click={|| new_name.run((9, "none".into()))}>"none"</button>
+        <p id="action">{new_name.wrong}</p>
+        <button id="count" on:click={|| count.run(())}>"count"</button> <p id="calls">{calls}</p>
+        <button id="stop" on:click={|| stop.run(())}>"stop"</button> <p id="stopped">{stop.wrong}</p>
+        <Loading instead={<i id="wait-a">"a.."</i>}><Late what="a" ms={150} /></Loading>
+        <Loading instead="b.."><Late what="b" ms={30} /></Loading>
+        <Failed instead={|w: Wrong| <p id="failed">{w.text.clone()}</p>}><Loading instead=""><Late what="wrong" ms={60} /></Loading></Failed>
+        <Loading instead={<p id="ticks">"no tick"</p>}><p id="ticks">{ticks}</p></Loading>
+        <Context value={Name("dark".into())}><Named /></Context>
+        <Elsewhere><dialog id="dialog">"hello"</dialog></Elsewhere>
+        <p id="end">"end"</p>
+    </main>);
+}
+fn Row(entry: Live<Entry>) -> Html {
+    <li data-id={entry.id}><span>{entry.name}</span> " " <em>{entry.with(|e| state_of(&e.state))}</em> <small>{entry.with(|e| format!("{:?} {}", e.tags, much_of(&e.much)))}</small></li>
+}
