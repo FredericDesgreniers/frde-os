@@ -3,13 +3,20 @@ extern "C" {
     fn milliseconds() -> f64;
     fn stop(code: i32) -> !;
     fn random_word() -> u64;
+    fn holds(lock: *mut u32);
+    fn holds_no_more(lock: *mut u32);
 }
 const NOBODY_ANSWERS: i64 = -38;
-pub unsafe fn x86_syscall(n: u64, a: u64, _: u64, _: u64, _: u64, _: u64, _: u64) -> i64 {
+const SLEEP_UNTIL_WOKEN: u64 = 128;
+pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, _: u64, _: u64, _: u64, _: u64) -> i64 {
+    if (n, b) == (202, SLEEP_UNTIL_WOKEN) { panic!("this waits for what somebody else has, and nobody else can run until it stops waiting") }
     match n { 231 => stop(a as i32), 39 => 1, _ => NOBODY_ANSWERS }
 }
 pub unsafe fn x86_clone(_: u64, _: u64, _: u64, _: *mut u32, _: *mut u32, _: u64) -> i64 { NOBODY_ANSWERS }
 pub fn x86_first_word_of_this_thread() -> u64 { 0 }
 pub fn cycles() -> u64 { 0 }
+// WHY: a script goes on after a panic, and only drops what is left if nothing panics. So whoever panics lets go of all locks.
+pub(crate) fn has_locked(at: &crate::sync::atomic::AtomicU32) { unsafe { holds(at.as_ptr()) } }
+pub(crate) fn has_unlocked(at: &crate::sync::atomic::AtomicU32) { unsafe { holds_no_more(at.as_ptr()) } }
 pub(crate) fn since_the_start() -> crate::time::Duration { let ms = unsafe { milliseconds() }; crate::time::Duration::new((ms / 1000.0) as u64, (ms % 1000.0 * 1e6) as u32) }
 pub(crate) fn two_random_words() -> [u64; 2] { unsafe { [random_word(), random_word()] } }

@@ -1,5 +1,5 @@
 //! What waits, fails, guesses, or is somewhere else on the page. `waits.mjs` uses it.
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use web::{action, after, ask, context, effect, hear, memo, on_gone, signal, start, Context, Elsewhere, Failed, Html, Live, Loading, Promise, Set, Together};
 
 #[derive(Clone, PartialEq)]
@@ -11,6 +11,20 @@ async fn list_of(team: String) -> Result<Vec<Entry>, String> {
     after(if team == "slow" { 60 } else { 20 }).await;
     if team == "bad" { return Err("there is no such team".into()) }
     Ok((1..=3).map(|id| Entry { id, name: format!("{team} {id}") }).collect())
+}
+struct Noted(&'static str, &'static Cell<u32>);
+impl Drop for Noted { fn drop(&mut self) { self.1.set(self.1.get() + 1); } }
+// What each was given is its own until it's done, also what it only looks at, takes apart or never uses.
+async fn looks_at(mut n: u32, (x, y): (Noted, String), _: Noted, _kept: Noted) -> u32 { n += 1; after(5).await; n + x.1.get() + (x.0.len() + y.len()) as u32 }
+fn Looks() -> Html {
+    let gone: &'static Cell<u32> = Box::leak(Box::new(Cell::new(0)));
+    let new = || Noted("abc", gone);
+    let too = async |n: Noted, (p, q): (u32, String)| { after(5).await; n.1.get() + p + q.len() as u32 };
+    let all = ask(|| (), async |_| {
+        let first = (looks_at(1, (new(), "yy".into()), new(), new()).await, gone.get());
+        Ok::<_, String>((first, too(new(), (10, "".into())).await, gone.get()))
+    });
+    <Loading instead=""><i id="looks">{all.with(|a| format!("{a:?}"))}</i></Loading>
 }
 fn Toned() -> Html { <i id="tone">{context::<Tone>().map_or("none", |t| t.0)}</i> }
 fn Slow(name: &'static str, ms: u32) -> Html {
@@ -86,7 +100,7 @@ fn App() -> Html {
             <Loading instead="2.."><Slow name="second" ms={10} /></Loading>
         </Together></div>
         <Context value={Tone("dark")}><Toned /></Context>
-        <Ticks />
+        <Ticks /> <Looks />
         {if is_open.get() { <Dialog set_closed={set_closed} /> }}
         <p id="closed">{closed}</p>
     </main>

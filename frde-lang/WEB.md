@@ -139,6 +139,9 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - `#[server]` is a function that the browser calls and the server runs. What a browser sends is checked against the types before it runs.
 - **What only the server may know isn't in the script.** The body of a `#[server]` function is replaced by the call before anything else looks at it, and only what a page reaches is
   written out. So a key that only such a function uses never gets there. A `#[server]` on anything that can't be replaced so, as a function without `async`, doesn't compile.
+- **A panic ends one answer, and the server goes on.** Everything runs in turns there, so nobody could let go of a lock while someone else waits for it. So a lock can't
+  be held over an `.await`, which is said while compiling. A panic lets go of all `Mutex`, `RwLock` and `OnceLock` that are held, with what was written until then, and
+  waiting for one that can't get free is a panic too. What is borrowed from a `RefCell` during a panic stays borrowed.
   `serve.mjs` only gives out the script of the browser, and only answers to the names it was told, because another site can give itself the address of this computer.
 
 ## What the language takes over

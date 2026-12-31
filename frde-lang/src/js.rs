@@ -4,6 +4,7 @@ mod tidy;
 use crate::{
     ast,
     defs::*,
+    ends::is_from_std,
     globals::*,
     infer::{FnTrait, closure},
     layout::*,
@@ -1631,7 +1632,54 @@ impl Writer<'_> {
         Some(self.read(&pl))
     }
 
+    // WHY: whoever else runs meanwhile would have to wait for the lock, and then nobody runs any more who could let go of it.
+    fn refuse_to_wait_with_a_lock(&mut self, body: &mir::Body, params: usize) {
+        let waits = |s: &Step| matches!(s, Step::Call(_, mir::Callee::Fn(f, ..), _) if shared_instead(*f) == Some("await"));
+        if !body.blocks.iter().any(|b| b.steps.iter().any(|(s, _)| waits(s))) {
+            return;
+        }
+        // WHY: what a function was given is in the closure that waits, and that may only be lent to itself.
+        let has_one: Vec<bool> = self.tys.iter().map(|t| has_a_lock(match **t { Kind::Ref(_, c) | Kind::Ptr(_, c) if matches!(*c, Kind::Closure(..)) => c, _ => *t })).collect();
+        let mut at_start: Vec<Option<Set<u32>>> = vec![None; body.blocks.len()];
+        at_start[0] = Some((1..=params as u32).filter(|l| has_one[*l as usize]).collect());
+        let mut todo = vec![0];
+        let mut said: Set<Span> = Set::default();
+        while let Some(b) = todo.pop() {
+            let mut now = at_start[b].clone().unwrap();
+            let block = &body.blocks[b];
+            for (s, at) in &block.steps {
+                let goes = |me: &Self, now: &mut Set<u32>, p: &mir::Place| {
+                    let t = p.path.last().map_or(me.tys[p.local as usize], |l| me.ty(l.1));
+                    if has_a_lock(t) { now.remove(&p.local); }
+                };
+                mir::each_value_used(s, &mut |v| if let Val::Move(p) = v { goes(self, &mut now, p) });
+                match s {
+                    Step::Drop(p) => goes(self, &mut now, p),
+                    Step::Dead(l) => drop(now.remove(l)),
+                    _ => {}
+                }
+                if waits(s) && !now.is_empty() && said.insert(*at) {
+                    error(*at, "a lock is still held here, and whoever else needs it would stop everything. Let go of it before the `.await`");
+                }
+                if let Step::Set(p, _) | Step::Call(p, ..) = s {
+                    if has_one[p.local as usize] { now.insert(p.local); }
+                }
+            }
+            let next = match block.end {
+                End::Goto(b) => vec![b],
+                End::Switch(_, _, cases, d) => cases.iter().map(|c| c.1).chain([d]).collect(),
+                End::Return | End::Never => vec![],
+            };
+            for n in next {
+                let n = n as usize;
+                let before = at_start[n].as_ref().map(|s| s.len());
+                at_start[n].get_or_insert_with(Set::default).extend(now.iter().copied());
+                if before != at_start[n].as_ref().map(|s| s.len()) { todo.push(n); }
+            }
+        }
+    }
     fn body(mut self, body: &mir::Body, params: usize) -> Function {
+        self.refuse_to_wait_with_a_lock(body, params);
         for b in &body.blocks {
             for (s, _) in &b.steps {
                 if let Step::Set(_, Rv::Ref(_, p) | Rv::Raw(_, p)) = s {
@@ -2020,6 +2068,21 @@ fn split_by_name(all: &str) -> Lines {
 }
 fn functions_of_the_server() -> impl Iterator<Item = u32> {
     (0..funcs()).filter(|f| ast::attr(func(*f).ast.attrs, sym("server")).is_some())
+}
+fn has_a_lock(t: Ty) -> bool {
+    fn look(t: Ty, seen: &mut Set<Ty>) -> bool {
+        if !seen.insert(t) {
+            return false;
+        }
+        match *t {
+            Kind::Adt(a, _) if is_from_std(adt(a).module) && ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard"].contains(&adt(a).name.sym.str()) => true,
+            Kind::Adt(a, args) => args.iter().any(|t| look(*t, seen)) || (0..adt(a).variants.len() as u32).any(|v| field_types_of(t, v).iter().any(|t| look(*t, seen))),
+            Kind::Tuple(_) | Kind::Closure(..) => field_types_of(t, 0).iter().any(|t| look(*t, seen)),
+            Kind::Array(t, _) => look(t, seen),
+            _ => false,
+        }
+    }
+    look(t, &mut Set::default())
 }
 fn refuse_functions_of_the_server_for_any_type() -> bool {
     let all: Vec<u32> = functions_of_the_server().filter(|f| !sig(*f).generics.names.is_empty()).collect();

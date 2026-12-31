@@ -3,6 +3,7 @@ use crate::{
     ast::BinOp,
     defs::*,
     infer::{as_ctor, FnTrait, From, Has, Infer, closure},
+    mono::has_a_drop_of_its_own,
     mir::*,
     tree::*,
     ty::*,
@@ -86,6 +87,19 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
             let l = &c.locals[x.local as usize];
             if !l.mutable && x.path.iter().all(|p| p.0 != Pj::Deref) {
                 error(x.span, format!("`{0}` can't be changed, because it isn't declared as `mut {0}`", l.name));
+            }
+        }
+        for x in out.iter_mut().filter(|x| moves || x.by == By::Value) {
+            let is_needed_whole = |i: usize| {
+                let t = if i == 0 { x.ty } else { x.path[i - 1].1 };
+                x.path[i].0 != Pj::Deref && !matches!(*t, Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "manually_drop")) && has_a_drop_of_its_own(t)
+            };
+            let first_deref = x.path.iter().position(|p| p.0 == Pj::Deref).unwrap_or(x.path.len());
+            if let Some(i) = (0..first_deref).find(|i| is_needed_whole(*i)) {
+                let taken = if first_deref == 0 { x.ty } else { x.path[first_deref - 1].1 };
+                if !copyable(&mut cx, &mut KnownOfTypes::default().copyable, taken) {
+                    x.path = &x.path[..i];
+                }
             }
         }
         settle_captures(&mut out, moves);

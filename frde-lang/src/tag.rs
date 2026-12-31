@@ -198,14 +198,35 @@ fn each_way_makes_html(e: &Expr, w: &mut dyn FnMut(L<Block>) -> L<Block>) -> Exp
     }
 }
 
-fn promised(ret: Option<L<Ty>>, body: L<Expr>, at: Span, rust: bool) -> R<Expr> {
+// WHY: what a function was given is there until it's done, and the function that waits is another one than the one that was called.
+fn owned_until_it_is_done(pats: impl Iterator<Item = L<Pat>>, w: &mut SourceWithNodes) -> Vec<L<Pat>> {
+    pats.enumerate().map(|(i, p)| {
+        let own = |name| keep(Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name, sub: None }, ..*p });
+        let (name, given) = match p.kind {
+            PatKind::Bind { name, .. } if name.sym == kw::self_ => return p,
+            PatKind::Bind { by_ref: None, name, sub: None, .. } => (name, own(name)),
+            _ => {
+                let name = Name { sym: sym(&format!("given_{i}")), expansion: ONLY_THE_COMPILER_WROTE_IT, span: p.span };
+                (name, own(name))
+            }
+        };
+        let path = keep(Path { segs: keep_all(vec![Seg { name, args: None }]), of: None, global: false, span: name.span });
+        let (all, n, to) = (w.node(ParsedNode::Pat(given)), w.node(ParsedNode::Path(path)), w.node(ParsedNode::Pat(p)));
+        write!(w.text, "let {all} = {n}; let {to} = {n}; ").unwrap();
+        given
+    }).collect()
+}
+fn promised(how: &str, pats: impl Iterator<Item = L<Pat>>, ret: Option<L<Ty>>, body: L<Expr>, at: Span, rust: bool) -> R<(Expr, Vec<L<Pat>>)> {
     let mut w = SourceWithNodes { text: String::new(), nodes: vec![] };
+    let pats = owned_until_it_is_done(pats, &mut w);
     let e = w.node(ParsedNode::Expr(body));
+    let own = std::mem::take(&mut w.text);
     w.text = match ret {
-        Some(t) => { let t = w.node(ParsedNode::Ty(t)); format!("::web::promise(|| -> {t} {{ {e} }})") }
-        None => format!("::web::promise(|| {e})"),
+        Some(t) => { let t = w.node(ParsedNode::Ty(t)); format!("::web::promise({how} || -> {t} {{ {own}{e} }})") }
+        None if own.is_empty() => format!("::web::promise({how} || {e})"),
+        None => format!("::web::promise({how} || {{ {own}{e} }})"),
     };
-    w.parser(at, rust).expr()
+    Ok((w.parser(at, rust).expr()?, pats))
 }
 // WHY: a browser only has the name of what a server does, so nothing of it can be read there.
 fn asks_the_server(f: L<Fn>, ret: L<Ty>, b: &Body) -> R<L<Fn>> {
@@ -242,8 +263,10 @@ pub fn async_fn(f: L<Fn>) -> R<L<Fn>> {
     }
     let promise = promise_of(ret)?;
     let expr = b.expr()?;
-    let body = keep(Body { words: ParsedOrNot::Parsed(keep(promised(Some(ret), expr, expr.span, false)?)), blocks: b.blocks, names_in_calls_of_macros: b.names_in_calls_of_macros });
-    Ok(keep(Fn { ret: Some(promise), body: Some(body), ..*f }))
+    let (promise_of_body, pats) = promised("move", f.params.iter().map(|p| p.pat), Some(ret), expr, expr.span, false)?;
+    let params = keep_all(f.params.iter().zip(pats).map(|(p, pat)| Param { pat, ..*p }).collect());
+    let body = keep(Body { words: ParsedOrNot::Parsed(keep(promise_of_body)), blocks: b.blocks, names_in_calls_of_macros: b.names_in_calls_of_macros });
+    Ok(keep(Fn { params, ret: Some(promise), body: Some(body), ..*f }))
 }
 
 impl Parser<'_> {
@@ -341,8 +364,9 @@ impl Parser<'_> {
         self.bump();
         let mut e = if self.is(P::LBrace) { Expr { kind: ExprKind::Block(self.block()?, None), span: at } } else { self.expr()? };
         let ExprKind::Closure(c) = e.kind else { return self.around("::web::promise(|| $0)", e, at) };
-        let body = promised(c.ret, c.body, at, self.rust)?;
-        e.kind = ExprKind::Closure(keep(Closure { ret: None, body: keep(body), ..*c }));
+        let (body, pats) = promised("", c.params.iter().map(|p| p.0), c.ret, c.body, at, self.rust)?;
+        let params = keep_all(c.params.iter().zip(pats).map(|(p, pat)| (pat, p.1)).collect());
+        e.kind = ExprKind::Closure(keep(Closure { ret: None, params, body: keep(body), ..*c }));
         Ok(e)
     }
     fn tag_and_fields(&mut self) -> R<(Tag, Vec<(Name, L<Expr>)>)> {

@@ -144,3 +144,15 @@ fn main() { let (n, _) = signal("a"); start(|| <svg><a><aniMate attributeName="h
 fn main() { let (n, _) = signal("a"); start(|| <textarea>{n}</textarea>); }
 //# a cell for each of many: because a `Cell` is a thing of its own there
 fn main() { let mut a = [1, 2]; std::cell::Cell::from_mut(&mut a[..]).as_slice_of_cells()[0].set(5); start(|| <b>"a"</b>); }
+//# a lock while something is waited for: a lock is still held here
+static ALL: std::sync::Mutex<Vec<u32>> = std::sync::Mutex::new(Vec::new());
+async fn slow(i: u32) -> usize { let mut a = ALL.lock().unwrap(); after(50).await; a.push(i); a.len() }
+fn main() { start(|| { slow(1); <b>"a"</b> }); }
+//# a lock in something else, that is only sometimes let go of: a lock is still held here
+static ALL: std::sync::RwLock<Vec<u32>> = std::sync::RwLock::new(Vec::new());
+async fn slow(i: u32) { let a = Some((i, ALL.read().unwrap())); if i == 1 { drop(a); } after(50).await; }
+fn main() { start(|| { slow(1); <b>"a"</b> }); }
+//# a lock that was given to who waits: a lock is still held here
+async fn slow(a: std::sync::MutexGuard<'static, u32>) { after(50).await; println!("{}", *a); }
+static ONE: std::sync::Mutex<u32> = std::sync::Mutex::new(1);
+fn main() { start(|| { slow(ONE.lock().unwrap()); <b>"a"</b> }); }

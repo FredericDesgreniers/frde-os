@@ -22,7 +22,17 @@ function start(main) {
     process.exitCode = e.code;
   }
 }
+// All that are held, each as an object and a key of it.
+let locks = null;
+function holds(lock) {
+  (locks ??= new Map()).set(lock.o, lock.k);
+}
+function holds_no_more(lock) {
+  locks?.delete(lock.o);
+}
 function stop(code) {
+  locks?.forEach((k, o) => (o[k] = 0));
+  locks = null;
   throw new Stop(code);
 }
 function fail(code, at) {

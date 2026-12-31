@@ -112,6 +112,12 @@ async function test() {
     if (x !== "0") wrong.push(by_many(2, x), by_many(3, x));
   }
   for (const [name, body] of wrong) is(`${name} with ${body.slice(0, 40)}`, await call(name, body), 400);
+  // What stops while it has a lock lets go of it, and never makes anyone else wait forever.
+  for (const f of ["one_locked", "one_changed", "one_looked_at", "only_once", "twice", "let_go_in_time"]) {
+    for (const [i, status] of [[1, 500], [0, 200], [1, f === "only_once" ? 200 : 500], [0, 200]]) is(`${f} with ${i}`, await call(`served.${f}`, `[${i}]`), status);
+  }
+  is("two at the same time", (await Promise.all([0, 0, 0].map((i) => call("served.let_go_in_time", `[${i}]`)))).join(), "200,200,200");
+  is("and the page is still there", (await fetch("/")).status, 200);
   is("too much", await call("served.rename", `[1,"${"x".repeat(2e6)}"]`), 413);
   for (const name of ["first_ones", "served.first_ones", "constructor", "__proto__", "toString", ""]) is(`no such call: ${name}`, await call(name, "[]"), 404);
   is("another kind of body, which any site can send", await call("served.entries", "[]", { headers: { "content-type": "text/plain" } }), 403);

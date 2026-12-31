@@ -1,5 +1,5 @@
 //! A page that begins on a server: sent in parts, taken over in the browser, and with calls back. `served.mjs` uses it.
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock, RwLock};
 use web::{action, after, ask, context, effect, hear, signal, start, Context, Crosses, Elsewhere, Event, Failed, Html, Live, Loading, Wrong};
 
 #[derive(Clone, PartialEq, Crosses)]
@@ -50,6 +50,30 @@ async fn rename(id: u32, name: String) -> Result<(), String> {
 }
 #[server]
 async fn units(n: Vec<()>) -> Result<Vec<()>, String> { let mut n = n; n.push(()); Ok(n) }
+// Each stops while it has something that all others need too.
+static ONES: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static MORE: RwLock<[u32; 1]> = RwLock::new([6]);
+static FIRST: OnceLock<u32> = OnceLock::new();
+#[server]
+async fn one_locked(i: usize) -> Result<u32, String> { let mut a = ONES.lock().unwrap(); if a.is_empty() { a.push(5); } Ok(a[i]) }
+#[server]
+async fn one_changed(i: usize) -> Result<u32, String> { let mut a = MORE.write().unwrap(); a[i] = 6; Ok(a[i]) }
+#[server]
+async fn one_looked_at(i: usize) -> Result<u32, String> { let _also = MORE.read().unwrap(); Ok(MORE.read().unwrap()[i]) }
+#[server]
+async fn only_once(i: usize) -> Result<u32, String> { Ok(*FIRST.get_or_init(|| [7][i])) }
+#[server]
+async fn twice(i: usize) -> Result<u32, String> { let _a = ONES.lock().unwrap(); if i > 0 { let _b = ONES.lock().unwrap(); } Ok(8) }
+#[server]
+async fn let_go_in_time(i: usize) -> Result<u32, String> {
+    let n = { let a = ONES.lock().unwrap(); a.len() };
+    let more = MORE.read().unwrap();
+    let m = more[i];
+    drop(more);
+    after(20).await;
+    let a = ONES.lock().unwrap();
+    Ok(m + (n - a.len()) as u32 + 3)
+}
 #[derive(Clone, PartialEq, Crosses)]
 enum Nobody {}
 #[derive(Clone, PartialEq, Crosses)]

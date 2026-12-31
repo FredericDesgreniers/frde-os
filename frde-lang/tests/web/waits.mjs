@@ -22,6 +22,7 @@ export default async function () {
   is("and all else is there", text("#count"), "0");
   is("what everything inside can use", text("#tone"), "dark");
   await becomes("the first answer", () => all("#list li"), "a 1,a 2,a 3");
+  await becomes("what a function was given, until it is done", () => text("#looks"), "((7, 3), 13, 4)");
   is("and what comes from it", text("#twice"), "6");
   is("no longer loading", one("#loading"), null);
 
