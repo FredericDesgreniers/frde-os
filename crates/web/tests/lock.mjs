@@ -73,7 +73,7 @@ const serve = (q, a) => {
   if (pathname === "/leads-elsewhere") return a.writeHead(302, { Location: "/elsewhere" }), a.end();
   if (pathname === "/elsewhere") return (elsewhereWasAsked = true), a.end();
   if (pathname === "/blank") return a.setHeader("Content-Type", "text/html"), a.end("<p>blank</p>");
-  if (theVaultIsMissing && pathname === "/os/vault.bin") return (a.statusCode = 503), a.end();
+  if (theVaultIsMissing && pathname.startsWith("/os/vault.")) return (a.statusCode = 503), a.end();
   if (q.method !== "GET" || !fs.existsSync(file) || pathname === "/") return (a.statusCode = 404), a.end();
   a.setHeader("Content-Type", TYPES[path.extname(file).slice(1)]);
   a.end(pathname === "/os/worker.js" ? TROUBLE_WITH_FILES_BEFORE_THE_WORKER + fs.readFileSync(file, "utf8") : fs.readFileSync(file));

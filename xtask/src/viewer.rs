@@ -137,11 +137,13 @@ impl Viewer {
             return web::answer(&s, "404 Not Found", "text/plain", b"Use the whole address, including its last part.");
         };
         let (rest, version) = rest.split_once("?v=").unwrap_or((rest, ""));
+        if let Some(program) = self.page.program(rest) {
+            let as_its_name_changes_with_it = "private, max-age=31536000, immutable";
+            return program.answer(&s, &r, "application/wasm", as_its_name_changes_with_it);
+        }
         match (rest, &r.websocket_key) {
             ("/", _) => self.page.html.answer(&s, &r, "text/html; charset=utf-8", "no-store"),
             ("/worker.js", _) => self.page.worker.answer(&s, &r, "text/javascript", "no-store"),
-            // WHY: browsers can keep it, because its address changes with it.
-            ("/os.bin", _) => self.page.program.answer(&s, &r, "application/wasm", "private, max-age=31536000, immutable"),
             ("/link", Some(key)) => {
                 let _ = s.set_read_timeout(None);
                 let accepted = if r.takes_packed_messages { web::accept_for_a_packer(&s, key) } else { web::accept_socket(&s, key) };
