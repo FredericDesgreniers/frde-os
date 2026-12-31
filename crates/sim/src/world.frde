@@ -347,7 +347,7 @@ impl World {
         match r {
             Ok(v) => {
                 // Until ticks are written, a power cut may take them back.
-                if self.rt().settled() {
+                if self.rt().is_all_durable() {
                     // Most of the time nothing happened, and then this has been acknowledged before.
                     if self.rt.as_ref().is_some_and(|rt| *rt.state() == self.acked) {
                         return Some(v);
@@ -505,7 +505,7 @@ impl World {
             _ => {
                 let action = fos_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
                 let now = self.now;
-                let r = self.rt().submit_raw(0, now, "v", &action);
+                let r = self.rt().submit_what_a_button_says(0, now, "v", &action);
                 self.settle(r);
             }
         }

@@ -107,7 +107,7 @@ fn main() {
             println!("{m} million events after {:.0} s", start.elapsed().as_secs_f32());
         }
     }
-    while !rt.tidy() {
+    while !rt.log_is_tidy() {
         rt.pump(now).unwrap();
     }
     let took = start.elapsed();

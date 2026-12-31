@@ -176,6 +176,7 @@ pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
 const TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK: u32 = 3;
 pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
 pub const SAYS_THAT_IT_WORKS_AFTER_MS: u64 = 1000;
+pub const MAY_FIT_AFTER_MS: u64 = 1000;
 pub(crate) const LONGEST_REASON_IT_STOPPED: usize = 300;
 pub(crate) const LONGEST_ERROR: usize = 1000;
 
@@ -262,7 +263,7 @@ pub struct Turn {
     #[json(rename = "root", default)]
     pub first_of_those_that_started_it: TurnId,
     #[json(rename = "wanted", default = "yes")]
-    pub wanted_by_the_person: bool,
+    pub acts_for_the_person: bool,
 }
 
 fn remember(list: &mut Vec<String>, path: &str) {
@@ -537,6 +538,7 @@ pub struct State {
     next_id: u64,
     pub files: BTreeMap<String, File>,
     pub timers: BTreeMap<u64, Timer>,
+    // WHY: shared, so that a copy of the state costs little.
     pub views: BTreeMap<String, Rc<View>>,
     pub screens: BTreeMap<u64, Screen>,
     #[json(rename = "last_screen")]
@@ -1119,11 +1121,11 @@ impl State {
             Body::TurnStarted { id, prompt } => {
                 used(*id);
                 let by = ev.for_turn().and_then(|t| self.turns.get(&t));
-                let wanted_by_the_person = by.map_or(ev.cause.unwrap_or(first) == self.last_done_by_hand_in, |t| t.wanted_by_the_person);
+                let acts_for_the_person = by.map_or(ev.cause.unwrap_or(first) == self.last_done_by_hand_in, |t| t.acts_for_the_person);
                 let over = ev.for_turn().and_then(|t| self.finished.iter().find(|f| f.turn == t && f.first_of_those_that_started_it > 0));
                 let paid = by.map(|t| (t.first_of_those_that_started_it, t.spent)).or(over.map(|f| (f.first_of_those_that_started_it, f.spent)));
                 let (first_of_those_that_started_it, spent) = paid.unwrap_or((*id, 0));
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), oldest_that_had_to_go: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked_by_apps_in_this_step: 0, erased_since_the_model_was_asked: Vec::new(), seen: Vec::new(), spent, first_of_those_that_started_it, wanted_by_the_person };
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), oldest_that_had_to_go: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked_by_apps_in_this_step: 0, erased_since_the_model_was_asked: Vec::new(), seen: Vec::new(), spent, first_of_those_that_started_it, acts_for_the_person };
                 self.turns.insert(*id, turn);
                 self.put_in_chat(Some(*id), Chat::User, prompt.clone());
             }
@@ -1138,7 +1140,7 @@ impl State {
             }
             Body::TurnEnded { turn, error } => {
                 if let Some(t) = self.turns.remove(turn) {
-                    let the_person_still_wants_what_it_asked_for_last = t.wanted_by_the_person && error.is_none();
+                    let the_person_still_wants_what_it_asked_for_last = t.acts_for_the_person && error.is_none();
                     if the_person_still_wants_what_it_asked_for_last {
                         self.effects.values_mut().filter(|e| e.turn_that_hears_of_it() == Some(*turn)).for_each(|e| e.wanted_by_the_person = true);
                     }
@@ -1440,7 +1442,7 @@ impl State {
                 } else if let Some(e) = self.effects.remove(id).filter(|e| matches!(e.state, EffectState::Waiting { .. })) {
                     // WHY: they went on without it, so an app that tries it again doesn't do that for them.
                     if let Some(t) = e.turn_that_hears_of_it().and_then(|t| self.turns.get_mut(&t)) {
-                        t.wanted_by_the_person = false;
+                        t.acts_for_the_person = false;
                     }
                     if self.last_done_by_hand_in == e.cause {
                         self.last_done_by_hand_in = 0;
@@ -1795,7 +1797,7 @@ impl State {
     pub fn what_the_person_wants_from_an_account<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
         let its = move |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some(account));
         let there = |e: &Effect| !matches!(&e.by, Actor::View { name } if !self.views.contains_key(name));
-        let wanted = |e: &Effect| e.wanted_by_the_person || e.turn_that_hears_of_it().and_then(|t| self.turns.get(&t)).is_some_and(|t| t.wanted_by_the_person);
+        let wanted = |e: &Effect| e.wanted_by_the_person || e.turn_that_hears_of_it().and_then(|t| self.turns.get(&t)).is_some_and(|t| t.acts_for_the_person);
         self.effects.iter().filter(move |(_, e)| wanted(e) && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 

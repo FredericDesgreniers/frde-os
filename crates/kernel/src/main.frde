@@ -203,7 +203,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             };
             let outcome = match intent {
                 Some(Intent::User(c)) => must(rt.submit(now, Actor::User, c)),
-                Some(Intent::View { name, action }) => must(rt.submit_raw(0, now, &name, &action)),
+                Some(Intent::View { name, action }) => must(rt.submit_what_a_button_says(0, now, &name, &action)),
                 None => continue,
             };
             if let Outcome::Rejected(why) = outcome {
@@ -213,7 +213,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
 
         let outcome = shell.left(rt.state()).map(|i| match i {
             Intent::User(c) => must(rt.submit(now, Actor::User, c)),
-            Intent::View { name, action } => must(rt.submit_raw(0, now, &name, &action)),
+            Intent::View { name, action } => must(rt.submit_what_a_button_says(0, now, &name, &action)),
         });
         if let Some(Outcome::Rejected(why)) = outcome {
             shell.notify(why);
@@ -255,12 +255,12 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         }
 
         let events = rt.state().events;
-        if (rt.state().last_event_that_may_change_a_screen, rt.beat()) != seen {
-            seen = (rt.state().last_event_that_may_change_a_screen, rt.beat());
+        if (rt.state().last_event_that_may_change_a_screen, rt.times_only_a_picture_changed()) != seen {
+            seen = (rt.state().last_event_that_may_change_a_screen, rt.times_only_a_picture_changed());
             dirty = true;
         }
         // Tests rely on these lines being true after a power cut.
-        if events != logged && rt.settled() {
+        if events != logged && rt.is_all_durable() {
             for (n, line) in rt.state().news(logged) {
                 log!("EV {n} {line}");
             }
@@ -311,7 +311,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         }
         rooms.leave_the_system_its_part();
         // While packets are flowing or an app works, look for more instead of sleeping.
-        if rt.working() {
+        if rt.an_app_works_on_something_long() {
             rooms.work(cpu::uptime() + WORK_MS);
         } else if !busy {
             cpu::idle();

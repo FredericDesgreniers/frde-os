@@ -259,7 +259,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
             shell.glide(rng.below(200));
             match shell.left(rt.state()) {
                 Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
-                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_what_a_button_says(0, now, &name, &action).unwrap()),
                 None => {}
             }
             // More hands than one, in no order that makes sense.
@@ -279,7 +279,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
             };
             match handled {
                 Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
-                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_what_a_button_says(0, now, &name, &action).unwrap()),
                 None => {}
             }
             if rng.below(3) == 0 {
@@ -299,7 +299,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
             };
             match intent {
                 Some(Intent::User(c)) => drop(rt.submit(now, Actor::User, c).unwrap()),
-                Some(Intent::View { name, action }) => drop(rt.submit_raw(0, now, &name, &action).unwrap()),
+                Some(Intent::View { name, action }) => drop(rt.submit_what_a_button_says(0, now, &name, &action).unwrap()),
                 None => {}
             }
             for s in rt.pump(now).unwrap() {
@@ -843,7 +843,7 @@ impl Desk {
     fn carry_out(&mut self, intent: Option<Intent>) {
         match intent {
             Some(Intent::User(c)) => drop(self.rt.submit(self.now, Actor::User, c).unwrap()),
-            Some(Intent::View { name, action }) => drop(self.rt.submit_raw(0, self.now, &name, &action).unwrap()),
+            Some(Intent::View { name, action }) => drop(self.rt.submit_what_a_button_says(0, self.now, &name, &action).unwrap()),
             None => {}
         }
     }
@@ -1188,7 +1188,7 @@ fn the_agent_knows_what_was_done_by_hand() {
     }
     // A button on a fixed screen is the person's too, but not what the agent does.
     d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None, file: None }).unwrap();
-    d.rt.submit_raw(0, d.now, "Fixed", &fos_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Fixed", &fos_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
     d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
     d.now += 7000;
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "what did I do?".into() }).unwrap();
@@ -1302,7 +1302,7 @@ fn an_answer_belongs_to_what_asked_for_it() {
     let answer = || EffectResult::Answer { status: 200, body: "x".into(), truncated: false };
     let mut waiting = run(&mut d);
     d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
-    d.rt.submit_raw(0, d.now, "Web", &fos_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Web", &fos_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
     for key in ["a", "g", "b"] {
         d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Web".into(), key: key.into() }).unwrap();
     }
@@ -1349,7 +1349,7 @@ fn acts_are_neither_split_nor_merged() {
     let mut d = Desk::new("Walk", WALKER);
     d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap();
     let before = d.rt.state().acts.len();
-    d.rt.submit_raw(0, d.now, "Walk", &fos_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Walk", &fos_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
     let moved = d.rt.state().acts.back().unwrap();
     assert_eq!(d.rt.state().acts.len(), before + 1);
     assert_eq!((moved.what.as_str(), moved.changed.join(" ").as_str()), ("Walk: pressed a button: wrote b (1 B)", "Then: deleted a."));
@@ -1377,7 +1377,7 @@ fn acts_are_neither_split_nor_merged() {
     // Neither does a question, nor a button that gives the same key.
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "why?".into() }).unwrap();
     assert_eq!(key(&mut d), "Walk: key ArrowRight");
-    d.rt.submit_raw(0, d.now, "Fixed", &fos_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Fixed", &fos_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
     assert_eq!(d.rt.state().acts.back().unwrap().what, "Fixed: pressed a button: Walk: key ArrowRight");
     assert_eq!(key(&mut d), "Walk: key ArrowRight");
 }
@@ -1433,7 +1433,7 @@ fn a_click_is_the_persons() {
     // Starting over says what was lost.
     let restart = fos_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
     d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: fos_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
-    d.rt.submit_raw(0, d.now, "Mail", &restart).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Mail", &restart).unwrap();
     let last = d.rt.state().acts.back().unwrap();
     assert!(last.what.contains("Mail started again") && last.changed.join(" ").contains("state.notes lost [\"b\"]"), "{last:?}");
 
@@ -1504,6 +1504,43 @@ fn apps_tick_on_every_screen() {
     rt.screen(2000, 1, false).unwrap();
     rt.submit_on(1, 2000, Actor::User, Command::ViewOpen { name: "b".into(), screen: None }).unwrap();
     assert_eq!(rt.state().open_on(0), Some("b"));
+}
+
+#[test]
+fn an_agent_can_give_apps_more_in_one_step_than_they_can_give_each_other() {
+    let mut rt = runtime();
+    let app = "let n = 0; function key() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
+    rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: None, code: Some(app.into()), file: None }).unwrap();
+    rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
+    let model = rt.pump(1000).unwrap().remove(0);
+    let keys = vec![fos_json::json!({"do": "app.key", "name": "a", "key": "x"}); 40];
+    rt.effect_done(1000, model.id, EffectResult::Ok(fos_json::json!({"commands": keys}).to_string())).unwrap();
+    assert_eq!(rt.state().views["a"].vars["n"], 40);
+}
+
+#[test]
+fn an_app_does_not_catch_up_on_ticks_that_it_missed() {
+    let mut rt = runtime();
+    let app = "let n = 0; let every = 100; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
+    rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: None, code: Some(app.into()), file: None }).unwrap();
+    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    rt.pump(1000).unwrap();
+    (0..5).for_each(|i| drop(rt.pump(3000 + i).unwrap()));
+    assert_eq!(rt.state().views["a"].vars["n"], 1);
+}
+
+#[test]
+fn only_the_ticks_of_apps_wait_to_be_written() {
+    let mut rt = runtime();
+    let app = "let n = 0; let every = 100; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
+    rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: None, code: Some(app.into()), file: None }).unwrap();
+    rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
+    rt.submit(1000, Actor::User, Command::TimerSet { secs: 1, label: "Tea".into() }).unwrap();
+    rt.pump(1000).unwrap();
+    rt.pump(1900).unwrap();
+    assert!(rt.state().views["a"].vars["n"] == 1 && !rt.is_all_durable());
+    rt.pump(2000).unwrap();
+    assert!(rt.state().timers.is_empty() && rt.is_all_durable());
 }
 
 /// Disks from before events knew what led to them still open, also with a
@@ -1828,7 +1865,7 @@ fn everything_has_its_screen() {
     }
     // A button opens things where it was pressed.
     let open = fos_json::json!({"do": "view.open", "name": "a"});
-    rt.submit_raw(2, 1000, "b", &open).unwrap();
+    rt.submit_what_a_button_says(2, 1000, "b", &open).unwrap();
     assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("a"), None]);
     // So that was the last one used, and an app that nobody sees opens things there.
     let code = "let every = 60000; function tick() { os({do: 'view.open', name: 'b'}) } function view() { return {type: 'text', text: 'x'} }";
@@ -4210,7 +4247,7 @@ fn news_of_apps_is_one_line_each() {
     tell(&mut d, Command::ViewSave { name: "Calm".into(), tree: None, code: Some("let state = {}; function view() { return [] }".into()), file: None });
     let says = |d: &mut Desk, app: &str, text: &str| {
         let action = fos_json::json!({"do": "notice", "text": text});
-        d.rt.submit_raw(0, d.now, app, &action).unwrap();
+        d.rt.submit_what_a_button_says(0, d.now, app, &action).unwrap();
         d.now += 10;
     };
     let open = |d: &Desk| d.rt.state().open_on(0).map(String::from);

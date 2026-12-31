@@ -53,7 +53,7 @@ impl Desk {
         let start = worked();
         let mut out = None;
         let most = used(|| out = Some(what(&mut self.rt)));
-        let (took, counted) = (worked() - start, self.rt.worked());
+        let (took, counted) = (worked() - start, self.rt.steps_of_code_in_the_last_call());
         assert!(counted < MAX_WORK + MOST_WORK_OF_THE_LAST_COMMAND, "{counted} steps in one call");
         assert!(took < self.free + counted * cost::STEP, "{took} for {counted} steps");
         self.cost = (self.cost.0.max(took / (cost::SECOND / 1000)), self.cost.1.max(most));
@@ -603,7 +603,7 @@ fn after_an_erase(only: &[&str], names: &[&str]) {
                             if !std::mem::replace(&mut erased, true) {
                                 _ = d.rt.submit(now, Actor::User, Command::FileErase { path: name.into() }).unwrap();
                             }
-                            while long && !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+                            while long && !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
                                 now += 1;
                                 assert!(now < 20_000, "erasing never ends");
                                 asked.extend(d.rt.pump(now).unwrap());
@@ -825,7 +825,7 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
         }
         assert!(!d.call.request["results"].to_string().contains("xyzzy"), "late: {late}");
         let mut now = 1000;
-        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -871,7 +871,7 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
                 erase(&mut d);
             }
             let mut now = 1000;
-            while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
                 now += 10;
                 assert!(now < 2_000_000, "erasing never ends");
                 drop(d.rt.pump(now).unwrap());
@@ -900,7 +900,7 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
     d.step(json!([{"do": "file.write", "path": path, "content": "mine"}]));
     erase(&mut d);
     let mut now = 1000;
-    while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+    while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
         now += 10;
         drop(d.rt.pump(now).unwrap());
     }
@@ -988,7 +988,7 @@ fn leaves_with_the_file(cases: &[&str]) {
             }
         }
         let mut now = 1000;
-        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -1016,7 +1016,7 @@ fn long_words_leave_with_the_file() {
                 erase(&mut d);
                 // It can be gone before the agent answers, which still has it in mind.
                 let mut now = 1000;
-                while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+                while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
                     now += 10;
                     assert!(now < 2_000_000, "erasing never ends");
                     drop(d.rt.pump(now).unwrap());
@@ -1031,7 +1031,7 @@ fn long_words_leave_with_the_file() {
                 erase(&mut d);
             }
             let mut now = 1000;
-            while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+            while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
                 now += 10;
                 assert!(now < 2_000_000, "erasing never ends");
                 drop(d.rt.pump(now).unwrap());
@@ -1055,7 +1055,7 @@ fn long_words_of_an_app_leave_with_the_file() {
         assert!(d.rt.state().turns.values().any(|t| t.prompt.starts_with("well well")));
         assert!(!d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), "{key}");
         let mut now = 1000;
-        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -1158,7 +1158,7 @@ fn searching_timers_is_paid_for() {
         d.rt.submit(1000, Actor::User, Command::TimerSet { secs: 9000, label: "tea ".repeat(250_000) }).unwrap();
     }
     d.rt.submit(1000, Actor::User, Command::TimerFind { text: "coffee".into() }).unwrap();
-    assert!(d.rt.worked() > 5_000_000, "{}", d.rt.worked());
+    assert!(d.rt.steps_of_code_in_the_last_call() > 5_000_000, "{}", d.rt.steps_of_code_in_the_last_call());
 }
 
 /// An agent would think that its app stops after those that it hears of.
@@ -1177,7 +1177,7 @@ fn trying_out_leaves_nothing_out_in_silence() {
 fn going_without_an_account_brings_nothing_back() {
     let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 16384);
     let code = "os({do: 'web.request', sign_in: 'google', url: 'https://a.b/?q=' + read('diary').slice(5)})";
-    d.rt.missing(Some("google"));
+    d.rt.person_can_be_asked_for(Some("google"));
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
     assert_eq!(d.rt.pump(1000).unwrap(), [], "it waits for the account");
     let skip = fos_json::from_value(json!({"do": "account.skip", "account": "google"})).unwrap();
@@ -1213,12 +1213,26 @@ fn long_answers_leave_with_the_file() {
         assert_eq!(kept(&d), 1, "{what}: that file had nothing to do with it");
         erase(&mut d, "diary");
         assert_eq!(kept(&d), 0, "{what}");
-        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
         }
         assert!(!d.rt.into_device().holds("xyzzy"), "{what}: it's still on the disk");
+    }
+}
+
+#[test]
+fn the_name_of_a_long_answer_does_not_say_where_a_request_went_that_was_made_from_a_file() {
+    for (ask, says_where) in [("os({do: 'web.request', url: 'https://xyzzy.test/'})", true), ("os({do: 'web.request', url: `https://${read('diary').slice(5)}.test/`})", false)] {
+        let mut d = Desk::among_many(&[("diary", "dear xyzzy")], 16384);
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": ask}]}).to_string())).unwrap();
+        for s in d.rt.pump(1000).unwrap() {
+            assert!(matches!(&s.kind, EffectKind::Web(w) if w.url == "https://xyzzy.test/"));
+            d.rt.effect_done(1000, s.id, EffectResult::Answer { status: 200, body: "long ".repeat(10_000), truncated: false }).unwrap();
+        }
+        let name = d.rt.state().files.keys().find(|p| p.starts_with("web/")).expect("it's kept");
+        assert_eq!(name.contains("xyzzy"), says_where, "{name}");
     }
 }
 
@@ -1317,7 +1331,7 @@ fn errors_of_the_service_leave_with_the_file() {
         if !before {
             erase(&mut d);
         }
-        while !(d.rt.state().erasing.is_empty() && d.rt.tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             for s in d.rt.pump(now).unwrap() {
@@ -1587,7 +1601,7 @@ fn busy_apps_hold_nobody_up() {
             asked = Some(n);
         }
         let starts = d.timed(|rt| rt.pump(now).unwrap());
-        busy += (d.rt.worked() > MAX_WORK) as u32;
+        busy += (d.rt.steps_of_code_in_the_last_call() > MAX_WORK) as u32;
         if let Some(since) = started.filter(|_| ended_after.is_none()) {
             let over = !d.rt.state().effects.values().any(|e| matches!((&e.kind, &e.state), (EffectKind::Web(_), EffectState::Running { .. })));
             ended_after = over.then_some(now - since);
@@ -1723,7 +1737,7 @@ fn changing_files_hold_nobody_up() {
             d.timed(|rt| rt.submit(2000, Actor::User, Command::FileWrite { path: "w".into(), content: format!("{n} {i}") }).unwrap());
             calls += 1;
             let starts = d.timed(|rt| rt.pump(2000).unwrap());
-            busy += (d.rt.worked() > MAX_WORK) as u32;
+            busy += (d.rt.steps_of_code_in_the_last_call() > MAX_WORK) as u32;
             if let Some(s) = starts.first() {
                 // What it says may be old, but it isn't missing.
                 let actions = s.request["actions"].as_object().unwrap();
@@ -1837,10 +1851,10 @@ fn apps_take_turns() {
     let ran = |rt: &Runtime<SimDisk>| rt.state().views.values().map(|v| v.vars["state"]["n"].as_u64().unwrap()).collect::<Vec<_>>();
     let before = ran(&rt);
     rt.submit(2000, Actor::User, Command::FileWrite { path: "x".into(), content: "x".into() }).unwrap();
-    let mut most = rt.worked();
+    let mut most = rt.steps_of_code_in_the_last_call();
     for _ in 0..20 {
         rt.pump(2000).unwrap();
-        most = most.max(rt.worked());
+        most = most.max(rt.steps_of_code_in_the_last_call());
     }
     println!("{most} steps");
     // One more may run than there is room for, but not all of them.

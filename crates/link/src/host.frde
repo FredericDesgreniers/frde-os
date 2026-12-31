@@ -23,7 +23,7 @@ pub struct Host {
 pub fn carry_out<D: BlockDevice>(rt: &mut Runtime<D>, screen: u64, now: u64, wanted: Wanted) -> Result<Option<String>, Fatal> {
     let outcome = match wanted {
         Wanted::User(c) => rt.submit_on(screen, now, Actor::User, c)?,
-        Wanted::View { name, action } => rt.submit_raw(screen, now, &name, &action)?,
+        Wanted::View { name, action } => rt.submit_what_a_button_says(screen, now, &name, &action)?,
     };
     Ok(match outcome {
         Outcome::Rejected(why) => Some(why),
@@ -51,7 +51,7 @@ impl Host {
                     return Ok(());
                 }
                 self.tell(rt);
-                rt.follow();
+                rt.keep_news_from_now_on();
                 if known.is_none() {
                     self.joined.push(tab.clone());
                 }
@@ -85,7 +85,7 @@ impl Host {
     }
 
     pub fn tell<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
-        let (events, beat) = (rt.news(), rt.beat());
+        let (events, beat) = (rt.take_news(), rt.times_only_a_picture_changed());
         let new = !events.is_empty() || beat != self.beat || rt.saying() != self.said_to_the_others.as_deref();
         if new {
             (self.beat, self.said_to_the_others) = (beat, rt.saying().map(String::from));

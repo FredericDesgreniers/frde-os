@@ -92,7 +92,7 @@ fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &
             _ => {}
         }
         rt.pump(*now).unwrap();
-        if rt.settled() && rng.below(6) == 0 {
+        if rt.is_all_durable() && rng.below(6) == 0 {
             seen.insert(rt.state().events, text(rt.state()));
         }
     }
@@ -532,10 +532,10 @@ fn erase(rt: &mut Runtime<SimDisk>) -> bool {
             // Somebody looks at the past meanwhile.
             rt.past(Moment::Event(100 + n * 5));
         }
-        if rt.state().erasing.is_empty() && rt.tidy() {
+        if rt.state().erasing.is_empty() && rt.log_is_tidy() {
             return true;
         }
-        idle = if rt.tidy() { idle + 1 } else { 0 };
+        idle = if rt.log_is_tidy() { idle + 1 } else { 0 };
         if idle > 10 {
             return false;
         }
@@ -1000,7 +1000,7 @@ fn erasing_takes_what_an_agent_read() {
         user(&mut rt, Command::FileErase { path: fetched });
         for n in 0..20_000 {
             rt.pump(4000 + n).unwrap();
-            if rt.state().erasing.is_empty() && rt.tidy() {
+            if rt.state().erasing.is_empty() && rt.log_is_tidy() {
                 break;
             }
         }

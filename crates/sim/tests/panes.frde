@@ -72,7 +72,7 @@ impl Desk {
     fn carry_out(&mut self, intent: Option<Intent>) {
         match intent {
             Some(Intent::User(c)) => drop(self.rt.submit(self.now, Actor::User, c).unwrap()),
-            Some(Intent::View { name, action }) => drop(self.rt.submit_raw(0, self.now, &name, &action).unwrap()),
+            Some(Intent::View { name, action }) => drop(self.rt.submit_what_a_button_says(0, self.now, &name, &action).unwrap()),
             None => {}
         }
     }

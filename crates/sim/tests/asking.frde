@@ -280,7 +280,7 @@ fn hostile_questions_end_soon() {
         ] {
             let start = cost::worked();
             let most = cost::used(|| m.run(code).truncate(0));
-            let (took, steps) = (cost::worked() - start, m.rt.worked());
+            let (took, steps) = (cost::worked() - start, m.rt.steps_of_code_in_the_last_call());
             assert!(took < 500_000_000 + steps * cost::STEP && steps < MAX_WORK, "{size}: {code}: {took} for {steps} steps");
             assert!(most < 120, "{size}: {code}: {most} MB");
         }
