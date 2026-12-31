@@ -14,7 +14,7 @@ mod tabs;
 use fos_effects::Carrier;
 use fos_harness::{Command, Disk, EffectKind, EffectResult, EffectState, Fatal, Runtime, Spaces, State};
 use fos_link::{carry_out, Host, Note, Wanted};
-use fos_log::{BlockDevice, OpenError};
+use frde_db::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::{gpu::Gpu, Rect};

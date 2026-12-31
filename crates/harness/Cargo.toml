@@ -11,6 +11,7 @@ path = "../../target/rust/crates/harness/src/lib.rs"
 simulator = []
 
 [dependencies]
+frde-db.workspace = true
 fos-log.workspace = true
 fos-layout.workspace = true
 fos-ui.workspace = true

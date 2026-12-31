@@ -13,15 +13,17 @@ lib() {
   [ "$(echo "$v" | wc -w)" = 1 ] && [ -f "$d" ] || { echo "Cargo.lock doesn't name one $1 that is here (${v:-none}). Try cargo fetch" >&2; kill $$; }
   echo $d
 }
+# The database is a thing of its own, next to the system.
+folder() { case $1 in frde_db) echo ../frde-db/access;; db_*) echo ../frde-db/${1#db_};; *) echo $C/$1;; esac; }
 # What a layer names in this part of its Cargo.toml.
-uses() { sed -n "/^\[$2\]/,/^\[/s/^\([a-z][a-z0-9_-]*\)[. ].*/\1/p" $C/$1/Cargo.toml | tr - _ | paste -sd,; }
+uses() { sed -n "/^\[$2\]/,/^\[/s/^\([a-z][a-z0-9_-]*\)[. ].*/\1/p" $(folder $1)/Cargo.toml | tr - _ | paste -sd,; }
 a="fos_json_derive=std/json_derive.frde"
-for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
+for l in json db_disk db_wal db_runs:adler2,miniz_oxide db_facts frde_db log map:libm picture:zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
   d=${l#*:}; n=${l%%:*}
   # What starts the system has no use for the simulator.
   case $want$n in kernelt3|kernelfar|kernelsim|kernelweb|webt3|webfar|websim) continue;; esac
   # What runs the apps has the back half of the compiler, and only sees what the system shows of an app.
-  case $want$n in runlayout|runharness|runvault|runnet|runeffects|runlink|runt3|runshell|runfar|kernelrun|webrun) continue;; esac
+  case $want$n in rundb_*|runfrde_db|runlog|runlayout|runharness|runvault|runnet|runeffects|runlink|runt3|runshell|runfar|kernelrun|webrun) continue;; esac
   [ $n = run ] && a="$a $(sh own.sh | head -n 4 | paste -sd' ')"
   [ "$d" != "$l" ] && for x in $(echo $d | tr , ' '); do
     case $x in
@@ -40,15 +42,16 @@ for l in json log:adler2,miniz_oxide map:libm picture:zune_core,zune_jpeg ui:cor
   # A machine under test can have its disk broken.
   case $n$want in harnesssim) features=simulator;; esac
   [ $n = $want ] && [ "$TEST" = 1 ] && features=${features:+$features,}test
-  a="$a fos_$n=$C/$n/src/$f.frde:$features:$(uses $n dependencies)"
+  case $n in *db*) c=$n;; *) c=fos_$n;; esac
+  a="$a $c=$(folder $n)/src/$f.frde:$features:$(uses $n dependencies)"
   # The tests of the simulator are about the web page too.
   [ $n = $want ] && [ $want != sim ] || [ $want$n = simweb ] && break
 done
-case $TEST in /*) t=$(basename $TEST .frde)=$TEST;; *) t=$TEST=$C/$want/tests/$TEST.frde;; esac
+case $TEST in /*) t=$(basename $TEST .frde)=$TEST;; *) t=$TEST=$(folder $want)/tests/$TEST.frde;; esac
 [ -n "$TEST" ] && [ "$TEST" != 1 ] && a="$a $t:test:fos_$want,$(uses $want dependencies),$(uses $want dev-dependencies)"
 [ -n "$V" ] && { echo $a; exit; }
 [ $want = kernel ] && export FRDE_OS_EDITION=${FRDE_OS_EDITION:-$PWD/../extensions/computer.frde} CARGO_PKG_VERSION=0.1.0
-export CARGO_MANIFEST_DIR=$(realpath $C/$want)
+export CARGO_MANIFEST_DIR=$(realpath $(folder $want))
 # Someone who tries things gets functions that didn't change from the last time. The checks make everything.
 [ -n "$TURN" ] || export FRDE_KEEP=${FRDE_KEEP-$HOME/.cache/frde-lang/kept}
 find ~/.cache/frde-lang/kept -maxdepth 1 -type f -mtime +14 -delete 2> /dev/null

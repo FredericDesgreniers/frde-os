@@ -1,6 +1,10 @@
 [package]
 name = "db-wal"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+
 [lib]
-path = "src/lib.frde"
+path = "../../target/rust/frde-db/wal/src/lib.rs"
+
+[dependencies]
+db-disk.workspace = true

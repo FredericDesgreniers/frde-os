@@ -1,6 +1,12 @@
 [package]
 name = "db-runs"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+
 [lib]
-path = "src/lib.frde"
+path = "../../target/rust/frde-db/runs/src/lib.rs"
+
+[dependencies]
+db-disk.workspace = true
+db-wal.workspace = true
+miniz_oxide.workspace = true

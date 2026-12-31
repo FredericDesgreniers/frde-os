@@ -1,13 +1,14 @@
 use crate::{
-    archive::{read_state, write_state, Erasing, Keeper},
+    convert::{bring_up_to_date, is_from_an_older_version},
+    kept::{apply_and_say_which_files_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
     library::Extension,
     model::{LARGEST_TREE_TO_SHOW, model_request, parse_command, parse_reply, said_so_far},
-    past::{self, GoOnBefore, Hit, Loaded, Reads},
+    past::{self, GoOnBefore, Hit, Loaded, Moment, Reads},
     permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM_APPS},
     state::{
         may_quote, clip, cut, date, file_size, filed, forget_answer, gone, printable_start, map_size, part, printable, timer_size, view_size, whole_or_start_that_says_so, size_in_json, Changed, Code, Effect, EffectState,
-        Live, State, ANY, COMMANDS_AN_APP_GIVES_IN_A_ROW, REGAINS_A_COMMAND_IN_MS, SLOW_ENOUGH_TO_TICK_UNSEEN_MS, LONGEST_ERROR, STOPPED_BY_AGENT, STOPPED_BY_YOU, LONGEST_REASON_IT_STOPPED, WENT_DOWN, SAYS_THAT_IT_WORKS_AFTER_MS, MAY_FIT_AFTER_MS,
+        File, Live, State, ANY, COMMANDS_AN_APP_GIVES_IN_A_ROW, REGAINS_A_COMMAND_IN_MS, SLOW_ENOUGH_TO_TICK_UNSEEN_MS, LONGEST_ERROR, STOPPED_BY_AGENT, STOPPED_BY_YOU, LONGEST_REASON_IT_STOPPED, WENT_DOWN, SAYS_THAT_IT_WORKS_AFTER_MS, MAY_FIT_AFTER_MS,
     },
     quoted::Quoted,
     query::Asking,
@@ -24,14 +25,15 @@ use alloc::{
 };
 use core::cell::{Cell, RefCell};
 use fos_app::{Did, Fault, Host, Input, Program, Spaces, Trial};
-use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
+use frde_db::{BlockDevice, OpenError, Packs};
 use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fatal {
     Disk,
-    ThisVersionCantRead { seq: u64 },
+    ThisVersionCantRead { event: u64 },
+    OfAnOlderVersion(String),
     Open(OpenError),
 }
 
@@ -50,7 +52,8 @@ pub struct Start {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpenReport {
-    pub log: Report,
+    pub torn_tail: bool,
+    pub repaired: u64,
     pub replayed: usize,
 }
 
@@ -60,16 +63,15 @@ type TurnId = u64;
 type MsSince1970 = u64;
 type UseNumber = u64;
 type Answer = Value;
-type AsWritten = Vec<u8>;
-type HowTheLogWas = (u64, u64);
+type TimesThePastMoved = u64;
 pub type HasRoomForIt = bool;
 type NameThen = String;
 type NameNow = String;
 
 pub struct Runtime<D> {
-    log: Log<D>,
+    kept: Kept<D>,
     state: State,
-    not_durable_yet: Vec<(Event, AsWritten)>,
+    not_durable_yet: Vec<Happened>,
     cause: Option<EventNumber>,
     clock_went_back_by: u64,
     now: u64,
@@ -94,12 +96,11 @@ pub struct Runtime<D> {
     steps_of_code: Cell<u64>,
     something_may_not_wait: bool,
     oldest_not_durable_at: u64,
-    keeper: Keeper,
     gone_from_history_but_not_yet_said: Vec<String>,
     loaded: Option<Loaded>,
     pub(crate) times_unpacked: u64,
     last_looked_back_at: u64,
-    oldest_kept: Option<(HowTheLogWas, (EventNumber, MsSince1970))>,
+    oldest_kept: Option<(TimesThePastMoved, (EventNumber, MsSince1970))>,
     unfinished_answer: Option<(EffectId, String)>,
     library: &'static [Extension],
     account_that_the_person_can_be_asked_for: Option<&'static str>,
@@ -161,6 +162,8 @@ const MEMORY_FOR_PROGRAMS_THAT_WERE_READ: usize = 48 << 20;
 const STEPS_FOR_A_COMMAND: u64 = 5000;
 const STEPS_FOR_LOOKING_BACK: u64 = 10_000_000;
 const MOST_BYTES_THAT_A_STEP_WRITES: usize = 32 << 20;
+const PART_OF_THE_DISK_FOR_WHAT_IS_TRUE_NOW: u64 = 8;
+const MEMORY_FOR_WHAT_IS_TRUE_NOW: u64 = 32 << 20;
 const TOO_MUCH: &str = "that's too much at once: do the rest in the next step";
 pub(crate) const FULL: &str = "storage is full";
 const REASONS_THAT_NEVER_QUOTE_A_FILE: [&str; 2] = [TOO_MUCH, FULL];
@@ -192,31 +195,38 @@ impl Before {
     }
 }
 
+fn most_bytes_to_keep(bytes_for_files: u64) -> usize {
+    (bytes_for_files / PART_OF_THE_DISK_FOR_WHAT_IS_TRUE_NOW).min(MEMORY_FOR_WHAT_IS_TRUE_NOW) as usize
+}
+
 impl<D: BlockDevice> Runtime<D> {
     pub fn format(dev: D, salt: u64) -> Result<D, Fatal> {
-        Log::format(dev, salt, &write_state(&State::default())).map(Log::into_device).map_err(|_| Fatal::Disk)
+        Kept::format(dev, salt, Packs::All).map(Kept::into_device).map_err(|_| Fatal::Disk)
     }
 
-    pub fn open(dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
-        let opened = Log::open(dev).map_err(|(e, d)| (Fatal::Open(e), Some(d)))?;
-        let first = opened.log.next_seq() - opened.events.len() as u64;
-        let unreadable = |seq| (Fatal::ThisVersionCantRead { seq }, None);
-        let mut state = read_state(&opened.snapshot).ok_or(unreadable(first))?;
-        let keeper = Keeper::new(opened.snapshot.len());
-        for (i, raw) in opened.events.iter().enumerate() {
-            let ev: Event = fos_json::from_slice(raw).map_err(|_| unreadable(first + i as u64))?;
-            state.apply(&ev);
+    #[cfg(feature = "simulator")]
+    pub fn format_with_nothing_packed(dev: D, salt: u64) -> Result<D, Fatal> {
+        Kept::format(dev, salt, Packs::Nothing).map(Kept::into_device).map_err(|_| Fatal::Disk)
+    }
+
+    pub fn open(mut dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
+        if is_from_an_older_version(&mut dev) {
+            dev = bring_up_to_date(dev, now | 1).map_err(|(why, d)| (Fatal::OfAnOlderVersion(why), d))?;
         }
+        let Opened { kept, mut state, replayed, torn_tail, repaired } = Kept::open(dev).map_err(|(why, d)| match why {
+            CannotOpen::Because(e) => (Fatal::Open(e), Some(d)),
+            CannotOpen::ThisVersionCantRead { event } => (Fatal::ThisVersionCantRead { event }, None),
+        })?;
         state.spaces = spaces;
-        let report = OpenReport { log: opened.report, replayed: opened.events.len() };
-        let most_bytes_to_keep = opened.log.capacity_bytes() as usize / 4;
+        let report = OpenReport { torn_tail, repaired, replayed };
+        let most_bytes_to_keep = most_bytes_to_keep(kept.bytes_for_files());
         let clock_went_back_by = state.now.saturating_sub(now);
         let mut rt = Runtime {
-            log: opened.log, state, not_durable_yet: Vec::new(), scripting: false, quoted: Default::default(), a_script_only_printed: false, named_but_not_read: Default::default(),
+            kept, state, not_durable_yet: Vec::new(), scripting: false, quoted: Default::default(), a_script_only_printed: false, named_but_not_read: Default::default(),
             steps_of_code: Cell::new(0), cause: None, clock_went_back_by, now, most_bytes_to_keep, learned: BTreeMap::new(), work_of_apps_that_goes_first: 0,
             times_that_apps_made_others_wait: 0, last_tick_of_those_on_a_screen: BTreeMap::new(), uses: 0, turn_that_asks: None, someone_else_asked_too: false,
             no_turn_waits_for_this: false, bytes_of_commands_that_wait: 0, from_screen: 0, news_for_who_follows: None, times_only_a_picture_changed: 0,
-            inputs_of_apps_in_a_row: 0, something_may_not_wait: false, oldest_not_durable_at: 0, keeper, gone_from_history_but_not_yet_said: Vec::new(),
+            inputs_of_apps_in_a_row: 0, something_may_not_wait: false, oldest_not_durable_at: 0, gone_from_history_but_not_yet_said: Vec::new(),
             loaded: None, times_unpacked: 0, last_looked_back_at: 0, oldest_kept: None, unfinished_answer: None, library,
             account_that_the_person_can_be_asked_for: None, heard_of_versions_since_the_start: false, checks: None, jobs: BTreeMap::new(),
             waits_that_can_be_seen: 0,
@@ -297,15 +307,15 @@ impl<D: BlockDevice> Runtime<D> {
         let (id, text) = self.unfinished_answer.as_ref()?;
         self.state.effects.contains_key(id).then_some(text)
     }
-    pub fn log(&self) -> &Log<D> {
-        &self.log
+    pub fn kept(&self) -> &Kept<D> {
+        &self.kept
     }
     #[cfg(feature = "simulator")]
     pub fn device(&mut self) -> &mut D {
-        self.log.device()
+        self.kept.device()
     }
     pub fn into_device(self) -> D {
-        self.log.into_device()
+        self.kept.into_device()
     }
 
     pub fn steps_of_code_in_the_last_call(&self) -> u64 {
@@ -326,7 +336,7 @@ impl<D: BlockDevice> Runtime<D> {
         let asker = self.turn_that_asks.filter(|_| matches!(by, Actor::View { .. }) && !self.someone_else_asked_too);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.from_screen, body };
         let others_that_go_too = if let Body::EraseStarted { path } = &ev.body { self.state.files_that_may_quote(path) } else { vec![] };
-        self.state.apply(&ev);
+        let files = apply_and_say_which_files_changed(&mut self.state, &ev);
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.learned.remove(name);
         }
@@ -352,7 +362,7 @@ impl<D: BlockDevice> Runtime<D> {
             _ => None,
         };
         let may_have_read_what_goes = matches!(ev.body, Body::EraseStarted { .. });
-        self.not_durable_yet.push((ev, raw));
+        self.not_durable_yet.push(Happened { number: self.state.events, ev, raw, files });
         if let Some(name) = wont_go_on {
             self.drop_what_it_still_had_to_do(&name);
         }
@@ -401,13 +411,7 @@ impl<D: BlockDevice> Runtime<D> {
             return Ok(());
         }
         self.something_may_not_wait = false;
-        let raw: Vec<Vec<u8>> = self.not_durable_yet.drain(..).map(|(_, raw)| raw).collect();
-        match self.log.append(&raw) {
-            Ok(_) => Ok(()),
-            // WHY: the state already includes this batch, so a snapshot of it is the commit.
-            Err(AppendError::Full) => self.keeper.checkpoint_because_live_is_full(&mut self.log, &self.state, &raw).map_err(|_| Fatal::Disk),
-            Err(AppendError::Failed) => Err(Fatal::Disk),
-        }
+        self.kept.commit(&self.state, core::mem::take(&mut self.not_durable_yet), None).map_err(|_| Fatal::Disk)
     }
 
     fn let_answers_that_nobody_asked_to_keep_make_way(&mut self) {
@@ -418,20 +422,16 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    fn look_after_the_log(&mut self) -> Result<(), Fatal> {
-        let is_getting_full = self.log.used_percent() >= 80;
-        let steps = if is_getting_full { 8 } else { 1 };
-        for _ in 0..steps {
-            if let Some(erased) = self.keeper.step(&mut self.log, &self.state, self.now).map_err(|_| Fatal::Disk)? {
-                self.loaded = None;
-                self.gone_from_history_but_not_yet_said = erased;
-            }
+    fn look_after_the_disk(&mut self) -> Result<(), Fatal> {
+        if let Some(erased) = self.kept.step(&self.state, self.now).map_err(|_| Fatal::Disk)? {
+            self.loaded = None;
+            self.gone_from_history_but_not_yet_said = erased;
         }
         Ok(())
     }
 
-    pub fn log_is_tidy(&self) -> bool {
-        self.keeper.idle() && self.log.unarchived().is_none()
+    pub fn disk_is_tidy(&self) -> bool {
+        self.kept.idle()
     }
 
     fn moment(&self, p: When) -> Result<Moment, String> {
@@ -451,15 +451,33 @@ impl<D: BlockDevice> Runtime<D> {
         })
     }
 
-    fn read_history(&mut self, p: When, file: Option<String>, view: Option<String>, which: Part) -> Result<String, String> {
+    fn file_at(&mut self, p: When, path: &str) -> Result<(EventNumber, MsSince1970, Option<File>), String> {
+        let when = self.moment(p)?;
+        let db = self.kept.db();
+        let is_saved = match when {
+            Moment::Event(n) => n <= db.last_number(),
+            Moment::Time(at) => self.not_durable_yet.first().map_or(at < self.state.now, |h| at < h.ev.at),
+        };
+        let saved = if is_saved { past::number_at(db, when).and_then(|n| db.transaction(n).ok()?) } else { None };
+        if let Some(t) = saved && let FileThen::Known(mut f) = file_then(db, t.number, path) {
+            f.iter_mut().for_each(|f| _ = Erasing::of(&self.state).redact_file(t.number, path, f));
+            return Ok((t.number, t.time as u64, f));
+        }
         let s = self.state_at(p)?;
-        let when = format!("event {}, on {}", s.events, date(s.now));
+        Ok((s.events, s.now, s.files.get(path).cloned()))
+    }
+
+    fn read_history(&mut self, p: When, file: Option<String>, view: Option<String>, which: Part) -> Result<String, String> {
         if let Some(path) = file {
-            let f = s.files.get(&path).ok_or(format!("{path} didn't exist at {when}"))?;
+            let (n, at, f) = self.file_at(p, &path)?;
+            let when = format!("event {n}, on {}", date(at));
+            let f = f.ok_or(format!("{path} didn't exist at {when}"))?;
             self.quoted.list(&f.of);
             let (place, shown) = part(&f.content, which);
             return Ok(format!("{path} at {when} contained{place}:\n{shown}"));
         }
+        let s = self.state_at(p)?;
+        let when = format!("event {}, on {}", s.events, date(s.now));
         if let Some(name) = view {
             s.views.get(&name).ok_or(format!("there was no view called {name} at {when}"))?;
             let (place, shown) = part(&crate::apps::describe(&s, &name, &self.host_at(&s, s.now), crate::apps::ALL_OF_IT).to_string(), which);
@@ -476,7 +494,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     pub(crate) fn events<T>(&mut self, text: &str, before: u64, since: u64, reads: &mut Reads, wanted: &dyn Fn(u64, &Event) -> Option<T>, enough: &dyn Fn(usize) -> bool) -> (Vec<T>, Option<u64>) {
         self.last_looked_back_at = self.now;
-        past::events(&mut self.log, &self.not_durable_yet, &Erasing::of(&self.state), text, before, since, reads, wanted, enough)
+        past::events(self.kept.db(), &self.not_durable_yet, &Erasing::of(&self.state), text, before, since, reads, wanted, enough)
     }
 
     fn search_history(&mut self, text: &str, before: Option<u64>) -> String {
@@ -575,7 +593,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn state_exactly_after(&mut self, n: u64) -> Option<State> {
         let state = self.past(Moment::Event(n))?;
-        let saved = n.min(self.log.next_seq() - 1);
+        let saved = n.min(self.kept.last_number());
         self.loaded.as_ref().is_some_and(|l| l.is_whole_up_to(saved)).then_some(state)
     }
 
@@ -681,7 +699,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     fn did_or_wrote_enough(&self) -> bool {
-        let written: usize = self.not_durable_yet.iter().map(|(_, raw)| raw.len()).sum();
+        let written: usize = self.not_durable_yet.iter().map(|h| h.raw.len()).sum();
         let long = written > MOST_BYTES_THAT_A_STEP_WRITES;
         long || self.steps_of_code.get() >= MAX_WORK
     }
@@ -2292,7 +2310,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
         // WHY: a snapshot must not be ahead of the events that led to it.
         if self.not_durable_yet.is_empty() {
-            self.look_after_the_log()?;
+            self.look_after_the_disk()?;
         }
         if self.loaded.is_some() && now > self.last_looked_back_at + THE_PAST_STAYS_LOADED_FOR_MS {
             self.loaded = None;
@@ -2353,11 +2371,12 @@ impl<D: BlockDevice> Runtime<D> {
         } {
             return Some(self.state.clone());
         }
-        self.times_unpacked += !self.loaded.as_ref().is_some_and(|l| l.has(when)) as u64;
-        let mut s = past::load_or_closest_before(&mut self.log, &mut self.loaded, when)?.state(when);
-        for (n, (ev, _)) in (self.log.next_seq()..).zip(&self.not_durable_yet) {
+        let n = past::number_at(self.kept.db(), when)?;
+        let (mut s, was_read) = past::state_or_closest_before(self.kept.db(), &mut self.loaded, n)?;
+        self.times_unpacked += was_read as u64;
+        for Happened { number: n, ev, .. } in &self.not_durable_yet {
             if match when {
-                Moment::Event(to) => n <= to,
+                Moment::Event(to) => *n <= to,
                 Moment::Time(to) => ev.at <= to,
             } {
                 s.apply(ev);
@@ -2371,15 +2390,15 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     pub fn oldest(&mut self) -> Option<(EventNumber, MsSince1970)> {
-        let key = (self.log.generation(), self.keeper.times_history_moved);
+        let key = self.kept.times_the_past_moved();
         if self.oldest_kept.is_none_or(|(k, _)| k != key) {
-            self.oldest_kept = Some((key, past::number_and_time_of_the_oldest(&mut self.log)?));
+            self.oldest_kept = Some((key, past::number_and_time_of_the_oldest(self.kept.db())?));
         }
         self.oldest_kept.map(|(_, o)| o)
     }
 
     pub fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, GoOnBefore) {
-        past::find_newest_first(&mut self.log, text, before.unwrap_or(u64::MAX), most)
+        past::find_newest_first(self.kept.db(), text, before.unwrap_or(u64::MAX), most)
     }
 }
 
@@ -2387,7 +2406,7 @@ impl<D: BlockDevice> Runtime<D> {
 mod tests {
     use super::*;
     use alloc::vec;
-    use fos_log::{IoError, BLOCK};
+    use frde_db::{IoError, BLOCK};
 
     struct Mem(Vec<u8>);
     impl BlockDevice for Mem {

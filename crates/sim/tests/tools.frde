@@ -29,7 +29,7 @@ impl Desk {
         Desk::with(files, 16384)
     }
     fn with(files: &[(&str, &str)], blocks: u64) -> Desk {
-        let disk = Runtime::format(SimDisk::new(blocks, 1), 1).unwrap();
+        let disk = Runtime::format_with_nothing_packed(SimDisk::new(blocks, 1), 1).unwrap();
         let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
         rt.network(1000, Some("10.0.0.7".into())).unwrap();
         for (path, content) in files {
@@ -568,7 +568,7 @@ fn after_an_erase(only_those_with: &[&str], names: &[&str]) {
                             if !std::mem::replace(&mut erased, true) {
                                 _ = d.rt.submit(now, Actor::User, Command::FileErase { path: name.into() }).unwrap();
                             }
-                            while long && !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+                            while long && !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
                                 now += 1;
                                 assert!(now < 20_000, "erasing never ends");
                                 asked.extend(d.rt.pump(now).unwrap());
@@ -781,7 +781,7 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
         }
         assert!(!d.call.request["results"].to_string().contains("xyzzy"), "late: {late}");
         let mut now = 1000;
-        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -832,7 +832,7 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
                 erase_the_diary(&mut d);
             }
             let mut now = 1000;
-            while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+            while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
                 now += 10;
                 assert!(now < 2_000_000, "erasing never ends");
                 drop(d.rt.pump(now).unwrap());
@@ -869,7 +869,7 @@ fn an_answer_that_was_changed_is_someones_own_and_stays() {
     d.give_and_see_the_results(json!([{"do": "file.write", "path": path, "content": "mine"}]));
     erase_the_diary(&mut d);
     let mut now = 1000;
-    while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+    while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
         now += 10;
         drop(d.rt.pump(now).unwrap());
     }
@@ -953,7 +953,7 @@ fn leaves_with_the_file(cases: &[&str]) {
             }
         }
         let mut now = 1000;
-        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -980,7 +980,7 @@ fn long_words_leave_with_the_file() {
                 erase_the_diary(&mut d);
                 // WHY: it can be gone before the agent answers, which still has it in mind.
                 let mut now = 1000;
-                while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+                while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
                     now += 10;
                     assert!(now < 2_000_000, "erasing never ends");
                     drop(d.rt.pump(now).unwrap());
@@ -995,7 +995,7 @@ fn long_words_leave_with_the_file() {
                 erase_the_diary(&mut d);
             }
             let mut now = 1000;
-            while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+            while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
                 now += 10;
                 assert!(now < 2_000_000, "erasing never ends");
                 drop(d.rt.pump(now).unwrap());
@@ -1019,7 +1019,7 @@ fn long_words_of_an_app_leave_with_the_file() {
         assert!(d.rt.state().turns.values().any(|t| t.prompt.starts_with("well well")));
         assert!(!d.rt.state().files.values().any(|f| f.content.contains("xyzzy")), "{key}");
         let mut now = 1000;
-        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -1172,7 +1172,7 @@ fn long_answers_leave_with_the_file() {
         assert_eq!(kept(&d), 1, "{what}: that file had nothing to do with it");
         erase(&mut d, "diary");
         assert_eq!(kept(&d), 0, "{what}");
-        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
@@ -1287,7 +1287,7 @@ fn errors_of_the_service_leave_with_the_file() {
         if !before {
             erase_the_diary(&mut d);
         }
-        while !(d.rt.state().erasing.is_empty() && d.rt.log_is_tidy()) {
+        while !(d.rt.state().erasing.is_empty() && d.rt.disk_is_tidy()) {
             now += 10;
             assert!(now < 2_000_000, "erasing never ends");
             for s in d.rt.pump(now).unwrap() {
@@ -1906,7 +1906,7 @@ fn a_file_larger_than_a_record_of_history_comes_back() {
         d.rt.submit(2000 + n, Actor::User, Command::FileWrite { path: "f".into(), content: n.to_string().repeat(20_000) }).unwrap();
         (0..20).for_each(|_| drop(d.rt.pump(2000 + n).unwrap()));
     }
-    assert!(d.rt.log().generation() > 1);
+    assert!(d.rt.kept().number_of_the_last_saved_state() > event);
     d.rt.submit(9000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: Some("big".into()), view: None }).unwrap();
     assert!(d.file("big") == big);
 }

@@ -25,6 +25,7 @@ const NOT_HERE: &[u8] = &[0];
 pub enum DbError {
     Full,
     Damaged,
+    Unreadable,
     // WHY: what was asked for is older than what is still kept.
     Forgotten,
     Failed,
@@ -39,6 +40,7 @@ impl From<StoreError> for DbError {
     fn from(e: StoreError) -> DbError {
         match e {
             StoreError::Full => DbError::Full,
+            StoreError::Unreadable => DbError::Unreadable,
             StoreError::Damaged => DbError::Damaged,
             StoreError::Forgotten => DbError::Forgotten,
             StoreError::Failed => DbError::Failed,
@@ -122,7 +124,7 @@ impl<D: BlockDevice> Db<D> {
         }
         match works {
             Ok(()) => Ok(Opened { db, torn_tail: o.torn_tail, repaired: o.repaired }),
-            Err(DbError::Failed) => Err((OpenError::Io, db.into_device())),
+            Err(DbError::Failed | DbError::Unreadable) => Err((OpenError::Io, db.into_device())),
             Err(_) => {
                 let tx = db.store.last_tx() + 1;
                 Err((OpenError::Corrupt { tx }, db.into_device()))

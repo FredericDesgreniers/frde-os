@@ -7,4 +7,5 @@ edition.workspace = true
 path = "../../target/rust/crates/log/src/lib.rs"
 
 [dependencies]
+db-disk.workspace = true
 miniz_oxide.workspace = true

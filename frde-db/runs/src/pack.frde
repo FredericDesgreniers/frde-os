@@ -7,6 +7,20 @@ use miniz_oxide::{
 
 const EFFORT_FROM_1_TO_10: u8 = 4;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Packs {
+    Nothing,
+    #[default]
+    Notes,
+    All,
+}
+
+impl Packs {
+    pub fn from(n: u8) -> Option<Packs> {
+        [Packs::Nothing, Packs::Notes, Packs::All].into_iter().find(|p| *p as u8 == n)
+    }
+}
+
 pub struct Packer(Box<CompressorOxide>);
 
 impl Default for Packer {

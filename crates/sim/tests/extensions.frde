@@ -816,8 +816,7 @@ fn nothing_grows_past_the_storage() {
     let mut rt = on_a_disk_as_large_as_in_a_browser();
     let full = |out: Outcome| matches!(&out, Outcome::Rejected(why) if why.contains("storage is full"));
     let write = |path: &str, size: usize| json!({"do": "file.write", "path": path, "content": "x".repeat(size)});
-    let one_area = fos_log::Log::open(on_a_disk_as_large_as_in_a_browser().into_device()).ok().unwrap().log.capacity_bytes() as usize;
-    let budget = one_area / 4;
+    let budget = most_that_may_be_kept(&rt);
     let room = |rt: &Runtime<SimDisk>| budget - rt.state().stored_bytes();
     let app = "let a = 'small'; const actions = {grow: {about: 'g', run() { a = 'x'.repeat(50000) }}};";
     assert!(matches!(user(&mut rt, NOW, json!({"do": "view.save", "name": "A", "code": app})), Outcome::Done(_)));
@@ -901,7 +900,7 @@ const actions = {
             user(&mut rt, NOW, fos_json::from_str(&one).unwrap());
         }
         let size = fos_json::to_vec(rt.state()).len();
-        assert!(size < area * 3 / 4, "{size} of {area} after {}", greedy.to_string().chars().take(80).collect::<String>());
+        assert!(size < the_disk_can_hold, "{size} of {area} after {}", greedy.to_string().chars().take(80).collect::<String>());
         let mut disk = rt.into_device();
         disk.power_cycle();
         rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
@@ -912,14 +911,14 @@ const actions = {
     }
 }
 
-fn an_area_of(rt: Runtime<SimDisk>) -> usize {
-    fos_log::Log::open(rt.into_device()).ok().unwrap().log.capacity_bytes() as usize
+fn most_that_may_be_kept(rt: &Runtime<SimDisk>) -> usize {
+    rt.kept().bytes_for_files() as usize / 8
 }
 
 #[test]
 fn what_requests_hear_can_be_saved_on_top_of_a_full_storage() {
-    let area = an_area_of(on_a_disk_as_large_as_in_a_browser());
     let mut rt = on_a_disk_as_large_as_in_a_browser();
+    let the_disk_can_hold = most_that_may_be_kept(&rt) * 3;
     let code = "let bad = false; function view() { return [] } function key() { if (bad) throw new Error(String.fromCharCode(1, 34).repeat(3000)) }";
     for n in 0..3000 {
         let name = format!("{n}{}", "\"".repeat(100));
@@ -930,7 +929,7 @@ fn what_requests_hear_can_be_saved_on_top_of_a_full_storage() {
     }
     let stopped_until_it_was_full = rt.state().views.values().filter(|v| v.error.is_some()).count();
     let size = fos_json::to_vec(rt.state()).len();
-    assert!((1000..2500).contains(&stopped_until_it_was_full) && size < area * 3 / 4, "{stopped_until_it_was_full} take {size}");
+    assert!((1000..2500).contains(&stopped_until_it_was_full) && size < the_disk_can_hold, "{stopped_until_it_was_full} take {size}");
     for _ in 0..8 {
         user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
     }
@@ -939,7 +938,7 @@ fn what_requests_hear_can_be_saved_on_top_of_a_full_storage() {
         rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": bad}).to_string())).unwrap();
     }
     let size = fos_json::to_vec(rt.state()).len();
-    assert!(rt.state().turns.len() == 8 && size < area * 3 / 4, "{size}");
+    assert!(rt.state().turns.len() == 8 && size < the_disk_can_hold, "{size}");
 }
 
 #[test]
@@ -977,10 +976,9 @@ fn many_tiny_things_fit_in_a_snapshot() {
     for n in 0..400 {
         rt.pump(NOW + n).unwrap();
     }
-    let opened = fos_log::Log::open(rt.into_device()).ok().unwrap();
-    let area = opened.log.capacity_bytes() as usize;
-    assert!(opened.snapshot.len() < area / 2, "{} of {area}", opened.snapshot.len());
-    let rt = fos_sim::open(opened.log.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
+    let (size, most) = (fos_json::to_vec(rt.state()).len(), most_that_may_be_kept(&rt) * 2);
+    assert!(size < most, "{size} of {most}");
+    let rt = fos_sim::open(rt.into_device(), NOW, EXTENSIONS).ok().unwrap().0;
     assert_eq!((rt.state().files.len(), rt.state().views.len()), there);
 }
 

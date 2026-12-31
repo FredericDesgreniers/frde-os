@@ -4,7 +4,7 @@ use frde_db::*;
 use std::{collections::{BTreeMap, BTreeSet}, ops::Bound};
 
 fn no_marks(_: &[u8], _: &mut Marks) {}
-const SETTINGS: Settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+const SETTINGS: Settings = Settings { packs: Packs::Notes, forgets_the_oldest_when_full: false };
 
 struct Known {
     booked: BTreeMap<u64, (u64, usize, String, Decimal)>,

@@ -77,6 +77,12 @@ impl Part {
     }
 }
 
+impl Part {
+    pub fn is_only_known_to_be_lost(&self) -> bool {
+        self.len == 0
+    }
+}
+
 impl JournalIndex {
     fn load<D: BlockDevice>(files: &mut Files<D>, file: &Rc<File>) -> Result<JournalIndex, StoreError> {
         let index = files.index(file)?;
@@ -96,8 +102,11 @@ impl JournalIndex {
     }
 
     pub fn entries<D: BlockDevice>(&self, files: &mut Files<D>, n: usize) -> Result<Vec<Entry>, StoreError> {
-        let raw = self.as_stored(files, n)?;
         let p = &self.parts[n];
+        if p.is_only_known_to_be_lost() {
+            return Err(StoreError::Damaged);
+        }
+        let raw = self.as_stored(files, n)?;
         let raw = if p.unpacked == 0 { Some(raw) } else { unpack(&raw, p.unpacked as usize) };
         raw.and_then(|raw| decode_entries(&raw, p)).ok_or(StoreError::Damaged)
     }
@@ -119,12 +128,14 @@ pub struct Segment {
     pub file: Rc<File>,
     pub first_tx: u64,
     pub last_tx: u64,
+    pub is_damaged: bool,
+    pub has_to_be_rewritten: bool,
     index: Option<Rc<JournalIndex>>,
 }
 
 impl Segment {
     pub fn new(file: Rc<File>, first_tx: u64, last_tx: u64) -> Segment {
-        Segment { file, first_tx, last_tx, index: None }
+        Segment { file, first_tx, last_tx, is_damaged: false, has_to_be_rewritten: false, index: None }
     }
     pub fn index<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Rc<JournalIndex>, StoreError> {
         if let Some(i) = &self.index {
@@ -187,7 +198,7 @@ impl SegmentWriter {
     fn end_block<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(), StoreError> {
         let Some((first_tx, first_time)) = self.first.take() else { return Ok(()) };
         let raw = core::mem::take(&mut self.raw.0);
-        let packed = files.pack(&raw);
+        let packed = files.pack_notes(&raw);
         let (stored, unpacked) = packed.as_ref().map_or((&raw, 0), |p| (p, raw.len()));
         self.file.add(files, stored)?;
         let marks = core::mem::take(&mut self.marks);
@@ -197,11 +208,24 @@ impl SegmentWriter {
     }
 
     pub fn copy<D: BlockDevice>(&mut self, files: &mut Files<D>, from: &JournalIndex, n: usize) -> Result<(), StoreError> {
-        let stored = from.as_stored(files, n)?;
+        let stored = match from.as_stored(files, n) {
+            Err(StoreError::Damaged) => return self.add_what_is_lost(files, &from.parts[n]),
+            stored => stored?,
+        };
         self.file.add(files, &stored)?;
         from.parts[n].encode(&mut self.parts);
         self.first_tx.get_or_insert(from.parts[n].first_tx);
         self.last = (from.parts[n].last_tx, from.parts[n].last_time);
+        self.many += 1;
+        Ok(())
+    }
+
+    // WHY: whoever looks there is still told that something is missing, and not that nothing was there.
+    pub fn add_what_is_lost<D: BlockDevice>(&mut self, files: &mut Files<D>, part: &Part) -> Result<(), StoreError> {
+        self.end_block(files)?;
+        Part { len: 0, unpacked: 0, marks: part.marks.clone(), ..*part }.encode(&mut self.parts);
+        self.first_tx.get_or_insert(part.first_tx);
+        self.last = (part.last_tx, part.last_time);
         self.many += 1;
         Ok(())
     }

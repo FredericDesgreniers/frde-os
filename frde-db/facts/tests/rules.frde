@@ -3,7 +3,7 @@ use db_sim::{Rng, SimDisk};
 use std::ops::Bound;
 
 fn no_marks(_: &[u8], _: &mut Marks) {}
-const KEEPS_ALL: Settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+const KEEPS_ALL: Settings = Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false };
 
 fn format(blocks: u64, seed: u64) -> Db<SimDisk> {
     Db::format(SimDisk::new(blocks, seed), seed, 5, KEEPS_ALL, no_marks).unwrap()

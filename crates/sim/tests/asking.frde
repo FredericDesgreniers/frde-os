@@ -13,7 +13,7 @@ struct Machine {
 }
 impl Machine {
     fn new() -> Machine {
-        let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
+        let disk = Runtime::format_with_nothing_packed(SimDisk::new(16384, 1), 1).unwrap();
         let mut rt = fos_sim::open(disk, START, fos_sim::EXTENSIONS).ok().unwrap().0;
         rt.network(START, Some("10.0.0.7".into())).unwrap();
         Machine { rt, now: START }
@@ -236,7 +236,7 @@ impl Space for AsksHowLongItIs {
 #[test]
 fn a_question_is_not_answered_to_say_how_long_the_answer_is() {
     let space = Rc::new(AsksHowLongItIs::default());
-    let disk = Runtime::format(SimDisk::new(16384, 1), 1).unwrap();
+    let disk = Runtime::format_with_nothing_packed(SimDisk::new(16384, 1), 1).unwrap();
     let rt = Runtime::open(disk, START, &[], Spaces::new(space.clone())).ok().unwrap().0;
     let mut m = Machine { rt, now: START };
     m.write("a", "one");

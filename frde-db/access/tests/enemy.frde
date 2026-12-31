@@ -159,7 +159,7 @@ fn a_user_writes(w: &mut World, user: &[u8], time: i64, p: &Policy, rng: &mut Rn
 fn a_user_sees_exactly_what_the_rules_say() {
     for seed in 0..60 {
         let mut rng = Rng::new(seed);
-        let settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+        let settings = Settings { packs: Packs::Notes, forgets_the_oldest_when_full: false };
         let mut w = Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, settings, no_marks).unwrap());
         for round in 0..12i64 {
             let time = 100 + round * 10;
@@ -194,7 +194,7 @@ fn nothing_a_user_may_not_see_changes_any_answer() {
     let (mut differ, mut said) = (0, 0);
     for seed in 0..150 {
         let mut rng = Rng::new(seed);
-        let settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+        let settings = Settings { packs: Packs::Notes, forgets_the_oldest_when_full: false };
         let mut worlds = [1, 2].map(|_| Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, settings, no_marks).unwrap()));
         let p = a_policy(&mut rng);
         let user = &b"u0"[..];
@@ -252,7 +252,7 @@ fn nothing_a_user_may_not_see_changes_any_answer() {
 
 #[test]
 fn a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told() {
-    let settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+    let settings = Settings { packs: Packs::Notes, forgets_the_oldest_when_full: false };
     let mut w = Guard::new(Db::format(SimDisk::new(4000, 1), 1, 1, settings, no_marks).unwrap());
     let role = Rule::role(b"trader", &[Grant::under(Rights::ALL, b"book/{}/")]);
     let has = [Has { role: b"trader".to_vec(), is_for: b"fx".to_vec() }];

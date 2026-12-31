@@ -148,7 +148,7 @@ fn check(s: &mut Store<SimDisk>, all: &[Known], rng: &mut Rng, what: &str) {
 
 fn answers_are_right(seed: u64, blocks: u64, commits: u64, packs_facts: bool) {
     let mut rng = Rng::new(seed);
-    let settings = Settings { packs_facts, forgets_the_oldest_when_full: false };
+    let settings = Settings { packs: if packs_facts { Packs::All } else { Packs::Notes }, forgets_the_oldest_when_full: false };
     let mut s = Store::format(SimDisk::new(blocks, seed), seed, settings, no_marks).unwrap();
     let mut all = vec![];
     let (mut most_levels, mut time) = (0, 0);

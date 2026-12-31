@@ -21,7 +21,7 @@ pub use fos_far::Rng;
 pub use spaces::SpacesWithoutWalls;
 
 use fos_harness::{Extension, Fatal, OpenReport, Runtime, Spaces, State};
-use fos_log::BlockDevice;
+use frde_db::BlockDevice;
 
 pub fn spaces() -> Spaces {
     Spaces::new(std::rc::Rc::new(SpacesWithoutWalls::default()))

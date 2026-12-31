@@ -29,6 +29,7 @@ mod store;
 
 pub use bytes::{Reader, Writer};
 pub use journal::{mark, may_have, Entry, Mark, Marks};
+pub use pack::Packs;
 pub use rewrite::{Change, Rewrite, Rewrites, Rewritten};
 pub use root::{OpenError, Settings};
 pub use scan::{At, Period, Row};

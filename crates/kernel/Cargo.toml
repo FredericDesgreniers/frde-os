@@ -14,7 +14,7 @@ registers = []
 
 [dependencies]
 fos-link.workspace = true
-fos-log.workspace = true
+frde-db.workspace = true
 fos-harness.workspace = true
 fos-net.workspace = true
 fos-effects.workspace = true

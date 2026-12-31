@@ -46,7 +46,7 @@ struct Test {
 }
 impl Test {
     fn new(apps: &[(&str, &str)]) -> Test {
-        let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
+        let disk = Runtime::format_with_nothing_packed(SimDisk::new(4096, 1), 1).unwrap();
         let mut t = Test { rt: None, held: Rc::default(), now: 1000, what_the_model_says: vec![], what_it_was_shown: vec![] };
         t.start(disk);
         for (name, code) in apps {

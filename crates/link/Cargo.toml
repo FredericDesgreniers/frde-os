@@ -9,4 +9,4 @@ path = "../../target/rust/crates/link/src/lib.rs"
 [dependencies]
 fos-harness.workspace = true
 fos-json.workspace = true
-fos-log.workspace = true
+frde-db.workspace = true

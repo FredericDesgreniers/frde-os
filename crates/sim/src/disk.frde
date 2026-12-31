@@ -1,5 +1,6 @@
 use crate::Rng;
-use fos_log::{history::content_at, BlockDevice, IoError, BLOCK};
+use fos_log::history::content_at;
+use frde_db::{BlockDevice, IoError, BLOCK};
 use std::collections::{BTreeMap, BTreeSet};
 
 const SECTOR: usize = 512;
@@ -54,7 +55,7 @@ impl SimDisk {
     }
 
     pub fn power_cycle(&mut self) {
-        let percent_that_survives = self.rng.below(101);
+        let percent_that_survives = self.rng.below(101); 
         if self.encrypts_whole_blocks {
             for block in std::mem::take(&mut self.written_since_the_last_flush).chunks(SECTORS_IN_A_BLOCK) {
                 if self.rng.below(100) < percent_that_survives {
@@ -113,6 +114,9 @@ impl SimDisk {
         assert!(!self.crashed && self.broken.is_empty() && self.read_error_permille == 0, "a working disk");
         // WHY: most of a disk was never written. Filling in the rest is much quicker than going through all of it,
         // and so is emptying it for the next time.
+        const WHERE_IT_SAYS_IF_ANYTHING_IS_PACKED: usize = 48;
+        let start = self.block(0);
+        assert!(!start.starts_with(b"FRDEDBS1") || start[WHERE_IT_SAYS_IF_ANYTHING_IS_PACKED] == 0, "text can only be found if nothing is packed");
         thread_local!(static EMPTY: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(vec![]) });
         let mut all = EMPTY.take();
         all.resize(all.len().max(self.blocks as usize * BLOCK), 0);

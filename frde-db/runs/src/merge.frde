@@ -19,6 +19,7 @@ pub enum Step {
     Done,
 }
 
+#[derive(Default)]
 struct Out {
     live: RunWriter,
     buried: RunWriter,
@@ -26,9 +27,6 @@ struct Out {
 }
 
 impl Out {
-    fn new(packs: bool) -> Out {
-        Out { live: RunWriter::new(packs), buried: RunWriter::new(packs), covers: Covers::default() }
-    }
     #[inline]
     fn put<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, known_end: u64) -> Result<(), StoreError> {
         let since = self.covers.covered_since(f.tx, f.to, known_end);
@@ -47,6 +45,7 @@ impl Out {
     }
 }
 
+#[derive(Default)]
 pub struct Flush {
     notes_done: usize,
     journal: SegmentWriter,
@@ -55,10 +54,6 @@ pub struct Flush {
 }
 
 impl Flush {
-    pub fn new(packs: bool) -> Flush {
-        Flush { notes_done: 0, journal: SegmentWriter::default(), last_key: None, out: Out::new(packs) }
-    }
-
     pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>, mem: &Mem, mark: Mark) -> Result<Step, StoreError> {
         let mut bytes = 0;
         while let Some(n) = mem.notes.get(self.notes_done) {
@@ -109,6 +104,7 @@ pub struct Merge {
     pub last_level: u64,
     pub tier: u8,
     joined: Vec<Rc<File>>,
+    pub cannot_read: Option<Rc<File>>,
     inputs: Vec<Everything>,
     in_order: Vec<usize>,
     key: Vec<u8>,
@@ -124,18 +120,19 @@ fn order(a: &Everything, b: &Everything) -> Ordering {
 }
 
 impl Merge {
-    pub fn new<D: BlockDevice>(files: &mut Files<D>, levels: &mut [Level], tier: u8, most_bytes_of_one: u64, packs: bool) -> Result<Merge, StoreError> {
+    pub fn new<D: BlockDevice>(files: &mut Files<D>, levels: &mut [Level], tier: u8, most_bytes_of_one: u64) -> Result<Merge, StoreError> {
         let (first, last) = (&levels[0], &levels[levels.len() - 1]);
         let (first_level, last_level) = (first.id, last.id);
         let (mut inputs, mut joined) = (vec![], vec![]);
         for run in levels.iter_mut().flat_map(|l| l.runs_to_join_mut(most_bytes_of_one)) {
             joined.push(run.file.clone());
-            let index = run.index(files)?;
-            inputs.extend(Everything::of(files, index)?);
+            let all = run.index(files).and_then(|index| Everything::of(files, index));
+            run.is_damaged |= matches!(all, Err(StoreError::Damaged | StoreError::Unreadable));
+            inputs.extend(all?);
         }
         let mut in_order: Vec<usize> = (0..inputs.len()).collect();
         in_order.sort_by(|a, b| order(&inputs[*a], &inputs[*b]));
-        Ok(Merge { first_level, last_level, tier, joined, inputs, in_order, key: vec![], from: None, out: Out::new(packs) })
+        Ok(Merge { first_level, last_level, tier, joined, cannot_read: None, inputs, in_order, key: vec![], from: None, out: Out::default() })
     }
 
     pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Step, StoreError> {
@@ -153,7 +150,11 @@ impl Merge {
             }
             bytes += fact.value.len() + 32;
             self.out.put(files, &self.key, &fact, end)?;
-            if input.next(files)? == Next::Nothing {
+            let next = input.next(files);
+            if next.is_err() {
+                self.cannot_read = Some(input.run.file.clone());
+            }
+            if next? == Next::Nothing {
                 self.in_order.remove(0);
             } else {
                 let mut i = 0;
@@ -195,12 +196,17 @@ impl Join {
     pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>, segments: &mut [Segment]) -> Result<Step, StoreError> {
         let mut bytes = 0;
         while let Some(s) = segments.get_mut(self.segment) {
-            let index = s.index(files)?;
+            let index = s.index(files);
+            s.is_damaged = index.is_err();
+            let index = index?;
             while self.part < index.parts.len() {
                 if bytes >= BYTES_IN_A_STEP {
                     return Ok(Step::More);
                 }
-                self.out.copy(files, &index, self.part)?;
+                if let Err(e) = self.out.copy(files, &index, self.part) {
+                    s.is_damaged = e == StoreError::Unreadable;
+                    return Err(e);
+                }
                 bytes += index.parts[self.part].stored_bytes();
                 self.part += 1;
             }

@@ -9,6 +9,7 @@ path = "../../target/rust/crates/sim/src/lib.rs"
 [dependencies]
 fos-link.workspace = true
 fos-log.workspace = true
+frde-db.workspace = true
 fos-harness = { workspace = true, features = ["simulator"] }
 fos-net.workspace = true
 fos-ui.workspace = true

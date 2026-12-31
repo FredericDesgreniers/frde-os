@@ -1,6 +1,39 @@
-use crate::{archive::read_state, state::State, types::Event};
-use alloc::{format, string::String, vec::Vec};
-use fos_log::{old, BlockDevice, Log};
+use crate::{
+    kept::{apply_and_say_which_files_changed, Happened, Kept},
+    state::{File, State, View},
+    types::Event,
+};
+use alloc::{collections::BTreeSet, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
+use core::cell::RefCell;
+use fos_json::FromJson;
+use fos_log::{history::{Kind, TIERS}, old, Log, Piece};
+use frde_db::{BlockDevice, IoError, Packs, BLOCK};
+
+const BYTES_SAVED_AT_ONCE: u64 = 256 << 10;
+const EVENTS_SAVED_AT_ONCE: usize = 500;
+const BLOCKS_COPIED_AT_ONCE: u64 = 64;
+const COPIES: u64 = 2;
+
+#[derive(FromJson)]
+enum LineAfterTheFirst {
+    #[json(rename = "F")]
+    File(String, File),
+    #[json(rename = "V")]
+    View(String, View),
+}
+
+fn read_state(bytes: &[u8]) -> Option<State> {
+    let mut lines = bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty());
+    let mut state: State = fos_json::from_slice(lines.next()?).ok()?;
+    for l in lines {
+        match fos_json::from_slice(l).ok()? {
+            LineAfterTheFirst::File(path, file) => drop(state.files.insert(path, file)),
+            LineAfterTheFirst::View(name, view) => drop(state.views.insert(name, Rc::new(view))),
+        }
+    }
+    state.bring_up_to_date_and_check();
+    Some(state)
+}
 
 fn replay(snapshot: &[u8], events: &[Vec<u8>]) -> Option<State> {
     let mut s = read_state(snapshot)?;
@@ -10,20 +43,245 @@ fn replay(snapshot: &[u8], events: &[Vec<u8>]) -> Option<State> {
     Some(s)
 }
 
-pub fn copy_from_before_history<O: BlockDevice, N: BlockDevice>(from: &mut O, blank: N, salt: u64) -> Result<N, String> {
-    let old = old::read(from).map_err(|e| format!("the old disk can't be read: {e:?}"))?;
-    let state = replay(&old.snapshot, &old.events).ok_or("the old disk holds something unknown")?;
-    let first = state.events + 1 - old.events.len() as u64;
-    let failed = |e| format!("the new disk can't be written: {e:?}");
-    let mut log = Log::format_at(blank, salt, &old.snapshot, first).map_err(failed)?;
-    let events_still_there = &old.events;
-    for batch in events_still_there.chunks(200) {
-        log.append(batch).map_err(failed)?;
+enum Told<'a> {
+    State(&'a [u8]),
+    Event { first: u64, raw: &'a [u8] },
+}
+type Tell<'a> = &'a mut dyn FnMut(Told) -> Result<(), String>;
+
+fn tell_all_from_old_to_new<D: BlockDevice>(log: &mut Log<D>, tell: Tell) -> Result<(), String> {
+    for tier in (0..TIERS).rev() {
+        let mut at = log.history_start(tier);
+        while let Some(mut e) = at {
+            if e.kind == Kind::Key {
+                let parts = log.key(&e).unwrap_or_default();
+                let whole: Option<Vec<Vec<u8>>> = parts.iter().map(|(_, p)| p.open()).collect();
+                if let Some(state) = whole.filter(|w| !w.is_empty()) {
+                    tell(Told::State(&state.concat()))?;
+                }
+                e = parts.last().map_or(e, |(last, _)| *last);
+            } else {
+                let mut first = e.first;
+                for raw in log.content(&e).unwrap_or_default().split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+                    tell(Told::Event { first, raw })?;
+                    let Ok(ev) = fos_json::from_slice::<Event>(raw) else { break };
+                    first += ev.count();
+                }
+            }
+            at = log.history_from(tier, e.end());
+        }
     }
-    let again = Log::open(log.into_device()).map_err(|(e, _)| format!("the new disk can't be read: {e:?}"))?;
-    let same = replay(&again.snapshot, &again.events).is_some_and(|s| s == state);
-    if !same || again.log.next_seq() != state.events + 1 {
+    for mut at in [log.unarchived(), Some(log.live())].into_iter().flatten() {
+        while let Some(piece) = log.read(&mut at).map_err(|_| "the disk failed")? {
+            match piece {
+                Piece::Snapshot { bytes, .. } => tell(Told::State(&bytes))?,
+                Piece::Events { first, events } => (first..).zip(&events).try_for_each(|(first, raw)| tell(Told::Event { first, raw }))?,
+                Piece::Damaged => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tell_all<D: BlockDevice>(mut from: D, tell: Tell) -> Result<State, String> {
+    let nothing_knows_it = || "the old disk holds something unknown".to_string();
+    if old::is_this(&mut from) {
+        let all = old::read(&mut from).map_err(|e| format!("the old disk can't be read: {e:?}"))?;
+        let state = replay(&all.snapshot, &all.events).ok_or_else(nothing_knows_it)?;
+        tell(Told::State(&all.snapshot))?;
+        let first = state.events + 1 - all.events.len() as u64;
+        (first..).zip(&all.events).try_for_each(|(first, raw)| tell(Told::Event { first, raw }))?;
+        return Ok(state);
+    }
+    let mut o = Log::open(from).map_err(|(e, _)| format!("the old disk can't be read: {e:?}"))?;
+    let state = replay(&o.snapshot, &o.events).ok_or_else(nothing_knows_it)?;
+    tell_all_from_old_to_new(&mut o.log, tell)?;
+    Ok(state)
+}
+
+struct Writes<D> {
+    kept: Kept<D>,
+    state: Option<State>,
+    begins_there: bool,
+    may_differ_from_what_led_to_it: Option<BTreeSet<String>>,
+    not_saved_yet: Vec<Happened>,
+    bytes: u64,
+}
+
+impl<D: BlockDevice> Writes<D> {
+    fn take(&mut self, told: Told) -> Result<(), String> {
+        match told {
+            Told::State(raw) => match read_state(raw) {
+                Some(s) => self.a_state(s),
+                None => Ok(()),
+            },
+            Told::Event { first, raw } => {
+                let Some(s) = &mut self.state else { return Ok(()) };
+                let Ok(ev) = fos_json::from_slice::<Event>(raw) else { return Ok(()) };
+                let was_erased_or_told_already = first != s.events + 1;
+                if was_erased_or_told_already {
+                    return Ok(());
+                }
+                if self.bytes >= BYTES_SAVED_AT_ONCE.min(self.kept.bytes_for_files() / 32) || self.not_saved_yet.len() >= EVENTS_SAVED_AT_ONCE || self.begins_there {
+                    self.save()?;
+                }
+                let Some(s) = &mut self.state else { return Ok(()) };
+                let files = apply_and_say_which_files_changed(s, &ev);
+                self.bytes += raw.len() as u64;
+                self.not_saved_yet.push(Happened { number: s.events, ev, raw: raw.to_vec(), files });
+                Ok(())
+            }
+        }
+    }
+
+    // WHY: an older version may have worked out the same events in another way, and what it said last is what's true.
+    fn a_state(&mut self, new: State) -> Result<(), String> {
+        let known = self.state.as_ref().map(|s| s.events);
+        if known.is_some_and(|n| n > new.events) {
+            return Ok(());
+        }
+        if known == Some(new.events) {
+            let old = self.state.replace(new);
+            if old != self.state && !self.begins_there {
+                self.may_differ_from_what_led_to_it = Some([&old, &self.state].into_iter().flatten().flat_map(|s| s.files.keys().cloned()).collect());
+            }
+            return Ok(());
+        }
+        self.save()?;
+        self.begins_there = new.events > 0;
+        self.state = Some(new);
+        Ok(())
+    }
+
+    fn save(&mut self) -> Result<(), String> {
+        let Some(state) = &self.state else { return Ok(()) };
+        let batch = core::mem::take(&mut self.not_saved_yet);
+        self.bytes = 0;
+        let saved = if core::mem::take(&mut self.begins_there) { self.kept.begin_with(state) } else { self.kept.commit(state, batch, self.may_differ_from_what_led_to_it.take()) };
+        let failed = |e| format!("the new disk can't be written: {e:?}");
+        saved.map_err(failed)?;
+        for _ in 0..4 {
+            self.kept.db().step().map_err(failed)?;
+        }
+        Ok(())
+    }
+}
+
+pub fn is_from_an_older_version<D: BlockDevice>(dev: &mut D) -> bool {
+    fos_log::is_there(dev)
+}
+
+pub fn copy_from_an_older_version<O: BlockDevice, N: BlockDevice>(from: O, blank: N, salt: u64) -> Result<N, String> {
+    let kept = Kept::format(blank, salt, Packs::All).map_err(|e| format!("the new disk can't be written: {e:?}"))?;
+    let mut w = Writes { kept, state: None, begins_there: false, may_differ_from_what_led_to_it: None, not_saved_yet: vec![], bytes: 0 };
+    let state = tell_all(from, &mut |told| w.take(told))?;
+    w.save()?;
+    let again = Kept::open(w.kept.into_device()).map_err(|_| "the new disk can't be read")?;
+    if again.state != state {
         return Err("the new disk isn't the same as the old one".into());
     }
-    Ok(again.log.into_device())
+    Ok(again.kept.into_device())
+}
+
+struct Half<D> {
+    dev: Rc<RefCell<D>>,
+    blocks_of_a_half: u64,
+    second: bool,
+    block_that_says_what_this_is: Vec<u8>,
+}
+
+impl<D: BlockDevice> Half<D> {
+    fn of(dev: &Rc<RefCell<D>>, second: bool) -> Half<D> {
+        let blocks_of_a_half = dev.borrow().blocks() / COPIES;
+        Half { dev: dev.clone(), blocks_of_a_half, second, block_that_says_what_this_is: vec![0; BLOCK] }
+    }
+}
+
+// WHY: every disk has two copies. While the new version is written over the second one, all of the old one is still in the first.
+impl<D: BlockDevice> BlockDevice for Half<D> {
+    fn blocks(&self) -> u64 {
+        self.blocks_of_a_half * COPIES
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let block = block % self.blocks_of_a_half;
+        self.dev.borrow_mut().read(block + self.second as u64 * self.blocks_of_a_half, buf)?;
+        if self.second && block == 0 {
+            buf[..BLOCK].copy_from_slice(&self.block_that_says_what_this_is);
+        }
+        Ok(())
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        if !self.second || block >= self.blocks_of_a_half {
+            return Ok(());
+        }
+        if block > 0 {
+            return self.dev.borrow_mut().write(block + self.blocks_of_a_half, buf);
+        }
+        self.block_that_says_what_this_is.copy_from_slice(&buf[..BLOCK]);
+        if buf.len() > BLOCK { self.write(1, &buf[BLOCK..]) } else { Ok(()) }
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.dev.borrow_mut().flush()
+    }
+}
+
+struct Shared<D>(Rc<RefCell<D>>);
+impl<D: BlockDevice> BlockDevice for Shared<D> {
+    fn blocks(&self) -> u64 {
+        self.0.borrow().blocks()
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.borrow_mut().read(block, buf)
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.borrow_mut().write(block, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.borrow_mut().flush()
+    }
+}
+
+fn all_that_is_there<D: BlockDevice>(from: D) -> Result<(u64, u64, u32, State), String> {
+    let (mut events, mut states, mut sum) = (0, 0, 0);
+    let state = tell_all(from, &mut |told| {
+        let raw = match told {
+            Told::State(raw) => { states += 1; raw }
+            Told::Event { raw, .. } => { events += 1; raw }
+        };
+        sum = frde_db::crc32c(sum, raw);
+        Ok(())
+    })?;
+    Ok((events, states, sum, state))
+}
+
+pub(crate) fn bring_up_to_date<D: BlockDevice>(dev: D, salt: u64) -> Result<D, (String, Option<D>)> {
+    let dev = Rc::new(RefCell::new(dev));
+    let done = bring_the_second_half_up_to_date(&dev, salt);
+    match (done, Rc::try_unwrap(dev)) {
+        (Ok(()), Ok(dev)) => Ok(dev.into_inner()),
+        (done, dev) => Err((done.err().unwrap_or_default(), dev.ok().map(RefCell::into_inner))),
+    }
+}
+
+fn bring_the_second_half_up_to_date<D: BlockDevice>(dev: &Rc<RefCell<D>>, salt: u64) -> Result<(), String> {
+    let failed = |_: IoError| "the disk failed".to_string();
+    // WHY: reading all of it first repairs what only the second copy still has.
+    let whole = all_that_is_there(Shared(dev.clone()))?;
+    dev.borrow_mut().flush().map_err(failed)?;
+    if all_that_is_there(Half::of(dev, false))? != whole {
+        return Err("a part of the disk can't be repaired, so nothing was changed".into());
+    }
+    let new = copy_from_an_older_version(Half::of(dev, false), Half::of(dev, true), salt)?;
+    let half = new.blocks_of_a_half;
+    let mut dev = dev.borrow_mut();
+    dev.flush().map_err(failed)?;
+    dev.write(half, &new.block_that_says_what_this_is).map_err(failed)?;
+    dev.flush().map_err(failed)?;
+    let mut buf = vec![0; BLOCKS_COPIED_AT_ONCE as usize * BLOCK];
+    for at in (0..half).step_by(BLOCKS_COPIED_AT_ONCE as usize) {
+        let buf = &mut buf[..BLOCKS_COPIED_AT_ONCE.min(half - at) as usize * BLOCK];
+        dev.read(half + at, buf).map_err(failed)?;
+        dev.write(at, buf).map_err(failed)?;
+    }
+    dev.flush().map_err(failed)
 }

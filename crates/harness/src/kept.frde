@@ -1,0 +1,583 @@
+use crate::{
+    state::{forget_answer, forget_result, gone, may_quote, summary, File, State, View},
+    types::*,
+};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+    string::String,
+    vec,
+    vec::Vec,
+};
+use fos_json::{ObjectOut, ToFields, ToJson};
+use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Marks, OpenError, Packs, Place, Redacts, Settings, Start, Tx, Used, Value, Write, FOREVER};
+
+const OF_THE_REST: &[u8] = b"s/";
+const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
+const WHEN_THAT_WAS: &[u8] = b"s/now";
+const OF_FILES: &[u8] = b"f/";
+const OF_VIEWS: &[u8] = b"v/";
+const EVERYTHING_OF_IT: u32 = 0;
+const THIS_MACHINE: u32 = 0;
+const THE_ONLY_PARTITION: u64 = 0;
+const FIELDS_THAT_MAY_QUOTE_A_FILE: [&str; 2] = ["effects", "turns"];
+
+const FEWEST_EVENTS_BEFORE_THE_STATE_IS_SAVED: u64 = 500;
+const MOST_EVENTS_BEFORE_THE_STATE_IS_SAVED: u64 = 5000;
+const BYTES_OF_EVENTS_FOR_EACH_OF_A_SAVED_STATE: usize = 8;
+const PART_OF_THE_DISK_FOR_EVENTS_WITHOUT_A_SAVED_STATE: u64 = 16;
+const PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE: u64 = 8;
+const SMALL_ENOUGH_TO_SAVE_WITH_EACH_CHANGE: usize = 1024;
+const BYTES_OF_A_FILE_FOR_EACH_OF_ITS_EVENT: usize = 8;
+const MEMORY_FOR_WHAT_WAS_READ: usize = 8 << 20;
+const LOOK_FOR_DAMAGE_EVERY_MS: u64 = 10_000;
+const TRY_TO_ERASE_AGAIN_AFTER_MS: u64 = 600_000;
+
+pub(crate) fn words_that_events_are_marked_with(text: &str) -> impl Iterator<Item = String> + '_ {
+    let is_worth_a_mark = |w: &&str| w.len() > 1 && !w.bytes().all(|b| b.is_ascii_digit());
+    text.split(|c: char| !c.is_alphanumeric()).filter(is_worth_a_mark).map(str::to_lowercase)
+}
+
+fn mark_the_words_of_an_event(head: &[u8], marks: &mut Marks) {
+    if let Ok(ev) = fos_json::from_slice::<Event>(note_in(head)) {
+        words_that_events_are_marked_with(&summary(&ev, None)).for_each(|w| mark(marks, &w));
+    }
+}
+
+fn name(kind: &[u8], of: &str) -> Vec<u8> {
+    [kind, of.as_bytes()].concat()
+}
+
+// WHY: the content comes after the rest as it is, so that a look at a large file doesn't read it letter by letter.
+fn write_file(f: &File) -> Vec<u8> {
+    let mut out = fos_json::to_vec(&File { content: "".into(), ..f.clone() });
+    out.push(b'\n');
+    out.extend_from_slice(f.content.as_bytes());
+    out
+}
+fn read_file(b: &[u8]) -> Option<File> {
+    let end = b.iter().position(|b| *b == b'\n')?;
+    let content = core::str::from_utf8(&b[end + 1..]).ok()?.into();
+    Some(File { content, ..fos_json::from_slice(&b[..end]).ok()? })
+}
+
+type FieldsAsWritten = BTreeMap<String, Vec<u8>>;
+
+struct AllButFilesAndViews(FieldsAsWritten);
+impl ObjectOut for AllButFilesAndViews {
+    type Done = ();
+    fn add(&mut self, key: &str, v: &(impl ToJson + ?Sized)) {
+        if key != "files" && key != "views" {
+            self.0.insert(key.into(), fos_json::to_vec(v));
+        }
+    }
+    fn end(self) {}
+}
+
+fn write_fields(state: &State) -> FieldsAsWritten {
+    let mut out = AllButFilesAndViews(BTreeMap::new());
+    state.fields(&mut out);
+    out.0
+}
+fn read_fields(fields: &FieldsAsWritten) -> Option<State> {
+    let mut json = vec![b'{'];
+    for (name, value) in fields {
+        if json.len() > 1 {
+            json.push(b',');
+        }
+        json.extend_from_slice(&fos_json::to_vec(name));
+        json.push(b':');
+        json.extend_from_slice(value);
+    }
+    json.push(b'}');
+    fos_json::from_slice(&json).ok()
+}
+
+pub(crate) struct FileChange {
+    path: String,
+    now: Option<File>,
+}
+
+pub(crate) fn apply_and_say_which_files_changed(state: &mut State, ev: &Event) -> Vec<FileChange> {
+    let paths = match &ev.body {
+        Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => vec![path.clone()],
+        Body::EraseStarted { path } => state.files_that_may_quote(path).into_iter().chain([path.clone()]).collect(),
+        Body::Rewound { back, .. } => back.iter().filter(|b| !b.view).map(|b| b.name.clone()).collect(),
+        _ => vec![],
+    };
+    state.apply(ev);
+    let paths: BTreeSet<String> = paths.into_iter().collect();
+    paths.into_iter().map(|path| FileChange { now: state.files.get(&path).cloned(), path }).collect()
+}
+
+pub(crate) struct Happened {
+    pub number: u64,
+    pub ev: Event,
+    pub raw: Vec<u8>,
+    pub files: Vec<FileChange>,
+}
+
+#[derive(Clone, PartialEq)]
+enum Fact {
+    Is(Vec<u8>),
+    Gone,
+    // WHY: a small change of a large file only says that there was one. Then what it was is worked out from the state before.
+    IsInTheStateOfThen,
+}
+type Facts = BTreeMap<Vec<u8>, Fact>;
+
+impl Fact {
+    fn value(&self) -> Value<'_> {
+        match self {
+            Fact::Is(b) => Value::Bytes(b),
+            Fact::Gone => Value::Gone,
+            Fact::IsInTheStateOfThen => Value::Bool(false),
+        }
+    }
+}
+
+#[derive(Default)]
+struct SavedState {
+    after: u64,
+    fields: FieldsAsWritten,
+    views: BTreeMap<String, Rc<View>>,
+    files_to_save: BTreeSet<String>,
+    bytes: usize,
+    events_since: u64,
+    bytes_of_events_since: usize,
+}
+
+impl SavedState {
+    fn note(&mut self, bytes_of_the_event: usize, files: Vec<FileChange>) -> Facts {
+        self.events_since += 1;
+        self.bytes_of_events_since += bytes_of_the_event;
+        let most = SMALL_ENOUGH_TO_SAVE_WITH_EACH_CHANGE.max(bytes_of_the_event * BYTES_OF_A_FILE_FOR_EACH_OF_ITS_EVENT);
+        let mut out = Facts::new();
+        for FileChange { path, now } in files {
+            let fact = match now {
+                None => Fact::Gone,
+                Some(f) if f.content.len() <= most => Fact::Is(write_file(&f)),
+                Some(_) => Fact::IsInTheStateOfThen,
+            };
+            out.insert(name(OF_FILES, &path), fact.clone());
+            if fact == Fact::IsInTheStateOfThen { self.files_to_save.insert(path) } else { self.files_to_save.remove(&path) };
+        }
+        out
+    }
+
+    fn is_due(&self, bytes_for_files: u64) -> bool {
+        let is_worth_it = self.events_since >= FEWEST_EVENTS_BEFORE_THE_STATE_IS_SAVED && self.bytes_of_events_since >= BYTES_OF_EVENTS_FOR_EACH_OF_A_SAVED_STATE * self.bytes;
+        let takes_much_room = self.bytes_of_events_since as u64 >= bytes_for_files / PART_OF_THE_DISK_FOR_EVENTS_WITHOUT_A_SAVED_STATE;
+        is_worth_it || takes_much_room || self.events_since >= MOST_EVENTS_BEFORE_THE_STATE_IS_SAVED
+    }
+
+    fn save(&mut self, state: &State) -> Facts {
+        let mut out = Facts::new();
+        let fields = write_fields(state);
+        for (k, v) in fields.iter().filter(|(k, v)| self.fields.get(*k) != Some(v)) {
+            out.insert(name(OF_THE_REST, k), Fact::Is(v.clone()));
+        }
+        for (k, v) in state.views.iter().filter(|(k, v)| self.views.get(*k).is_none_or(|old| !Rc::ptr_eq(old, v))) {
+            out.insert(name(OF_VIEWS, k), Fact::Is(fos_json::to_vec(&**v)));
+        }
+        let gone = self.fields.keys().filter(|k| !fields.contains_key(*k)).map(|k| name(OF_THE_REST, k));
+        let gone = gone.chain(self.views.keys().filter(|k| !state.views.contains_key(*k)).map(|k| name(OF_VIEWS, k)));
+        out.extend(gone.map(|k| (k, Fact::Gone)));
+        for path in &self.files_to_save {
+            out.insert(name(OF_FILES, path), state.files.get(path).map_or(Fact::Gone, |f| Fact::Is(write_file(f))));
+        }
+        let bytes = out.values().map(|f| if let Fact::Is(b) = f { b.len() } else { 0 }).sum();
+        *self = SavedState { after: state.events, fields, views: state.views.clone(), bytes, ..Default::default() };
+        out
+    }
+}
+
+pub(crate) struct StateThen {
+    pub state: State,
+    fields: FieldsAsWritten,
+    bytes_saved_then: usize,
+    why_not_a_later_one: Option<DbError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WhyNot {
+    ThisVersionCantRead,
+    Db(DbError),
+}
+impl From<DbError> for WhyNot {
+    fn from(e: DbError) -> WhyNot {
+        WhyNot::Db(e)
+    }
+}
+
+fn all_that_is_known(known: u64) -> At {
+    At { valid: FOREVER - 1, known }
+}
+
+pub(crate) fn number_of_the_state_saved_before<D: BlockDevice>(db: &mut Db<D>, known: u64) -> Result<Option<u64>, DbError> {
+    let number = db.get(THIS_MACHINE, NUMBER_OF_THE_LAST_EVENT, EVERYTHING_OF_IT, all_that_is_known(known), |r| r.number)?;
+    let nothing_is_missing_since_the_first_event = db.oldest_transaction().is_none_or(|n| n == 1);
+    Ok(number.or(nothing_is_missing_since_the_first_event.then_some(0)))
+}
+
+pub(crate) fn when_a_state_was_saved<D: BlockDevice>(db: &mut Db<D>, number: u64) -> Option<u64> {
+    if number == 0 {
+        return Some(0);
+    }
+    db.get(THIS_MACHINE, WHEN_THAT_WAS, EVERYTHING_OF_IT, all_that_is_known(number), |r| if let Value::Bytes(b) = r.value { fos_json::from_slice(b).ok() } else { None }).ok()??
+}
+
+pub(crate) fn oldest_saved_state<D: BlockDevice>(db: &mut Db<D>) -> Option<u64> {
+    let from = db.oldest_known();
+    if from == 0 && number_of_the_state_saved_before(db, 0) == Ok(Some(0)) {
+        return Some(0);
+    }
+    let mut oldest = None;
+    db.history(frde_db::Space::Data, THIS_MACHINE, NUMBER_OF_THE_LAST_EVENT, EVERYTHING_OF_IT, |r| {
+        if r.number >= from {
+            oldest = Some(oldest.map_or(r.number, |o: u64| o.min(r.number)));
+        }
+    }).ok()?;
+    oldest
+}
+
+pub(crate) fn state_saved_before<D: BlockDevice>(db: &mut Db<D>, known: u64) -> Result<Option<StateThen>, WhyNot> {
+    let mut known = known;
+    let mut why_not_a_later_one = None;
+    while let Some(number) = number_of_the_state_saved_before(db, known)? {
+        match read_state_saved_at(db, number) {
+            Err(WhyNot::Db(why @ (DbError::Damaged | DbError::Unreadable))) if number > 0 => (known, why_not_a_later_one) = (number - 1, Some(why)),
+            then => return Ok(Some(StateThen { why_not_a_later_one, ..then? })),
+        }
+    }
+    Ok(None)
+}
+
+fn read_state_saved_at<D: BlockDevice>(db: &mut Db<D>, number: u64) -> Result<StateThen, WhyNot> {
+    if number == 0 {
+        return Ok(StateThen { state: State::default(), fields: FieldsAsWritten::new(), bytes_saved_then: 0, why_not_a_later_one: None });
+    }
+    let mut bytes_saved_then = 0;
+    let mut each_of = |kind: &[u8], each: &mut dyn FnMut(&str, &[u8]) -> Option<()>| {
+        let mut works = Some(());
+        db.scan(&Place::under(THIS_MACHINE, kind), Start::AtTheFirst, all_that_is_known(number), |r| {
+            let Value::Bytes(b) = r.value else {
+                works = None;
+                return false;
+            };
+            if r.number == number {
+                bytes_saved_then += b.len();
+            }
+            works = core::str::from_utf8(&r.entity[kind.len()..]).ok().and_then(|name| each(name, b));
+            works.is_some()
+        })?;
+        works.ok_or(WhyNot::ThisVersionCantRead)
+    };
+    let mut fields = FieldsAsWritten::new();
+    each_of(OF_THE_REST, &mut |name, b| {
+        fields.insert(name.into(), b.to_vec());
+        Some(())
+    })?;
+    let mut state = read_fields(&fields).ok_or(WhyNot::ThisVersionCantRead)?;
+    each_of(OF_FILES, &mut |path, b| {
+        state.files.insert(path.into(), read_file(b)?);
+        Some(())
+    })?;
+    each_of(OF_VIEWS, &mut |name, b| {
+        state.views.insert(name.into(), Rc::new(fos_json::from_slice(b).ok()?));
+        Some(())
+    })?;
+    state.bring_up_to_date_and_check();
+    Ok(StateThen { state, fields, bytes_saved_then, why_not_a_later_one: None })
+}
+
+pub(crate) enum FileThen {
+    Known(Option<File>),
+    AskTheWholeState,
+}
+
+pub(crate) fn file_then<D: BlockDevice>(db: &mut Db<D>, number: u64, path: &str) -> FileThen {
+    let found = db.get(THIS_MACHINE, &name(OF_FILES, path), EVERYTHING_OF_IT, all_that_is_known(number), |r| if let Value::Bytes(b) = r.value { read_file(b) } else { None });
+    match found {
+        Ok(None) => FileThen::Known(None),
+        Ok(Some(Some(f))) => FileThen::Known(Some(f)),
+        _ => FileThen::AskTheWholeState,
+    }
+}
+
+pub(crate) type FilesNowErased = Vec<String>;
+
+pub struct Kept<D> {
+    db: Db<D>,
+    saved: SavedState,
+    erases: Option<(Erasing, Forgetting)>,
+    tries_to_erase_again: Option<(Erasing, u64)>,
+    looked_for_damage_at: u64,
+    has_more_to_do: bool,
+}
+
+pub(crate) struct Opened<D> {
+    pub kept: Kept<D>,
+    pub state: State,
+    pub replayed: usize,
+    pub torn_tail: bool,
+    pub repaired: u64,
+}
+
+pub(crate) enum CannotOpen {
+    Because(OpenError),
+    ThisVersionCantRead { event: u64 },
+}
+
+fn read_what_is_true_now<D: BlockDevice>(db: &mut Db<D>) -> Result<(State, SavedState, usize), CannotOpen> {
+    let last = db.last_number();
+    let because = |e| CannotOpen::Because(if matches!(e, DbError::Failed | DbError::Unreadable) { OpenError::Io } else { OpenError::Corrupt { tx: last } });
+    let then = state_saved_before(db, last).map_err(|e| match e {
+        WhyNot::ThisVersionCantRead => CannotOpen::ThisVersionCantRead { event: last },
+        WhyNot::Db(e) => because(e),
+    })?;
+    let Some(StateThen { mut state, fields, bytes_saved_then, why_not_a_later_one }) = then else { return Err(because(DbError::Damaged)) };
+    if why_not_a_later_one == Some(DbError::Unreadable) {
+        return Err(because(DbError::Unreadable));
+    }
+    let mut saved = SavedState { after: state.events, fields, views: state.views.clone(), bytes: bytes_saved_then, ..Default::default() };
+    let (mut replayed, mut unreadable) = (0, None);
+    db.transactions(state.events + 1, |t| {
+        let Ok(ev) = fos_json::from_slice::<Event>(&t.note) else {
+            unreadable = Some(t.number);
+            return false;
+        };
+        let files = apply_and_say_which_files_changed(&mut state, &ev);
+        saved.note(t.note.len(), files);
+        replayed += 1;
+        state.events == t.number
+    }).map_err(because)?;
+    if let Some(event) = unreadable {
+        return Err(CannotOpen::ThisVersionCantRead { event });
+    }
+    if state.events != last {
+        return Err(because(DbError::Damaged));
+    }
+    if why_not_a_later_one.is_some() {
+        saved = SavedState { after: saved.after, events_since: MOST_EVENTS_BEFORE_THE_STATE_IS_SAVED, ..SavedState::with_all_to_save(&state) };
+    }
+    Ok((state, saved, replayed))
+}
+
+impl SavedState {
+    fn with_all_to_save(state: &State) -> SavedState {
+        SavedState { files_to_save: state.files.keys().cloned().collect(), ..Default::default() }
+    }
+}
+
+impl<D: BlockDevice> Kept<D> {
+    fn with(mut db: Db<D>, saved: SavedState) -> Kept<D> {
+        db.keep_in_memory_at_most(MEMORY_FOR_WHAT_WAS_READ);
+        db.never_forget_after(saved.after);
+        Kept { db, saved, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
+    }
+
+    pub(crate) fn format(dev: D, salt: u64, packs: Packs) -> Result<Kept<D>, OpenError> {
+        let settings = Settings { packs, forgets_the_oldest_when_full: true };
+        Ok(Self::with(Db::format(dev, salt, THE_ONLY_PARTITION, settings, mark_the_words_of_an_event)?, SavedState::default()))
+    }
+
+    pub(crate) fn open(dev: D) -> Result<Opened<D>, (CannotOpen, D)> {
+        let mut o = Db::open(dev, mark_the_words_of_an_event).map_err(|(e, d)| (CannotOpen::Because(e), d))?;
+        match read_what_is_true_now(&mut o.db) {
+            Ok((state, saved, replayed)) => Ok(Opened { kept: Self::with(o.db, saved), state, replayed, torn_tail: o.torn_tail, repaired: o.repaired }),
+            Err(why) => Err((why, o.db.into_device())),
+        }
+    }
+
+    pub(crate) fn into_device(self) -> D {
+        self.db.into_device()
+    }
+    #[cfg(feature = "simulator")]
+    pub(crate) fn device(&mut self) -> &mut D {
+        self.db.device()
+    }
+    pub(crate) fn db(&mut self) -> &mut Db<D> {
+        &mut self.db
+    }
+    pub fn used(&self) -> Used {
+        self.db.used()
+    }
+    pub fn bytes_for_files(&self) -> u64 {
+        self.db.bytes_for_files()
+    }
+    pub fn last_number(&self) -> u64 {
+        self.db.last_number()
+    }
+    pub fn times_the_past_moved(&self) -> u64 {
+        self.db.times_the_past_moved()
+    }
+    pub fn number_of_the_last_saved_state(&self) -> u64 {
+        self.saved.after
+    }
+
+    pub(crate) fn commit(&mut self, state: &State, batch: Vec<Happened>, all_files_if_it_is_not_only_what_they_led_to: Option<BTreeSet<String>>) -> Result<(), DbError> {
+        let (room, bytes) = (self.db.bytes_for_files(), batch.iter().map(|h| h.raw.len() as u64).sum::<u64>());
+        let is_so_much_that_only_the_state_is_kept = bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE;
+        if is_so_much_that_only_the_state_is_kept {
+            self.saved.files_to_save.extend(batch.iter().flat_map(|h| &h.files).map(|f| f.path.clone()));
+            let facts = self.saved.save(state);
+            return self.write(&[(state.events, state.now, vec![], facts)]);
+        }
+        let mut all: Vec<(u64, u64, Vec<u8>, Facts)> = batch.into_iter().map(|h| {
+            let facts = self.saved.note(h.raw.len(), h.files);
+            (h.number, h.ev.at, h.raw, facts)
+        }).collect();
+        let events_that_get_emptied_would_be_read_again = state.erasing.values().any(|last| *last > self.saved.after);
+        let has_to_be_saved = events_that_get_emptied_would_be_read_again || all_files_if_it_is_not_only_what_they_led_to.is_some();
+        self.saved.files_to_save.extend(all_files_if_it_is_not_only_what_they_led_to.into_iter().flatten());
+        if let Some((.., facts)) = all.last_mut().filter(|_| has_to_be_saved || self.saved.is_due(room)) {
+            facts.extend(self.saved.save(state));
+        }
+        self.write(&all)
+    }
+
+    fn write(&mut self, all: &[(u64, u64, Vec<u8>, Facts)]) -> Result<(), DbError> {
+        let writes: Vec<Vec<Write>> = all.iter().map(|(.., facts)| facts.iter().map(|(entity, f)| Write::at_all_times(entity, EVERYTHING_OF_IT, f.value())).collect()).collect();
+        let txs: Vec<Tx> = all.iter().zip(&writes).map(|((number, at, raw, _), writes)| Tx {
+            partition: THE_ONLY_PARTITION, tenant: THIS_MACHINE, note: raw, number: Some(*number), time: Some(*at as i64), writes, ..Default::default()
+        }).collect();
+        let last = all.last().map_or(0, |(_, at, ..)| *at as i64);
+        let is_saved = self.db.commit(last, &txs)?.iter().all(|c| matches!(c, Committed::At { .. }));
+        self.db.never_forget_after(self.saved.after);
+        if is_saved { Ok(()) } else { Err(DbError::Failed) }
+    }
+
+    pub(crate) fn begin_with(&mut self, state: &State) -> Result<(), DbError> {
+        self.saved = SavedState::with_all_to_save(state);
+        let facts = self.saved.save(state);
+        self.write(&[(state.events, state.now, vec![], facts)])
+    }
+
+    // WHY: the screen and all who ask wait for a step, so each has at most a few milliseconds of work.
+    pub(crate) fn step(&mut self, state: &State, now: u64) -> Result<Option<FilesNowErased>, DbError> {
+        let erasing = Erasing::of(state);
+        if !erasing.is_empty() && self.tries_to_erase_again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
+            return self.erase_some(erasing, now);
+        }
+        self.has_more_to_do = self.db.step()?;
+        if !self.has_more_to_do && now >= self.looked_for_damage_at + LOOK_FOR_DAMAGE_EVERY_MS {
+            self.looked_for_damage_at = now;
+            match self.db.look_over_some() {
+                Err(DbError::Failed) => return Err(DbError::Failed),
+                _what_is_damaged_in_both_copies_is_said_to_whoever_asks_for_it => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn erase_some(&mut self, erasing: Erasing, now: u64) -> Result<Option<FilesNowErased>, DbError> {
+        if let Some((_, old)) = self.erases.take_if(|(what, _)| *what != erasing) {
+            self.db.stop_forgetting(old);
+        }
+        let (what, forgetting) = self.erases.get_or_insert_with(|| (erasing, self.db.forget()));
+        match self.db.forget_step(forgetting, &mut RedactsWhatIsErased(what)) {
+            Ok(Forgotten::More) => return Ok(None),
+            Err(DbError::Failed) => return Err(DbError::Failed),
+            done => {
+                let Some((what, forgetting)) = self.erases.take() else { return Ok(None) };
+                if done == Ok(Forgotten::Everywhere) {
+                    return Ok(Some(what.0.into_iter().map(|(p, _)| p).collect()));
+                }
+                self.db.stop_forgetting(forgetting);
+                self.tries_to_erase_again = Some((what, now + TRY_TO_ERASE_AGAIN_AFTER_MS));
+            }
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn idle(&self) -> bool {
+        !self.has_more_to_do && self.erases.is_none()
+    }
+}
+
+type LastEventThatMayHaveIt = u64;
+
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct Erasing(Vec<(String, LastEventThatMayHaveIt)>);
+
+impl Erasing {
+    pub fn of(state: &State) -> Erasing {
+        Erasing(state.erasing.iter().map(|(p, n)| (p.clone(), *n)).collect())
+    }
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    fn has(&self, path: &str, n: u64) -> bool {
+        self.0.iter().any(|(p, last)| p == path && n <= *last)
+    }
+    fn may_be_quoted(&self, by_what_was_made_from: &[String], n: u64) -> bool {
+        self.0.iter().any(|(p, last)| n <= *last && may_quote(by_what_was_made_from, p))
+    }
+
+    pub fn redact(&self, n: u64, ev: &mut Event) -> bool {
+        if self.is_empty() {
+            return false;
+        }
+        match &mut ev.body {
+            Body::FileWritten { path, content, of, .. } if (self.has(path, n) || self.may_be_quoted(of, n)) && !content.is_empty() => content.clear(),
+            Body::FileEdited { path, start, end, text } if self.has(path, n) && (*end > 0 || !text.is_empty()) => {
+                (*start, *end) = (0, 0);
+                text.clear();
+            }
+            Body::TurnFeedback { text, did, of, .. } => {
+                let old = self.0.iter().filter(|(_, last)| n <= *last);
+                return old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found);
+            }
+            Body::EffectRetry { reason, .. } if self.0.iter().any(|(_, last)| n <= *last) => return gone(reason),
+            Body::EffectRequested { effect, of, .. } if self.may_be_quoted(of, n) => return effect.forget_what_an_app_was_given(),
+            Body::EffectFinished { result, of, .. } if self.may_be_quoted(of, n) => return forget_answer(result),
+            _ => return false,
+        }
+        true
+    }
+
+    pub fn redact_file(&self, n: u64, path: &str, f: &mut File) -> bool {
+        let is_gone = (self.has(path, n) || self.may_be_quoted(&f.of, n)) && !f.content.is_empty();
+        if is_gone {
+            f.content = "".into();
+        }
+        is_gone
+    }
+
+    pub fn redact_state(&self, s: &mut State, next_event: u64) -> bool {
+        let mut found = false;
+        for (path, _) in self.0.iter().filter(|(_, last)| next_event <= last + 1) {
+            found |= s.files.iter_mut().filter(|(p, f)| (*p == path || may_quote(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f.content = "".into()).count() > 0;
+            for e in s.effects.values_mut().filter(|e| may_quote(&e.of, path)) {
+                found |= e.forget_what_an_app_was_given();
+            }
+            for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
+                found |= t.forget(path);
+            }
+        }
+        found
+    }
+}
+
+struct RedactsWhatIsErased<'a>(&'a Erasing);
+
+impl Redacts for RedactsWhatIsErased<'_> {
+    fn note(&mut self, number: u64, note: &[u8]) -> Change {
+        let Ok(mut ev) = fos_json::from_slice::<Event>(note) else { return Change::Keep };
+        if self.0.redact(number, &mut ev) { Change::To(fos_json::to_vec(&ev)) } else { Change::Keep }
+    }
+
+    fn value(&mut self, _: u32, entity: &[u8], _: u32, number: u64, value: &Value) -> Change {
+        let Value::Bytes(b) = value else { return Change::Keep };
+        if let Some(path) = entity.strip_prefix(OF_FILES).and_then(|p| core::str::from_utf8(p).ok()) {
+            let f = read_file(b).and_then(|mut f| self.0.redact_file(number, path, &mut f).then_some(f));
+            return f.map_or(Change::Keep, |f| Change::To(write_file(&f)));
+        }
+        let field = entity.strip_prefix(OF_THE_REST).and_then(|f| core::str::from_utf8(f).ok()).filter(|f| FIELDS_THAT_MAY_QUOTE_A_FILE.contains(f));
+        let Some(field) = field else { return Change::Keep };
+        let part = FieldsAsWritten::from([(field.into(), b.to_vec())]);
+        let redacted = read_fields(&part).and_then(|mut s| self.0.redact_state(&mut s, number + 1).then(|| write_fields(&s).remove(field)).flatten());
+        redacted.map_or(Change::Keep, Change::To)
+    }
+}

@@ -2,15 +2,15 @@ use crate::{
     bytes::{Reader, Writer},
     files::File,
     journal::Segment,
+    pack::Packs,
     run::Run,
     store::Level,
     STILL_SEEN,
 };
 use alloc::{rc::Rc, vec, vec::Vec};
-use db_disk::{crc32c, BLOCK};
+use db_disk::{crc32c, BLOCK, STARTS_A_DATABASE};
 use db_wal::Place;
 
-const SUPER_MAGIC: &[u8; 8] = b"FRDEDBS1";
 const ROOT_MAGIC: &[u8; 8] = b"FRDEDBR1";
 const HEAD: usize = 8 + 8 + 4 + 4;
 pub const SLOTS: u64 = 2;
@@ -28,7 +28,7 @@ pub enum OpenError {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Settings {
-    pub packs_facts: bool,
+    pub packs: Packs,
     pub forgets_the_oldest_when_full: bool,
 }
 
@@ -74,9 +74,9 @@ impl Layout {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer(SUPER_MAGIC.to_vec());
+        let mut w = Writer(STARTS_A_DATABASE.to_vec());
         [self.salt, self.blocks_of_a_copy, self.root_blocks, self.wal_blocks, self.blocks_of_a_chunk].iter().for_each(|n| w.fixed(*n));
-        w.byte(self.settings.packs_facts as u8);
+        w.byte(self.settings.packs as u8);
         w.byte(self.settings.forgets_the_oldest_when_full as u8);
         w.0.resize(BLOCK - 4, 0);
         let sum = crc32c(0, &w.0);
@@ -86,19 +86,19 @@ impl Layout {
 
     pub fn decode(b: &[u8], blocks: u64) -> Option<Layout> {
         let (body, sum) = b.split_last_chunk::<4>()?;
-        if !body.starts_with(SUPER_MAGIC) || crc32c(0, body) != u32::from_le_bytes(*sum) {
+        if !body.starts_with(STARTS_A_DATABASE) || crc32c(0, body) != u32::from_le_bytes(*sum) {
             return None;
         }
         let r = &mut Reader(&body[8..]);
         let l = Layout {
             salt: r.fixed()?, blocks_of_a_copy: r.fixed()?, root_blocks: r.fixed()?, wal_blocks: r.fixed()?, blocks_of_a_chunk: r.fixed()?,
-            settings: Settings { packs_facts: r.byte()? == 1, forgets_the_oldest_when_full: r.byte()? == 1 },
+            settings: Settings { packs: Packs::from(r.byte()?)?, forgets_the_oldest_when_full: r.byte()? == 1 },
         };
         l.is_sound(blocks).then_some(l)
     }
 
     pub fn is_ours(b: &[u8]) -> bool {
-        b.starts_with(SUPER_MAGIC)
+        b.starts_with(STARTS_A_DATABASE)
     }
 }
 

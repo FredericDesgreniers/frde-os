@@ -1,8 +1,8 @@
 use fos_sim::{rounds::{all_rounds, rounds}, world::{Stats, World, COMMANDS}};
 
-const LONG_ENOUGH_TO_THIN_HISTORY: u64 = 9_000_000;
+const LONG_ENOUGH_TO_FORGET_THE_OLDEST: u64 = 9_000_000;
 fn steps(seed: u64) -> u64 {
-    if seed >= LONG_ENOUGH_TO_THIN_HISTORY { 6000 } else { 300 }
+    if seed >= LONG_ENOUGH_TO_FORGET_THE_OLDEST { 6000 } else { 300 }
 }
 
 // WHY: a test ends itself after five minutes, because then it's stuck. On a busy computer, four long lives take more than that.
@@ -13,7 +13,7 @@ fn end_itself_unless_it_gets_to_the_next_life_in_five_minutes() {
 }
 
 fn runs(first: u64) {
-    let long = first >= LONG_ENOUGH_TO_THIN_HISTORY;
+    let long = first >= LONG_ENOUGH_TO_FORGET_THE_OLDEST;
     let count: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(60);
     let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
@@ -31,19 +31,18 @@ fn runs(first: u64) {
         t.turns += s.turns;
         t.fetched += s.fetched;
         t.outages += s.outages;
-        t.compactions += s.compactions;
-        t.full_before_the_other_area_moved += s.full_before_the_other_area_moved;
+        t.states_saved += s.states_saved;
         t.unwritten += s.unwritten;
         t.app_inputs += s.app_inputs;
         t.answers_from_the_web_for_apps += s.answers_from_the_web_for_apps;
         t.looks_back += s.looks_back;
         t.rewinds += s.rewinds;
-        t.thinned += s.thinned;
+        t.forgot_the_oldest += s.forgot_the_oldest;
         t.updated += s.updated;
         t.erased += s.erased;
         t.secrets_behind_text_added_in_front += s.secrets_behind_text_added_in_front;
         t.secrets_erased_by_agents += s.secrets_erased_by_agents;
-        t.secrets_erased_in_a_split_batch += s.secrets_erased_in_a_split_batch;
+        t.secrets_erased_in_a_batch_that_is_too_large_to_keep += s.secrets_erased_in_a_batch_that_is_too_large_to_keep;
         t.secrets_written_by_agents += s.secrets_written_by_agents;
         t.secrets_read_by_agents += s.secrets_read_by_agents;
         t.secrets_read_by_code_of_agents += s.secrets_read_by_code_of_agents;
@@ -60,11 +59,10 @@ fn runs(first: u64) {
     if !all_rounds() {
         return;
     }
-    let each_was_there_to_be_checked = [t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.compactions, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_split_batch, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again].iter().all(|&n| n > 0);
+    let each_was_there_to_be_checked = [t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.states_saved, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_batch_that_is_too_large_to_keep, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again].iter().all(|&n| n > 0);
     assert!(each_was_there_to_be_checked, "{t:?}");
     assert!(t.rotted > 2 * t.rot_spared_next_to_breaks, "{} blocks rotted, {} didn't", t.rotted, t.rot_spared_next_to_breaks);
-    assert_eq!(long, t.thinned > 0);
-    assert!(long || t.full_before_the_other_area_moved > 0);
+    assert!(!long || t.forgot_the_oldest > 0);
     let missing: Vec<_> = (0..COMMANDS).filter(|n| !t.commands_that_agents_tried.contains(n)).collect();
     assert!(missing.is_empty(), "no agent gave command {missing:?}, see `number` in world.frde");
 }
@@ -75,10 +73,10 @@ fn runs(first: u64) {
 #[test] fn chaos_b() { runs(1_000_000) }
 #[test] fn chaos_c() { runs(2_000_000) }
 #[test] fn chaos_d() { runs(3_000_000) }
-#[test] fn long_a() { runs(LONG_ENOUGH_TO_THIN_HISTORY) }
-#[test] fn long_b() { runs(LONG_ENOUGH_TO_THIN_HISTORY + 1_000_000) }
-#[test] fn long_c() { runs(LONG_ENOUGH_TO_THIN_HISTORY + 2_000_000) }
-#[test] fn long_d() { runs(LONG_ENOUGH_TO_THIN_HISTORY + 3_000_000) }
+#[test] fn long_a() { runs(LONG_ENOUGH_TO_FORGET_THE_OLDEST) }
+#[test] fn long_b() { runs(LONG_ENOUGH_TO_FORGET_THE_OLDEST + 1_000_000) }
+#[test] fn long_c() { runs(LONG_ENOUGH_TO_FORGET_THE_OLDEST + 2_000_000) }
+#[test] fn long_d() { runs(LONG_ENOUGH_TO_FORGET_THE_OLDEST + 3_000_000) }
 
 #[test]
 fn replay() {

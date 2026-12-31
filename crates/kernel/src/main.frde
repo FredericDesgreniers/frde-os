@@ -38,9 +38,9 @@ use display::Display;
 use efi::Boot;
 use fos_harness::{Actor, EffectKind, EffectResult, Fatal, Outcome, Runtime, Spaces};
 use fos_link::Door;
-use fos_log::OpenError;
 use fos_shell::{Intent, Shell, Status};
 use fos_ui::{Fonts, TileId};
+use frde_db::OpenError;
 use ps2::Input;
 use nic::Network;
 use space::Rooms;
@@ -94,7 +94,7 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
                 Ok((rt, r)) => {
                     log!(
                         "OPEN events={} boots={} replayed={} repaired={} torn={}",
-                        rt.state().events, rt.state().boots, r.replayed, r.log.repaired, r.log.torn_tail
+                        rt.state().events, rt.state().boots, r.replayed, r.repaired, r.torn_tail
                     );
                     return (rt, fos_harness::Disk::OPEN, None);
                 }
@@ -116,9 +116,7 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
                         Fatal::Open(OpenError::Foreign) => {
                             "The disk belongs to another system, so I left it alone. Nothing will be saved.".to_string()
                         }
-                        Fatal::Open(OpenError::Old) => {
-                            "The disk is from an older version. `./os run` on your computer converts it. Nothing will be saved.".to_string()
-                        }
+                        Fatal::OfAnOlderVersion(why) => format!("The disk is from an older version, and couldn't be brought up to date. Nothing will be saved. ({why})"),
                         e => format!("The disk's data is damaged, so I left it alone. Nothing will be saved. ({e:?})"),
                     });
                     break;

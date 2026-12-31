@@ -26,19 +26,18 @@ pub struct Stats {
     pub files_that_undo_left_alone: u64,
     pub long_answers_put_in_files: u64,
     pub long_answers_that_made_way: u64,
-    pub compactions: u64,
-    pub full_before_the_other_area_moved: u64,
+    pub states_saved: u64,
     pub unwritten: u64,
     pub app_inputs: u64,
     pub answers_from_the_web_for_apps: u64,
     pub looks_back: u64,
     pub rewinds: u64,
     pub updated: u64,
-    pub thinned: u64,
+    pub forgot_the_oldest: u64,
     pub erased: u64,
     pub secrets_behind_text_added_in_front: u64,
     pub secrets_erased_by_agents: u64,
-    pub secrets_erased_in_a_split_batch: u64,
+    pub secrets_erased_in_a_batch_that_is_too_large_to_keep: u64,
     pub secrets_written_by_agents: u64,
     pub secrets_read_by_agents: u64,
     pub secrets_read_by_code_of_agents: u64,
@@ -173,7 +172,7 @@ pub fn only_ticks_since(shown: u64, state: &str) -> bool {
 
 impl World {
     pub fn new(seed: u64) -> Self {
-        let disk = Runtime::format(SimDisk::new(few_blocks_so_that_history_fills_up(seed), seed), seed | 1).expect("format");
+        let disk = Runtime::format_with_nothing_packed(SimDisk::new(few_blocks_so_that_history_fills_up(seed), seed), seed | 1).expect("format");
         let mut w = World {
             seed,
             rng: Rng::new(seed ^ 0x77),
@@ -238,6 +237,7 @@ impl World {
                     };
                     let any_of_the_failed_ones_may_be_recorded = 0..1u32 << (tried.len() - 1);
                     let ok = any_of_the_failed_ones_may_be_recorded.into_iter().any(|r| after_these_boots(&self.state_after_the_last_success, r) == got || after_these_boots(&memory_when_it_died, r) == got);
+                    if !ok { let w=|n:&str,s:&State| std::fs::write(format!("/tmp/claude-1000/dbg-{n}.json"), fos_json::to_string(s)).unwrap(); w("got",&got); w("last",&after_these_boots(&self.state_after_the_last_success, 0)); w("mem",&after_these_boots(&memory_when_it_died, 0)); println!("{} {} {} {tried:?}", got.events, self.state_after_the_last_success.events, memory_when_it_died.events); }
                     assert!(ok, "seed {}: recovered state is neither the last acknowledged nor the in-flight one", self.seed);
                     rt.device().crash_after_operations = None;
                     rt.check_with(passkey::CHECKS);
@@ -245,7 +245,7 @@ impl World {
                     self.rt = Some(rt);
                     return;
                 }
-                Err((Fatal::Open(fos_log::OpenError::Io) , Some(d))) => disk = d,
+                Err((Fatal::Open(frde_db::OpenError::Io) , Some(d))) => disk = d,
                 Err((Fatal::Disk, Some(d))) => disk = d,
                 Err((e, _)) => panic!("seed {}: could not recover: {e:?}", self.seed),
             }
@@ -603,10 +603,10 @@ impl World {
         }
         self.hear_from_the_computer_outside();
         let now = self.now;
-        let gen = self.rt().log().generation();
+        let saved_before = self.rt().kept().number_of_the_last_saved_state();
         let r = self.rt().pump(now);
         let Some(starts) = self.unwrap_or_restart(r) else { return };
-        self.stats.compactions += self.rt().log().generation().saturating_sub(gen);
+        self.stats.states_saved += (self.rt().kept().number_of_the_last_saved_state() > saved_before) as u64;
         let online = self.rt().state().network.is_some();
         for start in starts {
             assert!(online || !start.kind.needs_network(), "seed {}: {start:?} without a network", self.seed);
@@ -666,14 +666,16 @@ impl World {
                     EffectResult::Ok("sent".into())
                 }
             };
-            let user_pastes_so_much_that_the_reply_may_not_fit = !erases.is_empty() && self.rng.below(4) > 0;
-            while user_pastes_so_much_that_the_reply_may_not_fit && self.rt().log().used_percent() < 90 {
-                let content = self.rng.next().to_string().repeat(180);
-                if self.submit(Command::FileWrite { path: "f1".into(), content }).is_none() {
-                    return;
+            let writes_more_than_the_disk_keeps_of_one_batch = !erases.is_empty() && self.rng.below(4) == 0;
+            let result = match result {
+                EffectResult::Ok(reply) if writes_more_than_the_disk_keeps_of_one_batch => {
+                    let content = self.rng.next().to_string().repeat(1000);
+                    let many = self.rt().kept().bytes_for_files() as usize / 8 / content.len() + 1;
+                    let write = fos_json::json!({"do": "file.write", "path": "f1", "content": content}).to_string() + ",";
+                    EffectResult::Ok(reply.replacen("\"commands\":[", &format!("\"commands\":[{}", write.repeat(many)), 1))
                 }
-            }
-            let (gen, unmoved) = (self.rt().log().generation(), self.rt().log().unarchived().is_some());
+                other => other,
+            };
             let twice = self.rng.below(20) == 0;
             self.stats.answers_from_the_web_for_apps += self.rt().state().app_that_hears_of(w.start.id).is_some() as u64;
             for _ in 0..1 + twice as u32 {
@@ -683,12 +685,10 @@ impl World {
                 }
             }
             let new: Vec<String> = self.unique_words_in_secret_files[known..].iter().map(|(_, word)| word.clone()).collect();
-            let spilled = self.rt().log().generation() > gen;
-            self.stats.full_before_the_other_area_moved += (spilled && unmoved) as u64;
             for (path, words) in erases {
                 if self.rt().state().erasing.contains_key(&path) {
                     self.stats.secrets_erased_by_agents += 1;
-                    self.stats.secrets_erased_in_a_split_batch += (spilled && words.iter().any(|w| new.contains(w))) as u64;
+                    self.stats.secrets_erased_in_a_batch_that_is_too_large_to_keep += (writes_more_than_the_disk_keeps_of_one_batch && words.iter().any(|w| new.contains(w))) as u64;
                     self.unique_words_in_secret_files.retain(|(_, word)| !words.contains(word));
                     self.words_of_erased_files.extend(words);
                 }
@@ -745,7 +745,7 @@ impl World {
             self.settle_unknown();
         }
         self.check_the_past(60);
-        self.stats.thinned += (self.rt().log().history().used()[1] > 0) as u64;
+        self.stats.forgot_the_oldest += self.rt().oldest().is_some_and(|(n, _)| n > 0) as u64;
         let s = self.rt.as_ref().expect("machine is on").state();
         assert!(s.erasing.is_empty(), "seed {}: still erasing {:?}", self.seed, s.erasing);
         for secret in self.words_of_erased_files.clone() {

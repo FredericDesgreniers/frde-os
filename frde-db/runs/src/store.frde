@@ -27,6 +27,7 @@ const BLOCKS_LOOKED_OVER_AT_ONCE: u64 = 64;
 pub enum StoreError {
     Full,
     Damaged,
+    Unreadable,
     Forgotten,
     Failed,
 }
@@ -37,8 +38,11 @@ impl From<IoError> for StoreError {
     }
 }
 impl From<Unreadable> for StoreError {
-    fn from(_: Unreadable) -> StoreError {
-        StoreError::Damaged
+    fn from(why: Unreadable) -> StoreError {
+        match why {
+            Unreadable::BothCopiesDamaged => StoreError::Damaged,
+            Unreadable::Io => StoreError::Unreadable,
+        }
     }
 }
 
@@ -58,12 +62,16 @@ impl Level {
     pub fn runs_mut(&mut self) -> impl Iterator<Item = &mut Run> + '_ {
         self.live.iter_mut().chain(&mut self.buried)
     }
+    // WHY: what is damaged stays damaged for whoever asks for it. All others go on, only not together with it.
+    fn can_be_merged(&self) -> bool {
+        self.live.as_ref().is_none_or(|l| !l.is_damaged)
+    }
     // WHY: a large file of what is over stays as it is. Nothing gets smaller or quicker by writing it again.
     pub fn runs_to_join(&self, most_bytes_of_one: u64) -> impl Iterator<Item = &Run> + '_ {
-        self.live.iter().chain(self.buried.iter().filter(move |b| b.file.bytes() < most_bytes_of_one / 2))
+        self.live.iter().chain(self.buried.iter().filter(move |b| !b.is_damaged && b.file.bytes() < most_bytes_of_one / 2))
     }
     pub fn runs_to_join_mut(&mut self, most_bytes_of_one: u64) -> impl Iterator<Item = &mut Run> + '_ {
-        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| b.file.bytes() < most_bytes_of_one / 2))
+        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| !b.is_damaged && b.file.bytes() < most_bytes_of_one / 2))
     }
 }
 
@@ -112,7 +120,6 @@ pub struct Store<D> {
     frozen_at: (u64, i64),
     last: (u64, i64),
     pub(crate) mark: Mark,
-    pub(crate) is_rewritten: bool,
     looks_over: (usize, u64),
     pub(crate) times_the_past_moved: u64,
 }
@@ -122,9 +129,9 @@ impl<D: BlockDevice> Store<D> {
         let space = Space::new(layout.heap(), layout.blocks_of_a_chunk, layout.chunks());
         let last = (root.last_tx, root.last_time);
         Store {
-            files: Files { disk, space, packer: Default::default() }, cache: Cache::new(32 << 20), unpacked: Default::default(),
+            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
-            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, mark, is_rewritten: false, looks_over: (0, 0),
+            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
     }
@@ -277,7 +284,7 @@ impl<D: BlockDevice> Store<D> {
         if is_large || self.wal.used_blocks() >= of_the_ring {
             self.finish_the_flush()?;
             self.freeze();
-            while self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT && self.merge_or_join()? {}
+            while (self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT || self.soon_has_no_room_to_merge()) && self.merge_or_join()? {}
         }
         Ok(())
     }
@@ -293,7 +300,7 @@ impl<D: BlockDevice> Store<D> {
         let new = Mem::new(self.active.until);
         self.frozen = Some(core::mem::replace(&mut self.active, new));
         self.frozen_at = self.last;
-        self.flush = Some(Flush::new(self.layout.settings.packs_facts));
+        self.flush = Some(Flush::default());
     }
 
     pub fn put_all_in_files(&mut self) -> Result<(), StoreError> {
@@ -321,7 +328,7 @@ impl<D: BlockDevice> Store<D> {
             Ok(all) => all,
             Err(e) => {
                 flush.abandon(&mut self.files);
-                self.flush = Some(Flush::new(self.layout.settings.packs_facts));
+                self.flush = Some(Flush::default());
                 return Err(e);
             }
         };
@@ -389,7 +396,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn forget_the_oldest(&mut self) -> Result<bool, StoreError> {
-        if !self.layout.settings.forgets_the_oldest_when_full || self.is_rewritten {
+        if !self.layout.settings.forgets_the_oldest_when_full {
             return Ok(false);
         }
         let (facts, notes) = self.oldest_that_may_go();
@@ -417,7 +424,7 @@ impl<D: BlockDevice> Store<D> {
 
     fn finish_the_merge(&mut self) -> Result<(), StoreError> {
         let Some(mut m) = self.merge.take() else { return Ok(()) };
-        let (live, buried) = match m.finish(&mut self.files) {
+        let (mut live, mut buried) = match m.finish(&mut self.files) {
             Ok(both) => both,
             Err(e) => {
                 m.abandon(&mut self.files);
@@ -431,6 +438,8 @@ impl<D: BlockDevice> Store<D> {
         self.next_level += 1;
         let (first_tx, last_tx) = (old[0].first_tx, old[old.len() - 1].last_tx);
         let (joined, mut all): (Vec<Run>, Vec<Run>) = old.into_iter().flat_map(|l| l.live.into_iter().chain(l.buried)).partition(|r| m.has_joined(r));
+        let has_to_be_rewritten = joined.iter().any(|r| r.has_to_be_rewritten);
+        live.iter_mut().chain(&mut buried).for_each(|r| r.has_to_be_rewritten = has_to_be_rewritten);
         all.extend(buried);
         self.levels.insert(from, Level { id, tier: m.tier, first_tx, last_tx, live, buried: all });
         joined.iter().for_each(|r| self.let_go_of(r));
@@ -440,7 +449,7 @@ impl<D: BlockDevice> Store<D> {
 
     fn finish_the_join(&mut self) -> Result<(), StoreError> {
         let Some(mut j) = self.join.take() else { return Ok(()) };
-        let new = match j.finish(&mut self.files) {
+        let mut new = match j.finish(&mut self.files) {
             Ok(new) => new,
             Err(e) => {
                 j.abandon(&mut self.files);
@@ -452,6 +461,8 @@ impl<D: BlockDevice> Store<D> {
         let tier = self.journal[at].1 + 1;
         let old: Vec<_> = self.journal.iter().filter(|(s, _)| is_part(s)).cloned().collect();
         self.journal.retain(|(s, _)| !is_part(s));
+        let has_to_be_rewritten = old.iter().any(|(s, _)| s.has_to_be_rewritten);
+        new.iter_mut().for_each(|s| s.has_to_be_rewritten = has_to_be_rewritten);
         self.journal.splice(at..at, new.map(|s| (s, tier)));
         old.iter().for_each(|(s, _)| self.files.space.let_go(&s.file.chunks));
         self.save_root()
@@ -461,11 +472,11 @@ impl<D: BlockDevice> Store<D> {
         let mut end = self.levels.len();
         while end > 0 {
             let tier = self.levels[end - 1].tier;
-            let many = self.levels[..end].iter().rev().take_while(|l| l.tier == tier).count();
+            let many = self.levels[..end].iter().rev().take_while(|l| l.tier == tier && l.can_be_merged()).count();
             if many >= LEVELS_THAT_BECOME_ONE {
                 return Some(end - many..end);
             }
-            end -= many;
+            end -= many.max(1);
         }
         None
     }
@@ -475,32 +486,39 @@ impl<D: BlockDevice> Store<D> {
         let mut end = self.journal.len();
         while end > 0 {
             let tier = self.journal[end - 1].1;
-            let many = self.journal[..end].iter().rev().take_while(|(_, t)| *t == tier).count();
+            let many = self.journal[..end].iter().rev().take_while(|(s, t)| *t == tier && !s.is_damaged).count();
             let first = end - many..end - many + many.min(SEGMENTS_THAT_BECOME_ONE);
             let bytes: u64 = self.journal[first.clone()].iter().map(|(s, _)| s.file.bytes().saturating_sub(BYTES_AROUND_A_FILE)).sum();
             if many >= SEGMENTS_THAT_BECOME_ONE && bytes < most_bytes_of_one {
                 return Some(first);
             }
-            end -= many;
+            end -= many.max(1);
         }
         None
     }
 
     // WHY: each level may still hold what a later one covers, and that only becomes free room once they are one. So when room is short those after a level never get much larger than a part of it.
     fn levels_that_hold_the_same_again(&self) -> Option<core::ops::Range<usize>> {
-        let live: u64 = self.levels.iter().filter_map(|l| l.live.as_ref()).map(|r| r.file.chunk_count() as u64).sum();
-        let is_short = (self.files.space.free() as u64) < 3 * live;
+        let is_short = (self.files.space.free() as u64) < 3 * self.live_chunks() as u64;
         let end = self.levels.len();
         let is_worth_it = |i: &usize| self.chunks_to_merge(&(*i + 1..end)) as u64 * PART_THAT_MAY_BE_THERE_TWICE >= self.chunks_to_merge(&(*i..*i + 1)) as u64;
         let fits = |i: &usize| self.has_room_beside_a_flush(self.chunks_to_merge(&(*i..end)));
-        (0..end.saturating_sub(1)).filter(|_| is_short).find(|i| is_worth_it(i) && fits(i)).map(|i| i..end)
+        let first = self.levels.iter().rposition(|l| !l.can_be_merged()).map_or(0, |i| i + 1);
+        (first..end.saturating_sub(1)).filter(|_| is_short).find(|i| is_worth_it(i) && fits(i)).map(|i| i..end)
+    }
+
+    fn live_chunks(&self) -> u32 {
+        self.levels.iter().filter_map(|l| l.live.as_ref()).map(|r| r.file.chunk_count()).sum()
+    }
+
+    fn soon_has_no_room_to_merge(&self) -> bool {
+        self.files.space.free() < self.live_chunks() && self.levels_that_hold_the_same_again().is_some()
     }
 
     // WHY: before what is covered can go, everything that is still seen has to be written once more, next to what it's made of.
     fn chunks_to_keep_free(&self) -> u32 {
-        let live = |l: &Level| l.live.as_ref().map_or(0, |r| r.file.chunk_count());
         let beside_a_flush = self.chunks_for(2 * self.most_in_memory()).min(self.files.space.chunks() / 8);
-        (self.levels.iter().map(live).sum::<u32>() * 5 / 4 + beside_a_flush).max(self.files.space.chunks() / 6)
+        (self.live_chunks() * 5 / 4 + beside_a_flush).max(self.files.space.chunks() / 6)
     }
 
     fn chunks_to_merge(&self, levels: &core::ops::Range<usize>) -> u32 {
@@ -515,12 +533,22 @@ impl<D: BlockDevice> Store<D> {
         self.files.space.free() > chunks + self.chunks_for(in_memory).min(self.files.space.chunks() / 8)
     }
 
-    fn merge_or_join(&mut self) -> Result<bool, StoreError> {
+    pub(crate) fn has_to_merge_before_anything_else(&self) -> bool {
+        self.merge.is_some() || self.join.is_some() || self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT / 2 || self.levels_that_hold_the_same_again().is_some()
+    }
+
+    pub(crate) fn merge_or_join(&mut self) -> Result<bool, StoreError> {
         if let Some(m) = &mut self.merge {
             match m.step(&mut self.files) {
                 Ok(Step::More) => {}
                 Ok(Step::Done) => self.finish_the_merge()?,
                 Err(StoreError::Full) => self.stop_work_that_can_begin_again(),
+                Err(StoreError::Damaged | StoreError::Unreadable) if m.cannot_read.is_some() => {
+                    let file = m.cannot_read.take();
+                    let is_it = |r: &&mut Run| file.as_ref().is_some_and(|f| Rc::ptr_eq(f, &r.file));
+                    self.levels.iter_mut().flat_map(Level::runs_mut).filter(is_it).for_each(|r| r.is_damaged = true);
+                    self.stop_work_that_can_begin_again();
+                }
                 Err(e) => {
                     self.stop_work_that_can_begin_again();
                     return Err(e);
@@ -537,6 +565,10 @@ impl<D: BlockDevice> Store<D> {
                 Ok(Step::More) => {}
                 Ok(Step::Done) => self.finish_the_join()?,
                 Err(StoreError::Full) => self.stop_work_that_can_begin_again(),
+                Err(StoreError::Damaged | StoreError::Unreadable) => {
+                    self.journal[from..].iter_mut().zip(&segments).for_each(|((s, _), now)| s.is_damaged = now.is_damaged);
+                    self.stop_work_that_can_begin_again();
+                }
                 Err(e) => {
                     self.stop_work_that_can_begin_again();
                     return Err(e);
@@ -544,14 +576,14 @@ impl<D: BlockDevice> Store<D> {
             }
             return Ok(true);
         }
-        if self.is_rewritten {
-            return Ok(false);
-        }
         if let Some(r) = self.levels_that_hold_the_same_again().or_else(|| self.levels_to_merge()) {
             if self.has_room_beside_a_flush(self.chunks_to_merge(&r)) {
                 let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
                 let most = self.most_bytes_of_one();
-                self.merge = Some(Merge::new(&mut self.files, &mut self.levels[r], tier, most, self.layout.settings.packs_facts)?);
+                match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
+                    Err(StoreError::Damaged | StoreError::Unreadable) => {}
+                    merge => self.merge = Some(merge?),
+                }
                 return Ok(true);
             }
             if self.forget_the_oldest()? {
@@ -702,9 +734,11 @@ impl<D: BlockDevice> Store<D> {
         self.times_the_past_moved += 1;
     }
     pub(crate) fn begin_to_rewrite(&mut self) -> Result<(), StoreError> {
-        self.is_rewritten = true;
         self.stop_work_that_can_begin_again();
-        self.put_all_in_files()
+        self.put_all_in_files()?;
+        self.levels.iter_mut().flat_map(Level::runs_mut).for_each(|r| r.has_to_be_rewritten = true);
+        self.journal.iter_mut().for_each(|(s, _)| s.has_to_be_rewritten = true);
+        Ok(())
     }
 }
 

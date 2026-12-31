@@ -44,8 +44,8 @@ pub use pack::{Packed, Packer};
 use history::{Heads, History, TIERS};
 
 pub use sparse::Sparse;
+use db_disk::{crc32c, BlockDevice, IoError, BLOCK, STARTS_A_DATABASE};
 
-pub const BLOCK: usize = 4096;
 const HEADER: usize = 64;
 const MAGIC: &[u8; 8] = b"FRDELOG2";
 const LAYOUT_MAGIC: &[u8; 8] = b"FRDEDISK";
@@ -58,17 +58,6 @@ const FIRST_GEN: u64 = 1;
 
 const NOTHING_LEFT_TO_TRY: bool = true;
 const MORE_TO_DO: bool = false;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct IoError;
-
-// WHY: a device may keep writes back, and do them in any order, until `flush` returns.
-pub trait BlockDevice {
-    fn blocks(&self) -> u64;
-    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError>;
-    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError>;
-    fn flush(&mut self) -> Result<(), IoError>;
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenError {
@@ -908,47 +897,12 @@ fn make_mirrors_same<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, of
     same
 }
 
-static CRC_TABLES_FOR_EIGHT_BYTES: [[u32; 256]; 8] = {
-    let mut t = [[0u32; 256]; 8];
-    let mut i = 0;
-    while i < 256 {
-        let mut c = i as u32;
-        let mut k = 0;
-        while k < 8 {
-            c = if c & 1 != 0 { 0x82F6_3B78 ^ (c >> 1) } else { c >> 1 };
-            k += 1;
-        }
-        t[0][i] = c;
-        i += 1;
-    }
-    let mut n = 1;
-    while n < 8 {
-        let mut i = 0;
-        while i < 256 {
-            let c = t[n - 1][i];
-            t[n][i] = t[0][(c & 0xff) as usize] ^ (c >> 8);
-            i += 1;
-        }
-        n += 1;
-    }
-    t
-};
-
-pub fn crc32c(seed: u32, data: &[u8]) -> u32 {
-    let t = &CRC_TABLES_FOR_EIGHT_BYTES;
-    let mut c = !seed;
-    let (eights, rest) = data.as_chunks::<8>();
-    for e in eights {
-        let v = u64::from_le_bytes(*e) ^ c as u64;
-        c = 0;
-        for (i, table) in t.iter().rev().enumerate() {
-            c ^= table[(v >> (i * 8) & 0xff) as usize];
-        }
-    }
-    for &b in rest {
-        c = t[0][((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
-    }
-    !c
+pub fn is_there<D: BlockDevice>(dev: &mut D) -> bool {
+    let mut b = vec![0; BLOCK];
+    let half = dev.blocks() / 2;
+    let mut starts_with = |at: u64, what: &[u8; 8]| dev.read(at, &mut b).is_ok() && b.starts_with(what);
+    let is_replaced_already = starts_with(half, STARTS_A_DATABASE);
+    !is_replaced_already && (starts_with(0, LAYOUT_MAGIC) || starts_with(half, LAYOUT_MAGIC) || old::is_this(dev))
 }
 
 #[cfg(test)]

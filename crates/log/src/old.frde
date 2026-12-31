@@ -1,4 +1,5 @@
-use crate::{crc32c, BlockDevice, OpenError, BLOCK};
+use crate::OpenError;
+use db_disk::{crc32c, BlockDevice, BLOCK};
 use alloc::{vec, vec::Vec};
 
 const HEADER: usize = 64;
@@ -164,7 +165,7 @@ fn find_header<D: BlockDevice>(
     Ok(None)
 }
 
-pub fn is_old<D: BlockDevice>(dev: &mut D) -> bool {
+pub fn is_this<D: BlockDevice>(dev: &mut D) -> bool {
     let Ok(geo) = Geometry::of(dev) else { return false };
     let mut b = vec![0; BLOCK];
     let mut areas_of_both_mirrors = (0..4).map(|i| geo.at(i / 2, i % 2, 0));

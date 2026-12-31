@@ -31,7 +31,7 @@ pub struct Place {
 }
 
 pub struct RunIndex {
-    file: Rc<File>,
+    pub file: Rc<File>,
     sums: Vec<u32>,
     pub places: Vec<Place>,
     keys: Vec<u8>,
@@ -107,6 +107,10 @@ impl RunIndex {
         })
     }
 
+    pub fn is_only_known_to_be_lost(&self, n: usize) -> bool {
+        self.places[n].len == 0
+    }
+
     pub fn block_from_the_disk<D: BlockDevice>(&self, files: &mut Files<D>, n: usize) -> Result<Block, StoreError> {
         let p = &self.places[n];
         let raw = files.read(&self.file, &self.sums, p.at, p.len as usize)?;
@@ -165,12 +169,14 @@ pub struct Run {
     pub file: Rc<File>,
     // WHY: whoever knows this much or more sees nothing of it. So all of it can go at once when nobody may ask about before.
     pub seen_before: u64,
+    pub is_damaged: bool,
+    pub has_to_be_rewritten: bool,
     index: Option<Rc<RunIndex>>,
 }
 
 impl Run {
     pub fn new(file: Rc<File>, seen_before: u64) -> Run {
-        Run { file, seen_before, index: None }
+        Run { file, seen_before, is_damaged: false, has_to_be_rewritten: false, index: None }
     }
     #[inline]
     pub fn index<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Rc<RunIndex>, StoreError> {
@@ -187,11 +193,11 @@ impl Run {
 pub struct RunWriter {
     file: FileWriter,
     block: BlockWriter,
-    packs: bool,
     index: Writer,
     places: u64,
     facts: u64,
     seen_before: u64,
+    some_of_it_is_lost: bool,
     hashes: Vec<u64>,
     key: Vec<u8>,
     last_tx: u64,
@@ -204,10 +210,6 @@ pub struct RunWriter {
 }
 
 impl RunWriter {
-    pub fn new(packs: bool) -> RunWriter {
-        RunWriter { packs, ..Default::default() }
-    }
-
     pub fn add<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, end: u64) -> Result<(), StoreError> {
         let is_a_new_key = self.facts == 0 || self.key != key;
         if is_a_new_key {
@@ -233,12 +235,17 @@ impl RunWriter {
     fn end_block<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(), StoreError> {
         let first_key = self.first_key();
         let raw = self.block.take();
-        let packed = if self.packs { files.pack(&raw) } else { None };
+        let packed = files.pack_facts(&raw);
         let (stored, unpacked) = packed.as_ref().map_or((&raw, 0), |p| (p, raw.len()));
         self.file.add(files, stored)?;
+        self.note_place(&first_key, stored.len(), unpacked);
+        Ok(())
+    }
+
+    fn note_place(&mut self, first_key: &[u8], len: usize, unpacked: usize) {
         let i = &mut self.index;
-        i.bytes(&first_key);
-        i.number(stored.len() as u64);
+        i.bytes(first_key);
+        i.number(len as u64);
         i.number(unpacked as u64);
         i.signed(self.first.0);
         i.number(self.first.1);
@@ -247,6 +254,24 @@ impl RunWriter {
         i.signed(self.latest_to);
         i.byte(self.goes_on_from_the_block_before as u8);
         self.places += 1;
+    }
+
+    // WHY: whoever asks for a key that may have been there is told that it's damaged, and not that there's nothing.
+    pub fn add_what_is_lost<D: BlockDevice>(&mut self, files: &mut Files<D>, from: &RunIndex, n: usize, seen_before: u64) -> Result<(), StoreError> {
+        if self.block.facts() > 0 {
+            self.end_block(files)?;
+        }
+        let p = &from.places[n];
+        self.first = (p.from, p.tx);
+        (self.oldest_tx, self.newest_tx, self.latest_to, self.goes_on_from_the_block_before) = (p.oldest_tx, p.newest_tx, p.latest_to, p.goes_on_from_the_block_before);
+        self.note_place(from.key_of(n), 0, 0);
+        let its_last_key_if_known = from.places.get(n + 1).filter(|p| p.goes_on_from_the_block_before).map_or(&[][..], |_| from.key_of(n + 1));
+        self.key = its_last_key_if_known.to_vec();
+        self.last_tx = u64::MAX;
+        self.some_key_does_not_go_from_new_to_old |= !from.each_key_goes_from_new_to_old;
+        self.seen_before = self.seen_before.max(seen_before);
+        self.facts += 1;
+        self.some_of_it_is_lost = true;
         Ok(())
     }
 
@@ -266,8 +291,8 @@ impl RunWriter {
         out.byte(!self.some_key_does_not_go_from_new_to_old as u8);
         out.number(self.places);
         out.0.extend_from_slice(&self.index.0);
-        let mut words = vec![0u64; (self.hashes.len() * BITS_FOR_A_KEY).div_ceil(64)];
-        for h in &self.hashes {
+        let mut words = vec![0u64; if self.some_of_it_is_lost { 0 } else { (self.hashes.len() * BITS_FOR_A_KEY).div_ceil(64) }];
+        for h in self.hashes.iter().filter(|_| !self.some_of_it_is_lost) {
             let (word, bits) = word_and_bits(*h, words.len());
             words[word] |= bits;
         }
@@ -478,7 +503,7 @@ impl Cursor {
 }
 
 pub struct Everything {
-    run: Rc<RunIndex>,
+    pub run: Rc<RunIndex>,
     n: usize,
     block: Block,
     k: usize,

@@ -1,6 +1,11 @@
 [package]
 name = "db-facts"
-version = "0.1.0"
-edition = "2021"
+version.workspace = true
+edition.workspace = true
+
 [lib]
-path = "src/lib.frde"
+path = "../../target/rust/frde-db/facts/src/lib.rs"
+
+[dependencies]
+db-disk.workspace = true
+db-runs.workspace = true

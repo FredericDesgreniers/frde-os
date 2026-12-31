@@ -1,4 +1,5 @@
-use crate::{crc32c, u32_at, u64_at, AppendError, BlockDevice, Layout, Log, OpenError, Packed, BLOCK};
+use crate::{u32_at, u64_at, AppendError, Layout, Log, OpenError, Packed};
+use db_disk::{crc32c, BlockDevice, BLOCK};
 use alloc::{vec, vec::Vec};
 use core::ops::Range;
 

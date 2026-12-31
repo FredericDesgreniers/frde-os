@@ -217,7 +217,7 @@ fn open(d: SimDisk) -> Db<SimDisk> {
 fn everything_is_as_in_the_model(seed: u64) {
     let mut rng = Rng::new(seed);
     let blocks = 30_000;
-    let settings = Settings { packs_facts: seed % 2 == 0, forgets_the_oldest_when_full: false };
+    let settings = Settings { packs: if seed % 2 == 0 { Packs::All } else { Packs::Notes }, forgets_the_oldest_when_full: false };
     let mut db = Db::format(SimDisk::new(blocks, seed), seed, 5, settings, no_marks).unwrap();
     let mut copy = ACopy::of(Db::format(SimDisk::new(blocks, seed + 1), seed + 1, 5, settings, no_marks).unwrap());
     let mut m = Model { all: vec![], ids: BTreeMap::new(), indexed: BTreeSet::new() };

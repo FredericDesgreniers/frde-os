@@ -12,6 +12,8 @@ use alloc::{vec, vec::Vec};
 
 pub const BLOCK: usize = 4096;
 pub const COPIES: u64 = 2;
+// WHY: whoever has devices of other kinds has to know this one, so as never to write over it.
+pub const STARTS_A_DATABASE: &[u8; 8] = b"FRDEDBS1";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoError;
