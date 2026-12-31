@@ -1054,15 +1054,17 @@ fn is_no_number(e: T, bytes: &[u8]) -> bool {
     }
 }
 type Seen<'a> = (&'a Result<[i64; 2], Stop>, &'a Vec<Vec<u8>>);
-fn same_but_for_the_bits_of_what_is_no_number(e: T, a: Seen, b: Seen) -> bool {
+fn same_but_for_the_bits_of_what_is_no_number(e: T, where_rows_start: [i64; 2], a: Seen, b: Seen) -> bool {
     let size = e.size() as usize;
     let same_result = match (a.0, b.0) {
         (Ok(x), Ok(y)) => x[0] == y[0] && (x[1] == y[1] || [x, y].iter().all(|r| is_no_number(e, &r[1].to_le_bytes()[..size]))),
         (x, y) => x == y,
     };
-    same_result && a.1.iter().zip(b.1).all(|(x, y)| (0..x.len()).all(|i| {
-        x[i] == y[i] || ((i + 1).saturating_sub(size)..=i).any(|at| at + size <= x.len() && is_no_number(e, &x[at..at + size]) && is_no_number(e, &y[at..at + size]))
-    }))
+    same_result && a.1.iter().zip(b.1).zip(where_rows_start).all(|((x, y), start)| {
+        let before_the_first = start as usize % size;
+        let whole = before_the_first + (x.len() - before_the_first) / size * size;
+        x[..before_the_first] == y[..before_the_first] && x[whole..] == y[whole..] && (before_the_first..whole).step_by(size).map(|at| at..at + size).all(|at| x[at.clone()] == y[at.clone()] || is_no_number(e, &x[at.clone()]) && is_no_number(e, &y[at]))
+    })
 }
 pub type RunsElsewhere = Box<dyn Fn([i64; 4], &[Vec<u8>]) -> Said>;
 pub fn loop_through_rows(seed: u64, elsewhere: impl Fn(&Func) -> Option<RunsElsewhere>) -> ManyAtATime {
@@ -1324,7 +1326,7 @@ pub fn loop_through_rows(seed: u64, elsewhere: impl Fn(&Func) -> Option<RunsElse
         let no_number_is_read_in_parts = !e.is_float() || distance % e_size == 0;
         if let Some(run) = elsewhere.as_ref().filter(|_| no_number_is_read_in_parts) {
             let is = run(args, &filled);
-            assert!(same_but_for_the_bits_of_what_is_no_number(e, (&want.0, &want.1), (&is.0, &is.1)), "seed {seed} with {args:?}: {:?} became {:?} elsewhere\n{f}\nmany at a time:\n{g}", want.0, is.0);
+            assert!(same_but_for_the_bits_of_what_is_no_number(e, [to, far_from_the_ends], (&want.0, &want.1), (&is.0, &is.1)), "seed {seed} with {args:?}: {:?} became {:?} elsewhere\n{f}\nmany at a time:\n{g}", want.0, is.0);
         }
         let has_more_steps_left = is.2 > want.2;
         out.was_used |= has_more_steps_left;

@@ -24,9 +24,9 @@ const KEPT: usize = 9;
 type Door = [i64; KEPT + 6];
 
 fn map(at: i64, size: usize) {
-    let (map, read_write_and_run, private_new_and_exactly_there) = (9, 7, 0x32);
-    // SAFETY: only this test has something there, and it asks once.
-    let got = unsafe { x86_syscall(map, at as u64, size as u64, read_write_and_run, private_new_and_exactly_there, !0, 0) };
+    let (map, read_write_and_run, private_new_and_only_where_nothing_is) = (9, 7, 0x100022);
+    // SAFETY: it's refused if something is there already.
+    let got = unsafe { x86_syscall(map, at as u64, size as u64, read_write_and_run, private_new_and_only_where_nothing_is, !0, 0) };
     assert_eq!(got, at, "there is no memory for this test");
 }
 fn way_through_the_door() -> (Vec<u8>, usize) {

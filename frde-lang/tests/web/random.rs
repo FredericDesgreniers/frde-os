@@ -92,16 +92,21 @@ fn run() {
         }
         all.extend(a.into_iter().chain(b));
     }
-    let rows = (first * 16..(first + n) * 16).map(|seed| loop_through_rows(seed, |f| {
+    let rows = std::cell::Cell::new(0);
+    (first * 16..(first + n) * 16).map(|seed| loop_through_rows(seed, |f| {
         let mut f = f.clone();
         frde_fast::settle_well(&mut f, &Others(&[], 0));
+        let mut many = f.clone();
+        frde_fast::many_at_a_time(&mut many);
+        rows.set(rows.get() + many.all.iter().any(|i| i.t.is_many()) as u64);
         processor.forget_all();
         let placed = processor.place(&[f.clone()])[0];
         Some(Box::new(move |args, areas| {
             let (r, areas) = processor.run(placed, args, areas);
             (r.map(|r| [r[0], sign(r[1], f.rets.1)]), areas)
         }))
-    })).filter(|x| x.is_there).count() as u64;
+    })).for_each(drop);
+    let rows = rows.get();
     println!("On this processor, all of that did the same, and {rows} loops through rows many at a time.");
     assert!(rows > n * 2 || n < 100);
     std::fs::write(format!("{file}.wasm"), frde::wasm::program_of_only_these(all)).unwrap();
