@@ -103,7 +103,7 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 - Asking the same question again is quiet. `is_changing()` is only true when the question is another one, or when an action says so.
 - `x.newest()` reads ahead of what is held back, as for a tab that has to look pressed at once.
 - An answer to a question that isn't asked any more is thrown away, and its request is stopped.
-- `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change.
+- `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change. `follow` does it with a `#[server]` function that waits for news.
 - An error goes to the nearest `Failed`, which can try again. All else goes on.
 - In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses.
 
@@ -151,6 +151,22 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
   borrowed from a `RefCell` is given back, also if it had put the guard away somewhere or given it to something that it began, but no other `drop` of it runs. What it began goes on with what that took
   itself: something `async`, and each part of the page.
 
+### A server that is a program
+
+`frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/program.frde` is a small one.
+
+- What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
+- `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
+  isn't the page. A `#[server]` function finds the request in `web::request()`.
+- Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
+- `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. `is_lost` says
+  that nobody answers any more.
+- **A panic ends one answer** there too, with the thread that it's in. If that thread has a lock, the whole program ends, because what the lock guards may be half done. So whatever starts it should start it again.
+  What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
+- It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
+  browser does. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire, as a socket that is a file, and is told `who` is there.
+- There are 512 places for all who come, and whoever says nothing keeps one for a minute. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
+
 ## What the language takes over
 
 | Solid | here |
@@ -192,8 +208,8 @@ It's written differently there: each label is a signal of its own. Here it's a p
 ## What isn't built
 
 - **A component that never changes still has code in the browser**, which only finds its tags.
-- **A native server.** `#[server]` runs as JavaScript, in Node or wherever there is `fetch`. A native one needs three more things of the compiler: variables that live as
-  long as their component, `async`, and a way out of a calculation that waits.
+- **A page that begins on a server that is a program.** `--server` needs JavaScript there. A program would need variables that live as long as their component, and a way out of a
+  calculation that waits. `--serve` makes one that gives out the page and does what it asks, and the page itself begins in the browser.
 - `status`, `header` and `cookie` for how a page is answered, its title, `later` for a component whose code is loaded when it's needed, `..rest` to hand attributes on, and
   a write to one field of one row.
 - What someone clicks before the script is there is lost. What they write is kept.

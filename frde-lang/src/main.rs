@@ -1,11 +1,11 @@
 //! frde-lang: a language in the family of Rust that is quick to compile, checks who owns what, and
 //! proves what it can instead of checking it while the program runs.
 //!
-//! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, a web page, or the server of one.
+//! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, a web page, or the server of one, in JavaScript or as a program.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
-//! And all that a browser sends to a server that it made: which function, with what, and from where. `js/server.js` and `js/cross.js` look at that before it runs, and `serve.mjs` or whoever gives them its requests at the name that they were sent to.
+//! And all that a browser sends to a server that it made: which function, with what, and from where. `js/server.js` and `js/cross.js`, or `std/serve.frde` in a program, look at that before it runs, and `serve.mjs` or whoever gives them its requests at the name that they were sent to.
 // WHY: the tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod ast;
@@ -187,6 +187,9 @@ fn run() {
     if all.iter().any(|a| a == "--server") {
         return make_both_sides(all);
     }
+    if all.iter().any(|a| a == "--serve") {
+        return make_page_and_program(all);
+    }
     let made = std::env::temp_dir().join(format!("frde-{}", std::process::id())).to_string_lossy().into_owned();
     let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![], may_only_name: None }];
     let mut out = None;
@@ -197,6 +200,7 @@ fn run() {
     let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
     let mut script = false;
+    let mut is_a_server = false;
     let mut files = wasm::Files::default();
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
@@ -228,10 +232,14 @@ fn run() {
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
-        } else if a == "--js" || a == "--js=server" || a == "--js=from-a-server" {
-            let _ = js::FOR.set(match a.as_str() { "--js" => js::For::Page, "--js=server" => js::For::Server, _ => js::For::PageFromAServer });
+        } else if a == "--js" || a == "--js=asks-a-program" || a == "--js=server" || a == "--js=from-a-server" {
+            js::ITS_SERVER_IS_A_PROGRAM.store(a == "--js=asks-a-program", std::sync::atomic::Ordering::Relaxed);
+            let _ = js::FOR.set(match a.as_str() { "--js" | "--js=asks-a-program" => js::For::Page, "--js=server" => js::For::Server, _ => js::For::PageFromAServer });
             (script, target, system) = (true, link::Target::Web(None), "unknown");
             sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("web.frde"), features: vec![], may_only_name: Some(vec![]) });
+        } else if a == "--answers" {
+            is_a_server = true;
+            sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("serve.frde"), features: vec![], may_only_name: Some(vec![]) });
         } else if a == "--room" {
             let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
             target = link::Target::Web(Some(room));
@@ -268,7 +276,7 @@ fn run() {
     }
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let web = matches!(target, link::Target::Web(_));
-    let unix: &[&str] = if system == "linux" && !web { &["unix"] } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
+    let unix: &[&str] = if system == "linux" && !web { if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
@@ -419,6 +427,28 @@ fn make_both_sides(mut all: Vec<String>) {
         std::process::exit(1);
     }
 }
+// WHY: the page is in the program, so it has to be there first.
+fn make_page_and_program(mut all: Vec<String>) {
+    all.retain(|a| a != "--serve");
+    let out = match all.iter().position(|a| a == "-o") {
+        Some(i) if i + 1 < all.len() => all.drain(i..i + 2).nth(1).unwrap(),
+        _ => std::path::Path::new(all.last().unwrap()).file_stem().unwrap().to_string_lossy().into_owned(),
+    };
+    let folder = PathBuf::from(format!("{out}.page"));
+    if let Err(e) = std::fs::create_dir_all(&folder) {
+        return wrong(&format!("{} can't be made: {e}", folder.display()));
+    }
+    let name = std::path::Path::new(&out).file_name().unwrap().to_string_lossy().into_owned();
+    let page = std::env::current_dir().unwrap().join(&folder).join(&name).to_string_lossy().into_owned();
+    let me = std::env::args().next().unwrap();
+    let make = |how: &str, out: &str| std::process::Command::new(&me).arg("build").arg(how).args(&all).arg("-o").arg(out).env("FRDE_PAGE", &page).env("FRDE_PAGE_NAME", &name).status().is_ok_and(|s| s.success());
+    // WHY: one that still runs can't be written into, but it can keep the file while another one gets its name.
+    let _ = std::fs::remove_file(&out);
+    if !make("--js=asks-a-program", &format!("{page}.js")) || !make("--answers", &out) {
+        let _ = std::fs::remove_file(&out);
+        std::process::exit(1);
+    }
+}
 fn write_script(out: Option<String>, sources: &[defs::Source]) {
     let Some(main) = whole::main_fn() else { return wrong("a script needs a `main`") };
     let stem = out.as_ref().map_or("page", |o| o.trim_end_matches(".js"));
@@ -432,7 +462,7 @@ fn write_script(out: Option<String>, sources: &[defs::Source]) {
     let mut all = vec![(format!("{stem}.js"), made.script.clone().into_bytes())];
     if js::is_for(js::For::PageFromAServer) {
         all.push((format!("{stem}.css"), css.unwrap_or_default()));
-    } else if js::is_for(js::For::Page) && !made.parts_of_the_page.is_empty() {
+    } else if js::is_for(js::For::Page) && (js::ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) || !made.parts_of_the_page.is_empty()) {
         all.push((format!("{stem}.html"), js::page(name, &made).into_bytes()));
         all.push((format!("{stem}.css"), css.unwrap_or_default()));
     }
@@ -458,6 +488,7 @@ Options:
   --room <MB>      after --web: never let it have more memory than this
   --js             make JavaScript, and a page if the program has tags
   --server         make JavaScript for a page that begins on a server, and for that server
+  --serve          make a page, and a program that serves it and does what it asks
   --tells          after --web: note in memory which parts of each function ran (see REFERENCE.md)
   --first <file>   after --web: only put what ran into the program, by lines with the number of a function
                    and those of its parts, and all else into another file next to it, which ends with .rest

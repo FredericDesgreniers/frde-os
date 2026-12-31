@@ -211,7 +211,7 @@ unsafe impl GlobalAlloc for System {
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if smallest_that_fits(l) >= SMALL_SIZES && l.align() <= PAGE { let p = kept(l.size()); if p.is_null() { return map(asked_of_linux(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]
-fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::panic::say(i); exit(101) }
+fn on_panic(i: &PanicInfo) -> ! { if crate::panic::hooked(i) { exit(101) } crate::panic::say(i); #[cfg(server)] crate::thread::end_only_this_one_if_nobody_needs_it(); exit(101) }
 pub fn exit(code: i32) -> ! { unsafe { x86_syscall(231, code as u64, 0, 0, 0, 0, 0); crate::intrinsics::abort() } }
 
 #[lang = "fmod64"]

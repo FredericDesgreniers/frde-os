@@ -1,14 +1,14 @@
-use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::UnsafeCell, intrinsics, marker::PhantomData, mem, rc::Rc, sync::{Arc, atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
+use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::UnsafeCell, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, pool: crate::rt::Pool }
+struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, #[cfg(server)] locks: isize, pool: crate::rt::Pool }
 // WHY: nothing is ever kept at 0, so a key that nobody has asked for yet needs no test of its own.
 const AS_MANY_AS_A_U8_CAN_SAY: usize = 256;
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, pool: crate::rt::Pool::new() } }
+    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, #[cfg(server)] locks: 0, pool: crate::rt::Pool::new() } }
     // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -95,10 +95,24 @@ impl<T> LocalKey<crate::cell::RefCell<T>> {
     pub fn replace(&self, v: T) -> T { self.with(|c| c.replace(v)) }
 }
 
-struct Shared<T> { alive: AtomicU32, result: UnsafeCell<Option<T>> }
+#[cfg(server)]
+#[inline] pub(crate) fn has_locks(more: isize) { unsafe { (*own()).locks += more; } }
+// WHY: a server goes on with all others when one answer panics. What this thread had is never given back, so with a lock the whole program ends, as
+// any other does: others would wait for it forever, or find what it left half done.
+#[cfg(server)]
+pub(crate) fn end_only_this_one_if_nobody_needs_it() {
+    unsafe {
+        let me = own();
+        if me == &raw mut FIRST || (*me).locks != 0 { return }
+        (*me).pool.end();
+        x86_syscall(60, 0, 0, 0, 0, 0, 0);
+    }
+}
+
+struct Shared<T> { result: UnsafeCell<Option<T>> }
 unsafe impl<T: Send> Sync for Shared<T> {}
 unsafe impl<T: Send> Send for Shared<T> {}
-struct Start { run: Option<Box<dyn FnOnce()>>, own: Own, alive: *const AtomicU32, stack: (usize, usize) }
+struct Start { run: Option<Box<dyn FnOnce()>>, own: Own, alive: AtomicU32, stack: (usize, usize) }
 unsafe fn enter(s: *mut Start) {
     let run = (*s).run.take().unwrap();
     run();
@@ -113,77 +127,91 @@ unsafe fn enter(s: *mut Start) {
     (*s).own.pool.end();
     x86_syscall(60, 0, 0, 0, 0, 0, 0);
 }
-struct Running { start: *mut Start, alive: *const AtomicU32 }
+// WHY: whoever waits for a thread gives back its memory. One that nobody waits for can't do it itself, because it stands on it until the end. So the next that begins does it.
+static LEFT_ALONE: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+struct Running { start: *mut Start }
 unsafe impl Send for Running {}
 unsafe impl Sync for Running {}
 impl Running {
     // SAFETY: whoever calls this sees to it that what `run` borrows lasts until `wait` is over.
-    unsafe fn start(run: Box<dyn FnOnce()>, alive: *const AtomicU32, size: usize) -> Running {
+    unsafe fn start(run: Box<dyn FnOnce()>, size: usize) -> io::Result<Running> {
+        let over = LEFT_ALONE.lock().unwrap().extract_if(.., |r| r.is_over()).collect::<Vec<_>>();
+        for mut r in over { r.wait(); }
         let n = size.next_multiple_of(4096) + 8192;
-        let stack = x86_syscall(9, 0, n as u64, 3, 0x20022, !0, 0);
-        if stack < 0 { panic!("there is no memory for a thread") }
+        let stack = asked(x86_syscall(9, 0, n as u64, 3, 0x20022, !0, 0))?;
+        let give_back = || x86_syscall(11, stack as u64, n as u64, 0, 0, 0, 0);
         // WHY: whoever goes on below its end stops there.
-        x86_syscall(10, stack as u64, 4096, 0, 0, 0, 0);
-        let top = stack as usize + n - mem::size_of::<Start>().next_multiple_of(64);
+        asked(x86_syscall(10, stack as u64, 4096, 0, 0, 0, 0)).inspect_err(|_| { give_back(); })?;
+        let top = stack + n - mem::size_of::<Start>().next_multiple_of(64);
         let s = top as *mut Start;
-        s.write(Start { run: Some(run), own: Own::new(), alive, stack: (stack as usize, n) });
+        s.write(Start { run: Some(run), own: Own::new(), alive: AtomicU32::new(1), stack: (stack, n) });
         (*s).own.me = &raw const (*s).own;
         let first = (top - 64) as *mut usize;
         first.write(s as usize);
         first.add(1).write(enter as unsafe fn(*mut Start) as usize);
-        (*alive).store(1, SeqCst);
-        let word = alive as *mut u32;
-        if x86_clone(56, 0x3d0f00, first as usize as u64, word, word, &raw const (*s).own as usize as u64) < 0 { panic!("there can be no more threads") }
-        Running { start: s, alive }
+        let word = &raw mut (*s).alive as *mut u32;
+        asked(x86_clone(56, 0x3d0f00, first as usize as u64, word, word, &raw const (*s).own as usize as u64)).inspect_err(|_| { (*s).run = None; give_back(); })?;
+        Ok(Running { start: s })
     }
+    fn is_over(&self) -> bool { self.start.is_null() || unsafe { (*self.start).alive.load(SeqCst) == 0 } }
     fn wait(&mut self) {
         if self.start.is_null() { return }
         unsafe {
+            let alive = &raw const (*self.start).alive;
             // WHY: Linux sets it to 0 at the very end, and wakes who waits.
-            loop { let v = (*self.alive).load(SeqCst); if v == 0 { break } x86_syscall(202, self.alive as usize as u64, 0, v as u64, 0, 0, 0); }
+            loop { let v = (*alive).load(SeqCst); if v == 0 { break } x86_syscall(202, alive as usize as u64, 0, v as u64, 0, 0, 0); }
             let (at, n) = (*self.start).stack;
             x86_syscall(11, at as u64, n as u64, 0, 0, 0, 0);
         }
         self.start = 0 as *mut Start;
     }
 }
+impl Drop for Running {
+    fn drop(&mut self) {
+        if self.is_over() { return self.wait() }
+        LEFT_ALONE.lock().unwrap().push(Running { start: mem::replace(&mut self.start, 0 as *mut Start) });
+    }
+}
 
 pub type Result<T> = crate::result::Result<T, Box<dyn Any + Send>>;
+// SAFETY: its thread has to be over.
+unsafe fn result_of<T>(s: &Shared<T>) -> Result<T> {
+    let v = (*s.result.get()).take();
+    #[cfg(server)]
+    if v.is_none() { return Err(Box::new("it panicked")) }
+    Ok(v.unwrap())
+}
 pub struct JoinHandle<T> { r: Running, s: Arc<Shared<T>> }
 impl<T> JoinHandle<T> {
-    pub fn join(mut self) -> Result<T> { self.r.wait(); Ok(unsafe { (*self.s.result.get()).take().unwrap() }) }
-    pub fn is_finished(&self) -> bool { self.s.alive.load(SeqCst) == 0 }
+    pub fn join(mut self) -> Result<T> { self.r.wait(); unsafe { result_of(&*self.s) } }
+    pub fn is_finished(&self) -> bool { self.r.is_over() }
 }
 // SAFETY: whoever calls this sees to it that what `f` borrows lasts until `wait` is over.
-unsafe fn launch<T: Send>(f: impl FnOnce() -> T + Send, size: usize) -> (Running, Arc<Shared<T>>) {
-    let s = Arc::new(Shared { alive: AtomicU32::new(0), result: UnsafeCell::new(None) });
+unsafe fn launch<T: Send>(f: impl FnOnce() -> T + Send, size: usize) -> io::Result<(Running, Arc<Shared<T>>)> {
+    let s = Arc::new(Shared { result: UnsafeCell::new(None) });
     let t = s.clone();
     let run: Box<dyn FnOnce()> = Box::new(move || { let v = f(); unsafe { *t.result.get() = Some(v); } });
-    let run: Box<dyn FnOnce()> = mem::transmute(run);
-    // WHY: the one that is told about the end has to be there until then.
-    let alive = &raw const s.alive;
-    mem::forget(s.clone());
-    (Running::start(run, alive, size), s)
+    Ok((Running::start(mem::transmute(run), size)?, s))
 }
-pub fn spawn<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> { Builder::new().spawn(f).unwrap() }
+pub fn spawn<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> JoinHandle<T> { Builder::new().spawn(f).expect("failed to spawn thread") }
 #[derive(Default)]
 pub struct Builder { size: Option<usize> }
 impl Builder {
     pub fn new() -> Builder { Builder { size: None } }
     pub fn stack_size(self, n: usize) -> Builder { Builder { size: Some(n) } }
     pub fn name(self, _: String) -> Builder { self }
-    pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> crate::result::Result<JoinHandle<T>, AccessError> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }; Ok(JoinHandle { r, s }) }
-    pub fn spawn_scoped<'scope, 'env, T: Send + 'scope>(self, s: &'scope Scope<'scope, 'env>, f: impl FnOnce() -> T + Send + 'scope) -> crate::result::Result<ScopedJoinHandle<'scope, T>, AccessError> { Ok(s.with_stack(f, self.size.unwrap_or(8 << 20))) }
+    pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }?; Ok(JoinHandle { r, s }) }
+    pub fn spawn_scoped<'scope, 'env, T: Send + 'scope>(self, s: &'scope Scope<'scope, 'env>, f: impl FnOnce() -> T + Send + 'scope) -> io::Result<ScopedJoinHandle<'scope, T>> { s.with_stack(f, self.size.unwrap_or(8 << 20)) }
 }
 // WHY: threads can use what is outside of it, because it only ends after them. What is made inside of it is gone
 // before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
 pub struct Scope<'scope, 'env: 'scope> { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
 pub struct ScopedJoinHandle<'scope, T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
-impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); Ok((*self.s.result.get()).take().unwrap()) } } }
+impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); result_of(&*self.s) } } }
 impl<'scope, 'env> Scope<'scope, 'env> {
-    pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20) }
-    fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> ScopedJoinHandle<'scope, T> {
-        unsafe { let (r, s) = launch(f, size); let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); ScopedJoinHandle { r, s, scope: PhantomData } }
+    pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20).expect("failed to spawn thread") }
+    fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> io::Result<ScopedJoinHandle<'scope, T>> {
+        unsafe { let (r, s) = launch(f, size)?; let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); Ok(ScopedJoinHandle { r, s, scope: PhantomData }) }
     }
 }
 pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {

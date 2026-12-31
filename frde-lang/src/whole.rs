@@ -1,4 +1,4 @@
-use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, lower, mono::*, noted::Whole, run, ty::Ty, util::*};
+use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, lower, mono::*, noted::Whole, run, ty::*, util::*};
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Arc, Mutex};
 
 pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
@@ -104,6 +104,32 @@ pub fn by_name_for_other_languages(name: Sym) -> Gid {
 type HasToPanic = bool;
 pub fn tests() -> Vec<(u32, HasToPanic)> {
     (0..funcs()).filter(|f| ast::has(func(*f).ast.attrs, sym("test")) && crate::defs::is_tested(func(*f).module) && !ast::has(func(*f).ast.attrs, sym("ignore"))).map(|f| (f, ast::has(func(f).ast.attrs, sym("should_panic")))).collect()
+}
+pub fn functions_of_the_server() -> impl Iterator<Item = u32> {
+    (0..funcs()).filter(|f| ast::attr(func(*f).ast.attrs, sym("server")).is_some())
+}
+pub fn functions_of_the_server_by_name() -> Vec<(String, u32)> {
+    let mut all: Vec<(String, u32)> = vec![];
+    for f in functions_of_the_server() {
+        let name = crate::tag::name_from_outside(func(f).ast);
+        if all.iter().any(|a| a.0 == name) {
+            error(func(f).name.span, "there is another `#[server]` with this name, in a file with the same name");
+        }
+        all.push((name, f));
+    }
+    all
+}
+pub fn refuse_functions_of_the_server_for_any_type() -> bool {
+    let all: Vec<u32> = functions_of_the_server().filter(|f| !sig(*f).generics.names.is_empty()).collect();
+    all.iter().for_each(|f| error(func(*f).name.span, "a `#[server]` can't be for any type, because a browser can only ask for one that's there"));
+    all.is_empty()
+}
+pub fn calls_from_outside() -> Vec<(String, Inst)> {
+    let answers = lang_fn("answer_a_call");
+    functions_of_the_server_by_name().into_iter().map(|(name, f)| {
+        let Kind::Adt(_, [ret, ..]) = *sig(f).ret else { unreachable!() };
+        (name, Inst::Fn(answers, list(&[mk(Kind::FnDef(f, &[])), Ty::tuple(sig(f).params), *ret].map(|t| t.without_lives()))))
+    }).collect()
 }
 pub static TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub fn main_fn() -> Option<u32> {

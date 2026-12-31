@@ -149,6 +149,8 @@ program comes along.
 it at this computer only, and only as `127.0.0.1` or `localhost`. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and
 what it takes and gives derives `Crosses`. Anyone can send it anything of those types, so it has to decide itself what is allowed.
 
+`--serve` makes a program for Linux that has the page in it, answers its `#[server]` functions itself and needs no Node. [WEB.md](WEB.md) has how that is written.
+
 `j.sh` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
 
 ## How it's tested
