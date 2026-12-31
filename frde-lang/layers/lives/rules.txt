@@ -70,7 +70,7 @@ src/build.rs | t.known.iter().map(|k| k.0) | t.known.iter().take(0).map(|k| k.0)
 relate.rs | _ => f.same_for_each_call.push(i), | _ => {} | result_peek | A lifetime in what a closure returns is in its type, if what it takes doesn't tell it
 relate.rs | f.ret.each_life_not_determined_by(f.params, &mut |l| if let | Ty::unit().each_life_not_determined_by(f.params, &mut |l| if let | result_name | The same for a function by its name
 relate.rs | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, SAME)), | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, LONGER_FITS)), | result_of_what_it_takes | What a call returns is told by just the types that it's called with
-src/defs.rs | self.all_told(&p.parts(), from, at) | () | result_for_any | Nobody can say of a call that it returns any lifetime that one wants
+src/defs.rs | self.refuse_lives_in_the_last_that_the_rest_does_not_say(&p.parts(), from, at) | () | result_for_any | Nobody can say of a call that it returns any lifetime that one wants
 relate.rs | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), !self | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), false && !self | gives_item | That something lasts says the same of all that its traits give, also of what a closure returns
 relate.rs | with_assocs || b.preds.iter() | with_assocs && b.preds.iter() | gives_field | What is in a struct can be what the traits of its types give
 relate.rs | |t| self.names_in(*t, true)).collect()) | |t| self.names_in(*t, false)).collect()) | gives_opaque | What an `impl Trait` or a type of a trait is worked out from is also what its types give

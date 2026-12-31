@@ -155,7 +155,7 @@ pub struct Field {
     pub name: Sym,
     pub public: u32,
     pub ast: L<ast::Ty>,
-    // WHY: trusted: the library says so with `#[count]`, and it's up to its `unsafe` code that it stays so.
+    // WHY: what is counted are values of the type's first parameter that are in memory. The library says so with `#[count]`, and it's up to its `unsafe` code that it stays so.
     pub is_how_many_or_a_place_among_them: bool,
 }
 pub struct Variant {
@@ -432,10 +432,10 @@ pub fn is_tested(m: u32) -> bool {
     let root = module(m).root;
     FEATURES_BY_ROOT.read().unwrap().iter().any(|f| f.0 == root && f.1.contains(&sym("test")))
 }
-pub fn name_that_rustc_gives_a_test(m: u32, name: Sym) -> String {
+pub fn path_without_the_crate(m: u32, name: Sym) -> String {
     match module(m).parent {
-        Some(up) if module(m).name != kw::Empty => format!("{}::{name}", name_that_rustc_gives_a_test(up, module(m).name)),
-        Some(up) => name_that_rustc_gives_a_test(up, name),
+        Some(up) if module(m).name != kw::Empty => format!("{}::{name}", path_without_the_crate(up, module(m).name)),
+        Some(up) => path_without_the_crate(up, name),
         None => name.to_string(),
     }
 }
