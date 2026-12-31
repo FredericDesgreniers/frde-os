@@ -1,3 +1,4 @@
+use super::{made_for_numbers, small::OF_THE_BROWSER};
 use crate::util::*;
 
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -13,7 +14,8 @@ pub const WHOLE: Strength = 20;
 pub const MEMBER: Strength = 18;
 pub const PREFIX: Strength = 15;
 
-pub const COPIER: &str = "copy$";
+// WHY: no name of a program begins with this sign, so nothing of one can be taken for it.
+pub const COPIER: &str = "$copy_";
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Use {
     Value(Strength),
@@ -238,6 +240,18 @@ impl Ex {
         let mut has = false;
         self.each_var(&mut |w| has |= w == v);
         has
+    }
+    // WHY: the parts of a variable are set one after the other, so none of them may be made from one that is new by then.
+    fn needs_a_part_that_is_set_before(&self, v: Var) -> bool {
+        let Is::Parts(parts) = &self.is else { return false };
+        parts.iter().enumerate().any(|(i, (_, x))| {
+            let is_new = |n: &Sym| parts[..i].iter().any(|(m, x)| m == n && !matches!(x.bits[..], [Bit::Var(w, Use::Part(o))] if w == v && o == *n));
+            x.functions().next().is_some() && x.has(v) || x.bits.iter().any(|b| match b {
+                Bit::Var(w, Use::Part(n)) => *w == v && is_new(n),
+                Bit::Var(w, _) => *w == v && i > 0,
+                _ => false,
+            })
+        })
     }
     fn functions(&self) -> impl Iterator<Item = &Inner> {
         self.bits.iter().filter_map(|b| if let Bit::Function(i) = b { Some(&**i) } else { None })
@@ -1045,11 +1059,10 @@ fn what_it_does(e: &Ex, count: &Count) -> Does {
 // so all but those that every script shares may do anything.
 fn what_calls_did(before: &[(&Bit, bool)]) -> Does {
     let of_a_call = |name: &str| {
-        let is_of_numbers = ["add_", "sub_", "mul_", "div_", "rem_", "neg_", "shl_", "shr_"].iter().any(|o| name.strip_prefix(o).is_some_and(|i| i.len() > 1 && "iu".contains(&i[..1]) && (i[1..].bytes().all(|c| c.is_ascii_digit()) || &i[1..] == "size")));
         match name {
             "" | "P" | "low" | "as_i64" | "as_u64" => Does::Nothing,
             "at" | "first" | "offset" => Does::Reads,
-            n if n.starts_with(COPIER) || is_of_numbers => Does::MayStop,
+            n if n.starts_with(COPIER) || made_for_numbers(n).is_some() => Does::MayStop,
             _ => Does::Changes,
         }
     };
@@ -1244,7 +1257,7 @@ fn literal(t: &str) -> Option<Whole> {
     t.parse().ok()
 }
 fn is_literal(t: &str) -> bool {
-    t == "true" || t == "false" || literal(t).is_some()
+    t == "true" || t == "false" || t != "-0" && literal(t).is_some()
 }
 fn is_of_a_name(c: char) -> bool {
     c.is_ascii_alphanumeric() || "_$.".contains(c)
@@ -1349,7 +1362,7 @@ fn known(mut x: Ex) -> Ex {
     }
     let n = x.bits.len();
     for i in 1..n {
-        let is_offset = i > 2 && matches!(&x.bits[i - 3..i - 1], [Bit::Text(a), Bit::Var(..)] if a.ends_with("offset("));
+        let is_offset = i > 2 && matches!(&x.bits[i - 3..i - 1], [Bit::Text(a), Bit::Var(..)] if who_calls_at_the_end(a) == Some("offset"));
         if let [Bit::Text(a), _, Bit::Text(b)] = &mut x.bits[i - 1..(i + 2).min(n)] {
             let is_in_offset = |a: &str| who_calls_at_the_end(a.strip_suffix(", as_i64(")?).map(|f| f == "offset");
             if a.ends_with(", as_i64(") && (a.as_str() == ", as_i64(" && is_offset || is_in_offset(a) == Some(true)) && b.starts_with("))") {
@@ -1429,7 +1442,7 @@ impl Apart {
                     let names: Vec<Sym> = if let Is::Parts(p) = &x.is { p.iter().map(|p| p.0).collect() } else { vec![] };
                     let is_first = !self.names.contains_key(v);
                     let fits = !names.is_empty() && (is_first && (is_cell_of_itself || !vars[*v as usize].is_param) || !is_first && self.names[v] == names);
-                    if !fits {
+                    if !fits || x.needs_a_part_that_is_set_before(*v) {
                         self.is_seen_whole.insert(*v);
                     }
                     self.names.insert(*v, names);
@@ -1970,8 +1983,8 @@ fn size_without_functions(s: &St) -> usize {
     }
 }
 pub fn is_word(n: &str) -> bool {
-    const WORDS: &str = " arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield undefined NaN Infinity Number BigInt String Math Array Object Map Set P document window Text Error Promise Symbol DataView Uint8Array ";
-    WORDS.contains(&format!(" {n} "))
+    const WORDS: &str = " arguments await break case catch class const continue debugger default delete do else enum eval export extends false finally for function if implements import in instanceof interface let new null package private protected public return static super switch this throw true try typeof var void while with yield undefined P window Text ";
+    WORDS.contains(&format!(" {n} ")) || OF_THE_BROWSER.split(' ').any(|w| w == n)
 }
 struct Around {
     label: Label,

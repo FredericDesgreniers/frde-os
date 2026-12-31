@@ -6,9 +6,9 @@ enum Word<'a> {
     PartOfOurs(&'a str),
     AsItIs(&'a str),
 }
-const KEYWORDS: &str = "async await break case export catch class const continue default delete do else extends finally for function get if in instanceof let new null of return set static super switch this throw true try typeof undefined void while false constructor";
+const KEYWORDS: &str = "async await break case export catch class const continue default delete do else extends finally for function get if in instanceof let new null of return set static super switch this throw true try typeof undefined void while false constructor var with enum eval yield";
 // WHY: what a script asks for that isn't here, and that nothing in it declares, would get another name and not be found.
-const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array Boolean DataView Date Error Event EventSource Infinity JSON Map Math NaN Number Object Promise Proxy RegExp Set String Symbol ReadableStream Request Response TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process decodeURIComponent queueMicrotask requestAnimationFrame setTimeout";
+pub const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array Boolean DataView Date Error Event EventSource Infinity JSON Map Math NaN Number Object Promise Proxy RegExp Set String Symbol ReadableStream Request Response TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process decodeURIComponent queueMicrotask requestAnimationFrame setTimeout";
 
 fn is_part_of_a_name(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'

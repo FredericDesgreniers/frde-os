@@ -66,7 +66,7 @@ async function test() {
   is("what was fixed stays", new DOMParser().parseFromString(page, "text/html").querySelector("#fixed").style.cssText, "color: red; width: 3px;");
   is("the good ones are there", [...from_the_server].filter((i) => i.style.getPropertyValue("--own")).length, 7);
   styles_stay_apart(await (await fetch("/server.js")).text());
-  is("what everything inside can use", text("#named"), "dark");
+  is("what everything inside can use", text("#named"), "inside dark");
   await becomes("something heard", () => text("#ticks"), "7");
 
   await becomes("a late part", () => text("#b b"), "b came");
@@ -92,6 +92,8 @@ async function test() {
   is("a tag with capitals", one("#gradient").localName, "linearGradient");
   one("#units").click();
   await becomes("many of nothing", () => text("#unit-count"), "3");
+  one("#nobody").click();
+  await becomes("none of what can't be", () => text("#nobody-said"), "0");
   await becomes("what goes wrong there, without saying how", () => text("#stopped"), "The server couldn't do this");
 
   const call = (name, body, more) => fetch(`/_call/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body, ...more }).then((a) => a.status);
@@ -100,6 +102,8 @@ async function test() {
     ["served.rename", "[1,null]"], ["served.rename", "[1,[]]"], ["served.rename", '[1,"x",2]'], ["served.rename", "{}"], ["served.rename", "null"], ["served.rename", "[1,"],
     ["served.rename", '[1,{"p":1,"len":5}]'], ["served.rename", ""], ["served.late", '["x",1e99]'], ["served.late", '["x",true]'], ["served.rename", `[1,${"[".repeat(1e5)}${"]".repeat(1e5)}]`],
   ];
+  for (const x of ["0", "null", "[]", "{}", "[0]", '""']) wrong.push(["served.by_nobody", `[${x}]`], ["served.by_nobody", x], ["served.by_many", `[[${x}],[],null,[],0]`], ["served.by_many", `[[],[[1,${x}]],null,[],0]`], ["served.by_many", `[[],[],null,[],[1,${x}]]`]);
+  for (const x of ["0", "[]", "[0]"]) wrong.push(["served.by_many", `[[],[],${x},[],0]`], ["served.by_many", `[[],[],null,[${x}],0]`]);
   for (const [name, body] of wrong) is(`${name} with ${body.slice(0, 40)}`, await call(name, body), 400);
   is("too much", await call("served.rename", `[1,"${"x".repeat(2e6)}"]`), 413);
   for (const name of ["first_ones", "served.first_ones", "constructor", "__proto__", "toString", ""]) is(`no such call: ${name}`, await call(name, "[]"), 404);

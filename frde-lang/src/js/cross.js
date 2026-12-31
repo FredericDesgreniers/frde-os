@@ -11,6 +11,7 @@ const ONE_OF = 9;
 const NUMBER_OF_ONE = 10;
 const OR_NULL = 11;
 const BOX = 12;
+const NOBODY = 13;
 function to_send(v, [kind, a]) {
   if (kind === NOTHING) return 0;
   if (kind === WHOLE) return typeof v === "bigint" ? String(v) : v;
@@ -36,7 +37,8 @@ function received(x, [kind, a, b]) {
     needs(given.length === all.length);
     return Object.fromEntries(all.map((n, i) => [n, received(given[i], names[n]())]));
   };
-  if (kind === NOTHING) return undefined;
+  needs(kind !== NOBODY);
+  if (kind === NOTHING) return needs(x === 0);
   if (kind === WHOLE) {
     needs(Number.isSafeInteger(x) || (typeof x === "string" && x.length < 41 && !Number.isSafeInteger(Number(x)) && String(BigInt(x)) === x));
     const v = near(BigInt(x));

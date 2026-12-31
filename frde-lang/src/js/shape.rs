@@ -37,14 +37,17 @@ pub fn parts_with_room(t: Ty, v: u32) -> Vec<(usize, Ty)> {
     let tys = field_types_of(t, v);
     let last = tys.len().wrapping_sub(1);
     let last_always = matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Struct && !tys.is_empty() && may_be_unsized(field_types(a)[0][last], &adt(a).generics));
-    tys.into_iter().enumerate().filter(|(i, f)| *i == last && last_always || !is_empty(*f)).collect()
+    tys.iter().copied().enumerate().filter(|(i, f)| *i == last && last_always || !is_empty(*f)).collect()
 }
 pub type NameOfPart = String;
+// WHY: JavaScript or our own scripts do something with a part of this name.
+const HAVE_A_MEANING: [&str; 3] = ["__proto__", "then", "is"];
 pub fn part_name(t: Ty, v: u32, i: usize) -> NameOfPart {
     if let Kind::Adt(a, _) = *t {
         let n = adt(a).variants[v as usize].fields[i].name.str();
         if !n.starts_with(|c: char| c.is_ascii_digit()) {
-            return n.trim_start_matches("r#").to_string();
+            let n = n.trim_start_matches("r#");
+            return format!("{n}{}", if HAVE_A_MEANING.contains(&n) { "$" } else { "" });
         }
     }
     format!("_{i}")

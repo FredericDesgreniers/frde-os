@@ -1,5 +1,5 @@
 // Random programs, as they are on Linux against what they are in JavaScript: node programs.mjs <frde> <folder> [how many] [first seed]
-// Each has functions that copy, change, lend and drop parts of parts, and read before they call what changes it.
+// Each has functions that copy, change, lend and drop parts of parts, read before they call what changes it, and make values anew from their own parts.
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -28,6 +28,10 @@ fn grows(h: &mut H, n: u32) -> u32 {
     h.q.p.b
 }
 fn bumps(c: &Cell<u32>, d: &Cell<P>) -> u32 { for i in 0..3 { c.set(mix(c.get(), i)); d.set(P { a: i, ..d.get() }); } if c.get() > 990 { println!("  much"); } c.get() }
+fn slow(n: u32) -> u32 { let mut t = n; for i in 0..3 { t = mix(t, i); } if t > 1000 { println!("  much"); } t }
+fn bump(c: &Cell<u32>, n: u32) -> u32 { for i in 0..n { c.set(mix(c.get(), i)); } if c.get() > 1000 { println!("  much"); } c.get() }
+fn longer(l: &mut Vec<u32>) -> u32 { for i in 0..2 { l[0] = mix(l[0], i); l.push(i); } if l.len() > 900 { println!("  long"); } l[0] }
+fn out(a: [u32; 14]) { println!("{a:?}"); }
 fn pages(all: u32) -> u32 { all / 50 + 1 }
 struct D(u32, Option<Box<D>>);
 impl Drop for D { fn drop(&mut self) { println!("  drop {}", self.0); } }
@@ -142,6 +146,36 @@ function body() {
   const show = locals.map(([n]) => `    println!("${n} {${n}:?}");`).join("\n");
   return `${all}\n${show}`;
 }
+// Values of which nobody ever looks at more than the parts, so that they may come apart. What shows them only gets numbers, and no `&`.
+function parts_only(k) {
+  const vars = [["s.0", "s.1", "s.2"], ["p.a", "p.b"], ["x", "y"], ["z.0.unwrap_or(4)", "z.1"], ["c.get()"], ["l.len() as u32", "l[0]"], ["*r.0", "*r.1"]].filter((_, i) => i < 1 || random(2));
+  const has = (v) => vars.some((l) => l[0].startsWith(v));
+  const u = (d = 0) => random(3) < 2 || d > 1 ? one_of(one_of(vars)) : one_of([
+    () => `mix(${u(d + 1)}, ${u(d + 1)})`, () => `(if ${u(d + 1)} > ${u(d + 1)} { ${u(d + 1)} } else { ${u(d + 1)} })`, () => `slow(${u(d + 1)})`, () => `${random(9)}`,
+    () => has("c") ? `bump(&c, ${random(3)})` : "2", () => has("l") ? `longer(&mut l)` : "3",
+  ])();
+  const st = () => one_of([
+    () => `s = (${u()}, ${u()}, ${u()});`, () => `s = (s.2, s.0, s.1);`, () => `s.1 = ${u()};`, () => `if ${u()} % 3 == 0 { s = (s.1, ${u()}, s.0); }`,
+    () => { const n = random(9); return `let f = |n: u32| mix(s.0, n) + s.${random(3)}; s = (f(${n}), f(${n + 1}), ${u()});`; },
+    () => `let (a, b) = (&s.1, &s.2); s = (*b, *a, mix(*a, *b));`,
+    ...(has("p") ? [() => `p = P { a: ${u()}, b: ${u()} };`, () => `p = P { b: ${u()}, a: ${u()} };`, () => `let old = p.a; p = P { a: p.b, b: old };`] : []),
+    ...(has("x") ? [() => `(x, y) = (${u()}, ${u()});`] : []), ...(has("z") ? [() => `z = (Some(${u()}), ${u()});`] : []),
+    ...(has("c") ? [() => `c.set(${u()});`] : []), ...(has("*r") ? [() => `r = (r.1, r.0);`, () => `r = (r.1, if ${u()} % 2 == 0 { r.0 } else { r.1 });`] : []),
+  ])();
+  const [before, loop, after] = one_of([["", "for _ in 0..4", ""], ["let mut t = 0;", "while s.0 < 90 && { t += 1; t < 6 }", ""], ["let mut t = 0;", "loop", "t += 1; if t > 5 { break; }"]]);
+  return `#[allow(unused)] fn g${k}(n: u32) {
+let (mut x, mut y, one, two) = (n, n + 1, n * 3, 5); let mut p = P { a: n, b: 2 }; let mut s = (1u32, n, 7u32); let c = Cell::new(n); let mut z = (Some(1u32), n); let mut l = vec![n]; let mut r = (&one, &two);
+${before} ${loop} { ${Array.from({ length: 1 + random(3) }, st).join("\n")} ${after} }
+out([${k}, s.0, s.1, s.2, p.a, p.b, x, y, z.0.unwrap_or(0), z.1, c.get(), l.len() as u32, *r.0, *r.1]);
+}`;
+}
+// A name of a function never changes what it does, also if it means something to JavaScript or to our own scripts.
+const NAMES_OF_OTHERS = "copy add_usize sub_isize add_u1 add_u32 low at first offset index see field put as_i64 fail near text fetch process console TextEncoder document JSON Math Map Set P2 arguments eval function var with new null undefined length constructor then toString".split(" ");
+function with_names_of_others(program) {
+  const left = [...NAMES_OF_OTHERS];
+  const to = Object.fromEntries("mix swapped turned of_e change part grows bumps pages through slow bump longer".split(" ").map((n) => [n, left.splice(random(left.length), 1)[0]]));
+  return program.replace(/(?<!\w|[\w)]\.)([a-z_]+)(?=\()/g, (n) => (Object.hasOwn(to, n) ? to[n] : n));
+}
 const run = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 27 }); return { said: r.stdout, code: r.status, why: r.stderr }; };
 fs.mkdirSync(folder, { recursive: true });
 let bad = 0;
@@ -149,7 +183,8 @@ for (let i = Number(from); i < Number(from) + Number(many); i++) {
   seed = i * 7919;
   const fns = Array.from({ length: 40 }, (_, k) => `#[allow(unused)] fn f${k}(mut x: u32) {\nlet mut h = new_h(x);\n${body()}\n}`);
   const file = path.join(folder, `${i}.rs`), out = path.join(folder, `${i}`);
-  fs.writeFileSync(file, `${START}${fns.join("\n")}\nfn main() {\n${fns.map((_, k) => `println!("f${k}"); f${k}(${k}); f${k}(${k * 7 + 3});`).join("\n")}\n}\n`);
+  const more = Array.from({ length: 40 }, (_, k) => parts_only(k));
+  fs.writeFileSync(file, with_names_of_others(`${START}${fns.join("\n")}\n${more.join("\n")}\nfn main() {\n${fns.map((_, k) => `println!("f${k}"); f${k}(${k}); f${k}(${k * 7 + 3});\nprintln!("g${k}"); g${k}(${k % 9});`).join("\n")}\n}\n`));
   const linux = run(frde, [`a=${file}:told`, "-o", out]), js = run(frde, [`a=${file}:told`, "--js", "-o", `${out}.js`]);
   if (linux.code || js.code) { console.log(`${file} doesn't compile:\n${(linux.why || js.why).split("\n").slice(0, 8).join("\n")}`); bad++; continue; }
   fs.renameSync(`${out}.js`, `${out}.mjs`);
@@ -158,6 +193,6 @@ for (let i = Number(from); i < Number(from) + Number(many); i++) {
   bad++;
   const [l, m] = [a.said.split("\n"), b.said.split("\n")];
   const n = l.findIndex((x, i) => x !== m[i]);
-  console.log(`${file} differs in ${l.slice(0, n + 1).findLast((x) => /^f\d+$/.test(x))}:\n  Linux ${l[n]}\n  js    ${m[n]} ${b.why.slice(0, 200)}`);
+  console.log(`${file} differs in ${l.slice(0, n + 1).findLast((x) => /^[fg]\d+$/.test(x))}:\n  Linux ${l[n]}\n  js    ${m[n]} ${b.why.slice(0, 200)}`);
 }
 process.exit(bad ? 1 : 0);

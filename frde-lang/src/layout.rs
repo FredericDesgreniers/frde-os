@@ -157,7 +157,7 @@ fn pointer(to: Ty, never_null: bool) -> Layout {
 pub fn field_types_of(t: Ty, variant: u32) -> &'static [Ty] {
     match *t {
         Kind::Tuple(l) => l,
-        Kind::Closure(..) | Kind::Adt(..) => &fields(t)[variant as usize],
+        Kind::Closure(..) | Kind::Adt(..) => fields(t).get(variant as usize).map_or(&[], |l| l),
         _ => &[],
     }
 }

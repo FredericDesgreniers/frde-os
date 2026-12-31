@@ -328,6 +328,7 @@ impl Program {
                 _ if lang == "string" => "[TEXT]".into(),
                 _ if lang == "vec" => format!("[LIST, () => {}]", of_first(me)),
                 _ if lang == "box" => format!("[BOX, () => {}]", of_first(me)),
+                _ if layout(t).impossible => "[NOBODY]".into(),
                 Looks::Empty => "[NOTHING]".into(),
                 Looks::Whole(i) => {
                     let (low, high) = if i == Int::U128 { ("0".to_string(), u128::MAX.to_string()) } else if i == Int::I128 { (i128::MIN.to_string(), i128::MAX.to_string()) } else { let r = i.range_within_i128(); (r.0.to_string(), r.1.to_string()) };
@@ -401,7 +402,7 @@ fn declared(line: &str) -> Option<&str> {
     let rest = ["async function ", "function ", "const ", "let ", "class "].iter().find_map(|w| line.strip_prefix(w))?;
     Some(&rest[..rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '$')?])
 }
-fn made_for_numbers(n: &str) -> Option<String> {
+pub fn made_for_numbers(n: &str) -> Option<String> {
     let (what, t) = n.rsplit_once('_')?;
     let i = [Int::I8, Int::I16, Int::I32, Int::I64, Int::I128, Int::U8, Int::U16, Int::U32, Int::U64, Int::U128].into_iter().find(|i| i.name() == t)?;
     let (bits, signed) = (i.size() * 8, i.signed());
@@ -606,6 +607,7 @@ impl Writer<'_> {
             Looks::PartOrNull { .. } => p,
             // WHY: a variant that can't be is still taken apart, in steps that never run.
             Looks::Empty => Pl::Empty,
+            _ if !variants_that_can_be(of).contains(&v) => Pl::Empty,
             s => unreachable!("part {i} of {of}: {s:?}"),
         }
     }
@@ -1118,7 +1120,8 @@ impl Writer<'_> {
                 _ => {}
             }
             if let Some(name) = shared_instead(f) {
-                let args = args.into_iter().filter(|a| !is_empty(a.0)).map(|a| a.1).collect();
+                let given = args.iter().rposition(|a| !is_empty(a.0)).map_or(0, |i| i + 1);
+                let args = args.into_iter().take(given).map(|(t, x)| if is_empty(t) { plain("undefined") } else { x }).collect();
                 return self.result(Ex::call(name, args, Does::Changes), ret);
             }
             if f == lang_fn("assume") {
@@ -1903,7 +1906,7 @@ impl Writer<'_> {
         }
     }
     fn drop_parts(&mut self, t: Ty, v: u32, p: Ex) {
-        for (i, f) in field_types_of(t, v).into_iter().enumerate() {
+        for (i, f) in field_types_of(t, v).iter().copied().enumerate() {
             if does_something_when_dropped(f) {
                 let part = self.part_of(Pl::Behind(p.clone()), t, v, i as u32, f);
                 let at = self.pointer(&part, None);
@@ -1922,7 +1925,7 @@ impl Writer<'_> {
         }
         let clone = trait_(t_clone()).fns.iter().find(|f| f.0 == kw::clone).unwrap().1;
         let mut parts = vec![];
-        for (i, f) in field_types_of(t, 0).into_iter().enumerate() {
+        for (i, f) in field_types_of(t, 0).iter().copied().enumerate() {
             let part = self.part_of(whole_thing.clone(), t, 0, i as u32, f);
             parts.push(if is_copy(f) {
                 let x = self.read(&part);

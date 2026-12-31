@@ -50,11 +50,26 @@ async fn rename(id: u32, name: String) -> Result<(), String> {
 }
 #[server]
 async fn units(n: Vec<()>) -> Result<Vec<()>, String> { let mut n = n; n.push(()); Ok(n) }
+#[derive(Clone, PartialEq, Crosses)]
+enum Nobody {}
+#[derive(Clone, PartialEq, Crosses)]
+struct Locked { id: u32, who: Nobody }
+#[derive(Clone, PartialEq, Crosses)]
+enum Who { Guest, Admin(Nobody) }
+#[server]
+async fn by_nobody(who: Nobody) -> Result<u32, String> { *CALLS.lock().unwrap() += 1000; match who {} }
+#[server]
+async fn by_many(who: Vec<Nobody>, locked: Vec<Locked>, maybe: Option<Nobody>, all: [Nobody; 0], one: Who) -> Result<u32, String> { Ok((who.len() + locked.len() + maybe.is_some() as usize + all.len()) as u32 + matches!(one, Who::Admin(_)) as u32) }
 #[server]
 async fn how_many_calls() -> Result<u32, String> { Ok(*CALLS.lock().unwrap()) }
 #[server]
 async fn stops() -> Result<(), String> { let none: Vec<u32> = vec![]; if none[CALLS.lock().unwrap().min(7) as usize] == 0 { Ok(()) } else { Err("".into()) } }
 
+fn fetch(kept: &mut Vec<u32>, n: u32) -> u32 {
+    for i in 0..n { kept.push(i); }
+    if kept.len() > 900 { println!("much"); }
+    kept.len() as u32
+}
 fn state_of(s: &State) -> String {
     match s {
         State::Waits => "waits".into(),
@@ -70,7 +85,9 @@ fn Late(what: &'static str, ms: u32) -> Html {
 }
 #[derive(Clone)]
 struct Name(String);
-fn Named() -> Html { <u id="named">{context::<Name>().map_or(String::new(), |n| n.0)}</u> }
+#[derive(Clone)]
+struct IsInside;
+fn Named() -> Html { <u id="named">{context::<IsInside>().map_or("", |_| "inside ")}{context::<Name>().map_or(String::new(), |n| n.0)}</u> }
 
 fn main() {
     let (written, set_written) = signal(String::new());
@@ -90,6 +107,12 @@ fn main() {
     if cfg!(server) { stops_alone(); }
     let (unit_count, set_unit_count) = signal(0);
     let count_units = action(async |_, _: ()| { set_unit_count.set(units(vec![(), ()]).await?.len()); Ok::<(), String>(()) });
+    let (nobody_said, set_nobody_said) = signal(9);
+    let ask_nobody = action(async |_, _: ()| {
+        if nobody_said.get() == 10 { by_nobody(unreachable!()).await?; }
+        set_nobody_said.set(by_many(vec![], vec![], None, [], Who::Guest).await?);
+        Ok::<(), String>(())
+    });
     let (calls, set_calls) = signal(0);
     let count = action(async |_, _: ()| { set_calls.set(how_many_calls().await?); Ok::<(), String>(()) });
     let stop = action(async |_, _: ()| stops().await);
@@ -101,20 +124,21 @@ fn main() {
         <button id="rename" on:click={|| new_name.run((2, "zwei".into()))}>"rename"</button>
         <button id="none" on:click={|| new_name.run((9, "none".into()))}>"none"</button>
         <p id="action">{new_name.wrong}</p>
+        <button id="nobody" on:click={|| ask_nobody.run(())}>"nobody"</button> <p id="nobody-said">{nobody_said}</p>
         <button id="count" on:click={|| count.run(())}>"count"</button> <p id="calls">{calls}</p>
         <button id="stop" on:click={|| stop.run(())}>"stop"</button> <p id="stopped">{stop.wrong}</p>
         <Loading instead={<i id="wait-a">"a.."</i>}><Late what="a" ms={150} /></Loading>
         <Loading instead="b.."><Late what="b" ms={30} /></Loading>
         <Failed instead={|w: Wrong| <p id="failed">{w.text.clone()}</p>}><Loading instead=""><Late what="wrong" ms={60} /></Loading></Failed>
         <Loading instead={<p id="ticks">"no tick"</p>}><p id="ticks">{ticks}</p></Loading>
-        <Context value={Name("dark".into())}><Named /></Context>
+        <Context value={IsInside}><Context value={Name("dark".into())}><Named /></Context></Context>
         <Elsewhere><dialog id="dialog">"hello"</dialog></Elsewhere>
         <i id="fixed" style="color:red" style:width={format!("{}px", effects.get() + 3)} />
         <div id="styles">{for s in STYLES { <i style:background={s} style:--own={s} style:color="red" /> }}</div>
         <textarea id="fixed-text">"fixed <b> & more"</textarea> <textarea id="its-value" value="a <b>" />
         <my-part id="own-tag" data-of-it="1">"my own"</my-part>
         <svg viewBox="0 0 1 1"><linearGradient id="gradient" gradientUnits="userSpaceOnUse" /></svg>
-        <button id="units" on:click={|| count_units.run(())}>"units"</button> <p id="unit-count">{unit_count}</p>
+        <button id="units" on:click={|| { let mut l = vec![]; if fetch(&mut l, 2) + fetch(&mut l, 1) == 5 { count_units.run(()) } }}>"units"</button> <p id="unit-count">{unit_count}</p>
         <p id="end">"end"</p>
     </main>);
 }

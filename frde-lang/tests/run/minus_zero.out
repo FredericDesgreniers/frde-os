@@ -1,0 +1,5 @@
+true false true
+zero
+false -0.0 true
+-inf 0 0
+exit 0
