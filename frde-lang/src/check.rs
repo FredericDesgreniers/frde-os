@@ -2145,7 +2145,14 @@ impl<'a> Check<'a> {
         }
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
-    fn type_and_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
+    fn struct_or_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
+        let found = self.find_struct_or_variant(p, space);
+        if found.is_none() && !failed() {
+            error(p.span, "this isn't something with fields");
+        }
+        found
+    }
+    fn find_struct_or_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
         let at = p.span;
         let segs = p.segs;
         let from_ty = |c: &mut Self, (t, said): (Ty, Ty), rest: &[ast::Seg]| {
@@ -2191,10 +2198,7 @@ impl<'a> Check<'a> {
         }
     }
     fn structure(&mut self, p: L<ast::Path>, fields: ast::Ls<(Name, L<Expr>)>, base: Option<L<Expr>>, want: Want, at: Span) -> E<'a> {
-        let Some((a, v, args, said)) = self.type_and_variant(p, Space::Types) else {
-            if !failed() {
-                error(at, "this isn't something with fields");
-            }
+        let Some((a, v, args, said)) = self.struct_or_variant(p, Space::Types) else {
             fields.iter().for_each(|f| { self.expr(f.1, Nothing); });
             return ex(self.nodes, EK::Error, Ty::error(), at);
         };
@@ -2578,7 +2582,7 @@ impl<'a> Check<'a> {
                 }
             }
             PatKind::TupleStruct(path, all) => {
-                let Some((a, v, args, _)) = self.type_and_variant(path, Space::Values) else {
+                let Some((a, v, args, _)) = self.struct_or_variant(path, Space::Values) else {
                     all.iter().for_each(|p| { self.pat(p, Ty::error(), by_ref_because_behind_one); });
                     return make(PK::Wild, ty);
                 };
@@ -2599,7 +2603,7 @@ impl<'a> Check<'a> {
                 make(PK::Fields(v, f), ty)
             }
             PatKind::Struct(path, fields, rest) => {
-                let Some((a, v, args, _)) = self.type_and_variant(path, Space::Types) else {
+                let Some((a, v, args, _)) = self.struct_or_variant(path, Space::Types) else {
                     fields.iter().for_each(|p| { self.pat(&p.1, Ty::error(), by_ref_because_behind_one); });
                     return make(PK::Wild, ty);
                 };

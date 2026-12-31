@@ -482,3 +482,13 @@ trait C { const N: usize; } impl<T> C for Vec<T> { const N: usize = size_of::<T>
 trait C { const N: usize; } impl<T> C for Vec<T> { const N: usize = size_of::<T>(); } trait G<T> { const M: usize; } impl<T> G<T> for u8 { const M: usize = size_of::<T>(); } use std::mem::size_of; fn main() { println!("{}", <u8 as G<_>>::M); }
 //# cast_ref_of_what_never_ends
 fn main() { let mut o = None; if std::env::args().count() > 5 { o = Some(panic!()) } if let Some(x) = &o { let n = x as usize; } }
+//# pattern_no_such_variant
+enum E { A(u32), B(u32) } fn main() { println!("{}", matches!(E::A(1), E::Gone(..) | E::B(..))); }
+//# pattern_no_such_variant_with_names
+enum E { A { x: u32 }, B } fn main() { println!("{}", matches!(E::B, E::Gone { .. })); }
+//# pattern_no_such_variant_of_self
+enum E { A(u32), B(u32) } impl E { fn f(&self) -> bool { matches!(self, Self::Gone(..)) } } fn main() { println!("{}", E::A(1).f()); }
+//# pattern_no_such_variant_of_an_alias
+enum E<T> { A(T), B(T) } type L = E<u8>; fn main() { if let L::Gone(_) = L::A(1) { println!("{}", 1); } }
+//# pattern_enum_without_its_variant
+enum E { A(u32) } fn main() { let E(..) = E::A(1); }
