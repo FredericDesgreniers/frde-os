@@ -165,11 +165,10 @@ impl<'t> Parser<'t> {
         if !self.is(whole) {
             return false;
         }
-        let mut t = self.toks[self.at..].to_vec();
-        t[0].t = T::P(rest);
-        t[0].span.0 += 1;
-        self.toks = keep_all(t);
-        self.at = 0;
+        let mut same_places = self.toks.to_vec();
+        same_places[self.at].t = T::P(rest);
+        same_places[self.at].span.0 += 1;
+        self.toks = keep_all(same_places);
         true
     }
     fn close(&mut self) -> R<()> {
@@ -400,7 +399,7 @@ impl<'t> Parser<'t> {
                     let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
                     let name = self.name()?;
                     let fields = self.fields()?;
-                    let value = if self.eat(P::Eq) { Some(self.body(|p| p.expr())?) } else { None };
+                    let value = if self.eat(P::Eq) { Some(self.number_that_is_only_read(|p| p.body(|p| p.expr()))?) } else { None };
                     if there {
                         variants.push(Variant { attrs, name, fields, value });
                     }
@@ -740,7 +739,7 @@ impl<'t> Parser<'t> {
         let in_an_impl = std::mem::replace(&mut self.in_an_impl, false);
         let (toks, from) = (self.toks, self.at);
         let expr = f(self);
-        self.names_in_calls_of_macros.extend(in_what_was_already_parsed(&toks[from.min(self.at)..self.at]));
+        self.names_in_calls_of_macros.extend(in_what_was_already_parsed(&toks[from..self.at]));
         self.in_an_impl = in_an_impl;
         self.brace_after_a_path_is_a_block = brace_after_a_path_is_a_block;
         let blocks = std::mem::replace(&mut self.blocks_of_this_body, outer.0);
@@ -901,22 +900,30 @@ impl<'t> Parser<'t> {
         }
         Ok((keep_all(out), keep_all(outlived)))
     }
+    fn number_that_is_only_read<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+        let (toks, from) = (self.toks, self.at);
+        let n = f(self)?;
+        crate::unused::a_number_that_is_only_read(&toks[from..self.at]);
+        Ok(n)
+    }
+    fn number_in_a_type(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Expr>> {
+        self.number_that_is_only_read(|p| p.body(f))?.expr()
+    }
     fn garg(&mut self) -> R<GArg> {
         let t = self.tok();
         let literal = matches!(t.t, T::Int | T::Char | T::Byte) || t.t == T::Ident && matches!(t.sym, kw::true_ | kw::false_) || self.is(P::Minus);
         if self.is(P::LBrace) {
-            let b = self.body(|p| {
+            return Ok(GArg::Const(self.number_in_a_type(|p| {
                 let span = p.span();
                 Ok(Expr { kind: ExprKind::Block(p.block()?, None), span })
-            })?;
-            return Ok(GArg::Const(b.expr()?));
+            })?));
         }
         if literal {
-            return Ok(GArg::Const(keep(self.unary()?)));
+            return Ok(GArg::Const(self.number_in_a_type(|p| p.unary())?));
         }
         if t.t == T::AlreadyParsed {
             if let ParsedNode::Expr(e) = node(&t) {
-                self.at += 1;
+                self.number_that_is_only_read(|p| Ok(p.bump()))?;
                 return Ok(GArg::Const(e));
             }
         }
@@ -1064,7 +1071,7 @@ impl<'t> Parser<'t> {
                 self.at += 1;
                 let of = self.ty()?;
                 if self.eat(P::Semi) {
-                    let n = self.body(|p| p.expr())?.expr()?;
+                    let n = self.number_in_a_type(|p| p.expr())?;
                     self.expect(P::RBrack)?;
                     TyKind::Array(of, n)
                 } else {
@@ -1764,7 +1771,7 @@ impl<'t> Parser<'t> {
                     }
                     let first = p.expr()?;
                     if p.eat(P::Semi) {
-                        let n = p.expr()?;
+                        let n = p.number_that_is_only_read(|p| p.expr())?;
                         p.expect(P::RBrack)?;
                         return Ok(ExprKind::Repeat(keep(first), keep(n)));
                     }

@@ -30,7 +30,7 @@ fn kind_if_written(s: &Scope, e: L<Expr>) -> Option<Int> {
         ExprKind::Bin(BinOp::Shl | BinOp::Shr, a, _) => kind_if_written(s, a),
         ExprKind::Bin(op, a, b) if !compares(op) => kind_if_written(s, a).or_else(|| kind_if_written(s, b)),
         ExprKind::If(_, _, Some(e)) => kind_if_written(s, e),
-        ExprKind::Block(b, None) => b.value.and_then(|e| kind_if_written(s, e)),
+        ExprKind::Block(b, None) | ExprKind::Const(b) => b.value.and_then(|e| kind_if_written(s, e)),
         ExprKind::Path(p) => {
             if let ([_, b], Some(i)) = (p.segs, Int::of(p.segs[0].name.sym)) {
                 return if b.name.sym.str() == "BITS" { Some(Int::U32) } else { Some(i) };
@@ -118,7 +118,7 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
             if compares(op) { r.ok_or(e.span) } else { fits(r) }
         }
         ExprKind::If(c, a, Some(b)) => if number(s, c)? != 0 { block(s, a, known_kind) } else { number_as(s, b, known_kind) },
-        ExprKind::Block(b, None) => block(s, b, known_kind),
+        ExprKind::Block(b, None) | ExprKind::Const(b) => block(s, b, known_kind),
         ExprKind::Path(p) => {
             if p.segs.len() == 2 && matches!(p.segs[1].name.sym.str(), "MAX" | "MIN" | "BITS") {
                 if let Some(i) = Int::of(p.segs[0].name.sym) {

@@ -3,8 +3,9 @@ use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock};
 
 pub static ALSO_LOOK_AT_WHAT_NOTHING_USES: AtomicBool = AtomicBool::new(false);
 
-const FOUND_WITHOUT_ITS_NAME: [Sym; 3] = [kw::impl_, kw::trait_, kw::derive];
+const FOUND_WITHOUT_ITS_NAME: [Sym; 4] = [kw::impl_, kw::trait_, kw::derive, kw::mod_];
 const FOUND_BY_ITS_NAME: [Sym; 9] = [kw::fn_, kw::struct_, kw::enum_, kw::union_, kw::static_, kw::const_, kw::type_, kw::extern_, kw::macro_rules];
+const GIVES_A_MACRO_ANOTHER_NAME: [Sym; 2] = [kw::use_, kw::macro_rules];
 const COULD_BE_ANYTHING: Sym = kw::impl_;
 
 // WHY: what a macro declares in a body can matter to others who don't name it, such as an impl. Only checking the body tells what that is,
@@ -101,6 +102,34 @@ impl LeadsTo {
     }
     fn one_of(&self, names: &[NameInAMacro]) -> bool {
         names.iter().any(|n| (n.is_called_or_declares || self.1 == Counts::AnyName) && self.0.contains(&n.name))
+    }
+}
+
+static NUMBERS_THAT_COULD_DECLARE: Mutex<Vec<(Span, Vec<NameInAMacro>)>> = Mutex::new(vec![]);
+fn declares_or_calls(toks: &[Token]) -> Vec<NameInAMacro> {
+    let mut all = calls_of_macros_in(toks);
+    let declares = |t: &&Token| t.t == T::Ident && (FOUND_WITHOUT_ITS_NAME.contains(&t.sym) || GIVES_A_MACRO_ANOTHER_NAME.contains(&t.sym));
+    all.extend(toks.iter().filter(declares).map(|_| called(COULD_BE_ANYTHING)));
+    for (i, t) in toks.iter().enumerate().filter(|(_, t)| t.t == T::AlreadyParsed) {
+        let written = given(t).1;
+        let is_the_name_of_a_macro = toks.get(i + 1).is_some_and(|t| t.t == T::P(P::Not));
+        all.extend(if written.is_empty() || is_the_name_of_a_macro { in_what_was_already_parsed(&toks[i..=i]) } else { declares_or_calls(written) });
+    }
+    all
+}
+// WHY: such a number is never checked, only the branch of it that is taken is read, and no macro in it is followed. So an impl in it would be
+// lost without a word. An error could be too, while a macro tries what fits, so they are collected here.
+pub fn a_number_that_is_only_read(toks: &[Token]) {
+    let all = declares_or_calls(toks);
+    if !all.is_empty() {
+        NUMBERS_THAT_COULD_DECLARE.lock().unwrap().push((toks[0].span, all));
+    }
+}
+pub fn refuse_numbers_that_could_declare_something() {
+    let all = std::mem::take(&mut *NUMBERS_THAT_COULD_DECLARE.lock().unwrap());
+    if !all.is_empty() {
+        let could = LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, Counts::AnyName);
+        all.iter().filter(|n| could.one_of(&n.1)).for_each(|n| error(n.0, "nothing can be declared in a number that has to be known when it's compiled"));
     }
 }
 

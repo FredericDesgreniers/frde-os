@@ -371,6 +371,9 @@ fn declare_late(m: u32, b: L<ast::Block>) -> u32 {
                 Err(()) => error(call.path.span, "there is no such macro here"),
             }
         }
+        for file in std::mem::take(&mut c.modules_in_files) {
+            error(file.name.span, "a macro in a function can't bring in a module that is in a file");
+        }
         if c.bodies.is_empty() {
             break;
         }
