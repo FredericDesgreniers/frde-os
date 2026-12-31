@@ -225,6 +225,12 @@ const changeTheHeadsWithHashesThatFit = (how) => `async (b) => {
   }
   return b;
 }`;
+const saltsSoFar = new Set();
+async function hasASaltThatNoOtherDiskHad(tab, n) {
+  const salt = await tab.run(`await (async () => new Uint8Array(await (await (await (await navigator.storage.getDirectory()).getFileHandle("frde_os.${n}")).getFile()).slice(104, 136).arrayBuffer()).join())()`);
+  if (saltsSoFar.has(salt)) await fail("two disks have the same salt, so the same passkey has the same secret for both");
+  saltsSoFar.add(salt);
+}
 const locked = (n) => ({ [`frde_os.${n}`]: "locked" }), open = (n) => ({ [`frde_os.${n}`]: "open" });
 const FILE_OF_SOMEONE_ELSE_WHICH_STAYS_AND_SHOWS_THAT_WORDS_ARE_FOUND = { "other.txt": "readable" };
 const CHANNEL = `new BroadcastChannel("frde_os " + document.scripts[document.scripts.length - 1].textContent.match(/BUILD = "([^"]+)"/)[1])`;
@@ -323,6 +329,7 @@ await b.close();
 part = "a damaged disk";
 await a.go("/blank");
 await has(a, locked(2));
+await hasASaltThatNoOtherDiskHad(a, 2);
 const firstHeadAndFirstMirrorButForItsLayout = `(b) => { b[50] ^= 1; for (let i = 8192 + 66 * 4608 + 99; i < b.length / 2; i += 4608) if (b[i]) b[i] ^= 1; return b; }`;
 await changeAsSomeoneWhoCanWriteToTheDisk(a, "frde_os.2", firstHeadAndFirstMirrorButForItsLayout);
 await a.go("/os");
@@ -364,6 +371,8 @@ await a.press("Start over");
 await a.showsTheMachine();
 await a.writes("note.txt", WORD);
 await has(a, open(1));
+await a.go("/blank");
+await hasASaltThatNoOtherDiskHad(a, 1);
 
 part = "a start after locking was stopped halfway";
 await a.go("/blank");
@@ -420,6 +429,7 @@ await a.writes("last.txt", `${WORD}-last`);
 await a.go("/blank");
 await c.shows("last.txt", `${WORD}-last`);
 await c.go("/blank");
+await hasASaltThatNoOtherDiskHad(c, 2);
 await Promise.all([a.go("/os"), c.go("/os")]);
 await a.until(asks);
 await c.until(asks);
@@ -514,8 +524,8 @@ async function twoTabsLockAtTheSameTime() {
     if (said !== "[[1,true,false],[2,false,true]]") await fail(`two at once, ${gap} ms apart: ${said}`);
     await has(t, locked(2));
     if (await passkeyThatTheDiskIsBehind(t, 2) !== "1,0,1") await fail(`two at once, ${gap} ms apart: the lock isn't that of the first`);
-    const theOldFileMaySayTheKeyOfTheOldOne = await t.run(`new Set(keys).size`) === 2;
-    if (!theOldFileMaySayTheKeyOfTheOldOne) await fail("a lock doesn't get a key of its own");
+    const twoDifferentKeysWereSaid = await t.run(`new Set(keys).size`) === 2;
+    if (!twoDifferentKeysWereSaid) await fail("a lock has the key from before it, which the old file may still say");
   }
 }
 async function theMachineMovesWhileATabOpensTheFileForItsLock() {

@@ -4,6 +4,11 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
   const MOST_THAT_A_COLOUR_IS_OFF = 6, W = 480, H = 400, code = await WebAssembly.compileStreaming(fetch("/page.wasm"));
   const gl = new OffscreenCanvas(1, 1).getContext("webgl2", { alpha: false, antialias: false, depth: false, preserveDrawingBuffer: true });
   if (!gl) throw new Error("Chrome has no WebGL 2");
+  let picturesInMemory = 0;
+  for (const [name, by] of [["createFramebuffer", 1], ["deleteFramebuffer", -1]]) {
+    const real = gl[name].bind(gl);
+    gl[name] = (which) => (picturesInMemory += by, real(which));
+  }
   let numbers, orders = new Set(), kinds = new Set(), compared = 0;
   const NUMBERS_AFTER_EACH_ORDER = [4, 3, 1, 6, 6, 6, 7, 5];
 
@@ -110,6 +115,11 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
   const drawTheMapAgainInBoth = () => does({ size: [W - 9, H - 7] });
   drawTheMapAgainInBoth();
   lookAtTheFirstTheLastAndSomeBetween("all of it was lost", 16);
+  const pulledTo = (w) => { does({ size: [w, H] }); lookAtTheFirstTheLastAndSomeBetween("the window is pulled", 2); };
+  pulledTo(W - 20);
+  const afterOnePull = picturesInMemory;
+  for (let w = W - 21; w > W - 30; w--) pulledTo(w);
+  if (picturesInMemory > afterOnePull) throw new Error(`pulling at the window leaves pictures of old sizes in memory: ${picturesInMemory} instead of ${afterOnePull}`);
   does({ sharp: 2 });
   lookAtTheFirstTheLastAndSomeBetween("sharper", 4);
 

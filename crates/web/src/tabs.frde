@@ -69,14 +69,14 @@ impl Follower {
         }
     }
 
-    fn find_out_whether_the_machine_still_hears_us(&mut self) {
+    fn find_out_after_sleep_or_offline_whether_the_machine_still_hears_us(&mut self) {
         if self.machine_is_on_another_computer && self.asked_to_join_at.is_some() {
             self.checking_whether_the_way_still_works = true;
-            self.start_all_waiting_again_so_that_sleep_does_not_count();
+            self.start_all_waiting_again();
         }
     }
 
-    fn start_all_waiting_again_so_that_sleep_does_not_count(&mut self) {
+    fn start_all_waiting_again(&mut self) {
         (self.without_an_answer_since, self.without_a_word_since, self.without_a_word_on_this_connection_since) = (None, None, None);
     }
 
@@ -147,7 +147,7 @@ impl Follower {
         }
         let answered = self.joined && !self.checking_whether_the_way_still_works && self.not_confirmed_in_words.is_empty();
         if answered {
-            self.start_all_waiting_again_so_that_sleep_does_not_count();
+            self.start_all_waiting_again();
         } else {
             let most = if self.checking_whether_the_way_still_works { THE_SAME_FOR_WHO_JUST_CAME_BACK_MS } else { WITHOUT_ANY_PART_OF_A_WORD_UNTIL_THE_WAY_IS_DEAD_MS };
             if self.machine_is_on_another_computer && up >= *self.without_a_word_on_this_connection_since.get_or_insert(up) + most {
@@ -308,7 +308,7 @@ impl<D: BlockDevice> Tab<D> {
         };
         let Some(event) = f.surface.unless_it_is_for_maps_and_pictures(event, body) else { return Ok(()) };
         if let (Event::Seen(true) | Event::Online(true), true) = (&event, self.seen) {
-            f.find_out_whether_the_machine_still_hears_us();
+            f.find_out_after_sleep_or_offline_whether_the_machine_still_hears_us();
         }
         match event {
             Event::PartOfALongNoteCame => f.something_came_since_the_last_step = true,

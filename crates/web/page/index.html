@@ -481,11 +481,11 @@ function madeBy(found, salt) {
 }
 async function make() {
   go.disabled = true;
-  const salt = some(32), got = await newPasskey(salt);
+  const saltThatNoOtherDiskHas = some(32), got = await newPasskey(saltThatNoOtherDiskHas);
   if (!got) return;
   go.disabled = false;
   if (got.failed) return wrong.textContent = "That didn't work. Try again.";
-  const made = madeBy(got.found, salt);
+  const made = madeBy(got.found, saltThatNoOtherDiskHas);
   if (!made) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
   step("Now use it once", "Your passkey is made. Before anything is locked, use it to show that it opens the lock.", "Use it and lock", () => use(made));
 }
@@ -514,9 +514,9 @@ async function lockInPlace(has) {
   if (has) return shows("done");
   shows("asks_for_passkey");
   if (!ours) {
-    const salt = some(32), got = await newPasskey(salt);
+    const saltThatNoOtherDiskHas = some(32), got = await newPasskey(saltThatNoOtherDiskHas);
     if (!got?.found) return shows("failed");
-    ours = madeBy(got.found, salt);
+    ours = madeBy(got.found, saltThatNoOtherDiskHas);
     if (!ours) return shows("needs_another_passkey");
   }
   if (!ours.first) {

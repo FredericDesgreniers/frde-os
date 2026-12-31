@@ -2342,3 +2342,10 @@ file = "crates/harness/src/model.frde"
 code = "bytes_in_all.saturating_sub(ALL_RESULTS_IN_FULL).next_multiple_of(SHORTENED_AT_ONCE)"
 without = "bytes_in_all.saturating_sub(ALL_RESULTS_IN_FULL)"
 test = "crates/sim/tests/tools.frde what_was_said_before_stays_the_start_of_the_next_request"
+
+[[rule]]
+rule = "A page never writes to a disk that it doesn't understand"
+file = "crates/web/src/lib.frde"
+code = "matches!(why, OpenError::Blank)"
+without = "true"
+test = "crates/sim/tests/browser.frde a_disk_that_we_do_not_understand_is_never_written_to"

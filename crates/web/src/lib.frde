@@ -206,7 +206,7 @@ impl<D: BlockDevice> Machine<D> {
         let mut rt = loop {
             match Runtime::open(dev, now, PUBLIC_EXTENSIONS, spaces.clone()) {
                 Ok((rt, _)) => break rt,
-                Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
+                Err((Fatal::Open(why), Some(d))) if !formatted && matches!(why, OpenError::Blank) => {
                     dev = Runtime::format(d, salt | 1)?;
                     formatted = true;
                 }

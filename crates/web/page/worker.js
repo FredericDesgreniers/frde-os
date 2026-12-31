@@ -6,7 +6,8 @@ const program = new Promise((r) => (arrived = r));
 let wasm, context, paint, programs, file, timer, image, name, stepped = 0, shown = false;
 let held = false, letGoOfTheLock = () => {}, stopWaitingForTheLock = () => {};
 const NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE = { postMessage() {} };
-const others = navigator.locks ? new BroadcastChannel("frde_os VERSION") : NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE;
+const CHANNEL_THAT_NO_OLDER_OR_NEWER_PAGE_LISTENS_TO = "frde_os VERSION";
+const others = navigator.locks ? new BroadcastChannel(CHANNEL_THAT_NO_OLDER_OR_NEWER_PAGE_LISTENS_TO) : NOBODY_AS_NOBODY_KNOWS_WHO_HAS_THE_MACHINE;
 let wayToAnotherComputer;
 const bytes = (at, length) => new Uint8Array(wasm.memory.buffer, at, length);
 const text = (at, length) => new TextDecoder().decode(bytes(at, length));
@@ -354,7 +355,7 @@ function graphics(gl, programs) {
     gl.deleteFramebuffer(one.on);
     gl.deleteTexture(one.t);
   }
-  function dropAllOfOtherSizes() {
+  function dropAllOfOtherSizesBeforeTheyFillTheMemory() {
     waitForAnotherUse.forEach(drop);
     waitForAnotherUse = [];
   }
@@ -391,7 +392,7 @@ function graphics(gl, programs) {
     const old = all.get(0);
     if (old?.w !== w || old.h !== h) {
       if (old) drop(old);
-      dropAllOfOtherSizes();
+      dropAllOfOtherSizesBeforeTheyFillTheMemory();
       all.set(0, make(w, h));
       gl.canvas.width = w;
       gl.canvas.height = h;
@@ -529,14 +530,14 @@ async function carryAsItMayGoOutNow({ id, method, url, headers, body, onlyHere }
 const NAME_BEFORE_THE_NUMBER_OF_A_LOCK = "frde_os.";
 const BLOCK = 4096, NONCE = 24, KEY = 32, TAG = 16, RECORD = 4608, RECORDS_AT_ONCE = 64;
 const HEAD = 4096, HEADS = 2 * HEAD, HASH_OF_THE_REST = 32, SEALED_KEY = NONCE + KEY + TAG;
-const AT_THE_KEY = HASH_OF_THE_REST, AT_THE_SALT = AT_THE_KEY + SEALED_KEY, AT_THE_LENGTH_OF_THE_PASSKEYS_ID = AT_THE_SALT + 32, AT_THE_PASSKEYS_ID = AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 2;
+const AT_THE_KEY = HASH_OF_THE_REST, AT_THE_SALT_THAT_NO_OTHER_DISK_HAS = AT_THE_KEY + SEALED_KEY, AT_THE_LENGTH_OF_THE_PASSKEYS_ID = AT_THE_SALT_THAT_NO_OTHER_DISK_HAS + 32, AT_THE_PASSKEYS_ID = AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 2;
 const SIZE_OF_THE_FILE = HEADS + BYTES / BLOCK * RECORD, SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED = new Uint8Array(KEY);
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 async function headOf({ id, salt, key }) {
   const b = new Uint8Array(HEAD);
   b.set(key, AT_THE_KEY);
-  b.set(salt, AT_THE_SALT);
+  b.set(salt, AT_THE_SALT_THAT_NO_OTHER_DISK_HAS);
   b.set([id.length & 255, id.length >> 8], AT_THE_LENGTH_OF_THE_PASSKEYS_ID);
   b.set(id, AT_THE_PASSKEYS_ID);
   b.set(await hashOf(b));
@@ -546,7 +547,7 @@ const hashOf = async (head) => new Uint8Array(await crypto.subtle.digest("SHA-25
 async function headIfItIsWhole(b) {
   if (!same(await hashOf(b), b.subarray(0, HASH_OF_THE_REST))) return;
   const length = b[AT_THE_LENGTH_OF_THE_PASSKEYS_ID] + 256 * b[AT_THE_LENGTH_OF_THE_PASSKEYS_ID + 1];
-  return { key: b.slice(AT_THE_KEY, AT_THE_SALT), salt: b.slice(AT_THE_SALT, AT_THE_LENGTH_OF_THE_PASSKEYS_ID), id: b.slice(AT_THE_PASSKEYS_ID, AT_THE_PASSKEYS_ID + length) };
+  return { key: b.slice(AT_THE_KEY, AT_THE_SALT_THAT_NO_OTHER_DISK_HAS), salt: b.slice(AT_THE_SALT_THAT_NO_OTHER_DISK_HAS, AT_THE_LENGTH_OF_THE_PASSKEYS_ID), id: b.slice(AT_THE_PASSKEYS_ID, AT_THE_PASSKEYS_ID + length) };
 }
 function writeHeadsSoThatOneIsWholeWheneverThisStops(handle, b) {
   for (const at of [0, HEAD]) {
@@ -647,8 +648,8 @@ async function openTheNewestWithAHeadOrMakeOneAndEraseTheOthers(vault) {
       handle.close();
     }
     if (!found) {
-      const n = (newestFirst[0] ?? 0) + 1, [salt, key] = [0, 0].map(() => crypto.getRandomValues(new Uint8Array(KEY)));
-      const head = await headOf({ id: [], salt, key: vault.sealKey(SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED, key) });
+      const n = (newestFirst[0] ?? 0) + 1, [saltThatNoOtherDiskHas, key] = [0, 0].map(() => crypto.getRandomValues(new Uint8Array(KEY)));
+      const head = await headOf({ id: [], salt: saltThatNoOtherDiskHas, key: vault.sealKey(SECRET_THAT_EVERYONE_KNOWS_WHILE_IT_IS_NOT_LOCKED, key) });
       handle = await openOrMake(folder, n);
       handle.truncate(0);
       handle.truncate(SIZE_OF_THE_FILE);
@@ -921,7 +922,8 @@ onmessage = async ({ data }) => {
   name = data.name;
   const elsewhere = data.link;
   const untilThisTabIsGoneWhichTheMachineHears = () => new Promise(() => {});
-  if (!elsewhere) holdUntilDoneOrThisTabIsGone(`frde_os tab ${name}`, {}, untilThisTabIsGoneWhichTheMachineHears);
+  const waitAsAnEarlierWorkerOfThisPageMayStillHaveIt = {};
+  if (!elsewhere) holdUntilDoneOrThisTabIsGone(`frde_os tab ${name}`, waitAsAnEarlierWorkerOfThisPageMayStillHaveIt, untilThisTabIsGoneWhichTheMachineHears);
   let openingWhileTheProgramIsOnItsWay;
   const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdUntilDoneOrThisTabIsGone("frde_os", { ifAvailable: true }, (free) => {
     r(!!free);

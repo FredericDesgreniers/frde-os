@@ -144,6 +144,24 @@ fn a_disk_that_we_do_not_understand_is_never_written_to() {
 }
 
 #[test]
+fn putting_the_words_of_the_screen_together_takes_time_so_the_page_hears_them_seldom() {
+    let heard_in_two_seconds = |p: &mut Page, change_the_words: fn() -> Event| (0..125).filter(|_| {
+        p.event(change_the_words(), b"").unwrap();
+        p.up += 16;
+        let up = p.up;
+        p.m().step(NOW + up, up).unwrap().words.is_some()
+    }).count();
+    let mut p = Page::new(1);
+    let while_typing = heard_in_two_seconds(&mut p, || Event::KeyOrWhatToDoToTheText("a".into()));
+    assert!((5..=9).contains(&while_typing), "{while_typing} times");
+    let mut p = Page::new(1);
+    p.ask("/help");
+    p.run(70);
+    let while_it_scrolls = heard_in_two_seconds(&mut p, || Event::MovedByTheStepsOfAWheel(300, 200, 0, 3));
+    assert!((1..=3).contains(&while_it_scrolls), "{while_it_scrolls} times");
+}
+
+#[test]
 fn typing_a_request_opens_what_the_model_made() {
     let mut p = Page::new(1);
     for c in "make a game".chars() {

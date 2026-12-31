@@ -74,7 +74,6 @@ async function appsRunAsInThePage() {
       let state = {n: 0}; function key() { ${all.map((i) => `f${i}(1, 2);`).join(" ")} state.n = 7 } function view() { return [] }`));
     await theModelDoes({ do: "app.key", name: "Large", key: "a" });
     if (!last.includes("Now state.n = 7")) throw new Error(`a large app didn't do it: ${last.slice(-3000)}`);
-
   };
   await firstAsTheBrowserStillRunsAllInTheWayThatTakesTheMostStack();
 
