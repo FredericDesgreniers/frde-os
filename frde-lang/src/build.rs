@@ -79,7 +79,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     // What a closure takes depends on those in it, and on those that were made before it.
     let mut order = vec![];
     fn after(c: &Checked, around: u32, order: &mut Vec<usize>) {
-        for (n, _) in c.closures.iter().enumerate().filter(|x| x.1.around == around) {
+        for (n, _) in c.closures.iter().enumerate().filter(|x| x.1.closure_around_or_0 == around) {
             after(c, n as u32 + 1, order);
             order.push(n);
         }
@@ -169,7 +169,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         let tys: Vec<Ty> = std::iter::once(me).chain(cl.params.iter().map(|p| p.ty)).collect();
         let mut b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret);
         // Its parameters are behind the closure itself.
-        b.written_types_with_lives = cl.said.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
+        b.written_types_with_lives = cl.written_types_with_lives.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
         let b = b.body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
     }
@@ -214,13 +214,13 @@ fn copyable(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
 }
 impl<'a> Taker<'a> {
     fn ours(&self, local: u32) -> bool {
-        let mut at = self.c.locals[local as usize].owner;
+        let mut at = self.c.locals[local as usize].in_closure_or_0;
         // Its own, or of a closure in it.
         while at != 0 {
             if at == self.me {
                 return true;
             }
-            at = self.c.closures[at as usize - 1].around;
+            at = self.c.closures[at as usize - 1].closure_around_or_0;
         }
         false
     }
@@ -261,8 +261,8 @@ impl<'a> Taker<'a> {
             return self.value(e);
         }
         match e.kind {
-            EK::DerefBy(m, a) => return self.takes(a, if m { By::Mut } else { By::Ref }),
-            EK::IndexBy(m, a, i) => {
+            EK::DerefByTrait(m, a) => return self.takes(a, if m { By::Mut } else { By::Ref }),
+            EK::IndexByTrait(m, a, i) => {
                 self.takes(a, if m { By::Mut } else { By::Ref });
                 return self.value(i);
             }
@@ -282,7 +282,7 @@ impl<'a> Taker<'a> {
                 }
                 EK::Deref(a) if is_place(a) => root = a,
                 EK::Deref(a) => return self.value(a),
-                EK::DerefBy(..) | EK::IndexBy(..) => return self.takes(root, if by == By::Ref { By::Ref } else { By::Mut }),
+                EK::DerefByTrait(..) | EK::IndexByTrait(..) => return self.takes(root, if by == By::Ref { By::Ref } else { By::Mut }),
                 _ => break,
             }
         }
@@ -314,7 +314,7 @@ impl<'a> Taker<'a> {
             return self.takes(e, by);
         }
         match e.kind {
-            EK::Neg(a) | EK::Not(a) | EK::Loop(_, a) | EK::Label(_, a) | EK::Cast(a) | EK::Said(a, _) | EK::Never(a) | EK::Unsize(a) | EK::FnPtr(a) | EK::Contract(_, a) | EK::Repeat(a, _) | EK::Field(a, _) => self.value(a),
+            EK::Neg(a) | EK::Not(a) | EK::Loop(_, a) | EK::LabeledBlock(_, a) | EK::Cast(a) | EK::OfWrittenType(a, _) | EK::NeverEnds(a) | EK::Unsize(a) | EK::AddressOfFn(a) | EK::Contract(_, a) | EK::Repeat(a, _) | EK::Field(a, _) => self.value(a),
             EK::Bin(op, a, b) => {
                 let compares = matches!(op, BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                 if compares {
@@ -338,7 +338,7 @@ impl<'a> Taker<'a> {
                 self.value(f);
                 args.iter().for_each(|a| self.value(a));
             }
-            EK::CallBy(f, args) => {
+            EK::CallByTrait(f, args) => {
                 let t = self.cx.full(f.ty);
                 let by = match calls(self.cx, t) {
                     FnTrait::Fn => By::Ref,
@@ -414,14 +414,14 @@ impl<'a> Taker<'a> {
         let to = |kind, ty| -> E<'a> { self.c.nodes.keep(Ex { kind, ty, span: e.span }) };
         match p.kind {
             PK::Wild => false,
-            PK::Bind(_, how, sub) => {
+            PK::Bind { by_ref: how, sub, .. } => {
                 match how {
                     Some(m) => self.takes(e, if m { By::Mut } else { By::Ref }),
                     None => self.value(e),
                 }
                 sub.is_some_and(|s| self.pattern(e, s))
             }
-            PK::Is(_) | PK::Range(..) | PK::FloatRange(..) => true,
+            PK::Is(_) | PK::Range { .. } | PK::FloatRange { .. } => true,
             PK::Deref(q) => self.pattern(to(EK::Deref(e), q.ty), q),
             PK::Fields(_, l) => {
                 let t = self.cx.full(p.ty);
@@ -451,7 +451,7 @@ impl<'a> Taker<'a> {
     fn inside(&mut self, e: E<'a>, p: Pt<'a>) -> bool {
         match p.kind {
             PK::Wild => false,
-            PK::Bind(_, how, sub) => {
+            PK::Bind { by_ref: how, sub, .. } => {
                 match how {
                     Some(m) => self.takes(e, if m { By::Mut } else { By::Ref }),
                     None => {
@@ -555,13 +555,13 @@ fn settle_captures(all: &mut Vec<Capture>, moves: bool) {
 }
 
 pub fn is_place(e: E) -> bool {
-    matches!(e.kind, EK::Local(_) | EK::Static(_) | EK::Deref(_) | EK::DerefBy(..) | EK::Index(..) | EK::IndexBy(..)) || matches!(e.kind, EK::Field(a, _) if is_place(a))
+    matches!(e.kind, EK::Local(_) | EK::Static(_) | EK::Deref(_) | EK::DerefByTrait(..) | EK::Index(..) | EK::IndexByTrait(..)) || matches!(e.kind, EK::Field(a, _) if is_place(a))
 }
 /// It only looks something up, so what was worked out before it stays as it is.
 fn simple(e: E) -> bool {
     match e.kind {
-        EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Local(_) | EK::Static(_) | EK::Const(..) | EK::Param(_) | EK::Fn(_) => true,
-        EK::Neg(a) | EK::Not(a) | EK::Ref(_, a) | EK::RawRef(_, a) | EK::Deref(a) | EK::Field(a, _) | EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => simple(a),
+        EK::IntCharOrBool(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Local(_) | EK::Static(_) | EK::Const(..) | EK::ConstParam(_) | EK::Fn(_) => true,
+        EK::Neg(a) | EK::Not(a) | EK::Ref(_, a) | EK::RawRef(_, a) | EK::Deref(a) | EK::Field(a, _) | EK::Cast(a) | EK::OfWrittenType(a, _) | EK::Unsize(a) => simple(a),
         EK::Bin(_, a, b) | EK::Index(a, b) => simple(a) && simple(b),
         EK::Tuple(l) => l.iter().all(|a| simple(a)),
         _ => false,
@@ -661,7 +661,7 @@ impl<'a> Build<'a> {
         }
         for (i, p) in pats.iter().enumerate() {
             let l = (i + 1 + skip) as Loc;
-            if let PK::Bind(n, None, None) = p.kind {
+            if let PK::Bind { local: n, by_ref: None, sub: None } = p.kind {
                 let it = &self.env.checked.locals[n as usize];
                 self.vars[l as usize].name = Some(it.name);
                 self.vars[l as usize].mutable = it.mutable;
@@ -842,7 +842,7 @@ impl<'a> Build<'a> {
                 if let Some(l) = self.places[n as usize] {
                     return Place::of(l);
                 }
-                if self.env.checked.locals[n as usize].owner == self.me {
+                if self.env.checked.locals[n as usize].in_closure_or_0 == self.me {
                     // Only in code that nothing gets to.
                     return Place::of(self.declare(n));
                 }
@@ -858,7 +858,7 @@ impl<'a> Build<'a> {
             EK::Deref(a) => {
                 if is_place(a) { self.raw_place(a).deref(ty) } else { self.held(a).deref(ty) }
             }
-            EK::DerefBy(m, a) => {
+            EK::DerefByTrait(m, a) => {
                 let t = self.ty(a.ty);
                 let r = self.borrow(m, a);
                 let l = self.local(ty.refer(m), e.span);
@@ -872,7 +872,7 @@ impl<'a> Build<'a> {
                 self.step(Step::CheckIndex { index: i, list: of }, e.span);
                 of.to(Pj::CheckedIndex(i), ty)
             }
-            EK::IndexBy(m, a, i) => {
+            EK::IndexByTrait(m, a, i) => {
                 let (t, u) = (self.ty(a.ty), self.ty(i.ty));
                 let r = self.borrow(m, a);
                 let i = self.value(i);
@@ -912,12 +912,12 @@ impl<'a> Build<'a> {
 
     fn con(&mut self, e: E<'a>) -> Option<Con> {
         Some(match e.kind {
-            EK::Int(v) => Con::int(v),
+            EK::IntCharOrBool(v) => Con::int(v),
             EK::Float(v) => Con::Float(v),
             EK::Str(s) => Con::Str(s),
             EK::Bytes(s) => Con::Bytes(s),
             EK::Const(c, args, said) => Con::NamedConst(c, keep((list(&args.iter().map(|t| self.ty(*t)).collect::<Vec<_>>()), said))),
-            EK::Param(t) => Con::ConstParam(t),
+            EK::ConstParam(t) => Con::ConstParam(t),
             EK::Fn(Some(said)) => Con::FnWithWritten(said),
             EK::Fn(None) | EK::Tuple([]) => Con::AllInItsType,
             _ => return None,
@@ -985,7 +985,7 @@ impl<'a> Build<'a> {
             _ if is_place(e) => {
                 self.place(e);
             }
-            EK::Assign(..) | EK::AssignOp(..) | EK::Block(..) | EK::If(..) | EK::Loop(..) | EK::Match(..) | EK::Label(..) | EK::Return(_) | EK::Break(..) | EK::Continue(_) => {
+            EK::Assign(..) | EK::AssignOp(..) | EK::Block(..) | EK::If(..) | EK::Loop(..) | EK::Match(..) | EK::LabeledBlock(..) | EK::Return(_) | EK::Break(..) | EK::Continue(_) => {
                 let t = self.ty(e.ty);
                 self.temp(e, t);
             }
@@ -1107,7 +1107,7 @@ impl<'a> Build<'a> {
                     }
                 }
             }
-            EK::CallBy(f, args) => {
+            EK::CallByTrait(f, args) => {
                 let t = self.ty(f.ty);
                 // A reference to a function that can be called while it's lent is lent on.
                 let (by, x) = match *t {
@@ -1228,7 +1228,7 @@ impl<'a> Build<'a> {
                 self.exits.pop();
                 self.at = out;
             }
-            EK::Label(id, a) => {
+            EK::LabeledBlock(id, a) => {
                 let out = self.block();
                 self.exits.push(Exit { id, depth: self.scopes.len(), to, out, again: None });
                 self.apart(|s| s.make(to, a));
@@ -1273,7 +1273,7 @@ impl<'a> Build<'a> {
                             Place { local: p.local, path: keep_all([p.path, c.path].concat()) }
                         }
                         Some(l) => Place { local: l, path: c.path },
-                        None if self.env.checked.locals[c.local as usize].owner == self.me => Place { local: self.declare(c.local), path: c.path },
+                        None if self.env.checked.locals[c.local as usize].in_closure_or_0 == self.me => Place { local: self.declare(c.local), path: c.path },
                         None => self.found(Place { local: c.local | 1 << 31, path: c.path }),
                     };
                     if c.by == By::Value {
@@ -1294,14 +1294,14 @@ impl<'a> Build<'a> {
                 let v = self.value(a);
                 self.set(to, Rv::Cast(v, t, ty), at);
             }
-            EK::Said(a, said) => {
+            EK::OfWrittenType(a, said) => {
                 let l = self.local(ty, at);
                 self.written_types_with_lives.push((l, said));
                 self.make(Place::of(l), a);
                 let v = self.take(Place::of(l), ty);
                 self.set(to, Rv::Use(v), at);
             }
-            EK::Never(a) => {
+            EK::NeverEnds(a) => {
                 self.run(a);
                 self.end(End::Never);
                 self.nowhere();
@@ -1311,7 +1311,7 @@ impl<'a> Build<'a> {
                 let v = self.value(a);
                 self.set(to, Rv::Unsize(v, t, ty), at);
             }
-            EK::FnPtr(a) => {
+            EK::AddressOfFn(a) => {
                 let t = self.ty(a.ty);
                 self.run(a);
                 self.set(to, Rv::FnPtr(t, ty), at);
@@ -1349,7 +1349,7 @@ impl<'a> Build<'a> {
             EK::Tuple(l) | EK::Array(l) => l.iter().any(|a| self.changes(a)),
             EK::Adt(_, _, l, None) => l.iter().any(|a| self.changes(a.1)),
             EK::Call(f, l) if as_ctor_ty(self.cx.full(f.ty)) => l.iter().any(|a| self.changes(a)),
-            EK::Said(a, _) => self.changes(a),
+            EK::OfWrittenType(a, _) => self.changes(a),
             EK::Fn(_) => false,
             _ => {
                 let t = self.ty(e.ty);
@@ -1359,16 +1359,16 @@ impl<'a> Build<'a> {
     }
     fn keeps(&mut self, e: E<'a>) -> bool {
         match e.kind {
-            EK::Int(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::Param(_) => true,
+            EK::IntCharOrBool(_) | EK::Float(_) | EK::Str(_) | EK::Bytes(_) | EK::ConstParam(_) => true,
             EK::Fn(_) => as_ctor_ty(e.ty),
             EK::Const(..) => {
                 let t = self.ty(e.ty);
                 !may_drop(self.cx, &mut self.copies, t) && is_frozen(self.cx, t, 0)
             }
-            EK::Neg(a) => matches!(a.kind, EK::Int(_) | EK::Float(_)),
-            EK::FnPtr(a) => matches!(a.kind, EK::Fn(_)),
+            EK::Neg(a) => matches!(a.kind, EK::IntCharOrBool(_) | EK::Float(_)),
+            EK::AddressOfFn(a) => matches!(a.kind, EK::Fn(_)),
             EK::Closure(n) => self.env.captures[n as usize].is_empty(),
-            EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.keeps(a),
+            EK::Cast(a) | EK::OfWrittenType(a, _) | EK::Unsize(a) => self.keeps(a),
             EK::Tuple(l) | EK::Array(l) => l.iter().all(|a| self.keeps(a)),
             EK::Repeat(a, _) => self.keeps(a),
             EK::Ref(false, a) => !is_place(a) && self.keeps(a) || matches!(a.kind, EK::Deref(b) if self.keeps(b)),
@@ -1430,13 +1430,13 @@ impl<'a> Build<'a> {
                 let l = self.declare(n);
                 self.ends(self.var_scope, l);
             });
-            if let (PK::Bind(n, ..), Some(t)) = (p.kind, said) {
+            if let (PK::Bind { local: n, .. }, Some(t)) = (p.kind, said) {
                 self.written_types_with_lives.push((self.places[n as usize].unwrap(), t));
             }
             return;
         };
         self.extend(e, binds_by_ref(p));
-        if let PK::Bind(n, None, None) = p.kind {
+        if let PK::Bind { local: n, by_ref: None, sub: None } = p.kind {
             // The value goes right where the variable is.
             let l = self.declare(n);
             self.places[n as usize] = None;
@@ -1489,7 +1489,7 @@ impl<'a> Build<'a> {
             }
             EK::Tuple(l) | EK::Array(l) => l.iter().for_each(|a| self.extend(a, false)),
             EK::Adt(_, _, l, _) => l.iter().for_each(|a| self.extend(a.1, false)),
-            EK::Cast(a) | EK::Said(a, _) | EK::Unsize(a) => self.extend(a, false),
+            EK::Cast(a) | EK::OfWrittenType(a, _) | EK::Unsize(a) => self.extend(a, false),
             EK::Block(_, Some(a)) => self.extend(a, false),
             EK::If(_, a, Some(b)) => {
                 self.extend(a, false);
@@ -1506,7 +1506,7 @@ impl<'a> Build<'a> {
         loop {
             self.extended.push(e);
             match e.kind {
-                EK::Field(a, _) | EK::Index(a, _) | EK::Deref(a) | EK::Ref(_, a) | EK::DerefBy(_, a) | EK::IndexBy(_, a, _) | EK::Unsize(a) => e = a,
+                EK::Field(a, _) | EK::Index(a, _) | EK::Deref(a) | EK::Ref(_, a) | EK::DerefByTrait(_, a) | EK::IndexByTrait(_, a, _) | EK::Unsize(a) => e = a,
                 _ => return,
             }
         }
@@ -1898,7 +1898,7 @@ impl<'a> Build<'a> {
                 PK::Wild => {
                     c.tests.remove(i);
                 }
-                PK::Bind(n, how, sub) => {
+                PK::Bind { local: n, by_ref: how, sub } => {
                     c.binds.push((n, how, p, pat.span));
                     match sub {
                         Some(s) => c.tests[i] = (p, s),
@@ -1972,14 +1972,14 @@ impl<'a> Build<'a> {
                 }
                 None => Test::Same(e),
             },
-            PK::Range(a, b, closed) => {
+            PK::Range { from: a, to: b, with_end: closed } => {
                 let t = self.ty(p.ty);
                 let all = whole(t);
                 let (a, b) = (a.map(|a| in_order(t, a)), b.map(|b| in_order(t, b)));
                 let hi = b.map_or(all.last().unwrap().1, |b| if closed { b } else { b - 1 });
                 Test::Range(false, a.unwrap_or(all[0].0), hi)
             }
-            PK::FloatRange(a, b, closed) => Test::Float(a, b, closed),
+            PK::FloatRange { from: a, to: b, with_end: closed } => Test::Float(a, b, closed),
             PK::Slice(a, rest, b) => {
                 let n = (a.len() + b.len()) as i128;
                 Test::Range(true, n, if rest.is_some() { u64::MAX as i128 } else { n })
@@ -1990,7 +1990,7 @@ impl<'a> Build<'a> {
     /// The number that a constant in a pattern is, if it is one.
     fn number(&mut self, e: E<'a>) -> Option<i128> {
         match e.kind {
-            EK::Int(v) => Some(v),
+            EK::IntCharOrBool(v) => Some(v),
             EK::Neg(a) => self.number(a).map(|v| -v),
             EK::Block([], Some(a)) => self.number(a),
             EK::Const(c, args, _) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
@@ -2145,7 +2145,7 @@ fn same_con(a: E, b: E) -> bool {
 /// Everything that a pattern binds.
 pub fn bound(p: &Pat, f: &mut dyn FnMut(u32, Option<bool>)) {
     match p.kind {
-        PK::Bind(n, how, sub) => {
+        PK::Bind { local: n, by_ref: how, sub } => {
             f(n, how);
             sub.iter().for_each(|s| bound(s, f));
         }
@@ -2158,8 +2158,8 @@ pub fn bound(p: &Pat, f: &mut dyn FnMut(u32, Option<bool>)) {
 }
 fn binds_by_ref(p: Pt) -> bool {
     match p.kind {
-        PK::Bind(_, Some(_), _) => true,
-        PK::Bind(_, None, Some(s)) => binds_by_ref(s),
+        PK::Bind { by_ref: Some(_), .. } => true,
+        PK::Bind { by_ref: None, sub: Some(s), .. } => binds_by_ref(s),
         PK::Fields(_, l) => l.iter().any(|q| binds_by_ref(q.1)),
         PK::Slice(a, rest, b) => a.iter().chain(rest.flatten()).chain(b).any(|q| binds_by_ref(q)),
         PK::Or(l) => l.iter().any(|q| binds_by_ref(q)),

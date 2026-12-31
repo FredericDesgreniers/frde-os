@@ -128,7 +128,7 @@ fn twice(g: &Generics) {
 pub fn check_sig(f: u32) {
     let it = func(f);
     let s = sig(f);
-    twice(&it.generics);
+    twice(&it.generics_without_impl_traits);
     let mut cx = Infer::new(s.preds.clone());
     cx.free = s.generics.unsized_.clone();
     cx.take_apart();
@@ -180,7 +180,7 @@ pub fn check_hidden(f: u32) {
         found
     }
     let s = sig(f);
-    for n in 0..s.opaque.len() as u32 {
+    for n in 0..s.returned_impl_traits.len() as u32 {
         if crate::mono::behind(f, n).is_some_and(|t| look(t, f, &mut vec![])) {
             error(func(f).name.span, "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`");
         }
@@ -281,7 +281,7 @@ pub fn check_impl(i: u32) {
         }
         let Some(ty) = impl_type(i, x.name) else { continue };
         stands(&mut cx, ty, at);
-        if !x.ast.bounds.iter().any(|b| b.maybe) && !cx.is_sized(ty) {
+        if !x.ast.bounds.iter().any(|b| b.has_question_mark) && !cx.is_sized(ty) {
             error(at, format!("the size of `{ty}` isn't known"));
         }
         must(&mut cx, type_bounds(t, x.name).iter().map(|p| p.subst(args)), at, &|| format!("`{name}` says that of its `{}`", x.name));
@@ -322,13 +322,13 @@ fn same_fn(g: u32, f: u32, i: u32, args: Tys) {
     let (mine, theirs) = (sig(g), sig(f));
     let at = it.name.span;
     let name = it.name.sym;
-    if it.ast.has_self != said.ast.has_self {
-        return error(at, format!("`{name}` {} in the trait", if said.ast.has_self { "takes a `self`" } else { "takes no `self`" }));
+    if it.ast.first_param_is_self != said.ast.first_param_is_self {
+        return error(at, format!("`{name}` {} in the trait", if said.ast.first_param_is_self { "takes a `self`" } else { "takes no `self`" }));
     }
     if mine.params.len() != theirs.params.len() {
         return error(at, format!("`{name}` takes {} in the trait", theirs.params.len()));
     }
-    let (outer, around) = (outer_count(g), outer_count(f));
+    let (outer, around) = (how_many_params_are_of_what_it_is_in(g), how_many_params_are_of_what_it_is_in(f));
     let own = theirs.generics.names.len() - around;
     if mine.generics.names.len() - outer != own {
         return error(at, format!("`{name}` is generic over something else in the trait"));
@@ -441,13 +441,13 @@ pub fn only_known(t: u32) -> Option<String> {
         if !s.generics.unsized_[0] {
             continue;
         }
-        if !func(*f).ast.has_self {
+        if !func(*f).ast.first_param_is_self {
             return Some(format!("`{n}` has no `self`"));
         }
         if s.generics.names.len() > it.generics.names.len() {
             return Some(format!("`{n}` is generic"));
         }
-        if !s.opaque.is_empty() {
+        if !s.returned_impl_traits.is_empty() {
             return Some(format!("`{n}` returns a type that isn't said"));
         }
         fn bare(t: Ty) -> bool {

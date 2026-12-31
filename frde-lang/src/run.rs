@@ -384,7 +384,7 @@ fn has_links(t: Ty) -> bool {
         Kind::Closure(c, _) if closure(c).holds.get().is_some_and(|h| h.is_empty()) => false,
         Kind::Adt(a, _) => ALL.get(&t).unwrap_or_else(|| {
             let n = crate::defs::adt(a).variants.len() as u32;
-            let b = (0..n).any(|v| fields_of(t, v).iter().any(|f| has_links(*f)));
+            let b = (0..n).any(|v| field_types_of(t, v).iter().any(|f| has_links(*f)));
             ALL.put(t, b)
         }),
         _ => true,
@@ -430,11 +430,11 @@ impl Writer<'_> {
         }
         match *t {
             Kind::Ref(m, u) | Kind::Ptr(m, u) => {
-                let how = tail(u);
+                let how = pointer_carries(u);
                 // SAFETY: a value of this type is here.
-                let meta = if how != Tail::None { unsafe { read(at + off + 8, T::I64) as usize } } else { 1 };
+                let meta = if how != PointerCarries::Nothing { unsafe { read(at + off + 8, T::I64) as usize } } else { 1 };
                 let of = match (how, *u) {
-                    (Tail::None, _) => Some((u, 1)),
+                    (PointerCarries::Nothing, _) => Some((u, 1)),
                     (_, Kind::Str) => Some((Ty::int(Int::U8), meta)),
                     (_, Kind::Slice(e)) => Some((e, meta)),
                     _ => None,
@@ -445,7 +445,7 @@ impl Writer<'_> {
                 }
                 copy(at, off, layout(t).size as usize, b);
                 self.pointer(at, off, of, b);
-                if how == Tail::Table {
+                if how == PointerCarries::Table {
                     self.pointer(at, off + 8, None, b);
                 }
             }
@@ -467,7 +467,7 @@ impl Writer<'_> {
             Kind::Adt(a, _) if crate::defs::adt(a).shape == crate::defs::Shape::Union => self.scan(at, off, layout(t).size as usize, b),
             _ => {
                 let l = layout(t);
-                if l.at.is_empty() {
+                if l.fields_at.is_empty() {
                     return copy(at, off, l.size as usize, b);
                 }
                 if let Tag::Number { at: o, t } | Tag::Gap { at: o, t, .. } = l.tag {
@@ -476,20 +476,20 @@ impl Writer<'_> {
                 // SAFETY: as above.
                 let v = unsafe {
                     match l.tag {
-                        Tag::Only(v) => v,
+                        Tag::OnlyVariant(v) => v,
                         Tag::Number { at: o, t: tt } => {
                             let Kind::Adt(a, _) = *t else { unreachable!() };
                             let n = read(at + off + o as usize, tt);
-                            crate::defs::numbers(a).iter().position(|x| sign(*x as i64, tt) == n).unwrap_or(0) as u32
+                            crate::defs::number_of_each_variant(a).iter().position(|x| sign(*x as i64, tt) == n).unwrap_or(0) as u32
                         }
-                        Tag::Gap { at: o, t: tt, main, from, to, first } => {
+                        Tag::Gap { at: o, t: tt, any_other: main, first_variant: from, last_variant: to, number_of_first: first } => {
                             let rel = cut((read(at + off + o as usize, tt)).wrapping_sub(first as i64), tt);
                             if rel <= (to - from) as u64 { from + rel as u32 } else { main }
                         }
                     }
                 };
-                for (i, f) in fields_of(t, v).into_iter().enumerate() {
-                    self.walk(f, at, off + l.at[v as usize][i] as usize, b);
+                for (i, f) in field_types_of(t, v).into_iter().enumerate() {
+                    self.walk(f, at, off + l.fields_at[v as usize][i] as usize, b);
                 }
             }
         }

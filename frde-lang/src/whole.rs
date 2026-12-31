@@ -26,7 +26,10 @@ fn is_only_a_check(c: u32) -> bool {
     !it.is_static && matches!(it.owner, Owner::None) && (it.name.sym == kw::Empty || const_ty(c) == Ty::unit())
 }
 pub fn stop_if_a_check_fails(is_new: impl std::ops::Fn(Whole) -> bool) {
-    for c in (0..konsts()).filter(|c| is_new(Whole::ConstOrStatic(*c)) && is_only_a_check(*c)) {
+    let mut checks: Vec<u32> = (0..konsts()).filter(|c| is_new(Whole::ConstOrStatic(*c)) && is_only_a_check(*c)).collect();
+    // WHY: Those that macros declare in bodies get their numbers by luck, and the first mistake is the one that's shown.
+    checks.sort_by_cached_key(|c| konst(*c).name.span.place());
+    for c in checks {
         run::value(Inst::Const(c, &[]), konst(c).name.span);
         stop_if_failed();
     }
@@ -343,7 +346,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         let mut f = raw(g).f();
         // Others only ask how the outside of a contract was written.
         match get(g) {
-            Global::Code(i) if !is_door(i) => lower::forget(i),
+            Global::Code(i) if !is_outside_of_contract(i) => lower::forget(i),
             _ => {}
         }
         for c in &mut f.calls {
@@ -397,17 +400,17 @@ fn in_program(from: &[Gid], how: &dyn std::ops::Fn(Gid) -> Done) -> Vec<Gid> {
 
 /// Functions that have to be shown not to fail, also those that nobody calls yet.
 pub fn to_prove() -> Vec<Gid> {
-    (0..funcs()).filter(|f| func(*f).ast.prove && fn_generics(*f).names.is_empty()).map(|f| code(Inst::Fn(f, &[]))).collect()
+    (0..funcs()).filter(|f| func(*f).ast.must_never_fail && fn_generics(*f).names.is_empty()).map(|f| code(Inst::Fn(f, &[]))).collect()
 }
 /// Those of all that are needed that have to be proven: each `prove fn`, and those on the list.
 pub fn asked(all: &[Gid], names: &str) -> Vec<Gid> {
     let names: Set<&str> = names.lines().map(str::trim).collect();
-    all.iter().copied().filter(|g| matches!(get(*g), Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.prove || !names.is_empty() && names.contains(&inst_name(i)[..]))).collect()
+    all.iter().copied().filter(|g| matches!(get(*g), Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.must_never_fail || !names.is_empty() && names.contains(&inst_name(i)[..]))).collect()
 }
 /// Complains about every `prove fn` in which something is left that could fail, given what it asks for.
 /// Running out of memory or stack, and never being done, are not looked at.
 pub fn check_proofs(all: &[Gid]) {
-    let asked: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).ast.prove)).collect();
+    let asked: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).ast.must_never_fail)).collect();
     let why = failing(&asked);
     for g in asked {
         let Global::Code(Inst::Fn(f, _)) = get(g) else { unreachable!() };

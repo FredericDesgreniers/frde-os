@@ -1,47 +1,40 @@
-//! The sources cut into the bodies of functions, and what is between those. What someone changes is mostly in one body, and
-//! then nothing else can mean something else: all that others know of a function is outside of its body.
-//!
-//! A place is told by its piece and how far into it that is, so it stays the same if only other pieces change.
 use crate::{ast::{Body, L}, defs, ir::sum, util::*};
 use std::sync::{Mutex, OnceLock};
 
-/// Every body of a function that stands in a file as it is, from its `{` to after its `}`.
 static BODIES: Mutex<Vec<(Span, Span, L<Body>)>> = Mutex::new(vec![]);
-pub fn body(from: Span, to: Span, b: L<Body>) {
-    BODIES.lock().unwrap().push((from, to, b));
+pub fn body(open: Span, close: Span, b: L<Body>) {
+    BODIES.lock().unwrap().push((open, close, b));
 }
 
+// WHY: What someone changes is mostly in one body, and all that others know of a function is outside of it. A place
+// that is told by its piece and how far into it stays the same if only other pieces change.
 pub struct Piece {
     pub at: u32,
     pub text: &'static str,
-    /// If it's the body of a function.
     pub body: Option<L<Body>>,
 }
 pub struct Pieces {
     pub all: Vec<Piece>,
-    /// Which files these are of, and where the pieces of each begin.
-    pub files: Vec<(&'static File, usize)>,
-    /// Where files start, and which of those has the same in it: one can be there more than once.
-    order: Vec<(u32, usize)>,
+    pub files_with_first_piece: Vec<(&'static File, usize)>,
+    starts_with_file: Vec<(u32, usize)>,
 }
 impl Pieces {
-    /// Those of `own`, and then each of these files once.
-    pub fn with(own: &Pieces, more: &[&'static File]) -> Pieces {
-        let mut all: Vec<&'static File> = own.files.iter().map(|f| f.0).collect();
+    pub fn with_each_once(own: &Pieces, more: &[&'static File]) -> Pieces {
+        let mut all: Vec<&'static File> = own.files_with_first_piece.iter().map(|f| f.0).collect();
         let mut there: Map<(&str, &str), usize> = Map::default();
-        let mut same = vec![];
+        let mut same_as_earlier = vec![];
         for f in more {
             let i = *there.entry((&f.path, f.text)).or_insert(all.len());
-            if i == all.len() { all.push(f) } else { same.push((f.start, i)) }
+            if i == all.len() { all.push(f) } else { same_as_earlier.push((f.start, i)) }
         }
         let mut p = Pieces::of(all);
-        p.order.extend(same);
-        p.order.sort_unstable();
+        p.starts_with_file.extend(same_as_earlier);
+        p.starts_with_file.sort_unstable();
         p
     }
     fn of(files: Vec<&'static File>) -> Pieces {
         let mut bodies = BODIES.lock().unwrap().clone();
-        // What a body declares is known outside of it, if only by its number. Then it's as if it was outside itself.
+        // WHY: What a body declares is known outside of it, if only by its number.
         bodies.retain(|b| b.2.blocks.iter().all(|b| b.0.items.is_empty()));
         bodies.sort_unstable_by_key(|b| b.0);
         let (mut all, mut starts) = (vec![], vec![]);
@@ -53,48 +46,44 @@ impl Pieces {
                 at = to;
             };
             let from = bodies.partition_point(|b| b.0.0 < f.start);
-            let mut last = 0;
+            let mut end_of_outermost = 0;
             for (from, to, b) in bodies[from..].iter().take_while(|b| b.0.0 <= f.start + f.text.len() as u32) {
                 let (from, to) = ((from.0 - f.start) as usize, (to.0 - f.start) as usize + 1);
-                // One that is in another one is a part of it.
-                if from >= last {
+                if from >= end_of_outermost {
                     cut(from, None);
                     cut(to, Some(*b));
-                    last = to;
+                    end_of_outermost = to;
                 }
             }
             cut(f.text.len(), None);
         }
-        let mut order: Vec<_> = starts.iter().enumerate().map(|(i, f)| (f.0.start, i)).collect();
-        order.sort_unstable();
-        Pieces { all, files: starts, order }
+        let mut starts_with_file: Vec<_> = starts.iter().enumerate().map(|(i, f)| (f.0.start, i)).collect();
+        starts_with_file.sort_unstable();
+        Pieces { all, files_with_first_piece: starts, starts_with_file }
     }
-    /// The piece that this is in, and how far into it.
-    pub fn place(&self, s: Span) -> Option<(usize, u32)> {
-        let (start, file) = *self.order[..self.order.partition_point(|f| f.0 <= s.0)].last()?;
-        let (f, from) = self.files[file];
+    pub fn piece_and_offset(&self, s: Span) -> Option<(usize, u32)> {
+        let (start, file) = *self.starts_with_file[..self.starts_with_file.partition_point(|f| f.0 <= s.0)].last()?;
+        let (f, from) = self.files_with_first_piece[file];
         let at = f.start + (s.0 - start);
         if at > f.start + f.text.len() as u32 + 1 {
             return None;
         }
-        let to = self.files.get(file + 1).map_or(self.all.len(), |f| f.1);
+        let to = self.files_with_first_piece.get(file + 1).map_or(self.all.len(), |f| f.1);
         let i = from + self.all[from..to].partition_point(|p| p.at <= at) - 1;
         Some((i, at - self.all[i].at))
     }
-    /// A sum of each.
-    pub fn sums(&self) -> Vec<u128> {
+    pub fn sum_of_each(&self) -> Vec<u128> {
         each(&self.all, |p| sum(p.text.as_bytes()))
     }
 }
-/// Those of what the program is made of, without the files that something in it includes later.
 pub fn sources() -> &'static Pieces {
     static ALL: OnceLock<Pieces> = OnceLock::new();
     ALL.get_or_init(|| {
-        // In the order in which something is declared in them, which is always the same. Which one was read first is luck, and
-        // two can have the same name: one that is there as two modules, or what `derive` wrote.
+        // WHY: Which one was read first is luck, and two can have the same name: one that is there as two modules, or what `derive`
+        // wrote. The order in which something is declared in them is always the same.
         let mut all: Vec<&'static File> = files().into_iter().filter(|f| defs::is_source(f)).collect();
         let mut first = vec![usize::MAX; all.len()];
-        for (n, s) in defs::declared().enumerate() {
+        for (n, s) in defs::places_of_all_early_by_number().enumerate() {
             let i = all.partition_point(|f| f.start <= s.0);
             if i > 0 {
                 first[i - 1] = first[i - 1].min(n);
@@ -105,12 +94,11 @@ pub fn sources() -> &'static Pieces {
         Pieces::of(all)
     })
 }
-/// Where something is, in words that stay the same as long as nothing changes in the same piece.
 pub fn steady(s: Span) -> String {
     let all = sources();
-    match all.place(s) {
+    match all.piece_and_offset(s) {
         Some((i, by)) => {
-            let (f, from) = all.files[all.files.partition_point(|f| f.1 <= i) - 1];
+            let (f, from) = all.files_with_first_piece[all.files_with_first_piece.partition_point(|f| f.1 <= i) - 1];
             format!("{} {} {by}", short(&f.path), i - from)
         }
         None => s.to_string(),

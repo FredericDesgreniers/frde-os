@@ -1,17 +1,14 @@
-//! Macros: those that the source declares, those that the compiler knows, and `derive`.
 use crate::{
     ast::*,
     lex::{lex, Token, P, T},
-    parse::{given, Node, Parser, R},
+    parse::{given, ParsedNode, Parser, R},
     util::*,
 };
 use std::{
     fmt::Write,
-    sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, Ordering::Relaxed},
     sync::RwLock,
 };
-
-// ---- Declared ones ----
 
 #[derive(Debug, Clone)]
 enum Tree {
@@ -23,28 +20,29 @@ enum Tree {
 
 pub struct Macro {
     rules: Vec<(Vec<Tree>, Vec<Tree>)>,
-    /// The module that `$crate` is, by number.
-    pub root: u32,
+    pub dollar_crate: u32,
     pub rust: bool,
 }
 
-/// What `$crate` is in each expansion, and in which expansion its words were before, if a macro wrote the macro.
-static ROOTS: RwLock<Vec<(u32, u32)>> = RwLock::new(Vec::new());
-static NEXT: AtomicU32 = AtomicU32::new(1);
-pub fn root_of(ctx: u32) -> u32 {
-    ROOTS.read().unwrap()[ctx as usize].0
+struct Expansion {
+    dollar_crate: u32,
+    of_the_words_before: u32,
 }
-pub fn ctx_before(ctx: u32) -> u32 {
-    ROOTS.read().unwrap()[ctx as usize].1
+static EXPANSIONS: RwLock<Vec<Expansion>> = RwLock::new(Vec::new());
+pub fn dollar_crate_in(expansion: u32) -> u32 {
+    EXPANSIONS.read().unwrap()[expansion as usize].dollar_crate
 }
-fn new_ctx(root: u32, before: u32) -> u32 {
-    let mut r = ROOTS.write().unwrap();
-    if r.is_empty() {
-        r.push((0, 0));
+pub fn expansion_of_the_words_before(expansion: u32) -> u32 {
+    EXPANSIONS.read().unwrap()[expansion as usize].of_the_words_before
+}
+fn new_expansion(dollar_crate: u32, of_the_words_before: u32) -> u32 {
+    let mut all = EXPANSIONS.write().unwrap();
+    if all.is_empty() {
+        let outside_of_any = Expansion { dollar_crate: 0, of_the_words_before: 0 };
+        all.push(outside_of_any);
     }
-    r.push((root, before));
-    NEXT.fetch_max(r.len() as u32, Relaxed);
-    r.len() as u32 - 1
+    all.push(Expansion { dollar_crate, of_the_words_before });
+    all.len() as u32 - 1
 }
 
 fn closing(p: P) -> P {
@@ -94,19 +92,19 @@ fn trees(p: &mut Parser, end: Option<P>, pattern: bool) -> R<Vec<Tree>> {
     }
 }
 
-pub fn declare(toks: Ls<Token>, root: u32, rust: bool) -> R<Macro> {
+pub fn declare(toks: Ls<Token>, dollar_crate: u32, rust: bool) -> R<Macro> {
     let mut p = Parser::new(toks, rust);
     let mut rules = vec![];
     while !p.done() {
-        let pattern = trees(&mut Parser::new(p.group()?, rust), None, true)?;
+        let pattern = trees(&mut Parser::new(p.inside_brackets()?, rust), None, true)?;
         p.expect(P::FatArrow)?;
-        let body = trees(&mut Parser::new(p.group()?, rust), None, false)?;
+        let body = trees(&mut Parser::new(p.inside_brackets()?, rust), None, false)?;
         rules.push((pattern, body));
         if !p.eat(P::Semi) {
             break;
         }
     }
-    Ok(Macro { rules, root, rust })
+    Ok(Macro { rules, dollar_crate, rust })
 }
 
 #[derive(Clone, Debug)]
@@ -130,7 +128,7 @@ fn vars(of: &[Tree], out: &mut Vec<Sym>) {
 }
 fn fits(of: &[Tree], p: &mut Parser, binds: &mut Binds) -> R<()> {
     let fail = || Err(crate::parse::Fail);
-    for (n, t) in of.iter().enumerate() {
+    for t in of {
         match t {
             Tree::Tok(want) => {
                 if !same(want, &p.tok()) {
@@ -142,7 +140,7 @@ fn fits(of: &[Tree], p: &mut Parser, binds: &mut Binds) -> R<()> {
                 if !p.is(*open) {
                     return fail();
                 }
-                let mut q = Parser::new(p.group()?, p.rust);
+                let mut q = Parser::new(p.inside_brackets()?, p.rust);
                 fits(inside, &mut q, binds)?;
                 if !q.done() {
                     return fail();
@@ -174,9 +172,7 @@ fn fits(of: &[Tree], p: &mut Parser, binds: &mut Binds) -> R<()> {
                         p.back(from);
                         break;
                     }
-                    // What comes after the repetition may be what this looked like.
-                    let _ = n;
-                    p.take_rest(q);
+                    p.go_on_where_it_is(q);
                     all.push(one);
                 }
                 if *op == P::Plus && all.is_empty() {
@@ -234,76 +230,77 @@ fn fragment(p: &mut Parser, kind: Sym) -> R<Vec<Token>> {
         }
         "vis" => {
             if p.eat_kw(kw::pub_) && p.is(P::LParen) {
-                p.group()?;
+                p.inside_brackets()?;
             }
             return Ok(p.since(from).to_vec());
         }
         "meta" => {
             p.path(false)?;
             if p.is(P::LParen) || p.is(P::LBrack) || p.is(P::LBrace) {
-                p.group()?;
+                p.inside_brackets()?;
             } else if p.eat(P::Eq) {
                 p.expr()?;
             }
             return Ok(p.since(from).to_vec());
         }
         "expr" | "expr_2021" => {
-            // Names and simple values can stay as they are.
             if matches!(t.t, T::Int | T::Str | T::Char) {
                 let mut q = Parser::new(&p.rest()[1..], p.rust);
                 if q.done() || q.eat(P::Comma) || q.eat(P::Semi) {
                     return Ok(vec![p.bump()]);
                 }
             }
-            Node::Expr(keep(p.expr()?))
+            ParsedNode::Expr(keep(p.expr()?))
         }
-        "ty" => Node::Ty(p.ty()?),
-        "pat" => Node::Pat(keep(p.pat()?)),
-        "pat_param" => Node::Pat(keep(p.pat_one()?)),
-        "path" => Node::Path(p.path(false)?),
-        "block" => Node::Block(p.block()?),
-        "stmt" => Node::Stmt(Stmt::Expr(keep(p.expr()?), false)),
+        "ty" => ParsedNode::Ty(p.ty()?),
+        "pat" => ParsedNode::Pat(keep(p.pat()?)),
+        "pat_param" => ParsedNode::Pat(keep(p.pat_without_or()?)),
+        "path" => ParsedNode::Path(p.path(false)?),
+        "block" => ParsedNode::Block(p.block()?),
+        "stmt" => ParsedNode::Stmt(Stmt::Expr(keep(p.expr()?), false)),
         "item" => {
             let mut one = p.one_item()?;
             let Some(i) = one.pop() else { return fail() };
-            Node::Item(keep(i))
+            ParsedNode::Item(keep(i))
         }
         _ => return fail(),
     };
-    Ok(vec![node.token_of(span, crate::parse::keep_toks(p.since(from)))])
+    Ok(vec![node.token_with_what_was_written(span, crate::parse::keep_toks(p.since(from)))])
 }
 
-/// One expansion: what the words of the macro become that were in this or that expansion before.
-struct Ctx(u32, Vec<(u32, u32)>);
-impl Ctx {
-    fn of(&mut self, before: u32) -> u32 {
-        if before == u32::MAX {
+struct WordsOfOneExpansion {
+    dollar_crate: u32,
+    now_by_before: Vec<(u32, u32)>,
+}
+impl WordsOfOneExpansion {
+    fn now(&mut self, before: u32) -> u32 {
+        if before == ONLY_THE_COMPILER_WROTE_IT {
             return before;
         }
-        if let Some(c) = self.1.iter().find(|c| c.0 == before) {
-            return c.1;
+        if let Some((_, now)) = self.now_by_before.iter().find(|c| c.0 == before) {
+            return *now;
         }
-        let c = new_ctx(self.0, before);
-        self.1.push((before, c));
-        c
+        let now = new_expansion(self.dollar_crate, before);
+        self.now_by_before.push((before, now));
+        now
     }
 }
-fn write_out(of: &[Tree], binds: &[&Binds], ctx: &mut Ctx, span: Span, out: &mut Vec<Token>) -> Result<(), String> {
+fn write_out(of: &[Tree], binds: &[&Binds], words: &mut WordsOfOneExpansion, span: Span, out: &mut Vec<Token>) -> Result<(), String> {
     let find = |name: Sym| binds.iter().rev().find_map(|b| b.iter().find(|(k, _)| *k == name).map(|(_, v)| v));
     for t in of {
         match t {
-            Tree::Tok(t) => out.push(Token { ctx: ctx.of(t.ctx), span, ..*t }),
+            Tree::Tok(t) => out.push(Token { expansion: words.now(t.expansion), span, ..*t }),
             Tree::Group(open, inside, _) => {
-                out.push(Token { t: T::P(*open), sym: Sym::default(), ctx: 0, span });
-                write_out(inside, binds, ctx, span, out)?;
-                out.push(Token { t: T::P(closing(*open)), sym: Sym::default(), ctx: 0, span });
+                out.push(Token { t: T::P(*open), sym: Sym::default(), expansion: 0, span });
+                write_out(inside, binds, words, span, out)?;
+                out.push(Token { t: T::P(closing(*open)), sym: Sym::default(), expansion: 0, span });
             }
             Tree::Var(name, _) => match find(*name) {
                 Some(Bound::Toks(t)) => out.extend(t),
                 Some(Bound::Each(_)) => return Err(format!("`${name}` repeats, but isn't in a repetition here")),
                 None => {
-                    out.push(Token { t: T::P(P::Dollar), sym: Sym::default(), ctx: 0, span });
-                    out.push(Token { t: T::Ident, sym: *name, ctx: ctx.of(0), span });
+                    out.push(Token { t: T::P(P::Dollar), sym: Sym::default(), expansion: 0, span });
+                    out.push(Token { t: T::Ident, sym: *name, expansion: words.now(0), span });
                 }
             },
             Tree::Repeat(inside, sep, _) => {
@@ -316,11 +313,11 @@ fn write_out(of: &[Tree], binds: &[&Binds], ctx: &mut Ctx, span: Span, out: &mut
                 }
                 for i in 0..n {
                     if let (true, Some(s)) = (i > 0, sep) {
-                        out.push(Token { ctx: ctx.of(s.ctx), span, ..*s });
+                        out.push(Token { expansion: words.now(s.expansion), span, ..*s });
                     }
                     let mut now = binds.to_vec();
                     now.extend(lists.iter().map(|l| &l[i]));
-                    write_out(inside, &now, ctx, span, out)?;
+                    write_out(inside, &now, words, span, out)?;
                 }
             }
         }
@@ -328,7 +325,6 @@ fn write_out(of: &[Tree], binds: &[&Binds], ctx: &mut Ctx, span: Span, out: &mut
     Ok(())
 }
 
-/// What a call of a declared macro becomes.
 pub fn expand(m: &Macro, toks: &[Token], span: Span) -> R<Vec<Token>> {
     let binds = quietly(|| {
         m.rules.iter().find_map(|(pattern, body)| {
@@ -342,23 +338,21 @@ pub fn expand(m: &Macro, toks: &[Token], span: Span) -> R<Vec<Token>> {
         return Err(crate::parse::Fail);
     };
     let mut out = Vec::with_capacity(64);
-    if let Err(e) = write_out(body, &[&binds], &mut Ctx(m.root, vec![]), span, &mut out) {
+    if let Err(e) = write_out(body, &[&binds], &mut WordsOfOneExpansion { dollar_crate: m.dollar_crate, now_by_before: vec![] }, span, &mut out) {
         error(span, e);
         return Err(crate::parse::Fail);
     }
     Ok(out)
 }
 
-/// `static A: T = v;` becomes one value for each thread, that is made when it's first asked for.
-pub fn thread_locals(toks: Ls<Token>) -> R<Ls<Token>> {
+pub fn statics_to_values_for_each_thread(toks: Ls<Token>) -> R<Ls<Token>> {
     let text = |s: &str| keep_all(File0::lex(s.into()).into_iter().filter(|t| t.t != T::Eof).collect::<Vec<_>>());
     let mut out = vec![];
     let mut rest = toks;
     while !rest.is_empty() {
         let is = |t: &Token, p: P| t.t == T::P(p);
-        // The type and the value can have a `=` or `;` in them only inside of something.
         let mut deep = 0;
-        let mut find = |from: usize, p: P| {
+        let mut find_outside_of_brackets = |from: usize, p: P| {
             (from..rest.len()).find(|i| {
                 let t = &rest[*i];
                 if deep == 0 && is(t, p) {
@@ -372,9 +366,9 @@ pub fn thread_locals(toks: Ls<Token>) -> R<Ls<Token>> {
                 false
             })
         };
-        let colon = find(0, P::Colon).ok_or(crate::parse::Fail)?;
-        let eq = find(colon, P::Eq).ok_or(crate::parse::Fail)?;
-        let end = find(eq, P::Semi).unwrap_or(rest.len());
+        let colon = find_outside_of_brackets(0, P::Colon).ok_or(crate::parse::Fail)?;
+        let eq = find_outside_of_brackets(colon, P::Eq).ok_or(crate::parse::Fail)?;
+        let end = find_outside_of_brackets(eq, P::Semi).unwrap_or(rest.len());
         out.extend_from_slice(&rest[..=colon]);
         out.extend_from_slice(text("::core::thread::LocalKey<"));
         let ty = &rest[colon + 1..eq];
@@ -391,25 +385,21 @@ pub fn thread_locals(toks: Ls<Token>) -> R<Ls<Token>> {
     Ok(keep_all(out))
 }
 
-// ---- Known ones ----
-
 fn expr(kind: ExprKind, span: Span) -> L<Expr> {
     keep(Expr { kind, span })
 }
-/// A name in the standard library.
-pub fn std_path(names: &[&str], span: Span) -> L<Expr> {
-    expr(ExprKind::Path(std_plain(names, span)), span)
+pub fn path_in_std_as_expr(names: &[&str], span: Span) -> L<Expr> {
+    expr(ExprKind::Path(path_in_std(names, span)), span)
 }
-pub fn std_plain(names: &[&str], span: Span) -> L<Path> {
-    let segs = std::iter::once(&"core").chain(names).map(|n| Seg { name: Name { sym: sym(n), ctx: 0, span }, args: None }).collect();
+pub fn path_in_std(names: &[&str], span: Span) -> L<Path> {
+    let segs = std::iter::once(&"core").chain(names).map(|n| Seg { name: Name { sym: sym(n), expansion: 0, span }, args: None }).collect();
     keep(Path { segs: keep_all(segs), of: None, global: true, span })
 }
 fn call(names: &[&str], args: Vec<Expr>, span: Span) -> Expr {
-    Expr { kind: ExprKind::Call(std_path(names, span), keep_all(args)), span }
+    Expr { kind: ExprKind::Call(path_in_std_as_expr(names, span), keep_all(args)), span }
 }
 fn local(name: &str, span: Span) -> Name {
-    // No source can write this.
-    Name { sym: sym(name), ctx: u32::MAX, span }
+    Name { sym: sym(name), expansion: ONLY_THE_COMPILER_WROTE_IT, span }
 }
 fn local_expr(name: &str, span: Span) -> L<Expr> {
     let seg = Seg { name: local(name, span), args: None };
@@ -422,19 +412,18 @@ fn int(n: u128, span: Span) -> Expr {
     Expr { kind: ExprKind::Lit(Lit::Int(n, kw::Empty)), span }
 }
 fn block(e: L<Expr>) -> L<Block> {
-    keep(Block { stmts: &[], last: Some(e), items: &[], span: e.span, end: e.span })
+    keep(Block { stmts: &[], value: Some(e), items: &[], span: e.span, end: e.span })
 }
 
-/// Text that is known now: a literal, `concat!`, `stringify!`, `env!` and so on.
-fn known_text(e: &Expr) -> Option<Sym> {
+fn text_known_while_compiling(e: &Expr) -> Option<Sym> {
     match e.kind {
         ExprKind::Lit(Lit::Str(s)) => Some(s),
         ExprKind::Lit(Lit::Int(n, _)) => Some(sym(&n.to_string())),
         ExprKind::Lit(Lit::Char(c)) => Some(sym(&char::from_u32(c)?.to_string())),
         ExprKind::Lit(Lit::Bool(b)) => Some(sym(if b { "true" } else { "false" })),
         ExprKind::Lit(Lit::Float(d, _)) => Some(d),
-        ExprKind::Paren(e) => known_text(e),
-        ExprKind::Macro(p, toks) => known_text(&builtin(p.segs.last()?.name.sym, toks, e.span, true)?.ok()?),
+        ExprKind::Paren(e) => text_known_while_compiling(e),
+        ExprKind::Macro(p, toks) => text_known_while_compiling(&builtin(p.segs.last()?.name.sym, toks, e.span, true)?.ok()?),
         _ => None,
     }
 }
@@ -445,9 +434,7 @@ fn beside(span: Span, path: &str) -> std::path::PathBuf {
 
 pub static ENV: RwLock<Vec<(String, String)>> = RwLock::new(Vec::new());
 
-/// A macro that the compiler knows, or nothing if it isn't one.
-/// Whether `debug_assert!` does anything.
-pub static DEBUG: AtomicBool = AtomicBool::new(false);
+pub static DEBUG_ASSERTS_ARE_ON: AtomicBool = AtomicBool::new(false);
 pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<Expr>> {
     let mut p = Parser::new(toks, rust);
     let args = |p: &mut Parser| -> R<Vec<Expr>> {
@@ -467,10 +454,10 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
     };
     let panic = |message: Expr| call(&["rt", "panic_at"], [vec![message], place().to_vec()].concat(), span);
     let not = |c: Expr| expr(ExprKind::Not(expr(ExprKind::Paren(keep(c)), span)), span);
-    let when = |c: L<Expr>, then: Expr| Expr { kind: ExprKind::If(c, keep(Block { stmts: keep_all(vec![Stmt::Expr(keep(then), true)]), last: None, items: &[], span, end: span }), None), span };
-    // What is only used in there goes away before what is around it goes on.
-    let steps = |first: Stmt, last| Expr { kind: ExprKind::Block(keep(Block { stmts: keep_all(vec![first]), last, items: &[], span, end: span }), None), span };
-    let alone = |e: Expr| steps(Stmt::Expr(keep(e), true), None);
+    let when = |c: L<Expr>, then: Expr| Expr { kind: ExprKind::If(c, keep(Block { stmts: keep_all(vec![Stmt::Expr(keep(then), true)]), value: None, items: &[], span, end: span }), None), span };
+    // WHY: a block of its own, so what is only used in there goes away before what is around it goes on.
+    let steps = |first: Stmt, value| Expr { kind: ExprKind::Block(keep(Block { stmts: keep_all(vec![first]), value, items: &[], span, end: span }), None), span };
+    let dropping_its_temporaries_first = |e: Expr| steps(Stmt::Expr(keep(e), true), None);
     let bind = |n| Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name: local(n, span), sub: None }, span };
     let mut out = || -> R<Option<Expr>> {
         Ok(Some(match name.str() {
@@ -482,7 +469,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
             }
             "print" | "println" | "eprint" | "eprintln" => {
                 let f = format(&mut p, span, name.str().ends_with("ln"))?;
-                alone(call(&["io", if name.str().starts_with('e') { "eprint_args" } else { "print_args" }], vec![f], span))
+                dropping_its_temporaries_first(call(&["io", if name.str().starts_with('e') { "eprint_args" } else { "print_args" }], vec![f], span))
             }
             "dbg" => {
                 let from = p.place();
@@ -501,7 +488,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                     return p.fail("`,`");
                 }
                 let f = format(&mut p, span, name.str() == "writeln")?;
-                let seg = keep(Seg { name: Name { sym: sym("write_fmt"), ctx: 0, span }, args: None });
+                let seg = keep(Seg { name: Name { sym: sym("write_fmt"), expansion: 0, span }, args: None });
                 Expr { kind: ExprKind::Method(keep(to), seg, keep_all(vec![f])), span }
             }
             "panic" | "todo" | "unimplemented" | "unreachable" => {
@@ -511,20 +498,20 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                         "unreachable" => "internal error: entered unreachable code",
                         _ => "not implemented",
                     };
-                    Expr { kind: ExprKind::Format(keep_all(vec![Piece::Text(sym(m))]), &[]), span }
+                    Expr { kind: ExprKind::Format(keep_all(vec![FormatPiece::Text(sym(m))]), &[]), span }
                 } else {
                     format(&mut p, span, false)?
                 };
                 panic(message)
             }
-            n if n.starts_with("debug_assert") && !DEBUG.load(Relaxed) => Expr { kind: ExprKind::Tuple(&[]), span },
+            n if n.starts_with("debug_assert") && !DEBUG_ASSERTS_ARE_ON.load(Relaxed) => Expr { kind: ExprKind::Tuple(&[]), span },
             "assert" | "debug_assert" => {
                 let from = p.place();
                 let c = p.expr()?;
                 let said = p.since(from);
                 p.eat(P::Comma);
                 let message = if p.done() {
-                    Expr { kind: ExprKind::Format(keep_all(vec![Piece::Text(sym(&format!("assertion failed: {}", tokens_text(said))))]), &[]), span }
+                    Expr { kind: ExprKind::Format(keep_all(vec![FormatPiece::Text(sym(&format!("assertion failed: {}", tokens_text(said))))]), &[]), span }
                 } else {
                     format(&mut p, span, false)?
                 };
@@ -543,13 +530,13 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                 let c = if equal { not(same) } else { keep(same) };
                 let mut given = vec![text(if equal { "==" } else { "!=" }, span), *l, *r];
                 given.push(match message {
-                    Some(m) => Expr { kind: ExprKind::Call(std_path(&["option", "Option", "Some"], span), keep_all(vec![m])), span },
-                    None => *std_path(&["option", "Option", "None"], span),
+                    Some(m) => Expr { kind: ExprKind::Call(path_in_std_as_expr(&["option", "Option", "Some"], span), keep_all(vec![m])), span },
+                    None => *path_in_std_as_expr(&["option", "Option", "None"], span),
                 });
                 given.extend(place());
                 let refer = |e: Expr| Expr { kind: ExprKind::Ref(false, keep(e)), span };
                 let arm = Arm { pat: keep(Pat { kind: PatKind::Tuple(keep_all(vec![bind("left"), bind("right")])), span }), guard: None, body: keep(when(c, call(&["rt", "assert_failed"], given, span))) };
-                alone(Expr { kind: ExprKind::Match(expr(ExprKind::Tuple(keep_all(vec![refer(a), refer(b)])), span), keep_all(vec![arm])), span })
+                dropping_its_temporaries_first(Expr { kind: ExprKind::Match(expr(ExprKind::Tuple(keep_all(vec![refer(a), refer(b)])), span), keep_all(vec![arm])), span })
             }
             "matches" => {
                 let e = p.expr()?;
@@ -561,11 +548,10 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                 let wild = keep(Pat { kind: PatKind::Wild, span });
                 Expr { kind: ExprKind::Match(keep(e), keep_all(vec![Arm { pat, guard, body: is(true) }, Arm { pat: wild, guard: None, body: is(false) }])), span }
             }
-            // The few instructions that take nothing and give nothing. Others have functions in `core::arch`.
             "asm" => {
                 let t = p.bump();
-                let known = t.t == T::Str && matches!(t.sym.str(), "cli" | "sti" | "hlt");
-                if !known || !p.done() {
+                let takes_and_gives_nothing = t.t == T::Str && matches!(t.sym.str(), "cli" | "sti" | "hlt");
+                if !takes_and_gives_nothing || !p.done() {
                     return p.fail("`cli`, `sti` or `hlt`");
                 }
                 call(&["arch", &format!("x86_{}", t.sym)], vec![], span)
@@ -588,7 +574,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
             }
             "include" => {
                 let e = p.expr()?;
-                let Some(path) = known_text(&e) else { return p.fail("the name of a file") };
+                let Some(path) = text_known_while_compiling(&e) else { return p.fail("the name of a file") };
                 let path = beside(span, path.str());
                 let Ok(source) = std::fs::read_to_string(&path) else {
                     error(span, format!("can't read {}", path.display()));
@@ -600,7 +586,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
             }
             "include_str" | "include_bytes" => {
                 let e = p.expr()?;
-                let Some(path) = known_text(&e) else { return p.fail("the name of a file") };
+                let Some(path) = text_known_while_compiling(&e) else { return p.fail("the name of a file") };
                 let path = beside(span, path.str());
                 let Ok(bytes) = std::fs::read(&path) else {
                     error(span, format!("can't read {}", path.display()));
@@ -615,7 +601,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
             }
             "env" | "option_env" => {
                 let e = p.expr()?;
-                let key = known_text(&e).unwrap_or_default();
+                let key = text_known_while_compiling(&e).unwrap_or_default();
                 let own = ENV.read().unwrap().iter().find(|(k, _)| k == key.str()).map(|(_, v)| v.clone());
                 let value = own.or_else(|| std::env::var(key.str()).ok());
                 crate::noted::asked(key.str(), value.as_deref());
@@ -626,13 +612,13 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
                         error(span, format!("{key} is not set"));
                         return Err(crate::parse::Fail);
                     }
-                    None => *std_path(&["option", "Option", "None"], span),
+                    None => *path_in_std_as_expr(&["option", "Option", "None"], span),
                 }
             }
             "concat" => {
                 let mut out = String::new();
                 for e in args(&mut p)? {
-                    let Some(t) = known_text(&e) else { return p.fail("text that is known now") };
+                    let Some(t) = text_known_while_compiling(&e) else { return p.fail("text that is known now") };
                     out.push_str(t.str());
                 }
                 text(&out, span)
@@ -651,7 +637,7 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
             "module_path" => text("", span),
             "compile_error" => {
                 let e = p.expr()?;
-                error(span, known_text(&e).unwrap_or_default().str());
+                error(span, text_known_while_compiling(&e).unwrap_or_default().str());
                 return Err(crate::parse::Fail);
             }
             _ => return Ok(None),
@@ -660,10 +646,8 @@ pub fn builtin(name: Sym, toks: Ls<Token>, span: Span, rust: bool) -> Option<R<E
     out().transpose().map(|r| r.map(|e| if let ExprKind::If(..) = e.kind { Expr { kind: ExprKind::Block(block(keep(e)), None), span } } else { e }))
 }
 
-/// Tokens as people would write them, more or less.
 pub fn tokens_text(toks: &[Token]) -> String {
     let mut out = String::new();
-    // What is in one file can be taken from there.
     if let (Some(a), Some(b)) = (toks.first(), toks.last()) {
         if let Some(f) = file_of(a.span) {
             let end = b.span.0.wrapping_sub(f.start) as usize + match b.t {
@@ -674,7 +658,7 @@ pub fn tokens_text(toks: &[Token]) -> String {
             };
             let from = (a.span.0 - f.start) as usize;
             let increasing = toks.windows(2).all(|w| w[0].span < w[1].span);
-            if increasing && !matches!(b.t, T::Done | T::Char | T::Byte | T::ByteStr | T::Str) {
+            if increasing && !matches!(b.t, T::AlreadyParsed | T::Char | T::Byte | T::ByteStr | T::Str) {
                 if let Some(t) = f.text.get(from..end) {
                     return t.split_whitespace().collect::<Vec<_>>().join(" ");
                 }
@@ -696,7 +680,7 @@ pub fn tokens_text(toks: &[Token]) -> String {
             T::P(p) => out.push_str(p.text()),
             T::Str => write!(out, "{:?}", t.sym.str()).unwrap(),
             T::Char => write!(out, "{:?}", char::from_u32(t.sym.str().parse().unwrap()).unwrap()).unwrap(),
-            T::Done => out.push_str(&tokens_text(given(t).1)),
+            T::AlreadyParsed => out.push_str(&tokens_text(given(t).1)),
             _ => out.push_str(t.sym.str()),
         }
         last = t.t;
@@ -709,7 +693,7 @@ fn format(p: &mut Parser, span: Span, line: bool) -> R<Expr> {
     let mut s = String::new();
     if !p.done() {
         let e = p.expr()?;
-        let Some(t) = known_text(&e) else {
+        let Some(t) = text_known_while_compiling(&e) else {
             error(e.span, "the first thing here has to be text that is known now");
             return Err(crate::parse::Fail);
         };
@@ -750,7 +734,7 @@ fn format(p: &mut Parser, span: Span, line: bool) -> R<Expr> {
         if let Some((_, n)) = names.iter().find(|(k, _)| *k == name) {
             return *n;
         }
-        let seg = Seg { name: Name { sym: name, ctx: if first.t == T::Str { first.ctx } else { 0 }, span: first.span }, args: None };
+        let seg = Seg { name: Name { sym: name, expansion: if first.t == T::Str { first.expansion } else { 0 }, span: first.span }, args: None };
         args.push(Expr { kind: ExprKind::Path(keep(Path { segs: keep_all(vec![seg]), of: None, global: false, span: first.span })), span: first.span });
         names.push((name, args.len() - 1));
         args.len() - 1
@@ -774,8 +758,8 @@ fn format(p: &mut Parser, span: Span, line: bool) -> R<Expr> {
             continue;
         }
         let Some(end) = s[i..].find('}').map(|n| i + n) else { return bad("there is a `{` without a `}`") };
-        // A `}` can also be what fills.
-        let end = if s[i..].contains(":}") && s[end + 1..].starts_with(['<', '>', '^']) { end + 1 + s[end + 1..].find('}').unwrap_or(0) } else { end };
+        let fills_with_a_brace = s[i..].contains(":}") && s[end + 1..].starts_with(['<', '>', '^']);
+        let end = if fills_with_a_brace { end + 1 + s[end + 1..].find('}').unwrap_or(0) } else { end };
         while chars.peek().is_some_and(|c| c.0 <= end) {
             chars.next();
         }
@@ -783,7 +767,7 @@ fn format(p: &mut Parser, span: Span, line: bool) -> R<Expr> {
         let (name, how) = inside.split_once(':').unwrap_or((inside, ""));
         let name = name.trim();
         if !plain.is_empty() {
-            pieces.push(Piece::Text(sym(&std::mem::take(&mut plain))));
+            pieces.push(FormatPiece::Text(sym(&std::mem::take(&mut plain))));
         }
         let mut how = how.trim_end();
         let (mut fill, mut align, mut flags) = (' ', 0, 0);
@@ -856,26 +840,23 @@ fn format(p: &mut Parser, span: Span, line: bool) -> R<Expr> {
         if arg >= args.len() {
             return bad("there is more to fill in than is given");
         }
-        pieces.push(Piece::Arg { arg, how: sym(how), flags, fill, align, width, precision });
+        pieces.push(FormatPiece::Arg { arg, how: sym(how), flags, fill, align, width, precision });
     }
     if !plain.is_empty() {
-        pieces.push(Piece::Text(sym(&plain)));
+        pieces.push(FormatPiece::Text(sym(&plain)));
     }
-    if (0..given).any(|a| !pieces.iter().any(|p| matches!(p, Piece::Arg { arg, width, precision, .. } if *arg == a || matches!(width, Count::Arg(n) if *n == a) || matches!(precision, Count::Arg(n) if *n == a)))) {
+    if (0..given).any(|a| !pieces.iter().any(|p| matches!(p, FormatPiece::Arg { arg, width, precision, .. } if *arg == a || matches!(width, Count::Arg(n) if *n == a) || matches!(precision, Count::Arg(n) if *n == a)))) {
         return bad("something that is given is not used");
     }
     Ok(Expr { kind: ExprKind::Format(keep_all(pieces), keep_all(args)), span })
 }
 
-// ---- Derive ----
-
-/// Source that is written here, with `$n` for what was parsed before.
-pub struct Written {
+pub struct SourceWithNodes {
     pub text: String,
-    pub nodes: Vec<Node>,
+    pub nodes: Vec<ParsedNode>,
 }
-impl Written {
-    pub fn node(&mut self, n: Node) -> String {
+impl SourceWithNodes {
+    pub fn node(&mut self, n: ParsedNode) -> String {
         self.nodes.push(n);
         format!("${}", self.nodes.len() - 1)
     }
@@ -905,22 +886,21 @@ impl File0 {
     }
 }
 
-/// The start of an implementation, for a type with these parameters.
-fn head(w: &mut Written, name: Sym, g: &Generics, of: &str, bound: &str) {
+fn start_of_impl(w: &mut SourceWithNodes, name: Sym, g: &Generics, of: &str, bound: &str) {
     let (mut all, mut names) = (String::new(), String::new());
     for l in g.lives {
         write!(all, "{l},").unwrap();
         write!(names, "{l},").unwrap();
     }
     for p in g.params {
-        if let Some(t) = p.konst {
-            let t = w.node(Node::Ty(t));
+        if let Some(t) = p.type_if_const {
+            let t = w.node(ParsedNode::Ty(t));
             write!(all, "const {}: {t},", p.name.sym).unwrap();
         } else {
             write!(all, "{}: ", p.name.sym).unwrap();
             for b in p.bounds {
-                let path = w.node(Node::Path(b.path));
-                write!(all, "{}{path} + ", if b.maybe { "?" } else { "" }).unwrap();
+                let path = w.node(ParsedNode::Path(b.path));
+                write!(all, "{}{path} + ", if b.has_question_mark { "?" } else { "" }).unwrap();
             }
             write!(all, "{bound},").unwrap();
         }
@@ -930,23 +910,22 @@ fn head(w: &mut Written, name: Sym, g: &Generics, of: &str, bound: &str) {
     if !g.wheres.is_empty() {
         w.text.push_str(" where ");
         for c in g.wheres {
-            let ty = w.node(Node::Ty(c.ty));
+            let ty = w.node(ParsedNode::Ty(c.ty));
             write!(w.text, "{ty}: ").unwrap();
             for b in c.bounds {
-                let path = w.node(Node::Path(b.path));
-                write!(w.text, "{}{path} + ", if b.maybe { "?" } else { "" }).unwrap();
+                let path = w.node(ParsedNode::Path(b.path));
+                write!(w.text, "{}{path} + ", if b.has_question_mark { "?" } else { "" }).unwrap();
             }
             w.text.push(',');
         }
     }
 }
 
-/// A pattern for all fields of something, each under its name with something before it.
-fn pattern(path: &str, f: &Fields, before: &str) -> String {
+fn pattern_of_all_fields(path: &str, f: &Fields, prefix: &str) -> String {
     match f {
         Fields::Unit => path.into(),
-        Fields::Tuple(all) => format!("{path}({})", all.iter().map(|f| format!("{before}{},", f.name.sym)).collect::<String>()),
-        Fields::Named(all) => format!("{path}{{{}}}", all.iter().map(|f| format!("{}: {before}{},", f.name.sym, plain(f.name.sym))).collect::<String>()),
+        Fields::Tuple(all) => format!("{path}({})", all.iter().map(|f| format!("{prefix}{},", f.name.sym)).collect::<String>()),
+        Fields::Named(all) => format!("{path}{{{}}}", all.iter().map(|f| format!("{}: {prefix}{},", f.name.sym, plain(f.name.sym))).collect::<String>()),
     }
 }
 fn plain(s: Sym) -> &'static str {
@@ -962,34 +941,34 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
         ItemKind::Enum(e) => (e.generics, e.variants.iter().map(|v| (format!("{}::{}", name.sym, v.name.sym), *v)).collect(), false),
         _ => (Generics::default(), vec![], true),
     };
-    let mut w = Written { text: String::new(), nodes: vec![] };
+    let mut w = SourceWithNodes { text: String::new(), nodes: vec![] };
     let copy = attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym == kw::Copy));
     let fieldless = !is_struct && variants.iter().all(|(_, v)| v.fields.all().is_empty());
-    let o = |w: &mut Written, s: String| w.text.push_str(&s);
+    let o = |w: &mut SourceWithNodes, s: String| w.text.push_str(&s);
     macro_rules! out { ($($t:tt)*) => { o(&mut w, format!($($t)*)) } }
     let which = "::core::intrinsics::discriminant_value";
     match what.str() {
         "Copy" => {
-            head(&mut w, name.sym, &generics, "::core::marker::Copy", "::core::marker::Copy");
+            start_of_impl(&mut w, name.sym, &generics, "::core::marker::Copy", "::core::marker::Copy");
             out!("{{}}");
         }
         "Eq" => {
-            head(&mut w, name.sym, &generics, "::core::cmp::Eq", "::core::cmp::Eq");
+            start_of_impl(&mut w, name.sym, &generics, "::core::cmp::Eq", "::core::cmp::Eq");
             out!("{{}}");
         }
         "Clone" => {
-            head(&mut w, name.sym, &generics, "::core::clone::Clone", "::core::clone::Clone");
+            start_of_impl(&mut w, name.sym, &generics, "::core::clone::Clone", "::core::clone::Clone");
             out!("{{ #[inline] fn clone(&self) -> Self {{");
             if copy && generics.params.is_empty() {
                 out!("*self");
             } else if variants.is_empty() {
                 out!("loop {{}}");
             } else {
-                // What is the same bytes afterwards is copied all at once, and only the rest field by field.
+                // WHY: one copy of all its bytes is quicker than field by field, so only what isn't the same bytes afterwards is cloned.
                 out!("match self {{");
                 for (path, v) in &variants {
-                    let sure = |f: &Field| matches!(f.ty.kind, TyKind::Ref(false, ..) | TyKind::Ptr(..) | TyKind::Fn(..)) || matches!(f.ty.kind, TyKind::Path(p) if matches!(p.segs, [s] if s.args.is_none() && matches!(s.name.sym.str(), "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "bool" | "char")));
-                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(Node::Ty(f.ty)); format!("!::core::intrinsics::is_cloned_by_copying::<{t}>()") }).collect();
+                    let sure = |f: &Field| matches!(f.ty.kind, TyKind::Ref(false, ..) | TyKind::Ptr(..) | TyKind::Fn { .. }) || matches!(f.ty.kind, TyKind::Path(p) if matches!(p.segs, [s] if s.args.is_none() && matches!(s.name.sym.str(), "u8" | "u16" | "u32" | "u64" | "usize" | "i8" | "i16" | "i32" | "i64" | "f32" | "f64" | "bool" | "char")));
+                    let ask: Vec<String> = v.fields.all().iter().filter(|f| !sure(f)).map(|f| { let t = w.node(ParsedNode::Ty(f.ty)); format!("!::core::intrinsics::is_cloned_by_copying::<{t}>()") }).collect();
                     if ask.is_empty() {
                         continue;
                     }
@@ -998,14 +977,14 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                         Fields::Tuple(all) => format!("{path}({})", all.iter().map(|f| format!("::core::clone::Clone::clone(a_{}),", f.name.sym)).collect::<String>()),
                         Fields::Named(all) => format!("{path}{{{}}}", all.iter().map(|f| format!("{}: ::core::clone::Clone::clone(a_{}),", f.name.sym, plain(f.name.sym))).collect::<String>()),
                     };
-                    out!("{} if unsafe {{ {} }} => {made},", pattern(path, &v.fields, "a_"), ask.join("||"));
+                    out!("{} if unsafe {{ {} }} => {made},", pattern_of_all_fields(path, &v.fields, "a_"), ask.join("||"));
                 }
                 out!("_ => unsafe {{ ::core::intrinsics::read(self) }} }}");
             }
             out!("}} }}");
         }
         "Default" => {
-            head(&mut w, name.sym, &generics, "::core::default::Default", "::core::default::Default");
+            start_of_impl(&mut w, name.sym, &generics, "::core::default::Default", "::core::default::Default");
             let v = if is_struct { variants.first() } else { variants.iter().find(|(_, v)| has(v.attrs, kw::default)) };
             let Some((path, v)) = v else {
                 error(name.span, "one of these has to say `#[default]`");
@@ -1020,7 +999,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             out!("{{ fn default() -> Self {{ {made} }} }}");
         }
         "PartialEq" => {
-            head(&mut w, name.sym, &generics, "::core::cmp::PartialEq", "::core::cmp::PartialEq");
+            start_of_impl(&mut w, name.sym, &generics, "::core::cmp::PartialEq", "::core::cmp::PartialEq");
             out!("{{ #[inline] fn eq(&self, other: &Self) -> bool {{");
             if fieldless {
                 out!("{which}(self) == {which}(other)");
@@ -1033,12 +1012,12 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     let all = v.fields.all();
                     let mut each: Vec<String> = all.iter().map(|f| format!("*a_{0} == *b_{0}", plain(f.name.sym))).collect();
                     if (2..=6).contains(&all.len()) {
-                        // Numbers all at once: to find out one by one takes longer, when nobody can guess which one differs.
-                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(Node::Ty(f.ty)); format!("unsafe {{ ::core::intrinsics::is_the_same_if_its_number_is::<{t}>() }}") }).collect();
+                        // WHY: to find out one by one takes longer, when nobody can guess which one differs.
+                        let easy: Vec<String> = all.iter().map(|f| { let t = w.node(ParsedNode::Ty(f.ty)); format!("unsafe {{ ::core::intrinsics::is_the_same_if_its_number_is::<{t}>() }}") }).collect();
                         let now: Vec<String> = each.iter().zip(&easy).map(|(e, k)| format!("(!{k} || {e})")).collect();
                         each = std::iter::once(format!("({})", now.join(" & "))).chain(each.iter().zip(&easy).map(|(e, k)| format!("({k} || {e})"))).collect();
                     }
-                    out!("({}, {}) => {},", pattern(path, &v.fields, "a_"), pattern(path, &v.fields, "b_"), if each.is_empty() { "true".into() } else { each.join(" && ") });
+                    out!("({}, {}) => {},", pattern_of_all_fields(path, &v.fields, "a_"), pattern_of_all_fields(path, &v.fields, "b_"), if each.is_empty() { "true".into() } else { each.join(" && ") });
                 }
                 if !is_struct && variants.len() > 1 {
                     out!("_ => {which}(self) == {which}(other),");
@@ -1050,7 +1029,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
         "PartialOrd" | "Ord" => {
             let part = what.str() == "PartialOrd";
             let of = if part { "::core::cmp::PartialOrd" } else { "::core::cmp::Ord" };
-            head(&mut w, name.sym, &generics, of, of);
+            start_of_impl(&mut w, name.sym, &generics, of, of);
             let cmp = if part { "partial_cmp" } else { "cmp" };
             let ord = "::core::cmp::Ordering";
             let (ret, equal) = if part { (format!("::core::option::Option<{ord}>"), format!("::core::option::Option::Some({ord}::Equal)")) } else { (ord.into(), format!("{ord}::Equal")) };
@@ -1064,7 +1043,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     if v.fields.all().is_empty() && !is_struct {
                         continue;
                     }
-                    out!("({}, {}) => {{", pattern(path, &v.fields, "a_"), pattern(path, &v.fields, "b_"));
+                    out!("({}, {}) => {{", pattern_of_all_fields(path, &v.fields, "a_"), pattern_of_all_fields(path, &v.fields, "b_"));
                     for f in v.fields.all() {
                         out!("match {of}::{cmp}(a_{0}, b_{0}) {{ {equal} => {{}} o => return o }}", plain(f.name.sym));
                     }
@@ -1078,14 +1057,14 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             out!("}} }}");
         }
         "Hash" => {
-            head(&mut w, name.sym, &generics, "::core::hash::Hash", "::core::hash::Hash");
+            start_of_impl(&mut w, name.sym, &generics, "::core::hash::Hash", "::core::hash::Hash");
             out!("{{ fn hash<HH: ::core::hash::Hasher>(&self, h: &mut HH) {{");
             if !is_struct {
                 out!("::core::hash::Hash::hash(&{which}(self), h);");
             }
             out!("match self {{");
             for (path, v) in &variants {
-                out!("{} => {{", pattern(path, &v.fields, "a_"));
+                out!("{} => {{", pattern_of_all_fields(path, &v.fields, "a_"));
                 for f in v.fields.all() {
                     out!("::core::hash::Hash::hash(a_{}, h);", plain(f.name.sym));
                 }
@@ -1094,7 +1073,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             out!("}} }} }}");
         }
         "Debug" => {
-            head(&mut w, name.sym, &generics, "::core::fmt::Debug", "::core::fmt::Debug");
+            start_of_impl(&mut w, name.sym, &generics, "::core::fmt::Debug", "::core::fmt::Debug");
             out!("{{ fn fmt(&self, f: &mut ::core::fmt::Formatter) -> ::core::fmt::Result {{");
             if variants.is_empty() {
                 out!("loop {{}}");
@@ -1107,7 +1086,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                         Fields::Tuple(all) => format!("f.debug_tuple({called:?}){}.finish()", all.iter().map(|f| format!(".field(a_{})", f.name.sym)).collect::<String>()),
                         Fields::Named(all) => format!("f.debug_struct({called:?}){}.finish()", all.iter().map(|f| format!(".field({:?}, a_{})", plain(f.name.sym), plain(f.name.sym))).collect::<String>()),
                     };
-                    out!("{} => {made},", pattern(path, &v.fields, "a_"));
+                    out!("{} => {made},", pattern_of_all_fields(path, &v.fields, "a_"));
                 }
                 out!("}}");
             }

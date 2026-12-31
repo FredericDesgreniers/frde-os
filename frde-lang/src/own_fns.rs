@@ -295,7 +295,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let all = crate::whole::tests();
             let mut blob = Blob { bytes: vec![0; all.len() * 32], links: vec![], align: 8 };
             for (i, (f, fails)) in all.iter().enumerate() {
-                let (at, name) = (i * 32, crate::defs::path_in_crate(func(*f).module, func(*f).name.sym));
+                let (at, name) = (i * 32, crate::defs::name_that_rustc_gives_a_test(func(*f).module, func(*f).name.sym));
                 blob.links.push((at as u32, text(name.as_bytes()), 0));
                 blob.bytes[at + 8..at + 16].copy_from_slice(&(name.len() as u64).to_le_bytes());
                 blob.links.push((at as u32 + 16, code(Inst::Fn(*f, &[])), 0));

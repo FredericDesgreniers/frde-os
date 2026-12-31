@@ -46,7 +46,7 @@ fn names(order: &[Gid]) -> Map<Gid, String> {
         let around = fns.partition_point(|f| f.0 <= at);
         let n = inside.entry(around).or_default();
         *n += 1;
-        (c, format!("{{{n} in {}}}", around.checked_sub(1).map_or(String::new(), |i| path_in_crate(func(fns[i].1).module, func(fns[i].1).name.sym))))
+        (c, format!("{{{n} in {}}}", around.checked_sub(1).map_or(String::new(), |i| name_that_rustc_gives_a_test(func(fns[i].1).module, func(fns[i].1).name.sym))))
     }).collect();
     // One that has to panic from now on passes when it didn't before.
     let panics: Set<u32> = whole::tests().into_iter().filter(|t| t.1).map(|t| t.0).collect();
@@ -60,7 +60,7 @@ fn names(order: &[Gid]) -> Map<Gid, String> {
             name = name + &closures[&p[..end].parse().unwrap()] + &p[end..];
         }
         if let Global::Code(Inst::Fn(f, _)) = get(*g) {
-            name = path_in_crate(func(f).module, sym(&name)) + if panics.contains(&f) { " has to panic" } else { "" };
+            name = name_that_rustc_gives_a_test(func(f).module, sym(&name)) + if panics.contains(&f) { " has to panic" } else { "" };
         }
         let n = used.entry(name.clone()).or_default();
         *n += 1;

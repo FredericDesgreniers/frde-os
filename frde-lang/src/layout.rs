@@ -1,57 +1,48 @@
-//! Where everything in a value is, and how small values travel in registers.
 pub use crate::ir::T;
 use crate::{defs::*, infer::closure, mono::*, ty::*, util::*};
 
+type SecondIsAt = u64;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Shape_ {
     Nothing,
     One(T),
-    /// With the place of the second one.
-    Two(T, T, u64),
+    Two(T, T, SecondIsAt),
     Memory,
 }
-/// Bits that no value has, so that something else can be told by them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Gap {
     pub at: u64,
     pub t: T,
-    /// The first and the last that a value can have. They can go around the end.
-    pub lo: u64,
-    pub hi: u64,
+    // WHY: `last_used` is smaller if they go around the end.
+    pub first_used: u64,
+    pub last_used: u64,
 }
 impl Gap {
     fn mask(t: T) -> u64 {
         if t.size() == 8 { !0 } else { (1 << (t.size() * 8)) - 1 }
     }
     fn room(&self) -> u64 {
-        let used = self.hi.wrapping_sub(self.lo) & Gap::mask(self.t);
+        let used = self.last_used.wrapping_sub(self.first_used) & Gap::mask(self.t);
         Gap::mask(self.t) - used
     }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Tag {
-    /// There is only this one.
-    Only(u32),
-    /// A number for each variant, at this place.
+    OnlyVariant(u32),
     Number { at: u64, t: T },
-    /// Numbers from `first` on, less `from`, are the variants. Anything else is `main`.
-    Gap { at: u64, t: T, main: u32, from: u32, to: u32, first: u64 },
+    Gap { at: u64, t: T, any_other: u32, first_variant: u32, last_variant: u32, number_of_first: u64 },
 }
 #[derive(Clone, Debug)]
 pub struct Layout {
     pub size: u64,
     pub align: u64,
     pub shape: Shape_,
-    /// Where the fields of each variant are.
-    pub at: Vec<Vec<u64>>,
+    pub fields_at: Vec<Vec<u64>>,
     pub tag: Tag,
     pub gap: Option<Gap>,
-    /// No value of it can exist.
-    pub never: bool,
-    /// Which of the first bytes can mean something. The others are only between fields.
-    pub used: u128,
-    /// The few numbers that it's made of, if it's in memory but goes to a function as those.
-    pub few: Vec<(u64, T)>,
+    pub impossible: bool,
+    pub bytes_with_meaning: u128,
+    pub passed_as: Vec<(u64, T)>,
 }
 pub type La = &'static Layout;
 
@@ -64,33 +55,33 @@ pub fn layout(t: Ty) -> La {
         return l;
     }
     let mut l = make(t);
-    l.used = used(t, &l);
-    l.few = few(t, &l).unwrap_or_default();
+    l.bytes_with_meaning = bytes_with_meaning(t, &l);
+    l.passed_as = passed_as(t, &l).unwrap_or_default();
     ALL.put(t, keep(l))
 }
 const MOST_PARTS: usize = 3;
-fn few(t: Ty, l: &Layout) -> Option<Vec<(u64, T)>> {
+fn passed_as(t: Ty, l: &Layout) -> Option<Vec<(u64, T)>> {
     let fine = match *t {
         Kind::Adt(a, _) => adt(a).shape != Shape::Union,
         Kind::Tuple(_) | Kind::Closure(..) => true,
         _ => false,
     };
-    if l.shape != Shape_::Memory || l.size > 8 * MOST_PARTS as u64 || l.never || !fine {
+    if l.shape != Shape_::Memory || l.size > 8 * MOST_PARTS as u64 || l.impossible || !fine {
         return None;
     }
     let mut all: Vec<(u64, T)> = vec![];
     if let Tag::Number { at, t } | Tag::Gap { at, t, .. } = l.tag {
         all.push((at, t));
     }
-    for v in 0..l.at.len() {
-        for (f, o) in fields_of(t, v as u32).into_iter().zip(&l.at[v]) {
+    for v in 0..l.fields_at.len() {
+        for (f, o) in field_types_of(t, v as u32).into_iter().zip(&l.fields_at[v]) {
             let f = layout(f);
             let parts = match f.shape {
                 Shape_::Nothing => vec![],
                 Shape_::One(t) => vec![(0, t)],
                 Shape_::Two(t, u, p) => vec![(0, t), (p, u)],
-                Shape_::Memory if f.few.is_empty() => return None,
-                Shape_::Memory => f.few.clone(),
+                Shape_::Memory if f.passed_as.is_empty() => return None,
+                Shape_::Memory => f.passed_as.clone(),
             };
             for (p, t) in parts {
                 let (at, end) = (o + p, o + p + t.size());
@@ -108,7 +99,7 @@ fn few(t: Ty, l: &Layout) -> Option<Vec<(u64, T)>> {
 fn bytes(n: u64) -> u128 {
     if n >= 128 { !0 } else { (1 << n) - 1 }
 }
-fn used(t: Ty, l: &Layout) -> u128 {
+fn bytes_with_meaning(t: Ty, l: &Layout) -> u128 {
     let whole = bytes(l.size);
     if l.size > 128 || l.shape == Shape_::Nothing {
         return whole;
@@ -118,7 +109,7 @@ fn used(t: Ty, l: &Layout) -> u128 {
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {}
         Kind::Array(e, n) => {
             let (Kind::Const(n), e) = (*n, layout(e)) else { return whole };
-            return (0..n as u64).fold(0, |u, i| u | e.used << (i * e.size));
+            return (0..n as u64).fold(0, |u, i| u | e.bytes_with_meaning << (i * e.size));
         }
         _ => return whole,
     }
@@ -126,63 +117,60 @@ fn used(t: Ty, l: &Layout) -> u128 {
     if let Tag::Number { at, t } | Tag::Gap { at, t, .. } = l.tag {
         u |= bytes(t.size()) << at;
     }
-    for v in 0..l.at.len() {
-        for (f, o) in fields_of(t, v as u32).into_iter().zip(&l.at[v]) {
+    for v in 0..l.fields_at.len() {
+        for (f, o) in field_types_of(t, v as u32).into_iter().zip(&l.fields_at[v]) {
             let f = layout(f);
             if f.size > 0 {
-                u |= f.used << o;
+                u |= f.bytes_with_meaning << o;
             }
         }
     }
     u & whole
 }
-/// Whether how large it is can only be seen from a pointer to it, and what comes along for that.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Tail {
-    None,
-    /// How many of this type there are.
-    Count(Ty),
+pub enum PointerCarries {
+    Nothing,
+    CountOf(Ty),
     Table,
 }
-pub fn tail(t: Ty) -> Tail {
+pub fn pointer_carries(t: Ty) -> PointerCarries {
     match *t {
-        Kind::Str => Tail::Count(Ty::int(Int::U8)),
-        Kind::Slice(e) => Tail::Count(e),
-        Kind::Dyn(_) => Tail::Table,
+        Kind::Str => PointerCarries::CountOf(Ty::int(Int::U8)),
+        Kind::Slice(e) => PointerCarries::CountOf(e),
+        Kind::Dyn(_) => PointerCarries::Table,
         Kind::Adt(a, args) if adt(a).shape == Shape::Struct => match field_types(a)[0].last() {
-            Some(f) => tail(put(*f, args)),
-            None => Tail::None,
+            Some(f) => pointer_carries(put(*f, args)),
+            None => PointerCarries::Nothing,
         },
-        Kind::Tuple(l) => l.last().map_or(Tail::None, |t| tail(*t)),
-        _ => Tail::None,
+        Kind::Tuple(l) => l.last().map_or(PointerCarries::Nothing, |t| pointer_carries(*t)),
+        _ => PointerCarries::Nothing,
     }
 }
 fn one(t: T, gap: Option<(u64, u64)>) -> Layout {
     let size = t.size();
-    Layout { size, align: size, shape: Shape_::One(t), at: vec![], tag: Tag::Only(0), gap: gap.map(|(lo, hi)| Gap { at: 0, t, lo, hi }), never: false, used: 0, few: vec![] }
+    Layout { size, align: size, shape: Shape_::One(t), fields_at: vec![], tag: Tag::OnlyVariant(0), gap: gap.map(|(first_used, last_used)| Gap { at: 0, t, first_used, last_used }), impossible: false, bytes_with_meaning: 0, passed_as: vec![] }
 }
 fn pointer(to: Ty, never_null: bool) -> Layout {
-    let gap = never_null.then_some(Gap { at: 0, t: T::I64, lo: 1, hi: !0 });
-    match tail(to) {
-        Tail::None => Layout { gap, ..one(T::I64, None) },
-        _ => Layout { size: 16, align: 8, shape: Shape_::Two(T::I64, T::I64, 8), at: vec![vec![0, 8]], tag: Tag::Only(0), gap, never: false, used: 0, few: vec![] },
+    let gap = never_null.then_some(Gap { at: 0, t: T::I64, first_used: 1, last_used: !0 });
+    match pointer_carries(to) {
+        PointerCarries::Nothing => Layout { gap, ..one(T::I64, None) },
+        _ => Layout { size: 16, align: 8, shape: Shape_::Two(T::I64, T::I64, 8), fields_at: vec![vec![0, 8]], tag: Tag::OnlyVariant(0), gap, impossible: false, bytes_with_meaning: 0, passed_as: vec![] },
     }
 }
 pub fn holds(c: u32, args: Tys) -> Vec<Ty> {
     closure(c).holds.get().unwrap().iter().map(|t| put(*t, args)).collect()
 }
-/// The types of the fields of a variant, or of anything else that has fields.
-pub fn fields_of(t: Ty, v: u32) -> Vec<Ty> {
+pub fn field_types_of(t: Ty, variant: u32) -> Vec<Ty> {
     match *t {
         Kind::Tuple(l) => l.to_vec(),
         Kind::Closure(c, args) => holds(c, args),
-        Kind::Adt(a, args) => field_types(a)[v as usize].iter().map(|f| put(*f, args)).collect(),
+        Kind::Adt(a, args) => field_types(a)[variant as usize].iter().map(|f| put(*f, args)).collect(),
         _ => vec![],
     }
 }
 fn make(t: Ty) -> Layout {
     match *t {
-        Kind::Int(i) if i.size() == 16 => Layout { size: 16, align: 16, shape: Shape_::Two(T::I64, T::I64, 8), at: vec![], tag: Tag::Only(0), gap: None, never: false, used: 0, few: vec![] },
+        Kind::Int(i) if i.size() == 16 => Layout { size: 16, align: 16, shape: Shape_::Two(T::I64, T::I64, 8), fields_at: vec![], tag: Tag::OnlyVariant(0), gap: None, impossible: false, bytes_with_meaning: 0, passed_as: vec![] },
         Kind::Int(i) => one(T::int(i.size() as u64), None),
         Kind::Float(32) => one(T::F32, None),
         Kind::Float(_) => one(T::F64, None),
@@ -191,9 +179,9 @@ fn make(t: Ty) -> Layout {
         Kind::Ref(_, u) => pointer(u, true),
         Kind::Ptr(_, u) => pointer(u, false),
         Kind::Fn(..) => one(T::I64, Some((1, !0))),
-        Kind::Never => Layout { never: true, ..together(&[], Way::Free, 0) },
-        Kind::Str | Kind::Dyn(_) => Layout { shape: Shape_::Memory, ..together(&[], Way::Free, 0) },
-        Kind::Slice(e) => Layout { align: layout(e).align, shape: Shape_::Memory, ..together(&[], Way::Free, 0) },
+        Kind::Never => Layout { impossible: true, ..together(&[], Order::LeastRoom, 0) },
+        Kind::Str | Kind::Dyn(_) => Layout { shape: Shape_::Memory, ..together(&[], Order::LeastRoom, 0) },
+        Kind::Slice(e) => Layout { align: layout(e).align, shape: Shape_::Memory, ..together(&[], Order::LeastRoom, 0) },
         Kind::Array(e, n) => {
             let l = layout(e);
             let Kind::Const(n) = *n else { panic!("the length of `{t}` got lost") };
@@ -205,12 +193,12 @@ fn make(t: Ty) -> Layout {
                 (1, s) => s,
                 _ => Shape_::Memory,
             };
-            Layout { size, align: l.align, shape, at: vec![], tag: Tag::Only(0), gap: if n > 0 { l.gap } else { None }, never: false, used: 0, few: vec![] }
+            Layout { size, align: l.align, shape, fields_at: vec![], tag: Tag::OnlyVariant(0), gap: if n > 0 { l.gap } else { None }, impossible: false, bytes_with_meaning: 0, passed_as: vec![] }
         }
-        Kind::Tuple(l) => together(&l.iter().map(|t| layout(*t)).collect::<Vec<_>>(), Way::Free, 0),
-        Kind::Closure(c, args) => together(&holds(c, args).iter().map(|t| layout(*t)).collect::<Vec<_>>(), Way::Free, 0),
+        Kind::Tuple(l) => together(&l.iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),
+        Kind::Closure(c, args) => together(&holds(c, args).iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),
         Kind::Adt(a, _) => of_adt(t, a),
-        Kind::FnDef(..) => together(&[], Way::Free, 0),
+        Kind::FnDef(..) => together(&[], Order::LeastRoom, 0),
         _ => {
             if !failed() {
                 error(Span(0), format!("the size of `{t}` isn't known"));
@@ -220,40 +208,36 @@ fn make(t: Ty) -> Layout {
     }
 }
 #[derive(Clone, Copy, PartialEq)]
-enum Way {
-    /// In the order that takes the least room.
-    Free,
-    /// As they are written, because someone else relies on it.
-    Written,
-    /// The last one stays there, because it has no size that is known.
-    Tail,
+enum Order {
+    LeastRoom,
+    AsWritten,
+    LastStaysLast,
     Packed,
 }
-/// Places fields next to each other, after so many bytes for something else.
-fn together(all: &[La], way: Way, skip: u64) -> Layout {
+fn together(all: &[La], way: Order, bytes_before: u64) -> Layout {
     let mut order: Vec<usize> = (0..all.len()).collect();
     let sorted = match way {
-        Way::Free => all.len(),
-        Way::Tail => all.len() - 1,
+        Order::LeastRoom => all.len(),
+        Order::LastStaysLast => all.len() - 1,
         _ => 0,
     };
-    // After a tag small ones fill the hole behind it. Otherwise large ones come first.
-    if skip > 0 {
+    // WHY: After a tag, small ones fill the hole behind it. Otherwise large ones come first.
+    if bytes_before > 0 {
         order[..sorted].sort_by_key(|i| all[*i].align);
     } else {
         order[..sorted].sort_by_key(|i| (std::cmp::Reverse(all[*i].align), all[*i].gap.is_none()));
     }
     let mut at = vec![0; all.len()];
-    let (mut size, mut align) = (skip, 1);
-    let mut never = false;
+    let (mut size, mut align) = (bytes_before, 1);
+    let mut impossible = false;
     for i in order {
         let l = all[i];
-        let a = if way == Way::Packed { 1 } else { l.align };
+        let a = if way == Order::Packed { 1 } else { l.align };
         size = up(size, a);
         at[i] = size;
         size += l.size;
         align = align.max(a);
-        never |= l.never;
+        impossible |= l.impossible;
     }
     size = up(size, align);
     let mut gap: Option<Gap> = None;
@@ -264,17 +248,16 @@ fn together(all: &[La], way: Way, skip: u64) -> Layout {
             }
         }
     }
-    let mut out = Layout { size, align, shape: Shape_::Memory, at: vec![at], tag: Tag::Only(0), gap, never, used: 0, few: vec![] };
+    let mut out = Layout { size, align, shape: Shape_::Memory, fields_at: vec![at], tag: Tag::OnlyVariant(0), gap, impossible, bytes_with_meaning: 0, passed_as: vec![] };
     out.shape = shape_of(&out, all);
     out
 }
-/// Whether these fields are together one or two registers.
 fn shape_of(l: &Layout, all: &[La]) -> Shape_ {
     if l.size == 0 {
         return Shape_::Nothing;
     }
     let mut parts: Vec<(u64, T)> = vec![];
-    for (f, o) in all.iter().zip(&l.at[0]) {
+    for (f, o) in all.iter().zip(&l.fields_at[0]) {
         match f.shape {
             Shape_::Nothing if f.size == 0 => {}
             Shape_::One(t) => parts.push((*o, t)),
@@ -292,9 +275,9 @@ fn shape(parts: &[(u64, T)], size: u64) -> Shape_ {
         _ => Shape_::Memory,
     }
 }
-/// Whether a pointer to one of these can become a pointer to one without a size that is known. Then
-/// the last field has to be last in both.
-fn loses_size(a: u32) -> bool {
+// WHY: A pointer to one of these can become a pointer to one without a size that is known, and the last field has to be
+// last in both.
+fn can_lose_its_size(a: u32) -> bool {
     let free = &adt(a).generics.unsized_;
     let mut found = false;
     if free.iter().any(|f| *f) {
@@ -307,34 +290,33 @@ fn loses_size(a: u32) -> bool {
 fn of_adt(t: Ty, a: u32) -> Layout {
     let it = adt(a);
     let r = it.repr;
-    let all: Vec<Vec<La>> = (0..it.variants.len() as u32).map(|v| fields_of(t, v).iter().map(|f| layout(*f)).collect()).collect();
+    let all: Vec<Vec<La>> = (0..it.variants.len() as u32).map(|v| field_types_of(t, v).iter().map(|f| layout(*f)).collect()).collect();
     if it.shape == Shape::Union {
         let size = all[0].iter().map(|l| l.size).max().unwrap_or(0);
         let align = all[0].iter().map(|l| l.align).max().unwrap_or(1).max(r.align);
         let size = up(size, align);
-        // With one thing that is as large as all of it, it travels like that.
         let shape = match all[0].iter().find(|l| l.size == size).map(|l| l.shape) {
             _ if size == 0 => Shape_::Nothing,
             Some(s @ Shape_::One(_)) => s,
             _ => Shape_::Memory,
         };
-        return Layout { size, align, shape, at: vec![vec![0; all[0].len()]], tag: Tag::Only(0), gap: None, never: false, used: 0, few: vec![] };
+        return Layout { size, align, shape, fields_at: vec![vec![0; all[0].len()]], tag: Tag::OnlyVariant(0), gap: None, impossible: false, bytes_with_meaning: 0, passed_as: vec![] };
     }
     if it.shape == Shape::Struct {
-        let way = if r.packed { Way::Packed } else if r.c || r.transparent { Way::Written } else if tail(t) != Tail::None || loses_size(a) { Way::Tail } else { Way::Free };
+        let way = if r.packed { Order::Packed } else if r.c || r.transparent { Order::AsWritten } else if pointer_carries(t) != PointerCarries::Nothing || can_lose_its_size(a) { Order::LastStaysLast } else { Order::LeastRoom };
         let mut l = together(&all[0], way, 0);
         if r.align > l.align {
             l.align = r.align;
             l.size = up(l.size, r.align);
             l.shape = if l.size == 0 { Shape_::Nothing } else { Shape_::Memory };
         }
-        if way == Way::Packed && l.shape != Shape_::Nothing {
+        if way == Order::Packed && l.shape != Shape_::Nothing {
             l.shape = match l.shape {
                 s @ Shape_::One(_) => s,
                 _ => Shape_::Memory,
             };
         }
-        if tail(t) != Tail::None {
+        if pointer_carries(t) != PointerCarries::Nothing {
             l.shape = Shape_::Memory;
         }
         match it.lang.map_or("", |l| l.str()) {
@@ -344,47 +326,45 @@ fn of_adt(t: Ty, a: u32) -> Layout {
                     _ => unreachable!(),
                 };
                 if !(it.lang.unwrap().str() == "non_zero" && matches!(l.shape, Shape_::Two(..))) {
-                    l.gap = Some(Gap { at: 0, t, lo: 1, hi: Gap::mask(t) });
+                    l.gap = Some(Gap { at: 0, t, first_used: 1, last_used: Gap::mask(t) });
                 }
             }
-            // What is changed while others look can't tell them anything.
+            // WHY: What is changed while others look can't tell them anything.
             "unsafe_cell" => l.gap = None,
             _ => {}
         }
         return l;
     }
-    let real: Vec<bool> = all.iter().map(|v| !v.iter().any(|l| l.never)).collect();
+    let possible: Vec<bool> = all.iter().map(|v| !v.iter().any(|l| l.impossible)).collect();
     let n = all.len();
     if n == 0 {
-        return Layout { never: true, ..together(&[], Way::Free, 0) };
+        return Layout { impossible: true, ..together(&[], Order::LeastRoom, 0) };
     }
     if n == 1 && r.int.is_none() && !r.c {
-        let l = together(&all[0], Way::Free, 0);
+        let l = together(&all[0], Order::LeastRoom, 0);
         return l;
     }
-    // Only what can exist needs to be told apart.
-    let exist: Vec<usize> = (0..n).filter(|v| real[*v]).collect();
-    if exist.len() <= 1 && r.int.is_none() && !r.c {
-        let main = exist.first().copied().unwrap_or(0);
-        let mut l = together(&all[main], Way::Free, 0);
-        let at = std::mem::take(&mut l.at[0]);
-        l.at = all.iter().map(|v| vec![0; v.len()]).collect();
-        l.at[main] = at;
-        l.tag = Tag::Only(main as u32);
-        l.never = exist.is_empty();
+    let possible_ones: Vec<usize> = (0..n).filter(|v| possible[*v]).collect();
+    if possible_ones.len() <= 1 && r.int.is_none() && !r.c {
+        let main = possible_ones.first().copied().unwrap_or(0);
+        let mut l = together(&all[main], Order::LeastRoom, 0);
+        let at = std::mem::take(&mut l.fields_at[0]);
+        l.fields_at = all.iter().map(|v| vec![0; v.len()]).collect();
+        l.fields_at[main] = at;
+        l.tag = Tag::OnlyVariant(main as u32);
+        l.impossible = possible_ones.is_empty();
         return l;
     }
-    let numbered = with_number(a, &all, r);
+    let numbered = with_number_before_each(a, &all, r);
     if r.int.is_none() && !r.c {
-        if let Some(l) = with_gap(&all, &numbered) {
+        if let Some(l) = others_told_by_gap_of_largest(&all, &numbered) {
             return l;
         }
     }
     numbered
 }
-/// Every variant after a number that says which one it is.
-fn with_number(a: u32, all: &[Vec<La>], r: Repr) -> Layout {
-    let nums = numbers(a);
+fn with_number_before_each(a: u32, all: &[Vec<La>], r: Repr) -> Layout {
+    let nums = number_of_each_variant(a);
     let (lo, hi) = (*nums.iter().min().unwrap(), *nums.iter().max().unwrap());
     let t = match r.int {
         Some(i) => T::int(i.size() as u64),
@@ -395,61 +375,59 @@ fn with_number(a: u32, all: &[Vec<La>], r: Repr) -> Layout {
         }).unwrap(),
     };
     let first = t.size();
-    // In C, everything after the number starts at the same place.
+    // WHY: In C, everything after the number starts at the same place.
     let skip = if r.c || r.int.is_some() { up(first, all.iter().flatten().map(|l| l.align).max().unwrap_or(1)) } else { first };
-    let way = if r.c || r.int.is_some() { Way::Written } else { Way::Free };
+    let way = if r.c || r.int.is_some() { Order::AsWritten } else { Order::LeastRoom };
     let parts: Vec<Layout> = all.iter().map(|v| together(v, way, if v.iter().all(|l| l.size == 0) { first } else { skip })).collect();
     let align = parts.iter().map(|l| l.align).max().unwrap_or(1).max(first).max(r.align);
     let size = up(parts.iter().map(|l| l.size).max().unwrap_or(0).max(first), align);
-    // If at most one more register is in any of them, always at the same place, it travels as two.
-    let mut second: Option<(u64, T)> = None;
-    let mut small = true;
+    let mut only_other_register: Option<(u64, T)> = None;
+    let mut fits_in_two = true;
     for (l, v) in parts.iter().zip(all) {
         let mut found = 0;
-        for (f, o) in v.iter().zip(&l.at[0]) {
+        for (f, o) in v.iter().zip(&l.fields_at[0]) {
             let t = match f.shape {
                 Shape_::Nothing if f.size == 0 => continue,
                 Shape_::One(t) => t,
                 _ => {
-                    small = false;
+                    fits_in_two = false;
                     continue;
                 }
             };
             found += 1;
-            match second {
-                None => second = Some((*o, t)),
-                // A number and a pointer can share it, and so can a fraction if it goes as a number.
+            match only_other_register {
+                None => only_other_register = Some((*o, t)),
+                // WHY: A number and a pointer can share it, and so can a fraction if it goes as a number.
                 Some((p, u)) if p == *o && u.size() == t.size() => {
                     if u != t {
-                        second = Some((p, T::int(t.size())));
+                        only_other_register = Some((p, T::int(t.size())));
                     }
                 }
-                _ => small = false,
+                _ => fits_in_two = false,
             }
         }
-        small &= found <= 1;
+        fits_in_two &= found <= 1;
     }
-    let shape = match second {
+    let shape = match only_other_register {
         None if size == first => Shape_::One(t),
-        Some((o, u)) if small => Shape_::Two(t, u, o),
+        Some((o, u)) if fits_in_two => Shape_::Two(t, u, o),
         _ => Shape_::Memory,
     };
     let mask = Gap::mask(t);
-    let gap = Gap { at: 0, t, lo: lo as u64 & mask, hi: hi as u64 & mask };
+    let gap = Gap { at: 0, t, first_used: lo as u64 & mask, last_used: hi as u64 & mask };
     Layout {
         size, align, shape,
-        at: parts.into_iter().map(|mut l| l.at.remove(0)).collect(),
+        fields_at: parts.into_iter().map(|mut l| l.fields_at.remove(0)).collect(),
         tag: Tag::Number { at: 0, t },
-        gap: (gap.room() > 0).then_some(gap), never: false, used: 0, few: vec![],
+        gap: (gap.room() > 0).then_some(gap), impossible: false, bytes_with_meaning: 0, passed_as: vec![],
     }
 }
-/// The largest variant as it is, and the others told by bits that it never has.
-fn with_gap(all: &[Vec<La>], numbered: &Layout) -> Option<Layout> {
-    let parts: Vec<Layout> = all.iter().map(|v| together(v, Way::Free, 0)).collect();
+fn others_told_by_gap_of_largest(all: &[Vec<La>], numbered: &Layout) -> Option<Layout> {
+    let parts: Vec<Layout> = all.iter().map(|v| together(v, Order::LeastRoom, 0)).collect();
     let main = (0..parts.len()).max_by_key(|i| (parts[*i].size, std::cmp::Reverse(*i)))?;
     let g = parts[main].gap?;
-    let real = |i: usize| !all[i].iter().any(|l| l.never);
-    let others: Vec<usize> = (0..all.len()).filter(|i| *i != main && real(*i)).collect();
+    let possible = |i: usize| !all[i].iter().any(|l| l.impossible);
+    let others: Vec<usize> = (0..all.len()).filter(|i| *i != main && possible(*i)).collect();
     let (from, to) = (*others.first()?, *others.last()?);
     let need = (to - from + 1) as u64;
     if g.room() < need {
@@ -460,22 +438,21 @@ fn with_gap(all: &[Vec<La>], numbered: &Layout) -> Option<Layout> {
     let mut align = parts[main].align;
     for (i, p) in parts.iter().enumerate() {
         if i == main {
-            at.push(p.at[0].clone());
+            at.push(p.fields_at[0].clone());
             continue;
         }
-        if p.size == 0 || !real(i) {
+        if p.size == 0 || !possible(i) {
             at.push(vec![0; all[i].len()]);
             continue;
         }
-        // The others have to leave those bits alone.
-        let before = together(&all[i], Way::Free, 0);
+        let before_gap = together(&all[i], Order::LeastRoom, 0);
         let end = g.at + g.t.size();
-        let after = together(&all[i], Way::Free, end);
+        let after_gap = together(&all[i], Order::LeastRoom, end);
         align = align.max(p.align);
-        if last(&before, &all[i]) <= g.at {
-            at.push(before.at[0].clone());
-        } else if last(&after, &all[i]) <= size {
-            at.push(after.at[0].clone());
+        if end_of_last_field(&before_gap, &all[i]) <= g.at {
+            at.push(before_gap.fields_at[0].clone());
+        } else if end_of_last_field(&after_gap, &all[i]) <= size {
+            at.push(after_gap.fields_at[0].clone());
         } else {
             return None;
         }
@@ -484,10 +461,10 @@ fn with_gap(all: &[Vec<La>], numbered: &Layout) -> Option<Layout> {
     if size > numbered.size {
         return None;
     }
-    let first = g.hi.wrapping_add(1) & Gap::mask(g.t);
-    let left = Gap { hi: g.hi.wrapping_add(need) & Gap::mask(g.t), ..g };
-    // It travels like the main one if the others are no more than the bits.
-    let shape = if parts.iter().enumerate().all(|(i, p)| i == main || p.size == 0 || !real(i)) { parts[main].shape } else {
+    let first = g.last_used.wrapping_add(1) & Gap::mask(g.t);
+    let left = Gap { last_used: g.last_used.wrapping_add(need) & Gap::mask(g.t), ..g };
+    let others_are_only_the_gap = parts.iter().enumerate().all(|(i, p)| i == main || p.size == 0 || !possible(i));
+    let shape = if others_are_only_the_gap { parts[main].shape } else {
         let mut both: Vec<(u64, T)> = vec![(g.at, g.t)];
         let mut fits = true;
         for (i, v) in all.iter().enumerate() {
@@ -519,12 +496,11 @@ fn with_gap(all: &[Vec<La>], numbered: &Layout) -> Option<Layout> {
         if fits && apart && both.len() <= 2 { self::shape(&both, size) } else { Shape_::Memory }
     };
     Some(Layout {
-        size, align, shape, at,
-        tag: Tag::Gap { at: g.at, t: g.t, main: main as u32, from: from as u32, to: to as u32, first },
-        gap: (left.room() > 0).then_some(left), never: false, used: 0, few: vec![],
+        size, align, shape, fields_at: at,
+        tag: Tag::Gap { at: g.at, t: g.t, any_other: main as u32, first_variant: from as u32, last_variant: to as u32, number_of_first: first },
+        gap: (left.room() > 0).then_some(left), impossible: false, bytes_with_meaning: 0, passed_as: vec![],
     })
 }
-/// Where the last field ends, without what fills up the end.
-fn last(l: &Layout, v: &[La]) -> u64 {
-    l.at[0].iter().zip(v).map(|(o, f)| o + f.size).max().unwrap_or(0)
+fn end_of_last_field(l: &Layout, v: &[La]) -> u64 {
+    l.fields_at[0].iter().zip(v).map(|(o, f)| o + f.size).max().unwrap_or(0)
 }

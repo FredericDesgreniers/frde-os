@@ -241,7 +241,7 @@ pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
             // Only what can be called without knowing the type.
             let ast = &func(*f).ast;
             let own = sig(*f).generics.names.len() > trait_(t).generics.names.len();
-            if ast.has_self && !own && sig(*f).generics.unsized_[0] {
+            if ast.first_param_is_self && !own && sig(*f).generics.unsized_[0] {
                 out.push((*f, args));
             }
         }

@@ -31,7 +31,7 @@ fn func_of(f: u32) -> Func {
     let mut c = contract(&sig(f).generics, &s.bounds, exist);
     // What is said of an `impl Trait` is kept with that.
     c.bounds.outlives.retain(|o| !matches!(*o.0, Kind::Opaque(..)));
-    let impl_traits = s.opaque.iter().zip(&s.held).enumerate().map(|(n, (preds, held))| {
+    let impl_traits = s.returned_impl_traits.iter().zip(&s.held).enumerate().map(|(n, (preds, held))| {
         // What it can hold is what it's generic over, seen from outside.
         let own = |t: Ty| t.fold(&mut |t| match *t {
             Kind::Param(i, name) if i >= FIRST_LIFE_PARAM && i != u32::MAX => held.iter().position(|h| *h == t).map(|k| mk(Kind::Param(FIRST_LIFE_PARAM + k as u32, name))),
@@ -204,7 +204,7 @@ pub fn check(it: &Declared) {
             let mut env = impl_preds(i).clone();
             let Some((t, args)) = impl_trait(i) else { return };
             let Some((_, g)) = trait_(t).fns.iter().find(|x| x.0 == func(f).name.sym) else { return };
-            let types: Vec<Ty> = args.iter().chain(&sig(f).generics.identity()[outer_count(f)..]).copied().collect();
+            let types: Vec<Ty> = args.iter().chain(&sig(f).generics.identity()[how_many_params_are_of_what_it_is_in(f)..]).copied().collect();
             env.extend(sig(*g).preds[trait_preds(t).len()..].iter().map(|p| p.subst(&types)));
             (env, Thing::FnOfImpl(i, f))
         }

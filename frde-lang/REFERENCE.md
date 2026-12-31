@@ -48,8 +48,8 @@ What is different:
   result, and `invariant` what is so before every round of a loop. In a promise, `old(x)` is what `x` was
   before. They are always looked at, unless they are proven.
 - **`prove fn`** has to be shown to never fail, together with everything it calls.
-- Any function can run while compiling, not only a `const fn`. A constant that is called `_` or is a `()` always does, also if nobody
-  uses it, so `const _: () = assert!(..);` stops a wrong build.
+- Any function can run while compiling, not only a `const fn`. A constant outside of an `impl` or a trait that is called `_` or
+  is a `()` always does, also if nobody uses it, so `const _: () = assert!(..);` stops a wrong build.
 - A trait can be implemented for any type, anywhere. Two that overlap are refused, as the compiler sees the whole program.
 - There are no lifetimes to write where only one answer is possible, also in `impl Trait for Type<'_>`.
 - A few right programs are refused, because the compiler looks less far than Rust: a closure in a table of a `let`, whose two

@@ -49,10 +49,10 @@ type Placed = (Whole, u32, u32, u32);
 /// Everything outside of bodies, and how all is numbered.
 fn outside(p: &Pieces, sums: &[u128]) -> u128 {
     let mut out = Out::default();
-    for (i, (f, from)) in p.files.iter().enumerate() {
+    for (i, (f, from)) in p.files_with_first_piece.iter().enumerate() {
         out.n(f.path.len() as u64);
         out.0.extend(f.path.as_bytes());
-        out.n((p.files.get(i + 1).map_or(p.all.len(), |f| f.1) - from) as u64);
+        out.n((p.files_with_first_piece.get(i + 1).map_or(p.all.len(), |f| f.1) - from) as u64);
     }
     for (p, sum) in p.all.iter().zip(sums) {
         out.byte(p.body.is_some() as u8);
@@ -60,8 +60,8 @@ fn outside(p: &Pieces, sums: &[u128]) -> u128 {
             out.0.extend(sum.to_le_bytes());
         }
     }
-    for s in declared() {
-        let (piece, by) = p.place(s).unwrap_or((0, 0));
+    for s in places_of_all_early_by_number() {
+        let (piece, by) = p.piece_and_offset(s).unwrap_or((0, 0));
         out.n(piece as u64);
         out.n(by as u64)
     }
@@ -93,7 +93,7 @@ fn only_named() -> bool {
     let to = counts();
     impls() == early_impls()
         && to[3] == traits
-        && (fns..to[0]).all(|f| plain(func(f).ast.attrs) && !func(f).foreign && sig(f).opaque.is_empty())
+        && (fns..to[0]).all(|f| plain(func(f).ast.attrs) && !func(f).foreign && sig(f).returned_impl_traits.is_empty())
         && (consts..to[1]).all(|c| plain(konst(c).attrs) && !konst(c).foreign)
         && (adts..to[2]).all(|a| plain(adt(a).attrs))
 }
@@ -181,7 +181,7 @@ impl Old {
         }
         let from = &mut In(list);
         let own = sources();
-        let sums = own.sums();
+        let sums = own.sum_of_each();
         if long(from)? != outside(own, &sums) {
             return None;
         }
@@ -214,7 +214,7 @@ impl Old {
             }
         }
         // Those files come after all others, in the order of their names.
-        let pieces = Pieces::with(own, &more);
+        let pieces = Pieces::with_each_once(own, &more);
         let placed = many(from, |from| Some((read_whole(from)?, u(from)?, u(from)?, u(from)?)))?;
         for (w, p, line, column) in &placed {
             let (_, l, c) = Span(pieces.all.get(*p as usize)?.at).place();
@@ -231,8 +231,6 @@ impl Old {
         Some(Old { bytes, rest: HEAD + list.len() - from.0.len(), changed, always, placed, ran, pieces })
     }
 }
-
-// ---- Reading ----
 
 /// All that was kept, with the numbers that things have now. What belongs to something that changed is `None`.
 struct Loaded {
@@ -468,8 +466,6 @@ impl Loaded {
     }
 }
 
-// ---- Writing ----
-
 struct Saver {
     pieces: Pieces,
     lates: Vec<noted::Late>,
@@ -493,7 +489,7 @@ impl ir::LastingNames for Saver {
     }
     fn place_near(&self, s: Span) -> (u64, u32) {
         // One that isn't in any file can't be found again either.
-        self.pieces.place(s).map_or((u64::MAX, 0), |(p, by)| (p as u64, by))
+        self.pieces.piece_and_offset(s).map_or((u64::MAX, 0), |(p, by)| (p as u64, by))
     }
 }
 impl Saver {
@@ -501,7 +497,7 @@ impl Saver {
     fn new(old: Option<&Old>) -> Option<Saver> {
         let lates = noted::lates();
         let own = sources();
-        let pieces = Pieces::with(own, &included());
+        let pieces = Pieces::with_each_once(own, &included());
         let mut placed: Vec<Placed> = vec![];
         let mut ran: Set<Whole> = Set::default();
         if let Some(o) = old {
@@ -509,7 +505,7 @@ impl Saver {
             ran.extend(&o.ran);
         }
         for (w, at) in noted::PLACED.lock().unwrap().iter() {
-            let (p, _) = pieces.place(*at)?;
+            let (p, _) = pieces.piece_and_offset(*at)?;
             let (_, line, column) = Span(pieces.all[p].at).place();
             placed.push((outermost((*w)?, &lates)?, p as u32, line, column));
         }
@@ -847,7 +843,7 @@ impl Saver {
 
         let mut out = Out::default();
         let own = sources();
-        let sums = own.sums();
+        let sums = own.sum_of_each();
         out.0.extend(outside(own, &sums).to_le_bytes());
         let read = noted::READ.lock().unwrap();
         out.n(read.len() as u64);
@@ -870,7 +866,7 @@ impl Saver {
         }
         out.n(self.ran.len() as u64);
         self.ran.iter().for_each(|w| whole(&mut out, *w));
-        let hides: Vec<u32> = (0..early()[0]).filter(|f| !sig(*f).opaque.is_empty()).collect();
+        let hides: Vec<u32> = (0..early()[0]).filter(|f| !sig(*f).returned_impl_traits.is_empty()).collect();
         out.n(hides.len() as u64);
         hides.into_iter().for_each(|f| whole(&mut out, Whole::Fn(f)));
         let always = in_order(self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?);
@@ -891,7 +887,7 @@ impl Saver {
             let (w, nth) = it.of?;
             self.whole(&mut out, w)?;
             out.n(nth as u64);
-            let (p, by) = self.pieces.place(it.at)?;
+            let (p, by) = self.pieces.piece_and_offset(it.at)?;
             out.n(p as u64);
             out.n(by as u64)
         }

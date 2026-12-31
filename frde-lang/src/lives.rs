@@ -211,12 +211,12 @@ pub fn trait_bounds(t: u32) -> &'static Bounds {
     ALL.get(&t).unwrap_or_else(|| {
         let it = trait_(t);
         let l = Lives::new(&it.generics.lives, Unnamed::No);
-        let mut out = vec![Pred::Trait(t, it.generics.full_identity())];
+        let mut out = vec![Pred::Trait(t, it.generics.identity_with_lives())];
         {
             let mut s = Scope::of(it.module, &it.generics, Owner::Trait(t));
             s.lives = Some(&l);
             s.preds(&it.ast.generics, &mut out);
-            for n in it.ast.lasts {
+            for n in it.ast.outlived {
                 let life = s.ty(&ast::Ty { kind: TyKind::Ref(false, Some(*n), keep(ast::Ty { kind: TyKind::Tuple(&[]), span: it.name.span })), span: it.name.span });
                 if let Kind::In(life, _) = *life {
                     l.outlives.borrow_mut().push((s.me.unwrap(), life));
@@ -246,7 +246,7 @@ pub fn type_bounds(t: u32, name: Sym) -> &'static Bounds {
             let lives = l.names.borrow().iter().enumerate().map(|(i, n)| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, *n))).collect::<Vec<_>>();
             let me = mk(Kind::Proj(t, name, list(&[it.generics.identity(), &lives[..]].concat())));
             a.ast.bounds.iter().for_each(|b| s.bound(b, me, &mut out));
-            a.ast.lasts.iter().for_each(|n| l.outlives.borrow_mut().push((me, l.life(Some(*n), it.name.span))));
+            a.ast.outlived.iter().for_each(|n| l.outlives.borrow_mut().push((me, l.life(Some(*n), it.name.span))));
         }
         ALL.put((t, name), keep(bounds(it.generics.names.len(), l, out)))
     })
@@ -261,8 +261,8 @@ pub fn type_asks(t: u32, name: Sym) -> &'static [(Ty, Ty)] {
         s.lives = Some(&l);
         let all = it.types.iter().find(|a| a.name == name).map_or(&[][..], |a| a.ast.generics.outlives).iter().map(|(what, life)| {
             let what = match what {
-                crate::ast::Lived::Life(n) => l.life(Some(*n), it.name.span),
-                crate::ast::Lived::Ty(t) => s.ty(t),
+                crate::ast::Outliver::Life(n) => l.life(Some(*n), it.name.span),
+                crate::ast::Outliver::Ty(t) => s.ty(t),
             };
             (what, l.life(Some(*life), it.name.span))
         }).collect();
@@ -278,14 +278,14 @@ pub fn impl_in(i: u32) -> &'static ImplIn {
     static ALL: Memo<u32, &'static ImplIn> = Memo::new();
     ALL.get(&i).unwrap_or_else(|| {
         let it = impl_(i);
-        let l = Lives::new(&it.generics.lives, Unnamed::New);
+        let l = Lives::new(&it.generics.lives, Unnamed::OneMoreParam);
         let mut out = vec![];
         let (ty, of) = {
             let mut s = Scope::new(it.module, &it.generics);
             s.lives = Some(&l);
             let me = match it.ast.ty.kind {
                 // What a trait's values can do, they can for as long as they last.
-                TyKind::Dyn(b, None) if !module(it.module).rust => lasting(s.dynamic(b, it.ast.ty.span), || l.add()),
+                TyKind::Dyn(b, None) if !module(it.module).rust => dyn_lasts_as_its_trait_says_or(s.dynamic(b, it.ast.ty.span), || l.add()),
                 _ => s.ty(it.ast.ty),
             };
             s.me = Some(me);
@@ -358,7 +358,7 @@ pub struct SigIn {
     pub bounds: Bounds,
     pub params: Tys,
     pub ret: Ty,
-    pub opaque: Vec<Vec<Pred>>,
+    pub returned_impl_traits: Vec<Vec<Pred>>,
     /// Which of the lifetimes each `impl Trait` that it returns can hold.
     pub held: Vec<Vec<Ty>>,
 }
@@ -374,21 +374,21 @@ fn make_sig(f: u32) -> SigIn {
     let plain = crate::defs::sig(f);
     let own = !module(it.module).rust;
     let around = owner_lives(it.owner);
-    let l = Lives::new(&[around, it.ast.generics.lives].concat(), Unnamed::New);
+    let l = Lives::new(&[around, it.ast.generics.lives].concat(), Unnamed::OneMoreParam);
     let made = RefCell::new((vec![], vec![], vec![]));
     // For how long it lasts what comes of each parameter.
     let mut each = vec![];
     let params: Vec<Ty> = {
-        let mut s = owner_scope(it.module, &it.generics, it.owner, &l);
-        s.impl_trait = ImplTrait::Param(&made);
+        let mut s = owner_scope(it.module, &it.generics_without_impl_traits, it.owner, &l);
+        s.impl_trait = ImplTrait::AddsAParam(&made);
         it.ast.params.iter().map(|p| {
-            l.seen.borrow_mut().clear();
+            l.written_or_left_out.borrow_mut().clear();
             let t = s.ty(p.ty);
-            each.push(std::mem::take(&mut *l.seen.borrow_mut()));
+            each.push(std::mem::take(&mut *l.written_or_left_out.borrow_mut()));
             t
         }).collect()
     };
-    let g = &it.generics;
+    let g = &it.generics_without_impl_traits;
     let s = owner_scope(it.module, g, it.owner, &l);
     let mut preds = vec![];
     let around = match it.owner {
@@ -405,21 +405,21 @@ fn make_sig(f: u32) -> SigIn {
 
     // What the result borrows from, where that isn't written.
     let mut from = vec![];
-    if it.ast.has_self {
+    if it.ast.first_param_is_self {
         from.extend(&each[0]);
     }
     if from.is_empty() {
         each.iter().flatten().for_each(|t| if !from.contains(t) { from.push(*t) });
     }
-    if from.is_empty() && own && it.ast.has_self {
+    if from.is_empty() && own && it.ast.first_param_is_self {
         params[0].walk(&mut |t| if t.is_life() && !from.contains(&t) { from.push(t) });
     }
-    l.seen.borrow_mut().clear();
+    l.written_or_left_out.borrow_mut().clear();
     l.unnamed.set(match from[..] {
         [one] => Unnamed::Is(one),
         _ if !own => Unnamed::No,
         // Nobody knows for how long, which only `unsafe` can get away with.
-        [] if it.ast.is_unsafe => Unnamed::New,
+        [] if it.ast.is_unsafe => Unnamed::OneMoreParam,
         [] => Unnamed::Is(fixed()),
         _ => {
             let all = l.add();
@@ -429,7 +429,7 @@ fn make_sig(f: u32) -> SigIn {
     });
     let opaque = RefCell::new(vec![]);
     if own {
-        l.seen.borrow_mut().extend(from);
+        l.written_or_left_out.borrow_mut().extend(from);
     }
     let mut ret = {
         let mut s = owner_scope(it.module, g, it.owner, &l);
@@ -450,7 +450,7 @@ fn make_sig(f: u32) -> SigIn {
     let mut held = vec![vec![]; opaque.len()];
     let n = plain.generics.names.len();
     ret.walk(&mut |t| if let Kind::Opaque(g, k, args) = *t { if g == f { held[k as usize] = args[n..].to_vec() } });
-    SigIn { bounds: bounds(n, l, preds), params: list(&params), ret, opaque, held }
+    SigIn { bounds: bounds(n, l, preds), params: list(&params), ret, returned_impl_traits: opaque, held }
 }
 /// The result of a method of a trait, for the impl that this function is in.
 fn as_said(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty> {

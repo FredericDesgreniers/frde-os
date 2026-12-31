@@ -1,5 +1,3 @@
-//! Code with its types: what `check` makes of a body, and `build` turns into steps. All of it is gone after that, with the
-//! `Nodes` that it's in.
 use crate::{ast::BinOp, infer::Infer, mir::WrittenArgs, ty::*, util::*};
 
 pub type E<'t> = &'t Ex<'t>;
@@ -11,18 +9,14 @@ pub struct Ex<'t> {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum EK<'t> {
-    /// Also characters and truth.
-    Int(i128),
+    IntCharOrBool(i128),
     Float(f64),
     Str(Sym),
-    /// Without a zero at its end.
     Bytes(Sym),
     Local(u32),
     Static(u32),
     Const(u32, Tys, Option<&'static WrittenArgs>),
-    /// What a parameter that is a constant stands for.
-    Param(Ty),
-    /// A function by its name, which is all in its type but the lifetimes that someone wrote.
+    ConstParam(Ty),
     Fn(Option<&'static WrittenArgs>),
     Neg(E<'t>),
     Not(E<'t>),
@@ -34,15 +28,12 @@ pub enum EK<'t> {
     Ref(bool, E<'t>),
     RawRef(bool, E<'t>),
     Deref(E<'t>),
-    /// Through `Deref` or `DerefMut`.
-    DerefBy(bool, E<'t>),
+    DerefByTrait(bool, E<'t>),
     Index(E<'t>, E<'t>),
-    /// Through `Index` or `IndexMut`.
-    IndexBy(bool, E<'t>, E<'t>),
+    IndexByTrait(bool, E<'t>, E<'t>),
     Field(E<'t>, u32),
     Call(E<'t>, &'t [E<'t>]),
-    /// Something that has one of the `Fn` traits.
-    CallBy(E<'t>, &'t [E<'t>]),
+    CallByTrait(E<'t>, &'t [E<'t>]),
     Tuple(&'t [E<'t>]),
     Array(&'t [E<'t>]),
     Repeat(E<'t>, Ty),
@@ -52,21 +43,16 @@ pub enum EK<'t> {
     Let(Pt<'t>, E<'t>),
     Match(E<'t>, &'t [Arm<'t>]),
     Loop(u32, E<'t>),
-    /// A block that `break` can leave.
-    Label(u32, E<'t>),
+    LabeledBlock(u32, E<'t>),
     Break(u32, Option<E<'t>>),
     Continue(u32),
     Return(Option<E<'t>>),
     Closure(u32),
     Cast(E<'t>),
-    /// The same value, of a type that someone wrote with a lifetime in it.
-    Said(E<'t>, Ty),
-    /// Something that never ends, where a value of any type may be.
-    Never(E<'t>),
-    /// A pointer to something of which the size is no longer known.
+    OfWrittenType(E<'t>, Ty),
+    NeverEnds(E<'t>),
     Unsize(E<'t>),
-    /// A function by its address.
-    FnPtr(E<'t>),
+    AddressOfFn(E<'t>),
     Contract(Contract, E<'t>),
     Error,
 }
@@ -96,14 +82,11 @@ pub struct Pat<'t> {
 #[derive(Clone, Copy, Debug)]
 pub enum PK<'t> {
     Wild,
-    /// By value, or by reference that can or can't change it.
-    Bind(u32, Option<bool>, Option<Pt<'t>>),
+    Bind { local: u32, by_ref: Option<bool>, sub: Option<Pt<'t>> },
     Is(E<'t>),
-    /// From, to, and whether that is included.
-    Range(Option<i128>, Option<i128>, bool),
-    FloatRange(Option<f64>, Option<f64>, bool),
+    Range { from: Option<i128>, to: Option<i128>, with_end: bool },
+    FloatRange { from: Option<f64>, to: Option<f64>, with_end: bool },
     Deref(Pt<'t>),
-    /// The variant and its fields. Also for tuples.
     Fields(u32, &'t [(u32, Pt<'t>)]),
     Slice(&'t [Pat<'t>], Option<Option<Pt<'t>>>, &'t [Pat<'t>]),
     Or(&'t [Pat<'t>]),
@@ -111,27 +94,23 @@ pub enum PK<'t> {
 
 pub struct Local {
     pub name: Sym,
-    pub ctx: u32,
+    pub expansion: u32,
     pub ty: Ty,
     pub mutable: bool,
     pub span: Span,
-    /// The closure it belongs to, from 1.
-    pub owner: u32,
+    pub in_closure_or_0: u32,
 }
 pub struct ClosureBody<'t> {
     pub id: u32,
     pub params: Vec<Pt<'t>>,
     pub ret: Ty,
-    /// The types that someone wrote for its result and its parameters, if they name a lifetime.
-    pub said: Vec<Option<Ty>>,
+    pub written_types_with_lives: Vec<Option<Ty>>,
     pub body: E<'t>,
     pub moves: bool,
-    /// The closure around it, from 1.
-    pub around: u32,
+    pub closure_around_or_0: u32,
     pub span: Span,
 }
 pub struct Checked<'t> {
-    /// Where all of it is.
     pub nodes: &'t Nodes,
     pub locals: Vec<Local>,
     pub params: Vec<Pt<'t>>,

@@ -142,7 +142,7 @@ impl Infer {
                 let small = |p: &Pred| matches!(p, Pred::Trait(u, a) if a[0] == t && !trait_(*u).generics.unsized_[0]);
                 !self.free.get(i as usize).is_some_and(|f| *f) || self.env.iter().any(small)
             }
-            Kind::Proj(t, n, _) => !trait_(t).types.iter().any(|x| x.name == n && x.ast.bounds.iter().any(|b| b.maybe)),
+            Kind::Proj(t, n, _) => !trait_(t).types.iter().any(|x| x.name == n && x.ast.bounds.iter().any(|b| b.has_question_mark)),
             Kind::Adt(a, args) if adt(a).shape == Shape::Struct && adt(a).lang.is_none_or(|l| l.str() != "phantom") => match adt(a).variants[0].fields.last().map(|_| field_types(a)[0].last().unwrap()) {
                 None => true,
                 Some(t) => match **t {
@@ -388,7 +388,7 @@ impl Infer {
     fn said_of(&self, t: Ty) -> Vec<Pred> {
         match *t {
             Kind::Proj(tr, n, args) => type_bounds(tr, n).iter().map(|p| p.subst(args)).collect(),
-            Kind::Opaque(f, n, args) => sig(f).opaque[n as usize].iter().map(|p| p.subst(args)).collect(),
+            Kind::Opaque(f, n, args) => sig(f).returned_impl_traits[n as usize].iter().map(|p| p.subst(args)).collect(),
             Kind::Dyn(b) => {
                 let mut out = vec![];
                 for b in b {

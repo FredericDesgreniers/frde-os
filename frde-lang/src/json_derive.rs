@@ -1,8 +1,6 @@
-//! `#[derive(FromJson, ToJson)]`. The code that a type gets comes from the `json-derive` layer, and
-//! this only gives it the tokens.
 use crate::{ast::{self, attr, Item}, lex::T, parse::R, util::{error, kw, Span}};
 use code::{from_json, parse, to_json};
-use stream::{Delimiter, TokenStream, TokenTree};
+use stand_in_for_proc_macro::{Delimiter, TokenStream, TokenTree};
 
 #[path = "../../crates/json-derive/src/code.rs"]
 mod code;
@@ -12,7 +10,7 @@ pub fn derive_json(from: bool, span: Span, attrs: ast::Attrs) -> R<Vec<Item>> {
     let toks = attr(attrs, kw::Item).map_or(&[][..], |a| a.toks);
     let make = if from { from_json } else { to_json };
     match parse(TokenStream::of(toks)).and_then(|t| make(&t)) {
-        Ok(code) => crate::mac::Written { text: format!("const _: () = {{ {code} }};"), nodes: vec![] }.items(span, true),
+        Ok(code) => crate::mac::SourceWithNodes { text: format!("const _: () = {{ {code} }};"), nodes: vec![] }.items(span, true),
         Err(why) => {
             error(span, why);
             Err(crate::parse::Fail)
@@ -20,8 +18,7 @@ pub fn derive_json(from: bool, span: Span, attrs: ast::Attrs) -> R<Vec<Item>> {
     }
 }
 
-/// What `proc_macro` is in Rust, as far as this file needs it.
-mod stream {
+mod stand_in_for_proc_macro {
     use super::T;
     use crate::lex::{Token, P};
     use std::fmt;
