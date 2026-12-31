@@ -1,5 +1,5 @@
 use crate::{
-    state::{cut, dollars, EffectState, State, Turn, PREVIEWED},
+    state::{cut, dollars, EffectState, State, Turn, FILES_WHOSE_START_IS_SHOWN},
     types::*,
 };
 use crate::{library::Extension, system::HOME, tour::{Tour, IDEAS}};
@@ -40,14 +40,14 @@ fn results(t: &Turn) -> Vec<Value> {
     let (mut older_bytes, mut short_ones_left) = (bytes_in_all, MOST_SHORT_RESULTS);
     let mut out = Vec::new();
     for (i, f) in t.feedback.iter().enumerate().rev() {
-        let n = t.gone + 1 + i as u64;
+        let n = t.oldest_that_had_to_go + 1 + i as u64;
         let size = f.text.len();
         let is_the_newest = out.is_empty();
         older_bytes -= size;
         let in_full = older_bytes >= bytes_to_shorten || is_the_newest;
         if !in_full {
             if short_ones_left == 0 {
-                out.push(json!({"n": n, "result": format!("results up to this one are left out here: result.read has them from {}", t.gone + 1)}));
+                out.push(json!({"n": n, "result": format!("results up to this one are left out here: result.read has them from {}", t.oldest_that_had_to_go + 1)}));
                 break;
             }
             short_ones_left -= 1;
@@ -62,8 +62,8 @@ fn results(t: &Turn) -> Vec<Value> {
         }
         out.push(row);
     }
-    if t.gone > 0 {
-        out.push(json!({"result": format!("{} earlier results made way for later ones", t.gone)}));
+    if t.oldest_that_had_to_go > 0 {
+        out.push(json!({"result": format!("{} earlier results made way for later ones", t.oldest_that_had_to_go)}));
     }
     out.reverse();
     out
@@ -72,9 +72,9 @@ fn results(t: &Turn) -> Vec<Value> {
 pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_app: Option<Value>, actions_of_apps: Value) -> Value {
     let turn = state.turns.get(&turn_id);
     let preview = |s: &str| -> String { s.chars().take(START_OF_A_FILE).collect() };
-    let mut files = state.latest_files();
+    let mut files = state.files_with_the_latest_first_if_there_are_many();
     files.truncate(MOST_FILES_OR_TIMERS);
-    let file = |(i, (p, f)): (usize, &(&String, &crate::File))| match i < PREVIEWED {
+    let file = |(i, (p, f)): (usize, &(&String, &crate::File))| match i < FILES_WHOSE_START_IS_SHOWN {
         true => json!({"path": p, "bytes": f.content.len(), "start": preview(&f.content)}),
         false => json!({"path": p, "bytes": f.content.len()}),
     };
@@ -90,7 +90,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
         // WHY: a service only keeps what is the same from the start, so what changes least comes first, and what changes at every step last.
         "can_install": library.iter().filter_map(|a| match state.views.get(a.name) {
             None => Some(json!({"name": a.name, "about": a.about})),
-            Some(v) if v.newer => Some(json!({"name": a.name, "about": "it's installed, but this is a newer version. Installing it replaces the code there, so only when the person wants it"})),
+            Some(v) if v.newer_one_is_offered => Some(json!({"name": a.name, "about": "it's installed, but this is a newer version. Installing it replaces the code there, so only when the person wants it"})),
             Some(_) => None,
         }).collect::<Vec<_>>(),
         "actions": actions_of_apps,
@@ -107,8 +107,8 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
         "chat": state.chat.iter().rev().take(LATEST_OF_THE_CHAT).rev()
             .map(|c| {
                 let mut text = cut(&c.text, START_OF_WHAT_WAS_SAID);
-                if c.earlier > 0 {
-                    text += &format!(" ({} earlier from this app, which history has)", c.earlier);
+                if c.earlier_news_it_replaced > 0 {
+                    text += &format!(" ({} earlier from this app, which history has)", c.earlier_news_it_replaced);
                 }
                 json!({"from": c.from, "text": text, "seconds_ago": ago(c.at)})
             }).collect::<Vec<_>>(),
@@ -140,7 +140,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
                 if let EffectKind::Web(w) = &mut kind {
                     w.body = cut(&w.body, 1000);
                 }
-                json!({"id": id, "effect": if e.hidden { json!(e.what()) } else { json!(kind) }})
+                json!({"id": id, "effect": if e.may_quote_what_was_erased { json!(e.what()) } else { json!(kind) }})
             }).collect::<Vec<_>>(),
     });
     if let Some(v) = open.filter(|v| !v.is_app()) {

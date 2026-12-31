@@ -6,7 +6,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::{Fault, Press, Program};
-use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, WORKING_MS};
+use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, SAYS_THAT_IT_WORKS_AFTER_MS};
 use fos_ui::{At, Node, Tone};
 use fos_json::{json, Value};
 
@@ -47,7 +47,7 @@ impl Shown {
 
     pub fn sync(&mut self, view: &View, state: &State) {
         let what_it_read_as_it_started_changed = !files_and_their_last_events(state).eq(self.files_when_it_started.iter().map(|(path, event)| (path, *event)));
-        let might_fit_now = matches!(self.program, Err(Fault::Full(_))) && state.now >= self.tried + WORKING_MS;
+        let might_fit_now = matches!(self.program, Err(Fault::Full(_))) && state.now >= self.tried + SAYS_THAT_IT_WORKS_AFTER_MS;
         if might_fit_now || what_it_read_as_it_started_changed {
             *self = Shown::new(&self.name, view, state);
         }
@@ -61,8 +61,8 @@ impl Shown {
             (None, Ok(p)) => p.view(&view.vars, live).map_err(String::from),
         };
         let tree = tree.unwrap_or_else(|why| self.problem(&why));
-        let long = |since: u64| live.1 >= since + WORKING_MS;
-        if view.error.is_some() || !live.0.working(&self.name).is_some_and(long) {
+        let long = |since: u64| live.1 >= since + SAYS_THAT_IT_WORKS_AFTER_MS;
+        if view.error.is_some() || !live.0.working_since(&self.name).is_some_and(long) {
             return tree;
         }
         let stop = crate::pages::button("Stop", json!({"do": "app.stop", "name": self.name}));

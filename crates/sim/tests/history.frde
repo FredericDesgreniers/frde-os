@@ -986,7 +986,7 @@ fn erasing_takes_what_an_agent_read() {
                 rt.effect_done(3001 + n, s.id, reply).unwrap();
             }
         }
-        let fetched = rt.state().files.iter().find(|(_, f)| f.fetched).unwrap().0.clone();
+        let fetched = rt.state().files.iter().find(|(_, f)| f.makes_way_when_room_is_needed).unwrap().0.clone();
         assert!(rt.state().turns.values().any(|t| t.feedback.iter().any(|f| f.text.contains("hunter2 page"))));
         // Much happens meanwhile, so that whole states with all this in them move to history.
         let mut rng = Rng::new(1);

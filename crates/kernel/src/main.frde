@@ -255,8 +255,8 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         }
 
         let events = rt.state().events;
-        if (rt.state().showed, rt.beat()) != seen {
-            seen = (rt.state().showed, rt.beat());
+        if (rt.state().last_event_that_may_change_a_screen, rt.beat()) != seen {
+            seen = (rt.state().last_event_that_may_change_a_screen, rt.beat());
             dirty = true;
         }
         // Tests rely on these lines being true after a power cut.

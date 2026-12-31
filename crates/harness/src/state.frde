@@ -13,36 +13,30 @@ use fos_json::{json, FromJson, Sink, Source, ToJson, Value};
 use fos_layout::Layout;
 
 const CHAT_KEPT: usize = 100;
-/// Files whose first words are shown.
-pub(crate) const PREVIEWED: usize = 8;
+pub(crate) const FILES_WHOSE_START_IS_SHOWN: usize = 8;
 const RECENT_KEPT: usize = 200;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
 const ACTS_KEPT: usize = 30;
-/// Bytes of one thing that an act changed.
-const ACT_SIZE: usize = 600;
-/// Keys this soon after each other are one act.
-const TYPING_MS: u64 = 60_000;
+const BYTES_OF_ONE_CHANGE_BY_HAND: usize = 600;
+const KEYS_ARE_ONE_ACT_WITHIN_MS: u64 = 60_000;
 const DID_KEPT: usize = 20;
-/// Maps of one view.
-const MAPS_KEPT: usize = 16;
-/// Files and views that can be brought back, of one request and of all that are over.
-const UNDO_KEPT: usize = 500;
-const UNDO_KEPT_OVER: usize = 1000;
+const MOVED_MAPS_KEPT_OF_A_VIEW: usize = 16;
+const CHANGES_KEPT_OF_A_TURN: usize = 500;
+const CHANGES_KEPT_OF_ALL_THAT_ARE_OVER: usize = 1000;
+
+pub type EventThatMadeIt = EventNumber;
 
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct File {
     pub content: Rc<str>,
-    pub changed: u64,
-    /// The event that made it what it is. When it's brought back, that is an old one.
+    pub changed: MsSince1970,
     #[json(default)]
-    pub event: u64,
-    /// A long answer from the web, which nobody asked to keep. It goes when something else needs the room.
-    #[json(default, skip_serializing_if = "core::ops::Not::not")]
-    pub fetched: bool,
-    /// Files that such an answer may quote.
+    pub event: EventThatMadeIt,
+    #[json(rename = "fetched", default, skip_serializing_if = "core::ops::Not::not")]
+    pub makes_way_when_room_is_needed: bool,
     #[json(default, skip_serializing_if = "Vec::is_empty")]
-    pub of: Vec<String>,
+    pub of: FilesItMayQuote,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -51,16 +45,14 @@ pub struct Timer {
     pub label: String,
 }
 
-/// An app's code, with the bytes that it takes to keep. It's long, and most of what an app does leaves
-/// it as it is, so that is counted once. The text never changes in here, so it always fits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Code {
     text: Rc<str>,
-    size: usize,
+    size_counted_once: usize,
 }
 impl Code {
     pub(crate) fn size(&self) -> usize {
-        self.size
+        self.size_counted_once
     }
 }
 impl Default for Code {
@@ -70,7 +62,7 @@ impl Default for Code {
 }
 impl From<&str> for Code {
     fn from(text: &str) -> Code {
-        Code { size: written(text), text: text.into() }
+        Code { size_counted_once: size_in_json(text), text: text.into() }
     }
 }
 impl core::ops::Deref for Code {
@@ -104,72 +96,56 @@ impl FromJson for Code {
 pub struct View {
     pub tree: Node,
     pub by: Actor,
-    /// An app's code. Empty for a fixed screen.
     #[json(default)]
     pub code: Code,
-    /// The file the code is from. It may have changed since.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
-    /// Everything the app is at this moment: its variables, by name.
     #[json(default)]
     pub vars: Value,
-    /// When this code was started.
     #[json(default)]
-    pub born: u64,
-    /// Why the app stopped.
+    pub born: MsSince1970,
     #[json(default)]
     pub error: Option<String>,
-    /// The last signal the app has heard.
+    #[json(rename = "heard", default)]
+    pub last_heard: SignalNumber,
+    #[json(rename = "busy_until", default)]
+    pub has_regained_all_commands_at: MsSince1970,
+    #[json(rename = "touched", default)]
+    pub last_changed_by_an_agent_in: EventNumber,
     #[json(default)]
-    pub heard: u64,
-    /// Until when the commands it may give by itself are used up.
+    pub event: EventThatMadeIt,
     #[json(default)]
-    pub busy_until: u64,
-    /// The event in which an agent last changed it, or 0.
-    #[json(default)]
-    pub touched: u64,
-    /// As for a file. What an app does by itself doesn't count.
-    #[json(default)]
-    pub event: u64,
-    /// When it last ticked.
-    #[json(default)]
-    pub ticked: u64,
-    /// What it was called until the system had an app of that name, or nothing.
-    #[json(default, skip_serializing_if = "String::is_empty")]
-    pub was: String,
-    /// The version that the build offered last, if this came with one. Changes to its code don't change it.
-    #[json(default)]
-    pub offered: u64,
-    /// That one is newer than this, and nobody has installed it yet.
-    #[json(default)]
-    pub newer: bool,
-    /// Bytes it takes to keep. Only `kept_view` says how many of them make way for something else.
+    pub ticked: MsSince1970,
+    #[json(rename = "was", default, skip_serializing_if = "String::is_empty")]
+    pub name_until_the_system_had_it: String,
+    #[json(rename = "offered", default)]
+    pub offered_last_by_the_build: u64,
+    #[json(rename = "newer", default)]
+    pub newer_one_is_offered: bool,
     #[json(default)]
     size: usize,
-    /// Where its maps were moved to, and where each looked by itself.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub maps: BTreeMap<String, (Look, Look)>,
-    /// Only in old snapshots: what became `vars`.
-    #[json(default, skip_serializing_if = "Value::is_null")]
-    pub data: Value,
+    pub maps: BTreeMap<String, MovedToFromWhereItLooksByItself>,
+    #[json(rename = "data", default, skip_serializing_if = "Value::is_null")]
+    pub vars_in_old_snapshots: Value,
 }
 
-/// An app that ticks this slowly or slower also does so while it isn't on screen.
-pub const BACKGROUND_MS: u64 = 60_000;
+pub const SLOW_ENOUGH_TO_TICK_UNSEEN_MS: u64 = 60_000;
 
-/// Commands an app may give by itself in a row, and how long it takes to regain one.
-pub const APP_ALLOWANCE: u64 = 30;
-pub const APP_REGAIN_MS: u64 = 5000;
+pub const COMMANDS_AN_APP_GIVES_IN_A_ROW: u64 = 30;
+pub const REGAINS_A_COMMAND_IN_MS: u64 = 5000;
+
+type MovedToFromWhereItLooksByItself = (Look, Look);
 
 impl View {
     pub fn is_app(&self) -> bool {
         !self.code.is_empty()
     }
 
-    /// Where someone moved this map of it to. That holds until the view itself looks elsewhere.
     pub fn moved(&self, map: &Map) -> Option<Spot> {
-        let (to, home) = self.maps.get(map.id())?;
-        (*home == Look::from(map.says())).then(|| Spot::from(*to))
+        let (to, looked_by_itself) = self.maps.get(map.id())?;
+        let still_does = *looked_by_itself == Look::from(map.says());
+        still_does.then(|| Spot::from(*to))
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
@@ -180,154 +156,116 @@ impl View {
     }
 }
 
-// All that is kept goes into every snapshot, and a snapshot has to fit in a part of the disk.
-// So whatever can grow is counted here as it's written there. The rest has a limit of its own.
-
-/// What a snapshot holds around each file and each view, and the longest name of a view and reason why it stopped.
-/// Without it, very many tiny ones would seem to take almost nothing.
+// WHY: all that is kept goes into every snapshot, and a snapshot has to fit in a part of the disk. So whatever can grow is
+// counted as it's written there, with what is around it, or very many tiny ones would seem to take almost nothing.
 const AROUND_FILE: usize = 128;
-const AROUND_VIEW: usize = 640 + 2 * STOPPED_KEPT;
-/// The same for each map on a view that was moved: two places.
-const AROUND_MAP: usize = 200;
-/// The same for a file that is being erased, with its name.
-const ERASING: usize = 160;
-/// This much of each request and this many files to erase are always possible, also when storage is full.
-const SMALL_REQUEST: usize = 4096;
-const FEW_TO_ERASE: usize = 100;
-/// The same for a request to the agent that waits for others, with a prompt of nothing but quotes.
-const WAITING_TURN: usize = 1024 + 2 * LONGEST_IN_THE_CHAT;
-/// The same for each timer.
+const LONGEST_NAME_AND_THE_REST: usize = 640;
+const AROUND_VIEW: usize = LONGEST_NAME_AND_THE_REST + 2 * LONGEST_REASON_IT_STOPPED;
+const AROUND_TWO_PLACES_OF_A_MAP: usize = 200;
+const AROUND_A_FILE_TO_ERASE: usize = 160;
+const PART_OF_A_REQUEST_THAT_ALWAYS_FITS: usize = 4096;
+const FILES_TO_ERASE_THAT_ALWAYS_FIT: usize = 100;
+const AROUND_A_WAITING_TURN: usize = 1024 + PROMPT_OF_ONLY_QUOTES;
+const PROMPT_OF_ONLY_QUOTES: usize = 2 * LONGEST_IN_THE_CHAT;
 const AROUND_TIMER: usize = 80;
-/// How much of a timer's label apps hear when it goes off.
-const LABEL_TOLD: usize = 2000;
-/// What it says of an app that someone stopped, which didn't fail.
+const BYTES_OF_A_LABEL_THAT_APPS_HEAR: usize = 2000;
 pub const STOPPED_BY_YOU: &str = "you stopped it";
 pub const STOPPED_BY_AGENT: &str = "the agent stopped it";
-/// What an app was working on each of so many times that the system went down doesn't begin again by itself. Whatever it does, the system stays there then.
-/// Nobody has to find out why it went down: all of that work was lost each time anyway.
-const WENT_DOWN_MOST: u32 = 3;
+// WHY: whatever the app does, the system stays there then, and nobody had to find out why it went down.
+const TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK: u32 = 3;
 pub const WENT_DOWN: &str = "the system went down 3 times while this was working on something, so that didn't begin again";
-/// From when on the person sees that an app is still working on something.
-pub const WORKING_MS: u64 = 1000;
-/// How much is kept of why an app stopped.
-pub(crate) const STOPPED_KEPT: usize = 300;
-/// How much is kept of anything else that went wrong.
-pub(crate) const ERROR_KEPT: usize = 1000;
+pub const SAYS_THAT_IT_WORKS_AFTER_MS: u64 = 1000;
+pub(crate) const LONGEST_REASON_IT_STOPPED: usize = 300;
+pub(crate) const LONGEST_ERROR: usize = 1000;
 
-/// Bytes it takes to keep a file with a name and a content of so many bytes, made from these.
 pub(crate) fn file_size(name: usize, content: usize, of: &[String]) -> usize {
     list_size(of) + AROUND_FILE + name + content
 }
-/// The same for a list of files.
 fn list_size(of: &[String]) -> usize {
-    of.iter().map(|p| written(p) + 3).sum()
+    of.iter().map(|p| size_in_json(p) + 3).sum()
 }
-/// The same for a view, with so much code and so much of anything else, both as they are written down.
-pub(crate) fn view_size(code: usize, data: usize) -> usize {
-    AROUND_VIEW + code + data
+pub(crate) fn view_size(code: usize, all_else: usize) -> usize {
+    AROUND_VIEW + code + all_else
 }
-/// The same for where a map on a view was moved to.
 pub(crate) fn map_size(name: &str) -> usize {
-    AROUND_MAP + written(name)
+    AROUND_TWO_PLACES_OF_A_MAP + size_in_json(name)
 }
 pub(crate) fn timer_size(label: &str) -> usize {
-    AROUND_TIMER + written(label)
+    AROUND_TIMER + size_in_json(label)
 }
-/// The same for something that is on its way, as far as it's more than a small request.
-fn request_size(kind: &EffectKind, of: &[String]) -> usize {
-    (fos_json::to_string(kind).len() + list_size(of)).saturating_sub(SMALL_REQUEST)
+fn request_size_beyond_what_always_fits(kind: &EffectKind, of: &[String]) -> usize {
+    (fos_json::to_string(kind).len() + list_size(of)).saturating_sub(PART_OF_A_REQUEST_THAT_ALWAYS_FITS)
 }
-/// A sum for people and models, of millionths.
-pub fn dollars(millionths: u64) -> String {
+pub fn dollars(millionths: MillionthsOfADollar) -> String {
     let cents = millionths.saturating_add(9999) / 10_000;
     format!("${}.{:02}", cents / 100, cents % 100)
 }
-/// What is kept of a text that an app or a site can say anything in.
-pub(crate) fn kept(text: &str, most: usize) -> String {
+pub(crate) fn printable_start(text: &str, most: usize) -> String {
     cut(&text.chars().filter(|c| printable(*c)).take(most + 1).collect::<String>(), most)
 }
 pub(crate) fn printable(c: char) -> bool {
     !c.is_control() || c == '\n' || c == '\t'
 }
 
-/// Every test looks here whether a file or a view takes more than it counts for. Quotes and new lines take twice as much.
-fn counted(what: &impl ToJson, size: usize) {
-    debug_assert!(fos_json::to_string(what).len() <= 2 * size, "more than the {size} bytes that it counts for");
+fn check_that_it_takes_no_more_than(size: usize, what: &impl ToJson) {
+    let all_of_it_quotes_and_new_lines = 2 * size;
+    debug_assert!(fos_json::to_string(what).len() <= all_of_it_quotes_and_new_lines, "more than the {size} bytes that it counts for");
 }
 
-/// Bytes of a text as it's written down, where some characters take six.
-pub(crate) fn written(text: &str) -> usize {
+pub(crate) fn size_in_json(text: &str) -> usize {
     text.bytes().map(|b| match b { b'"' | b'\\' | b'\n' | b'\t' | b'\r' => 2, _ if b < 32 => 6, _ => 1 }).sum()
 }
 
-/// Tells variables apart without keeping them (FNV-1a).
 fn fingerprint(vars: &Value) -> u64 {
     vars.to_string().bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
 }
 
-fn made_in(files: &BTreeMap<String, File>, views: &BTreeMap<String, Rc<View>>, view: bool, name: &str) -> Option<u64> {
+fn event_that_made(files: &BTreeMap<String, File>, views: &BTreeMap<String, Rc<View>>, view: bool, name: &str) -> Option<EventThatMadeIt> {
     if view { views.get(name).map(|v| v.event) } else { files.get(name).map(|f| f.event) }
 }
 
-fn old_data(data: &Value) -> Value {
-    if data.is_null() { Value::Null } else { json!({"state": data}) }
+fn vars_from_old_state(state: &Value) -> Value {
+    if state.is_null() { Value::Null } else { json!({"state": state}) }
 }
 
-/// Something apps may react to, in the form they see it.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Signal {
-    /// Counts up, so that nobody reacts twice.
-    pub n: u64,
+    pub n: SignalNumber,
     pub event: Value,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Turn {
     pub prompt: String,
-    /// Model calls requested so far.
     pub steps: u32,
-    /// What it did and what came of it, oldest first.
     pub feedback: Vec<Feedback>,
-    /// How many of the oldest had to go.
-    #[json(default)]
-    pub gone: u64,
-    /// The agent's own plan.
+    #[json(rename = "gone", default)]
+    pub oldest_that_had_to_go: u64,
     #[json(default, skip_serializing_if = "String::is_empty")]
     pub plan: String,
-    /// Where it was asked, so that the answer opens there.
     #[json(default)]
     pub screen: u64,
-    /// The event that started it.
     #[json(default)]
-    pub first: u64,
+    pub first: EventNumber,
     #[json(default)]
     pub did: Did,
-    /// Requests that apps made for it in this step.
-    #[json(default)]
-    pub asked: u32,
-    /// Files that were erased since the model was last asked. It may still have read
-    /// them, so what it answers can quote them.
+    #[json(rename = "asked", default)]
+    pub asked_by_apps_in_this_step: u32,
+    #[json(rename = "forgot", default, skip_serializing_if = "Vec::is_empty")]
+    pub erased_since_the_model_was_asked: FilesItMayQuote,
     #[json(default, skip_serializing_if = "Vec::is_empty")]
-    pub forgot: Vec<String>,
-    /// Files that its results may quote, and those that were deleted since it began. Code
-    /// that it writes can have words of any of them, whether it says so or not.
-    #[json(default, skip_serializing_if = "Vec::is_empty")]
-    pub seen: Vec<String>,
-    /// What its steps cost so far, in millionths of a dollar, together with those of all that it
-    /// started and that started it. Or an agent could go on forever by asking itself to.
+    pub seen: FilesItMayQuote,
+    // WHY: together with all that it started and that started it, or an agent could go on forever by asking itself to.
     #[json(default)]
-    pub spent: u64,
-    /// The first of these.
-    #[json(default)]
-    pub root: u64,
-    /// The person started it, and not an app by itself, and they didn't say since that it should go on without an account.
-    #[json(default = "yes")]
-    pub wanted: bool,
+    pub spent: MillionthsOfADollar,
+    #[json(rename = "root", default)]
+    pub first_of_those_that_started_it: TurnId,
+    #[json(rename = "wanted", default = "yes")]
+    pub wanted_by_the_person: bool,
 }
 
-/// Add a name to one of these lists.
 fn remember(list: &mut Vec<String>, path: &str) {
-    if list.len() >= MAX_REMEMBERED {
+    if list.len() >= MOST_NAMES_BEFORE_IT_IS_ANY {
         *list = Vec::from([ANY.into()]);
     } else if !list.iter().any(|p| p == path || p == ANY) {
         list.push(path.into());
@@ -337,93 +275,72 @@ fn remember(list: &mut Vec<String>, path: &str) {
 impl Turn {
     fn forget(&mut self, path: &str) {
         self.feedback.iter_mut().for_each(|f| _ = f.forget(path));
-        remember(&mut self.forgot, path);
+        remember(&mut self.erased_since_the_model_was_asked, path);
     }
 
-    /// Whether a new result about these files may quote one of those.
-    pub(crate) fn stale(&self, of: &[String]) -> bool {
-        self.forgot.iter().any(|p| if p == ANY { !of.is_empty() } else { about(of, p) })
+    pub(crate) fn may_quote_what_was_erased(&self, of: &[String]) -> bool {
+        self.erased_since_the_model_was_asked.iter().any(|p| if p == ANY { !of.is_empty() } else { may_quote(of, p) })
     }
 }
 
-/// What came of one command, or of something it started.
 #[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
-#[json(first = "from_text")]
+#[json(first = "old_snapshots_have_only_the_text")]
 pub struct Feedback {
-    /// The command, in short. Empty for what arrives later.
     pub did: String,
     pub text: String,
-    /// Files that these may quote. If there are too many to name, `ANY`.
     #[json(default, skip_serializing_if = "Vec::is_empty")]
-    pub of: Vec<String>,
+    pub of: FilesItMayQuote,
 }
 pub const ANY: &str = "*";
 
-/// Names of files in each list that a turn remembers. After more, it's as if it had all.
-const MAX_REMEMBERED: usize = 100;
+const MOST_NAMES_BEFORE_IT_IS_ANY: usize = 100;
 
-/// Stands for a name that isn't a file's. It says next to nothing of it, but is the same
-/// again when a file with that name is erased.
-pub(crate) fn mark(name: &str) -> String {
+pub(crate) fn mark_that_says_nothing_of(name: &str) -> String {
     let n = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |n, b| (n ^ b as u64).wrapping_mul(0x100_0000_01b3));
     format!("#{:04x}", (n >> 32) as u16)
 }
 
-/// Whether one of these is this file.
-pub(crate) fn about(of: &[String], path: &str) -> bool {
-    of.iter().any(|p| p == path || p == ANY) || of.contains(&mark(path))
+pub(crate) fn may_quote(of: &[String], path: &str) -> bool {
+    of.iter().any(|p| p == path || p == ANY) || of.contains(&mark_that_says_nothing_of(path))
 }
 
-/// Old snapshots have only the text.
-fn from_text(v: Value) -> Value {
+fn old_snapshots_have_only_the_text(v: Value) -> Value {
     if v.is_string() { json!({"did": "", "text": v}) } else { v }
 }
 
-/// What a turn changed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Did {
-    /// For people to read.
     pub what: Vec<String>,
     pub changed: Vec<Changed>,
-    /// There were too many to know them all.
-    #[json(default)]
-    pub more: bool,
+    #[json(rename = "more", default)]
+    pub too_many_to_know_all: bool,
 }
 
-/// A file or a view that a turn changed.
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Changed {
     pub name: String,
     pub view: bool,
-    /// The last moment when it was as the turn found it, and the event that had made
-    /// it so, or `None` if it didn't exist.
-    pub before: u64,
-    pub was: Option<u64>,
-    /// The event that made it what the turn left, or `None` if it's gone. Whatever
-    /// has another one by now was changed by someone else, or brought back.
-    pub event: Option<u64>,
-    /// It was undone.
-    #[json(default)]
-    pub over: bool,
-    /// A fingerprint of the variables that the turn found, while it only used the app.
-    #[json(default)]
-    pub vars: Option<u64>,
+    #[json(rename = "before")]
+    pub last_event_as_the_turn_found_it: EventNumber,
+    pub was: Option<EventThatMadeIt>,
+    pub event: Option<EventThatMadeIt>,
+    #[json(rename = "over", default)]
+    pub was_undone: bool,
+    #[json(rename = "vars", default)]
+    pub fingerprint_while_only_used: Option<u64>,
 }
 
-/// A turn that is over, and the events in which it happened. What it asked for
-/// can still arrive after that.
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct Finished {
-    pub turn: u64,
-    pub first: u64,
-    pub last: u64,
+    pub turn: TurnId,
+    pub first: EventNumber,
+    pub last: EventNumber,
     #[json(default)]
     pub did: Did,
-    /// As in the turn, for what it still starts. An app that it asked something can go on after it.
     #[json(default)]
-    spent: u64,
-    #[json(default)]
-    root: u64,
+    spent: MillionthsOfADollar,
+    #[json(rename = "root", default)]
+    first_of_those_that_started_it: TurnId,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -431,7 +348,6 @@ pub struct Finished {
 pub enum EffectState {
     Waiting { not_before: u64 },
     Running { since: u64 },
-    /// Interrupted partway. Only the user can say what to do next.
     Unknown,
 }
 
@@ -439,42 +355,34 @@ pub enum EffectState {
 pub struct Effect {
     #[json(default = "system")]
     pub by: Actor,
-    /// The event that led to it.
     #[json(default)]
-    pub cause: u64,
+    pub cause: EventNumber,
     pub kind: EffectKind,
     pub state: EffectState,
     #[json(default)]
-    pub requested_at: u64,
-    /// How often the system went down while an app worked on this, for whatever reason.
-    #[json(default)]
-    pub went_down: u32,
+    pub requested_at: MsSince1970,
+    #[json(rename = "went_down", default)]
+    pub times_the_system_went_down_on_it: u32,
     pub attempts: u32,
-    /// The turn that waits for it, though an app asked for it.
+    #[json(rename = "turn", default)]
+    pub turn_that_waits: Option<TurnId>,
     #[json(default)]
-    pub turn: Option<u64>,
-    /// The turn that it's part of, also when that is over.
-    #[json(default)]
-    pub asker: Option<u64>,
-    /// Files that it may quote. When one is erased, nobody hears any more what it said.
+    pub asker: Option<TurnId>,
     #[json(default, skip_serializing_if = "Vec::is_empty")]
-    pub of: Vec<String>,
-    #[json(default)]
-    pub hidden: bool,
-    /// The person did something in an app that led to it, or a turn of theirs did that is over. An app that works by itself never bothers anyone.
-    #[json(default)]
-    pub wanted: bool,
-    /// Bytes it takes to keep.
+    pub of: FilesItMayQuote,
+    #[json(rename = "hidden", default)]
+    pub may_quote_what_was_erased: bool,
+    #[json(rename = "wanted", default)]
+    pub wanted_by_the_person: bool,
     #[json(skip)]
     pub(crate) size: usize,
 }
 impl Effect {
-    /// What it's for, in words, as far as that is still known.
     pub fn what(&self) -> String {
         match &self.kind {
-            EffectKind::Web(_) if self.hidden => "A request to the web".into(),
+            EffectKind::Web(_) if self.may_quote_what_was_erased => "A request to the web".into(),
             EffectKind::Web(w) => w.describe(),
-            EffectKind::Send { .. } if self.hidden => "A message".into(),
+            EffectKind::Send { .. } if self.may_quote_what_was_erased => "A message".into(),
             EffectKind::Send { to, .. } => format!("The message to {to}"),
             EffectKind::Model { .. } => "A question to the model".into(),
             EffectKind::Power { .. } => "Turning off".into(),
@@ -485,13 +393,11 @@ impl Effect {
 }
 
 impl Effect {
-    /// Takes out what may repeat a file.
-    pub(crate) fn forget(&mut self) -> bool {
+    pub(crate) fn forget_what_an_app_was_given(&mut self) -> bool {
         self.kind.forget_what_an_app_was_given()
     }
 
-    /// Since when someone waits for an app to do this, however often it had to begin again.
-    pub(crate) fn app_since(&self) -> Option<u64> {
+    pub(crate) fn waits_for_an_app_since(&self) -> Option<u64> {
         matches!(self.kind, EffectKind::App { .. }).then_some(self.requested_at)
     }
 
@@ -500,11 +406,10 @@ impl Effect {
         has_begun && matches!(self.state, EffectState::Waiting { .. })
     }
 
-    /// The turn that waits for it.
-    fn waiter(&self) -> Option<u64> {
+    fn turn_that_hears_of_it(&self) -> Option<u64> {
         match self.by {
             Actor::Agent { turn } => Some(turn),
-            _ => self.turn,
+            _ => self.turn_that_waits,
         }
     }
 }
@@ -530,60 +435,54 @@ pub enum Chat {
     Error,
 }
 
+pub type AppOrTheSystem = String;
+
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
 pub struct ChatItem {
     pub at: u64,
     pub from: Chat,
     pub text: String,
-    /// The request that this is about, if it's one.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<u64>,
-    /// The app whose news this is, or `THE_SYSTEM`. Each has only its latest here.
     #[json(default, skip_serializing_if = "Option::is_none")]
-    pub app: Option<String>,
-    /// How much news of that app this took the place of.
-    #[json(default)]
-    pub earlier: u64,
+    pub app: Option<AppOrTheSystem>,
+    #[json(rename = "earlier", default)]
+    pub earlier_news_it_replaced: u64,
 }
 
-/// Something the person did directly, not by asking the agent.
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
-pub struct Act {
+pub struct ByHand {
     pub at: u64,
-    /// The events in which they did it. Whatever has one of these as its cause belongs to it.
     #[json(default)]
-    events: Vec<u64>,
+    events: Vec<EventNumber>,
     pub what: String,
-    /// What it changed in an app, and what the app then did.
     #[json(default, skip_serializing_if = "Vec::is_empty")]
     pub changed: Vec<String>,
 }
 
-impl Act {
-    /// Add something it changed. When that's too much, the first and the latest stay.
+impl ByHand {
     fn add(&mut self, text: String) {
-        const MORE: &str = "(more, left out here)";
+        const LEFT_OUT_BETWEEN_THE_FIRST_AND_THE_LATEST: &str = "(more, left out here)";
         if text.is_empty() {
             return;
         }
-        self.changed.push(cut(&text, ACT_SIZE));
-        while self.changed.len() > 3 && self.changed.iter().map(String::len).sum::<usize>() > 2 * ACT_SIZE {
-            if self.changed[1] == MORE {
+        self.changed.push(cut(&text, BYTES_OF_ONE_CHANGE_BY_HAND));
+        while self.changed.len() > 3 && self.changed.iter().map(String::len).sum::<usize>() > 2 * BYTES_OF_ONE_CHANGE_BY_HAND {
+            if self.changed[1] == LEFT_OUT_BETWEEN_THE_FIRST_AND_THE_LATEST {
                 self.changed.remove(2);
             } else {
-                self.changed[1] = MORE.into();
+                self.changed[1] = LEFT_OUT_BETWEEN_THE_FIRST_AND_THE_LATEST.into();
             }
         }
     }
 }
 
-/// One of the places where the machine is looked at.
+pub type ViewOrHome = Option<String>;
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct Screen {
-    pub open: Option<String>,
-    /// Event count when a view was last opened, so the screen notices a reopen.
-    pub opened_at: u64,
-    /// When there is more than one thing on it. `open` is the one with the focus, and always in it.
+    pub open: ViewOrHome,
+    pub opened_at: EventNumber,
     #[json(default, skip_serializing_if = "Option::is_none")]
     layout: Option<Layout>,
 }
@@ -593,12 +492,10 @@ impl Screen {
         self.layout.clone().unwrap_or_else(|| Layout::one(self.open.clone()))
     }
 
-    /// Whether this view is on it, with the focus or not.
     pub fn shows(&self, name: &str) -> bool {
         self.open.as_deref() == Some(name) || self.layout.as_ref().is_some_and(|l| l.has(Some(name)))
     }
 
-    /// All views on it.
     pub fn views(&self) -> Vec<String> {
         self.layout().views().map(String::from).collect()
     }
@@ -611,18 +508,17 @@ impl Screen {
         self.open = open;
     }
 
-    /// Something opens or closes. For an app that does that by itself, it's in the pane of that app,
-    /// and what has the focus keeps it.
     fn put(&mut self, new: Option<String>, by: &Actor, events: u64) {
-        let its = match by {
+        let pane_it_goes_in = match by {
             Actor::View { name } | Actor::Press { view: name } if self.shows(name) => Some(name.clone()),
             _ => self.open.clone(),
         };
-        let layout = self.layout().put(its.as_deref(), new.clone());
-        if its == self.open || matches!(by, Actor::Press { .. }) {
+        let layout = self.layout().put(pane_it_goes_in.as_deref(), new.clone());
+        let gets_the_focus = pane_it_goes_in == self.open || matches!(by, Actor::Press { .. });
+        if gets_the_focus {
             self.lay_out(layout, new, events);
-            // Also if it was open already.
-            self.opened_at = events;
+            let also_if_it_was_open_already = events;
+            self.opened_at = also_if_it_was_open_already;
         } else {
             self.lay_out(layout, self.open.clone(), events);
         }
@@ -633,81 +529,63 @@ impl Screen {
 #[json(default)]
 pub struct State {
     pub boots: u32,
-    /// Time of the last event.
-    pub now: u64,
-    pub events: u64,
-    /// The last event that may change what a screen shows. That an app goes on watching for news doesn't.
-    pub showed: u64,
+    pub now: MsSince1970,
+    pub events: EventNumber,
+    #[json(rename = "showed")]
+    pub last_event_that_may_change_a_screen: EventNumber,
     next_id: u64,
     pub files: BTreeMap<String, File>,
     pub timers: BTreeMap<u64, Timer>,
-    /// Shared, so that a copy of the state costs little.
     pub views: BTreeMap<String, Rc<View>>,
     pub screens: BTreeMap<u64, Screen>,
-    /// Where the person last did something.
-    pub last_screen: u64,
-    /// The event with which they last did something. It's the cause of all that this led to.
-    pressed: u64,
-    /// Only in old snapshots: what the only screen showed.
-    #[json(skip_serializing_if = "Option::is_none")]
-    open_view: Option<String>,
+    #[json(rename = "last_screen")]
+    pub screen_last_used: u64,
+    #[json(rename = "pressed")]
+    last_done_by_hand_in: EventNumber,
+    #[json(rename = "open_view", skip_serializing_if = "Option::is_none")]
+    open_view_in_old_snapshots: Option<String>,
     pub theme: String,
-    /// What each request may cost, in millionths of a dollar.
     #[json(default = "budget")]
-    pub budget: u64,
-    /// While someone new is shown around: what comes next.
+    pub budget: MillionthsOfADollar,
     pub tour: Option<Tour>,
-    /// Our address, while there is a network.
     pub network: Option<String>,
     #[json(default)]
     pub disk: Option<Disk>,
     #[json(default)]
     pub memory_for_apps: Option<MemoryForApps>,
-    /// What is known about versions of the system, if the computer that runs this one can update it.
     pub versions: Option<Versions>,
-    /// Someone asked for the newest one, and it isn't clear yet what comes of that.
     pub updating: bool,
-    /// Who can approve requests, and what waits for that.
     #[json(default)]
     pub permits: Permits,
     pub turns: BTreeMap<u64, Turn>,
     pub effects: BTreeMap<u64, Effect>,
     pub chat: VecDeque<ChatItem>,
-    /// Summaries of the latest events, for the on-screen log.
     pub recent: VecDeque<String>,
-    /// Which event each of them was.
     #[json(default)]
-    pub recent_at: VecDeque<u64>,
-    /// How often each app has ticked since anything else happened.
-    #[json(default)]
-    ticks: BTreeMap<String, u64>,
+    pub recent_at: VecDeque<EventNumber>,
+    #[json(rename = "ticks", default)]
+    ticks_in_a_row: BTreeMap<String, u64>,
     #[json(default)]
     pub signals: VecDeque<Signal>,
-    /// The latest turns that are over.
     #[json(default)]
     pub finished: VecDeque<Finished>,
-    /// Files that are being erased from history, and since which event.
     #[json(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub erasing: BTreeMap<String, u64>,
-    /// The latest things the person did directly, for the agent to know about.
+    pub erasing: BTreeMap<String, EventNumber>,
     #[json(default)]
-    pub acts: VecDeque<Act>,
-    /// The app that the last act was a key in, while the agent did nothing since.
-    #[json(default)]
-    typing: Option<String>,
-    /// Bytes of files and views.
+    pub acts: VecDeque<ByHand>,
+    #[json(rename = "typing", default)]
+    typing_in: Option<String>,
     #[json(skip)]
-    bytes: usize,
-    /// The same for timers.
+    bytes_of_files_and_views: usize,
     #[json(skip)]
     pub(crate) timer_bytes: usize,
-    /// Of the first, what can make way.
     #[json(skip)]
-    fetched_bytes: usize,
-    /// Where its apps run.
+    bytes_that_can_make_way: usize,
     #[json(skip)]
     pub spaces: Spaces,
 }
+
+const THEME_OF_A_NEW_MACHINE: &str = "light";
 
 impl Default for State {
     fn default() -> Self {
@@ -715,17 +593,16 @@ impl Default for State {
             boots: 0,
             now: 0,
             events: 0,
-            showed: 0,
+            last_event_that_may_change_a_screen: 0,
             next_id: 1,
             files: BTreeMap::new(),
             timers: BTreeMap::new(),
             views: BTreeMap::new(),
             screens: BTreeMap::from([(0, Screen::default())]),
-            last_screen: 0,
-            pressed: 0,
-            open_view: None,
-            // Every disk says which theme it has, so this is only for new machines.
-            theme: "light".into(),
+            screen_last_used: 0,
+            last_done_by_hand_in: 0,
+            open_view_in_old_snapshots: None,
+            theme: THEME_OF_A_NEW_MACHINE.into(),
             budget: BUDGET,
             tour: None,
             network: None,
@@ -739,16 +616,16 @@ impl Default for State {
             chat: VecDeque::new(),
             recent: VecDeque::new(),
             recent_at: VecDeque::new(),
-            ticks: BTreeMap::new(),
+            ticks_in_a_row: BTreeMap::new(),
             signals: VecDeque::new(),
             finished: VecDeque::new(),
             erasing: BTreeMap::new(),
             acts: VecDeque::new(),
-            typing: None,
-            bytes: 0,
+            typing_in: None,
+            bytes_of_files_and_views: 0,
             timer_bytes: 0,
             spaces: Spaces::default(),
-            fetched_bytes: 0,
+            bytes_that_can_make_way: 0,
         }
     }
 }
@@ -757,12 +634,12 @@ impl State {
     // WHY: this names every field, so a new one doesn't compile until someone decides whether scripts hear of it.
     pub(crate) fn told(&self, at: u64) -> Value {
         let State {
-            boots, events, files, timers, views, screens, last_screen, theme, budget, tour, network, disk, memory_for_apps, versions, updating, permits, turns, effects, chat, erasing, acts,
-            now: _, showed: _, next_id: _, pressed: _, open_view: _, recent: _, recent_at: _, ticks: _, signals: _, finished: _, typing: _,
-            bytes: _, timer_bytes: _, fetched_bytes: _, spaces: _,
+            boots, events, files, timers, views, screens, screen_last_used, theme, budget, tour, network, disk, memory_for_apps, versions, updating, permits, turns, effects, chat, erasing, acts,
+            now: _, last_event_that_may_change_a_screen: _, next_id: _, last_done_by_hand_in: _, open_view_in_old_snapshots: _, recent: _, recent_at: _, ticks_in_a_row: _, signals: _, finished: _, typing_in: _,
+            bytes_of_files_and_views: _, timer_bytes: _, bytes_that_can_make_way: _, spaces: _,
         } = self;
         let view = |(name, v): (&String, &Rc<View>)| {
-            let mut one = json!({"app": v.is_app(), "error": v.error, "source": v.source, "newer_version": v.newer});
+            let mut one = json!({"app": v.is_app(), "error": v.error, "source": v.source, "newer_version": v.newer_one_is_offered});
             if v.is_app() {
                 one["variables"] = v.vars.clone();
             }
@@ -784,7 +661,7 @@ impl State {
             "files": files.iter().map(|(path, f)| (path.clone(), json!({"bytes": f.content.len(), "changed": f.changed}))).collect::<fos_json::Map>(),
             "timers": timers.iter().map(|(id, t)| json!({"id": id, "label": t.label, "due": t.due})).collect::<Vec<_>>(),
             "views": views.iter().map(view).collect::<fos_json::Map>(),
-            "open_view": self.open_on(self.place(*last_screen)).unwrap_or(crate::system::HOME),
+            "open_view": self.open_on(self.place(*screen_last_used)).unwrap_or(crate::system::HOME),
             "screens": screens.iter().map(|(n, s)| json!({"screen": n, "shows": s.views()})).collect::<Vec<_>>(),
             "requests": turns.iter().map(|(id, t)| json!({"id": id, "prompt": t.prompt, "plan": t.plan, "steps": t.steps, "spent": dollars(t.spent)})).collect::<Vec<_>>(),
             "effects": effects.iter().map(effect).collect::<Vec<_>>(),
@@ -804,37 +681,31 @@ impl State {
         self.next_id
     }
 
-    /// Bytes of all that can grow, for enforcing the storage budget.
     pub fn stored_bytes(&self) -> usize {
-        let moving = self.effects.values().map(|e| e.size).sum::<usize>() + self.effects.len().saturating_sub(EFFECTS_AT_ONCE) * SMALL_REQUEST;
-        let turns = self.turns.len().saturating_sub(TURNS_AT_ONCE) * WAITING_TURN;
-        self.bytes + self.timer_bytes + moving + turns + self.erasing.len().saturating_sub(FEW_TO_ERASE) * ERASING
+        let moving = self.effects.values().map(|e| e.size).sum::<usize>() + self.effects.len().saturating_sub(EFFECTS_AT_ONCE) * PART_OF_A_REQUEST_THAT_ALWAYS_FITS;
+        let turns = self.turns.len().saturating_sub(TURNS_AT_ONCE) * AROUND_A_WAITING_TURN;
+        self.bytes_of_files_and_views + self.timer_bytes + moving + turns + self.erasing.len().saturating_sub(FILES_TO_ERASE_THAT_ALWAYS_FIT) * AROUND_A_FILE_TO_ERASE
     }
 
-    /// What one more effect adds to that, and one more request to the agent.
-    pub(crate) fn effect_size(&self, kind: &EffectKind, of: &[String]) -> usize {
-        request_size(kind, of) + if self.effects.len() < EFFECTS_AT_ONCE { 0 } else { SMALL_REQUEST }
+    pub(crate) fn bytes_that_an_effect_adds(&self, kind: &EffectKind, of: &[String]) -> usize {
+        request_size_beyond_what_always_fits(kind, of) + if self.effects.len() < EFFECTS_AT_ONCE { 0 } else { PART_OF_A_REQUEST_THAT_ALWAYS_FITS }
     }
-    pub(crate) fn turn_size(&self) -> usize {
-        if self.turns.len() < TURNS_AT_ONCE { 0 } else { WAITING_TURN }
-    }
-
-    /// What one more file to erase adds to that.
-    pub(crate) fn erase_size(&self) -> usize {
-        if self.erasing.len() < FEW_TO_ERASE { 0 } else { ERASING }
+    pub(crate) fn bytes_that_a_turn_adds(&self) -> usize {
+        if self.turns.len() < TURNS_AT_ONCE { 0 } else { AROUND_A_WAITING_TURN }
     }
 
-    /// Those that can't make way for something else.
-    pub(crate) fn kept_bytes(&self) -> usize {
-        self.stored_bytes() - self.fetched_bytes
+    pub(crate) fn bytes_that_an_erase_adds(&self) -> usize {
+        if self.erasing.len() < FILES_TO_ERASE_THAT_ALWAYS_FIT { 0 } else { AROUND_A_FILE_TO_ERASE }
     }
 
-    /// Bytes of a file that can't make way for something else.
-    pub(crate) fn kept_file(&self, path: &str) -> usize {
-        self.files.get(path).filter(|f| !f.fetched).map_or(0, |f| file_size(path.len(), f.content.len(), &f.of))
+    pub(crate) fn bytes_that_stay(&self) -> usize {
+        self.stored_bytes() - self.bytes_that_can_make_way
     }
 
-    /// Whether there is something with this name to open: a view, or an app that comes with the system.
+    pub(crate) fn bytes_of_a_file_that_stay(&self, path: &str) -> usize {
+        self.files.get(path).filter(|f| !f.makes_way_when_room_is_needed).map_or(0, |f| file_size(path.len(), f.content.len(), &f.of))
+    }
+
     pub fn can_open(&self, name: &str) -> bool {
         self.views.contains_key(name) || SYSTEM_APPS.contains(&name)
     }
@@ -842,8 +713,8 @@ impl State {
     fn close_everywhere(&mut self, name: &str) {
         let events = self.events;
         for s in self.screens.values_mut().filter(|s| s.shows(name)) {
-            // Its pane closes, unless there is no other.
-            let left = s.layout().without(Some(name)).unwrap_or_else(|| Layout::one(None));
+            let only_home = || Layout::one(None);
+            let left = s.layout().without(Some(name)).unwrap_or_else(only_home);
             let open = s.open.clone().filter(|o| o != name || s.layout.is_none());
             let first = || left.leaves()[0].map(String::from);
             let open = if left.has(open.as_deref()) { open } else { first() };
@@ -859,21 +730,18 @@ impl State {
         self.shown_but_gone().iter().for_each(|name| self.close_everywhere(name));
     }
 
-    /// Someone may have named a view like an app of the system before that had a name: which, and what
-    /// it's called by now. One that has no name since gets one that nothing else has, then or now.
-    pub(crate) fn in_our_place(&self, now: &State) -> Vec<(String, String)> {
+    pub(crate) fn views_with_a_name_of_the_system_and_what_to_call_them(&self, now: &State) -> Vec<(String, String)> {
         let taken = self.views.keys().filter(|v| system_app(v).is_some());
-        let free = |to: &String| !self.views.contains_key(to) && !now.views.contains_key(to);
-        let since = |name: &String| now.views.iter().find(|(to, v)| v.was == *name && !self.views.contains_key(*to)).map(|(to, _)| to.clone());
-        let name_for = |name: &String| since(name).or_else(|| (2..).map(|n| format!("{name} {n}")).find(free)).unwrap_or_default();
+        let nothing_had_it_then_or_has_it_now = |to: &String| !self.views.contains_key(to) && !now.views.contains_key(to);
+        let name_it_has_since = |name: &String| now.views.iter().find(|(to, v)| v.name_until_the_system_had_it == *name && !self.views.contains_key(*to)).map(|(to, _)| to.clone());
+        let name_for = |name: &String| name_it_has_since(name).or_else(|| (2..).map(|n| format!("{name} {n}")).find(nothing_had_it_then_or_has_it_now)).unwrap_or_default();
         taken.map(|name| (name.clone(), name_for(name))).collect()
     }
 
     pub(crate) fn rename_view(&mut self, name: &str, to: &str) {
         let Some(view) = self.views.get(name).map(|v| (**v).clone()) else { return };
         self.set_view(name, None);
-        self.set_view(to, Some(View { was: name.into(), ..view }));
-        // It still waits for its answers, and what it said is still its own.
+        self.set_view(to, Some(View { name_until_the_system_had_it: name.into(), ..view }));
         for e in self.effects.values_mut() {
             if let Actor::View { name: by } | Actor::Press { view: by } = &mut e.by {
                 if *by == *name {
@@ -888,37 +756,33 @@ impl State {
         }
     }
 
-    /// Bytes of a view that make way for a new version of it. Where its maps are stays.
-    pub(crate) fn kept_view(&self, name: &str) -> usize {
+    pub(crate) fn bytes_that_a_new_version_of_a_view_replaces(&self, name: &str) -> usize {
         self.views.get(name).map_or(0, |v| v.size - v.maps_size())
     }
 
-    /// Long answers from the web that nobody asked to keep.
-    pub(crate) fn fetched(&self) -> impl Iterator<Item = (&String, &File)> {
-        self.files.iter().filter(|(_, f)| matches!(f, File { fetched: true, .. }))
+    pub(crate) fn answers_that_nobody_asked_to_keep(&self) -> impl Iterator<Item = (&String, &File)> {
+        self.files.iter().filter(|(_, f)| matches!(f, File { makes_way_when_room_is_needed: true, .. }))
     }
 
     pub(crate) fn set_file(&mut self, path: &str, file: Option<File>) {
         let size = |f: &File| file_size(path.len(), f.content.len(), &f.of);
-        let can_go = |f: &File| if f.fetched { size(f) } else { 0 };
-        file.iter().for_each(|f| counted(&(path, f), size(f)));
-        self.bytes += file.as_ref().map_or(0, size);
-        self.fetched_bytes += file.as_ref().map_or(0, can_go);
+        let can_go = |f: &File| if f.makes_way_when_room_is_needed { size(f) } else { 0 };
+        file.iter().for_each(|f| check_that_it_takes_no_more_than(size(f), &(path, f)));
+        self.bytes_of_files_and_views += file.as_ref().map_or(0, size);
+        self.bytes_that_can_make_way += file.as_ref().map_or(0, can_go);
         let old = match file {
             Some(f) => self.files.insert(path.into(), f),
             None => self.files.remove(path),
         };
-        self.bytes -= old.as_ref().map_or(0, size);
-        self.fetched_bytes -= old.as_ref().map_or(0, can_go);
+        self.bytes_of_files_and_views -= old.as_ref().map_or(0, size);
+        self.bytes_that_can_make_way -= old.as_ref().map_or(0, can_go);
     }
 
-    /// Requests that the agent began to work on. The others have seen nothing yet.
-    fn asked(&mut self) -> impl Iterator<Item = &mut Turn> {
+    fn turns_that_have_seen_something(&mut self) -> impl Iterator<Item = &mut Turn> {
         self.turns.values_mut().filter(|t| t.steps > 0)
     }
 
-    /// Gives back the one that was there.
-    fn set_timer(&mut self, id: u64, timer: Option<Timer>) -> Option<Timer> {
+    fn replace_timer(&mut self, id: u64, timer: Option<Timer>) -> Option<Timer> {
         self.timer_bytes += timer.as_ref().map_or(0, |t| timer_size(&t.label));
         let old = match timer {
             Some(t) => self.timers.insert(id, t),
@@ -929,28 +793,27 @@ impl State {
     }
 
     pub(crate) fn set_view(&mut self, name: &str, view: Option<View>) {
-        view.iter().for_each(|v| counted(&(name, v), v.size));
-        self.bytes += view.as_ref().map_or(0, |v| v.size);
+        view.iter().for_each(|v| check_that_it_takes_no_more_than(v.size, &(name, v)));
+        self.bytes_of_files_and_views += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
             Some(v) => self.views.insert(name.into(), Rc::new(v)),
             None => self.views.remove(name),
         };
-        self.bytes -= old.map_or(0, |v| v.size);
+        self.bytes_of_files_and_views -= old.map_or(0, |v| v.size);
     }
 
     fn change_view(&mut self, name: &str, change: impl FnOnce(&mut View)) {
         if let Some(v) = self.views.get_mut(name) {
             let v = Rc::make_mut(v);
-            self.bytes -= v.size;
+            self.bytes_of_files_and_views -= v.size;
             change(v);
-            counted(&(name, &*v), v.size);
-            self.bytes += v.size;
+            check_that_it_takes_no_more_than(v.size, &(name, &*v));
+            self.bytes_of_files_and_views += v.size;
         }
     }
 
-    /// Bring a snapshot from an older version up to date, or a copy that came from elsewhere.
-    pub fn modernize(&mut self) {
-        if let Some(name) = self.open_view.take() {
+    pub fn bring_up_to_date_and_check(&mut self) {
+        if let Some(name) = self.open_view_in_old_snapshots.take() {
             self.screens.insert(0, Screen { open: Some(name), opened_at: self.events, layout: None });
         }
         for s in self.screens.values_mut() {
@@ -959,57 +822,50 @@ impl State {
         }
         for v in self.views.values_mut() {
             let v = Rc::make_mut(v);
-            if !v.data.is_null() {
-                v.vars = old_data(&core::mem::take(&mut v.data));
+            if !v.vars_in_old_snapshots.is_null() {
+                v.vars = vars_from_old_state(&core::mem::take(&mut v.vars_in_old_snapshots));
             }
             v.measure();
         }
-        self.effects.values_mut().for_each(|e| e.size = request_size(&e.kind, &e.of));
-        // One from before they had a root is its own.
-        self.turns.iter_mut().filter(|(_, t)| t.root == 0).for_each(|(id, t)| t.root = *id);
+        self.effects.values_mut().for_each(|e| e.size = request_size_beyond_what_always_fits(&e.kind, &e.of));
+        let is_from_before_this_was_kept = |t: &Turn| t.first_of_those_that_started_it == 0;
+        self.turns.iter_mut().filter(|(_, t)| is_from_before_this_was_kept(t)).for_each(|(id, t)| t.first_of_those_that_started_it = *id);
         self.timer_bytes = self.timers.values().map(|t| timer_size(&t.label)).sum();
         let size = |(p, f): (&String, &File)| file_size(p.len(), f.content.len(), &f.of);
-        self.fetched_bytes = self.fetched().map(size).sum();
-        self.bytes = self.files.iter().map(size).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>();
+        self.bytes_that_can_make_way = self.answers_that_nobody_asked_to_keep().map(size).sum();
+        self.bytes_of_files_and_views = self.files.iter().map(size).sum::<usize>() + self.views.values().map(|v| v.size).sum::<usize>();
         let first = self.events.saturating_add(1) - (self.recent.len() as u64).min(self.events);
         if self.recent_at.len() != self.recent.len() {
             self.recent_at = (0..self.recent.len() as u64).map(|i| first.saturating_add(i)).collect();
         }
     }
 
-    /// The files, with those that changed last first when there are many. The model sees how
-    /// the first `PREVIEWED` of them begin.
-    pub(crate) fn latest_files(&self) -> Vec<(&String, &File)> {
+    pub(crate) fn files_with_the_latest_first_if_there_are_many(&self) -> Vec<(&String, &File)> {
         let mut files: Vec<_> = self.files.iter().collect();
-        if files.len() > PREVIEWED {
+        if files.len() > FILES_WHOSE_START_IS_SHOWN {
             files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
         }
         files
     }
 
-    /// The view that is open on a screen.
-    /// `None` is Home.
     pub fn open_on(&self, screen: u64) -> Option<&str> {
         self.screens.get(&screen)?.open.as_deref()
     }
 
-    /// What is beside what on a screen.
     pub fn layout_on(&self, screen: u64) -> Layout {
         self.screens.get(&screen).map_or(Layout::one(None), Screen::layout)
     }
 
-    /// This screen if it's still there, or else the one that the person used last.
     pub fn place(&self, screen: u64) -> u64 {
         let there = |s: &u64| self.screens.contains_key(s);
-        [screen, self.last_screen].into_iter().find(there).or(self.screens.keys().next().copied()).unwrap_or(0)
+        [screen, self.screen_last_used].into_iter().find(there).or(self.screens.keys().next().copied()).unwrap_or(0)
     }
 
-    /// The files and views that would change if everything went from how it is
-    /// `now` to this. What is being erased doesn't come back.
-    pub fn differs(&self, now: &State) -> (Vec<String>, Vec<String>) {
+    pub fn what_would_change_by_going_back_here_from(&self, now: &State) -> (Vec<String>, Vec<String>) {
+        let is_erased_for_good = |p: &String| now.erasing.contains_key(p);
         let content = |s: &State, p: &String| s.files.get(p).map(|f| f.content.clone());
         let files: BTreeSet<&String> = self.files.keys().chain(now.files.keys()).collect();
-        let files = files.into_iter().filter(|p| !now.erasing.contains_key(*p) && content(self, p) != content(now, p));
+        let files = files.into_iter().filter(|p| !is_erased_for_good(p) && content(self, p) != content(now, p));
         let views: BTreeSet<&String> = self.views.keys().chain(now.views.keys()).collect();
         let views = views.into_iter().filter(|n| match (self.views.get(*n), now.views.get(*n)) {
             (Some(a), Some(b)) => a.code != b.code || a.vars != b.vars || a.tree != b.tree,
@@ -1018,60 +874,55 @@ impl State {
         (files.cloned().collect(), views.cloned().collect())
     }
 
-    /// Summaries of what happened after event number `since`. Ticks in a row are one.
-    pub fn news(&self, since: u64) -> impl Iterator<Item = (u64, &str)> {
+    pub fn news(&self, since: EventNumber) -> impl Iterator<Item = (u64, &str)> {
         self.recent_at.iter().copied().zip(self.recent.iter().map(String::as_str)).filter(move |(n, _)| *n > since)
     }
 
-    /// `first` is the number of the event, or of the first tick in it.
-    fn note(&mut self, ev: &Event, first: u64) {
-        // What an app watches can change several times a second, and would leave room for nothing else.
+    fn note(&mut self, ev: &Event, number_of_it_or_of_the_first_tick_in_it: EventNumber) {
         let watches = |id: &u64| self.effects.get(id).is_some_and(|e| e.kind.watches());
-        if match &ev.body {
+        let would_leave_room_for_nothing_else = match &ev.body {
             Body::EffectRequested { effect, .. } => effect.watches(),
             Body::EffectStarted { id, .. } | Body::EffectRetry { id, .. } | Body::EffectFinished { id, .. } | Body::EffectResolved { id, .. } => watches(id),
             Body::AppRan { input: Input::Event(e), .. } => e["watch"] == true,
             _ => false,
-        } {
+        };
+        if would_leave_room_for_nothing_else {
             return;
         }
         let mut line = summary(ev, Some(self));
         if let Body::AppRan { name, input: Input::Tick, times, .. } = &ev.body {
-            let apps = self.ticks.len();
-            let count = self.ticks.entry(name.clone()).or_default();
+            let apps = self.ticks_in_a_row.len();
+            let count = self.ticks_in_a_row.entry(name.clone()).or_default();
             let again = *count > 0;
             *count = count.saturating_add(*times);
-            // Of several apps at once, each has its own line.
-            let old = self.recent.iter_mut().rev().take(apps).find(|l| again && l.starts_with(&line));
+            let line_of_this_app = self.recent.iter_mut().rev().take(apps).find(|l| again && l.starts_with(&line));
             if *count > 1 {
                 line.push_str(&format!(" {count} times"));
             }
-            if let Some(l) = old {
+            if let Some(l) = line_of_this_app {
                 *l = line;
                 return;
             }
         } else {
-            self.ticks.clear();
+            self.ticks_in_a_row.clear();
         }
         self.recent.push_back(line);
-        self.recent_at.push_back(first);
+        self.recent_at.push_back(number_of_it_or_of_the_first_tick_in_it);
         while self.recent.len() > RECENT_KEPT {
             self.recent.pop_front();
             self.recent_at.pop_front();
         }
     }
 
-    /// Keep what the person did, in words. Comes before the event is folded in,
-    /// because afterwards nobody can tell what was removed.
-    fn witness(&mut self, ev: &Event) {
+    fn keep_what_was_done_by_hand(&mut self, ev: &Event) {
         if matches!(ev.by, Actor::Agent { .. }) {
-            self.typing = None;
+            self.typing_in = None;
         }
         if let Some(cause) = ev.cause {
-            // The chat has how a request ended.
-            let own = self.acts.iter().position(|a| a.events.contains(&cause) && !matches!(ev.body, Body::TurnEnded { .. }));
+            let is_said_in_the_chat = matches!(ev.body, Body::TurnEnded { .. });
+            let own = self.acts.iter().position(|a| a.events.contains(&cause) && !is_said_in_the_chat);
             if let Some(i) = own {
-                let what = self.tell(&ev.body);
+                let what = self.say_more_than_the_screen_does(&ev.body);
                 let then = match ev.at.saturating_sub(self.acts[i].at) / 1000 {
                     0 => format!("Then: {what}."),
                     secs => format!("Then, {secs} seconds later: {what}."),
@@ -1083,7 +934,7 @@ impl State {
         if !matches!(ev.by, Actor::User | Actor::Press { .. }) {
             return;
         }
-        let typing = self.typing.take();
+        let typing = self.typing_in.take();
         let changed = match &ev.body {
             Body::AppRan { name, changes, .. } | Body::AppChanged { name, changes } if !changes.is_empty() => {
                 self.views.get(name).map_or(String::new(), |v| {
@@ -1096,14 +947,16 @@ impl State {
             Body::AppRestarted { name, vars } => self.views.get(name).map_or(String::new(), |v| crate::apps::explain(&v.vars, vars)),
             _ => String::new(),
         };
+        let is_said_elsewhere = matches!(ev.body, Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } | Body::Tour { .. });
+        if is_said_elsewhere {
+            return;
+        }
         let what = match &ev.body {
-            // The chat has these.
-            Body::TurnStarted { .. } | Body::TurnEnded { .. } | Body::CommandRejected { .. } | Body::Tour { .. } => return,
             Body::AppRan { name, input, .. } | Body::AppFailed { name, input, .. } => {
                 let typed = matches!((input, &ev.by), (Input::Key(_), Actor::User));
-                self.typing = typed.then(|| name.clone());
+                self.typing_in = typed.then(|| name.clone());
                 if let (true, Some(last)) = (typed, self.acts.back_mut()) {
-                    let typing = typing.as_ref() == Some(name) && ev.at.saturating_sub(last.at) < TYPING_MS;
+                    let typing = typing.as_ref() == Some(name) && ev.at.saturating_sub(last.at) < KEYS_ARE_ONE_ACT_WITHIN_MS;
                     if typing && last.what.len() < 300 {
                         last.what += &format!(", {}", clip(input.describe().trim_start_matches("key ")));
                         last.at = ev.at;
@@ -1118,22 +971,22 @@ impl State {
                 };
                 format!("{name}: {}{}", clip(&input.describe()), cut(&form, 400))
             }
-            body => self.tell(body),
+            body => self.say_more_than_the_screen_does(body),
         };
         let what = match &ev.by {
             Actor::Press { view } => format!("{view}: pressed a button: {what}"),
             _ => what,
         };
-        // Pulling a map along takes many steps, and only where it ends matters.
         if let (Body::MapMoved { name, map, .. }, Some(last)) = (&ev.body, self.acts.back_mut()) {
             let same = |what: &str| what.split_once(" moved to ").map(|w| w.0) == Some(&*format!("{name}: {}", if map == "map" { "the map" } else { map }));
-            if same(&last.what) && last.changed.is_empty() {
+            let goes_on_pulling_the_same_map = same(&last.what) && last.changed.is_empty();
+            if goes_on_pulling_the_same_map {
                 (last.at, last.what) = (ev.at, what);
                 last.events = [self.events].into();
                 return;
             }
         }
-        let mut act = Act { at: ev.at, events: [self.events].into(), what, changed: Vec::new() };
+        let mut act = ByHand { at: ev.at, events: [self.events].into(), what, changed: Vec::new() };
         act.add(changed);
         self.acts.push_back(act);
         while self.acts.len() > ACTS_KEPT {
@@ -1141,9 +994,7 @@ impl State {
         }
     }
 
-    /// An event for the agent, which wants to know more than the activity on
-    /// screen shows. Comes before the event is folded in.
-    fn tell(&self, body: &Body) -> String {
+    fn say_more_than_the_screen_does(&self, body: &Body) -> String {
         match body {
             Body::TimerCancelled { id } => {
                 format!("timer {id} cancelled: {}", self.timers.get(id).map_or(String::new(), |t| clip(&t.label)))
@@ -1165,14 +1016,14 @@ impl State {
 
     fn say(&mut self, from: Chat, mut text: String) {
         if from == Chat::Error {
-            text = kept(&text, ERROR_KEPT);
+            text = printable_start(&text, LONGEST_ERROR);
             self.signal(json!({"type": "failed", "text": text}));
         }
         self.put_in_chat(None, from, text);
     }
 
     fn put_in_chat(&mut self, turn: Option<u64>, from: Chat, text: String) {
-        self.add_to_chat(ChatItem { at: self.now, from, text, turn, app: None, earlier: 0 });
+        self.add_to_chat(ChatItem { at: self.now, from, text, turn, app: None, earlier_news_it_replaced: 0 });
     }
 
     fn add_to_chat(&mut self, item: ChatItem) {
@@ -1182,27 +1033,25 @@ impl State {
         }
     }
 
-    /// An app has news. That takes the place of what it said before, because the app itself shows
-    /// all of it. An app that says a lot would otherwise push out what people and agents said.
-    fn hear_of(&mut self, app: &str, text: &str) {
+    // WHY: an app that says a lot would otherwise push out what people and agents said, and the app itself shows all of it.
+    fn replace_news_of(&mut self, app: &str, text: &str) {
         let text = format!("{app}: {text}");
         let whose = app.len() + 2;
-        let mut earlier = 0u64;
+        let mut earlier_news_it_replaced = 0u64;
         self.chat.retain(|c| {
-            // Older versions kept all of it, and only its first words say whose it is.
-            let theirs = c.app.as_deref() == Some(app) || c.app.is_none() && c.from == Chat::System && c.text.starts_with(&text[..whose]);
+            let theirs_in_old_snapshots = || c.app.is_none() && c.from == Chat::System && c.text.starts_with(&text[..whose]);
+            let theirs = c.app.as_deref() == Some(app) || theirs_in_old_snapshots();
             if theirs {
-                earlier = earlier.saturating_add(c.earlier).saturating_add(1);
+                earlier_news_it_replaced = earlier_news_it_replaced.saturating_add(c.earlier_news_it_replaced).saturating_add(1);
             }
             !theirs
         });
-        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(app.into()), earlier });
+        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(app.into()), earlier_news_it_replaced });
     }
 
-    /// Say something about the system itself. That takes the place of what it said before, as with an app.
-    fn announce(&mut self, text: String) {
+    fn replace_news_of_the_system(&mut self, text: String) {
         self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM));
-        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(THE_SYSTEM.into()), earlier: 0 });
+        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(THE_SYSTEM.into()), earlier_news_it_replaced: 0 });
     }
 
     fn hear_of_versions(&mut self, versions: Option<Versions>, heard: Option<Heard>) {
@@ -1213,51 +1062,50 @@ impl State {
             (Some(_), Some(Heard::Newest)) => Some("This is the newest version.".into()),
             _ => None,
         };
-        // Whoever asked for one has their answer. If a power cut kept us from hearing that it was asked for, it's not asked again.
-        let asked = self.updating;
-        if says.is_some() || versions.is_none() {
+        let someone_asked = self.updating;
+        let is_the_answer_even_if_we_never_heard_that_it_was_asked_for = says.is_some() || versions.is_none();
+        if is_the_answer_even_if_we_never_heard_that_it_was_asked_for {
             self.updating = false;
             let asking: Vec<_> = self.effects.iter().filter(|(_, e)| matches!(e.kind, EffectKind::Update { .. })).map(|(id, e)| (*id, e.by.clone())).collect();
             for (id, by) in asking {
                 self.effects.remove(&id);
                 if let Actor::Agent { turn } = by {
                     let text = says.clone().unwrap_or_else(|| "The system can't update itself any more.".into());
-                    self.feed(turn, Feedback { text, ..Default::default() });
+                    self.tell_a_turn_and_note_what_it_saw(turn, Feedback { text, ..Default::default() });
                 }
             }
         }
-        if versions.is_none() || heard == Some(Heard::Withdrawn) {
-            // That isn't true any more.
+        let none_is_ready_any_more = versions.is_none() || heard == Some(Heard::Withdrawn);
+        if none_is_ready_any_more {
             self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM) || c.text != READY);
         }
         self.versions = versions;
+        let it_looked_by_itself = !someone_asked;
         match (says, heard) {
-            // Nobody has to know that it looked by itself.
-            (Some(_), Some(Heard::Newest)) if !asked => {}
-            (Some(says), _) => self.announce(says),
-            (_, Some(Heard::Ready)) if !asked => self.announce(READY.into()),
+            (Some(_), Some(Heard::Newest)) if it_looked_by_itself => {}
+            (Some(says), _) => self.replace_news_of_the_system(says),
+            (_, Some(Heard::Ready)) if !someone_asked => self.replace_news_of_the_system(READY.into()),
             _ => {}
         }
     }
 
-    /// Fold one event in. Never fails: whatever is in the log already happened,
-    /// and a copy of the machine hears of events from elsewhere, with any number in them.
     pub fn apply(&mut self, ev: &Event) {
         self.now = self.now.max(ev.at);
         let first = self.events.saturating_add(1);
         self.events = self.events.saturating_add(ev.count());
         let watches = |id: &u64| self.effects.get(id).is_some_and(|e| e.kind.watches());
         if !matches!(&ev.body, Body::EffectStarted { id, .. } | Body::EffectRetry { id, .. } if watches(id)) {
-            self.showed = self.events;
+            self.last_event_that_may_change_a_screen = self.events;
         }
+        // WHY: these say what was there, and after the event nobody can tell any more.
         self.note(ev, first);
-        self.witness(ev);
+        self.keep_what_was_done_by_hand(ev);
         if let Some(turn) = ev.for_turn() {
-            self.remember(turn, &ev.body);
+            self.note_what_a_turn_does(turn, &ev.body);
         }
         if matches!(ev.by, Actor::User | Actor::Press { .. }) {
-            self.last_screen = ev.screen;
-            self.pressed = ev.cause.unwrap_or(first);
+            self.screen_last_used = ev.screen;
+            self.last_done_by_hand_in = ev.cause.unwrap_or(first);
         }
         let mut used = |id: u64| self.next_id = self.next_id.max(id.saturating_add(1));
         self.tour = self.tour.and_then(|t| t.after(ev));
@@ -1265,23 +1113,22 @@ impl State {
             Body::Booted => {
                 self.boots = self.boots.saturating_add(1);
                 self.network = None;
-                self.recover_effects();
+                self.nothing_runs_after_a_restart();
             }
             Body::TurnStarted { id, prompt } => {
                 used(*id);
-                // One that a turn starts is wanted as much as that turn is.
                 let by = ev.for_turn().and_then(|t| self.turns.get(&t));
-                let wanted = by.map_or(ev.cause.unwrap_or(first) == self.pressed, |t| t.wanted);
-                let over = ev.for_turn().and_then(|t| self.finished.iter().find(|f| f.turn == t && f.root > 0));
-                let paid = by.map(|t| (t.root, t.spent)).or(over.map(|f| (f.root, f.spent)));
-                let (root, spent) = paid.unwrap_or((*id, 0));
-                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), gone: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked: 0, forgot: Vec::new(), seen: Vec::new(), spent, root, wanted };
+                let wanted_by_the_person = by.map_or(ev.cause.unwrap_or(first) == self.last_done_by_hand_in, |t| t.wanted_by_the_person);
+                let over = ev.for_turn().and_then(|t| self.finished.iter().find(|f| f.turn == t && f.first_of_those_that_started_it > 0));
+                let paid = by.map(|t| (t.first_of_those_that_started_it, t.spent)).or(over.map(|f| (f.first_of_those_that_started_it, f.spent)));
+                let (first_of_those_that_started_it, spent) = paid.unwrap_or((*id, 0));
+                let turn = Turn { prompt: prompt.clone(), steps: 0, feedback: Vec::new(), oldest_that_had_to_go: 0, plan: String::new(), screen: ev.screen, first, did: Did::default(), asked_by_apps_in_this_step: 0, erased_since_the_model_was_asked: Vec::new(), seen: Vec::new(), spent, first_of_those_that_started_it, wanted_by_the_person };
                 self.turns.insert(*id, turn);
                 self.put_in_chat(Some(*id), Chat::User, prompt.clone());
             }
             Body::AgentSaid { turn, text } => self.put_in_chat(Some(*turn), Chat::Agent, text.clone()),
             Body::TurnFeedback { turn, text, did, of } => {
-                self.feed(*turn, Feedback { did: did.clone(), text: text.clone(), of: of.clone() })
+                self.tell_a_turn_and_note_what_it_saw(*turn, Feedback { did: did.clone(), text: text.clone(), of: of.clone() })
             }
             Body::TurnPlanned { turn, text } => {
                 if let Some(t) = self.turns.get_mut(turn) {
@@ -1290,62 +1137,59 @@ impl State {
             }
             Body::TurnEnded { turn, error } => {
                 if let Some(t) = self.turns.remove(turn) {
-                    if t.wanted && error.is_none() {
-                        // It's done, and the person still wants what it asked for last.
-                        self.effects.values_mut().filter(|e| e.waiter() == Some(*turn)).for_each(|e| e.wanted = true);
+                    let the_person_still_wants_what_it_asked_for_last = t.wanted_by_the_person && error.is_none();
+                    if the_person_still_wants_what_it_asked_for_last {
+                        self.effects.values_mut().filter(|e| e.turn_that_hears_of_it() == Some(*turn)).for_each(|e| e.wanted_by_the_person = true);
                     }
-                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did, spent: t.spent, root: t.root });
+                    self.finished.push_back(Finished { turn: *turn, first: t.first, last: first, did: t.did, spent: t.spent, first_of_those_that_started_it: t.first_of_those_that_started_it });
                     while self.finished.len() > FINISHED_KEPT {
                         self.finished.pop_front();
                     }
                     let mut kept = 0;
                     for f in self.finished.iter_mut().rev() {
                         kept += f.did.changed.len();
-                        if kept > UNDO_KEPT_OVER {
-                            f.did.more |= !f.did.changed.is_empty();
+                        if kept > CHANGES_KEPT_OF_ALL_THAT_ARE_OVER {
+                            f.did.too_many_to_know_all |= !f.did.changed.is_empty();
                             f.did.changed.clear();
                         }
                     }
                 }
                 self.effects.retain(|_, e| e.kind != EffectKind::Model { turn: *turn });
                 if let Some(e) = error {
-                    // The chat says why. Apps don't hear it, because the model's service may
-                    // repeat what it was asked, and that had what the agent read.
+                    // WHY: the chat says why, but not to apps: the service of the model may repeat what it was asked.
                     self.signal(json!({"type": "failed", "text": "A request to the agent failed."}));
                     self.put_in_chat(Some(*turn), Chat::Error, e.clone());
                 }
             }
-            Body::FileWritten { path, content, is_an_answer_that_nobody_asked_to_keep: fetched, of } => {
-                self.set_file(path, Some(File { content: content.as_str().into(), changed: ev.at, event: self.events, fetched: *fetched, of: of.clone() }));
+            Body::FileWritten { path, content, is_an_answer_that_nobody_asked_to_keep, of } => {
+                self.set_file(path, Some(File { content: content.as_str().into(), changed: ev.at, event: self.events, makes_way_when_room_is_needed: *is_an_answer_that_nobody_asked_to_keep, of: of.clone() }));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::FileEdited { path, start, end, text } => {
                 let old = self.files.get(path).map_or("", |f| &*f.content);
                 let content = match (old.get(..*start), old.get(*end..)) {
                     (Some(a), Some(b)) => [a, text, b].concat(),
-                    // While a file is being erased, what was edited can be gone already.
-                    _ => old.into(),
+                    _what_was_edited_is_erased_already => old.into(),
                 };
-                self.set_file(path, Some(File { content: content.into(), changed: ev.at, event: self.events, fetched: false, of: Vec::new() }));
+                self.set_file(path, Some(File { content: content.into(), changed: ev.at, event: self.events, makes_way_when_room_is_needed: false, of: Vec::new() }));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::FileDeleted { path } => {
                 self.set_file(path, None);
-                // Nobody can tell from the files that there was one with this name.
-                self.asked().for_each(|t| remember(&mut t.seen, path));
+                self.turns_that_have_seen_something().for_each(|t| remember(&mut t.seen, path));
                 self.signal(json!({"type": "file", "path": path}));
             }
             Body::TimerSet { id, due, label } => {
                 used(*id);
-                self.set_timer(*id, Some(Timer { due: *due, label: label.clone() }));
+                self.replace_timer(*id, Some(Timer { due: *due, label: label.clone() }));
             }
             Body::TimerCancelled { id } => {
-                self.set_timer(*id, None);
+                self.replace_timer(*id, None);
             }
             Body::TimerFired { id } => {
-                if let Some(t) = self.set_timer(*id, None) {
-                    self.signal(json!({"type": "timer", "label": cut(&t.label, LABEL_TOLD)}));
-                    self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, ERROR_KEPT)));
+                if let Some(t) = self.replace_timer(*id, None) {
+                    self.signal(json!({"type": "timer", "label": cut(&t.label, BYTES_OF_A_LABEL_THAT_APPS_HEAR)}));
+                    self.say(Chat::System, format!("Timer finished: {}", cut(&t.label, LONGEST_ERROR)));
                 }
             }
             Body::ViewSaved { name, tree, code, vars, state_in_old_logs, source, was } => {
@@ -1354,20 +1198,20 @@ impl State {
                     by: ev.by.clone(),
                     code: Code::from(&**code),
                     source: source.clone(),
-                    vars: if vars.is_null() { old_data(state_in_old_logs) } else { vars.clone() },
+                    vars: if vars.is_null() { vars_from_old_state(state_in_old_logs) } else { vars.clone() },
                     born: ev.at,
                     error: None,
-                    heard: self.events,
-                    busy_until: 0,
-                    touched: 0,
+                    last_heard: self.events,
+                    has_regained_all_commands_at: 0,
+                    last_changed_by_an_agent_in: 0,
                     event: self.events,
                     ticked: ev.at,
-                    was: was.clone(),
-                    offered: self.views.get(name).map_or(0, |v| v.offered),
-                    newer: self.views.get(name).is_some_and(|v| v.newer),
+                    name_until_the_system_had_it: was.clone(),
+                    offered_last_by_the_build: self.views.get(name).map_or(0, |v| v.offered_last_by_the_build),
+                    newer_one_is_offered: self.views.get(name).is_some_and(|v| v.newer_one_is_offered),
                     size: 0,
                     maps: self.views.get(name).map(|v| v.maps.clone()).unwrap_or_default(),
-                    data: Value::Null,
+                    vars_in_old_snapshots: Value::Null,
                 };
                 view.measure();
                 self.set_view(name, Some(view));
@@ -1376,22 +1220,22 @@ impl State {
                 let events = self.events;
                 self.change_view(name, |v| {
                     v.event = events;
-                    v.vars = old_data(data);
+                    v.vars = vars_from_old_state(data);
                     v.measure();
                 });
             }
             Body::AppRan { name, input, changes, heard, gave_by_itself, .. } => {
                 let events = self.events;
-                let used = match (ev.for_turn(), input) {
-                    // An agent that only asks an app something leaves it as it was.
-                    (Some(_), _) => !changes.is_empty(),
+                let is_no_longer_as_it_was = !changes.is_empty();
+                let someone_used_it = match (ev.for_turn(), input) {
+                    (Some(_), _) => is_no_longer_as_it_was,
                     (None, Input::Tick) => false,
-                    (None, Input::Event(_)) => heard.is_none() && !changes.is_empty() && self.asked_before(name, ev.cause),
-                    // Also when another app does it, because a person may have pressed something there.
+                    (None, Input::Event(_)) => heard.is_none() && is_no_longer_as_it_was && self.was_asked_for_before_a_turn_changed_it(name, ev.cause),
+                    // WHY: also when another app does it, because a person may have pressed something there.
                     _ => true,
                 };
                 self.change_view(name, |v| {
-                    if used {
+                    if someone_used_it {
                         v.event = events;
                     }
                     if *input == Input::Tick {
@@ -1401,9 +1245,9 @@ impl State {
                         fos_app::apply(&mut v.vars, changes);
                         v.measure();
                     }
-                    v.heard = heard.unwrap_or(v.heard);
+                    v.last_heard = heard.unwrap_or(v.last_heard);
                     if *gave_by_itself > 0 {
-                        v.busy_until = v.busy_until.max(ev.at).saturating_add(APP_REGAIN_MS.saturating_mul(*gave_by_itself));
+                        v.has_regained_all_commands_at = v.has_regained_all_commands_at.max(ev.at).saturating_add(REGAINS_A_COMMAND_IN_MS.saturating_mul(*gave_by_itself));
                     }
                 });
             }
@@ -1416,24 +1260,24 @@ impl State {
                 });
             }
             Body::AppFailed { name, error, .. } => {
-                self.change_view(name, |v| v.error = Some(kept(error, STOPPED_KEPT)));
+                self.change_view(name, |v| v.error = Some(printable_start(error, LONGEST_REASON_IT_STOPPED)));
             }
             Body::AppRestarted { name, vars } => {
                 let events = self.events;
                 self.change_view(name, |v| {
-                    (v.vars, v.born, v.error, v.heard, v.busy_until) = (vars.clone(), ev.at, None, events, 0);
+                    (v.vars, v.born, v.error, v.last_heard, v.has_regained_all_commands_at) = (vars.clone(), ev.at, None, events, 0);
                     v.event = events;
                     v.ticked = ev.at;
                     v.measure();
                 });
             }
-            Body::AppOffered { name, version, newer } => self.change_view(name, |v| (v.offered, v.newer) = (*version, *newer)),
+            Body::AppOffered { name, version, newer } => self.change_view(name, |v| (v.offered_last_by_the_build, v.newer_one_is_offered) = (*version, *newer)),
             Body::ViewOpened { name } => {
                 self.screens.entry(ev.screen).or_default().put(Some(name.clone()), &ev.by, self.events);
                 self.signal(json!({"type": "open", "name": name}));
             }
             Body::Noticed { text } => match &ev.by {
-                Actor::View { name } | Actor::Press { view: name } => self.hear_of(name, text),
+                Actor::View { name } | Actor::Press { view: name } => self.replace_news_of(name, text),
                 _ => self.say(Chat::System, text.clone()),
             },
             Body::ViewClosed => {
@@ -1458,8 +1302,8 @@ impl State {
             Body::ViewRenamed { name, to } => self.rename_view(name, to),
             Body::MapMoved { name, map, to, by_itself } => {
                 self.change_view(name, |v| {
-                    // The names of maps that are gone don't pile up.
-                    if v.maps.len() >= MAPS_KEPT && !v.maps.contains_key(map) {
+                    let names_of_maps_that_are_gone_pile_up = v.maps.len() >= MOVED_MAPS_KEPT_OF_A_VIEW && !v.maps.contains_key(map);
+                    if names_of_maps_that_are_gone_pile_up {
                         v.maps.clear();
                     }
                     v.maps.insert(map.clone(), (*to, *by_itself));
@@ -1473,9 +1317,9 @@ impl State {
             }
             Body::BudgetChanged { millionths } => self.budget = *millionths,
             Body::Spent { turn, millionths } => {
-                let root = self.turns.get(turn).map(|t| t.root);
-                let turns = self.turns.values_mut().map(|t| (t.root, &mut t.spent));
-                let all = turns.chain(self.finished.iter_mut().map(|f| (f.root, &mut f.spent)));
+                let root = self.turns.get(turn).map(|t| t.first_of_those_that_started_it);
+                let turns = self.turns.values_mut().map(|t| (t.first_of_those_that_started_it, &mut t.spent));
+                let all = turns.chain(self.finished.iter_mut().map(|f| (f.first_of_those_that_started_it, &mut f.spent)));
                 all.filter(|(r, _)| Some(*r) == root).for_each(|(_, spent)| *spent = spent.saturating_add(*millionths));
             }
             Body::Tour { on, lock } => {
@@ -1502,24 +1346,22 @@ impl State {
                 if let EffectKind::Model { turn } = effect {
                     if let Some(t) = self.turns.get_mut(turn) {
                         t.steps = t.steps.saturating_add(1);
-                        t.forgot.clear();
-                        t.asked = 0;
+                        t.erased_since_the_model_was_asked.clear();
+                        t.asked_by_apps_in_this_step = 0;
                     }
                 }
                 self.updating |= matches!(effect, EffectKind::Update { .. });
                 let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { NEWS_COMES_AT_MOST_EVERY_MS } else { 0 }) };
-                let wanted = self.personal(turn_that_waits.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                let mut e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, went_down: 0, attempts: 0, turn: None, asker: ev.asker, wanted, of: of.clone(), hidden: false, size: request_size(effect, of) };
-                // A script can read a file, erase it, and then use what it read.
-                e.hidden = self.erasing.keys().any(|p| about(&e.of, p));
+                let wanted_by_the_person = self.comes_from_what_was_done_by_hand(turn_that_waits.or(ev.for_turn()), ev.cause.unwrap_or(first));
+                let may_quote_what_was_erased = self.erasing.keys().any(|p| may_quote(of, p));
+                let e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, times_the_system_went_down_on_it: 0, attempts: 0, turn_that_waits: None, asker: ev.asker, wanted_by_the_person, of: of.clone(), may_quote_what_was_erased, size: request_size_beyond_what_always_fits(effect, of) };
                 self.effects.insert(*id, e);
                 self.wait_for(*id, *turn_that_waits);
             }
             Body::EffectStarted { id, apps_may_have_shown_the_model } => {
                 if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
-                    // It gets to see how these begin.
                     let turn = *turn;
-                    let shown: Vec<String> = self.latest_files().into_iter().take(PREVIEWED).flat_map(|(p, f)| f.of.iter().chain([p])).cloned().collect();
+                    let shown: Vec<String> = self.files_with_the_latest_first_if_there_are_many().into_iter().take(FILES_WHOSE_START_IS_SHOWN).flat_map(|(p, f)| f.of.iter().chain([p])).cloned().collect();
                     if let Some(t) = self.turns.get_mut(&turn) {
                         shown.iter().for_each(|p| remember(&mut t.seen, p));
                         apps_may_have_shown_the_model.iter().for_each(|p| remember(&mut t.seen, p));
@@ -1532,8 +1374,8 @@ impl State {
             }
             Body::EffectRetry { id, not_before, .. } => {
                 if let Some(e) = self.effects.get_mut(id) {
-                    // Whoever could watch this long wasn't failing, also when it only made way for others.
-                    if matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since.saturating_add(A_WATCH_KEEPS_ITS_PLACE_MS)) {
+                    let could_watch_so_long_that_it_was_not_failing = matches!(e.state, EffectState::Running { since } if e.kind.watches() && ev.at >= since.saturating_add(A_WATCH_KEEPS_ITS_PLACE_MS));
+                    if could_watch_so_long_that_it_was_not_failing {
                         e.attempts = 1;
                     }
                     e.state = EffectState::Waiting { not_before: *not_before };
@@ -1541,47 +1383,46 @@ impl State {
             }
             Body::EffectLeft { id } => {
                 if let Some(e) = self.effects.get_mut(id) {
-                    e.turn = None;
+                    e.turn_that_waits = None;
                 }
             }
             Body::EffectFinished { id, result, .. } => self.finish(*id, result),
             Body::Rewound { time, what, back, undid_turn, .. } => {
                 for Back { name, view, is_again_as_after_event } in back {
-                    self.bring_back(ev.for_turn(), *view, name, *is_again_as_after_event);
+                    self.belongs_again_to_whoever_made_it(ev.for_turn(), *view, name, *is_again_as_after_event);
                 }
-                self.settle_undone(*undid_turn);
+                self.note_what_was_undone(*undid_turn);
                 let what = what.as_deref().unwrap_or("Everything");
                 self.say(Chat::System, format!("{what} is back as it was on {}.", date(*time)));
             }
             Body::EffectShared { id, turn_that_waits_too } => {
-                let wanted = self.personal(turn_that_waits_too.or(ev.for_turn()), ev.cause.unwrap_or(first));
+                let wanted_by_the_person = self.comes_from_what_was_done_by_hand(turn_that_waits_too.or(ev.for_turn()), ev.cause.unwrap_or(first));
                 if let Some(e) = self.effects.get_mut(id) {
                     e.asker = None;
-                    e.wanted |= wanted;
+                    e.wanted_by_the_person |= wanted_by_the_person;
                 }
                 self.wait_for(*id, *turn_that_waits_too);
             }
             Body::UndoLost { turn, gone } => {
                 if let Some(d) = self.did_mut(*turn) {
                     d.changed.retain(|c| !gone.iter().any(|g| (g.view, &g.name) == (c.view, &c.name)));
-                    d.more = true;
+                    d.too_many_to_know_all = true;
                 }
             }
             Body::FileGiven { .. } => {}
             Body::EraseStarted { path } => {
                 self.erasing.insert(path.clone(), self.events);
-                // There will be nothing to bring back.
+                let can_still_be_brought_back = |c: &Changed| c.view || c.name != *path;
                 let over = self.finished.iter_mut().map(|f| &mut f.did);
-                over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(|c| c.view || c.name != *path));
-                self.asked().for_each(|t| t.forget(path));
-                // Nor does anyone need an answer that may repeat it.
-                for made in self.made_from(path) {
+                over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(can_still_be_brought_back));
+                self.turns_that_have_seen_something().for_each(|t| t.forget(path));
+                for made in self.files_that_may_quote(path) {
                     self.set_file(&made, None);
-                    self.asked().for_each(|t| t.forget(&made));
+                    self.turns_that_have_seen_something().for_each(|t| t.forget(&made));
                 }
-                self.effects.values_mut().filter(|e| about(&e.of, path)).for_each(|e| {
-                    e.hidden = true;
-                    e.forget();
+                self.effects.values_mut().filter(|e| may_quote(&e.of, path)).for_each(|e| {
+                    e.may_quote_what_was_erased = true;
+                    e.forget_what_an_app_was_given();
                 });
             }
             Body::Erased { path } => {
@@ -1591,17 +1432,17 @@ impl State {
             Body::EffectResolved { id, again } => {
                 if *again {
                     if let Some(e) = self.effects.get_mut(id) {
-                        // What comes of it now is because of this.
-                        e.cause = ev.cause.unwrap_or(self.events);
+                        let who_repeats_it = ev.cause.unwrap_or(self.events);
+                        e.cause = who_repeats_it;
                         e.state = EffectState::Waiting { not_before: ev.at };
                     }
                 } else if let Some(e) = self.effects.remove(id).filter(|e| matches!(e.state, EffectState::Waiting { .. })) {
-                    // Whoever wanted it has their answer. If it's tried again, that isn't for them.
-                    if let Some(t) = e.waiter().and_then(|t| self.turns.get_mut(&t)) {
-                        t.wanted = false;
+                    // WHY: they went on without it, so an app that tries it again doesn't do that for them.
+                    if let Some(t) = e.turn_that_hears_of_it().and_then(|t| self.turns.get_mut(&t)) {
+                        t.wanted_by_the_person = false;
                     }
-                    if self.pressed == e.cause {
-                        self.pressed = 0;
+                    if self.last_done_by_hand_in == e.cause {
+                        self.last_done_by_hand_in = 0;
                     }
                 }
             }
@@ -1609,46 +1450,40 @@ impl State {
         if let (Some(turn), Body::AppChanged { name, .. } | Body::AppRan { name, .. } | Body::ViewSaved { name, .. }) = (ev.for_turn(), &ev.body) {
             let events = self.events;
             if self.turns.contains_key(&turn) {
-                self.change_view(name, |v| v.touched = events);
+                self.change_view(name, |v| v.last_changed_by_an_agent_in = events);
             }
-            self.settle_app(turn, name);
+            self.has_nothing_to_undo_if_the_app_is_as_it_was(turn, name);
         }
     }
 
-    /// This turn, if there is one, now waits for an effect. That always counts, or an app could
-    /// keep it waiting forever.
     fn wait_for(&mut self, effect: u64, turn: Option<u64>) {
         let (Some(turn), Some(e)) = (turn, self.effects.get_mut(&effect)) else { return };
-        e.turn = Some(turn);
+        e.turn_that_waits = Some(turn);
         if let Some(t) = self.turns.get_mut(&turn) {
-            t.asked = t.asked.saturating_add(1);
+            t.asked_by_apps_in_this_step = t.asked_by_apps_in_this_step.saturating_add(1);
         }
     }
 
-    /// Whether what an app now hears was asked for before a turn changed that app. Then it's
-    /// someone else's, and undoing the turn would lose it.
-    fn asked_before(&self, name: &str, cause: Option<u64>) -> bool {
+    // WHY: then the answer is someone else's, and undoing the turn would lose it.
+    fn was_asked_for_before_a_turn_changed_it(&self, name: &str, cause: Option<u64>) -> bool {
         let now = self.changed_in(true, name);
         let all = self.finished.iter().map(|f| &f.did).chain(self.turns.values().map(|t| &t.did));
         let mut its = all.flat_map(|d| &d.changed).filter(|c| c.view && c.name == name && c.event == now && c.event != c.was);
-        its.any(|c| cause.is_some_and(|n| n <= c.before))
+        its.any(|c| cause.is_some_and(|n| n <= c.last_event_as_the_turn_found_it))
     }
 
-    /// Whether someone else has used an app since event `cause`, in which a turn asked it for
-    /// something. Taking back the answer alone could leave what they did waiting for it.
-    pub(crate) fn used_since(&self, name: &str, turn: u64, cause: u64) -> bool {
+    // WHY: taking back the answer alone could leave what they did waiting for it.
+    pub(crate) fn someone_else_used_it_since(&self, name: &str, turn: TurnId, it_was_asked_in: EventNumber) -> bool {
         let now = self.changed_in(true, name);
         let own = self.did(turn).and_then(|d| d.changed.iter().find(|c| c.view && c.name == name && c.event == now));
-        // Whoever had it before the turn changed it again counts too.
-        own.map_or(now, |c| c.was).is_some_and(|n| n > cause)
+        let last_by_someone_else = own.map_or(now, |c| c.was);
+        last_by_someone_else.is_some_and(|n| n > it_was_asked_in)
     }
 
-    /// If all that a turn did in an app came to nothing, such as a sign that it's waiting
-    /// for an answer, it's again what it was, and there's nothing to undo.
-    fn settle_app(&mut self, turn: u64, name: &str) {
+    fn has_nothing_to_undo_if_the_app_is_as_it_was(&mut self, turn: u64, name: &str) {
         let Some((vars, now)) = self.views.get(name).map(|v| (fingerprint(&v.vars), v.event)) else { return };
         let its = self.did_mut(turn).and_then(|d| d.changed.iter_mut().find(|c| c.view && c.name == name));
-        if let Some(c) = its.filter(|c| c.vars == Some(vars) && c.event == Some(now) && !c.over) {
+        if let Some(c) = its.filter(|c| c.fingerprint_while_only_used == Some(vars) && c.event == Some(now) && !c.was_undone) {
             c.event = c.was;
             if let Some(event) = c.was {
                 self.change_view(name, |v| v.event = event);
@@ -1656,8 +1491,7 @@ impl State {
         }
     }
 
-    /// Remember what an agent does, before it's applied.
-    fn remember(&mut self, turn: u64, body: &Body) {
+    fn note_what_a_turn_does(&mut self, turn: u64, body: &Body) {
         let what = match body {
             Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => format!("wrote {path}"),
             Body::FileDeleted { path } => format!("deleted {path}"),
@@ -1678,13 +1512,13 @@ impl State {
             Body::EraseStarted { path } => format!("erased {path}"),
             _ => return,
         };
-        let changed = self.changes(turn, body);
+        let changed = self.is_about_to_change(turn, body);
         let Some(did) = self.did_mut(turn) else { return };
         if let Some(new) = changed {
             match did.changed.iter().position(|c| (c.view, &c.name) == (new.view, &new.name)) {
                 Some(i) => did.changed[i] = new,
-                None if did.changed.len() < UNDO_KEPT => did.changed.push(new),
-                None => did.more = true,
+                None if did.changed.len() < CHANGES_KEPT_OF_A_TURN => did.changed.push(new),
+                None => did.too_many_to_know_all = true,
             }
         }
         let what: String = what.chars().take(80).collect();
@@ -1693,8 +1527,7 @@ impl State {
         }
     }
 
-    /// The file or view that this event of a turn is about to change.
-    fn changes(&self, turn: u64, body: &Body) -> Option<Changed> {
+    fn is_about_to_change(&self, turn: u64, body: &Body) -> Option<Changed> {
         let now = Some(self.events);
         let (view, name, event) = match body {
             Body::FileWritten { path, .. } | Body::FileEdited { path, .. } => (false, path, now),
@@ -1706,67 +1539,59 @@ impl State {
         };
         let known = self.did(turn)?.changed.iter().find(|c| (c.view, &c.name) == (view, name));
         let at = self.changed_in(view, name);
-        let (before, was, vars) = match known {
-            Some(c) if c.event == at && c.event != c.was && !c.over => (c.before, c.was, c.vars),
+        let (last_event_as_the_turn_found_it, was, vars) = match known {
+            Some(c) if c.event == at && c.event != c.was && !c.was_undone => (c.last_event_as_the_turn_found_it, c.was, c.fingerprint_while_only_used),
             _ => (self.events.saturating_sub(1), at, self.views.get(name).filter(|_| view).map(|v| fingerprint(&v.vars))),
         };
-        // New code makes it something else, whatever its variables are.
-        let vars = vars.filter(|_| matches!(body, Body::AppRan { .. } | Body::AppChanged { .. }));
-        Some(Changed { name: name.clone(), view, before, was, event, over: false, vars })
+        let gets_no_new_code = matches!(body, Body::AppRan { .. } | Body::AppChanged { .. });
+        let fingerprint_while_only_used = vars.filter(|_| gets_no_new_code);
+        Some(Changed { name: name.clone(), view, last_event_as_the_turn_found_it, was, event, was_undone: false, fingerprint_while_only_used })
     }
 
-    /// This is what it was after an old event again, so it also belongs to whoever made it so.
-    fn bring_back(&mut self, by: Option<u64>, view: bool, name: &str, event: u64) {
+    fn belongs_again_to_whoever_made_it(&mut self, by: Option<TurnId>, view: bool, name: &str, event: EventThatMadeIt) {
         let now = self.changed_in(view, name);
         if view {
             self.change_view(name, |v| v.event = event);
         } else if let Some(f) = self.files.get_mut(name) {
             f.event = event;
         }
-        // Whoever brought it back can be undone too.
         let did = by.and_then(|turn| self.did_mut(turn));
-        let its = did.and_then(|d| d.changed.iter_mut().find(|c| (c.view, c.name.as_str(), c.event) == (view, name, now)));
-        if let Some(c) = its {
+        let what_undoes_the_undo = did.and_then(|d| d.changed.iter_mut().find(|c| (c.view, c.name.as_str(), c.event) == (view, name, now)));
+        if let Some(c) = what_undoes_the_undo {
             c.event = Some(event);
         }
     }
 
-    /// After an undo of `turn`, or after going back to a moment.
-    fn settle_undone(&mut self, turn: Option<u64>) {
+    fn note_what_was_undone(&mut self, undid_turn: Option<TurnId>) {
         let (files, views) = (&self.files, &self.views);
-        let now = |c: &Changed| made_in(files, views, c.view, &c.name);
+        let now = |c: &Changed| event_that_made(files, views, c.view, &c.name);
         let over = self.finished.iter_mut().map(|f| (f.turn, &mut f.did));
         for (id, did) in over.chain(self.turns.iter_mut().map(|(id, t)| (*id, &mut t.did))) {
             for c in &mut did.changed {
-                if turn == Some(id) {
-                    c.over |= now(c) == c.was;
-                } else if turn.is_none_or(|t| id < t) && now(c) == c.event {
-                    // It's there again. If that also went for later requests, an undo
-                    // and the undo of that could go back and forth forever.
-                    c.over = false;
+                if undid_turn == Some(id) {
+                    c.was_undone |= now(c) == c.was;
+                } else if undid_turn.is_none_or(|t| id < t) && now(c) == c.event {
+                    // WHY: it's there again. If that also went for later requests, an undo and the undo of that could go
+                    // back and forth forever.
+                    c.was_undone = false;
                 }
             }
         }
     }
 
-    /// Files that may repeat what this one says. They go when it's erased.
-    pub(crate) fn made_from(&self, path: &str) -> Vec<String> {
-        self.files.iter().filter(|(_, f)| about(&f.of, path)).map(|(p, _)| p.clone()).collect()
+    pub(crate) fn files_that_may_quote(&self, path: &str) -> Vec<String> {
+        self.files.iter().filter(|(_, f)| may_quote(&f.of, path)).map(|(p, _)| p.clone()).collect()
     }
 
-    /// The event that made a file or view what it is, if there is one.
-    pub(crate) fn changed_in(&self, view: bool, name: &str) -> Option<u64> {
-        made_in(&self.files, &self.views, view, name)
+    pub(crate) fn changed_in(&self, view: bool, name: &str) -> Option<EventThatMadeIt> {
+        event_that_made(&self.files, &self.views, view, name)
     }
 
-    /// Whether this is still as the request left it, so that it can be undone.
-    /// A view from before the system had an app of that name can't come back in its place.
-    pub fn as_left(&self, c: &Changed) -> bool {
-        let taken = c.view && system_app(&c.name).is_some();
-        !c.over && !taken && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
+    pub fn can_be_undone(&self, c: &Changed) -> bool {
+        let the_system_has_that_name_now = c.view && system_app(&c.name).is_some();
+        !c.was_undone && !the_system_has_that_name_now && c.was != c.event && self.changed_in(c.view, &c.name) == c.event && (c.view || !self.erasing.contains_key(&c.name))
     }
 
-    /// What a request has changed, also while it's still being worked on.
     pub fn did(&self, turn: u64) -> Option<&Did> {
         let over = || self.finished.iter().rev().find(|f| f.turn == turn).map(|f| &f.did);
         self.turns.get(&turn).map(|t| &t.did).or_else(over)
@@ -1777,23 +1602,19 @@ impl State {
         self.turns.get_mut(&turn).map(|t| &mut t.did).or(over)
     }
 
-    /// Whether all that this request changed was undone, or is as it was before.
     pub fn undone(&self, turn: u64) -> bool {
-        let as_before = |c: &Changed| c.over || c.was != c.event && self.changed_in(c.view, &c.name) == c.was;
-        self.did(turn).is_some_and(|d| !d.changed.is_empty() && !d.more && d.changed.iter().all(as_before))
+        let as_before = |c: &Changed| c.was_undone || c.was != c.event && self.changed_in(c.view, &c.name) == c.was;
+        self.did(turn).is_some_and(|d| !d.changed.is_empty() && !d.too_many_to_know_all && d.changed.iter().all(as_before))
     }
 
-    /// Whether there is something to undo in what this request changed.
     pub fn undoable(&self, turn: u64) -> bool {
-        self.did(turn).is_some_and(|d| d.changed.iter().any(|c| self.as_left(c)))
+        self.did(turn).is_some_and(|d| d.changed.iter().any(|c| self.can_be_undone(c)))
     }
 
-    /// Tell a turn how something it did turned out. All that it hears comes through here, so
-    /// this also notes what it has seen with that.
-    fn feed(&mut self, turn: u64, mut new: Feedback) {
+    fn tell_a_turn_and_note_what_it_saw(&mut self, turn: u64, mut new: Feedback) {
         const MADE_WAY: &str = " (The rest made way for later results. Ask again if you need it.)";
         if let Some(t) = self.turns.get_mut(&turn) {
-            new.text = whole_or_start(new.text);
+            new.text = whole_or_start_that_says_so(new.text);
             new.of.iter().for_each(|p| remember(&mut t.seen, p));
             let last = t.feedback.len();
             t.feedback.push(new);
@@ -1806,7 +1627,6 @@ impl State {
                     all += old.text.len();
                 }
             }
-            // Many short ones are too much as well. The last one always stays.
             let mut older = all - size(&t.feedback[last]);
             let mut gone = 0;
             while older > BYTES_OF_RESULTS_TO_KEEP {
@@ -1814,24 +1634,23 @@ impl State {
                 gone += 1;
             }
             t.feedback.drain(..gone);
-            t.gone += gone as u64;
+            t.oldest_that_had_to_go += gone as u64;
         }
     }
 
-    /// The machine restarted, so nothing that was running still is.
-    fn recover_effects(&mut self) {
+    fn nothing_runs_after_a_restart(&mut self) {
         let mut lost = Vec::new();
         let mut restarted = Vec::new();
         let now = self.now;
         self.effects.retain(|id, e| {
-            // Nobody could work on it while the machine was off.
             if matches!(e.kind, EffectKind::App { .. }) {
-                e.requested_at = now;
-                e.went_down += matches!(e.state, EffectState::Running { .. }) as u32;
+                let could_be_worked_on_since = now;
+                e.requested_at = could_be_worked_on_since;
+                e.times_the_system_went_down_on_it += matches!(e.state, EffectState::Running { .. }) as u32;
             }
             if matches!(e.state, EffectState::Running { .. }) {
-                // The restart is the proof that it happened.
-                if matches!(e.kind, EffectKind::Power { .. }) {
+                let is_done_as_this_restart_proves = matches!(e.kind, EffectKind::Power { .. });
+                if is_done_as_this_restart_proves {
                     restarted.push(e.by.clone());
                     return false;
                 }
@@ -1845,7 +1664,7 @@ impl State {
         });
         for by in restarted {
             if let Actor::Agent { turn } = by {
-                self.feed(turn, Feedback { text: "The computer restarted.".into(), ..Default::default() });
+                self.tell_a_turn_and_note_what_it_saw(turn, Feedback { text: "The computer restarted.".into(), ..Default::default() });
             }
         }
         for id in lost {
@@ -1856,7 +1675,6 @@ impl State {
     fn finish(&mut self, id: u64, result: &EffectResult) {
         let Some(e) = self.effects.get_mut(&id) else { return };
         let what = match &e.kind {
-            // What the app did has an event of its own.
             EffectKind::App { .. } => {
                 self.effects.remove(&id);
                 return;
@@ -1872,10 +1690,10 @@ impl State {
                     _ => "The update couldn't be asked for.".into(),
                 };
                 if !self.updating {
-                    self.announce(text.clone());
+                    self.replace_news_of_the_system(text.clone());
                 }
                 if let Actor::Agent { turn } = by {
-                    self.feed(turn, Feedback { text, ..Default::default() });
+                    self.tell_a_turn_and_note_what_it_saw(turn, Feedback { text, ..Default::default() });
                 }
                 return;
             }
@@ -1885,23 +1703,22 @@ impl State {
             }
         };
         let (by, kind, mut of) = (e.by.clone(), e.kind.clone(), e.of.clone());
-        // The app hears of it, and decides what is worth showing.
-        if *result != EffectResult::Unknown && self.listener(id).is_some() {
+        let an_app_decides_what_is_worth_showing = *result != EffectResult::Unknown && self.app_that_hears_of(id).is_some();
+        if an_app_decides_what_is_worth_showing {
             self.effects.remove(&id);
             return;
         }
         let Some(e) = self.effects.get_mut(&id) else { return };
         let sending = matches!(kind, EffectKind::Send { .. });
-        // What people read says which website, and the agent gets the whole address.
         let whose = match &kind {
-            EffectKind::Web(w) if !e.hidden => format!("Your request to {}", w.host()),
+            EffectKind::Web(w) if !e.may_quote_what_was_erased => format!("Your request to {}", w.host()),
             _ => what.clone(),
         };
         let site = match &kind {
             EffectKind::Web(w) => w.host(),
             _ => "The other side",
         };
-        let (from, short, full) = match result {
+        let (from, for_people, for_the_agent) = match result {
             EffectResult::Unknown if e.state == EffectState::Unknown => return,
             EffectResult::Unknown => {
                 e.state = EffectState::Unknown;
@@ -1927,40 +1744,40 @@ impl State {
         if *result != EffectResult::Unknown {
             self.effects.remove(&id);
         }
-        let made = !of.is_empty();
+        let was_made_from_a_file = !of.is_empty();
         if let EffectResult::Filed { path, .. } = result {
             of.push(path.clone());
         }
         if let Actor::Agent { turn } = by {
-            // The agent hears about its own requests and can speak for itself.
-            if self.turns.contains_key(&turn) {
-                self.feed(turn, Feedback { text: full, of, ..Default::default() });
+            let can_speak_for_itself = self.turns.contains_key(&turn);
+            if can_speak_for_itself {
+                self.tell_a_turn_and_note_what_it_saw(turn, Feedback { text: for_the_agent, of, ..Default::default() });
                 if !sending && *result != EffectResult::Unknown {
                     return;
                 }
             }
         }
-        if made && from == Chat::Error {
-            // People see where it went. Apps don't, because it was made from a file.
-            self.signal(json!({"type": "failed", "text": if sending { "A message didn't go through." } else { "A request to the web didn't go through." }}));
-            self.put_in_chat(None, from, short);
+        if was_made_from_a_file && from == Chat::Error {
+            let says_not_where_it_went = if sending { "A message didn't go through." } else { "A request to the web didn't go through." };
+            self.signal(json!({"type": "failed", "text": says_not_where_it_went}));
+            self.put_in_chat(None, from, for_people);
         } else {
-            self.say(from, short);
+            self.say(from, for_people);
         }
     }
 
-    /// Whether an app is still getting something for a turn, so that nobody knows yet what it will show.
-    pub(crate) fn unseen(&self, turn: u64) -> bool {
-        self.effects.values().any(|e| e.turn == Some(turn) && e.state != EffectState::Unknown)
+    pub(crate) fn apps_still_wait_for_something_to_show(&self, turn: TurnId) -> bool {
+        self.effects.values().any(|e| e.turn_that_waits == Some(turn) && e.state != EffectState::Unknown)
     }
 
-    /// Whether someone still waits for the answer to what was started. What made way for others asks again later.
     pub fn awaited(&self, id: u64) -> bool {
-        self.effects.get(&id).is_some_and(|e| !(e.kind.watches() && matches!(e.state, EffectState::Waiting { .. })))
+        self.effects.get(&id).is_some_and(|e| {
+            let made_way_and_asks_again_later = e.kind.watches() && matches!(e.state, EffectState::Waiting { .. });
+            !made_way_and_asks_again_later
+        })
     }
 
-    /// The app that wants to hear how a request ended.
-    pub fn listener(&self, id: u64) -> Option<&str> {
+    pub fn app_that_hears_of(&self, id: u64) -> Option<&str> {
         let e = self.effects.get(&id)?;
         match (&e.by, &e.kind) {
             (Actor::View { name }, EffectKind::Web(Web { tag: Some(_), .. })) => {
@@ -1970,27 +1787,23 @@ impl State {
         }
     }
 
-    /// Whether what this event led to comes from something that the person did, and not from a turn.
-    pub(crate) fn personal(&self, turn: Option<u64>, cause: u64) -> bool {
-        turn.is_none() && cause == self.pressed
+    pub(crate) fn comes_from_what_was_done_by_hand(&self, turn: Option<u64>, cause: u64) -> bool {
+        turn.is_none() && cause == self.last_done_by_hand_in
     }
 
-    /// What waits to use this account, because the person or a turn of theirs wants it.
-    pub fn wants<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
+    pub fn what_the_person_wants_from_an_account<'a>(&'a self, account: &'a str) -> impl Iterator<Item = u64> + 'a {
         let its = move |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.sign_in.as_deref() == Some(account));
         let there = |e: &Effect| !matches!(&e.by, Actor::View { name } if !self.views.contains_key(name));
-        let wanted = |e: &Effect| e.wanted || e.waiter().and_then(|t| self.turns.get(&t)).is_some_and(|t| t.wanted);
+        let wanted = |e: &Effect| e.wanted_by_the_person || e.turn_that_hears_of_it().and_then(|t| self.turns.get(&t)).is_some_and(|t| t.wanted_by_the_person);
         self.effects.iter().filter(move |(_, e)| wanted(e) && its(e) && there(e) && matches!(e.state, EffectState::Waiting { .. })).map(|(id, _)| *id)
     }
 
-    /// Since when an app is working on something that takes long, or has that before it.
-    pub fn working(&self, app: &str) -> Option<u64> {
+    pub fn working_since(&self, app: &str) -> Option<MsSince1970> {
         let its = self.effects.values().filter(|e| matches!(&e.kind, EffectKind::App { name, .. } if name == app));
-        its.filter_map(Effect::app_since).min()
+        its.filter_map(Effect::waits_for_an_app_since).min()
     }
 
-    /// The apps that have something long to do, in the order in which they get to it, each with what it does first.
-    pub(crate) fn at_work(&self) -> Vec<(u64, &str)> {
+    pub(crate) fn first_work_of_each_app_in_order(&self) -> Vec<(u64, &str)> {
         let mut all: Vec<(u64, &str)> = Vec::new();
         for (id, e) in &self.effects {
             if let EffectKind::App { name, .. } = &e.kind {
@@ -2002,37 +1815,33 @@ impl State {
         all
     }
 
-    /// Apps that worked on the same thing so many times.
-    pub(crate) fn interrupted(&self) -> Vec<String> {
-        let its = self.effects.values().filter(|e| e.went_down >= WENT_DOWN_MOST);
+    pub(crate) fn apps_that_worked_on_it_each_time_the_system_went_down(&self) -> Vec<String> {
+        let its = self.effects.values().filter(|e| e.times_the_system_went_down_on_it >= TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK);
         its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
     }
 
     pub fn has_the_memory_that_it_waits_for(&self, app: &str) -> Vec<&str> {
-        let (without_it, with_it): (Vec<_>, Vec<_>) = self.at_work().into_iter().partition(|(id, _)| self.effects[id].made_way());
+        let (without_it, with_it): (Vec<_>, Vec<_>) = self.first_work_of_each_app_in_order().into_iter().partition(|(id, _)| self.effects[id].made_way());
         if without_it.iter().all(|(_, name)| *name != app) {
             return Vec::new();
         }
         with_it.into_iter().map(|(_, name)| name).collect()
     }
 
-    /// As much of this as an app can read, and of the apps only that one.
-    pub(crate) fn frozen(&self, app: &str) -> State {
+    pub(crate) fn only_what_it_can_read_for_the_app(&self, app: &str) -> State {
         let views = self.views.get_key_value(app).map(|(name, v)| (name.clone(), v.clone()));
         State { files: self.files.clone(), turns: self.turns.clone(), views: views.into_iter().collect(), now: self.now, ..State::default() }
     }
 
-    /// Whether a turn is still waiting for something it started.
     pub fn busy(&self, id: u64) -> bool {
         self.effects.values().any(|e| match &e.kind {
             EffectKind::Model { turn } => *turn == id,
-            EffectKind::App { .. } => e.turn == Some(id),
-            _ => (e.by == Actor::Agent { turn: id } || e.turn == Some(id)) && e.state != EffectState::Unknown,
+            EffectKind::App { .. } => e.turn_that_waits == Some(id),
+            _ => (e.by == Actor::Agent { turn: id } || e.turn_that_waits == Some(id)) && e.state != EffectState::Unknown,
         })
     }
 }
 
-/// What a turn reads about a long answer that went to a file.
 pub(crate) fn filed(what: &str, path: &str, content: &str, truncated: bool) -> String {
     let cut = if truncated { ", as far as there was room" } else { "" };
     let (start, all) = (content.chars().take(SHOWN_UNLESS_IT_ASKS_FOR_MORE).collect::<String>(), content.chars().count());
@@ -2040,7 +1849,6 @@ pub(crate) fn filed(what: &str, path: &str, content: &str, truncated: bool) -> S
     format!("{what} with {all} characters. They are{cut} in {path}, which starts with:\n{start}\n{next}")
 }
 
-/// What people read about an answer from the web.
 fn answered(site: &str, status: u16) -> (Chat, String) {
     let from = if (200..300).contains(&status) { Chat::System } else { Chat::Error };
     let short = match status {
@@ -2054,8 +1862,7 @@ fn answered(site: &str, status: u16) -> (Chat, String) {
     (from, short)
 }
 
-/// An event in a line. The state before it says how large an edited file is now.
-pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
+pub(crate) fn summary(ev: &Event, state_before: Option<&State>) -> String {
     let by = match &ev.by {
         Actor::User => "user".to_string(),
         Actor::Agent { turn } => format!("agent#{turn}"),
@@ -2064,11 +1871,10 @@ pub(crate) fn summary(ev: &Event, before: Option<&State>) -> String {
         Actor::System => "system".to_string(),
     };
     let place = if ev.screen > 0 { format!(" on screen {}", ev.screen) } else { String::new() };
-    format!("{by:<9} {}{place}", describe(&ev.body, before))
+    format!("{by:<9} {}{place}", describe(&ev.body, state_before))
 }
 
-/// What an effect is for.
-/// These lists stay when a file is erased, so they can't have what is made from one.
+// WHY: the lines of this and of `describe` stay when a file is erased, so nothing in them can be words of one.
 fn wanted(effect: &EffectKind, of: &[String]) -> String {
     match effect {
         EffectKind::Web(w) if !of.is_empty() => format!("{} something on the web", w.method),
@@ -2082,26 +1888,23 @@ fn wanted(effect: &EffectKind, of: &[String]) -> String {
     }
 }
 
-pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
+pub(crate) fn describe(body: &Body, state_before: Option<&State>) -> String {
     match body {
         Body::Booted => "booted".to_string(),
         Body::TurnStarted { id, .. } => format!("turn {id} started"),
         Body::AgentSaid { .. } => "agent said something".to_string(),
-        // This list stays when a file is erased, so it can't have what a result quotes.
         Body::TurnFeedback { of, .. } if !of.is_empty() => {
             let names = of.iter().take(3).map(|p| if p == ANY { "many files" } else if p.starts_with('#') { "something" } else { p }).collect::<Vec<_>>().join(", ");
             format!("result: about {names}{}", if of.len() > 3 { " and more" } else { "" })
         }
-        // An agent gives commands in its own words, and it has seen files.
         Body::TurnFeedback { did, .. } if !did.is_empty() => "result of a command".to_string(),
         Body::TurnFeedback { text, .. } => format!("result: {}", clip(text)),
         Body::TurnPlanned { text, .. } => format!("plan: {}", clip(text)),
         Body::TurnEnded { turn, error: None } => format!("turn {turn} ended"),
-        // The chat says why. This list stays when a file is erased, and an error may quote one.
         Body::TurnEnded { turn, error: Some(_) } => format!("turn {turn} failed"),
         Body::FileWritten { path, content, .. } => format!("wrote {path} ({} B)", content.len()),
         Body::FileEdited { path, start, end, text } => {
-            match before.and_then(|s| s.files.get(path)) {
+            match state_before.and_then(|s| s.files.get(path)) {
                 Some(f) => format!("wrote {path} ({} B)", (f.content.len() + text.len()).saturating_add(*start).saturating_sub(*end)),
                 None => format!("wrote {path}"),
             }
@@ -2190,20 +1993,19 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
     }
 }
 
-/// The names of the variables that changed.
 pub(crate) fn changed(changes: &[fos_app::Change]) -> String {
     let mut names: Vec<&str> = changes.iter().filter_map(|c| c.at.first()?.as_str()).collect();
     names.dedup();
     if names.is_empty() { String::new() } else { clip(&format!(", changed {}", names.join(", "))) }
 }
 
-/// A time in words, such as "27 Dec 2026, 14:03 UTC".
-pub fn date(at: u64) -> String {
+pub fn date(at: MsSince1970) -> String {
     const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
     let mins = at / 60_000;
-    // Days since 1 March of the year 0, in eras of 400 years.
-    let days = mins / 1440 + 719_468;
-    let (era, day) = (days / 146_097, days % 146_097);
+    const FROM_1_MARCH_OF_THE_YEAR_0_TO_1970: u64 = 719_468;
+    const DAYS_IN_400_YEARS: u64 = 146_097;
+    let days = mins / 1440 + FROM_1_MARCH_OF_THE_YEAR_0_TO_1970;
+    let (era, day) = (days / DAYS_IN_400_YEARS, days % DAYS_IN_400_YEARS);
     let year = (day - day / 1460 + day / 36_524 - day / 146_096) / 365;
     let day = day - (365 * year + year / 4 - year / 100);
     let month = (5 * day + 2) / 153;
@@ -2213,16 +2015,15 @@ pub fn date(at: u64) -> String {
 }
 
 impl Feedback {
-    /// Take out what quotes a file.
     pub(crate) fn forget(&mut self, path: &str) -> bool {
         forget_result(&mut self.did, &mut self.text, &self.of, path)
     }
 }
 
-/// Never leave anything out in silence. A bit more than a part of a file, because of what is said about it.
-pub(crate) fn whole_or_start(mut text: String) -> String {
+pub(crate) fn whole_or_start_that_says_so(mut text: String) -> String {
+    const WHAT_IS_SAID_ABOUT_IT: usize = 1000;
     text.retain(printable);
-    let most = text.char_indices().nth(MOST_SHOWN + 1000).map_or(text.len(), |(at, _)| at).min(BYTES_OF_RESULTS_TO_KEEP);
+    let most = text.char_indices().nth(MOST_SHOWN + WHAT_IS_SAID_ABOUT_IT).map_or(text.len(), |(at, _)| at).min(BYTES_OF_RESULTS_TO_KEEP);
     if text.len() > most {
         let all = text.chars().count();
         text.truncate(text.floor_char_boundary(most));
@@ -2231,63 +2032,54 @@ pub(crate) fn whole_or_start(mut text: String) -> String {
     text
 }
 
-/// What is left of a result that quoted a file.
-const GONE: &str = "(this quoted a file that was erased)";
+const LEFT_OF_WHAT_QUOTED_A_FILE: &str = "(this quoted a file that was erased)";
 
-/// Say that a text is gone, if it isn't known yet. It never gets longer: history is
-/// rewritten in place, and what doesn't fit there any more is lost with all around it.
+// WHY: it never gets longer. History is rewritten in place, and what doesn't fit there any more is lost with all around it.
 pub(crate) fn gone(text: &mut String) -> bool {
-    let all = [GONE, "(erased)", "-", ""];
-    let found = !all.contains(&&**text);
+    let from_longest_to_shortest = [LEFT_OF_WHAT_QUOTED_A_FILE, "(erased)", "-", ""];
+    let found = !from_longest_to_shortest.contains(&&**text);
     if found {
-        *text = all.into_iter().find(|g| g.len() <= text.len()).unwrap_or("").into();
+        *text = from_longest_to_shortest.into_iter().find(|g| g.len() <= text.len()).unwrap_or("").into();
     }
     found
 }
 
-/// Take out what an answer said, since that may repeat what was asked.
 pub(crate) fn forget_answer(result: &mut EffectResult) -> bool {
     match result {
         EffectResult::Ok(text) | EffectResult::Failed(text) | EffectResult::Answer { body: text, .. } => gone(text),
-        // What it said is in the file, which goes too.
-        EffectResult::Filed { .. } | EffectResult::Unknown => false,
+        EffectResult::Filed { path: _this_goes_too, .. } => false,
+        EffectResult::Unknown => false,
     }
 }
 
 pub(crate) fn forget_result(did: &mut String, text: &mut String, of: &[String], path: &str) -> bool {
-    // Old results don't say what they quote, and code may name a file that it never got to.
-    if about(of, path) || names(did, path) {
-        // That there was a command stays known, because the list of what happened says so.
+    let old_ones_or_code_only_name_it = || names_in_code(did, path);
+    if may_quote(of, path) || old_ones_or_code_only_name_it() {
         return gone(text) | gone(did);
     }
-    forget(text, path)
+    forget_what_begins_like_a_result_about(text, path)
 }
 
-/// Whether a command names a file, since what it wrote may be in it.
-fn names(did: &str, path: &str) -> bool {
-    // Inside JSON, and inside code inside JSON.
-    let name = Value::from(path).to_string();
-    let name = &name[1..name.len() - 1];
-    let quote = |c: Option<char>| c.is_some_and(|c| "\"'`\\".contains(c));
-    did.match_indices(name).any(|(at, _)| quote(did[..at].chars().next_back()) && quote(did[at + name.len()..].chars().next()))
+fn names_in_code(did: &str, path: &str) -> bool {
+    let in_quotes = Value::from(path).to_string();
+    let name = &in_quotes[1..in_quotes.len() - 1];
+    let quote_in_json_or_in_code_in_it = |c: Option<char>| c.is_some_and(|c| "\"'`\\".contains(c));
+    did.match_indices(name).any(|(at, _)| quote_in_json_or_in_code_in_it(did[..at].chars().next_back()) && quote_in_json_or_in_code_in_it(did[at + name.len()..].chars().next()))
 }
 
-/// Take what a file held out of the result of a command that quoted it, which
-/// is how `file.read`, `history.read`, `file.find` and long answers from the web say it.
-pub(crate) fn forget(text: &mut String, path: &str) -> bool {
+pub(crate) fn forget_what_begins_like_a_result_about(text: &mut String, path: &str) -> bool {
     let first = text.lines().next().unwrap_or("");
-    let read = first.strip_prefix(path).is_some_and(|l| {
+    let read_or_long_ago = first.strip_prefix(path).is_some_and(|l| {
         l.starts_with(" contains") || l.starts_with(" has \"") || l.starts_with(" at ") && l.contains(" contained")
     });
-    let read = read || first.ends_with(&format!(" in {path}, which starts with:"));
+    let long_answer = first.ends_with(&format!(" in {path}, which starts with:"));
     let found = first.contains(" files have \"") && text.lines().skip(1).any(|l| l.starts_with(&format!("{path} (")));
-    if read || found {
+    if read_or_long_ago || long_answer || found {
         return gone(text);
     }
     false
 }
 
-/// The start of a text, and a sign when there was more.
 pub(crate) fn cut(s: &str, most: usize) -> String {
     if s.len() <= most { s.into() } else { format!("{}…", &s[..s.floor_char_boundary(most)]) }
 }
@@ -2300,7 +2092,6 @@ pub(crate) fn clip(s: &str) -> String {
     }
 }
 
-/// A part of a text, and what to say about where it is. All of it needs no words.
 pub(crate) fn part(text: &str, Part { from, line, length }: Part) -> (String, String) {
     let all = text.chars().count();
     let before = |n: usize| text.split_inclusive('\n').take(n.saturating_sub(1)).map(|l| l.chars().count()).sum();
@@ -2310,14 +2101,11 @@ pub(crate) fn part(text: &str, Part { from, line, length }: Part) -> (String, St
     if from == 0 && to == all { (String::new(), shown) } else { (format!(" characters {from} to {to} of {all}"), shown) }
 }
 
-/// Characters of a file that a page shows.
-const ON_A_PAGE: usize = 256 * 1024;
+const CHARACTERS_OF_A_FILE_ON_A_PAGE: usize = 256 * 1024;
 
-/// Of more files than this, a list shows the ones that changed last.
-pub const FILES_LISTED: usize = 200;
+pub const LATEST_FILES_LISTED: usize = 200;
 
-/// Live data for views, as of a moment.
-pub struct Live<'a>(pub &'a State, pub u64);
+pub struct Live<'a>(pub &'a State, pub MsSince1970);
 impl fos_app::Host for Live<'_> {
     fn spaces(&self) -> &Spaces {
         &self.0.spaces
@@ -2334,29 +2122,27 @@ impl fos_app::Host for Live<'_> {
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
     }
-    /// For drawing the one app that someone looks at. Where many may run after each
-    /// other, the runtime counts it: see `Noting`.
-    fn spent(&self, _: u64) {}
+    fn spent(&self, _steps_that_noting_counts_where_many_run: u64) {}
 }
 impl Data for Live<'_> {
     fn files(&self) -> Vec<FileRow> {
         let mut files: Vec<_> = self.0.files.iter().collect();
-        if files.len() > FILES_LISTED {
+        if files.len() > LATEST_FILES_LISTED {
             files.sort_by_key(|(_, f)| core::cmp::Reverse(f.changed));
-            files.truncate(FILES_LISTED);
+            files.truncate(LATEST_FILES_LISTED);
             files.sort_by_key(|(p, _)| *p);
         }
         files.into_iter().map(|(p, f)| FileRow { path: p.clone(), bytes: f.content.len() }).collect()
     }
     fn timers(&self) -> Vec<TimerRow> {
+        const BYTES_FOR_ONE_LINE: usize = 300;
         let mut rows: Vec<_> = self
             .0
             .timers
             .iter()
             .map(|(id, t)| TimerRow {
                 id: *id,
-                // It has one line on a page.
-                label: cut(&t.label, 300),
+                label: cut(&t.label, BYTES_FOR_ONE_LINE),
                 secs_left: t.due.saturating_sub(self.1).div_ceil(1000),
             })
             .collect();
@@ -2365,7 +2151,7 @@ impl Data for Live<'_> {
     }
     fn file(&self, path: &str) -> Option<String> {
         let all = &*self.0.files.get(path)?.content;
-        Some(match all.char_indices().nth(ON_A_PAGE) {
+        Some(match all.char_indices().nth(CHARACTERS_OF_A_FILE_ON_A_PAGE) {
             Some((at, _)) => format!("{}…\n\nThis is only the start: {} KB of {} KB.", &all[..at], at / 1024, all.len() / 1024),
             None => all.into(),
         })
@@ -2376,7 +2162,113 @@ impl Data for Live<'_> {
 mod tests {
     use super::*;
 
-    /// What an app's code takes is counted once, so it has to be right however the code came here.
+    fn happened(s: &mut State, at: u64, by: Actor, cause: Option<EventNumber>, body: Body) {
+        s.apply(&Event { at, by, cause, asker: None, screen: 0, body });
+    }
+    fn tree() -> Node {
+        fos_json::from_str(r#"{"type": "text", "text": "x"}"#).unwrap()
+    }
+    fn wrote(path: &str) -> Body {
+        Body::FileWritten { path: path.into(), content: "x".into(), is_an_answer_that_nobody_asked_to_keep: false, of: Vec::new() }
+    }
+    fn view(name: &str) -> Body {
+        Body::ViewSaved { name: name.into(), tree: tree(), code: "let a = 1;".into(), vars: json!({"state": {}}), state_in_old_logs: Value::Null, source: None, was: String::new() }
+    }
+
+    #[test]
+    fn whatever_the_log_or_someone_elsewhere_says_happened_can_be_applied() {
+        const N: u64 = u64::MAX;
+        let mut s = State::default();
+        let send = || EffectKind::Send { to: "a".into(), body: "b".into() };
+        let watch = EffectKind::Web(Web { method: "GET".into(), watch: true, ..Default::default() });
+        for _ in 0..2 {
+            for body in [
+                Body::EffectFinished { id: N, result: EffectResult::Unknown, of: Vec::new() },
+                Body::FileEdited { path: "gone".into(), start: 9, end: 3, text: "x".into() },
+                wrote("a"),
+                Body::FileEdited { path: "a".into(), start: usize::MAX, end: usize::MAX, text: "x".into() },
+                view("v"),
+                Body::AppRan { name: "v".into(), input: Input::Tick, changes: Vec::new(), heard: Some(N), gave_by_itself: N, times: N },
+                Body::TurnStarted { id: N, prompt: "go".into() },
+                Body::Spent { turn: N, millionths: N },
+                Body::EffectRequested { id: N, effect: EffectKind::Model { turn: N }, turn_that_waits: Some(N), of: Vec::new() },
+                Body::EffectRequested { id: N, effect: watch.clone(), turn_that_waits: Some(N), of: Vec::new() },
+                Body::EffectStarted { id: N, apps_may_have_shown_the_model: Vec::new() },
+                Body::EffectRetry { id: N, not_before: N, reason: String::new() },
+                Body::EffectRequested { id: N, effect: send(), turn_that_waits: None, of: Vec::new() },
+                Body::EffectStarted { id: N, apps_may_have_shown_the_model: Vec::new() },
+                Body::Booted,
+                Body::EffectResolved { id: N, again: true },
+                Body::Rewound { to_after_event: N, time: N, what: None, back: Vec::from([Back { name: "v".into(), view: true, is_again_as_after_event: N }]), undid_turn: Some(N) },
+                Body::AppOffered { name: "v".into(), version: N, newer: true },
+                Body::BudgetChanged { millionths: N },
+                Body::TurnEnded { turn: N, error: None },
+            ] {
+                happened(&mut s, N, Actor::User, Some(N), body.clone());
+                happened(&mut s, 0, Actor::Agent { turn: N }, None, body);
+            }
+        }
+        assert_eq!((s.now, s.events), (N, N));
+    }
+
+    #[test]
+    fn names_of_maps_that_are_gone_do_not_pile_up() {
+        let mut s = State::default();
+        happened(&mut s, 1, Actor::User, None, view("v"));
+        let look = Look { center: (1.0, 2.0), zoom: 3.0 };
+        for n in 0..100 {
+            happened(&mut s, 1, Actor::User, None, Body::MapMoved { name: "v".into(), map: n.to_string(), to: look, by_itself: look });
+            let maps = &s.views["v"].maps;
+            assert!(maps.len() <= MOVED_MAPS_KEPT_OF_A_VIEW && maps.contains_key(&n.to_string()));
+        }
+    }
+
+    #[test]
+    fn a_restart_proves_that_it_was_done() {
+        let mut s = State::default();
+        let agent = Actor::Agent { turn: 1 };
+        happened(&mut s, 1, Actor::User, None, Body::TurnStarted { id: 1, prompt: "restart".into() });
+        happened(&mut s, 1, agent, None, Body::EffectRequested { id: 2, effect: EffectKind::Power { reboot: true }, turn_that_waits: None, of: Vec::new() });
+        happened(&mut s, 1, Actor::System, None, Body::EffectStarted { id: 2, apps_may_have_shown_the_model: Vec::new() });
+        happened(&mut s, 2, Actor::System, None, Body::Booted);
+        assert!(s.effects.is_empty(), "it would restart again");
+        assert_eq!(s.turns[&1].feedback.last().unwrap().text, "The computer restarted.");
+    }
+
+    #[test]
+    fn of_much_that_followed_what_was_done_by_hand_the_first_and_the_latest_stay() {
+        let mut s = State::default();
+        happened(&mut s, 1, Actor::Press { view: "v".into() }, None, wrote("pressed"));
+        for n in 0..20 {
+            happened(&mut s, 1, Actor::System, Some(1), wrote(&format!("{n} {}", "long ".repeat(100))));
+        }
+        let changed = &s.acts[0].changed;
+        assert!(changed.len() == 3 && changed[0].contains("wrote 0 ") && changed[1].contains("left out") && changed[2].contains("wrote 19 "), "{changed:?}");
+    }
+
+    #[test]
+    fn an_old_snapshot_is_brought_up_to_date() {
+        let old = json!({
+            "views": {"v": {"tree": tree(), "by": Actor::User, "code": "let a = 1;", "data": {"n": 1}}},
+            "open_view": "v",
+            "turns": {"7": {"prompt": "go", "steps": 1, "feedback": ["it had only the text"]}},
+            "events": 9, "recent": ["one", "two"],
+        });
+        let mut s: State = fos_json::from_str(&old.to_string()).unwrap();
+        s.bring_up_to_date_and_check();
+        assert_eq!((s.open_on(0), &s.views["v"].vars), (Some("v"), &json!({"state": {"n": 1}})));
+        let turn = &s.turns[&7];
+        assert_eq!((turn.feedback[0].text.as_str(), turn.first_of_those_that_started_it), ("it had only the text", 7));
+        assert_eq!(s.news(0).collect::<Vec<_>>(), [(8, "one"), (9, "two")]);
+    }
+
+    #[test]
+    fn a_time_is_said_as_a_day_of_the_calendar() {
+        for (secs, said) in [(0, "1 Jan 1970, 00:00 UTC"), (951_782_340, "28 Feb 2000, 23:59 UTC"), (951_782_400, "29 Feb 2000, 00:00 UTC"), (1_798_380_180, "27 Dec 2026, 14:03 UTC"), (4_107_542_400, "1 Mar 2100, 00:00 UTC")] {
+            assert_eq!(date(secs * 1000), said);
+        }
+    }
+
     #[test]
     fn code_knows_its_size() {
         for text in ["", "let a = 1;", "say(\"hi\")\n\t// \\ \u{1} é 日本 \u{7f}\r"] {

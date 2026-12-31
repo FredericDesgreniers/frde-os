@@ -193,7 +193,7 @@ fn what_it_did_stays_within_reach() {
     assert!(d.call.request.to_string().len() < 90_000);
     let t = d.rt.state().turns.values().next().unwrap();
     assert!(t.feedback.iter().map(|f| f.text.len()).sum::<usize>() < 200_000 && t.feedback.iter().any(|f| f.text.contains("made way")));
-    assert!(d.call.request["results"].as_array().unwrap().last().unwrap()["n"] == t.gone + t.feedback.len() as u64);
+    assert!(d.call.request["results"].as_array().unwrap().last().unwrap()["n"] == t.oldest_that_had_to_go + t.feedback.len() as u64);
     // However many commands there are, all of them are run.
     d.step(json!((0..500).map(|n| json!({"do": "file.write", "path": "last", "content": n.to_string()})).collect::<Vec<_>>()));
     assert_eq!(d.file("last"), "499");
@@ -1146,8 +1146,8 @@ fn requests_that_wait_have_seen_nothing() {
     drop(d.rt.pump(1000).unwrap());
     d.rt.submit(1000, Actor::User, Command::FileDelete { path: "a".into() }).unwrap();
     d.rt.submit(1000, Actor::User, Command::FileErase { path: "b".into() }).unwrap();
-    let knows = |t: &Turn| t.seen.contains(&"a".into()) && t.forgot.contains(&"b".into());
-    assert!(d.rt.state().turns.values().all(|t| knows(t) == (t.steps > 0) && (t.steps > 0 || t.seen.is_empty() && t.forgot.is_empty())));
+    let knows = |t: &Turn| t.seen.contains(&"a".into()) && t.erased_since_the_model_was_asked.contains(&"b".into());
+    assert!(d.rt.state().turns.values().all(|t| knows(t) == (t.steps > 0) && (t.steps > 0 || t.seen.is_empty() && t.erased_since_the_model_was_asked.is_empty())));
     assert_eq!(d.rt.state().turns.values().filter(|t| t.steps > 0).count(), 8);
 }
 
@@ -1974,7 +1974,7 @@ fn a_draft_imports_the_same_files() {
 fn old_results_are_still_read() {
     let old = json!({"prompt": "p", "steps": 1, "feedback": ["a contains:\nx"]});
     let t: Turn = fos_json::from_value(old).unwrap();
-    assert_eq!((t.feedback[0].text.as_str(), t.feedback[0].did.as_str(), t.gone), ("a contains:\nx", "", 0));
+    assert_eq!((t.feedback[0].text.as_str(), t.feedback[0].did.as_str(), t.oldest_that_had_to_go), ("a contains:\nx", "", 0));
     let now: Turn = fos_json::from_value(fos_json::to_value(&t)).unwrap();
     assert_eq!(now, t);
     let event = r#"{"at": 1, "by": {"agent": {"turn": 1}}, "event": "turn_feedback", "turn": 1, "text": "x"}"#;

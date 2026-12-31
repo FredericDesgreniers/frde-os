@@ -392,7 +392,7 @@ impl Agent {
     pub fn hear_what_it_is_saying(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
             self.not_answered_yet = None;
-            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None, app: None, earlier: 0 });
+            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None, app: None, earlier_news_it_replaced: 0 });
         }
     }
 
@@ -1212,7 +1212,7 @@ impl Agent {
     fn home_this_and_what_changed_last(&self, state: &State, page: &Page, fonts: &mut Fonts) -> Vec<(Rect, Page, String)> {
         let mut pages = Vec::from([Page::Home]);
         let mut views: Vec<_> = state.views.iter().collect();
-        views.sort_by_key(|(_, v)| core::cmp::Reverse(v.touched));
+        views.sort_by_key(|(_, v)| core::cmp::Reverse(v.last_changed_by_an_agent_in));
         let views = views.into_iter().take(NAMES_ABOVE_THE_CONVERSATION).map(|(name, _)| Page::View(name.clone()));
         for p in core::iter::once(page.clone()).chain(views).chain([FILES, HELP].map(|n| Page::View(n.into()))) {
             if !pages.contains(&p) {

@@ -1,4 +1,4 @@
-use crate::state::{mark, State, ANY};
+use crate::state::{mark_that_says_nothing_of, State, ANY};
 use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 
@@ -18,8 +18,7 @@ impl Quoted {
     }
 
     pub fn missing(&self, s: &State, path: &str) -> StepsTaken {
-        let says_no_words_of_a_file = mark(path);
-        self.0.borrow_mut().insert(says_no_words_of_a_file);
+        self.0.borrow_mut().insert(mark_that_says_nothing_of(path));
         let may_have_seen_what_it_was_made_from = s.turns.values().filter(|t| t.seen.iter().any(|p| p == path || p == ANY));
         may_have_seen_what_it_was_made_from.map(|t| {
             self.list(&t.seen);

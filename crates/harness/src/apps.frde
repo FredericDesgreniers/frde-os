@@ -52,7 +52,7 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: 
     if let Some(e) = &v.error {
         out["error"] = e.as_str().into();
     }
-    if let Some(since) = state.working(name) {
+    if let Some(since) = state.working_since(name) {
         let (seconds, others) = (host.now().saturating_sub(since) / 1000, state.has_the_memory_that_it_waits_for(name).join(", "));
         let what = if others.is_empty() { "on something that takes long".into() } else { format!("or rather waiting for memory that these apps use: {others}") };
         out["working"] = format!("still, for {seconds} seconds, {what}. Its variables are from before that").into();

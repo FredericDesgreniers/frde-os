@@ -34,7 +34,7 @@ impl Extension {
     }
 
     pub(crate) fn was_installed_as(&self, view: &View) -> bool {
-        let since_versions_are_kept = view.offered != 0;
+        let since_versions_are_kept = view.offered_last_by_the_build != 0;
         let begins_like_an_extension_of_this_name = || view.code.strip_prefix("// ").and_then(|c| c.strip_prefix(self.name)).is_some_and(|c| c.starts_with(": "));
         since_versions_are_kept || begins_like_an_extension_of_this_name()
     }

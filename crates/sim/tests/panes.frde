@@ -335,7 +335,7 @@ fn an_odd_snapshot_shows_what_is_open() {
         let mut all = to_value(d.rt.state());
         all["screens"]["0"]["layout"] = layout;
         let mut state: State = from_value(all).unwrap();
-        state.modernize();
+        state.bring_up_to_date_and_check();
         state.screens[&0].clone()
     };
     let good = read(json!({"row": ["A", "B"]}));

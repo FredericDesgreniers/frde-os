@@ -6,7 +6,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_harness::{ABOUT, Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, FILES_LISTED, HELP};
+use fos_harness::{ABOUT, Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, LATEST_FILES_LISTED, HELP};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 use fos_json::{json, Value};
 
@@ -321,8 +321,8 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
     match page {
         Page::View(name) if name == FILES => {
             children.push(heading("Files"));
-            if s.files.len() > FILES_LISTED {
-                let note = format!("The {FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
+            if s.files.len() > LATEST_FILES_LISTED {
+                let note = format!("The {LATEST_FILES_LISTED} that changed last, of {}. Ask for others, or type /show name.", s.files.len());
                 children.push(text(note, Tone::Muted));
             }
             children.extend(files(live, roomy(width)));
@@ -370,7 +370,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
             }
             children.extend(s.permits.open(live.1).map(|p| question(p, can_ask_for_a_passkey)));
             children.extend(update(s));
-            for (name, _) in s.views.iter().filter(|(_, v)| v.newer) {
+            for (name, _) in s.views.iter().filter(|(_, v)| v.newer_one_is_offered) {
                 children.push(card(
                     &format!("There's a new version of {name}"),
                     vec![
