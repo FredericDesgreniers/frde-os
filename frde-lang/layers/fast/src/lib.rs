@@ -1199,9 +1199,9 @@ fn work(mut f: Watched, w: &dyn World) -> Func {
             f.to_change().renumber_without_what_is_gone();
         }
         trace("swept", &f);
-        let more = more | bits::leave_out_bits_that_nobody_asks_for(&mut f);
+        let more = more || bits::leave_out_bits_that_nobody_asks_for(&mut f);
         trace("only bits that matter", &f);
-        let more = more | together::fewer_steps_for_the_same(&mut f);
+        let more = more || together::fewer_steps_for_the_same(&mut f);
         trace("fewer steps", &f);
         let more = more | loops::thread_jumps(&mut f);
         trace("threaded", &f);
