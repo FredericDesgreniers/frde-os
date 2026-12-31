@@ -89,7 +89,7 @@ pub struct Param {
 pub struct Body {
     pub words: ParsedOrNot,
     pub blocks: Ls<(L<Block>, IndexOfTheBlockAround)>,
-    pub macros_and_items_in_their_words: Ls<Sym>,
+    pub names_in_calls_of_macros: Ls<crate::unused::NameInAMacro>,
 }
 #[derive(Clone, Copy, Debug)]
 pub enum ParsedOrNot {

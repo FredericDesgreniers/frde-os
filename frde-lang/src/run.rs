@@ -88,6 +88,9 @@ pub struct Value {
 static VALUES: Memo<Inst, Option<&'static Value>> = Memo::new();
 pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     if let Some(v) = VALUES.get(&i) {
+        if v.is_none() {
+            what_this_thread_makes_is_wrong();
+        }
         return v;
     }
     if BUSY.with(|b| b.borrow().contains(&i)) {
@@ -99,14 +102,16 @@ pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     }
     BUSY.with(|b| b.borrow_mut().push(i));
     let f = lower::lowered(i);
-    let v = if failed() { None } else {
+    let v = if lower::is_wrong(i) { None } else {
         let (_, t) = lower::sig_of(i);
         run(&f, t, at).map(|v| &*keep(v))
     };
     BUSY.with(|b| b.borrow_mut().pop());
+    if v.is_none() {
+        what_this_thread_makes_is_wrong();
+    }
     VALUES.put(i, v)
 }
-// WHY: something is wrong, but maybe not in what runs here, as others are checked at the same time.
 const ALREADY_SAID: &str = "";
 fn run(f: &lower::Packed, t: Ty, at: Span) -> Option<Value> {
     let l = layout(t);
@@ -350,7 +355,7 @@ impl Machine {
                         self.called.insert(i, f.clone());
                         f
                     });
-                    if failed() {
+                    if lower::is_wrong(i) {
                         return Err(ALREADY_SAID.into());
                     }
                     let got = self.call(&to, &args, false)?;

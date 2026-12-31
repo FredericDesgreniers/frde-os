@@ -134,6 +134,23 @@ unused() {
   for f in a:7 b:8; do
     $frde lib=lib.rs:${f%:*} other=other.rs:c prog=prog.rs -o out && [ "$(./out)" = ${f#*:} ] || { echo "unused: a body is read with the features of another library"; exit 1; }
   done
+  # A macro can put a call together from pieces.
+  main '{ use lib::Is; (&5u32).is() }'
+  is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {} macro_rules! c { () => { impl Is for u32 { fn is(&self) -> u32 { 2 } } } }'
+  lib "$is" 'macro_rules! call { ($($m:ident)::+) => { $($m)::+!(); } } pub fn unused() { call!(c); }'; says yes 2
+  lib "$is" 'macro_rules! call { ($a:tt $b:tt $c:tt) => { $a $c $b } } pub fn unused() { call!(c () !); }'; says yes 2
+  lib "$is" 'macro_rules! call { ($a:tt $($b:tt)*) => { c $a () } } pub fn unused() { call!(!); }'; says yes 2
+  lib 'pub struct A; macro_rules! c { () => { impl Drop for A { fn drop(&mut self) { println!("dropped") } } } } macro_rules! call { ($($m:ident)::+) => { $($m)::+!(); } }' 'pub fn unused() -> u32 { call!(c); 5 }'
+  dropped="dropped
+5"; main '{ let _a = lib::A; 5 }'; says yes "$dropped"; main '{ let _a = lib::A; lib::unused() }'; says yes "$dropped"
+  # One in which a macro only gave something another name, that nothing uses any more.
+  names='pub mod q { pub fn seven() -> u32 { 7 } } macro_rules! u { () => {{ use crate::q::seven as s; s() }} }'
+  main 'lib::f()'; lib "$names" 'pub fn f() -> u32 { u!() }'; says yes 7
+  main 'lib::five()'; lib "$names" 'pub fn f() -> u32 { "x" }'; says yes 5; main 'lib::f()'; says no "one that was right, and that nothing used in between"
+  # All mistakes are said each time, whoever finds one first.
+  main '(lib::a(), lib::b(String::new()), lib::c(), lib::d()).0'
+  lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO }'
+  for _ in 1 2 3 4 5 6 7 8 9 10; do says no "four mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "4 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
   main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
 }
 

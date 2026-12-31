@@ -7,6 +7,6 @@ exec 9> target/making; flock 9
 of="$PWD $(find src layers own.sh std ../crates/json-derive/src -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)"
 [ -x target/frde ] && [ -f target/frde.used ] && [ "$(cat target/frde.of 2> /dev/null)" = "$of" ] && exit
 once() { from=$1; to=$2; shift 2; rm -f "$to"; timeout -s KILL 300 "$from" $(./own.sh) -o "$to" "$@"; }
-both() { once "$1" target/frde.first && once target/frde.first target/frde.new --all --used target/frde.used; }
+both() { once "$1" target/frde.first && once target/frde.first target/frde.new --all --used target/frde.new.used; }
 both ~/.cache/frde-lang/frde 2> /dev/null > /dev/null || { echo "frde-lang: rustc makes the compiler, because the last approved one is missing or can't" >&2; ~/.cargo/bin/cargo build --quiet --release && both target/release/frde; } || exit 1
-mv target/frde.new target/frde && echo "$of" > target/frde.of
+rm -f target/frde.of; mv target/frde.new.used target/frde.used && mv target/frde.new target/frde && echo "$of" > target/frde.of

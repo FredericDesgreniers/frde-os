@@ -3,7 +3,7 @@ use crate::{
     land::Res,
     passed::{each, hash, hash_with, Passed, Results, Turn},
     site,
-    unused::lists_next_to,
+    unused::{forget_lists_next_to, lists_next_to},
     vm::root,
 };
 use std::{
@@ -144,6 +144,7 @@ pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool
     });
     let features = if checks_its_own_registers { "registers" } else { "" };
     compiler()?;
+    forget_lists_next_to(&to)?;
     done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition_with_its_extensions).env("FEATURES", features).env("FRDE_KEEP", if quick { where_l_sh_keeps_unchanged_functions() } else { PathBuf::new() }).envs((!quick).then_some(("USED", &to))))?;
     Ok(to)
 }
@@ -161,6 +162,7 @@ pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
 pub fn page() -> Res<PathBuf> {
     let to = root().join("target/page.wasm");
     compiler()?;
+    forget_lists_next_to(&to)?;
     done(script(&root(), "web.sh").arg(&to).env("USED", &to))?;
     Ok(to)
 }
