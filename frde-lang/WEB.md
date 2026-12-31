@@ -120,7 +120,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 `if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
-needs the tag itself.
+needs the tag itself. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
 
 A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
 So a handler needs no `move`. All else of the rules for lifetimes stays, and is checked. What is lent to something that the page keeps is lent forever:

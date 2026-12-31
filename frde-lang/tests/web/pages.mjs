@@ -14,8 +14,9 @@ const tag = (name, inside, given = "") => {
 };
 const text = (s) => ({ code: `"${s}"`, says: () => s });
 const picture = () => ({ code: `<img alt="a" width="3" />`, says: () => `<img alt="a" width="3">` });
+const chooses = () => ({ code: `<select title="s" value={n.get() % 7}>{for r in rows { <option>{r}</option> }}</select>`, says: (n) => `<select title="s">${order(n).map((r) => `<option>${r}</option>`).join("")}</select>` });
 const own = {
-  flow: [() => tag("b", "phrase"), () => tag("div", "flow"), () => tag("ul", "items"), () => tag("table", "bodies"), () => tag("select", "options"), () => tag("svg", "drawn"), () => tag("b", "phrase"), picture, () => text(pick(["x", ") ", "(", "] ", "["])), () => ({ code: "{n}", says: String })],
+  flow: [() => tag("b", "phrase"), () => tag("div", "flow"), () => tag("ul", "items"), () => tag("table", "bodies"), () => tag("select", "options"), chooses, () => tag("svg", "drawn"), () => tag("b", "phrase"), picture, () => text(pick(["x", ") ", "(", "] ", "["])), () => ({ code: "{n}", says: String })],
   phrase: [() => tag("i", "phrase"), picture, () => text(pick(["y", "[", ")"])), () => ({ code: "{n}", says: String })],
   items: [() => tag("li", "flow")],
   options: [() => tag("option", "words")],
@@ -93,11 +94,12 @@ export default async function () {
   // Half of them are changed while the server still sends the rest.
   for (let i = 0; i < ${Number(seed) % 2 * 2}; i++) document.querySelector("button").click();
   for (let n = ${Number(seed) % 2 * 2}; n < wanted.length; n++) {
-    const look = () => [...document.querySelectorAll("main > section")].map((s) => s.outerHTML.replace(/<!--[^>]*-->| h="[^"]*"/g, ""));
+    const look = () => [...document.querySelectorAll("main > section")].map((s) => s.outerHTML.replace(/<!--[^>]*-->| h="[^"]*"|(?<=<option[^>]*) selected=""/g, ""));
     const end = performance.now() + 3000;
     while (look().join() !== wanted[n].join() && performance.now() < end) await new Promise((f) => setTimeout(f, 2));
     look().forEach((s, i) => { if (s !== wanted[n][i]) throw new Error(\`part \${i} with \${n + ${first}}:\\n\${s}\\nand not\\n\${wanted[n][i]}\`); });
     for (const e of document.querySelectorAll("section *")) if (drawn.includes(e.localName) !== e.namespaceURI.endsWith("svg")) throw new Error(\`<\${e.localName}> can't be seen with \${n}\`);
+    for (const e of document.querySelectorAll("section select[title]")) if (e.value !== String((n + ${first}) % 7)) throw new Error(\`\${e.value} is chosen with \${n + ${first}}\`);
     document.querySelector("button").click();
   }
 }

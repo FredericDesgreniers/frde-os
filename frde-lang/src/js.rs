@@ -90,6 +90,7 @@ struct Program {
     asked_of_tables: Set<u32>,
     pages: Vec<String>,
 }
+const A_UNION_OF_ONE: &str = "in JavaScript a `union` can only have one part that isn't empty, because there are no bytes that two could share";
 fn word(s: &str) -> String {
     let mut out: String = s.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).collect();
     while out.contains("__") {
@@ -492,6 +493,7 @@ struct Writer<'a> {
     vars: Vec<Called>,
     tys: Vec<Ty>,
     is_cell: Vec<bool>,
+    is_lent: bool,
     is_set_twice: Vec<bool>,
     out: Vec<St>,
     at: Span,
@@ -672,7 +674,9 @@ impl Writer<'_> {
                 Pj::Rest { without_first: a, without_last: b } => {
                     if let Looks::List(_, n) = looks(ty) {
                         let l = self.read(&pl);
-                        if let Looks::List(_, m) = looks(t) {
+                        if let (Looks::List(_, m @ 1..), true) = (looks(t), self.is_lent) {
+                            Pl::Behind(Ex::call("in_lists", vec![Ex::pointer(l, whole(a as i128), None), whole(m as i128)], Does::Nothing))
+                        } else if let Looks::List(_, m) = looks(t) {
                             let some = Ex::of(&format!("[{{}}.slice({a}, {})]", a + m), WHOLE, vec![(l, MEMBER)]).does(Does::Reads);
                             Pl::In(some, Key::Nth(plain("0")))
                         } else {
@@ -1255,6 +1259,14 @@ impl Writer<'_> {
         }
     }
 
+    fn taken(&mut self, t: Ty, v: Ex) -> Ex {
+        match looks(t) {
+            _ if is_plain(t) => self.p.copy(t, v),
+            // WHY: this can be a part of another list, and what is written there next isn't for whoever took it.
+            Looks::List(..) => Ex::of("{}.slice()", MEMBER, vec![(v, MEMBER)]).does(Does::Reads),
+            _ => v,
+        }
+    }
     fn own(&mut self, name: &str, targs: Tys, args: Vec<Arg>, ret: Ty) -> Ex {
         let t = targs.first().copied().unwrap_or(Ty::unit());
         let mut xs: Vec<Option<Ex>> = args.into_iter().map(|a| Some(a.1)).collect();
@@ -1287,7 +1299,7 @@ impl Writer<'_> {
             "read" | "volatile_read" | "atomic_load" => {
                 let p = behind(self, x(0));
                 let v = self.read(&p);
-                let v = if is_plain(t) { self.p.copy(t, v) } else { v };
+                let v = self.taken(t, v);
                 self.set("v", v)
             }
             "write" | "volatile_write" | "atomic_store" => {
@@ -1302,7 +1314,7 @@ impl Writer<'_> {
                     if n.is_text() == Some("1") {
                         let (p, q) = (behind(self, a), behind(self, b));
                         let v = self.read(&p);
-                        let v = if is_plain(t) { self.p.copy(t, v) } else { v };
+                        let v = self.taken(t, v);
                         self.write(&q, v);
                     } else {
                         let mut all = vec![a, b, n];
@@ -1513,8 +1525,12 @@ impl Writer<'_> {
         if let [before @ .., (Pj::Field(i), _)] = p.path {
             let of = before.last().map_or(self.tys[p.local as usize], |l| self.ty(l.1));
             let is_union = matches!(*of, Kind::Adt(a, _) if adt(a).shape == Shape::Union);
-            if is_union && !is_empty(of) && (is_empty(ty) || only_part(of).is_none()) {
-                let new = if is_empty(ty) { self.p.blank(of) } else { Ex::object(vec![(part_name(of, 0, *i as usize), x)]) };
+            if is_union && !is_empty(of) && only_part(of).is_none() {
+                self.refuse(A_UNION_OF_ONE);
+                return;
+            }
+            if is_union && !is_empty(of) && is_empty(ty) {
+                let new = self.p.blank(of);
                 return self.put(mir::Place { local: p.local, path: before }, new);
             }
         }
@@ -1545,7 +1561,9 @@ impl Writer<'_> {
         match rv {
             Rv::Use(v) => self.val(v),
             Rv::Ref(_, q) | Rv::Raw(_, q) => {
+                self.is_lent = true;
                 let (pl, _) = self.place(*q);
+                self.is_lent = false;
                 if let (Rv::Raw(..), Pl::In(_, Key::Name(n)), true) = (rv, &pl, q.path.iter().any(|p| p.0 == Pj::Deref)) {
                     if let Some(whole) = self.not_there_yet(*q) {
                         let it = self.set("it", Ex::call("made", vec![whole], Does::Changes));
@@ -1602,6 +1620,7 @@ impl Writer<'_> {
                     Agg::Array if is_empty(ty) => plain("undefined"),
                     Agg::Array => Ex::array(parts),
                     // WHY: only one part of a union is written.
+                    Agg::Adt(a, _) if adt(*a).shape == Shape::Union && !is_empty(ty) && only_part(ty).is_none() => self.refuse(A_UNION_OF_ONE),
                     Agg::Adt(a, _) if adt(*a).shape == Shape::Union => {
                         match vals.first().map(|v| self.val_ty(v)) {
                             Some(u) if !is_empty(u) => parts.into_iter().next().unwrap(),
@@ -1844,7 +1863,7 @@ fn shared_instead(f: u32) -> Option<&'static str> {
 
 impl Program {
     fn writer(&mut self, args: Tys) -> Writer<'_> {
-        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_set_twice: vec![], out: vec![], at: Span(0) }
+        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, is_set_twice: vec![], out: vec![], at: Span(0) }
     }
     fn make(&mut self, i: Inst) -> Option<Function> {
         let (params, ret) = sig_of(i);

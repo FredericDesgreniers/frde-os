@@ -1,5 +1,5 @@
 //! What is made again after a page was taken over, or changes after something else took its place. `again.mjs` uses it.
-use web::{after, ask, signal, start, Children, Failed, Html, Live, Loading, Wrong};
+use web::{action, after, ask, signal, start, Children, Failed, Html, Live, Loading, Wrong};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mode { List, Empty }
@@ -16,11 +16,26 @@ fn Panel(mode: Mode, items: Vec<String>) -> Html { <div>{match mode { Mode::List
 fn Alone(is_shown: bool, items: Vec<String>) -> Html { <div>{if is_shown { <List items={items} /> } else { <i>"none"</i> }}</div> }
 fn Badge(kind: &str) -> Html { <span>{match kind { "new" => <b>"New"</b>, _ => <i>"Old"</i> }}</span> }
 
+fn Other(id: Live<u32>) -> Html { let id = id.get(); let name = ask(|| (), |_| name_of(id)); <Loading instead="..."><b>{name}</b></Loading> }
+// While a server still sends the page, someone can already change what it's made of.
+fn Early() -> Html {
+    let (n, set_n) = signal(1);
+    let slow = ask(|| (), async |_| { after(if cfg!(server) { 500 } else { 5 }).await; Ok::<_, String>(if cfg!(server) { "a server" } else { "a browser" }) });
+    let anew = action(async |act, _: ()| { act.ask_again(slow).await; Ok::<(), String>(()) });
+    <section>
+        <button id="early" on:click={|| { set_n.set(5); anew.run(()); }}>"early"</button>
+        <p id="who"><Loading instead="...">{slow}</Loading></p>
+        <p id="other"><Loading instead="...">{match slow.get() { _s => <Other id={n.get() * 2} /> }}</Loading></p>
+    </section>
+}
+
 fn main() {
     let (n, set_n) = signal(1);
     let (is_open, set_open) = signal(true);
     let (rows, set_rows) = signal(vec![1, 2]);
     let (some, set_some) = signal(Some(3));
+    let (picked, set_picked) = signal("c".to_string());
+    let (words, set_words) = signal(vec!["a", "b"]);
     let word = "ne".to_string() + "w";
     start(|| <main>
         <button id="more" on:click={|| { set_n.update(|n| *n += 1); set_rows.update(|r| { r.reverse(); r.push(r.len() as u32 + 1); }); }}>"more"</button>
@@ -37,6 +52,11 @@ fn main() {
         <p id="fails"><Failed instead={|why: Wrong| <u>{why.text.clone()}</u>}><Pass><Fails /></Pass> <Pass><Late ms={100000} /></Pass></Failed></p>
         <Panel mode={Mode::List} items={vec!["a".to_string()]} /> <Panel mode={Mode::Empty} items={vec![]} /> <Alone is_shown={true} items={vec!["b".to_string()]} /> <Badge kind={&word} />
         <p id="guard">{match n.get() { 1 if let Some(x) = some.get() => <b>{x}</b>, _ => <i>"other"</i> }}</p>
+        <p id="chosen"><select>{for r in rows { <option>{r}</option> }}</select> <select value={n}>{for r in rows { <option>{r}</option> }}</select> <select value="2"><option value="1">"one"</option> <option value="2">"two"</option></select> {if is_open.get() { <select value={n}>{for r in rows { <option value={r}>"nr " {r}</option> }}</select> }}</p>
+        <select id="picks" value={picked} on:change={|e| set_picked.set(e.value())}>{for w in words.get() { <option>{w}</option> }}</select> <i id="picked">{picked}</i>
+        <button id="fewer" on:click={|| set_words.set(vec!["b"])}>"fewer"</button> <button id="again" on:click={|| set_words.set(vec!["a", "b", "c"])}>"again"</button>
+        <textarea id="fixed" value="a <b>" />
+        <Early />
         <feed-item>"one of our own"</feed-item>
     </main>);
 }

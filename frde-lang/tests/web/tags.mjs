@@ -23,8 +23,19 @@ async function no_tag_has_our_names() {
   }
 }
 
+// `names.mjs` looks at the same, but in Node, which doesn't have all that a page has.
+async function what_a_page_has_is_known() {
+  const known = /OF_THE_BROWSER[^"]*"([^"]*)"/.exec(await (await fetch("/small.rs")).text())[1].split(" ");
+  for (const f of ["run", "words", "live", "page", "cross", "names", "over"]) {
+    const code = (await (await fetch(`/${f}.js`)).text()).replace(/^\s*\/\/.*$/gm, "").replace(/"(\\.|[^"\\])*"/g, "");
+    is(`${f} is one of ours`, code.includes("function "), true);
+    for (const [name] of code.matchAll(/(?<![\w$.])[A-Z]\w+/g)) if (name in window) is(`${name} is in the list of small.rs`, known.includes(name), true);
+  }
+}
+
 export default async function () {
   await no_tag_has_our_names();
+  await what_a_page_has_is_known();
   is("a name is text", names(), 'one,<two> & "2"');
   is("a name in an `if`", one("#own").textContent, "a name of the program's own");
   is("an attribute", rows()[1].dataset.id, "2");

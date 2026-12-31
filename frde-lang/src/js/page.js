@@ -106,6 +106,20 @@ function set_address(node, name, v) {
   const is_a_program = typeof v === "string" && [...v].filter((c) => c > " ").join("").toLowerCase().startsWith("javascript:");
   set_to(node, name, is_a_program ? null : v);
 }
+// WHY: a browser takes another option when the chosen one goes, and doesn't go back to it when it's there again.
+function set_choice(node, name, v) {
+  if (node.choice_ === undefined) {
+    const choose = () => {
+      if (!node.multiple) node.value = node.choice_;
+    };
+    new MutationObserver(choose).observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
+    node.addEventListener("change", () => (node.choice_ = node.value));
+  }
+  node.value = node.choice_ = v ?? "";
+}
+function show_choice(node, name, read) {
+  effect(read, (v) => set_choice(node, name, v), SHOWS);
+}
 function show_address(node, name, read) {
   effect(read, (v) => set_address(node, name, v), SHOWS);
 }

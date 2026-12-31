@@ -15,6 +15,8 @@ const START = `use std::{cell::{Cell, RefCell}, mem, rc::Rc};
 #[derive(Clone, Copy, Debug, PartialEq)] struct Q { p: P, l: [u32; 3], t: (u32, P) }
 #[derive(Clone, Copy, Debug, PartialEq)] enum E { No, One(P), Two { q: Q, n: u32 }, Num(u32) }
 #[derive(Clone, Debug, PartialEq)] struct H { c: Cell<P>, n: Cell<u32>, w: W, q: Q, o: Option<P>, e: E, v: Vec<P>, r: [P; 2] }
+#[derive(Clone, Debug, PartialEq)] enum T { No, Text(String), Num(u32), Two { p: P, n: u32 }, Many(Vec<T>) }
+fn next(t: &mut T, by: u32) { match t { T::No => *t = T::Num(by), T::Text(s) => s.push('x'), T::Num(n) => *n = mix(*n, by), T::Two { p, n } => { p.a = mix(p.a, *n); *n = by; } T::Many(l) => for t in l.iter_mut() { next(t, by) } } }
 fn mix(n: u32, by: u32) -> u32 { n.wrapping_mul(31).wrapping_add(by) % 1000 }
 fn swapped(mut p: P) -> P { mem::swap(&mut p.a, &mut p.b); p.a = mix(p.a, 1); p }
 fn turned(mut q: Q, p: P) -> Q { let old = q.p; q.p = p; q.t.1 = old; q.l[1] = p.a; q }
@@ -41,9 +43,9 @@ fn new_h(n: u32) -> H { let p = P { a: n, b: n + 1 }; H { c: Cell::new(p), n: Ce
 `;
 const PARTS = {
   P: { a: "u", b: "u" }, W: { 0: "P" }, Q: { p: "P", l: "L", "t.0": "u", "t.1": "P" }, L: { "[0]": "u", "[2]": "u" },
-  H: { w: "W", q: "Q", o: "O", e: "E", v: "V", r: "R" }, R: { "[0]": "P", "[1]": "P" }, u: {}, E: {}, O: {}, V: {},
+  H: { w: "W", q: "Q", o: "O", e: "E", v: "V", r: "R" }, R: { "[0]": "P", "[1]": "P" }, T: {}, u: {}, E: {}, O: {}, V: {},
 };
-const NAMES = { u: "u32", P: "P", W: "W", Q: "Q", L: "[u32; 3]", E: "E", O: "Option<P>", R: "[P; 2]", H: "H", V: "Vec<P>" };
+const NAMES = { u: "u32", P: "P", W: "W", Q: "Q", T: "T", L: "[u32; 3]", E: "E", O: "Option<P>", R: "[P; 2]", H: "H", V: "Vec<P>" };
 
 function body() {
   let count = 0, depth = 0;
@@ -66,7 +68,8 @@ function body() {
   const inside = (f) => { const was = locals, had = drops; locals = [...locals]; drops = []; depth++; const r = f(); depth--; locals = was; drops = had; return r; };
   const expr = (type, d = 0) => {
     const at = place(type);
-    if (at && (d > 2 || random(3) === 0) && type !== "H" && type !== "V") return at[0];
+    if (at && type === "T" && random(3)) return `${at[0]}.clone()`;
+    if (at && type !== "T" && (d > 2 || random(3) === 0) && type !== "H" && type !== "V") return at[0];
     const e = (t) => expr(t, d + 1);
     if (type === "u") {
       if (d > 2) return `${random(50)}`;
@@ -90,11 +93,12 @@ function body() {
     if (type === "Q") return d > 2 ? `h.q` : one_of([() => `Q { p: ${e("P")}, l: ${e("L")}, t: (${e("u")}, ${e("P")}) }`, () => `turned(${e("Q")}, ${e("P")})`, () => `Q { p: ${e("P")}, ..${e("Q")} }`])();
     if (type === "E") return one_of([() => "E::No", () => `E::One(${e("P")})`, () => `E::Num(${e("u")})`, () => (d > 2 ? "h.e" : `E::Two { q: ${e("Q")}, n: ${e("u")} }`)])();
     if (type === "O") return one_of([() => "None", () => `Some(${e("P")})`, () => `h.v.get(${random(3)}).copied()`, () => `h.o.take()`])();
+    if (type === "T") return one_of([() => "T::No", () => `T::Text("${random(9)}".into())`, () => `T::Num(${e("u")})`, () => `T::Two { p: ${e("P")}, n: ${e("u")} }`, () => (d > 2 ? "T::No" : `T::Many(vec![${e("T")}, ${e("T")}])`)])();
     throw new Error(type);
   };
   const block = () => inside(() => lines(1 + random(3)));
   const lines = (n) => Array.from({ length: n }, line).join("\n");
-  const any = ["u", "P", "W", "Q", "L", "E", "O", "R"];
+  const any = ["u", "P", "W", "Q", "L", "E", "O", "R", "T"];
   // What is worked out first can't be in the way of what is changed.
   const line = () => {
     const type = one_of(any), t = fresh("t");
@@ -132,12 +136,15 @@ function body() {
       () => { const p = place("P")[0]; return `let ${t} = ${expr("P")}; { let c = Cell::from_mut(&mut ${p}); let d = c; let was = c.get(); c.set(${t}); d.set(P { a: was.b, ..c.get() }); }`; },
       () => { const e = expr("P"); return `let ${t} = ${e}; h.v.push(${t});`; },
       () => `if let Some(p) = h.v.first_mut() { p.a = mix(p.a, ${random(9)}); }`,
+      ...Array(2).fill(() => { const p = place("T")?.[0], n = fresh(); if (!p) return ""; locals.push([n, "T"]); return `let mut ${n} = ${p}.clone(); next(&mut ${one_of([p, n])}, ${random(9)});`; }),
+      () => { const l = place("L")?.[0]; const e = expr("u"); return l ? `let ${t} = ${e}; ${one_of([`{ let [a, rest @ ..] = &mut ${l}; rest[1] = ${t}; std::mem::swap(a, &mut rest[0]); }`, `{ let [rest @ .., _] = &mut ${l}; *rest = [${t}, 4]; let was = *rest; rest[0] = was[1]; }`, `{ let [_, mut rest @ ..] = ${l}; rest[0] = ${t}; h.n.set(mix(rest[0], rest[1])); }`])}` : ""; },
+      () => { const r = place("R")?.[0]; const e = expr("P"); return r ? `let ${t} = ${e}; { let [a, rest @ ..] = &mut ${r}; rest[0].b = a.b; *a = ${t}; }` : ""; },
       () => `if h.v.len() > 3 { h.v.remove(0); h.v.swap(0, 1); }`,
       () => { const e = place("E")[0]; return `if let E::Two { q, n } = &mut ${e} { q.p.a = *n; q.l[1] = 5; *n = mix(*n, 3); } else if let E::One(p) = &mut ${e} { p.b = 9; }`; },
       () => { const o = place("O")?.[0]; return o ? `if let Some(p) = ${o}.as_mut() { p.a = mix(p.a, 2); }` : ""; },
       () => (depth < 2 ? `if (${expr("u")}) % 2 == 0 {\n${block()}\n} else {\n${block()}\n}` : ""),
       () => { if (depth > 1) return ""; const i = fresh("i"); return `for ${i} in 0..${1 + random(3)}u32 {\n${inside(() => { const n = fresh(); locals.push([n, "u"]); return `let mut ${n} = ${i};\n${lines(1 + random(3))}\n${random(3) ? "" : `if ${n} == 1 { ${one_of(["break", "continue"])}; }\n${lines(1)}`}`; })}\n}`; },
-      () => { const p = place(type), n = fresh(); if (!p || type === "u") return ""; const [m] = p; return `let ${t} = { let kept = ${m}; move || kept }; let ${n}k = ${expr(type)}; ${m} = ${n}k; let mut ${n} = ${t}(); ${(locals.push([n, type]), "")}`; },
+      () => { const p = place(type), n = fresh(); if (!p || type === "u" || type === "T") return ""; const [m] = p; return `let ${t} = { let kept = ${m}; move || kept }; let ${n}k = ${expr(type)}; ${m} = ${n}k; let mut ${n} = ${t}(); ${(locals.push([n, type]), "")}`; },
       () => { const p = place("P")[0]; return `{ let mut f = |n: u32| { ${p}.a = mix(${p}.a, n); ${p} }; f(1); let y = f(2); h.n.set(y.a); }`.replace("h.n.set(y.a);", p.startsWith("h.") ? "assert!(y == y);" : "h.n.set(y.a);"); },
       () => { const e = expr("P"); return `let ${t} = Rc::new(RefCell::new(${e})); { let o = ${t}.clone(); let was = *o.borrow(); o.borrow_mut().a = was.b; *${t}.borrow_mut() = swapped(*o.borrow()); } h.c.set(*${t}.borrow());`.replace(`*${t}.borrow_mut() = swapped(*o.borrow());`, `let now = *o.borrow(); *${t}.borrow_mut() = swapped(now);`); },
     ])();

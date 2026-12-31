@@ -56,6 +56,7 @@ class PageNode {
     this.parentNode = this.previousSibling = this.nextSibling = null;
   }
   "put_in"(p, next) {
+    if (this.nodeType === 11) return this.childNodes.forEach((n) => n.put_in(p, next));
     this.remove();
     const before = next ? next.previousSibling : p.lastChild;
     this.parentNode = p;
@@ -122,6 +123,7 @@ class PageNode {
     if (this.nodeType === 8) return `<!--${this.data}-->`;
     let s = `<${this.localName}`;
     this.attributes?.forEach((v, name) => (s += v === "" ? ` ${name}` : ` ${name}="${escaped(v)}"`));
+    if (this.localName === "option" && is_chosen(this)) s += " selected";
     s += ">";
     if (have_no_inside.has(this.localName)) return s;
     if (this.localName === "textarea") {
@@ -135,6 +137,17 @@ class PageNode {
     for (let n = this.firstChild; n; n = n.nextSibling) s += n.outerHTML;
     return s;
   }
+}
+function text_in(node) {
+  return node.nodeType === 3 ? node.data : node.childNodes.map(text_in).join("");
+}
+function is_chosen(option) {
+  let select = option.parentNode;
+  while (select && select.localName !== "select") select = select.parentNode;
+  return select?.choice_ !== undefined && select.choice_ === (option.attributes?.get("value") ?? text_in(option));
+}
+function set_choice(node, name, v) {
+  node.choice_ = String(v ?? "");
 }
 function mark_of_a_place(what) {
   const n = new PageNode(8, null);

@@ -162,3 +162,6 @@ fn main() { start(|| <p>"a " <b><ul><li>"b"</li></ul></b></p>) }
 #[server]
 async fn secret(x: String) -> Result<String, String> { Ok(x) }
 fn main() { start(|| <b>"a"</b>); secret("a".to_string()); }
+//# two numbers in the same bytes: can only have one part that isn't empty
+union Bits { a: u32, b: f32 }
+fn main() { let mut u = Bits { b: 1.5 }; println!("{}", unsafe { u.a }); }

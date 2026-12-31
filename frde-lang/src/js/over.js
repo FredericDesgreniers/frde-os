@@ -19,8 +19,9 @@ function guess(n, g) {
   return guess$base(n, g);
 }
 function read(n) {
+  const r = read$base(n);
   if (!running && owner && (is_more_coming || answers.size) && came_from_a_change(n)) owner.was_changed_ = true;
-  return read$base(n);
+  return r;
 }
 // WHY: a server never hears anything, so nothing that it made came from what is heard first.
 function answered(n) {
@@ -120,6 +121,7 @@ function set_style(node, name, v) {
   if (!is_there(node)) set_style$base(node, name, v);
 }
 function take_off(n, f) {
+  if (waiting_for_answers.get(n.name_)?.[1] === f) waiting_for_answers.delete(n.name_);
   if (n.name_ !== undefined && n.shape_ && !n.was_told_ && !came_from_a_change(n)) {
     n.was_told_ = true;
     const told = answers.get(n.name_);

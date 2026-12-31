@@ -82,10 +82,12 @@ impl Lines {
     // WHY: everything is looked for before anything is filled in, because that changes how many there are.
     fn tag(&mut self, t: &Tag, me: &str, html: &mut String) {
         write!(html, "<{}{}>", t.name, t.fixed).unwrap();
+        // WHY: a browser only takes the value of a `<select>` that one of its options has, so they have to be there first.
+        let mut when_filled = String::new();
         for g in &t.given {
             let e = self.expr(g.value);
             let (what, name) = g.name.split_once(':').filter(|(w, _)| MEAN_SOMETHING.contains(w)).unwrap_or(("set", &g.name));
-            let what = if what == "set" && is_an_address(name) { "address" } else { what };
+            let what = if what == "set" && is_an_address(name) { "address" } else if (&*t.name, what, name) == ("select", "set", "value") { "choice" } else { what };
             let named = format!("::web::literal({name:?})");
             let line = match what {
                 "on" if g.takes_the_event => format!("::web::on_event({me}, {named}, {e});"),
@@ -94,10 +96,11 @@ impl Lines {
                 _ if g.is_live => format!("::web::live_{what}({me}, {named}, || {e});"),
                 _ => format!("::web::{what}({me}, {named}, &{e});"),
             };
-            self.does.push_str(&line);
+            if what == "choice" { &mut when_filled } else { &mut self.does }.push_str(&line);
         }
         let is_alone = matches!(t.inside[..], [Inside::Value { .. } | Inside::OneOf(_) | Inside::Each(..)]);
         self.inside_of(&t.inside, me, html, is_alone);
+        self.does.push_str(&when_filled);
         if !HAVE_NO_INSIDE.contains(&t.name.as_str()) {
             write!(html, "</{}>", t.name).unwrap();
         }
@@ -438,7 +441,9 @@ impl Parser<'_> {
                 continue;
             }
             let is_ours = name.split_once(':').is_some_and(|(w, _)| MEAN_SOMETHING.contains(&w));
-            if let (T::Str, false) = (self.tok().t, is_component || is_ours) {
+            // WHY: HTML knows no `value` of these two, so only a script can give them one.
+            let is_only_of_the_node = matches!(t.name.as_str(), "select" | "textarea") && name == "value";
+            if let (T::Str, false) = (self.tok().t, is_component || is_ours || is_only_of_the_node) {
                 write!(t.fixed, " {name}=\"{}\"", escaped(self.bump().sym.str())).unwrap();
                 continue;
             }

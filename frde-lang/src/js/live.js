@@ -906,6 +906,12 @@ function place_rows(at, now, had) {
   }
   const keep = longest_in_order(nth.size ? now.map((o) => nth.get(o) ?? -1) : []);
   const inside = at.parentNode;
+  // WHY: a `<select>` chooses what is put in it first, so that has to be the first one.
+  if (!nth.size && now.length && current(now[0].node_).parentNode !== inside) {
+    const all = new_many();
+    for (const o of now) place(current(o.node_), all, null);
+    return place(all, inside, at);
+  }
   let next = at;
   for (let i = now.length - 1; i >= 0; i--) {
     const node = current(now[i].node_);

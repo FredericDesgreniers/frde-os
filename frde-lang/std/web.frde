@@ -24,6 +24,8 @@ extern "C" {
     fn set_class(node: Node, name: Js, v: Js);
     fn set_style(node: Node, name: Js, v: Js);
     fn set_address(node: Node, name: Js, v: Js);
+    fn set_choice(node: Node, name: Js, v: Js);
+    fn show_choice(node: Node, name: Js, read: Js);
     fn show_address(node: Node, name: Js, read: Js);
     fn show_text(at: Node, read: Js);
     fn show_set(node: Node, name: Js, read: Js);
@@ -421,7 +423,7 @@ macro_rules! attributes { ($($f:ident $set:ident $live:ident $show:ident;)*) => 
     }
     pub fn $live<T: Value + 'static>(node: Node, name: Js, f: impl Fn() -> T + Calculates + 'static) { unsafe { $show(node, name, calls(move || f().to_js())) } }
 )* } }
-attributes! { set set_to live_set show_set; address set_address live_address show_address; class set_class live_class show_class; style set_style live_style show_style; }
+attributes! { set set_to live_set show_set; address set_address live_address show_address; class set_class live_class show_class; style set_style live_style show_style; choice set_choice live_choice show_choice; }
 pub fn on(node: Node, name: Js, f: impl Fn() + 'static) { unsafe { listen(node, name, calls(f)) } }
 pub fn on_event(node: Node, name: Js, f: impl Fn(Event) + 'static) { unsafe { listen(node, name, gives(f)) } }
 pub fn with_node(node: Node, f: impl FnOnce(Node) + 'static) { let f = Cell::new(Some(f)); effect(|| (), move |_: ()| if let Some(f) = f.take() { f(node) }) }
