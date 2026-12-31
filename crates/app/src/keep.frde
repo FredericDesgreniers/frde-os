@@ -1,51 +1,42 @@
-//! What changed between two states of an app, as the log keeps it.
 use alloc::{vec, vec::Vec};
 use fos_json::{json, FromJson, ToJson, Value as Json};
 
-/// One difference between two states of an app.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Change {
     pub at: Vec<Json>,
     #[json(default, skip_serializing_if = "Json::is_null")]
     pub to: Json,
-    /// It was removed, and in a list everything after it too.
-    #[json(default, skip_serializing_if = "core::ops::Not::not")]
-    pub gone: bool,
-    /// The text there got longer, and `to` is what came at its end.
-    #[json(default, skip_serializing_if = "core::ops::Not::not")]
-    pub more: bool,
+    #[json(rename = "gone", default, skip_serializing_if = "core::ops::Not::not")]
+    pub removed_and_in_a_list_all_after_it: bool,
+    #[json(rename = "more", default, skip_serializing_if = "core::ops::Not::not")]
+    pub added_to_the_text_there: bool,
 }
 
-/// Shorter texts are simply written again.
-const GROWS: usize = 64;
+const SHORTEST_TEXT_TO_ADD_TO: usize = 64;
 
-/// What turns `old` into `new`.
 pub fn diff(old: &Json, new: &Json) -> Vec<Change> {
-    let mut out = compare(old, new, true);
+    let mut out = compare_with_paths_from_their_end(old, new, true);
     out.iter_mut().for_each(|c| c.at.reverse());
     out
 }
 
-/// Equal, and with everything in the same order.
-fn equal(a: &Json, b: &Json) -> bool {
+fn equal_in_the_same_order(a: &Json, b: &Json) -> bool {
     match (a, b) {
         (Json::Object(a), Json::Object(b)) => {
-            a.len() == b.len() && a.iter().zip(b).all(|((ka, a), (kb, b))| ka == kb && equal(a, b))
+            a.len() == b.len() && a.iter().zip(b).all(|((ka, a), (kb, b))| ka == kb && equal_in_the_same_order(a, b))
         }
-        (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal(a, b)),
+        (Json::Array(a), Json::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| equal_in_the_same_order(a, b)),
         _ => a == b,
     }
 }
 
-/// The paths start at their end, so that each level only adds one step to them.
-fn compare(old: &Json, new: &Json, top: bool) -> Vec<Change> {
+fn compare_with_paths_from_their_end(old: &Json, new: &Json, names_each_variable: bool) -> Vec<Change> {
     let mut out = vec![];
-    let whole = |at: Vec<Json>, v: &Json| Change { at, to: v.clone(), gone: false, more: false };
-    // What changed inside, one level up. Naming a long key for each of many changes
-    // can take far more than the whole, so then it's the whole.
-    let up = |mut inner: Vec<Change>, step: Json, v: &Json| {
+    let whole = |at: Vec<Json>, v: &Json| Change { at, to: v.clone(), removed_and_in_a_list_all_after_it: false, added_to_the_text_there: false };
+    let one_level_up = |mut inner: Vec<Change>, step: Json, v: &Json| {
         let named = step.as_str().map_or(0, str::len) * inner.len();
-        if inner.len() > 1 && named > 1000 && crate::length(v, named - 1).is_some() {
+        let naming_the_key_each_time_is_longer_than_all_of_it = inner.len() > 1 && named > 1000 && crate::length_up_to(v, named - 1).is_some();
+        if naming_the_key_each_time_is_longer_than_all_of_it {
             inner = vec![whole(vec![], v)];
         }
         inner.iter_mut().for_each(|c| c.at.push(step.clone()));
@@ -53,17 +44,17 @@ fn compare(old: &Json, new: &Json, top: bool) -> Vec<Change> {
     };
     let size = match (old, new) {
         (Json::Object(a), Json::Object(b)) => {
-            // Changes can only add at the end, so the rest must be in order.
             let kept = || a.keys().filter(|k| b.contains_key(k));
-            if !kept().eq(b.keys().take(kept().count())) {
+            let what_is_new_is_all_at_the_end = kept().eq(b.keys().take(kept().count()));
+            if !what_is_new_is_all_at_the_end {
                 0
             } else {
                 for k in a.keys().filter(|k| !b.contains_key(k)) {
-                    out.push(Change { at: vec![json!(k)], to: Json::Null, gone: true, more: false });
+                    out.push(Change { at: vec![json!(k)], to: Json::Null, removed_and_in_a_list_all_after_it: true, added_to_the_text_there: false });
                 }
                 for (k, v) in b {
                     match a.get(k) {
-                        Some(old) => out.extend(up(compare(old, v, false), json!(k), v)),
+                        Some(old) => out.extend(one_level_up(compare_with_paths_from_their_end(old, v, false), json!(k), v)),
                         None => out.push(whole(vec![json!(k)], v)),
                     }
                 }
@@ -73,29 +64,28 @@ fn compare(old: &Json, new: &Json, top: bool) -> Vec<Change> {
         (Json::Array(a), Json::Array(b)) => {
             for (n, v) in b.iter().enumerate() {
                 match a.get(n) {
-                    Some(old) => out.extend(up(compare(old, v, false), json!(n), v)),
+                    Some(old) => out.extend(one_level_up(compare_with_paths_from_their_end(old, v, false), json!(n), v)),
                     None => out.push(whole(vec![json!(n)], v)),
                 }
             }
             if b.len() < a.len() {
-                out.push(Change { at: vec![json!(b.len())], to: Json::Null, gone: true, more: false });
+                out.push(Change { at: vec![json!(b.len())], to: Json::Null, removed_and_in_a_list_all_after_it: true, added_to_the_text_there: false });
             }
             b.len()
         }
-        _ if equal(old, new) => return out,
-        (Json::String(a), Json::String(b)) if a.len() >= GROWS && b.starts_with(a.as_str()) => {
-            return vec![Change { at: vec![], to: json!(b[a.len()..]), gone: false, more: true }];
+        _ if equal_in_the_same_order(old, new) => return out,
+        (Json::String(a), Json::String(b)) if a.len() >= SHORTEST_TEXT_TO_ADD_TO && b.starts_with(a.as_str()) => {
+            return vec![Change { at: vec![], to: json!(b[a.len()..]), removed_and_in_a_list_all_after_it: false, added_to_the_text_there: true }];
         }
         _ => 0,
     };
-    // When most of it changed, the whole is shorter. At the top, name each variable.
-    if size == 0 && !equal(old, new) || (out.len() > 3 && out.len() > size / 2 && !top) {
+    let all_of_it_is_shorter = out.len() > 3 && out.len() > size / 2;
+    if size == 0 && !equal_in_the_same_order(old, new) || (all_of_it_is_shorter && !names_each_variable) {
         return vec![whole(vec![], new)];
     }
     out
 }
 
-/// Fold changes in. Those that don't fit are ignored.
 pub fn apply(state: &mut Json, changes: &[Change]) {
     for c in changes {
         let Some((last, path)) = c.at.split_last() else {
@@ -109,7 +99,7 @@ pub fn apply(state: &mut Json, changes: &[Change]) {
                 n => p.get_mut(n.as_u64().unwrap_or(u64::MAX) as usize),
             });
         }
-        if c.more {
+        if c.added_to_the_text_there {
             let text = place.and_then(|p| match last {
                 Json::String(k) => p.get_mut(k.as_str()),
                 n => p.get_mut(n.as_u64().unwrap_or(u64::MAX) as usize),
@@ -120,11 +110,11 @@ pub fn apply(state: &mut Json, changes: &[Change]) {
             continue;
         }
         match (place, last) {
-            (Some(Json::Object(o)), Json::String(k)) if c.gone => drop(o.remove(k)),
+            (Some(Json::Object(o)), Json::String(k)) if c.removed_and_in_a_list_all_after_it => drop(o.remove(k)),
             (Some(Json::Object(o)), Json::String(k)) => drop(o.insert(k.clone(), c.to.clone())),
             (Some(Json::Array(a)), Json::Number(n)) => {
                 let n = n.as_u64().unwrap_or(u64::MAX) as usize;
-                if c.gone {
+                if c.removed_and_in_a_list_all_after_it {
                     a.truncate(n);
                 } else if n < a.len() {
                     a[n] = c.to.clone();
@@ -137,8 +127,7 @@ pub fn apply(state: &mut Json, changes: &[Change]) {
     }
 }
 
-/// Whether the path leads to something in `state`, or to a new place right next to it.
-pub fn fits(state: &Json, at: &[Json]) -> bool {
+pub fn leads_to_something_or_right_next_to_it(state: &Json, at: &[Json]) -> bool {
     let mut place = state;
     for (i, step) in at.iter().enumerate() {
         let last = i + 1 == at.len();

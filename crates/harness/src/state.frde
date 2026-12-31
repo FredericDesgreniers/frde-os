@@ -150,7 +150,7 @@ impl View {
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
-        self.size = view_size(self.code.size(), shown + fos_app::size(&self.vars)) + self.maps_size();
+        self.size = view_size(self.code.size(), shown + fos_app::size_to_keep(&self.vars)) + self.maps_size();
     }
     fn maps_size(&self) -> usize {
         self.maps.keys().map(|name| map_size(name)).sum()
@@ -2125,7 +2125,7 @@ impl fos_app::Host for Live<'_> {
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
     }
-    fn spent(&self, _steps_that_noting_counts_where_many_run: u64) {}
+    fn spent_even_if_it_failed(&self, _steps_that_noting_counts_where_many_run: u64) {}
 }
 impl Data for Live<'_> {
     fn files(&self) -> Vec<FileRow> {

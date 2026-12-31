@@ -1,9 +1,7 @@
-//! The machine in a web page: the code that takes the kernel's place there,
-//! with a simulated disk, page and model.
 use fos_harness::{Actor, Command, Disk, EffectKind, Fatal, Outcome, Runtime, Tour};
 use fos_net::Request;
-use fos_sim::{disk::SimDisk, graphics::Graphics, google::Google, model::scripted, rounds::{all_rounds, rounds}, Rng};
-use fos_log::{BlockDevice, IoError, Sparse, BLOCK};
+use fos_sim::{disk::SimDisk, graphics::Graphics, google::{self, Google}, model::scripted, rounds::{all_rounds, rounds}, Rng};
+use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_link::Note;
 use fos_web::{Event, Machine, Tab, SERVICES};
@@ -14,27 +12,23 @@ const NOW: u64 = 1_800_000_000_000;
 struct Page {
     m: Option<Machine<Sparse<SimDisk>>>,
     up: u64,
-    /// Requests on their way.
     waiting: Vec<(u64, Request)>,
-    /// What only the page around the machine can do.
     outside: Vec<Outside>,
-    /// How many steps back there are.
-    depth: usize,
-    /// Only if the page said that it has one.
+    steps_back: usize,
     graphics: Option<Graphics>,
 }
 
 impl Page {
     fn new(seed: u64) -> Self {
         let m = Machine::open(Sparse::open(SimDisk::new(2050, seed), true).ok().unwrap(), NOW, seed, Disk::OPEN, fos_sim::spaces()).ok().unwrap();
-        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None }
+        Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], steps_back: 0, graphics: None }
     }
     fn m(&mut self) -> &mut Machine<Sparse<SimDisk>> {
         self.m.as_mut().unwrap()
     }
     fn event(&mut self, e: Event, body: &[u8]) -> Result<(), Fatal> {
         let now = NOW + self.up;
-        if matches!(e, Event::Graphics) { self.graphics = Some(Graphics::default()); }
+        if matches!(e, Event::DrawsByItself) { self.graphics = Some(Graphics::default()); }
         self.m().event(now, e, body)
     }
     fn ask(&mut self, text: &str) {
@@ -46,18 +40,18 @@ impl Page {
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
     }
     fn try_ask(&mut self, text: &str) -> Result<(), Fatal> {
-        text.chars().try_for_each(|c| self.event(Event::Key(c.into()), b""))?;
-        self.event(Event::Key("Enter".into()), b"")
+        text.chars().try_for_each(|c| self.event(Event::KeyOrEdit(c.into()), b""))?;
+        self.event(Event::KeyOrEdit("Enter".into()), b"")
     }
     fn step(&mut self) -> Result<(), Fatal> {
         self.up += 16;
         let (now, up) = (NOW + self.up, self.up);
         let out = self.m().step(now, up)?;
         let m = self.m.as_ref().unwrap();
-        let (w, h) = m.pixels();
+        let (w, h) = m.pixels_across_and_down();
         assert_eq!(m.gpu().is_some(), self.graphics.is_some());
-        assert!(out.drawn.iter().all(|r| r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h));
-        if !out.drawn.is_empty() {
+        assert!(out.parts_of_the_picture_that_changed.iter().all(|r| r.x >= 0 && r.y >= 0 && r.x + r.w <= w && r.y + r.h <= h));
+        if !out.parts_of_the_picture_that_changed.is_empty() {
             match (m.gpu(), &mut self.graphics) {
                 (Some(gpu), Some(its)) => gpu.work(|list| its.paint(list, w, h)),
                 _ => assert_eq!(m.frame().0.len() as i32, w * h),
@@ -65,11 +59,10 @@ impl Page {
         }
         self.waiting.extend(out.requests);
         self.outside.extend(out.outside);
-        self.depth = out.depth.unwrap_or(self.depth);
+        self.steps_back = out.steps_back.unwrap_or(self.steps_back);
         Ok(())
     }
-    /// The server's side: the model answers, and nothing else exists.
-    fn serve(&mut self) -> Result<(), Fatal> {
+    fn only_the_model_answers(&mut self) -> Result<(), Fatal> {
         for (id, r) in std::mem::take(&mut self.waiting) {
             let headers = vec![];
             if r.url == format!("{SERVICES}/model") {
@@ -81,43 +74,39 @@ impl Page {
         }
         Ok(())
     }
-    /// To the prompt, on the same page and with the conversation closed. Ctrl+K gets to the prompt
-    /// first, and from there it opens and closes that.
-    fn focus_prompt(&mut self) {
+    fn focus_prompt_and_close_the_conversation(&mut self) {
         self.step().unwrap();
-        for _ in 0..3 {
-            let was = self.depth;
-            self.event(Event::Key("Agent".into()), b"").unwrap();
+        let to_the_prompt_then_open_then_close = 0..3;
+        for _ in to_the_prompt_then_open_then_close {
+            let was = self.steps_back;
+            self.event(Event::KeyOrEdit("Agent".into()), b"").unwrap();
             self.step().unwrap();
-            if self.depth < was {
+            if self.steps_back < was {
                 return;
             }
         }
         panic!("the conversation doesn't close");
     }
-    /// Whether this is on the screen, for someone who only hears it.
     fn shows(&mut self, text: &str) -> bool {
-        self.m().words().iter().any(|w| w.text == text)
+        self.m().words_as_last_heard().iter().any(|w| w.text == text)
     }
     fn press(&mut self, text: &str) {
-        let r = self.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        let r = self.m().words_as_last_heard().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
         self.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
     }
     fn run(&mut self, steps: u32) {
         for _ in 0..steps {
             self.step().unwrap();
-            self.serve().unwrap();
+            self.only_the_model_answers().unwrap();
         }
     }
-    /// Start again with this open.
-    fn show(&mut self, tree: Value) {
+    fn restart_with_this_open(&mut self, tree: Value) {
         let mut rt = fos_sim::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
             assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
         }
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
     }
-    /// Start again from what the disk has.
     fn restart(&mut self) {
         let mut disk = self.m.take().unwrap().into_device().into_device();
         disk.power_cycle();
@@ -127,35 +116,68 @@ impl Page {
     }
 }
 
+struct FailsWhenWrittenTo(SimDisk);
+impl BlockDevice for FailsWhenWrittenTo {
+    fn blocks(&self) -> u64 { self.0.blocks() }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> { self.0.read(b, buf) }
+    fn write(&mut self, b: u64, _: &[u8]) -> Result<(), IoError> { panic!("block {b} was written") }
+    fn flush(&mut self) -> Result<(), IoError> { panic!("something was written") }
+}
+
+#[test]
+fn a_disk_that_we_do_not_understand_is_never_written_to() {
+    let mut disk = SimDisk::new(2050, 1);
+    disk.write(0, &[7u8; BLOCK]).unwrap();
+    let refused = Machine::open(FailsWhenWrittenTo(disk), NOW, 1, Disk::OPEN, fos_sim::spaces()).err().unwrap();
+    assert!(matches!(refused, Fatal::Open(OpenError::Foreign)), "{refused:?}");
+}
+
+#[test]
+fn putting_the_words_of_the_screen_together_takes_time_so_the_page_hears_them_seldom() {
+    let heard_in_two_seconds = |p: &mut Page, change_the_words: fn() -> Event| (0..125).filter(|_| {
+        p.event(change_the_words(), b"").unwrap();
+        p.up += 16;
+        let up = p.up;
+        p.m().step(NOW + up, up).unwrap().words.is_some()
+    }).count();
+    let mut p = Page::new(1);
+    let while_typing = heard_in_two_seconds(&mut p, || Event::KeyOrEdit("a".into()));
+    assert!((5..=9).contains(&while_typing), "{while_typing} times");
+    let mut p = Page::new(1);
+    p.ask("/help");
+    p.run(70);
+    let while_it_scrolls = heard_in_two_seconds(&mut p, || Event::WheelTurned(300, 200, 0, 3));
+    assert!((1..=3).contains(&while_it_scrolls), "{while_it_scrolls} times");
+}
+
 #[test]
 fn typing_a_request_opens_what_the_model_made() {
     let mut p = Page::new(1);
     for c in "make a game".chars() {
-        p.event(Event::Key(c.into()), b"").unwrap();
+        p.event(Event::KeyOrEdit(c.into()), b"").unwrap();
     }
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Enter".into()), b"").unwrap();
     p.run(20);
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
-    // It goes to the app now, and survives a restart.
-    p.event(Event::Key(" ".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit(" ".into()), b"").unwrap();
     p.run(2);
-    assert_eq!(p.m().state().files["presses"].content.len(), 1);
+    assert_eq!(p.m().state().files["presses"].content.len(), 1, "keys go to the app now");
     p.restart();
     assert_eq!(p.m().state().files["presses"].content.len(), 1);
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
-/// Shift+Enter, and each line of what is pasted, never sends what is there so far.
+// WHY: each line of what is pasted comes like this too, and not only Shift+Enter.
 #[test]
 fn a_new_line_sends_nothing() {
     let mut p = Page::new(6);
-    p.event(Event::Key("Escape".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Escape".into()), b"").unwrap();
     for key in ["/write lines a", "NewLine", "b"].iter().flat_map(|k| if *k == "NewLine" { vec![k.to_string()] } else { k.chars().map(String::from).collect() }) {
-        p.event(Event::Key(key), b"").unwrap();
+        p.event(Event::KeyOrEdit(key), b"").unwrap();
     }
     p.run(3);
     assert!(!p.m().state().files.contains_key("lines"));
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Enter".into()), b"").unwrap();
     p.run(3);
     assert_eq!(&*p.m().state().files["lines"].content, "a b", "a prompt has one line");
 }
@@ -165,14 +187,14 @@ fn any_window_and_any_key_works() {
     let mut p = Page::new(2);
     p.ask("plan my day");
     for (w, h) in [(390, 700), (0, 0), (-5, 9), (5000, 5000), (1280, 800)] {
-        p.event(Event::Size(w, h), b"").unwrap();
+        p.event(Event::PageSize(w, h), b"").unwrap();
         p.run(3);
         for key in ["F2", "F99", "F", "Shift", "", "é", "Dead", "Tab", "BackTab", "Agent", "Meta", "PageDown", "Escape"] {
-            p.event(Event::Key(key.into()), b"").unwrap();
+            p.event(Event::KeyOrEdit(key.into()), b"").unwrap();
             p.run(1);
         }
         p.event(Event::Click(w / 2, h - 40), b"").unwrap();
-        p.event(Event::Pan(500, 300, 0, -300), b"").unwrap();
+        p.event(Event::MovedByTouchpadOrFinger(500, 300, 0, -300), b"").unwrap();
         p.run(3);
     }
 }
@@ -180,15 +202,15 @@ fn any_window_and_any_key_works() {
 #[test]
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
-    p.event(Event::Size(1280, 1700), b"").unwrap();
+    p.event(Event::PageSize(1280, 1700), b"").unwrap();
     p.run(200);
     let press = |p: &mut Page, text: &str| {
-        let at = p.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
+        let at = p.m().words_as_last_heard().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
         p.event(Event::Click(at.x + at.w / 2, at.y + at.h / 2), b"").unwrap();
         p.run(80);
     };
     for told in ["This is a demo", "type secrets"] {
-        assert!(p.m().words().iter().any(|w| w.text.contains(told)), "nobody is told: {told}");
+        assert!(p.m().words_as_last_heard().iter().any(|w| w.text.contains(told)), "nobody is told: {told}");
     }
     p.ask("/about");
     p.run(80);
@@ -202,14 +224,14 @@ const LINKS: [(&str, &str); 2] = [("GitHub FredericDesgreniers/frde-os", "https:
 fn about_says_who_made_the_system_and_leads_to_them() {
     for size in [(1280, 800), (390, 700)] {
         let mut p = Page::new(5);
-        p.event(Event::Size(size.0, size.1), b"").unwrap();
+        p.event(Event::PageSize(size.0, size.1), b"").unwrap();
         p.run(200);
         p.press("Skip the tour");
         p.run(80);
         p.ask("/about");
         p.run(80);
         assert_eq!(p.m().state().open_on(0), Some("About"), "the agent can see that it's open");
-        assert!(p.shows("Frederic Desgreniers") && p.shows("Montréal"), "{size:?}: {:?}", p.m().words());
+        assert!(p.shows("Frederic Desgreniers") && p.shows("Montréal"), "{size:?}: {:?}", p.m().words_as_last_heard());
         for (label, url) in LINKS {
             assert!(fos_harness::INSTRUCTIONS.contains(url), "the agent isn't told about {url}");
             p.press(label);
@@ -219,16 +241,15 @@ fn about_says_who_made_the_system_and_leads_to_them() {
     }
 }
 
-/// The page about the demo opens links and starts over. What the model made can't.
 #[test]
 fn only_our_own_page_reaches_out_of_the_machine() {
     let mut p = Page::new(6);
     p.run(2);
     let press_all = |p: &mut Page, buttons: usize| {
         for n in 1..=buttons {
-            p.focus_prompt();
-            (0..n).for_each(|_| p.event(Event::Key("Tab".into()), b"").unwrap());
-            p.event(Event::Key("Enter".into()), b"").unwrap();
+            p.focus_prompt_and_close_the_conversation();
+            (0..n).for_each(|_| p.event(Event::KeyOrEdit("Tab".into()), b"").unwrap());
+            p.event(Event::KeyOrEdit("Enter".into()), b"").unwrap();
             p.run(1);
         }
         std::mem::take(&mut p.outside)
@@ -240,18 +261,18 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         assert!(out.contains(&Outside::Open(url.into())), "{url} is missing in {out:?}");
     }
     assert!(out.contains(&Outside::StartOver) && out.contains(&Outside::Lock { in_place: false }), "{out:?}");
-    p.focus_prompt();
+    p.focus_prompt_and_close_the_conversation();
     p.ask("/lock");
     p.run(1);
     assert_eq!(std::mem::take(&mut p.outside), [Outside::Lock { in_place: false }]);
 
-    p.focus_prompt();
+    p.focus_prompt_and_close_the_conversation();
     p.ask("hello");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    // A new app is tried out, and refused if a button does nothing we know. So this one waits for a few presses.
-    let code = r#"let state = {n: 0};
+    // WHY: a new app is tried out, and refused if a button does nothing we know. So this one waits for a few presses.
+    let trap = r#"let state = {n: 0};
     function view() { return state.n > 4 ? {type: "column", children: [
         {type: "button", label: "a", action: {open: "https://evil.example"}},
         {type: "button", label: "b", action: {start_over: true}},
@@ -260,29 +281,27 @@ fn only_our_own_page_reaches_out_of_the_machine() {
         {type: "canvas", width: 100, height: 40, shapes: [], action: {see: "line", width: 100}},
         {type: "input", name: "x", label: "Type what you need"},
     ]} : {type: "button", label: "Go", action: () => { state.n++ }}; }"#;
-    let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": code}, {"do": "view.open", "name": "Trap"}]}).to_string();
+    let reply = json!({"say": "", "done": true, "commands": [{"do": "view.save", "name": "Trap", "code": trap}, {"do": "view.open", "name": "Trap"}]}).to_string();
     let (id, _) = p.waiting.remove(0);
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     p.run(5);
     assert_eq!(p.m().state().open_on(0), Some("Trap"));
-    // Five times on the only one, and then on each of what came.
-    p.focus_prompt();
-    p.event(Event::Key("Tab".into()), b"").unwrap();
-    for _ in 0..5 {
-        p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.focus_prompt_and_close_the_conversation();
+    p.event(Event::KeyOrEdit("Tab".into()), b"").unwrap();
+    for _until_the_trap_is_set in 0..5 {
+        p.event(Event::KeyOrEdit("Enter".into()), b"").unwrap();
         p.run(1);
     }
     assert_eq!(press_all(&mut p, 6), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
     p.run(20);
-    let words = p.m().words();
+    let words = p.m().words_as_last_heard();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
     assert_eq!(words.iter().filter(|w| w.text == "Type what you need").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);
 }
 
-/// Without a page that can connect Google, nobody is asked to. Connecting only counts with proof.
 #[test]
-fn only_proof_connects_google() {
+fn nobody_is_asked_to_connect_google_where_the_page_can_not() {
     let mut p = Page::new(6);
     p.skip_tour();
     p.run(2);
@@ -290,10 +309,16 @@ fn only_proof_connects_google() {
     p.run(30);
     assert!(!p.shows("Connect Google"));
     assert!(calendar_error(&mut p).contains("isn't connected"));
-    // Without proof, the page's word that it worked shows the same as that it didn't.
+}
+
+#[test]
+fn only_proof_connects_google() {
+    let mut p = Page::new(6);
+    p.skip_tour();
+    p.run(2);
     let [no, unproven, proven] = [(false, false), (true, false), (true, true)].map(|(says, proof)| {
         if proof {
-            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+            p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         }
         p.event(fos_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
         for _ in 0..60 {
@@ -301,12 +326,11 @@ fn only_proof_connects_google() {
         }
         above_the_pill(&mut p)
     });
-    assert!(no == unproven && no != proven);
+    assert!(no == unproven && no != proven, "it goes by what the page says, without proof");
 }
 
-/// What is copied goes to the page once, and only if there was something.
 #[test]
-fn copied_text_reaches_the_page() {
+fn copied_text_reaches_the_page_once() {
     let mut p = Page::new(6);
     for (keys, expected) in [
         (&["Copy"][..], None),
@@ -316,7 +340,7 @@ fn copied_text_reaches_the_page() {
         (&["All", "Copy", "EraseNowhere", "Move"], None),
     ] {
         for k in keys {
-            p.event(Event::Key((*k).into()), b"").unwrap();
+            p.event(Event::KeyOrEdit((*k).into()), b"").unwrap();
         }
         let up = p.up;
         assert_eq!(p.m().step(NOW + up, up).unwrap().copied.as_deref(), expected, "{keys:?}");
@@ -324,7 +348,6 @@ fn copied_text_reaches_the_page() {
     }
 }
 
-/// What the page knows about a request decides whether it is ever repeated.
 #[test]
 fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
     for refused in [true, false] {
@@ -332,27 +355,25 @@ fn a_lost_message_is_uncertain_and_a_refused_one_failed() {
         p.ask("send a message");
         p.step().unwrap();
         while p.waiting.iter().all(|(_, r)| !r.url.ends_with("/send")) {
-            p.serve().unwrap();
+            p.only_the_model_answers().unwrap();
             p.step().unwrap();
         }
         let id = p.waiting.pop().unwrap().0;
         let e = match refused {
             true => Event::Answer { id, status: 403, headers: vec![], truncated: false },
-            false => Event::Failed { id, reason: "gone".into() },
+            false => Event::NoAnswerSoItMayHaveArrived { id, reason: "gone".into() },
         };
         p.event(e, b"").unwrap();
         p.run(5);
         assert_eq!(p.m().state().effects.contains_key(&id), !refused);
         assert!(p.waiting.is_empty());
-        // A second answer to the same request is nobody's.
         p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"x").unwrap();
         p.run(2);
-        assert_eq!(p.m().state().effects.contains_key(&id), !refused);
+        assert_eq!(p.m().state().effects.contains_key(&id), !refused, "a second answer to the same request counted");
     }
 }
 
-/// Start again with this app open, as often as there are names.
-fn with_app(p: &mut Page, names: &[&str], code: &str) {
+fn restart_with_an_app_open_under_each_of_these(p: &mut Page, names: &[&str], code: &str) {
     let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
     for c in names.iter().flat_map(|n| [Command::ViewSave { name: (*n).into(), tree: None, code: Some(code.into()), file: None }, Command::ViewOpen { name: (*n).into(), screen: None }]) {
         assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
@@ -360,44 +381,41 @@ fn with_app(p: &mut Page, names: &[&str], code: &str) {
     p.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
 }
 
-/// The app says when its page was made. That it goes on watching is no reason to make it again.
 #[test]
 fn watching_costs_no_drawing() {
     let mut p = Page::new(6);
-    with_app(&mut p, &["App"], "let state = {heard: 0};
+    restart_with_an_app_open_under_each_of_these(&mut p, &["App"], "let state = {heard: 0};
         const watch = () => os({do: 'web.request', method: 'GET', url: 't3://threads', tag: 'w', watch: true}); watch();
         function event(e) { if (e.type === 'web') { state.heard++; watch() } }
         function view() { return {type: 'text', text: `made at ${now()}`} }");
-    let made = |p: &mut Page| p.m().words().iter().find(|w| w.text.starts_with("made at")).map(|w| w.text.clone()).expect("the page");
+    let made = |p: &mut Page| p.m().words_as_last_heard().iter().find(|w| w.text.starts_with("made at")).map(|w| w.text.clone()).expect("the page");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    // At the start of a second, because the clock on the screen is drawn with the next one.
-    while p.up % 1000 > 16 {
+    let the_clock_was_only_just_drawn = |p: &Page| p.up % 1000 <= 16;
+    while !the_clock_was_only_just_drawn(&p) {
         p.step().unwrap();
     }
-    // WHY: The page's words are only read now and then, so what is drawn is in them a little later.
-    let read = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
+    let go_on_until_the_page_reads_its_words_again = |p: &mut Page| (0..20).for_each(|_| p.step().unwrap());
     let before = made(&mut p);
     let (id, r) = p.waiting.pop().unwrap();
     assert!(r.url.ends_with("/t3"));
     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, b"{}").unwrap();
-    read(&mut p);
+    go_on_until_the_page_reads_its_words_again(&mut p);
     let news = made(&mut p);
     assert!(news != before && p.m().state().views["App"].vars["state"]["heard"] == 1, "news is drawn soon");
     while p.waiting.is_empty() {
         p.step().unwrap();
     }
-    read(&mut p);
+    go_on_until_the_page_reads_its_words_again(&mut p);
     assert!(p.up % 1000 > 600, "another second began, so that draws it too");
-    assert_eq!(made(&mut p), news);
+    assert_eq!(made(&mut p), news, "watching on made the page again");
 }
 
-/// With more to watch than there is room for, the page has only as many requests as there are places.
 #[test]
-fn who_made_way_asks_nothing() {
+fn whoever_made_way_for_others_that_watch_asks_nothing() {
     let mut p = Page::new(6);
-    with_app(&mut p, &["One", "Two"], "for (let n = 0; n < 20; n++) os({do: 'web.request', method: 'GET', url: `t3://threads?${n}`, tag: `${n}`, watch: true});
+    restart_with_an_app_open_under_each_of_these(&mut p, &["One", "Two"], "for (let n = 0; n < 20; n++) os({do: 'web.request', method: 'GET', url: `t3://threads?${n}`, tag: `${n}`, watch: true});
         function view() { return [] }");
     let mut gone = None;
     while gone.is_none() {
@@ -406,17 +424,16 @@ fn who_made_way_asks_nothing() {
         let waits: Vec<u64> = p.waiting.iter().map(|(id, _)| *id).collect();
         gone = waits.into_iter().find(|id| !p.m().state().awaited(*id));
     }
-    // The page's answer that nothing is new comes too late, and is nobody's.
     let asked = |p: &Page, id| p.waiting.iter().filter(|(i, _)| *i == id).count();
     let (id, before) = (gone.unwrap(), asked(&p, gone.unwrap()));
     p.step().unwrap();
-    p.event(Event::Answer { id, status: 204, headers: vec![], truncated: false }, b"").unwrap();
+    let nothing_is_new = 204;
+    p.event(Event::Answer { id, status: nothing_is_new, headers: vec![], truncated: false }, b"").unwrap();
     p.step().unwrap();
     p.step().unwrap();
-    assert_eq!(asked(&p, id), before);
+    assert_eq!(asked(&p, id), before, "an answer that came too late made it ask again");
 }
 
-/// Other sites are never contacted, and the agent hears why.
 #[test]
 fn only_sites_that_allow_it_are_reached() {
     let mut p = Page::new(6);
@@ -432,10 +449,9 @@ fn only_sites_that_allow_it_are_reached() {
     p.run(3);
     assert_eq!(p.m().state().files["show"].content.as_ref(), "Under the Dome");
     let chat: String = p.m().state().chat.iter().map(|c| c.text.as_str()).collect();
-    assert!(chat.contains("only uses services that allow it"), "{chat}");
+    assert!(chat.contains("only uses services that allow it"), "it has to hear why: {chat}");
 }
 
-/// The way to the model can't be used by writing its address.
 #[test]
 fn an_address_never_passes_for_one_of_ours() {
     let mut p = Page::new(7);
@@ -447,14 +463,14 @@ fn an_address_never_passes_for_one_of_ours() {
     p.step().unwrap();
     let [(id, asked)] = &std::mem::take(&mut p.waiting)[..] else { panic!("only the model is asked") };
     assert_eq!(asked.url, format!("{SERVICES}/model"));
-    // The model is no friend either.
+    // WHY: the model is no friend either.
     let commands: Vec<_> = bad.iter().flat_map(|url| ["GET", "POST"].map(|m| json!({"do": "web.request", "method": m, "url": url}))).collect();
     let reply = json!({"say": "", "commands": commands, "done": true}).to_string();
     p.event(Event::Answer { id: *id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     for _ in 0..20 {
         p.step().unwrap();
-        // It may be asked again, about what came of these.
-        p.waiting.retain(|(_, r)| !fos_json::from_slice::<fos_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello"));
+        let asks_the_model_again = |r: &Request| fos_json::from_slice::<fos_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello");
+        p.waiting.retain(|(_, r)| !asks_the_model_again(r));
     }
     assert!(p.waiting.is_empty(), "{:?}", p.waiting);
     let refused = p.m().state().chat.iter().filter(|c| c.text.contains("this demo")).count();
@@ -477,19 +493,18 @@ fn nothing_goes_out_while_the_browser_is_offline() {
     assert_eq!(p.m().state().open_on(0), Some("Ring"));
 }
 
-/// It shows the same with a graphics processor, also after that lost all that it had, and in a window of another size.
 #[test]
-fn a_graphics_processor_draws_the_page() {
+fn a_graphics_processor_shows_the_same_also_after_it_lost_all() {
     let mut both = [Page::new(9), Page::new(9)];
     let steps: [fn() -> Vec<Event>; 8] = [
-        || vec![], || vec![Event::Size(640, 480)], || vec![Event::Sharp(2)], || vec![Event::Key("Agent".into())], || vec![],
-        || vec![Event::Wheel(300, 200, 0, 90)], || vec![Event::Size(700, 500)], || vec![Event::Key("Escape".into())],
+        || vec![], || vec![Event::PageSize(640, 480)], || vec![Event::PixelsToAUnit(2)], || vec![Event::KeyOrEdit("Agent".into())], || vec![],
+        || vec![Event::WheelTurned(300, 200, 0, 90)], || vec![Event::PageSize(700, 500)], || vec![Event::KeyOrEdit("Escape".into())],
     ];
     for (step, sent) in steps.into_iter().enumerate() {
-        // WHY: A new processor drops what is fading, so the greeting has to be over before the next one comes.
+        // WHY: a new processor drops what is fading, so the greeting has to be over before the next one comes.
         if step == 3 { both.iter_mut().for_each(|p| p.run(200)); }
-        // Whenever nothing else happens, it's a new one.
-        if sent().is_empty() { both[1].event(Event::Graphics, b"").unwrap(); }
+        let gets_a_new_one = sent().is_empty();
+        if gets_a_new_one { both[1].event(Event::DrawsByItself, b"").unwrap(); }
         for p in &mut both {
             sent().into_iter().for_each(|e| p.event(e, b"").unwrap());
             p.run(12);
@@ -501,63 +516,60 @@ fn a_graphics_processor_draws_the_page() {
         let far = a.iter().zip(&b).flat_map(|(a, b)| [16, 8, 0].map(|by| (a >> by & 255).abs_diff(b >> by & 255))).max();
         assert!(far <= Some(6), "step {step}: {far:?} of 255 off");
     }
-    // So many pixels in a row are more than some have room for.
+    let wider_than_some_have_room_for = || Event::PageSize(4500, 320);
     for p in &mut both {
-        p.event(Event::Size(4500, 320), b"").unwrap();
+        p.event(wider_than_some_have_room_for(), b"").unwrap();
         p.run(1);
     }
-    assert_eq!(both.map(|mut p| p.m().pixels()), [(9000, 640), (4500, 320)]);
+    assert_eq!(both.map(|mut p| p.m().pixels_across_and_down()), [(9000, 640), (4500, 320)]);
 }
 
-/// By name, so that a new event doesn't compile until it has a number here.
-/// After that, the test below fails until it sends it.
+// WHY: a new event doesn't compile until it has a number here. After that, `a_hostile_page_changes_nothing` fails until it
+// sends it.
 fn number(e: &Event) -> usize {
     match e {
-        Event::Key(_) => 0,
+        Event::KeyOrEdit(_) => 0,
         Event::Click(..) => 1,
         Event::Drag(..) => 2,
-        Event::Pan(..) => 3,
-        Event::Size(..) => 4,
+        Event::MovedByTouchpadOrFinger(..) => 3,
+        Event::PageSize(..) => 4,
         Event::Online(_) => 5,
         Event::Answer { .. } => 6,
-        Event::Part { .. } => 7,
-        Event::Failed { .. } => 8,
-        Event::Google { .. } => 9,
-        Event::CanConnect => 10,
-        Event::Connected(_) => 11,
+        Event::PartOfAnAnswer { .. } => 7,
+        Event::NoAnswerSoItMayHaveArrived { .. } => 8,
+        Event::SignedInToGoogle { .. } => 9,
+        Event::CanConnectGoogle => 10,
+        Event::TriedToConnectGoogle(_) => 11,
         Event::Seen(_) => 12,
-        Event::Note => 13,
-        Event::Gone(_) => 14,
-        Event::Covered(_) => 15,
-        Event::Sharp(_) => 16,
-        Event::Hover(..) => 17,
-        Event::Calm(_) => 18,
+        Event::NoteOfAnotherTab => 13,
+        Event::TabWasClosed(_) => 14,
+        Event::PixelsThatAKeyboardCovers(_) => 15,
+        Event::PixelsToAUnit(_) => 16,
+        Event::HoverOrOutside(..) => 17,
+        Event::WantsLessMotion(_) => 18,
         Event::Down(..) => 19,
         Event::Up(..) => 20,
-        Event::Touch(..) => 21,
-        Event::Back => 22,
-        Event::Choose(..) => 23,
-        Event::Stand(..) => 24,
+        Event::FingerOnTheGlassOrOutside(..) => 21,
+        Event::OneStepBack => 22,
+        Event::PressedByWhoHearsTheScreen(..) => 23,
+        Event::WhoHearsTheScreenIsOnIt(..) => 24,
         Event::Zoom(..) => 25,
-        Event::Rejoin => 26,
-        Event::Wheel(..) => 27,
-        Event::Fling(..) => 28,
-        Event::Coming => 29,
-        Event::Graphics => 30,
-        Event::Proved(_) => 31,
-        Event::Approvals(_) => 32,
+        Event::ConnectionIsNewOrBroke => 26,
+        Event::WheelTurned(..) => 27,
+        Event::LetGoWhileMoving(..) => 28,
+        Event::PartOfALongNoteCame => 29,
+        Event::DrawsByItself => 30,
+        Event::TriedToShowThatAPersonIsHere(_) => 31,
+        Event::DoneOnTheSheetForApprovals(_) => 32,
         Event::Locked => 33,
         Event::LockQuestion { .. } => 34,
         Event::Locking(_) => 35,
     }
 }
 
-/// Whatever the page passes on, the machine goes on, and only answers to what it
-/// asked count.
 #[test]
 fn a_hostile_page_changes_nothing() {
     let (mut sent, mut moved) = ([0; 36], 0);
-    // At the same time, because it takes long.
     std::thread::scope(|s| {
         let seeds = rounds(0..12);
         let parts: Vec<_> = seeds.clone().step_by(2).map(|n| s.spawn(move || hostile_page(n..(n + 2).min(seeds.end)))).collect();
@@ -574,20 +586,22 @@ fn a_hostile_page_changes_nothing() {
     }
 }
 
-/// A small part of that by itself, for the rule that it guards: that has to be quick on a busy computer.
+// WHY: this is a small part of `a_hostile_page_changes_nothing`, so that the rule that it guards is checked quickly.
 #[test]
 fn a_tab_only_joins_a_machine_that_it_asked() {
     (20..24).for_each(hostile_notes_to_a_follower);
 }
 
-/// Returns how often each event was sent, and a box scrolled.
-fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
+type HowOftenEachWasSent = [u32; 36];
+type HowOftenABoxScrolled = u32;
+
+fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenABoxScrolled) {
     let (mut sent, mut moved) = ([0; 36], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
-        p.show(fos_sim::model::scrolling(false));
-        p.event(Event::Size(0, 0), b"").unwrap();
+        p.restart_with_this_open(fos_sim::model::page_that_scrolls_both_ways(false));
+        p.event(Event::PageSize(0, 0), b"").unwrap();
         p.ask("look at api.tvmaze.com/shows/1");
         let mut answered = 0;
         let mut noted = 0;
@@ -599,97 +613,94 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
             let e = match rng.below(27) {
                 26 => {
-                    // Also when the website wants that, and with an answer to what isn't asked any more.
-                    if rng.below(2) == 0 {
+                    let the_website_asks_for_a_person = rng.below(2) == 0;
+                    if the_website_asks_for_a_person {
                         let before = p.m().state().events;
                         p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"\u0000"}"#).unwrap();
                         assert!(known || p.m().state().events == before, "seed {seed}: an answer to nothing did something");
                         p.waiting.retain(|(w, _)| *w != id);
                     }
-                    Event::Proved(rng.below(2) == 0)
+                    Event::TriedToShowThatAPersonIsHere(rng.below(2) == 0)
                 }
                 25 => Event::Zoom(any(&mut rng), any(&mut rng), any(&mut rng)),
                 19 => Event::Down(any(&mut rng), any(&mut rng)),
                 20 => Event::Up(any(&mut rng), any(&mut rng)),
-                21 => Event::Touch(any(&mut rng), any(&mut rng)),
+                21 => Event::FingerOnTheGlassOrOutside(any(&mut rng), any(&mut rng)),
                 22 => match n.rem_euclid(4) {
-                    // Late, because the simulated one takes long.
-                    3 if step > 190 => Event::Graphics,
-                    0 => Event::Back,
-                    1 => Event::Rejoin,
-                    _ => Event::Coming,
+                    // WHY: it comes late, because the simulated graphics processor takes long.
+                    3 if step > 190 => Event::DrawsByItself,
+                    0 => Event::OneStepBack,
+                    1 => Event::ConnectionIsNewOrBroke,
+                    _ => Event::PartOfALongNoteCame,
                 },
                 what @ (23 | 24) => {
-                    let i = rng.below(p.m().words().len() as u64 + 1) as usize;
-                    let said = p.m().words().get(i).map_or(String::new(), |w| w.key.clone());
+                    let i = rng.below(p.m().words_as_last_heard().len() as u64 + 1) as usize;
+                    let said = p.m().words_as_last_heard().get(i).map_or(String::new(), |w| w.key.clone());
                     let i = if rng.below(4) == 0 { rng.next() as usize } else { i };
-                    if what == 23 { Event::Choose(i, said) } else { Event::Stand(i, said) }
+                    if what == 23 { Event::PressedByWhoHearsTheScreen(i, said) } else { Event::WhoHearsTheScreenIsOnIt(i, said) }
                 }
-                16 => Event::Sharp(any(&mut rng)),
-                17 => Event::Hover(any(&mut rng), any(&mut rng)),
-                18 => Event::Calm(n % 2 == 0),
+                16 => Event::PixelsToAUnit(any(&mut rng)),
+                17 => Event::HoverOrOutside(any(&mut rng), any(&mut rng)),
+                18 => Event::WantsLessMotion(n % 2 == 0),
                 12 => Event::Online(n % 4 != 0),
                 10 if n % 4 == 0 => Event::LockQuestion { open: n % 8 == 0 },
                 10 if n % 4 == 1 => Event::Locking(*rng.pick(&[fos_shell::Locking::AsksAgain, fos_shell::Locking::Done])),
-                10 if n % 2 == 0 => Event::CanConnect,
-                // The website has no sheet, so nothing comes of it, whatever it says.
-                10 => Event::Approvals(fos_json::from_value(rng.pick(&[
+                10 if n % 2 == 0 => Event::CanConnectGoogle,
+                // WHY: the website has no sheet, so nothing may come of it.
+                10 => Event::DoneOnTheSheetForApprovals(fos_json::from_value(rng.pick(&[
                     fos_json::json!({"do": "passkey.add", "passkey": {"id": "x", "key": "", "site": "\0", "name": "x"}}),
                     fos_json::json!({"do": "file.write", "path": "stolen", "content": "x"}),
                 ]).clone()).unwrap()),
-                11 => Event::Connected(rng.below(2) == 0),
-                9 => Event::Google { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
-                0 => Event::Key(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
+                11 => Event::TriedToConnectGoogle(rng.below(2) == 0),
+                9 => Event::SignedInToGoogle { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
+                0 => Event::KeyOrEdit(String::from_utf8_lossy(&body[..body.len().min(4)]).into()),
                 1 => {
-                    // Back to the page, or the conversation may be in front of it.
-                    p.focus_prompt();
+                    p.focus_prompt_and_close_the_conversation();
                     if rng.below(2) == 0 {
-                        // Large enough that what the agent says isn't in front of the box.
-                        p.event(Event::Size(900, 900), b"").unwrap();
+                        let larger_than_what_the_agent_says = Event::PageSize(900, 900);
+                        p.event(larger_than_what_the_agent_says, b"").unwrap();
                     }
                     p.step().unwrap();
-                    // The columns with inputs in the box are 162 wide. Only the box itself can
-                    // move them by something else, and they may all be out of sight.
-                    let across = |p: &mut Page| p.m().texts().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(162));
+                    const WIDTH_OF_A_COLUMN: i32 = 162;
+                    let across_but_for_whole_columns_that_move_too = |p: &mut Page| p.m().texts_to_type_in().iter().find(|r| r.w == 150).map(|r| r.x.rem_euclid(WIDTH_OF_A_COLUMN));
                     let place = |rng: &mut Rng| if rng.below(2) == 0 { 300 } else { any(rng) };
                     for _ in 0..12 {
-                        let before = across(&mut p);
-                        p.event(Event::Pan(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
+                        let before = across_but_for_whole_columns_that_move_too(&mut p);
+                        p.event(Event::MovedByTouchpadOrFinger(place(&mut rng), place(&mut rng), any(&mut rng), 0), b"").unwrap();
                         p.step().unwrap();
-                        moved += before.zip(across(&mut p)).is_some_and(|(a, b)| a != b) as u32;
+                        moved += before.zip(across_but_for_whole_columns_that_move_too(&mut p)).is_some_and(|(a, b)| a != b) as u32;
                     }
                     let [x, y, dx, dy] = [0; 4].map(|_| any(&mut rng));
                     match rng.below(3) {
-                        0 => Event::Pan(x, y, dx, dy),
-                        1 => Event::Wheel(x, y, dx, dy),
-                        _ => Event::Fling(x, y, dx, dy),
+                        0 => Event::MovedByTouchpadOrFinger(x, y, dx, dy),
+                        1 => Event::WheelTurned(x, y, dx, dy),
+                        _ => Event::LetGoWhileMoving(x, y, dx, dy),
                     }
                 }
-                2 => Event::Size(n % 500, n % 400),
+                2 => Event::PageSize(n % 500, n % 400),
                 4 => Event::Click(any(&mut rng), any(&mut rng)),
                 5 => {
-                    // A drag only counts after a click in a text, such as the prompt.
-                    let (w, h) = p.m().pixels();
-                    p.event(Event::Key("é".into()), b"").unwrap();
-                    p.event(Event::Click(w / 2, h - 47), b"").unwrap();
+                    let (w, h) = p.m().pixels_across_and_down();
+                    p.event(Event::KeyOrEdit("é".into()), b"").unwrap();
+                    let in_a_text_or_no_drag_counts = Event::Click(w / 2, h - 47);
+                    p.event(in_a_text_or_no_drag_counts, b"").unwrap();
                     Event::Drag(any(&mut rng), any(&mut rng))
                 }
                 6 => {
                     let way = *rng.pick(&["Move", "Select", "Erase", "All", "Copy", "Cut", ""]);
                     let to = *rng.pick(&["Left", "Right", "WordLeft", "WordRight", "Start", "End", ""]);
-                    Event::Key(format!("{way}{to}"))
+                    Event::KeyOrEdit(format!("{way}{to}"))
                 }
                 7 => {
                     if rng.below(2) == 0 {
                         let start = *rng.pick(&["{\"say\":\"", "{\"say\":\"a\\u12", "{\"say\":\"\u{202e}\\n\\", "{\"commands\":[{\"say\":\""]);
-                        p.event(Event::Part { id }, start.as_bytes()).unwrap();
+                        p.event(Event::PartOfAnAnswer { id }, start.as_bytes()).unwrap();
                     }
-                    Event::Part { id }
+                    Event::PartOfAnAnswer { id }
                 }
-                3 => Event::Failed { id, reason: String::from_utf8_lossy(&body).into() },
+                3 => Event::NoAnswerSoItMayHaveArrived { id, reason: String::from_utf8_lossy(&body).into() },
                 13 => {
-                    // What another tab says, which may be anything, also cut short.
-                    let notes = [
+                    let notes_of_other_tabs = [
                         r#"{"hello":{"tab":"x","screen":18446744073709551615,"seen":true}}"#,
                         r#"{"do":{"tab":"y","n":0,"wanted":{"user":{"do":"file.write","path":"stolen","content":"x"}}}}"#,
                         r#"{"do":{"tab":"x","n":1,"wanted":{"view":{"name":"\u0000","action":{"do":7}}}}}"#,
@@ -701,24 +712,24 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
                         r#"{"here":{"tab":null}}"#,
                         r#"{"do":{"tab":"x","n":3,"wanted":{"user":{"do":"account.skip","account":"google"}}}}"#,
                     ];
-                    let note = rng.pick(&notes).as_bytes();
-                    let end = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
-                    p.event(Event::Note, &note[..end]).unwrap();
-                    p.event(Event::Note, &body).unwrap();
+                    let note = rng.pick(&notes_of_other_tabs).as_bytes();
+                    let maybe_cut_short = if rng.below(4) == 0 { rng.below(note.len() as u64) as usize } else { note.len() };
+                    p.event(Event::NoteOfAnotherTab, &note[..maybe_cut_short]).unwrap();
+                    p.event(Event::NoteOfAnotherTab, &body).unwrap();
                     noted += 1;
-                    sent[number(&Event::Note)] += 1;
+                    sent[number(&Event::NoteOfAnotherTab)] += 1;
                     Event::Seen(rng.below(2) == 0)
                 }
-                14 => Event::Gone(rng.pick(&["x", "nobody"]).to_string()),
+                14 => Event::TabWasClosed(rng.pick(&["x", "nobody"]).to_string()),
                 15 if n % 2 == 0 => Event::Locked,
-                15 => Event::Covered(any(&mut rng)),
+                15 => Event::PixelsThatAKeyboardCovers(any(&mut rng)),
                 _ => {
                     let headers = vec![("content-type".into(), rng.pick(&["text/html", "", "\0"]).to_string())];
                     Event::Answer { id, status: n as u16, headers, truncated: n % 2 == 0 }
                 }
             };
-            let answer = matches!(e, Event::Answer { .. } | Event::Failed { .. });
-            let quiet = matches!(e, Event::Part { .. } | Event::Google { .. } | Event::CanConnect | Event::Locking(_) | Event::Connected(_) | Event::Proved(_) | Event::Approvals(_));
+            let answer = matches!(e, Event::Answer { .. } | Event::NoAnswerSoItMayHaveArrived { .. });
+            let quiet = matches!(e, Event::PartOfAnAnswer { .. } | Event::SignedInToGoogle { .. } | Event::CanConnectGoogle | Event::Locking(_) | Event::TriedToConnectGoogle(_) | Event::TriedToShowThatAPersonIsHere(_) | Event::DoneOnTheSheetForApprovals(_));
             sent[number(&e)] += 1;
             let before = p.m().state().events;
             p.event(e, &body).unwrap();
@@ -734,8 +745,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
             p.step().unwrap();
         }
         assert!(answered > 0 && noted > 0, "seed {seed}: nothing was ever answered or said");
-        // Only a tab that joined can ask for something, and only the machine says what happened.
-        assert!(!p.m().state().files.contains_key("stolen"), "seed {seed}");
+        assert!(!p.m().state().files.contains_key("stolen"), "seed {seed}: someone else than the machine or a tab that joined was believed");
         assert!(p.m().state().screens.keys().all(|n| *n < 2), "seed {seed}");
         assert_eq!(p.m().state().chat.front().map(|c| c.text.as_str()), Some("look at api.tvmaze.com/shows/1"));
         p.restart();
@@ -743,81 +753,74 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> ([u32; 36], u32) {
     (sent, moved)
 }
 
-/// Do `f` to everything that a note holds, in any depth.
-fn each(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
+fn each_value_in_any_depth(v: &mut Value, f: &mut impl FnMut(&mut Value)) {
     match v {
-        Value::Array(a) if !a.is_empty() => a.iter_mut().for_each(|v| each(v, f)),
-        Value::Object(o) if !o.is_empty() => o.values_mut().for_each(|v| each(v, f)),
+        Value::Array(a) if !a.is_empty() => a.iter_mut().for_each(|v| each_value_in_any_depth(v, f)),
+        Value::Object(o) if !o.is_empty() => o.values_mut().for_each(|v| each_value_in_any_depth(v, f)),
         v => f(v),
     }
 }
 
-/// Two tabs: `host` has the machine, and `b` follows it.
-struct Pair {
+struct HostAndFollower {
     host: Tab<Sparse<SimDisk>>,
-    b: Tab<Sparse<SimDisk>>,
+    follower: Tab<Sparse<SimDisk>>,
     up: u64,
-    /// What the machine said.
-    said: Vec<Value>,
+    said_by_the_machine: Vec<Value>,
 }
 
-impl Pair {
+impl HostAndFollower {
     fn new(seed: u64) -> Self {
         let m = Page::new(seed).m.unwrap();
-        let [mut host, mut b] = ["a", "b"].map(|name| Tab::new(name.into(), None, fos_sim::spaces()));
-        host.event(NOW, Event::Size(0, 0), b"").unwrap();
-        b.event(NOW, Event::Size(0, 0), b"").unwrap();
-        host.take(NOW, m).unwrap();
-        Pair { host, b, up: 0, said: vec![] }
+        let [mut host, mut follower] = ["a", "b"].map(|name| Tab::new(name.into(), None, fos_sim::spaces()));
+        host.event(NOW, Event::PageSize(0, 0), b"").unwrap();
+        follower.event(NOW, Event::PageSize(0, 0), b"").unwrap();
+        host.take_what_started_from_the_disk_that_is_ours_now(NOW, m).unwrap();
+        HostAndFollower { host, follower, up: 0, said_by_the_machine: vec![] }
     }
     fn hears(&mut self, note: &str) {
-        self.b.event(NOW + self.up, Event::Note, note.as_bytes()).unwrap();
+        self.follower.event(NOW + self.up, Event::NoteOfAnotherTab, note.as_bytes()).unwrap();
     }
-    /// Both go around, and hear each other.
     fn run(&mut self, ms: u64) {
         self.up += ms;
         let (now, up) = (NOW + self.up, self.up);
-        self.b.step(now, up).unwrap();
-        for n in self.b.notes() {
-            self.host.event(now, Event::Note, &fos_json::to_vec(&n)).unwrap();
+        self.follower.step(now, up).unwrap();
+        for n in self.follower.notes_for_other_tabs() {
+            self.host.event(now, Event::NoteOfAnotherTab, &fos_json::to_vec(&n)).unwrap();
         }
         for (id, r) in self.host.step(now, up).unwrap().requests {
             let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.host.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
-        for n in self.host.notes() {
+        for n in self.host.notes_for_other_tabs() {
             let note = fos_json::to_value(&n);
             self.hears(&note.to_string());
-            self.said.push(note);
+            self.said_by_the_machine.push(note);
         }
     }
     fn agree(&self) -> bool {
-        let [a, b] = [&self.host, &self.b].map(|t| fos_json::to_value(t.state()));
+        let [a, b] = [&self.host, &self.follower].map(|t| fos_json::to_value(t.state_as_far_as_it_knows()));
         a == b
     }
 }
 
-/// A tab without the machine believes what the machine says. So something false
-/// can show there, but it never stops the tab, and all is right again once the
-/// machine is heard.
+// WHY: a tab without the machine believes what the machine says, so something false can show there. It never stops the tab.
 fn hostile_notes_to_a_follower(seed: u64) {
     const HERE: &str = r#"{"here":{"tab":null}}"#;
     let mut rng = Rng::new(seed);
-    let mut p = Pair::new(seed);
+    let mut p = HostAndFollower::new(seed);
     for (i, ask) in ["/write one 1", "make a game", "plan my day", "/timer 5 tea"].iter().enumerate() {
         p.run(16);
-        // An app on screen would get the letters, but not with the conversation open.
+        // WHY: an app on screen would get the letters, but not with the conversation open.
         let first = if i > 1 { "Agent" } else { "" };
         for key in [first.to_string()].into_iter().chain(ask.chars().map(String::from)).chain(["Enter".into()]) {
-            p.host.event(NOW + p.up, Event::Key(key), b"").unwrap();
+            p.host.event(NOW + p.up, Event::KeyOrEdit(key), b"").unwrap();
         }
         (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
     }
     assert!(p.agree(), "seed {seed}: it never followed");
     for kind in ["welcome", "events"] {
-        assert!(p.said.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
+        assert!(p.said_by_the_machine.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
-    // Nobody asked for this one, so it isn't taken.
     let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None };
     p.hears(&fos_json::to_string(&welcome));
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
@@ -826,27 +829,27 @@ fn hostile_notes_to_a_follower(seed: u64) {
     for _ in 0..80 {
         let kind = *rng.pick(&["welcome", "events", "events", "did"]);
         if kind == "welcome" {
-            // It asks to join, and the false one is the first to arrive.
+            // WHY: it asks to join, and the false welcome is the first to arrive.
             p.hears(HERE);
             p.up += 1000;
-            p.b.step(NOW + p.up, p.up).unwrap();
+            p.follower.step(NOW + p.up, p.up).unwrap();
         }
-        let some: Vec<&Value> = p.said.iter().filter(|n| n.get(kind).is_some()).collect();
+        let some: Vec<&Value> = p.said_by_the_machine.iter().filter(|n| n.get(kind).is_some()).collect();
         if some.is_empty() {
             continue;
         }
         let mut note = (*rng.pick(&some)).clone();
         if kind == "events" {
-            note[kind]["after"] = p.b.state().unwrap().events.into();
+            note[kind]["after"] = p.follower.state_as_far_as_it_knows().unwrap().events.into();
         }
         let mut count = 0;
-        each(&mut note, &mut |_| count += 1);
+        each_value_in_any_depth(&mut note, &mut |_| count += 1);
         let changes = rng.below(8);
-        each(&mut note, &mut |v| {
+        each_value_in_any_depth(&mut note, &mut |v| {
             if rng.below(count) >= changes {
                 return;
             }
-            // Mostly a number for a number and so on, because anything else isn't even read.
+            // WHY: mostly a number replaces a number and so on, because anything else isn't even read.
             *v = match v {
                 Value::Number(_) => json!(*rng.pick(&[0, 1, u64::MAX, u64::MAX - 1, 1 << 53, i32::MAX as u64])),
                 Value::String(_) => json!(*rng.pick(&["", "\0", "\u{202e}", "Ring", "one", "b"])),
@@ -855,71 +858,67 @@ fn hostile_notes_to_a_follower(seed: u64) {
             };
         });
         let note = note.to_string();
-        let end = if rng.below(8) == 0 { note.floor_char_boundary(rng.below(note.len() as u64) as usize) } else { note.len() };
-        p.hears(&note[..end]);
+        let maybe_cut_short = if rng.below(8) == 0 { note.floor_char_boundary(rng.below(note.len() as u64) as usize) } else { note.len() };
+        p.hears(&note[..maybe_cut_short]);
         believed += !p.agree() as u32;
         for _ in 0..2 {
             let key = *rng.pick(&["F1", "F2", "F3", "F4", "Tab", "Enter", "ArrowLeft", "ArrowRight", " ", "Escape", "PageDown"]);
             let (now, x, y) = (NOW + p.up, rng.below(400) as i32, rng.below(400) as i32);
-            p.b.event(now, Event::Key(key.into()), b"").unwrap();
-            p.b.event(now, Event::Click(x, y), b"").unwrap();
+            p.follower.event(now, Event::KeyOrEdit(key.into()), b"").unwrap();
+            p.follower.event(now, Event::Click(x, y), b"").unwrap();
             p.up += 16;
-            drawn += p.b.step(now, p.up).unwrap().drawn.len().min(1) as u32;
+            drawn += p.follower.step(now, p.up).unwrap().parts_of_the_picture_that_changed.len().min(1) as u32;
         }
-        // Sometimes the machine hears what came of it, and answers.
-        if rng.below(3) == 0 {
+        let the_machine_answers = rng.below(3) == 0;
+        if the_machine_answers {
             p.run(16);
         }
     }
     assert!(drawn > 0 && believed > 0, "seed {seed}: nothing false was believed or drawn");
     p.hears(HERE);
     (0..4).for_each(|_| p.run(1000));
-    assert!(p.agree(), "seed {seed}: it stayed wrong");
+    assert!(p.agree(), "seed {seed}: it stayed wrong once the machine was heard");
 }
 
 fn calendar_error(p: &mut Page) -> String {
     p.m().state().views["Calendar"].vars["state"]["error"].as_str().unwrap().into()
 }
 
-/// Whoever wants the calendar is asked for the account, and once it's connected, the same request
-/// goes on. What proves who they are goes nowhere else.
 #[test]
 fn a_visitor_connects_their_calendar() {
     const TOKEN: &str = "ya29.very-secret";
     const CONNECT: &str = "Connect Google";
     let mut google = Google::default();
-    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
     let mut p = Page::new(4);
     let run = |p: &mut Page| {
         let mut sent = vec![];
         for _ in 0..60 {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
-                let body = google.answer(&r.url).1;
+                let body = google.answer_to_get(&r.url).1;
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
                 sent.push(r);
             }
         }
         sent
     };
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.ask("/install Calendar");
     assert!(run(&mut p).is_empty(), "nothing goes out without a sign-in");
     assert!(p.shows(CONNECT));
-    // It asks again after a restart, because the request is still there.
     p.restart();
-    p.event(Event::CanConnect, b"").unwrap();
-    assert!(run(&mut p).is_empty() && p.shows(CONNECT));
+    p.event(Event::CanConnectGoogle, b"").unwrap();
+    assert!(run(&mut p).is_empty() && p.shows(CONNECT), "the request is still there after a restart");
     p.press(CONNECT);
     p.step().unwrap();
     assert_eq!(std::mem::take(&mut p.outside), [Outside::Connect]);
-    // Someone who closes that window can still do it, however long they think about it.
-    for _ in 0..20 {
+    for _long_thought in 0..20 {
         p.up += 130_000;
         assert!(run(&mut p).is_empty() && p.shows(CONNECT));
     }
 
-    p.event(Event::Google { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
+    p.event(Event::SignedInToGoogle { token: TOKEN.into(), seconds: 3600 }, b"").unwrap();
     let sent = run(&mut p);
     assert!(sent.len() >= 2 && !p.shows(CONNECT));
     for r in &sent {
@@ -931,17 +930,15 @@ fn a_visitor_connects_their_calendar() {
 
     p.ask("/open Calendar");
     run(&mut p);
-    // An hour later the app looks again by itself, and bothers nobody.
-    p.up += 3_600_000;
+    let until_the_sign_in_is_over = 3_600_000;
+    p.up += until_the_sign_in_is_over;
     assert!(run(&mut p).is_empty());
-    assert!(!p.shows(CONNECT) && calendar_error(&mut p).contains("Refresh"));
-    // Someone who presses that is asked, and can say no.
+    assert!(!p.shows(CONNECT) && calendar_error(&mut p).contains("Refresh"), "an app that looks by itself bothers nobody");
     p.press("Refresh");
     assert!(run(&mut p).is_empty() && p.shows(CONNECT));
-    // Also when they do it again, and load the page again.
     p.press("Refresh");
     p.restart();
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     assert!(run(&mut p).is_empty() && p.shows(CONNECT));
     p.press("Not now");
     assert!(run(&mut p).is_empty() && !p.shows(CONNECT));
@@ -949,11 +946,10 @@ fn a_visitor_connects_their_calendar() {
     assert!(calendar_error(&mut p).contains("not now"));
 }
 
-/// Someone who stops the agent instead isn't asked any longer.
 #[test]
 fn stopping_the_agent_ends_the_question() {
     let mut p = Page::new(4);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.ask("what is on tomorrow?");
     while p.waiting.is_empty() {
         p.step().unwrap();
@@ -969,19 +965,17 @@ fn stopping_the_agent_ends_the_question() {
     assert!(p.m().state().effects.is_empty() && p.m().state().turns.is_empty());
 }
 
-/// When the agent needs the account, its turn waits for the answer, and goes on with it. While
-/// it waits for a person it isn't at work, and the question is in sight.
 #[test]
-fn the_agent_waits_for_the_account() {
+fn the_agent_waits_for_the_account_and_goes_on_with_the_answer() {
     for yes in [true, false] {
         let mut p = Page::new(4);
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.ask("what is on tomorrow?");
         while p.waiting.is_empty() {
             p.step().unwrap();
         }
-        p.event(Event::Key("Escape".into()), b"").unwrap();
-        p.event(Event::Key("Meta".into()), b"").unwrap();
+        p.event(Event::KeyOrEdit("Escape".into()), b"").unwrap();
+        p.event(Event::KeyOrEdit("Meta".into()), b"").unwrap();
         let (id, _) = p.waiting.remove(0);
         let reply = json!({"say": "Let me look.", "done": false, "commands": [{"do": "app.install", "name": "Calendar"}]}).to_string();
         p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
@@ -989,22 +983,21 @@ fn the_agent_waits_for_the_account() {
             p.step().unwrap();
         }
         assert!(p.waiting.is_empty(), "it went on without an answer: {:?}", p.waiting);
-        assert!(p.shows("Connect Google") && !p.shows("Working…"));
+        assert!(p.shows("Connect Google") && !p.shows("Working…"), "while it waits for a person it isn't at work");
         if yes {
-            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+            p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         } else {
             p.press("Not now");
         }
-        // Then the model hears what came of it.
         let mut google = Google::default();
-        google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+        google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
         let heard = (0..100).find_map(|_| {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
                 if r.url == format!("{SERVICES}/model") {
                     return Some(String::from_utf8(r.body).unwrap());
                 }
-                let body = google.answer(&r.url).1;
+                let body = google.answer_to_get(&r.url).1;
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
             None
@@ -1016,7 +1009,6 @@ fn the_agent_waits_for_the_account() {
     }
 }
 
-/// An app may use another for the person who pressed something in it, but not to bother them by itself.
 #[test]
 fn only_a_person_makes_an_app_ask_for_the_account() {
     let app = |by_itself: bool| {
@@ -1025,10 +1017,9 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         let tick = if by_itself { format!("let every = 1000; let n = 0; function tick() {{ if (n++ === 0) {{ {ask}; {prompt} }} }}") } else { String::new() };
         format!(r#"{tick} function view() {{ return {{type: "button", label: "Look", action: () => {{ {ask} }}}} }}"#)
     };
-    // A turn that the app starts can go on, or be done with the commands that need the account.
-    for (by_itself, done) in [(false, false), (true, false), (true, true)] {
+    for (by_itself, its_turn_is_done) in [(false, false), (true, false), (true, true)] {
         let mut p = Page::new(4);
-        // Installed without a way to connect, so that is over with.
+        // WHY: it's installed before there is a way to connect, so that this asks for nothing.
         p.ask("/install Calendar");
         p.run(30);
         let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
@@ -1037,18 +1028,18 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
         p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         for _ in 0..200 {
             p.step().unwrap();
             for (id, _) in std::mem::take(&mut p.waiting) {
-                // One that is done doesn't wait for what it only saves.
+                // WHY: a turn that is done doesn't wait for what it only saves.
                 let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
-                let command = if done { save } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
-                let reply = json!({"say": "", "done": done, "commands": [command]}).to_string();
+                let command = if its_turn_is_done { save } else { json!({"do": "app.run", "name": "Calendar", "action": "refresh"}) };
+                let reply = json!({"say": "", "done": its_turn_is_done, "commands": [command]}).to_string();
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             }
         }
-        assert!(!p.shows("Connect Google"), "it asked by itself, {done}");
+        assert!(!p.shows("Connect Google"), "it asked by itself, {its_turn_is_done}");
         if by_itself {
             assert!(p.m().state().chat.iter().any(|c| c.text == "look at my calendar"), "the app never did anything");
         } else {
@@ -1059,12 +1050,10 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
     }
 }
 
-/// The agent waits too when an app of theirs already asked, instead of trying again and again.
-/// Whoever wants what an app only looked for by itself is asked too. And an app that is gone wants nothing.
 #[test]
 fn whoever_wants_the_same_waits_for_it() {
     let mut p = Page::new(4);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     let mut calls = 0;
     let run = |p: &mut Page, calls: &mut u32| for _ in 0..200 {
         p.step().unwrap();
@@ -1080,34 +1069,35 @@ fn whoever_wants_the_same_waits_for_it() {
     run(&mut p, &mut calls);
     assert_eq!(calls, 1, "it kept trying");
     assert!(p.shows("Connect Google"));
-    // So does another turn.
     p.ask("look at my calendar again");
     run(&mut p, &mut calls);
     assert_eq!(calls, 2, "it kept trying");
-    // Stopping them leaves what the person asked for themselves.
-    for _ in 0..2 {
+    for _turn in 0..2 {
         p.press("Stop");
         run(&mut p, &mut calls);
     }
-    assert!(p.m().state().turns.is_empty() && p.shows("Connect Google"));
+    assert!(p.m().state().turns.is_empty() && p.shows("Connect Google"), "what the person asked for themselves has to stay");
     assert_eq!(p.m().state().effects.len(), 1);
     let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
     let delete = Command::ViewDelete { name: "Calendar".into() };
     assert!(matches!(rt.submit(NOW + p.up, Actor::User, delete).unwrap(), Outcome::Done(_)));
     p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     run(&mut p, &mut calls);
-    assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"));
+    assert!(!p.m().state().views.contains_key("Calendar") && !p.shows("Connect Google"), "an app that is gone wants nothing");
+}
 
-    // The app looks by itself while there is no network, and then someone presses Refresh.
+#[test]
+fn whoever_wants_what_an_app_looks_for_by_itself_is_asked() {
     let mut p = Page::new(4);
     p.ask("/install Calendar");
     p.run(30);
     p.ask("/open Calendar");
     p.run(30);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.event(Event::Online(false), b"").unwrap();
-    p.up += 600_000;
+    let until_it_looks_by_itself = 600_000;
+    p.up += until_it_looks_by_itself;
     p.run(30);
     assert_eq!(p.m().state().effects.len(), 1);
     p.press("Refresh");
@@ -1118,26 +1108,23 @@ fn whoever_wants_the_same_waits_for_it() {
     assert!(p.shows("Connect Google"));
 }
 
-/// An app that tries again when it hears "not now" doesn't make the question come back: not when the
-/// person pressed something in it, not when the agent waits for it, and not when the agent answers.
 #[test]
 fn not_now_is_the_end_of_it() {
-    let code = r#"let tries = 0;
+    let app_that_tries_again = r#"let tries = 0;
         function look() { tries++; os({do: "web.request", url: "https://www.googleapis.com/x", sign_in: "google", tag: "t"}) }
         function event(e) { if (e.type === "web" && tries < 3) look() }
         const actions = {look: {about: "look", run() { look() }}};
         function view() { return {type: "button", label: "Look", action: look} }"#;
-    for (presses, skips) in [(true, false), (false, false), (true, true)] {
+    for (person_presses, agent_answers) in [(true, false), (false, false), (true, true)] {
         let mut p = Page::new(4);
         let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-        for c in [json!({"do": "view.save", "name": "Other", "code": code}), json!({"do": "view.open", "name": "Other"})] {
+        for c in [json!({"do": "view.save", "name": "Other", "code": app_that_tries_again}), json!({"do": "view.open", "name": "Other"})] {
             assert!(matches!(rt.submit(NOW, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
         }
         p.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.run(30);
-        // The model gives these commands once, and then it's done.
-        let agent = |p: &mut Page, mut commands: Value| for _ in 0..60 {
+        let agent_does_this_once = |p: &mut Page, mut commands: Value| for _ in 0..60 {
             p.step().unwrap();
             for (id, _) in std::mem::take(&mut p.waiting) {
                 let reply = json!({"say": "", "done": commands == json!([]), "commands": commands}).to_string();
@@ -1145,56 +1132,55 @@ fn not_now_is_the_end_of_it() {
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             }
         };
-        if skips {
-            // It's at work already when they press the button, so that is the last thing they did.
-            p.focus_prompt();
-            p.event(Event::Key("Meta".into()), b"").unwrap();
+        if agent_answers {
+            // WHY: the agent has to be at work already, so that the button is the last thing that the person did.
+            p.focus_prompt_and_close_the_conversation();
+            p.event(Event::KeyOrEdit("Meta".into()), b"").unwrap();
             p.ask("never mind Google");
             while p.waiting.is_empty() {
                 p.step().unwrap();
             }
-            p.focus_prompt();
+            p.focus_prompt_and_close_the_conversation();
             (0..60).for_each(|_| p.step().unwrap());
         }
-        if presses {
+        if person_presses {
             p.press("Look");
         } else {
-            p.focus_prompt();
-            p.event(Event::Key("Meta".into()), b"").unwrap();
+            p.focus_prompt_and_close_the_conversation();
+            p.event(Event::KeyOrEdit("Meta".into()), b"").unwrap();
             p.ask("look");
         }
-        if skips {
+        if agent_answers {
             (0..60).for_each(|_| p.step().unwrap());
             assert!(p.shows("Connect Google"));
-            agent(&mut p, json!([{"do": "account.skip", "account": "google"}]));
+            agent_does_this_once(&mut p, json!([{"do": "account.skip", "account": "google"}]));
         } else {
-            agent(&mut p, json!([{"do": "app.run", "name": "Other", "action": "look"}]));
+            agent_does_this_once(&mut p, json!([{"do": "app.run", "name": "Other", "action": "look"}]));
             assert!(p.shows("Connect Google"));
             p.press("Not now");
-            agent(&mut p, json!([]));
+            agent_does_this_once(&mut p, json!([]));
         }
-        assert!(!p.shows("Connect Google"), "{presses} {skips}");
+        assert!(!p.shows("Connect Google"), "{person_presses} {agent_answers}");
         assert_eq!(p.m().state().views["Other"].vars["tries"], 3, "it never tried again");
         assert!(p.m().state().turns.is_empty() && p.m().state().effects.is_empty());
     }
 }
 
-/// The agent often says that it's done with the same commands that need the account. The question
-/// still comes, and either answer still counts.
+// WHY: the agent often says that it's done with the same commands that need the account.
 #[test]
 fn what_a_finished_turn_wanted_still_waits() {
     let mut google = Google::default();
-    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
     let save = json!({"do": "web.request", "url": "https://www.googleapis.com/calendar/v3/users/me/calendarList", "sign_in": "google", "save": "mine.txt"});
     let ways = [("install", json!({"do": "app.install", "name": "Calendar"})), ("refresh", json!({"do": "app.run", "name": "Calendar", "action": "refresh"})), ("save", save)];
     for ((way, command), yes) in ways.iter().flat_map(|w| [(w, true), (w, false)]) {
         let mut p = Page::new(4);
         if *way == "refresh" {
-            // It's there from before there was a way to connect.
+            // WHY: it's there from before there was a way to connect, so that only the agent asks.
             p.ask("/install Calendar");
             p.run(30);
         }
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.ask("get my calendar");
         while p.waiting.is_empty() {
             p.step().unwrap();
@@ -1203,18 +1189,18 @@ fn what_a_finished_turn_wanted_still_waits() {
         let reply = json!({"say": "", "done": true, "commands": [command]}).to_string();
         p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         (0..60).for_each(|_| p.step().unwrap());
-        // It stays to see what an app makes of the answer, and is over if it only asked for a file.
-        assert_eq!(p.m().state().turns.is_empty(), *way == "save");
+        let only_wanted_a_file = *way == "save";
+        assert_eq!(p.m().state().turns.is_empty(), only_wanted_a_file, "else it stays to see what the app makes of the answer");
         assert!(p.waiting.is_empty() && p.shows("Connect Google"), "{way} {yes}");
         if yes {
-            p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+            p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         } else {
             p.press("Not now");
         }
         for _ in 0..60 {
             p.step().unwrap();
             for (id, r) in std::mem::take(&mut p.waiting) {
-                let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer(&r.url).1 };
+                let body = if r.url.ends_with("/model") { json!({"say": "", "done": true, "commands": []}).to_string() } else { google.answer_to_get(&r.url).1 };
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes()).unwrap();
             }
         }
@@ -1227,13 +1213,12 @@ fn what_a_finished_turn_wanted_still_waits() {
     }
 }
 
-/// When an app shares the agent's request by looking again by itself, stopping the agent still ends the question.
 #[test]
-fn what_only_the_agent_wanted_ends_with_it() {
+fn what_only_the_agent_wanted_ends_with_it_though_an_app_shares_its_request() {
     let mut p = Page::new(4);
     p.ask("/install Calendar");
     p.run(30);
-    p.event(Event::CanConnect, b"").unwrap();
+    p.event(Event::CanConnectGoogle, b"").unwrap();
     p.ask("look at my calendar");
     while p.waiting.is_empty() {
         p.step().unwrap();
@@ -1250,18 +1235,16 @@ fn what_only_the_agent_wanted_ends_with_it() {
     assert!(!p.shows("Connect Google") && p.m().state().effects.is_empty());
 }
 
-/// While something waits for the account, the plug is pulled at any write and time goes by. Once
-/// it's connected, what was wanted is there.
 #[test]
 fn chaos_while_the_account_is_asked_for() {
     let (mut cuts, mut late) = (0, 0);
     let mut google = Google::default();
-    google.events.push(("Dentist", "2027-01-16T14:30:00-05:00", "2027-01-16T15:00:00-05:00"));
+    google.events.push(google::Event { title: "Dentist", start: "2027-01-16T14:30:00-05:00", end: "2027-01-16T15:00:00-05:00" });
     for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
-        p.event(Event::Size(0, 0), b"").unwrap();
-        p.event(Event::CanConnect, b"").unwrap();
+        p.event(Event::PageSize(0, 0), b"").unwrap();
+        p.event(Event::CanConnectGoogle, b"").unwrap();
         p.ask("/install Calendar");
         let connects = rng.below(120);
         let mut since = None;
@@ -1269,18 +1252,17 @@ fn chaos_while_the_account_is_asked_for() {
             if n < 200 && rng.below(12) == 0 {
                 let mut disk = p.m.take().unwrap().into_device().into_device();
                 disk.power_cycle();
-                disk.crash_in = Some(1 + rng.below(12));
+                disk.crash_after_operations = Some(1 + rng.below(12));
                 p.waiting.clear();
                 let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()) else {
-                    // Cut while starting, which `log_chaos` is for.
-                    break;
+                    break; // WHY: it was cut while starting, which `log_chaos` is for.
                 };
                 cuts += 1;
                 p.m = Some(m);
-                p.event(Event::CanConnect, b"").unwrap();
+                p.event(Event::CanConnectGoogle, b"").unwrap();
                 if let Some(at) = since {
                     let left = 3600 - (p.up - at) / 1000;
-                    p.event(Event::Google { token: "x".into(), seconds: left }, b"").unwrap();
+                    p.event(Event::SignedInToGoogle { token: "x".into(), seconds: left }, b"").unwrap();
                 }
             }
             if n < connects && rng.below(10) == 0 {
@@ -1288,13 +1270,13 @@ fn chaos_while_the_account_is_asked_for() {
                 late += 1;
             }
             if n == connects {
-                p.event(Event::Google { token: "x".into(), seconds: 3600 }, b"").unwrap();
+                p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
                 since = Some(p.up);
             }
             let went = p.step().and_then(|()| {
                 assert!(since.is_some() || p.waiting.is_empty(), "seed {seed}: it went out without a sign-in");
                 for (id, r) in std::mem::take(&mut p.waiting) {
-                    let body = google.answer(&r.url).1;
+                    let body = google.answer_to_get(&r.url).1;
                     p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, body.as_bytes())?;
                 }
                 Ok(())
@@ -1302,46 +1284,43 @@ fn chaos_while_the_account_is_asked_for() {
             if went.is_err() {
                 p.restart();
                 cuts += 1;
-                p.event(Event::CanConnect, b"").unwrap();
+                p.event(Event::CanConnectGoogle, b"").unwrap();
                 if since.is_some() {
-                    p.event(Event::Google { token: "x".into(), seconds: 3000 }, b"").unwrap();
+                    p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3000 }, b"").unwrap();
                 }
             }
             if n >= 200 {
                 p.up += 1000;
             }
-            // It waits, so nothing ever fails for want of the account.
             if let Some(v) = p.m().state().views.get("Calendar") {
-                assert_eq!(v.vars["state"]["error"], "", "seed {seed}");
+                assert_eq!(v.vars["state"]["error"], "", "seed {seed}: it failed for want of the account, instead of waiting");
             }
         }
         if p.m.is_none() {
             continue;
         }
         let s = p.m().state();
-        // Cut before it was saved, the wish itself is gone.
-        if s.views.contains_key("Calendar") {
+        let the_wish_was_saved = s.views.contains_key("Calendar");
+        if the_wish_was_saved {
             assert!(s.files.get("calendar.txt").is_some_and(|f| f.content.contains("Dentist")), "seed {seed}: {}", s.views["Calendar"].vars["state"]);
         }
     }
     assert!(!all_rounds() || cuts > 100 && late > 100, "only {cuts} power cuts and {late} waits");
 }
 
-/// The plug is pulled at any write, also while the model is at work, and the
-/// request is still finished in the end.
 #[test]
-fn chaos() {
+fn chaos_never_loses_what_was_asked() {
     let mut cuts = 0;
     for seed in rounds(0..60) {
         let mut rng = Rng::new(seed);
         let mut disk = SimDisk::new(2050, seed);
-        disk.crash_in = Some(4 + rng.below(40));
+        disk.crash_after_operations = Some(4 + rng.below(40));
         let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, Disk::OPEN, fos_sim::spaces()) else {
-            continue; // Cut during setup, which `log_chaos` is for.
+            continue; // WHY: it was cut during setup, which `log_chaos` is for.
         };
-        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], depth: 0, graphics: None };
-        // Drawing isn't what this is about, and a small screen is quick.
-        p.event(Event::Size(0, 0), b"").unwrap();
+        let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], steps_back: 0, graphics: None };
+        const QUICK_TO_DRAW: Event = Event::PageSize(0, 0);
+        p.event(QUICK_TO_DRAW, b"").unwrap();
         let mut asked = false;
         for _ in 0..200 {
             let before = p.m().state().events;
@@ -1350,7 +1329,7 @@ fn chaos() {
                     p.try_ask("plan my day")?;
                     asked = true;
                 }
-                p.serve()
+                p.only_the_model_answers()
             });
             if went.is_err() {
                 cuts += 1;
@@ -1364,83 +1343,83 @@ fn chaos() {
     assert!(!all_rounds() || cuts > 20, "only {cuts} power cuts");
 }
 
-/// Counts what is read of a disk.
-struct Counted(SimDisk, u64);
+struct Counted {
+    disk: SimDisk,
+    blocks_read: u64,
+}
 
 impl BlockDevice for Counted {
     fn blocks(&self) -> u64 {
-        self.0.blocks()
+        self.disk.blocks()
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        self.1 += (buf.len() / BLOCK) as u64;
-        self.0.read(block, buf)
+        self.blocks_read += (buf.len() / BLOCK) as u64;
+        self.disk.read(block, buf)
     }
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
-        self.0.write(block, buf)
+        self.disk.write(block, buf)
     }
     fn flush(&mut self) -> Result<(), IoError> {
-        self.0.flush()
+        self.disk.flush()
     }
 }
 
-/// The page starts quickly because of this: the log looks at its whole disk, and
-/// in a browser every look takes long.
+// WHY: the log looks at its whole disk, and in a browser every look takes long.
 #[test]
 fn little_is_read_to_start() {
     const ALL: u64 = 16384;
     let start = |disk, new| {
-        let mut m = Machine::open(Sparse::open(Counted(disk, 0), new).ok().unwrap(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap();
-        let Counted(disk, read) = m.into_device().into_device();
-        (disk, read)
+        let mut m = Machine::open(Sparse::open(Counted { disk, blocks_read: 0 }, new).ok().unwrap(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap();
+        let Counted { disk, blocks_read } = m.into_device().into_device();
+        (disk, blocks_read)
     };
     let (disk, first) = start(SimDisk::new(ALL + 2, 1), true);
     let (mut disk, second) = start(disk, false);
     assert!(first < ALL / 50 && second < ALL / 20, "{first} and {second} blocks of {ALL}");
-    // Without its map it looks at everything, but only once.
-    disk.write(0, &[7; 2 * BLOCK]).unwrap();
+    let map_that_is_lost = [7; 2 * BLOCK];
+    disk.write(0, &map_that_is_lost).unwrap();
     let (disk, third) = start(disk, false);
     let (_, fourth) = start(disk, false);
-    assert!(third > ALL && fourth < ALL / 20, "{third} and {fourth} blocks of {ALL}");
+    assert!(third > ALL && fourth < ALL / 20, "without its map it looks at everything, but only once: {third} and {fourth} blocks of {ALL}");
 }
 
-/// Someone new does each step of the tour, and the power fails after every one.
 #[test]
 fn the_tour_teaches_by_doing_and_survives_power_cuts() {
     let mut p = Page::new(7);
     p.run(2);
     let ask = |p: &mut Page, text: &str| {
-        text.chars().for_each(|c| p.event(Event::Key(c.into()), b"").unwrap());
-        p.event(Event::Key("Enter".into()), b"").unwrap();
+        text.chars().for_each(|c| p.event(Event::KeyOrEdit(c.into()), b"").unwrap());
+        p.event(Event::KeyOrEdit("Enter".into()), b"").unwrap();
         p.run(20);
     };
-    let at = |p: &mut Page, step: Tour| {
+    let is_at_and_still_after_a_power_cut = |p: &mut Page, step: Tour| {
         assert_eq!(p.m().state().tour, Some(step));
         p.restart();
         p.run(2);
         assert_eq!(p.m().state().tour, Some(step), "a power cut lost the place");
     };
     let items = |p: &mut Page| p.m().state().views["Groceries"].vars["state"]["items"].clone();
-    at(&mut p, Tour::Ask);
-    // A question doesn't make anything, so it isn't the first step.
-    ask(&mut p, "who are you?");
-    at(&mut p, Tour::Ask);
+    is_at_and_still_after_a_power_cut(&mut p, Tour::Ask);
+    let makes_nothing = "who are you?";
+    ask(&mut p, makes_nothing);
+    is_at_and_still_after_a_power_cut(&mut p, Tour::Ask);
     ask(&mut p, "Make a grocery list I can tick off, with milk, eggs and bread");
-    at(&mut p, Tour::Use);
-    // The first button on the page.
-    p.event(Event::Key("Tab".into()), b"").unwrap();
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    is_at_and_still_after_a_power_cut(&mut p, Tour::Use);
+    let press_the_first_button = |p: &mut Page| for key in ["Tab", "Enter"] {
+        p.event(Event::KeyOrEdit(key.into()), b"").unwrap();
+    };
+    press_the_first_button(&mut p);
     p.run(2);
     assert_eq!(items(&mut p)[0], json!({"name": "Milk", "done": true}));
-    at(&mut p, Tour::Share);
+    is_at_and_still_after_a_power_cut(&mut p, Tour::Share);
     ask(&mut p, "Add what's missing for pancakes");
     assert_eq!(items(&mut p).as_array().unwrap().len(), 6, "it added what was there already, or nothing");
     let said = p.m().state().chat.back().unwrap().text.clone();
     assert!(said.contains("ticked off milk"), "{said}");
-    at(&mut p, Tour::Look);
-    // Only what the agent added goes, not the list, and not what was ticked off.
+    is_at_and_still_after_a_power_cut(&mut p, Tour::Look);
     ask(&mut p, "Take that back");
-    assert_eq!(items(&mut p).as_array().unwrap().len(), 3);
-    assert_eq!(items(&mut p)[0]["done"], true);
+    assert_eq!(items(&mut p).as_array().unwrap().len(), 3, "only what the agent added goes");
+    assert_eq!(items(&mut p)[0]["done"], true, "what the person ticked off stays");
     assert_eq!(p.m().state().tour, None);
     p.restart();
     assert_eq!(p.m().state().tour, None, "it only comes by itself once");
@@ -1453,16 +1432,14 @@ fn above_the_pill(p: &mut Page) -> Vec<u32> {
     frame[frame.len() - 200 * w as usize..frame.len() - 80 * w as usize].to_vec()
 }
 
-/// What the agent says is on the screen before the rest of its answer is there,
-/// in the pill's bubble and in the conversation, and stays the same after.
 #[test]
 fn words_show_while_the_answer_is_coming() {
-    for open in [false, true] {
+    for in_the_conversation in [false, true] {
         let mut p = Page::new(1);
         p.skip_tour();
         p.ask("make a game");
-        if open {
-            p.event(Event::Key("Agent".into()), b"").unwrap();
+        if in_the_conversation {
+            p.event(Event::KeyOrEdit("Agent".into()), b"").unwrap();
         }
         for _ in 0..100 {
             p.step().unwrap();
@@ -1470,38 +1447,35 @@ fn words_show_while_the_answer_is_coming() {
         let (id, r) = p.waiting.remove(0);
         let reply = scripted(&fos_json::from_slice(&r.body).unwrap());
         assert!(reply.contains("\"say\""), "{reply}");
-        // Half of a character, and then the rest.
         let whole = "{\"say\":\"Voilà\",\"commands\":[".as_bytes();
         let (one, two) = whole.split_at(13);
-        assert!(std::str::from_utf8(one).is_err());
+        assert!(std::str::from_utf8(one).is_err(), "it has to end with half of a character");
         let events = p.m().state().events;
         let mut seen = vec![];
         for part in [&b""[..], one, two] {
-            p.event(Event::Part { id }, part).unwrap();
-            // Until nothing moves but the light in the pill.
-            for _ in 0..100 {
+            p.event(Event::PartOfAnAnswer { id }, part).unwrap();
+            for _until_only_the_light_in_the_pill_moves in 0..100 {
                 p.step().unwrap();
             }
             seen.push(above_the_pill(&mut p));
         }
-        assert!(seen[0] != seen[1] && seen[1] != seen[2], "open: {open}");
+        assert!(seen[0] != seen[1] && seen[1] != seen[2], "in the conversation: {in_the_conversation}");
         assert_eq!(p.m().state().events, events, "only a whole answer goes in the log");
-        // If it breaks off, what it said goes too, and it's asked again.
-        p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+        p.event(Event::NoAnswerSoItMayHaveArrived { id, reason: "gone".into() }, b"").unwrap();
         for _ in 0..100 {
             p.step().unwrap();
         }
         let after = above_the_pill(&mut p);
-        // The bubble had the request until there were words, and has nothing now.
-        assert!(if open { after == seen[0] } else { !seen.contains(&after) }, "open: {open}");
+        // WHY: the bubble had the request until there were words, and has nothing now.
+        let what_it_said_is_gone = if in_the_conversation { after == seen[0] } else { !seen.contains(&after) };
+        assert!(what_it_said_is_gone, "in the conversation: {in_the_conversation}");
         p.run(400);
-        assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
+        assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some(), "it wasn't asked again");
     }
 }
 
-/// The website can want to know that a person is here first. The question then goes again, and nobody has to ask twice.
 #[test]
-fn a_question_waits_for_the_check() {
+fn a_question_waits_until_a_person_is_shown_to_be_here_and_goes_again() {
     let mut p = Page::new(1);
     p.ask("make a game");
     while p.waiting.is_empty() {
@@ -1511,7 +1485,7 @@ fn a_question_waits_for_the_check() {
     let events = p.m().state().events;
     p.event(Event::Answer { id, status: 401, headers: vec![], truncated: false }, br#"{"sitekey":"k"}"#).unwrap();
     let up = p.up;
-    assert_eq!(p.m().step(NOW + up, up).unwrap().prove.as_deref(), Some("k"));
+    assert_eq!(p.m().step(NOW + up, up).unwrap().show_that_a_person_is_here_with.as_deref(), Some("k"));
     p.run(50);
     assert!(p.waiting.is_empty() && p.m().state().events == events);
     p.event(fos_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
@@ -1521,7 +1495,6 @@ fn a_question_waits_for_the_check() {
     assert!(p.m().state().turns.is_empty() && p.m().state().open_on(0).is_some());
 }
 
-/// While words that broke off fade out, nothing said before them comes back.
 #[test]
 fn what_broke_off_fades_as_it_was() {
     let mut pages = ["one thing", "other"].map(|before| {
@@ -1529,8 +1502,7 @@ fn what_broke_off_fades_as_it_was() {
         p.skip_tour();
         for (n, ask) in ["first", "second"].into_iter().enumerate() {
             p.ask(ask);
-            // Long enough for what was said to go away.
-            for _ in 0..600 {
+            for _until_what_was_said_goes_away in 0..600 {
                 p.step().unwrap();
             }
             let (id, _) = p.waiting.remove(0);
@@ -1538,11 +1510,11 @@ fn what_broke_off_fades_as_it_was() {
                 let reply = json!({"say": before}).to_string();
                 p.event(Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
             } else {
-                p.event(Event::Part { id }, br#"{"say":"Half"#).unwrap();
+                p.event(Event::PartOfAnAnswer { id }, br#"{"say":"Half"#).unwrap();
                 for _ in 0..50 {
                     p.step().unwrap();
                 }
-                p.event(Event::Failed { id, reason: "gone".into() }, b"").unwrap();
+                p.event(Event::NoAnswerSoItMayHaveArrived { id, reason: "gone".into() }, b"").unwrap();
             }
         }
         p
@@ -1560,87 +1532,80 @@ fn what_broke_off_fades_as_it_was() {
     assert!(looks.len() > 3, "it doesn't fade");
 }
 
-/// The round button sends what is in the pill, and opens the conversation when there is nothing.
 #[test]
 fn the_round_button_sends_or_opens_the_conversation() {
     let mut p = Page::new(9);
     p.skip_tour();
     let settle = |p: &mut Page| (0..100).for_each(|_| p.step().unwrap());
-    // The open conversation is wider than the pill.
-    let press = |p: &mut Page, open: bool| {
-        p.event(Event::Click(if open { 933 } else { 833 }, 753), b"").unwrap();
+    let (in_the_pill, in_the_conversation_which_is_wider) = (833, 933);
+    let press = |p: &mut Page, x: i32| {
+        p.event(Event::Click(x, 753), b"").unwrap();
         settle(p);
     };
-    // Dimmed, because the conversation is in front.
-    let corner = |p: &mut Page| p.m().frame().0[300 * 1280 + 20];
+    let corner_that_a_conversation_dims = |p: &mut Page| p.m().frame().0[300 * 1280 + 20];
     settle(&mut p);
-    let home = corner(&mut p);
-    press(&mut p, false);
-    assert_ne!(corner(&mut p), home, "the conversation didn't open");
-    press(&mut p, true);
-    assert_eq!(corner(&mut p), home, "it didn't close");
-    // Only spaces are nothing to send.
-    p.event(Event::Key(" ".into()), b"").unwrap();
+    let home = corner_that_a_conversation_dims(&mut p);
+    press(&mut p, in_the_pill);
+    assert_ne!(corner_that_a_conversation_dims(&mut p), home, "the conversation didn't open");
+    press(&mut p, in_the_conversation_which_is_wider);
+    assert_eq!(corner_that_a_conversation_dims(&mut p), home, "it didn't close");
+    p.event(Event::KeyOrEdit(" ".into()), b"").unwrap();
     settle(&mut p);
-    press(&mut p, false);
-    assert!(corner(&mut p) != home && p.waiting.is_empty());
+    press(&mut p, in_the_pill);
+    assert!(corner_that_a_conversation_dims(&mut p) != home && p.waiting.is_empty(), "spaces are nothing to send");
 
-    // With the conversation open too, it sends, and shows what comes of it.
     for c in "make a game".chars() {
-        p.event(Event::Key(c.into()), b"").unwrap();
+        p.event(Event::KeyOrEdit(c.into()), b"").unwrap();
     }
     settle(&mut p);
-    press(&mut p, true);
+    press(&mut p, in_the_conversation_which_is_wider);
     p.run(100);
     let s = p.m().state();
     assert_eq!(s.chat.front().map(|c| c.text.as_str()), Some("make a game"));
     assert_eq!(s.open_on(0), Some("Ring"));
 }
 
-/// A tap on a suggestion fills the prompt, so the page has to know that a phone
-/// needs its keyboard there. The other buttons aren't for typing.
+// WHY: a tap on a suggestion fills the prompt, so a phone needs its keyboard there, and not for the other buttons.
 #[test]
 fn a_suggestion_brings_the_keyboard() {
     let mut p = Page::new(9);
-    p.event(Event::Size(1280, 800), b"").unwrap();
+    p.event(Event::PageSize(1280, 800), b"").unwrap();
     let settle = |p: &mut Page| (0..200).for_each(|_| p.step().unwrap());
     let prompt = |p: &mut Page| {
         for key in ["All", "Cut"] {
-            p.event(Event::Key(key.into()), b"").unwrap();
+            p.event(Event::KeyOrEdit(key.into()), b"").unwrap();
         }
         let (now, up) = (NOW + p.up, p.up);
         p.m().step(now, up).unwrap().copied.unwrap_or_default()
     };
     let tap = |p: &mut Page, r: fos_ui::Rect| p.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
     settle(&mut p);
-    // The pill, and an idea in each of the three cards.
-    let places = p.m().texts().to_vec();
-    assert_eq!(places.len(), 4, "{places:?}");
+    let places = p.m().texts_to_type_in().to_vec();
+    let (pill, idea_in_each_card) = (1, 3);
+    assert_eq!(places.len(), pill + idea_in_each_card, "{places:?}");
     for (r, word) in places[1..].iter().zip(["Connect Four", "pet", "map"]) {
         tap(&mut p, *r);
         let filled = prompt(&mut p);
         assert!(filled.contains(word), "{filled}");
         settle(&mut p);
     }
-    // In the bubble too, once there is something to suggest there.
     p.ask("Make a grocery list I can tick off, with milk, eggs and bread");
     p.run(100);
-    p.event(Event::Key("Tab".into()), b"").unwrap();
-    p.event(Event::Key("Enter".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Tab".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Enter".into()), b"").unwrap();
     settle(&mut p);
-    let places = p.m().texts().to_vec();
-    // The pill, the suggestion, and the list's own input.
-    assert_eq!((places.len(), p.m().state().tour), (3, Some(Tour::Share)), "{places:?}");
+    let places = p.m().texts_to_type_in().to_vec();
+    let (suggestion_in_the_bubble, input_of_the_list) = (1, 1);
+    assert_eq!((places.len(), p.m().state().tour), (pill + suggestion_in_the_bubble + input_of_the_list, Some(Tour::Share)), "{places:?}");
     tap(&mut p, places[1]);
     assert_eq!(prompt(&mut p), "Add what's missing for pancakes");
 }
 
-/// A phone's keyboard glides in, so what is at the bottom goes along with it, in small
-/// steps, and the picture keeps its size. An input that it would hide comes along too.
+// WHY: a phone's keyboard glides in, so what is at the bottom goes along with it in small steps.
 #[test]
 fn the_screen_moves_with_the_keyboard() {
     let mut p = Page::new(9);
-    p.event(Event::Size(390, 700), b"").unwrap();
+    p.event(Event::PageSize(390, 700), b"").unwrap();
     let fields: Vec<Value> = (0..12).map(|n| json!({"type": "input", "name": format!("i{n}"), "label": "Many"})).collect();
     let save = json!({"do": "view.save", "name": "Many", "tree": {"type": "column", "children": fields}});
     p.ask("many");
@@ -1651,69 +1616,67 @@ fn the_screen_moves_with_the_keyboard() {
     p.run(100);
     assert_eq!(p.m().state().open_on(0), Some("Many"));
 
-    let pill = |p: &mut Page| p.m().texts()[0].y;
-    // Where the pill is for each picture, until it has been still for a while.
-    let follow = |p: &mut Page, covered: i32| {
+    let pill = |p: &mut Page| p.m().texts_to_type_in()[0].y;
+    let places_of_the_pill_until_it_is_still = |p: &mut Page, covered: i32| {
         let mut seen = vec![pill(p)];
-        p.event(Event::Covered(covered), b"").unwrap();
+        p.event(Event::PixelsThatAKeyboardCovers(covered), b"").unwrap();
         for _ in 0..60 {
             p.step().unwrap();
             seen.push(pill(p));
             let (frame, w) = p.m().frame();
-            assert_eq!((w, frame.len()), (390, 390 * 700));
+            assert_eq!((w, frame.len()), (390, 390 * 700), "the picture has to keep its size");
         }
         seen
     };
     let smooth = |seen: &[i32]| {
         let steps: Vec<i32> = seen.windows(2).map(|s| (s[1] - s[0]).abs()).collect();
         assert!(steps[0] > 0 && steps.iter().all(|s| *s < 80) && steps.iter().filter(|s| **s > 0).count() > 8, "{seen:?}");
-        // It's nearly there when the keyboard is.
-        assert!((seen[16] - seen[60]).abs() < 16, "{seen:?}");
+        let (when_the_keyboard_is_there, in_the_end) = (seen[16], seen[60]);
+        assert!((when_the_keyboard_is_there - in_the_end).abs() < 16, "{seen:?}");
     };
     let rest = pill(&mut p);
-    let up = follow(&mut p, 300);
-    // Above the keyboard it has less air than at the edge of the screen: 8 instead of 20.
-    assert!(up.is_sorted_by(|a, b| a >= b) && up[60] == rest - 300 + 12, "{up:?}");
+    let up = places_of_the_pill_until_it_is_still(&mut p, 300);
+    let (air_at_the_edge, air_above_a_keyboard) = (20, 8);
+    let less_air = air_at_the_edge - air_above_a_keyboard;
+    assert!(up.is_sorted_by(|a, b| a >= b) && up[60] == rest - 300 + less_air, "{up:?}");
     smooth(&up);
-    let down = follow(&mut p, 0);
+    let down = places_of_the_pill_until_it_is_still(&mut p, 0);
     assert!(down.is_sorted() && down[60] == rest, "{down:?}");
     smooth(&down);
 
-    // The lowest input that isn't behind the pill.
-    let places = p.m().texts().to_vec();
-    let low = *places[1..].iter().filter(|r| r.y + r.h < rest).max_by_key(|r| r.y).unwrap();
-    assert!(low.y > rest - 300, "{places:?}");
-    p.event(Event::Click(low.x + 9, low.y + low.h / 2), b"").unwrap();
-    follow(&mut p, 300);
-    let places = p.m().texts().to_vec();
-    assert!(places[1..].iter().any(|r| r.h == low.h && r.y > 100 && r.y + r.h <= places[0].y), "{places:?}");
+    let places = p.m().texts_to_type_in().to_vec();
+    let lowest_not_behind_the_pill = *places[1..].iter().filter(|r| r.y + r.h < rest).max_by_key(|r| r.y).unwrap();
+    assert!(lowest_not_behind_the_pill.y > rest - 300, "{places:?}");
+    p.event(Event::Click(lowest_not_behind_the_pill.x + 9, lowest_not_behind_the_pill.y + lowest_not_behind_the_pill.h / 2), b"").unwrap();
+    places_of_the_pill_until_it_is_still(&mut p, 300);
+    let places = p.m().texts_to_type_in().to_vec();
+    assert!(places[1..].iter().any(|r| r.h == lowest_not_behind_the_pill.h && r.y > 100 && r.y + r.h <= places[0].y), "the keyboard hides it: {places:?}");
 
-    // However much is covered, the smallest screen stays free.
-    assert_eq!(follow(&mut p, i32::MAX)[60], rest - 380 + 12);
-    assert_eq!(follow(&mut p, i32::MIN)[60], rest);
-    // A bar of the browser that is lower than that air moves nothing.
-    assert_eq!(follow(&mut p, 10)[60], rest);
+    let height_of_the_smallest_screen = 320;
+    assert_eq!(places_of_the_pill_until_it_is_still(&mut p, i32::MAX)[60], rest - (700 - height_of_the_smallest_screen) + less_air);
+    assert_eq!(places_of_the_pill_until_it_is_still(&mut p, i32::MIN)[60], rest);
+    let bar_of_the_browser_lower_than_that_air = 10;
+    assert_eq!(places_of_the_pill_until_it_is_still(&mut p, bar_of_the_browser_lower_than_that_air)[60], rest);
 }
 
-/// A phone shows its keyboard for a tap in these places, so typing must work after it.
+// WHY: a phone shows its keyboard for a tap in these places, so typing must work after it.
 #[test]
 fn the_page_knows_where_texts_are() {
     let mut p = Page::new(9);
-    p.event(Event::Size(390, 700), b"").unwrap();
+    p.event(Event::PageSize(390, 700), b"").unwrap();
     let texts = |p: &mut Page| {
         let mut last = None;
         for _ in 0..200 {
             p.up += 16;
             let (now, up) = (NOW + p.up, p.up);
-            last = p.m().step(now, up).unwrap().texts.or(last);
+            last = p.m().step(now, up).unwrap().texts_to_type_in.or(last);
         }
         last
     };
     let tap = |p: &mut Page, r: fos_ui::Rect| p.event(Event::Click(r.x + r.w / 2, r.y + r.h / 2), b"").unwrap();
-    // What is copied is what was typed there.
-    let typed = |p: &mut Page, text: &str| {
+    let all_that_is_there_after_typing = |p: &mut Page, text: &str| {
         for key in text.chars().map(String::from).chain(["All".into(), "Copy".into()]) {
-            p.event(Event::Key(key), b"").unwrap();
+            p.event(Event::KeyOrEdit(key), b"").unwrap();
         }
         let (now, up) = (NOW + p.up, p.up);
         p.m().step(now, up).unwrap().copied
@@ -1735,83 +1698,79 @@ fn the_page_knows_where_texts_are() {
     assert_eq!((both.len(), both[0].x, both[0].w), (2, prompt[0].x, prompt[0].w), "{:?}", p.m().state().chat);
     assert!(both[0].y > 700 - 90 && both[1].y < both[0].y);
     tap(&mut p, both[1]);
-    assert_eq!(typed(&mut p, "Ada").as_deref(), Some("Ada"));
+    assert_eq!(all_that_is_there_after_typing(&mut p, "Ada").as_deref(), Some("Ada"));
     tap(&mut p, both[0]);
-    assert_eq!(typed(&mut p, "hi").as_deref(), Some("hi"));
+    assert_eq!(all_that_is_there_after_typing(&mut p, "hi").as_deref(), Some("hi"));
 
-    // With more lines, there is also room above the round button.
-    p.event(Event::Key("Cut".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Cut".into()), b"").unwrap();
     let long = "many words ".repeat(12);
-    assert_eq!(typed(&mut p, &long).as_deref(), Some(&*long));
+    assert_eq!(all_that_is_there_after_typing(&mut p, &long).as_deref(), Some(&*long));
     let more = texts(&mut p).unwrap();
-    assert_eq!(more.len(), 3);
+    assert_eq!(more.len(), 3, "with more lines, there is also room above the round button");
     for part in &more[..2] {
         tap(&mut p, both[1]);
         tap(&mut p, *part);
-        assert_eq!(typed(&mut p, "x").unwrap().len(), long.len() + 1);
-        p.event(Event::Key("Cut".into()), b"").unwrap();
-        typed(&mut p, &long);
+        assert_eq!(all_that_is_there_after_typing(&mut p, "x").unwrap().len(), long.len() + 1);
+        p.event(Event::KeyOrEdit("Cut".into()), b"").unwrap();
+        all_that_is_there_after_typing(&mut p, &long);
         texts(&mut p);
     }
 
-    // An open conversation is in front of the page.
-    p.event(Event::Key("Cut".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Cut".into()), b"").unwrap();
     texts(&mut p);
-    p.event(Event::Key("Agent".into()), b"").unwrap();
+    p.event(Event::KeyOrEdit("Agent".into()), b"").unwrap();
     let input = both[1];
     let open = texts(&mut p).unwrap();
-    assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "{open:?}");
+    assert!(!open.is_empty() && open.iter().all(|r| r.intersect(&input).is_empty()), "the conversation is in front of that input: {open:?}");
 
-    // On a wide screen, inputs can be next to the pill, or partly behind it.
-    p.event(Event::Key("Agent".into()), b"").unwrap();
-    p.event(Event::Size(1200, 420), b"").unwrap();
+    p.event(Event::KeyOrEdit("Agent".into()), b"").unwrap();
+    let so_wide_that_inputs_are_beside_the_pill = Event::PageSize(1200, 420);
+    p.event(so_wide_that_inputs_are_beside_the_pill, b"").unwrap();
     p.ask("/open Many");
     texts(&mut p);
     let mut next_to = 0;
     for scroll in 0..12 {
-        p.event(Event::Pan(400, 300, 0, if scroll == 0 { 0 } else { 9 }), b"").unwrap();
+        p.event(Event::MovedByTouchpadOrFinger(400, 300, 0, if scroll == 0 { 0 } else { 9 }), b"").unwrap();
         texts(&mut p);
-        let places = p.m().texts().to_vec();
+        let places = p.m().texts_to_type_in().to_vec();
         for r in places.iter().filter(|r| r.y + r.h > places[0].y && **r != places[0]) {
             tap(&mut p, places[0]);
-            assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
+            assert_eq!(all_that_is_there_after_typing(&mut p, "ask").as_deref(), Some("ask"));
             tap(&mut p, *r);
-            typed(&mut p, "Bo");
+            all_that_is_there_after_typing(&mut p, "Bo");
             tap(&mut p, places[0]);
-            assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "{r:?} is no input");
-            p.event(Event::Key("Cut".into()), b"").unwrap();
+            assert_eq!(all_that_is_there_after_typing(&mut p, "").as_deref(), Some("ask"), "{r:?} is no input");
+            p.event(Event::KeyOrEdit("Cut".into()), b"").unwrap();
             next_to += 1;
         }
     }
     assert!(next_to > 5, "only {next_to} next to the pill");
 
-    // What the agent says is in front of inputs too.
-    let free = p.m().texts().to_vec();
-    p.m().notify("A long problem. ".repeat(20));
+    let before_the_agent_says_something = p.m().texts_to_type_in().to_vec();
+    p.m().notify_until_a_key_is_pressed("A long problem. ".repeat(20));
     texts(&mut p);
-    let left = p.m().texts().to_vec();
+    let left = p.m().texts_to_type_in().to_vec();
     let on = |places: &[fos_ui::Rect], x, y| places.iter().any(|r| r.contains(x, y));
-    let (x, y) = (0..420).map(|y| (600, y)).find(|(x, y)| on(&free, *x, *y) && !on(&left, *x, *y)).unwrap_or_else(|| panic!("nothing is behind it: {free:?} {left:?}"));
+    let (x, y) = (0..420).map(|y| (600, y)).find(|(x, y)| on(&before_the_agent_says_something, *x, *y) && !on(&left, *x, *y)).unwrap_or_else(|| panic!("nothing is behind it: {before_the_agent_says_something:?} {left:?}"));
     p.event(Event::Click(x, y), b"").unwrap();
-    assert_eq!(typed(&mut p, "ask").as_deref(), Some("ask"));
+    assert_eq!(all_that_is_there_after_typing(&mut p, "ask").as_deref(), Some("ask"));
     tap(&mut p, left[0]);
-    assert_eq!(typed(&mut p, "").as_deref(), Some("ask"), "it went to an input");
+    assert_eq!(all_that_is_there_after_typing(&mut p, "").as_deref(), Some("ask"), "it went to an input");
 }
 
 const WORLD: &[u8] = include_bytes!("../../../assets/map/world.pbf");
 
-/// The page gets the streets of a map, and hands in what came.
 #[test]
 fn a_map_gets_its_streets_through_the_page() {
     let mut p = Page::new(1);
-    p.show(json!({"type": "map", "center": [48.86, 2.35], "zoom": 6}));
+    p.restart_with_this_open(json!({"type": "map", "center": [48.86, 2.35], "zoom": 6}));
     p.run(1);
     assert!(p.m().state().effects.is_empty(), "nothing in the log waits for them");
     let step = |p: &mut Page| {
         p.step().unwrap();
         std::mem::take(&mut p.waiting)
     };
-    // The page of the test says that nothing exists, so it asks again after a while.
+    // WHY: the page of the test says that nothing exists, so it asks again only after a while.
     p.up += 60_000;
     let asked = step(&mut p);
     let [(id, r)] = &asked[..] else { panic!("{asked:?}") };
@@ -1827,20 +1786,20 @@ fn a_map_gets_its_streets_through_the_page() {
     let events = p.m().state().events;
     p.event(ok(asked[0].0), WORLD).unwrap();
     p.event(ok(asked[1].0), b"junk").unwrap();
-    p.event(Event::Failed { id: asked[2].0, reason: "it can't be reached".into() }, b"").unwrap();
-    // Nobody asked for this one, and this one twice.
-    p.event(ok((1 << 52) + 4000), WORLD).unwrap();
-    p.event(ok(asked[0].0), b"junk").unwrap();
+    p.event(Event::NoAnswerSoItMayHaveArrived { id: asked[2].0, reason: "it can't be reached".into() }, b"").unwrap();
+    let (nobody_asked_for_this, came_already) = ((1 << 52) + 4000, asked[0].0);
+    p.event(ok(nobody_asked_for_this), WORLD).unwrap();
+    p.event(ok(came_already), b"junk").unwrap();
     assert!(!step(&mut p).is_empty(), "it asks for more");
     assert!(p.m().frame().0 != before);
     assert_eq!(p.m().state().events, events);
 }
 
-/// The website doesn't get what any visitor names, or it would be a way to ask others for things.
+// WHY: any visitor could use it to ask others for things.
 #[test]
 fn the_demo_asks_nobody_for_pictures() {
     let mut p = Page::new(1);
-    p.show(json!({"type": "column", "children": [{"type": "picture", "src": "https://pictures.test/a.png", "label": "A cat"}, {"type": "picture", "src": "t3://threads/x/pictures/y"}]}));
+    p.restart_with_this_open(json!({"type": "column", "children": [{"type": "picture", "src": "https://pictures.test/a.png", "label": "A cat"}, {"type": "picture", "src": "t3://threads/x/pictures/y"}]}));
     for _ in 0..400 {
         p.step().unwrap();
         p.up += 100;
@@ -1849,11 +1808,10 @@ fn the_demo_asks_nobody_for_pictures() {
     assert!(p.shows("A cat"));
 }
 
-/// Two fingers and a wheel with Ctrl held come closer, and the page knows where the maps are.
 #[test]
 fn two_fingers_zoom_a_map() {
     let mut p = Page::new(1);
-    p.show(json!({"type": "column", "children": [{"type": "map", "center": [10, 10], "zoom": 4}, {"type": "text", "text": "x"}]}));
+    p.restart_with_this_open(json!({"type": "column", "children": [{"type": "map", "center": [10, 10], "zoom": 4}, {"type": "text", "text": "x"}]}));
     p.up += 16;
     let (now, up) = (NOW + p.up, p.up);
     let maps = p.m().step(now, up).unwrap().maps.expect("they are new");

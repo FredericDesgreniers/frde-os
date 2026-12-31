@@ -138,7 +138,7 @@ publishes `main`, and needs the right to push to the website.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
-  what changed. `little_is_drawn_again` limits how much that is, and
+  what changed. `only_what_changed_is_drawn_again` limits how much that is, and
   `crates/sim/tests/drawing.frde` compares it with drawing everything: each change in its table by itself, and every
   two of them in turn. By itself, on a page or from a start that its row doesn't exclude, a change also has to look different
   from the same page left alone, and a row that is tried nowhere by itself fails. In pairs, only a press has to change something.
@@ -203,7 +203,7 @@ publishes `main`, and needs the right to push to the website.
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
-(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use: million events, GB of disk
+(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use, in million events and GB of disk
 ```
 
 `tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
@@ -250,7 +250,7 @@ passed or was stopped, one that has to panic, one that asks for its rounds and o
 them, and all tests of a program that always runs or that measures something.
 
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
-the same every time, and one for those that encrypt. `TOGETHER` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
+the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
 file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
 and a check compile all of them. `frde-lang/tests.sh` still compiles each file by itself.
@@ -262,7 +262,7 @@ other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have 
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
-looks at. The rules' copy is compiled with the `std` that is in it. `made_from` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
+looks at. The rules' copy is compiled with the `std` that is in it. `hash_of_all_that_decides_what_is_made` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
 the same although a check would have skipped it. The list of known holes is always asked for.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
@@ -851,7 +851,7 @@ those within a second, then whole runs. Their result stays exact, and everything
 you, an agent or the system did is kept as it was. When the last ring is full,
 the oldest goes first. All of it happens in small steps between other work.
 
-Measured with Snake running all the time, on a PC:
+Measured with Snake running all the time, on a PC, with `crates/sim/examples/scale.frde`:
 
 | | 1 million events | 10 million events |
 |---|---|---|

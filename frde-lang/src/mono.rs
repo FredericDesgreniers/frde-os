@@ -1,5 +1,3 @@
-//! What is meant once all types are known: which function a call reaches, and what types that
-//! were still open have become.
 use crate::{
     check::HIDDEN,
     defs::*,
@@ -8,37 +6,28 @@ use crate::{
     util::*,
 };
 
-/// Code for one set of types.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Inst {
     Fn(u32, Tys),
     Closure(u32, Tys),
-    /// Drops a value where it is.
-    Drop(Ty),
-    /// Calls something of this type that is behind a pointer.
-    Call(FnTrait, Ty, Ty),
-    /// A closure that holds nothing, as a plain function.
-    Plain(u32, Tys),
-    /// Makes a struct or a variant from its fields.
-    Make(u32, u32, Tys),
-    /// Clones what has no code of its own for that, such as a tuple.
-    Clone(Ty),
-    /// What a constant or a static starts as. It takes nothing, and returns the value.
+    DropInPlace(Ty),
+    CallBehindPointer(FnTrait, Ty, Ty),
+    ClosureAsFn(u32, Tys),
+    Ctor(u32, u32, Tys),
+    CloneOfParts(Ty),
     Const(u32, Tys),
-    Kept(BodyRef, Tys),
+    ConstWithoutAName(BodyRef, Tys),
 }
 impl Inst {
-    /// Whose body this is made from, if it has one that is written somewhere.
     pub fn whole(self) -> Option<frde_lives::Whole> {
         match self {
             Inst::Fn(f, _) => Some(frde_lives::Whole::Fn(f)),
             Inst::Const(c, _) => Some(frde_lives::Whole::ConstOrStatic(c)),
-            Inst::Closure(c, _) | Inst::Plain(c, _) => closure(c).of.map(|o| o.0),
-            Inst::Drop(_) | Inst::Call(..) | Inst::Make(..) | Inst::Clone(_) | Inst::Kept(..) => None,
+            Inst::Closure(c, _) | Inst::ClosureAsFn(c, _) => closure(c).of.map(|o| o.0),
+            Inst::DropInPlace(_) | Inst::CallBehindPointer(..) | Inst::Ctor(..) | Inst::CloneOfParts(_) | Inst::ConstWithoutAName(..) => None,
         }
     }
 }
-/// A constant without a name. Each is itself.
 #[derive(Clone, Copy, Debug)]
 pub struct BodyRef(pub &'static crate::mir::Body);
 impl PartialEq for BodyRef {
@@ -53,8 +42,7 @@ impl std::hash::Hash for BodyRef {
     }
 }
 
-/// What a function returns that only says which traits that has.
-pub fn behind(f: u32, n: u32) -> Option<Ty> {
+pub fn type_behind_impl_trait(f: u32, n: u32) -> Option<Ty> {
     static ALL: Memo<u32, &'static [Ty]> = Memo::new();
     static SEEN: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
     if let Some(l) = ALL.get(&f) {
@@ -71,12 +59,11 @@ pub fn behind(f: u32, n: u32) -> Option<Ty> {
 }
 pub fn knowing() -> Infer {
     let mut cx = Infer::new(vec![]);
-    cx.reveal = true;
+    cx.looks_behind_impl_trait = true;
     cx
 }
 
 static TYPES: Memo<Ty, Ty> = Memo::new();
-/// A type without parameters, with everything in it worked out.
 pub fn settled(t: Ty) -> Ty {
     if !t.has(PROJ | OPAQUE) {
         return t;
@@ -86,9 +73,9 @@ pub fn settled(t: Ty) -> Ty {
     }
     let shown = t.fold(&mut |u| match *u {
         Kind::Opaque(f, n, args) => {
-            Some(settled(behind(f, n)?.subst(args)))
+            Some(settled(type_behind_impl_trait(f, n)?.subst(args)))
         }
-        // What isn't open is quickly seen.
+        // WHY: most types have no `impl Trait` in them, and the rest of it isn't looked at then, which is quicker.
         _ => (!u.has(OPAQUE)).then_some(u),
     });
     let mut cx = knowing();
@@ -111,7 +98,6 @@ pub fn put_all(l: Tys, args: Tys) -> Tys {
 }
 
 static IMPLS: Memo<(u32, Tys), Option<From>> = Memo::new();
-/// How a type has a trait, if it does.
 pub fn how(tr: u32, args: Tys) -> Option<From> {
     if let Some(f) = IMPLS.get(&(tr, args)) {
         return f;
@@ -139,7 +125,8 @@ pub fn is_copy(t: Ty) -> bool {
         _ => has(t_copy(), t),
     }
 }
-/// Whether `clone` gives the same bytes, and nothing has to happen when it goes: it can be copied, or it's cloned field by field and that is so for all of them.
+// WHY: it can be copied, or it's cloned field by field and that is so for all of them. So `clone` gives the same bytes, and nothing
+// has to happen when it goes.
 pub fn is_plain(t: Ty) -> bool {
     static ALL: Memo<Ty, bool> = Memo::new();
     let b = match *t {
@@ -156,8 +143,8 @@ pub fn is_plain(t: Ty) -> bool {
     b
 }
 
-/// Whether two of them are the same when one number is: it is one, or it's a choice of names that is compared the usual way.
-pub fn is_easy(t: Ty) -> bool {
+// WHY: it is a number, or a choice of names that is compared the usual way, so two are the same when one number is.
+pub fn same_when_one_number_is(t: Ty) -> bool {
     match *t {
         Kind::Int(i) => i.size() <= 8,
         Kind::Bool | Kind::Char => true,
@@ -169,26 +156,21 @@ pub fn is_easy(t: Ty) -> bool {
     }
 }
 
-/// What a call of a function by its name comes to.
 #[derive(Clone, Copy, Debug)]
 pub enum Reach {
     Inst(Inst),
-    /// Through the table of a `dyn`, at this place in it.
-    Table(u32),
-    /// A call of the first argument, which has this type.
-    Call(FnTrait, Ty),
-    /// The compiler writes it.
-    Own(u32, Tys),
-    /// It's in another object, by this name.
+    InTable(u32),
+    CallOfFirstArg(FnTrait, Ty),
+    WrittenByTheCompiler(u32, Tys),
     Foreign(u32),
 }
 pub fn reach(f: u32, args: Tys) -> Reach {
     if let Some((a, v)) = crate::infer::as_ctor(f) {
-        return Reach::Inst(Inst::Make(a, v, args));
+        return Reach::Inst(Inst::Ctor(a, v, args));
     }
     let it = func(f);
     if it.foreign {
-        return if it.abi == Abi::Own { Reach::Own(f, args) } else { Reach::Foreign(f) };
+        return if it.abi == Abi::Own { Reach::WrittenByTheCompiler(f, args) } else { Reach::Foreign(f) };
     }
     let Owner::Trait(tr) = it.owner else { return Reach::Inst(Inst::Fn(f, args)) };
     let n = trait_(tr).generics.names.len();
@@ -196,7 +178,7 @@ pub fn reach(f: u32, args: Tys) -> Reach {
     let me = args[0];
     if let Kind::Dyn(_) = *me {
         if let Some(i) = slot(me, f) {
-            return Reach::Table(i);
+            return Reach::InTable(i);
         }
     }
     let kinds = [(t_fn_once(), FnTrait::FnOnce), (t_fn_mut(), FnTrait::FnMut), (t_fn(), FnTrait::Fn)];
@@ -207,17 +189,17 @@ pub fn reach(f: u32, args: Tys) -> Reach {
         },
         _ => {
             if let Some(k) = kinds.iter().find(|k| k.0 == tr) {
-                return Reach::Call(k.1, me);
+                return Reach::CallOfFirstArg(k.1, me);
             }
             if tr == t_clone() && it.name.sym.str() == "clone" {
-                return Reach::Inst(Inst::Clone(me));
+                return Reach::Inst(Inst::CloneOfParts(me));
             }
             Reach::Inst(Inst::Fn(f, args))
         }
     }
 }
 
-/// The methods that the table of a `dyn` has, in order. Each comes with the arguments of its trait after `Self`.
+// WHY: the types are the `dyn` itself and then the arguments of the trait that the method is of.
 pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
     static ALL: Memo<Ty, &'static [(u32, Tys)]> = Memo::new();
     if let Some(l) = ALL.get(&d) {
@@ -238,10 +220,10 @@ pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
             }
         }
         for (_, f) in &trait_(t).fns {
-            // Only what can be called without knowing the type.
+            // WHY: the table of a `dyn` can only have what takes `self`, is generic over nothing itself and doesn't ask for `Self: Sized`.
             let ast = &func(*f).ast;
             let own = sig(*f).generics.names.len() > trait_(t).generics.names.len();
-            if ast.has_self && !own && sig(*f).generics.unsized_[0] {
+            if ast.first_param_is_self && !own && sig(*f).generics.unsized_[0] {
                 out.push((*f, args));
             }
         }
@@ -251,7 +233,6 @@ pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
 fn slot(d: Ty, f: u32) -> Option<u32> {
     methods(d).iter().position(|m| m.0 == f).map(|i| i as u32)
 }
-/// Whether dropping a value of this type does anything.
 pub fn drops(t: Ty) -> bool {
     static ALL: Memo<Ty, bool> = Memo::new();
     match *t {
@@ -276,7 +257,6 @@ pub fn drops(t: Ty) -> bool {
     };
     ALL.put(t, b)
 }
-/// Whether nobody can change it as long as there is a `&` to it.
 pub fn frozen(t: Ty) -> bool {
     static ALL: Memo<Ty, bool> = Memo::new();
     match *t {
@@ -299,7 +279,6 @@ pub fn frozen(t: Ty) -> bool {
     };
     ALL.put(t, b)
 }
-/// The function that a type wants called when it's dropped.
 pub fn drop_impl(t: Ty) -> Option<Inst> {
     let l = list(&[t]);
     impls_for(t_drop(), head_of(t)).next()?;
@@ -313,12 +292,12 @@ pub fn inst_name(i: Inst) -> String {
     match i {
         Inst::Fn(f, a) => format!("{}{}", fn_name(f), with(a)),
         Inst::Closure(c, a) => format!("closure#{c}{}", with(a)),
-        Inst::Drop(t) => format!("drop<{t}>"),
-        Inst::Call(k, t, _) => format!("call{k:?}<{t}>"),
-        Inst::Plain(c, a) => format!("plain closure#{c}{}", with(a)),
-        Inst::Make(a, v, _) => format!("{}::{}", adt(a).name.sym, adt(a).variants[v as usize].name.sym),
-        Inst::Clone(t) => format!("clone<{t}>"),
+        Inst::DropInPlace(t) => format!("drop<{t}>"),
+        Inst::CallBehindPointer(k, t, _) => format!("call{k:?}<{t}>"),
+        Inst::ClosureAsFn(c, a) => format!("plain closure#{c}{}", with(a)),
+        Inst::Ctor(a, v, _) => format!("{}::{}", adt(a).name.sym, adt(a).variants[v as usize].name.sym),
+        Inst::CloneOfParts(t) => format!("clone<{t}>"),
         Inst::Const(c, a) => format!("{}{}", konst(c).name.sym, with(a)),
-        Inst::Kept(b, a) => format!("constant at {}{}", b.0.span, with(a)),
+        Inst::ConstWithoutAName(b, a) => format!("constant at {}{}", b.0.span, with(a)),
     }
 }

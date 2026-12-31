@@ -1,7 +1,6 @@
-//! Tokens to a tree.
 use crate::{
     ast::*,
-    contract::Contract,
+    contract::{Contract, InOld},
     mac::tokens_text,
     lex::{is_keyword, Token, P, T},
     util::*,
@@ -10,9 +9,8 @@ use crate::{
 pub struct Fail;
 pub type R<T> = Result<T, Fail>;
 
-/// Something that a macro was given, and that was parsed before.
 #[derive(Clone, Copy, Debug)]
-pub enum Node {
+pub enum ParsedNode {
     Expr(L<Expr>),
     Ty(L<Ty>),
     Pat(L<Pat>),
@@ -21,22 +19,21 @@ pub enum Node {
     Stmt(Stmt),
     Item(L<Item>),
 }
-impl Node {
+impl ParsedNode {
     pub fn token(self, span: Span) -> Token {
-        self.token_of(span, &[])
+        self.token_with_what_was_written(span, &[])
     }
-    /// With what it was made from, for whoever asks how it was written.
-    pub fn token_of(self, span: Span, from: Ls<Token>) -> Token {
-        let p = keep((self, from)) as *const (Node, Ls<Token>) as u64;
-        Token { t: T::Done, sym: Sym(p as u32), ctx: (p >> 32) as u32, span }
+    pub fn token_with_what_was_written(self, span: Span, written: Ls<Token>) -> Token {
+        let p = keep((self, written)) as *const (ParsedNode, Ls<Token>) as u64;
+        Token { t: T::AlreadyParsed, sym: Sym(p as u32), expansion: (p >> 32) as u32, span }
     }
 }
-fn node(t: &Token) -> &'static Node {
+fn node(t: &Token) -> &'static ParsedNode {
     &given(t).0
 }
-pub fn given(t: &Token) -> &'static (Node, Ls<Token>) {
-    // SAFETY: `Node::token` is the only one that makes these, out of something that is never freed.
-    unsafe { &*((t.sym.0 as u64 | (t.ctx as u64) << 32) as *const (Node, Ls<Token>)) }
+pub fn given(t: &Token) -> &'static (ParsedNode, Ls<Token>) {
+    // SAFETY: `ParsedNode::token_with_what_was_written` is the only one that makes these, out of something that is never freed.
+    unsafe { &*((t.sym.0 as u64 | (t.expansion as u64) << 32) as *const (ParsedNode, Ls<Token>)) }
 }
 
 pub struct Config {
@@ -48,45 +45,36 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
     let _ = CONFIG.set(Config { flags: flags.iter().map(|f| sym(f)).collect(), values: values.iter().map(|(a, b)| (sym(a), sym(b))).collect() });
 }
 thread_local! {
-    /// The features of the crate that is being read.
-    static FEATURES: std::cell::Cell<&'static [Sym]> = const { std::cell::Cell::new(&[]) };
+    static FEATURES_OF_THE_CRATE_BEING_READ: std::cell::Cell<&'static [Sym]> = const { std::cell::Cell::new(&[]) };
 }
 pub fn with_features(all: &'static [Sym]) {
-    FEATURES.set(all);
+    FEATURES_OF_THE_CRATE_BEING_READ.set(all);
 }
 
 pub struct Parser<'t> {
-    /// Those of a file are gone once it's read, so what has to stay of them is copied with `keep_toks`.
     toks: &'t [Token],
     at: usize,
-    /// The blocks that declare items in the body that is being parsed.
-    blocks: Vec<(L<Block>, Option<usize>)>,
-    /// Which one we're in, by the place it will get.
-    inside: Vec<usize>,
-    /// frde-lang has no lifetimes. They're skipped in what comes from Rust.
+    blocks_of_this_body: Vec<(L<Block>, IndexOfTheBlockAround)>,
+    indexes_of_the_blocks_around: Vec<usize>,
     pub rust: bool,
-    /// A `{` after a path begins a block here.
-    no_struct: bool,
-    /// The functions here belong to a type.
-    member: bool,
-    /// It's a file, just as it was written.
-    plain: bool,
+    brace_after_a_path_is_a_block: bool,
+    in_an_impl: bool,
+    is_a_file_as_written: bool,
 }
 
-const END: Token = Token { t: T::Eof, sym: Sym(0), ctx: 0, span: Span(0) };
+const TIGHTER_THAN_AND: u8 = 3;
+const END: Token = Token { t: T::Eof, sym: Sym(0), expansion: 0, span: Span(0) };
 
-/// Tokens that something needs after they were read.
 pub fn keep_toks(toks: &[Token]) -> Ls<Token> {
     keep_all(toks.to_vec())
 }
 
 impl<'t> Parser<'t> {
     pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { toks, at: 0, blocks: vec![], inside: vec![], rust, no_struct: false, member: false, plain: false }
+        Parser { toks, at: 0, blocks_of_this_body: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false }
     }
-    /// For what stands in an `impl`.
-    pub fn member(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { member: true, ..Parser::new(toks, rust) }
+    pub fn in_an_impl(toks: &'t [Token], rust: bool) -> Parser<'t> {
+        Parser { in_an_impl: true, ..Parser::new(toks, rust) }
     }
     pub fn tok(&self) -> Token {
         self.toks.get(self.at).copied().unwrap_or(Token { span: self.span(), ..END })
@@ -137,7 +125,7 @@ impl<'t> Parser<'t> {
         let found = match t.t {
             T::P(p) => format!("`{}`", p.text()),
             T::Eof => "the end".into(),
-            T::Done => "something that a macro was given".into(),
+            T::AlreadyParsed => "something that a macro was given".into(),
             _ => format!("`{}`", t.sym),
         };
         error(self.span(), format!("expected {what}, but found {found}"));
@@ -146,8 +134,7 @@ impl<'t> Parser<'t> {
     pub fn expect(&mut self, p: P) -> R<()> {
         if self.eat(p) { Ok(()) } else { self.fail(&format!("`{}`", p.text())) }
     }
-    /// Take the first character of a token like `>>`.
-    fn split(&mut self, first: P, whole: P, rest: P) -> bool {
+    fn eat_first_character_of(&mut self, first: P, whole: P, rest: P) -> bool {
         if self.is(first) {
             self.at += 1;
             return true;
@@ -163,13 +150,13 @@ impl<'t> Parser<'t> {
         true
     }
     fn close(&mut self) -> R<()> {
-        if self.split(P::Gt, P::Ge, P::Eq) { Ok(()) } else { self.expect(P::Gt) }
+        if self.eat_first_character_of(P::Gt, P::Ge, P::Eq) { Ok(()) } else { self.expect(P::Gt) }
     }
     pub fn name(&mut self) -> R<Name> {
         let t = self.tok();
         if t.t == T::Ident && (!is_keyword(t.sym)) {
             self.at += 1;
-            return Ok(Name { sym: t.sym, ctx: t.ctx, span: t.span });
+            return Ok(Name { sym: t.sym, expansion: t.expansion, span: t.span });
         }
         self.fail("a name")
     }
@@ -185,8 +172,7 @@ impl<'t> Parser<'t> {
         Ok(out)
     }
 
-    /// What is between the brackets that begin here, without them.
-    pub fn group(&mut self) -> R<&'t [Token]> {
+    pub fn inside_brackets(&mut self) -> R<&'t [Token]> {
         let from = self.at + 1;
         self.skip_tree()?;
         Ok(&self.toks[from..self.at - 1])
@@ -206,15 +192,11 @@ impl<'t> Parser<'t> {
             }
         }
     }
-    /// The tokens since a place.
     pub fn since(&self, from: usize) -> &'t [Token] {
         &self.toks[from..self.at]
     }
 
-    // ---- Attributes ----
-
-    /// Attributes, and whether what follows them is there at all.
-    fn attrs(&mut self) -> R<(Attrs, bool)> {
+    fn attrs_and_whether_cfg_keeps_it(&mut self) -> R<(Attrs, bool)> {
         let (mut out, mut there) = (vec![], true);
         while self.is(P::Pound) {
             self.at += 1;
@@ -222,7 +204,7 @@ impl<'t> Parser<'t> {
             if !self.is(P::LBrack) {
                 return self.fail("`[`");
             }
-            let inside = self.group()?;
+            let inside = self.inside_brackets()?;
             self.attr(inside, &mut out, &mut there)?;
         }
         Ok((keep_all(out), there))
@@ -234,7 +216,7 @@ impl<'t> Parser<'t> {
             name = p.bump().sym;
         }
         let rest = if p.is(P::LParen) {
-            p.group()?
+            p.inside_brackets()?
         } else {
             p.eat(P::Eq);
             &toks[p.at.min(toks.len())..]
@@ -267,31 +249,28 @@ impl<'t> Parser<'t> {
         if self.eat(P::Eq) {
             let v = self.bump().sym;
             if t.sym.str() == "feature" {
-                return Ok(FEATURES.get().contains(&v));
+                return Ok(FEATURES_OF_THE_CRATE_BEING_READ.get().contains(&v));
             }
             return Ok(c.values.contains(&(t.sym, v)));
         }
-        // Only the crate that is tested has its tests in it.
-        Ok(c.flags.contains(&t.sym) || t.sym == kw::true_ || t.sym.str() == "test" && FEATURES.get().contains(&t.sym))
+        let is_test_in_the_crate_that_is_tested = t.sym.str() == "test" && FEATURES_OF_THE_CRATE_BEING_READ.get().contains(&t.sym);
+        Ok(c.flags.contains(&t.sym) || t.sym == kw::true_ || is_test_in_the_crate_that_is_tested)
     }
 
-    // ---- Items ----
-
     pub fn file(&mut self) -> R<(Attrs, Vec<Item>)> {
-        self.plain = true;
+        self.is_a_file_as_written = true;
         let mut head = vec![];
-        let mut there = true;
+        let mut keeps_itself = true;
         while self.is(P::Pound) && self.is_ahead(1, P::Not) {
             self.at += 2;
-            let g = self.group()?;
-            self.attr(g, &mut head, &mut there)?;
+            let g = self.inside_brackets()?;
+            self.attr(g, &mut head, &mut keeps_itself)?;
         }
-        // A file can leave itself out. Then its module is still there, with nothing in it.
         let items = self.items()?;
         if !self.done() {
             return self.fail("an item");
         }
-        Ok((keep_all(head), if there { items } else { vec![] }))
+        Ok((keep_all(head), if keeps_itself { items } else { vec![] }))
     }
     pub fn items(&mut self) -> R<Vec<Item>> {
         let mut out = vec![];
@@ -300,8 +279,8 @@ impl<'t> Parser<'t> {
                 continue;
             }
             let from = self.at;
-            let (attrs, there) = self.attrs()?;
-            match self.whole_item(from, attrs)? {
+            let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
+            match self.item_with_its_tokens_for_json(from, attrs)? {
                 Some(i) if there => out.push(i),
                 Some(_) => {}
                 None => return self.fail("an item"),
@@ -309,23 +288,21 @@ impl<'t> Parser<'t> {
         }
         Ok(out)
     }
-    fn seen(&mut self) -> R<Seen> {
+    fn visibility(&mut self) -> R<Visibility> {
         if !self.eat_kw(kw::pub_) {
-            return Ok(Seen::Here);
+            return Ok(Visibility::InThisModule);
         }
         let by = |p: &Self, k| p.is(P::LParen) && p.is_kw_ahead(1, k);
-        let seen = if by(self, kw::super_) { Seen::Above } else if by(self, kw::self_) { Seen::Here } else if by(self, kw::crate_) || by(self, kw::in_) { Seen::Crate } else { Seen::All };
+        let visibility = if by(self, kw::super_) { Visibility::InTheModuleAbove } else if by(self, kw::self_) { Visibility::InThisModule } else if by(self, kw::crate_) || by(self, kw::in_) { Visibility::InTheCrate } else { Visibility::All };
         if self.is(P::LParen) && (self.is_kw_ahead(1, kw::crate_) || self.is_kw_ahead(1, kw::super_) || self.is_kw_ahead(1, kw::self_) || self.is_kw_ahead(1, kw::in_)) {
-            self.group()?;
+            self.inside_brackets()?;
         }
-        Ok(seen)
+        Ok(visibility)
     }
-    /// The name of the ABI after `extern`.
-    fn abi(&mut self) -> Sym {
+    fn abi_after_extern(&mut self) -> Sym {
         if self.tok().t == T::Str { self.bump().sym } else { kw::C }
     }
-    /// An item that keeps its tokens, if a derive wants to see them.
-    fn whole_item(&mut self, from: usize, attrs: Attrs) -> R<Option<Item>> {
+    fn item_with_its_tokens_for_json(&mut self, from: usize, attrs: Attrs) -> R<Option<Item>> {
         let mut i = self.item(attrs)?;
         if let Some(i) = i.as_mut().filter(|_| attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| matches!(t.sym.str(), "FromJson" | "ToJson")))) {
             let mut all = attrs.to_vec();
@@ -335,46 +312,45 @@ impl<'t> Parser<'t> {
         Ok(i)
     }
     fn item(&mut self, attrs: Attrs) -> R<Option<Item>> {
-        if let T::Done = self.tok().t {
-            if let Node::Item(i) = node(&self.tok()) {
+        if let T::AlreadyParsed = self.tok().t {
+            if let ParsedNode::Item(i) = node(&self.tok()) {
                 self.at += 1;
                 return Ok(Some(**i));
             }
         }
         let start = self.span();
         let from = self.at;
-        let seen = self.seen()?;
+        let visibility = self.visibility()?;
         let t = self.tok();
-        let nothing = Name { sym: kw::Empty, ctx: 0, span: start };
-        let item = |name, kind| Ok(Some(Item { attrs, seen, name, kind }));
+        let nothing = Name { sym: kw::Empty, expansion: 0, span: start };
+        let item = |name, kind| Ok(Some(Item { attrs, visibility, name, kind }));
         if t.t != T::Ident {
             self.at = from;
             return Ok(None);
         }
-        // What comes before `fn`.
-        let mut n = 0;
+        let mut words_before_fn = 0;
         loop {
-            let t = self.ahead(n);
-            if t.t == T::Ident && (t.sym == kw::const_ || t.sym == kw::unsafe_ || t.sym == kw::extern_ || t.sym == kw::safe || t.sym == kw::prove) || n > 0 && t.t == T::Str {
-                n += 1;
+            let t = self.ahead(words_before_fn);
+            if t.t == T::Ident && (t.sym == kw::const_ || t.sym == kw::unsafe_ || t.sym == kw::extern_ || t.sym == kw::safe || t.sym == kw::prove) || words_before_fn > 0 && t.t == T::Str {
+                words_before_fn += 1;
             } else {
                 break;
             }
         }
-        if self.is_kw_ahead(n, kw::fn_) {
-            return self.function(attrs).map(|f| Some(Item { attrs, seen, name: f.name, kind: ItemKind::Fn(f) }));
+        if self.is_kw_ahead(words_before_fn, kw::fn_) {
+            return self.function(attrs).map(|f| Some(Item { attrs, visibility, name: f.name, kind: ItemKind::Fn(f) }));
         }
         match t.sym {
             kw::mod_ => {
                 self.at += 1;
                 let name = self.name()?;
                 if self.eat(P::Semi) {
-                    return item(name, ItemKind::Mod(None));
+                    return item(name, ItemKind::Mod { items_if_in_this_file: None });
                 }
                 self.expect(P::LBrace)?;
                 let items = self.items()?;
                 self.expect(P::RBrace)?;
-                item(name, ItemKind::Mod(Some(keep_all(items))))
+                item(name, ItemKind::Mod { items_if_in_this_file: Some(keep_all(items)) })
             }
             kw::use_ => {
                 self.at += 1;
@@ -384,11 +360,11 @@ impl<'t> Parser<'t> {
             }
             kw::struct_ => {
                 self.at += 1;
-                self.structure(attrs, seen, false)
+                self.structure(attrs, visibility, false)
             }
             kw::union_ if self.ahead(1).t == T::Ident => {
                 self.at += 1;
-                self.structure(attrs, seen, true)
+                self.structure(attrs, visibility, true)
             }
             kw::enum_ => {
                 self.at += 1;
@@ -398,7 +374,7 @@ impl<'t> Parser<'t> {
                 self.expect(P::LBrace)?;
                 let mut variants = vec![];
                 while !self.eat(P::RBrace) {
-                    let (attrs, there) = self.attrs()?;
+                    let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
                     let name = self.name()?;
                     let fields = self.fields()?;
                     let value = if self.eat(P::Eq) { Some(self.body(|p| p.expr())?) } else { None };
@@ -414,11 +390,11 @@ impl<'t> Parser<'t> {
             }
             kw::trait_ => {
                 self.at += 1;
-                self.traits(attrs, seen)
+                self.traits(attrs, visibility)
             }
             kw::unsafe_ if self.is_kw_ahead(1, kw::trait_) => {
                 self.at += 2;
-                self.traits(attrs, seen)
+                self.traits(attrs, visibility)
             }
             kw::unsafe_ if self.is_kw_ahead(1, kw::extern_) => {
                 self.at += 1;
@@ -445,9 +421,9 @@ impl<'t> Parser<'t> {
                     (None, first)
                 };
                 self.wheres(&mut generics)?;
-                let was = std::mem::replace(&mut self.member, true);
+                let was = std::mem::replace(&mut self.in_an_impl, true);
                 let items = self.members();
-                self.member = was;
+                self.in_an_impl = was;
                 let items = items?;
                 item(nothing, ItemKind::Impl(keep(Impl { generics, of, negative, is_unsafe, ty, items })))
             }
@@ -470,12 +446,12 @@ impl<'t> Parser<'t> {
                 self.at += 1;
                 let name = self.name()?;
                 let mut generics = self.generics()?;
-                let (bounds, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
+                let (bounds, outlived) = if self.eat(P::Colon) { self.bounds_and_outlived()? } else { Default::default() };
                 self.wheres(&mut generics)?;
                 let ty = if self.eat(P::Eq) { Some(self.ty()?) } else { None };
                 self.wheres(&mut generics)?;
                 self.expect(P::Semi)?;
-                item(name, ItemKind::Alias(keep(Alias { generics, bounds, lasts, ty })))
+                item(name, ItemKind::Alias(keep(Alias { generics, bounds, outlived, ty })))
             }
             kw::extern_ if self.is_kw_ahead(1, kw::crate_) => {
                 self.at += 2;
@@ -486,7 +462,7 @@ impl<'t> Parser<'t> {
             }
             kw::extern_ => {
                 self.at += 1;
-                let abi = self.abi();
+                let abi = self.abi_after_extern();
                 self.expect(P::LBrace)?;
                 let mut items = self.items()?;
                 self.expect(P::RBrace)?;
@@ -501,19 +477,18 @@ impl<'t> Parser<'t> {
                 self.at += 2;
                 let name = self.name()?;
                 let braces = self.is(P::LBrace);
-                let rules = self.group()?;
+                let rules = self.inside_brackets()?;
                 if !braces {
                     self.expect(P::Semi)?;
                 }
                 item(name, ItemKind::MacroRules(keep_toks(rules)))
             }
             _ => {
-                // A macro that makes items.
                 if !is_keyword(t.sym) || t.sym == kw::crate_ {
                     let path = self.path(false)?;
                     if self.eat(P::Not) {
                         let braces = self.is(P::LBrace);
-                        let toks = self.group()?;
+                        let toks = self.inside_brackets()?;
                         if !braces {
                             self.expect(P::Semi)?;
                         }
@@ -525,14 +500,14 @@ impl<'t> Parser<'t> {
             }
         }
     }
-    fn traits(&mut self, attrs: Attrs, seen: Seen) -> R<Option<Item>> {
+    fn traits(&mut self, attrs: Attrs, visibility: Visibility) -> R<Option<Item>> {
         let is_unsafe = self.at > 1 && self.toks[self.at - 2].t == T::Ident && self.toks[self.at - 2].sym == kw::unsafe_;
         let name = self.name()?;
         let mut generics = self.generics()?;
-        let (supers, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
+        let (supers, outlived) = if self.eat(P::Colon) { self.bounds_and_outlived()? } else { Default::default() };
         self.wheres(&mut generics)?;
         let items = self.members()?;
-        Ok(Some(Item { attrs, seen, name, kind: ItemKind::Trait(keep(Trait { is_unsafe, generics, supers, lasts, items })) }))
+        Ok(Some(Item { attrs, visibility, name, kind: ItemKind::Trait(keep(Trait { is_unsafe, generics, supers, outlived, items })) }))
     }
     fn members(&mut self) -> R<Ls<Item>> {
         self.expect(P::LBrace)?;
@@ -540,7 +515,7 @@ impl<'t> Parser<'t> {
         self.expect(P::RBrace)?;
         Ok(keep_all(items))
     }
-    fn structure(&mut self, attrs: Attrs, seen: Seen, is_union: bool) -> R<Option<Item>> {
+    fn structure(&mut self, attrs: Attrs, visibility: Visibility, is_union: bool) -> R<Option<Item>> {
         let name = self.name()?;
         let mut generics = self.generics()?;
         self.wheres(&mut generics)?;
@@ -549,7 +524,7 @@ impl<'t> Parser<'t> {
         if !matches!(fields, Fields::Named(_)) {
             self.expect(P::Semi)?;
         }
-        Ok(Some(Item { attrs, seen, name, kind: ItemKind::Struct(keep(Struct { generics, fields, is_union })) }))
+        Ok(Some(Item { attrs, visibility, name, kind: ItemKind::Struct(keep(Struct { generics, fields, is_union })) }))
     }
     fn fields(&mut self) -> R<Fields> {
         let named = self.is(P::LBrace);
@@ -560,18 +535,18 @@ impl<'t> Parser<'t> {
         let mut out = vec![];
         let end = if named { P::RBrace } else { P::RParen };
         while !self.eat(end) {
-            let (attrs, there) = self.attrs()?;
-            let seen = self.seen()?;
+            let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
+            let visibility = self.visibility()?;
             let name = if named {
                 let n = self.name()?;
                 self.expect(P::Colon)?;
                 n
             } else {
-                Name { sym: unnamed_field(out.len()), ctx: 0, span: self.span() }
+                Name { sym: unnamed_field(out.len()), expansion: 0, span: self.span() }
             };
             let ty = self.ty()?;
             if there {
-                out.push(Field { attrs, seen, name, ty });
+                out.push(Field { attrs, visibility, name, ty });
             }
             if !self.eat(P::Comma) {
                 self.expect(end)?;
@@ -582,12 +557,12 @@ impl<'t> Parser<'t> {
         Ok(if named { Fields::Named(out) } else { Fields::Tuple(out) })
     }
     fn function(&mut self, attrs: Attrs) -> R<L<Fn>> {
-        let (mut is_unsafe, mut abi, mut prove) = (false, None, false);
+        let (mut is_unsafe, mut abi, mut must_never_fail) = (false, None, false);
         loop {
             match self.bump().sym {
-                kw::prove => prove = true,
+                kw::prove => must_never_fail = true,
                 kw::unsafe_ => is_unsafe = true,
-                kw::extern_ => abi = Some(self.abi()),
+                kw::extern_ => abi = Some(self.abi_after_extern()),
                 kw::fn_ => break,
                 _ => {}
             }
@@ -596,15 +571,15 @@ impl<'t> Parser<'t> {
         let mut generics = self.generics()?;
         self.expect(P::LParen)?;
         let mut params: Vec<Param> = vec![];
-        let mut has_self = false;
+        let mut first_param_is_self = false;
         while !self.eat(P::RParen) {
-            let (_, there) = self.attrs()?;
+            let (_, there) = self.attrs_and_whether_cfg_keeps_it()?;
             let p = if params.is_empty() { self.self_param()? } else { None };
-            has_self |= p.is_some();
+            first_param_is_self |= p.is_some();
             let p = match p {
                 Some(p) => p,
                 None => {
-                    let pat = keep(self.pat_one()?);
+                    let pat = keep(self.pat_without_or()?);
                     self.expect(P::Colon)?;
                     Param { pat, ty: self.ty()? }
                 }
@@ -629,35 +604,34 @@ impl<'t> Parser<'t> {
                 to = p.toks[p.at - 1].span;
                 Ok(Expr { kind: ExprKind::Block(b, None), span: from })
             })?;
-            if self.plain {
+            if self.is_a_file_as_written {
                 crate::pieces::body(from, to, b);
             }
             Some(b)
         };
-        let f = Fn { attrs, name, generics, params: keep_all(params), has_self, ret, body, is_unsafe, abi, parts: &[], role: Role::Plain, prove };
-        Ok(keep(if contract.asks.is_empty() && contract.promises.is_empty() { f } else { contract.split(f, self.member, self.rust)? }))
+        let f = Fn { attrs, name, generics, params: keep_all(params), first_param_is_self, ret, body, is_unsafe, abi, made_for_its_contract: &[], role: Role::Plain, must_never_fail };
+        Ok(keep(if contract.asks.is_empty() && contract.promises.is_empty() { f } else { contract.outside_with_the_two_inside(f, self.in_an_impl, self.rust)? }))
     }
     fn contract(&mut self) -> R<Contract> {
         let mut c = Contract::default();
         loop {
             if self.eat_kw(kw::requires) {
-                c.asks.extend(self.conditions()?);
+                c.asks.extend(self.conditions_split_at_and()?);
             } else if self.eat_kw(kw::ensures) {
                 let mut name = None;
                 if self.eat(P::Or) {
-                    name = Some(&*keep(self.pat_one()?));
+                    name = Some(&*keep(self.pat_without_or()?));
                     self.expect(P::Or)?;
                 }
                 let from = self.at;
-                self.conditions()?;
-                // What was so before is worked out on its own.
+                self.conditions_split_at_and()?;
                 let toks = self.since(from);
                 let mut called = None;
                 if let Some(Pat { kind: PatKind::Bind { by_ref: None, name: n, sub: None, .. }, .. }) = name {
                     (called, name) = (Some(*n), None);
                 }
-                let inner = crate::contract::before(toks, called, &mut c.old);
-                for (toks, _) in &c.old[c.read..] {
+                let inner = crate::contract::with_names_instead_of_old_and_the_result(toks, called, &mut c.old);
+                for InOld { toks, .. } in &c.old[c.read..] {
                     let mut p = Parser::new(toks, self.rust);
                     c.before.push((keep(p.expr()?), tokens_text(toks)));
                     if p.tok().t != T::Eof {
@@ -666,22 +640,20 @@ impl<'t> Parser<'t> {
                 }
                 c.read = c.old.len();
                 let mut p = Parser::new(&inner, self.rust);
-                let all = p.conditions()?;
-                // The parts of the result get their names once, for all of it.
-                let all = if name.is_none() {
+                let all = p.conditions_split_at_and()?;
+                let joined_if_the_result_is_taken_apart = if name.is_none() {
                     all
                 } else {
                     let text = tokens_text(toks);
                     all.into_iter().reduce(|(a, _), (b, t)| (&*keep(Expr { kind: ExprKind::And(a, b), span: a.span }), t)).into_iter().map(|a| (a.0, text.clone())).collect()
                 };
-                c.promises.extend(all.into_iter().map(|w| (name, w)));
+                c.promises.extend(joined_if_the_result_is_taken_apart.into_iter().map(|w| (name, w)));
             } else {
                 return Ok(c);
             }
         }
     }
-    /// What has to be so, up to the body. What is joined with `&&` is looked at one by one.
-    fn conditions(&mut self) -> R<Vec<(L<Expr>, String)>> {
+    fn conditions_split_at_and(&mut self) -> R<Vec<(L<Expr>, String)>> {
         let mut out = vec![];
         loop {
             let from = self.at;
@@ -699,13 +671,12 @@ impl<'t> Parser<'t> {
             }
         }
     }
-    /// What is so each time that a loop comes around, as code that looks.
-    fn invariant(&mut self) -> R<Vec<Stmt>> {
+    fn checks_of_each_round(&mut self) -> R<Vec<Stmt>> {
         let span = self.span();
         if !self.eat_kw(kw::invariant) {
             return Ok(vec![]);
         }
-        crate::contract::looks(&self.conditions()?, "this loop needs", span, self.rust)
+        crate::contract::stop_unless(&self.conditions_split_at_and()?, "this loop needs", span, self.rust)
     }
     fn self_param(&mut self) -> R<Option<Param>> {
         let from = self.at;
@@ -721,8 +692,8 @@ impl<'t> Parser<'t> {
             return Ok(None);
         }
         let t = self.bump();
-        let name = Name { sym: kw::self_, ctx: 0, span: t.span };
-        let me = keep(Ty { kind: TyKind::SelfTy, span });
+        let name = Name { sym: kw::self_, expansion: 0, span: t.span };
+        let me = keep(Ty { kind: TyKind::OfSelfWithoutAType, span });
         let ty = match reference {
             Some((m, life)) => keep(Ty { kind: TyKind::Ref(m, life, me), span }),
             None if self.eat(P::Colon) => self.ty()?,
@@ -730,27 +701,25 @@ impl<'t> Parser<'t> {
         };
         Ok(Some(Param { pat: keep(Pat { kind: PatKind::Bind { by_ref: None, mutable, name, sub: None }, span }), ty }))
     }
-    /// Code of its own, which can declare items.
     pub fn body(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Body>> {
-        let outer = (std::mem::take(&mut self.blocks), std::mem::take(&mut self.inside));
-        let no_struct = std::mem::replace(&mut self.no_struct, false);
-        let member = std::mem::replace(&mut self.member, false);
+        let outer = (std::mem::take(&mut self.blocks_of_this_body), std::mem::take(&mut self.indexes_of_the_blocks_around));
+        let brace_after_a_path_is_a_block = std::mem::replace(&mut self.brace_after_a_path_is_a_block, false);
+        let in_an_impl = std::mem::replace(&mut self.in_an_impl, false);
         let expr = f(self);
-        self.member = member;
-        self.no_struct = no_struct;
-        let blocks = std::mem::replace(&mut self.blocks, outer.0);
-        self.inside = outer.1;
+        self.in_an_impl = in_an_impl;
+        self.brace_after_a_path_is_a_block = brace_after_a_path_is_a_block;
+        let blocks = std::mem::replace(&mut self.blocks_of_this_body, outer.0);
+        self.indexes_of_the_blocks_around = outer.1;
         Ok(keep(Body { expr: keep(expr?), blocks: keep_all(blocks) }))
     }
-    /// The blocks with items in what was parsed on its own.
-    pub fn take_blocks(&mut self) -> Vec<(L<Block>, Option<usize>)> {
-        std::mem::take(&mut self.blocks)
+    pub fn take_blocks(&mut self) -> Vec<(L<Block>, IndexOfTheBlockAround)> {
+        std::mem::take(&mut self.blocks_of_this_body)
     }
     fn use_tree(&mut self) -> R<UseTree> {
         let mut path = vec![];
         if self.eat(P::PathSep) {
-            // Nothing before the first name: it's of a crate.
-            path.push(Name { sym: kw::Empty, ctx: 0, span: self.span() });
+            let first_is_a_crate = Name { sym: kw::Empty, expansion: 0, span: self.span() };
+            path.push(first_is_a_crate);
         }
         loop {
             if self.eat(P::Star) {
@@ -765,7 +734,7 @@ impl<'t> Parser<'t> {
                 self.at -= 1;
                 return self.fail("a name");
             }
-            path.push(Name { sym: t.sym, ctx: t.ctx, span: t.span });
+            path.push(Name { sym: t.sym, expansion: t.expansion, span: t.span });
             if !self.eat(P::PathSep) {
                 break;
             }
@@ -778,12 +747,10 @@ impl<'t> Parser<'t> {
         }
         if self.eat_kw(kw::as_) {
             let t = self.bump();
-            name = Name { sym: t.sym, ctx: t.ctx, span: t.span };
+            name = Name { sym: t.sym, expansion: t.expansion, span: t.span };
         }
-        Ok(UseTree { path: keep_all(path), kind: UseKind::One(name) })
+        Ok(UseTree { path: keep_all(path), kind: UseKind::As(name) })
     }
-
-    // ---- Generics ----
 
     fn lifetime(&mut self) -> Option<Sym> {
         let t = self.tok();
@@ -792,8 +759,7 @@ impl<'t> Parser<'t> {
             t.sym
         })
     }
-    /// What each of the lifetimes that follow is shorter than.
-    fn outlives(&mut self, what: Lived, out: &mut Vec<(Lived, Sym)>) {
+    fn all_that_it_outlives(&mut self, what: Outliver, out: &mut Vec<(Outliver, Sym)>) {
         while let Some(l) = self.lifetime() {
             out.push((what, l));
             self.eat(P::Plus);
@@ -806,24 +772,24 @@ impl<'t> Parser<'t> {
                 if let Some(l) = self.lifetime() {
                     lives.push(l);
                     if self.eat(P::Colon) {
-                        self.outlives(Lived::Life(l), &mut outlives);
+                        self.all_that_it_outlives(Outliver::Life(l), &mut outlives);
                     }
                 } else if self.eat_kw(kw::const_) {
                     let name = self.name()?;
                     self.expect(P::Colon)?;
                     let ty = self.ty()?;
                     let default = if self.eat(P::Eq) { Some(self.garg()?) } else { None };
-                    params.push(GParam { name, konst: Some(ty), bounds: &[], default });
+                    params.push(GParam { name, type_if_const: Some(ty), bounds: &[], default });
                 } else {
                     let name = self.name()?;
-                    let (bounds, lasts) = if self.eat(P::Colon) { self.bounds()? } else { Default::default() };
-                    if !lasts.is_empty() {
+                    let (bounds, outlived) = if self.eat(P::Colon) { self.bounds_and_outlived()? } else { Default::default() };
+                    if !outlived.is_empty() {
                         let path = keep(Path { segs: keep_all(vec![Seg { name, args: None }]), of: None, global: false, span: name.span });
                         let me = keep(Ty { kind: TyKind::Path(path), span: name.span });
-                        outlives.extend(lasts.iter().map(|l| (Lived::Ty(me), *l)));
+                        outlives.extend(outlived.iter().map(|l| (Outliver::Ty(me), *l)));
                     }
                     let default = if self.eat(P::Eq) { Some(self.garg()?) } else { None };
-                    params.push(GParam { name, konst: None, bounds, default });
+                    params.push(GParam { name, type_if_const: None, bounds, default });
                 }
                 if !self.eat(P::Comma) {
                     break;
@@ -842,14 +808,14 @@ impl<'t> Parser<'t> {
         while !self.is(P::LBrace) && !self.is(P::Semi) && !self.is(P::Eq) && !self.done() {
             if let Some(l) = self.lifetime() {
                 self.expect(P::Colon)?;
-                self.outlives(Lived::Life(l), &mut outlives);
+                self.all_that_it_outlives(Outliver::Life(l), &mut outlives);
             } else {
-                let lives = self.for_lifetimes()?;
+                let for_any = self.for_lifetimes()?;
                 let ty = self.ty()?;
                 self.expect(P::Colon)?;
-                let (bounds, lasts) = self.bounds()?;
-                outlives.extend(lasts.iter().map(|l| (Lived::Ty(ty), *l)));
-                out.push(Where { lives, ty, bounds });
+                let (bounds, outlived) = self.bounds_and_outlived()?;
+                outlives.extend(outlived.iter().map(|l| (Outliver::Ty(ty), *l)));
+                out.push(Where { for_any, ty, bounds });
             }
             if !self.eat(P::Comma) {
                 break;
@@ -859,7 +825,6 @@ impl<'t> Parser<'t> {
         g.outlives = keep_all(outlives);
         Ok(())
     }
-    /// `for<'a>`: what follows holds for any.
     fn for_lifetimes(&mut self) -> R<Ls<Sym>> {
         if self.is_kw(kw::for_) && self.is_ahead(1, P::Lt) {
             self.at += 1;
@@ -867,20 +832,19 @@ impl<'t> Parser<'t> {
         }
         Ok(&[])
     }
-    /// Traits, and the lifetimes among them.
-    fn bounds(&mut self) -> R<(Ls<Bound>, Ls<Sym>)> {
-        let (mut out, mut lasts) = (vec![], vec![]);
+    fn bounds_and_outlived(&mut self) -> R<(Ls<Bound>, Ls<Sym>)> {
+        let (mut out, mut outlived) = (vec![], vec![]);
         loop {
             if let Some(l) = self.lifetime() {
-                lasts.push(l);
+                outlived.push(l);
             } else {
                 let paren = self.eat(P::LParen);
-                let maybe = self.eat(P::Question);
-                let lives = self.for_lifetimes()?;
-                if !(self.tok().t == T::Ident && (!is_keyword(self.tok().sym) || matches!(self.tok().sym, kw::crate_ | kw::self_ | kw::super_)) || self.is(P::PathSep) || matches!(self.tok().t, T::Done)) {
+                let has_question_mark = self.eat(P::Question);
+                let for_any = self.for_lifetimes()?;
+                if !(self.tok().t == T::Ident && (!is_keyword(self.tok().sym) || matches!(self.tok().sym, kw::crate_ | kw::self_ | kw::super_)) || self.is(P::PathSep) || matches!(self.tok().t, T::AlreadyParsed)) {
                     break;
                 }
-                out.push(Bound { path: self.path(false)?, maybe, lives });
+                out.push(Bound { path: self.path(false)?, has_question_mark, for_any });
                 if paren {
                     self.expect(P::RParen)?;
                 }
@@ -889,7 +853,7 @@ impl<'t> Parser<'t> {
                 break;
             }
         }
-        Ok((keep_all(out), keep_all(lasts)))
+        Ok((keep_all(out), keep_all(outlived)))
     }
     fn garg(&mut self) -> R<GArg> {
         let t = self.tok();
@@ -904,23 +868,22 @@ impl<'t> Parser<'t> {
         if literal {
             return Ok(GArg::Const(keep(self.unary()?)));
         }
-        if t.t == T::Done {
-            if let Node::Expr(e) = node(&t) {
+        if t.t == T::AlreadyParsed {
+            if let ParsedNode::Expr(e) = node(&t) {
                 self.at += 1;
                 return Ok(GArg::Const(e));
             }
         }
         Ok(GArg::Ty(self.ty()?))
     }
-    /// After the `<`.
-    fn gargs(&mut self) -> R<L<GArgs>> {
+    fn gargs_after_the_bracket(&mut self) -> R<L<GArgs>> {
         let (mut lives, mut args, mut binds) = (vec![], vec![], vec![]);
         while !matches!(self.tok().t, T::P(P::Gt | P::Ge)) {
             if let Some(l) = self.lifetime() {
                 lives.push(l);
             } else if self.tok().t == T::Ident && (self.is_ahead(1, P::Eq) || self.is_ahead(1, P::Colon)) {
                 let name = self.name()?;
-                let bind = if self.eat(P::Eq) { Bind::Is(self.ty()?) } else { self.bump(); Bind::Bounds(self.bounds()?.0) };
+                let bind = if self.eat(P::Eq) { Bind::Is(self.ty()?) } else { self.bump(); Bind::Bounds(self.bounds_and_outlived()?.0) };
                 binds.push((name, bind));
             } else {
                 args.push(self.garg()?);
@@ -932,54 +895,53 @@ impl<'t> Parser<'t> {
         self.close()?;
         Ok(keep(GArgs { lives: keep_all(lives), args: keep_all(args), binds: keep_all(binds) }))
     }
-    /// In an expression, arguments need `::` before them.
-    pub fn path(&mut self, expr: bool) -> R<L<Path>> {
+    pub fn path(&mut self, arguments_need_colons: bool) -> R<L<Path>> {
         let span = self.span();
-        if let T::Done = self.tok().t {
+        if let T::AlreadyParsed = self.tok().t {
             let of = match node(&self.tok()) {
-                Node::Path(p) => {
+                ParsedNode::Path(p) => {
                     self.at += 1;
                     if !self.is(P::PathSep) {
                         return Ok(p);
                     }
                     let mut segs = p.segs.to_vec();
                     while self.eat(P::PathSep) {
-                        segs.push(self.seg(expr)?);
+                        segs.push(self.seg(arguments_need_colons)?);
                     }
                     return Ok(keep(Path { segs: keep_all(segs), ..**p }));
                 }
-                Node::Ty(Ty { kind: TyKind::Path(p), .. }) => {
+                ParsedNode::Ty(Ty { kind: TyKind::Path(p), .. }) => {
                     self.at += 1;
                     let mut segs = p.segs.to_vec();
                     while self.eat(P::PathSep) {
-                        segs.push(self.seg(expr)?);
+                        segs.push(self.seg(arguments_need_colons)?);
                     }
                     return Ok(keep(Path { segs: keep_all(segs), ..**p }));
                 }
-                Node::Ty(t) => t,
+                ParsedNode::Ty(t) => t,
                 _ => return self.fail("a path"),
             };
             self.at += 1;
             let mut segs = vec![];
             while self.eat(P::PathSep) {
-                segs.push(self.seg(expr)?);
+                segs.push(self.seg(arguments_need_colons)?);
             }
-            return Ok(keep(Path { segs: keep_all(segs), of: Some((of, 0)), global: false, span }));
+            return Ok(keep(Path { segs: keep_all(segs), of: Some(TypeAsTrait { ty: of, segs_of_the_trait: 0 }), global: false, span }));
         }
         let (mut segs, mut of) = (vec![], None);
         let global = self.eat(P::PathSep);
         if self.is(P::Lt) || self.is(P::Shl) {
-            self.split(P::Lt, P::Shl, P::Lt);
+            self.eat_first_character_of(P::Lt, P::Shl, P::Lt);
             let ty = self.ty()?;
             if self.eat_kw(kw::as_) {
                 segs = self.path(false)?.segs.to_vec();
             }
-            of = Some((ty, segs.len()));
+            of = Some(TypeAsTrait { ty, segs_of_the_trait: segs.len() });
             self.close()?;
             self.expect(P::PathSep)?;
         }
         loop {
-            segs.push(self.seg(expr)?);
+            segs.push(self.seg(arguments_need_colons)?);
             if !(self.is(P::PathSep) && !self.is_ahead(1, P::LBrace) && !self.is_ahead(1, P::Star)) {
                 break;
             }
@@ -987,37 +949,34 @@ impl<'t> Parser<'t> {
         }
         Ok(keep(Path { segs: keep_all(segs), of, global, span }))
     }
-    fn seg(&mut self, expr: bool) -> R<Seg> {
+    fn seg(&mut self, arguments_need_colons: bool) -> R<Seg> {
         let t = self.tok();
         if t.t != T::Ident || is_keyword(t.sym) && !matches!(t.sym, kw::self_ | kw::Self_ | kw::super_ | kw::crate_) {
             return self.fail("a name");
         }
         self.at += 1;
-        let name = Name { sym: t.sym, ctx: t.ctx, span: t.span };
+        let name = Name { sym: t.sym, expansion: t.expansion, span: t.span };
         let mut args = None;
-        if expr {
+        if arguments_need_colons {
             if self.is(P::PathSep) && (self.is_ahead(1, P::Lt) || self.is_ahead(1, P::Shl)) {
                 self.at += 1;
-                self.split(P::Lt, P::Shl, P::Lt);
-                args = Some(self.gargs()?);
+                self.eat_first_character_of(P::Lt, P::Shl, P::Lt);
+                args = Some(self.gargs_after_the_bracket()?);
             }
         } else if self.is(P::Lt) || self.is(P::Shl) || self.is(P::PathSep) && (self.is_ahead(1, P::Lt) || self.is_ahead(1, P::Shl)) {
             self.eat(P::PathSep);
-            self.split(P::Lt, P::Shl, P::Lt);
-            args = Some(self.gargs()?);
+            self.eat_first_character_of(P::Lt, P::Shl, P::Lt);
+            args = Some(self.gargs_after_the_bracket()?);
         } else if self.is(P::LParen) && matches!(t.sym, kw::Fn | kw::FnMut | kw::FnOnce) {
-            // `Fn(A) -> B` is `Fn<(A,), Output = B>`.
             let span = self.span();
             self.at += 1;
             let inputs = self.comma_until(P::RParen, |p| p.ty().map(|t| *t))?;
             let ret = if self.eat(P::Arrow) { self.ty_no_plus()? } else { keep(Ty { kind: TyKind::Tuple(&[]), span }) };
             let inputs = Ty { kind: TyKind::Tuple(keep_all(inputs)), span };
-            args = Some(keep(GArgs { lives: &[], args: keep_all(vec![GArg::Ty(keep(inputs))]), binds: keep_all(vec![(Name { sym: kw::Output, ctx: 0, span }, Bind::Is(ret))]) }));
+            args = Some(keep(GArgs { lives: &[], args: keep_all(vec![GArg::Ty(keep(inputs))]), binds: keep_all(vec![(Name { sym: kw::Output, expansion: 0, span }, Bind::Is(ret))]) }));
         }
         Ok(Seg { name, args })
     }
-
-    // ---- Types ----
 
     pub fn ty(&mut self) -> R<L<Ty>> {
         self.ty_no_plus()
@@ -1026,8 +985,8 @@ impl<'t> Parser<'t> {
         let span = self.span();
         let t = self.tok();
         let kind = match t.t {
-            T::Done => {
-                if let Node::Ty(ty) = node(&t) {
+            T::AlreadyParsed => {
+                if let ParsedNode::Ty(ty) = node(&t) {
                     if !self.is_ahead(1, P::PathSep) {
                         self.at += 1;
                         return Ok(ty);
@@ -1090,55 +1049,53 @@ impl<'t> Parser<'t> {
             }
             T::Ident if t.sym == kw::dyn_ => {
                 self.at += 1;
-                let (b, l) = self.bounds()?;
+                let (b, l) = self.bounds_and_outlived()?;
                 TyKind::Dyn(b, l.first().copied())
             }
             T::Ident if t.sym == kw::impl_ => {
                 self.at += 1;
-                let (b, l) = self.bounds()?;
+                let (b, l) = self.bounds_and_outlived()?;
                 TyKind::Impl(b, l.first().copied())
             }
             T::Ident if matches!(t.sym, kw::fn_ | kw::unsafe_ | kw::extern_) || t.sym == kw::for_ => {
-                let lives = self.for_lifetimes()?;
-                let risky = self.eat_kw(kw::unsafe_);
-                let abi = if self.eat_kw(kw::extern_) { Some(self.abi()) } else { None };
+                let for_any = self.for_lifetimes()?;
+                let is_unsafe = self.eat_kw(kw::unsafe_);
+                let abi = if self.eat_kw(kw::extern_) { Some(self.abi_after_extern()) } else { None };
                 if !self.eat_kw(kw::fn_) {
                     return self.fail("`fn`");
                 }
                 self.expect(P::LParen)?;
                 let params = self.comma_until(P::RParen, |p| {
-                    // Names are only for people.
-                    if p.tok().t == T::Ident && p.is_ahead(1, P::Colon) {
+                    let has_a_name_too = p.tok().t == T::Ident && p.is_ahead(1, P::Colon);
+                    if has_a_name_too {
                         p.at += 2;
                     }
                     p.ty().map(|t| *t)
                 })?;
                 let ret = if self.eat(P::Arrow) { Some(self.ty_no_plus()?) } else { None };
-                TyKind::Fn(abi, keep_all(params), ret, lives, risky)
+                TyKind::Fn { abi, params: keep_all(params), ret, for_any, is_unsafe }
             }
             _ => TyKind::Path(self.path(false)?),
         };
         Ok(keep(Ty { kind, span }))
     }
 
-    // ---- Patterns ----
-
     pub fn pat(&mut self) -> R<Pat> {
         let span = self.span();
         self.eat(P::Or);
-        let first = self.pat_one()?;
+        let first = self.pat_without_or()?;
         if !self.is(P::Or) {
             return Ok(first);
         }
         let mut all = vec![first];
         while self.eat(P::Or) {
-            all.push(self.pat_one()?);
+            all.push(self.pat_without_or()?);
         }
         Ok(Pat { kind: PatKind::Or(keep_all(all)), span })
     }
     fn pat_end(&mut self) -> R<Option<L<Expr>>> {
         let t = self.tok();
-        let there = matches!(t.t, T::Int | T::Float | T::Char | T::Byte | T::Done | T::P(P::Minus | P::PathSep)) || t.t == T::Ident && (!is_keyword(t.sym) || matches!(t.sym, kw::Self_ | kw::crate_ | kw::super_ | kw::self_));
+        let there = matches!(t.t, T::Int | T::Float | T::Char | T::Byte | T::AlreadyParsed | T::P(P::Minus | P::PathSep)) || t.t == T::Ident && (!is_keyword(t.sym) || matches!(t.sym, kw::Self_ | kw::crate_ | kw::super_ | kw::self_));
         if there { self.pat_value().map(|e| Some(keep(e))) } else { Ok(None) }
     }
     fn pat_value(&mut self) -> R<Expr> {
@@ -1153,23 +1110,22 @@ impl<'t> Parser<'t> {
         }
         self.atom()
     }
-    /// Without `|`.
-    pub fn pat_one(&mut self) -> R<Pat> {
+    pub fn pat_without_or(&mut self) -> R<Pat> {
         let span = self.span();
         let t = self.tok();
         let kind = match t.t {
-            T::Done => match node(&t) {
-                Node::Pat(p) => {
+            T::AlreadyParsed => match node(&t) {
+                ParsedNode::Pat(p) => {
                     self.at += 1;
                     return Ok(**p);
                 }
-                Node::Path(_) | Node::Ty(_) => return self.pat_path(),
+                ParsedNode::Path(_) | ParsedNode::Ty(_) => return self.pat_path(),
                 _ => return self.pat_literal(),
             },
             T::P(P::And | P::AndAnd) => {
                 self.at += 1;
                 let m = self.eat_kw(kw::mut_);
-                let inner = Pat { kind: PatKind::Ref(keep(self.pat_one()?), m), span };
+                let inner = Pat { kind: PatKind::Ref(keep(self.pat_without_or()?), m), span };
                 if t.t == T::P(P::AndAnd) { PatKind::Ref(keep(inner), false) } else { inner.kind }
             }
             T::P(P::LParen) => {
@@ -1212,8 +1168,8 @@ impl<'t> Parser<'t> {
             T::Ident if matches!(t.sym, kw::ref_ | kw::mut_) => {
                 let by_ref = if self.eat_kw(kw::ref_) { Some(self.eat_kw(kw::mut_)) } else { None };
                 let mutable = self.eat_kw(kw::mut_);
-                let name = if self.is_kw(kw::self_) { let t = self.bump(); Name { sym: t.sym, ctx: 0, span: t.span } } else { self.name()? };
-                let sub = if self.eat(P::At) { Some(keep(self.pat_one()?)) } else { None };
+                let name = if self.is_kw(kw::self_) { let t = self.bump(); Name { sym: t.sym, expansion: 0, span: t.span } } else { self.name()? };
+                let sub = if self.eat(P::At) { Some(keep(self.pat_without_or()?)) } else { None };
                 PatKind::Bind { by_ref, mutable, name, sub }
             }
             T::Ident | T::P(P::Lt | P::PathSep) => return self.pat_path(),
@@ -1243,8 +1199,8 @@ impl<'t> Parser<'t> {
         let t = self.tok();
         if t.t == T::Ident && !is_keyword(t.sym) && !matches!(self.ahead(1).t, T::P(P::PathSep | P::LParen | P::LBrace | P::DotDot | P::DotDotEq | P::Not)) {
             let name = self.name()?;
-            let sub = if self.eat(P::At) { Some(keep(self.pat_one()?)) } else { None };
-            // Whether it's a constant is known once names are.
+            let sub = if self.eat(P::At) { Some(keep(self.pat_without_or()?)) } else { None };
+            // WHY: a single name can also be a constant, but that is only known once all names are.
             return Ok(Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name, sub }, span });
         }
         let path = self.path(true)?;
@@ -1257,7 +1213,7 @@ impl<'t> Parser<'t> {
                 self.at += 1;
                 let (mut fields, mut rest) = (vec![], false);
                 while !self.eat(P::RBrace) {
-                    let (_, there) = self.attrs()?;
+                    let (_, there) = self.attrs_and_whether_cfg_keeps_it()?;
                     if self.eat(P::DotDot) {
                         rest = true;
                     } else {
@@ -1268,7 +1224,7 @@ impl<'t> Parser<'t> {
                             self.expect(P::Colon)?;
                             let p = self.pat()?;
                             if there {
-                                fields.push((Name { sym: t.sym, ctx: t.ctx, span }, p));
+                                fields.push((Name { sym: t.sym, expansion: t.expansion, span }, p));
                             }
                         } else {
                             let by_ref = if self.eat_kw(kw::ref_) { Some(self.eat_kw(kw::mut_)) } else { None };
@@ -1291,12 +1247,10 @@ impl<'t> Parser<'t> {
         Ok(Pat { kind, span })
     }
 
-    // ---- Statements ----
-
     pub fn block(&mut self) -> R<L<Block>> {
-        if let T::Done = self.tok().t {
+        if let T::AlreadyParsed = self.tok().t {
             match node(&self.tok()) {
-                Node::Block(b) | Node::Expr(Expr { kind: ExprKind::Block(b, None), .. }) => {
+                ParsedNode::Block(b) | ParsedNode::Expr(Expr { kind: ExprKind::Block(b, None), .. }) => {
                     self.at += 1;
                     return Ok(b);
                 }
@@ -1305,28 +1259,25 @@ impl<'t> Parser<'t> {
         }
         let span = self.span();
         self.expect(P::LBrace)?;
-        let b = self.stmts(span)?;
+        let b = self.stmts_to_a_brace_or_the_end(span)?;
         self.expect(P::RBrace)?;
         Ok(b)
     }
-    /// Everything up to a closing brace or the end.
-    pub fn stmts(&mut self, span: Span) -> R<L<Block>> {
-        let no_struct = std::mem::replace(&mut self.no_struct, false);
-        let (mut stmts, mut items, mut last): (Vec<Stmt>, Vec<Item>, Option<L<Expr>>) = (vec![], vec![], None);
-        // Its place is only taken if it declares something.
-        let place = self.blocks.len();
-        self.blocks.push((keep(Block { stmts: &[], last: None, items: &[], span, end: span }), self.inside.last().copied()));
-        self.inside.push(place);
-        // What was left out declares nothing either.
-        let mut gone = None;
+    pub fn stmts_to_a_brace_or_the_end(&mut self, span: Span) -> R<L<Block>> {
+        let brace_after_a_path_is_a_block = std::mem::replace(&mut self.brace_after_a_path_is_a_block, false);
+        let (mut stmts, mut items, mut value): (Vec<Stmt>, Vec<Item>, Option<L<Expr>>) = (vec![], vec![], None);
+        let place = self.blocks_of_this_body.len();
+        self.blocks_of_this_body.push((keep(Block { stmts: &[], value: None, items: &[], span, end: span }), self.indexes_of_the_blocks_around.last().copied()));
+        self.indexes_of_the_blocks_around.push(place);
+        let mut blocks_before_what_was_left_out = None;
         while !self.is(P::RBrace) && !self.done() {
-            self.blocks.truncate(gone.unwrap_or(usize::MAX));
+            self.blocks_of_this_body.truncate(blocks_before_what_was_left_out.unwrap_or(usize::MAX));
             let from = self.at;
-            let (attrs, there) = self.attrs()?;
-            gone = (!there).then_some(self.blocks.len());
-            // What was left out leaves the expression before it as the last one.
+            let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
+            blocks_before_what_was_left_out = (!there).then_some(self.blocks_of_this_body.len());
+            // WHY: an expression before something that `cfg` leaves out is still the value of the block.
             if there {
-                stmts.extend(last.take().map(|e| Stmt::Expr(e, false)));
+                stmts.extend(value.take().map(|e| Stmt::Expr(e, false)));
             }
             if self.eat(P::Semi) {
                 continue;
@@ -1344,14 +1295,14 @@ impl<'t> Parser<'t> {
                 }
                 continue;
             }
-            if let T::Done = self.tok().t {
-                if let Node::Stmt(s) = node(&self.tok()) {
+            if let T::AlreadyParsed = self.tok().t {
+                if let ParsedNode::Stmt(s) = node(&self.tok()) {
                     self.at += 1;
                     match *s {
                         _ if !there => {
                             self.eat(P::Semi);
                         }
-                        Stmt::Expr(e, false) if !self.eat(P::Semi) => last = Some(e),
+                        Stmt::Expr(e, false) if !self.eat(P::Semi) => value = Some(e),
                         Stmt::Expr(e, false) => stmts.push(Stmt::Expr(e, true)),
                         s => stmts.push(s),
                     }
@@ -1359,11 +1310,10 @@ impl<'t> Parser<'t> {
                 }
             }
             let t = self.tok();
-            // A call of a macro is an expression here, and so is `unsafe {`.
-            let mac = t.t == T::Ident && self.is_ahead(1, P::Not) && t.sym != kw::macro_rules;
-            let block = t.t == T::Ident && matches!(t.sym, kw::unsafe_ | kw::const_) && self.is_ahead(1, P::LBrace);
-            if t.t == T::Ident && !mac && !block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules) || matches!(t.t, T::Done) {
-                if let Some(i) = self.whole_item(from, attrs)? {
+            let calls_a_macro = t.t == T::Ident && self.is_ahead(1, P::Not) && t.sym != kw::macro_rules;
+            let begins_a_block = t.t == T::Ident && matches!(t.sym, kw::unsafe_ | kw::const_) && self.is_ahead(1, P::LBrace);
+            if t.t == T::Ident && !calls_a_macro && !begins_a_block && (is_keyword(t.sym) && !matches!(t.sym, kw::crate_ | kw::self_ | kw::Self_ | kw::super_) || t.sym == kw::macro_rules) || matches!(t.t, T::AlreadyParsed) {
+                if let Some(i) = self.item_with_its_tokens_for_json(from, attrs)? {
                     if there {
                         items.push(i);
                     }
@@ -1372,13 +1322,12 @@ impl<'t> Parser<'t> {
             }
             let e = self.stmt_expr()?;
             let e = keep(e);
-            // This one declares something.
             if let ExprKind::Macro(path, toks) = e.kind {
                 if path.segs.last().is_some_and(|s| s.name.sym.str() == "thread_local") {
-                    let toks = crate::mac::thread_locals(toks)?;
-                    let was = (std::mem::replace(&mut self.toks, toks), std::mem::replace(&mut self.at, 0), std::mem::replace(&mut self.plain, false));
+                    let toks = crate::mac::statics_to_values_for_each_thread(toks)?;
+                    let was = (std::mem::replace(&mut self.toks, toks), std::mem::replace(&mut self.at, 0), std::mem::replace(&mut self.is_a_file_as_written, false));
                     let more = self.items();
-                    (self.toks, self.at, self.plain) = was;
+                    (self.toks, self.at, self.is_a_file_as_written) = was;
                     if there {
                         items.extend(more?);
                     }
@@ -1390,20 +1339,20 @@ impl<'t> Parser<'t> {
                 if there {
                     stmts.push(Stmt::Expr(e, true));
                 }
-            } else if self.is(P::RBrace) || self.done() || ends_itself(e) {
+            } else if self.is(P::RBrace) || self.done() || needs_no_semicolon(e) {
                 if there {
-                    last = Some(e);
+                    value = Some(e);
                 }
             } else {
                 return self.fail("`;` or `}`");
             }
         }
-        self.blocks.truncate(gone.unwrap_or(usize::MAX));
+        self.blocks_of_this_body.truncate(blocks_before_what_was_left_out.unwrap_or(usize::MAX));
         let end = self.span();
-        self.inside.pop();
-        self.no_struct = no_struct;
-        let b = keep(Block { stmts: keep_all(stmts), last, items: keep_all(items), span, end });
-        self.blocks[place].0 = b;
+        self.indexes_of_the_blocks_around.pop();
+        self.brace_after_a_path_is_a_block = brace_after_a_path_is_a_block;
+        let b = keep(Block { stmts: keep_all(stmts), value, items: keep_all(items), span, end });
+        self.blocks_of_this_body[place].0 = b;
         Ok(b)
     }
     fn stmt_expr(&mut self) -> R<Expr> {
@@ -1429,27 +1378,24 @@ impl<'t> Parser<'t> {
         self.expr()
     }
 
-    // ---- Expressions ----
-
     pub fn expr(&mut self) -> R<Expr> {
         self.assign()
     }
     fn cond(&mut self) -> R<Expr> {
-        let was = std::mem::replace(&mut self.no_struct, true);
+        let was = std::mem::replace(&mut self.brace_after_a_path_is_a_block, true);
         let e = self.expr();
-        self.no_struct = was;
+        self.brace_after_a_path_is_a_block = was;
         e
     }
     fn free<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
-        let was = std::mem::replace(&mut self.no_struct, false);
+        let was = std::mem::replace(&mut self.brace_after_a_path_is_a_block, false);
         let e = f(self);
-        self.no_struct = was;
+        self.brace_after_a_path_is_a_block = was;
         e
     }
     fn assign(&mut self) -> R<Expr> {
         let span = self.span();
         let left = self.range()?;
-        let op_span = self.span();
         let op = match self.tok().t {
             T::P(P::Eq) => {
                 self.at += 1;
@@ -1465,22 +1411,19 @@ impl<'t> Parser<'t> {
             T::P(P::AndEq) => BinOp::And,
             T::P(P::OrEq) => BinOp::Or,
             T::P(P::ShlEq) => BinOp::Shl,
-            // `>>` comes as two, because it also ends types.
             T::P(P::Gt) if self.is_ahead(1, P::Ge) => {
                 self.at += 1;
                 BinOp::Shr
             }
             _ => return Ok(left),
         };
-        let _ = op_span;
         self.at += 1;
         let right = self.assign()?;
         Ok(Expr { kind: ExprKind::AssignOp(op, keep(left), keep(right)), span })
     }
-    /// Whether an expression can begin here.
-    fn begins(&self) -> bool {
+    fn an_expression_can_begin_here(&self) -> bool {
         match self.tok().t {
-            T::P(P::LBrace) => !self.no_struct,
+            T::P(P::LBrace) => !self.brace_after_a_path_is_a_block,
             T::P(p) => matches!(p, P::LParen | P::LBrack | P::Minus | P::Star | P::Not | P::And | P::AndAnd | P::Or | P::OrOr | P::Lt | P::PathSep),
             T::Eof => false,
             T::Ident => !matches!(self.tok().sym, kw::as_ | kw::else_),
@@ -1495,7 +1438,7 @@ impl<'t> Parser<'t> {
             return Ok(from.unwrap());
         }
         self.at += 1;
-        let to = if self.begins() { Some(keep(self.binary(0)?)) } else { None };
+        let to = if self.an_expression_can_begin_here() { Some(keep(self.binary(0)?)) } else { None };
         Ok(Expr { kind: ExprKind::Range(from.map(|e| &*keep(e)), to, closed), span })
     }
     fn binary(&mut self, least: u8) -> R<Expr> {
@@ -1504,7 +1447,6 @@ impl<'t> Parser<'t> {
     }
     fn binary_from(&mut self, mut left: Expr, least: u8) -> R<Expr> {
         loop {
-            let span = self.span();
             if self.is_kw(kw::as_) {
                 if 11 < least {
                     return Ok(left);
@@ -1522,7 +1464,7 @@ impl<'t> Parser<'t> {
             let p = if shift { P::Shr } else { p };
             let (level, op) = match p {
                 P::OrOr => (1, None),
-                P::AndAnd => (2, None),
+                P::AndAnd => (TIGHTER_THAN_AND - 1, None),
                 P::EqEq => (3, Some(BinOp::Eq)),
                 P::Ne => (3, Some(BinOp::Ne)),
                 P::Lt => (3, Some(BinOp::Lt)),
@@ -1547,8 +1489,6 @@ impl<'t> Parser<'t> {
             self.at += 1 + shift as usize;
             let right = keep(self.binary(level + 1)?);
             let l = keep(left);
-            // The place of the operator, because that is where an overflow is.
-            let _ = span;
             left = Expr {
                 kind: match op {
                     Some(op) => ExprKind::Bin(op, l, right),
@@ -1592,13 +1532,13 @@ impl<'t> Parser<'t> {
             T::Ident => match self.tok().sym {
                 kw::return_ => {
                     self.at += 1;
-                    let e = if self.begins() { Some(keep(self.expr()?)) } else { None };
+                    let e = if self.an_expression_can_begin_here() { Some(keep(self.expr()?)) } else { None };
                     ExprKind::Return(e)
                 }
                 kw::break_ => {
                     self.at += 1;
                     let label = self.label();
-                    let e = if self.begins() { Some(keep(self.expr()?)) } else { None };
+                    let e = if self.an_expression_can_begin_here() { Some(keep(self.expr()?)) } else { None };
                     ExprKind::Break(label, e)
                 }
                 kw::continue_ => {
@@ -1609,10 +1549,9 @@ impl<'t> Parser<'t> {
                     self.at += 1;
                     let pat = keep(self.pat()?);
                     self.expect(P::Eq)?;
-                    // It ends before `&&`.
-                    let was = std::mem::replace(&mut self.no_struct, true);
-                    let e = self.binary(3)?;
-                    self.no_struct = was;
+                    let was = std::mem::replace(&mut self.brace_after_a_path_is_a_block, true);
+                    let e = self.binary(TIGHTER_THAN_AND)?;
+                    self.brace_after_a_path_is_a_block = was;
                     ExprKind::Let(pat, keep(e))
                 }
                 _ => {
@@ -1631,7 +1570,7 @@ impl<'t> Parser<'t> {
         let t = self.tok();
         (t.t == T::Life).then(|| {
             self.at += 1;
-            Name { sym: t.sym, ctx: t.ctx, span: t.span }
+            Name { sym: t.sym, expansion: t.expansion, span: t.span }
         })
     }
     fn closure(&mut self) -> R<Expr> {
@@ -1641,7 +1580,7 @@ impl<'t> Parser<'t> {
         if !self.eat(P::OrOr) {
             self.expect(P::Or)?;
             while !self.eat(P::Or) {
-                let pat = keep(self.pat_one()?);
+                let pat = keep(self.pat_without_or()?);
                 let ty = if self.eat(P::Colon) { Some(self.ty()?) } else { None };
                 params.push((pat, ty));
                 if !self.eat(P::Comma) {
@@ -1683,16 +1622,15 @@ impl<'t> Parser<'t> {
                     let t = self.tok();
                     if matches!(t.t, T::Int | T::Float) {
                         self.at += 1;
-                        // `x.0.1` can come as one number.
-                        for part in t.sym.str().split('.') {
-                            e = Expr { kind: ExprKind::Field(keep(e), Name { sym: sym(part), ctx: 0, span }), span: e.span };
+                        let fields = t.sym.str().split('.');
+                        for field in fields {
+                            e = Expr { kind: ExprKind::Field(keep(e), Name { sym: sym(field), expansion: 0, span }), span: e.span };
                         }
                         continue;
                     }
                     let s = self.seg(true)?;
                     if self.eat(P::LParen) {
                         let args = self.free(|p| p.comma_until(P::RParen, |p| p.expr()))?;
-                        // The place of a call is that of its name.
                         e = Expr { kind: ExprKind::Method(keep(e), keep(s), keep_all(args)), span: s.name.span };
                         continue;
                     }
@@ -1707,12 +1645,12 @@ impl<'t> Parser<'t> {
         let span = self.span();
         let t = self.tok();
         let kind = match t.t {
-            T::Done => match node(&t) {
-                Node::Expr(e) => {
+            T::AlreadyParsed => match node(&t) {
+                ParsedNode::Expr(e) => {
                     self.at += 1;
                     ExprKind::Paren(e)
                 }
-                Node::Block(b) => {
+                ParsedNode::Block(b) => {
                     self.at += 1;
                     ExprKind::Block(b, None)
                 }
@@ -1795,7 +1733,7 @@ impl<'t> Parser<'t> {
             }
             T::P(P::LBrace) => ExprKind::Block(self.block()?, None),
             T::P(P::Pound) => {
-                self.attrs()?;
+                self.attrs_and_whether_cfg_keeps_it()?;
                 return self.expr();
             }
             T::Ident => match t.sym {
@@ -1822,7 +1760,7 @@ impl<'t> Parser<'t> {
                     let mut arms = vec![];
                     self.free(|p| {
                         while !p.eat(P::RBrace) {
-                            let (_, there) = p.attrs()?;
+                            let (_, there) = p.attrs_and_whether_cfg_keeps_it()?;
                             let pat = keep(p.pat()?);
                             let guard = if p.eat_kw(kw::if_) { Some(keep(p.expr()?)) } else { None };
                             p.expect(P::FatArrow)?;
@@ -1831,7 +1769,7 @@ impl<'t> Parser<'t> {
                             if there {
                                 arms.push(Arm { pat, guard: guard.map(|g| &*g), body });
                             }
-                            if !p.eat(P::Comma) && !p.is(P::RBrace) && !ends_itself(body) {
+                            if !p.eat(P::Comma) && !p.is(P::RBrace) && !needs_no_semicolon(body) {
                                 return p.fail("`,` or `}`");
                             }
                         }
@@ -1853,7 +1791,7 @@ impl<'t> Parser<'t> {
                 kw::loop_ | kw::while_ | kw::for_ => return self.labelled(None),
                 kw::Under => {
                     self.at += 1;
-                    ExprKind::Under
+                    ExprKind::Underscore
                 }
                 kw::move_ | kw::return_ | kw::break_ | kw::continue_ => return self.unary(),
                 _ => return self.path_expr(),
@@ -1870,17 +1808,17 @@ impl<'t> Parser<'t> {
             _ if self.is(P::LBrace) => ExprKind::Block(self.block()?, label),
             kw::loop_ => {
                 self.at += 1;
-                let looks = self.invariant()?;
-                ExprKind::Loop(before(looks, self.block()?), label)
+                let checks = self.checks_of_each_round()?;
+                ExprKind::Loop(block_that_begins_with(checks, self.block()?), label)
             }
             kw::while_ => {
                 self.at += 1;
                 let mut c = self.cond()?;
-                let looks = self.invariant()?;
-                if !looks.is_empty() {
+                let checks = self.checks_of_each_round()?;
+                if !checks.is_empty() {
                     let yes = keep(Expr { kind: ExprKind::Lit(Lit::Bool(true)), span });
-                    let looks = keep(Block { stmts: keep_all(looks), last: Some(yes), items: &[], span, end: span });
-                    c = Expr { kind: ExprKind::And(keep(Expr { kind: ExprKind::Block(looks, None), span }), keep(c)), span };
+                    let checks = keep(Block { stmts: keep_all(checks), value: Some(yes), items: &[], span, end: span });
+                    c = Expr { kind: ExprKind::And(keep(Expr { kind: ExprKind::Block(checks, None), span }), keep(c)), span };
                 }
                 ExprKind::While(keep(c), self.block()?, label)
             }
@@ -1891,8 +1829,8 @@ impl<'t> Parser<'t> {
                     return self.fail("`in`");
                 }
                 let of = self.cond()?;
-                let looks = self.invariant()?;
-                ExprKind::For(keep(pat), keep(of), before(looks, self.block()?), label)
+                let checks = self.checks_of_each_round()?;
+                ExprKind::For(keep(pat), keep(of), block_that_begins_with(checks, self.block()?), label)
             }
             _ => return self.fail("a loop or a block"),
         };
@@ -1903,14 +1841,14 @@ impl<'t> Parser<'t> {
         let path = self.path(true)?;
         if self.is(P::Not) && matches!(self.ahead(1).t, T::P(P::LParen | P::LBrack | P::LBrace)) {
             self.at += 1;
-            let toks = self.group()?;
+            let toks = self.inside_brackets()?;
             return Ok(Expr { kind: ExprKind::Macro(path, keep_toks(toks)), span });
         }
-        if self.is(P::LBrace) && !self.no_struct && self.is_struct() {
+        if self.is(P::LBrace) && !self.brace_after_a_path_is_a_block && self.this_brace_has_fields() {
             self.at += 1;
             let (mut fields, mut base) = (vec![], None);
             while !self.eat(P::RBrace) {
-                let (_, there) = self.attrs()?;
+                let (_, there) = self.attrs_and_whether_cfg_keeps_it()?;
                 if self.eat(P::DotDot) {
                     base = Some(&*keep(self.expr()?));
                     self.eat(P::Comma);
@@ -1922,7 +1860,7 @@ impl<'t> Parser<'t> {
                     self.at -= 1;
                     return self.fail("the name of a field");
                 }
-                let name = Name { sym: t.sym, ctx: t.ctx, span: t.span };
+                let name = Name { sym: t.sym, expansion: t.expansion, span: t.span };
                 let value = if self.eat(P::Colon) {
                     self.expr()?
                 } else {
@@ -1941,8 +1879,7 @@ impl<'t> Parser<'t> {
         }
         Ok(Expr { kind: ExprKind::Path(path), span })
     }
-    /// Whether the brace here belongs to the path before it.
-    fn is_struct(&self) -> bool {
+    fn this_brace_has_fields(&self) -> bool {
         self.is_ahead(1, P::RBrace) || self.is_ahead(1, P::DotDot) || self.is_ahead(1, P::Pound) || matches!(self.ahead(1).t, T::Ident | T::Int) && (self.is_ahead(2, P::Colon) || self.is_ahead(2, P::Comma) || self.is_ahead(2, P::RBrace))
     }
     fn int(&self, t: Token) -> R<Lit> {
@@ -1969,21 +1906,19 @@ impl<'t> Parser<'t> {
     pub fn back(&mut self, to: usize) {
         self.at = to;
     }
-    /// Go on where another parser of the same tokens is.
-    pub fn take_rest(&mut self, other: Parser<'t>) {
+    pub fn go_on_where_it_is(&mut self, other: Parser<'t>) {
         self.toks = other.rest();
         self.at = 0;
-        self.blocks.extend(other.blocks);
+        self.blocks_of_this_body.extend(other.blocks_of_this_body);
     }
     pub fn one_item(&mut self) -> R<Vec<Item>> {
         let from = self.at;
-        let (attrs, there) = self.attrs()?;
-        Ok(self.whole_item(from, attrs)?.filter(|_| there).into_iter().collect())
+        let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
+        Ok(self.item_with_its_tokens_for_json(from, attrs)?.filter(|_| there).into_iter().collect())
     }
 }
 
-/// Whether no semicolon has to follow it.
-pub fn ends_itself(e: &Expr) -> bool {
+pub fn needs_no_semicolon(e: &Expr) -> bool {
     match e.kind {
         ExprKind::Block(..) | ExprKind::Unsafe(_) | ExprKind::Const(_) | ExprKind::If(..) | ExprKind::Match(..) | ExprKind::Loop(..) | ExprKind::While(..) | ExprKind::For(..) => true,
         ExprKind::Macro(..) => true,
@@ -1998,7 +1933,6 @@ fn has_let(e: &Expr) -> bool {
         _ => false,
     }
 }
-/// A block that does these first.
-fn before(first: Vec<Stmt>, b: L<Block>) -> L<Block> {
+fn block_that_begins_with(first: Vec<Stmt>, b: L<Block>) -> L<Block> {
     if first.is_empty() { b } else { keep(Block { stmts: keep_all(first.into_iter().chain(b.stmts.iter().copied()).collect()), ..*b }) }
 }

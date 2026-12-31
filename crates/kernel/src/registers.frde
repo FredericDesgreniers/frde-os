@@ -1,5 +1,4 @@
-//! Looks whether an interrupt leaves the vector registers as they were. Only in the kernel that `./os e2e` builds for this.
-use crate::{cpu::{let_run, Racy}, efi::Range};
+use crate::{cpu::{let_run_and_never_be_written, Racy}, efi::Range};
 use core::{ptr, sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed}};
 
 #[repr(C, align(4096))]
@@ -9,15 +8,15 @@ const SPOIL: usize = 2048;
 static READY: AtomicBool = AtomicBool::new(false);
 static SPOILT: AtomicU64 = AtomicU64::new(0);
 
-/// Every interrupt calls this, and it leaves nothing as it was.
-pub fn spoil() {
+pub fn spoil_all_of_them() {
     if READY.load(Relaxed) {
-        // SAFETY: `check` has put a function there that only changes registers which a call may change.
+        // SAFETY: `check_that_interrupts_keep_all_of_them` has put a function there that only changes registers which a call may change.
         unsafe { at::<extern "C" fn()>(SPOIL)() }
         SPOILT.fetch_add(1, Relaxed);
     }
 }
 
+// SAFETY: whoever calls this has put an `F` there.
 unsafe fn at<F: Copy>(offset: usize) -> F {
     let place = CODE.get() as usize + offset;
     ptr::from_ref(&place).cast::<F>().read()
@@ -29,42 +28,46 @@ impl Code {
         self.0[self.1..][..bytes.len()].copy_from_slice(bytes);
         self.1 += bytes.len();
     }
-    /// movups between each register and the memory at rdi + `offset`. 0x10 fills the registers, and 0x11 the memory.
-    fn every(&mut self, what: u8, offset: u32) {
+    fn move_all_with_the_memory_at_rdi(&mut self, which_way: u8, offset: u32) {
         for i in 0..16 {
             if i > 7 {
                 self.put(&[0x44]);
             }
-            self.put(&[0x0f, what, 0x87 | (i & 7) << 3]);
+            self.put(&[0x0f, which_way, 0x87 | (i & 7) << 3]);
             self.put(&(offset + i as u32 * 16).to_le_bytes());
         }
     }
+    fn set_every_bit_of(&mut self, register: u8) {
+        self.put(&[0x66]);
+        if register > 7 {
+            self.put(&[0x45]);
+        }
+        self.put(&[0x0f, 0x76, 0xc0 | (register & 7) << 3 | register & 7]);
+    }
 }
 
-/// Fills all of them, waits while interrupts come, and compares.
-pub fn check() {
+const INTO_THE_REGISTERS: u8 = 0x10;
+const INTO_THE_MEMORY: u8 = 0x11;
+const WAIT_UNTIL_THE_NUMBER_AT_RSI_IS_AS_LARGE_AS_RDX: &[u8] = &[0x48, 0x39, 0x16, 0x72, 0xfb];
+const RETURN: &[u8] = &[0xc3];
+
+pub fn check_that_interrupts_keep_all_of_them() {
     let mut code = Code([0; 4096], 0);
-    code.every(0x10, 0);
-    // Until the number at rsi is as large as rdx: cmp [rsi], rdx; jb.
-    code.put(&[0x48, 0x39, 0x16, 0x72, 0xfb]);
-    code.every(0x11, 256);
-    code.put(&[0xc3]);
+    code.move_all_with_the_memory_at_rdi(INTO_THE_REGISTERS, 0);
+    code.put(WAIT_UNTIL_THE_NUMBER_AT_RSI_IS_AS_LARGE_AS_RDX);
+    code.move_all_with_the_memory_at_rdi(INTO_THE_MEMORY, 256);
+    code.put(RETURN);
     code.1 = SPOIL;
     for i in 0..16 {
-        // pcmpeqd: every bit is set.
-        code.put(&[0x66]);
-        if i > 7 {
-            code.put(&[0x45]);
-        }
-        code.put(&[0x0f, 0x76, 0xc0 | (i & 7) << 3 | i & 7]);
+        code.set_every_bit_of(i);
     }
-    code.put(&[0xc3]);
+    code.put(RETURN);
 
     let mut values: [u8; 512] = core::array::from_fn(|i| if i < 256 { i as u8 } else { 0 });
     // SAFETY: nobody runs what is there yet, and it's a page of its own, so nothing else changes with it.
     unsafe {
         (*CODE.get()).0 = code.0;
-        let_run(Range { start: CODE.get() as u64, len: 4096 });
+        let_run_and_never_be_written(Range { start: CODE.get() as u64, len: 4096 });
         READY.store(true, Relaxed);
         let keep: extern "C" fn(*mut u8, *const AtomicU64, u64) = at(0);
         keep(values.as_mut_ptr(), &SPOILT, 50);

@@ -67,7 +67,7 @@ fn look(clock: &mut Clock) {
     declarations(([0; 4], 0), (defs::early(), defs::early_impls()));
     clock.lap("declarations");
     let n = check(&|_| true);
-    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).opaque.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
+    each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).returned_impl_traits.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
     stop_if_failed();
     clock.lap(&format!("check and build {n} functions"));
 }
@@ -84,7 +84,7 @@ fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
     each(&all(0), |f| fits::check_sig(*f));
     each(&impls, |i| fits::check_impl(*i));
     each(&traits, |t| fits::check_trait(*t));
-    each(&defs::inherent_names(from.1..to.1), |(h, n)| fits::check_inherent(*h, *n));
+    each(&defs::inherent_names_that_several_impls_have(from.1..to.1), |(h, n)| fits::check_inherent(*h, *n));
     each(&all(1), |c| fits::check_static(*c));
     if !failed() {
         each(&tables::declared(from.0[2]..to.0[2], from.1..to.1), tables::check);
@@ -102,7 +102,7 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
         bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(Box::new(c)))))).filter_map(|(w, c)| Some((w, c?))));
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
-    let dyns = std::mem::take(&mut *defs::DYNS.lock().unwrap());
+    let dyns = std::mem::take(&mut *defs::WRITTEN_DYNS.lock().unwrap());
     each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
     stop_if_failed();
     each(&bodies, |(w, c)| globals::finish(*w, *c.lock().unwrap().take().unwrap()));
@@ -131,7 +131,7 @@ fn run() {
         std::process::exit(2);
     }
     let made = std::env::temp_dir().join(format!("frde-{}", std::process::id())).to_string_lossy().into_owned();
-    let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![], uses: None }];
+    let mut sources = vec![defs::Source { name: "std", root: std_root(), features: vec![], may_only_name: None }];
     let mut out = None;
     let mut with = vec![];
     let mut sure = false;
@@ -173,7 +173,7 @@ fn run() {
             if features.split(',').any(|f| f == "test") {
                 testing(true);
             }
-            sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect(), uses });
+            sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect(), may_only_name: uses });
         } else if is_file(a) {
             let name = std::path::Path::new(a).file_stem().unwrap().to_string_lossy().replace('-', "_");
             let test = word.as_deref() == Some("test");
@@ -181,7 +181,7 @@ fn run() {
             if word.as_deref() == Some("build") && out.is_none() {
                 out = Some(name.clone());
             }
-            sources.push(defs::Source { name: name.leak(), root: a.into(), features: if test { vec!["test".into()] } else { vec![] }, uses: None });
+            sources.push(defs::Source { name: name.leak(), root: a.into(), features: if test { vec!["test".into()] } else { vec![] }, may_only_name: None });
         } else {
             return wrong(&format!("`{a}` isn't a file of frde-lang, or something to choose"));
         }
@@ -197,7 +197,7 @@ fn run() {
     // Which program this is, wherever it's compiled.
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
-    let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.uses)).collect::<Vec<_>>());
+    let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
     // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
     let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
@@ -207,7 +207,7 @@ fn run() {
     let mut before = before.and_then(|b| b.join().ok()?);
     clock.lap("read");
     let mut front = before.as_mut().map(front::Front::new);
-    if front.as_ref().is_some_and(|f| f.same()) {
+    if front.as_ref().is_some_and(|f| f.nothing_outside_of_bodies_changed()) {
         clock.lap("what changed");
         let n = check(&|w| front.as_ref().unwrap().needs(w));
         let there = front.as_mut().unwrap().load();
@@ -218,13 +218,15 @@ fn run() {
     } else {
         look(&mut clock);
     }
+    whole::stop_if_a_check_fails(|w| front.as_ref().is_none_or(|f| f.needs(w)));
+    clock.lap("checks while compiling");
     let show = std::env::var("FRDE_SHOW").unwrap_or_default();
     if !show.is_empty() {
         (0..defs::funcs()).filter(|f| defs::fn_name(*f) == show).filter_map(globals::fn_body).for_each(|b| eprintln!("{show}\n{b}"));
     }
     let roots = whole::roots();
     let mut all = roots.clone();
-    all.extend(whole::to_prove());
+    all.extend(whole::all_prove_fns());
     let all = whole::needed(&all);
     if clock.1 {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
@@ -248,15 +250,15 @@ fn run() {
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&left)));
     }
-    let asked = whole::asked(&all, &proven);
-    let left = whole::narrow(&left, &roots, &asked, &said, &kept);
+    let asked = whole::prove_fns_and_listed(&all, &proven);
+    let left = whole::narrow_with_facts_of_the_whole_program(&left, &roots, &asked, &said, &kept);
     whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
-        whole::check_listed(&asked, &proven);
+        whole::check_listed_as_if_prove_fns(&asked, &proven);
     }
     if sure {
-        whole::tell_sure(&left);
+        whole::tell_which_can_never_fail(&left);
     }
     let all = left;
     if clock.1 {
@@ -325,7 +327,7 @@ Libraries go in front, as name=path[:feature,feature[:library,library]]. The las
 /// Programs that run tests, in which `debug_assert!` counts.
 fn testing(on: bool) {
     whole::TESTING.store(on, std::sync::atomic::Ordering::Relaxed);
-    mac::DEBUG.store(on, std::sync::atomic::Ordering::Relaxed);
+    mac::DEBUG_ASSERTS_ARE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 fn is_file(a: &str) -> bool {
     !a.starts_with('-') && !a.contains('=') && (a.ends_with(".frde") || a.ends_with(".rs"))

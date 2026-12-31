@@ -1,30 +1,14 @@
-//! The border of a space on the real machine: a program for the outer ring of the processor, with memory of its own. It only has the calls of
-//! the system below, and those of Linux that the library needs for memory. `crates/kernel/src/space.frde` is the other side.
-use crate::{system::ask, Host, Room};
+use crate::{system::ask, Host, InsideASpace};
+use fos_app::what_a_program_asks_for::*;
 
-/// Says what came of the last thing, waits for the next one, and says how long that is.
-const NEXT: usize = 1000;
-/// Puts what was asked or found last here.
-const TAKE: usize = 1001;
-/// Looks for a file, and says how long it is, or less than 0 if there is none.
-const READ: usize = 1002;
-/// The names of all files, in JSON. Says how long that is.
-const FILES: usize = 1003;
-const NOW: usize = 1004;
-/// 1 if whoever waits for this has the time for more.
-const MORE: usize = 1005;
-const LEFT: usize = 1006;
-const TOO_LITTLE: usize = 1007;
-const NOTHING_IS_LEFT: usize = 1008;
-
-fn call(what: usize, about: &[u8]) -> isize {
+fn call(what: u64, about: &[u8]) -> isize {
     // SAFETY: the system only reads the bytes during the call.
-    unsafe { ask(what, [about.as_ptr() as usize, about.len(), 0, 0, 0, 0]) as isize }
+    unsafe { ask(what as usize, [about.as_ptr() as usize, about.len(), 0, 0, 0, 0]) as isize }
 }
 fn found(len: isize) -> Option<String> {
     let mut bytes = vec![0u8; usize::try_from(len).ok()?];
     // SAFETY: the system writes exactly as much as it said, during the call.
-    unsafe { ask(TAKE, [bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0, 0]) };
+    unsafe { ask(TAKE_WHAT_WAS_FOUND as usize, [bytes.as_mut_ptr() as usize, bytes.len(), 0, 0, 0, 0]) };
     String::from_utf8(bytes).ok()
 }
 
@@ -35,34 +19,33 @@ pub fn nothing_is_left() {
 struct Border;
 impl Host for Border {
     fn now(&self) -> u64 {
-        call(NOW, &[]) as u64
+        call(NOW_BY_THE_CLOCK, &[]) as u64
     }
     fn read(&self, path: &str) -> Option<String> {
-        found(call(READ, path.as_bytes()))
+        found(call(FIND_A_FILE, path.as_bytes()))
     }
     fn length_of(&self, path: &str) -> Option<usize> {
-        usize::try_from(call(READ, path.as_bytes())).ok()
+        usize::try_from(call(FIND_A_FILE, path.as_bytes())).ok()
     }
     fn files(&self) -> Vec<String> {
-        found(call(FILES, &[])).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
+        found(call(FIND_THE_NAMES_OF_ALL_FILES, &[])).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
     }
-    /// The system has a clock for that.
-    fn spent(&self, _: u64) {}
+    fn spent(&self, _the_system_has_a_clock_for_that: u64) {}
     fn more(&self, _: u64) -> bool {
-        call(MORE, &[]) == 1
+        call(MAY_IT_GO_ON, &[]) == 1
     }
     fn left(&self, _: usize) -> usize {
-        crate::counted::left(call(LEFT, &[]) as usize)
+        crate::counted::left(call(HOW_MUCH_MEMORY_IS_LEFT, &[]) as usize)
     }
     fn has_too_little(&self) {
-        call(TOO_LITTLE, &[]);
+        call(THERE_IS_TOO_LITTLE, &[]);
     }
 }
 
 fn main() {
-    let (mut room, mut said) = (Room::default(), String::new());
+    let (mut space, mut said) = (InsideASpace::default(), String::new());
     loop {
-        let what = found(call(NEXT, said.as_bytes())).unwrap_or_default();
-        said = room.serve(&what, &Border);
+        let what = found(call(SAY_THIS_AND_WAIT_FOR_THE_NEXT, said.as_bytes())).unwrap_or_default();
+        said = space.serve(&what, &Border);
     }
 }

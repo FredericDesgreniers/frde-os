@@ -1,10 +1,8 @@
-//! Plays the enemy in a space, and looks whether spaces do what they're for. Only in the kernel that `./os e2e` builds for this.
 use super::*;
 use alloc::format;
 
-/// Each of these ends the program, and nothing else notices. They're instructions for the processor, because nothing that the compiler makes
-/// would do any of it.
-const WRONG: &[(&str, &[u8])] = &[
+type HandwrittenInstructions = &'static [u8];
+const ENDS_ONLY_ITSELF_IF_IT: &[(&str, HandwrittenInstructions)] = &[
     ("reads what the system has", &[0x48, 0x8b, 4, 0x25, 0, 0, 0x20, 0]),
     ("writes there", &[0x48, 0x89, 4, 0x25, 0, 0, 0x20, 0]),
     ("runs what is there", &[0xb8, 0, 0, 0x20, 0, 0xff, 0xe0]),
@@ -35,14 +33,12 @@ const WRONG: &[(&str, &[u8])] = &[
     ("says more than anyone reads", &[0x31, 0xff, 0xbe, 0, 0, 0, 8, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0xc7, 0xbe, 1, 0, 0, 4, 0xb8, 0xe8, 3, 0, 0, 0x0f, 5, 0x0f, 0x0b]),
     ("asks for a long name", &[0x31, 0xff, 0xbe, 0, 0, 0, 8, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0xc7, 0xbe, 1, 0x10, 0, 0, 0xb8, 0xea, 3, 0, 0, 0x0f, 5, 0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b]),
 ];
-const TAKES_MEMORY_IN_SMALL_PARTS: &[u8] = &[0x31, 0xff, 0xbe, 0, 0x80, 0, 0, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0, 0xeb, 0xd8];
-/// Says that it's done, and waits. If it ever goes on, that is wrong too.
-const RIGHT: &[u8] = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b];
-/// Goes on forever, without a look at the time.
-const ENDLESS: &[u8] = &[0xeb, 0xfe];
+const TAKES_MEMORY_IN_SMALL_PARTS: HandwrittenInstructions = &[0x31, 0xff, 0xbe, 0, 0x80, 0, 0, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0, 0xeb, 0xd8];
+const SAYS_THAT_IT_IS_DONE_AND_CANNOT_GO_ON: HandwrittenInstructions = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b];
+const SAYS_THAT_IT_IS_DONE: HandwrittenInstructions = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5];
+const ENDLESS_WITHOUT_A_LOOK_AT_THE_TIME: HandwrittenInstructions = &[0xeb, 0xfe];
 
-/// Asks for a file that takes a moment, again and again.
-const ASKS: &[u8] = b"\x48\x8d\x3d\x0e\0\0\0\xbe\x04\0\0\0\xb8\xea\x03\0\0\x0f\x05\xeb\xebslow";
+const ASKS_FOR_A_SLOW_FILE_AGAIN_AND_AGAIN: HandwrittenInstructions = b"\x48\x8d\x3d\x0e\0\0\0\xbe\x04\0\0\0\xb8\xea\x03\0\0\x0f\x05\xeb\xebslow";
 
 struct Nobody;
 impl Host for Nobody {
@@ -51,8 +47,8 @@ impl Host for Nobody {
     }
     fn read(&self, path: &str) -> Option<String> {
         if path == "slow" {
-            let from = uptime();
-            while uptime() < from + 20 {
+            let from = ms_since_the_start();
+            while ms_since_the_start() < from + 20 {
                 core::hint::spin_loop();
             }
         }
@@ -61,50 +57,71 @@ impl Host for Nobody {
     fn files(&self) -> Vec<String> {
         vec!["a.md".into()]
     }
-    fn spent(&self, _: u64) {}
+    fn spent_even_if_it_failed(&self, _: u64) {}
     fn spaces(&self) -> &fos_harness::Spaces {
         unreachable!("nobody asks for that")
     }
 }
 
-/// A program that only has these instructions.
-fn program(code: &'static [u8]) -> Room {
+fn program(code: HandwrittenInstructions) -> Room {
+    program_in_a_page(WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.0, 0, code)
+}
+fn program_in_a_page(at: u64, first: usize, code: HandwrittenInstructions) -> Room {
     let Ok(mut r) = Room::new(None) else { panic!("no memory for a program") };
     let page: &'static mut [u8] = Vec::leak(vec![0; 2 * PAGE]);
     let start = (page.as_ptr() as usize).next_multiple_of(PAGE) - page.as_ptr() as usize;
-    page[start..start + code.len()].copy_from_slice(code);
-    assert!(r.add(AREA.0, Region::new(PAGE as u64, 0, &page[start..start + PAGE])).is_ok());
-    r.entry = AREA.0;
+    page[start + first..start + first + code.len()].copy_from_slice(code);
+    assert!(r.add(at, Region::new(PAGE as u64, 0, &page[start..start + PAGE])).is_ok());
+    r.where_it_begins = at + first as u64;
     r
 }
 fn go(rooms: &Rooms, r: &mut Room, slice: u64) -> Step {
-    rooms.go(r, &Nobody, 0, uptime() + slice)
+    rooms.go_on_until_it_waits(r, &Nobody, 0, ms_since_the_start() + slice)
+}
+
+fn nobody_finds_what_others_left(size: usize) {
+    let mut r = Room::without_memory(None);
+    // SAFETY: it's memory of its own, and given back as it was taken.
+    unsafe {
+        let secret = alloc_zeroed(as_long_as_it_is_aligned(size));
+        ptr::write_bytes(secret, 7, size);
+        dealloc(secret, as_long_as_it_is_aligned(size));
+        let Ok(p) = r.take_emptied_of_what_others_left(size) else { panic!("no memory for a program") };
+        assert!(p == secret, "the heap gave other memory, so this shows nothing");
+        assert!(core::slice::from_raw_parts(p, size).iter().all(|b| *b == 0), "a program finds what others left");
+        r.give(p, size);
+    }
 }
 
 pub fn check(rooms: &Rc<Rooms>) {
+    let before_a_program_runs_on_tables_that_have_to_be_empty = [PIECE, PAGE];
+    before_a_program_runs_on_tables_that_have_to_be_empty.into_iter().for_each(nobody_finds_what_others_left);
     let before = held();
     let had = rooms.all.take();
     // SAFETY: that is memory of the machine, which nobody of ours uses here.
     let there = || unsafe { core::slice::from_raw_parts(0x20_0000 as *const u8, 64) }.to_vec();
     let was = there();
     for _ in 0..2 {
-        assert!(matches!(go(rooms, &mut program(RIGHT), 1000), Step::Said(s) if s.is_empty()), "a program that does nothing wrong was stopped");
-        for (what, code) in WRONG {
+        assert!(matches!(go(rooms, &mut program(SAYS_THAT_IT_IS_DONE_AND_CANNOT_GO_ON), 1000), Step::Said(s) if s.is_empty()), "a program that does nothing wrong was stopped");
+        for (what, code) in ENDS_ONLY_ITSELF_IF_IT {
             assert!(matches!(go(rooms, &mut program(code), 5000), Step::Over(_)), "a program {what}, and goes on");
         }
-        let mut endless = program(ENDLESS);
+        let mut asks_with_its_last_bytes = program_in_a_page(WHAT_IT_ASKS_FOR_IS_BETWEEN_THESE.1 - PAGE as u64, PAGE - SAYS_THAT_IT_IS_DONE.len(), SAYS_THAT_IT_IS_DONE);
+        assert!(matches!(go(rooms, &mut asks_with_its_last_bytes, 1000), Step::Said(s) if s.is_empty()), "nobody hears what a program says with its last bytes");
+        asks_with_its_last_bytes.answer_so_that_it_goes_on_after_that(0);
+        assert!(matches!(go(rooms, &mut asks_with_its_last_bytes, 1000), Step::Over(_)), "a program goes on behind its last bytes");
+        let mut endless = program(ENDLESS_WITHOUT_A_LOOK_AT_THE_TIME);
         assert!((0..5).all(|_| matches!(go(rooms, &mut endless, 8), Step::Later)), "a program without an end had one");
-        let (mut asks, begun) = (program(ASKS), uptime());
-        assert!((0..5).all(|_| matches!(go(rooms, &mut asks, 8), Step::Later)) && uptime() - begun < 1000, "a program that asks again and again took {} ms", uptime() - begun);
+        let (mut asks, begun) = (program(ASKS_FOR_A_SLOW_FILE_AGAIN_AND_AGAIN), ms_since_the_start());
+        assert!((0..5).all(|_| matches!(go(rooms, &mut asks, 8), Step::Later)) && ms_since_the_start() - begun < 1000, "a program that asks again and again took {} ms", ms_since_the_start() - begun);
     }
     assert!(there() == was, "a program changed what isn't its own");
     assert!(held() == before, "{} bytes of programs that are gone stay", held() - before);
-    log!("SPACES held {} programs that did what they can't", WRONG.len());
+    log!("SPACES held {} programs that did what they can't", ENDS_ONLY_ITSELF_IF_IT.len());
 
     let ask = |who: u64, what: &str| rooms.ask(who, what, 400, &Nobody).unwrap_or_default();
     let said = ask(1, r#"["script","print(read('a.md') + files().length + now())"]"#);
     assert!(said.contains("what is in it17"), "{said}");
-    // The first to come is the first to go, but only when there is no room left.
     let open = r#"["open","let n = 1; function view() { return text(n) }",5]"#;
     let view = r#"["view",{"n":1}]"#;
     assert!(ask(1, open).contains("ok") && ask(1, view).contains("ok"));
@@ -115,53 +132,54 @@ pub fn check(rooms: &Rc<Rooms>) {
     let usual = core::mem::replace(for_the_system, HEAP.left() - (100 << 20));
     let ended = go(rooms, &mut { small }, 5000);
     *for_the_system = usual;
-    assert!(matches!(ended, Step::Over(No::Full)), "a program that gets no more memory seems to have done something wrong");
+    assert!(matches!(ended, Step::Over(No::MemoryUnlessOthersMakeWay)), "a program that gets no more memory seems to have done something wrong");
     assert!(HEAP.left() + (1 << 20) > left, "a program that is gone leaves {} KiB instead of {}", HEAP.left() >> 10, left >> 10);
     let usual = core::mem::replace(for_the_system, HEAP.left() - one * 4);
     for who in 2..12 {
         assert!(ask(who, open).contains("ok"));
     }
-    assert!(ask(11, view).contains("ok") && ask(1, view).contains("closed"));
+    let (last_to_come, first_to_come) = (11, 1);
+    assert!(ask(last_to_come, view).contains("ok") && ask(first_to_come, view).contains("closed"), "the first to come is the first to go, once there is no room left");
     *for_the_system = usual;
     (1..12).for_each(|who| rooms.close(who));
     assert!(held() == before);
 
-    // Two that take long, next to each other and to someone who waits. A third is stopped.
     let long = |n: u64| format!(r#"["script","let n = 0; for (let i = 0; i < {n}; i = i + 1) {{ n = n + i % 7 }} print(n)"]"#);
-    for job in 1..=3 {
-        rooms.begin(job, vec![long(if job < 3 { 60_000_000 } else { 4_000_000_000 })], Rc::new(Nobody));
+    const TWO_THAT_END_AND_ONE_THAT_IS_STOPPED: [u64; 3] = [60_000_000, 60_000_000, 4_000_000_000];
+    for (job, rounds) in (1..).zip(TWO_THAT_END_AND_ONE_THAT_IS_STOPPED) {
+        rooms.begin_in_a_new_space(job, vec![long(rounds)], Rc::new(Nobody));
     }
-    let (mut done, mut slices, begun) = (vec![], 0, uptime());
+    let (mut done, mut slices, begun) = (vec![], 0, ms_since_the_start());
     while done.len() < 2 {
-        let from = uptime();
-        rooms.work(from + 8);
-        assert!(uptime() - from < 1000, "a program in the background took too long at once");
+        let from = ms_since_the_start();
+        rooms.go_on_in_the_background_until_about(from + 8);
+        assert!(ms_since_the_start() - from < 1000, "a program in the background took too long at once");
         assert!(ask(1, view).contains("closed"));
         done.extend(rooms.done());
         slices += 1;
-        cpu::alive();
-        assert!(uptime() - begun < 60_000, "what goes on in the background never ends");
+        cpu::the_main_loop_goes_on();
+        assert!(ms_since_the_start() - begun < 60_000, "what goes on in the background never ends");
     }
     done.sort();
     assert!(done.iter().map(|d| d.0).eq([1, 2]) && done.iter().all(|d| d.1 == done[0].1 && d.1.as_ref().is_ok_and(|s| s.contains("179999"))), "{done:?}");
     assert!(slices > 10, "{slices} slices");
-    rooms.keep(&|_| false);
+    rooms.end_all_but(&|_| false);
     rooms.close(1);
     assert!(held() == before && rooms.jobs.borrow().is_empty());
 
     *for_the_system = HEAP.left() - ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN - (130 << 20);
     let fills = |mb: u64| format!(r#"["script","const l = []; for (let i = 0; i < {mb}; i++) l.push('x'.repeat(1048575) + i % 10); print(l.length)"]"#);
     for (job, mb) in [(1, 70), (2, 70), (3, 200)] {
-        rooms.begin(job, vec![fills(mb)], Rc::new(Nobody));
+        rooms.begin_in_a_new_space(job, vec![fills(mb)], Rc::new(Nobody));
     }
-    let (mut done, mut waited, begun) = (BTreeMap::new(), vec![], uptime());
+    let (mut done, mut waited, begun) = (BTreeMap::new(), vec![], ms_since_the_start());
     while done.len() < 3 {
-        rooms.work(uptime() + 8);
+        rooms.go_on_in_the_background_until_about(ms_since_the_start() + 8);
         waited.extend(rooms.waiting());
         assert!(ask(1, view).contains("closed"), "what others work on leaves no memory for the screen");
         done.extend(rooms.done().into_iter().map(|(job, said)| (job, said.unwrap_or_default())));
-        cpu::alive();
-        assert!(uptime() - begun < 60_000, "who waits for memory never gets it: {:?}", done.keys());
+        cpu::the_main_loop_goes_on();
+        assert!(ms_since_the_start() - begun < 60_000, "who waits for memory never gets it: {:?}", done.keys());
     }
     assert!(waited.contains(&2) && !waited.contains(&1), "{waited:?}");
     assert!(done[&1].contains("70") && done[&2].contains("70") && done[&3].contains("more memory than is free"), "{done:?}");

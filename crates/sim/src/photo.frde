@@ -1,4 +1,3 @@
-//! What a person would see on their screen, as a picture.
 use fos_harness::State;
 use fos_shell::{Shell, Status};
 use fos_ui::{Canvas, Fonts};
@@ -9,14 +8,17 @@ pub struct Photo {
     pub pixels: Vec<u32>,
 }
 
-/// The view that is open, on a screen of this width that is high enough to show all of it.
-pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, String> {
+// WHY: the first round opens the page and says how high it is, and in the others it comes in.
+const ROUNDS_UNTIL_ALL_IS_THERE: usize = 6;
+// WHY: the ring around the pill never stops while the agent works.
+const MOST_STEPS_UNTIL_IT_IS_STILL: usize = 40;
+
+pub fn photo_of_the_whole_page(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, String> {
     state.open_on(0).ok_or("no view is open")?;
     let mut shell = Shell::new(state);
     let mut height = if width < 600 { 800 } else { 720 };
     let mut pixels = vec![];
-    // The first pass opens the page and says how high it is, and then it comes in.
-    for _ in 0..6 {
+    for _ in 0..ROUNDS_UNTIL_ALL_IS_THERE {
         pixels = vec![0; (width * height) as usize];
         let mut c = Canvas::new(&mut pixels, width, height, width as usize);
         shell.forget();
@@ -27,23 +29,19 @@ pub fn photo(state: &State, width: i32, fonts: &mut Fonts) -> Result<Photo, Stri
     Ok(Photo { width, height, pixels })
 }
 
-/// This screen as it is, at a fixed size and with `scale` pixels to a unit, once everything on it
-/// has stopped moving.
-pub fn snap(shell: &mut Shell, state: &State, (width, height, scale): (i32, i32, i32), saying: Option<&str>, fonts: &mut Fonts) -> Photo {
+pub fn photo_when_still(shell: &mut Shell, state: &State, (width, height, scale): (i32, i32, i32), saying: Option<&str>, fonts: &mut Fonts) -> Photo {
     let (wide, high) = (width * scale, height * scale);
     let mut pixels = vec![0; (wide * high) as usize];
-    for _ in 0..6 {
+    for _ in 0..ROUNDS_UNTIL_ALL_IS_THERE {
         let mut c = Canvas::sharp(&mut pixels, width, height, wide as usize, scale);
         shell.forget();
         shell.draw(state, state.now, Status { saying, asks: false }, &mut c, fonts);
-        // The ring never stops while the agent works.
-        (0..40).take_while(|_| shell.glide(40)).count();
+        (0..MOST_STEPS_UNTIL_IT_IS_STILL).take_while(|_| shell.glide(40)).count();
     }
     Photo { width: wide, height: high, pixels }
 }
 
 impl Photo {
-    /// As a PNG file.
     pub fn png(&self) -> Vec<u8> {
         let mut raw = vec![];
         for row in self.pixels.chunks(self.width as usize) {
@@ -54,8 +52,7 @@ impl Photo {
     }
 }
 
-/// Very many zeros in very few bytes, as a PNG has them: each 13 bits repeat the byte before 258 times.
-pub fn zeros(many: usize) -> Vec<u8> {
+pub fn many_zeros_in_few_bytes(many: usize) -> Vec<u8> {
     let (mut out, mut n) = (vec![0x78, 1], 0);
     let mut bit = |b: bool| {
         if n % 8 == 0 {
@@ -64,14 +61,14 @@ pub fn zeros(many: usize) -> Vec<u8> {
         *out.last_mut().unwrap() |= (b as u8) << (n % 8);
         n += 1;
     };
-    "110".chars().chain("00110000".chars()).for_each(|c| bit(c == '1'));
-    (0..many / 258).for_each(|_| "1100010100000".chars().for_each(|c| bit(c == '1')));
+    const ZEROS_IN_A_REPEAT: usize = 258;
+    let (last_block_with_usual_codes, one_zero, repeat_it) = ("110", "00110000", "1100010100000");
+    last_block_with_usual_codes.chars().chain(one_zero.chars()).for_each(|c| bit(c == '1'));
+    (0..many / ZEROS_IN_A_REPEAT).for_each(|_| repeat_it.chars().for_each(|c| bit(c == '1')));
     out
 }
 
-/// A PNG file with these rows, which aren't made smaller: how many bits for each colour, which sort of
-/// colour, and whether it comes in seven passes.
-pub fn png(width: i32, height: i32, (bits, color, woven): (u8, u8, bool), raw: &[u8]) -> Vec<u8> {
+pub fn png(width: i32, height: i32, (bits, color, in_seven_passes): (u8, u8, bool), raw: &[u8]) -> Vec<u8> {
     let mut data = vec![0x78, 1];
     let mut parts = raw.chunks(65535).peekable();
     while let Some(p) = parts.next() {
@@ -82,11 +79,10 @@ pub fn png(width: i32, height: i32, (bits, color, woven): (u8, u8, bool), raw: &
     }
     let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), v| ((a + *v as u32) % 65521, (b + a + *v as u32) % 65521));
     data.extend((b << 16 | a).to_be_bytes());
-    packed(width, height, (bits, color, woven), &data)
+    png_of_compressed(width, height, (bits, color, in_seven_passes), &data)
 }
 
-/// The same with rows that were made smaller already.
-pub fn packed(width: i32, height: i32, (bits, color, woven): (u8, u8, bool), data: &[u8]) -> Vec<u8> {
+pub fn png_of_compressed(width: i32, height: i32, (bits, color, in_seven_passes): (u8, u8, bool), data: &[u8]) -> Vec<u8> {
     let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
     let mut part = |kind: &[u8], body: &[u8]| {
         let all: Vec<u8> = [kind, body].concat();
@@ -96,7 +92,7 @@ pub fn packed(width: i32, height: i32, (bits, color, woven): (u8, u8, bool), dat
         out.extend((!crc).to_be_bytes());
     };
     let size = [width.to_be_bytes(), height.to_be_bytes()].concat();
-    part(b"IHDR", &[&size[..], &[bits, color, 0, 0, woven as u8]].concat());
+    part(b"IHDR", &[&size[..], &[bits, color, 0, 0, in_seven_passes as u8]].concat());
     part(b"IDAT", data);
     part(b"IEND", &[]);
     out

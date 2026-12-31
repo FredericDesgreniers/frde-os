@@ -1,5 +1,3 @@
-//! Runs code while compiling, to know what constants are. It works on real memory of its own,
-//! and refuses to touch any other. What comes out is written down as bytes and links.
 use crate::{globals::*, infer::closure, ir::*, layout::*, lower, mono::*, said, ty::*, util::*};
 use std::sync::Arc;
 use std::{
@@ -11,16 +9,15 @@ use std::{
     },
 };
 
-// Always at the same place, so that every build does the same.
+// WHY: always at the same place, so that every build does the same.
 const HEAP: usize = 0x1e3a_0000_0000;
 const HEAP_SIZE: usize = 1 << 35;
-/// Where functions seem to be. Nothing is there.
-const FNS: usize = 0x1d3a_0000_0000;
-/// Where statics seem to be, which can change later, so nobody may look now.
-/// It's further than any address can be, so there is room for all numbers.
-const STATICS: usize = 1 << 60;
-const STATIC_ROOM: usize = 1 << 32;
-const STATICS_AT: std::ops::Range<usize> = STATICS..STATICS << 1;
+const FNS_SEEM_TO_BE_AT: usize = 0x1d3a_0000_0000;
+// WHY: statics can change later, so nobody may look at them now. This is further than any address can be, so there is room for all
+// numbers.
+const STATICS_SEEM_TO_BE_AT: usize = 1 << 60;
+const ROOM_FOR_ONE_STATIC: usize = 1 << 32;
+const ADDRESSES_OF_STATICS: std::ops::Range<usize> = STATICS_SEEM_TO_BE_AT..STATICS_SEEM_TO_BE_AT << 1;
 const STACK: usize = 64 << 20;
 const MOST_STEPS: u64 = 1 << 30;
 
@@ -46,12 +43,11 @@ fn ours(at: usize, n: usize) -> bool {
 }
 
 static HOSTED: Memo<Gid, usize> = Memo::new();
-/// Data that has a number, by where it is here.
-static NAMED: RwLock<BTreeMap<usize, (usize, Gid)>> = RwLock::new(BTreeMap::new());
+static DATA_BY_ADDRESS: RwLock<BTreeMap<usize, (usize, Gid)>> = RwLock::new(BTreeMap::new());
 fn address(g: Gid) -> usize {
     match get(g) {
-        Global::Code(_) | Global::Foreign(_) => FNS + g as usize * 16,
-        Global::Static(_) => STATICS + g as usize * STATIC_ROOM,
+        Global::Code(_) | Global::Foreign(_) => FNS_SEEM_TO_BE_AT + g as usize * 16,
+        Global::Static(_) => STATICS_SEEM_TO_BE_AT + g as usize * ROOM_FOR_ONE_STATIC,
         Global::Data(b) => HOSTED.get(&g).unwrap_or_else(|| {
             let at = take(b.bytes.len(), b.align.max(16) as usize);
             // SAFETY: it was just taken, and is large enough.
@@ -61,23 +57,22 @@ fn address(g: Gid) -> usize {
                     ((at + *o as usize) as *mut usize).write_unaligned((address(*g) as i64 + add) as usize);
                 }
             }
-            NAMED.write().unwrap().insert(at, (b.bytes.len(), g));
+            DATA_BY_ADDRESS.write().unwrap().insert(at, (b.bytes.len(), g));
             HOSTED.put(g, at)
         }),
     }
 }
-/// What has a number at this address, and how far into it that is.
-fn named(at: usize) -> Option<(Gid, i64)> {
-    if (FNS..HEAP).contains(&at) {
-        return Some((((at - FNS) / 16) as Gid, 0));
+fn global_at(at: usize) -> Option<(Gid, i64)> {
+    if (FNS_SEEM_TO_BE_AT..HEAP).contains(&at) {
+        return Some((((at - FNS_SEEM_TO_BE_AT) / 16) as Gid, 0));
     }
-    if STATICS_AT.contains(&at) {
-        return Some((((at - STATICS) / STATIC_ROOM) as Gid, ((at - STATICS) % STATIC_ROOM) as i64));
+    if ADDRESSES_OF_STATICS.contains(&at) {
+        return Some((((at - STATICS_SEEM_TO_BE_AT) / ROOM_FOR_ONE_STATIC) as Gid, ((at - STATICS_SEEM_TO_BE_AT) % ROOM_FOR_ONE_STATIC) as i64));
     }
     if !ours(at, 0) {
         return None;
     }
-    let all = NAMED.read().unwrap();
+    let all = DATA_BY_ADDRESS.read().unwrap();
     let (start, (n, g)) = all.range(..=at).next_back()?;
     (at <= start + n).then(|| (*g, (at - start) as i64))
 }
@@ -86,13 +81,11 @@ thread_local! {
     static BUSY: RefCell<Vec<Inst>> = const { RefCell::new(vec![]) };
     static STACK_AT: Cell<usize> = const { Cell::new(0) };
 }
-/// What a constant is, and what others have to know of what ran for it.
 pub struct Value {
     pub blob: Blob,
     pub heard: said::Heard,
 }
 static VALUES: Memo<Inst, Option<&'static Value>> = Memo::new();
-/// What a constant is.
 pub fn value(i: Inst, at: Span) -> Option<&'static Value> {
     if let Some(v) = VALUES.get(&i) {
         return v;
@@ -157,8 +150,7 @@ unsafe fn read(at: usize, t: T) -> i64 {
 }
 struct Machine {
     steps: u64,
-    /// What was made while running: its size and alignment, by where it is.
-    objects: BTreeMap<usize, (usize, u32)>,
+    objects: BTreeMap<usize, SizeAndAlign>,
     at: Span,
     stack: usize,
     second: i64,
@@ -173,7 +165,7 @@ impl Machine {
         if ours(p, n) || n == 0 {
             return Ok(p);
         }
-        Err(if STATICS_AT.contains(&p) { "a constant can't look at a static, because that can change".into() } else { "this looks at memory that isn't there".into() })
+        Err(if ADDRESSES_OF_STATICS.contains(&p) { "a constant can't look at a static, because that can change".into() } else { "this looks at memory that isn't there".into() })
     }
     fn call(&mut self, f: &Func, args: &[i64], keep: bool) -> Out<[i64; 2]> {
         if self.stack == 0 {
@@ -186,7 +178,8 @@ impl Machine {
             self.end = self.stack + STACK;
         }
         let before = self.stack;
-        // What the outermost has on its stack can be part of the result.
+        // WHY: what is made can point to something on the stack of the outermost function, so that isn't taken from ours, which is used
+        // again.
         let slots: Vec<usize> = f.slots.iter().map(|Slot { size: n, align: a, .. }| {
             if keep {
                 let p = take(*n as usize, *a as usize);
@@ -195,7 +188,7 @@ impl Machine {
             }
             let p = self.stack.next_multiple_of((*a).max(16) as usize);
             self.stack = p + *n as usize + 16;
-            // What was here before isn't part of anything.
+            // WHY: what an earlier call left here mustn't get into what is made.
             if self.stack < self.end {
                 // SAFETY: it's inside of the stack.
                 unsafe { std::ptr::write_bytes(p as *mut u8, 0, *n as usize) };
@@ -257,7 +250,7 @@ impl Machine {
                 Op::Int(n) => n,
                 Op::Undef | Op::Global(..) | Op::Slot(..) | Op::Param(_) | Op::Gone | Op::SlotDone(_) | Op::Fence => 0,
                 Op::Note(o, v) => {
-                    self.heard.ran(o, r(v), f.t(v));
+                    self.heard.put_while_compiling(o, r(v), f.t(v));
                     0
                 }
                 Op::Bin(b, x, y) => crate::ir::bin(b, r(x), r(y), t).ok_or("this divides by zero")?,
@@ -340,12 +333,15 @@ impl Machine {
                     let args: Vec<i64> = c.args.iter().map(|v| r(*v)).collect();
                     let g = match c.to {
                         Callee::Global(g) => g,
-                        Callee::Ptr(p) => named(r(p) as usize).ok_or("this calls something that isn't there")?.0,
+                        Callee::Ptr(p) => global_at(r(p) as usize).ok_or("this calls something that isn't there")?.0,
                     };
                     let Global::Code(i) = get(g) else { return Err("a constant can't use what is written elsewhere".into()) };
+                    if i == Inst::Fn(panic_fn(), &[]) {
+                        return Err("this constant panics".into());
+                    }
                     let to = self.called.get(&i).cloned().unwrap_or_else(|| {
                         let to = lower::lowered(i);
-                        crate::noted::ran(i);
+                        crate::noted::ran_while_compiling(i);
                         self.heard.with(&to.heard);
                         let f = Arc::new(to.f());
                         self.called.insert(i, f.clone());
@@ -365,9 +361,9 @@ impl Machine {
     }
 }
 
-/// Writes down what is in memory, with everything it leads to.
+type SizeAndAlign = (usize, u32);
 struct Writer<'a> {
-    objects: &'a BTreeMap<usize, (usize, u32)>,
+    objects: &'a BTreeMap<usize, SizeAndAlign>,
     done: Map<usize, Gid>,
     bad: Option<String>,
 }
@@ -381,7 +377,7 @@ fn has_links(t: Ty) -> bool {
         Kind::Closure(c, _) if closure(c).holds.get().is_some_and(|h| h.is_empty()) => false,
         Kind::Adt(a, _) => ALL.get(&t).unwrap_or_else(|| {
             let n = crate::defs::adt(a).variants.len() as u32;
-            let b = (0..n).any(|v| fields_of(t, v).iter().any(|f| has_links(*f)));
+            let b = (0..n).any(|v| field_types_of(t, v).iter().any(|f| has_links(*f)));
             ALL.put(t, b)
         }),
         _ => true,
@@ -391,13 +387,11 @@ fn is_zero(at: usize, n: usize) -> bool {
     // SAFETY: it is one of the objects.
     unsafe { std::slice::from_raw_parts(at as *const u8, n) }.chunks(4096).all(|c| c.iter().fold(0, |a, b| a | b) == 0)
 }
-/// These bytes of an object as they are.
 fn copy(at: usize, from: usize, n: usize, b: &mut Blob) {
     // SAFETY: it is one of the objects.
     b.bytes[from..from + n].copy_from_slice(unsafe { std::slice::from_raw_parts((at + from) as *const u8, n) });
 }
 impl Writer<'_> {
-    /// All of something, of so many of a type, or of bytes that nobody knows the type of.
     fn object(&mut self, at: usize, n: usize, align: u32, of: Option<(Ty, usize)>) -> Blob {
         let mut b = Blob { bytes: vec![0; n], links: vec![], align };
         match of {
@@ -411,7 +405,7 @@ impl Writer<'_> {
         }
         b
     }
-    /// Any word that is an address here must be one that was made here.
+    // WHY: without a type, every word that looks like one of our addresses is taken for one.
     fn scan(&mut self, at: usize, from: usize, n: usize, b: &mut Blob) {
         copy(at, from, n, b);
         let mut o = (at + from).next_multiple_of(8) - at;
@@ -420,18 +414,18 @@ impl Writer<'_> {
             o += 8;
         }
     }
-    /// Only what is part of the value is written down. What is left of others in between is an address of this time.
+    // WHY: between the parts of a value can be old addresses, which are other ones each time, so only the parts are written down.
     fn walk(&mut self, t: Ty, at: usize, off: usize, b: &mut Blob) {
         if !has_links(t) {
             return copy(at, off, layout(t).size as usize, b);
         }
         match *t {
             Kind::Ref(m, u) | Kind::Ptr(m, u) => {
-                let how = tail(u);
+                let how = pointer_carries(u);
                 // SAFETY: a value of this type is here.
-                let meta = if how != Tail::None { unsafe { read(at + off + 8, T::I64) as usize } } else { 1 };
+                let meta = if how != PointerCarries::Nothing { unsafe { read(at + off + 8, T::I64) as usize } } else { 1 };
                 let of = match (how, *u) {
-                    (Tail::None, _) => Some((u, 1)),
+                    (PointerCarries::Nothing, _) => Some((u, 1)),
                     (_, Kind::Str) => Some((Ty::int(Int::U8), meta)),
                     (_, Kind::Slice(e)) => Some((e, meta)),
                     _ => None,
@@ -442,7 +436,7 @@ impl Writer<'_> {
                 }
                 copy(at, off, layout(t).size as usize, b);
                 self.pointer(at, off, of, b);
-                if how == Tail::Table {
+                if how == PointerCarries::Table {
                     self.pointer(at, off + 8, None, b);
                 }
             }
@@ -453,7 +447,7 @@ impl Writer<'_> {
             Kind::Array(e, n) => {
                 let Kind::Const(n) = *n else { return };
                 let size = layout(e).size as usize;
-                // A large table that is still empty leads nowhere.
+                // WHY: to go through a large table one by one takes long, and one that is all zero has no addresses in it.
                 if is_zero(at + off, size * n as usize) {
                     return;
                 }
@@ -464,29 +458,29 @@ impl Writer<'_> {
             Kind::Adt(a, _) if crate::defs::adt(a).shape == crate::defs::Shape::Union => self.scan(at, off, layout(t).size as usize, b),
             _ => {
                 let l = layout(t);
-                if l.at.is_empty() {
+                if l.fields_at.is_empty() {
                     return copy(at, off, l.size as usize, b);
                 }
                 if let Tag::Number { at: o, t } | Tag::Gap { at: o, t, .. } = l.tag {
                     copy(at, off + o as usize, t.size() as usize, b);
                 }
-                // SAFETY: as above.
+                // SAFETY: a value of this type is here.
                 let v = unsafe {
                     match l.tag {
-                        Tag::Only(v) => v,
+                        Tag::OnlyVariant(v) => v,
                         Tag::Number { at: o, t: tt } => {
                             let Kind::Adt(a, _) = *t else { unreachable!() };
                             let n = read(at + off + o as usize, tt);
-                            crate::defs::numbers(a).iter().position(|x| sign(*x as i64, tt) == n).unwrap_or(0) as u32
+                            crate::defs::number_of_each_variant(a).iter().position(|x| sign(*x as i64, tt) == n).unwrap_or(0) as u32
                         }
-                        Tag::Gap { at: o, t: tt, main, from, to, first } => {
+                        Tag::Gap { at: o, t: tt, any_other: main, first_variant: from, last_variant: to, number_of_first: first } => {
                             let rel = cut((read(at + off + o as usize, tt)).wrapping_sub(first as i64), tt);
                             if rel <= (to - from) as u64 { from + rel as u32 } else { main }
                         }
                     }
                 };
-                for (i, f) in fields_of(t, v).into_iter().enumerate() {
-                    self.walk(f, at, off + l.at[v as usize][i] as usize, b);
+                for (i, f) in field_types_of(t, v).into_iter().enumerate() {
+                    self.walk(f, at, off + l.fields_at[v as usize][i] as usize, b);
                 }
             }
         }
@@ -494,7 +488,7 @@ impl Writer<'_> {
     fn pointer(&mut self, at: usize, off: usize, of: Option<(Ty, usize)>, b: &mut Blob) {
         // SAFETY: it's inside of an object.
         let p = unsafe { read(at + off, T::I64) } as usize;
-        let link = if let Some(n) = named(p) {
+        let link = if let Some(n) = global_at(p) {
             Some(n)
         } else if ours(p, 0) {
             match self.objects.range(..=p).next_back() {
@@ -521,14 +515,13 @@ impl Writer<'_> {
                 b.links.push((off as u32, g, add));
                 0u64
             }
-            // Nothing is there, but it's not null.
+            // WHY: nobody may look there, but a reference is never null.
             None => 16,
         };
         b.bytes[off..off + 8].copy_from_slice(&zero.to_le_bytes());
     }
 }
 
-/// It never changes, not even behind a shared reference.
-pub fn frozen(t: Ty) -> bool {
+pub fn never_changes_even_behind_a_ref(t: Ty) -> bool {
     crate::build::is_frozen(&mut knowing(), t, 0)
 }

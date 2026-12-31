@@ -1,5 +1,3 @@
-//! From a command to a server and back, over a network that misbehaves: the
-//! real harness, the code that carries out its effects, and our network stack.
 use fos_effects::{Carrier, Part, To, Wire, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::*;
 use fos_net::{Failure, Request, Response};
@@ -46,11 +44,11 @@ fn a_name_to_sign_in_with_is_not_taken_for_the_site() {
 
 #[test]
 fn every_effect_becomes_a_request() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     assert_eq!(carry(&mut i, EffectKind::Model { turn: 1 }), EffectResult::Ok("posted".into()));
     assert_eq!(carry(&mut i, EffectKind::Send { to: "sam".into(), body: "hi".into() }), EffectResult::Ok("posted".into()));
-    let posted: Vec<_> = i.posted.keys().map(String::as_str).collect();
+    let posted: Vec<_> = i.how_often_each_was_posted.keys().map(String::as_str).collect();
     assert_eq!(posted, [r#"{"ask":1}"#, r#"{"id":1,"to":"sam","body":"hi"}"#]);
     let page = EffectResult::Answer { status: 200, body: "A page\n\nHello & welcome".into(), truncated: false };
     assert_eq!(carry(&mut i, web("GET", "http://a.test/page")), page);
@@ -60,19 +58,18 @@ fn every_effect_becomes_a_request() {
     assert!(!Carrier::new(SERVICES).start(&mut i.net, now, &start(1, EffectKind::Power { reboot: true })));
 }
 
-/// Threads are asked about at our services, and whoever watches hears only what is new.
 #[test]
-fn asking_about_threads() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+fn our_services_are_asked_about_threads() {
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     let said = EffectResult::Answer { status: 409, body: "open that thread first".into(), truncated: false };
     let send = Web { method: "PUT".into(), url: "t3://threads/a/send".into(), body: "{}".into(), ..Default::default() };
     assert_eq!(carry(&mut i, EffectKind::Web(send)), said);
-    assert_eq!(core::mem::take(&mut i.posted), [(r#"{"method":"PUT","url":"t3://threads/a/send","body":"{}","watch":false}"#.to_string(), 1)].into());
+    assert_eq!(core::mem::take(&mut i.how_often_each_was_posted), [(r#"{"method":"PUT","url":"t3://threads/a/send","body":"{}","watch":false}"#.to_string(), 1)].into());
     let watch = || EffectKind::Web(Web { method: "GET".into(), url: "t3://threads".into(), watch: true, tag: Some("list".into()), ..Default::default() });
     assert_eq!(carry(&mut i, watch()), said);
-    assert_eq!(i.posted.values().copied().collect::<Vec<_>>(), [3]);
-    // Nothing was changed by asking, so nobody has to wonder whether it arrived.
+    assert_eq!(i.how_often_each_was_posted.values().copied().collect::<Vec<_>>(), [3]);
+    // WHY: watching changes nothing, so nobody has to wonder whether it arrived.
     for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang"] {
         assert!(matches!(carry_with(&mut i, &mut Carrier::new(services), watch()), EffectResult::Failed(_)), "{services}");
     }
@@ -82,10 +79,9 @@ fn leaks(r: &EffectResult) -> bool {
     format!("{r:?}").to_lowercase().contains(&TOKEN.to_lowercase())
 }
 
-/// Signing in works, only where it should, and what proves it is never seen.
 #[test]
 fn signing_in() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     let mut get = |account: &str, url: &str| {
         let headers = [("authorization".to_string(), "Bearer mine".to_string())].into();
@@ -93,14 +89,14 @@ fn signing_in() {
         assert!(!leaks(&r), "{r:?}");
         r
     };
-    // This page shows what it was sent.
-    let EffectResult::Answer { status: 200, body, .. } = get("google", "https://good.test/headers") else { panic!() };
+    let shows_what_it_was_sent = "https://good.test/headers";
+    let EffectResult::Answer { status: 200, body, .. } = get("google", shows_what_it_was_sent) else { panic!() };
     assert!(body.contains("Authorization: Bearer (secret)") && !body.contains("mine"), "{body}");
-    // The page this leads to does too, but is on another site.
-    let EffectResult::Answer { status: 200, body, .. } = get("google", "https://good.test/away") else { panic!() };
+    let leads_to_another_site_that_shows_it = "https://good.test/away";
+    let EffectResult::Answer { status: 200, body, .. } = get("google", leads_to_another_site_that_shows_it) else { panic!() };
     assert!(!body.contains("uthorization"), "{body}");
-    // This one leads to an address made of what it was sent, which is then in the reason.
-    let EffectResult::Failed(why) = get("google", "https://good.test/leak") else { panic!() };
+    let leads_to_an_address_made_of_what_it_was_sent = "https://good.test/leak";
+    let EffectResult::Failed(why) = get("google", leads_to_an_address_made_of_what_it_was_sent) else { panic!() };
     assert!(why.contains("(secret)"), "{why}");
     for url in ["https://second.test/headers", "http://good.test/headers", "https://good.test:444/headers", "https://good.test@second.test/", "https://good.test.second.test/"] {
         let EffectResult::Failed(why) = get("google", url) else { panic!("{url}") };
@@ -109,25 +105,22 @@ fn signing_in() {
     assert_eq!(get("bank", "https://good.test/headers"), EffectResult::Failed("nobody signed in to that".into()));
 }
 
-/// Whatever happens while signing in, the request itself was never sent.
 #[test]
-fn cut_off_while_signing_in() {
-    // The last ones are asked. One never answers, and the other answers with far too much.
-    for services in ["http://missing.test", "http://10.0.0.200", "http://a.test/hang", "http://a.test/large"] {
-        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+fn what_fails_while_signing_in_was_never_sent() {
+    let (never_answers, answers_with_far_too_much) = ("http://a.test/hang", "http://a.test/large");
+    for services in ["http://missing.test", "http://10.0.0.200", never_answers, answers_with_far_too_much] {
+        let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
         i.online();
         let mut c = Carrier::new(services);
         let post = Web { method: "POST".into(), url: "https://good.test/".into(), body: "x".into(), sign_in: Some("google".into()), ..Default::default() };
         let result = carry_with(&mut i, &mut c, EffectKind::Web(post));
-        assert!(matches!(result, EffectResult::Failed(_)) && i.posted.is_empty(), "{services}: {result:?}");
+        assert!(matches!(result, EffectResult::Failed(_)) && i.how_often_each_was_posted.is_empty(), "{services}: {result:?}");
     }
 }
 
-/// Messages and posts go out at most once, and what we say about them is true,
-/// also when packets get lost and the power fails.
-fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
+fn each_goes_out_at_most_once_and_what_we_say_is_true(seed: u64, count: &mut BTreeMap<&str, u32>) {
     let mut rng = Rng::new(seed);
-    let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), delay: rng.below(120) };
+    let trouble = Trouble { lost: rng.below(30), repeated: rng.below(15), damaged: rng.below(10), most_ms_late: rng.below(120) };
     let mut i = Internet::new(seed, trouble);
     let disk = Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap();
     let mut rt = fos_sim::open(disk, WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -143,26 +136,26 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
         };
         assert!(matches!(rt.submit(WALL, Actor::User, command), Ok(Outcome::Done(_))), "seed {seed}");
     }
-    // In some runs the machine loses power, and in some the cable falls out.
     let mut power_cut = (rng.below(3) == 0).then(|| 500 + rng.below(4000));
-    let pulled = if rng.below(3) == 0 { 500 + rng.below(4000) } else { u64::MAX - 100 };
+    const NEVER: u64 = u64::MAX - 100;
+    let cable_falls_out = if rng.below(3) == 0 { 500 + rng.below(4000) } else { NEVER };
     let mut results = BTreeMap::new();
     let mut started = BTreeMap::new();
-    let mut signed = BTreeSet::new();
+    let mut take_two_requests = BTreeSet::new();
     for _ in 0..100_000 {
         let now = i.now();
         rt.network(WALL + now, i.net.address().map(|a| format!("{a:?}"))).unwrap();
         for s in rt.pump(WALL + now).unwrap() {
             let (EffectKind::Send { body, .. } | EffectKind::Web(Web { body, .. })) = &s.kind else { unreachable!() };
             if matches!(&s.kind, EffectKind::Web(Web { sign_in: Some(_), .. })) {
-                signed.insert(s.id);
+                take_two_requests.insert(s.id);
             }
             let again = started.insert(s.id, body[..3].to_string());
             assert_eq!(again, None, "seed {seed}: effect {} started twice", s.id);
             c.start(&mut i.net, now, &s);
         }
         c.keep(&mut i.net, now, |id| rt.state().awaited(id));
-        i.plugged = !(pulled..pulled + 100).contains(&now);
+        i.plugged = !(cable_falls_out..cable_falls_out + 100).contains(&now);
         i.step(4);
         let now = i.now();
         for (id, r) in c.finished(&mut i.net, now) {
@@ -170,7 +163,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
             rt.effect_done(WALL + i.now(), id, r).unwrap();
         }
         if power_cut.is_some_and(|at| i.now() > at) {
-            // The machine loses its memory, but what was sent is on its way.
+            // WHY: the machine loses its memory, but what was sent is on its way. So the network goes on.
             power_cut = None;
             *count.entry("power cuts").or_default() += 1;
             let now = i.now();
@@ -186,7 +179,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
     }
     assert_eq!(started.len(), texts.len(), "seed {seed}: something never started");
     for (id, text) in started {
-        let sent: u32 = i.posted.iter().filter(|(k, _)| k.contains(&text)).map(|(_, n)| n).sum();
+        let sent: u32 = i.how_often_each_was_posted.iter().filter(|(k, _)| k.contains(&text)).map(|(_, n)| n).sum();
         assert!(sent <= 1, "seed {seed}: effect {id} arrived {sent} times");
         let kind = match results.get(&id) {
             Some(EffectResult::Failed(why)) => {
@@ -203,8 +196,7 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
         let unsure = rt.state().effects.get(&id).is_some_and(|e| e.state == EffectState::Unknown);
         assert_eq!(unsure, matches!(kind, "unknown" | "interrupted"), "seed {seed}: effect {id} is {kind}");
         *count.entry(kind).or_default() += 1;
-        // These take two requests, and what a failure means depends on which one it hit.
-        match results.get(&id).filter(|_| signed.contains(&id)) {
+        match results.get(&id).filter(|_| take_two_requests.contains(&id)) {
             Some(EffectResult::Failed(why)) if why.contains("a.test") => *count.entry("not signed in").or_default() += 1,
             Some(EffectResult::Unknown) => *count.entry("signed in, then unknown").or_default() += 1,
             Some(EffectResult::Answer { .. }) => *count.entry("signed in, then good").or_default() += 1,
@@ -215,23 +207,19 @@ fn chaos(seed: u64, count: &mut BTreeMap<&str, u32>) {
 fn runs(first: u64) {
     let n = std::env::var("CHAOS_RUNS").ok().and_then(|n| n.parse().ok()).unwrap_or(200);
     let mut count = BTreeMap::new();
-    rounds(first..first + n).for_each(|seed| chaos(seed, &mut count));
+    rounds(first..first + n).for_each(|seed| each_goes_out_at_most_once_and_what_we_say_is_true(seed, &mut count));
     println!("{count:?}");
-    // If any of these is missing, the run proved nothing about it.
     for kind in ["good", "failed", "unknown", "interrupted", "power cuts", "not signed in", "signed in, then unknown", "signed in, then good"] {
-        assert!(!all_rounds() || count.contains_key(kind), "no {kind}: {count:?}");
+        assert!(!all_rounds() || count.contains_key(kind), "nothing was proved about {kind}: {count:?}");
     }
 }
 #[test] fn chaos_a() { runs(0) }
 #[test] fn chaos_b() { runs(1_000_000) }
 
-/// Servers that answer with nonsense, bombs and orders. Whatever they say is
-/// only a result: nothing breaks, nothing is obeyed, and a request that arrived
-/// is never reported as one that didn't.
-fn hostile(seeds: std::ops::Range<u64>) {
+fn servers_that_answer_with_nonsense_bombs_and_orders(seeds: std::ops::Range<u64>) {
     let mut count = BTreeMap::<&str, u32>::new();
     for seed in seeds {
-        let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+        let mut i = Internet::new(seed, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
         i.online();
         let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, seed), seed | 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
         let mut c = Carrier::new("http://evil.test");
@@ -263,13 +251,12 @@ fn hostile(seeds: std::ops::Range<u64>) {
                     EffectResult::Unknown => "unknown",
                 }).or_default() += 1;
                 assert!(!leaks(&r), "seed {seed}: {r:?}");
-                // Signing in is only as good as what our services say, but it never leaks or adds anything.
                 if let (EffectKind::Web(Web { sign_in: Some(_), .. }), EffectResult::Answer { body, .. }) = (&kinds[&id], &r) {
-                    assert!(!body.contains("X: added"), "seed {seed}: {body}");
+                    assert!(!body.contains("X: added"), "seed {seed}: what our services said added a header: {body}");
                     *count.entry("signed in").or_default() += 1;
                 }
                 if let (EffectKind::Web(w), EffectResult::Failed(why)) = (&kinds[&id], &r) {
-                    let sent = i.posted.get(&w.body).copied().unwrap_or(0);
+                    let sent = i.how_often_each_was_posted.get(&w.body).copied().unwrap_or(0);
                     assert!(w.repeatable() || sent == 0, "seed {seed}: \"{}\" arrived, but we said it didn't: {why}", w.body);
                 }
                 rt.effect_done(WALL + i.now(), id, r).unwrap();
@@ -280,23 +267,22 @@ fn hostile(seeds: std::ops::Range<u64>) {
         }
         let s = rt.state();
         assert!(s.effects.values().all(|e| e.state == EffectState::Unknown), "seed {seed}: something never ended");
-        assert!(i.posted.values().all(|n| *n == 1), "seed {seed}: sent twice: {:?}", i.posted);
+        assert!(i.how_often_each_was_posted.values().all(|n| *n == 1), "seed {seed}: sent twice: {:?}", i.how_often_each_was_posted);
         assert!(s.files.is_empty() && s.views.is_empty() && s.turns.is_empty(), "seed {seed}: it obeyed a server");
     }
     for kind in ["ok", "answer", "failed", "unknown", "signed in"] {
         assert!(count.contains_key(kind), "no {kind}: {count:?}");
     }
 }
-#[test] fn hostile_a() { hostile(0..150) }
-#[test] fn hostile_b() { hostile(1000..1150) }
+#[test] fn hostile_a() { servers_that_answer_with_nonsense_bombs_and_orders(0..150) }
+#[test] fn hostile_b() { servers_that_answer_with_nonsense_bombs_and_orders(1000..1150) }
 
-/// A way out where the test is the server.
 #[derive(Default)]
-struct Post {
+struct WireToTheTest {
     asked: Vec<(u64, To, Request)>,
     came: Vec<(u64, Result<Response, Failure>)>,
 }
-impl Wire for Post {
+impl Wire for WireToTheTest {
     fn start(&mut self, _: u64, id: u64, to: To, request: Request) {
         self.asked.push((id, to, request));
     }
@@ -307,9 +293,8 @@ impl Wire for Post {
         std::mem::take(&mut self.came)
     }
 }
-impl Post {
-    /// Answer all that was asked, and return the addresses.
-    fn serve(&mut self, answer: impl Fn(&str) -> (u16, Vec<u8>)) -> Vec<String> {
+impl WireToTheTest {
+    fn answer_all_and_say_what_was_asked(&mut self, answer: impl Fn(&str) -> (u16, Vec<u8>)) -> Vec<String> {
         std::mem::take(&mut self.asked).into_iter().map(|(id, to, r)| {
             assert!((FIRST_THAT_IS_NO_EFFECT..1 << 53).contains(&id) && to == To::Streets && r.method == "GET" && r.headers.is_empty() && r.body.is_empty());
             let (status, body) = answer(&r.url);
@@ -324,13 +309,13 @@ fn about(tiles: &str) -> Vec<u8> {
     fos_json::json!({"tiles": [tiles]}).to_string().into_bytes()
 }
 
-/// Our own services get pictures. Nothing waits for them, and what isn't a whole file is none.
 #[test]
 fn pictures_come_from_the_services() {
-    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
     let from = ["https://a.test/x.png", "t3://threads/a/pictures/b", "https://b.test/cut", "https://b.test/gone", "https://b.test/down"];
     from.iter().for_each(|f| c.picture(&mut net, 0, f));
-    c.keep(&mut net, 0, |_| false);
+    let no_effect_waits = |_| false;
+    c.keep(&mut net, 0, no_effect_waits);
     for (id, to, r) in std::mem::take(&mut net.asked) {
         assert!(to == To::Service && id >= FIRST_THAT_IS_NO_EFFECT && r.no_redirects && r.method == "POST" && r.url == format!("{SERVICES}/picture"), "{r:?}");
         let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
@@ -344,46 +329,44 @@ fn pictures_come_from_the_services() {
     assert_eq!(c.finished(&mut net, 0), []);
     let came = c.pictures();
     assert_eq!(came.iter().map(|(f, _)| &**f).collect::<Vec<_>>(), from);
-    assert_eq!(came.into_iter().map(|(_, file)| file).collect::<Vec<_>>(), [Some(from[0].into()), Some(from[1].into()), None, None, None]);
+    assert_eq!(came.into_iter().map(|(_, file)| file).collect::<Vec<_>>(), [Some(from[0].into()), Some(from[1].into()), None, None, None], "what isn't a whole file is none");
     assert_eq!(c.pictures(), []);
 }
 
-/// Parts of maps come from the newest edition, and no effect gets in their way.
+const DAY: u64 = 86_400_000;
+
 #[test]
 fn streets_come_from_the_newest_edition() {
-    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
     let newest = |url: &str| (200, if url == PLANET { about(&format!("{PLANET}/2026_a/{{z}}/{{x}}/{{y}}.pbf")) } else { url.into() });
     let parts: [Part; 2] = [(1, 0, 1), (14, 8000, 5000)];
     parts.iter().for_each(|p| c.part(&mut net, 0, *p));
-    assert_eq!(net.serve(newest), [PLANET], "it asks once");
-    // No effect waits for these, and they go on all the same.
+    assert_eq!(net.answer_all_and_say_what_was_asked(newest), [PLANET], "it asks once");
     assert_eq!(c.finished(&mut net, 0), []);
-    c.keep(&mut net, 0, |_| false);
-    assert_eq!(net.serve(newest), [format!("{PLANET}/2026_a/1/0/1.pbf"), format!("{PLANET}/2026_a/14/8000/5000.pbf")]);
+    let no_effect_waits = |_| false;
+    c.keep(&mut net, 0, no_effect_waits);
+    assert_eq!(net.answer_all_and_say_what_was_asked(newest), [format!("{PLANET}/2026_a/1/0/1.pbf"), format!("{PLANET}/2026_a/14/8000/5000.pbf")]);
     assert_eq!(c.finished(&mut net, 0), []);
     assert_eq!(c.parts(), parts.map(|(z, x, y)| ((z, x, y), Some(format!("{PLANET}/2026_a/{z}/{x}/{y}.pbf").into_bytes()))));
     assert_eq!(c.parts(), []);
-    // It knows the edition for a day.
-    c.part(&mut net, 86_000_000, (2, 1, 1));
-    assert_eq!(net.serve(newest).len(), 1);
-    c.finished(&mut net, 86_000_000);
+    c.part(&mut net, DAY - 400_000, (2, 1, 1));
+    assert_eq!(net.answer_all_and_say_what_was_asked(newest), [format!("{PLANET}/2026_a/2/1/1.pbf")], "it knows the edition for a day");
+    c.finished(&mut net, DAY - 400_000);
     c.parts();
-    c.part(&mut net, 86_400_000, (2, 1, 1));
-    assert_eq!(net.serve(|_| (500, vec![])), [PLANET]);
-    c.finished(&mut net, 86_400_000);
+    c.part(&mut net, DAY, (2, 1, 1));
+    assert_eq!(net.answer_all_and_say_what_was_asked(|_| (500, vec![])), [PLANET]);
+    c.finished(&mut net, DAY);
     assert_eq!(c.parts(), [((2, 1, 1), None)], "whoever waits hears that it went wrong");
-    // Or until that is gone.
-    c.part(&mut net, 86_400_000, (2, 1, 1));
-    net.serve(newest);
-    c.finished(&mut net, 86_400_000);
-    net.serve(|_| (404, b"no".to_vec()));
-    c.finished(&mut net, 86_400_000);
+    c.part(&mut net, DAY, (2, 1, 1));
+    net.answer_all_and_say_what_was_asked(newest);
+    c.finished(&mut net, DAY);
+    net.answer_all_and_say_what_was_asked(|_| (404, b"no".to_vec()));
+    c.finished(&mut net, DAY);
     assert_eq!(c.parts(), [((2, 1, 1), None)]);
-    c.part(&mut net, 86_400_000, (2, 1, 1));
-    assert_eq!(net.serve(newest), [PLANET]);
+    c.part(&mut net, DAY, (2, 1, 1));
+    assert_eq!(net.answer_all_and_say_what_was_asked(newest), [PLANET], "that edition is gone, so it asks again");
 }
 
-/// The server that says where the map is can't send us anywhere else.
 #[test]
 fn a_map_can_not_lead_elsewhere() {
     for tiles in [
@@ -392,35 +375,34 @@ fn a_map_can_not_lead_elsewhere() {
         "https://tiles.openfreemap.org/planet/a?x=/{z}/{x}/{y}.pbf", "https://tiles.openfreemap.org/planet//{z}/{x}/{y}.pbf",
         "https://tiles.openfreemap.org/planet/a", "", "{z}",
     ] {
-        let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+        let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
         c.part(&mut net, 0, (1, 0, 0));
-        net.serve(|_| (200, about(tiles)));
+        net.answer_all_and_say_what_was_asked(|_| (200, about(tiles)));
         c.finished(&mut net, 0);
         assert_eq!((net.asked.len(), c.parts()), (0, vec![((1, 0, 0), None)]), "{tiles}");
     }
     let long = format!("{PLANET}/{}/{{z}}/{{x}}/{{y}}.pbf", "a".repeat(41));
-    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
     c.part(&mut net, 0, (1, 0, 0));
-    net.serve(|_| (200, about(&long)));
+    net.answer_all_and_say_what_was_asked(|_| (200, about(&long)));
     c.finished(&mut net, 0);
     assert_eq!((net.asked.len(), c.parts()), (0, vec![((1, 0, 0), None)]));
     for junk in ["[]", "{\"tiles\": 7}", "{\"tiles\": []}", "\u{0}"] {
-        let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+        let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
         c.part(&mut net, 0, (1, 0, 0));
-        net.serve(|_| (200, junk.into()));
+        net.answer_all_and_say_what_was_asked(|_| (200, junk.into()));
         c.finished(&mut net, 0);
         assert_eq!(c.parts(), [((1, 0, 0), None)], "{junk}");
     }
 }
 
-/// Nor by saying that it has moved, on the real network.
 #[test]
 fn a_map_follows_nobody() {
-    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, delay: 0 });
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();
     let mut c = Carrier::new(SERVICES);
-    // The first is there, so all of the way to it works, and the second has moved.
-    for (part, comes) in [((2, 0, 0), Some(b"a tile".to_vec())), ((1, 0, 0), None)] {
+    let (is_there, has_moved) = ((2, 0, 0), (1, 0, 0));
+    for (part, comes) in [(is_there, Some(b"a tile".to_vec())), (has_moved, None)] {
         let now = i.now();
         c.part(&mut i.net, now, part);
         let came = (0..50_000).find_map(|_| {
@@ -436,12 +418,11 @@ fn a_map_follows_nobody() {
 #[test]
 fn replay() {
     if let Ok(seed) = std::env::var("SEED") {
-        chaos(seed.parse().unwrap(), &mut BTreeMap::new());
+        each_goes_out_at_most_once_and_what_we_say_is_true(seed.parse().unwrap(), &mut BTreeMap::new());
     }
 }
 
-/// Answer the one question about versions, and return what it says we have seen.
-fn say_versions(net: &mut Post, c: &mut Carrier, now: u64, status: u16, body: &[u8]) -> String {
+fn answer_about_versions_and_say_what_was_seen(net: &mut WireToTheTest, c: &mut Carrier, now: u64, status: u16, body: &[u8]) -> String {
     c.ask_versions(net, now);
     let [(id, to, r)] = &std::mem::take(&mut net.asked)[..] else { panic!("one question") };
     assert!(*to == To::Service && *id >= FIRST_THAT_IS_NO_EFFECT && r.no_redirects && r.url == format!("{SERVICES}/versions"), "{r:?}");
@@ -451,52 +432,46 @@ fn say_versions(net: &mut Post, c: &mut Carrier, now: u64, status: u16, body: &[
     asked["seen"].as_str().unwrap().into()
 }
 
-/// The computer that runs us tells which versions there are, once for each change.
 #[test]
-fn hearing_of_versions() {
-    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+fn it_hears_of_new_versions_once() {
+    let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
     let one = r#"{"now":{"name":"one"}}"#;
-    assert_eq!(say_versions(&mut net, &mut c, 0, 200, one.as_bytes()), "");
+    assert_eq!(answer_about_versions_and_say_what_was_seen(&mut net, &mut c, 0, 200, one.as_bytes()), "");
     assert_eq!(c.versions().flatten().unwrap().now.name, "one");
     assert!(c.versions().is_none());
-    // Not all the time, also if it always answers at once.
     c.ask_versions(&mut net, 500);
-    assert!(net.asked.is_empty());
-    assert_eq!(say_versions(&mut net, &mut c, 1000, 204, b""), one);
+    assert!(net.asked.is_empty(), "it asks all the time");
+    assert_eq!(answer_about_versions_and_say_what_was_seen(&mut net, &mut c, 1000, 204, b""), one);
     assert!(c.versions().is_none());
-    // All of it, as an updater writes it.
-    let one = r#"{"now": {"name": "one", "news": [], "more": 0}, "ready": {"name": "two", "news": ["Ferries"], "more": 3}, "last": {"at": 1798556400000, "failed": null}}"#;
-    say_versions(&mut net, &mut c, 50_000, 200, one.as_bytes());
+    let as_an_updater_writes_it = r#"{"now": {"name": "one", "news": [], "more": 0}, "ready": {"name": "two", "news": ["Ferries"], "more": 3}, "last": {"at": 1798556400000, "failed": null}}"#;
+    answer_about_versions_and_say_what_was_seen(&mut net, &mut c, 50_000, 200, as_an_updater_writes_it.as_bytes());
     let ready = Release { name: "two".into(), news_latest_first: vec!["Ferries".into()], more_news_than_these: 3 };
     let all = Versions { now: Release { name: "one".into(), ..Default::default() }, ready: Some(ready), last: Some(Attempt { differs_each_time: 1_798_556_400_000, failed: None }) };
     assert_eq!(c.versions(), Some(Some(all)));
-    say_versions(&mut net, &mut c, 900_000, 404, b"");
+    answer_about_versions_and_say_what_was_seen(&mut net, &mut c, 900_000, 404, b"");
     assert_eq!(c.versions(), Some(None));
     c.ask_versions(&mut net, 900_000_000);
     assert!(net.asked.is_empty(), "nobody there knows");
 }
 
-/// What makes no sense says nothing, and doesn't count as seen.
 #[test]
 fn hostile_answers_about_versions() {
-    let (mut net, mut c) = (Post::default(), Carrier::new(SERVICES));
+    let (mut net, mut c) = (WireToTheTest::default(), Carrier::new(SERVICES));
     let one = r#"{"now":{"name":"one"}}"#;
-    say_versions(&mut net, &mut c, 0, 200, one.as_bytes());
+    answer_about_versions_and_say_what_was_seen(&mut net, &mut c, 0, 200, one.as_bytes());
     c.versions();
     let long = format!(r#"{{"now":{{"name":"{}"}}}}"#, "x".repeat(70_000));
     for (n, (status, bad)) in [(200, "junk"), (200, "\u{0}"), (302, one), (200, "{}"), (200, r#"{"now":{"name":7}}"#), (200, &long), (500, "no")].into_iter().enumerate() {
-        assert_eq!(say_versions(&mut net, &mut c, 100_000 * (n as u64 + 1), status, bad.as_bytes()), one, "{status}");
+        assert_eq!(answer_about_versions_and_say_what_was_seen(&mut net, &mut c, 100_000 * (n as u64 + 1), status, bad.as_bytes()), one, "{status}");
         assert!(c.versions().is_none(), "{status}");
     }
-    // Nor does a part of an answer.
     c.ask_versions(&mut net, 5_000_000);
     let id = net.asked.pop().unwrap().0;
     net.came.push((id, Ok(Response { status: 200, headers: vec![], body: r#"{"now":{"name":"two"}}"#.into(), truncated: true })));
     c.finished(&mut net, 5_000_000);
-    assert!(c.versions().is_none());
+    assert!(c.versions().is_none(), "only a part of an answer came");
 }
 
-/// It can't fill the storage or the screen, nor ask for anything in our name.
 #[test]
 fn hostile_versions() {
     let mut rt = fos_sim::open(Runtime::format(SimDisk::new(1024, 1), 1).unwrap(), WALL, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -508,9 +483,8 @@ fn hostile_versions() {
     let releases = |rng: &mut Rng| Release { name: text(rng), news_latest_first: (0..rng.below(60)).map(|_| text(rng)).collect(), more_news_than_these: rng.next() };
     for n in 0..200 {
         let (mut now, ready) = (releases(&mut rng), (n % 3 > 0).then(|| releases(&mut rng)));
-        // A name that isn't fit to show is nobody's.
         rt.versions(WALL + n, Some(Versions { now: now.clone(), ..Default::default() })).unwrap();
-        assert!(rt.state().versions.is_none(), "{:?}", now.name);
+        assert!(rt.state().versions.is_none(), "that isn't fit to show: {:?}", now.name);
         now.name = format!("n {}", n % 7);
         let last = (n % 5 == 0).then(|| Attempt { differs_each_time: n, failed: Some("\n".repeat(5000) + &"x".repeat(5000)) });
         rt.versions(WALL + n, Some(Versions { now, ready, last })).unwrap();
@@ -518,6 +492,6 @@ fn hostile_versions() {
         assert!(fos_json::to_string(&s.versions).len() < 40_000);
         assert!(s.chat.len() <= 1, "it only has one line in the conversation");
         assert!(s.chat.iter().all(|c| c.text.len() < 3000 && !c.text.contains(['\n', '\0', '\u{1b}'])), "{:?}", s.chat);
-        assert!(s.effects.is_empty() && s.turns.is_empty() && !s.updating);
+        assert!(s.effects.is_empty() && s.turns.is_empty() && !s.updating, "it asked for something in our name");
     }
 }

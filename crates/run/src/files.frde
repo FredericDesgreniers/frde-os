@@ -1,50 +1,38 @@
-//! Code in more than one file. Before it runs, what a file imports is put in
-//! front of it, so an app stays one piece of code that needs no file later.
-use crate::{parse::{parse, Import, Names, Stmt, Unread, MEMORY_PER_TOKEN}, Host, MAX_WHY};
+use crate::{parse::{parse, Declared, Import, Names, Stmt, Unread, MEMORY_PER_TOKEN}, Host, MOST_BYTES_ABOUT_WHAT_WENT_WRONG};
 use fos_app::{start, Fault};
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};
 
-/// Comes before each file in the whole, so that errors can say where they are.
-const MARK: &str = "//# file ";
-/// What code that isn't from a file is called there, before its folder if it has one.
-const LOOSE_IN: &str = "the code in ";
-/// Imports inside imports. The machine's stack has to hold them.
-const MAX_DEPTH: usize = 64;
-/// Longer than any path and what comes before it.
-const MAX_NAME: usize = 200;
-/// What reading a byte of code costs, in steps.
-pub const PARSING: u64 = 4;
+const MARK_BEFORE_EACH_FILE: &str = "//# file ";
+const CODE_IN_NO_FILE_BUT_IN: &str = "the code in ";
+const MOST_NESTED_IMPORTS_THAT_THE_STACK_HOLDS: usize = 64;
+const LONGER_THAN_ANY_PATH_WITH_WHAT_IS_BEFORE_IT: usize = 200;
+pub const STEPS_TO_READ_A_BYTE: u64 = 4;
 
-/// The code with everything it imports. Without imports it's returned as it is.
-/// `path` is the file it's from, which decides what `./` means. For code that
-/// isn't in a file it's empty, or a folder with a `/` at the end.
-pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
-    // What is wrong may quote any name in it.
-    join(path, code, host).map_err(|e| e.say(|e| start(&e, MAX_WHY)))
+pub fn bundle(its_file_or_folder_with_a_slash_or_empty: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
+    join(its_file_or_folder_with_a_slash_or_empty, code, host).map_err(|e| e.say_more(|e| start(&e, MOST_BYTES_ABOUT_WHAT_WENT_WRONG)))
 }
 
 fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
-    fits(code.len(), 0, host)?;
-    // It has been put together before, and may have been changed since.
-    if code.starts_with(MARK) {
-        return again(code, host);
+    fits_in_memory_once_it_is_read(code.len(), 0, host)?;
+    if code.starts_with(MARK_BEFORE_EACH_FILE) {
+        return check_what_was_put_together_before(code, host);
     }
-    let mut b = Bundle { host, done: BTreeMap::new(), taken: BTreeMap::new(), size: (0, 0), out: String::new() };
+    let mut b = Bundle { host, files_so_far: BTreeMap::new(), file_that_has_the_name: BTreeMap::new(), bytes_of_the_whole: 0, words_of_the_whole: 0, out: String::new() };
     b.add(path, code, 0)?;
-    if b.done.len() < 2 {
+    if b.files_so_far.len() < 2 {
         return Ok(code.into());
     }
-    if marks(&b.out).len() != b.done.len() {
-        return Err(Fault::Broke(format!("a line starts with {MARK:?}, which is only for code that was put together from files")));
+    if lines_where_files_start(&b.out).len() != b.files_so_far.len() {
+        return Err(Fault::Broke(format!("a line starts with {MARK_BEFORE_EACH_FILE:?}, which is only for code that was put together from files")));
     }
     let mut names = Names::default();
-    host.spent(PARSING * b.out.len() as u64);
+    host.spent(STEPS_TO_READ_A_BYTE * b.out.len() as u64);
     let whole = tree(&b.out, &mut names, host, |line| format!("line {line} of all files together"));
     if let Err(Fault::Full(why)) = whole {
         return Err(Fault::Full(why));
     }
-    // Each file was fine by itself, so only this can go wrong between them.
-    if whole.is_err() || names.declares.len() != b.done.values().map(|(count, _)| count).sum::<usize>() {
+    let a_comment_goes_on_into_the_next_file = whole.is_err() || names.declares_at_its_top.len() != b.files_so_far.values().map(|f| f.names_at_its_top).sum::<usize>();
+    if a_comment_goes_on_into_the_next_file {
         return Err(Fault::Broke("a /* comment is missing its */ in one of the files".into()));
     }
     Ok(b.out)
@@ -52,7 +40,7 @@ fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
 
 pub fn tree(code: &str, names: &mut Names, host: &dyn Host, place: impl Fn(u32) -> String) -> Result<Vec<Stmt>, Fault> {
     parse(code, names, host.left(0)).map_err(|e| match e {
-        Unread::Wrong(line, why) => Fault::Broke(format!("{}: {}", place(line), start(&why, MAX_WHY))),
+        Unread::Wrong(line, why) => Fault::Broke(format!("{}: {}", place(line), start(&why, MOST_BYTES_ABOUT_WHAT_WENT_WRONG))),
         Unread::TooLarge(line) => {
             host.has_too_little();
             let too_large = format!("{}: this is too much code for the memory that is free: keep data in files, and the rest in more apps", place(line));
@@ -61,103 +49,98 @@ pub fn tree(code: &str, names: &mut Names, host: &dyn Host, place: impl Fn(u32) 
     })
 }
 
-/// Reading code takes hundreds of times the memory of its text, so nothing may be read before this.
-/// `size` is how many words and signs there are, as far as that's known.
-pub fn fits(len: usize, size: usize, host: &dyn Host) -> Result<(), Fault> {
-    if len * 5 + size * MEMORY_PER_TOKEN > host.left(0) {
+pub fn fits_in_memory_once_it_is_read(len: usize, words_known: usize, host: &dyn Host) -> Result<(), Fault> {
+    if len * 5 + words_known * MEMORY_PER_TOKEN > host.left(0) {
         host.has_too_little();
         return Err(Fault::Full("this is too much code for the memory that is free, with everything it imports: keep data in files, and the rest in more apps".into()));
     }
     Ok(())
 }
 
-/// All that such code imports is in it already, and what else it needs can't be
-/// added: a file's name there no longer says where it is.
-fn again(code: &str, host: &dyn Host) -> Result<String, Fault> {
-    host.spent(PARSING * code.len() as u64);
-    let marks = marks(code);
-    if marks.iter().any(|(_, file)| file.len() > MAX_NAME) {
-        return Err(Fault::Broke(format!("lines that start with {MARK:?} are only for code that was put together from files")));
+fn check_what_was_put_together_before(code: &str, host: &dyn Host) -> Result<String, Fault> {
+    host.spent(STEPS_TO_READ_A_BYTE * code.len() as u64);
+    let marks = lines_where_files_start(code);
+    if marks.iter().any(|(_, file)| file.len() > LONGER_THAN_ANY_PATH_WITH_WHAT_IS_BEFORE_IT) {
+        return Err(Fault::Broke(format!("lines that start with {MARK_BEFORE_EACH_FILE:?} are only for code that was put together from files")));
     }
     let there: BTreeSet<&str> = marks.iter().map(|(_, file)| &**file).collect();
     let known = |i: &Import| {
         let importer = marks[..marks.partition_point(|(start, _)| *start < i.line)].last().map_or("", |(_, file)| file);
-        let importer = importer.strip_prefix(LOOSE_IN).filter(|f| f.ends_with('/')).unwrap_or(importer);
-        resolve(importer, &i.from).is_ok_and(|p| there.contains(&*p) || there.contains(&*format!("{p}.js")))
+        let importer = importer.strip_prefix(CODE_IN_NO_FILE_BUT_IN).filter(|f| f.ends_with('/')).unwrap_or(importer);
+        path_though_it_may_lack_its_js(importer, &i.from).is_ok_and(|p| there.contains(&*p) || there.contains(&*format!("{p}.js")))
     };
     let mut names = Names::default();
-    tree(code, &mut names, host, |line| place(&marks, line))?;
+    tree(code, &mut names, host, |line| line_in_its_file(&marks, line))?;
     match names.imports.iter().find(|i| !known(i)) {
-        Some(i) => Err(Fault::Broke(format!("{}: this code was put together from files, so it can't import another. Put that code in here", place(&marks, i.line)))),
+        Some(i) => Err(Fault::Broke(format!("{}: this code was put together from files, so it can't import another. Put that code in here", line_in_its_file(&marks, i.line)))),
         None => Ok(code.into()),
     }
 }
 
 struct Bundle<'a> {
     host: &'a dyn Host,
-    /// How many names each file declares at its top level, and which it exports.
-    done: BTreeMap<String, (usize, BTreeSet<Rc<str>>)>,
-    /// Which file has a name. They share one top level, so there can be only one.
-    taken: BTreeMap<Rc<str>, Rc<str>>,
-    /// How long the whole will be with every file that was read so far, and of how many words and signs.
-    size: (usize, usize),
+    files_so_far: BTreeMap<String, Exports>,
+    file_that_has_the_name: BTreeMap<Rc<str>, Rc<str>>,
+    bytes_of_the_whole: usize,
+    words_of_the_whole: usize,
     out: String,
+}
+
+struct Exports {
+    names_at_its_top: usize,
+    names: BTreeSet<Rc<str>>,
 }
 
 impl Bundle<'_> {
     fn add(&mut self, path: &str, code: &str, depth: usize) -> Result<(), Fault> {
-        if depth > MAX_DEPTH {
-            return Err(Fault::Broke(format!("files import each other over {MAX_DEPTH} deep: import some of them from an earlier one")));
+        if depth > MOST_NESTED_IMPORTS_THAT_THE_STACK_HOLDS {
+            return Err(Fault::Broke(format!("files import each other over {MOST_NESTED_IMPORTS_THAT_THE_STACK_HOLDS} deep: import some of them from an earlier one")));
         }
         let loose = path.is_empty() || path.ends_with('/');
         let called: &Rc<str> = &match path {
             "" => "the code".into(),
-            folder if loose => format!("{LOOSE_IN}{folder}").into(),
+            folder if loose => format!("{CODE_IN_NO_FILE_BUT_IN}{folder}").into(),
             file => file.into(),
         };
-        // Before it's read and what it imports is too, because all of that is held at once.
-        self.size.0 += MARK.len() + called.len() + code.len() + 2;
-        fits(self.size.0, self.size.1, self.host)?;
+        self.bytes_of_the_whole += MARK_BEFORE_EACH_FILE.len() + called.len() + code.len() + 2;
+        fits_in_memory_once_it_is_read(self.bytes_of_the_whole, self.words_of_the_whole, self.host)?;
         let mut names = Names::default();
-        self.host.spent(PARSING * code.len() as u64);
+        self.host.spent(STEPS_TO_READ_A_BYTE * code.len() as u64);
         tree(code, &mut names, self.host, |line| match loose {
             true => format!("line {line}"),
             false => format!("{path} line {line}"),
         })?;
-        // Every name in it is held until all are read.
-        self.size.1 += names.size;
-        fits(self.size.0, self.size.1, self.host)?;
-        for (name, _) in &names.declares {
-            if let Some(other) = self.taken.insert(name.clone(), called.clone()).filter(|o| o != called) {
+        self.words_of_the_whole += names.words_and_signs;
+        fits_in_memory_once_it_is_read(self.bytes_of_the_whole, self.words_of_the_whole, self.host)?;
+        for Declared { name, .. } in &names.declares_at_its_top {
+            if let Some(other) = self.file_that_has_the_name.insert(name.clone(), called.clone()).filter(|o| o != called) {
                 return Err(Fault::Broke(format!("{name} is declared in both {other} and {called}. Files share their names, so rename one")));
             }
         }
-        // Known before its imports are read, so files may import each other.
-        let exports = names.declares.iter().filter(|(_, exported)| *exported).map(|(name, _)| name.clone()).collect();
-        self.done.insert(path.into(), (names.declares.len(), exports));
+        let exports = names.declares_at_its_top.iter().filter(|d| d.exported).map(|d| d.name.clone()).collect();
+        self.files_so_far.insert(path.into(), Exports { names_at_its_top: names.declares_at_its_top.len(), names: exports });
         let imports = core::mem::take(&mut names.imports);
         drop(names);
         for i in &imports {
             let place = format!("{called} line {}", i.line);
-            let (from, code) = self.find(path, &i.from).map_err(|why| Fault::Broke(format!("{place}: {why}")))?;
-            if let Some(code) = code {
+            let (from, code_unless_its_in_already) = self.find(path, &i.from).map_err(|why| Fault::Broke(format!("{place}: {why}")))?;
+            if let Some(code) = code_unless_its_in_already {
                 self.add(&from, &code, depth + 1)?;
             }
             for name in &i.names {
-                if !self.done[&from].1.contains(name) {
+                if !self.files_so_far[&from].names.contains(name) {
                     return Err(Fault::Broke(format!("{place}: {from} doesn't export {name}")));
                 }
             }
         }
-        self.out += &format!("{MARK}{called}\n{code}\n");
+        self.out += &format!("{MARK_BEFORE_EACH_FILE}{called}\n{code}\n");
         Ok(())
     }
 
-    /// The file that an import means, with its code if it isn't in the whole yet.
     fn find(&self, importer: &str, from: &str) -> Result<(String, Option<String>), String> {
-        let path = resolve(importer, from)?;
+        let path = path_though_it_may_lack_its_js(importer, from)?;
         let there = [path.clone(), format!("{path}.js")].into_iter().find_map(|p| {
-            if self.done.contains_key(&p) {
+            if self.files_so_far.contains_key(&p) {
                 return Some((p, None));
             }
             let code = self.host.read(&p)?;
@@ -167,8 +150,7 @@ impl Bundle<'_> {
     }
 }
 
-/// The path that an import means, though it may leave out the `.js`.
-fn resolve(importer: &str, from: &str) -> Result<String, String> {
+fn path_though_it_may_lack_its_js(importer: &str, from: &str) -> Result<String, String> {
     let mut at: Vec<&str> = vec![];
     if from.starts_with('.') {
         at = importer.split('/').collect();
@@ -187,17 +169,15 @@ fn resolve(importer: &str, from: &str) -> Result<String, String> {
     }
 }
 
-/// Where the files start in code that was put together, by line.
-pub fn marks(code: &str) -> Vec<(u32, Rc<str>)> {
-    if !code.starts_with(MARK) {
+pub fn lines_where_files_start(code: &str) -> Vec<(u32, Rc<str>)> {
+    if !code.starts_with(MARK_BEFORE_EACH_FILE) {
         return vec![];
     }
-    let marks = code.split('\n').zip(1..).filter_map(|(l, n)| Some((n, l.strip_prefix(MARK)?.into())));
+    let marks = code.split('\n').zip(1..).filter_map(|(l, n)| Some((n, l.strip_prefix(MARK_BEFORE_EACH_FILE)?.into())));
     marks.collect()
 }
 
-/// A line of the whole, as whoever wrote the files knows it.
-pub fn place(marks: &[(u32, Rc<str>)], line: u32) -> String {
+pub fn line_in_its_file(marks: &[(u32, Rc<str>)], line: u32) -> String {
     match marks.iter().rev().find(|(start, _)| *start < line) {
         Some((start, file)) => format!("{file} line {}", line - start),
         None => "line ".to_string() + &line.to_string(),

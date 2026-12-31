@@ -1,7 +1,4 @@
-//! The same as `system.frde`, for the tools, which Rust compiles.
-
-/// # Safety
-/// As for whatever is asked.
+// SAFETY: whoever calls this has made sure of what the system wants for `what`.
 pub unsafe fn ask(what: usize, with: [usize; 6]) -> usize {
     let mut out = what;
     // SAFETY: whoever calls this knows what it does.

@@ -1,7 +1,5 @@
-//! Bytes as text, for code and for what a passkey says.
 use alloc::{string::String, vec::Vec};
 
-/// Texts are UTF-8 here, so unlike in a browser, any text can be encoded.
 pub fn base64(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -14,7 +12,9 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// Also takes the letters that are used in web addresses, and an end that is missing.
+const IN_WEB_ADDRESSES_FOR_PLUS: u8 = b'-';
+const IN_WEB_ADDRESSES_FOR_SLASH: u8 = b'_';
+
 pub fn unbase64(s: &str) -> Option<Vec<u8>> {
     let mut out = Vec::with_capacity(s.len() / 4 * 3);
     let (mut n, mut bits) = (0u32, 0);
@@ -23,8 +23,8 @@ pub fn unbase64(s: &str) -> Option<Vec<u8>> {
             b'A'..=b'Z' => b - b'A',
             b'a'..=b'z' => b - b'a' + 26,
             b'0'..=b'9' => b - b'0' + 52,
-            b'+' | b'-' => 62,
-            b'/' | b'_' => 63,
+            b'+' | IN_WEB_ADDRESSES_FOR_PLUS => 62,
+            b'/' | IN_WEB_ADDRESSES_FOR_SLASH => 63,
             _ => return None,
         };
         n = n << 6 | v as u32;

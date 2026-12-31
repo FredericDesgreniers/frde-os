@@ -1,5 +1,3 @@
-//! One machine in many tabs of a browser. The tabs share a disk that only one of
-//! them can have, hear each other's notes, and are closed at the worst moments.
 use fos_harness::{Command, Disk as Kept, State};
 use fos_log::Sparse;
 use fos_net::Request;
@@ -14,30 +12,23 @@ const NOW: u64 = 1_800_000_000_000;
 const TOKEN: &str = "ya29.very-secret";
 type Disk = Sparse<SimDisk>;
 
-/// A browser with one place for the machine, like its locks and channels.
+type NotesToHear = VecDeque<String>;
+
 struct Browser {
-    tabs: BTreeMap<String, (Tab<Disk>, VecDeque<String>)>,
-    /// Those that the machine wants to hear about.
-    watched: Vec<String>,
-    disk: Option<SimDisk>,
-    /// Who has the disk.
+    tabs: BTreeMap<String, (Tab<Disk>, NotesToHear)>,
+    machine_hears_when_they_are_closed: Vec<String>,
+    disk_of_nobody: Option<SimDisk>,
     host: Option<String>,
     up: u64,
     new: bool,
-    /// Whether there is a disk that outlasts the tabs.
-    kept: Kept,
-    /// Whether the pages can connect an account.
-    connects: bool,
+    disk_outlasts_the_tabs: Kept,
+    pages_can_connect_an_account: bool,
     trouble: BTreeMap<String, &'static str>,
     moves: u32,
-    /// The model takes its time.
-    slow: bool,
-    late: Vec<(String, u64, String)>,
-    /// What went out to the internet.
-    sent: Vec<Request>,
-    /// Every note there was.
-    said: Vec<String>,
-    /// What tabs wanted from their page.
+    model_is_slow: bool,
+    answers_that_come_later: Vec<(String, u64, String)>,
+    sent_to_the_internet: Vec<Request>,
+    all_notes: Vec<String>,
     copied: Vec<(String, String)>,
     outside: Vec<(String, Outside)>,
     texts: BTreeMap<String, Vec<Rect>>,
@@ -48,105 +39,100 @@ struct Browser {
 impl Browser {
     fn new(seed: u64) -> Self {
         Browser {
-            tabs: BTreeMap::new(), watched: vec![], disk: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, kept: Kept::OPEN, connects: false,
-            trouble: BTreeMap::new(), moves: 0, slow: false, late: vec![], sent: vec![],
-            said: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(), words: BTreeMap::new(), themes: BTreeMap::new(),
+            tabs: BTreeMap::new(), machine_hears_when_they_are_closed: vec![], disk_of_nobody: Some(SimDisk::new(2050, seed)), host: None, up: 0, new: true, disk_outlasts_the_tabs: Kept::OPEN, pages_can_connect_an_account: false,
+            trouble: BTreeMap::new(), moves: 0, model_is_slow: false, answers_that_come_later: vec![], sent_to_the_internet: vec![],
+            all_notes: vec![], copied: vec![], outside: vec![], texts: BTreeMap::new(), words: BTreeMap::new(), themes: BTreeMap::new(),
         }
     }
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut t = Tab::new(name.into(), screen, fos_sim::spaces());
-        // Drawing isn't what this is about, and a small screen is quick.
-        t.event(NOW, Event::Size(0, 0), b"").unwrap();
-        if self.connects {
-            t.event(NOW, Event::CanConnect, b"").unwrap();
+        const QUICK_TO_DRAW: Event = Event::PageSize(0, 0);
+        t.event(NOW, QUICK_TO_DRAW, b"").unwrap();
+        if self.pages_can_connect_an_account {
+            t.event(NOW, Event::CanConnectGoogle, b"").unwrap();
         }
         self.tabs.insert(name.into(), (t, VecDeque::new()));
-        self.host();
+        self.first_tab_gets_the_disk_of_nobody();
     }
-    /// The machine stops where it is, and goes on in this tab.
-    fn move_to(&mut self, name: &str) {
+    fn move_the_machine_to(&mut self, name: &str) {
         let from = self.host.take().unwrap();
-        let mut disk = self.tabs.get_mut(&from).unwrap().0.give().unwrap().into_device();
+        let mut disk = self.tabs.get_mut(&from).unwrap().0.give_up_the_disk_and_follow_whoever_has_it_next().unwrap().into_device();
         disk.power_cycle();
-        self.disk = Some(disk);
-        self.watched.clear();
+        self.disk_of_nobody = Some(disk);
+        self.machine_hears_when_they_are_closed.clear();
         self.host_in(name);
     }
-    /// Give the disk to a tab, if nobody has it.
-    fn host(&mut self) {
+    fn first_tab_gets_the_disk_of_nobody(&mut self) {
         let Some(name) = self.tabs.keys().next().cloned() else { return };
         self.host_in(&name);
     }
     fn host_in(&mut self, name: &str) {
-        let Some(disk) = self.disk.take() else { return };
+        let Some(disk) = self.disk_of_nobody.take() else { return };
         let disk = Sparse::open(disk, std::mem::take(&mut self.new)).ok().unwrap();
         let now = NOW + self.up;
-        let m = Machine::open(disk, now, 1, self.kept, fos_sim::spaces()).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
-        self.tabs.get_mut(name).unwrap().0.take(now, m).unwrap();
+        let m = Machine::open(disk, now, 1, self.disk_outlasts_the_tabs, fos_sim::spaces()).unwrap_or_else(|e| panic!("{e:?} for {name}, after {} moves", self.moves));
+        self.tabs.get_mut(name).unwrap().0.take_what_started_from_the_disk_that_is_ours_now(now, m).unwrap();
         (self.host, self.moves) = (Some(name.into()), self.moves + 1);
-        self.pass(name);
+        self.deliver_what_it_said_to_the_others(name);
     }
-    /// Close a tab. If it had the machine, that is a power cut.
     fn close(&mut self, name: &str) {
         let (mut tab, _) = self.tabs.remove(name).unwrap();
-        if self.host.as_deref() == Some(name) {
-            let mut disk = tab.give().unwrap().into_device();
+        let had_the_machine = self.host.as_deref() == Some(name);
+        if had_the_machine {
+            let mut disk = tab.give_up_the_disk_and_follow_whoever_has_it_next().unwrap().into_device();
             disk.power_cycle();
-            (self.disk, self.host) = (Some(disk), None);
-            self.watched.clear();
-            self.host();
-        } else if self.watched.contains(&name.to_string()) {
-            self.watched.retain(|n| n != name);
+            (self.disk_of_nobody, self.host) = (Some(disk), None);
+            self.machine_hears_when_they_are_closed.clear();
+            self.first_tab_gets_the_disk_of_nobody();
+        } else if self.machine_hears_when_they_are_closed.contains(&name.to_string()) {
+            self.machine_hears_when_they_are_closed.retain(|n| n != name);
             let host = self.host.clone().unwrap();
-            self.event(&host, Event::Gone(name.into()));
+            self.event(&host, Event::TabWasClosed(name.into()));
         }
     }
-    /// Deliver what a tab said to all the others.
-    fn pass(&mut self, from: &str) {
+    fn deliver_what_it_said_to_the_others(&mut self, from: &str) {
         let tab = &mut self.tabs.get_mut(from).unwrap().0;
-        let joined = tab.joined();
-        for note in tab.notes() {
+        let joined = tab.joined_so_say_when_they_are_closed();
+        for note in tab.notes_for_other_tabs() {
             let note = fos_json::to_string(&note);
             assert!(!note.contains(TOKEN), "a sign-in went to other tabs");
             for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
                 inbox.push_back(note.clone());
             }
-            self.said.push(note);
+            self.all_notes.push(note);
         }
         for name in joined {
-            if self.tabs.contains_key(&name) {
-                self.watched.push(name);
+            let is_still_open = self.tabs.contains_key(&name);
+            if is_still_open {
+                self.machine_hears_when_they_are_closed.push(name);
             } else {
-                // It was closed while what it said was on its way.
-                self.event(from, Event::Gone(name));
+                self.event(from, Event::TabWasClosed(name));
             }
         }
     }
     fn event(&mut self, name: &str, e: Event) {
         self.tabs.get_mut(name).unwrap().0.event(NOW + self.up, e, b"").unwrap();
-        self.pass(name);
+        self.deliver_what_it_said_to_the_others(name);
     }
-    /// One tab hears what it was told.
-    fn hear(&mut self, name: &str) {
+    fn hear_its_notes(&mut self, name: &str) {
         let now = NOW + self.up;
         while let Some(note) = self.tabs.get_mut(name).unwrap().1.pop_front() {
-            self.tabs.get_mut(name).unwrap().0.event(now, Event::Note, note.as_bytes()).unwrap();
-            self.pass(name);
+            self.tabs.get_mut(name).unwrap().0.event(now, Event::NoteOfAnotherTab, note.as_bytes()).unwrap();
+            self.deliver_what_it_said_to_the_others(name);
         }
     }
-    /// It hears that, and goes once around.
     fn step(&mut self, name: &str) {
         let now = NOW + self.up;
-        self.hear(name);
+        self.hear_its_notes(name);
         let out = self.tabs.get_mut(name).unwrap().0.step(now, self.up).unwrap();
-        self.pass(name);
-        match out.trouble {
+        self.deliver_what_it_said_to_the_others(name);
+        match out.why_this_tab_cannot_be_used {
             Some(t) => drop(self.trouble.insert(name.into(), t)),
             None => drop(self.trouble.remove(name)),
         }
         self.copied.extend(out.copied.map(|c| (name.into(), c)));
         self.outside.extend(out.outside.map(|o| (name.into(), o)));
-        if let Some(texts) = out.texts {
+        if let Some(texts) = out.texts_to_type_in {
             self.texts.insert(name.into(), texts);
         }
         if let Some(theme) = out.theme {
@@ -157,24 +143,23 @@ impl Browser {
         }
         for (id, r) in out.requests {
             let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
-            self.late.push((name.into(), id, reply));
-            self.sent.push(r);
+            self.answers_that_come_later.push((name.into(), id, reply));
+            self.sent_to_the_internet.push(r);
         }
-        if !self.slow {
-            for (name, id, reply) in std::mem::take(&mut self.late) {
-                // What was asked by a tab that is gone is answered to nobody.
+        if !self.model_is_slow {
+            for (name, id, reply) in std::mem::take(&mut self.answers_that_come_later) {
                 let Some((tab, _)) = self.tabs.get_mut(&name) else { continue };
                 tab.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
-                self.pass(&name);
+                self.deliver_what_it_said_to_the_others(&name);
             }
         }
-        if let Some(to) = out.give {
-            let disk = self.tabs.get_mut(name).unwrap().0.give().unwrap().into_device();
-            self.pass(name);
-            (self.disk, self.host) = (Some(disk), None);
-            self.watched.clear();
-            // When that one was just closed, another gets it.
-            if self.tabs.contains_key(&to) { self.host_in(&to) } else { self.host() }
+        if let Some(to) = out.give_the_machine_to {
+            let disk = self.tabs.get_mut(name).unwrap().0.give_up_the_disk_and_follow_whoever_has_it_next().unwrap().into_device();
+            self.deliver_what_it_said_to_the_others(name);
+            (self.disk_of_nobody, self.host) = (Some(disk), None);
+            self.machine_hears_when_they_are_closed.clear();
+            let is_still_open = self.tabs.contains_key(&to);
+            if is_still_open { self.host_in(&to) } else { self.first_tab_gets_the_disk_of_nobody() }
         }
     }
     fn run(&mut self, steps: u32) {
@@ -186,49 +171,46 @@ impl Browser {
         }
     }
     fn keys(&mut self, name: &str, keys: &[&str]) {
-        keys.iter().for_each(|k| self.event(name, Event::Key((*k).into())));
+        keys.iter().for_each(|k| self.event(name, Event::KeyOrEdit((*k).into())));
     }
-    /// A note from no tab in particular, for one.
-    fn slip(&mut self, name: &str, note: Note) {
+    fn note_from_nobody_to(&mut self, name: &str, note: Note) {
         self.tabs.get_mut(name).unwrap().1.push_back(fos_json::to_string(&note));
     }
     fn command(&mut self, tab: &str, c: fos_json::Value) {
         let wanted = Wanted::User(fos_json::from_value(c).unwrap());
         let host = self.host.clone().unwrap();
-        self.slip(&host, Note::Do { tab: tab.into(), n: 1000, wanted });
+        self.note_from_nobody_to(&host, Note::Do { tab: tab.into(), n: 1000, wanted });
         self.run(2);
     }
-    /// How many requests went out with the sign-in since the last time.
-    fn signed(&mut self) -> usize {
-        std::mem::take(&mut self.sent).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count()
+    fn signed_in_requests_since_the_last_time(&mut self) -> usize {
+        std::mem::take(&mut self.sent_to_the_internet).iter().filter(|r| r.headers.iter().any(|(_, v)| v.contains(TOKEN))).count()
     }
-    /// Where a tab shows this, for someone who only hears it.
-    fn at(&self, name: &str, text: &str) -> Option<Rect> {
+    fn where_it_says(&self, name: &str, text: &str) -> Option<Rect> {
         self.words.get(name)?.iter().find(|w| w.text == text).map(|w| w.rect)
     }
     fn picture(&self, name: &str) -> Vec<u32> {
         self.tabs[name].0.frame().0.to_vec()
     }
     fn state(&self, name: &str) -> &State {
-        self.tabs[name].0.state().unwrap()
+        self.tabs[name].0.state_as_far_as_it_knows().unwrap()
     }
     fn shown(&self, name: &str) -> Option<&str> {
         let (tab, _) = &self.tabs[name];
-        tab.state().unwrap().open_on(tab.screen().unwrap())
+        tab.state_as_far_as_it_knows().unwrap().open_on(tab.screen().unwrap())
     }
     fn ask(&mut self, name: &str, text: &str) {
-        // An app on screen would get the letters, but not with the conversation open.
-        if self.tabs[name].0.state().is_some() && self.shown(name).is_some() {
+        // WHY: an app on screen would get the letters, but not with the conversation open.
+        if self.tabs[name].0.state_as_far_as_it_knows().is_some() && self.shown(name).is_some() {
             self.keys(name, &["BackTab", "Agent", "Agent"]);
         }
-        text.chars().for_each(|c| self.event(name, Event::Key(c.into())));
-        self.event(name, Event::Key("Enter".into()));
+        text.chars().for_each(|c| self.event(name, Event::KeyOrEdit(c.into())));
+        self.event(name, Event::KeyOrEdit("Enter".into()));
     }
-    fn agree(&mut self) {
-        // What was just said may still be on its way.
-        while self.tabs.values().any(|(_, inbox)| !inbox.is_empty()) {
+    fn all_agree(&mut self) {
+        let something_is_on_its_way = |b: &Self| b.tabs.values().any(|(_, inbox)| !inbox.is_empty());
+        while something_is_on_its_way(self) {
             for name in self.tabs.keys().cloned().collect::<Vec<_>>() {
-                self.hear(&name);
+                self.hear_its_notes(&name);
             }
         }
         let host = self.state(self.host.as_ref().unwrap());
@@ -242,7 +224,7 @@ impl Browser {
 }
 
 fn google() -> Event {
-    Event::Google { token: TOKEN.into(), seconds: 3600 }
+    Event::SignedInToGoogle { token: TOKEN.into(), seconds: 3600 }
 }
 
 fn two() -> Browser {
@@ -259,23 +241,22 @@ fn every_tab_shows_the_same_machine() {
     b.ask("a", "/write one 1");
     b.ask("b", "/write two 2");
     b.run(3);
-    b.agree();
+    b.all_agree();
     assert_eq!(b.state("b").files.len(), 2);
     b.command("b", fos_json::json!({"do": "rewind", "ago": 100000}));
     b.run(3);
-    b.agree();
+    b.all_agree();
     assert!(b.state("a").files.is_empty());
     b.command("b", fos_json::json!({"do": "file.write", "path": "one", "content": "1"}));
     b.command("b", fos_json::json!({"do": "file.write", "path": "two", "content": "2"}));
     b.run(3);
-    // One that comes later has everything too.
     b.open("c", None);
     b.run(3);
-    b.agree();
-    assert_eq!(b.state("c").files.len(), 2);
+    b.all_agree();
+    assert_eq!(b.state("c").files.len(), 2, "one that comes later has everything too");
 }
 
-/// Each page starts with the sky of its machine the next time.
+// WHY: each page starts with the sky of its machine the next time.
 #[test]
 fn every_page_hears_of_the_theme() {
     let mut b = two();
@@ -293,29 +274,32 @@ fn each_tab_has_its_own_screen() {
     b.ask("a", "make a game");
     b.run(20);
     assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), None));
-    // What you ask for opens where you asked.
     b.ask("b", "plan my day");
     b.run(20);
-    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Today")));
-    // Leaving a page in one leaves the other alone.
-    b.event("b", Event::Key("F2".into()));
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Today")), "what you ask for opens where you asked");
+    b.event("b", Event::KeyOrEdit("F2".into()));
     b.run(5);
-    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Files")));
-    b.agree();
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Ring"), Some("Files")), "leaving a page in one leaves the other alone");
+    b.all_agree();
 }
 
-/// Keys go to the app on that screen, and the answer comes back to both.
 #[test]
 fn an_app_works_in_a_tab_without_the_machine() {
     let mut b = two();
     b.ask("b", "make a game");
     b.run(20);
-    b.event("b", Event::Key(" ".into()));
+    b.event("b", Event::KeyOrEdit(" ".into()));
     b.run(3);
     assert_eq!(b.state("a").files["presses"].content.len(), 1);
-    b.agree();
-    // The model is told where it was asked, and about the other screen.
-    b.slow = true;
+    b.all_agree();
+}
+
+#[test]
+fn the_model_is_told_on_which_screen_it_was_asked() {
+    let mut b = two();
+    b.ask("b", "make a game");
+    b.run(20);
+    b.model_is_slow = true;
     b.ask("b", "hello");
     b.run(3);
     let turn = *b.state("b").turns.keys().next().unwrap();
@@ -332,35 +316,32 @@ fn what_is_refused_is_said_where_it_was_asked() {
     b.ask("b", "/rm nothing");
     b.run(3);
     assert_eq!(b.state("b").chat.len(), before + 1);
-    b.agree();
+    b.all_agree();
 }
 
-/// The machine goes on in another tab when its own is closed, with what was half typed there.
 #[test]
-fn closing_the_tab_with_the_machine_moves_it() {
+fn the_machine_moves_when_its_tab_is_closed() {
     let mut b = two();
     b.ask("b", "make a game");
     b.run(20);
-    b.event("b", Event::Key("Escape".into()));
+    b.event("b", Event::KeyOrEdit("Escape".into()));
     for c in "/write no".chars() {
-        b.event("b", Event::Key(c.into()));
+        b.event("b", Event::KeyOrEdit(c.into()));
     }
     b.close("a");
     b.run(3);
     assert_eq!((b.host.as_deref(), b.shown("b")), (Some("b"), Some("Ring")));
     for c in "te x".chars() {
-        b.event("b", Event::Key(c.into()));
+        b.event("b", Event::KeyOrEdit(c.into()));
     }
-    b.event("b", Event::Key("Enter".into()));
+    b.event("b", Event::KeyOrEdit("Enter".into()));
     b.run(3);
-    assert_eq!(b.state("b").files["note"].content.as_ref(), "x");
-    // Nobody looks at the other screen any more.
+    assert_eq!(b.state("b").files["note"].content.as_ref(), "x", "what was half typed is still there");
     assert_eq!(b.state("b").screens.len(), 2);
     b.run(700);
-    assert_eq!(b.state("b").screens.len(), 1);
+    assert_eq!(b.state("b").screens.len(), 1, "nobody looks at the other screen any more");
 }
 
-/// A tab that is loaded again shows what it did, and one that is closed takes its screen along.
 #[test]
 fn a_tab_that_is_loaded_again_has_its_screen() {
     let mut b = two();
@@ -371,27 +352,26 @@ fn a_tab_that_is_loaded_again_has_its_screen() {
     b.open("b2", screen);
     b.run(5);
     assert_eq!((b.tabs["b2"].0.screen(), b.shown("b2")), (screen, Some("Ring")));
-    // A copy of the tab wants the same screen, and gets another.
     b.open("copy", screen);
     b.run(5);
-    assert_ne!(b.tabs["copy"].0.screen(), screen);
+    assert_ne!(b.tabs["copy"].0.screen(), screen, "two tabs share a screen");
     b.close("b2");
     b.run(700);
-    assert_eq!(b.state("a").screens.len(), 2);
-    b.agree();
+    assert_eq!(b.state("a").screens.len(), 2, "a tab that is closed takes its screen along");
+    b.all_agree();
 }
 
-/// Browsers slow down tabs that nobody sees, so the machine goes to one that is seen. Not while it's busy.
+// WHY: browsers slow down tabs that nobody sees.
 #[test]
 fn the_machine_moves_to_where_you_look() {
     let mut b = two();
-    b.slow = true;
+    b.model_is_slow = true;
     b.ask("a", "plan my day");
     b.run(3);
     b.event("a", Event::Seen(false));
     b.run(10);
-    assert_eq!(b.host.as_deref(), Some("a"));
-    b.slow = false;
+    assert_eq!(b.host.as_deref(), Some("a"), "it moved while it's busy");
+    b.model_is_slow = false;
     b.run(20);
     assert_eq!((b.host.as_deref(), b.shown("a")), (Some("b"), Some("Today")));
     assert_eq!(b.state("b").chat.iter().filter(|c| c.text == "plan my day").count(), 1);
@@ -402,10 +382,9 @@ fn the_machine_moves_to_where_you_look() {
     b.event("a", Event::Seen(true));
     b.run(10);
     assert_eq!(b.host.as_deref(), Some("a"));
-    b.agree();
+    b.all_agree();
 }
 
-/// A tab says so when the machine doesn't answer, and does what it was told once it does.
 #[test]
 fn a_machine_that_sleeps_is_not_waited_for_in_silence() {
     let mut b = two();
@@ -422,7 +401,6 @@ fn a_machine_that_sleeps_is_not_waited_for_in_silence() {
     assert_eq!(b.state("b").files["late"].content.as_ref(), "x");
 }
 
-/// What was said before a tab opened isn't news there, wherever the machine is.
 #[test]
 fn a_new_tab_shows_no_old_words() {
     let new = |alone: bool| {
@@ -444,14 +422,13 @@ fn a_new_tab_shows_no_old_words() {
     assert!(new(true) == new(false));
 }
 
-/// Leaving a view is said once, however long the machine takes to hear it.
 #[test]
-fn a_view_is_left_once() {
+fn leaving_a_view_is_said_once_however_slow_the_machine_is() {
     let mut b = two();
     b.ask("b", "make a game");
     b.run(20);
     assert_eq!(b.shown("b"), Some("Ring"));
-    b.event("b", Event::Key("F1".into()));
+    b.event("b", Event::KeyOrEdit("F1".into()));
     for _ in 0..5 {
         b.up += 16;
         b.step("b");
@@ -460,42 +437,38 @@ fn a_view_is_left_once() {
     assert_eq!((said, b.shown("b")), (1, Some("Ring")));
     b.run(3);
     assert_eq!(b.shown("b"), None);
-    // And again the next time.
     b.ask("b", "/open Ring");
     b.run(3);
-    b.event("b", Event::Key("F1".into()));
+    b.event("b", Event::KeyOrEdit("F1".into()));
     b.run(3);
     assert_eq!(b.shown("b"), None);
 }
 
-/// What someone asks while there is no machine to hear it is done once there is.
 #[test]
 fn nothing_asked_between_machines_is_lost() {
     let mut b = two();
     b.open("c", None);
     b.run(3);
-    // The machine has left one tab, and isn't in another yet.
-    let disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
-    b.pass("a");
-    (b.disk, b.host) = (Some(disk), None);
-    b.watched.clear();
+    let left_its_tab = b.tabs.get_mut("a").unwrap().0.give_up_the_disk_and_follow_whoever_has_it_next().unwrap().into_device();
+    b.deliver_what_it_said_to_the_others("a");
+    (b.disk_of_nobody, b.host) = (Some(left_its_tab), None);
+    b.machine_hears_when_they_are_closed.clear();
     for name in ["b", "c"] {
-        b.hear(name);
+        b.hear_its_notes(name);
         b.ask(name, &format!("/write between-{name} x"));
     }
     b.host_in("b");
     b.run(100);
     assert!(b.state("b").files.contains_key("between-b"));
     assert!(b.state("b").files.contains_key("between-c"));
-    b.agree();
+    b.all_agree();
 }
 
-/// Without a disk that lasts, the machine can't go anywhere, and every tab says so.
 #[test]
 fn a_machine_without_a_disk_stays() {
     let [kept, lost] = [Kept::OPEN, Kept::NONE].map(|kept| {
         let mut b = Browser::new(1);
-        b.kept = kept;
+        b.disk_outlasts_the_tabs = kept;
         b.open("a", None);
         b.open("b", None);
         b.event("a", Event::Locked);
@@ -507,12 +480,11 @@ fn a_machine_without_a_disk_stays() {
         (b.host.unwrap(), picture)
     });
     assert_eq!((kept.0.as_str(), lost.0.as_str()), ("b", "a"));
-    assert!(kept.1 != lost.1);
+    assert!(kept.1 != lost.1, "the other tab doesn't say that nothing lasts");
 }
 
-/// The machine only moves when nothing would be lost, also not the last moves of a game.
 #[test]
-fn a_game_goes_on_where_it_was() {
+fn a_game_goes_on_where_it_was_when_the_machine_moves() {
     for wait in 0..20 {
         let mut b = two();
         b.ask("a", "make a game");
@@ -530,9 +502,8 @@ fn a_game_goes_on_where_it_was() {
     }
 }
 
-/// A tab that nobody sees passes the machine on when it gets it.
 #[test]
-fn a_hidden_heir_passes_it_on() {
+fn a_hidden_tab_that_gets_the_machine_passes_it_on() {
     let mut b = two();
     b.open("c", None);
     b.event("b", Event::Seen(false));
@@ -543,7 +514,6 @@ fn a_hidden_heir_passes_it_on() {
     assert_eq!(b.host.as_deref(), Some("c"));
 }
 
-/// The machine knows from its first step in another tab that there is no network.
 #[test]
 fn no_network_moves_along() {
     let mut b = two();
@@ -554,28 +524,25 @@ fn no_network_moves_along() {
     b.close("a");
     b.ask("b", "hello");
     b.run(5);
-    assert!(b.sent.is_empty());
+    assert!(b.sent_to_the_internet.is_empty(), "it doesn't know that there is no network");
     b.event("b", Event::Online(true));
     b.run(5);
-    assert!(!b.sent.is_empty());
+    assert!(!b.sent_to_the_internet.is_empty());
 }
 
-/// A machine that doesn't know a tab says so, and then that joins again.
 #[test]
-fn a_forgotten_tab_comes_back() {
+fn a_forgotten_tab_is_told_so_and_joins_again() {
     let mut b = two();
-    b.event("a", Event::Gone("b".into()));
+    b.event("a", Event::TabWasClosed("b".into()));
     b.ask("b", "/write one x");
     b.run(300);
     assert!(b.trouble.is_empty());
     b.ask("b", "/write two x");
     b.run(3);
     assert!(b.state("a").files.contains_key("two"));
-    b.agree();
+    b.all_agree();
 }
 
-/// What a tab says to the person until they press a key: that something was
-/// refused, or that nobody knows whether it was done.
 #[test]
 fn a_tab_says_what_became_of_it() {
     let past_the_greeting = || {
@@ -585,7 +552,6 @@ fn a_tab_says_what_became_of_it() {
         b.run(100);
         b
     };
-    // Who asked shows nowhere else, because nothing is open.
     let refused = |by: &str| {
         let mut b = past_the_greeting();
         b.ask(by, "/open nothing");
@@ -605,32 +571,25 @@ fn a_tab_says_what_became_of_it() {
         b
     };
     for (mut told, mut not) in [(refused("b"), refused("a")), (lost(true), lost(false))] {
-        assert!(told.picture("b") != not.picture("b"));
+        assert!(told.picture("b") != not.picture("b"), "the tab that asked says nothing");
         for b in [&mut told, &mut not] {
-            b.event("b", Event::Key("Escape".into()));
+            b.event("b", Event::KeyOrEdit("Escape".into()));
             b.run(100);
         }
-        assert!(told.picture("b") == not.picture("b"));
+        assert!(told.picture("b") == not.picture("b"), "it still says it after a key");
     }
 }
 
-/// A new tab that gets the machine first leaves the others their screens.
 #[test]
 fn a_new_tab_takes_nobodys_screen() {
     let mut b = two();
     b.ask("a", "make a game");
     b.run(20);
     b.open("0", None);
-    // Not one that joined gets it, but the one that just opened.
-    let mut disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
-    disk.power_cycle();
-    (b.disk, b.host) = (Some(disk), None);
-    b.watched.clear();
-    b.host_in("0");
+    b.move_the_machine_to("0");
     b.run(100);
     assert_eq!((b.shown("0"), b.shown("a"), b.shown("b")), (None, Some("Ring"), None));
-    b.agree();
-    // When everyone was gone, the first one goes on with what was there, also when it's no longer new.
+    b.all_agree();
     for name in ["b", "0", "a"] {
         b.close(name);
         if b.tabs.is_empty() {
@@ -639,39 +598,36 @@ fn a_new_tab_takes_nobodys_screen() {
         b.run(3);
     }
     b.open("x", None);
-    assert_eq!(b.shown("x"), Some("Ring"));
+    assert_eq!(b.shown("x"), Some("Ring"), "when everyone was gone, the first one goes on with what was there");
     b.run(700);
     b.open("y", b.tabs["x"].0.screen());
     b.run(5);
     assert_eq!((b.shown("x"), b.shown("y")), (Some("Ring"), None));
 }
 
-/// What the agent says shows in every tab while its answer is still coming.
 #[test]
-fn every_tab_hears_the_agent_speak() {
+fn every_tab_shows_an_answer_that_is_still_coming() {
     let mut b = two();
-    b.slow = true;
+    b.model_is_slow = true;
     b.ask("b", "hello");
     b.run(4);
-    let id = b.late[0].1;
-    // Still, so that only the words can change the picture.
-    b.run(80);
-    // Above the pill, where the light in it doesn't reach.
-    let above = |b: &Browser| {
+    let id = b.answers_that_come_later[0].1;
+    let until_nothing_else_moves = 80;
+    b.run(until_nothing_else_moves);
+    let above_the_light_in_the_pill = |b: &Browser| {
         let (frame, w) = b.tabs["b"].0.frame();
         frame[..frame.len() - (90 * w) as usize].to_vec()
     };
-    let quiet = above(&b);
+    let quiet = above_the_light_in_the_pill(&b);
     b.run(5);
-    assert!(above(&b) == quiet);
-    b.tabs.get_mut("a").unwrap().0.event(NOW + b.up, Event::Part { id }, br#"{"say": "These are the first words"#).unwrap();
+    assert!(above_the_light_in_the_pill(&b) == quiet);
+    b.tabs.get_mut("a").unwrap().0.event(NOW + b.up, Event::PartOfAnAnswer { id }, br#"{"say": "These are the first words"#).unwrap();
     b.run(20);
-    assert!(above(&b) != quiet);
+    assert!(above_the_light_in_the_pill(&b) != quiet);
 }
 
-/// Two apps that run at once don't push everything else out of what just happened.
 #[test]
-fn two_games_keep_two_lines() {
+fn two_apps_that_run_do_not_fill_what_just_happened() {
     let mut b = two();
     let code = "let n = 0; let every = 20; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
     for (tab, name) in [("a", "one"), ("b", "two")] {
@@ -683,12 +639,11 @@ fn two_games_keep_two_lines() {
     b.run(300);
     assert!(b.state("a").recent.len() <= lines + 2, "{:?}", b.state("a").recent);
     assert!(b.state("b").views.values().all(|v| v.vars["n"].as_u64() > Some(100)));
-    b.agree();
+    b.all_agree();
 }
 
-/// What was half typed stays when the machine goes to another tab.
 #[test]
-fn half_a_request_stays_where_it_was_typed() {
+fn half_a_request_survives_a_move_of_the_machine() {
     let mut b = two();
     b.keys("a", &["/", "w", "r", "i", "t", "e", " ", "n"]);
     b.event("a", Event::Seen(false));
@@ -702,23 +657,21 @@ fn half_a_request_stays_where_it_was_typed() {
     assert_eq!((b.host.as_deref(), b.state("b").files["now"].content.as_ref()), (Some("b"), "x"));
 }
 
-/// A tab whose screen went to another one shows its new screen, not the old one.
 #[test]
-fn a_new_screen_shows_what_is_on_it() {
+fn a_tab_whose_screen_went_to_another_shows_its_new_one() {
     let mut b = two();
     b.ask("b", "make a game");
     b.run(20);
     let was = b.tabs["b"].0.screen();
-    b.event("a", Event::Gone("b".into()));
+    b.event("a", Event::TabWasClosed("b".into()));
     b.open("c", None);
     b.run(3);
     assert_eq!((b.tabs["c"].0.screen(), b.shown("c")), (was, Some("Ring")));
-    // Only when it does something does it hear that it was forgotten.
-    b.event("b", Event::Key("F1".into()));
+    // WHY: only when it does something does it hear that it was forgotten.
+    b.event("b", Event::KeyOrEdit("F1".into()));
     b.ask("b", "/write x x");
     b.run(100);
     assert_eq!((b.tabs["b"].0.screen() == was, b.shown("b")), (false, None));
-    // Both are on a screen of their own with the same view.
     b.ask("b", "/open Ring");
     b.run(5);
     assert_eq!((b.shown("b"), b.shown("c")), (Some("Ring"), Some("Ring")));
@@ -727,9 +680,8 @@ fn a_new_screen_shows_what_is_on_it() {
     assert_eq!((b.shown("b"), b.shown("c")), (Some("Files"), Some("Ring")));
 }
 
-/// Of several screens that nobody has, a tab that is loaded again gets its own.
 #[test]
-fn a_tab_finds_its_own_screen() {
+fn a_tab_finds_its_own_among_screens_that_nobody_has() {
     let mut b = two();
     b.open("c", None);
     b.run(3);
@@ -746,7 +698,6 @@ fn a_tab_finds_its_own_screen() {
     assert_eq!((b.shown("b2"), b.shown("c2")), (Some("Ring"), Some("Today")));
 }
 
-/// A screen that was used again stays as long as one that was left for the first time.
 #[test]
 fn a_screen_waits_from_when_it_was_last_left() {
     let mut b = two();
@@ -762,22 +713,20 @@ fn a_screen_waits_from_when_it_was_last_left() {
     assert!(!b.state("a").screens.contains_key(&screen.unwrap()));
 }
 
-/// Joining takes one question, and asking twice changes nothing.
 #[test]
-fn a_tab_joins_once() {
+fn a_tab_joins_once_also_if_it_asks_twice() {
     let mut b = two();
     b.open("c", None);
     b.run(100);
     let hello = Note::Hello { tab: "c".into(), screen: None, seen: true };
-    let hellos = |b: &Browser, tab: &str| b.said.iter().filter(|n| n.starts_with("{\"hello\"") && n.contains(&format!("\"{tab}\""))).count();
+    let hellos = |b: &Browser, tab: &str| b.all_notes.iter().filter(|n| n.starts_with("{\"hello\"") && n.contains(&format!("\"{tab}\""))).count();
     assert_eq!((hellos(&b, "b"), hellos(&b, "c")), (1, 1));
-    b.slip("a", hello);
+    b.note_from_nobody_to("a", hello);
     b.run(3);
-    assert_eq!(b.watched, ["b", "c"]);
+    assert_eq!(b.machine_hears_when_they_are_closed, ["b", "c"]);
     assert_eq!(b.state("a").screens.len(), 3);
 }
 
-/// A clock on the page moves in every tab, though nothing happens that the log would know.
 #[test]
 fn a_clock_moves_in_every_tab() {
     let mut b = two();
@@ -786,119 +735,109 @@ fn a_clock_moves_in_every_tab() {
     b.ask("b", "/open clock");
     b.run(500);
     assert_eq!(b.shown("b"), Some("clock"));
-    // Within one second, because everything is drawn anew after it.
+    // WHY: everything is drawn anew after a second, so this has to stay within one.
     while !(NOW + b.up).is_multiple_of(1000) {
         b.up += 8;
     }
     b.run(5);
-    // Only the page, because the pill may move by itself.
-    let page = |b: &Browser| b.picture("b")[..320 * 160].to_vec();
-    let (events, before) = (b.state("a").events, page(&b));
+    let page_without_the_pill = |b: &Browser| b.picture("b")[..320 * 160].to_vec();
+    let (events, before) = (b.state("a").events, page_without_the_pill(&b));
     b.run(30);
-    assert_eq!(b.state("a").events, events);
-    assert!(page(&b) != before);
+    assert_eq!(b.state("a").events, events, "the log has nothing of it");
+    assert!(page_without_the_pill(&b) != before);
 }
 
-/// What a tab says while its machine is lost is said again, also that a view was left.
 #[test]
-fn leaving_a_view_outlasts_the_machine() {
-    // Whether it goes to that tab or stays elsewhere.
+fn what_a_lost_machine_was_told_is_said_again() {
     for to in ["a", "b"] {
         let mut b = two();
         b.ask("b", "make a game");
         b.run(20);
-        b.event("b", Event::Key("F1".into()));
+        b.event("b", Event::KeyOrEdit("F1".into()));
         b.up += 16;
         b.step("b");
         assert!(b.tabs["a"].1.iter().any(|n| n.contains("view.close")));
         b.tabs.get_mut("a").unwrap().1.clear();
         assert_eq!(b.shown("b"), Some("Ring"));
-        b.move_to(to);
+        b.move_the_machine_to(to);
         b.run(20);
         assert_eq!(b.shown("b"), None);
     }
 }
 
-/// Someone who did something in a new tab isn't moved to another screen.
 #[test]
 fn a_new_tab_keeps_the_screen_it_used() {
     let mut b = two();
     b.ask("a", "make a game");
     b.run(20);
     b.open("0", None);
-    let disk = b.tabs.get_mut("a").unwrap().0.give().unwrap().into_device();
-    (b.disk, b.host) = (Some(disk), None);
-    b.watched.clear();
-    b.host_in("0");
+    b.move_the_machine_to("0");
     b.ask("0", "/write mine x");
     b.run(20);
     assert_eq!((b.shown("0"), b.shown("a")), (Some("Ring"), None));
     assert_ne!(b.tabs["0"].0.screen(), b.tabs["a"].0.screen());
 }
 
-/// What only the page can do is asked of the page in which someone wants it.
 #[test]
-fn every_tab_reaches_its_own_page() {
+fn a_copy_is_asked_of_the_page_where_someone_wants_it() {
     let mut b = two();
     for tab in ["a", "b"] {
         b.keys(tab, &["h", "e", "y", "All", "Cut"]);
         b.run(1);
         assert_eq!(std::mem::take(&mut b.copied), [(tab.to_string(), "hey".to_string())]);
     }
-    // It knows where to type, also after a change.
-    // What was said on the way there has to be gone.
-    b.run(800);
+}
+
+#[test]
+fn every_page_knows_where_to_type_also_after_a_change() {
+    let mut b = two();
+    let until_the_greeting_is_gone = 800;
+    b.run(until_the_greeting_is_gone);
     assert!(!b.texts["b"].is_empty() && b.texts["a"] == b.texts["b"]);
     let tree = fos_json::json!({"type": "input", "name": "who", "label": "Who"});
     b.command("b", fos_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
     b.ask("b", "/open Form");
     b.run(200);
-    // Home has wider ones that fill the prompt, but an input is always this high.
-    let field = |tab: &str| b.texts[tab].iter().any(|r| r.w > 250 && r.h == 40);
+    const HEIGHT_OF_AN_INPUT: i32 = 40;
+    let field = |tab: &str| b.texts[tab].iter().any(|r| r.w > 250 && r.h == HEIGHT_OF_AN_INPUT);
     assert!(!field("a") && field("b"), "{:?}", b.texts);
 }
 
-/// Every tab asks for the account that something waits for, and each can answer.
 #[test]
-fn any_tab_can_answer_for_the_account() {
+fn every_tab_asks_for_the_account_and_any_can_answer() {
     for yes in [true, false] {
         let mut b = Browser::new(1);
-        // Pages say that they can connect it before their tab knows anything.
-        b.connects = true;
+        b.pages_can_connect_an_account = true;
         b.open("a", None);
         b.open("b", None);
         b.run(5);
         b.ask("a", "/install Calendar");
         b.run(60);
-        assert_eq!(b.signed(), 0);
-        // One that never joined answers for nobody.
-        b.slip("a", Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::AccountSkip { account: "google".into() }) });
+        assert_eq!(b.signed_in_requests_since_the_last_time(), 0);
+        b.note_from_nobody_to("a", Note::Do { tab: "never joined".into(), n: 1, wanted: Wanted::User(Command::AccountSkip { account: "google".into() }) });
         b.run(60);
         let label = if yes { "Connect Google" } else { "Not now" };
-        assert!(b.at("a", label).is_some());
-        let r = b.at("b", label).expect("the other tab asks too");
+        assert!(b.where_it_says("a", label).is_some());
+        let r = b.where_it_says("b", label).expect("the other tab asks too");
         b.event("b", Event::Click(r.x + r.w / 2, r.y + r.h / 2));
         b.run(5);
         if yes {
             assert_eq!(std::mem::take(&mut b.outside), [("b".to_string(), Outside::Connect)]);
-            // The page tells the others.
             ["b", "a"].iter().for_each(|tab| b.event(tab, google()));
         }
         b.run(60);
-        assert_eq!(b.signed() > 0, yes);
-        assert!(["a", "b"].iter().all(|tab| b.at(tab, label).is_none()));
+        assert_eq!(b.signed_in_requests_since_the_last_time() > 0, yes);
+        assert!(["a", "b"].iter().all(|tab| b.where_it_says(tab, label).is_none()));
         assert!(b.outside.is_empty() && b.state("a").effects.is_empty());
-        // The log says whose answer it was.
-        assert_eq!(b.said.iter().any(|n| n.contains(r#""by":"user""#) && n.contains("effect_resolved")), !yes);
-        b.agree();
+        assert_eq!(b.all_notes.iter().any(|n| n.contains(r#""by":"user""#) && n.contains("effect_resolved")), !yes, "the log has to say whose answer it was");
+        b.all_agree();
     }
 }
 
-/// The agent can give the answer too. The app hears it where it is, and what the agent does next is where it was asked.
 #[test]
-fn an_agent_goes_on_without_the_account_on_its_own_screen() {
+fn an_agent_can_refuse_the_account_for_the_person() {
     let mut b = Browser::new(1);
-    b.connects = true;
+    b.pages_can_connect_an_account = true;
     b.open("a", None);
     b.open("b", None);
     b.run(5);
@@ -906,19 +845,18 @@ fn an_agent_goes_on_without_the_account_on_its_own_screen() {
     b.run(3);
     b.ask("a", "/open Calendar");
     b.run(60);
-    assert!(b.at("a", "Not now").is_some());
-    b.slow = true;
+    assert!(b.where_it_says("a", "Not now").is_some());
+    b.model_is_slow = true;
     b.ask("b", "never mind my calendar");
     b.run(3);
     let commands = fos_json::json!([{"do": "account.skip", "account": "google"}, {"do": "view.open", "name": "Calendar"}]);
-    b.late[0].2 = fos_json::json!({"say": "", "done": true, "commands": commands}).to_string();
-    b.slow = false;
+    b.answers_that_come_later[0].2 = fos_json::json!({"say": "", "done": true, "commands": commands}).to_string();
+    b.model_is_slow = false;
     b.run(60);
-    assert_eq!((b.shown("a"), b.shown("b")), (Some("Calendar"), Some("Calendar")));
-    assert!(b.at("a", "Not now").is_none() && b.state("a").effects.is_empty());
+    assert_eq!((b.shown("a"), b.shown("b")), (Some("Calendar"), Some("Calendar")), "the agent goes on where it was asked");
+    assert!(b.where_it_says("a", "Not now").is_none() && b.state("a").effects.is_empty());
 }
 
-/// A tab without the machine has the proof as well, and says no more than that allows.
 #[test]
 fn every_tab_says_whether_it_connected() {
     let shows = |proof: bool, says: bool| {
@@ -926,12 +864,12 @@ fn every_tab_says_whether_it_connected() {
         if proof {
             b.event("b", google());
         }
-        b.event("b", Event::Connected(says));
+        b.event("b", Event::TriedToConnectGoogle(says));
         b.run(100);
         b.picture("b")
     };
     let [no, unproven, proven] = [(false, false), (false, true), (true, true)].map(|(p, s)| shows(p, s));
-    assert!(no == unproven && no != proven);
+    assert!(no == unproven && no != proven, "it goes by the proof that it has, and not by what is said");
 }
 
 #[test]
@@ -944,34 +882,29 @@ fn there_is_a_limit_to_tabs() {
     let (host, full) = (b.host.clone().unwrap(), b.trouble.len());
     assert_eq!((b.state(&host).screens.len(), full), (16, 4));
     assert!(b.trouble.values().all(|t| t.contains("too many places")));
-    // Closing some makes room.
     for n in 1..5 {
         b.close(&format!("{n:02}"));
     }
     b.run(1000);
-    assert!(b.trouble.is_empty());
-    b.agree();
-    // One that had to wait knows that it no longer does.
+    assert!(b.trouble.is_empty(), "closing some makes room");
+    b.all_agree();
     b.ask("19", "/write x x");
     for _ in 0..200 {
         b.up += 16;
         b.step("19");
     }
-    assert!(b.trouble["19"].contains("doesn't answer"));
+    assert!(b.trouble["19"].contains("doesn't answer"), "it knows that it no longer waits for room");
 }
 
-/// Tabs come and go, also the one with the machine and also halfway through its
-/// work. Nothing that was confirmed is lost, nothing is done twice, and in the
-/// end everyone agrees.
-fn chaos(seeds: std::ops::Range<u64>) {
-    let (mut moves, mut lost) = (0, 0);
+fn tabs_come_and_go(seeds: std::ops::Range<u64>) {
+    let (mut moves, mut closed_before_a_note_was_delivered) = (0, 0);
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
         let mut b = Browser::new(seed);
         b.open("t0", None);
         b.event("t0", google());
         b.run(3);
-        let mut sure = Vec::new();
+        let mut confirmed = Vec::new();
         for n in 1..60 {
             let names: Vec<String> = b.tabs.keys().cloned().collect();
             let name = rng.pick(&names).clone();
@@ -983,44 +916,43 @@ fn chaos(seeds: std::ops::Range<u64>) {
                 2 if names.len() > 1 => b.close(&name),
                 3 => b.event(&name, Event::Seen(rng.below(2) == 0)),
                 4 => {
-                    // Closed before the note is even delivered.
                     b.ask(&name, &format!("/write maybe{n} x"));
                     if names.len() > 1 {
                         let host = b.host.clone().unwrap();
                         b.close(&host);
-                        lost += 1;
+                        closed_before_a_note_was_delivered += 1;
                     }
                 }
                 5 => b.ask(&name, "make a game"),
-                6 => b.event(&name, Event::Key(rng.pick(&["F1", "F2", " ", "Escape"]).to_string())),
+                6 => b.event(&name, Event::KeyOrEdit(rng.pick(&["F1", "F2", " ", "Escape"]).to_string())),
                 _ => {
                     b.run(3);
-                    if b.tabs[&name].0.state().is_some() {
+                    if b.tabs[&name].0.state_as_far_as_it_knows().is_some() {
                         b.ask(&name, &format!("/timer 9999 sure{n}"));
                         b.run(3);
-                        sure.push(format!("sure{n}"));
+                        confirmed.push(format!("sure{n}"));
                     }
                 }
             }
-            b.slow = rng.below(3) == 0;
+            b.model_is_slow = rng.below(3) == 0;
             for _ in 0..rng.below(4) {
                 b.up += rng.below(100);
-                // They don't all get the same time.
                 for name in b.tabs.keys().cloned().collect::<Vec<_>>() {
-                    if rng.below(3) > 0 && b.tabs.contains_key(&name) {
+                    let gets_time = rng.below(3) > 0;
+                    if gets_time && b.tabs.contains_key(&name) {
                         b.step(&name);
                     }
                 }
             }
         }
-        b.slow = false;
+        b.model_is_slow = false;
         b.run(150);
-        b.agree();
+        b.all_agree();
         let s = b.state(b.host.as_ref().unwrap());
         let mut labels: Vec<_> = s.timers.values().map(|t| t.label.clone()).collect();
         labels.sort();
-        sure.sort();
-        assert_eq!(labels, sure, "seed {seed}");
+        confirmed.sort();
+        assert_eq!(labels, confirmed, "seed {seed}: what was confirmed is lost, or done twice");
         assert!(s.turns.is_empty(), "seed {seed}");
         let mut screens: Vec<_> = b.tabs.values().map(|(t, _)| t.screen().unwrap()).collect();
         screens.sort();
@@ -1028,66 +960,62 @@ fn chaos(seeds: std::ops::Range<u64>) {
         assert_eq!(screens.len(), b.tabs.len(), "seed {seed}: two tabs share a screen");
         assert!(b.trouble.is_empty(), "seed {seed}: {:?}", b.trouble);
         moves += b.moves;
-        // Wherever it ended up, it's still signed in.
-        b.signed();
+        b.signed_in_requests_since_the_last_time();
         let host = b.host.clone().unwrap();
         b.ask(&host, "/install Calendar");
         b.run(3);
-        assert!(b.signed() > 0, "seed {seed}: the sign-in got lost");
+        assert!(b.signed_in_requests_since_the_last_time() > 0, "seed {seed}: the sign-in got lost");
     }
-    assert!(!all_rounds() || moves > 50 && lost > 10, "only {moves} moves and {lost} lost tabs");
+    assert!(!all_rounds() || moves > 50 && closed_before_a_note_was_delivered > 10, "only {moves} moves and {closed_before_a_note_was_delivered} lost tabs");
 }
 #[test]
 fn chaos_a() {
-    chaos(0..10);
+    tabs_come_and_go(0..10);
 }
 #[test]
 fn chaos_b() {
-    chaos(10..20);
+    tabs_come_and_go(10..20);
 }
 #[test]
 fn chaos_c() {
-    chaos(20..30);
+    tabs_come_and_go(20..30);
 }
 #[test]
 fn chaos_d() {
-    chaos(30..40);
+    tabs_come_and_go(30..40);
 }
 
-/// Every page hands the sign-in to its own tab, and only the machine uses it. It
-/// is in no note to another tab, and lasts as long after a move.
 #[test]
 fn a_sign_in_goes_where_the_machine_goes() {
     let mut b = two();
-    // A tab that was open for hours, because its clock doesn't start again.
-    b.up += 20_000_000;
+    const MANY_HOURS: u64 = 20_000_000;
+    b.up += MANY_HOURS; // WHY: the clock of a tab that was open for long doesn't start again when the machine comes.
     b.run(3);
     b.event("b", google());
     b.event("a", google());
     b.run(1);
     b.ask("b", "/install Calendar");
     b.run(3);
-    b.agree();
-    assert!(b.signed() > 0);
-    // It moves while an app asks, and goes on right away.
-    b.slow = true;
+    b.all_agree();
+    assert!(b.signed_in_requests_since_the_last_time() > 0);
+    b.model_is_slow = true;
     b.ask("b", "/install Mail");
     b.run(3);
-    assert!(b.signed() > 0);
+    assert!(b.signed_in_requests_since_the_last_time() > 0);
     b.close("a");
     assert_eq!(b.host.as_deref(), Some("b"));
     b.run(5);
-    assert!(b.signed() > 0, "it wasn't signed in after the move");
+    assert!(b.signed_in_requests_since_the_last_time() > 0, "it wasn't signed in after the move");
     assert!(!fos_json::to_string(b.state("b")).contains(TOKEN));
-    // The hour goes on too. The apps look again every 10 minutes.
-    b.slow = false;
+    // WHY: the hour goes on too, and the apps look again every 10 minutes.
+    b.model_is_slow = false;
     b.run(5);
-    b.signed();
+    b.signed_in_requests_since_the_last_time();
     let mut minutes = 0;
     loop {
         b.up += 660_000;
         b.run(5);
-        if b.signed() == 0 {
+        if b.signed_in_requests_since_the_last_time() == 0 {
             break;
         }
         minutes += 11;
@@ -1096,8 +1024,6 @@ fn a_sign_in_goes_where_the_machine_goes() {
     assert_eq!(minutes, 55);
 }
 
-/// Notes are checked like anything from outside: junk, notes out of order, and
-/// ones that only the machine may send change nothing here.
 #[test]
 fn a_hostile_tab_changes_nothing() {
     let mut b = two();
@@ -1121,21 +1047,18 @@ fn a_hostile_tab_changes_nothing() {
     }
     b.run(5);
     assert_eq!(b.state("a"), &before);
-    // A made-up screen number isn't kept.
-    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: Some(u64::MAX), seen: false });
+    let made_up_screen = Some(u64::MAX);
+    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false });
     b.tabs.get_mut("a").unwrap().1.push_back(hello);
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
-    // One that missed something starts from the state again.
     b.ask("a", "/write missed x");
     b.tabs.get_mut("b").unwrap().1.clear();
     b.ask("a", "/write heard x");
     b.run(3);
-    b.agree();
+    b.all_agree();
 }
 
-/// Every tab gets the streets for itself, also one without the machine, and they
-/// all show the map where someone moved it.
 #[test]
 fn a_map_is_the_same_in_every_tab() {
     let mut b = two();
@@ -1144,19 +1067,19 @@ fn a_map_is_the_same_in_every_tab() {
         let screen = b.tabs[tab].0.screen().unwrap();
         b.command("b", fos_json::json!({"do": "view.open", "name": "Trip", "screen": screen}));
     }
-    b.slow = true;
-    b.event("a", Event::Size(700, 700));
-    b.event("b", Event::Size(700, 700));
-    // What it asked for before got nothing back, so it waits a while.
+    b.model_is_slow = true;
+    b.event("a", Event::PageSize(700, 700));
+    b.event("b", Event::PageSize(700, 700));
+    // WHY: what it asked for before got nothing back, so it waits a while before it asks again.
     for _ in 0..20 {
         b.up += 1000;
         b.run(1);
     }
-    let asks = |tab: &str| b.late.iter().any(|(t, id, _)| t == tab && *id >= 1 << 52);
+    let asks = |tab: &str| b.answers_that_come_later.iter().any(|(t, id, _)| t == tab && *id >= 1 << 52);
     assert!(asks("a") && asks("b"));
     b.event("b", Event::Zoom(350, 250, 100));
     b.run(120);
-    b.agree();
+    b.all_agree();
     for tab in ["a", "b"] {
         assert!((b.state(tab).views["Trip"].maps["map"].0.zoom - 7.0).abs() < 0.001);
     }

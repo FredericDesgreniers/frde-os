@@ -1,10 +1,9 @@
-//! Finds out the types in a body, and what its names mean.
 use frde_lives::Whole;
 use crate::{
     ast::{self, BinOp, Expr, ExprKind, GArg, Lit, Name, PatKind, Stmt, L},
     defs::*,
     noted,
-    infer::{as_ctor, ctor, risky_fn, show_pred, From, Has, Infer, Var, CLOSURES},
+    infer::{as_ctor, ctor, needs_unsafe_to_be_called, show_pred, From, Has, Infer, Var, CLOSURES},
     lives, mac,
     mir::WrittenArgs,
     parse::Parser,
@@ -14,13 +13,11 @@ use crate::{
 };
 use std::sync::OnceLock;
 
-/// What the place of an expression says of its type.
 #[derive(Clone, Copy, Debug)]
 pub enum Want {
     Nothing,
-    /// It will be made into this.
     Is(Ty),
-    /// It's likely something like this.
+    // WHY: a value of another type can still become this one, so nobody may count on it.
     Like(Ty),
 }
 use Want::*;
@@ -39,7 +36,6 @@ impl Want {
 struct Label {
     name: Option<(Sym, u32)>,
     id: u32,
-    /// What `break` gives, for those that can give something.
     ty: Option<Ty>,
     want: Want,
     broken: bool,
@@ -47,14 +43,13 @@ struct Label {
 }
 
 pub struct Check<'a> {
-    /// Where everything goes that is made of the body.
     nodes: &'a Nodes,
     pub cx: Infer,
     module: u32,
     generics: &'a Generics,
     owner: Owner,
     me: Option<Ty>,
-    /// The lifetimes that can be named in it. Nobody looks at those in a number.
+    // WHY: `None` in a number that is part of a type, because nobody looks at lifetimes there.
     lives: Option<&'static [Sym]>,
     locals: Vec<Local>,
     names: Vec<(Sym, u32, u32)>,
@@ -63,43 +58,34 @@ pub struct Check<'a> {
     closures: Vec<ClosureBody<'a>>,
     in_closure: u32,
     ret: Ty,
-    /// What comes here is never reached.
-    dead: bool,
+    is_never_reached: bool,
     args: Tys,
     casts: Vec<(Ty, Ty, Span)>,
     in_unsafe: bool,
-    /// Numbers as they're written, which have to fit in what they turn out to be.
-    ints: Vec<(i128, Ty, Span)>,
-    /// What generic things are used with, which has to have a size where they need that.
-    sizes: Vec<(&'static Generics, Tys, Span)>,
-    /// What is checked, for mistakes that have no better place.
-    home: Span,
-    /// Names that another side of `|` has bound.
-    or_names: Vec<(Sym, u32, u32)>,
+    numbers_that_have_to_fit: Vec<(i128, Ty, Span)>,
+    generics_that_need_sizes: Vec<(&'static Generics, Tys, Span)>,
+    place_of_all_that_is_checked: Span,
+    names_from_another_side_of_or: Vec<(Sym, u32, u32)>,
 }
 
-/// Whether this says something of lifetimes: that it's this one, or in `fn(&u8)` that it can be any.
 fn names_life(t: Ty) -> bool {
     let mut named = false;
-    t.walk(&mut |t| named |= t.is_life() && t != open());
+    t.walk(&mut |t| named |= t.is_life() && t != life_to_find());
     named
 }
-/// A lifetime that isn't written, so it's found out.
-fn open() -> Ty {
+fn life_to_find() -> Ty {
     mk(Kind::At(Life::ToFind(0)))
 }
 fn said_as(me: Option<Ty>, types: &[Ty], lives: &[Ty]) -> Option<&'static WrittenArgs> {
     let named = me.iter().chain(types).chain(lives).any(|t| names_life(*t));
     named.then(|| keep(WrittenArgs { type_before_name: me, types_or_error: list(types), lives_or_to_find: list(lives) }))
 }
-/// The arguments of a type that someone wrote.
-fn said_in(t: Ty) -> Option<&'static WrittenArgs> {
+fn written_args_of(t: Ty) -> Option<&'static WrittenArgs> {
     let Kind::Adt(a, l) = *t else { return None };
     let (types, lives) = l.split_at(adt(a).generics.names.len().min(l.len()));
     said_as(None, types, lives)
 }
-/// The same expression, with what someone wrote of its lifetimes.
-fn as_said<'a>(nodes: &'a Nodes, e: E<'a>, said: Option<&'static WrittenArgs>) -> E<'a> {
+fn with_written_args<'a>(nodes: &'a Nodes, e: E<'a>, said: Option<&'static WrittenArgs>) -> E<'a> {
     let Some(s) = said else { return e };
     match (e.kind, *e.ty) {
         (EK::Fn(_), _) => ex(nodes, EK::Fn(said), e.ty, e.span),
@@ -107,8 +93,8 @@ fn as_said<'a>(nodes: &'a Nodes, e: E<'a>, said: Option<&'static WrittenArgs>) -
         (EK::Adt(..) | EK::Call(..), Kind::Adt(a, _)) => {
             let (n, k) = (adt(a).generics.names.len(), lives::adt_lives(a));
             let types = (0..n).map(|i| s.types_or_error.get(i).copied().unwrap_or(Ty::error()));
-            let all: Vec<Ty> = types.chain((0..k).map(|i| s.lives_or_to_find.get(i).copied().unwrap_or(open()))).collect();
-            ex(nodes, EK::Said(e, mk(Kind::Adt(a, list(&all)))), e.ty, e.span)
+            let all: Vec<Ty> = types.chain((0..k).map(|i| s.lives_or_to_find.get(i).copied().unwrap_or(life_to_find()))).collect();
+            ex(nodes, EK::OfWrittenType(e, mk(Kind::Adt(a, list(&all)))), e.ty, e.span)
         }
         _ => e,
     }
@@ -117,7 +103,6 @@ fn ex<'a>(nodes: &'a Nodes, kind: EK<'a>, ty: Ty, span: Span) -> E<'a> {
     nodes.keep(Ex { kind, ty, span })
 }
 
-/// What a function hides behind `impl Trait`.
 pub static HIDDEN: Table<Hidden> = Table::new();
 pub struct Hidden {
     pub f: u32,
@@ -125,7 +110,7 @@ pub struct Hidden {
 }
 
 pub fn check_fn(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::during(Some(Whole::Fn(f)), || check_fn_(f, nodes))
+    noted::while_checking(Some(Whole::Fn(f)), || check_fn_(f, nodes))
 }
 fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = func(f);
@@ -135,10 +120,9 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     c.lives = Some(&lives::sig(f).bounds.lives);
     let at = it.name.span;
     let mut hidden = vec![];
-    // What it hides is found out like any other type that isn't written.
     let mut ret = s.ret;
-    if !s.opaque.is_empty() {
-        hidden = c.cx.fresh_args(s.opaque.len());
+    if !s.returned_impl_traits.is_empty() {
+        hidden = c.cx.fresh_args(s.returned_impl_traits.len());
         let show = |t: Ty| {
             t.fold(&mut |t| match *t {
                 Kind::Opaque(g, n, _) if g == f => Some(hidden[n as usize]),
@@ -146,7 +130,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
             })
         };
         ret = show(ret);
-        for p in s.opaque.iter().flatten() {
+        for p in s.returned_impl_traits.iter().flatten() {
             let p = match *p {
                 Pred::Trait(t, a) => Pred::Trait(t, list(&a.iter().map(|t| show(*t)).collect::<Vec<_>>())),
                 Pred::Proj(t, n, a, ty) => Pred::Proj(t, n, list(&a.iter().map(|t| show(*t)).collect::<Vec<_>>()), show(ty)),
@@ -156,13 +140,13 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     }
     c.ret = c.cx.normal(ret, at);
     c.in_unsafe = it.ast.is_unsafe;
-    c.home = at;
+    c.place_of_all_that_is_checked = at;
     let mut params = vec![];
     for (p, t) in it.ast.params.iter().zip(s.params) {
         let t = c.cx.normal(*t, at);
         params.push(c.pattern(p.pat, t));
     }
-    c.once(0);
+    c.no_name_twice(0);
     let ret = c.ret;
     let body = c.coerce_to(body.expr, ret);
     c.finish(at);
@@ -172,7 +156,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     Some(c.done(params, ret, body))
 }
 pub fn check_const(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::during(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
+    noted::while_checking(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
 }
 fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = konst(n);
@@ -189,9 +173,8 @@ fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     c.finish(it.name.span);
     Some(c.done(vec![], ty, body))
 }
-/// An expression on its own, such as the length of an array.
 pub fn check_expr<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
-    noted::during(None, || check_expr_(s, e, ty, nodes))
+    noted::while_checking(None, || check_expr_(s, e, ty, nodes))
 }
 fn check_expr_<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
     let mut c = Check::new(nodes, s.module, s.generics, Owner::None, vec![]);
@@ -205,13 +188,13 @@ fn check_expr_<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Check
 impl<'a> Check<'a> {
     fn new(nodes: &'a Nodes, module: u32, generics: &'a Generics, owner: Owner, env: Vec<Pred>) -> Check<'a> {
         let mut cx = Infer::new(env);
-        cx.free = generics.unsized_.clone();
-        cx.take_apart();
+        cx.may_be_unsized = generics.unsized_.clone();
+        cx.work_out_types_of_traits_in_env();
         let me = Scope::of(module, generics, owner).me;
         Check {
             nodes, cx, module, generics, owner, me, lives: None,
             locals: vec![], names: vec![], labels: vec![], next_label: 0, closures: vec![], in_closure: 0,
-            ret: Ty::unit(), dead: false, args: generics.identity(), casts: vec![], in_unsafe: false, or_names: vec![], home: Span(0), sizes: vec![], ints: vec![],
+            ret: Ty::unit(), is_never_reached: false, args: generics.identity(), casts: vec![], in_unsafe: false, names_from_another_side_of_or: vec![], place_of_all_that_is_checked: Span(0), generics_that_need_sizes: vec![], numbers_that_have_to_fit: vec![],
         }
     }
     fn done(self, params: Vec<Pt<'a>>, ret: Ty, body: E<'a>) -> Checked<'a> {
@@ -219,7 +202,7 @@ impl<'a> Check<'a> {
     }
     fn settle(&mut self) {
         for (p, at) in self.cx.settle() {
-            let at = if at.0 == 0 { self.home } else { at };
+            let at = if at.0 == 0 { self.place_of_all_that_is_checked } else { at };
             let p = match p {
                 Pred::Trait(t, a) => Pred::Trait(t, self.cx.full_all(a)),
                 Pred::Proj(t, n, a, ty) => Pred::Proj(t, n, self.cx.full_all(a), self.cx.full(ty)),
@@ -229,14 +212,12 @@ impl<'a> Check<'a> {
     }
     fn finish(&mut self, at: Span) {
         self.settle();
-        for round in 0..3 {
+        for _ in 0..3 {
             for n in 0..self.cx.vars.len() {
                 let t = mk(Kind::Infer(n as u32));
                 match self.cx.vars[n] {
                     Var::Int => drop(self.cx.unify(t, Ty::int(Int::I32))),
                     Var::Float => drop(self.cx.unify(t, mk(Kind::Float(64)))),
-                    // Nothing says what it is, so it's likely from something that never ends.
-                    Var::Any if round == 2 => {}
                     _ => {}
                 }
             }
@@ -249,14 +230,14 @@ impl<'a> Check<'a> {
             }
         }
         let _ = at;
-        for (g, args, span) in std::mem::take(&mut self.sizes) {
+        for (g, args, span) in std::mem::take(&mut self.generics_that_need_sizes) {
             for (t, free) in args.iter().zip(&g.unsized_) {
                 if !free && !self.cx.is_sized(*t) {
                     error(span, format!("this doesn't work with a `{}`, because its size isn't known", self.cx.full(*t)));
                 }
             }
         }
-        for (v, t, span) in std::mem::take(&mut self.ints) {
+        for (v, t, span) in std::mem::take(&mut self.numbers_that_have_to_fit) {
             if let Kind::Int(i) = *self.cx.look(t) {
                 let (low, high) = i.range_within_i128();
                 if i != Int::U128 && !(low..=high).contains(&v) {
@@ -274,7 +255,7 @@ impl<'a> Check<'a> {
             for p in &self.cx.pending {
                 if let Pred::Trait(t, a) = p.pred {
                     let me = self.cx.full(a[0]);
-                    // What a closure holds isn't known yet, so what has one in it is asked again when it is.
+                    // WHY: what a closure holds is only known once its body is built, so what has one in it is asked again there.
                     let mut waits = false;
                     me.walk(&mut |t| waits |= matches!(*t, Kind::Closure(..)));
                     if !waits && !is_marker(t) {
@@ -289,28 +270,24 @@ impl<'a> Check<'a> {
         s.me = self.me.or(s.me);
         s
     }
-    /// What someone wrote, with its lifetimes. Those that aren't there are `Open`, and `_` is `Error`. `f` isn't asked if
-    /// something is wrong with it already, or if nobody looks at lifetimes here.
-    fn said<T>(&self, none: T, f: impl FnOnce(&Scope) -> T) -> T {
+    fn with_the_lives_written<T>(&self, none: T, f: impl FnOnce(&Scope) -> T) -> T {
         let Some(names) = self.lives.filter(|_| !failed()) else { return none };
-        let l = Lives::new(names, Unnamed::Open);
+        let l = Lives::new(names, Unnamed::FoundOutLater);
         let hole = || Ty::error();
         let mut s = self.scope();
         s.lives = Some(&l);
-        s.fresh = Some(&hole);
+        s.make_unknown = Some(&hole);
         if let Owner::Impl(i) = self.owner {
             s.me = Some(lives::impl_in(i).ty);
         }
         f(&s)
     }
     fn said_ty(&self, t: &ast::Ty) -> Ty {
-        self.said(Ty::error(), |s| s.ty(t))
+        self.with_the_lives_written(Ty::error(), |s| s.ty(t))
     }
-    /// The same, if it names a lifetime.
-    fn promise(&self, t: &ast::Ty) -> Option<Ty> {
+    fn written_if_it_names_a_life(&self, t: &ast::Ty) -> Option<Ty> {
         Some(self.said_ty(t)).filter(|t| names_life(*t))
     }
-    /// What something generic is given: `types` for what is around it, and then its own, that are written there.
     fn said_args(&self, g: &Generics, me: Option<Ty>, mut types: Vec<Ty>, mut lives: Vec<Ty>, given: Option<&ast::GArgs>, at: Span) -> Option<&'static WrittenArgs> {
         let own = |i: usize| g.names.get(i).is_some_and(|n| !n.1);
         if let Some(given) = given {
@@ -320,12 +297,11 @@ impl<'a> Check<'a> {
                     _ => Ty::error(),
                 });
             }
-            lives.extend(given.lives.iter().map(|n| self.said(open(), |s| s.lives.unwrap().life(Some(*n), at))));
+            lives.extend(given.lives.iter().map(|n| self.with_the_lives_written(life_to_find(), |s| s.lives.unwrap().life(Some(*n), at))));
         }
         said_as(me, &types, &lives)
     }
-    /// A type as it's written in a body, where `_` can be found out.
-    fn written(&mut self, t: &ast::Ty) -> Ty {
+    fn written_type(&mut self, t: &ast::Ty) -> Ty {
         let out = {
             let holes = std::cell::RefCell::new((self.cx.vars.len() as u32, 0u32));
             let fresh = || {
@@ -334,7 +310,7 @@ impl<'a> Check<'a> {
                 mk(Kind::Infer(h.0 + h.1 - 1))
             };
             let mut s = self.scope();
-            s.fresh = Some(&fresh);
+            s.make_unknown = Some(&fresh);
             let t = s.ty(t);
             let n = holes.borrow().1;
             (t, n)
@@ -351,7 +327,7 @@ impl<'a> Check<'a> {
                 mk(Kind::Infer(h.0 + h.1 - 1))
             };
             let mut s = self.scope();
-            s.fresh = Some(&fresh);
+            s.make_unknown = Some(&fresh);
             let a = s.args(g, me, given, span);
             let n = holes.borrow().1;
             (a, n)
@@ -373,7 +349,6 @@ impl<'a> Check<'a> {
             }
         }
     }
-    /// What is known of a type, after trying everything that can say more.
     fn known(&mut self, t: Ty) -> Ty {
         let u = self.cx.look(t);
         if let Kind::Infer(_) = *u {
@@ -382,8 +357,6 @@ impl<'a> Check<'a> {
         }
         u
     }
-
-    // ---- Making something into another type ----
 
     fn coerce_to(&mut self, e: L<Expr>, ty: Ty) -> E<'a> {
         let x = self.expr(e, Is(ty));
@@ -405,20 +378,19 @@ impl<'a> Check<'a> {
         match (*self.cx.look(a), *self.cx.look(b)) {
             (Kind::Array(a, _), Kind::Slice(b)) => Some(self.cx.unify(a, b)),
             (Kind::Dyn(a), Kind::Dyn(b)) => {
-                // It can be known by less.
+                // WHY: `dyn A + Send` can become `dyn A`.
                 let fewer = a.len() > b.len() && a[0].of == b[0].of && b.iter().all(|b| a.iter().any(|a| a.of == b.of));
                 fewer.then(|| self.cx.unify_all(a[0].args, b[0].args) && a[0].binds.iter().zip(b[0].binds).all(|(a, b)| self.cx.unify(a.1, b.1)))
             }
             (Kind::Infer(_), Kind::Dyn(_)) if self.cx.unknown(a) => None,
-            // A struct loses its size with its last field.
+            // WHY: a struct can only lose its size with its last field, as when `S<[u8; 4]>` becomes `S<[u8]>`.
             (Kind::Adt(d, x), Kind::Adt(e, y)) if d == e && x != y && adt(d).shape == Shape::Struct => {
                 let mut k = None;
                 field_types(d)[0].last()?.walk(&mut |t| if let Kind::Param(n, _) = *t { k = Some(n as usize) });
                 let k = k?;
-                // Another field that knows the type would be of another type then.
-                let mut other = false;
-                field_types(d)[0].split_last()?.1.iter().for_each(|t| t.walk(&mut |t| other |= matches!(*t, Kind::Param(n, _) if n as usize == k)));
-                if other {
+                let mut another_field_has_it = false;
+                field_types(d)[0].split_last()?.1.iter().for_each(|t| t.walk(&mut |t| another_field_has_it |= matches!(*t, Kind::Param(n, _) if n as usize == k)));
+                if another_field_has_it {
                     return None;
                 }
                 let to = self.cx.look(y[k]);
@@ -447,14 +419,14 @@ impl<'a> Check<'a> {
         let (from, to) = (self.known(x.ty), self.known(to));
         let at = x.span;
         if from == to {
-            // A reference that can change something is lent, and not given away.
+            // WHY: a `&mut` is lent on and not moved, so that it can be used again afterwards.
             if let Kind::Ref(true, t) = *from {
                 return Some(ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Deref(x), t, at)), from, at));
             }
             return Some(x);
         }
         if from.is_never() {
-            return Some(ex(self.nodes, EK::Never(x), to, at));
+            return Some(ex(self.nodes, EK::NeverEnds(x), to, at));
         }
         if self.cx.unknown(from) || self.cx.unknown(to) {
             return self.cx.unify(from, to).then_some(x);
@@ -469,21 +441,20 @@ impl<'a> Check<'a> {
                     let x = if m { ex(self.nodes, EK::Ref(n, ex(self.nodes, EK::Deref(x), a, at)), a.refer(n), at) } else { x };
                     return ok.then(|| ex(self.nodes, EK::Unsize(x), to, at));
                 }
-                let direct = self.cx.commit(|c| c.unify(a, b).then_some(())).is_some();
+                let direct = self.cx.try_and_undo_if_it_fails(|c| c.unify(a, b).then_some(())).is_some();
                 if direct {
                     return Some(if m { ex(self.nodes, EK::Ref(n, ex(self.nodes, EK::Deref(x), a, at)), to, at) } else { x });
                 }
-                // Go through what it leads to.
                 let mut place = ex(self.nodes, EK::Deref(x), a, at);
                 for _ in 0..10 {
-                    place = self.step(place)?;
-                    if self.cx.commit(|c| c.unify(place.ty, b).then_some(())).is_some() {
-                        let place = if n { self.changing(place) } else { place };
+                    place = self.what_it_leads_to(place)?;
+                    if self.cx.try_and_undo_if_it_fails(|c| c.unify(place.ty, b).then_some(())).is_some() {
+                        let place = if n { self.reached_to_change_it(place) } else { place };
                         return Some(ex(self.nodes, EK::Ref(n, place), to, at));
                     }
                     if let (Kind::Array(..), Kind::Slice(_)) = (*self.cx.look(place.ty), *self.cx.look(b)) {
                         if self.unsizes(place.ty, b, at) == Some(true) {
-                            let place = if n { self.changing(place) } else { place };
+                            let place = if n { self.reached_to_change_it(place) } else { place };
                             return Some(ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(n, place), place.ty.refer(n), at)), to, at));
                         }
                     }
@@ -510,7 +481,7 @@ impl<'a> Check<'a> {
             (Kind::Fn(h, l, r), Kind::Fn(k, m, s)) if h.abi == k.abi && !h.risky && k.risky => (self.cx.unify_all(l, m) && self.cx.unify(r, s)).then(|| ex(self.nodes, EK::Cast(x), to, at)),
             (Kind::FnDef(..) | Kind::Closure(..), Kind::Fn(how, params, ret)) => {
                 let abi = if let Kind::FnDef(f, _) = *from {
-                    if risky_fn(f) && !how.risky {
+                    if needs_unsafe_to_be_called(f) && !how.risky {
                         return None;
                     }
                     if as_ctor(f).is_none() { func(f).abi } else { Abi::Own }
@@ -521,13 +492,12 @@ impl<'a> Check<'a> {
                     return None;
                 }
                 let (p, r) = self.cx.call_sig(from)?;
-                (self.cx.unify_all(p, params) && self.cx.unify(r, ret)).then(|| ex(self.nodes, EK::FnPtr(x), to, at))
+                (self.cx.unify_all(p, params) && self.cx.unify(r, ret)).then(|| ex(self.nodes, EK::AddressOfFn(x), to, at))
             }
             _ => self.cx.unify(from, to).then_some(x),
         }
     }
-    /// One type for what several branches give.
-    fn merge(&mut self, into: &mut Option<Ty>, all: &mut [E<'a>], x: E<'a>) -> E<'a> {
+    fn into_one_type_for_branches(&mut self, into: &mut Option<Ty>, all: &mut [E<'a>], x: E<'a>) -> E<'a> {
         let Some(ty) = *into else {
             if self.cx.look(x.ty).is_never() {
                 return x;
@@ -538,11 +508,11 @@ impl<'a> Check<'a> {
         if let Some(x) = self.cx_try(x, ty) {
             return x;
         }
-        // Functions by their names have different types, but the same address type.
+        // WHY: each function has a type of its own, so branches with two of them become a pointer to a function.
         let (a, b) = (self.cx.look(ty), self.cx.look(x.ty));
         if let (Kind::FnDef(..) | Kind::Closure(..), Kind::FnDef(..) | Kind::Closure(..)) = (*a, *b) {
             if let Some((p, r)) = self.cx.call_sig(a) {
-                let risky = |t: Ty| matches!(*t, Kind::FnDef(f, _) if risky_fn(f));
+                let risky = |t: Ty| matches!(*t, Kind::FnDef(f, _) if needs_unsafe_to_be_called(f));
                 let abi = if let Kind::FnDef(f, _) = *a { if as_ctor(f).is_none() { func(f).abi } else { Abi::Own } } else { Abi::Own };
                 let ptr = mk(Kind::Fn(How { abi, risky: risky(a) || risky(b) }, p, r));
                 for e in all.iter_mut() {
@@ -554,7 +524,6 @@ impl<'a> Check<'a> {
                 return self.coerce(x, ptr);
             }
         }
-        // What came before can also be made into the new one.
         let made: Option<Vec<E<'a>>> = all.iter().map(|e| self.try_coerce(e, b)).collect();
         if let (Some(made), false) = (made, all.is_empty()) {
             all.copy_from_slice(&made);
@@ -570,21 +539,17 @@ impl<'a> Check<'a> {
             self.try_coerce(x, ty)
         })
     }
-    /// After all branches: those that never end get the type of the others.
-    fn merged(&mut self, ty: Option<Ty>, all: &mut [E<'a>]) -> Ty {
+    fn give_type_to_branches_that_never_end(&mut self, ty: Option<Ty>, all: &mut [E<'a>]) -> Ty {
         let ty = ty.unwrap_or(Ty::never());
         for e in all {
             if self.cx.look(e.ty).is_never() && !ty.is_never() {
-                *e = ex(self.nodes, EK::Never(e), ty, e.span);
+                *e = ex(self.nodes, EK::NeverEnds(e), ty, e.span);
             }
         }
         ty
     }
 
-    // ---- Places ----
-
-    /// What something leads to: a reference, a box, or anything with `Deref`.
-    fn step(&mut self, x: E<'a>) -> Option<E<'a>> {
+    fn what_it_leads_to(&mut self, x: E<'a>) -> Option<E<'a>> {
         let t = self.known(x.ty);
         match *t {
             Kind::Ref(_, u) => Some(ex(self.nodes, EK::Deref(x), u, x.span)),
@@ -595,58 +560,54 @@ impl<'a> Check<'a> {
                     return None;
                 }
                 let to = self.cx.project(t_deref(), kw::Target, of, x.span)?;
-                Some(ex(self.nodes, EK::DerefBy(false, x), to, x.span))
+                Some(ex(self.nodes, EK::DerefByTrait(false, x), to, x.span))
             }
             _ => None,
         }
     }
-    /// The same place, reached in a way that allows to change it.
-    fn changing(&mut self, x: E<'a>) -> E<'a> {
+    fn reached_to_change_it(&mut self, x: E<'a>) -> E<'a> {
         let kind = match x.kind {
-            EK::DerefBy(false, y) => {
+            EK::DerefByTrait(false, y) => {
                 self.cx.need(Pred::Trait(t_deref_mut(), list(&[y.ty])), x.span);
-                EK::DerefBy(true, self.changing(y))
+                EK::DerefByTrait(true, self.reached_to_change_it(y))
             }
-            EK::IndexBy(false, y, i) => {
+            EK::IndexByTrait(false, y, i) => {
                 self.cx.need(Pred::Trait(t_index_mut(), list(&[y.ty, i.ty])), x.span);
-                // An array that `index` made a slice of.
+                // WHY: this is how `index` sees an array as a slice, so it goes back to the array and makes the slice from that.
                 if let EK::Deref(Ex { kind: EK::Unsize(Ex { kind: EK::Ref(false, a), .. }), span, .. }) = y.kind {
                     if *span == x.span {
-                        let r = ex(self.nodes, EK::Ref(true, self.changing(a)), a.ty.refer(true), x.span);
+                        let r = ex(self.nodes, EK::Ref(true, self.reached_to_change_it(a)), a.ty.refer(true), x.span);
                         let r = ex(self.nodes, EK::Unsize(r), y.ty.refer(true), x.span);
-                        return ex(self.nodes, EK::IndexBy(true, ex(self.nodes, EK::Deref(r), y.ty, x.span), i), x.ty, x.span);
+                        return ex(self.nodes, EK::IndexByTrait(true, ex(self.nodes, EK::Deref(r), y.ty, x.span), i), x.ty, x.span);
                     }
                 }
-                EK::IndexBy(true, self.changing(y), i)
+                EK::IndexByTrait(true, self.reached_to_change_it(y), i)
             }
-            EK::Deref(y) => EK::Deref(self.changing(y)),
-            EK::Field(y, i) => EK::Field(self.changing(y), i),
-            EK::Index(y, i) => EK::Index(self.changing(y), i),
+            EK::Deref(y) => EK::Deref(self.reached_to_change_it(y)),
+            EK::Field(y, i) => EK::Field(self.reached_to_change_it(y), i),
+            EK::Index(y, i) => EK::Index(self.reached_to_change_it(y), i),
             _ => return x,
         };
         ex(self.nodes, kind, x.ty, x.span)
     }
 
-    // ---- Names ----
-
     fn declare(&mut self, name: Name, ty: Ty, mutable: bool) -> u32 {
         let n = self.locals.len() as u32;
-        self.locals.push(Local { name: name.sym, ctx: name.ctx, ty, mutable, span: name.span, owner: self.in_closure });
-        self.names.push((name.sym, name.ctx, n));
+        self.locals.push(Local { name: name.sym, expansion: name.expansion, ty, mutable, span: name.span, in_closure_or_0: self.in_closure });
+        self.names.push((name.sym, name.expansion, n));
         n
     }
     fn local(&self, name: Name) -> Option<u32> {
-        let find = |ctx| self.names.iter().rev().find(|n| n.0 == name.sym && n.1 == ctx).map(|n| n.2);
-        let mut ctx = name.ctx;
+        let find = |expansion| self.names.iter().rev().find(|n| n.0 == name.sym && n.1 == expansion).map(|n| n.2);
+        let mut expansion = name.expansion;
         loop {
-            match find(ctx) {
-                None if ctx != 0 && ctx != u32::MAX => ctx = mac::ctx_before(ctx),
+            match find(expansion) {
+                None if expansion != 0 && expansion != ast::ONLY_THE_COMPILER_WROTE_IT => expansion = mac::expansion_of_the_words_before(expansion),
                 found => return found,
             }
         }
     }
-    /// Whether a name alone in a pattern is a constant or a variant.
-    fn known_name(&self, name: Name) -> Option<Def> {
+    fn const_or_variant(&self, name: Name) -> Option<Def> {
         match lexical(self.module, name.sym, Space::Values) {
             Some(d @ (Def::Const(_) | Def::Ctor(..))) => Some(d),
             _ => None,
@@ -661,18 +622,17 @@ impl<'a> Check<'a> {
                 for p in &sig(f).preds {
                     self.cx.need(p.subst(args), at);
                 }
-                self.sizes.push((&sig(f).generics, args, at));
+                self.generics_that_need_sizes.push((&sig(f).generics, args, at));
             }
-            Some((a, _)) => self.makes(a, args, at),
+            Some((a, _)) => self.needs_what_the_type_asks_for(a, args, at),
         }
         ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(f, args)), at)
     }
-    /// What a type says of its parameters has to be so where one is made.
-    fn makes(&mut self, a: u32, args: Tys, at: Span) {
+    fn needs_what_the_type_asks_for(&mut self, a: u32, args: Tys, at: Span) {
         for p in adt_preds(a) {
             self.cx.need(p.subst(args), at);
         }
-        self.sizes.push((&adt(a).generics, args, at));
+        self.generics_that_need_sizes.push((&adt(a).generics, args, at));
     }
     fn const_item(&mut self, c: u32, args: Tys, at: Span) -> E<'a> {
         let ty = self.cx.normal(const_ty(c).subst(args), at);
@@ -692,8 +652,8 @@ impl<'a> Check<'a> {
     fn path(&mut self, p: &ast::Path, want: Want) -> E<'a> {
         let at = p.span;
         let segs = p.segs;
-        if let Some((t, n)) = p.of {
-            let (me, said) = (self.written(t), self.said_ty(t));
+        if let Some(ast::TypeAsTrait { ty: t, segs_of_the_trait: n }) = p.of {
+            let (me, said) = (self.written_type(t), self.said_ty(t));
             if n == 0 {
                 return self.from_type(me, said, segs, at);
             }
@@ -707,7 +667,7 @@ impl<'a> Check<'a> {
                 let of = ast::Path { segs: &segs[..segs.len() - 1], ..*p };
                 let ty = self.scope().path(&of);
                 let ty = self.cx.normal(ty, at);
-                let said = self.said(Ty::error(), |s| s.path(&of));
+                let said = self.with_the_lives_written(Ty::error(), |s| s.path(&of));
                 return self.from_type(ty, said, &segs[segs.len() - 1..], at);
             }
             let said = self.said_trait(tr, said, segs[n - 1].args, at);
@@ -721,17 +681,16 @@ impl<'a> Check<'a> {
             if first.sym == kw::Self_ {
                 if let Some(Kind::Adt(a, args)) = self.me.map(|t| *t) {
                     let x = self.ctor(a, 0, args, at);
-                    return as_said(self.nodes, x, said_in(self.said_me()));
+                    return with_written_args(self.nodes, x, written_args_of(self.said_me()));
                 }
             }
             if let Some(t) = self.scope().param(first.sym) {
                 let i = self.generics.names.iter().rposition(|n| n.0 == first.sym).unwrap();
                 if self.generics.names[i].1 {
-                    return ex(self.nodes, EK::Param(t), self.const_param_ty(first.sym), at);
+                    return ex(self.nodes, EK::ConstParam(t), self.const_param_ty(first.sym), at);
                 }
             }
         }
-        // What begins with a type goes on in that.
         if segs.len() > 1 && !p.global && (first.sym == kw::Self_ || self.scope().param(first.sym).is_some()) {
             let me = if first.sym == kw::Self_ { self.me } else { self.scope().param(first.sym) };
             let Some(me) = me else {
@@ -747,14 +706,14 @@ impl<'a> Check<'a> {
                 Def::Fn(f) => {
                     let args = self.written_args(fn_generics(f), None, segs[n - 1].args, at);
                     let said = self.said_args(fn_generics(f), None, vec![], vec![], segs[n - 1].args, at);
-                    as_said(self.nodes, self.fn_item(f, args, at), said)
+                    with_written_args(self.nodes, self.fn_item(f, args, at), said)
                 }
                 Def::Const(c) => self.const_item(c, &[], at),
                 Def::Ctor(a, v) => {
                     let given = segs[n - 1].args.or(if n > 1 { segs[n - 2].args } else { None });
                     let args = self.written_args(&adt(a).generics, None, given, at);
                     let said = self.said_args(&adt(a).generics, None, vec![], vec![], given, at);
-                    as_said(self.nodes, self.ctor(a, v, args, at), said)
+                    with_written_args(self.nodes, self.ctor(a, v, args, at), said)
                 }
                 _ => {
                     error(at, format!("`{}` isn't a value", segs[n - 1].name.sym));
@@ -778,46 +737,43 @@ impl<'a> Check<'a> {
         }
     }
     fn said_me(&self) -> Ty {
-        self.said(Ty::error(), |s| s.me.unwrap_or(Ty::error()))
+        self.with_the_lives_written(Ty::error(), |s| s.me.unwrap_or(Ty::error()))
     }
-    /// The types and lifetimes that someone wrote for a trait, with `Self`.
     fn said_trait(&self, tr: u32, me: Ty, given: Option<&ast::GArgs>, at: Span) -> (Vec<Ty>, Vec<Ty>) {
         self.said_args(&trait_(tr).generics, None, vec![me], vec![], given, at).map_or((vec![], vec![]), |s| (s.types_or_error.to_vec(), s.lives_or_to_find.to_vec()))
     }
-    /// The type that the first names of a path are, and the same with lifetimes.
     fn type_prefix(&mut self, p: &ast::Path, n: usize) -> (Ty, Ty) {
         let path = keep(ast::Path { segs: &p.segs[..n], ..*p });
         let t = ast::Ty { kind: ast::TyKind::Path(path), span: p.span };
-        (self.written(&t), self.said_ty(&t))
+        (self.written_type(&t), self.said_ty(&t))
     }
     fn const_param_ty(&self, name: Sym) -> Ty {
         for g in &self.generics.ast {
-            if let Some(t) = g.params.iter().find(|p| p.name.sym == name).and_then(|p| p.konst) {
+            if let Some(t) = g.params.iter().find(|p| p.name.sym == name).and_then(|p| p.type_if_const) {
                 return self.scope().ty(t);
             }
         }
         Ty::usize()
     }
     fn ctor(&mut self, a: u32, v: u32, args: Tys, at: Span) -> E<'a> {
-        self.makes(a, args, at);
+        self.needs_what_the_type_asks_for(a, args, at);
         match adt(a).variants[v as usize].ast {
             ast::Fields::Unit => ex(self.nodes, EK::Adt(a, v, &[], None), mk(Kind::Adt(a, args)), at),
             _ => ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(ctor(a, v), args)), at),
         }
     }
-    /// `T::name`, where `said` is the type as it's written, with lifetimes.
     fn from_type(&mut self, t: Ty, said: Ty, segs: &'static [ast::Seg], at: Span) -> E<'a> {
         let t = self.cx.normal(t, at);
         let t = self.known(t);
         if segs.len() > 1 {
             let mut s = self.scope();
             s.me = Some(t);
-            let me = ast::Seg { name: Name { sym: kw::Self_, ctx: 0, span: at }, args: None };
+            let me = ast::Seg { name: Name { sym: kw::Self_, expansion: 0, span: at }, args: None };
             let path = ast::Path { segs: keep_all([&[me], &segs[..segs.len() - 1]].concat()), of: None, global: false, span: at };
             let u = s.path(&path);
-            let said = self.said(Ty::error(), |l| {
+            let said = self.with_the_lives_written(Ty::error(), |l| {
                 let mut s = Scope { me: Some(said), ..Scope::new(self.module, self.generics) };
-                (s.lives, s.fresh) = (l.lives, l.fresh);
+                (s.lives, s.make_unknown) = (l.lives, l.make_unknown);
                 s.path(&path)
             });
             return self.from_type(u, said, &segs[segs.len() - 1..], at);
@@ -827,7 +783,7 @@ impl<'a> Check<'a> {
         if let Kind::Adt(a, args) = *t {
             if adt(a).shape == Shape::Enum {
                 if let Some(v) = adt(a).variants.iter().position(|v| v.name.sym == name) {
-                    return as_said(self.nodes, self.ctor(a, v as u32, args, at), said_in(said));
+                    return with_written_args(self.nodes, self.ctor(a, v as u32, args, at), written_args_of(said));
                 }
             }
         }
@@ -840,26 +796,25 @@ impl<'a> Check<'a> {
             let made = self.cx.fresh_args(impl_(*i).generics.names.len());
             let of = impl_ty(*i).subst(&made);
             let of = self.cx.normal(of, at);
-            if self.cx.commit(|c| c.unify(of, t).then_some(())).is_some() {
+            if self.cx.try_and_undo_if_it_fails(|c| c.unify(of, t).then_some(())).is_some() {
                 self.visible(func(*f).public, name, at);
                 let args = self.own_args(*f, &made, seg);
                 let said = self.said_own(*f, Some(said), made.len(), seg);
-                return as_said(self.nodes, self.fn_item(*f, args, at), said);
+                return with_written_args(self.nodes, self.fn_item(*f, args, at), said);
             }
         }
         for (i, c) in inherent_consts(head, name) {
             let made = self.cx.fresh_args(impl_(*i).generics.names.len());
             let of = impl_ty(*i).subst(&made);
-            if self.cx.commit(|c| c.unify(of, t).then_some(())).is_some() {
+            if self.cx.try_and_undo_if_it_fails(|c| c.unify(of, t).then_some(())).is_some() {
                 for p in impl_preds(*i) {
                     self.cx.need(p.subst(&made), at);
                 }
-                return as_said(self.nodes, self.const_item(*c, list(&made), at), said_as(Some(said), &[], &[]));
+                return with_written_args(self.nodes, self.const_item(*c, list(&made), at), said_as(Some(said), &[], &[]));
             }
         }
-        // Then the traits that it has.
         let mut found: Vec<(u32, bool)> = vec![];
-        let scope = traits_in(self.module);
+        let scope = traits_with_methods_that_can_be_called_in(self.module);
         let konst = |tr: u32| trait_(tr).consts.iter().any(|c| c.0 == name);
         let mut all: Vec<u32> = traits_with(name).iter().map(|x| x.0).collect();
         all.extend((0..traits()).filter(|t| konst(*t)));
@@ -869,7 +824,7 @@ impl<'a> Check<'a> {
                 continue;
             }
             let n = trait_(tr).generics.names.len();
-            let h = self.cx.attempt(|c| {
+            let h = self.cx.try_and_undo(|c| {
                 let mut args = vec![t];
                 args.extend(c.fresh_args(n - 1));
                 c.has(tr, list(&args))
@@ -898,7 +853,6 @@ impl<'a> Check<'a> {
             }
         }
     }
-    /// The arguments of a function in an impl or a trait: those of what is around it, and its own.
     fn own_args(&mut self, f: u32, outer: &[Ty], seg: &ast::Seg) -> Tys {
         let g = fn_generics(f);
         let mut out = outer.to_vec();
@@ -909,7 +863,7 @@ impl<'a> Check<'a> {
                     ast::TyKind::Path(p) => self.scope().number(keep(Expr { kind: ExprKind::Path(p), span: t.span })),
                     _ => self.cx.fresh(),
                 },
-                Some(GArg::Ty(t)) => self.written(t),
+                Some(GArg::Ty(t)) => self.written_type(t),
                 Some(GArg::Const(e)) => self.scope().number(e),
                 None => self.cx.fresh(),
             };
@@ -917,24 +871,24 @@ impl<'a> Check<'a> {
         }
         list(&out)
     }
-    /// What someone wrote for a function in an impl or trait, of which nothing else is known than the type that it's in.
+    // WHY: `me` is all that is known of what it's in, so what that is generic over stands as an error.
     fn said_own(&self, f: u32, me: Option<Ty>, outer: usize, seg: &ast::Seg) -> Option<&'static WrittenArgs> {
         let around = lives::owner_lives(func(f).owner).len();
-        self.said_args(fn_generics(f), me, vec![Ty::error(); outer], vec![open(); around], seg.args, seg.name.span)
+        self.said_args(fn_generics(f), me, vec![Ty::error(); outer], vec![life_to_find(); around], seg.args, seg.name.span)
     }
     fn from_trait(&mut self, tr: u32, args: Tys, (mut types, mut lives): (Vec<Ty>, Vec<Ty>), seg: &ast::Seg, at: Span) -> E<'a> {
         let name = seg.name.sym;
         if let Some((_, f)) = trait_(tr).fns.iter().find(|f| f.0 == name) {
             types.resize(args.len(), Ty::error());
-            lives.resize(trait_(tr).generics.lives.len(), open());
+            lives.resize(trait_(tr).generics.lives.len(), life_to_find());
             let args = self.own_args(*f, args, seg);
             let said = self.said_args(fn_generics(*f), None, types, lives, seg.args, at);
-            return as_said(self.nodes, self.fn_item(*f, args, at), said);
+            return with_written_args(self.nodes, self.fn_item(*f, args, at), said);
         }
         if let Some((_, c)) = trait_(tr).consts.iter().find(|c| c.0 == name) {
             self.cx.need(Pred::Trait(tr, args), at);
             let ty = self.cx.normal(const_ty(*c).subst(args), at);
-            return as_said(self.nodes, ex(self.nodes, EK::Const(*c, args, None), ty, at), said_as(None, &types, &lives));
+            return with_written_args(self.nodes, ex(self.nodes, EK::Const(*c, args, None), ty, at), said_as(None, &types, &lives));
         }
         for p in supers(tr) {
             if let Pred::Trait(s, a) = p.subst(args) {
@@ -953,22 +907,20 @@ impl<'a> Check<'a> {
         }
     }
 
-    // ---- Expressions ----
-
     fn block(&mut self, b: L<ast::Block>, want: Want) -> E<'a> {
         let (names, module) = (self.names.len(), self.module);
         if !b.items.is_empty() {
-            self.module = block_module(b).unwrap_or_else(|| late_block(self.module, b));
+            self.module = block_module(b).unwrap_or_else(|| declare_block_that_a_macro_made(self.module, b));
         }
-        let was_dead = std::mem::replace(&mut self.dead, false);
+        let was_dead = std::mem::replace(&mut self.is_never_reached, false);
         let mut out = vec![];
-        let (stmts, last) = self.flat(b);
+        let (stmts, last) = self.with_macros_in_place(b);
         for s in stmts.iter() {
             match *s {
                 Stmt::Let { pat, ty, init, els, span } => {
-                    let said = ty.and_then(|t| self.promise(t));
+                    let said = ty.and_then(|t| self.written_if_it_names_a_life(t));
                     let declared = match ty {
-                        Some(t) => self.written(t),
+                        Some(t) => self.written_type(t),
                         None => self.cx.fresh(),
                     };
                     let init = init.map(|e| {
@@ -984,16 +936,16 @@ impl<'a> Check<'a> {
                         }
                     });
                     let els = els.map(|b| {
-                        let dead = self.dead;
+                        let dead = self.is_never_reached;
                         let x = self.block(b, Nothing);
                         if !self.cx.look(x.ty).is_never() {
                             error(b.span, "this has to leave the block, with `return` for example");
                         }
-                        self.dead = dead;
+                        self.is_never_reached = dead;
                         x
                     });
                     let p = self.pattern(pat, declared);
-                    let init = init.map(|x| if changes(p) { self.changing(x) } else { x });
+                    let init = init.map(|x| if binds_to_change(p) { self.reached_to_change_it(x) } else { x });
                     out.push(St::Let(p, init, els, said, span));
                 }
                 Stmt::Expr(e, semi) => {
@@ -1020,23 +972,22 @@ impl<'a> Check<'a> {
         });
         let ty = match last {
             Some(x) => x.ty,
-            None if self.dead => Ty::never(),
+            None if self.is_never_reached => Ty::never(),
             None => Ty::unit(),
         };
-        self.dead |= was_dead;
+        self.is_never_reached |= was_dead;
         self.names.truncate(names);
         self.module = module;
         ex(self.nodes, EK::Block(self.nodes.all(&out), last), ty, b.span)
     }
-    /// What a block does, with what its macros make in their places, so that a `let` in one counts here.
-    fn flat(&mut self, b: L<ast::Block>) -> (std::borrow::Cow<'static, [Stmt]>, Option<L<Expr>>) {
+    fn with_macros_in_place(&mut self, b: L<ast::Block>) -> (std::borrow::Cow<'static, [Stmt]>, Option<L<Expr>>) {
         let calls = |e: L<Expr>| matches!(e.kind, ExprKind::Macro(..));
-        if !b.last.is_some_and(calls) && !b.stmts.iter().any(|s| matches!(s, Stmt::Expr(e, _) if calls(e))) {
-            return (b.stmts.into(), b.last);
+        if !b.value.is_some_and(calls) && !b.stmts.iter().any(|s| matches!(s, Stmt::Expr(e, _) if calls(e))) {
+            return (b.stmts.into(), b.value);
         }
         let mut out: Vec<Stmt> = vec![];
         let mut last = None;
-        let mut todo: Vec<(Stmt, bool)> = b.last.iter().map(|e| (Stmt::Expr(*e, false), true)).collect();
+        let mut todo: Vec<(Stmt, bool)> = b.value.iter().map(|e| (Stmt::Expr(*e, false), true)).collect();
         todo.extend(b.stmts.iter().rev().map(|s| (*s, false)));
         while let Some((s, is_last)) = todo.pop() {
             let Stmt::Expr(e, semi) = s else {
@@ -1053,17 +1004,17 @@ impl<'a> Check<'a> {
             };
             let Ok(made) = mac::expand(m, toks, e.span) else { continue };
             let mut q = Parser::new(&made, m.rust);
-            let Ok(b) = q.stmts(e.span) else { continue };
+            let Ok(b) = q.stmts_to_a_brace_or_the_end(e.span) else { continue };
             if !q.done() {
                 error(e.span, "this macro makes something that can't be here");
                 continue;
             }
             if !b.items.is_empty() {
-                self.module = late_block(self.module, b);
+                self.module = declare_block_that_a_macro_made(self.module, b);
             }
-            match b.last {
+            match b.value {
                 Some(e) => todo.push((Stmt::Expr(e, semi), is_last)),
-                // What was before it is the value then.
+                // WHY: a macro that gives nothing, at the end of a block, leaves the expression before it as the value of the block.
                 None if is_last && b.stmts.is_empty() => {
                     if let Some(Stmt::Expr(e, false)) = out.last() {
                         last = Some(*e);
@@ -1082,7 +1033,7 @@ impl<'a> Check<'a> {
     pub fn expr(&mut self, e: L<Expr>, want: Want) -> E<'a> {
         let x = self.expr_inner(e, want);
         if self.cx.look(x.ty).is_never() {
-            self.dead = true;
+            self.is_never_reached = true;
         }
         x
     }
@@ -1094,14 +1045,14 @@ impl<'a> Check<'a> {
             ExprKind::Path(p) => self.path(p, want),
             ExprKind::Neg(a) => {
                 let x = self.expr(a, want.like());
-                if let (EK::Int(v), true) = (x.kind, matches!(a.kind, ExprKind::Lit(_))) {
-                    if let Some(l) = self.ints.last_mut() {
+                if let (EK::IntCharOrBool(v), true) = (x.kind, matches!(a.kind, ExprKind::Lit(_))) {
+                    if let Some(l) = self.numbers_that_have_to_fit.last_mut() {
                         l.0 = -v;
                     }
-                    return ex(self.nodes, EK::Int(-v), x.ty, at);
+                    return ex(self.nodes, EK::IntCharOrBool(-v), x.ty, at);
                 }
-                // Only what can be below zero has a negative.
-                self.ints.push((-1, x.ty, at));
+                // WHY: -1 fits in every number that has negatives, and in no other.
+                self.numbers_that_have_to_fit.push((-1, x.ty, at));
                 self.unary(t_neg(), EK::Neg(x), x, at)
             }
             ExprKind::Not(a) => {
@@ -1115,7 +1066,7 @@ impl<'a> Check<'a> {
                     self.risky(at, "a raw pointer");
                     return ex(self.nodes, EK::Deref(x), u, at);
                 }
-                self.step(x).map(|y| ex(self.nodes, y.kind, y.ty, at)).unwrap_or_else(|| {
+                self.what_it_leads_to(x).map(|y| ex(self.nodes, y.kind, y.ty, at)).unwrap_or_else(|| {
                     let t = self.cx.full(t);
                     if !t.has(ERROR) {
                         error(at, format!("`{t}` doesn't lead to anything"));
@@ -1125,29 +1076,25 @@ impl<'a> Check<'a> {
             }
             ExprKind::Ref(m, a) => {
                 let inner = match want.ty().map(|t| *self.cx.look(t)) {
-                    Some(Kind::Ref(_, t) | Kind::Ptr(_, t)) => match *self.cx.look(t) {
-                        Kind::Slice(_) | Kind::Str | Kind::Dyn(_) => Like(t),
-                        // A value of another type may still lead to it.
-                        _ => Like(t),
-                    },
+                    Some(Kind::Ref(_, t) | Kind::Ptr(_, t)) => Like(t),
                     _ => Nothing,
                 };
                 let x = self.expr(a, inner);
-                let x = if m { self.changing(x) } else { x };
+                let x = if m { self.reached_to_change_it(x) } else { x };
                 ex(self.nodes, EK::Ref(m, x), x.ty.refer(m), at)
             }
             ExprKind::RawRef(m, a) => {
                 let x = self.expr(a, Nothing);
-                let x = if m { self.changing(x) } else { x };
+                let x = if m { self.reached_to_change_it(x) } else { x };
                 ex(self.nodes, EK::RawRef(m, x), x.ty.ptr(m), at)
             }
             ExprKind::Bin(op, a, b) => self.binary(op, a, b, want, at),
             ExprKind::And(a, b) | ExprKind::Or(a, b) => {
                 let names = self.names.len();
                 let x = self.condition(a);
-                let dead = self.dead;
+                let dead = self.is_never_reached;
                 let y = self.condition(b);
-                self.dead = dead;
+                self.is_never_reached = dead;
                 if !matches!(e.kind, ExprKind::And(..)) {
                     self.names.truncate(names);
                 }
@@ -1156,13 +1103,13 @@ impl<'a> Check<'a> {
             ExprKind::Let(p, a) => {
                 let x = self.expr(a, Nothing);
                 let p = self.pattern(p, x.ty);
-                let x = if changes(p) { self.changing(x) } else { x };
+                let x = if binds_to_change(p) { self.reached_to_change_it(x) } else { x };
                 ex(self.nodes, EK::Let(p, x), Ty::bool(), at)
             }
             ExprKind::Assign(a, b) => self.assign(a, b, at),
             ExprKind::AssignOp(op, a, b) => {
                 let x = self.expr(a, Nothing);
-                let x = self.changing(x);
+                let x = self.reached_to_change_it(x);
                 self.place(x);
                 let t = self.known(x.ty);
                 if self.is_number(t) || t == Ty::bool() {
@@ -1209,7 +1156,7 @@ impl<'a> Check<'a> {
                 let (d, fields): (u32, Vec<E<'a>>) = match (x, y, closed) {
                     (Some(x), Some(y), false) => (a_range(), vec![x, y]),
                     (Some(x), Some(y), true) => {
-                        let no = ex(self.nodes, EK::Int(0), Ty::bool(), at);
+                        let no = ex(self.nodes, EK::IntCharOrBool(0), Ty::bool(), at);
                         (a_range_incl(), vec![x, y, no])
                     }
                     (Some(x), None, _) => (a_range_from(), vec![x]),
@@ -1232,7 +1179,6 @@ impl<'a> Check<'a> {
                     .map(|(i, e)| match (wants, want) {
                         (Some(l), Is(_)) => {
                             let x = self.expr(e, Is(l[i]));
-                            // It's only made into what is wanted if it can be.
                             self.cx_try(x, l[i]).unwrap_or(x)
                         }
                         (Some(l), _) => self.expr(e, Like(l[i])),
@@ -1251,7 +1197,7 @@ impl<'a> Check<'a> {
                 let mut xs: Vec<E<'a>> = vec![];
                 for e in all {
                     let x = self.expr(e, ty.map_or(Nothing, Is));
-                    let x = self.merge(&mut ty, &mut xs, x);
+                    let x = self.into_one_type_for_branches(&mut ty, &mut xs, x);
                     xs.push(x);
                 }
                 let ty = ty.unwrap_or_else(|| self.cx.fresh());
@@ -1265,7 +1211,7 @@ impl<'a> Check<'a> {
                 };
                 let x = self.expr(a, of);
                 let x = of.ty().and_then(|t| self.cx_try(x, t)).unwrap_or(x);
-                let n = if let ExprKind::Under = n.kind { self.cx.fresh() } else { self.scope().number(n) };
+                let n = if let ExprKind::Underscore = n.kind { self.cx.fresh() } else { self.scope().number(n) };
                 if !matches!(a.kind, ExprKind::Const(_) | ExprKind::Path(_)) && *n != Kind::Const(1) && *n != Kind::Const(0) {
                     self.cx.need(Pred::Trait(t_copy(), list(&[x.ty])), at);
                 }
@@ -1278,11 +1224,11 @@ impl<'a> Check<'a> {
                 let x = self.block(b, want);
                 let l = self.labels.pop().unwrap();
                 let mut ty = l.ty;
-                let x = if l.broken { self.merge(&mut ty, &mut [], x) } else { x };
+                let x = if l.broken { self.into_one_type_for_branches(&mut ty, &mut [], x) } else { x };
                 let ty = if l.broken { ty.unwrap_or(Ty::unit()) } else { x.ty };
-                self.dead &= !l.broken;
-                let x = if self.cx.look(x.ty).is_never() && !ty.is_never() { ex(self.nodes, EK::Never(x), ty, at) } else { x };
-                ex(self.nodes, EK::Label(id, x), ty, at)
+                self.is_never_reached &= !l.broken;
+                let x = if self.cx.look(x.ty).is_never() && !ty.is_never() { ex(self.nodes, EK::NeverEnds(x), ty, at) } else { x };
+                ex(self.nodes, EK::LabeledBlock(id, x), ty, at)
             }
             ExprKind::Unsafe(b) => {
                 let was = std::mem::replace(&mut self.in_unsafe, true);
@@ -1294,7 +1240,7 @@ impl<'a> Check<'a> {
             ExprKind::If(c, then, els) => {
                 let names = self.names.len();
                 let c = self.condition(c);
-                let dead = self.dead;
+                let dead = self.is_never_reached;
                 let mut ty = match want {
                     Is(t) if els.is_some() => Some(t),
                     _ => None,
@@ -1302,66 +1248,66 @@ impl<'a> Check<'a> {
                 let mut all: Vec<E<'a>> = vec![];
                 let x = self.block(then, if els.is_some() { want } else { Is(Ty::unit()) });
                 self.names.truncate(names);
-                let dead_then = std::mem::replace(&mut self.dead, dead);
+                let dead_then = std::mem::replace(&mut self.is_never_reached, dead);
                 let Some(els) = els else {
                     let x = self.coerce(x, Ty::unit());
                     return ex(self.nodes, EK::If(c, x, None), Ty::unit(), at);
                 };
-                let x = self.merge(&mut ty, &mut all, x);
+                let x = self.into_one_type_for_branches(&mut ty, &mut all, x);
                 all.push(x);
                 let hint = if let (Nothing | Like(_), Some(t)) = (want, ty) { Like(t) } else { want };
                 let y = self.expr(els, hint);
-                self.dead = dead || dead_then && self.dead;
-                let y = self.merge(&mut ty, &mut all, y);
+                self.is_never_reached = dead || dead_then && self.is_never_reached;
+                let y = self.into_one_type_for_branches(&mut ty, &mut all, y);
                 all.push(y);
                 let ty = if self.cx.look(all[0].ty).is_never() && self.cx.look(all[1].ty).is_never() { Ty::never() } else { ty.unwrap_or(Ty::never()) };
-                let ty = self.merged(Some(ty), &mut all);
+                let ty = self.give_type_to_branches_that_never_end(Some(ty), &mut all);
                 ex(self.nodes, EK::If(c, all[0], Some(all[1])), ty, at)
             }
             ExprKind::Match(a, arms) => {
                 let mut x = self.expr(a, Nothing);
-                let dead = self.dead;
+                let dead = self.is_never_reached;
                 let mut ty = if let Is(t) = want { Some(t) } else { None };
                 let (mut pats, mut bodies, mut guards): (Vec<Pt<'a>>, Vec<E<'a>>, Vec<Option<E<'a>>>) = (vec![], vec![], vec![]);
                 let mut all_dead = true;
                 let mut writes = false;
-                // The patterns can say more about the type than what comes before.
+                // WHY: the patterns of all arms come before the first body, because they can say more about the type of `x`.
                 let mut names = vec![];
                 for arm in arms {
                     let from = self.names.len();
                     let p = self.pattern(arm.pat, x.ty);
-                    writes |= changes(p);
+                    writes |= binds_to_change(p);
                     pats.push(p);
                     names.push(self.names.split_off(from));
                 }
                 for (arm, own) in arms.iter().zip(names) {
                     let from = self.names.len();
                     self.names.extend(own);
-                    self.dead = dead;
+                    self.is_never_reached = dead;
                     guards.push(arm.guard.map(|g| self.condition(g)));
                     let hint = if let (Nothing | Like(_), Some(t)) = (want, ty) { Like(t) } else { want };
                     let y = self.expr(arm.body, hint);
-                    all_dead &= self.dead;
-                    let y = self.merge(&mut ty, &mut bodies, y);
+                    all_dead &= self.is_never_reached;
+                    let y = self.into_one_type_for_branches(&mut ty, &mut bodies, y);
                     bodies.push(y);
                     self.names.truncate(from);
                 }
                 if writes {
-                    x = self.changing(x);
+                    x = self.reached_to_change_it(x);
                 }
-                self.dead = dead || all_dead;
+                self.is_never_reached = dead || all_dead;
                 let never = bodies.iter().all(|b| self.cx.look(b.ty).is_never());
-                let ty = if never { Ty::never() } else { self.merged(ty, &mut bodies) };
+                let ty = if never { Ty::never() } else { self.give_type_to_branches_that_never_end(ty, &mut bodies) };
                 let arms = (0..arms.len()).map(|i| Arm { pat: pats[i], guard: guards[i], body: bodies[i] }).collect::<Vec<_>>();
                 ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), ty, at)
             }
             ExprKind::Loop(b, label) => {
                 let id = self.label(label, want, true);
-                let dead = self.dead;
+                let dead = self.is_never_reached;
                 let x = self.block(b, Is(Ty::unit()));
                 let x = self.coerce(x, Ty::unit());
                 let l = self.labels.pop().unwrap();
-                self.dead = dead || !l.broken;
+                self.is_never_reached = dead || !l.broken;
                 let ty = if l.broken { l.ty.unwrap_or(Ty::unit()) } else { Ty::never() };
                 ex(self.nodes, EK::Loop(id, x), ty, at)
             }
@@ -1369,21 +1315,22 @@ impl<'a> Check<'a> {
                 let id = self.label(label, Nothing, true);
                 self.labels.last_mut().unwrap().ty = Some(Ty::unit());
                 let names = self.names.len();
-                let dead = self.dead;
+                let dead = self.is_never_reached;
                 let c = self.condition(c);
                 let x = self.block(b, Is(Ty::unit()));
                 let x = self.coerce(x, Ty::unit());
                 self.names.truncate(names);
                 self.labels.pop();
-                self.dead = dead;
+                self.is_never_reached = dead;
                 let out = ex(self.nodes, EK::Break(id, None), Ty::never(), at);
-                let body = ex(self.nodes, EK::If(c, x, Some(ex(self.nodes, EK::Never(out), Ty::unit(), at))), Ty::unit(), at);
+                let body = ex(self.nodes, EK::If(c, x, Some(ex(self.nodes, EK::NeverEnds(out), Ty::unit(), at))), Ty::unit(), at);
                 ex(self.nodes, EK::Loop(id, body), Ty::unit(), at)
             }
             ExprKind::For(p, of, b, label) => {
                 let of = self.expr(of, Nothing);
                 let all = self.for_loop(p, of, b, label, at);
-                // What it goes through is gone when it ends, also where it's the last thing in a block.
+                // WHY: in Rust, what `for` goes through is dropped when it ends, but the last expression of a block would keep it for
+                // longer. So it's no last expression.
                 ex(self.nodes, EK::Block(self.nodes.all(&vec![St::Expr(all)]), None), all.ty, at)
             }
             ExprKind::Break(label, value) => {
@@ -1394,7 +1341,7 @@ impl<'a> Check<'a> {
                 let x = value.map(|e| self.expr(e, want));
                 let given = x.unwrap_or_else(|| self.unit(at));
                 let mut ty = self.labels[i].ty;
-                let y = self.merge(&mut ty, &mut [], given);
+                let y = self.into_one_type_for_branches(&mut ty, &mut [], given);
                 self.labels[i].ty = ty;
                 ex(self.nodes, EK::Break(id, x.map(|_| y)), Ty::never(), at)
             }
@@ -1412,8 +1359,8 @@ impl<'a> Check<'a> {
             }
             ExprKind::Closure(c) => self.closure(c, want, at),
             ExprKind::Cast(a, t) => {
-                let (to, said) = (self.written(t), self.promise(t));
-                let as_said = |x: E<'a>| said.map_or(x, |t| ex(self.nodes, EK::Said(x, t), to, at));
+                let (to, said) = (self.written_type(t), self.written_if_it_names_a_life(t));
+                let as_said = |x: E<'a>| said.map_or(x, |t| ex(self.nodes, EK::OfWrittenType(x, t), to, at));
                 let hint = match *self.cx.look(to) {
                     Kind::Int(_) | Kind::Float(_) => if is_literal(a) { Like(to) } else { Nothing },
                     Kind::Char => Like(Ty::int(Int::U8)),
@@ -1421,12 +1368,11 @@ impl<'a> Check<'a> {
                 };
                 let x = self.expr(a, hint);
                 let from = self.known(x.ty);
-                // What would happen by itself can also be asked for.
-                let plain = !(self.is_number(from) && (self.is_number(to) || self.cx.unknown(to)));
-                // From one pointer to another, `as` can also say that it's for another lifetime.
+                let could_happen_by_itself = !(self.is_number(from) && (self.is_number(to) || self.cx.unknown(to)));
+                // WHY: `as` from one raw pointer to another can also change a lifetime in it, which can't happen by itself.
                 let pointers = matches!((*from, *self.cx.look(to)), (Kind::Ptr(..), Kind::Ptr(..)));
-                if plain && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
-                    let y = self.cx.commit(|_| Some(())).and_then(|_| self.quiet_coerce(x, to));
+                if could_happen_by_itself && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
+                    let y = self.cx.try_and_undo_if_it_fails(|_| Some(())).and_then(|_| self.quiet_coerce(x, to));
                     if let Some(y) = y {
                         return as_said(ex(self.nodes, y.kind, to, at));
                     }
@@ -1449,35 +1395,34 @@ impl<'a> Check<'a> {
                 ex(self.nodes, EK::Error, Ty::error(), at)
             }
             ExprKind::Format(pieces, args) => self.format(pieces, args, at),
-            ExprKind::Under => {
+            ExprKind::Underscore => {
                 error(at, "`_` has no value");
                 ex(self.nodes, EK::Error, Ty::error(), at)
             }
         }
     }
     fn quiet_coerce(&mut self, x: E<'a>, to: Ty) -> Option<E<'a>> {
-        self.cx.commit(|_| Some(()))?;
-        // Unsizing asks for traits, which is only right if that is what happens.
-        let was = self.cx.pending.len();
+        self.cx.try_and_undo_if_it_fails(|_| Some(()))?;
+        let needed_before = self.cx.pending.len();
         let r = self.try_coerce(x, to);
         if r.is_none() {
-            self.cx.pending.truncate(was);
+            self.cx.pending.truncate(needed_before);
         }
         r
     }
     fn expand(&mut self, p: L<ast::Path>, toks: ast::Ls<crate::lex::Token>, rust: bool, at: Span) -> Option<L<Expr>> {
-        crate::defs::use_features(self.module);
+        crate::defs::read_with_the_features_of(self.module);
         let name = p.segs.last().unwrap().name.sym;
         if let Some(m) = find_macro(self.module, p) {
             let toks = mac::expand(m, toks, at).ok()?;
             let mut q = Parser::new(&toks, m.rust);
-            let b = q.stmts(at).ok()?;
+            let b = q.stmts_to_a_brace_or_the_end(at).ok()?;
             if !q.done() {
                 error(at, "this macro makes something that can't be here");
                 return None;
             }
-            // One expression stays that, so that a place stays a place.
-            return Some(match (b.stmts, b.last, b.items) {
+            // WHY: in `&mut m!()`, what the macro gives has to stay a place, and a block around it would move the value out.
+            return Some(match (b.stmts, b.value, b.items) {
                 ([], Some(e), []) => e,
                 _ => keep(Expr { kind: ExprKind::Block(b, None), span: at }),
             });
@@ -1505,8 +1450,8 @@ impl<'a> Check<'a> {
                     (kw::Empty, _) => self.cx.var(Var::Int),
                     (k, _) => Ty::int(Int::of(k).unwrap()),
                 };
-                self.ints.push((v as i128, ty, at));
-                ex(self.nodes, EK::Int(v as i128), ty, at)
+                self.numbers_that_have_to_fit.push((v as i128, ty, at));
+                ex(self.nodes, EK::IntCharOrBool(v as i128), ty, at)
             }
             Lit::Float(s, k) => {
                 let ty = match (k.str(), hint) {
@@ -1520,9 +1465,9 @@ impl<'a> Check<'a> {
             Lit::Str(s) => ex(self.nodes, EK::Str(s), Ty::str().refer(false), at),
             Lit::ByteStr(s) => ex(self.nodes, EK::Bytes(s), Ty::int(Int::U8).array(s.str().chars().count() as u64).refer(false), at),
             Lit::CStr(s) => ex(self.nodes, EK::Bytes(sym(&format!("{s}\0"))), Ty::int(Int::U8).array(s.str().len() as u64 + 1).refer(false), at),
-            Lit::Char(c) => ex(self.nodes, EK::Int(c as i128), mk(Kind::Char), at),
-            Lit::Byte(b) => ex(self.nodes, EK::Int(b as i128), Ty::int(Int::U8), at),
-            Lit::Bool(b) => ex(self.nodes, EK::Int(b as i128), Ty::bool(), at),
+            Lit::Char(c) => ex(self.nodes, EK::IntCharOrBool(c as i128), mk(Kind::Char), at),
+            Lit::Byte(b) => ex(self.nodes, EK::IntCharOrBool(b as i128), Ty::int(Int::U8), at),
+            Lit::Bool(b) => ex(self.nodes, EK::IntCharOrBool(b as i128), Ty::bool(), at),
         }
     }
     fn condition(&mut self, e: L<Expr>) -> E<'a> {
@@ -1550,7 +1495,7 @@ impl<'a> Check<'a> {
         if compares {
             let mut wanted = Like(t);
             if !self.is_plain(t) && !self.cx.unknown(t) && !matches!(*t, Kind::Ptr(..)) {
-                // If it can only be compared with one thing, the other side is made into that.
+                // WHY: if this type can only be compared with one other, the other side can be made into that.
                 let r = self.cx.fresh();
                 self.cx.need(Pred::Trait(op_trait(op, false), list(&[t, r])), at);
                 self.settle();
@@ -1590,7 +1535,7 @@ impl<'a> Check<'a> {
                 self.same(y.span, u, t);
                 return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
-            // The other side can still say what this one is.
+            // WHY: if nobody knows yet what `x` is in `1 + &x`, the `1` is still of the same type.
             if let (Kind::Ref(_, v), Some(Var::Int | Var::Float)) = (*u, self.cx.var_of(t)) {
                 self.cx.unify(t, v);
             }
@@ -1614,7 +1559,7 @@ impl<'a> Check<'a> {
         let out = self.cx.normal(mk(Kind::Proj(tr, kw::Output, list(&[t, r]))), at);
         ex(self.nodes, EK::Bin(op, x, y), out, at)
     }
-    /// Numbers behind references are calculated with directly.
+    // WHY: `&a + &b` with numbers becomes the instruction itself, and not a call of `Add`.
     fn number_behind(&mut self, x: E<'a>, t: Ty) -> (E<'a>, Ty) {
         if let Kind::Ref(_, u) = *t {
             let u = self.known(u);
@@ -1636,10 +1581,9 @@ impl<'a> Check<'a> {
         }
     }
     fn assign(&mut self, a: L<Expr>, b: L<Expr>, at: Span) -> E<'a> {
-        // `(a, b) = c` takes `c` apart first.
-        if let ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Under | ExprKind::Struct(..) = a.kind {
+        if let ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Underscore | ExprKind::Struct(..) = a.kind {
             let x = self.expr(b, Nothing);
-            if let ExprKind::Under = a.kind {
+            if let ExprKind::Underscore = a.kind {
                 let p = self.nodes.keep(Pat { kind: PK::Wild, ty: x.ty, span: at });
                 return ex(self.nodes, EK::Block(self.nodes.all(&vec![St::Let(p, Some(x), None, None, at)]), None), Ty::unit(), at);
             }
@@ -1652,7 +1596,7 @@ impl<'a> Check<'a> {
             return ex(self.nodes, EK::Block(self.nodes.all(&stmts), None), Ty::unit(), at);
         }
         let x = self.expr(a, Nothing);
-        let x = self.changing(x);
+        let x = self.reached_to_change_it(x);
         self.place(x);
         let y = self.coerce_to(b, x.ty);
         ex(self.nodes, EK::Assign(x, y), Ty::unit(), at)
@@ -1667,7 +1611,7 @@ impl<'a> Check<'a> {
         }
         match (a.kind, *ty) {
             (ExprKind::Paren(a), _) => self.taken_apart(a, ty, later),
-            (ExprKind::Under, _) => self.nodes.keep(Pat { kind: PK::Wild, ty, span: at }),
+            (ExprKind::Underscore, _) => self.nodes.keep(Pat { kind: PK::Wild, ty, span: at }),
             (ExprKind::Tuple(all), Kind::Tuple(l)) if all.len() == l.len() => {
                 let f = all.iter().zip(l).enumerate().map(|(i, (a, t))| (i as u32, self.taken_apart(a, *t, later))).collect::<Vec<_>>();
                 self.nodes.keep(Pat { kind: PK::Fields(0, self.nodes.all(&f)), ty, span: at })
@@ -1678,13 +1622,13 @@ impl<'a> Check<'a> {
             }
             _ => {
                 let x = self.expr(a, Nothing);
-                let x = self.changing(x);
+                let x = self.reached_to_change_it(x);
                 self.place(x);
-                let n = self.declare(Name { sym: sym("part"), ctx: u32::MAX, span: at }, ty, false);
+                let n = self.declare(Name { sym: sym("part"), expansion: ast::ONLY_THE_COMPILER_WROTE_IT, span: at }, ty, false);
                 let y = ex(self.nodes, EK::Local(n), ty, at);
                 let y = self.coerce(y, x.ty);
                 later.push(ex(self.nodes, EK::Assign(x, y), Ty::unit(), at));
-                self.nodes.keep(Pat { kind: PK::Bind(n, None, None), ty, span: at })
+                self.nodes.keep(Pat { kind: PK::Bind { local: n, by_ref: None, sub: None }, ty, span: at })
             }
         }
     }
@@ -1692,12 +1636,12 @@ impl<'a> Check<'a> {
         let id = self.next_label;
         self.next_label += 1;
         let ty = if let Is(t) = want { Some(t) } else { None };
-        self.labels.push(Label { name: name.map(|n| (n.sym, n.ctx)), id, ty, want, broken: false, is_loop });
+        self.labels.push(Label { name: name.map(|n| (n.sym, n.expansion)), id, ty, want, broken: false, is_loop });
         id
     }
     fn find_label(&mut self, name: Option<Name>, value: bool, at: Span) -> Option<usize> {
         let found = match name {
-            Some(n) => self.labels.iter().rposition(|l| l.name == Some((n.sym, n.ctx))),
+            Some(n) => self.labels.iter().rposition(|l| l.name == Some((n.sym, n.expansion))),
             None => self.labels.iter().rposition(|l| l.is_loop),
         };
         let _ = value;
@@ -1715,7 +1659,7 @@ impl<'a> Check<'a> {
         let item = self.cx.normal(mk(Kind::Proj(iter, kw::Item, list(&[it]))), of.span);
         self.settle();
         let names = self.names.len();
-        let n = self.declare(Name { sym: sym("iter"), ctx: u32::MAX, span: at }, it, true);
+        let n = self.declare(Name { sym: sym("iter"), expansion: ast::ONLY_THE_COMPILER_WROTE_IT, span: at }, it, true);
         let start = trait_(into).fns.iter().find(|f| f.0 == kw::into_iter).unwrap().1;
         let next = trait_(iter).fns.iter().find(|f| f.0 == kw::next).unwrap().1;
         let made = ex(self.nodes, EK::Call(ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(start, args)), at), self.nodes.all(&vec![of])), it, at);
@@ -1724,37 +1668,36 @@ impl<'a> Check<'a> {
         let call = ex(self.nodes, EK::Call(ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(next, list(&[it]))), at), self.nodes.all(&vec![me])), some, at);
         let id = self.label(label, Nothing, true);
         self.labels.last_mut().unwrap().ty = Some(Ty::unit());
-        let dead = self.dead;
+        let dead = self.is_never_reached;
         let pat = self.pattern(p, item);
         let x = self.block(b, Is(Ty::unit()));
         let x = self.coerce(x, Ty::unit());
         self.labels.pop();
-        self.dead = dead;
+        self.is_never_reached = dead;
         self.names.truncate(names);
         let (no, yes) = self.option_variants();
-        let end = ex(self.nodes, EK::Never(ex(self.nodes, EK::Break(id, None), Ty::never(), at)), Ty::unit(), at);
+        let end = ex(self.nodes, EK::NeverEnds(ex(self.nodes, EK::Break(id, None), Ty::never(), at)), Ty::unit(), at);
         let arms = vec![
             Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: some, span: at }), guard: None, body: end },
             Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(yes, self.nodes.all(&vec![(0, pat)])), ty: some, span: at }), guard: None, body: x },
         ];
         let body = ex(self.nodes, EK::Match(call, self.nodes.all(&arms)), Ty::unit(), at);
-        let bind = self.nodes.keep(Pat { kind: PK::Bind(n, None, None), ty: it, span: at });
-        // What it goes over can come from something without a name, which has to last until the end.
+        let bind = self.nodes.keep(Pat { kind: PK::Bind { local: n, by_ref: None, sub: None }, ty: it, span: at });
+        // WHY: in `for x in f().iter()`, what `f` returns has to last until the end. It does in a `match`, and wouldn't in a `let`.
         ex(self.nodes, EK::Match(made, self.nodes.all(&vec![Arm { pat: bind, guard: None, body: ex(self.nodes, EK::Loop(id, body), Ty::unit(), at) }])), Ty::unit(), at)
     }
     fn option_variants(&self) -> (u32, u32) {
         let find = |n| adt(a_option()).variants.iter().position(|v| v.name.sym == n).unwrap() as u32;
         (find(kw::None_), find(kw::Some_))
     }
-    /// `?`: go on with what is good, and return anything else.
     fn question(&mut self, a: L<Expr>, at: Span) -> E<'a> {
         let x = self.expr(a, Nothing);
         let t = self.known(x.ty);
         let ret = self.known(self.ret);
         let bind = |c: &mut Self, ty: Ty| {
-            let n = c.declare(Name { sym: sym("value"), ctx: u32::MAX, span: at }, ty, false);
+            let n = c.declare(Name { sym: sym("value"), expansion: ast::ONLY_THE_COMPILER_WROTE_IT, span: at }, ty, false);
             c.names.pop();
-            (self.nodes.keep(Pat { kind: PK::Bind(n, None, None), ty, span: at }), ex(self.nodes, EK::Local(n), ty, at))
+            (self.nodes.keep(Pat { kind: PK::Bind { local: n, by_ref: None, sub: None }, ty, span: at }), ex(self.nodes, EK::Local(n), ty, at))
         };
         let Kind::Adt(d, args) = *t else {
             if !t.has(ERROR) {
@@ -1772,7 +1715,7 @@ impl<'a> Check<'a> {
             let out = ex(self.nodes, EK::Return(Some(ex(self.nodes, EK::Adt(d, no, &[], None), ret, at))), Ty::never(), at);
             let arms = vec![
                 Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(yes, self.nodes.all(&vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
-                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::Never(out), args[0], at) },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(no, &[]), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::NeverEnds(out), args[0], at) },
             ];
             return ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), args[0], at);
         }
@@ -1791,7 +1734,7 @@ impl<'a> Check<'a> {
             let out = ex(self.nodes, EK::Return(Some(ex(self.nodes, EK::Adt(d, err, self.nodes.all(&vec![(0, made)]), None), ret, at))), Ty::never(), at);
             let arms = vec![
                 Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(ok, self.nodes.all(&vec![(0, &*p)])), ty: t, span: at }), guard: None, body: v },
-                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(err, self.nodes.all(&vec![(0, &*q)])), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::Never(out), args[0], at) },
+                Arm { pat: self.nodes.keep(Pat { kind: PK::Fields(err, self.nodes.all(&vec![(0, &*q)])), ty: t, span: at }), guard: None, body: ex(self.nodes, EK::NeverEnds(out), args[0], at) },
             ];
             return ex(self.nodes, EK::Match(x, self.nodes.all(&arms)), args[0], at);
         }
@@ -1800,8 +1743,6 @@ impl<'a> Check<'a> {
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
 
-    // ---- Calls ----
-
     fn call(&mut self, f: L<Expr>, args: ast::Ls<Expr>, want: Want, at: Span) -> E<'a> {
         let mut x = self.expr(f, Nothing);
         for _ in 0..10 {
@@ -1809,20 +1750,20 @@ impl<'a> Check<'a> {
             match *t {
                 Kind::FnDef(..) | Kind::Fn(..) => {
                     let (params, ret) = self.cx.call_sig(t).unwrap();
-                    if matches!(*t, Kind::FnDef(f, _) if risky_fn(f)) || matches!(*t, Kind::Fn(h, ..) if h.risky) {
+                    if matches!(*t, Kind::FnDef(f, _) if needs_unsafe_to_be_called(f)) || matches!(*t, Kind::Fn(h, ..) if h.risky) {
                         self.risky(at, "an unsafe function");
                     }
                     let xs = self.arguments(params, ret, args, want, at);
                     let made = ex(self.nodes, EK::Call(x, self.nodes.all(&xs)), ret, at);
                     return match (x.kind, *t) {
-                        (EK::Fn(said), Kind::FnDef(f, _)) if as_ctor(f).is_some() => as_said(self.nodes, ex(self.nodes, made.kind, self.known(ret), at), said),
+                        (EK::Fn(said), Kind::FnDef(f, _)) if as_ctor(f).is_some() => with_written_args(self.nodes, ex(self.nodes, made.kind, self.known(ret), at), said),
                         _ => made,
                     };
                 }
                 Kind::Closure(..) => {
                     let (params, ret) = self.cx.call_sig(t).unwrap();
                     let xs = self.arguments(params, ret, args, want, at);
-                    return ex(self.nodes, EK::CallBy(x, self.nodes.all(&xs)), ret, at);
+                    return ex(self.nodes, EK::CallByTrait(x, self.nodes.all(&xs)), ret, at);
                 }
                 Kind::Error => {
                     args.iter().for_each(|a| { self.expr(a, Nothing); });
@@ -1837,17 +1778,16 @@ impl<'a> Check<'a> {
                         let ret = self.cx.normal(mk(Kind::Proj(once, kw::Output, of)), at);
                         let Kind::Tuple(params) = *self.known(given) else { break };
                         let xs = self.arguments(params, ret, args, want, at);
-                        // It changes something, so what it's in has to be reached that way.
                         let mut has = |t: u32| matches!(self.cx.has(t, of), Has::Yes(_));
                         if has(t_fn_mut()) && !has(t_fn()) {
-                            x = self.changing(x);
+                            x = self.reached_to_change_it(x);
                         }
-                        return ex(self.nodes, EK::CallBy(x, self.nodes.all(&xs)), ret, at);
+                        return ex(self.nodes, EK::CallByTrait(x, self.nodes.all(&xs)), ret, at);
                     }
                 }
                 _ => {}
             }
-            match self.step(x) {
+            match self.what_it_leads_to(x) {
                 Some(y) => x = y,
                 None => break,
             }
@@ -1862,11 +1802,10 @@ impl<'a> Check<'a> {
             args.iter().for_each(|a| { self.expr(a, Nothing); });
             return vec![];
         }
-        // What is wanted of the result can say what the arguments are.
         let mut hints: Vec<Ty> = params.to_vec();
         if let Is(w) = want {
             let w = self.cx.look(w);
-            // `&T` that has to become `&str` is likely a `&&str` or `&String`, because a `T` has a size.
+            // WHY: `&T` that has to become `&str` is likely a `&&str` or `&String`, because a `T` has a size.
             let reached = match (*w, *self.cx.look(ret)) {
                 (Kind::Ref(_, w), Kind::Ref(_, r)) => {
                     self.cx.unknown(r) && matches!(*self.cx.look(w), Kind::Str | Kind::Slice(_))
@@ -1876,14 +1815,14 @@ impl<'a> Check<'a> {
             if !reached && !self.cx.unknown(w) && ret.has(INFER) && self.cx.full(ret).has(INFER) {
                 self.settle();
                 let first = self.cx.vars.len() as u32;
-                let found = self.cx.attempt(|c| {
+                let found = self.cx.try_and_undo(|c| {
                     if !c.unify(ret, w) {
                         return None;
                     }
                     Some(params.iter().map(|p| c.full(*p)).collect::<Vec<_>>())
                 });
                 if let Some(found) = found {
-                    // Whatever only existed during the attempt is unknown again.
+                    // WHY: unknown types that were made during the attempt are gone with it, so each gets a new one.
                     let mut new: Vec<(u32, Ty)> = vec![];
                     hints = found
                         .iter()
@@ -1905,7 +1844,7 @@ impl<'a> Check<'a> {
             }
         }
         let mut out: Vec<Option<E<'a>>> = vec![None; args.len()];
-        // Closures come last, because the others can say what they are given.
+        // WHY: closures come last, because the others can say what they are given.
         for closures in [false, true] {
             if closures {
                 if !args.iter().any(is_closure) {
@@ -1935,7 +1874,7 @@ impl<'a> Check<'a> {
         let name = seg.name.sym;
         let mut steps = vec![x];
         while steps.len() < 12 {
-            match self.step(steps.last().unwrap()) {
+            match self.what_it_leads_to(steps.last().unwrap()) {
                 Some(y) => steps.push(y),
                 None => break,
             }
@@ -1962,25 +1901,24 @@ impl<'a> Check<'a> {
                     None => t,
                     Some(m) => t.refer(m),
                 };
-                let Some((f, outer)) = self.find_method(target, t, name, at) else { continue };
+                let Some((f, outer)) = self.method_that_takes_exactly(target, t, name, at) else { continue };
                 let me = match how {
                     None => match *t {
-                        // It's lent, and not given away.
                         Kind::Ref(true, u) => {
-                            let p = self.changing(place);
+                            let p = self.reached_to_change_it(place);
                             ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Deref(p), u, at)), t, at)
                         }
                         _ => place,
                     },
                     Some(m) => {
-                        let p = if m { self.changing(place) } else { place };
+                        let p = if m { self.reached_to_change_it(place) } else { place };
                         let r = ex(self.nodes, EK::Ref(m, p), p.ty.refer(m), at);
                         if unsize { ex(self.nodes, EK::Unsize(r), t.refer(m), at) } else { r }
                     }
                 };
                 self.visible(func(f).public, name, at);
                 let of = self.own_args(f, &outer, seg);
-                let item = as_said(self.nodes, self.fn_item(f, of, at), self.said_own(f, None, outer.len(), seg));
+                let item = with_written_args(self.nodes, self.fn_item(f, of, at), self.said_own(f, None, outer.len(), seg));
                 if func(f).ast.is_unsafe {
                     self.risky(at, "an unsafe function");
                 }
@@ -1992,14 +1930,12 @@ impl<'a> Check<'a> {
                 return ex(self.nodes, EK::Call(item, self.nodes.all(&all)), ret, at);
             }
         }
-        // A field can hold something to call, which needs brackets around it.
         let t = self.cx.full(x.ty);
         error(at, format!("`{t}` has no method `{name}`"));
         args.iter().for_each(|a| { self.expr(a, Nothing); });
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
-    /// A method that takes exactly this as `self`: its function, and what the things around it are generic over.
-    fn find_method(&mut self, target: Ty, bare: Ty, name: Sym, at: Span) -> Option<(u32, Vec<Ty>)> {
+    fn method_that_takes_exactly(&mut self, target: Ty, bare: Ty, name: Sym, at: Span) -> Option<(u32, Vec<Ty>)> {
         let mut heads: Vec<Head> = vec![];
         let mut add = |c: &Self, t: Ty| {
             let t = c.cx.look(t);
@@ -2012,7 +1948,6 @@ impl<'a> Check<'a> {
         add(self, target);
         match *target {
             Kind::Ref(_, t) => add(self, t),
-            // `self: Box<Self>` and the like.
             Kind::Adt(_, [t, ..]) => add(self, *t),
             _ => {}
         }
@@ -2021,10 +1956,10 @@ impl<'a> Check<'a> {
                 continue;
             }
             for (i, f) in inherent(h, name) {
-                if !func(*f).ast.has_self {
+                if !func(*f).ast.first_param_is_self {
                     continue;
                 }
-                let made = self.cx.commit(|c| {
+                let made = self.cx.try_and_undo_if_it_fails(|c| {
                     let made = c.fresh_args(impl_(*i).generics.names.len());
                     let own = c.fresh_args(fn_generics(*f).names.len() - made.len());
                     let all = [&made[..], &own].concat();
@@ -2032,8 +1967,7 @@ impl<'a> Check<'a> {
                     if !c.unify(me, target) {
                         return None;
                     }
-                    // An impl can be for only some of the types.
-                    let fits = impl_preds(*i).iter().all(|p| c.attempt(|c| c.holds(p.subst(&made))) != Has::No);
+                    let fits = impl_preds(*i).iter().all(|p| c.try_and_undo(|c| c.holds(p.subst(&made))) != Has::No);
                     fits.then_some(made)
                 });
                 if made.is_some() {
@@ -2041,15 +1975,15 @@ impl<'a> Check<'a> {
                 }
             }
         }
-        let scope = traits_in(self.module);
-        // Inside an impl, the trait that it's for is there too.
+        let scope = traits_with_methods_that_can_be_called_in(self.module);
+        // WHY: as in Rust, inside an impl the methods of its trait can be called without a `use` for it.
         let here = match self.owner {
             Owner::Impl(i) => impl_trait(i).map(|t| t.0),
             _ => None,
         };
         let mut found: Vec<(u32, u32, bool, bool)> = vec![];
         for (tr, f) in traits_with(name) {
-            if !func(*f).ast.has_self {
+            if !func(*f).ast.first_param_is_self {
                 continue;
             }
             let own = matches!(*bare, Kind::Param(..) | Kind::Dyn(_) | Kind::Opaque(..) | Kind::Proj(..));
@@ -2058,7 +1992,7 @@ impl<'a> Check<'a> {
             }
             let n = trait_(*tr).generics.names.len();
             let more = fn_generics(*f).names.len() - n;
-            let h = self.cx.attempt(|c| {
+            let h = self.cx.try_and_undo(|c| {
                 let args = c.fresh_args(n);
                 let own = c.fresh_args(more);
                 let me = sig(*f).params[0].subst(&[&args[..], &own].concat());
@@ -2125,7 +2059,7 @@ impl<'a> Check<'a> {
                 }
                 _ => {}
             }
-            match self.step(place) {
+            match self.what_it_leads_to(place) {
                 Some(y) => place = y,
                 None => break,
             }
@@ -2150,27 +2084,27 @@ impl<'a> Check<'a> {
                     return ex(self.nodes, EK::Index(place, y), e, at);
                 }
                 Kind::Array(e, _) => {
-                    // Everything else works on slices.
+                    // WHY: an array has no impl of `Index` itself, so it's seen as a slice.
                     let r = ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(false, place), t.refer(false), at)), e.slice().refer(false), at);
                     let s = ex(self.nodes, EK::Deref(r), e.slice(), at);
                     let args = list(&[e.slice(), it]);
                     self.cx.need(Pred::Trait(t_index(), args), at);
                     let out = self.cx.normal(mk(Kind::Proj(t_index(), kw::Output, args)), at);
-                    return ex(self.nodes, EK::IndexBy(false, s, y), out, at);
+                    return ex(self.nodes, EK::IndexByTrait(false, s, y), out, at);
                 }
                 Kind::Error => return ex(self.nodes, EK::Error, t, at),
                 _ => {
                     let args = list(&[t, it]);
-                    let has = self.cx.attempt(|c| c.has(t_index(), args));
+                    let has = self.cx.try_and_undo(|c| c.has(t_index(), args));
                     if has != Has::No && !self.cx.unknown(t) {
                         self.cx.need(Pred::Trait(t_index(), args), at);
                         let out = self.cx.normal(mk(Kind::Proj(t_index(), kw::Output, args)), at);
                         self.settle();
-                        return ex(self.nodes, EK::IndexBy(false, place, y), out, at);
+                        return ex(self.nodes, EK::IndexByTrait(false, place, y), out, at);
                     }
                 }
             }
-            match self.step(place) {
+            match self.what_it_leads_to(place) {
                 Some(y) => place = y,
                 None => break,
             }
@@ -2181,16 +2115,15 @@ impl<'a> Check<'a> {
         }
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
-    /// The type and variant that a path before `{` or `(` names.
-    fn made_of(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
+    fn type_and_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
         let at = p.span;
         let segs = p.segs;
         let from_ty = |c: &mut Self, (t, said): (Ty, Ty), rest: &[ast::Seg]| {
             let t = c.cx.normal(t, at);
             let Kind::Adt(a, args) = *c.known(t) else { return None };
             match rest {
-                [] if adt(a).shape != Shape::Enum => Some((a, 0, args, said_in(said))),
-                [s] => adt(a).variants.iter().position(|v| v.name.sym == s.name.sym).map(|v| (a, v as u32, args, said_in(said))),
+                [] if adt(a).shape != Shape::Enum => Some((a, 0, args, written_args_of(said))),
+                [s] => adt(a).variants.iter().position(|v| v.name.sym == s.name.sym).map(|v| (a, v as u32, args, written_args_of(said))),
                 _ => None,
             }
         };
@@ -2228,7 +2161,7 @@ impl<'a> Check<'a> {
         }
     }
     fn structure(&mut self, p: L<ast::Path>, fields: ast::Ls<(Name, L<Expr>)>, base: Option<L<Expr>>, want: Want, at: Span) -> E<'a> {
-        let Some((a, v, args, said)) = self.made_of(p, Space::Types) else {
+        let Some((a, v, args, said)) = self.type_and_variant(p, Space::Types) else {
             if !failed() {
                 error(at, "this isn't something with fields");
             }
@@ -2237,10 +2170,9 @@ impl<'a> Check<'a> {
         };
         let ty = mk(Kind::Adt(a, args));
         if let Some(w) = want.ty() {
-            // What is wanted can say what it's generic over.
             if let Kind::Adt(b, _) = *self.cx.look(w) {
                 if a == b && !args.is_empty() && self.cx.is_sized(w) {
-                    self.cx.commit(|c| c.unify(ty, w).then_some(()));
+                    self.cx.try_and_undo_if_it_fails(|c| c.unify(ty, w).then_some(()));
                 }
             }
         }
@@ -2274,8 +2206,8 @@ impl<'a> Check<'a> {
                 error(at, format!("this needs a value for {}", missing.join(", ")));
             }
         }
-        self.makes(a, args, at);
-        as_said(self.nodes, ex(self.nodes, EK::Adt(a, v, self.nodes.all(&out), base), ty, at), said)
+        self.needs_what_the_type_asks_for(a, args, at);
+        with_written_args(self.nodes, ex(self.nodes, EK::Adt(a, v, self.nodes.all(&out), base), ty, at), said)
     }
     fn closure(&mut self, c: L<ast::Closure>, want: Want, at: Span) -> E<'a> {
         let (mut params, mut ret): (Option<Vec<Ty>>, Option<Ty>) = (None, None);
@@ -2328,10 +2260,10 @@ impl<'a> Check<'a> {
         }
         let params = params.filter(|p| p.len() == c.params.len());
         let id = noted::next_closure(at);
-        self.closures.push(ClosureBody { id, params: vec![], ret: Ty::unit(), said: vec![], body: self.unit(at), moves: c.moves, around: self.in_closure, span: at });
+        self.closures.push(ClosureBody { id, params: vec![], ret: Ty::unit(), written_types_with_lives: vec![], body: self.unit(at), moves: c.moves, closure_around_or_0: self.in_closure, span: at });
         let n = self.closures.len();
         let around = std::mem::replace(&mut self.in_closure, n as u32);
-        let (names, dead) = (self.names.len(), self.dead);
+        let (names, dead) = (self.names.len(), self.is_never_reached);
         let labels = std::mem::take(&mut self.labels);
         let mut tys = vec![];
         let mut pats = vec![];
@@ -2339,7 +2271,7 @@ impl<'a> Check<'a> {
             let known = params.as_ref().map(|l| self.cx.normal(l[i], at));
             let ty = match (t, known) {
                 (Some(t), k) => {
-                    let t = self.written(t);
+                    let t = self.written_type(t);
                     if let Some(k) = k {
                         self.same(p.span, k, t);
                     }
@@ -2351,27 +2283,27 @@ impl<'a> Check<'a> {
             tys.push(ty);
             pats.push(self.pattern(p, ty));
         }
-        self.closures[n - 1].said = std::iter::once(&c.ret).chain(c.params.iter().map(|p| &p.1)).map(|t| t.and_then(|t| self.promise(t))).collect();
+        self.closures[n - 1].written_types_with_lives = std::iter::once(&c.ret).chain(c.params.iter().map(|p| &p.1)).map(|t| t.and_then(|t| self.written_if_it_names_a_life(t))).collect();
         let ret = match (c.ret, ret) {
-            (Some(t), _) => self.written(t),
+            (Some(t), _) => self.written_type(t),
             (None, Some(r)) => self.cx.normal(r, at),
             (None, None) => self.cx.fresh(),
         };
         let was = std::mem::replace(&mut self.ret, ret);
         let of = list(&tys);
-        self.cx.closures.push((id, of, ret));
+        self.cx.sigs_of_open_closures.push((id, of, ret));
         let body = self.expr(c.body, Is(ret));
-        let body = if self.cx.look(body.ty).is_never() && self.cx.unknown(ret) { ex(self.nodes, EK::Never(body), ret, at) } else { self.coerce(body, ret) };
+        let body = if self.cx.look(body.ty).is_never() && self.cx.unknown(ret) { ex(self.nodes, EK::NeverEnds(body), ret, at) } else { self.coerce(body, ret) };
         self.ret = was;
         self.names.truncate(names);
         self.labels = labels;
-        self.dead = dead;
+        self.is_never_reached = dead;
         self.in_closure = around;
         let it = &mut self.closures[n - 1];
         (it.params, it.ret, it.body) = (pats, ret, body);
         ex(self.nodes, EK::Closure(n as u32 - 1), mk(Kind::Closure(id, self.args)), at)
     }
-    fn format(&mut self, pieces: ast::Ls<ast::Piece>, args: ast::Ls<Expr>, at: Span) -> E<'a> {
+    fn format(&mut self, pieces: ast::Ls<ast::FormatPiece>, args: ast::Ls<Expr>, at: Span) -> E<'a> {
         let std = crate_named(kw::std).unwrap();
         let Some((Def::Mod(fmt), _)) = find_in(std, sym("fmt"), Space::Types) else { panic!("no fmt") };
         let Some((Def::Fn(make), _)) = find_in(fmt, sym("argument"), Space::Values) else { panic!("no fmt::argument") };
@@ -2383,7 +2315,6 @@ impl<'a> Check<'a> {
             }
             xs.push(x);
         }
-        // Each way to write each argument is an entry of its own.
         let mut entries: Vec<(usize, Sym)> = vec![];
         let mut template: Vec<u8> = vec![];
         let mut entry = |arg: usize, how: Sym| match entries.iter().position(|e| *e == (arg, how)) {
@@ -2395,17 +2326,17 @@ impl<'a> Check<'a> {
         };
         for p in pieces {
             match *p {
-                ast::Piece::Text(t) => {
+                ast::FormatPiece::Text(t) => {
                     for part in t.str().as_bytes().chunks(65535) {
                         template.push(0);
                         template.extend((part.len() as u16).to_le_bytes());
                         template.extend(part);
                     }
                 }
-                ast::Piece::Arg { arg, how, flags: 0, fill: ' ', align: 0, width: ast::Count::None, precision: ast::Count::None } => {
+                ast::FormatPiece::Arg { arg, how, flags: 0, fill: ' ', align: 0, width: ast::Count::None, precision: ast::Count::None } => {
                     template.extend([1, entry(arg, how)]);
                 }
-                ast::Piece::Arg { arg, how, flags, fill, align, width, precision } => {
+                ast::FormatPiece::Arg { arg, how, flags, fill, align, width, precision } => {
                     template.extend([2, entry(arg, how), flags as u8, align]);
                     template.extend((fill as u32).to_le_bytes());
                     for c in [width, precision] {
@@ -2426,7 +2357,6 @@ impl<'a> Check<'a> {
         let mut made = vec![];
         for (arg, how) in entries {
             let x = xs[arg];
-            // An argument is written through a reference to it, and never moved.
             let r = ex(self.nodes, EK::Ref(false, x), x.ty.refer(false), x.span);
             let write = if how.str() == "count" {
                 self.same(x.span, x.ty, Ty::usize());
@@ -2455,32 +2385,27 @@ impl<'a> Check<'a> {
         ex(self.nodes, EK::Adt(a_arguments(), 0, self.nodes.all(&vec![(0, t), (1, all)]), None), mk(Kind::Adt(a_arguments(), &[])), at)
     }
 
-    // ---- Patterns ----
-
     fn pattern(&mut self, p: L<ast::Pat>, ty: Ty) -> Pt<'a> {
         let from = self.names.len();
         let p = self.pat(p, ty, None);
-        self.once(from);
+        self.no_name_twice(from);
         p
     }
-    /// A name can only stand for one thing in a pattern, or among the parameters.
-    fn once(&self, from: usize) {
+    fn no_name_twice(&self, from: usize) {
         for (i, n) in self.names.iter().enumerate().skip(from) {
             if n.1 != u32::MAX && self.names[from..i].iter().any(|m| m.0 == n.0 && m.1 == n.1) {
                 error(self.locals[n.2 as usize].span, format!("`{}` is already the name of something here", n.0));
             }
         }
     }
-    /// `mode` is how names in it bind: by value, or by reference because the value is behind one.
-    fn pat(&mut self, p: L<ast::Pat>, ty: Ty, mode: Option<bool>) -> Pt<'a> {
+    fn pat(&mut self, p: L<ast::Pat>, ty: Ty, by_ref_because_behind_one: Option<bool>) -> Pt<'a> {
         let at = p.span;
         let make = |kind, ty| -> Pt<'a> { self.nodes.keep(Pat { kind, ty, span: at }) };
-        // Patterns for what is behind a reference go through it by themselves.
-        let looks_through = match p.kind {
+        let looks_through_refs = match p.kind {
             PatKind::Tuple(_) | PatKind::TupleStruct(..) | PatKind::Struct(..) | PatKind::Slice(_) => true,
-            // A constant that is a reference itself is compared as one.
+            // WHY: a constant that is a reference itself is compared as one, so the pattern doesn't go through the reference.
             PatKind::Path(ref p) => !matches!(resolve(self.module, p, Space::Values), Ok((Def::Const(c), _)) if matches!(*const_ty(c), Kind::Ref(..))),
-            PatKind::Bind { name, by_ref: None, mutable: false, sub: None } => match self.known_name(name) {
+            PatKind::Bind { name, by_ref: None, mutable: false, sub: None } => match self.const_or_variant(name) {
                 Some(Def::Const(c)) => !matches!(*const_ty(c), Kind::Ref(..)),
                 d => d.is_some(),
             },
@@ -2488,11 +2413,11 @@ impl<'a> Check<'a> {
             PatKind::Range(..) => true,
             _ => false,
         };
-        if looks_through {
+        if looks_through_refs {
             let t = self.known(ty);
             if let Kind::Ref(m, inner) = *t {
-                let mode = Some(mode.unwrap_or(true) && m);
-                let q = self.pat(p, inner, mode);
+                let by_ref_because_behind_one = Some(by_ref_because_behind_one.unwrap_or(true) && m);
+                let q = self.pat(p, inner, by_ref_because_behind_one);
                 return make(PK::Deref(q), t);
             }
         }
@@ -2500,14 +2425,13 @@ impl<'a> Check<'a> {
             PatKind::Wild | PatKind::Rest => make(PK::Wild, ty),
             PatKind::Bind { by_ref, mutable, name, sub } => {
                 if by_ref.is_none() && !mutable && sub.is_none() {
-                    if let Some(d) = self.known_name(name) {
+                    if let Some(d) = self.const_or_variant(name) {
                         return self.pat_def(d, ty, at);
                     }
                 }
-                let how = by_ref.or(if mutable { None } else { mode });
+                let how = by_ref.or(if mutable { None } else { by_ref_because_behind_one });
                 let t = how.map_or(ty, |m| ty.refer(m));
-                // In `a | b`, both sides bind the same.
-                let n = match self.or_names.iter().find(|x| x.0 == name.sym && x.1 == name.ctx) {
+                let n = match self.names_from_another_side_of_or.iter().find(|x| x.0 == name.sym && x.1 == name.expansion) {
                     Some(x) => {
                         let n = x.2;
                         let old = self.locals[n as usize].ty;
@@ -2516,22 +2440,22 @@ impl<'a> Check<'a> {
                     }
                     None => self.declare(name, t, mutable),
                 };
-                let sub = sub.map(|s| self.pat(s, ty, mode));
-                make(PK::Bind(n, how, sub), ty)
+                let sub = sub.map(|s| self.pat(s, ty, by_ref_because_behind_one));
+                make(PK::Bind { local: n, by_ref: how, sub }, ty)
             }
             PatKind::Lit(e) => {
                 let t = self.known(ty);
                 let x = self.expr(e, Like(t));
-                // A literal `b"..."` is also a slice.
                 if let (EK::Bytes(s), Kind::Slice(_) | Kind::Array(..)) = (x.kind, self.behind(t)) {
                     let u8s = Ty::int(Int::U8);
-                    let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(self.nodes, EK::Int(c as i128), u8s, at)), ty: u8s, span: at }).collect::<Vec<_>>();
+                    let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(self.nodes, EK::IntCharOrBool(c as i128), u8s, at)), ty: u8s, span: at }).collect::<Vec<_>>();
                     let Kind::Ref(_, inner) = *t else { return make(PK::Wild, ty) };
                     self.same(at, if matches!(*self.cx.look(inner), Kind::Slice(_)) { u8s.slice() } else { u8s.array(s.str().chars().count() as u64) }, inner);
                     return make(PK::Deref(make(PK::Slice(self.nodes.all(&each), None, &[]), inner)), t);
                 }
                 if let (EK::Str(_), Kind::Str) = (x.kind, *t) {
-                    // The text itself is behind the reference that was looked through.
+                    // WHY: the `str` itself is matched here, without the reference to it, so `x`, which is a `&str`, isn't of the same
+                    // type.
                     return make(PK::Is(x), ty);
                 }
                 self.same(at, x.ty, ty);
@@ -2553,7 +2477,7 @@ impl<'a> Check<'a> {
                 };
                 if let Some(v) = x.or(y).and_then(float) {
                     let _ = v;
-                    return make(PK::FloatRange(x.and_then(float), y.and_then(float), closed), ty);
+                    return make(PK::FloatRange { from: x.and_then(float), to: y.and_then(float), with_end: closed }, ty);
                 }
                 let number = |c: &Self, e: Option<L<Expr>>| {
                     e.map(|e| {
@@ -2563,7 +2487,7 @@ impl<'a> Check<'a> {
                         })
                     })
                 };
-                make(PK::Range(number(self, a), number(self, b), closed), ty)
+                make(PK::Range { from: number(self, a), to: number(self, b), with_end: closed }, ty)
             }
             PatKind::Ref(q, _) => {
                 let t = self.known(ty);
@@ -2572,8 +2496,8 @@ impl<'a> Check<'a> {
                         let q = self.pat(q, inner, None);
                         make(PK::Deref(q), t)
                     }
-                    // Its own type is behind a reference that was looked through.
-                    _ if mode.is_some() => {
+                    // WHY: the pattern `&x` already went through a reference here, and that is the one that it names.
+                    _ if by_ref_because_behind_one.is_some() => {
                         let q = self.pat(q, t, None);
                         make(q.kind, t)
                     }
@@ -2601,12 +2525,12 @@ impl<'a> Check<'a> {
                         l
                     }
                 };
-                let f = self.pat_list(all, rest, l, mode);
+                let f = self.pat_list(all, rest, l, by_ref_because_behind_one);
                 make(PK::Fields(0, f), t)
             }
             PatKind::Path(path) => {
                 if path.segs.len() == 1 && path.of.is_none() {
-                    if let Some(d) = self.known_name(path.segs[0].name) {
+                    if let Some(d) = self.const_or_variant(path.segs[0].name) {
                         return self.pat_def(d, ty, at);
                     }
                 }
@@ -2617,29 +2541,35 @@ impl<'a> Check<'a> {
                 }
                 let x = self.path(path, Nothing);
                 self.same(at, x.ty, ty);
-                match if let EK::Said(x, _) = x.kind { x.kind } else { x.kind } {
+                match if let EK::OfWrittenType(x, _) = x.kind { x.kind } else { x.kind } {
                     EK::Adt(_, v, ..) => make(PK::Fields(v, &[]), ty),
                     _ => make(PK::Is(x), ty),
                 }
             }
             PatKind::TupleStruct(path, all) => {
-                let Some((a, v, args, _)) = self.made_of(path, Space::Values) else {
-                    all.iter().for_each(|p| { self.pat(p, Ty::error(), mode); });
+                let Some((a, v, args, _)) = self.type_and_variant(path, Space::Values) else {
+                    all.iter().for_each(|p| { self.pat(p, Ty::error(), by_ref_because_behind_one); });
                     return make(PK::Wild, ty);
                 };
                 self.same(at, mk(Kind::Adt(a, args)), ty);
+                let it = &adt(a).variants[v as usize];
+                if it.fields.first().is_some_and(|f| f.name != unnamed_field(0)) {
+                    error(at, format!("the fields of `{}` have names, so it's `{} {{ .. }}`", it.name.sym, it.name.sym));
+                    all.iter().for_each(|p| { self.pat(p, Ty::error(), by_ref_because_behind_one); });
+                    return make(PK::Wild, ty);
+                }
                 let rest = all.iter().position(|p| matches!(p.kind, PatKind::Rest));
                 let l: Vec<Ty> = field_types(a)[v as usize].iter().map(|t| self.cx.normal(t.subst(args), at)).collect();
                 if rest.is_none() && l.len() != all.len() || rest.is_some() && l.len() + 1 < all.len() {
-                    error(at, format!("`{}` has {} fields", adt(a).variants[v as usize].name.sym, l.len()));
+                    error(at, format!("`{}` has {} fields", it.name.sym, l.len()));
                     return make(PK::Wild, ty);
                 }
-                let f = self.pat_list(all, rest, list(&l), mode);
+                let f = self.pat_list(all, rest, list(&l), by_ref_because_behind_one);
                 make(PK::Fields(v, f), ty)
             }
             PatKind::Struct(path, fields, rest) => {
-                let Some((a, v, args, _)) = self.made_of(path, Space::Types) else {
-                    fields.iter().for_each(|p| { self.pat(&p.1, Ty::error(), mode); });
+                let Some((a, v, args, _)) = self.type_and_variant(path, Space::Types) else {
+                    fields.iter().for_each(|p| { self.pat(&p.1, Ty::error(), by_ref_because_behind_one); });
                     return make(PK::Wild, ty);
                 };
                 self.same(at, mk(Kind::Adt(a, args)), ty);
@@ -2648,7 +2578,7 @@ impl<'a> Check<'a> {
                 for (name, p) in fields {
                     let Some(i) = it.fields.iter().position(|f| f.name == name.sym) else {
                         error(name.span, format!("`{}` has no field `{}`", it.name.sym, name.sym));
-                        self.pat(p, Ty::error(), mode);
+                        self.pat(p, Ty::error(), by_ref_because_behind_one);
                         continue;
                     };
                     if adt(a).shape != Shape::Enum {
@@ -2658,7 +2588,7 @@ impl<'a> Check<'a> {
                         self.risky(name.span, "a field of a union");
                     }
                     let t = self.cx.normal(field_types(a)[v as usize][i].subst(args), at);
-                    out.push((i as u32, self.pat(p, t, mode)));
+                    out.push((i as u32, self.pat(p, t, by_ref_because_behind_one)));
                 }
                 if !rest && out.len() < it.fields.len() {
                     error(at, "this leaves out fields, which needs `..`");
@@ -2690,7 +2620,7 @@ impl<'a> Check<'a> {
                     Some(i) => (&all[..i], &all[i + 1..]),
                     None => (all, &[][..]),
                 };
-                let each = |c: &mut Self, l: &'static [ast::Pat]| self.nodes.all(&l.iter().map(|p| *c.pat(p, of, mode)).collect::<Vec<_>>());
+                let each = |c: &mut Self, l: &'static [ast::Pat]| self.nodes.all(&l.iter().map(|p| *c.pat(p, of, by_ref_because_behind_one)).collect::<Vec<_>>());
                 let first = each(self, before);
                 let rest = middle.map(|i| match all[i].kind {
                     PatKind::Bind { by_ref, mutable, name, .. } => {
@@ -2701,9 +2631,9 @@ impl<'a> Check<'a> {
                             },
                             _ => of.slice(),
                         };
-                        let how = by_ref.or(mode);
+                        let how = by_ref.or(by_ref_because_behind_one);
                         let n = self.declare(name, how.map_or(whole, |m| whole.refer(m)), mutable);
-                        Some(&*self.nodes.keep(Pat { kind: PK::Bind(n, how, None), ty: whole, span: at }))
+                        Some(&*self.nodes.keep(Pat { kind: PK::Bind { local: n, by_ref: how, sub: None }, ty: whole, span: at }))
                     }
                     _ => None,
                 });
@@ -2712,26 +2642,26 @@ impl<'a> Check<'a> {
             }
             PatKind::Or(all) => {
                 let from = self.names.len();
-                let mut out: Vec<Pat<'a>> = vec![*self.pat(&all[0], ty, mode)];
-                let outer = self.or_names.len();
+                let mut out: Vec<Pat<'a>> = vec![*self.pat(&all[0], ty, by_ref_because_behind_one)];
+                let outer = self.names_from_another_side_of_or.len();
                 let own = self.names[from..].to_vec();
-                self.or_names.extend(own);
+                self.names_from_another_side_of_or.extend(own);
                 let names = |p: &Pat| {
                     let mut l = vec![];
-                    crate::build::bound(p, &mut |n, _| l.push(n));
+                    crate::build::each_binding(p, &mut |n, _| l.push(n));
                     l.sort();
                     l.dedup();
                     l
                 };
                 let first = names(&out[0]);
                 for p in &all[1..] {
-                    let q = self.pat(p, ty, mode);
+                    let q = self.pat(p, ty, by_ref_because_behind_one);
                     if names(q) != first {
                         error(p.span, "each side of `|` has to have the same names");
                     }
                     out.push(*q);
                 }
-                self.or_names.truncate(outer);
+                self.names_from_another_side_of_or.truncate(outer);
                 make(PK::Or(self.nodes.all(&out)), ty)
             }
         }
@@ -2758,7 +2688,7 @@ impl<'a> Check<'a> {
         };
         self.nodes.keep(Pat { kind, ty, span: at })
     }
-    fn pat_list(&mut self, all: ast::Ls<ast::Pat>, rest: Option<usize>, l: Tys, mode: Option<bool>) -> &'a [(u32, Pt<'a>)] {
+    fn pat_list(&mut self, all: ast::Ls<ast::Pat>, rest: Option<usize>, l: Tys, by_ref_because_behind_one: Option<bool>) -> &'a [(u32, Pt<'a>)] {
         let mut out = vec![];
         for (i, p) in all.iter().enumerate() {
             let at = match rest {
@@ -2766,7 +2696,7 @@ impl<'a> Check<'a> {
                 Some(r) if i > r => l.len() - (all.len() - i),
                 _ => i,
             };
-            out.push((at as u32, self.pat(p, l[at], mode)));
+            out.push((at as u32, self.pat(p, l[at], by_ref_because_behind_one)));
         }
         self.nodes.all(&out)
     }
@@ -2786,14 +2716,13 @@ fn is_closure(e: &Expr) -> bool {
         _ => false,
     }
 }
-/// Whether a pattern binds something in a way that can change it.
-fn changes(p: Pt) -> bool {
+fn binds_to_change(p: Pt) -> bool {
     match p.kind {
-        PK::Bind(_, how, sub) => how == Some(true) || sub.is_some_and(changes),
-        PK::Deref(p) => changes(p),
-        PK::Fields(_, f) => f.iter().any(|f| changes(f.1)),
-        PK::Slice(a, r, b) => a.iter().chain(b).any(|p| changes(p)) || r.flatten().is_some_and(changes),
-        PK::Or(all) => all.iter().any(|p| changes(p)),
+        PK::Bind { by_ref: how, sub, .. } => how == Some(true) || sub.is_some_and(binds_to_change),
+        PK::Deref(p) => binds_to_change(p),
+        PK::Fields(_, f) => f.iter().any(|f| binds_to_change(f.1)),
+        PK::Slice(a, r, b) => a.iter().chain(b).any(|p| binds_to_change(p)) || r.flatten().is_some_and(binds_to_change),
+        PK::Or(all) => all.iter().any(|p| binds_to_change(p)),
         _ => false,
     }
 }

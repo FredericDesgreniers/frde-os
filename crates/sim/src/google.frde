@@ -1,30 +1,39 @@
-//! A stand-in for Google Calendar and Gmail: enough of both for the apps that
-//! come with the system.
 use fos_json::{json, Value};
 
-/// One mail: id, sender, subject, text, and whether it's unread.
-pub type Mail = (&'static str, &'static str, &'static str, &'static str, bool);
+type Text = &'static str;
+pub struct Mail {
+    pub id: Text,
+    pub from: Text,
+    pub subject: Text,
+    pub text: Text,
+    pub unread: bool,
+}
+pub struct Event {
+    pub title: Text,
+    pub start: Text,
+    pub end: Text,
+}
 
 pub struct Google {
-    /// Titles with a start and an end, as Google writes them.
-    pub events: Vec<(&'static str, &'static str, &'static str)>,
+    pub events: Vec<Event>,
     pub mails: Vec<Mail>,
 }
 
 impl Default for Google {
-    /// Around 27 December 2026, 14:00 in UTC, which is 9:00 for this person.
     fn default() -> Self {
+        let event = |title, start, end| Event { title, start, end };
+        let mail = |id, from, subject, text, unread| Mail { id, from, subject, text, unread };
         Google {
             events: vec![
-                ("Dentist", "2026-12-28T14:30:00-05:00", "2026-12-28T15:00:00-05:00"),
-                ("Holiday", "2026-12-28", "2026-12-29"),
-                ("Breakfast", "2026-12-27T07:00:00-05:00", "2026-12-27T08:00:00-05:00"),
-                ("Standup", "2026-12-27T08:45:00-05:00", "2026-12-27T09:15:00-05:00"),
+                event("Dentist", "2026-12-28T14:30:00-05:00", "2026-12-28T15:00:00-05:00"),
+                event("Holiday", "2026-12-28", "2026-12-29"),
+                event("Breakfast", "2026-12-27T07:00:00-05:00", "2026-12-27T08:00:00-05:00"),
+                event("Standup", "2026-12-27T08:45:00-05:00", "2026-12-27T09:15:00-05:00"),
             ],
             mails: vec![
-                ("m1", "\"Robin Vale\" <robin@a.test>", "Dinner on Friday?", "Shall we try the new place at 7? It's on me.", true),
-                ("m2", "Billing <billing@shop.test>", "Your invoice", "Invoice 4471 of 89.20 is due on 3 January.", false),
-                ("old", "Kim <kim@a.test>", "Boiler manual", "The code for the boiler is 7305.", false),
+                mail("m1", "\"Robin Vale\" <robin@a.test>", "Dinner on Friday?", "Shall we try the new place at 7? It's on me.", true),
+                mail("m2", "Billing <billing@shop.test>", "Your invoice", "Invoice 4471 of 89.20 is due on 3 January.", false),
+                mail("old", "Kim <kim@a.test>", "Boiler manual", "The code for the boiler is 7305.", false),
             ],
         }
     }
@@ -56,8 +65,7 @@ fn base64(s: &str) -> String {
 }
 
 impl Google {
-    /// What it answers to a GET: a status and a body.
-    pub fn answer(&self, url: &str) -> (u16, String) {
+    pub fn answer_to_get(&self, url: &str) -> (u16, String) {
         let (path, query) = url.split_once('?').unwrap_or((url, ""));
         let given = |name: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(n, _)| *n == name).map(|(_, v)| decode(v));
         let ok = |v: Value| (200, v.to_string());
@@ -71,25 +79,25 @@ impl Google {
         if path.ends_with("/calendars/me%40a.test/events") {
             let (from, to) = (given("timeMin").unwrap_or_default(), given("timeMax").unwrap_or_default());
             let day = |s: &str| s.chars().take(10).collect::<String>();
-            let shown = self.events.iter().filter(|(_, start, end)| day(end) >= day(&from) && day(start) <= day(&to));
+            let shown = self.events.iter().filter(|e| day(e.end) >= day(&from) && day(e.start) <= day(&to));
             let time = |s: &str| if s.len() == 10 { json!({"date": s}) } else { json!({"dateTime": s, "timeZone": "America/Toronto"}) };
-            let items: Vec<Value> = shown.map(|(t, a, b)| json!({"summary": t, "status": "confirmed", "start": time(a), "end": time(b)})).collect();
+            let items: Vec<Value> = shown.map(|e| json!({"summary": e.title, "status": "confirmed", "start": time(e.start), "end": time(e.end)})).collect();
             return ok(json!({"items": items}));
         }
         if id == "messages" {
             let q = given("q").unwrap_or_default().to_lowercase();
-            let fits = |(id, from, subject, text, unread): &&Mail| {
+            let fits = |Mail { id, from, subject, text, unread }: &&Mail| {
                 q.split(' ').all(|w| match w {
                     "in:inbox" => *id != "old",
                     "is:unread" => *unread,
                     w => format!("{from} {subject} {text}").to_lowercase().contains(w),
                 })
             };
-            let ids: Vec<Value> = self.mails.iter().filter(fits).map(|m| json!({"id": m.0})).collect();
-            // As Google does, leave out a list with nothing in it.
+            let ids: Vec<Value> = self.mails.iter().filter(fits).map(|m| json!({"id": m.id})).collect();
+            // WHY: Google leaves out a list with nothing in it.
             return ok(if ids.is_empty() { json!({}) } else { json!({"messages": ids}) });
         }
-        let Some((_, from, subject, text, _)) = self.mails.iter().find(|m| m.0 == id && path.contains("/messages/")) else {
+        let Some(Mail { from, subject, text, .. }) = self.mails.iter().find(|m| m.id == id && path.contains("/messages/")) else {
             return (404, json!({"error": {"code": 404}}).to_string());
         };
         if given("format").as_deref() == Some("full") {

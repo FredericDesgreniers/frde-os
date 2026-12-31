@@ -66,11 +66,11 @@ lib.rs | outlives: b.outlives.clone(), const_params: vec![] }, must_exist | outl
 relate.rs | b.preds.iter().for_each(|p| f(NeededToExist::Has(put_pred(*p, args, b.type_count)))); | b.preds.iter().filter(|p| !p.is_for_any_lives()).for_each(|p| f(NeededToExist::Has(put_pred(*p, args, b.type_count)))); | struct_any_drop | Whoever names a struct shows what it asks for any lifetimes too, because its `Drop` counts on it
 declared.rs | if it.types.iter().any(|(n, t)| | if false && it.types.iter().any(|(n, t)| | impl_told | Which lifetimes an impl is for is told by what it's for
 body.rs | self.loans.push(Loan { place: *p, mutable: false, waits_for_call_with: None, until: Until::LastUseOf(*l), at: (i, k), span: *at }) | { let _ = (l, p); } | hold_guard_ref | What was found out about a place is counted on until its last use, so nothing changes it or the way there
-src/build.rs | t.known.iter().map(|k| k.0) | t.known.iter().take(0).map(|k| k.0) | hold_guard_mut | A guard can't change what decided that it's asked
+src/build.rs | t.known.iter().map(|k| k.place) | t.known.iter().take(0).map(|k| k.place) | hold_guard_mut | A guard can't change what decided that it's asked
 relate.rs | _ => f.same_for_each_call.push(i), | _ => {} | result_peek | A lifetime in what a closure returns is in its type, if what it takes doesn't tell it
 relate.rs | f.ret.each_life_not_determined_by(f.params, &mut |l| if let | Ty::unit().each_life_not_determined_by(f.params, &mut |l| if let | result_name | The same for a function by its name
 relate.rs | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, SAME)), | l.iter().zip(params).for_each(|(a, p)| self.relate(*a, *p, LONGER_FITS)), | result_of_what_it_takes | What a call returns is told by just the types that it's called with
-src/defs.rs | self.all_told(&p.parts(), from, at) | () | result_for_any | Nobody can say of a call that it returns any lifetime that one wants
+src/defs.rs | self.refuse_lives_in_the_last_that_the_rest_does_not_say(&p.parts(), from, at) | () | result_for_any | Nobody can say of a call that it returns any lifetime that one wants
 relate.rs | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), !self | self.must_outlive_as(t.put(all, *type_count), l.put(all, *type_count), false && !self | gives_item | That something lasts says the same of all that its traits give, also of what a closure returns
 relate.rs | with_assocs || b.preds.iter() | with_assocs && b.preds.iter() | gives_field | What is in a struct can be what the traits of its types give
 relate.rs | |t| self.names_in(*t, true)).collect()) | |t| self.names_in(*t, false)).collect()) | gives_opaque | What an `impl Trait` or a type of a trait is worked out from is also what its types give
@@ -79,7 +79,7 @@ relate.rs | (&w[1..], *t)).collect()) | (&w[..0], *t)).collect()) | told_add | W
 relate.rs | .filter(|o| o.0.put(args, b.type_count) == t) | .filter(|_| true) | plugin_of_other | What a trait asks to last says that only of the type that it asks it of
 relate.rs | none_from_further_out &= depth == 0 || !a.has_life_of_outer_for(); | let _ = depth; | super_for_from_further_out | A lifetime of a `for<..>` further out never becomes one of the `for<..>` that it's put into
 relate.rs | self.must_outlive_as(t, l.put(args, n), !named); | self.must_outlive_as(t, l.put(args, n), false); | hidden_gives_what_is_not_named | A function that hides what lasts shows that all of it lasts, where not all that its traits give is named
-src/infer.rs | self.unsure = true;\n            return *h; | return *h; | kept_send_between | A type that could be sent if one that has it in it can isn't remembered as one that can
-src/infer.rs | Has::Yes(_) if self.guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
-src/infer.rs | Has::Yes(_) if !s.guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in
-src/build.rs | cx.forget(); | (); | right-guess_copy_holds | What was a guess before it was known what a closure holds is looked at again then
+src/infer.rs | self.found_with_what_is_still_looked_at = true;\n            return *h; | return *h; | kept_send_between | A type that could be sent if one that has it in it can isn't remembered as one that can
+src/infer.rs | Has::Yes(_) if self.last_yes_is_a_guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
+src/infer.rs | Has::Yes(_) if !s.last_yes_is_a_guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in
+src/build.rs | cx.forget_answers(); | (); | right-guess_copy_holds | What was a guess before it was known what a closure holds is looked at again then

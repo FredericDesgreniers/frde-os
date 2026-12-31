@@ -18,22 +18,26 @@ fn given(p: *mut u8) -> *mut u8 {
     }
     p
 }
-// SAFETY: everything is passed on to the library's own as it is.
+// SAFETY: everything is passed on to the library's own as it is, and so is what that gives.
 unsafe impl GlobalAlloc for Counted {
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         count(l.size(), 0);
+        // SAFETY: whoever calls this keeps to the same rules, and nothing was changed on the way.
         given(unsafe { System.alloc(l) })
     }
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 {
         count(l.size(), 0);
+        // SAFETY: whoever calls this keeps to the same rules, and nothing was changed on the way.
         given(unsafe { System.alloc_zeroed(l) })
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         count(0, l.size());
+        // SAFETY: whoever calls this keeps to the same rules, and nothing was changed on the way.
         unsafe { System.dealloc(p, l) }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
         count(new, l.size());
+        // SAFETY: whoever calls this keeps to the same rules, and nothing was changed on the way.
         given(unsafe { System.realloc(p, l, new) })
     }
 }

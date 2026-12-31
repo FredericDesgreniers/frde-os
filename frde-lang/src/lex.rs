@@ -1,4 +1,3 @@
-//! Text to tokens.
 use crate::util::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -13,13 +12,10 @@ pub enum T {
     CStr,
     Char,
     Byte,
-    /// Any punctuation, as its text in `sym`.
     P(P),
-    /// Something that a macro was given, and that is parsed already. `sym` is its number.
-    Done,
+    AlreadyParsed,
 }
 
-/// Whether it's a word of the language, that nothing else can be called.
 pub fn is_keyword(s: Sym) -> bool {
     s.0 > 0 && s.0 < kw::LastKeyword.0
 }
@@ -45,10 +41,8 @@ punct! {
 #[derive(Clone, Copy, Debug)]
 pub struct Token {
     pub t: T,
-    /// The name, or the text of a literal.
     pub sym: Sym,
-    /// Which expansion of a macro it was written in, so that names in there stay apart.
-    pub ctx: u32,
+    pub expansion: u32,
     pub span: Span,
 }
 
@@ -68,7 +62,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
         let c = b[i];
         let from = i;
         let span = Span(f.start + i as u32);
-        let mut put = |t: T, sym: Sym| out.push(Token { t, sym, ctx: 0, span });
+        let mut put = |t: T, sym: Sym| out.push(Token { t, sym, expansion: 0, span });
         match c {
             b' ' | b'\n' | b'\t' | b'\r' => i += 1,
             b'/' if at(i + 1) == b'/' => {
@@ -114,7 +108,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
             }
             b'b' if at(i + 1) == b'"' => {
                 let (v, end) = string(f, i + 2, true);
-                put(T::ByteStr, latin(&v));
+                put(T::ByteStr, one_character_for_each_byte(&v));
                 i = end;
             }
             b'c' if at(i + 1) == b'"' => {
@@ -128,22 +122,22 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                 i = end;
             }
             b'b' if at(i + 1) == b'\'' => {
-                let (v, end) = one(f, i + 2, true);
+                let (v, end) = character_and_its_end(f, i + 2, true);
                 put(T::Byte, sym(&v.to_string()));
                 i = end + 1;
             }
             b'\'' => {
-                // A lifetime or label has no quote after it.
                 let next = s[i + 1..].chars().next().unwrap_or(' ');
                 let after = at(i + 1 + next.len_utf8());
-                if next != '\\' && after != b'\'' && word(next.to_string().as_bytes()[0]) {
+                let is_lifetime_or_label = next != '\\' && after != b'\'' && word(next.to_string().as_bytes()[0]);
+                if is_lifetime_or_label {
                     i += 1;
                     while word(at(i)) {
                         i += 1;
                     }
                     put(T::Life, sym(&s[from..i]));
                 } else {
-                    let (v, end) = one(f, i + 1, false);
+                    let (v, end) = character_and_its_end(f, i + 1, false);
                     put(T::Char, sym(&v.to_string()));
                     if at(end) != b'\'' {
                         error(span, "this character never ends");
@@ -159,12 +153,11 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                         i += 1;
                     }
                 } else {
-                    // After a dot, as in `x.0.1`, only whole numbers.
-                    let field = matches!(out.last(), Some(Token { t: T::P(P::Dot), .. }));
+                    let is_field_after_a_dot = matches!(out.last(), Some(Token { t: T::P(P::Dot), .. }));
                     while at(i).is_ascii_digit() || at(i) == b'_' {
                         i += 1;
                     }
-                    if !field {
+                    if !is_field_after_a_dot {
                         if at(i) == b'.' && at(i + 1) != b'.' && !(word(at(i + 1)) && !at(i + 1).is_ascii_digit()) {
                             float = true;
                             i += 1;
@@ -186,7 +179,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                 }
                 let text = &s[from..i];
                 let float = float || !text.starts_with("0x") && (text.ends_with("f32") || text.ends_with("f64"));
-                out.push(Token { t: if float { T::Float } else { T::Int }, sym: sym(text), ctx: 0, span });
+                out.push(Token { t: if float { T::Float } else { T::Int }, sym: sym(text), expansion: 0, span });
             }
             _ if word(c) => {
                 if c == b'r' && at(i + 1) == b'#' && word(at(i + 2)) {
@@ -196,9 +189,9 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                 while word(at(i)) {
                     i += 1;
                 }
-                // With `r#` before it, it's never a keyword.
-                let name = if start > from && is_keyword(sym(&s[start..i])) { sym(&s[from..i]) } else { sym(&s[start..i]) };
-                out.push(Token { t: T::Ident, sym: name, ctx: 0, span });
+                let written_with_r_and_a_hash = start > from;
+                let name = if written_with_r_and_a_hash && is_keyword(sym(&s[start..i])) { sym(&s[from..i]) } else { sym(&s[start..i]) };
+                out.push(Token { t: T::Ident, sym: name, expansion: 0, span });
             }
             _ => {
                 let p = match (c, at(i + 1), at(i + 2)) {
@@ -211,6 +204,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                     (b'.', b'.', _) => P::DotDot,
                     (b'&', b'&', _) => P::AndAnd,
                     (b'|', b'|', _) => P::OrOr,
+                    // WHY: `>>` stays two tokens, because it also ends the arguments of two types.
                     (b'<', b'<', _) => P::Shl,
                     (b'+', b'=', _) => P::PlusEq,
                     (b'-', b'=', _) => P::MinusEq,
@@ -225,7 +219,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                     (b'<', b'=', _) => P::Le,
                     (b'>', b'=', _) => P::Ge,
                     _ => match P::TEXT.iter().position(|t| t.as_bytes() == [c]) {
-                        // SAFETY: `TEXT` has one for each.
+                        // SAFETY: `TEXT` has one for each `P`, in the same order.
                         Some(n) => unsafe { std::mem::transmute::<u8, P>(n as u8) },
                         None => {
                             error(span, format!("`{}` means nothing here", c as char));
@@ -239,16 +233,14 @@ pub fn lex(f: &'static File) -> Vec<Token> {
             }
         }
     }
-    out.push(Token { t: T::Eof, sym: Sym::default(), ctx: 0, span: Span(f.start + b.len() as u32) });
+    out.push(Token { t: T::Eof, sym: Sym::default(), expansion: 0, span: Span(f.start + b.len() as u32) });
     out
 }
 
-/// Bytes are kept as one character each, up to 255.
-fn latin(v: &[u8]) -> Sym {
+fn one_character_for_each_byte(v: &[u8]) -> Sym {
     sym(&v.iter().map(|b| *b as char).collect::<String>())
 }
-/// The bytes of a `ByteStr`.
-pub fn bytes_of(s: Sym) -> Vec<u8> {
+pub fn bytes_of_byte_str(s: Sym) -> Vec<u8> {
     s.str().chars().map(|c| c as u8).collect()
 }
 
@@ -264,8 +256,7 @@ fn raw_string(b: &[u8], mut i: usize) -> Option<(usize, usize)> {
     (b.get(i + hashes) == Some(&b'"')).then_some((i + hashes + 1, hashes))
 }
 
-/// One character, with what may be escaped, and where it ends.
-fn one(f: &File, i: usize, byte: bool) -> (u32, usize) {
+fn character_and_its_end(f: &File, i: usize, byte: bool) -> (u32, usize) {
     let s = &f.text[i..];
     let bad = |what: &str| error(Span(f.start + i as u32), what);
     let c = s.chars().next().unwrap_or('\0');
@@ -323,7 +314,7 @@ fn string(f: &File, mut i: usize, bytes: bool) -> (Vec<u8>, usize) {
                 }
             }
             Some(b'\\') => {
-                let (v, end) = one(f, i, bytes);
+                let (v, end) = character_and_its_end(f, i, bytes);
                 if bytes {
                     out.push(v as u8);
                 } else {

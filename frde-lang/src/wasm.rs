@@ -1,13 +1,11 @@
-//! Puts a program for web pages together, from the WebAssembly that `code` makes of each function.
 use crate::{defs::*, globals::*, ir::*, layout::layout, link, mono::*, ty::{Abi, Int, Kind}, util::*, whole};
 pub use frde_code::web::*;
 
-/// The memory for the stack comes first, so that one that is too deep stops the program.
-const STACK: u64 = 2 << 20;
+// WHY: the stack is the first thing in memory, so going too deep ends below 0 and stops the program, and writes over nothing.
+const BYTES_FOR_THE_STACK: u64 = 2 << 20;
 
-
-/// What goes through a function on the border, in or out, has to fit through it. Smaller numbers don't either, because
-/// what is above their own bits doesn't mean anything here, and it would there. `Help::Outside` looks at a `usize`.
+// WHY: in both directions, a whole number has to fit in the 32 bits that the page has for one. A smaller one can have anything above its
+// own bits here, and the page would read that too. `Help::Outside` checks a `usize`.
 fn check_border(f: u32) {
     let s = sig(f);
     for t in s.params.iter().chain([&s.ret]) {
@@ -15,7 +13,7 @@ fn check_border(f: u32) {
             Kind::Int(i) => matches!(i, Int::I32 | Int::U32 | Int::Usize),
             Kind::Tuple(all) => all.is_empty(),
             Kind::Float(_) | Kind::Never => true,
-            // One to a slice also has its length.
+            // WHY: an address of a slice is two numbers, with its length.
             Kind::Ref(..) | Kind::Ptr(..) => layout(*t).size == 8,
             _ => false,
         };
@@ -35,28 +33,24 @@ pub fn link(roots: &[Gid], room: Option<u32>) -> Vec<u8> {
     let main = whole::main_fn().map(|m| [lang_fn("begin"), m, lang_fn("end")].map(own));
     put_together(&order, &codes, own(lang_fn("check_failed")), borders, main, room)
 }
-/// A program of nothing but these, for tests: each is found by its place in the list, by the others, and by the page if it gives nothing back.
-pub fn alone(all: Vec<Func>) -> Vec<u8> {
+// WHY: each is found by its place in the list, by the others, and by the page if it gives nothing back.
+pub fn program_of_only_these(all: Vec<Func>) -> Vec<u8> {
     let n = all.len() as u32;
     let order: Vec<Gid> = (0..n + 1).map(|k| global(Global::Static(k))).collect();
     assert!(order.iter().copied().eq(0..n + 1), "they are the first that have an address");
     let mut codes: Map<Gid, Code> = all.into_iter().map(emit).enumerate().map(|(k, c)| (k as Gid, c)).collect();
-    // What is called when a check fails.
-    let sig = (vec![I32, I64, I64, I64, I64, I32], vec![]);
-    codes.insert(n, Code { sig, locals: vec![], bytes: vec![0, 0x0b], needs: vec![], sites: vec![], imports: vec![] });
+    let sig_of_failed = (vec![I32, I64, I64, I64, I64, I32], vec![]);
+    codes.insert(n, Code { sig: sig_of_failed, locals: vec![], bytes: vec![0, 0x0b], needs: vec![], sites: vec![], imports: vec![] });
     let borders = (0..n).filter(|k| codes[k].sig.1.is_empty()).map(|k| (k, sym(&k.to_string()))).collect();
     put_together(&order, &codes, n, borders, None, None)
 }
-/// `failed` is called when a check fails, `borders` are for the page, and `main` runs one after the other.
-/// Functions that can be added to a program with a limit while it runs.
-const ADDED: u64 = 1 << 16;
-fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec<(Gid, Sym)>, main: Option<[Gid; 3]>, room: Option<u32>) -> Vec<u8> {
+const MOST_FUNCTIONS_ADDED_WHILE_IT_RUNS: u64 = 1 << 16;
+fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_the_page: Vec<(Gid, Sym)>, main_runs_in_order: Option<[Gid; 3]>, room: Option<u32>) -> Vec<u8> {
     let mut types: Vec<Wants> = vec![];
     let mut type_of = |s: &Wants| types.iter().position(|t| t == s).unwrap_or_else(|| {
         types.push(s.clone());
         types.len() - 1
     });
-    // Imports have the first numbers, then the functions, then our own.
     let mut number: Map<Gid, u64> = Map::default();
     let mut imports: Vec<(Gid, usize)> = vec![];
     let fns: Vec<Gid> = order.iter().copied().filter(|g| codes.contains_key(g)).collect();
@@ -76,11 +70,10 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     let first = imports.len() as u64;
     fns.iter().enumerate().for_each(|(i, g)| { number.insert(*g, first + i as u64); });
     let own = first + fns.len() as u64;
-    let helps: Vec<(Wants, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h, failed)).collect();
+    let helps: Vec<(Wants, Vec<u8>, Asm)> = HELP.iter().map(|h| help(*h, failed_check)).collect();
 
-    // The addresses of everything.
     let mut at: Map<Gid, u64> = Map::default();
-    let mut next = STACK;
+    let mut next = BYTES_FOR_THE_STACK;
     let mut image: Vec<u8> = vec![];
     let sites: Vec<(u8, Span)> = fns.iter().flat_map(|g| codes[g].sites.iter().copied()).collect();
     let (table, names) = link::site_table(&sites);
@@ -106,7 +99,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
         };
         next = next.next_multiple_of(align.max(1));
         at.insert(*g, next);
-        image.resize((next - STACK) as usize, 0);
+        image.resize((next - BYTES_FOR_THE_STACK) as usize, 0);
         image.extend(&b.bytes);
         blobs.push((next, b));
         next += size;
@@ -116,7 +109,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
         at.insert(g, next);
         next += size;
     }
-    // Functions with an address have a place in the table, where the first one is never used.
+    // WHY: no function is at place 0, so that none has an address that is null.
     let mut placed: Vec<Gid> = vec![];
     let mut place = |g: Gid| at.get(&g).copied().unwrap_or_else(|| {
         let i = placed.iter().position(|p| *p == g).unwrap_or_else(|| {
@@ -127,7 +120,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     });
     for (to, b) in &blobs {
         for (o, g, add) in &b.links {
-            let o = (to - STACK) as usize + *o as usize;
+            let o = (to - BYTES_FOR_THE_STACK) as usize + *o as usize;
             let v = (place(*g) as i64 + add) as u64;
             image[o..o + 8].copy_from_slice(&v.to_le_bytes());
         }
@@ -161,8 +154,8 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     for (s, l, a) in &helps {
         fill(s, l, &a.b, &a.needs, 0);
     }
-    // The page has 32 bits for an address, and calls these through a function that makes 64 of them.
-    for (g, _) in &borders {
+    // WHY: the page has 32 bits for an address, and calls these through a function that makes 64 of them.
+    for (g, _) in &for_the_page {
         let s = &codes[g].sig;
         let mut a = Asm::default();
         for (i, k) in s.0.iter().enumerate() {
@@ -178,7 +171,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
         a.op(0x0b);
         fill(&outside(s), &[], &a.b, &a.needs, 0);
     }
-    if let Some(all) = main {
+    if let Some(all) = main_runs_in_order {
         let mut a = Asm::default();
         a.i64(0);
         for f in all {
@@ -204,7 +197,6 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     let mut b = vec![];
     sigs.iter().for_each(|s| leb(&mut b, *s as u64));
     section(&mut o, 3, Some(count), b);
-    // How many there are, and with a limit, how many there can be.
     let size = |b: &mut Vec<u8>, now: u64, most: Option<u64>| {
         b.push(most.is_some() as u8);
         leb(b, now);
@@ -212,34 +204,34 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     };
     let mut b = vec![0x70];
     let places = placed.len() as u64 + 1;
-    size(&mut b, places, room.map(|_| places + ADDED));
+    size(&mut b, places, room.map(|_| places + MOST_FUNCTIONS_ADDED_WHILE_IT_RUNS));
     section(&mut o, 4, Some(1), b);
     let mut b = vec![];
     size(&mut b, next.div_ceil(65536), room.map(|mb| mb as u64 * 16));
     section(&mut o, 5, Some(1), b);
     let mut b = vec![I32, 1, 0x41];
-    sleb(&mut b, STACK as i64);
+    sleb(&mut b, BYTES_FOR_THE_STACK as i64);
     b.push(0x0b);
     section(&mut o, 6, Some(1), b);
     let mut b = vec![];
     words(&mut b, "memory");
     b.extend([2, 0]);
-    for (i, (_, n)) in borders.iter().enumerate() {
+    for (i, (_, n)) in for_the_page.iter().enumerate() {
         words(&mut b, n.str());
         b.push(0);
         leb(&mut b, own + (HELP.len() + i) as u64);
     }
-    if main.is_some() {
+    if main_runs_in_order.is_some() {
         words(&mut b, "main");
         b.push(0);
         leb(&mut b, first + count as u64 - 1);
     }
-    // Whoever adds functions while the program runs needs these.
+    // WHY: `add_to_this_program` puts compiled apps into a program that runs, and needs these.
     words(&mut b, "table");
     b.extend([1, 0]);
     words(&mut b, "stack");
     b.extend([3, 0]);
-    section(&mut o, 7, Some(borders.len() + 3 + main.is_some() as usize), b);
+    section(&mut o, 7, Some(for_the_page.len() + 3 + main_runs_in_order.is_some() as usize), b);
     if !placed.is_empty() {
         let mut b = vec![0, 0x41, 1, 0x0b];
         leb(&mut b, placed.len() as u64);
@@ -248,12 +240,11 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed: Gid, borders: Vec
     }
     section(&mut o, 10, Some(count), bodies);
     let mut b = vec![0, 0x41];
-    sleb(&mut b, STACK as i64);
+    sleb(&mut b, BYTES_FOR_THE_STACK as i64);
     b.push(0x0b);
     leb(&mut b, image.len() as u64);
     b.extend(image);
     section(&mut o, 11, Some(1), b);
-    // What the functions are called, for whoever looks for a mistake.
     if std::env::var("FRDE_NAMES").is_ok() {
         let mut l = vec![];
         leb(&mut l, fns.len() as u64);

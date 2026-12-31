@@ -1,12 +1,10 @@
-//! The language's built-in functions and methods.
-use crate::save::Fields;
+use crate::save::PaidObject;
 use crate::heap::{Cell, Value, S};
 use crate::run::{number, Error, Machine, Res, Text, LONGEST_LIST};
 use std::collections::BTreeMap;
 use fos_app::{base64, unbase64, Answer, Question, Topic};
 use fos_json::{List as _, Object as _, Opened, Value as Json};
 
-/// Full names. The part before the dot is the group.
 pub static NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
     "atob", "btoa", "console", "decodeURIComponent", "encodeURIComponent", "events", "files", "isFinite", "isNaN", "now", "os", "parseFloat", "parseInt", "print", "read", "structuredClone", "system",
@@ -18,9 +16,7 @@ pub static NATIVES: &[&str] = &[
     "Object.keys", "Object.values", "String.fromCharCode", "console.error", "console.log", "console.warn",
 ];
 
-/// The methods of each kind of value. One that isn't here can't be called, so
-/// the tests can go through all of them.
-const METHODS: &[(&str, &[&str])] = &[
+const ALL_METHODS_THAT_CAN_BE_CALLED: &[(&str, &[&str])] = &[
     ("list", &[
         "push", "pop", "at", "indexOf", "lastIndexOf", "includes", "shift", "unshift", "splice", "reverse", "fill", "slice",
         "concat", "join", "map", "forEach", "filter", "find", "findIndex", "findLast", "findLastIndex", "some", "every",
@@ -44,8 +40,7 @@ const METHODS: &[(&str, &[&str])] = &[
     ("other", &["toString"]),
 ];
 
-/// Names that are only a number.
-pub fn fixed(group: &str, name: &str) -> Option<f64> {
+pub fn number_with_a_name(group: &str, name: &str) -> Option<f64> {
     use core::f64::consts;
     Some(match (group, name) {
         ("", "NaN") => f64::NAN,
@@ -61,10 +56,8 @@ pub fn fixed(group: &str, name: &str) -> Option<f64> {
     })
 }
 
-/// Everything that's built in, for tests: the functions by their full names, and
-/// the methods by the kind of value they belong to.
-pub fn built_in() -> impl Iterator<Item = (&'static str, &'static str)> {
-    let methods = METHODS.iter().flat_map(|(kind, names)| names.iter().map(|n| (*kind, *n)));
+pub fn all_that_is_built_in_by_kind_and_name() -> impl Iterator<Item = (&'static str, &'static str)> {
+    let methods = ALL_METHODS_THAT_CAN_BE_CALLED.iter().flat_map(|(kind, names)| names.iter().map(|n| (*kind, *n)));
     NATIVES.iter().map(|n| ("", *n)).chain(methods)
 }
 
@@ -75,12 +68,11 @@ const CUT: &str = "(more was printed than fits)\n";
 pub fn is_native(group: &str, name: &str) -> Option<&'static &'static str> {
     native_at(group, name).map(|n| &NATIVES[n])
 }
-/// Where it is in the list of them.
 pub fn native_at(group: &str, name: &str) -> Option<usize> {
-    // This is asked very often, and the length already tells most of them apart.
     let start = if group.is_empty() { 0 } else { group.len() + 1 };
     NATIVES.iter().position(|n| {
-        n.len() == start + name.len() && n.ends_with(name) && (start == 0 || n.starts_with(group) && n.as_bytes()[start - 1] == b'.')
+        let has_the_right_length = n.len() == start + name.len();
+        has_the_right_length && n.ends_with(name) && (start == 0 || n.starts_with(group) && n.as_bytes()[start - 1] == b'.')
     })
 }
 
@@ -99,9 +91,8 @@ fn unescape(s: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// Year, month from 0, and day, from days since 1970.
-fn civil(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
+fn year_month_from_zero_and_day(days_since_1970: i64) -> (i64, i64, i64) {
+    let z = days_since_1970 + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -121,19 +112,18 @@ fn days(year: i64, month: i64, day: i64) -> i64 {
 }
 
 fn millis(t: f64) -> i64 {
-    // Keep dates within what the arithmetic can hold.
-    if t.is_nan() { 0 } else { t.clamp(-8.64e15, 8.64e15) as i64 }
+    const LAST_THAT_A_DATE_CAN_SAY: f64 = 8.64e15;
+    if t.is_nan() { 0 } else { t.clamp(-LAST_THAT_A_DATE_CAN_SAY, LAST_THAT_A_DATE_CAN_SAY) as i64 }
 }
 
 pub fn iso(t: f64) -> String {
     let t = millis(t);
-    let (y, m, d) = civil(t.div_euclid(86_400_000));
+    let (y, m, d) = year_month_from_zero_and_day(t.div_euclid(86_400_000));
     let s = t.rem_euclid(86_400_000);
     format!("{y:04}-{:02}-{d:02}T{:02}:{:02}:{:02}.{:03}Z", m + 1, s / 3_600_000, s / 60_000 % 60, s / 1000 % 60, s % 1000)
 }
 
-/// Where in a list `v` points: from the end if negative, as `slice` counts.
-fn place(v: Option<&Value>, len: usize, default: usize, m: &mut Machine) -> Res<usize> {
+fn place_from_the_end_if_negative(v: Option<&Value>, len: usize, default: usize, m: &mut Machine) -> Res<usize> {
     Ok(match v {
         None | Some(Value::Undefined) => default,
         Some(v) => {
@@ -149,17 +139,14 @@ fn found(i: Option<usize>) -> Value {
 }
 
 impl Machine<'_> {
-    /// Every built-in starts here, so that none is free on long texts, whichever
-    /// place they are in. What goes over a list or object pays for that where it
-    /// takes it.
-    fn weigh(&mut self, of: Option<&Value>, args: &[Value]) -> Res<()> {
+    fn pay_for_all_texts_it_is_given(&mut self, of: Option<&Value>, args: &[Value]) -> Res<()> {
         let texts = of.into_iter().chain(args).map(|v| if let Value::Str(s) = v { s.len() / 16 } else { 0 });
         self.work(1 + args.len() + texts.sum::<usize>())
     }
 
     fn question(&mut self, topic: Topic, about: &Value, path: String) -> Res<Value> {
-        self.work(fos_app::MAX_NAME / 8)?;
-        let about = self.json_of(about, 0, None)?;
+        self.work(fos_app::LONGEST_NAME_OF_A_FILE / 8)?;
+        let about = self.data_with_its_functions_in(None, about, 0)?;
         let Some(asked) = (Question { topic, about, path }).as_name_to_read() else {
             return self.throw(&format!("{}() was asked too much at once", topic.name()));
         };
@@ -180,7 +167,7 @@ impl Machine<'_> {
     pub fn native(&mut self, name: &str, args: &[Value]) -> Res<Value> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or(Value::Undefined);
         let n = |m: &mut Self, i: usize| args.get(i).map_or(Ok(f64::NAN), |v| m.num(v));
-        self.weigh(None, args)?;
+        self.pay_for_all_texts_it_is_given(None, args)?;
         if let Some(f) = name.strip_prefix("Math.") {
             let x = n(self, 0)?;
             let mut all = || args.iter().map(|v| self.num(v)).collect::<Res<Vec<f64>>>();
@@ -214,10 +201,10 @@ impl Machine<'_> {
         }
         Ok(match name {
             "os" => {
-                let before = self.held();
-                let command = self.leaving(&arg(0), crate::GIVEN, None)?;
-                self.given += self.held() - before;
-                if self.commands.len() >= self.most_commands || self.given > crate::GIVEN.0 {
+                let before = self.allocated_so_far();
+                let command = self.data_for_others(&arg(0), crate::MOST_TO_GIVE_AWAY, None)?;
+                self.memory_of_commands += self.allocated_so_far() - before;
+                if self.commands.len() >= self.most_commands || self.memory_of_commands > crate::MOST_TO_GIVE_AWAY.memory {
                     return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
@@ -230,10 +217,9 @@ impl Machine<'_> {
                 if !matches!(arg(1), Value::Undefined | Value::Null) {
                     return self.question(Topic::Read, &arg(1), path.to_string());
                 }
-                // Whoever keeps the files hears of no name that none can have.
-                let path = Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME);
-                self.find_room_for(path.and_then(|p| self.host.length_of(p)).unwrap_or(0).saturating_mul(3))?;
-                match path.and_then(|p| self.host.read(p)) {
+                let path_that_a_file_can_have = Some(&path).filter(|p| p.len() <= fos_app::LONGEST_NAME_OF_A_FILE);
+                self.find_room_for(path_that_a_file_can_have.and_then(|p| self.host.length_of(p)).unwrap_or(0).saturating_mul(3))?;
+                match path_that_a_file_can_have.and_then(|p| self.host.read(p)) {
                     Some(s) => self.string(&s)?,
                     None => Value::Null,
                 }
@@ -244,7 +230,6 @@ impl Machine<'_> {
                 let all = all.iter().map(|f| self.string(f)).collect::<Res<_>>()?;
                 self.array(all)?
             }
-            // All dates are in UTC here, so this is what `new Date` does with parts.
             "Date.UTC" => match self.construct("Date", args)? {
                 Value::Date(t) => Value::Num(t),
                 v => v,
@@ -271,9 +256,8 @@ impl Machine<'_> {
                 self.work(s.len() / 4)?;
                 let s = s.trim();
                 let end = s.char_indices().find(|(_, c)| !(c.is_ascii_digit() || "+-.eE".contains(*c))).map_or(s.len(), |(i, _)| i);
-                // The longest start that is a number.
-                let best = (1..=end.min(40)).rev().find_map(|e| s[..e].parse::<f64>().ok());
-                Value::Num(best.unwrap_or(f64::NAN))
+                let longest_start_that_is_one = (1..=end.min(40)).rev().find_map(|e| s[..e].parse::<f64>().ok());
+                Value::Num(longest_start_that_is_one.unwrap_or(f64::NAN))
             }
             "isNaN" | "Number.isNaN" => Value::Bool(n(self, 0)?.is_nan() && (name == "isNaN" || matches!(arg(0), Value::Num(_)))),
             "isFinite" => Value::Bool(n(self, 0)?.is_finite()),
@@ -301,7 +285,7 @@ impl Machine<'_> {
                         let len = self.prop(i, "length")?.map_or(Ok(0.0), |v| self.num(&v))?;
                         self.blank(len)?
                     }
-                    v => self.items(&v)?,
+                    v => self.all_to_go_over(&v)?,
                 };
                 match args.get(1) {
                     Some(f) => self.map(&items, f)?,
@@ -323,8 +307,8 @@ impl Machine<'_> {
             }
             "Object.fromEntries" => {
                 let o = self.alloc(Cell::Object(vec![]))?;
-                for e in self.items(&arg(0))? {
-                    let pair = self.items(&e)?;
+                for e in self.all_to_go_over(&arg(0))? {
+                    let pair = self.all_to_go_over(&e)?;
                     let k = self.text(pair.first().unwrap_or(&Value::Undefined))?;
                     self.set_prop(o, k, pair.get(1).cloned().unwrap_or(Value::Undefined))?;
                 }
@@ -344,16 +328,16 @@ impl Machine<'_> {
             }
             "Object.freeze" => arg(0),
             "structuredClone" => {
-                let j = self.json_of(&arg(0), 0, None)?;
+                let j = self.data_with_its_functions_in(None, &arg(0), 0)?;
                 self.value_of(&j)?
             }
             "JSON.parse" => {
                 let s = self.text(&arg(0))?;
-                // Much quicker for each letter than a step of an app.
-                self.work(s.len() / 32)?;
-                let mut read = Read { to: self, over: None };
+                const LETTERS_READ_IN_THE_TIME_OF_A_STEP: usize = 32;
+                self.work(s.len() / LETTERS_READ_IN_THE_TIME_OF_A_STEP)?;
+                let mut read = CountsWhatItReads { to: self, limit_that_was_met: None };
                 let made = fos_json::read_str(&s, |text| read.value(text));
-                match (read.over, made) {
+                match (read.limit_that_was_met, made) {
                     (Some(over), _) => return Err(over),
                     (_, Ok(v)) => v,
                     (_, Err(e)) => return self.throw(&format!("that isn't JSON: {e}")),
@@ -443,7 +427,7 @@ impl Machine<'_> {
     }
 
     pub fn construct(&mut self, what: &str, args: &[Value]) -> Res<Value> {
-        self.weigh(None, args)?;
+        self.pay_for_all_texts_it_is_given(None, args)?;
         let first = args.first().cloned().unwrap_or(Value::Undefined);
         match what {
             "Array" => {
@@ -456,11 +440,11 @@ impl Machine<'_> {
             "Set" | "Map" => {
                 let t = self.alloc(Cell::Table { set: what == "Set", entries: vec![] })?;
                 if !matches!(first, Value::Undefined | Value::Null) {
-                    for e in self.items(&first)? {
+                    for e in self.all_to_go_over(&first)? {
                         let (k, v) = if what == "Set" {
                             (e, Value::Undefined)
                         } else {
-                            let pair = self.items(&e)?;
+                            let pair = self.all_to_go_over(&e)?;
                             (pair.first().cloned().unwrap_or(Value::Undefined), pair.get(1).cloned().unwrap_or(Value::Undefined))
                         };
                         self.put(t, k, v)?;
@@ -498,7 +482,7 @@ impl Machine<'_> {
 
     fn slot(&mut self, t: u32, k: &Value) -> Res<Option<usize>> {
         let len = self.table(t).1.len();
-        self.comparing(k, len)?;
+        self.pay_for_comparing(k, len)?;
         let at = self.table(t).1.iter().position(|(e, _)| Self::same(e, k));
         self.work(at.unwrap_or(len) / 4)?;
         Ok(at)
@@ -517,18 +501,17 @@ impl Machine<'_> {
 
     fn map(&mut self, items: &[Value], f: &Value) -> Res<Value> {
         let mut out = Vec::with_capacity(items.len());
-        self.roots.extend_from_slice(items);
+        self.still_needed_by_what_is_built_in.extend_from_slice(items);
         for (i, v) in items.iter().enumerate() {
             let v = self.call(f, &[*v, Value::Num(i as f64)], None)?;
-            self.roots.push(v);
+            self.still_needed_by_what_is_built_in.push(v);
             out.push(v);
         }
         self.array(out)
     }
 
-    /// Call a method that isn't one of the object's own functions.
-    pub fn method(&mut self, of: &Value, name: &str, args: &[Value]) -> Res<Value> {
-        self.weigh(Some(of), args)?;
+    pub fn built_in_method(&mut self, of: &Value, name: &str, args: &[Value]) -> Res<Value> {
+        self.pay_for_all_texts_it_is_given(Some(of), args)?;
         let kind = match of {
             Value::Array(_) => "list",
             Value::Str(_) => "text",
@@ -539,7 +522,7 @@ impl Machine<'_> {
             Value::Function(_) => "function",
             _ => "other",
         };
-        let known = METHODS.iter().any(|(k, names)| *k == kind && names.contains(&name));
+        let known = ALL_METHODS_THAT_CAN_BE_CALLED.iter().any(|(k, names)| *k == kind && names.contains(&name));
         let out = match of {
             Value::Undefined | Value::Null => {
                 let what = if matches!(of, Value::Null) { "null" } else { "undefined" };
@@ -585,7 +568,6 @@ impl Machine<'_> {
     fn list_method(&mut self, i: u32, of: &Value, name: &str, args: &[Value]) -> Res<Option<Value>> {
         let arg = |n: usize| args.get(n).cloned().unwrap_or(Value::Undefined);
         let len = self.list(i).len();
-        // These change the list, or need only a part of it.
         match name {
             "push" => {
                 self.charge(args.len() * 32)?;
@@ -600,7 +582,7 @@ impl Machine<'_> {
             }
             "indexOf" | "lastIndexOf" | "includes" => {
                 self.work(len / 8)?;
-                self.comparing(&arg(0), len)?;
+                self.pay_for_comparing(&arg(0), len)?;
             }
             _ => self.work(len / 8)?,
         }
@@ -612,7 +594,7 @@ impl Machine<'_> {
                 return Ok(Some(Value::Num((len + args.len()) as f64)));
             }
             "splice" => {
-                let start = place(args.first(), len, 0, self)?;
+                let start = place_from_the_end_if_negative(args.first(), len, 0, self)?;
                 let count = match args.get(1) {
                     Some(v) => self.num(v)?.clamp(0.0, (len - start) as f64) as usize,
                     None => len - start,
@@ -627,20 +609,20 @@ impl Machine<'_> {
                 return Ok(Some(of.clone()));
             }
             "fill" => {
-                let (a, b) = (place(args.get(1), len, 0, self)?, place(args.get(2), len, len, self)?);
+                let (a, b) = (place_from_the_end_if_negative(args.get(1), len, 0, self)?, place_from_the_end_if_negative(args.get(2), len, len, self)?);
                 if a < b {
                     self.list_mut(i)?[a..b].fill(arg(0));
                 }
                 return Ok(Some(of.clone()));
             }
             "indexOf" | "includes" => {
-                let from = place(args.get(1), len, 0, self)?;
+                let from = place_from_the_end_if_negative(args.get(1), len, 0, self)?;
                 let at = self.list(i)[from..].iter().position(|v| Self::same(v, &arg(0))).map(|n| n + from);
                 return Ok(Some(if name == "includes" { Value::Bool(at.is_some()) } else { found(at) }));
             }
             "lastIndexOf" => {
                 let last = match args.get(1) {
-                    Some(v) => (place(Some(v), len, len, self)? + 1).min(len),
+                    Some(v) => (place_from_the_end_if_negative(Some(v), len, len, self)? + 1).min(len),
                     None => len,
                 };
                 return Ok(Some(found(self.list(i)[..last].iter().rposition(|v| Self::same(v, &arg(0))))));
@@ -649,21 +631,21 @@ impl Machine<'_> {
         }
         let items = self.copy_list(i)?;
         let f = arg(0);
-        // The code may take them out of the list meanwhile.
-        if matches!(f, Value::Function(_)) {
-            self.roots.extend_from_slice(&items);
+        let may_take_them_out_of_the_list = matches!(f, Value::Function(_));
+        if may_take_them_out_of_the_list {
+            self.still_needed_by_what_is_built_in.extend_from_slice(&items);
         }
         let on = |m: &mut Self, n: usize| m.call(&f, &[items[n], Value::Num(n as f64), *of], None);
         Ok(Some(match name {
             "slice" => {
-                let (a, b) = (place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?);
+                let (a, b) = (place_from_the_end_if_negative(args.first(), len, 0, self)?, place_from_the_end_if_negative(args.get(1), len, len, self)?);
                 self.array(if a < b { items[a..b].to_vec() } else { vec![] })?
             }
             "concat" => {
                 let mut all = items;
                 for a in args {
                     match a {
-                        Value::Array(_) => all.extend(self.items(a)?),
+                        Value::Array(_) => all.extend(self.all_to_go_over(a)?),
                         v => all.push(v.clone()),
                     }
                 }
@@ -745,14 +727,14 @@ impl Machine<'_> {
             "flat" | "flatMap" => {
                 let items = if name == "flatMap" {
                     let v = self.map(&items, &f)?;
-                    self.items(&v)?
+                    self.all_to_go_over(&v)?
                 } else {
                     items
                 };
                 let mut out = vec![];
                 for v in items {
                     match v {
-                        Value::Array(_) => out.extend(self.items(&v)?),
+                        Value::Array(_) => out.extend(self.all_to_go_over(&v)?),
                         v => out.push(v),
                     }
                 }
@@ -771,28 +753,27 @@ impl Machine<'_> {
 
     fn sort(&mut self, items: Vec<Value>, f: &Value) -> Res<Vec<Value>> {
         if !matches!(f, Value::Undefined) {
-            return self.merge_sort(items, &mut |m, x, y| {
+            return self.sort_even_if_the_answers_contradict_each_other(items, &mut |m, x, y| {
                 let order = m.call(f, &[*x, *y], None)?;
                 Ok(m.num(&order)? > 0.0)
             });
         }
         self.hold(items.len() * size_of::<(S, Value)>())?;
         let with_texts = items.into_iter().map(|v| Ok((self.text(&v)?, v))).collect::<Res<Vec<_>>>()?;
-        let sorted = self.merge_sort(with_texts, &mut |m, (x, _), (y, _)| {
+        let sorted = self.sort_even_if_the_answers_contradict_each_other(with_texts, &mut |m, (x, _), (y, _)| {
             m.work(x.len().min(y.len()) / 64)?;
             Ok(x > y)
         })?;
         Ok(sorted.into_iter().map(|(_, v)| v).collect())
     }
-    /// Merge sort, since the app's comparison can fail or contradict itself.
-    fn merge_sort<T>(&mut self, items: Vec<T>, comes_later: &mut dyn FnMut(&mut Self, &T, &T) -> Res<bool>) -> Res<Vec<T>> {
+    fn sort_even_if_the_answers_contradict_each_other<T>(&mut self, items: Vec<T>, comes_later: &mut dyn FnMut(&mut Self, &T, &T) -> Res<bool>) -> Res<Vec<T>> {
         if items.len() < 2 {
             return Ok(items);
         }
         self.find_room_for(items.len() * 2 * size_of::<T>())?;
         let mut left = items;
         let right = left.split_off(left.len() / 2);
-        let (left, right) = (self.merge_sort(left, comes_later)?, self.merge_sort(right, comes_later)?);
+        let (left, right) = (self.sort_even_if_the_answers_contradict_each_other(left, comes_later)?, self.sort_even_if_the_answers_contradict_each_other(right, comes_later)?);
         let mut out = Vec::with_capacity(left.len() + right.len());
         let (mut a, mut b) = (left.into_iter().peekable(), right.into_iter().peekable());
         while let (Some(x), Some(y)) = (a.peek(), b.peek()) {
@@ -808,8 +789,7 @@ impl Machine<'_> {
     fn text_method(&mut self, s: &S, name: &str, args: &[Value]) -> Res<Option<Value>> {
         let arg = |n: usize| args.get(n).cloned().unwrap_or(Value::Undefined);
         let chars = |s: &str| s.chars().count();
-        // Positions count characters. For plain ASCII those are bytes.
-        let part = |a: usize, b: usize| -> &str {
+        let characters = |a: usize, b: usize| -> &str {
             if s.is_ascii() { return &s[a.min(b)..b] }
             let byte = |n: usize| s.char_indices().nth(n).map_or(s.len(), |(at, _)| at);
             &s[byte(a.min(b))..byte(b)]
@@ -817,41 +797,40 @@ impl Machine<'_> {
         let position = |b: Option<usize>| found(b.map(|b| chars(&s[..b])));
         let first = if args.is_empty() { S::word("") } else { self.text(&arg(0))? };
         let len = chars(s);
-        // Each letter is looked up in tables for this.
-        if name == "localeCompare" || name.ends_with("Case") {
+        let looks_each_letter_up_in_tables = name == "localeCompare" || name.ends_with("Case");
+        if looks_each_letter_up_in_tables {
             self.work((s.len() + first.len()) / 4)?;
         }
         let longest = |s: &str| if s.is_ascii() { s.len() } else { s.len().saturating_mul(3) };
         let out = match name {
             "slice" => {
-                let (a, b) = (place(args.first(), len, 0, self)?, place(args.get(1), len, len, self)?);
-                self.string(part(a, b))?
+                let (a, b) = (place_from_the_end_if_negative(args.first(), len, 0, self)?, place_from_the_end_if_negative(args.get(1), len, len, self)?);
+                self.string(characters(a, b))?
             }
             "substring" | "substr" => {
                 let mut at = |v: Option<&Value>, d: usize| v.map_or(Ok(d), |v| Ok(self.num(v)?.clamp(0.0, len as f64) as usize));
                 let (a, b) = (at(args.first(), 0)?, at(args.get(1), len)?);
                 let (a, b) = if name == "substr" { (a, (a + b).min(len)) } else { (a.min(b), a.max(b)) };
-                self.string(part(a, b))?
+                self.string(characters(a, b))?
             }
             "charAt" => {
-                let a = place(args.first(), len, 0, self)?;
-                self.string(part(a, (a + 1).min(len)))?
+                let a = place_from_the_end_if_negative(args.first(), len, 0, self)?;
+                self.string(characters(a, (a + 1).min(len)))?
             }
             "at" => {
-                let n = place(args.first(), len, 0, self)?;
+                let n = place_from_the_end_if_negative(args.first(), len, 0, self)?;
                 return self.get(&Value::Str(s.clone()), &Value::Num(n as f64)).map(Some);
             }
             "charCodeAt" | "codePointAt" => {
-                let c = s.chars().nth(place(args.first(), len, 0, self)?);
+                let c = s.chars().nth(place_from_the_end_if_negative(args.first(), len, 0, self)?);
                 return Ok(Some(Value::Num(c.map_or(f64::NAN, |c| c as u32 as f64))));
             }
             "indexOf" | "includes" | "startsWith" | "lastIndexOf" => {
-                // Where to begin looking, or for the last one, where it begins at the latest.
-                let from = match args.get(1).filter(|v| !matches!(v, Value::Undefined)) {
+                let first_or_latest_begin = match args.get(1).filter(|v| !matches!(v, Value::Undefined)) {
                     Some(v) => Some((self.num(v)?.max(0.0) as usize).min(len)),
                     None => None,
                 };
-                let from = from.map(|n| if n == len { s.len() } else { s.char_indices().nth(n).map_or(s.len(), |(b, _)| b) });
+                let from = first_or_latest_begin.map(|n| if n == len { s.len() } else { s.char_indices().nth(n).map_or(s.len(), |(b, _)| b) });
                 let rest = &s[from.unwrap_or(0)..];
                 return Ok(Some(match name {
                     "indexOf" => position(rest.find(&*first).map(|b| b + from.unwrap_or(0))),
@@ -894,8 +873,8 @@ impl Machine<'_> {
             }
             "replace" | "replaceAll" => {
                 let with = arg(1);
-                // What it looks for may be a text that was only just made.
-                self.roots.push(Value::Str(first));
+                let may_be_made_just_now = Value::Str(first);
+                self.still_needed_by_what_is_built_in.push(may_be_made_just_now);
                 let mut out = Text::default();
                 let mut rest = &**s;
                 while let Some(at) = rest.find(&*first) {
@@ -943,10 +922,9 @@ impl Machine<'_> {
         let s = match name {
             "toFixed" if n.abs() < 1e21 => {
                 let d = digits.clamp(0.0, 20.0) as usize;
-                // Round halves away from zero, as people expect of money.
                 let scale = libm::pow(10.0, d as f64);
-                let nudged = libm::round(n * scale * (1.0 + f64::EPSILON)) / scale;
-                format!("{:.d$}", if d < 10 { nudged } else { n })
+                let halves_go_away_from_zero_as_with_money = libm::round(n * scale * (1.0 + f64::EPSILON)) / scale;
+                format!("{:.d$}", if d < 10 { halves_go_away_from_zero_as_with_money } else { n })
             }
             "toFixed" => number(n),
             "toString" if (2.0..=36.0).contains(&digits) && digits != 10.0 => {
@@ -1002,9 +980,8 @@ impl Machine<'_> {
             "delete" => {
                 let at = self.slot(t, &arg(0))?;
                 if let Some(i) = at {
-                    // This moves the ones after it.
-                    let len = self.table(t).1.len();
-                    self.work((len - i) / 8)?;
+                    let that_move = self.table(t).1.len() - i;
+                    self.work(that_move / 8)?;
                     self.table_mut(t)?.remove(i);
                 }
                 Value::Bool(at.is_some())
@@ -1015,7 +992,7 @@ impl Machine<'_> {
             }
             "forEach" => {
                 let (set, entries) = self.copy_table(t)?;
-                self.roots.extend(entries.iter().flat_map(|(k, v)| [*k, *v]));
+                self.still_needed_by_what_is_built_in.extend(entries.iter().flat_map(|(k, v)| [*k, *v]));
                 for (k, v) in entries {
                     let v = if set { k } else { v };
                     self.call(&arg(0), &[v, k], None)?;
@@ -1034,8 +1011,6 @@ impl Machine<'_> {
             _ => return Ok(None),
         }))
     }
-
-    // Data in and out.
 
     pub fn value_of(&mut self, j: &Json) -> Res<Value> {
         self.work(1)?;
@@ -1059,33 +1034,27 @@ impl Machine<'_> {
         })
     }
 
-    /// Data for someone outside of the code, and the only way out. It's copied and
-    /// written as text a few more times there, so both sizes have a limit.
-    pub fn leaving(&mut self, v: &Value, (room, long): crate::Limit, actions: Option<&mut Vec<Value>>) -> Res<Json> {
-        let before = self.held();
-        let out = self.json_of(v, 0, actions)?;
-        let length = fos_app::length(&out, long);
-        // Some letters are written as six, one by one.
-        self.work(length.unwrap_or(long) / 64)?;
-        if self.held() - before > room || length.is_none() {
+    pub fn data_for_others(&mut self, v: &Value, most: crate::Most, actions: Option<&mut Vec<Value>>) -> Res<Json> {
+        let before = self.allocated_so_far();
+        let out = self.data_with_its_functions_in(actions, v, 0)?;
+        let length = fos_app::length_up_to(&out, most.bytes_as_json);
+        self.work(length.unwrap_or(most.bytes_as_json) / 64)?;
+        if self.allocated_so_far() - before > most.memory || length.is_none() {
             return self.stop("this is too large to give to the system or another app");
         }
         Ok(out)
     }
 
-    /// Plain data. Functions are collected into `actions` if there is such a
-    /// list, and are an error if not.
-    fn json_of(&mut self, v: &Value, depth: u32, mut actions: Option<&mut Vec<Value>>) -> Res<Json> {
-        // What will be shown is gone over a few more times, see `show`.
-        self.work(if actions.is_some() { 10 } else { 1 })?;
+    fn data_with_its_functions_in(&mut self, mut actions: Option<&mut Vec<Value>>, v: &Value, depth: u32) -> Res<Json> {
+        let times_that_others_go_over_it = if actions.is_some() { 10 } else { 1 };
+        self.work(times_that_others_go_over_it)?;
         if depth > 40 {
             return self.throw("this is nested too deeply, or contains itself");
         }
         Ok(match v {
             Value::Undefined | Value::Null | Value::Unset | Value::Scope(_) => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
-            // Whole numbers without a fraction, so that they fit whole-number fields.
-            Value::Num(n) if libm::trunc(*n) == *n && n.abs() < 9e15 => Json::from(*n as i64),
+            Value::Num(n) if fits_a_field_for_whole_numbers(*n) => Json::from(*n as i64),
             Value::Num(n) => Json::from(*n),
             Value::Date(t) => Json::String(iso(*t)),
             Value::Str(s) => {
@@ -1094,25 +1063,25 @@ impl Machine<'_> {
             }
             Value::Array(i) => {
                 let items = self.copy_list(*i)?;
-                self.hold(items.len() * fos_app::VALUE)?;
+                self.hold(items.len() * fos_app::MEMORY_OF_A_VALUE)?;
                 let mut out = Vec::with_capacity(items.len());
                 for v in &items {
-                    out.push(self.json_of(v, depth + 1, actions.as_deref_mut())?);
+                    out.push(self.data_with_its_functions_in(actions.as_deref_mut(), v, depth + 1)?);
                 }
                 Json::Array(out)
             }
             Value::Object(i) => {
                 let props = self.copy_props(*i)?;
-                let mut out = Fields::default();
+                let mut out = PaidObject::default();
                 for (k, v) in &props {
                     if !matches!(v, Value::Undefined) {
-                        let v = self.json_of(v, depth + 1, actions.as_deref_mut())?;
+                        let v = self.data_with_its_functions_in(actions.as_deref_mut(), v, depth + 1)?;
                         out.put(self, k, v)?;
                     }
                 }
                 let mut out = out.done();
-                // Its number says nothing about what it does, and is another one's in the next view.
-                if out.get("action").is_some_and(|a| a["do"] == fos_app::CALL) && out.get("key").is_some_and(Json::is_string) {
+                let acts_by_a_number_that_the_next_view_gives_to_another = out.get("action").is_some_and(|a| a["do"] == fos_app::CALL_A_FUNCTION_OF_THE_APP);
+                if acts_by_a_number_that_the_next_view_gives_to_another && out.get("key").is_some_and(Json::is_string) {
                     let key = out.remove("key");
                     out.get_or_add("action")["key"] = key.unwrap_or_default();
                 }
@@ -1121,8 +1090,8 @@ impl Machine<'_> {
             Value::Function(_) | Value::Native(_) => match actions {
                 Some(list) => {
                     list.push(v.clone());
-                    let mut out = Fields::default();
-                    out.put(self, "do", fos_app::CALL.into())?;
+                    let mut out = PaidObject::default();
+                    out.put(self, "do", fos_app::CALL_A_FUNCTION_OF_THE_APP.into())?;
                     out.put(self, "n", (list.len() - 1).into())?;
                     Json::Object(out.done())
                 }
@@ -1141,7 +1110,6 @@ impl Machine<'_> {
             0 => Ok(()),
             _ => out.add(m, &format!("\n{}", " ".repeat(indent * depth))),
         };
-        // Quoting reads every letter.
         let quoted = |m: &mut Self, out: &mut Text, s: &str| {
             m.work(s.len() / 16)?;
             out.add(m, "\"")?;
@@ -1208,9 +1176,9 @@ impl Machine<'_> {
 fn date_method(t: f64, name: &str) -> Option<Result<f64, String>> {
     let ms = millis(t);
     let (day, s) = (ms.div_euclid(86_400_000), ms.rem_euclid(86_400_000));
-    let (y, m, d) = civil(day);
-    // Without a time zone, everything is UTC.
-    Some(Ok(match name.strip_prefix("getUTC").or(name.strip_prefix("get")) {
+    let (y, m, d) = year_month_from_zero_and_day(day);
+    let part_as_utc_is_the_only_time_zone = name.strip_prefix("getUTC").or(name.strip_prefix("get"));
+    Some(Ok(match part_as_utc_is_the_only_time_zone {
         Some("Time") => t,
         Some("FullYear") => y as f64,
         Some("Month") => m as f64,
@@ -1235,25 +1203,25 @@ fn date_method(t: f64, name: &str) -> Option<Result<f64, String>> {
     }))
 }
 
-/// Reads JSON straight into values of an app, so that each is counted before the next is
-/// read. A few bytes of it can take a hundred times as many in memory.
-struct Read<'m, 'h> {
-    to: &'m mut Machine<'h>,
-    /// The limit that was met.
-    over: Option<Error>,
+fn fits_a_field_for_whole_numbers(n: f64) -> bool {
+    libm::trunc(n) == n && n.abs() < 9e15
 }
 
-impl Read<'_, '_> {
+struct CountsWhatItReads<'m, 'h> {
+    to: &'m mut Machine<'h>,
+    limit_that_was_met: Option<Error>,
+}
+
+impl CountsWhatItReads<'_, '_> {
     fn within<T>(&mut self, r: Res<T>) -> fos_json::Result<T> {
         r.map_err(|e| {
-            self.over = Some(e);
+            self.limit_that_was_met = Some(e);
             fos_json::Error::new("too much")
         })
     }
 
     fn value(&mut self, from: &mut fos_json::Text) -> fos_json::Result<Value> {
         let opened = from.open()?;
-        // Each takes a step, however small it is, so there are never more than a run may take.
         let made = match opened {
             Opened::Other(v) => self.to.value_of(&v),
             Opened::List(mut from) => {
@@ -1267,19 +1235,18 @@ impl Read<'_, '_> {
             }
             Opened::Object(mut from) => {
                 let mut props: Vec<(S, Value)> = Vec::new();
-                // Of a name that is there twice, the last one counts.
-                let mut places = BTreeMap::new();
+                let mut place_of_each_name = BTreeMap::new();
                 while let Some(name) = from.key()? {
                     let made = self.to.charge(100).and_then(|()| self.to.make(name.as_ref()));
                     let name = self.within(made)?;
                     let v = self.value(from.value_of_last_key())?;
-                    match places.get(&name) {
+                    match place_of_each_name.get(&name) {
                         Some(at) => {
                             let at: usize = *at;
                             props[at].1 = v;
                         }
                         None => {
-                            places.insert(name.clone(), props.len());
+                            place_of_each_name.insert(name.clone(), props.len());
                             props.push((name, v));
                         }
                     }

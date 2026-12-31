@@ -45,55 +45,52 @@ mod viewer;
 mod vm;
 mod web;
 
-/// Room for years of history. The file only takes up what is used.
-const DISK_BYTES: u64 = 4 << 30;
+const ROOM_FOR_YEARS_OF_HISTORY: u64 = 4 << 30;
 
-fn main() {
-    // `cargo run` says which package this is. The cargo that we start would pass that
-    // on, and then build `ring`, and all that uses it, again after every `cargo test`.
+// WHY: the cargo that we start would pass it on, and then build `ring`, and all that uses it, again after every `cargo test`.
+fn forget_which_package_cargo_runs() {
     for (name, _) in std::env::vars_os() {
         if name.to_str().is_some_and(|n| n.starts_with("CARGO_MANIFEST_") || n.starts_with("CARGO_PKG_")) {
             std::env::remove_var(name);
         }
     }
+}
+
+fn main() {
+    forget_which_package_cargo_runs();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
-    // Which extensions to offer: a file like `extensions/computer.frde`, also from outside this repo.
-    let edition = args.iter().find_map(|a| a.strip_prefix("--edition="));
+    let edition_with_its_extensions = args.iter().find_map(|a| a.strip_prefix("--edition="));
     match args.first().map(String::as_str) {
         Some("build") => {
-            println!("{}", vm::build(edition, false).display());
-            // `run` needs this too, and then has it at once.
-            land::or_stop(site::linked());
+            println!("{}", vm::build(edition_with_its_extensions, false).display());
+            land::or_stop(site::page_for_this_same_machine());
         }
         Some("run") => {
-            // Each name is a separate computer with its own disk.
             let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
             let model = args.iter().find_map(|a| a.strip_prefix("--model="));
-            // For a machine that others reach through something that lets only them in.
             let port = args.iter().find_map(|a| a.strip_prefix("--port=")).map(|p| {
                 p.parse().unwrap_or_else(|_| {
                     eprintln!("{p} isn't a port");
                     std::process::exit(2);
                 })
             });
-            let screen = if has("--headless") { Screen::Nowhere } else if port.is_some() || has("--web") { Screen::Browser(port) } else { Screen::Any };
-            // Where something else says which versions there are, and hears when to install one.
-            let updates = args.iter().find_map(|a| a.strip_prefix("--updates="));
-            run(name, edition, model, updates, has("--fresh"), screen)
+            let screen = if has("--headless") { Screen::Nowhere } else if port.is_some() || has("--web") { Screen::Browser(port) } else { Screen::WindowOrBrowser };
+            let folder_of_the_updater = args.iter().find_map(|a| a.strip_prefix("--updates="));
+            run(name, edition_with_its_extensions, model, folder_of_the_updater, has("--fresh"), screen)
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("check") => {
-            passed::ALL.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
+            passed::TRY_ALL_AGAIN.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
             check::run(false)
         }
         Some("rules") => check::rules_only(false),
-        Some("review") => land::review(),
+        Some("review") => land::print_what_a_reviewer_needs(),
         Some("land") => land::land(has("--owner-said-yes")),
-        Some("bridge") if args.len() == 2 => vm::bridge(&args[1]),
+        Some("bridge") if args.len() == 2 => vm::bridge_from_a_child_of_qemu(&args[1]),
         Some("e2e") => e2e::run(&args[1..], false),
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
@@ -104,15 +101,15 @@ fn main() {
     }
 }
 
-/// Where the machine's screen goes.
 enum Screen {
-    /// A window, or the browser if there's no display.
-    Any,
-    Browser(Option<u16>),
+    WindowOrBrowser,
+    Browser(PortIfItStaysTheSame),
     Nowhere,
 }
 
-fn run(name: &str, edition: Option<&str>, model: Option<&str>, updates: Option<&str>, fresh: bool, screen: Screen) {
+type PortIfItStaysTheSame = Option<u16>;
+
+fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, fresh: bool, screen: Screen) {
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
         std::process::exit(2);
@@ -123,41 +120,40 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, updates: Option<&
         let _ = std::fs::remove_file(dir.join("disk.img"));
     }
     let display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    if let Err(why) = migrate::migrate(&dir.join("disk.img"), DISK_BYTES) {
+    if let Err(why) = migrate::bring_up_to_date_if_old(&dir.join("disk.img"), ROOM_FOR_YEARS_OF_HISTORY) {
         eprintln!("{why}. Nothing was changed.");
         std::process::exit(1);
     }
-    let mut m = vm::Machine::create(dir, &efi, DISK_BYTES);
+    let mut m = vm::Machine::create(dir, &efi, ROOM_FOR_YEARS_OF_HISTORY);
     let (window, port) = match screen {
-        Screen::Any if display => (true, None),
-        Screen::Any => (false, Some(None)),
+        Screen::WindowOrBrowser if display => (true, None),
+        Screen::WindowOrBrowser => (false, Some(None)),
         Screen::Browser(port) => (false, Some(port)),
         Screen::Nowhere => (false, None),
     };
     m.window = window;
-    m.internet = true;
+    m.reaches_the_real_internet = true;
     m.echo = true;
     println!("disk: {}\nmessages go to: {}", m.dir.join("disk.img").display(), m.dir.join("outbox.txt").display());
     match model {
         Some(model) => {
-            println!("model: {}, through OpenRouter (--model=simulated for the free script)", model.name);
+            println!("model: {}, through OpenRouter (--model=simulated for the free script)", model.name_and_effort);
             let _ = m.outside.model.set(model);
         }
         None => println!("model: simulated"),
     }
-    if let Some(google) = connect::Google::open() {
+    if let Some(google) = connect::Google::that_connect_left() {
         println!("Google: signed in, for reading the calendar and mail");
         let _ = m.outside.google.set(google);
     }
     m.outside.t3.paired_in(t3::file());
-    if let Some(folder) = updates {
+    if let Some(folder) = folder_of_the_updater {
         m.outside.updates.are_in(folder.into());
     }
-    m.share_memory = port.is_some();
-    // Before the machine is on, because building can take a while.
-    let page = port.map(|_| land::or_stop(site::linked()));
+    m.shares_its_memory_with_us = port.is_some();
+    let page_built_before_the_machine_is_on = port.map(|_| land::or_stop(site::page_for_this_same_machine()));
     m.start();
-    if let (Some(port), Some(page)) = (port, page) {
+    if let (Some(port), Some(page)) = (port, page_built_before_the_machine_is_on) {
         m.expect("READY");
         let address = viewer::start(&m, page, port).unwrap_or_else(|e| {
             eprintln!("The screen can't be shown in a browser: {e}");

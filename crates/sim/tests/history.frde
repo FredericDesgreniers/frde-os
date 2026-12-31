@@ -1,21 +1,18 @@
-//! The past must be exactly what happened: through snapshots, archiving,
-//! thinning, restarts and power cuts. And it must stay quick and small.
 use fos_harness::*;
 use fos_log::{history::{self, Kind, Rewrite}, old, BlockDevice, IoError, Log, Packed, BLOCK};
 use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, world::only_ticks_since, Rng};
 use std::collections::BTreeMap;
 
-/// A disk that never fails, for long runs.
-struct Mem {
+struct DiskThatNeverFails {
     bytes: Vec<u8>,
     writes: u64,
 }
-impl Mem {
-    fn new(blocks: usize) -> Mem {
-        Mem { bytes: vec![0; blocks * BLOCK], writes: 0 }
+impl DiskThatNeverFails {
+    fn new(blocks: usize) -> DiskThatNeverFails {
+        DiskThatNeverFails { bytes: vec![0; blocks * BLOCK], writes: 0 }
     }
 }
-impl BlockDevice for Mem {
+impl BlockDevice for DiskThatNeverFails {
     fn blocks(&self) -> u64 {
         (self.bytes.len() / BLOCK) as u64
     }
@@ -47,14 +44,14 @@ fn text(s: &State) -> String {
     fos_json::to_string(s)
 }
 
-fn open(disk: Mem, now: u64) -> Runtime<Mem> {
+fn open(disk: DiskThatNeverFails, now: u64) -> Runtime<DiskThatNeverFails> {
     fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0
 }
 
 #[test]
 fn time_never_goes_backwards_when_the_clock_does() {
-    let mut rt = open(Runtime::format(Mem::new(2048), 1).unwrap(), 5000);
-    let written = |rt: &mut Runtime<Mem>, now: u64| {
+    let mut rt = open(Runtime::format(DiskThatNeverFails::new(2048), 1).unwrap(), 5000);
+    let written = |rt: &mut Runtime<DiskThatNeverFails>, now: u64| {
         let path = format!("at {now}");
         rt.submit(now, Actor::User, Command::FileWrite { path: path.clone(), content: "x".into() }).unwrap();
         rt.state().files[&path].changed
@@ -66,8 +63,7 @@ fn time_never_goes_backwards_when_the_clock_does() {
     assert_eq!(a_second_later, started_too_early + 1000, "it stood still");
 }
 
-/// A day at this computer: mostly a game that ticks, and now and then something else.
-fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &mut Seen) {
+fn a_busy_day(rt: &mut Runtime<DiskThatNeverFails>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &mut Seen) {
     for _ in 0..steps {
         *now += 1 + rng.below(110);
         let path = format!("note {}", rng.below(12));
@@ -77,7 +73,6 @@ fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &
                 rt.submit(*now, Actor::User, Command::FileWrite { path, content }).unwrap();
             }
             1..=3 => {
-                // A small change to a file that may be large.
                 let old = rt.state().files.get(&path).map_or(String::new(), |f| f.content.to_string());
                 let mut lines: Vec<&str> = old.lines().collect();
                 let at = rng.below(lines.len() as u64 + 1) as usize;
@@ -98,8 +93,8 @@ fn live(rt: &mut Runtime<Mem>, rng: &mut Rng, now: &mut u64, steps: u64, seen: &
     }
 }
 
-fn start(blocks: usize, now: u64) -> Runtime<Mem> {
-    let disk = Runtime::format(Mem::new(blocks), 1).unwrap();
+fn start(blocks: usize, now: u64) -> Runtime<DiskThatNeverFails> {
+    let disk = Runtime::format(DiskThatNeverFails::new(blocks), 1).unwrap();
     let mut rt = open(disk, now);
     let save = Command::ViewSave { name: "game".into(), tree: None, code: Some(GAME.into()), file: None };
     assert!(matches!(rt.submit(now, Actor::User, save).unwrap(), Outcome::Done(_)));
@@ -107,9 +102,8 @@ fn start(blocks: usize, now: u64) -> Runtime<Mem> {
     rt
 }
 
-/// Every remembered moment is either exactly as it was, or, where ticks were
-/// merged, a moment shortly before it that was.
-fn check(rt: &mut Runtime<Mem>, seen: &Seen, what: &str) -> (usize, usize) {
+// WHY: where ticks were merged, a moment shortly before it is shown. That has to be exactly as it was too.
+fn check_each_moment(rt: &mut Runtime<DiskThatNeverFails>, seen: &Seen, what: &str) -> (Exact, Merged) {
     let (first, _) = rt.oldest().expect("some history");
     let (mut exact, mut merged) = (0, 0);
     for (n, was) in seen.range(first..) {
@@ -129,17 +123,20 @@ fn check(rt: &mut Runtime<Mem>, seen: &Seen, what: &str) -> (usize, usize) {
     (exact, merged)
 }
 
+type Exact = usize;
+type Merged = usize;
+
 fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
     let mut thinned = 0;
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut now = 1_800_000_000_000;
-        // Small, so that everything moves through all of history.
-        let mut rt = start(if seed % 2 == 0 { 1200 } else { 2048 }, now);
+        let so_few_blocks_that_all_moves_through_history = if seed % 2 == 0 { 1200 } else { 2048 };
+        let mut rt = start(so_few_blocks_that_all_moves_through_history, now);
         let mut seen = Seen::new();
         for part in 0..5 {
-            live(&mut rt, &mut rng, &mut now, 12_000, &mut seen);
-            let (exact, merged) = check(&mut rt, &seen, &format!("seed {seed} part {part}"));
+            a_busy_day(&mut rt, &mut rng, &mut now, 12_000, &mut seen);
+            let (exact, merged) = check_each_moment(&mut rt, &seen, &format!("seed {seed} part {part}"));
             let (used, oldest) = (rt.log().history().used(), rt.oldest());
             println!("seed {seed}: {} events, gen {}, oldest {:?}, exact {exact}, merged {merged}, history {used:?}", rt.state().events, rt.log().generation(), oldest);
             assert!(exact > 100, "seed {seed}: only {exact} exact moments");
@@ -156,9 +153,7 @@ fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
 #[test] fn the_past_is_what_happened_c() { the_past_is_what_happened(2..3) }
 #[test] fn the_past_is_what_happened_d() { the_past_is_what_happened(3..4) }
 
-/// Both copies of some old records rot. That part of the past is gone, but what
-/// is still shown is a true moment, and the system goes on.
-fn damaged_history(seeds: std::ops::Range<u64>) {
+fn both_copies_of_some_old_records_rot(seeds: std::ops::Range<u64>) {
     let (mut lost, mut kept) = (0, 0);
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
@@ -166,7 +161,7 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
         let blocks = 1200;
         let mut rt = start(blocks, now);
         let mut seen = Seen::new();
-        live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+        a_busy_day(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
         for _ in 0..3 {
             let state = text(rt.state());
             let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(12) == 0).collect();
@@ -185,10 +180,9 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
             assert_eq!(is.files, fos_json::from_str::<State>(&state).unwrap().files, "seed {seed}: the present changed");
             let mut shown = false;
             for (n, right) in asked.iter().zip(right) {
-                // Where something is lost, the closest moment before it is shown.
                 let past = rt.past(Moment::Event(*n));
                 let at = past.as_ref().map(|s| s.events);
-                assert!(at <= right, "seed {seed}: asked for {n}, got {at:?}, was {right:?}");
+                assert!(at <= right, "seed {seed}: asked for {n}, got {at:?}, which isn't the closest before it, was {right:?}");
                 assert!(at.is_some() || !shown, "seed {seed}: nothing for {n}, though an earlier moment is there");
                 shown |= at.is_some();
                 if at == right { kept += 1 } else { lost += 1 }
@@ -205,20 +199,18 @@ fn damaged_history(seeds: std::ops::Range<u64>) {
             }
             rt.submit(now, Actor::User, Command::Rewind { point: When { seconds_ago: Some(rng.below(600)), ..Default::default() }, file: None, view: None }).unwrap();
             rt.submit(now, Actor::User, Command::FileErase { path: format!("note {}", rng.below(12)) }).unwrap();
-            live(&mut rt, &mut rng, &mut now, 6_000, &mut BTreeMap::new());
+            a_busy_day(&mut rt, &mut rng, &mut now, 6_000, &mut BTreeMap::new());
             assert!(rt.state().erasing.is_empty(), "seed {seed}: erasing never ends");
-            // Erasing changes the past, so remember it from here.
-            seen.clear();
-            live(&mut rt, &mut rng, &mut now, 6_000, &mut seen);
+            seen.clear(); // WHY: erasing changes the past.
+            a_busy_day(&mut rt, &mut rng, &mut now, 6_000, &mut seen);
         }
     }
     println!("{lost} lost, {kept} right");
     assert!(lost > least(5) && kept > least(100), "{lost} lost, {kept} right");
 }
-#[test] fn damaged_history_a() { damaged_history(100..102) }
+#[test] fn damaged_history_a() { both_copies_of_some_old_records_rot(100..102) }
 
-/// Undo brings back exactly what was there, or says that it's gone. The closest
-/// moment before it isn't good enough to put in someone's file.
+// WHY: the closest moment before it isn't good enough to put in someone's file.
 #[test]
 fn undo_never_guesses_from_a_damaged_past() {
     let (mut right, mut refused) = (0, 0);
@@ -231,15 +223,14 @@ fn undo_never_guesses_from_a_damaged_past() {
             let path = format!("plan {n}");
             for content in ["first", "mine"] {
                 rt.submit(now, Actor::User, Command::FileWrite { path: path.clone(), content: content.into() }).unwrap();
-                live(&mut rt, &mut rng, &mut now, 300, &mut Seen::new());
+                a_busy_day(&mut rt, &mut rng, &mut now, 300, &mut Seen::new());
             }
-            // An app that goes on by itself, so that any other moment looks different.
             let clock = format!("clock {n}");
-            let code = "let state = {n: 0, by: 'nobody'}; let every = 100; function tick() { state.n++ } function view() { return [{type: 'text', text: 'x'}] }";
-            rt.submit(now, Actor::User, Command::ViewSave { name: clock.clone(), tree: None, code: Some(code.into()), file: None }).unwrap();
+            let looks_different_in_any_other_moment = "let state = {n: 0, by: 'nobody'}; let every = 100; function tick() { state.n++ } function view() { return [{type: 'text', text: 'x'}] }";
+            rt.submit(now, Actor::User, Command::ViewSave { name: clock.clone(), tree: None, code: Some(looks_different_in_any_other_moment.into()), file: None }).unwrap();
             rt.submit(now, Actor::User, Command::ViewOpen { name: clock.clone(), screen: None }).unwrap();
             for _ in 0..100 {
-                live(&mut rt, &mut rng, &mut now, 1, &mut Seen::new());
+                a_busy_day(&mut rt, &mut rng, &mut now, 1, &mut Seen::new());
             }
             rt.submit(now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
             let turn = *rt.state().turns.keys().last().unwrap();
@@ -252,7 +243,7 @@ fn undo_never_guesses_from_a_damaged_past() {
             rt.effect_done(now, step.id, EffectResult::Ok(reply.to_string())).unwrap();
             asked.push((turn, path, clock, was));
         }
-        live(&mut rt, &mut rng, &mut now, 6_000, &mut Seen::new());
+        a_busy_day(&mut rt, &mut rng, &mut now, 6_000, &mut Seen::new());
         let mut disk = rt.into_device();
         for b in history::blocks(blocks as u64).unwrap().filter(|_| rng.below(12) == 0) {
             for copy in [b as usize, b as usize + blocks / 2] {
@@ -270,25 +261,24 @@ fn undo_never_guesses_from_a_damaged_past() {
             } else {
                 assert_eq!(is, ("the agent's", &changed), "seed {seed}: {done:?}");
                 refused += 1;
-                // It isn't offered for that again. Something may be left that can be undone.
-                if rt.state().undoable(turn) {
+                let something_else_is_left_to_undo = rt.state().undoable(turn);
+                if something_else_is_left_to_undo {
                     let rest = rt.submit(now, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
                     let is = (&*rt.state().files[&path].content, &rt.state().views[&clock].vars);
                     assert!(matches!(rest, Outcome::Done(_)) && (is == ("mine", &changed) || is == ("the agent's", &was)), "seed {seed}: {rest:?}");
                 }
             }
-            assert!(!rt.state().undoable(turn));
+            assert!(!rt.state().undoable(turn), "it's offered again");
         }
     }
     println!("{right} right, {refused} refused");
     assert!(right > 5 && refused > 5, "{right} right, {refused} refused");
 }
 
-/// Erasing empties a record if what's left of it doesn't fit there. The events
-/// after it keep their numbers, so that is where the past ends.
+// WHY: erasing empties a record if what's left of it doesn't fit there.
 #[test]
 fn an_emptied_record_shifts_no_numbers() {
-    let mut rt = fos_sim::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(DiskThatNeverFails::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     let mut was = BTreeMap::new();
     for n in 0..6000 {
         let content = format!("{n} {}", n * 7919 % 1_000_003);
@@ -317,8 +307,7 @@ fn an_emptied_record_shifts_no_numbers() {
     assert!(right > 0 && earlier > 0, "{right} right, {earlier} earlier");
 }
 
-/// A record in the middle is gone, header and all. What came after it means
-/// nothing without it, now and also after more thinning.
+// WHY: what came after a record that is gone, header and all, means nothing without it, also after more thinning.
 #[test]
 fn a_hole_is_never_bridged() {
     let (mut lost, mut later) = (0, 0);
@@ -326,7 +315,7 @@ fn a_hole_is_never_bridged() {
         let (mut rng, mut now, blocks) = (Rng::new(seed), 1_800_000_000_000, 1200);
         let mut rt = start(blocks, now);
         let mut seen = Seen::new();
-        live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+        a_busy_day(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
         let asked: Vec<u64> = seen.keys().copied().filter(|_| rng.below(6) == 0).collect();
         let right: Vec<_> = asked.iter().map(|n| rt.past(Moment::Event(*n)).map(|s| s.events)).collect();
         let mut disk = rt.into_device();
@@ -340,7 +329,7 @@ fn a_hole_is_never_bridged() {
             }
         }
         rt = open(disk, now);
-        let look = |rt: &mut Runtime<Mem>, when: &str| {
+        let look = |rt: &mut Runtime<DiskThatNeverFails>, when: &str| {
             let mut gone = 0;
             for (n, right) in asked.iter().zip(&right) {
                 let Some(past) = rt.past(Moment::Event(*n)) else { continue };
@@ -352,7 +341,7 @@ fn a_hole_is_never_bridged() {
         };
         lost += look(&mut rt, "at once");
         for _ in 0..4 {
-            live(&mut rt, &mut rng, &mut now, 4_000, &mut Seen::new());
+            a_busy_day(&mut rt, &mut rng, &mut now, 4_000, &mut Seen::new());
             later += look(&mut rt, "later");
         }
     }
@@ -360,31 +349,28 @@ fn a_hole_is_never_bridged() {
     assert!(lost > 50 && later > 50, "{lost} lost, {later} later");
 }
 
-/// One copy of old records rots, and later the other. In between, it was repaired.
 #[test]
 fn slow_rot_is_repaired_in_time() {
     let (mut rng, mut now, blocks) = (Rng::new(7), 1_800_000_000_000, 1200);
     let mut rt = start(blocks, now);
     let mut seen = Seen::new();
-    live(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
+    a_busy_day(&mut rt, &mut rng, &mut now, 20_000, &mut seen);
     rt.submit(now, Actor::User, Command::ViewClose { screen: None }).unwrap();
-    for copy in [0, blocks / 2] {
+    for one_copy_and_later_the_other in [0, blocks / 2] {
         let mut disk = rt.into_device();
         for b in history::blocks(blocks as u64).unwrap().step_by(3) {
-            disk.bytes[(b as usize + copy) * BLOCK + 300] ^= 1;
+            disk.bytes[(b as usize + one_copy_and_later_the_other) * BLOCK + 300] ^= 1;
         }
         rt = open(disk, now);
-        // Some hours pass, with nothing to do.
-        for _ in 0..2000 {
+        for _some_quiet_hours in 0..2000 {
             now += 10_000;
             rt.pump(now).unwrap();
         }
     }
-    let (exact, _) = check(&mut rt, &seen, "slow rot");
+    let (exact, _) = check_each_moment(&mut rt, &seen, "slow rot");
     assert!(exact > 100, "{exact}");
 }
 
-/// Search finds everything that ever happened, however far it has moved.
 #[test]
 fn search_goes_through_all_of_history() {
     let (mut rng, mut now) = (Rng::new(8), 1_800_000_000_000);
@@ -393,7 +379,7 @@ fn search_goes_through_all_of_history() {
     for n in 0..300 {
         rt.submit(now, Actor::User, Command::FileWrite { path: "letter".into(), content: format!("{n}") }).unwrap();
         wrote.push(rt.state().events);
-        live(&mut rt, &mut rng, &mut now, 100, &mut Seen::new());
+        a_busy_day(&mut rt, &mut rng, &mut now, 100, &mut Seen::new());
     }
     let (mut found, mut before, mut calls) = (vec![], None, 0);
     loop {
@@ -414,19 +400,17 @@ fn search_goes_through_all_of_history() {
     assert!(calls > 5 && old > 100 && used[1] > 0);
 }
 
-#[test] fn damaged_history_b() { damaged_history(102..104) }
-// Several of these lose the beginning of a chapter, which has to stay so for its rule.
-#[test] fn damaged_history_c() { damaged_history(104..107) }
+#[test] fn damaged_history_b() { both_copies_of_some_old_records_rot(102..104) }
+// WHY: the rule that this guards needs some of these to lose the beginning of a chapter.
+#[test] fn damaged_history_c() { both_copies_of_some_old_records_rot(104..107) }
 
-/// A disk from before there was history is converted, with the power cut at every
-/// point. The old disk stays as it was, so trying again always works.
 fn old_event(n: u64) -> Event {
     Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), is_an_answer_that_nobody_asked_to_keep: false, of: vec![] } }
 }
 
-/// The state after 900 events, a disk from before there was history that holds
-/// it, and which blocks of that are in use.
-fn old_disk() -> (State, SimDisk, Vec<u64>) {
+type BlocksInUse = Vec<u64>;
+
+fn disk_from_before_history() -> (State, SimDisk, BlocksInUse) {
     let mut state = State::default();
     (1..=300).for_each(|n| state.apply(&old_event(n)));
     let snapshot = fos_json::to_vec(&state);
@@ -443,12 +427,12 @@ fn old_disk() -> (State, SimDisk, Vec<u64>) {
 
 #[test]
 fn converting_an_old_disk_survives_anything() {
-    let (state, mut old, _) = old_disk();
+    let (state, mut old, _) = disk_from_before_history();
     let before = old.ops;
     let (mut cut, mut half, mut whole) = (0, 0, false);
     for at in 0.. {
         let mut new = SimDisk::new(4096, at);
-        new.crash_in = Some(at);
+        new.crash_after_operations = Some(at);
         let done = copy_from_before_history(&mut old, Loan(&mut new), 5).is_ok();
         let crashed = new.crashed;
         assert!(!(done && crashed), "cut {at}: said yes without power");
@@ -460,7 +444,6 @@ fn converting_an_old_disk_survives_anything() {
                 assert_eq!(&*past.files["f1"].content, "content 400");
                 whole = true;
             }
-            // Only a part of it. That's why the old disk is still needed.
             Ok((rt, _)) => half += (rt.state().files != state.files) as u32,
             Err(_) => assert!(!done, "cut {at}: done, but it doesn't open"),
         }
@@ -470,7 +453,7 @@ fn converting_an_old_disk_survives_anything() {
         }
     }
     assert!(whole && cut > 5 && half > 0, "{cut} cuts, {half} left a part, whole: {whole}");
-    assert_eq!(old.ops, before, "the old disk was written to");
+    assert_eq!(old.ops, before, "the old disk was written to, which is still needed when only a part was copied");
 }
 
 struct Loan<'a>(&'a mut SimDisk);
@@ -489,13 +472,13 @@ impl BlockDevice for Loan<'_> {
     }
 }
 
-/// Text that hardly gets smaller.
-fn noise(rng: &mut Rng, n: usize) -> String {
+fn text_that_hardly_packs(rng: &mut Rng, n: usize) -> String {
     (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/")
 }
 
-/// A machine with these files, and then this many changes to `other`: when, and what it had.
-fn with_past(blocks: u64, files: &[(&str, String)], many: u64, rng: &mut Rng) -> (Runtime<SimDisk>, Vec<(u64, std::rc::Rc<str>)>) {
+type WhatOtherHadAfterAnEvent = (u64, std::rc::Rc<str>);
+
+fn with_files_and_many_changes_to_other(blocks: u64, files: &[(&str, String)], many: u64, rng: &mut Rng) -> (Runtime<SimDisk>, Vec<WhatOtherHadAfterAnEvent>) {
     let mut rt = fos_sim::open(Runtime::format(SimDisk::new(blocks, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     let write = |rt: &mut Runtime<SimDisk>, path: &str, content: String| {
         assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content }).unwrap(), Outcome::Done(_)));
@@ -505,99 +488,96 @@ fn with_past(blocks: u64, files: &[(&str, String)], many: u64, rng: &mut Rng) ->
     }
     let mut seen = vec![];
     for n in 0..many {
-        write(&mut rt, "other", format!("{n} {}", noise(rng, 3000)));
+        write(&mut rt, "other", format!("{n} {}", text_that_hardly_packs(rng, 3000)));
         seen.push((rt.state().events, rt.state().files["other"].content.clone()));
         rt.pump(1000 + n).unwrap();
     }
     seen = seen.into_iter().step_by(25).collect();
-    let before = known(&mut rt, &seen);
+    let before = moments_still_seen(&mut rt, &seen);
     assert!(before * 25 > many as usize / 2 && rt.log().history().used()[0] > 0, "{before}, {:?}", rt.log().history().used());
     (rt, seen)
 }
 
-/// How many of these moments can still be seen.
-fn known(rt: &mut Runtime<SimDisk>, seen: &[(u64, std::rc::Rc<str>)]) -> usize {
+fn moments_still_seen(rt: &mut Runtime<SimDisk>, seen: &[WhatOtherHadAfterAnEvent]) -> usize {
     seen.iter().filter(|(n, was)| rt.past(Moment::Event(*n)).is_some_and(|s| s.events == *n && s.files["other"].content == *was)).count()
 }
 
-/// Until nothing is left to erase. False if the power fails, or if it has to wait for a disk
-/// that is broken.
-fn erase(rt: &mut Runtime<SimDisk>) -> bool {
+fn erases_all(rt: &mut Runtime<SimDisk>) -> bool {
     let mut idle = 0;
     for n in 0..20_000 {
-        if rt.pump(5000 + n).is_err() {
+        let power_failed = rt.pump(5000 + n).is_err();
+        if power_failed {
             return false;
         }
-        if n % 7 == 3 {
-            // Somebody looks at the past meanwhile.
+        let somebody_looks_at_the_past = n % 7 == 3;
+        if somebody_looks_at_the_past {
             rt.past(Moment::Event(100 + n * 5));
         }
         if rt.state().erasing.is_empty() && rt.log_is_tidy() {
             return true;
         }
         idle = if rt.log_is_tidy() { idle + 1 } else { 0 };
-        if idle > 10 {
+        let waits_for_a_broken_disk = idle > 10;
+        if waits_for_a_broken_disk {
             return false;
         }
     }
     panic!("erasing never ends")
 }
 
-/// Erasing a large file leaves the past of all others, however well it was packed.
 #[test]
 fn erasing_leaves_the_past_of_others() {
     let mut rng = Rng::new(1);
     let table = (0..12_000).map(|n| format!("2026-{:02}-{:02}, {}\n", n % 12, n % 28, n * 7)).collect::<String>();
-    let others: Vec<_> = (0..8).map(|n| (["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"][n], noise(&mut rng, 50_000))).collect();
-    // Three times nearly the same, so that each is packed by what it shares with the one before.
-    // With more in between, the last one is too far from the first for the packer to see.
-    let mut alike = |n: usize, between: usize| {
-        let text = noise(&mut rng, n);
+    let others: Vec<_> = (0..8).map(|n| (["n0", "n1", "n2", "n3", "n4", "n5", "n6", "n7"][n], text_that_hardly_packs(&mut rng, 50_000))).collect();
+    // WHY: each is packed by what it shares with the one before. With more in between, the last one is too far from the first
+    // for the packer to see.
+    let mut three_nearly_the_same = |n: usize, between: usize| {
+        let text = text_that_hardly_packs(&mut rng, n);
         let mut others = others.clone();
-        others.extend([("a-before", format!("1{text}")), ("b", noise(&mut rng, between)), ("a-diary", format!("2{text}"))]);
-        others.extend([("c", noise(&mut rng, between)), ("a-later", format!("3{text}"))]);
+        others.extend([("a-before", format!("1{text}")), ("b", text_that_hardly_packs(&mut rng, between)), ("a-diary", format!("2{text}"))]);
+        others.extend([("c", text_that_hardly_packs(&mut rng, between)), ("a-later", format!("3{text}"))]);
         others.rotate_left(8);
         others
     };
-    let (near, far) = (alike(20_000, 1), alike(16_000, 14_000));
+    let (near, far) = (three_nearly_the_same(20_000, 1), three_nearly_the_same(16_000, 14_000));
     let alone = |diary: String| [vec![("a-diary", diary)], others.clone()].concat();
     for files in [alone("a".repeat(200_000)), alone(table), near, far] {
-        let (mut rt, seen) = with_past(8192, &files, 1500, &mut Rng::new(2));
-        let before = known(&mut rt, &seen);
+        let (mut rt, seen) = with_files_and_many_changes_to_other(8192, &files, 1500, &mut Rng::new(2));
+        let before = moments_still_seen(&mut rt, &seen);
         println!("{before} moments, {:?}", rt.log().history().used());
         assert!(matches!(rt.submit(2000, Actor::User, Command::FileErase { path: "a-diary".into() }).unwrap(), Outcome::Done(_)));
-        assert!(erase(&mut rt));
-        assert_eq!(known(&mut rt, &seen), before);
+        assert!(erases_all(&mut rt));
+        assert_eq!(moments_still_seen(&mut rt, &seen), before);
         let diary = &files.iter().find(|f| f.0 == "a-diary").unwrap().1;
-        assert!(!rt.device().holds(&diary[..60]));
+        assert!(!rt.device().holds_even_packed(&diary[..60]));
     }
 }
 
-/// The power fails at every point while a file is erased that is in two parts of a state.
-/// It's erased all the same, and the past of others stays.
 #[test]
 fn erasing_a_large_file_survives_anything() {
     let mut rng = Rng::new(1);
-    let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
-    let diary = noise(&mut rng, 60_000);
+    let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, text_that_hardly_packs(&mut rng, 55_000))).to_vec();
+    let diary = text_that_hardly_packs(&mut rng, 60_000);
     files.push(("diary", diary.clone()));
-    let (mut rt, seen) = with_past(8192, &files, 700, &mut rng);
-    let before = known(&mut rt, &seen);
+    let the_diary_is_in_two_parts_of_a_state = files;
+    let (mut rt, seen) = with_files_and_many_changes_to_other(8192, &the_diary_is_in_two_parts_of_a_state, 700, &mut rng);
+    let before = moments_still_seen(&mut rt, &seen);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let disk = rt.into_device();
     let mut cuts = 0;
     for at in 0.. {
         let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
-        rt.device().crash_in = Some(at);
-        let done = erase(&mut rt);
+        rt.device().crash_after_operations = Some(at);
+        let done = erases_all(&mut rt);
         let mut disk = rt.into_device();
         disk.power_cycle();
         let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
-        assert!(erase(&mut rt));
+        assert!(erases_all(&mut rt));
         for part in [&diary[..60], &diary[30_000..30_060], &diary[59_900..59_960]] {
-            assert!(!rt.device().holds(part), "cut {at}: it can still be found");
+            assert!(!rt.device().holds_even_packed(part), "cut {at}: it can still be found");
         }
-        assert_eq!(known(&mut rt, &seen), before, "cut {at}");
+        assert_eq!(moments_still_seen(&mut rt, &seen), before, "cut {at}");
         if done {
             break;
         }
@@ -607,23 +587,21 @@ fn erasing_a_large_file_survives_anything() {
     assert!(cuts > 30);
 }
 
-/// What is stored can be damaged, or left half done by an older version. Then nobody knows
-/// what is in there, and it may be what has to go.
+// WHY: what is stored can be damaged, or left half done by an older version. Then it may be what has to go.
 #[test]
 fn erasing_empties_what_nobody_can_read() {
     let mut rng = Rng::new(1);
-    let (mut rt, _) = with_past(8192, &[("diary", "dear diary".into()), ("a", noise(&mut rng, 50_000))], 1500, &mut rng);
+    let (mut rt, _) = with_files_and_many_changes_to_other(8192, &[("diary", "dear diary".into()), ("a", text_that_hardly_packs(&mut rng, 50_000))], 1500, &mut rng);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let mut log = Log::open(rt.into_device()).ok().unwrap().log;
     let mut key = log.history_start(0).unwrap();
     assert_eq!(key.kind, Kind::Key);
-    // Its end is missing, but not the file.
-    let half = |b: Vec<u8>| b[..b.len() - 9].to_vec();
+    let without_its_end = |b: Vec<u8>| b[..b.len() - 9].to_vec();
     let mut cut = 0;
     loop {
         if let Some(mut parts) = log.key(&key) {
             let last = parts.last_mut().unwrap();
-            let content = half(last.1.open().unwrap());
+            let content = without_its_end(last.1.open().unwrap());
             cut += content.windows(10).any(|w| w == b"dear diary") as u32;
             last.1 = Packed::of(&content);
             assert!(log.rewrite_history(&parts).unwrap() == Rewrite::Done);
@@ -633,204 +611,193 @@ fn erasing_empties_what_nobody_can_read() {
     }
     assert!(cut > 0);
     let mut rt = fos_sim::open(log.into_device(), 5000, &[]).ok().unwrap().0;
-    assert!(rt.device().holds("dear diary") && erase(&mut rt));
-    assert!(!rt.device().holds("dear diary"));
+    assert!(rt.device().holds_even_packed("dear diary") && erases_all(&mut rt));
+    assert!(!rt.device().holds_even_packed("dear diary"));
 }
 
-/// The same for records that have lost their beginning in both mirrors.
+// WHY: nobody can find a record that has lost its beginning in both mirrors.
 #[test]
 fn erasing_clears_what_nobody_can_find() {
-    // With room for more, or what is damaged would soon be dropped anyway.
+    // WHY: with less room, what is damaged would soon be dropped anyway.
     const BLOCKS: u64 = 16384;
     let mut rng = Rng::new(1);
     let words = "dear diary";
-    let (mut rt, _) = with_past(BLOCKS, &[("diary", words.into()), ("a", noise(&mut rng, 50_000))], 1800, &mut rng);
+    let (mut rt, _) = with_files_and_many_changes_to_other(BLOCKS, &[("diary", words.into()), ("a", text_that_hardly_packs(&mut rng, 50_000))], 1800, &mut rng);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
-    // Each copy of a record with these words can still be unpacked.
     let has = |b: &[u8]| history::content_at(b).is_some_and(|c| c.windows(words.len()).any(|w| w == words.as_bytes()));
     let mut all = vec![0; BLOCKS as usize * BLOCK];
     rt.device().read(0, &mut all).unwrap();
     let places: Vec<usize> = (0..all.len()).step_by(BLOCK).filter(|at| has(&all[*at..])).collect();
     assert!(places.len() >= 2, "{places:?}");
-    // What comes after the first block of each is noted, to look for it later.
-    let second: Vec<Vec<u8>> = places.iter().map(|at| all[at + BLOCK..at + 2 * BLOCK].to_vec()).collect();
-    assert!(second.iter().all(|b| b.iter().any(|b| *b != 0)));
+    let after_the_first_block_of_each: Vec<Vec<u8>> = places.iter().map(|at| all[at + BLOCK..at + 2 * BLOCK].to_vec()).collect();
+    assert!(after_the_first_block_of_each.iter().all(|b| b.iter().any(|b| *b != 0)));
     let mut disk = rt.into_device();
     for at in &places {
         disk.rot_at((at / BLOCK) as u64, 0);
     }
     let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
-    assert!(erase(&mut rt));
+    assert!(erases_all(&mut rt));
     rt.device().read(0, &mut all).unwrap();
-    for (at, was) in places.iter().zip(second) {
+    for (at, was) in places.iter().zip(after_the_first_block_of_each) {
         assert!(all[at + BLOCK..at + 2 * BLOCK] != was, "block {} is as it was", at / BLOCK);
+    }
+}
+
+fn until_all_is_in_history(rt: &mut Runtime<SimDisk>, now: u64) {
+    let last = rt.state().events;
+    while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
+        rt.pump(now).unwrap();
     }
 }
 
 #[derive(PartialEq)]
 enum Wrong {
-    /// The power is cut, and then one copy is damaged, or a record loses its beginning.
-    Cut,
-    /// Some blocks can't be read or written for a while.
-    Broken,
-    /// The same, where the state is that isn't history yet.
-    Live,
-    Anything,
+    CutAndThenDamaged,
+    BlocksBrokenForAWhile,
+    BlocksOfTheLiveStateBrokenForAWhile,
+    AnythingTogether,
 }
 
-/// Everything that can go wrong with a disk, together and at any moment while a file is
-/// erased. Once the system says that it's gone, no block on the disk has any of it. It tries one of `every` so many places.
-fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
+fn what_is_said_to_be_erased_is_in_no_block(goes_wrong: Wrong, part: u64, one_place_of: usize) {
     let mut rng = Rng::new(1);
-    // A state of three parts, and the file is in the last two.
-    let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, noise(&mut rng, 55_000))).to_vec();
-    let diary = noise(&mut rng, 60_000);
-    files.extend([("diary", diary.clone()), ("e", noise(&mut rng, 55_000)), ("f", noise(&mut rng, 55_000))]);
+    let mut files: Vec<_> = ["a", "b", "c", "d", "da", "db", "dc", "dd", "de"].map(|n| (n, text_that_hardly_packs(&mut rng, 55_000))).to_vec();
+    let diary = text_that_hardly_packs(&mut rng, 60_000);
+    files.extend([("diary", diary.clone()), ("e", text_that_hardly_packs(&mut rng, 55_000)), ("f", text_that_hardly_packs(&mut rng, 55_000))]);
+    let the_diary_is_in_the_last_two_of_three_parts = files;
     let pieces: Vec<&str> = (0..59).map(|n| &diary[n * 1000..n * 1000 + 20]).collect();
-    // By how each starts, because this looks at whole disks.
-    let mut starts = vec![vec![]; 1 << 16];
-    pieces.iter().for_each(|p| starts[usize::from(p.as_bytes()[0]) << 8 | usize::from(p.as_bytes()[1])].push(p.as_bytes()));
-    let has = |c: &[u8]| c.windows(20).any(|w| starts[usize::from(w[0]) << 8 | usize::from(w[1])].contains(&w));
+    // WHY: looking at whole disks takes too long without it.
+    let mut by_how_each_starts = vec![vec![]; 1 << 16];
+    pieces.iter().for_each(|p| by_how_each_starts[usize::from(p.as_bytes()[0]) << 8 | usize::from(p.as_bytes()[1])].push(p.as_bytes()));
+    let has = |c: &[u8]| c.windows(20).any(|w| by_how_each_starts[usize::from(w[0]) << 8 | usize::from(w[1])].contains(&w));
     let all = |disk: &mut SimDisk| {
         let mut all = vec![0; 8192 * BLOCK];
         disk.read(0, &mut all).unwrap();
         all
     };
-    let (mut rt, _) = with_past(8192, &files, 700, &mut rng);
+    let (mut rt, _) = with_files_and_many_changes_to_other(8192, &the_diary_is_in_the_last_two_of_three_parts, 700, &mut rng);
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let mut before = rt.into_device();
     let live: Vec<usize> = all(&mut before).chunks(BLOCK).enumerate().filter(|(_, b)| has(b)).map(|(at, _)| at).collect();
     let (mut unsure, mut restarted) = (0, 0);
     let mut rt = fos_sim::open(before.clone(), 5000, &[]).ok().unwrap().0;
-    // Until all that has it is in history, and the rewriting begins.
-    let last = rt.state().events;
-    while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
-        rt.pump(5000).unwrap();
-    }
+    until_all_is_in_history(&mut rt, 5000);
     let mut disk = rt.into_device();
     let was = all(&mut disk);
-    // The records that have some of it, and which of their blocks change if nothing goes wrong.
     let places: Vec<usize> = (0..8192).filter(|at| history::content_at(&was[at * BLOCK..]).is_some_and(|c| has(&c))).collect();
     let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
-    assert!(erase(&mut rt));
+    assert!(erases_all(&mut rt));
     let ops = rt.device().ops - disk.ops;
     let clean = all(&mut rt.into_device());
     let is: std::collections::HashSet<&[u8]> = clean.chunks(BLOCK).collect();
-    let bad: std::collections::HashSet<&[u8]> = places.iter().flat_map(|p| was[p * BLOCK..].chunks(BLOCK).take(70)).filter(|b| !is.contains(b)).collect();
-    println!("{} copies, {} blocks, {ops} operations", places.len(), bad.len());
-    assert!(places.len() >= 6 && bad.len() > 50);
-    let check = |disk: SimDisk, what: &str| {
+    let change_if_nothing_goes_wrong: std::collections::HashSet<&[u8]> = places.iter().flat_map(|p| was[p * BLOCK..].chunks(BLOCK).take(70)).filter(|b| !is.contains(b)).collect();
+    println!("{} copies, {} blocks, {ops} operations", places.len(), change_if_nothing_goes_wrong.len());
+    assert!(places.len() >= 6 && change_if_nothing_goes_wrong.len() > 50);
+    let is_erased_in_the_end = |disk: SimDisk, what: &str| {
         let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
-        assert!(erase(&mut rt));
+        assert!(erases_all(&mut rt));
         let left = all(&mut rt.into_device());
         for (n, b) in left.chunks(BLOCK).enumerate() {
-            assert!(!bad.contains(b), "{what}: block {n} is as it was");
+            assert!(!change_if_nothing_goes_wrong.contains(b), "{what}: block {n} is as it was");
             assert!(!history::content_at(&left[n * BLOCK..]).is_some_and(|c| has(&c)), "{what}: record {n} can be read");
         }
     };
-    if goes_wrong == Wrong::Cut {
-        // A cut while the records are rewritten, and then damage to one copy. Few pairs of these
-        // are dangerous, so it's all of them.
-        for (cut, at) in (ops / 4..ops * 3 / 5).flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(every) {
+    if goes_wrong == Wrong::CutAndThenDamaged {
+        // WHY: few pairs of a cut and a damaged copy are dangerous, so the parts of this test try all of them.
+        let while_the_records_are_rewritten = ops / 4..ops * 3 / 5;
+        for (cut, at) in while_the_records_are_rewritten.flat_map(|cut| places.iter().map(move |at| (cut, *at))).skip(part as usize).step_by(one_place_of) {
             let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
-            rt.device().crash_in = Some(cut);
-            assert!(!erase(&mut rt));
+            rt.device().crash_after_operations = Some(cut);
+            assert!(!erases_all(&mut rt));
             let mut disk = rt.into_device();
-            disk.cut_in_order(cut / 2 % 2 == 0);
+            disk.cut_the_power_after_all_writes(cut / 2 % 2 == 0);
             disk.rot_at(at as u64, 0);
-            check(disk, &format!("cut {cut}, damage at {at}"));
+            is_erased_in_the_end(disk, &format!("cut {cut}, damage at {at}"));
         }
-        // The beginning of any record, in both mirrors.
-        for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(every) {
+        for pos in (0..8192 / 2).filter(|at| history::content_at(&was[at * BLOCK..]).is_some()).skip(part as usize).step_by(one_place_of) {
             let mut disk = disk.clone();
             (0..2).for_each(|m| disk.rot_at((pos + m * 4096) as u64, 0));
-            check(disk, &format!("no beginning at {pos}"));
+            is_erased_in_the_end(disk, &format!("no beginning at {pos} in both mirrors"));
         }
     }
-    if goes_wrong == Wrong::Broken {
-        // Blocks that fail for as long as that takes, and then work again. Either the system
-        // doesn't say that the file is gone, or it is. It never stops because of that.
+    if goes_wrong == Wrong::BlocksBrokenForAWhile {
         let starts = places.iter().flat_map(|at| [*at as u64, *at as u64 + 1]);
-        for (n, at) in starts.enumerate().skip(part as usize).step_by(every) {
+        for (n, at) in starts.enumerate().skip(part as usize).step_by(one_place_of) {
             for cut in [None, Some(ops * 2 / 5)] {
                 let mut disk = disk.clone();
                 disk.broken = vec![at, places[(n + 3) % places.len()] as u64];
-                disk.crash_in = cut;
+                disk.crash_after_operations = cut;
                 let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
                 for _ in 0..3 {
-                    erase(&mut rt);
+                    erases_all(&mut rt);
                     let mut disk = rt.into_device();
-                    disk.cut_in_order(false);
+                    disk.cut_the_power_after_all_writes(false);
                     rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
                 }
                 rt.device().broken.clear();
-                check(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
+                is_erased_in_the_end(rt.into_device(), &format!("{at} is broken, cut {cut:?}"));
             }
         }
     }
-    if goes_wrong == Wrong::Live {
-        // A few writes fail, or one block still can't be written when the machine starts again.
+    if goes_wrong == Wrong::BlocksOfTheLiveStateBrokenForAWhile {
         let ring = history::blocks(8192).unwrap().start as usize;
-        for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(every) {
-            // Only one write fails, or all of them.
-            for once in [true, false] {
+        for at in live.iter().filter(|at| **at % 4096 < ring).skip(part as usize).step_by(one_place_of) {
+            for only_one_write_fails in [true, false] {
                 let mut rt = fos_sim::open(before.clone(), 5000, &[]).ok().unwrap().0;
-                rt.device().stuck = vec![*at as u64];
+                rt.device().read_only = vec![*at as u64];
                 let mut now = 5000;
-                while once && now < 5400 && !rt.state().erasing.is_empty() && rt.device().refused == 0 {
+                while only_one_write_fails && now < 5400 && !rt.state().erasing.is_empty() && rt.device().refused_writes == 0 {
                     now += 1;
                     rt.pump(now).unwrap();
                 }
-                if once {
-                    rt.device().stuck.clear();
+                if only_one_write_fails {
+                    rt.device().read_only.clear();
                 }
-                if erase(&mut rt) {
+                if erases_all(&mut rt) {
                     assert!(!has(&all(rt.device())), "{at} was broken, and has some of it");
                 } else {
                     unsure += 1;
                 }
-                rt.device().stuck.clear();
-                check(rt.into_device(), &format!("{at} was broken"));
+                rt.device().read_only.clear();
+                is_erased_in_the_end(rt.into_device(), &format!("{at} was broken"));
             }
             let mut rt = fos_sim::open(before.clone(), 5000, &[]).ok().unwrap().0;
             let start = rt.log().generation();
-            rt.device().stuck = vec![*at as u64];
+            rt.device().read_only = vec![*at as u64];
             while rt.log().generation() == start {
                 rt.pump(5000).unwrap();
             }
-            if !rt.log().one_sided() {
-                continue; // Nothing was written there.
+            let was_written_there = rt.log().one_sided();
+            if !was_written_there {
+                continue;
             }
             restarted += 1;
             let mut rt = fos_sim::open(rt.into_device(), 5000, &[]).ok().unwrap().0;
-            rt.device().stuck.clear();
-            assert!(erase(&mut rt));
+            rt.device().read_only.clear();
+            assert!(erases_all(&mut rt));
             assert!(!has(&all(rt.device())), "{at} was broken at the start, and has some of it");
         }
         assert!(unsure > 0 && restarted > 0);
-        // One failed write long ago makes no difference, whichever area it was in.
-        for disk in [&before, &disk] {
-            let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
+        for failed_long_ago_in_one_or_the_other_area in [&before, &disk] {
+            let mut rt = fos_sim::open(failed_long_ago_in_one_or_the_other_area.clone(), 5000, &[]).ok().unwrap().0;
             rt.device().broken = (0..ring as u64).collect();
             assert!(matches!(rt.submit(5000, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap(), Outcome::Done(_)));
             rt.device().broken.clear();
-            assert!(rt.device().refused > 0 && rt.log().one_sided() && erase(&mut rt));
+            assert!(rt.device().refused_writes > 0 && rt.log().one_sided() && erases_all(&mut rt));
         }
     }
-    if goes_wrong == Wrong::Broken {
-        // It tries again by itself.
+    if goes_wrong == Wrong::BlocksBrokenForAWhile {
         let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().broken = vec![places[part as usize] as u64];
-        assert!(!erase(&mut rt) && !rt.device().crashed && rt.pump(100_000).is_ok());
+        assert!(!erases_all(&mut rt) && !rt.device().crashed && rt.pump(100_000).is_ok());
         rt.device().broken.clear();
         let mut now = 700_000;
         while !rt.state().erasing.is_empty() {
             now += 1;
             assert!(rt.pump(now).is_ok() && now < 720_000, "it never tries again");
         }
-        check(rt.into_device(), "tried again");
-        // Any other block that can't be read may have some of it too: it could be from before
-        // the record that should be there. The machine goes on, and only doesn't say it's gone.
+        is_erased_in_the_end(rt.into_device(), "tried again");
+        // WHY: any other block that can't be read may have some of it too. It could be from before the record that should be
+        // there. So the machine goes on, and only doesn't say that it's gone.
         let start = |at: &usize| history::content_at(&was[at * BLOCK..]).is_some_and(|c| !has(&c));
         let others: Vec<usize> = (0..8192).filter(start).skip(part as usize).step_by(9).collect();
         assert!(!others.is_empty());
@@ -838,12 +805,12 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
             let mut disk = disk.clone();
             disk.broken = vec![at as u64];
             let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
-            assert!(!erase(&mut rt) && !rt.device().crashed, "nobody knows what {at} has");
+            assert!(!erases_all(&mut rt) && !rt.device().crashed, "nobody knows what {at} has");
             rt.device().broken.clear();
-            check(rt.into_device(), &format!("{at} is broken"));
+            is_erased_in_the_end(rt.into_device(), &format!("{at} is broken"));
         }
     }
-    if goes_wrong != Wrong::Anything {
+    if goes_wrong != Wrong::AnythingTogether {
         return;
     }
     let (mut cuts, mut damaged) = (0, 0);
@@ -853,66 +820,61 @@ fn erasing_is_for_good(goes_wrong: Wrong, part: u64, every: usize) {
         disk.rng = Rng::new(seed);
         for _ in 0..1 + rng.below(3) {
             for _ in 0..rng.below(3) {
-                // In the first block of such a record or a later one, in one mirror or in both.
                 let at = places[rng.below(places.len() as u64) as usize] as u64 % 4096 + [0, rng.below(60)][rng.below(2) as usize];
-                let mirrors = [0..1, 1..2, 0..2][rng.below(3) as usize].clone();
-                for m in mirrors.filter(|_| history::blocks(8192).unwrap().contains(&at)) {
+                let one_mirror_or_both = [0..1, 1..2, 0..2][rng.below(3) as usize].clone();
+                for m in one_mirror_or_both.filter(|_| history::blocks(8192).unwrap().contains(&at)) {
                     disk.rot_at(at + m * 4096, rng.below(300) as usize);
                     damaged += 1;
                 }
             }
             let mut rt = fos_sim::open(disk, 5000, &[]).ok().unwrap().0;
             rt.device().read_error_permille = [0, 100, 600][rng.below(3) as usize];
-            rt.device().crash_in = Some(rng.below(ops));
-            cuts += !erase(&mut rt) as u32;
+            rt.device().crash_after_operations = Some(rng.below(ops));
+            cuts += !erases_all(&mut rt) as u32;
             disk = rt.into_device();
             disk.power_cycle();
             disk.read_error_permille = 0;
         }
-        check(disk, &format!("seed {seed}"));
+        is_erased_in_the_end(disk, &format!("seed {seed}"));
     }
     println!("{cuts} cuts, {damaged} damaged");
     assert!(!all_rounds() || cuts > 5 && damaged > 10);
 }
-#[test] fn erased_for_good_cut_a() { erasing_is_for_good(Wrong::Cut, 0, 4) }
-#[test] fn erased_for_good_cut_b() { erasing_is_for_good(Wrong::Cut, 1, 4) }
-#[test] fn erased_for_good_cut_c() { erasing_is_for_good(Wrong::Cut, 2, 4) }
-#[test] fn erased_for_good_cut_d() { erasing_is_for_good(Wrong::Cut, 3, 4) }
-#[test] fn erased_for_good_broken_a() { erasing_is_for_good(Wrong::Broken, 0, 4) }
-#[test] fn erased_for_good_broken_b() { erasing_is_for_good(Wrong::Broken, 1, 4) }
-#[test] fn erased_for_good_broken_c() { erasing_is_for_good(Wrong::Broken, 2, 4) }
-#[test] fn erased_for_good_broken_d() { erasing_is_for_good(Wrong::Broken, 3, 4) }
-#[test] fn erased_for_good_live_a() { erasing_is_for_good(Wrong::Live, 0, 4) }
-/// A few of them, for the rules in `rules.toml`: each is tried by itself.
-#[test] fn erased_for_good_live_few() { erasing_is_for_good(Wrong::Live, 0, 24) }
-#[test] fn erased_for_good_live_b() { erasing_is_for_good(Wrong::Live, 1, 4) }
-#[test] fn erased_for_good_live_c() { erasing_is_for_good(Wrong::Live, 2, 4) }
-#[test] fn erased_for_good_live_d() { erasing_is_for_good(Wrong::Live, 3, 4) }
-#[test] fn erased_for_good_anything_a() { erasing_is_for_good(Wrong::Anything, 0, 4) }
-#[test] fn erased_for_good_anything_b() { erasing_is_for_good(Wrong::Anything, 1, 4) }
-#[test] fn erased_for_good_anything_c() { erasing_is_for_good(Wrong::Anything, 2, 4) }
-#[test] fn erased_for_good_anything_d() { erasing_is_for_good(Wrong::Anything, 3, 4) }
+#[test] fn erased_for_good_cut_a() { what_is_said_to_be_erased_is_in_no_block(Wrong::CutAndThenDamaged, 0, 4) }
+#[test] fn erased_for_good_cut_b() { what_is_said_to_be_erased_is_in_no_block(Wrong::CutAndThenDamaged, 1, 4) }
+#[test] fn erased_for_good_cut_c() { what_is_said_to_be_erased_is_in_no_block(Wrong::CutAndThenDamaged, 2, 4) }
+#[test] fn erased_for_good_cut_d() { what_is_said_to_be_erased_is_in_no_block(Wrong::CutAndThenDamaged, 3, 4) }
+#[test] fn erased_for_good_broken_a() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksBrokenForAWhile, 0, 4) }
+#[test] fn erased_for_good_broken_b() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksBrokenForAWhile, 1, 4) }
+#[test] fn erased_for_good_broken_c() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksBrokenForAWhile, 2, 4) }
+#[test] fn erased_for_good_broken_d() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksBrokenForAWhile, 3, 4) }
+#[test] fn erased_for_good_live_a() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksOfTheLiveStateBrokenForAWhile, 0, 4) }
+// WHY: these are a few of them, for the rules in `rules.toml`. Each of those runs this once more.
+#[test] fn erased_for_good_live_few() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksOfTheLiveStateBrokenForAWhile, 0, 24) }
+#[test] fn erased_for_good_live_b() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksOfTheLiveStateBrokenForAWhile, 1, 4) }
+#[test] fn erased_for_good_live_c() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksOfTheLiveStateBrokenForAWhile, 2, 4) }
+#[test] fn erased_for_good_live_d() { what_is_said_to_be_erased_is_in_no_block(Wrong::BlocksOfTheLiveStateBrokenForAWhile, 3, 4) }
+#[test] fn erased_for_good_anything_a() { what_is_said_to_be_erased_is_in_no_block(Wrong::AnythingTogether, 0, 4) }
+#[test] fn erased_for_good_anything_b() { what_is_said_to_be_erased_is_in_no_block(Wrong::AnythingTogether, 1, 4) }
+#[test] fn erased_for_good_anything_c() { what_is_said_to_be_erased_is_in_no_block(Wrong::AnythingTogether, 2, 4) }
+#[test] fn erased_for_good_anything_d() { what_is_said_to_be_erased_is_in_no_block(Wrong::AnythingTogether, 3, 4) }
 
-/// While a file is erased, new records go to history, over something older that nobody
-/// needed any more. If that fails in one mirror, the older one is still there.
+// WHY: new records go over older ones that nobody needed any more. If that fails in one mirror, the older one is still there.
 #[test]
 fn erasing_notes_what_is_written_meanwhile() {
     const BLOCKS: u64 = 2048;
     let mut rng = Rng::new(1);
     let mut rt = fos_sim::open(Runtime::format(SimDisk::new(BLOCKS, 1), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     let mut write = |rt: &mut Runtime<SimDisk>, path: &str, n: usize| {
-        let content = noise(&mut rng, n);
+        let content = text_that_hardly_packs(&mut rng, n);
         assert!(matches!(rt.submit(1000, Actor::User, Command::FileWrite { path: path.into(), content: content.clone() }).unwrap(), Outcome::Done(_)));
         content
     };
     let diary = write(&mut rt, "diary", 9000);
     (0..20).for_each(|_| _ = write(&mut rt, "other", 9000));
     rt.submit(1000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
-    let last = rt.state().events;
-    while rt.log().live_from() <= last || rt.log().unarchived().is_some() {
-        rt.pump(1000).unwrap();
-    }
-    // An old record with the file is where a new one goes, as if the ring had gone round.
+    until_all_is_in_history(&mut rt, 1000);
+    // WHY: an old record with the file is where a new one goes, as if the ring had gone round.
     let mut disk = rt.into_device();
     let mut log = Log::open(disk.clone()).ok().unwrap().log;
     let next = history::blocks(BLOCKS).unwrap().start + log.history_end(0).map_or(0, |e| e.end());
@@ -922,8 +884,8 @@ fn erasing_notes_what_is_written_meanwhile() {
     let old = (0..all.len()).step_by(BLOCK).find(|at| has(&all[*at..])).unwrap();
     let whole = (1..100).map(|n| &all[old..old + n * BLOCK]).find(|b| has(b)).unwrap();
     let len = (whole.len() / BLOCK) as u64;
-    // After what is moved there once more at the start, and all of it inside the new one.
-    let place = next + len + 3;
+    let after_what_is_moved_there_once_more = next + len;
+    let place = after_what_is_moved_there_once_more + 3;
     (0..2).for_each(|m| disk.write(place + m * BLOCKS / 2, whole).unwrap());
     disk.flush().unwrap();
     let mut late = 0;
@@ -933,29 +895,27 @@ fn erasing_notes_what_is_written_meanwhile() {
         if rt.state().erasing.is_empty() {
             break;
         }
-        rt.device().stuck = vec![place + m * BLOCKS / 2];
-        // Enough for a checkpoint, which moves what was live to history. One write fails.
-        (0..25).for_each(|_| _ = write(&mut rt, "other", 30_000));
+        rt.device().read_only = vec![place + m * BLOCKS / 2];
+        let enough_for_a_checkpoint_that_moves_what_was_live = 0..25;
+        enough_for_a_checkpoint_that_moves_what_was_live.for_each(|_| _ = write(&mut rt, "other", 30_000));
         for n in 0..3000 {
-            if rt.device().refused > 0 || rt.state().erasing.is_empty() {
+            if rt.device().refused_writes > 0 || rt.state().erasing.is_empty() {
                 break;
             }
             rt.pump(1100 + n).unwrap();
         }
-        rt.device().stuck.clear();
-        // Nobody looks at the past meanwhile, because that repairs what it reads.
+        rt.device().read_only.clear();
+        // WHY: nobody looks at the past meanwhile, because that repairs what it reads.
         let done = (0..300).any(|n| rt.pump(4100 + n).is_ok() && rt.state().erasing.is_empty());
-        assert!(!done || !rt.device().holds(&diary[..60]), "{steps} steps, mirror {m}: it's still there");
+        assert!(!done || !rt.device().holds_even_packed(&diary[..60]), "{steps} steps, mirror {m}: it's still there");
         late += !done as u32;
         let mut rt = fos_sim::open(rt.into_device(), 1000, &[]).ok().unwrap().0;
-        assert!(erase(&mut rt) && !rt.device().holds(&diary[..60]));
+        assert!(erases_all(&mut rt) && !rt.device().holds_even_packed(&diary[..60]));
     }
     println!("noticed {late} times");
     assert!(late > 10);
 }
 
-/// An agent has read a file in every way there is. Erasing it takes those copies along,
-/// whether the agent is still at it or not.
 #[test]
 fn erasing_takes_what_an_agent_read() {
     for still_working in [false, true] {
@@ -968,13 +928,12 @@ fn erasing_takes_what_an_agent_read() {
         user(&mut rt, write("other", "keep me"));
         user(&mut rt, Command::Prompt { text: "look".into() });
         let s = rt.pump(3000).unwrap().remove(0);
-        let reply = fos_json::json!({"done": !still_working, "commands": [
+        let reads_it_in_every_way = fos_json::json!({"done": !still_working, "commands": [
             {"do": "file.read", "path": "diary"}, {"do": "history.read", "ago": 0, "file": "diary"},
             {"do": "file.find", "text": "it"}, {"do": "file.read", "path": "other"}, {"do": "theme.set", "name": "light"}]});
-        rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
+        rt.effect_done(3000, s.id, EffectResult::Ok(reads_it_in_every_way.to_string())).unwrap();
         assert_eq!(rt.state().turns.is_empty(), !still_working);
-        assert!(rt.device().holds("hunter2 is it"));
-        // A long answer from the web is a file too, and the agent was shown its start.
+        assert!(rt.device().holds_even_packed("hunter2 is it"));
         user(&mut rt, Command::Prompt { text: "fetch".into() });
         for n in 0..2 {
             for s in rt.pump(3001 + n).unwrap() {
@@ -986,18 +945,17 @@ fn erasing_takes_what_an_agent_read() {
                 rt.effect_done(3001 + n, s.id, reply).unwrap();
             }
         }
-        let fetched = rt.state().files.iter().find(|(_, f)| f.makes_way_when_room_is_needed).unwrap().0.clone();
+        let file_with_the_long_answer = rt.state().files.iter().find(|(_, f)| f.makes_way_when_room_is_needed).unwrap().0.clone();
         assert!(rt.state().turns.values().any(|t| t.feedback.iter().any(|f| f.text.contains("hunter2 page"))));
-        // Much happens meanwhile, so that whole states with all this in them move to history.
         let mut rng = Rng::new(1);
         for n in 0..3000 {
             let text = (0..600).map(|_| format!("{} ", rng.below(100_000))).collect::<String>();
             user(&mut rt, write("other", &format!("keep me {text}")));
             rt.pump(3000 + n).unwrap();
         }
-        assert!(rt.log().generation() > 5 && rt.log().history().used()[0] > 0, "{} {:?}", rt.log().generation(), rt.log().history().used());
+        assert!(rt.log().generation() > 5 && rt.log().history().used()[0] > 0, "no whole state with it moved to history: {} {:?}", rt.log().generation(), rt.log().history().used());
         user(&mut rt, Command::FileErase { path: "diary".into() });
-        user(&mut rt, Command::FileErase { path: fetched });
+        user(&mut rt, Command::FileErase { path: file_with_the_long_answer });
         for n in 0..20_000 {
             rt.pump(4000 + n).unwrap();
             if rt.state().erasing.is_empty() && rt.log_is_tidy() {
@@ -1005,28 +963,29 @@ fn erasing_takes_what_an_agent_read() {
             }
         }
         assert!(rt.state().erasing.is_empty());
-        assert!(!rt.device().holds("hunter2"), "still working: {still_working}");
-        assert!(rt.device().holds("keep me"));
+        assert!(!rt.device().holds_even_packed("hunter2"), "still working: {still_working}");
+        assert!(rt.device().holds_even_packed("keep me"));
     }
 }
 
-/// An old disk that is damaged gives everything it held, or is refused. Only its
-/// very last event can be missing, since that looks like a torn write.
+// WHY: it gives everything that it held, or is refused. Only its very last event can be missing, since that looks like a torn
+// write.
 #[test]
 fn a_damaged_old_disk_is_never_trusted() {
-    let (_, old, used) = old_disk();
+    let (_, old, used) = disk_from_before_history();
     let (mut whole, mut refused) = (0, 0);
     for seed in 0..150 {
         let mut rng = Rng::new(seed);
         let mut old = old.clone();
         for _ in 0..1 + rng.below(100) {
-            // An event takes about this much of its block.
-            old.rot_at(*rng.pick(&used), rng.below(150) as usize);
+            const BYTES_OF_AN_EVENT: u64 = 150;
+            old.rot_at(*rng.pick(&used), rng.below(BYTES_OF_AN_EVENT) as usize);
         }
         match copy_from_before_history(&mut old, SimDisk::new(4096, seed), 5) {
             Ok(new) => {
                 let (rt, _) = fos_sim::open(new, 2_000_000, fos_sim::EXTENSIONS).ok().unwrap();
-                let n = rt.state().events - 1; // this start is one too
+                let this_start = 1;
+                let n = rt.state().events - this_start;
                 assert!(n >= 899, "seed {seed}: only {n} events");
                 let mut state = State::default();
                 (1..=n).for_each(|n| state.apply(&old_event(n)));
@@ -1040,8 +999,7 @@ fn a_damaged_old_disk_is_never_trusted() {
     assert!(whole > 20 && refused > 20);
 }
 
-/// Before the system's apps had names, anyone could take those. Such a view keeps all that it had,
-/// but for its name, also when an old state or an old layout has it.
+// WHY: before the system's apps had names, anyone could take those.
 #[test]
 fn a_view_makes_room_for_the_systems() {
     let layout = |s: &str| fos_json::from_str::<Layout>(s).unwrap();
@@ -1053,7 +1011,7 @@ fn a_view_makes_room_for_the_systems() {
         if kept == "snapshot" {
             events.iter().for_each(|ev| old.apply(&fos_json::from_str(ev).unwrap()));
         }
-        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap();
+        let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap();
         let mut log = Log::open(disk).ok().unwrap().log;
         if kept == "events" {
             log.append(&events).unwrap();
@@ -1061,24 +1019,23 @@ fn a_view_makes_room_for_the_systems() {
         let mut disk = log.into_device();
         for _ in 0..2 {
             let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
-            let ours = |rt: &Runtime<Mem>| {
+            let ours = |rt: &Runtime<DiskThatNeverFails>| {
                 let s = rt.state();
                 assert_eq!(s.views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "help 2"], "{kept}");
                 assert_eq!(s.views["Files 3"].tree, fos_ui::Node::text("Files", fos_ui::Tone::Normal));
                 assert_eq!((s.open_on(0), s.layout_on(0)), (Some("Files 3"), layout(r#"{"row": ["Files 3", {"column": ["help 2", "Home 2", null]}]}"#)));
             };
             ours(&rt);
-            // Nobody gets one of those names by going back to when it was free.
-            let then = When { event: Some(events.len() as u64), ..Default::default() };
-            let back = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: None }).unwrap();
+            let when_the_names_were_free = When { event: Some(events.len() as u64), ..Default::default() };
+            let back = |rt: &mut Runtime<DiskThatNeverFails>| rt.submit(2000, Actor::User, Command::Rewind { point: when_the_names_were_free.clone(), file: None, view: None }).unwrap();
             assert!(matches!(back(&mut rt), Outcome::Done(_)));
             ours(&rt);
             rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
             assert!(matches!(back(&mut rt), Outcome::Done(_)));
             ours(&rt);
-            // Or by its name from then, which is the one that history shows.
+            // WHY: its name from then is the one that history shows.
             rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 3".into() }).unwrap();
-            let done = rt.submit(2000, Actor::User, Command::Rewind { point: then.clone(), file: None, view: Some("Files".into()) }).unwrap();
+            let done = rt.submit(2000, Actor::User, Command::Rewind { point: when_the_names_were_free.clone(), file: None, view: Some("Files".into()) }).unwrap();
             assert!(matches!(&done, Outcome::Done(s) if s.contains("Files 3")), "{done:?}");
             assert_eq!(rt.state().views.keys().collect::<Vec<_>>(), ["Files 2", "Files 3", "Home 2", "help 2"], "{kept}");
             assert!(matches!(back(&mut rt), Outcome::Done(_)));
@@ -1100,7 +1057,7 @@ fn a_page_that_is_gone_makes_room_for_home() {
             if kept == "snapshot" {
                 old.apply(&fos_json::from_str(was).unwrap());
             }
-            let mut log = Log::open(Log::format(Mem::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap()).ok().unwrap().log;
+            let mut log = Log::open(Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap()).ok().unwrap().log;
             if kept == "events" {
                 log.append(&[was]).unwrap();
             }
@@ -1115,12 +1072,11 @@ fn a_page_that_is_gone_makes_room_for_home() {
     }
 }
 
-/// Going back to a view by its name from then never writes over another one, which may have a name
-/// that was still free at that time.
+// WHY: another one may have a name by now that was still free at that time.
 #[test]
-fn an_old_name_leads_to_nobody_else() {
+fn going_back_by_an_old_name_never_writes_over_another_view() {
     let saved = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
-    let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+    let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
     let mut log = Log::open(disk).ok().unwrap().log;
     log.append(&[saved("Files", "old"), saved("Files 2", "other"), saved("Files", "new")]).unwrap();
     let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
@@ -1132,24 +1088,22 @@ fn an_old_name_leads_to_nobody_else() {
     assert_eq!((rt.state().views.len(), says("Files 2"), says("Files 3")), (2, text("other"), text("old")));
 }
 
-/// What a view was called before the system had such an app belongs to that view, and not to its name:
-/// one that takes that name later is another one, and one that comes back is still the same.
 #[test]
-fn a_view_keeps_what_it_was_called() {
+fn what_a_view_was_called_belongs_to_it_and_not_to_its_name() {
     let save = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
     let gone = |name: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_deleted", "name": "{name}"}}"#);
     let events = [save("Files", "old"), gone("Files"), save("Files 2", "other"), gone("Files 2"), save("Files", "new")];
     let start = || {
-        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+        let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
         let mut log = Log::open(disk).ok().unwrap().log;
         log.append(&events).unwrap();
         fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0
     };
-    let back = |rt: &mut Runtime<Mem>, event: u64, view: Option<&str>| {
+    let back = |rt: &mut Runtime<DiskThatNeverFails>, event: u64, view: Option<&str>| {
         let done = rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: None, view: view.map(String::from) }).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     };
-    let all = |rt: &Runtime<Mem>| rt.state().views.iter().map(|(n, v)| (n.clone(), v.tree.clone())).collect::<Vec<_>>();
+    let all = |rt: &Runtime<DiskThatNeverFails>| rt.state().views.iter().map(|(n, v)| (n.clone(), v.tree.clone())).collect::<Vec<_>>();
     let is = |name: &str, text: &str| (name.to_string(), fos_ui::Node::text(text, fos_ui::Tone::Normal));
     let mut rt = start();
     back(&mut rt, 3, None);
@@ -1162,27 +1116,24 @@ fn a_view_keeps_what_it_was_called() {
     rt.submit(2000, Actor::User, Command::ViewDelete { name: "Files 2".into() }).unwrap();
     back(&mut rt, had, Some("Files 2"));
     back(&mut rt, 1, Some("Files"));
-    assert_eq!(all(&rt), [is("Files 2", "old")]);
+    assert_eq!(all(&rt), [is("Files 2", "old")], "one that comes back is still the same");
 }
 
-/// Whatever views there were, and whatever became of them since, going back brings what was asked
-/// for with its own content, and never touches another view. Each content is there only once, so
-/// it says which view something is: what that was first called.
+// WHY: each content is there only once, so it says which view something is: what that was first called.
 #[test]
 fn going_back_mixes_up_no_names() {
     use std::collections::BTreeMap;
     type Views = BTreeMap<String, String>;
     const NAMES: [&str; 6] = ["Files", "files", "Home", "Files 2", "Files 3", "Fylez"];
-    let content = |rt: &Runtime<Mem>| -> Views { rt.state().views.iter().map(|(n, v)| (n.clone(), fos_json::to_string(&v.tree))).collect() };
+    let content = |rt: &Runtime<DiskThatNeverFails>| -> Views { rt.state().views.iter().map(|(n, v)| (n.clone(), fos_json::to_string(&v.tree))).collect() };
     let node = |n: u64| fos_ui::Node::text(n.to_string(), fos_ui::Tone::Normal);
     let sorted = |v: &Views| { let mut all: Vec<_> = v.values().cloned().collect(); all.sort(); all };
     let (mut whole, mut one, mut later, mut clashes, mut undone) = (0, 0, 0, 0, 0);
     let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
     for seed in only.map_or(0..400, |s| s..s + 1) {
         let mut rng = Rng::new(seed);
-        // How it was after each event, and what each content was first called.
         let (mut now, mut was, mut events) = (Views::new(), BTreeMap::new(), vec![]);
-        let (mut first, mut turns) = (BTreeMap::new(), vec![]);
+        let (mut first_called, mut turns) = (BTreeMap::new(), vec![]);
         for n in 1..=2 + rng.below(9) {
             let name = rng.pick(&NAMES).to_string();
             let asked = rng.below(3) == 0;
@@ -1197,7 +1148,7 @@ fn going_back_mixes_up_no_names() {
                 events.push(format!(r#"{{"at": 1000, "by": {by}, "event": "view_deleted", "name": "{name}"}}"#));
             } else {
                 let tree = fos_json::to_string(&node(n));
-                first.insert(tree.clone(), name.clone());
+                first_called.insert(tree.clone(), name.clone());
                 now.insert(name.clone(), tree);
                 events.push(format!(r#"{{"at": 1000, "by": {by}, "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{n}"}}}}"#));
             }
@@ -1208,7 +1159,7 @@ fn going_back_mixes_up_no_names() {
             }
         }
         let update = events.len() as u64;
-        let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+        let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
         let mut log = Log::open(disk).ok().unwrap().log;
         log.append(&events).unwrap();
         let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
@@ -1219,15 +1170,14 @@ fn going_back_mixes_up_no_names() {
             let moments: Vec<u64> = was.keys().copied().collect();
             let at = *rng.pick(&moments);
             let then = &was[&at];
-            let back = |rt: &mut Runtime<Mem>, view: Option<String>| match rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(at), ..Default::default() }, file: None, view }).unwrap() {
+            let back = |rt: &mut Runtime<DiskThatNeverFails>, view: Option<String>| match rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(at), ..Default::default() }, file: None, view }).unwrap() {
                 Outcome::Done(done) => done,
                 other => panic!("seed {seed}, step {step}: to event {at}: {other:?}"),
             };
-            // All that may change is what was first called this.
-            let kept = |rt: &Runtime<Mem>, name: &str, there: Option<&str>| {
+            let only_changed_what_was_called = |rt: &Runtime<DiskThatNeverFails>, name: &str, there: Option<&str>| {
                 let after = content(rt);
                 for (n, t) in before.iter().filter(|(n, t)| after.get(*n) != Some(*t)) {
-                    assert!(there == Some(n.as_str()) && n == name || first[t] == name, "seed {seed}, step {step}: {name} changed another one, {n}: {before:?} to {after:?}");
+                    assert!(there == Some(n.as_str()) && n == name || first_called[t] == name, "seed {seed}, step {step}: {name} changed another one, {n}: {before:?} to {after:?}");
                 }
                 after
             };
@@ -1235,9 +1185,8 @@ fn going_back_mixes_up_no_names() {
                 0 => {
                     let name = rng.pick(&["Files 2", "Files 3", "files 2"]).to_string();
                     let tree = node(100 + step);
-                    // One that was there is still the same one.
-                    let origin = before.get(&name).map_or(name.clone(), |t| first[t].clone());
-                    first.insert(fos_json::to_string(&tree), origin);
+                    let still_the_same_view_if_it_was_there = before.get(&name).map_or(name.clone(), |t| first_called[t].clone());
+                    first_called.insert(fos_json::to_string(&tree), still_the_same_view_if_it_was_there);
                     rt.submit(2000, Actor::User, Command::ViewSave { name, tree: Some(tree), code: None, file: None }).unwrap();
                 }
                 1 => if !before.is_empty() {
@@ -1251,7 +1200,7 @@ fn going_back_mixes_up_no_names() {
                     }
                     let (turn, name) = rng.pick(&turns).clone();
                     let done = rt.submit(2000, Actor::User, Command::Undo { turn: Some(turn) }).unwrap();
-                    kept(&rt, &name, None);
+                    only_changed_what_was_called(&rt, &name, None);
                     undone += matches!(done, Outcome::Done(_)) as u32;
                 }
                 4 => {
@@ -1270,7 +1219,7 @@ fn going_back_mixes_up_no_names() {
                     let name = then.keys().nth(rng.below(then.len() as u64) as usize).unwrap();
                     let done = back(&mut rt, Some(name.clone()));
                     let there = done.split(" is as it was").next().unwrap();
-                    let after = kept(&rt, name, Some(there));
+                    let after = only_changed_what_was_called(&rt, name, Some(there));
                     assert_eq!(after.get(there), Some(&then[name]), "seed {seed}, step {step}: {name} isn't back: {done}");
                     assert!(there == name || at <= update, "seed {seed}, step {step}: {name} had a name that was free: {done}");
                     clashes += (there != name && *there != format!("{name} 2")) as u32;
@@ -1286,19 +1235,17 @@ fn going_back_mixes_up_no_names() {
     assert!(only.is_some() || whole > 100 && one > 100 && later > 100 && clashes > 20 && undone > 20, "{whole} {one} {later} {clashes} {undone}");
 }
 
-/// An app that gets another name still hears the answer that it waits for, and what it said is its own.
 #[test]
 fn a_renamed_app_goes_on_waiting() {
     let code = "let state = {got: 'nothing'}; function event(e) { if (e.type === 'web') state.got = e.body } const actions = {ask: {about: 'asks', run() { os({do: 'notice', text: 'Asking'}); os({do: 'web.request', url: 'https://a.test', tag: 'x'}) }}};";
-    let mut rt = fos_sim::open(Runtime::format(Mem::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
+    let mut rt = fos_sim::open(Runtime::format(DiskThatNeverFails::new(1024), 1).unwrap(), 1000, &[]).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     for command in [Command::ViewSave { name: "Fylez".into(), tree: None, code: Some(code.into()), file: None }, Command::AppRun { name: "Fylez".into(), action: "ask".into(), with: Default::default() }] {
         let done = rt.submit(1000, Actor::User, command).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     }
-    // As if it had been called like that all along.
-    let old = String::from_utf8(fos_json::to_vec(rt.state())).unwrap().replace("Fylez", "Files");
-    let disk = Log::format(Mem::new(1024), 1, old.as_bytes()).map(Log::into_device).ok().unwrap();
+    let called_like_that_all_along = String::from_utf8(fos_json::to_vec(rt.state())).unwrap().replace("Fylez", "Files");
+    let disk = Log::format(DiskThatNeverFails::new(1024), 1, called_like_that_all_along.as_bytes()).map(Log::into_device).ok().unwrap();
     let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     assert!(rt.state().chat.iter().any(|c| c.app.as_deref() == Some("Files 2")), "{:?}", rt.state().chat);
@@ -1307,8 +1254,7 @@ fn a_renamed_app_goes_on_waiting() {
     assert_eq!(rt.state().views["Files 2"].vars["state"]["got"], "hello");
 }
 
-/// The agent deleted someone's own "Files" before the system had an app of that name. Undoing
-/// that leaves the name alone, takes back the rest, and goes on to the request before it.
+// WHY: the agent could delete someone's own "Files" before the system had an app of that name.
 #[test]
 fn undo_leaves_the_names_of_the_system_alone() {
     let file = |turn: u32, path: &str| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "file_written", "path": "{path}", "content": "x"}}"#);
@@ -1317,11 +1263,11 @@ fn undo_leaves_the_names_of_the_system_alone() {
     let deletes = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_deleted", "name": "Files"}}"#);
     let saves = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_saved", "name": "Files", "tree": {{"type": "divider"}}}}"#);
     let events = [starts(1), saves(1), file(1, "a"), ends(1), starts(2), deletes(2), file(2, "b"), ends(2), starts(3), saves(3), ends(3), starts(4), deletes(4), ends(4)];
-    let disk = Log::format(Mem::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
+    let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
     let mut log = Log::open(disk).ok().unwrap().log;
     log.append(&events).unwrap();
     let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
-    let undo = |rt: &mut Runtime<Mem>| rt.submit(2000, Actor::User, Command::Undo { turn: None }).unwrap();
+    let undo = |rt: &mut Runtime<DiskThatNeverFails>| rt.submit(2000, Actor::User, Command::Undo { turn: None }).unwrap();
     for (says, left) in [("Undid request 2. As before: b. Left alone, because it changed since: Files.", 1), ("Undid request 1. As before: a. Left alone", 0)] {
         let done = undo(&mut rt);
         assert!(matches!(&done, Outcome::Done(s) if s.starts_with(says)), "{done:?}");

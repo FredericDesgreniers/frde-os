@@ -1,5 +1,3 @@
-//! Builds the machine for a web page, into a checkout of the website that shows it,
-//! and puts what is on main on that website.
 use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root, web};
 use fos_ui::Theme;
 use sha1::{Digest, Sha1};
@@ -13,8 +11,7 @@ use std::{
     time::Duration,
 };
 
-/// A push to its main puts it online.
-const WEBSITE: &str = "https://github.com/FredericDesgreniers/frde-me.git";
+const WEBSITE_THAT_A_PUSH_PUTS_ONLINE: &str = "https://github.com/FredericDesgreniers/frde-me.git";
 const PAGE: &str = "https://frde.me/os";
 
 fn run(dir: &Path, c: &mut Command) -> Res<()> {
@@ -22,7 +19,6 @@ fn run(dir: &Path, c: &mut Command) -> Res<()> {
     if ok { Ok(()) } else { Err(format!("{c:?} failed")) }
 }
 
-/// What a browser gets to show a machine on this computer.
 #[derive(Clone, Default)]
 pub struct Page {
     pub html: Packed,
@@ -67,16 +63,15 @@ fn piped_through(c: &mut Command, from: &[u8]) -> Res<Vec<u8>> {
     done.ok().filter(|o| o.status.success()).map(|o| o.stdout).ok_or(format!("{c:?} failed"))
 }
 
-/// The line in the page that says where it comes from, and what it is here.
-const HOME: [&str; 2] = ["const HOME = \"/os/\", LINKED = false;", "const HOME = \"./\", LINKED = true;"];
+const SAYS_IT_IS_ONLINE: &str = "const HOME = \"/os/\", LINKED = false;";
+const SAYS_IT_IS_ON_THIS_COMPUTER: &str = "const HOME = \"./\", LINKED = true;";
 
 fn page(name: &str) -> String {
     let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
-    text.replace("/* COLOURS */", &colours()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
+    text.replace("/* COLOURS */", &colours_of_the_machine()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
 }
 
-/// What the page shows until the machine is there looks like the machine.
-fn colours() -> String {
+fn colours_of_the_machine() -> String {
     let one = |name: &str| {
         let t = Theme::named(name);
         format!(":root[data-theme={name}] {{ color-scheme: {name}; --text: #{:06x}; --behind: #{:06x}; }}\n  #sky .{name} {{ display: none; }} [data-theme={name}] #sky .{name} {{ display: inline; }}", t.text, t.sky_from_the_top_down[1])
@@ -84,17 +79,15 @@ fn colours() -> String {
     Theme::NAMES.map(one).join("\n  ")
 }
 
-/// The same machine as this one has to be behind it, or they don't understand each other.
-pub fn linked() -> Res<Page> {
+pub fn page_for_this_same_machine() -> Res<Page> {
     let program = fs::read(lang::page()?).map_err(|e| e.to_string())?;
-    let (html, worker) = (with_sheets(&page("index.html").replace(HOME[0], HOME[1]).replace("GOOGLE_CLIENT", "")), page("worker.js"));
-    let version = version(&[&program, html.as_bytes(), worker.as_bytes()]);
+    let (html, worker) = (with_sheets(&page("index.html").replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER).replace("GOOGLE_CLIENT", "")), page("worker.js"));
+    let version = version_of_exactly_these(&[&program, html.as_bytes(), worker.as_bytes()]);
     let text = |t: String| Packed::new(t.replace("VERSION", &version).into_bytes());
     Ok(Page { html: text(html)?, worker: text(worker)?, program: Packed::new(program)?, version })
 }
 
-/// Browsers keep files for good, so every change needs new addresses.
-fn version(files: &[&[u8]]) -> String {
+fn version_of_exactly_these(files: &[&[u8]]) -> String {
     let mut hash = Sha1::new();
     files.iter().for_each(|f| hash.update(f));
     hash.finalize().iter().take(6).map(|b| format!("{b:02x}")).collect()
@@ -103,54 +96,50 @@ fn version(files: &[&[u8]]) -> String {
 pub fn build(site: &Path) -> Res<()> {
     let site = site.canonicalize().map_err(|e| format!("{}: {e}", site.display()))?;
     let (public, server) = (site.join("public/os"), site.join("src/os"));
-    // The machine tells people which model gets their words, so that has to be true.
-    let model: fos_json::Value = fos_json::from_str(&page("model.json")).unwrap();
+    let model_that_people_are_told: fos_json::Value = fos_json::from_str(&page("model.json")).unwrap();
     let asked = fs::read_to_string(server.join("model.ts")).unwrap_or_default();
-    if !asked.contains(&format!("const MODEL = {};", model["id"])) {
-        return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
+    if !asked.contains(&format!("const MODEL = {};", model_that_people_are_told["id"])) {
+        return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model_that_people_are_told["id"]));
     }
-    let program = lang::tried_page()?;
+    let program = lang::page_in_which_the_whole_system_ran()?;
     fs::create_dir_all(&server).unwrap();
 
-    // The public name of the website at Google. Without it, nobody can sign in there.
-    let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
-    let version = files(&public, &program, &google)?;
-    // The server puts these in front of every question, where nobody can change them.
-    fs::write(server.join("instructions.md"), [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat()).unwrap();
+    // WHY: without this, nobody can sign in there with Google.
+    let public_name_at_google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
+    let version = write_all_that_browsers_get(&public, &program, &public_name_at_google)?;
+    let put_before_every_question_by_the_server = [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat();
+    fs::write(server.join("instructions.md"), put_before_every_question_by_the_server).unwrap();
     println!("built version {version} into {}", public.display());
     Ok(())
 }
 
-/// Everything that a browser gets, with this machine, into this folder. Returns its version.
-pub fn files(public: &Path, program: &Path, google: &str) -> Res<String> {
+pub fn write_all_that_browsers_get(public: &Path, program: &Path, public_name_at_google: &str) -> Res<String> {
     fs::create_dir_all(public).unwrap();
-    // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
-    let programs = [("os.bin", program.to_path_buf()), ("vault.bin", lang::vault()?)];
-    let mut all = vec![google.as_bytes().to_vec()];
+    // WHY: what Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
+    let programs = [("os.bin", program.to_path_buf()), ("vault.bin", lang::vault_that_locks_the_disk_of_the_page()?)];
+    let mut all = vec![public_name_at_google.as_bytes().to_vec()];
     for (name, from) in &programs {
         fs::copy(from, public.join(name)).map_err(|e| e.to_string())?;
         all.push(fs::read(from).unwrap());
     }
     let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
     all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
-    let version = version(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let version = version_of_exactly_these(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
     for (name, text) in &files {
-        fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", google.trim())).unwrap();
+        fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", public_name_at_google.trim())).unwrap();
     }
     Ok(version)
 }
 
-/// Put main on the website, and wait until it's there.
 pub fn publish() -> Res<()> {
-    // One after another, or the page never shows what the first one waits for.
-    let _turn = turn("publishing", false);
+    let _nobody_else_replaces_what_we_wait_to_see = turn("publishing", false);
     let copy = root().join("run/site");
-    push(&root(), WEBSITE, &copy, &|site| {
-        // Everything in it is built here, so what we no longer build has to go.
-        fs::remove_dir_all(site.join("public/os")).map_err(|e| e.to_string())?;
+    push(&root(), WEBSITE_THAT_A_PUSH_PUTS_ONLINE, &copy, &|site| {
+        let remove_what_we_no_longer_build = || fs::remove_dir_all(site.join("public/os"));
+        remove_what_we_no_longer_build().map_err(|e| e.to_string())?;
         build(site)?;
-        // The website has its own half, which may not fit this version yet.
-        for args in [&["install", "--frozen-lockfile"][..], &["test"], &["run", "build"]] {
+        let whether_its_own_half_fits_this_version = [&["install", "--frozen-lockfile"][..], &["test"], &["run", "build"]];
+        for args in whether_its_own_half_fits_this_version {
             run(site, Command::new("bun").args(args))?;
         }
         Ok(())
@@ -168,36 +157,33 @@ pub fn publish() -> Res<()> {
     Err(format!("{PAGE} doesn't show it after 5 minutes. Look at the deployment."))
 }
 
-/// Push what `make` builds to the website. That happens in a new copy of it, so
-/// that nobody's unfinished work goes along.
-fn push(dir: &Path, website: &str, copy: &Path, make: &dyn Fn(&Path) -> Res<()>) -> Res<()> {
+fn push(dir: &Path, website: &str, new_copy: &Path, make: &dyn Fn(&Path) -> Res<()>) -> Res<()> {
     let commit = git(dir, &["rev-parse", "HEAD"])?;
     let is_main = || Ok::<_, String>(git(dir, &["rev-parse", "main"])? == commit);
     if !is_main()? || !git(dir, &["status", "--porcelain"])?.is_empty() {
         return Err("Only what is on main goes online, and this is something else.".into());
     }
-    if copy.exists() {
-        fs::remove_dir_all(copy).map_err(|e| e.to_string())?;
+    if new_copy.exists() {
+        fs::remove_dir_all(new_copy).map_err(|e| e.to_string())?;
     }
-    git(dir, &["clone", "--quiet", "--depth=1", "--branch=main", website, &copy.to_string_lossy()])?;
-    // A new copy doesn't know who we are, if only this folder says so.
-    for key in ["user.name", "user.email"] {
+    git(dir, &["clone", "--quiet", "--depth=1", "--branch=main", website, &new_copy.to_string_lossy()])?;
+    let who_we_are_may_only_be_known_here = ["user.name", "user.email"];
+    for key in who_we_are_may_only_be_known_here {
         if let Ok(who) = git(dir, &["config", key]) {
-            git(copy, &["config", key, &who])?;
+            git(new_copy, &["config", key, &who])?;
         }
     }
-    make(copy)?;
-    git(copy, &["add", "--all", "public/os", "src/os"])?;
-    if git(copy, &["diff", "--cached", "--name-only"])?.is_empty() {
+    make(new_copy)?;
+    git(new_copy, &["add", "--all", "public/os", "src/os"])?;
+    if git(new_copy, &["diff", "--cached", "--name-only"])?.is_empty() {
         return Ok(());
     }
     if !is_main()? {
         return Err("Main moved in the meantime. Landing that puts it online too.".into());
     }
     let what = git(dir, &["log", "-1", "--format=%h: %s"])?;
-    git(copy, &["commit", "--quiet", "-m", &format!("Update frde_os to {what}")])?;
-    // Refused if the website changed meanwhile, because then this wasn't tested with it.
-    git(copy, &["push", "--quiet", "origin", "main"]).map(drop)
+    git(new_copy, &["commit", "--quiet", "-m", &format!("Update frde_os to {what}")])?;
+    git(new_copy, &["push", "--quiet", "origin", "main"]).map(drop)
 }
 
 #[cfg(test)]
@@ -223,14 +209,20 @@ fn a_browser_gets_the_smallest_that_it_takes() {
     assert_eq!((packed.0.as_deref(), piped_through(Command::new("zstd").arg("-dqc"), &packed.1).unwrap()), (Some("zstd"), plain));
 }
 
-/// The version can start with a digit, so it only fits at the end of a text, and never in the name of something.
+#[cfg(test)]
+#[test]
+fn every_change_gets_new_addresses_as_browsers_keep_files_for_good() {
+    let all = [&["a", "b"][..], &["a", "c"], &["c", "b"]].map(|files| version_of_exactly_these(&files.iter().map(|f| f.as_bytes()).collect::<Vec<_>>()));
+    assert!(all[0] != all[1] && all[0] != all[2] && all[1] != all[2]);
+}
+
 #[cfg(test)]
 #[test]
 fn any_version_fits_the_page() {
     for name in ["index.html", "worker.js"] {
         let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
         let after: Vec<&str> = text.split("VERSION").skip(1).collect();
-        assert!(!after.is_empty() && after.iter().all(|t| t.starts_with('"')), "{name}");
+        assert!(!after.is_empty() && after.iter().all(|t| t.starts_with('"')), "{name}: a version can start with a digit, so it only fits at the end of a text");
     }
 }
 
@@ -238,25 +230,24 @@ fn any_version_fits_the_page() {
 #[test]
 fn the_page_starts_with_the_sky_of_the_machine() {
     let page = page("index.html");
-    for part in [colours(), fos_ui::wallpaper_svg(), fos_ui::mark_svg()] {
+    for part in [colours_of_the_machine(), fos_ui::wallpaper_svg(), fos_ui::mark_svg()] {
         assert_eq!(page.matches(&part).count(), 1);
     }
 }
 
 #[cfg(test)]
 #[test]
-fn the_page_knows_where_it_comes_from() {
-    assert_eq!(page("index.html").matches(HOME[0]).count(), 1);
+fn the_page_can_be_told_where_it_comes_from() {
+    assert_eq!(page("index.html").matches(SAYS_IT_IS_ONLINE).count(), 1);
 }
 
-/// Everyone can download the machine, so only extensions from this repo are in it.
 #[cfg(test)]
 #[test]
-fn nothing_private_goes_online() {
+fn only_extensions_from_this_repo_go_online() {
     let web = fs::read_to_string(root().join("extensions/web.frde")).unwrap();
     for file in web.split("include").skip(1) {
         let name = file.strip_prefix("_str!(\"").and_then(|f| f.split_once('"')).expect("only `include_str!(\"name.js\")`").0;
-        assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo");
+        assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo, and everyone can download the machine");
         assert!(!name.contains('/'), "{name} isn't in `extensions`");
     }
 }
@@ -293,30 +284,27 @@ fn only_main_goes_online() {
     };
     let refused = |r: Res<()>, why: &str| assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
 
-    // What fails the website's tests stays off it, and so does what isn't on main.
     refused(push(&os, url, &copy, &|_| Err("tests failed".into())), "tests failed");
     fs::write(os.join("a"), "2").unwrap();
     refused(push(&os, url, &copy, &make), "Only what is on main");
     git(&os, &["checkout", "-q", "a"]).unwrap();
-    // Main moves while it's built, or someone changes the website.
-    let moves = |site: &Path| {
+    let main_moves_while_it_is_built = |site: &Path| {
         make(site)?;
         git(&os, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "Next"]).map(drop)
     };
-    refused(push(&os, url, &copy, &moves), "Main moved");
+    refused(push(&os, url, &copy, &main_moves_while_it_is_built), "Main moved");
     assert_eq!(shown(), "public/os/old.js");
-    let races = |copy: &Path| {
+    let someone_changes_the_website_meanwhile = |copy: &Path| {
         make(copy)?;
         git(&site, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "Theirs"])?;
         git(&site, &["push", "-q", url, "main"]).map(drop)
     };
-    refused(push(&os, url, &copy, &races), "push");
+    refused(push(&os, url, &copy, &someone_changes_the_website_meanwhile), "push");
     assert_eq!(shown(), "public/os/old.js");
 
     push(&os, url, &copy, &make).unwrap();
     assert_eq!((shown(), count()), ("public/os/new\nsrc/os/new".into(), "3".into()));
-    // The same again changes nothing.
     push(&os, url, &copy, &make).unwrap();
-    assert_eq!(count(), "3");
+    assert_eq!(count(), "3", "the same again changed something");
     fs::remove_dir_all(&dir).unwrap();
 }

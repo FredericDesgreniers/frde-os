@@ -15,8 +15,6 @@ use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CL
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
-// ---- Names ----
-
 const ODD: [u64; 2] = [0x9e3779b97f4a7c15, 0xe7037ed1a0b428db];
 fn mul(a: u64, b: u64) -> u64 {
     let n = a as u128 * b as u128;
@@ -86,7 +84,7 @@ impl Names {
         let mut consts = all(konsts(), |c| item(5, owner(konst(c).owner), konst(c).name));
         // Which number something in a body got is luck. Whose it is isn't, and that is there already, as it was declared before.
         let [early_fns, early_consts, early_adts, early_traits] = early().map(|n| n as usize);
-        for l in noted::lates() {
+        for l in noted::declared_in_bodies() {
             let Some((by, nth)) = l.by else { continue };
             let by = match by { Whole::Fn(f) => fns[f as usize], Whole::ConstOrStatic(c) => consts[c as usize] };
             for (k, all) in [&mut fns, &mut consts, &mut n.adts, &mut n.traits].into_iter().enumerate() {
@@ -199,13 +197,13 @@ impl Names {
         match i {
             Inst::Fn(f, l) => name_of(&[50, self.fns[f as usize], self.tys(l)]),
             Inst::Closure(c, l) => name_of(&[51, self.closures[c as usize], self.tys(l)]),
-            Inst::Drop(t) => name_of(&[52, self.ty(t)]),
-            Inst::Call(k, t, u) => name_of(&[53, k as u64, self.ty(t), self.ty(u)]),
-            Inst::Plain(c, l) => name_of(&[54, self.closures[c as usize], self.tys(l)]),
-            Inst::Make(a, v, l) => name_of(&[55, self.adts[a as usize], v as u64, self.tys(l)]),
-            Inst::Clone(t) => name_of(&[56, self.ty(t)]),
+            Inst::DropInPlace(t) => name_of(&[52, self.ty(t)]),
+            Inst::CallBehindPointer(k, t, u) => name_of(&[53, k as u64, self.ty(t), self.ty(u)]),
+            Inst::ClosureAsFn(c, l) => name_of(&[54, self.closures[c as usize], self.tys(l)]),
+            Inst::Ctor(a, v, l) => name_of(&[55, self.adts[a as usize], v as u64, self.tys(l)]),
+            Inst::CloneOfParts(t) => name_of(&[56, self.ty(t)]),
             Inst::Const(c, l) => name_of(&[57, self.consts[c as usize], self.tys(l)]),
-            Inst::Kept(b, l) => name_of(&[58, self.at(b.0.span), self.tys(l)]),
+            Inst::ConstWithoutAName(b, l) => name_of(&[58, self.at(b.0.span), self.tys(l)]),
         }
     }
 }
@@ -232,8 +230,6 @@ impl ir::NumbersOfNow for Names {
         self.place.get(&n).map(|n| Span(*n))
     }
 }
-
-// ---- What is kept ----
 
 /// The file starts with who wrote it, a sum of all of its list, how long that is, and how often it was written. Then
 /// comes the list, in the order of the keys, and then what is in it.
@@ -559,23 +555,23 @@ impl Keeper {
         from.0.is_empty().then(|| Code { bytes, needs, sites, stack })
     }
     /// For a function as it was written, with what it hears of others.
-    pub fn first(&self, f: &Func, near: &Map<Gid, Near>) -> Option<u128> {
+    pub fn first(&self, f: &Func, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
         let mut out = Out(ir::write(f, &self.names)?);
         // Whoever makes it asks by the name, so the order doesn't matter.
         let mut all = near.iter().map(|(g, n)| Some((ir::LastingNames::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
         all.sort_unstable_by_key(|x| x.0);
         for (name, g, n) in all {
-            let Near { once, means, does, done } = n;
+            let HeardOfAnother { called_only_once, means, effect_if_made, code_if_it_matters } = n;
             out.whole(name);
             let (kind, door) = match means {
                 Meaning::Other => (0, None),
                 Meaning::Assume => (1, None),
                 Meaning::Old => (2, None),
-                Meaning::Door(f) => (3, Some(f)),
+                Meaning::OutsideOfContract(f) => (3, Some(f)),
             };
-            out.byte(kind | (*once as u8) << 2 | (does.is_some() as u8) << 3 | (done.is_some() as u8) << 4);
-            does.iter().for_each(|d| out.does(d));
-            if done.is_some() {
+            out.byte(kind | (*called_only_once as u8) << 2 | (effect_if_made.is_some() as u8) << 3 | (code_if_it_matters.is_some() as u8) << 4);
+            effect_if_made.iter().for_each(|d| out.does(d));
+            if code_if_it_matters.is_some() {
                 out.0.extend(self.sums[g as usize].get()?.to_le_bytes());
             }
             if let Some(f) = door {

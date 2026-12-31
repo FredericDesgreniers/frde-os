@@ -112,7 +112,7 @@ pub fn gather<C: Send + Sync + 'static>(roots: &[Gid], emit: impl std::ops::Fn(&
             next.extend(leads(&c));
             codes.lock().unwrap().insert(g, c);
         } else {
-            whole::leads(g, &mut |h| next.push(h));
+            whole::each_that_it_leads_to(g, &mut |h| next.push(h));
         }
         let mut seen = seen.lock().unwrap();
         more.extend(next.iter().copied().filter(|h| seen.insert(*h)));
@@ -165,7 +165,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
                 let l = layout(t);
                 let b = whole::static_value(s).unwrap();
                 let empty = b.links.is_empty() && b.bytes.iter().all(|b| *b == 0);
-                let fixed = !konst(s).ast.mutable && crate::run::frozen(t);
+                let fixed = !konst(s).ast.mutable && crate::run::never_changes_even_behind_a_ref(t);
                 parts[if fixed && !empty { 1 } else { 2 }].push(Part { g: *g, size: l.size, align: l.align.max(b.align as u64), empty });
             }
             Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {

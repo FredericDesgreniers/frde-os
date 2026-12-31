@@ -1,18 +1,16 @@
-//! How the system holds up over years of use, in a few minutes:
-//!   cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde [million events] [GB of disk]
 use fos_harness::*;
 use fos_log::{BlockDevice, IoError, BLOCK};
 use fos_sim::Rng;
 use std::{fs::File, os::unix::fs::{FileExt, MetadataExt}, time::{Duration, Instant}};
 
-/// A sparse file. It's not flushed, since this measures our own work.
-struct Sparse {
+// WHY: it isn't flushed, since this measures our own work.
+struct SparseFile {
     file: File,
     blocks: u64,
     written: u64,
     reads: u64,
 }
-impl BlockDevice for Sparse {
+impl BlockDevice for SparseFile {
     fn blocks(&self) -> u64 {
         self.blocks
     }
@@ -36,8 +34,7 @@ fn timed<T>(f: impl FnOnce() -> T) -> (T, Duration) {
     (f(), t.elapsed())
 }
 
-/// How long this thread has really run, since other programs may take the processor.
-fn on_cpu() -> Option<Duration> {
+fn this_thread_ran_for() -> Option<Duration> {
     let stat = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
     stat.split(' ').next()?.parse().ok().map(Duration::from_nanos)
 }
@@ -61,17 +58,18 @@ fn main() {
     let gb = args.next().unwrap_or(4.0);
     let path = std::path::PathBuf::from(std::env::var("HOME").unwrap()).join(".cache/fos-scale.img");
     let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
-    std::fs::remove_file(&path).unwrap(); // It goes when we end.
+    let goes_when_we_end = std::fs::remove_file(&path);
+    goes_when_we_end.unwrap();
     let blocks = (gb * (1u64 << 30) as f64) as u64 / BLOCK as u64;
     file.set_len(blocks * BLOCK as u64).unwrap();
     let size = file.try_clone().unwrap();
-    let disk = Sparse { file, blocks, written: 0, reads: 0 };
+    let disk = SparseFile { file, blocks, written: 0, reads: 0 };
 
     let mut now = 1_800_000_000_000;
     let disk = Runtime::format(disk, 1).ok().unwrap();
     let mut rt = fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap().0;
     let mut rng = Rng::new(1);
-    let user = |c, now, rt: &mut Runtime<Sparse>| match rt.submit(now, Actor::User, c).unwrap() {
+    let user = |c, now, rt: &mut Runtime<SparseFile>| match rt.submit(now, Actor::User, c).unwrap() {
         Outcome::Done(_) => {}
         Outcome::Rejected(why) => panic!("{why}"),
     };
@@ -98,9 +96,9 @@ fn main() {
             let content = if old.len() > 3000 { "Short again".into() } else { old + "\nAnd one more line." };
             user(Command::FileWrite { path, content }, now, &mut rt);
         }
-        let cpu = on_cpu();
+        let cpu = this_thread_ran_for();
         let (_, d) = timed(|| rt.pump(now).unwrap());
-        idle.add(on_cpu().map(|c| c - cpu.unwrap()).map_or(d, |c| d.min(c)));
+        idle.add(this_thread_ran_for().map(|c| c - cpu.unwrap()).map_or(d, |c| d.min(c)));
         let m = rt.state().events / 1_000_000;
         if m > said {
             said = m;

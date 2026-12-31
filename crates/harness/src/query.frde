@@ -48,7 +48,7 @@ impl<'a, D: BlockDevice> Asking<'a, D> {
 
     fn count(&self, rt: &Runtime<D>, steps: u64) {
         self.steps_left.set(self.steps_left.get().saturating_sub(steps));
-        rt.host().spent(steps);
+        rt.host().spent_even_if_it_failed(steps);
     }
 
     fn answer(&self, question: Question) -> Result<Value, String> {
@@ -159,8 +159,8 @@ impl<D: BlockDevice> Host for Asking<'_, D> {
     fn files(&self) -> Vec<String> {
         self.rt.borrow().host().files()
     }
-    fn spent(&self, steps: u64) {
-        self.rt.borrow().host().spent(steps);
+    fn spent_even_if_it_failed(&self, steps: u64) {
+        self.rt.borrow().host().spent_even_if_it_failed(steps);
     }
 }
 

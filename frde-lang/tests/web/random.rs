@@ -77,7 +77,7 @@ fn run() {
         }
         all.extend(a.into_iter().chain(b));
     }
-    std::fs::write(format!("{file}.wasm"), frde::wasm::alone(all)).unwrap();
+    std::fs::write(format!("{file}.wasm"), frde::wasm::program_of_only_these(all)).unwrap();
     std::fs::write(format!("{file}.txt"), says).unwrap();
 }
 fn main() {

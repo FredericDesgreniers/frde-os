@@ -1,6 +1,4 @@
-//! Finding devices on the PCI bus and talking to virtio ones through queues of
-//! buffers in shared memory. Everything is polled, so there are no interrupts.
-use crate::cpu::{inl, map_device, outl, uptime};
+use crate::cpu::{inl, make_registers_of_a_device_reachable, ms_since_the_start, outl};
 use alloc::boxed::Box;
 use core::{
     hint::spin_loop,
@@ -9,23 +7,26 @@ use core::{
 };
 
 const VERSION_1: u64 = 1 << 32;
-pub const NEXT: u16 = 1;
-/// The device writes to this buffer.
-pub const WRITE: u16 = 2;
+pub const HAS_A_NEXT: u16 = 1;
+pub const THE_DEVICE_WRITES_THERE: u16 = 2;
+const NO_INTERRUPTS_AS_WE_LOOK_BY_OURSELVES: u16 = 1;
 
 fn pci_read(dev: u32, reg: u32) -> u32 {
+    // SAFETY: reading a setting of a device changes nothing.
     unsafe {
         outl(0xcf8, 0x8000_0000 | dev << 8 | (reg & 0xfc));
         inl(0xcfc)
     }
 }
 fn pci_write(dev: u32, reg: u32, v: u32) {
+    // SAFETY: only `Device::start` does this, to let a device answer and use the memory that it's given.
     unsafe {
         outl(0xcf8, 0x8000_0000 | dev << 8 | (reg & 0xfc));
         outl(0xcfc, v);
     }
 }
 
+// SAFETY: whoever calls these has made sure that a register of this size is there.
 pub unsafe fn get<T>(a: u64) -> T {
     (a as *const T).read_volatile()
 }
@@ -37,27 +38,36 @@ pub struct Device {
     common: u64,
     notify: u64,
     multiplier: u64,
-    /// The device's own registers.
-    pub config: u64,
+    pub its_own_registers: u64,
     pub features: u64,
 }
 
-/// Start the first virtio device of a kind (1 is network, 2 is disk, 3 is a console), using
-/// those of `wanted` features that it has.
-pub fn find(kind: u32, wanted: u64) -> Option<Device> {
+pub enum Kind {
+    Network = 1,
+    Disk = 2,
+    Console = 3,
+}
+
+pub fn find(kind: Kind, features_if_it_has_them: u64) -> Option<Device> {
+    let kind = kind as u32;
     for dev in 0..0x10000u32 {
-        // Skip functions 1-7 of devices that only have one.
-        if dev & 7 != 0 && pci_read(dev & !7, 0x0c) >> 16 & 0x80 == 0 {
+        let its_first_function_says_that_there_are_more = || pci_read(dev & !7, 0x0c) >> 16 & 0x80 != 0;
+        if dev & 7 != 0 && !its_first_function_says_that_there_are_more() {
             continue;
         }
         let id = pci_read(dev, 0);
         if id == (0x1040 + kind) << 16 | 0x1af4 || id == (0x0fff + kind) << 16 | 0x1af4 {
-            if let Some(d) = unsafe { Device::start(dev, wanted | VERSION_1) } {
+            // SAFETY: it is one, by its maker and its kind.
+            if let Some(d) = unsafe { Device::start(dev, features_if_it_has_them | VERSION_1) } {
                 return Some(d);
             }
         }
     }
     None
+}
+
+fn address_for_a_device<T>(ours_which_is_where_it_is_in_the_machine: *const T) -> u64 {
+    ours_which_is_where_it_is_in_the_machine as u64
 }
 
 impl Device {
@@ -68,7 +78,7 @@ impl Device {
             (lo & 1 == 0).then_some((hi as u64) << 32 | (lo & !15) as u64)
         };
         pci_write(dev, 4, pci_read(dev, 4) | 6);
-        let mut d = Device { common: 0, notify: 0, multiplier: 0, config: 0, features: 0 };
+        let mut d = Device { common: 0, notify: 0, multiplier: 0, its_own_registers: 0, features: 0 };
         let mut cap = pci_read(dev, 0x34) & 0xfc;
         for _ in 0..48 {
             if cap == 0 {
@@ -80,28 +90,28 @@ impl Device {
                 let (offset, len) = (pci_read(dev, cap + 8), pci_read(dev, cap + 12));
                 if let (1..=4, true) = (kind, index < 6) {
                     let base = bar(index)? + offset as u64;
-                    map_device(base, len as u64);
+                    make_registers_of_a_device_reachable(base, len as u64);
                     match kind {
                         1 => d.common = base,
                         2 => {
                             d.notify = base;
                             d.multiplier = pci_read(dev, cap + 16) as u64;
                         }
-                        4 => d.config = base,
+                        4 => d.its_own_registers = base,
                         _ => {}
                     }
                 }
             }
             cap = head >> 8 & 0xfc;
         }
-        if d.common == 0 || d.notify == 0 || d.config == 0 {
+        if d.common == 0 || d.notify == 0 || d.its_own_registers == 0 {
             return None;
         }
 
-        d.reset();
-        let deadline = uptime() + 1000;
+        d.stop_so_that_it_never_writes_to_our_memory();
+        let deadline = ms_since_the_start() + 1000;
         while get::<u8>(d.common + 20) != 0 {
-            if uptime() > deadline {
+            if ms_since_the_start() > deadline {
                 return None;
             }
             spin_loop();
@@ -126,16 +136,17 @@ impl Device {
     unsafe fn status(&self, v: u8) {
         set(self.common + 20, v)
     }
-    /// All queues are set up, so the device may begin.
-    pub fn ready(&self) {
+    pub fn begin_with_these_queues(&self) {
+        // SAFETY: the queues are ours, and stay.
         unsafe { self.status(15) }
     }
-    /// Stop the device, so that it no longer touches our memory.
-    pub fn reset(&self) {
+    pub fn stop_so_that_it_never_writes_to_our_memory(&self) {
+        // SAFETY: a device can be stopped at any time.
         unsafe { self.status(0) }
     }
 
     pub fn queue<const N: usize>(&self, index: u16) -> Option<Queue<N>> {
+        // SAFETY: `start` found the registers, and the ring that it gets is never freed.
         unsafe {
             let c = self.common;
             set(c + 22, index);
@@ -143,13 +154,11 @@ impl Device {
                 return None;
             }
             set(c + 24, N as u16);
-            // Never freed: the device keeps using it. Our addresses are physical
-            // ones, so it can use them as they are.
             let ring = Box::into_raw(Box::new(core::mem::zeroed::<Ring<N>>()));
-            set(c + 32, ptr::addr_of!((*ring).desc) as u64);
-            set(c + 40, ptr::addr_of!((*ring).avail) as u64);
-            set(c + 48, ptr::addr_of!((*ring).used) as u64);
-            (*ring).avail.flags = 1; // No interrupts, please.
+            set(c + 32, address_for_a_device(ptr::addr_of!((*ring).desc)));
+            set(c + 40, address_for_a_device(ptr::addr_of!((*ring).avail)));
+            set(c + 48, address_for_a_device(ptr::addr_of!((*ring).used)));
+            (*ring).avail.flags = NO_INTERRUPTS_AS_WE_LOOK_BY_OURSELVES;
             let bell = self.notify + get::<u16>(c + 30) as u64 * self.multiplier;
             set(c + 28, 1u16);
             Some(Queue { ring, bell, index, sent: 0, seen: 0 })
@@ -184,6 +193,8 @@ struct Ring<const N: usize> {
     used: Used<N>,
 }
 
+type BytesThatItWrote = usize;
+
 pub struct Queue<const N: usize> {
     ring: *mut Ring<N>,
     bell: u64,
@@ -195,25 +206,26 @@ pub struct Queue<const N: usize> {
 impl<const N: usize> Queue<N> {
     pub fn describe(&mut self, i: usize, d: Desc) {
         assert!(i < N);
+        // SAFETY: the ring stays, and has room for `N`.
         unsafe { ptr::addr_of_mut!((*self.ring).desc[i]).write_volatile(d) }
     }
-    /// Hand over the buffers starting at descriptor `head`.
-    pub fn submit(&mut self, head: u16) {
+    pub fn submit(&mut self, first: u16) {
+        // SAFETY: as in `describe`. The device looks at the index first, so that is written last.
         unsafe {
             let a = ptr::addr_of_mut!((*self.ring).avail);
-            ptr::addr_of_mut!((*a).ring[self.sent as usize % N]).write_volatile(head);
+            ptr::addr_of_mut!((*a).ring[self.sent as usize % N]).write_volatile(first);
             fence(SeqCst);
             self.sent = self.sent.wrapping_add(1);
             ptr::addr_of_mut!((*a).index).write_volatile(self.sent);
         }
     }
-    /// Tell the device to look.
     pub fn ring(&self) {
         fence(SeqCst);
+        // SAFETY: `Device::queue` found out where the bell is.
         unsafe { set(self.bell, self.index) }
     }
-    /// The next descriptor the device is done with, and how much it wrote.
-    pub fn done(&mut self) -> Option<(usize, usize)> {
+    pub fn next_that_the_device_is_done_with(&mut self) -> Option<(usize, BytesThatItWrote)> {
+        // SAFETY: as in `describe`. The index is read first, so what it counts is there.
         unsafe {
             let u = ptr::addr_of!((*self.ring).used);
             if ptr::addr_of!((*u).index).read_volatile() == self.seen {

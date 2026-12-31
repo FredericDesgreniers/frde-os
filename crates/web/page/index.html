@@ -467,25 +467,26 @@ function askLock(has) {
   else step("Lock this machine", "After this it only opens with your passkey: Face ID, Touch ID or a security key. Its disk is encrypted already, but until now the key lies beside it. Without the passkey nobody can open it, and we can't either. All you can do then is start over.", "Make a passkey", make);
   if (!lock.open) lock.showModal();
 }
-function newPasskey(salt) {
-  const HERE = location.hostname, name = `frde_os on ${HERE}`;
-  return ask((signal) => navigator.credentials.create({ signal, publicKey: {
+async function newPasskeyForASaltThatNoOtherDiskHas() {
+  const HERE = location.hostname, name = `frde_os on ${HERE}`, salt = some(32);
+  const got = await ask((signal) => navigator.credentials.create({ signal, publicKey: {
     rp: { id: HERE, name: "frde_os" }, user: { id: some(16), name, displayName: name }, challenge: some(32),
     pubKeyCredParams: [{ type: "public-key", alg: -7 }, { type: "public-key", alg: -257 }],
     authenticatorSelection: { residentKey: "preferred", userVerification: "required" }, extensions: { prf: { eval: { first: salt } } },
   } }));
+  return got && { ...got, salt };
 }
-function madeBy(found, salt) {
+function madeBy({ found, salt }) {
   const prf = found.getClientExtensionResults().prf;
   if (prf?.enabled || prf?.results?.first) return { id: new Uint8Array(found.rawId), salt, first: prf.results?.first && new Uint8Array(prf.results.first) };
 }
 async function make() {
   go.disabled = true;
-  const salt = some(32), got = await newPasskey(salt);
+  const got = await newPasskeyForASaltThatNoOtherDiskHas();
   if (!got) return;
   go.disabled = false;
   if (got.failed) return wrong.textContent = "That didn't work. Try again.";
-  const made = madeBy(got.found, salt);
+  const made = madeBy(got);
   if (!made) return wrong.textContent = "This passkey can approve things, but not lock a disk. Nothing was locked, and you can remove it again. Try one from your phone, or a newer browser.";
   step("Now use it once", "Your passkey is made. Before anything is locked, use it to show that it opens the lock.", "Use it and lock", () => use(made));
 }
@@ -514,9 +515,9 @@ async function lockInPlace(has) {
   if (has) return shows("done");
   shows("asks_for_passkey");
   if (!ours) {
-    const salt = some(32), got = await newPasskey(salt);
+    const got = await newPasskeyForASaltThatNoOtherDiskHas();
     if (!got?.found) return shows("failed");
-    ours = madeBy(got.found, salt);
+    ours = madeBy(got);
     if (!ours) return shows("needs_another_passkey");
   }
   if (!ours.first) {

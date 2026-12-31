@@ -24,94 +24,94 @@ use surface::Surface;
 
 pub use sites::SERVICES;
 pub use tabs::Tab;
-/// How long another tab may still come for the screen that this one got.
-const BORROWED_MS: u64 = 10_000;
-/// Always this list: a computer can be built with another one, which may be private.
-const EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.frde");
+const ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS: u64 = 10_000;
+const PUBLIC_EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.frde");
 
-/// Something that happened in the page.
+type X = i32;
+type Y = i32;
+type PixelsToTheRight = i32;
+type PixelsDown = i32;
+type PixelsInASecond = i32;
+type NumberOfWhatIsPressed = usize;
+type ItsKey = String;
+type PercentOfTwiceAsClose = i32;
+type ItWorked = bool;
+
 #[derive(FromJson)]
 #[json(rename_all = "lowercase")]
 pub enum Event {
-    /// As in a browser's `KeyboardEvent.key`, or what to do to the text, such as `EraseWordLeft`.
-    Key(String),
-    Click(i32, i32),
-    /// The mouse's button went down here, and came up again there. A press counts if both are on
-    /// the same thing.
-    Down(i32, i32),
-    Up(i32, i32),
-    /// A finger is on the glass here. Outside the page, it's on nothing anymore.
-    Touch(i32, i32),
-    /// One step back, by the browser's button or a phone's gesture for that.
-    Back,
-    /// Someone who hears the screen presses the one with this number and this `key`.
-    Choose(usize, String),
-    /// They are on it, and what comes next is a key.
-    Stand(usize, String),
-    /// The pointer moved with its button down.
-    Drag(i32, i32),
-    /// A touchpad or a finger here moves things by this many pixels, to the right and downwards.
-    Pan(i32, i32, i32, i32),
-    /// The same for the wheel of a mouse, which turns in steps.
-    Wheel(i32, i32, i32, i32),
-    /// A finger let go here while it moved this fast, in pixels in a second.
-    Fling(i32, i32, i32, i32),
-    /// Two fingers here spread, or a wheel turned with Ctrl held. A hundred is twice as close, and less than 0 is further away.
-    Zoom(i32, i32, i32),
-    /// How large the page is, in its own units.
-    Size(i32, i32),
-    /// How many pixels of the display there are to a unit, across and down.
-    Sharp(i32),
-    /// The page draws with a graphics processor, or lost what that had. It wants lists instead of pixels from now on.
-    Graphics,
-    /// The pointer is here, with no button down. Outside the page, it's nowhere.
-    Hover(i32, i32),
-    /// Whether this person asked for less motion.
-    Calm(bool),
-    /// How many pixels a phone's keyboard covers at the bottom, or is about to.
-    Covered(i32),
+    #[json(rename = "key")]
+    KeyOrEdit(String),
+    Click(X, Y),
+    Down(X, Y),
+    Up(X, Y),
+    #[json(rename = "touch")]
+    FingerOnTheGlassOrOutside(X, Y),
+    #[json(rename = "back")]
+    OneStepBack,
+    #[json(rename = "choose")]
+    PressedByWhoHearsTheScreen(NumberOfWhatIsPressed, ItsKey),
+    #[json(rename = "stand")]
+    WhoHearsTheScreenIsOnIt(NumberOfWhatIsPressed, ItsKey),
+    Drag(X, Y),
+    #[json(rename = "pan")]
+    MovedByTouchpadOrFinger(X, Y, PixelsToTheRight, PixelsDown),
+    #[json(rename = "wheel")]
+    WheelTurned(X, Y, PixelsToTheRight, PixelsDown),
+    #[json(rename = "fling")]
+    LetGoWhileMoving(X, Y, PixelsInASecond, PixelsInASecond),
+    Zoom(X, Y, PercentOfTwiceAsClose),
+    #[json(rename = "size")]
+    PageSize(i32, i32),
+    #[json(rename = "sharp")]
+    PixelsToAUnit(i32),
+    #[json(rename = "graphics")]
+    DrawsByItself,
+    #[json(rename = "hover")]
+    HoverOrOutside(X, Y),
+    #[json(rename = "calm")]
+    WantsLessMotion(bool),
+    #[json(rename = "covered")]
+    PixelsThatAKeyboardCovers(i32),
     Online(bool),
-    /// The answer to a request. Its body comes separately.
+    #[json(rename = "answer")]
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
-    /// More of an answer that is still coming, as the body.
-    Part { id: u64 },
-    /// A request got no answer, so nobody knows whether it arrived.
-    Failed { id: u64, reason: String },
-    /// Whether anyone can see this tab.
+    #[json(rename = "part")]
+    PartOfAnAnswer { id: u64 },
+    #[json(rename = "failed")]
+    NoAnswerSoItMayHaveArrived { id: u64, reason: String },
     Seen(bool),
-    /// Another tab says something. It comes separately, like a body.
-    Note,
-    /// Part of a long note came from another computer.
-    Coming,
-    /// The way to a machine on another computer is new, or broke. Whatever was on it may be lost.
-    Rejoin,
-    /// A tab that had joined was closed.
-    Gone(String),
+    #[json(rename = "note")]
+    NoteOfAnotherTab,
+    #[json(rename = "coming")]
+    PartOfALongNoteCame,
+    #[json(rename = "rejoin")]
+    ConnectionIsNewOrBroke,
+    #[json(rename = "gone")]
+    TabWasClosed(String),
     Locked,
-    /// The visitor signed in to Google, and this proves it for so many seconds.
-    Google { token: String, seconds: u64 },
-    /// The page can connect a Google account.
+    #[json(rename = "google")]
+    SignedInToGoogle { token: String, seconds: u64 },
     #[json(rename = "can_connect")]
-    CanConnect,
+    CanConnectGoogle,
     #[json(rename = "lock_question")]
     LockQuestion { open: bool },
     #[json(rename = "locking")]
     Locking(fos_shell::Locking),
-    /// Whether that worked, for someone who just tried.
-    Connected(bool),
-    /// Whether the page could show the website that a person is here.
-    Proved(bool),
-    /// What the person did on the page's sheet for approvals.
-    Approvals(Command),
+    #[json(rename = "connected")]
+    TriedToConnectGoogle(ItWorked),
+    #[json(rename = "proved")]
+    TriedToShowThatAPersonIsHere(ItWorked),
+    #[json(rename = "approvals")]
+    DoneOnTheSheetForApprovals(Command),
 }
 
-/// The key we know for a browser's name of it.
-fn key(name: &str) -> Option<Key> {
-    let mut chars = name.chars();
+fn key(name_in_a_browser: &str) -> Option<Key> {
+    let mut chars = name_in_a_browser.chars();
     if let (Some(c), None) = (chars.next(), chars.next()) {
         return Some(Key::Char(c));
     }
-    Some(match name {
+    Some(match name_in_a_browser {
         "Enter" => Key::Enter,
         "NewLine" => Key::Edit(Edit::Insert('\n')),
         "Backspace" => Key::Backspace,
@@ -128,7 +128,7 @@ fn key(name: &str) -> Option<Key> {
         "All" => Key::Edit(Edit::All),
         "Copy" => Key::Edit(Edit::Copy),
         "Cut" => Key::Edit(Edit::Cut),
-        _ => return edit(name).or_else(|| Some(Key::F(name.strip_prefix('F')?.parse().ok()?))),
+        _ => return edit(name_in_a_browser).or_else(|| Some(Key::F(name_in_a_browser.strip_prefix('F')?.parse().ok()?))),
     })
 }
 
@@ -151,76 +151,73 @@ fn edit(name: &str) -> Option<Key> {
     }))
 }
 
-/// What the page has to do after a step.
+pub type IfItChanged<T> = Option<T>;
 #[derive(Default)]
 pub struct Step {
     pub requests: Vec<(u64, Request)>,
-    /// The parts of the picture that changed.
-    pub drawn: Vec<Rect>,
-    /// Where the texts are that can be typed in, if that changed.
-    pub texts: Option<Vec<Rect>>,
-    /// Where the maps are, if that changed.
-    pub maps: Option<Vec<Rect>>,
-    /// Where the caret is, with the room after it.
+    pub parts_of_the_picture_that_changed: Vec<Rect>,
+    pub texts_to_type_in: IfItChanged<Vec<Rect>>,
+    pub maps: IfItChanged<Vec<Rect>>,
     pub caret: Rect,
-    /// Whether the page is at its top, and at its end.
-    pub ends: (bool, bool),
-    /// The screen in words, if that changed.
-    pub words: Option<Vec<Read>>,
-    /// How many steps back there are now, if that changed.
-    pub depth: Option<usize>,
-    /// The name of the theme, if that changed.
-    pub theme: Option<String>,
-    /// Text for the browser's clipboard.
+    pub ends: Ends,
+    pub words: IfItChanged<Vec<Read>>,
+    pub steps_back: IfItChanged<usize>,
+    pub theme: IfItChanged<String>,
     pub copied: Option<String>,
-    /// What only the page can do for someone who asks for it.
     pub outside: Option<Outside>,
-    /// Show the website that a person is here, with this key.
-    pub prove: Option<String>,
-    /// Turn off, or on again.
-    pub power: Option<bool>,
-    /// The tab that should have the machine from now on.
-    pub give: Option<String>,
-    /// Why this tab can't be used right now.
-    pub trouble: Option<&'static str>,
-    /// The way to the other computer is dead, so make a new one.
+    pub show_that_a_person_is_here_with: Option<String>,
+    pub power: Option<Power>,
+    pub give_the_machine_to: Option<String>,
+    pub why_this_tab_cannot_be_used: Option<&'static str>,
     pub reconnect: bool,
 }
+#[derive(Clone, Copy, PartialEq)]
+pub struct Ends {
+    pub is_at_its_top: bool,
+    pub is_at_its_end: bool,
+}
+impl Default for Ends {
+    fn default() -> Self {
+        Ends { is_at_its_top: true, is_at_its_end: true }
+    }
+}
+pub struct Power {
+    pub on_again: bool,
+}
+
+type Width = i32;
+type MillisecondsThatNeverJump = u64;
 
 pub struct Machine<D> {
     rt: Runtime<D>,
     surface: Surface,
-    /// Which of the screens this tab is.
     screen: u64,
-    /// Since when we have it without having had it before, so another tab may still come for it.
-    borrowed: Option<u64>,
+    borrowed_since: Option<u64>,
     seen: bool,
     carrier: Carrier,
     fetches: Fetches,
     online: bool,
-    /// The other tabs.
-    host: Host,
+    other_tabs: Host,
 }
 
 impl<D: BlockDevice> Machine<D> {
     pub fn open(mut dev: D, now: u64, salt: u64, disk: Disk, spaces: Spaces) -> Result<Self, Fatal> {
         let mut formatted = false;
         let mut rt = loop {
-            match Runtime::open(dev, now, EXTENSIONS, spaces.clone()) {
+            match Runtime::open(dev, now, PUBLIC_EXTENSIONS, spaces.clone()) {
                 Ok((rt, _)) => break rt,
-                Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
+                Err((Fatal::Open(why), Some(d))) if !formatted && matches!(why, OpenError::Blank) => {
                     dev = Runtime::format(d, salt | 1)?;
                     formatted = true;
                 }
-                // Never write to a disk we don't understand.
-                Err((e, _)) => return Err(e),
+                Err((e, _disk_that_we_do_not_understand_and_never_write_to)) => return Err(e),
             }
         };
         rt.disk(now, disk)?;
         let screen = rt.state().place(0);
         Ok(Machine {
-            surface: Surface::new(screen, rt.state(), true), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
-            online: true, host: Host::default(),
+            surface: Surface::new(screen, rt.state(), true), rt, screen, borrowed_since: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
+            online: true, other_tabs: Host::default(),
         })
     }
 
@@ -230,57 +227,48 @@ impl<D: BlockDevice> Machine<D> {
     pub fn into_device(self) -> D {
         self.rt.into_device()
     }
-    /// Tell the user something, until they press a key.
-    pub fn notify(&mut self, text: String) {
+    pub fn notify_until_a_key_is_pressed(&mut self, text: String) {
         self.surface.notify(text);
     }
-    /// Where the texts are that can be typed in.
-    pub fn texts(&self) -> &[Rect] {
-        &self.surface.texts
+    pub fn texts_to_type_in(&self) -> &[Rect] {
+        &self.surface.texts_that_the_page_knows
     }
-    /// The screen in words, as the page last heard it.
-    pub fn words(&self) -> &[Read] {
-        &self.surface.words
+    pub fn words_as_last_heard(&self) -> &[Read] {
+        &self.surface.words_that_the_page_heard
     }
-    /// The picture, and its width.
-    pub fn frame(&self) -> (&[u32], i32) {
+    pub fn frame(&self) -> (&[u32], Width) {
         self.surface.frame()
     }
 
-    /// What a graphics processor has to do for it, if the page has one.
     pub fn gpu(&self) -> Option<&Gpu> {
         self.surface.gpu()
     }
-    /// How many pixels the picture has, across and down.
-    pub fn pixels(&self) -> (i32, i32) {
-        self.surface.pixels()
+    pub fn pixels_across_and_down(&self) -> (i32, i32) {
+        self.surface.pixels_across_and_down()
     }
 
-    /// Go on as the screen that this tab had before, if it's still there.
-    fn sit(&mut self, now: u64, wanted: Option<u64>) -> Result<(), Fatal> {
+    fn go_on_with_its_screen_if_it_is_there(&mut self, now: u64, wanted: Option<u64>) -> Result<(), Fatal> {
         let screen = wanted.filter(|s| self.state().screens.contains_key(s)).unwrap_or(self.screen);
         if screen != self.screen {
             self.screen = screen;
-            self.surface.restart(screen, self.rt.state());
+            self.surface.begin_with_a_screen_that_nobody_saw_here(screen, self.rt.state());
         }
-        self.borrowed = (wanted != Some(screen)).then_some(self.fetches.now);
+        self.borrowed_since = (wanted != Some(screen)).then_some(self.fetches.now);
         self.rt.screen(now, screen, true).map(drop)
     }
 
-    /// This tab is new, and the one whose screen it got is still there. So take another.
-    fn make_room(&mut self, now: u64) -> Result<(), Fatal> {
-        self.borrowed = None;
-        let screen = self.host.seat(self.rt.state(), self.screen, None);
+    fn take_another_screen_as_whose_it_was_is_still_there(&mut self, now: u64) -> Result<(), Fatal> {
+        self.borrowed_since = None;
+        let screen = self.other_tabs.seat(self.rt.state(), self.screen, None);
         if self.rt.screen(now, screen, true)? {
             self.screen = screen;
-            self.surface.restart(screen, self.rt.state());
+            self.surface.begin_with_a_screen_that_nobody_saw_here(screen, self.rt.state());
         }
         Ok(())
     }
 
-    /// Do what the person at this tab wants.
-    fn want(&mut self, now: u64, wanted: Wanted) -> Result<(), Fatal> {
-        self.borrowed = None;
+    fn do_for_the_person_here(&mut self, now: u64, wanted: Wanted) -> Result<(), Fatal> {
+        self.borrowed_since = None;
         if let Some(why) = carry_out(&mut self.rt, self.screen, now, wanted)? {
             self.surface.notify(why);
         }
@@ -288,65 +276,60 @@ impl<D: BlockDevice> Machine<D> {
     }
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
-        let Some(event) = self.surface.streets(event, body) else { return Ok(()) };
+        let Some(event) = self.surface.unless_it_is_for_maps_and_pictures(event, body) else { return Ok(()) };
         match event {
             Event::Online(on) => self.online = on,
             Event::Seen(seen) => self.seen = seen,
             Event::Answer { id, status, headers, truncated } => {
-                self.fetches.answered(id, Response { status, headers, body: body.to_vec(), truncated });
+                self.fetches.answered_if_it_was_asked(id, Response { status, headers, body: body.to_vec(), truncated });
             }
-            Event::Part { id } => self.fetches.grew(id, body),
-            Event::Failed { id, reason } => self.fetches.failed(id, reason),
-            Event::Google { token, seconds } => self.fetches.signed_in(token, seconds),
-            Event::Proved(worked) => self.fetches.proved(worked),
-            Event::Connected(all) => self.surface.connected(all && self.fetches.knows_visitor(self.fetches.now)),
-            Event::Note => {
+            Event::PartOfAnAnswer { id } => self.fetches.grew_before_the_whole_answer_comes(id, body),
+            Event::NoAnswerSoItMayHaveArrived { id, reason } => self.fetches.got_no_answer(id, reason),
+            Event::SignedInToGoogle { token, seconds } => self.fetches.signed_in_to_google(token, seconds),
+            Event::TriedToShowThatAPersonIsHere(worked) => self.fetches.tried_to_show_a_person_so_what_waited_goes_once_more(worked),
+            Event::TriedToConnectGoogle(worked) => self.surface.tried_to_connect_google(worked && self.fetches.has_proof_of_google_that_counts(self.fetches.now)),
+            Event::NoteOfAnotherTab => {
                 if let Ok(note) = fos_json::from_slice(body) {
                     self.hear(now, note)?;
                 }
             }
             Event::LockQuestion { open } => self.rt.lock_question(now, open)?,
-            Event::Gone(tab) => self.host.gone(&tab),
+            Event::TabWasClosed(tab) => self.other_tabs.gone(&tab),
             // WHY: a file that can't be read can be locked too, while the machine runs from memory, and that still won't last.
             Event::Locked => if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? },
             event => {
                 if let Some(intent) = self.surface.input(event, self.rt.state()) {
-                    self.want(now, tabs::wanted(intent))?;
+                    self.do_for_the_person_here(now, tabs::wanted(intent))?;
                 }
             }
         }
-        self.host.tell(&mut self.rt);
+        self.other_tabs.tell(&mut self.rt);
         Ok(())
     }
 
-    /// Another tab says something.
     fn hear(&mut self, now: u64, note: Note) -> Result<(), Fatal> {
         if let Note::Hello { screen, .. } = &note {
-            if self.borrowed.is_some() && *screen == Some(self.screen) {
-                self.make_room(now)?;
+            if self.borrowed_since.is_some() && *screen == Some(self.screen) {
+                self.take_another_screen_as_whose_it_was_is_still_there(now)?;
             }
         }
-        self.host.hear(&mut self.rt, now, self.screen, note)
+        self.other_tabs.hear(&mut self.rt, now, self.screen, note)
     }
 
-    /// While Google isn't connected, what someone wants from there waits.
-    fn look_for_account(&mut self, up: u64) {
-        let ask = self.surface.can_connect && !self.fetches.knows_visitor(up);
+    fn let_what_needs_google_wait_until_it_is_connected(&mut self, up: u64) {
+        let ask = self.surface.can_connect_google && !self.fetches.has_proof_of_google_that_counts(up);
         self.rt.person_can_be_asked_for(ask.then_some(GOOGLE));
     }
 
-    /// Who should have the machine instead. A browser slows down a tab that
-    /// nobody sees, and may put it to sleep. Work in progress would be cut off, so that goes first.
-    fn heir(&self) -> Option<String> {
-        let busy = self.rt.state().effects.values().any(|e| matches!(e.state, EffectState::Running { .. }));
-        if self.seen || busy || !self.rt.state().is_saved() || !self.rt.is_all_durable() {
+    fn tab_that_someone_sees_if_nobody_sees_this_one(&self) -> Option<String> {
+        let would_cut_off_work = self.rt.state().effects.values().any(|e| matches!(e.state, EffectState::Running { .. }));
+        if self.seen || would_cut_off_work || !self.rt.state().is_saved() || !self.rt.is_all_durable() {
             return None;
         }
-        self.host.seen().map(String::from)
+        self.other_tabs.seen().map(String::from)
     }
 
-    /// Go once around the main loop. `up` counts milliseconds and never jumps.
-    pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {
+    pub fn step(&mut self, now: u64, up: MillisecondsThatNeverJump) -> Result<Step, Fatal> {
         let mut out = Step { copied: self.surface.shell.take_copied(), outside: self.surface.shell.take_outside(), ..Step::default() };
         if let Some(i) = self.surface.shell.left(self.rt.state()) {
             if let Some(why) = carry_out(&mut self.rt, self.screen, now, tabs::wanted(i))? {
@@ -362,29 +345,29 @@ impl<D: BlockDevice> Machine<D> {
         }
         let state = self.rt.state();
         self.carrier.keep(&mut self.fetches, up, |id| state.awaited(id));
-        self.look_for_account(up);
+        self.let_what_needs_google_wait_until_it_is_connected(up);
         for start in self.rt.pump(now)? {
             if let EffectKind::Power { reboot } = start.kind {
-                out.power = Some(reboot);
+                out.power = Some(Power { on_again: reboot });
             } else if !self.carrier.start(&mut self.fetches, up, &start) {
                 self.rt.effect_done(now, start.id, EffectResult::Failed("that can't be done".into()))?;
             }
         }
-        out.requests = self.fetches.due(up);
-        out.prove = self.fetches.take_prove();
-        self.borrowed.take_if(|since| up >= *since + BORROWED_MS);
-        self.host.tidy(&mut self.rt, now, up, self.screen)?;
-        self.host.tell(&mut self.rt);
-        out.give = self.heir();
-        out.drawn = {
-            let status = Status { saying: self.rt.saying(), asks: self.surface.asks(self.rt.state(), self.fetches.knows_visitor(up)) };
+        out.requests = self.fetches.whose_turn_it_is(up);
+        out.show_that_a_person_is_here_with = self.fetches.take_what_to_show_a_person_with();
+        self.borrowed_since.take_if(|since| up >= *since + ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS);
+        self.other_tabs.tidy(&mut self.rt, now, up, self.screen)?;
+        self.other_tabs.tell(&mut self.rt);
+        out.give_the_machine_to = self.tab_that_someone_sees_if_nobody_sees_this_one();
+        out.parts_of_the_picture_that_changed = {
+            let status = Status { saying: self.rt.saying(), asks: self.surface.asks_for_google(self.rt.state(), self.fetches.has_proof_of_google_that_counts(up)) };
             self.surface.draw(self.rt.state(), now, up, self.rt.times_only_a_picture_changed(), status)
         };
-        (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
-        (out.words, out.depth) = self.surface.take_words(up);
-        out.maps = self.surface.take_maps();
-        out.theme = self.surface.take_theme(self.rt.state());
-        out.requests.extend(self.surface.requests(up));
+        (out.texts_to_type_in, out.caret, out.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
+        (out.words, out.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
+        out.maps = self.surface.take_maps_if_they_changed();
+        out.theme = self.surface.take_theme_if_it_changed(self.rt.state());
+        out.requests.extend(self.surface.requests_for_maps_and_pictures(up));
         Ok(out)
     }
 }

@@ -1,17 +1,17 @@
-//! PS/2 keyboard and mouse. US layout.
-use crate::cpu::{inb, outb, quiet, Racy};
+use crate::cpu::{inb, outb, with_interrupts_off, Racy};
 use fos_shell::{Edit, Key, To};
 
 const RING: usize = 1024;
-/// Raw bytes from the controller; the flag marks mouse bytes.
+type IsFromTheMouse = bool;
 struct Ring {
-    data: [(u8, bool); RING],
+    data: [(u8, IsFromTheMouse); RING],
     head: usize,
     tail: usize,
 }
 static RX: Racy<Ring> = Racy::new(Ring { data: [(0, false); RING], head: 0, tail: 0 });
 
 pub fn on_interrupt() {
+    // SAFETY: nothing interrupts this, and whoever reads the ring turns interrupts off.
     unsafe {
         let r = &mut *RX.get();
         for _ in 0..32 {
@@ -30,13 +30,10 @@ pub fn on_interrupt() {
 
 pub enum Input {
     Key(Key),
-    /// `held` is whether the button is down.
-    Move { dx: i32, dy: i32, held: bool },
-    /// The button went down, and came up again.
-    Down,
-    Up,
-    /// Notches, downwards.
-    Wheel(i32),
+    Move { dx: i32, dy: i32, with_the_button_down: bool },
+    ButtonDown,
+    ButtonUp,
+    StepsOfTheWheelDownwards(i32),
 }
 
 #[derive(Default)]
@@ -46,14 +43,13 @@ pub struct Decoder {
     caps: bool,
     extended: bool,
     packet: [u8; 4],
-    /// The mouse has a wheel, so its packets have a fourth byte.
-    wheel: bool,
+    has_a_wheel: bool,
     filled: usize,
     pressed: bool,
-    /// The rest of what the last packet said.
-    more: [Option<Input>; 2],
+    rest_of_the_last_packet: [Option<Input>; 2],
 }
 
+// SAFETY: whoever calls one of these has turned interrupts off, because an answer would also come as an interrupt.
 unsafe fn wait(mask: u8, want: u8) -> bool {
     (0..100_000).any(|_| inb(0x64) & mask == want)
 }
@@ -69,11 +65,17 @@ unsafe fn read() -> Option<u8> {
     wait(1, 1).then(|| inb(0x60))
 }
 
+const BOTH_INTERRUPTS_AND_THE_CODES_THAT_WE_KNOW: u8 = 0x43;
+const BOTH_CLOCKS_OFF: u8 = 0x30;
+const RATES_THAT_TURN_THE_WHEEL_ON_THEN_WHAT_ARE_YOU: [u8; 7] = [0xf3, 200, 0xf3, 100, 0xf3, 80, 0xf2];
+const ONE_WITH_A_WHEEL: u8 = 3;
+
 impl Decoder {
-    /// Set the controller up. Harmless if there isn't one.
     pub fn start() -> Self {
-        let wheel = quiet(|| unsafe {
-            if inb(0x64) == 0xff {
+        // SAFETY: interrupts are off.
+        let has_a_wheel = with_interrupts_off(|| unsafe {
+            let there_is_no_controller = inb(0x64) == 0xff;
+            if there_is_no_controller {
                 return false;
             }
             command(0xad);
@@ -87,8 +89,7 @@ impl Decoder {
             command(0x20);
             let config = read().unwrap_or(0x44);
             command(0x60);
-            // Both interrupts on, both clocks on, translate to scan code set 1.
-            write((config | 0x43) & !0x30);
+            write((config | BOTH_INTERRUPTS_AND_THE_CODES_THAT_WE_KNOW) & !BOTH_CLOCKS_OFF);
             command(0xae);
             command(0xa8);
             let mouse = |b: u8| {
@@ -97,25 +98,25 @@ impl Decoder {
                 read()
             };
             mouse(0xf6);
-            // Setting these rates in this order asks for the wheel.
-            for b in [0xf3, 200, 0xf3, 100, 0xf3, 80, 0xf2] {
+            for b in RATES_THAT_TURN_THE_WHEEL_ON_THEN_WHAT_ARE_YOU {
                 mouse(b);
             }
-            let wheel = read() == Some(3);
+            let has_a_wheel = read() == Some(ONE_WITH_A_WHEEL);
             mouse(0xf4);
             write(0xf4);
             read();
-            wheel
+            has_a_wheel
         });
-        Self { wheel, ..Self::default() }
+        Self { has_a_wheel, ..Self::default() }
     }
 
     pub fn next(&mut self) -> Option<Input> {
         loop {
-            if let Some(i) = self.more.iter_mut().find_map(Option::take) {
+            if let Some(i) = self.rest_of_the_last_packet.iter_mut().find_map(Option::take) {
                 return Some(i);
             }
-            let (b, mouse) = quiet(|| unsafe {
+            // SAFETY: interrupts are off, and only they and this write there.
+            let (b, mouse) = with_interrupts_off(|| unsafe {
                 let r = &mut *RX.get();
                 (r.head != r.tail).then(|| {
                     let b = r.data[r.tail % RING];
@@ -131,34 +132,33 @@ impl Decoder {
     }
 
     fn mouse(&mut self, b: u8) -> Option<Input> {
-        // Bit 3 of the first byte is always set, so use it to stay in step.
-        if self.filled == 0 && b & 8 == 0 {
+        const EVERY_FIRST_BYTE_HAS_THIS: u8 = 8;
+        let is_out_of_step = self.filled == 0 && b & EVERY_FIRST_BYTE_HAS_THIS == 0;
+        if is_out_of_step {
             return None;
         }
         self.packet[self.filled] = b;
         self.filled += 1;
-        if self.filled < 3 + self.wheel as usize {
+        if self.filled < 3 + self.has_a_wheel as usize {
             return None;
         }
         self.filled = 0;
         let [flags, x, y, z] = self.packet;
         let down = flags & 1 != 0;
         let held = core::mem::replace(&mut self.pressed, down);
-        // A quick turn takes more than the four bits that a slow one needs, and has its sign in the eighth.
-        let turned = (z as i8) as i32;
-        // One packet can say all of it at once. It moved before it was pressed or let go.
-        self.more = [
-            (held != down).then_some(if down { Input::Down } else { Input::Up }),
-            (self.wheel && turned != 0).then_some(Input::Wheel(turned)),
+        let turned_in_all_eight_bits = z as i8;
+        let turned = turned_in_all_eight_bits as i32;
+        let after_it_moved = [
+            (held != down).then_some(if down { Input::ButtonDown } else { Input::ButtonUp }),
+            (self.has_a_wheel && turned != 0).then_some(Input::StepsOfTheWheelDownwards(turned)),
         ];
+        self.rest_of_the_last_packet = after_it_moved;
         let dx = x as i32 - ((flags as i32) << 4 & 0x100);
         let dy = y as i32 - ((flags as i32) << 3 & 0x100);
-        // Too far to say how far.
-        let known = flags & 0xc0 == 0;
-        (known && (dx, dy) != (0, 0)).then_some(Input::Move { dx, dy: -dy, held })
+        let went_too_far_to_say = flags & 0xc0 != 0;
+        (!went_too_far_to_say && (dx, dy) != (0, 0)).then_some(Input::Move { dx, dy: -dy, with_the_button_down: held })
     }
 
-    /// Left, Right, Home and End, with what is held down beside them.
     fn travel(&self, code: u8) -> Key {
         let to = match (code, self.ctrl) {
             (0x4b, false) => To::Left,

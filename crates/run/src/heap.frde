@@ -1,7 +1,3 @@
-//! What the values of a running app are in memory. The code that `compile` makes reads and writes them too, so nothing
-//! here may be laid out as the compiler likes.
-//!
-//! Nothing ever moves. `Machine::clean` finds what nobody can reach any more and gives it back.
 use core::{cell::RefCell, fmt, ops::Deref};
 use std::alloc::{alloc, dealloc, Layout as Room};
 
@@ -16,24 +12,17 @@ pub enum Value {
     Object(u32),
     Array(u32),
     Function(u32),
-    /// A Set or Map.
     Table(u32),
-    /// Milliseconds since 1970.
     Date(f64),
-    /// A built-in function or group of them, by its full name.
     Native(&'static &'static str),
-    /// What a variable has before the line that makes it. No code ever gets one.
     Unset,
-    /// The variables of a block, where something on the stack has to keep them.
     Scope(u32),
 }
 impl Value {
-    /// The first byte of one in memory.
     pub fn tag(&self) -> u8 {
-        // SAFETY: with this layout, that's what it starts with.
+        // SAFETY: with `repr(C, u8)`, a byte that says which one it is comes first.
         unsafe { *core::ptr::from_ref(self).cast::<u8>() }
     }
-    /// The cell that it's in, if it's one of those that can change.
     pub fn cell(&self) -> Option<u32> {
         match self {
             Value::Object(i) | Value::Array(i) | Value::Function(i) | Value::Table(i) | Value::Scope(i) => Some(*i),
@@ -42,43 +31,36 @@ impl Value {
     }
 }
 
-/// In all of them, the list comes first, at the same place.
 #[repr(C, u8)]
 pub enum Cell {
     Object(Vec<(S, Value)>),
     Array(Vec<Value>),
     Table { entries: Vec<(Value, Value)>, set: bool },
-    /// The variables of a block that functions may use after it's done, and the block around it.
     Scope { vars: Vec<Value>, parent: u32 },
     Function { code: u32, scope: u32, this: Value },
-    /// Nothing is here, and this is the next one like it.
-    Free(u32),
+    Free { next: u32 },
 }
 
-/// Where the code finds things in those.
 #[derive(Clone, Copy, Debug)]
-pub struct Layout {
+pub struct PlacesInAList {
     pub ptr: i32,
     pub len: i32,
     pub key: i32,
     pub value: i32,
 }
-/// A list has three words, and only the compiler that made us knows which is which.
-pub fn layout() -> Layout {
+pub fn places_that_only_our_compiler_knows() -> PlacesInAList {
     let mut v: Vec<usize> = Vec::with_capacity(5);
     v.extend([1, 2, 3]);
     // SAFETY: a list is three words long, which `size_of` says too, and all of them are there.
     let words: [usize; 3] = unsafe { core::ptr::from_ref(&v).cast::<[usize; 3]>().read() };
     let place = |n: usize| 8 + 8 * words.iter().position(|w| *w == n).expect("a list has all of this") as i32;
-    let pair = (S::NONE, Value::Null);
+    let pair = (S::JUST_TO_MEASURE, Value::Null);
     let start = core::ptr::from_ref(&pair) as usize;
     let within = |at: usize| (at - start) as i32;
-    Layout { ptr: place(v.as_ptr() as usize), len: place(3), key: within(core::ptr::from_ref(&pair.0) as usize), value: within(core::ptr::from_ref(&pair.1) as usize) }
+    PlacesInAList { ptr: place(v.as_ptr() as usize), len: place(3), key: within(core::ptr::from_ref(&pair.0) as usize), value: within(core::ptr::from_ref(&pair.1) as usize) }
 }
-// Whoever changes one of these has to look at `compile` too.
-const _: () = assert!(size_of::<Value>() == 16 && size_of::<(S, Value)>() == 24 && size_of::<Vec<Value>>() == 24 && size_of::<Cell>() == 40);
+const _: () = assert!(size_of::<Value>() == 16 && size_of::<(S, Value)>() == 24 && size_of::<Vec<Value>>() == 24 && size_of::<Cell>() == 40, "`compile` counts on this");
 
-/// A text, which never changes. It's as long as one address, and is only gone when `clean` doesn't find it or its machine is.
 #[derive(Clone, Copy)]
 #[repr(transparent)]
 pub struct S(*const Head);
@@ -94,21 +76,17 @@ impl S {
 
 #[derive(Default)]
 struct Texts {
-    /// All that a machine has made, in this order.
-    all: Vec<S>,
-    /// One for each simple letter, which are asked for very often. They stay.
-    letters: Vec<S>,
+    in_the_order_they_were_made: Vec<S>,
+    simple_letters_which_stay: Vec<S>,
 }
 std::thread_local!(static TEXTS: RefCell<Texts> = RefCell::new(Texts::default()));
 
 impl S {
-    /// Only to know what a text looks like. There is nothing behind it.
-    pub const NONE: S = S(core::ptr::null());
+    pub const JUST_TO_MEASURE: S = S(core::ptr::null());
     fn room(len: usize) -> Room {
         Room::from_size_align(HEAD + len, 8).expect("no text is that long")
     }
-    /// One that nobody cleans up, until it's freed by whoever made it.
-    pub fn forever(s: &str) -> S {
+    pub fn for_its_maker_to_free(s: &str) -> S {
         // SAFETY: there is room for both parts, one after the other, and the head is written before anyone sees it.
         unsafe {
             let p = alloc(Self::room(s.len()));
@@ -118,10 +96,9 @@ impl S {
             S(p.cast())
         }
     }
-    /// Nobody may have it any more.
-    pub fn free(self) {
+    pub unsafe fn free_the_last_one(self) {
         let room = Self::room(self.len());
-        // SAFETY: it was made with this room, and whoever calls this says that it's the last one.
+        // SAFETY: it was made with this room, and whoever calls this sees to it that nobody has it any more.
         unsafe { dealloc(self.0.cast_mut().cast(), room) }
     }
     pub fn at(self) -> usize {
@@ -131,7 +108,9 @@ impl S {
         S(at as *const Head)
     }
     fn head(&self) -> &Head {
-        // SAFETY: it's there until it's freed.
+        // SAFETY: one that the machine counts is freed with it, or once `Machine::clean` doesn't find it: that looks at the stack, the globals, what went wrong,
+        // the scope of the next function, the cells from before the input, all cells that these lead to, and `still_needed_by_what_is_built_in`, where
+        // whatever is built in puts what it holds before it calls the app's code. Cleaning needs an `AllInUseIsWhereCleaningLooks`, which only a pause of the app's code has, and it moves nothing. Those of the code are freed with the code, which the machine shares, and simple letters never.
         unsafe { &*self.0 }
     }
     pub fn mark(self) {
@@ -142,39 +121,38 @@ impl S {
             return S::counted_by_the_machine(c.encode_utf8(&mut [0; 4]));
         }
         TEXTS.with_borrow_mut(|t| {
-            if t.letters.is_empty() {
-                t.letters = (0..128u8).map(|b| S::forever((b as char).encode_utf8(&mut [0; 4]))).collect();
+            if t.simple_letters_which_stay.is_empty() {
+                t.simple_letters_which_stay = (0..128u8).map(|b| S::for_its_maker_to_free((b as char).encode_utf8(&mut [0; 4]))).collect();
             }
-            t.letters[c as usize]
+            t.simple_letters_which_stay[c as usize]
         })
     }
-    /// How many there are, for whoever clears away those after it.
-    pub fn made() -> usize {
-        TEXTS.with_borrow(|t| t.all.len())
+    pub fn how_many_were_made() -> usize {
+        TEXTS.with_borrow(|t| t.in_the_order_they_were_made.len())
     }
-    /// Those from here on that aren't marked are gone. Says how much room the others take.
-    pub fn sweep(from: usize) -> usize {
+    pub unsafe fn free_unmarked_and_measure_the_rest(from: usize) -> usize {
         TEXTS.with_borrow_mut(|t| {
             let (mut to, mut room) = (from, 0);
-            for n in from..t.all.len() {
-                let s = t.all[n];
+            for n in from..t.in_the_order_they_were_made.len() {
+                let s = t.in_the_order_they_were_made[n];
                 if s.head().used.replace(false) {
                     room += s.len() + S::AROUND;
-                    t.all[to] = s;
+                    t.in_the_order_they_were_made[to] = s;
                     to += 1;
                 } else {
-                    s.free();
+                    // SAFETY: whoever calls this has marked all that anyone can still reach.
+                    unsafe { s.free_the_last_one() };
                 }
             }
-            t.all.truncate(to);
+            t.in_the_order_they_were_made.truncate(to);
             room
         })
     }
 }
 impl S {
     pub fn counted_by_the_machine(s: &str) -> S {
-        let new = S::forever(s);
-        TEXTS.with_borrow_mut(|t| t.all.push(new));
+        let new = S::for_its_maker_to_free(s);
+        TEXTS.with_borrow_mut(|t| t.in_the_order_they_were_made.push(new));
         new
     }
     pub fn word(s: &'static str) -> S {
@@ -184,7 +162,7 @@ impl S {
 impl Deref for S {
     type Target = str;
     fn deref(&self) -> &str {
-        // SAFETY: `forever` put a text of this length there.
+        // SAFETY: `for_its_maker_to_free` put a text of this length there.
         unsafe { core::str::from_utf8_unchecked(core::slice::from_raw_parts(self.0.cast::<u8>().add(HEAD), self.head().len)) }
     }
 }
@@ -212,5 +190,27 @@ impl Ord for S {
 impl fmt::Debug for S {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if self.0.is_null() { f.write_str("nothing") } else { (**self).fmt(f) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_kind_of_cell_has_its_list_at_the_same_place() {
+        let place = |cell: &Cell| {
+            let list = match cell {
+                Cell::Object(all) => core::ptr::from_ref(all) as usize,
+                Cell::Array(all) => core::ptr::from_ref(all) as usize,
+                Cell::Table { entries, .. } => core::ptr::from_ref(entries) as usize,
+                Cell::Scope { vars, .. } => core::ptr::from_ref(vars) as usize,
+                Cell::Function { .. } | Cell::Free { .. } => unreachable!(),
+            };
+            list - core::ptr::from_ref(cell) as usize
+        };
+        for cell in [Cell::Object(vec![]), Cell::Array(vec![]), Cell::Table { entries: vec![], set: true }, Cell::Scope { vars: vec![], parent: 0 }] {
+            assert_eq!(place(&cell), 8);
+        }
     }
 }

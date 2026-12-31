@@ -172,7 +172,7 @@ fn what_was_erased_can_not_be_asked_for() {
             m.rt.pump(m.now).unwrap();
         }
     }
-    assert!(m.rt.state().erasing.is_empty() && !m.rt.into_device().holds("dear xyzzy"));
+    assert!(m.rt.state().erasing.is_empty() && !m.rt.into_device().holds_even_packed("dear xyzzy"));
 }
 
 #[test]
@@ -220,7 +220,7 @@ fn a_question_that_is_not_one_gets_no_answer() {
 }
 
 #[derive(Default)]
-struct AsksHowLongItIs(fos_sim::Local, RefCell<Vec<Option<usize>>>);
+struct AsksHowLongItIs(fos_sim::SpacesWithoutWalls, RefCell<Vec<Option<usize>>>);
 impl Space for AsksHowLongItIs {
     fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<String, Gone> {
         let question = fos_app::Question { topic: fos_app::Topic::System, about: json!({"ago": 60}), path: String::new() };
@@ -228,9 +228,9 @@ impl Space for AsksHowLongItIs {
         self.0.ask(who, what, patience, host)
     }
     fn close(&self, who: u64) { self.0.close(who) }
-    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) { self.0.begin(job, all, host) }
+    fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) { self.0.begin_in_a_new_space(job, all, host) }
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> { self.0.done() }
-    fn keep(&self, wanted: &dyn Fn(u64) -> bool) { self.0.keep(wanted) }
+    fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) { self.0.end_all_but(wanted) }
 }
 
 #[test]
@@ -279,9 +279,9 @@ fn hostile_questions_end_soon() {
             "for (let i = 0;; i++) read('1', {ago: i * 7919 % 6000})", "for (;;) try { events({kind: 'no'}) } catch (e) {}", "for (;;) try { system({ago: 1e12}) } catch (e) {}",
         ] {
             let start = cost::worked();
-            let most = cost::used(|| m.run(code).truncate(0));
+            let most = cost::most_megabytes(|| m.run(code).truncate(0));
             let (took, steps) = (cost::worked() - start, m.rt.steps_of_code_in_the_last_call());
-            assert!(took < 500_000_000 + steps * cost::STEP && steps < MAX_WORK, "{size}: {code}: {took} for {steps} steps");
+            assert!(took < 500_000_000 + steps * cost::MOST_WORK_FOR_A_STEP && steps < MAX_WORK, "{size}: {code}: {took} for {steps} steps");
             assert!(most < 120, "{size}: {code}: {most} MB");
         }
     }

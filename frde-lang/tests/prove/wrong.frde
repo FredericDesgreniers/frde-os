@@ -451,3 +451,6 @@ fn main() {
     let p = l.as_mut_ptr().wrapping_sub(0x5555_5555_5555_5555);
     println!("{}", get(&[1, 2, 3, 4], &unsafe { p.read() }));
 }
+//# check_nobody_uses refused this constant panics
+const _: () = assert!(1 == 2, "not {}", 1);
+fn main() {}

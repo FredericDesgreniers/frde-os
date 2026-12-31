@@ -1,4 +1,4 @@
-use crate::{length, MAX_NAME};
+use crate::{length_up_to, LONGEST_NAME_OF_A_FILE};
 use alloc::{
     format,
     string::{String, ToString},
@@ -35,7 +35,7 @@ pub struct Question {
 impl Question {
     pub fn as_name_to_read(&self) -> Option<String> {
         let all = fos_json::to_value(self);
-        length(&all, MAX_NAME - 1)?;
+        length_up_to(&all, LONGEST_NAME_OF_A_FILE - 1)?;
         Some(format!("{NO_FILE_IS_CALLED_THIS}{all}"))
     }
     pub fn from_name(name: &str) -> Option<Result<Question, String>> {

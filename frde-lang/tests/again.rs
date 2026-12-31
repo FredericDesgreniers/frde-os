@@ -30,6 +30,10 @@
 //= 27 wrong a function more that can't be proven, which is found out when the first half is there already
 //= 28 wrong the same mistake after a change somewhere else
 //= 29 half and not any more
+//= 30 wrong what a check runs that nobody uses
+//= 31 anew and not any more
+//= 32 wrong a check that a macro makes in a body
+//= 33 half and not any more
 use std::{collections::{BTreeMap, HashMap, HashSet}, fmt::Debug};
 
 macro_rules! bare {
@@ -47,6 +51,12 @@ macro_rules! show {
     ($($x:expr),*) => { println!("{} {}", line!(), [$(format!("{:?}", $x)),*].join(" ")) };
 }
 
+fn three() -> u32 {
+    3 //-30
+//30     4 //-31
+//31     3
+}
+const _: () = assert!(three() == 3);
 // The steps before the fifth change nothing above this.
 #[inline(never)]
 fn above(n: u32) -> u32 {
@@ -225,6 +235,16 @@ fn lots(l: &[u32]) {
 //18     show!(a, f, e.iter().map(|x| x.parse::<f32>()).collect::<Result<Vec<_>, _>>(), "a-b".replace('-', "+").to_uppercase());
     show!(l.len());
 }
+macro_rules! is_three {
+    ($n:expr) => { const _: () = assert!($n == 3); };
+}
+#[inline(never)]
+fn checks() -> u32 {
+    is_three!(3); //-32
+//32     is_three!(4); //-33
+//33     is_three!(3);
+    three()
+}
 fn main() {
     let l: Vec<u32> = std::env::args().map(|a| a.len() as u32).chain(1..9).collect();
     show!(plain(l[0]), closures(&l, 2), holds(&l, 3, "x".into()), long(l[1]), above(l[2]));
@@ -236,5 +256,6 @@ fn main() {
     lots(&l);
 //27     show!(never_fails(&l, 2));
 //28     show!(l.first());
+    show!(checks());
     show!(stops(&l, 1));
 }

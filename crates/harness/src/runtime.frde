@@ -690,7 +690,7 @@ impl<D: BlockDevice> Runtime<D> {
         if self.did_or_wrote_enough() {
             return self.reject(actor, &fos_app::start(command, START_OF_A_WRONG_COMMAND_FOR_THE_LOG), TOO_MUCH.into());
         }
-        self.steps_of_code.set(self.steps_of_code.get() + fos_app::length(command, usize::MAX).unwrap_or(0) as u64 / 4);
+        self.steps_of_code.set(self.steps_of_code.get() + fos_app::length_up_to(command, usize::MAX).unwrap_or(0) as u64 / 4);
         match parse_command(command) {
             Ok(c) => self.run(actor, c),
             Err(reason) => {
@@ -780,7 +780,7 @@ impl<D: BlockDevice> Runtime<D> {
         let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&data_that_works_with_the_new_code, &host));
         let (vars, did) = begun.map_err(|e| Outcome::Rejected(e.into()))?;
         let before = self.state.bytes_that_a_new_version_of_a_view_replaces(&name);
-        self.room(before, view_size(size_in_json(&code), fos_app::size(&vars))).map_err(|why| self.reject(by, done, why))?;
+        self.room(before, view_size(size_in_json(&code), fos_app::size_to_keep(&vars))).map_err(|why| self.reject(by, done, why))?;
         let tree = fos_ui::Node::Column { children: Vec::new() };
         self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, state_in_old_logs: Value::Null, source: file, was });
         self.run_the_commands_it_gave(&name, did);
@@ -854,14 +854,14 @@ impl<D: BlockDevice> Runtime<D> {
             Some(read) => read.iter().for_each(|p| of.file_and_its_sources(&self.state, p)),
             None => of.any(),
         }
-        let (hears_events, actions_and_what_each_does) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
+        let (hears_events, actions_and_what_each_does) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions_and_what_each_is_about.clone()));
         let program = made.as_ref().ok().cloned();
         let didnt_fit_at = matches!(made, Err(Fault::Full(_))).then_some(self.now);
         let learned = Learned { code: v.code.clone(), born: v.born, program_if_still_in_memory: program, ms_between_ticks: None, hears_events, actions_and_what_each_does, files_read_at_its_start_unless_too_many: read, what_it_says_may_quote: of, a_file_changed_since: false, didnt_fit_at, found_out_at: self.uses, last_used_at: self.uses };
         self.learned.insert(name.into(), learned);
         let p = made?;
         loop {
-            let room: usize = self.learned.values().filter_map(|l| l.program_if_still_in_memory.as_ref()).map(|p| p.room()).sum();
+            let room: usize = self.learned.values().filter_map(|l| l.program_if_still_in_memory.as_ref()).map(|p| p.most_memory_it_takes()).sum();
             let others = self.learned.iter_mut().filter(|(n, l)| l.program_if_still_in_memory.is_some() && *n != name);
             let Some((_, oldest)) = others.min_by_key(|(_, l)| l.last_used_at).filter(|_| room > MEMORY_FOR_PROGRAMS_THAT_WERE_READ) else { break };
             oldest.program_if_still_in_memory = None;
@@ -889,13 +889,13 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run_the_commands_it_gave(&mut self, name: &str, did: Did) {
         let actor = Actor::View { name: name.into() };
-        self.bytes_of_commands_that_wait += did.given;
+        self.bytes_of_commands_that_wait += did.memory_of_commands;
         if self.bytes_of_commands_that_wait > MEMORY_FOR_COMMANDS_THAT_WAIT {
             self.reject(&actor, "commands", TOO_MUCH.into());
         } else {
             did.commands.iter().for_each(|c| _ = self.run_raw(&actor, c));
         }
-        self.bytes_of_commands_that_wait -= did.given;
+        self.bytes_of_commands_that_wait -= did.memory_of_commands;
     }
 
     fn learn_unless_busy(&mut self, name: &str) -> Option<&Learned> {
@@ -960,7 +960,7 @@ impl<D: BlockDevice> Runtime<D> {
         if let Some(every) = self.learned.get(name).filter(|l| l.still_counts(self.now)).and_then(|l| l.ms_between_ticks) {
             return every;
         }
-        let found = self.program(name).and_then(|p| p.every(&self.state.views[name].vars, &self.host()));
+        let found = self.program(name).and_then(|p| p.ms_between_ticks(&self.state.views[name].vars, &self.host()));
         let every = found.as_ref().ok().copied().flatten().unwrap_or(NEVER_TICKS);
         if let Some(l) = self.learned.get_mut(name) {
             l.ms_between_ticks = Some(every);
@@ -1046,7 +1046,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let program = self.program(name);
         let ran = program.and_then(|p| p.run(&self.state.views[name].vars, &input, &self.host()));
-        if let Err(Fault::Long(_) | Fault::Full(_)) = ran {
+        if let Err(Fault::TooLongToWaitFor(_) | Fault::Full(_)) = ran {
             return self.give_once_it_has_time(by, name, input, logged_instead, heard, given_may_quote);
         }
         self.note_what_it_did(by, name, input, logged_instead, heard, ran)
@@ -1085,7 +1085,7 @@ impl<D: BlockDevice> Runtime<D> {
             if by_itself && gave > 0 && wait > self.now + REGAINS_A_COMMAND_IN_MS * COMMANDS_AN_APP_GIVES_IN_A_ROW {
                 return Err(Fault::Broke("it gave too many commands by itself".into()));
             }
-            let grown = did.vars.as_ref().map_or(0, |n| view_size(v.code.size(), fos_app::size(n))).saturating_sub(self.state.bytes_that_a_new_version_of_a_view_replaces(name));
+            let grown = did.changed_vars.as_ref().map_or(0, |n| view_size(v.code.size(), fos_app::size_to_keep(n))).saturating_sub(self.state.bytes_that_a_new_version_of_a_view_replaces(name));
             if grown > 0 {
                 self.room(0, grown).map_err(Fault::Broke)?;
             }
@@ -1094,15 +1094,15 @@ impl<D: BlockDevice> Runtime<D> {
         match ran {
             Ok(did) => {
                 if let Some(l) = self.learned.get_mut(name) {
-                    l.ms_between_ticks = Some(did.every.unwrap_or(NEVER_TICKS));
+                    l.ms_between_ticks = Some(did.ms_between_ticks.unwrap_or(NEVER_TICKS));
                 }
-                let changes = did.vars.as_ref().map(|new| fos_app::diff(&v.vars, new)).unwrap_or_default();
+                let changes = did.changed_vars.as_ref().map(|new| fos_app::diff(&v.vars, new)).unwrap_or_default();
                 if input == Input::Tick && !background && changes.is_empty() && did.commands.is_empty() {
                     self.times_only_a_picture_changed += 1;
                     return (Outcome::Done(what), None);
                 }
                 let asked = if let Input::Run { action, .. } = &input { Some(format!("{name} answered to {action}")) } else { None };
-                let done = match (&asked, &did.vars) {
+                let done = match (&asked, &did.changed_vars) {
                     _nobody_reads_it if by_itself => what,
                     (_, Some(new)) => format!("{what}. {}", crate::apps::explain(&v.vars, new)),
                     _ => format!("{what}. Nothing changed."),
@@ -1119,8 +1119,8 @@ impl<D: BlockDevice> Runtime<D> {
                 };
                 (Outcome::Done(done), answer)
             }
-            Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
-            Err(Fault::Broke(error) | Fault::Long(error) | Fault::Full(error)) => {
+            Err(Fault::InputDoesntFit(why)) => (self.reject(by, &what, why), None),
+            Err(Fault::Broke(error) | Fault::TooLongToWaitFor(error) | Fault::Full(error)) => {
                 let input = logged_instead.unwrap_or(input);
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: printable_start(&error, LONGEST_REASON_IT_STOPPED) });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
@@ -1149,13 +1149,13 @@ impl<D: BlockDevice> Runtime<D> {
                 });
                 at.push(step);
             }
-            if !fos_app::fits(&new, &at) {
+            if !fos_app::leads_to_something_or_right_next_to_it(&new, &at) {
                 let names: Vec<&String> = old.as_object().into_iter().flat_map(|o| o.keys()).collect();
                 return Err(format!("there's no {} in {name}. Its variables: {names:?}", clip(&path)));
             }
-            fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false, more: false }]);
+            fos_app::apply(&mut new, &[fos_app::Change { at, to, removed_and_in_a_list_all_after_it: false, added_to_the_text_there: false }]);
         }
-        self.room(fos_app::size(old), fos_app::size(&new))?;
+        self.room(fos_app::size_to_keep(old), fos_app::size_to_keep(&new))?;
         program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {}", String::from(e)))?;
         Ok(fos_app::diff(old, &new))
     }
@@ -1662,7 +1662,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let host = self.host();
                 match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)).map_err(String::from) {
                     Ok((vars, did)) => {
-                        if let Err(why) = self.room(self.state.bytes_that_a_new_version_of_a_view_replaces(&name), view_size(v.code.size(), fos_app::size(&vars))) {
+                        if let Err(why) = self.room(self.state.bytes_that_a_new_version_of_a_view_replaces(&name), view_size(v.code.size(), fos_app::size_to_keep(&vars))) {
                             return self.reject(by, &done, why);
                         }
                         self.emit(by, Body::AppRestarted { name: name.clone(), vars });
@@ -2093,7 +2093,7 @@ impl<D: BlockDevice> Runtime<D> {
         let Some(EffectKind::App { name, input, .. }) = self.state.effects.get(&id).map(|e| &e.kind) else { return };
         let Some(v) = self.state.views.get(name) else { return };
         let host = Rc::new(Frozen { state: self.state.only_what_it_can_read_for_the_app(name), quoted: Quoted::default(), named_but_not_read: Quoted::default(), steps: Cell::new(0) });
-        let number = self.state.spaces.begin(&v.code, v.born, &v.vars, input, host.clone());
+        let number = self.state.spaces.run_for_as_long_as_it_takes(&v.code, v.born, &v.vars, input, host.clone());
         self.jobs.insert(id, Job { number, what_it_sees: host });
     }
 
@@ -2104,7 +2104,7 @@ impl<D: BlockDevice> Runtime<D> {
         let effects = &self.state.effects;
         self.jobs.retain(|id, _| effects.contains_key(id));
         let jobs = &self.jobs;
-        self.state.spaces.keep(&|job| jobs.values().any(|j| j.number == job));
+        self.state.spaces.end_all_but(&|job| jobs.values().any(|j| j.number == job));
         self.note_who_makes_way();
         let done = self.state.spaces.done();
         for (job, ran) in done {
@@ -2155,8 +2155,8 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let someone_asked_it_to = matches!(input, Input::Run { .. });
         let ran = ran.map_err(|e| match e {
-            Fault::Long(why) | Fault::Full(why) if someone_asked_it_to => Fault::Refused(why),
-            Fault::Long(why) | Fault::Full(why) => Fault::Broke(why),
+            Fault::TooLongToWaitFor(why) | Fault::Full(why) if someone_asked_it_to => Fault::InputDoesntFit(why),
+            Fault::TooLongToWaitFor(why) | Fault::Full(why) => Fault::Broke(why),
             e => e,
         });
         self.led_by_unless_it_began_earlier(effect.cause, |rt| rt.on_behalf_of_who_asked(&effect, |rt| {

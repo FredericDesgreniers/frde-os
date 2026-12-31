@@ -1,5 +1,3 @@
-//! Processor setup: segments, interrupts, page tables, ports and the timer.
-//! The instructions themselves are in `asm`.
 use crate::{
     asm::*,
     efi::{Boot, Range},
@@ -12,8 +10,8 @@ use core::{
 
 pub use crate::asm::{cycles, inb, inl, outb, outl};
 
-/// A static that is only touched from one context at a time.
 pub struct Racy<T>(UnsafeCell<T>);
+// SAFETY: it only gives a pointer. Whoever uses that says why nothing else does at that time: there is one core, and interrupts can be off.
 unsafe impl<T> Sync for Racy<T> {}
 impl<T> Racy<T> {
     pub const fn new(v: T) -> Self {
@@ -24,65 +22,67 @@ impl<T> Racy<T> {
     }
 }
 
-/// Run with interrupts off, for data shared with interrupt handlers.
-pub fn quiet<R>(f: impl FnOnce() -> R) -> R {
+pub fn with_interrupts_off<R>(f: impl FnOnce() -> R) -> R {
     let were_on = flags() & 0x200 != 0;
     // SAFETY: they're put back as they were.
     unsafe { cli() };
     let r = f();
     if were_on {
+        // SAFETY: as above.
         unsafe { sti() };
     }
     r
 }
 
-/// Sleep until the next interrupt.
-pub fn idle() {
+pub fn sleep_until_the_next_interrupt() {
+    // SAFETY: the timer always comes, and handlers leave everything as it was.
     unsafe { sti_hlt() }
 }
 
 pub const TICK_MS: u64 = 4;
 static TICKS: AtomicU64 = AtomicU64::new(0);
-static ALIVE: AtomicU64 = AtomicU64::new(0);
-const WATCHDOG_MS: u64 = 15_000;
+static LAST_ROUND: AtomicU64 = AtomicU64::new(0);
+const STUCK_SO_IT_RESTARTS_AFTER_MS: u64 = 15_000;
 
-/// Milliseconds since boot.
-pub fn uptime() -> u64 {
+pub fn ms_since_the_start() -> u64 {
     TICKS.load(Relaxed) * TICK_MS
 }
-/// The main loop calls this. If it stops, the watchdog restarts the machine.
-pub fn alive() {
-    ALIVE.store(uptime(), Relaxed);
+pub fn the_main_loop_goes_on() {
+    LAST_ROUND.store(ms_since_the_start(), Relaxed);
 }
 
-// ---- Interrupts ----
-
 pub const VECTORS: usize = 48;
-/// `asm` calls this, with what the processor and the entry have saved.
+const A_PROGRAM_WANTED_TO_STOP_AFTER_EACH_STEP: u64 = 1;
+const TIMER: u64 = 32;
+const KEYBOARD: u64 = 33;
+const MOUSE: u64 = 44;
+const FIRST_OF_THE_SECOND_CONTROLLER: u64 = 40;
+const HEARD: u8 = 0x20;
 pub fn on_interrupt(vector: u64, error: u64, rip: u64, rsp: u64) {
     #[cfg(feature = "registers")]
-    crate::registers::spoil();
+    crate::registers::spoil_all_of_them();
     match vector {
-        32 => {
+        TIMER => {
             let t = TICKS.fetch_add(1, Relaxed) + 1;
-            if t * TICK_MS > ALIVE.load(Relaxed) + WATCHDOG_MS {
+            if t * TICK_MS > LAST_ROUND.load(Relaxed) + STUCK_SO_IT_RESTARTS_AFTER_MS {
                 panic!("the main loop stopped responding (rip {rip:#x})");
             }
         }
-        33 | 44 => crate::ps2::on_interrupt(),
-        // A program can ask for this after each of its steps, and then it can come right after the way in.
-        1 => return,
+        KEYBOARD | MOUSE => crate::ps2::on_interrupt(),
+        A_PROGRAM_WANTED_TO_STOP_AFTER_EACH_STEP => return,
         34..=47 => {}
         n => {
+            // SAFETY: it only reads.
             let addr = unsafe { read_cr2() };
             panic!("processor exception {n}, error {error:#x}, at {rip:#x}, address {addr:#x}, stack {rsp:#x}");
         }
     }
+    // SAFETY: it only tells the controllers that this one was heard.
     unsafe {
-        if vector >= 40 {
-            outb(0xa0, 0x20);
+        if vector >= FIRST_OF_THE_SECOND_CONTROLLER {
+            outb(0xa0, HEARD);
         }
-        outb(0x20, 0x20);
+        outb(0x20, HEARD);
     }
 }
 
@@ -96,15 +96,16 @@ struct Tables {
     gdt: [u64; 7],
     idt: [[u64; 2]; VECTORS],
     tss: [u32; 26],
-    fault_stack: [u8; 32768],
+    stack_for_a_fault_within_a_fault: [u8; 32768],
 }
 static TABLES: Racy<Tables> =
-    Racy::new(Tables { gdt: [0; 7], idt: [[0; 2]; VECTORS], tss: [0; 26], fault_stack: [0; 32768] });
+    Racy::new(Tables { gdt: [0; 7], idt: [[0; 2]; VECTORS], tss: [0; 26], stack_for_a_fault_within_a_fault: [0; 32768] });
+
+const WHAT_RUNNING_OUT_OF_STACK_IS: usize = 8;
 
 unsafe fn load_tables() {
     let t = &mut *TABLES.get();
-    // Running out of stack is a fault within a fault. That gets a stack of its own, so it's still reported.
-    let stack = (ptr::addr_of!(t.fault_stack) as u64 + 32768) & !15;
+    let stack = (ptr::addr_of!(t.stack_for_a_fault_within_a_fault) as u64 + 32768) & !15;
     t.tss[9] = stack as u32;
     t.tss[10] = (stack >> 32) as u32;
     t.tss[25] = 104 << 16;
@@ -119,7 +120,7 @@ unsafe fn load_tables() {
         0x00af_fb00_0000_ffff,
     ];
     for (i, (e, h)) in t.idt.iter_mut().zip(entries()).enumerate() {
-        let ist = (i == 8) as u64;
+        let ist = (i == WHAT_RUNNING_OUT_OF_STACK_IS) as u64;
         *e = [(h & 0xffff) | 8 << 16 | ist << 32 | 0x8e << 40 | (h >> 16 & 0xffff) << 48, h >> 32];
     }
     let gdt = Pointer { limit: 55, base: t.gdt.as_ptr() as u64 };
@@ -127,15 +128,14 @@ unsafe fn load_tables() {
     load(&gdt, &idt);
 }
 
-unsafe fn start_timer_and_irqs() {
-    // Move the interrupt controllers to vectors 32-47, clear of CPU exceptions.
-    for (port, v) in [
-        (0x20, 0x11), (0xa0, 0x11), (0x21, 32), (0xa1, 40), (0x21, 4), (0xa1, 2), (0x21, 1), (0xa1, 1),
-        // Enable timer, keyboard, cascade and mouse.
-        (0x21, !0b0000_0111), (0xa1, !0b0001_0000),
-    ] {
+const TO_VECTORS_AFTER_THOSE_OF_THE_PROCESSOR: [(u16, u8); 8] = [(0x20, 0x11), (0xa0, 0x11), (0x21, 32), (0xa1, 40), (0x21, 4), (0xa1, 2), (0x21, 1), (0xa1, 1)];
+const ONLY_TIMER_KEYBOARD_AND_MOUSE: [(u16, u8); 2] = [(0x21, !0b0000_0111), (0xa1, !0b0001_0000)];
+pub const PORT_THAT_ONLY_TAKES_TIME: u16 = 0x80;
+
+unsafe fn start_timer_and_interrupts_of_devices() {
+    for (port, v) in TO_VECTORS_AFTER_THOSE_OF_THE_PROCESSOR.into_iter().chain(ONLY_TIMER_KEYBOARD_AND_MOUSE) {
         outb(port, v);
-        outb(0x80, 0);
+        outb(PORT_THAT_ONLY_TAKES_TIME, 0);
     }
     let divisor = (1_193_182 * TICK_MS / 1000) as u16;
     outb(0x43, 0x34);
@@ -143,19 +143,15 @@ unsafe fn start_timer_and_irqs() {
     outb(0x40, (divisor >> 8) as u8);
 }
 
-// ---- Page tables ----
-
 pub const PRESENT: u64 = 1;
 pub const WRITE: u64 = 2;
-/// Programs in the outer ring can reach it too.
-pub const USER: u64 = 4;
-const DEVICE: u64 = 0x18; // uncached
+pub const PROGRAMS_REACH_IT_TOO: u64 = 4;
+const NEVER_FROM_A_CACHE_AS_FOR_DEVICES: u64 = 0x18;
 const LARGE: u64 = 0x80;
 pub const NO_EXEC: u64 = 1 << 63;
 pub const ADDR: u64 = 0x000f_ffff_ffff_f000;
 const BIG: u64 = 2 << 20;
-/// Memory for page tables, taken from the front of the heap.
-const TABLE_POOL: u64 = 4 << 20;
+const FOR_PAGE_TABLES_IN_FRONT_OF_THE_HEAP: u64 = 4 << 20;
 const STACK: u64 = 4 << 20;
 
 struct Paging {
@@ -181,20 +177,21 @@ impl Paging {
             if *e & PRESENT == 0 {
                 *e = self.table() | PRESENT | WRITE;
             } else if *e & LARGE != 0 {
-                // Split a 2 MiB page into 4 KiB ones with the same settings.
-                let (base, flags) = (*e & ADDR & !(BIG - 1), *e & !ADDR & !LARGE);
-                let t = self.table();
-                for i in 0..512 {
-                    (t as *mut u64).add(i as usize).write((base + i * 4096) | flags);
-                }
-                *e = t | PRESENT | WRITE;
+                *e = self.same_in_small_pages(*e) | PRESENT | WRITE;
             }
             table = *e & ADDR;
         }
         (table as *mut u64).add((addr >> (12 + 9 * level) & 511) as usize)
     }
-    /// Map memory at its own address, in 2 MiB pages.
-    unsafe fn map_big(&mut self, r: Range, flags: u64) {
+    unsafe fn same_in_small_pages(&mut self, large: u64) -> u64 {
+        let (base, flags) = (large & ADDR & !(BIG - 1), large & !ADDR & !LARGE);
+        let t = self.table();
+        for i in 0..512 {
+            (t as *mut u64).add(i as usize).write((base + i * 4096) | flags);
+        }
+        t
+    }
+    unsafe fn map_at_its_own_address_unless_it_is(&mut self, r: Range, flags: u64) {
         let mut a = r.start & !(BIG - 1);
         while a < r.start + r.len {
             let e = self.slot(a, 1);
@@ -204,83 +201,76 @@ impl Paging {
             a += BIG;
         }
     }
-    unsafe fn set_small(&mut self, r: Range, flags: u64) {
+    unsafe fn set_each_page(&mut self, r: Range, to: impl Fn(u64) -> u64) {
         let mut a = r.start & !4095;
         while a < r.start + r.len {
-            *self.slot(a, 0) = if flags == 0 { 0 } else { a | flags | PRESENT };
+            *self.slot(a, 0) = to(a);
             a += 4096;
         }
     }
+    unsafe fn allow_only(&mut self, r: Range, flags: u64) {
+        self.set_each_page(r, |a| a | flags | PRESENT);
+    }
+    unsafe fn stop_whoever_goes_there(&mut self, r: Range) {
+        self.set_each_page(r, |_| 0);
+    }
 }
 
-/// Make a device's registers reachable.
-pub fn map_device(start: u64, len: u64) {
+pub fn make_registers_of_a_device_reachable(start: u64, len: u64) {
+    // SAFETY: only the main loop changes the tables, and nothing that is there already changes.
     unsafe {
-        (*PAGING.get()).map_big(Range { start, len }, WRITE | DEVICE | NO_EXEC);
+        (*PAGING.get()).map_at_its_own_address_unless_it_is(Range { start, len }, WRITE | NEVER_FROM_A_CACHE_AS_FOR_DEVICES | NO_EXEC);
         write_cr3(read_cr3());
     }
 }
 
-/// The tables of a program: ours, which it can't use, and an empty place for its own.
-///
-/// # Safety
-/// `to` has to be a new table.
-pub unsafe fn copy_root(to: *mut u64, own: usize) {
+// SAFETY: `to` has to be a new table.
+pub unsafe fn copy_our_tables_which_programs_cannot_use(to: *mut u64, empty_place_for_its_own: usize) {
     let root = (*PAGING.get()).root as *const u64;
-    assert!(*root.add(own) == 0, "something is where programs go");
+    assert!(*root.add(empty_place_for_its_own) == 0, "something is where programs go");
     ptr::copy_nonoverlapping(root, to, 512);
 }
-/// Back to our own tables.
-///
-/// # Safety
-/// Whoever runs has to be the system.
-pub unsafe fn own_memory() {
+// SAFETY: whoever runs has to be the system.
+pub unsafe fn go_back_to_our_tables() {
     write_cr3((*PAGING.get()).root)
 }
-/// Where the processor goes on when it stops a program.
-///
-/// # Safety
-/// It has to be the end of memory that nobody else uses until then.
-pub unsafe fn stack_for_stops(end: u64) {
+// SAFETY: it has to be the end of memory that nobody else uses until then.
+pub unsafe fn use_this_stack_when_a_program_stops(end: u64) {
     let tss = &mut (*TABLES.get()).tss;
     tss[1] = end as u32;
     tss[2] = (end >> 32) as u32;
 }
 
-/// Let this memory be code instead of data.
-///
-/// # Safety
-/// It has to be whole pages of code that nothing writes to any more.
+// SAFETY: it has to be whole pages of code that nothing writes to any more.
 #[cfg(feature = "registers")]
-pub unsafe fn let_run(r: Range) {
-    // Not writable any more, and `DIRTY` only says that someone once wrote there.
-    const DIRTY: u64 = 0x40;
-    (*PAGING.get()).set_small(r, DIRTY);
+pub unsafe fn let_run_and_never_be_written(r: Range) {
+    (*PAGING.get()).allow_only(r, 0);
     write_cr3(read_cr3());
 }
 
-/// Give the kernel its own memory layout. Only its code can execute, code and
-/// constants can't be written, and address zero and the end of the stack are
-/// unmapped so that mistakes stop at once.
-unsafe fn protect_memory(boot: &Boot, tables: u64, stack: u64) {
+const WRITE_PROTECTION_IS_FOR_THE_SYSTEM_TOO: u64 = 0x10000;
+
+unsafe fn run_only_code_and_write_only_data(boot: &Boot, tables: u64, stack: u64) {
     let p = &mut *PAGING.get();
     p.firmware_root = read_cr3();
     p.next = tables;
-    p.end = tables + TABLE_POOL;
+    p.end = tables + FOR_PAGE_TABLES_IN_FRONT_OF_THE_HEAP;
     p.root = p.table();
-    p.map_big(Range { start: 0, len: boot.ram_top.max(4 << 30) }, WRITE | NO_EXEC);
+    p.map_at_its_own_address_unless_it_is(Range { start: 0, len: boot.ram_top.max(4 << 30) }, WRITE | NO_EXEC);
     if let Some(s) = boot.screen {
-        p.map_big(Range { start: s.base as u64, len: s.bytes }, WRITE | NO_EXEC);
+        p.map_at_its_own_address_unless_it_is(Range { start: s.base as u64, len: s.bytes }, WRITE | NO_EXEC);
     }
-    p.set_small(Range { start: 0, len: 4096 }, 0);
-    p.set_small(Range { start: stack, len: 4096 }, 0);
+    let (where_empty_pointers_lead, after_the_last_of_the_stack) = (0, stack);
+    for start in [where_empty_pointers_lead, after_the_last_of_the_stack] {
+        p.stop_whoever_goes_there(Range { start, len: 4096 });
+    }
 
     let base = boot.image.start;
     let at = |o: u64| (base + o) as *const u8;
     let pe = at(0x3c).cast::<u32>().read_unaligned() as u64;
     let count = at(pe + 6).cast::<u16>().read_unaligned() as u64;
     let optional = at(pe + 20).cast::<u16>().read_unaligned() as u64;
-    p.set_small(Range { start: base, len: 4096 }, NO_EXEC);
+    p.allow_only(Range { start: base, len: 4096 }, NO_EXEC);
     for i in 0..count {
         let s = pe + 24 + optional + i * 40;
         let size = at(s + 8).cast::<u32>().read_unaligned() as u64;
@@ -288,46 +278,46 @@ unsafe fn protect_memory(boot: &Boot, tables: u64, stack: u64) {
         let kind = at(s + 36).cast::<u32>().read_unaligned();
         let exec = if kind & 0x2000_0000 != 0 { 0 } else { NO_EXEC };
         let write = if kind & 0x8000_0000 != 0 { WRITE } else { 0 };
-        p.set_small(Range { start: base + rva, len: size }, exec | write | if exec | write == 0 { 1 } else { 0 });
+        p.allow_only(Range { start: base + rva, len: size }, exec | write);
     }
 
     allow_no_execute();
-    guard_against_programs();
+    let_programs_in_only_by_interrupts();
     write_cr3(p.root);
-    write_cr0(read_cr0() | 0x10000); // read-only applies to us too
+    write_cr0(read_cr0() | WRITE_PROTECTION_IS_FOR_THE_SYSTEM_TOO);
 }
 
-/// Set the machine up, then continue in `main` on a fresh stack.
-///
-/// # Safety
-/// Call once, right after leaving boot services.
-pub unsafe fn start(boot: Boot, main: extern "efiapi" fn(&'static Boot) -> !) -> ! {
+// SAFETY: call it once, right after the firmware has handed over the machine.
+pub unsafe fn set_up_and_go_on_with_a_new_stack(boot: Boot, main: extern "efiapi" fn(&'static Boot) -> !) -> ! {
     static BOOT: Racy<Option<Boot>> = Racy::new(None);
     cli();
-    let start = boot.heap.start.next_multiple_of(BIG);
-    let end = boot.heap.start + boot.heap.len;
-    assert!(end > start + TABLE_POOL + STACK + (64 << 20), "not enough memory");
-    let stack = start + TABLE_POOL;
+    let start = boot.largest_free_part_for_the_heap.start.next_multiple_of(BIG);
+    let end = boot.largest_free_part_for_the_heap.start + boot.largest_free_part_for_the_heap.len;
+    assert!(end > start + FOR_PAGE_TABLES_IN_FRONT_OF_THE_HEAP + STACK + (64 << 20), "not enough memory");
+    let stack = start + FOR_PAGE_TABLES_IN_FRONT_OF_THE_HEAP;
     load_tables();
-    protect_memory(&boot, start, stack);
+    run_only_code_and_write_only_data(&boot, start, stack);
     crate::HEAP.init((stack + STACK) as usize, (end - stack - STACK) as usize);
-    start_timer_and_irqs();
+    start_timer_and_interrupts_of_devices();
     *BOOT.get() = Some(boot);
     let boot = (*BOOT.get()).as_ref().unwrap_unchecked();
     enter(stack + STACK, main, boot)
 }
 
-/// Restart or power off. Falls back to older methods if the firmware won't.
+const OLDER_WAYS_TO_RESTART_IF_THE_FIRMWARE_DID_NOT: [(u16, u8); 2] = [(0xcf9, 0x06), (0x64, 0xfe)];
+
 pub fn power(boot: Option<&Boot>, off: bool) -> ! {
+    // SAFETY: nothing of ours goes on after this.
     unsafe {
         cli();
         if let Some(b) = boot {
             let root = (*PAGING.get()).firmware_root;
             write_cr3(root);
-            crate::efi::reset(b, off);
+            crate::efi::restart_or_turn_off_by_the_firmware(b, off);
         }
-        outb(0xcf9, 0x06);
-        outb(0x64, 0xfe);
+        for (port, v) in OLDER_WAYS_TO_RESTART_IF_THE_FIRMWARE_DID_NOT {
+            outb(port, v);
+        }
         loop {
             hlt()
         }

@@ -193,3 +193,11 @@ impl S {
     fn four(&mut self) { let k = &self.k[0]; self.add(k.1); }
 }
 fn main() { let mut s = S { k: vec![(1, 2)], e: vec![] }; s.one(); s.two(); s.three(1); s.four(); println!("{:?}", s.e) }
+//# expression_in_a_macro_from_a_macro
+macro_rules! a { ($e:expr, $t:ty) => { macro_rules! b { ($n:expr) => { $n * $e as $t } } } }
+a!(1 + 2, u8);
+fn main() { println!("{} {}", b!(2 + 2), b!(1)); }
+//# type_as_text_in_a_macro_from_a_macro
+macro_rules! a { ($t:ty) => { macro_rules! b { () => { stringify!($t x) } } } }
+a!(Vec<u8>);
+fn main() { println!("{}", b!()); }

@@ -1,21 +1,20 @@
-//! What the source says, before anyone asks what it means. Everything lives as long as the compiler.
 pub use crate::mir::BinOp;
 use crate::{lex::Token, util::*};
 
 pub type L<T> = &'static T;
 pub type Ls<T> = &'static [T];
 
+pub const ONLY_THE_COMPILER_WROTE_IT: u32 = u32::MAX;
 #[derive(Clone, Copy, Debug)]
 pub struct Name {
     pub sym: Sym,
-    pub ctx: u32,
+    pub expansion: u32,
     pub span: Span,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Attr {
     pub name: Sym,
-    /// Between its brackets or after its `=`.
     pub toks: Ls<Token>,
 }
 pub type Attrs = Ls<Attr>;
@@ -26,20 +25,17 @@ pub fn attr(attrs: Attrs, name: Sym) -> Option<&'static Attr> {
     attrs.iter().find(|a| a.name == name)
 }
 
-/// Who can use something: `pub`, or only a module and what is in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Seen {
+pub enum Visibility {
     All,
-    Here,
-    /// `pub(super)`
-    Above,
-    /// `pub(crate)`
-    Crate,
+    InThisModule,
+    InTheModuleAbove,
+    InTheCrate,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
     pub attrs: Attrs,
-    pub seen: Seen,
+    pub visibility: Visibility,
     pub name: Name,
     pub kind: ItemKind,
 }
@@ -54,8 +50,7 @@ pub enum ItemKind {
     Const(L<Const>),
     Static(L<Const>),
     Alias(L<Alias>),
-    /// Its items, unless they're in a file of their own.
-    Mod(Option<Ls<Item>>),
+    Mod { items_if_in_this_file: Option<Ls<Item>> },
     Use(L<UseTree>),
     MacroRules(Ls<Token>),
     MacroCall(L<Path>, Ls<Token>),
@@ -69,40 +64,33 @@ pub struct Fn {
     pub name: Name,
     pub generics: Generics,
     pub params: Ls<Param>,
-    /// The first parameter is `self`.
-    pub has_self: bool,
+    pub first_param_is_self: bool,
     pub ret: Option<L<Ty>>,
     pub body: Option<L<Body>>,
     pub is_unsafe: bool,
     pub abi: Option<Sym>,
-    /// What it's made of, if it asks for something or promises something.
-    pub parts: Ls<Fn>,
+    pub made_for_its_contract: Ls<Fn>,
     pub role: Role,
-    /// Whether it has to be shown that nothing in it can fail.
-    pub prove: bool,
+    pub must_never_fail: bool,
 }
-/// A function with a contract is three: see `contract.rs`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Role {
     Plain,
-    /// What others call. It looks at what is asked for, and relies on what was promised.
-    Door,
-    /// It relies on what is asked for, and looks at what was promised.
-    Inside,
-    /// What was written.
-    Core,
+    OutsideOfContract,
+    InsideOfContract,
+    AsWritten,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Param {
     pub pat: L<Pat>,
     pub ty: L<Ty>,
 }
-/// Code, with the blocks in it that declare items, each with the one it's in.
 #[derive(Clone, Copy, Debug)]
 pub struct Body {
     pub expr: L<Expr>,
-    pub blocks: Ls<(L<Block>, Option<usize>)>,
+    pub blocks: Ls<(L<Block>, IndexOfTheBlockAround)>,
 }
+pub type IndexOfTheBlockAround = Option<usize>;
 #[derive(Clone, Copy, Debug)]
 pub struct Struct {
     pub generics: Generics,
@@ -126,7 +114,7 @@ impl Fields {
 #[derive(Clone, Copy, Debug)]
 pub struct Field {
     pub attrs: Attrs,
-    pub seen: Seen,
+    pub visibility: Visibility,
     pub name: Name,
     pub ty: L<Ty>,
 }
@@ -147,8 +135,7 @@ pub struct Trait {
     pub is_unsafe: bool,
     pub generics: Generics,
     pub supers: Ls<Bound>,
-    /// The lifetimes that it outlives.
-    pub lasts: Ls<Sym>,
+    pub outlived: Ls<Sym>,
     pub items: Ls<Item>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -156,7 +143,6 @@ pub struct Impl {
     pub generics: Generics,
     pub of: Option<L<Path>>,
     pub negative: bool,
-    /// `unsafe impl`
     pub is_unsafe: bool,
     pub ty: L<Ty>,
     pub items: Ls<Item>,
@@ -171,7 +157,7 @@ pub struct Const {
 pub struct Alias {
     pub generics: Generics,
     pub bounds: Ls<Bound>,
-    pub lasts: Ls<Sym>,
+    pub outlived: Ls<Sym>,
     pub ty: Option<L<Ty>>,
 }
 #[derive(Clone, Copy, Debug)]
@@ -181,8 +167,7 @@ pub struct UseTree {
 }
 #[derive(Clone, Copy, Debug)]
 pub enum UseKind {
-    /// Under this name.
-    One(Name),
+    As(Name),
     All,
     Several(Ls<UseTree>),
 }
@@ -192,45 +177,44 @@ pub struct Generics {
     pub params: Ls<GParam>,
     pub wheres: Ls<Where>,
     pub lives: Ls<Sym>,
-    /// What the first is outlives the second.
-    pub outlives: Ls<(Lived, Sym)>,
+    pub outlives: Ls<(Outliver, Sym)>,
 }
 #[derive(Clone, Copy, Debug)]
-pub enum Lived {
+pub enum Outliver {
     Life(Sym),
     Ty(L<Ty>),
 }
 #[derive(Clone, Copy, Debug)]
 pub struct GParam {
     pub name: Name,
-    /// The type of a constant.
-    pub konst: Option<L<Ty>>,
+    pub type_if_const: Option<L<Ty>>,
     pub bounds: Ls<Bound>,
     pub default: Option<GArg>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Where {
-    pub lives: Ls<Sym>,
+    pub for_any: Ls<Sym>,
     pub ty: L<Ty>,
     pub bounds: Ls<Bound>,
 }
-/// Lifetimes among bounds are kept elsewhere.
 #[derive(Clone, Copy, Debug)]
 pub struct Bound {
     pub path: L<Path>,
-    /// `?Sized`
-    pub maybe: bool,
-    /// It holds for any of these.
-    pub lives: Ls<Sym>,
+    pub has_question_mark: bool,
+    pub for_any: Ls<Sym>,
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct Path {
     pub segs: Ls<Seg>,
-    /// `<T as Trait>::...`: the type, and how many segments are the trait.
-    pub of: Option<(L<Ty>, usize)>,
+    pub of: Option<TypeAsTrait>,
     pub global: bool,
     pub span: Span,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct TypeAsTrait {
+    pub ty: L<Ty>,
+    pub segs_of_the_trait: usize,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Seg {
@@ -262,20 +246,17 @@ pub struct Ty {
 #[derive(Clone, Copy, Debug)]
 pub enum TyKind {
     Path(L<Path>),
-    /// Mutable, and its lifetime if it has a name.
     Ref(bool, Option<Sym>, L<Ty>),
     Ptr(bool, L<Ty>),
     Slice(L<Ty>),
     Array(L<Ty>, L<Expr>),
     Tuple(Ls<Ty>),
-    /// The last ones can be any.
-    Fn(Option<Sym>, Ls<Ty>, Option<L<Ty>>, Ls<Sym>, bool),
+    Fn { abi: Option<Sym>, params: Ls<Ty>, ret: Option<L<Ty>>, for_any: Ls<Sym>, is_unsafe: bool },
     Never,
     Infer,
     Dyn(Ls<Bound>, Option<Sym>),
     Impl(Ls<Bound>, Option<Sym>),
-    /// What `self` is without a type.
-    SelfTy,
+    OfSelfWithoutAType,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -302,17 +283,16 @@ pub enum PatKind {
 #[derive(Clone, Copy, Debug)]
 pub struct Block {
     pub stmts: Ls<Stmt>,
-    /// The value of the block.
-    pub last: Option<L<Expr>>,
+    pub value: Option<L<Expr>>,
     pub items: Ls<Item>,
     pub span: Span,
     pub end: Span,
 }
+pub type EndsInASemicolon = bool;
 #[derive(Clone, Copy, Debug)]
 pub enum Stmt {
     Let { pat: L<Pat>, ty: Option<L<Ty>>, init: Option<L<Expr>>, els: Option<L<Block>>, span: Span },
-    /// Whether it ends in a semicolon.
-    Expr(L<Expr>, bool),
+    Expr(L<Expr>, EndsInASemicolon),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -344,9 +324,8 @@ pub struct Closure {
     pub ret: Option<L<Ty>>,
     pub body: L<Expr>,
 }
-/// A piece of what `format_args!` was given.
 #[derive(Clone, Copy, Debug)]
-pub enum Piece {
+pub enum FormatPiece {
     Text(Sym),
     Arg { arg: usize, how: Sym, flags: u32, fill: char, align: u8, width: Count, precision: Count },
 }
@@ -395,8 +374,7 @@ pub enum ExprKind {
     Cast(L<Expr>, L<Ty>),
     Try(L<Expr>),
     Macro(L<Path>, Ls<Token>),
-    Format(Ls<Piece>, Ls<Expr>),
-    /// `_` on the left of an assignment.
-    Under,
+    Format(Ls<FormatPiece>, Ls<Expr>),
+    Underscore,
     Paren(L<Expr>),
 }

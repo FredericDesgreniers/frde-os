@@ -1,10 +1,9 @@
-// Runs what `frde --node` made: node.mjs program.wasm [name of tests]. Each test gets a machine of its own.
 import { readFileSync, writeSync } from "node:fs";
-const module = new WebAssembly.Module(readFileSync(process.argv[2]));
-const only = process.argv[3] ?? "";
+const [, , program, partOfTheNamesOfTests = ""] = process.argv;
+const module = new WebAssembly.Module(readFileSync(program));
 class Stop { constructor(code) { this.code = code } }
 let failed = 0, passed = 0;
-function run(turn) {
+function runInAMachineOfItsOwn(turn) {
   let memory, name, fails = false, said = [];
   const text = (at, n) => new Uint8Array(memory.buffer, at, n);
   const node = {
@@ -12,7 +11,7 @@ function run(turn) {
     stop: (code) => { throw new Stop(code) },
     now: () => performance.now(),
     turn: () => turn,
-    test: (at, n, f) => { name = Buffer.from(text(at, n)).toString(); fails = !!f; if (!name.includes(only)) throw new Stop(-2) },
+    test: (at, n, f) => { name = Buffer.from(text(at, n)).toString(); fails = !!f; if (!name.includes(partOfTheNamesOfTests)) throw new Stop(-2) },
   };
   let code = 0;
   try {
@@ -29,6 +28,6 @@ function run(turn) {
   return undefined;
 }
 let turn = 0, code;
-do code = run(turn++); while (code === undefined);
+do code = runInAMachineOfItsOwn(turn++); while (code === undefined);
 if (code === -1) { console.log(`${passed} passed, ${failed} failed`); code = failed ? 1 : 0 }
 process.exit(code);

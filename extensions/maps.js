@@ -3,12 +3,11 @@
 // asks for little: only when someone presses a button, and never a list of things.
 const PHOTON = "https://photon.komoot.io/api/", OSRM = "https://routing.openstreetmap.de/";
 const WAYS = {foot: "Walk", bike: "Cycle", car: "Drive"};
-const MOST = 8;
+const MOST = 8, ENOUGH_POINTS_TO_DRAW_IT = 60;
 const ZOOMS = {house: 17, street: 16, locality: 14, district: 13, city: 11, county: 9, state: 7, country: 5};
 
 let state = {words: "", places: [], chosen: null, from: "", to: "", by: "foot", route: null, error: ""};
-// Questions on their way, by number: what for, and what came so far.
-let jobs = {}, count = 0, here = null;
+let questionsOnTheirWay = {}, count = 0, here = null;
 
 function get(url, tag) {
   os({do: "web.request", url, tag, headers: {"User-Agent": "frde_os"}});
@@ -18,14 +17,14 @@ function look(words, tag, limit) {
   get(`${PHOTON}?q=${encodeURIComponent(words)}&limit=${limit}&lang=en${near}`, tag);
 }
 function begin(job) {
-  // An answer that never came shouldn't be kept forever.
-  if (Object.keys(jobs).length > 9) jobs = {};
-  jobs[++count] = job;
+  const someWereNeverAnswered = Object.keys(questionsOnTheirWay).length > 9;
+  if (someWereNeverAnswered) questionsOnTheirWay = {};
+  questionsOnTheirWay[++count] = job;
   state.error = "";
   return count;
 }
 function fail(id, why) {
-  delete jobs[id];
+  delete questionsOnTheirWay[id];
   state.error = why;
   return {error: why};
 }
@@ -43,28 +42,26 @@ function route(from, to, by) {
   [state.from, state.to, state.by] = [ends[0], ends[1], by];
   const id = begin({ends: [null, null], by});
   ends.forEach((words, i) => {
-    // Someone may know exactly where, as "48.86, 2.35".
     const at = words.split(",").map(n => n.trim() ? Number(n) : NaN);
-    if (at.length === 2 && Math.abs(at[0]) <= 90 && Math.abs(at[1]) <= 180) jobs[id].ends[i] = {name: words, detail: "", at};
+    const isLatitudeAndLongitude = at.length === 2 && Math.abs(at[0]) <= 90 && Math.abs(at[1]) <= 180;
+    if (isLatitudeAndLongitude) questionsOnTheirWay[id].ends[i] = {name: words, detail: "", at};
     else look(words, `end ${id} ${i}`, 1);
   });
   return go(id);
 }
 function go(id) {
-  const {ends: [a, b], by} = jobs[id];
+  const {ends: [a, b], by, tooLongToRead} = questionsOnTheirWay[id];
   if (!a || !b) return;
-  // All of a long one is too much to read, and nobody would see the difference.
-  const near = !jobs[id].long && Math.abs(a.at[0] - b.at[0]) + Math.abs(a.at[1] - b.at[1]) < 0.4;
-  get(`${OSRM}routed-${by}/route/v1/driving/${a.at[1]},${a.at[0]};${b.at[1]},${b.at[0]}?overview=${near ? "full" : "simplified"}&geometries=geojson`, `route ${id}`);
+  const everyCornerCanBeSeen = !tooLongToRead && Math.abs(a.at[0] - b.at[0]) + Math.abs(a.at[1] - b.at[1]) < 0.4;
+  get(`${OSRM}routed-${by}/route/v1/driving/${a.at[1]},${a.at[0]};${b.at[1]},${b.at[0]}?overview=${everyCornerCanBeSeen ? "full" : "simplified"}&geometries=geojson`, `route ${id}`);
 }
 
-// A service can say anything, and what isn't a place would spoil the whole page.
-function spot(c) {
+function placeOnEarthOrNull(c) {
   const [lon, lat] = Array.isArray(c) ? c : [];
   return Math.abs(lat) <= 90 && Math.abs(lon) <= 180 ? [Number(lat), Number(lon)] : null;
 }
 function place(f) {
-  const at = spot(f && f.geometry && f.geometry.coordinates), p = {};
+  const at = placeOnEarthOrNull(f && f.geometry && f.geometry.coordinates), p = {};
   if (!at) return null;
   for (const k of ["name", "street", "housenumber", "city", "county", "state", "country", "type"]) p[k] = String((f.properties && f.properties[k]) || "").slice(0, 200);
   const street = [p.street, p.housenumber].filter(Boolean).join(" ");
@@ -76,30 +73,28 @@ function place(f) {
 function event(e) {
   if (e.type === "map" && e.name === "Maps") here = {center: e.center, zoom: e.zoom};
   if (e.type !== "web") return;
-  const [what, id, n] = e.tag.split(" "), job = jobs[id];
+  const [what, id, n] = e.tag.split(" "), job = questionsOnTheirWay[id];
   if (!job) return;
-  // Every corner of a winding way can be more than comes through.
-  if (what === "route" && e.truncated && !job.long) {
-    job.long = true;
+  if (what === "route" && e.truncated && !job.tooLongToRead) {
+    job.tooLongToRead = true;
     return go(id);
   }
   let data = null;
   try { data = JSON.parse(e.body) } catch (_) {}
   if (e.status === 0) return fail(id, e.error || "There is no answer.");
-  // A way that doesn't exist also comes with an error, and with words about it.
-  if (what === "route" && data && (data.code === "NoRoute" || data.code === "NoSegment")) return fail(id, `There is no way to go there: ${WAYS[job.by].toLowerCase()}.`);
+  const thereIsNoWay = what === "route" && data && (data.code === "NoRoute" || data.code === "NoSegment");
+  if (thereIsNoWay) return fail(id, `There is no way to go there: ${WAYS[job.by].toLowerCase()}.`);
   if (e.status !== 200) return fail(id, `The map service answered with error ${e.status}.`);
   if (!data) return fail(id, "The map service gave an answer that I can't read.");
   if (what === "route") {
     const r = (data.routes || [])[0];
     if (!r) return fail(id, "There is no way to go there.");
-    const all = r.geometry && r.geometry.coordinates, path = (Array.isArray(all) ? all : []).map(spot).filter(Boolean);
+    const all = r.geometry && r.geometry.coordinates, path = (Array.isArray(all) ? all : []).map(placeOnEarthOrNull).filter(Boolean);
     if (path.length < 2 || !Number.isFinite(r.distance) || !Number.isFinite(r.duration)) return fail(id, "The map service gave an answer that I can't read.");
-    delete jobs[id];
+    delete questionsOnTheirWay[id];
     state.route = {from: job.ends[0], to: job.ends[1], by: job.by, metres: Math.round(r.distance), minutes: Math.round(r.duration / 60), path};
     [state.places, state.chosen] = [[], null];
-    // Enough to draw it, for whoever asked.
-    const step = Math.ceil(path.length / 60);
+    const step = Math.ceil(path.length / ENOUGH_POINTS_TO_DRAW_IT);
     return {from: job.ends[0], to: job.ends[1], by: job.by, km: Math.round(r.distance / 100) / 10, minutes: state.route.minutes, path: path.filter((_, i) => i % step === 0 || i === path.length - 1)};
   }
   const places = (Array.isArray(data.features) ? data.features : []).slice(0, MOST).map(place).filter(Boolean);
@@ -108,7 +103,7 @@ function event(e) {
     job.ends[Number(n)] = places[0];
     return go(id);
   }
-  delete jobs[id];
+  delete questionsOnTheirWay[id];
   [state.places, state.route, state.chosen] = [places, null, places.length === 1 ? 0 : null];
   if (places.length === 0) state.error = `Nothing is called ${state.words}.`;
   return {places};

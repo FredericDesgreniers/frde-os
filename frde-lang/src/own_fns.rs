@@ -49,7 +49,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         }
         "needs_drop" => Vl::One(b.f.int(T::I8, drops(t) as i64)),
         "is_int_char_or_bool" => Vl::One(b.f.int(T::I8, matches!(*t, Kind::Int(_) | Kind::Bool | Kind::Char) as i64)),
-        "is_the_same_if_its_number_is" => Vl::One(b.f.int(T::I8, crate::mono::is_easy(t) as i64)),
+        "is_the_same_if_its_number_is" => Vl::One(b.f.int(T::I8, crate::mono::same_when_one_number_is(t) as i64)),
         "is_cloned_by_copying" => Vl::One(b.f.int(T::I8, crate::mono::is_plain(t) as i64)),
         "is_copy" => Vl::One(b.f.int(T::I8, crate::mono::is_copy(t) as i64)),
         "type_name" => {
@@ -58,7 +58,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             Vl::Two(g, b.f.int(T::I64, s.len() as i64))
         }
         "type_id" => Vl::One({
-            let n = b.heard.which(t);
+            let n = b.heard.asked_for_type_id(t);
             b.f.int(T::I64, n as i64)
         }),
         "drop_in_place" => {
@@ -67,7 +67,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 if let Vl::Two(_, m) = vals[0] {
                     args.push(m);
                 }
-                b.f.calls.push(Call { to: Callee::Global(code(Inst::Drop(t))), args, rets: (T::No, T::No), abi: Abi::Own, never_returns: false, effect: EffectOnMemory::ALL, at: b.at });
+                b.f.calls.push(Call { to: Callee::Global(code(Inst::DropInPlace(t))), args, rets: (T::No, T::No), abi: Abi::Own, never_returns: false, effect: EffectOnMemory::ALL, at: b.at });
                 b.put(Op::Call(b.f.calls.len() as u32 - 1), T::No);
             }
             no
@@ -126,7 +126,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             put!(Op::CopyOverlapping(one(1), one(0), n))
         }
         "fill_bytes" => {
-            b.heard.any(t);
+            b.heard.comes_from_somewhere_else(t);
             let s = b.word(sized().size);
             let n = b.bin(Bin::Mul, one(2), s);
             put!(Op::Fill(one(0), one(1), n))
@@ -295,7 +295,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let all = crate::whole::tests();
             let mut blob = Blob { bytes: vec![0; all.len() * 32], links: vec![], align: 8 };
             for (i, (f, fails)) in all.iter().enumerate() {
-                let (at, name) = (i * 32, crate::defs::path_in_crate(func(*f).module, func(*f).name.sym));
+                let (at, name) = (i * 32, crate::defs::path_without_the_crate(func(*f).module, func(*f).name.sym));
                 blob.links.push((at as u32, text(name.as_bytes()), 0));
                 blob.bytes[at + 8..at + 16].copy_from_slice(&(name.len() as u64).to_le_bytes());
                 blob.links.push((at as u32 + 16, code(Inst::Fn(*f, &[])), 0));
