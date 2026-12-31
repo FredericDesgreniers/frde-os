@@ -34,7 +34,7 @@ pub enum Alignment { Left, Right, Center }
 struct Options { plus: bool, alt: bool, zero: bool, hex: u8, align: u8, fill: char, width: Option<usize>, precision: Option<usize> }
 const PLAIN: Options = Options { plus: false, alt: false, zero: false, hex: 0, align: 0, fill: ' ', width: None, precision: None };
 #[lang = "formatter"]
-pub struct Formatter { out: &mut dyn Write, o: Options }
+pub struct Formatter { out: &mut dyn Write, how: Options }
 
 #[js = "write_args"]
 pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
@@ -44,7 +44,7 @@ pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
         match t[at] {
             // SAFETY: the compiler made the template, and this is text in it.
             0 => { let n = t[at + 1] as usize | (t[at + 2] as usize) << 8; at += 3; out.write_str(unsafe { crate::str::from_utf8_unchecked(&t[at..at + n]) })?; at += n; }
-            1 => { let x = &a.args[t[at + 1] as usize]; at += 2; (x.f)(x.v, &mut Formatter { out, o: PLAIN })?; }
+            1 => { let x = &a.args[t[at + 1] as usize]; at += 2; (x.f)(x.v, &mut Formatter { out, how: PLAIN })?; }
             _ => {
                 let x = &a.args[t[at + 1] as usize];
                 let flags = t[at + 2];
@@ -55,7 +55,7 @@ pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
                 let width = count(&mut at);
                 let precision = count(&mut at);
                 let o = Options { plus: flags & 1 != 0, alt: flags & 2 != 0, zero: flags & 4 != 0, hex: flags >> 4 & 3, align, fill, width, precision };
-                (x.f)(x.v, &mut Formatter { out, o })?;
+                (x.f)(x.v, &mut Formatter { out, how: o })?;
             }
         }
     }
@@ -68,17 +68,17 @@ impl<'a> Formatter<'a> {
     #[inline] pub fn write_str(&mut self, s: &str) -> Result { self.out.write_str(s) }
     #[inline] pub fn write_char(&mut self, c: char) -> Result { self.out.write_char(c) }
     pub fn write_fmt(&mut self, a: Arguments) -> Result { write(self.out, a) }
-    pub fn alternate(&self) -> bool { self.o.alt }
-    pub fn width(&self) -> Option<usize> { self.o.width }
-    pub fn precision(&self) -> Option<usize> { self.o.precision }
-    pub fn fill(&self) -> char { self.o.fill }
-    pub fn sign_plus(&self) -> bool { self.o.plus }
-    pub fn sign_aware_zero_pad(&self) -> bool { self.o.zero }
-    pub fn align(&self) -> Option<Alignment> { match self.o.align { 1 => Some(Alignment::Left), 2 => Some(Alignment::Right), 3 => Some(Alignment::Center), _ => None } }
+    pub fn alternate(&self) -> bool { self.how.alt }
+    pub fn width(&self) -> Option<usize> { self.how.width }
+    pub fn precision(&self) -> Option<usize> { self.how.precision }
+    pub fn fill(&self) -> char { self.how.fill }
+    pub fn sign_plus(&self) -> bool { self.how.plus }
+    pub fn sign_aware_zero_pad(&self) -> bool { self.how.zero }
+    pub fn align(&self) -> Option<Alignment> { match self.how.align { 1 => Some(Alignment::Left), 2 => Some(Alignment::Right), 3 => Some(Alignment::Center), _ => None } }
     fn padded(&mut self, n: usize, normal: u8, f: impl FnOnce(&mut Self) -> Result) -> Result {
-        let room = self.o.width.unwrap_or(0).saturating_sub(n);
-        let before = match if self.o.align == 0 { normal } else { self.o.align } { 1 => 0, 2 => room, _ => room / 2 };
-        let fill = self.o.fill;
+        let room = self.how.width.unwrap_or(0).saturating_sub(n);
+        let before = match if self.how.align == 0 { normal } else { self.how.align } { 1 => 0, 2 => room, _ => room / 2 };
+        let fill = self.how.fill;
         for _ in 0..before { self.out.write_char(fill)?; }
         f(self)?;
         for _ in before..room { self.out.write_char(fill)?; }
@@ -86,17 +86,17 @@ impl<'a> Formatter<'a> {
     }
     #[js = "pad_text"]
     pub fn pad(&mut self, s: &str) -> Result {
-        if self.o.width.is_none() && self.o.precision.is_none() { return self.out.write_str(s) }
-        let s = match self.o.precision { Some(p) => match s.char_indices().nth(p) { Some((i, _)) => &s[..i], None => s }, None => s };
+        if self.how.width.is_none() && self.how.precision.is_none() { return self.out.write_str(s) }
+        let s = match self.how.precision { Some(p) => match s.char_indices().nth(p) { Some((i, _)) => &s[..i], None => s }, None => s };
         self.padded(s.chars().count(), 1, |f| f.out.write_str(s))
     }
-    pub fn pad_integral(&mut self, up: bool, prefix: &str, s: &str) -> Result { self.pad_number(up, if self.o.alt { prefix } else { "" }, s) }
+    pub fn pad_integral(&mut self, up: bool, prefix: &str, s: &str) -> Result { self.pad_number(up, if self.how.alt { prefix } else { "" }, s) }
     #[js = "pad_number"]
     pub(crate) fn pad_number(&mut self, up: bool, prefix: &str, s: &str) -> Result {
-        let sign = if !up { "-" } else if self.o.plus { "+" } else { "" };
-        if self.o.width.is_none() { if !sign.is_empty() { self.out.write_str(sign)?; } if !prefix.is_empty() { self.out.write_str(prefix)?; } return self.out.write_str(s) }
+        let sign = if !up { "-" } else if self.how.plus { "+" } else { "" };
+        if self.how.width.is_none() { if !sign.is_empty() { self.out.write_str(sign)?; } if !prefix.is_empty() { self.out.write_str(prefix)?; } return self.out.write_str(s) }
         let n = sign.len() + prefix.len() + s.len();
-        if self.o.zero { self.out.write_str(sign)?; self.out.write_str(prefix)?; for _ in n..self.o.width.unwrap_or(0) { self.out.write_char('0')?; } return self.out.write_str(s) }
+        if self.how.zero { self.out.write_str(sign)?; self.out.write_str(prefix)?; for _ in n..self.how.width.unwrap_or(0) { self.out.write_char('0')?; } return self.out.write_str(s) }
         self.padded(n, 2, |f| { f.out.write_str(sign)?; f.out.write_str(prefix)?; f.out.write_str(s) })
     }
     pub fn debug_struct<'b>(&'b mut self, name: &str) -> DebugStruct<'b, 'a> { let ok = self.write_str(name); DebugStruct { f: self, ok, any: false } }
@@ -177,7 +177,7 @@ macro_rules! ints {
         ints!(@bits $t $u);
     )* };
     (@bits $t:ident $u:ident) => {
-        impl Debug for $t { fn fmt(&self, f: &mut Formatter) -> Result { match f.o.hex { 1 => LowerHex::fmt(self, f), 2 => UpperHex::fmt(self, f), _ => Display::fmt(self, f) } } }
+        impl Debug for $t { fn fmt(&self, f: &mut Formatter) -> Result { match f.how.hex { 1 => LowerHex::fmt(self, f), 2 => UpperHex::fmt(self, f), _ => Display::fmt(self, f) } } }
         impl LowerHex for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 16, false, "0x") } let mut d = Digits::new(); f.pad_integral(true, "0x", d.bits(*self as $u as u128, 4, false)) } }
         impl UpperHex for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 16, true, "0x") } let mut d = Digits::new(); f.pad_integral(true, "0x", d.bits(*self as $u as u128, 4, true)) } }
         impl Octal for $t { fn fmt(&self, f: &mut Formatter) -> Result { if cfg!(target_arch = "js") { return pad_bits(f, *self as $u, 8, false, "0o") } let mut d = Digits::new(); f.pad_integral(true, "0o", d.bits(*self as $u as u128, 3, false)) } }
@@ -226,36 +226,36 @@ tuple!(A 0 B 1 C 2 D 3 E 4 F 5 G 6 H 7);
 
 struct Indented { out: &mut dyn Write, at_line_start: bool }
 impl Write for Indented { fn write_str(&mut self, s: &str) -> Result { for l in s.split_inclusive('\n') { if self.at_line_start { self.out.write_str("    ")?; } self.at_line_start = l.ends_with('\n'); self.out.write_str(l)?; } Ok(()) } }
-fn inside(f: &mut Formatter, g: &mut dyn FnMut(&mut Formatter) -> Result) -> Result { let o = f.o; let mut out = Indented { out: &mut *f.out, at_line_start: true }; let mut f = Formatter { out: &mut out, o }; g(&mut f)?; f.write_str(",\n") }
+fn inside(f: &mut Formatter, g: &mut dyn FnMut(&mut Formatter) -> Result) -> Result { let o = f.how; let mut out = Indented { out: &mut *f.out, at_line_start: true }; let mut f = Formatter { out: &mut out, how: o }; g(&mut f)?; f.write_str(",\n") }
 pub struct DebugStruct<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool }
 impl DebugStruct {
     pub fn field(&mut self, name: &str, v: &dyn Debug) -> &mut Self {
-        if self.ok.is_ok() { self.ok = if self.f.o.alt { let first = if self.any { Ok(()) } else { self.f.write_str(" {\n") }; first.and_then(|_| inside(self.f, &mut |f| { f.write_str(name)?; f.write_str(": ")?; v.fmt(f) })) } else { self.short(name, v) }; }
+        if self.ok.is_ok() { self.ok = if self.f.how.alt { let first = if self.any { Ok(()) } else { self.f.write_str(" {\n") }; first.and_then(|_| inside(self.f, &mut |f| { f.write_str(name)?; f.write_str(": ")?; v.fmt(f) })) } else { self.short(name, v) }; }
         self.any = true;
         self
     }
     fn short(&mut self, name: &str, v: &dyn Debug) -> Result { self.f.write_str(if self.any { ", " } else { " { " })?; self.f.write_str(name)?; self.f.write_str(": ")?; v.fmt(self.f) }
     pub fn finish_non_exhaustive(&mut self) -> Result { self.ok?; self.f.write_str(if self.any { ", .. }" } else { " { .. }" }) }
-    pub fn finish(&mut self) -> Result { self.ok?; if self.any { self.f.write_str(if self.f.o.alt { "}" } else { " }" }) } else { Ok(()) } }
+    pub fn finish(&mut self) -> Result { self.ok?; if self.any { self.f.write_str(if self.f.how.alt { "}" } else { " }" }) } else { Ok(()) } }
 }
 pub struct DebugTuple<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, n: usize, unnamed: bool }
 impl DebugTuple {
     pub fn field(&mut self, v: &dyn Debug) -> &mut Self { if self.ok.is_ok() { self.ok = self.one(v); } self.n += 1; self }
-    fn one(&mut self, v: &dyn Debug) -> Result { if self.f.o.alt { if self.n == 0 { self.f.write_str("(\n")?; } inside(self.f, &mut |f| v.fmt(f)) } else { self.f.write_str(if self.n == 0 { "(" } else { ", " })?; v.fmt(self.f) } }
-    pub fn finish(&mut self) -> Result { self.ok?; if self.n > 0 { if self.n == 1 && self.unnamed && !self.f.o.alt { self.f.write_str(",")?; } self.f.write_str(")") } else { Ok(()) } }
+    fn one(&mut self, v: &dyn Debug) -> Result { if self.f.how.alt { if self.n == 0 { self.f.write_str("(\n")?; } inside(self.f, &mut |f| v.fmt(f)) } else { self.f.write_str(if self.n == 0 { "(" } else { ", " })?; v.fmt(self.f) } }
+    pub fn finish(&mut self) -> Result { self.ok?; if self.n > 0 { if self.n == 1 && self.unnamed && !self.f.how.alt { self.f.write_str(",")?; } self.f.write_str(")") } else { Ok(()) } }
 }
 pub struct DebugList<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool, end: &static str }
 pub type DebugSet = DebugList;
 impl DebugList {
     pub fn entry(&mut self, v: &dyn Debug) -> &mut Self { if self.ok.is_ok() { self.ok = self.one(v); } self.any = true; self }
-    fn one(&mut self, v: &dyn Debug) -> Result { if self.f.o.alt { if !self.any { self.f.write_str("\n")?; } inside(self.f, &mut |f| v.fmt(f)) } else { if self.any { self.f.write_str(", ")?; } v.fmt(self.f) } }
+    fn one(&mut self, v: &dyn Debug) -> Result { if self.f.how.alt { if !self.any { self.f.write_str("\n")?; } inside(self.f, &mut |f| v.fmt(f)) } else { if self.any { self.f.write_str(", ")?; } v.fmt(self.f) } }
     pub fn entries<D: Debug, I: IntoIterator<Item = D>>(&mut self, i: I) -> &mut Self { for v in i { self.entry(&v); } self }
     pub fn finish(&mut self) -> Result { self.ok?; let end = self.end; self.f.write_str(end) }
 }
 pub struct DebugMap<'a, 'b> { f: &'a mut Formatter<'b>, ok: Result, any: bool }
 impl DebugMap {
     pub fn entry(&mut self, k: &dyn Debug, v: &dyn Debug) -> &mut Self { if self.ok.is_ok() { self.ok = self.one(k, v); } self.any = true; self }
-    fn one(&mut self, k: &dyn Debug, v: &dyn Debug) -> Result { if self.f.o.alt { if !self.any { self.f.write_str("\n")?; } inside(self.f, &mut |f| { k.fmt(f)?; f.write_str(": ")?; v.fmt(f) }) } else { if self.any { self.f.write_str(", ")?; } k.fmt(self.f)?; self.f.write_str(": ")?; v.fmt(self.f) } }
+    fn one(&mut self, k: &dyn Debug, v: &dyn Debug) -> Result { if self.f.how.alt { if !self.any { self.f.write_str("\n")?; } inside(self.f, &mut |f| { k.fmt(f)?; f.write_str(": ")?; v.fmt(f) }) } else { if self.any { self.f.write_str(", ")?; } k.fmt(self.f)?; self.f.write_str(": ")?; v.fmt(self.f) } }
     pub fn entries<K: Debug, V: Debug, I: IntoIterator<Item = (K, V)>>(&mut self, i: I) -> &mut Self { for (k, v) in i { self.entry(&k, &v); } self }
     pub fn finish(&mut self) -> Result { self.ok?; self.f.write_str("}") }
 }

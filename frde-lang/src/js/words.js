@@ -47,7 +47,7 @@ function write_args(out, a) {
       const flags = byte();
       o = { plus: (flags & 1) !== 0, alt: (flags & 2) !== 0, zero: (flags & 4) !== 0, hex: (flags >> 4) & 3, align: byte(), fill: number(), width: count(), precision: count() };
     }
-    if (x.f(x.v, new P([{ out: out, o: o }], 0))) return 1;
+    if (x.f(x.v, new P([{ out: out, how: o }], 0))) return 1;
   }
   return 0;
 }
@@ -64,7 +64,7 @@ function format(a) {
   return string_of(told(a));
 }
 function pad_text(f, s) {
-  const { out: out, o: o } = at(f);
+  const { out: out, how: o } = at(f);
   if (o.width === null && o.precision === null) return out.w.has[0](out, s);
   s = [...said(s)].slice(0, o.precision ?? undefined);
   return tell(out, padded(s.join(""), s.length, o, 1));
@@ -80,7 +80,7 @@ function pad_number(f, up, prefix, s) {
   return pad_digits(f, up, said(prefix), said(s));
 }
 function pad_digits(f, up, prefix, s) {
-  const { out: out, o: o } = at(f);
+  const { out: out, how: o } = at(f);
   const start = (up ? (o.plus ? "+" : "") : "-") + prefix;
   if (o.width === null) return tell(out, start + s);
   if (o.zero) return tell(out, start + s.padStart(o.width - start.length, "0"));
@@ -92,7 +92,7 @@ function pad_whole(f, v) {
 }
 function pad_bits(f, v, base, is_upper, prefix) {
   const s = v.toString(base);
-  return pad_digits(f, true, at(f).o.alt ? said(prefix) : "", is_upper ? s.toUpperCase() : s);
+  return pad_digits(f, true, at(f).how.alt ? said(prefix) : "", is_upper ? s.toUpperCase() : s);
 }
 function decimal(up, n) {
   return string_of((up ? "" : "-") + n);
@@ -122,7 +122,7 @@ function is_minus(v) {
   return v < 0 || Object.is(v, -0);
 }
 function pad_float(f, v, is_32, is_debug) {
-  const n = at(f).o.precision;
+  const n = at(f).how.precision;
   return pad_digits(f, !is_minus(v), "", n === null || !Number.isFinite(v) ? float_text(v, is_32, is_debug) : exact_text(Math.abs(v), n));
 }
 // WHY: `toFixed` rounds what lies in the middle up, and Rust rounds it to the even one.

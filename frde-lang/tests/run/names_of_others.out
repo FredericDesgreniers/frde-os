@@ -78,5 +78,7 @@ toString (4, 1, 4) (11, 7, 6)
 Not { is: 4, n: [1] } Not { is: 5, n: [1] } false
 Both { is: [2], __proto__: 5 } Both { is: [2, 5], __proto__: 5 } false
 One(3) One(3) true
+392 104
+2 ee Ends { type_: 2, self_: "ee", has_: [2], a_: (3, 5), key_: Ours { o: 1, k: 1, w: 0 }, x_y_: 1 } false
 2199023255558
 exit 0

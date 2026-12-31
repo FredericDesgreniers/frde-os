@@ -15,7 +15,7 @@ const START = `use std::{cell::{Cell, RefCell}, mem, rc::Rc};
 #[derive(Clone, Copy, Debug, PartialEq)] struct Q { p: P, l: [u32; 3], t: (u32, P) }
 #[derive(Clone, Copy, Debug, PartialEq)] enum E { No, One(P), Two { q: Q, n: u32 }, Num(u32) }
 #[derive(Clone, Debug, PartialEq)] struct H { c: Cell<P>, n: Cell<u32>, w: W, q: Q, o: Option<P>, e: E, v: Vec<P>, r: [P; 2] }
-fn mix(a: u32, b: u32) -> u32 { a.wrapping_mul(31).wrapping_add(b) % 1000 }
+fn mix(n: u32, by: u32) -> u32 { n.wrapping_mul(31).wrapping_add(by) % 1000 }
 fn swapped(mut p: P) -> P { mem::swap(&mut p.a, &mut p.b); p.a = mix(p.a, 1); p }
 fn turned(mut q: Q, p: P) -> Q { let old = q.p; q.p = p; q.t.1 = old; q.l[1] = p.a; q }
 fn of_e(e: &E) -> u32 { match e { E::No => 0, E::One(p) => p.a, E::Two { q, n } => mix(q.p.b, *n), E::Num(n) => *n } }
@@ -31,7 +31,7 @@ fn bumps(c: &Cell<u32>, d: &Cell<P>) -> u32 { for i in 0..3 { c.set(mix(c.get(),
 fn slow(n: u32) -> u32 { let mut t = n; for i in 0..3 { t = mix(t, i); } if t > 1000 { println!("  much"); } t }
 fn bump(c: &Cell<u32>, n: u32) -> u32 { for i in 0..n { c.set(mix(c.get(), i)); } if c.get() > 1000 { println!("  much"); } c.get() }
 fn longer(l: &mut Vec<u32>) -> u32 { for i in 0..2 { l[0] = mix(l[0], i); l.push(i); } if l.len() > 900 { println!("  long"); } l[0] }
-fn out(a: [u32; 14]) { println!("{a:?}"); }
+fn out(all: [u32; 14]) { println!("{all:?}"); }
 fn pages(all: u32) -> u32 { all / 50 + 1 }
 struct D(u32, Option<Box<D>>);
 impl Drop for D { fn drop(&mut self) { println!("  drop {}", self.0); } }
@@ -169,12 +169,15 @@ ${before} ${loop} { ${Array.from({ length: 1 + random(3) }, st).join("\n")} ${af
 out([${k}, s.0, s.1, s.2, p.a, p.b, x, y, z.0.unwrap_or(0), z.1, c.get(), l.len() as u32, *r.0, *r.1]);
 }`;
 }
-// A name of a function never changes what it does, also if it means something to JavaScript or to our own scripts.
+// A name of a function or a part never changes what it does, also if it means something to JavaScript or to our own scripts.
 const NAMES_OF_OTHERS = "copy add_usize sub_isize add_u1 add_u32 low at first offset index see field put as_i64 fail near text fetch process console TextEncoder document JSON Math Map Set P2 arguments eval function var with new null undefined length constructor then toString".split(" ");
 function with_names_of_others(program) {
   const left = [...NAMES_OF_OTHERS];
   const to = Object.fromEntries("mix swapped turned of_e change part grows bumps pages through slow bump longer".split(" ").map((n) => [n, left.splice(random(left.length), 1)[0]]));
-  return program.replace(/(?<!\w|[\w)]\.)([a-z_]+)(?=\()/g, (n) => (Object.hasOwn(to, n) ? to[n] : n));
+  const parts = ["o", "k", "w", "is", "then", "type_", "self_", "v", "__proto__", "length", "constructor", "a"];
+  const [a, b] = random(3) ? [0, 0].map(() => parts.splice(random(parts.length), 1)[0]) : ["o", "k"];
+  const renamed = program.replace(/(?<=[\w)\]}]\.|[{,] )[ab](?=: |\b(?!:))/g, (n, i) => (/[{,] $/.test(program.slice(i - 2, i)) && !program.startsWith(": ", i + 1) ? n : n === "a" ? a : b));
+  return renamed.replace(/(?<!\w|[\w)]\.)([a-z_]+)(?=\()/g, (n) => (Object.hasOwn(to, n) ? to[n] : n));
 }
 const run = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 27 }); return { said: r.stdout, code: r.status, why: r.stderr }; };
 fs.mkdirSync(folder, { recursive: true });

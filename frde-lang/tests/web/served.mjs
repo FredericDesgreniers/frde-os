@@ -102,8 +102,15 @@ async function test() {
     ["served.rename", "[1,null]"], ["served.rename", "[1,[]]"], ["served.rename", '[1,"x",2]'], ["served.rename", "{}"], ["served.rename", "null"], ["served.rename", "[1,"],
     ["served.rename", '[1,{"p":1,"len":5}]'], ["served.rename", ""], ["served.late", '["x",1e99]'], ["served.late", '["x",true]'], ["served.rename", `[1,${"[".repeat(1e5)}${"]".repeat(1e5)}]`],
   ];
-  for (const x of ["0", "null", "[]", "{}", "[0]", '""']) wrong.push(["served.by_nobody", `[${x}]`], ["served.by_nobody", x], ["served.by_many", `[[${x}],[],null,[],0]`], ["served.by_many", `[[],[[1,${x}]],null,[],0]`], ["served.by_many", `[[],[],null,[],[1,${x}]]`]);
-  for (const x of ["0", "[]", "[0]"]) wrong.push(["served.by_many", `[[],[],${x},[],0]`], ["served.by_many", `[[],[],null,[${x}],0]`]);
+  // Each part of what `by_many` takes, with something in place of what can't be.
+  const fine = ["[]", "[]", "0", "0", "0", "[]", "[]", "3"];
+  const by_many = (i, x) => ["served.by_many", `[${fine.map((f, k) => (k === i ? x : f))}]`];
+  is("all that can be", await call(...by_many(0, "[]")), 200);
+  for (const x of ["0", "null", "[]", "{}", "[0]", '""', "[0,0]", "[5,0]", "5"]) {
+    for (const f of ["by_nobody", "by_a_pair", "by_two"]) wrong.push([`served.${f}`, `[${x}]`], [`served.${f}`, x]);
+    wrong.push(by_many(0, `[${x}]`), by_many(1, `[[1,${x}]]`), by_many(3, `[${x}]`), by_many(4, `[1,${x}]`), by_many(5, `[${x}]`), by_many(5, `[[5,${x}]]`), by_many(6, `[${x}]`), by_many(7, `[1,${x}]`));
+    if (x !== "0") wrong.push(by_many(2, x), by_many(3, x));
+  }
   for (const [name, body] of wrong) is(`${name} with ${body.slice(0, 40)}`, await call(name, body), 400);
   is("too much", await call("served.rename", `[1,"${"x".repeat(2e6)}"]`), 413);
   for (const name of ["first_ones", "served.first_ones", "constructor", "__proto__", "toString", ""]) is(`no such call: ${name}`, await call(name, "[]"), 404);

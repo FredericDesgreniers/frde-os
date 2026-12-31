@@ -186,7 +186,7 @@ fn make(t: Ty) -> Layout {
                 (1, s) => s,
                 _ => Shape_::Memory,
             };
-            Layout { size, align: l.align, shape, fields_at: vec![], tag: Tag::OnlyVariant(0), gap: if n > 0 { l.gap } else { None }, impossible: false, bytes_with_meaning: 0, passed_as: vec![] }
+            Layout { size, align: l.align, shape, fields_at: vec![], tag: Tag::OnlyVariant(0), gap: if n > 0 { l.gap } else { None }, impossible: n > 0 && l.impossible, bytes_with_meaning: 0, passed_as: vec![] }
         }
         Kind::Tuple(l) => together(&l.iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),
         Kind::Closure(..) => together(&field_types_of(t, 0).iter().map(|t| layout(*t)).collect::<Vec<_>>(), Order::LeastRoom, 0),

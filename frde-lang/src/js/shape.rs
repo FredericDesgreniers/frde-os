@@ -40,14 +40,14 @@ pub fn parts_with_room(t: Ty, v: u32) -> Vec<(usize, Ty)> {
     tys.iter().copied().enumerate().filter(|(i, f)| *i == last && last_always || !is_empty(*f)).collect()
 }
 pub type NameOfPart = String;
-// WHY: JavaScript or our own scripts do something with a part of this name.
-const HAVE_A_MEANING: [&str; 3] = ["__proto__", "then", "is"];
+// WHY: JavaScript or our own scripts do something with a part of this name. What ends in `_` is ours too. A name with `$` can't be in a program.
+const HAVE_A_MEANING: [&str; 6] = ["__proto__", "then", "is", "o", "k", "w"];
 pub fn part_name(t: Ty, v: u32, i: usize) -> NameOfPart {
     if let Kind::Adt(a, _) = *t {
         let n = adt(a).variants[v as usize].fields[i].name.str();
         if !n.starts_with(|c: char| c.is_ascii_digit()) {
             let n = n.trim_start_matches("r#");
-            return format!("{n}{}", if HAVE_A_MEANING.contains(&n) { "$" } else { "" });
+            return format!("{n}{}", if n.ends_with('_') || HAVE_A_MEANING.contains(&n) { "$" } else { "" });
         }
     }
     format!("_{i}")

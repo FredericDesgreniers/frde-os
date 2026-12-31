@@ -3,9 +3,9 @@ use std::sync::Mutex;
 use web::{action, after, ask, context, effect, hear, signal, start, Context, Crosses, Elsewhere, Event, Failed, Html, Live, Loading, Wrong};
 
 #[derive(Clone, PartialEq, Crosses)]
-struct Entry { #[key] id: u32, name: String, state: State, tags: Vec<Option<char>>, much: Much }
+struct Entry { #[key] id: u32, name_: String, state: State, tags: Vec<Option<char>>, much: Much }
 #[derive(Clone, PartialEq, Crosses)]
-enum State { Waits, Runs { done: u32, of: u32 }, Over(Result<(), String>) }
+enum State { Waits, Runs { k: u32, of: u32 }, Over(Result<(), String>) }
 #[derive(Clone, PartialEq, Crosses)]
 struct Much { big: u64, less: i128, part: f64, pair: (bool, [u8; 2]), next: Option<Box<Much>> }
 
@@ -16,9 +16,9 @@ fn first_ones() -> Vec<Entry> {
     let much = Much { big: u64::MAX, less: -170141183460469231731687303715884105728, part: -0.0, pair: (true, [1, 255]), next: None };
     let more = Much { big: 1, less: 2, part: f64::INFINITY, pair: (false, [0, 0]), next: Some(Box::new(much.clone())) };
     vec![
-        Entry { id: 1, name: "one </script><b>".into(), state: State::Waits, tags: vec![Some('é'), None], much },
-        Entry { id: 2, name: "two".into(), state: State::Runs { done: 3, of: 8 }, tags: vec![], much: more },
-        Entry { id: 3, name: "three".into(), state: State::Over(Err("why".into())), tags: vec![], much: first_much() },
+        Entry { id: 1, name_: "one </script><b>".into(), state: State::Waits, tags: vec![Some('é'), None], much },
+        Entry { id: 2, name_: "two".into(), state: State::Runs { k: 3, of: 8 }, tags: vec![], much: more },
+        Entry { id: 3, name_: "three".into(), state: State::Over(Err("why".into())), tags: vec![], much: first_much() },
     ]
 }
 const STYLES: [&str; 22] = [
@@ -45,7 +45,7 @@ async fn late(what: String, ms: u32) -> Result<String, String> {
 async fn rename(id: u32, name: String) -> Result<(), String> {
     let mut kept = KEPT.lock().unwrap();
     let Some(e) = kept.iter_mut().find(|e| e.id == id) else { return Err(format!("there is no {id}")) };
-    e.name = name;
+    e.name_ = name;
     Ok(())
 }
 #[server]
@@ -56,10 +56,16 @@ enum Nobody {}
 struct Locked { id: u32, who: Nobody }
 #[derive(Clone, PartialEq, Crosses)]
 enum Who { Guest, Admin(Nobody) }
+#[derive(Clone, PartialEq, Crosses)]
+enum Way { Fine(u32), Two([Nobody; 2]) }
+#[server]
+async fn by_a_pair(who: (u32, Nobody)) -> Result<u32, String> { *CALLS.lock().unwrap() += 1000; Ok(who.0) }
+#[server]
+async fn by_two(who: [Nobody; 2]) -> Result<u32, String> { *CALLS.lock().unwrap() += 1000; Ok(who.len() as u32) }
 #[server]
 async fn by_nobody(who: Nobody) -> Result<u32, String> { *CALLS.lock().unwrap() += 1000; match who {} }
 #[server]
-async fn by_many(who: Vec<Nobody>, locked: Vec<Locked>, maybe: Option<Nobody>, all: [Nobody; 0], one: Who) -> Result<u32, String> { Ok((who.len() + locked.len() + maybe.is_some() as usize + all.len()) as u32 + matches!(one, Who::Admin(_)) as u32) }
+async fn by_many(who: Vec<Nobody>, locked: Vec<Locked>, maybe: Option<Nobody>, all: [Nobody; 0], one: Who, pairs: Vec<(u32, Nobody)>, twos: Vec<[Nobody; 2]>, way: Way) -> Result<u32, String> { Ok((who.len() + locked.len() + maybe.is_some() as usize + all.len() + pairs.len() + twos.len() + matches!(way, Way::Two(..)) as usize) as u32 + matches!(one, Who::Admin(_)) as u32) }
 #[server]
 async fn how_many_calls() -> Result<u32, String> { Ok(*CALLS.lock().unwrap()) }
 #[server]
@@ -73,7 +79,7 @@ fn fetch(kept: &mut Vec<u32>, n: u32) -> u32 {
 fn state_of(s: &State) -> String {
     match s {
         State::Waits => "waits".into(),
-        State::Runs { done, of } => format!("{done} of {of}"),
+        State::Runs { k: done, of } => format!("{done} of {of}"),
         State::Over(r) => match r { Ok(()) => "fine".into(), Err(e) => e.clone() },
     }
 }
@@ -97,7 +103,7 @@ fn main() {
     let ticks = hear(|| (), |_, tell| tell.say(7));
     let new_name = action(async |act, given: (u32, String)| {
         let (id, name) = given;
-        act.guess(all, |all| for e in all.iter_mut() { if e.id == id { e.name = name.clone(); } });
+        act.guess(all, |all| for e in all.iter_mut() { if e.id == id { e.name_ = name.clone(); } });
         rename(id, name.clone()).await?;
         act.ask_again(all).await;
         Ok::<(), String>(())
@@ -109,8 +115,8 @@ fn main() {
     let count_units = action(async |_, _: ()| { set_unit_count.set(units(vec![(), ()]).await?.len()); Ok::<(), String>(()) });
     let (nobody_said, set_nobody_said) = signal(9);
     let ask_nobody = action(async |_, _: ()| {
-        if nobody_said.get() == 10 { by_nobody(unreachable!()).await?; }
-        set_nobody_said.set(by_many(vec![], vec![], None, [], Who::Guest).await?);
+        if nobody_said.get() == 10 { by_nobody(unreachable!()).await?; by_a_pair(unreachable!()).await?; by_two(unreachable!()).await?; }
+        set_nobody_said.set(by_many(vec![], vec![], None, [], Who::Guest, vec![], vec![], Way::Fine(3)).await?);
         Ok::<(), String>(())
     });
     let (calls, set_calls) = signal(0);
@@ -143,5 +149,5 @@ fn main() {
     </main>);
 }
 fn Row(entry: Live<Entry>) -> Html {
-    <li data-id={entry.id}><span>{entry.name}</span> " " <em>{entry.with(|e| state_of(&e.state))}</em> <small>{entry.with(|e| format!("{:?} {}", e.tags, much_of(&e.much)))}</small></li>
+    <li data-id={entry.id}><span>{entry.name_}</span> " " <em>{entry.with(|e| state_of(&e.state))}</em> <small>{entry.with(|e| format!("{:?} {}", e.tags, much_of(&e.much)))}</small></li>
 }

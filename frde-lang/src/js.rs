@@ -312,6 +312,9 @@ impl Program {
     }
     // WHY: what comes from outside is held against this, so it says all that a type allows and nothing else.
     fn shape(&mut self, t: Ty) -> String {
+        if layout(t).impossible {
+            return self.once("shape of nobody".into(), "shape_nobody", |_, n| format!("const {n} = [NOBODY];"));
+        }
         let lang_of = |t: Ty| if let Kind::Adt(a, _) = *t { adt(a).lang.map_or("", |l| l.str()) } else { "" };
         let mut t = t;
         while let (false, Some((_, _, part))) = (matches!(lang_of(t), "string" | "box"), only_part(t)) {
@@ -328,7 +331,6 @@ impl Program {
                 _ if lang == "string" => "[TEXT]".into(),
                 _ if lang == "vec" => format!("[LIST, () => {}]", of_first(me)),
                 _ if lang == "box" => format!("[BOX, () => {}]", of_first(me)),
-                _ if layout(t).impossible => "[NOBODY]".into(),
                 Looks::Empty => "[NOTHING]".into(),
                 Looks::Whole(i) => {
                     let (low, high) = if i == Int::U128 { ("0".to_string(), u128::MAX.to_string()) } else if i == Int::I128 { (i128::MIN.to_string(), i128::MAX.to_string()) } else { let r = i.range_within_i128(); (r.0.to_string(), r.1.to_string()) };
