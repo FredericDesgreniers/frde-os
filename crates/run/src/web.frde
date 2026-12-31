@@ -1,5 +1,3 @@
-//! The border of a space in a web page: a program with memory of its own, which only has these ways out. The page writes what it asks to
-//! `inbox`, and calls `serve`. A program that does what it can't is stopped by the browser, and the page starts another one.
 use crate::{Host, InsideASpace};
 use std::cell::RefCell;
 

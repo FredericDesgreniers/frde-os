@@ -1,5 +1,3 @@
-//! The border of a space on the real machine: a program for the outer ring of the processor, with memory of its own. It only has the calls of
-//! the system below, and those of Linux that the library needs for memory. `crates/kernel/src/space.frde` is the other side.
 use crate::{system::ask, Host, InsideASpace};
 
 const SAY_THIS_AND_WAIT_FOR_THE_NEXT: usize = 1000;

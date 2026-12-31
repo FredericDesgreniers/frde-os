@@ -1,7 +1,3 @@
-//! What the values of a running app are in memory. The code that `compile` makes reads and writes them too, so nothing
-//! here may be laid out as the compiler likes.
-//!
-//! Nothing ever moves. `Machine::clean` finds what nobody can reach any more and gives it back.
 use core::{cell::RefCell, fmt, ops::Deref};
 use std::alloc::{alloc, dealloc, Layout as Room};
 

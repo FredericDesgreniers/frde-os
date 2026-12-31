@@ -229,9 +229,8 @@ impl<'a> Gen<'a> {
         f.blocks.push(ir::Block { params: own.clone(), all: vec![], end: End::Never, cold: false });
         let (machine, base) = (own[0], own[1]);
         let mut g = Gen { s, n, quick, f, b: 0, machine, base, count: own[2], homes: Map::default(), objects: vec![], ways: vec![], vars: params + 1 + rest as u32, used: LATER, most: LATER, later: vec![], cuts: vec![], line: 0, steps: 0, start: 0, exit: 0, went: 0, wrong: None, place: places_that_only_our_compiler_knows() };
-        // What is above that is the number of the function, for `enter::make_and_run_it`.
-        let low = g.int(u32::MAX as i64);
-        g.count = g.bin(Bin::And, own[2], low, T::I64);
+        let without_the_number_of_the_function = g.int(u32::MAX as i64);
+        g.count = g.bin(Bin::And, own[2], without_the_number_of_the_function, T::I64);
         g.start = g.block();
         g.b = g.start;
         (g.exit, g.went) = (g.block(), g.f.slot(8, 8));

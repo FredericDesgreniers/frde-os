@@ -1,5 +1,3 @@
-//! Asks the system that this runs on: Linux, or our own for a program in a space of its own.
-
 // SAFETY: whoever calls this has made sure of what the system wants for `what`.
 pub unsafe fn ask(what: usize, with: [usize; 6]) -> usize {
     let [a, b, c, d, e, f] = with.map(|n| n as u64);

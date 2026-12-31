@@ -1,5 +1,3 @@
-//! Code in more than one file. Before it runs, what a file imports is put in
-//! front of it, so an app stays one piece of code that needs no file later.
 use crate::{parse::{parse, Import, Names, Stmt, Unread, MEMORY_PER_TOKEN}, Host, MOST_BYTES_ABOUT_WHAT_WENT_WRONG};
 use fos_app::{start, Fault};
 use std::{collections::{BTreeMap, BTreeSet}, rc::Rc};

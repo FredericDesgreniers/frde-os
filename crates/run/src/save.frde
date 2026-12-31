@@ -1,10 +1,3 @@
-//! An app between two inputs is plain data: its top-level variables as JSON.
-//! Loading and saving them must lose nothing the code could notice, since that
-//! happens around every single input.
-//!
-//! JSON has no word for some things, so these are objects with one `$` key:
-//! `$same` (another path to the same thing), `$undefined`, `$number`, `$date`,
-//! `$set`, `$map`, and `$object` for objects that would look like one of these.
 use crate::{
     heap::{Cell, Value, S},
     run::{GlobalNow, Machine, Res},
