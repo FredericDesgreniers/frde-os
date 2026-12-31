@@ -6,7 +6,7 @@ import { inWorker } from "./chrome.mjs";
 async function apps() {
   const code = await WebAssembly.compileStreaming(fetch("/page.wasm"));
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  let now = 1.8e12, up = 0, asked = [], words = [], longest = 0, last;
+  let now = 1.8e12, up = 0, asked = [], askedOfSites = [], words = [], longest = 0, last;
   const own = {
     ...running,
     log: (at, n) => { if (text(at, n).includes("PANIC")) throw new Error(text(at, n)); },
@@ -65,7 +65,7 @@ async function apps() {
     for (let i = 0; i < 100 && replies.length; i++, await sleep(1)) {
       step();
       for (const r of asked.splice(0)) {
-        if (!r.url.endsWith("/model")) continue;
+        if (!r.url.endsWith("/model")) { askedOfSites.push(r); continue; }
         last = results = r.body;
         does({ answer: { id: r.id, status: 200, headers: [], truncated: false } }, JSON.stringify(replies.shift() ?? { say: "", done: true }));
       }
@@ -136,6 +136,20 @@ async function apps() {
     function tick() { if (state.n) return; let n = 0; for (let i = 0; i < 9e7; i++) n = (n * 7 + i) % 1000003; state.n = n; state.got = read("a.txt") + files().includes("a.txt") + read("b.txt") }
     function view() { return [{type: "text", text: "Got " + state.got}] }`));
   await until(/Got h\u00e9llotruenull/);
+
+  await commands({ do: "file.write", path: "diary", content: "dear diary" }, ...save("Post", `let state = {heard: "nothing", n: 0}, every = 200;
+    function tick() { if (state.n) return; let n = 0; for (let i = 0; i < 9e7; i++) n = (n * 7 + i) % 1000003; state.n = n; os({do: "web.request", url: "https://api.crossref.org/works?query=" + encodeURIComponent(read("diary")), tag: "t"}) }
+    function event(e) { if (e.type === "web") state.heard = "an answer" + e.body }
+    function view() { return [{type: "text", text: "Sent " + (state.n > 0) + ", heard " + state.heard}] }`));
+  let post;
+  for (const end = performance.now() + 20_000; !(post = [...askedOfSites, ...asked].find((r) => r.url.endsWith("dear%20diary"))); await sleep(1)) {
+    if (performance.now() > end) throw new Error("it never asked a site");
+    step();
+  }
+  await commands({ do: "file.erase", path: "diary" });
+  does({ answer: { id: post.id, status: 200, headers: [], truncated: false } }, "you wrote xyzzy");
+  const heard = await until(/heard an answer[^|]*/);
+  if (heard[0].includes("xyzzy")) throw new Error("what a site said about an erased file is still there");
 
   await commands(...save("Hungry", `let state = {n: 0}; function key() { const l = []; for (let i = 0; i < 400; i++) l.push("x".repeat(1048575) + i % 10); state.n = l.length }
     function view() { return [{type: "text", text: "Held " + state.n}] }`));

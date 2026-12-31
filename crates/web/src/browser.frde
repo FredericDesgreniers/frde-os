@@ -93,7 +93,7 @@ impl Space for Page {
         let len = unsafe { ask(who as f64, what.as_ptr(), what.len(), patience as f64) };
         HOST.set(outer);
         // SAFETY: it takes nothing and gives a number. The host is still there.
-        unsafe { (*host).spent((took() * STEPS_PER_MS as f64) as u64) };
+        unsafe { (*host).spent_even_if_it_failed((took() * STEPS_PER_MS as f64) as u64) };
         let mut said = vec![0; usize::try_from(len).map_err(|_| gone(len))?];
         // SAFETY: JavaScript writes exactly as much as it said, during the call.
         unsafe { answer(said.as_mut_ptr()) };
@@ -105,7 +105,7 @@ impl Space for Page {
     }
     fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) {
         // Nobody can ask for one while it works, so it gets all of them.
-        let files: fos_json::Map = host.files().into_iter().filter_map(|path| host.read_to_pass_on(&path).map(|text| (path, text.into()))).collect();
+        let files: fos_json::Map = host.files().into_iter().filter_map(|path| host.read_to_note_later_if_it_is_looked_at(&path).map(|text| (path, text.into()))).collect();
         let json = fos_json::json!({"all": all, "now": host.now(), "files": files, "names": names_of_files_for_a_space(&*host)}).to_string();
         JOBS.with_borrow_mut(|jobs| jobs.push((job, host, None)));
         // SAFETY: JavaScript only reads the text during the call.
@@ -185,7 +185,7 @@ extern "C" fn host_read() -> i32 {
 }
 #[no_mangle]
 extern "C" fn host_files() -> i32 {
-    found(Some(host(names)))
+    found(Some(host(names_of_files_for_a_space)))
 }
 /// A space is done with this. The box has which files it looked at, in JSON of this length, and then what it said. If it did what it can't, `about` is less than 0.
 #[no_mangle]

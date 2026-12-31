@@ -53,6 +53,7 @@ use std::rc::Rc;
 /// in a command.
 type Limit = (usize, usize);
 const GIVEN: Limit = (16 << 20, 24 << 20);
+const _: () = assert!(2 * GIVEN.1 < fos_app::MAX_SAID, "an app within its limits could say too much to be read");
 /// Bytes that say what went wrong.
 const MAX_WHY: usize = 1000;
 /// Everything on the screen, with what its buttons do.

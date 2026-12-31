@@ -31,7 +31,7 @@ impl fos_run::Host for Next<'_> {
         self.0.files()
     }
     fn spent(&self, steps: u64) {
-        self.0.spent(steps);
+        self.0.spent_even_if_it_failed(steps);
     }
     fn more(&self, steps: u64) -> bool {
         let more = steps < self.1;

@@ -7,10 +7,14 @@ mod cost;
 use cost::used;
 
 #[derive(Default)]
-struct SaysWhatItIsToldTo(RefCell<Option<String>>, Cell<bool>, Cell<u32>);
+struct SaysWhatItIsToldTo {
+    said: RefCell<Option<String>>,
+    got_no_more_memory: Cell<bool>,
+    spaces_closed: Cell<u32>,
+}
 impl SaysWhatItIsToldTo {
     fn says(&self) -> Result<String, Gone> {
-        self.0.borrow().clone().ok_or(if self.1.get() { Gone::Full } else { Gone::Wrong })
+        self.said.borrow().clone().ok_or(if self.got_no_more_memory.get() { Gone::Full } else { Gone::Wrong })
     }
 }
 impl Space for SaysWhatItIsToldTo {
@@ -18,7 +22,7 @@ impl Space for SaysWhatItIsToldTo {
         self.says()
     }
     fn close(&self, _: u64) {
-        self.2.set(self.2.get() + 1);
+        self.spaces_closed.set(self.spaces_closed.get() + 1);
     }
     fn begin_in_a_new_space(&self, _: u64, _: Vec<String>, _: Rc<dyn Host>) {}
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
@@ -38,7 +42,7 @@ impl Host for Here {
     fn files(&self) -> Vec<String> {
         vec![]
     }
-    fn spent(&self, _: u64) {}
+    fn spent_even_if_it_failed(&self, _: u64) {}
     fn spaces(&self) -> &Spaces {
         &self.0
     }
@@ -46,7 +50,7 @@ impl Host for Here {
 
 #[test]
 fn a_program_that_got_no_more_memory_did_nothing_wrong() {
-    let full = Rc::new(SaysWhatItIsToldTo(RefCell::new(None), Cell::new(true), Cell::new(0)));
+    let full = Rc::new(SaysWhatItIsToldTo { got_no_more_memory: Cell::new(true), ..Default::default() });
     let here = Here(Spaces::new(full));
     assert!(matches!(Program::new("", 0, &here), Err(Fault::Full(_))));
     assert!(here.0.done().into_iter().all(|(_, did)| matches!(did, Err(Fault::Full(_)))));
@@ -61,12 +65,12 @@ impl TakenOver {
     fn new() -> TakenOver {
         let space = Rc::new(SaysWhatItIsToldTo::default());
         let here = Here(Spaces::new(space.clone()));
-        *space.0.borrow_mut() = Some(r#"{"ok":{"room":1}}"#.into());
+        *space.said.borrow_mut() = Some(r#"{"ok":{"room":1}}"#.into());
         let app = Program::new("", 0, &here).unwrap();
         TakenOver { space, here, app }
     }
     fn says(&self, what: &str) {
-        *self.space.0.borrow_mut() = Some(what.into());
+        *self.space.said.borrow_mut() = Some(what.into());
     }
     fn run(&self) -> Result<Did, Fault> {
         self.app.run(&json!({}), &Input::Tick, &self.here)
@@ -104,7 +108,7 @@ fn what_has_not_the_form_of_an_answer_is_no_answer(lies: &TakenOver) {
         assert!(lies.view().is_err() && lies.app.begin(&none, here).is_err(), "{:.100}", what);
         assert!(Program::new("", 0, here).is_err() && bundle("", "", here).is_err() && script("", here).error.is_some(), "{:.100}", what);
     }
-    *lies.space.0.borrow_mut() = None;
+    *lies.space.said.borrow_mut() = None;
     assert!(lies.is_broken_wherever_it_runs());
 }
 
@@ -188,9 +192,9 @@ fn measuring_a_text_or_taking_its_start_never_makes_more_than_was_asked_for() {
 fn an_app_whose_code_cannot_be_opened_leaves_no_space_behind() {
     let space = Rc::new(SaysWhatItIsToldTo::default());
     let here = Here(Spaces::new(space.clone()));
-    *space.0.borrow_mut() = Some(r#"{"broke":"line 1: no"}"#.into());
+    *space.said.borrow_mut() = Some(r#"{"broke":"line 1: no"}"#.into());
     assert!(Program::new("", 0, &here).is_err());
-    assert_eq!(space.2.get(), 1);
+    assert_eq!(space.spaces_closed.get(), 1);
 }
 
 #[test]

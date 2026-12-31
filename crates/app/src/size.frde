@@ -46,7 +46,7 @@ pub fn start(v: &impl Display, most: usize) -> String {
     out.text
 }
 
-// WHY: written down and not measured, so that the same data fits whichever compiler made us.
+// WHY: this and the next two are written down and not measured, so that the same data fits whichever compiler made us.
 pub const MEMORY_OF_A_VALUE: usize = 32;
 const MORE_FOR_AN_OBJECT: usize = 128;
 const MORE_FOR_EACH_THING_IN_IT: usize = 72;

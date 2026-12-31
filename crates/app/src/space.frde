@@ -187,8 +187,8 @@ impl Program {
     }
 }
 
-pub fn bundle(its_file_or_folder: &str, code: &str, host: &dyn Host) -> Result<String, String> {
-    let said = host.spaces().ask_a_space_only_for_this(&format!("[\"bundle\",{},{}]", text(its_file_or_folder), text(code)), host)?;
+pub fn bundle(its_file_or_folder_with_a_slash: &str, code: &str, host: &dyn Host) -> Result<String, String> {
+    let said = host.spaces().ask_a_space_only_for_this(&format!("[\"bundle\",{},{}]", text(its_file_or_folder_with_a_slash), text(code)), host)?;
     said.text().ok_or("it can't be put together".into())
 }
 

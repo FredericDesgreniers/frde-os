@@ -2124,7 +2124,7 @@ impl fos_app::Host for Live<'_> {
     fn files(&self) -> Vec<String> {
         self.0.files.keys().cloned().collect()
     }
-    fn spent(&self, _steps_that_noting_counts_where_many_run: u64) {}
+    fn spent_even_if_it_failed(&self, _steps_that_noting_counts_where_many_run: u64) {}
 }
 impl Data for Live<'_> {
     fn files(&self) -> Vec<FileRow> {

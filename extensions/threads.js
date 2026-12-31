@@ -262,8 +262,8 @@ function heardPut(id, status, a, why) {
     s.error = status === 422 || status === 400 || status === 404 || status === 409 ? why : `It didn't get there: ${why}`;
     return s.asked ? {error: s.error} : undefined;
   }
-  const conversationShowsItAlready = !(state.on && state.on.id === s.thread) || state.on.items.some(i => i.sent === id);
-  if (s.what === "send" && !conversationShowsItAlready) s.done = true; else delete state.sent[id];
+  const openConversationLacksIt = state.on && state.on.id === s.thread && !state.on.items.some(i => i.sent === id);
+  if (s.what === "send" && openConversationLacksIt) s.done = true; else delete state.sent[id];
   if (s.what === "start") {
     delete state.drafts.new;
     if (!s.asked) setFiles("new", []);
@@ -450,16 +450,16 @@ const col = (children, o) => ({type: "box", gap: 12, ...o, children});
 const row = (children, o) => ({type: "box", flow: "row", gap: 10, align: "center", ...o, children});
 const icon = (name, color, size) => ({type: "icon", name, size: size || 16, color: color || "muted"});
 const noMarkForWork = size => ({type: "box", width: size, height: size, children: []});
-const button = (label, f, primary, of) => ({type: "button", label, primary: !!primary, key: `${label} ${page} ${of || topic()}`, action: act(f)});
-const topic = () => page === "new" ? state.project : state.on ? state.on.id : "";
+const button = (label, f, primary, of) => ({type: "button", label, primary: !!primary, key: `${label} ${page} ${of || steadyTopic()}`, action: act(f)});
+const steadyTopic = () => page === "new" ? state.project : state.on ? state.on.id : "";
 // WHY: what is chosen also has an edge and a mark, because not everyone can see the colour.
-const chip = (label, on, f, sign, plain) => row([(on || sign) && icon(on ? "check" : sign, on ? "accent" : "muted", 14), text(label, {size: 13, lines: 1})], {gap: 6, pad: [6, 12], radius: 999, width: "fit", fill: on ? "accent/18" : plain ? "clear" : "control", border: on ? "accent" : "clear", key: `${label} ${page} ${topic()}`, action: act(f)});
+const chip = (label, on, f, sign, plain) => row([(on || sign) && icon(on ? "check" : sign, on ? "accent" : "muted", 14), text(label, {size: 13, lines: 1})], {gap: 6, pad: [6, 12], radius: 999, width: "fit", fill: on ? "accent/18" : plain ? "clear" : "control", border: on ? "accent" : "clear", key: `${label} ${page} ${steadyTopic()}`, action: act(f)});
 const NARROWEST_THAT_SAYS_ENOUGH = 84;
-const opensChoices = (label, name, sign, first) => row([icon(sign, "muted", 14), text(label, {size: 13, lines: 1}), icon(menu === name ? "chevron-up" : "chevron-down", "muted", 12)], {gap: 5, pad: [6, 8], radius: 999, width: "fit", min: NARROWEST_THAT_SAYS_ENOUGH, fill: menu === name ? "control" : "clear", key: `open ${name} ${topic()}`, action: act(() => { menu = menu === name ? "" : name; if (menu && first) first() })});
-const sign = (name, label, f, more) => row([icon(name, "text", 16)], {pad: 8, radius: 999, width: "fit", label, key: `${label} ${topic()}`, action: act(f), ...more});
-const roundByTheInput = (what, label, f, main) => row([what], {pad: 11, radius: 999, width: "fit", label, fill: main ? "accent" : "control", key: `${label} ${topic()}`, action: act(f)});
+const opensChoices = (label, name, sign, first) => row([icon(sign, "muted", 14), text(label, {size: 13, lines: 1}), icon(menu === name ? "chevron-up" : "chevron-down", "muted", 12)], {gap: 5, pad: [6, 8], radius: 999, width: "fit", min: NARROWEST_THAT_SAYS_ENOUGH, fill: menu === name ? "control" : "clear", key: `open ${name} ${steadyTopic()}`, action: act(() => { menu = menu === name ? "" : name; if (menu && first) first() })});
+const sign = (name, label, f, more) => row([icon(name, "text", 16)], {pad: 8, radius: 999, width: "fit", label, key: `${label} ${steadyTopic()}`, action: act(f), ...more});
+const roundByTheInput = (what, label, f, main) => row([what], {pad: 11, radius: 999, width: "fit", label, fill: main ? "accent" : "control", key: `${label} ${steadyTopic()}`, action: act(f)});
 const full = {type: "box", width: 18, height: 18, pad: 3, children: [{type: "box", width: 12, height: 12, radius: 3, fill: "text"}]};
-const lowButton = (label, f, primary, of) => text(label, {key: `${label} ${of || topic()}`, size: 13, bold: true, lines: 1, pad: [7, 14], radius: 999, width: "fit", fill: primary ? "accent" : "control", action: act(f)});
+const lowButton = (label, f, primary, of) => text(label, {key: `${label} ${of || steadyTopic()}`, size: 13, bold: true, lines: 1, pad: [7, 14], radius: 999, width: "fit", fill: primary ? "accent" : "control", action: act(f)});
 const chips = all => ({type: "box", flow: "wrap", gap: 8, children: all});
 const card = (children, o) => col(children, {pad: 16, radius: 16, fill: "card", border: "edge", ...o});
 const head = (title, about, ...side) => row([col([text(title, {size: 28}), about && muted(about)], {gap: 2, width: "fill"}), ...side]);
@@ -1055,7 +1055,7 @@ function sidesLine(all) {
   return row([icon("message-circle", asks ? "warn" : "muted", 14),
     text(asks ? "A side chat needs you" : `${plural(all.length, "side chat")}${news ? `, ${news} new` : ""}`, {size: 13, color: asks ? "warn" : news ? "good" : "muted"}),
     icon(menu === "sides" ? "chevron-down" : "chevron-up", "muted", 12)
-  ], {gap: 6, pad: [4, 8], radius: 999, width: "fit", key: `sides ${topic()}`, action: act(() => { menu = menu === "sides" ? "" : "sides" })});
+  ], {gap: 6, pad: [4, 8], radius: 999, width: "fit", key: `sides ${steadyTopic()}`, action: act(() => { menu = menu === "sides" ? "" : "sides" })});
 }
 function sidesCard(all) {
   return card(all.map(t => row([
@@ -1223,13 +1223,14 @@ function terminalPage() {
 }
 
 function pastPage() {
+  const withoutShowAllWhichWouldReplaceTheLookupOfThisPage = {more: false};
   const x = latestLookup || {}, items = (x.got && x.got.items) || [];
   const id = state.on.id, words = (x.words || "").toLowerCase();
   return {type: "box", ...(words ? {follow: `past ${x.tag}`} : {}), max: 860, gap: 16, children: [
     head("Before that", state.on.head && state.on.head.title, button("Back to now", () => { page = "thread"; latestLookup = null })),
     x.got && x.got.earlier && items.length > 0 && row([button("Further back", () => lookUp("past", `threads/${encodeURIComponent(id)}/before/${items[0].id}`, {}))], {justify: "center"}),
     !x.got && muted(x.error || "Getting it."),
-    ...linesThatUnfold(items, null).map(g => g.work ? muted(summary(g.work), {pad: [0, 8]}) : shown(g.item.k === "changed" && !g.item.unsure ? {k: "note", text: `Changed ${plural(g.item.count, "file")}${g.item.plus === undefined ? "" : `, +${g.item.plus} -${g.item.minus}`}`} : {...g.item, more: false, ...(words && g.id === x.sought ? {mark: words} : {})}))
+    ...linesThatUnfold(items, null).map(g => g.work ? muted(summary(g.work), {pad: [0, 8]}) : shown(g.item.k === "changed" && !g.item.unsure ? {k: "note", text: `Changed ${plural(g.item.count, "file")}${g.item.plus === undefined ? "" : `, +${g.item.plus} -${g.item.minus}`}`} : {...g.item, ...withoutShowAllWhichWouldReplaceTheLookupOfThisPage, ...(words && g.id === x.sought ? {mark: words} : {})}))
   ]};
 }
 

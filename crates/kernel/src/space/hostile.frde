@@ -61,7 +61,7 @@ impl Host for Nobody {
     fn files(&self) -> Vec<String> {
         vec!["a.md".into()]
     }
-    fn spent(&self, _: u64) {}
+    fn spent_even_if_it_failed(&self, _: u64) {}
     fn spaces(&self) -> &fos_harness::Spaces {
         unreachable!("nobody asks for that")
     }

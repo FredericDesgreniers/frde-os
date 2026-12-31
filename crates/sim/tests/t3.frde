@@ -2166,7 +2166,7 @@ fn finding_on_the_screen() {
     let mut d = Desk::new();
     d.w.t3.begin(THREAD, "running");
     for n in 0..30 {
-        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Step {n}. {}", if n % 20 == 3 { "The Basket is empty." } else { "Nothing." })}));
+        d.w.t3.item(THREAD, json!({"type": "assistant_message", "text": format!("Step {n}. {}", match n { 4 => "Long. ".repeat(5000), 3 | 23 => "The Basket is empty.".into(), _ => "Nothing.".into() })}));
     }
     d.w.t3.threads.get_mut(THREAD).unwrap().hidden = 10;
     d.press("Fix the login page", json!({}));
@@ -2184,6 +2184,7 @@ fn finding_on_the_screen() {
     d.pass(500);
     let shows = d.shows();
     assert!(shows.contains("Before that") && shows.contains("\"mark\":\"step 3.\"") && shows.contains("Step 5"), "{shows}");
+    assert!(shows.contains("Step 4") && !shows.contains("Show all of it"), "that would take the place of all that this page shows");
     d.press("Back to now", json!({}));
     assert!(d.shows().contains("Step 29"), "{}", d.shows());
 }

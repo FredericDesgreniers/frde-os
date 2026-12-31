@@ -51,14 +51,14 @@ pub trait Host {
     fn spaces(&self) -> &Spaces;
     fn now(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
-    fn read_to_pass_on(&self, path: &str) -> Option<String> {
+    fn read_to_note_later_if_it_is_looked_at(&self, path: &str) -> Option<String> {
         self.read(path)
     }
     fn length_of(&self, path: &str) -> Option<usize> {
-        self.read_to_pass_on(path).map(|text| text.len())
+        self.read_to_note_later_if_it_is_looked_at(path).map(|text| text.len())
     }
     fn files(&self) -> Vec<String>;
-    fn spent(&self, steps: u64);
+    fn spent_even_if_it_failed(&self, steps: u64);
 }
 
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
@@ -71,6 +71,8 @@ pub enum Input {
     Run { action: String, with: Json },
 }
 
+pub type LatitudeAndLongitude = (f64, f64);
+
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 pub struct Press {
     #[json(default, skip_serializing_if = "Option::is_none")]
@@ -82,7 +84,7 @@ pub struct Press {
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
     #[json(default, skip_serializing_if = "Option::is_none")]
-    pub place: Option<(f64, f64)>,
+    pub place: Option<LatitudeAndLongitude>,
     #[json(default, skip_serializing_if = "Map::is_empty")]
     pub form: Map,
 }
