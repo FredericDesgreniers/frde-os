@@ -6,7 +6,8 @@ function next_name() {
     r.named_in_ = n.runs_;
     r.names_ = 0;
   }
-  return `${n.name_}.${(r.names_++).toString(36)}`;
+  // WHY: a part that fails is there first, and what is shown instead of it is another thing.
+  return `${n.name_}${n.is_instead_ ? "!" : ""}.${(r.names_++).toString(36)}`;
 }
 function named(n) {
   if (owner_now && typeof n !== "function" && owner.name_ !== undefined) n.name_ = next_name();

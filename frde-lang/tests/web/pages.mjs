@@ -13,22 +13,25 @@ const tag = (name, inside, given = "") => {
   return { code: `<${name}${given}>${all.code}</${name}>`, says: (n) => `<${name}${given}>${all.says(n)}</${name}>` };
 };
 const text = (s) => ({ code: `"${s}"`, says: () => s });
+const picture = () => ({ code: `<img alt="a" width="3" />`, says: () => `<img alt="a" width="3">` });
 const own = {
-  flow: [() => tag("b", "phrase"), () => tag("div", "flow"), () => tag("ul", "items"), () => tag("table", "bodies"), () => tag("select", "options"), () => tag("svg", "drawn"), () => text(pick(["x", ") ", "(", "] ", "["])), () => ({ code: "{n}", says: String })],
-  phrase: [() => tag("i", "phrase"), () => text(pick(["y", "[", ")"])), () => ({ code: "{n}", says: String })],
+  flow: [() => tag("b", "phrase"), () => tag("div", "flow"), () => tag("ul", "items"), () => tag("table", "bodies"), () => tag("select", "options"), () => tag("svg", "drawn"), () => tag("b", "phrase"), picture, () => text(pick(["x", ") ", "(", "] ", "["])), () => ({ code: "{n}", says: String })],
+  phrase: [() => tag("i", "phrase"), picture, () => text(pick(["y", "[", ")"])), () => ({ code: "{n}", says: String })],
   items: [() => tag("li", "flow")],
   options: [() => tag("option", "words")],
   words: [() => text("o"), () => ({ code: "{n}", says: String })],
   bodies: [() => tag("tbody", "rows")],
   rows: [() => tag("tr", "cells")],
   cells: [() => tag("td", "flow"), () => tag("th", "phrase")],
-  drawn: [() => tag("g", "drawn"), () => ({ code: `<circle r="1" />`, says: () => `<circle r="1"></circle>` }), () => tag("text", "words"), () => tag("foreignObject", "flow")],
+  drawn: [() => tag("g", "drawn"), () => ({ code: `<circle r="1" />`, says: () => `<circle r="1"></circle>` }), () => tag("text", "words", ` x="1" y="2"`), () => tag("foreignObject", "flow")],
 };
 let deep = 0;
 function several(where, n) {
   const all = Array.from({ length: n }, () => one(where));
   return { code: all.map((a) => a.code).join(" "), says: (n) => all.map((a) => a.says(n)).join("") };
 }
+// The same in the page: `order`.
+const order = (n) => Array.from({ length: 2 + n % 3 }, (_, i) => (i * 2 + n) % 7);
 // A way of an `if` is one thing, so several go into a component.
 function way(where) {
   const a = below(3) ? pick(own[where])() : null;
@@ -41,7 +44,7 @@ function one(where) {
   deep++;
   try {
     const k = 2 + below(2);
-    switch (below(12)) {
+    switch (below(17)) {
       case 0: { const a = way(where), b = way(where); return { code: `{if n.get() % ${k} == 0 { ${a.code} } else { ${b.code} }}`, says: (n) => (n % k === 0 ? a : b).says(n) }; }
       case 1: { const a = way(where); return { code: `{if n.get() % ${k} == 1 { ${a.code} }}`, says: (n) => (n % k === 1 ? a.says(n) : "") }; }
       case 2: { const a = way(where); return { code: `{for _i in 0..n.get() % ${k + 1} { ${a.code} }}`, says: (n) => a.says(n).repeat(n % (k + 1)) }; }
@@ -49,6 +52,16 @@ function one(where) {
       case 4: { const a = several(where, 1 + below(3)); return { code: `<Twice>${a.code}</Twice>`, says: (n) => a.says(n).repeat(2) }; }
       case 5: { const a = several(where, 1 + below(3)); return { code: `<Later ms={${1 + below(12)}}>${a.code}</Later>`, says: a.says }; }
       case 6: { const a = several(where, 1 + below(2)); return { code: `<Opens n={n}>${a.code}</Opens>`, says: (n) => (n % 2 ? a.says(n) : "") }; }
+      case 7: { const a = way(where); return { code: `{for r in rows { ${where === "phrase" || where === "flow" ? "<b>{r}</b>" : a.code} }}`, says: (n) => order(n).map((r) => (where === "phrase" || where === "flow" ? `<b>${r}</b>` : a.says(n))).join("") }; }
+      case 8: { const a = several(where, 1 + below(2)), b = way(where); return { code: `<Loading instead={<Pass>${pass(b)}</Pass>}><Later ms={${1 + below(30)}}>${a.code}</Later></Loading>`, says: a.says }; }
+      case 9: { const a = way(where), b = several(where, 1 + below(2)); return { code: `<Failed instead={|_| <Pass>${pass(a)}</Pass>}>${b.code} <Fails ms={${1 + below(12)}} /></Failed>`, says: a.says }; }
+      case 10: { const a = several(where, 2); return { code: `<Together in_order={${below(2) === 1}}>${a.code} <Later ms={${1 + below(12)}}>${a.code}</Later></Together>`, says: (n) => a.says(n).repeat(2) }; }
+      case 11: if (where === "phrase" || where === "flow") return pick([
+        () => ({ code: `{for id in [n.get()] { <Known id={id} ms={${below(12)}} /> }}`, says: (n) => `<b>k${n}</b>` }),
+        () => ({ code: `{if n.get() % ${k} == 0 { <Asks n={n} ms={${below(12)}} /> } else { "-" }}`, says: (n) => (n % k ? "-" : `<b>k${n}</b>`) }),
+        () => ({ code: `{for r in rows { r }}`, says: (n) => order(n).join("") }),
+        () => ({ code: `<Loading instead={n}><Later ms={${1 + below(30)}}><b>{n}</b></Later></Loading>`, says: (n) => `<b>${n}</b>` }),
+      ])();
       default: return pick(own[where])();
     }
   } finally {
@@ -59,24 +72,31 @@ const pass = (a) => (a.code[0] === "<" || a.code[0] === "\"" ? a.code : `{${a.co
 
 fs.rmSync(folder, { recursive: true, force: true });
 fs.mkdirSync(folder, { recursive: true });
+const first = below(6);
 const parts = Array.from({ length: Number(many) }, () => several("flow", 2));
 fs.writeFileSync(path.join(folder, "pages.frde"), `use web::*;
 fn Pass(children: Children) -> Html { <Loading instead={()}>{children}</Loading> }
 fn Twice(children: Children) -> Html { <Pass>{children} {children}</Pass> }
 fn Later(ms: u32, children: Children) -> Html { let v = ask(|| (), async |_| { after(ms).await; Ok::<_, String>(1) }); <Loading instead={()}>{if v.get() == 1 { children }}</Loading> }
 fn Opens(n: Live<u32>, children: Children) -> Html { <Pass>{(n.get() % 2 == 1).then_some(children)}</Pass> }
-${parts.map((p, i) => `fn Part${i}(n: Live<u32>) -> Html { <section>${p.code}</section> }`).join("\n")}
-fn main() { let (n, set_n) = signal(0); start(|| <main><button on:click={|| set_n.update(|n| *n += 1)}>"more"</button>${parts.map((_, i) => `<Part${i} n={n} />`).join("")}</main>) }
+fn Fails(ms: u32) -> Html { let v = ask(|| (), async |_| { after(ms).await; Err::<u32, _>("no".to_string()) }); <Loading instead={()}>{if v.get() == 1 { () }}</Loading> }
+async fn name_of(id: u32, ms: u32) -> Result<String, String> { after(ms).await; Ok(format!("k{id}")) }
+fn Known(id: u32, ms: u32) -> Html { let v = ask(|| (), |_| name_of(id, ms)); <Loading instead={()}><b>{v}</b></Loading> }
+fn Asks(n: Live<u32>, ms: u32) -> Html { let v = ask(|| n.get(), |n| name_of(n, ms)); <Loading instead={()}><b>{v}</b></Loading> }
+${parts.map((p, i) => `fn Part${i}(n: Live<u32>, rows: Live<Vec<u32>>) -> Html { <section>${p.code}</section> }`).join("\n")}
+fn main() { let (n, set_n) = signal(${first}); let rows = memo(|| { let n = n.get(); (0..2 + n % 3).map(|i| (i * 2 + n) % 7).collect::<Vec<_>>() }); start(|| <main><button on:click={|| set_n.update(|n| *n += 1)}>"more"</button>${parts.map((_, i) => `<Part${i} n={n} rows={rows} />`).join("")}</main>) }
 `);
-const wanted = Array.from({ length: 7 }, (_, n) => parts.map((p) => `<section>${p.says(n)}</section>`));
+const wanted = Array.from({ length: 7 }, (_, n) => parts.map((p) => `<section>${p.says(n + first)}</section>`));
 fs.writeFileSync(path.join(folder, "pages.mjs"), `const wanted = ${JSON.stringify(wanted)};
 const drawn = ["g", "circle", "text", "foreignObject", "svg"];
 export default async function () {
-  for (let n = 0; n < wanted.length; n++) {
+  // Half of them are changed while the server still sends the rest.
+  for (let i = 0; i < ${Number(seed) % 2 * 2}; i++) document.querySelector("button").click();
+  for (let n = ${Number(seed) % 2 * 2}; n < wanted.length; n++) {
     const look = () => [...document.querySelectorAll("main > section")].map((s) => s.outerHTML.replace(/<!--[^>]*-->| h="[^"]*"/g, ""));
     const end = performance.now() + 3000;
     while (look().join() !== wanted[n].join() && performance.now() < end) await new Promise((f) => setTimeout(f, 2));
-    look().forEach((s, i) => { if (s !== wanted[n][i]) throw new Error(\`part \${i} with \${n}:\\n\${s}\\nand not\\n\${wanted[n][i]}\`); });
+    look().forEach((s, i) => { if (s !== wanted[n][i]) throw new Error(\`part \${i} with \${n + ${first}}:\\n\${s}\\nand not\\n\${wanted[n][i]}\`); });
     for (const e of document.querySelectorAll("section *")) if (drawn.includes(e.localName) !== e.namespaceURI.endsWith("svg")) throw new Error(\`<\${e.localName}> can't be seen with \${n}\`);
     document.querySelector("button").click();
   }

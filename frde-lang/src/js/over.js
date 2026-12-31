@@ -2,6 +2,31 @@ let to_take_over = null;
 let is_more_coming = false;
 const answers = new Map();
 const waiting_for_answers = new Map();
+// WHY: what the server found out was asked with what everything was at the start. What came from a change here can ask for something else under the same name.
+function came_from_a_change(n, seen = new Set()) {
+  if (!n || seen.has(n)) return false;
+  seen.add(n);
+  if (n.was_changed_ || came_from_a_change(n.up_, seen) || came_from_a_change(n.follows_, seen)) return true;
+  for (let l = n.reads_; l; l = l.next_) if (came_from_a_change(l.of_, seen)) return true;
+  return false;
+}
+function give(n, v) {
+  n.was_changed_ = true;
+  give$base(n, v);
+}
+function guess(n, g) {
+  n.was_changed_ = true;
+  return guess$base(n, g);
+}
+function read(n) {
+  if (!running && owner && (is_more_coming || answers.size) && came_from_a_change(n)) owner.was_changed_ = true;
+  return read$base(n);
+}
+// WHY: a server never hears anything, so nothing that it made came from what is heard first.
+function answered(n) {
+  if (n.shape_ !== undefined || n.was_told_) n.was_changed_ = true;
+  n.was_told_ = true;
+}
 // WHY: an answer that is still on its way is found by the name of who asks, and that comes from all that was made before it.
 function has_to_count() {
   return (to_take_over || is_more_coming) && owner?.name_ !== undefined;
@@ -57,9 +82,20 @@ function replace(at, node) {
   const is_place = at.is_place_;
   at.is_place_ = false;
   if (!is_place) return replace$base(at, node);
-  node = current(node);
-  if (at !== node) swap(at, node);
+  if (at !== current(node)) swap(at, current(node));
   return node;
+}
+// WHY: a row that is only a text has no name, so what the server wrote for it can't be found again.
+function place_rows(at, now, had) {
+  if (at.is_place_) {
+    at.is_place_ = false;
+    for (let n = at.previousSibling; n && !is_mark(n, "["); ) {
+      const before = (n.first_ ?? n).previousSibling;
+      if (n.nodeType === 3) n.remove();
+      n = before;
+    }
+  }
+  place_rows$base(at, now, had);
 }
 function node_inside(node, n) {
   if (to_take_over === null) return node.childNodes[n];
@@ -84,11 +120,19 @@ function set_style(node, name, v) {
   if (!is_there(node)) set_style$base(node, name, v);
 }
 function take_off(n, f) {
-  if (n.name_ !== undefined && n.shape_ && !n.was_told_) {
+  if (n.name_ !== undefined && n.shape_ && !n.was_told_ && !came_from_a_change(n)) {
     n.was_told_ = true;
     const told = answers.get(n.name_);
-    if (told) return take_answer(n, f, told);
-    if (is_more_coming) return void waiting_for_answers.set(n.name_, [n, f]);
+    if (told) {
+      answers.delete(n.name_);
+      return take_answer(n, f, told);
+    }
+    if (is_more_coming) {
+      const [m, g] = waiting_for_answers.get(n.name_) ?? [];
+      waiting_for_answers.set(n.name_, [n, f]);
+      if (m && !m.is_gone_) take_off$base(m, g);
+      return;
+    }
   }
   return take_off$base(n, f);
 }

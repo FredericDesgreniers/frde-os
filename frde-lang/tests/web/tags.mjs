@@ -14,7 +14,17 @@ async function click(s) {
   await settled();
 }
 
+// `small.rs` gives short names to what we put on tags, and there are tags that have some of those already.
+async function no_tag_has_our_names() {
+  const known = /SHORT_ONES_OF_TAGS[^"]*"([^"]*)"/.exec(await (await fetch("/small.rs")).text())[1].split(" ");
+  const kinds = Object.getOwnPropertyNames(window).filter((n) => /^(HTML|SVG|MathML).*Element$/.test(n)).map((n) => window[n].prototype);
+  for (let kind of [document.createComment(""), document.createTextNode(""), document.createDocumentFragment(), ...kinds]) {
+    for (; kind; kind = Object.getPrototypeOf(kind)) for (const n of Object.getOwnPropertyNames(kind)) if (n.length < 4) is(`${n} is in the list of small.rs`, known.includes(n), true);
+  }
+}
+
 export default async function () {
+  await no_tag_has_our_names();
   is("a name is text", names(), 'one,<two> & "2"');
   is("a name in an `if`", one("#own").textContent, "a name of the program's own");
   is("an attribute", rows()[1].dataset.id, "2");

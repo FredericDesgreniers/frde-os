@@ -240,25 +240,25 @@ function is_drawn_at(node) {
 }
 function replace(at, node) {
   at = current(at);
-  node = current(node);
-  if (at === node) return node;
+  const now = current(node);
+  if (at === now) return node;
   const name = at.first_ ? at.first_.data.slice(1) : at.attributes?.get("h");
   if (name) {
     let top = at;
     while (top.parentNode) top = top.parentNode;
-    if (top.page_?.is_sent_) top.page_.instead_.push([name, node, is_drawn_at(at)]);
+    if (top.page_?.is_sent_) top.page_.instead_.push([name, now, is_drawn_at(at)]);
   }
-  swap(at, node);
+  swap(at, now);
   at.now_ = node;
   return node;
 }
 // WHY: what is sent before the rest is there has to be found again in the browser.
 function to_find_again(node) {
-  node = current(node);
-  if (node.nodeType === 1 || node.first_) return node;
+  const now = current(node);
+  if (now.nodeType === 1 || now.first_) return node;
   const all = new_many();
   all.name_ = next_name();
-  all.append(node);
+  all.append(now);
   return as_one(all);
 }
 function effect(f, act, kind) {
@@ -271,12 +271,24 @@ function hear(question, _, same_question, same, shape) {
 }
 function take_off(n, f) {
   if (n.answer_ === never) return;
-  n.around_.page_.asks_++;
-  return take_off$base(n, f);
+  const promise = take_off$base(n, f);
+  f.page_ = n.around_.page_;
+  f.page_.asks_++;
+  return promise;
+}
+// WHY: the page is done when nobody waits any more, also when what waited is gone.
+function stop_flight(f) {
+  stop_flight$base(f);
+  if (!f.page_) return;
+  const p = f.page_;
+  p.asks_--;
+  f.page_ = null;
+  soon(() => send_page(p));
 }
 function answered(n, f) {
   const p = n.around_.page_;
   p.asks_--;
+  f.page_ = null;
   if (n.shape_) {
     if (f.x_ === null) p.answers_.push([n.name_, to_send(f.v, n.shape_)]);
     else {

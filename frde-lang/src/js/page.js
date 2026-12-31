@@ -61,9 +61,9 @@ function current(node) {
 }
 function replace(at, node) {
   at = current(at);
-  node = current(node);
-  if (at !== node) {
-    swap(at, node);
+  const now = current(node);
+  if (at !== now) {
+    swap(at, now);
     at.now_ = node;
   }
   return node;

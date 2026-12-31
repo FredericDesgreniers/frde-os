@@ -74,7 +74,7 @@ Each only knows the ones above it.
 
 The first three are plain JavaScript that every page shares, and only what a page uses of it is in its script. `tests/web/live.mjs` makes thousands of random
 programs of them, with answers that come in any order, and compares each with a version that works everything out from scratch.
-`tests/web/pages.mjs` does the same with whole pages: tables, lists and drawings made by `if`, `for`, `match` and components that wait, alone and from a server.
+`tests/web/pages.mjs` does the same with whole pages: tables, lists and drawings made by `if`, `for`, `match` and components that wait, ask again or fail, alone and from a server.
 
 ### `graph`
 
@@ -137,6 +137,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - The page is sent as soon as its first part is known. Where something waits, its `Loading` goes first, and the rest follows in the same answer.
 - **Taking over** a page runs its components once, with what the server had been told, and finds the tags instead of making them. Only the questions of an `ask` run, and not
   the requests. Solid has to put a false `fetch` in place for that moment, because there the two are one function.
+  What the server was told is used once, and only by an `ask` that nothing written in the browser has led to. The graph knows that. All others ask again.
 - `#[server]` is a function that the browser calls and the server runs. What a browser sends is checked against the types before it runs.
 - **What only the server may know isn't in the script.** The body of a `#[server]` function is replaced by the call before anything else looks at it, and only what a page reaches is
   written out. So a key that only such a function uses never gets there. A `#[server]` on anything that can't be replaced so, as a function without `async`, doesn't compile.

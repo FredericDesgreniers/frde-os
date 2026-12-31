@@ -158,3 +158,7 @@ static ONE: std::sync::Mutex<u32> = std::sync::Mutex::new(1);
 fn main() { start(|| { slow(ONE.lock().unwrap()); <b>"a"</b> }); }
 //# what a paragraph can't have in it: a `<ul>` can't be in a `<p>`
 fn main() { start(|| <p>"a " <b><ul><li>"b"</li></ul></b></p>) }
+//# a server where there is none: this page has no server that could do this
+#[server]
+async fn secret(x: String) -> Result<String, String> { Ok(x) }
+fn main() { start(|| <b>"a"</b>); secret("a".to_string()); }

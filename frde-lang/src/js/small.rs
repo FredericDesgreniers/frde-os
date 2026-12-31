@@ -9,6 +9,8 @@ enum Word<'a> {
 const KEYWORDS: &str = "async await break case export catch class const continue default delete do else extends finally for function get if in instanceof let new null of return set static super switch this throw true try typeof undefined void while false constructor var with enum eval yield";
 // WHY: what a script asks for that isn't here, and that nothing in it declares, would get another name and not be found.
 pub const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array Boolean DataView Date Error Event EventSource Infinity JSON Map Math NaN Number Object Promise Proxy RegExp Set String Symbol ReadableStream Request Response TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process decodeURIComponent queueMicrotask requestAnimationFrame setTimeout";
+// WHY: we put parts of ours on tags, and one with the name of what a tag already has would change that, or be taken for ours.
+pub const SHORT_ONES_OF_TAGS: &str = "URL add all alt as ch csp cx cy dir dx dy fr fx fy id in1 in2 k1 k2 k3 k4 low max min r rel rev rx ry src x x1 x2 y y1 y2 z";
 
 fn is_part_of_a_name(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
@@ -85,7 +87,7 @@ pub fn small(script: &str) -> String {
     let words = words(script);
     let taken: Set<&str> = KEYWORDS.split(' ').chain(OF_THE_BROWSER.split(' ')).collect();
     let names = new_names(words.iter().filter_map(|w| match w { Word::Name(w) if !taken.contains(w) => Some(*w), _ => None }), &taken);
-    let parts_of_others: Set<&str> = words.iter().filter_map(|w| if let Word::AsItIs(w) = w { Some(*w) } else { None }).collect();
+    let parts_of_others: Set<&str> = words.iter().filter_map(|w| if let Word::AsItIs(w) = w { Some(*w) } else { None }).chain(SHORT_ONES_OF_TAGS.split(' ')).collect();
     let parts = new_names(words.iter().filter_map(|w| if let Word::PartOfOurs(w) = w { Some(*w) } else { None }), &parts_of_others);
     let mut out = String::with_capacity(script.len() / 2);
     for w in &words {

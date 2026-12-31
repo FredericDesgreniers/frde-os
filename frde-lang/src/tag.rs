@@ -193,7 +193,7 @@ fn part(what: &str, html: &str, is_drawn: bool) -> String {
 impl Tag {
     fn is_drawn(&self) -> bool {
         let is_in_both = matches!(self.name.as_str(), "a" | "style" | "title" | "script");
-        self.name.starts_with("fe") || ARE_DRAWN.contains(&format!(" {} ", self.name)) || is_in_both && self.inside.iter().any(|i| matches!(i, Inside::Tag(t) if t.is_drawn()))
+        self.name.starts_with("fe") && !self.name.contains('-') || ARE_DRAWN.contains(&format!(" {} ", self.name)) || is_in_both && self.inside.iter().any(|i| matches!(i, Inside::Tag(t) if t.is_drawn()))
     }
     fn what_ends_a_paragraph(&self) -> Option<&str> {
         self.inside.iter().find_map(|i| match i {
@@ -506,8 +506,8 @@ impl Parser<'_> {
                     let makes_tags = self.tags_so_far > before;
                     all.push(match e.kind {
                         ExprKind::For(p, of, b, None) => Inside::Each(p, of, b),
-                        ExprKind::If(..) if !has_a_pattern(&e) => Inside::OneOf(keep(e)),
-                        ExprKind::Match(_, ways) if makes_tags && !ways.is_empty() && ways.iter().all(|a| !gives_a_name(a.pat)) => Inside::OneOf(keep(e)),
+                        ExprKind::If(..) if is_live && !has_a_pattern(&e) => Inside::OneOf(keep(e)),
+                        ExprKind::Match(_, ways) if is_live && makes_tags && !ways.is_empty() && ways.iter().all(|a| !gives_a_name(a.pat) && !a.guard.is_some_and(has_let)) => Inside::OneOf(keep(e)),
                         ExprKind::If(..) | ExprKind::Match(..) if makes_tags || matches!(e.kind, ExprKind::If(..)) => {
                             let rust = self.rust;
                             let mut made = |b: ParsedNode| {

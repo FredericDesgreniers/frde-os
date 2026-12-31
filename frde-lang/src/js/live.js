@@ -516,6 +516,7 @@ function newest(n) {
     const { v: v, x_: x } = look();
     const [m, tell] = told_apart(v);
     m.x_ = x;
+    m.follows_ = n;
     n.newest_ = m;
     look_later(n, () => {
       const r = look();
@@ -528,6 +529,7 @@ function is_changing(n) {
   if (!n.is_changing_) {
     const look = () => [...held].some((h) => !h.sees_no_guesses_ && in_world(n, h)?.x_ === is_waiting);
     const [m, tell] = told_apart(look());
+    m.follows_ = n;
     n.is_changing_ = m;
     look_later(n, () => tell(look()));
   }
@@ -559,7 +561,7 @@ function ask(question, answer, same_question, same, shape) {
 }
 function answered() {}
 function hear(question, begin, same_question, same) {
-  return ask(question, (q, tell) => void begin(q, tell), same_question, same, null);
+  return ask(question, (q, tell) => void begin(q, tell), same_question, same);
 }
 function stop_flight(f) {
   f.nth_++;
@@ -755,7 +757,7 @@ function to_find_again(node) {
 function loading(instead, make) {
   const t = owner?.around_.together_;
   const first = new_nothing();
-  let now = first, content, is_gone = false;
+  let content, is_gone = false;
   instead = to_find_again(instead);
   const l = {
     waits_: new Set(),
@@ -766,7 +768,10 @@ function loading(instead, make) {
     },
     show_(is_ready) {
       l.is_shown_ ||= is_ready;
-      now = replace(now, is_ready ? content : instead);
+      const was = current(first);
+      first.now_ = replace(first, is_ready ? content : instead);
+      // WHY: what was shown instead can still change, and that isn't for what has taken its place.
+      if (was !== first) was.now_ = null;
     },
     look_: () => is_gone || (t ? t.look_() : l.show_(l.is_ready_())),
   };
@@ -808,6 +813,7 @@ function with_failures(instead, make) {
   return shown((x) => {
     // WHY: what is shown instead can fail too, and that is for the next one around.
     owner.around_ = { ...owner.around_, failed_: x === null ? f : outer };
+    owner.is_instead_ = x !== null;
     return x === null ? make() : instead(x, () => try_again(x));
   }, { failed_: f }, null, () => see(why));
 }
