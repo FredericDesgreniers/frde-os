@@ -25,21 +25,24 @@ async function one(first) {
   const answer_of = (i, q) => q * 7 + i;
   const pick = () => random(3) === 0 || parts.length === 0 ? { signal: random(signals.length) } : { part: random(parts.length) };
   const live = (r) => ("signal" in r ? signals[r.signal].live : parts[r.part].live);
-  const all_at_once = random(2) === 0;
-  const make_signals = () => { for (let i = 0; i < 2 + random(4); i++) signals.push({ live: signal(i), now: i, base: i }); };
+  const all_at_once = random(2) === 0, is_small = random(2) === 0;
+  const make_signals = () => { for (let i = 0; i < 1 + random(is_small ? 3 : 5); i++) signals.push({ live: signal(i), now: i, base: i }); };
   const how = (r, read) => {
     const a = read(r.a);
     if (r.kind === 0) return (a + read(r.b)) % 17;
     if (r.kind === 1) return a % 2 ? read(r.b) : read(r.c);
     if (r.kind === 2) return a % 3;
+    if (r.kind === 5) return a === r.k ? read(r.b) : read(r.c);
     return a === r.k;
   };
-  const make_parts = () => { for (let i = 0, n = 3 + random(10); i < n; i++) {
-    const r = { kind: random(5), a: pick(), b: pick(), c: pick(), k: random(5), i };
+  const make_parts = () => { for (let i = 0, n = 2 + random(is_small ? 4 : 11); i < n; i++) {
+    const r = { kind: random(6), a: pick(), b: pick(), c: pick(), k: random(5), i };
     if (r.kind === 4) {
       r.live = ask(() => see(live(r.a)), (q) => new Promise((done) => open.push({ r, q, done: () => done(answer_of(i, q)) })));
       asks.push(r);
     } else if (r.kind === 3) r.live = is_the_one(live(r.a), (v) => v, r.k);
+    // As in `if opened.is(id).get()`, which asks for it anew each time.
+    else if (r.kind === 5) r.live = memo(() => see(live(see(is_the_one(live(r.a), (v) => v, r.k)) ? r.b : r.c)));
     else r.live = memo(() => how(r, (x) => see(live(x))));
     parts.push(r);
   } };
@@ -144,7 +147,7 @@ async function one(first) {
   };
   settle();
   look(false);
-  for (let step = 0; step < 25; step++) {
+  for (let step = 0; step < (is_small ? 7 : 25); step++) {
     if (random(2) || !open.length) {
       for (let i = 0; i < 1 + random(2); i++) {
         const s = signals[random(signals.length)];
@@ -161,7 +164,10 @@ async function one(first) {
     if (random(4) === 0) await later();
     if (random(8) === 0) {
       is_told_new = true;
-      const n = live(pick()), k = random(100000);
+      let of = pick();
+      // What `is` gives is shared by all who ask for the same.
+      if (parts[of.part]?.kind === 3) of = { signal: 0 };
+      const n = live(of), k = random(100000);
       const g = Object.assign((v) => (v * 3 + k) % 7, { k });
       ends.push([n, k, guess(n, g)]);
       guesses.set(n, [...(guesses.get(n) ?? []), k]);

@@ -12,6 +12,7 @@ const guessed = new Set();
 class Change {
   constructor() {
     this.queue_ = [];
+    this.choosers_ = [];
     this.touched_ = [];
     this.after_ = [];
     this.held_by_ = new Set();
@@ -134,6 +135,9 @@ function forget_old_reads(n) {
     }
   }
 }
+function queue(n, c) {
+  if (n.kind_) (n.kind_ === CHOOSES ? c.choosers_ : c.queue_).push(n);
+}
 function mark(n, c, state, others = state, came_now = null) {
   for (let l = n.readers_; l; l = l.after_) {
     const m = l.by_;
@@ -145,7 +149,7 @@ function mark(n, c, state, others = state, came_now = null) {
     const was = r.state_;
     r.state_ = Math.max(was, had ? state : others);
     if (there && was !== FRESH) continue;
-    if (m.kind_) c.queue_.push(m);
+    queue(m, c);
     if (m.kind_ === 0 || m.kind_ === ASKS) mark(m, c, MAYBE, MAYBE, came_now);
   }
 }
@@ -155,13 +159,13 @@ function fresh(n) {
     if (n.state_ === FRESH) return n;
     r = own_in_world(n, world);
   }
-  if (n.chooser_) fresh(n.chooser_);
   if (r.state_ === MAYBE) {
     for (let l = n.reads_; l && r.state_ === MAYBE; l = l.next_) if (l.of_.f_ && l.run_ >= r.run_) fresh(l.of_);
     if (r.state_ === MAYBE) r.state_ = FRESH;
   }
   if (r.state_ === OLD) run(n, r);
-  return r;
+  // WHY: something that it read just now may have told it of a change. One that shows or acts is in the queue then.
+  return r.state_ === FRESH || (n.kind_ && n.kind_ !== ASKS) ? r : fresh(n);
 }
 function run(n, r) {
   const was_running = running, was_owner = owner, was_now = owner_now;
@@ -202,8 +206,8 @@ function run(n, r) {
   r.x_ = x;
   if (n.kind_ === CHOOSES) return;
   for (let l = n.readers_; l; l = l.after_) {
-    const m = is_seen_in(l.by_, world) && in_world(l.by_, world);
-    if (m && m.state_ === MAYBE) m.state_ = OLD;
+    const m = l.by_;
+    if (is_seen_in(m, world) && (in_world(m, world) ?? m).state_ === MAYBE) own_in_world(m, world).state_ = OLD;
   }
 }
 function read(n) {
@@ -363,13 +367,15 @@ function join(h, c) {
       c.touched_.push(n);
       if (n.f_) old.state_ = OLD;
     }
-    if (n.kind_) c.queue_.push(n);
+    queue(n, c);
   }
+  for (const n of h.touched_) if (n.f_ && in_world(n, c)?.state_ === OLD) mark(n, c, MAYBE);
   for (const n of h.held_by_) {
     own_in_world(n, c).state_ = OLD;
     c.queue_.push(n);
   }
   c.queue_.push(...h.queue_);
+  c.choosers_.push(...h.choosers_);
   c.after_.push(...h.after_);
   h.boundaries_.forEach((b) => c.boundaries_.add(b));
   h.rows_gone_.forEach((b) => c.rows_gone_.add(b));
@@ -403,7 +409,7 @@ function apart(f) {
 }
 function old_in(n, c) {
   own_in_world(n, c).state_ = OLD;
-  if (n.kind_) c.queue_.push(n);
+  queue(n, c);
   mark(n, c, OLD);
 }
 function again(n) {
@@ -431,12 +437,18 @@ function settle() {
     is_settling = false;
   }
 }
+// WHY: whoever asked "is it this one?" only hears of a change from the one that chooses, so nothing may run before that one has.
+function choose_first(c) {
+  for (const n of c.choosers_) fresh(n);
+  c.choosers_ = [];
+}
 function go_on(c) {
   world = c;
-  while (c.queue_.length) {
+  while (choose_first(c), c.queue_.length) {
     const all = c.queue_.sort((a, b) => a.nth_ - b.nth_);
     c.queue_ = [];
     for (const n of all) {
+      choose_first(c);
       if (will_be_gone(n, c)) continue;
       const r = own_in_world(n, c);
       if (r.state_ === FRESH && !(r.x_ === is_waiting)) continue;
@@ -487,7 +499,7 @@ function land(c) {
       if (in_world(n, h) === n || !in_world(n, h)) continue;
       for (let l = n.readers_; l; l = l.after_) if (is_in(l.by_.born_, c) && !in_world(l.by_, h)) old_in(l.by_, h);
     }
-    if (held.has(h) && h.queue_.length) waiting_changes.push(h);
+    if (held.has(h) && (h.queue_.length || h.choosers_.length)) waiting_changes.push(h);
   }
   acts.sort((a, b) => a[0].kind_ - b[0].kind_ || a[0].nth_ - b[0].nth_);
   // WHY: what it looked at can land after it.
@@ -608,19 +620,22 @@ function ask_again(n) {
 
 function is_the_one(n, key_of_value, key) {
   const s = (n.chooser_of_ ??= chooser(n, key_of_value));
+  const known = s.by_key_.get(key);
+  if (known) return known;
   const m = new Live(() => {
-    const had = s.by_key_.get(key);
-    if (had instanceof Set) had.add(m);
-    else s.by_key_.set(key, had && had !== m ? new Set([had, m]) : m);
-    return see(s) === key;
+    // WHY: were there two for one key, two changes that wait could make each other's anew without an end.
+    const first = s.by_key_.get(key) ?? m;
+    if (first !== m) return see(first);
+    try {
+      return see(s) === key;
+    } finally {
+      s.by_key_.set(key, m);
+    }
   });
-  m.born_ = null;
-  m.chooser_ = s;
+  m.born_ = m.up_ = null;
   m.when_unread_ = () => {
     if (m.worlds_) return;
-    const all = s.by_key_.get(key);
-    if (all instanceof Set) all.delete(m);
-    if (all === m || all?.size === 0) s.by_key_.delete(key);
+    if (s.by_key_.get(key) === m) s.by_key_.delete(key);
     forget_reads(m);
     m.state_ = OLD;
   };
@@ -628,7 +643,7 @@ function is_the_one(n, key_of_value, key) {
 }
 function chooser(n, key_of_value) {
   const s = new Live((had, r) => {
-    const tell = (all) => all instanceof Set ? all.forEach(tell) : all && old_in(all, world);
+    const tell = (m) => m && old_in(m, world);
     const tell_all = () => s.by_key_.forEach(tell);
     const had_none = r.x_ !== null || s.x_ !== null;
     try {
