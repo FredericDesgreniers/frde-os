@@ -263,7 +263,6 @@ let disk = false;
 function stop(why, canStart) {
   worker?.terminate();
   worker = undefined;
-  clearTimeout(troubleUnlessItGoesAway);
   disk = false;
   $("#rest").hidden = true;
   off.hidden = false;
@@ -283,7 +282,7 @@ function wear(theme) {
 }
 
 /** Whether it waits for a passkey, whether there is a picture, and what is wrong with it. */
-let waits = false, drawn = false, trouble = "", troubleUnlessItGoesAway;
+let waits = false, drawn = false, trouble = "";
 /** Shows the picture, or what is wrong. What a locked machine waits for matters more. */
 function uncover() {
   if (waits) return;
@@ -291,13 +290,6 @@ function uncover() {
   if (!trouble) return;
   say(trouble);
   on.hidden = over.hidden = true;
-}
-// WHY: while it was locked nobody could answer, so what is wrong only counts if it still is a moment later.
-function forgetTroubleFromBeforeItWasUnlocked() {
-  const before = trouble;
-  trouble = "";
-  clearTimeout(troubleUnlessItGoesAway);
-  if (before) troubleUnlessItGoesAway = setTimeout(() => ((trouble = before), uncover()), 3000);
 }
 const MISSING = "This browser couldn't load the machine. Try again, or use a newer browser.";
 
@@ -309,7 +301,6 @@ let plain = false;
 
 async function start(why = "") {
   [waits, drawn, trouble] = [false, false, ""];
-  clearTimeout(troubleUnlessItGoesAway);
   isOff = isMissingSome = false;
   say(why || "Starting…", !why);
   opens.hidden = on.hidden = over.hidden = true;
@@ -340,16 +331,14 @@ async function start(why = "") {
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
     else if (data.locked) locked(data.locked);
     else if (data.unlocked) {
-      waits = false;
+      [waits, trouble] = [false, ""];
       forget();
       opens.hidden = over.hidden = true;
       say("Starting…", true);
-      forgetTroubleFromBeforeItWasUnlocked();
       uncover();
     } else if (data.lock !== undefined) data.inPlace ? lockInPlace(data.lock) : askLock(data.lock);
     else if (data.lockUp) lockedUp(data.lockUp);
     else if (data.trouble !== undefined) {
-      clearTimeout(troubleUnlessItGoesAway);
       trouble = data.trouble;
       uncover();
       if (trouble) tabs.postMessage({ version: BUILD });
