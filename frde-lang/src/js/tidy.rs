@@ -833,9 +833,6 @@ impl Known<'_> {
         Ok(all.pop().unwrap())
     }
 }
-fn plain_true() -> Ex {
-    Ex::text("true", WHOLE)
-}
 fn returned(l: Vec<St>, at: Label, x: &Option<Ex>) -> Vec<St> {
     l.into_iter().map(|s| match s {
         St::Break(b) if b == at => St::Return(x.clone()),
