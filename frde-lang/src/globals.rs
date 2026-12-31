@@ -92,7 +92,7 @@ fn none_if_it_is_wrong<X>(check: impl FnOnce() -> Option<X>) -> Option<X> {
 pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
     FNS.get(&f).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = none_if_it_is_wrong(|| crate::check::check_fn(f, &nodes).map(|b| built(b, Whole::Fn(f))));
+        let b = none_if_it_is_wrong(|| Some(built(none_if_it_is_wrong(|| crate::check::check_fn(f, &nodes))?, Whole::Fn(f))));
         FNS.put(f, b)
     })
 }
@@ -105,7 +105,7 @@ pub fn was_const_checked(c: u32) -> bool {
 pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = none_if_it_is_wrong(|| crate::check::check_const(c, &nodes).map(|b| built(b, Whole::ConstOrStatic(c))));
+        let b = none_if_it_is_wrong(|| Some(built(none_if_it_is_wrong(|| crate::check::check_const(c, &nodes))?, Whole::ConstOrStatic(c))));
         CONSTS.put(c, b)
     })
 }

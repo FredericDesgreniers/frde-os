@@ -175,9 +175,9 @@ pub enum Declared {
     Does(u32, u32),
     Adt(u32),
 }
-pub fn declared(adts: std::ops::Range<u32>, impls: std::ops::Range<u32>) -> Vec<Declared> {
-    let mut all: Vec<Declared> = adts.map(Declared::Adt).collect();
-    for i in impls {
+pub fn declared(adts: &[u32], impls: &[u32]) -> Vec<Declared> {
+    let mut all: Vec<Declared> = adts.iter().copied().map(Declared::Adt).collect();
+    for i in impls.iter().copied() {
         if !impl_(i).ast.negative {
             all.push(Declared::Impl(i));
             all.extend(impl_(i).fns.iter().map(|f| Declared::Does(i, f.1)));

@@ -1,5 +1,5 @@
 use crate::{
-    unused::{in_what_was_already_parsed, names_in},
+    unused::{calls_of_macros_in, could_have_items, in_what_was_already_parsed, names_in},
     ast::*,
     contract::{Contract, InOld},
     mac::tokens_text,
@@ -62,6 +62,7 @@ pub struct Parser<'t> {
     brace_after_a_path_is_a_block: bool,
     in_an_impl: bool,
     is_a_file_as_written: bool,
+    bodies_can_wait: bool,
 }
 
 const TIGHTER_THAN_AND: u8 = 3;
@@ -71,9 +72,29 @@ pub fn keep_toks(toks: &[Token]) -> Ls<Token> {
     keep_all(toks.to_vec())
 }
 
+impl Body {
+    pub fn expr(&self) -> R<L<Expr>> {
+        match self.words {
+            ParsedOrNot::Parsed(e) => Ok(e),
+            ParsedOrNot::BlockForWhoeverNeedsIt { toks, rust, features_of_its_crate } => {
+                let mut p = Parser::new(toks, rust);
+                let of_the_one_being_read = FEATURES_OF_THE_CRATE_BEING_READ.replace(features_of_its_crate);
+                let b = p.block();
+                with_features(of_the_one_being_read);
+                let b = b?;
+                assert!(p.blocks_of_this_body.iter().all(|b| b.0.items.is_empty()), "nobody knows what is declared here");
+                Ok(keep(Expr { kind: ExprKind::Block(b, None), span: toks[0].span }))
+            }
+        }
+    }
+}
+
 impl<'t> Parser<'t> {
+    pub fn whose_bodies_can_wait(self) -> Parser<'t> {
+        Parser { bodies_can_wait: true, ..self }
+    }
     pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false }
+        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, bodies_can_wait: false }
     }
     pub fn in_an_impl(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { in_an_impl: true, ..Parser::new(toks, rust) }
@@ -601,11 +622,18 @@ impl<'t> Parser<'t> {
             None
         } else {
             let (from, mut to) = (self.span(), Span(0));
-            let b = self.body(|p| {
-                let b = p.block()?;
-                to = p.toks[p.at - 1].span;
-                Ok(Expr { kind: ExprKind::Block(b, None), span: from })
-            })?;
+            let nobody_has_to_see_it_now = self.bodies_can_wait && contract.asks.is_empty() && contract.promises.is_empty();
+            let b = match nobody_has_to_see_it_now.then(|| self.body_for_later()).flatten() {
+                Some(b) => {
+                    to = self.toks[self.at - 1].span;
+                    b
+                }
+                None => self.body(|p| {
+                    let b = p.block()?;
+                    to = p.toks[p.at - 1].span;
+                    Ok(Expr { kind: ExprKind::Block(b, None), span: from })
+                })?,
+            };
             if self.is_a_file_as_written {
                 crate::pieces::body(from, to, b);
             }
@@ -717,7 +745,19 @@ impl<'t> Parser<'t> {
         self.indexes_of_the_blocks_around = outer.1;
         let called = std::mem::replace(&mut self.names_in_calls_of_macros, called_around_it);
         self.names_in_calls_of_macros.extend(&called);
-        Ok(keep(Body { expr: keep(expr?), blocks: keep_all(blocks), names_in_calls_of_macros: keep_all(called) }))
+        Ok(keep(Body { words: ParsedOrNot::Parsed(keep(expr?)), blocks: keep_all(blocks), names_in_calls_of_macros: keep_all(called) }))
+    }
+    fn body_for_later(&mut self) -> Option<L<Body>> {
+        let from = self.at;
+        let whole = self.is(P::LBrace) && self.skip_tree().is_ok();
+        let toks = self.since(from);
+        let called = calls_of_macros_in(toks);
+        if !whole || could_have_items(toks) {
+            self.at = from;
+            return None;
+        }
+        self.names_in_calls_of_macros.extend(&called);
+        Some(keep(Body { words: ParsedOrNot::BlockForWhoeverNeedsIt { toks: keep_toks(toks), rust: self.rust, features_of_its_crate: FEATURES_OF_THE_CRATE_BEING_READ.get() }, blocks: &[], names_in_calls_of_macros: keep_all(called) }))
     }
     fn use_tree(&mut self) -> R<UseTree> {
         let mut path = vec![];
@@ -867,7 +907,7 @@ impl<'t> Parser<'t> {
                 let span = p.span();
                 Ok(Expr { kind: ExprKind::Block(p.block()?, None), span })
             })?;
-            return Ok(GArg::Const(b.expr));
+            return Ok(GArg::Const(b.expr()?));
         }
         if literal {
             return Ok(GArg::Const(keep(self.unary()?)));
@@ -1022,7 +1062,7 @@ impl<'t> Parser<'t> {
                 self.at += 1;
                 let of = self.ty()?;
                 if self.eat(P::Semi) {
-                    let n = self.body(|p| p.expr())?.expr;
+                    let n = self.body(|p| p.expr())?.expr()?;
                     self.expect(P::RBrack)?;
                     TyKind::Array(of, n)
                 } else {
