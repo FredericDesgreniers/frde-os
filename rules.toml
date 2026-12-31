@@ -1867,7 +1867,7 @@ rule = "A file only goes to where T3 Code takes files, whatever its server says"
 file = "crates/t3/src/files.frde"
 code = 'v["relativeUrl"].as_str().filter(|p| is_path(p))'
 without = 'v["relativeUrl"].as_str().filter(|p| is_path(p) || true)'
-test = "crates/sim/tests/t3.frde hostile_answers"
+test = "crates/sim/tests/t3.frde a_file_only_goes_to_where_t3_code_takes_files"
 
 [[rule]]
 rule = "Only what T3 Code does once is sent again by itself"
