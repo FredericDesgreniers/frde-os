@@ -15,6 +15,7 @@ async function click(s) {
 
 export default async function () {
   is("a name is text", names(), 'one,<two> & "2"');
+  is("a name in an `if`", one("#own").textContent, "a name of the program's own");
   is("an attribute", rows()[1].dataset.id, "2");
   is("a component", one(".box").outerHTML.replace(/<!---->/g, ""), '<div class="box"><h3>A box</h3><div style="display:contents"><em>in</em> it</div></div>');
   is("numbers", one("#numbers").textContent, "1.5 -7 18446744073709551615 é some");

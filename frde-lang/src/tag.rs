@@ -130,7 +130,8 @@ impl Lines {
         if which.ends_with("else ") {
             write!(which, "{{ {n} }}").unwrap();
         }
-        format!("::web::one_of({it}, || {which}, |n: usize| match n {{ {makes} _ => ::web::made(()) }});")
+        let (pat, way) = self.name();
+        format!("::web::one_of({it}, || {which}, |{pat}: usize| match {way} {{ {makes} _ => ::web::made(()) }});")
     }
 }
 impl Tag {

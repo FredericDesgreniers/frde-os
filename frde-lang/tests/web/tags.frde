@@ -23,6 +23,7 @@ fn main() {
     let evens = signal(0);
     effect(|| { is_even.get(); evens.update(|n| *n += 1); });
     let mut next = 3;
+    let n = "a name of the program's own";
     mount(<main>
         <input id="new" value={written.get()} on:input={|e: Event| written.set(e.value())} on:keydown={|e| if e.key() == "Escape" { written.set(String::new()) }} />
         <button id="add" disabled={written.with(|w| w.is_empty())} on:click={|| {
@@ -37,6 +38,7 @@ fn main() {
         }}</ul>
         <p id="chosen">{if let Some(id) = chosen.get() { <span>"chosen: " <b>{id}</b></span> } else { "nothing" }}</p>
         <p id="many">{if tasks.with(|t| t.is_empty()) { "none" } else if is_even.get() { <i>"even"</i> } else { "odd" }}</p>
+        <p id="own">{if evens.get() > 0 { <b>{n}</b> }}</p>
         <p id="evens">{evens.get()}</p>
         <Box title="A box" open><em>"in"</em> " it"</Box>
         <p id="numbers">{1.5} " " {-7i64} " " {u64::MAX} " " {'é'} " " {Some("some")} {None::<u32>}</p>
