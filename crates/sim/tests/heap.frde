@@ -1,4 +1,3 @@
-//! The kernel's own heap, on an ordinary computer.
 #[path = "../../run/tests/cost/mod.frde"]
 mod cost;
 use fos_sim::Rng;
@@ -23,8 +22,7 @@ mod heap;
 
 const MEMORY: usize = 16 << 20;
 
-/// A heap, and the memory that it gives out.
-fn machine() -> (heap::Heap, Vec<u8>) {
+fn heap_and_the_memory_that_it_gives_out() -> (heap::Heap, Vec<u8>) {
     let (heap, mut memory) = (heap::Heap::new(), vec![0u8; MEMORY + (2 << 16)]);
     // SAFETY: the memory is returned too, and nobody else uses it.
     unsafe { heap.init(memory.as_mut_ptr() as usize, memory.len()) };
@@ -33,7 +31,7 @@ fn machine() -> (heap::Heap, Vec<u8>) {
 
 #[test]
 fn it_says_how_much_is_left() {
-    let (heap, _memory) = machine();
+    let (heap, _memory) = heap_and_the_memory_that_it_gives_out();
     let all_of_it = heap.left();
     assert!(all_of_it >= MEMORY);
     let l = Layout::from_size_align(3 << 20, 4096).unwrap();
@@ -49,7 +47,7 @@ fn it_says_how_much_is_left() {
 
 #[test]
 fn small_blocks_that_are_free_again_count_as_left() {
-    let (heap, _memory) = machine();
+    let (heap, _memory) = heap_and_the_memory_that_it_gives_out();
     let all_of_it = heap.left();
     let one_piece_for_each_size = 12 << 16;
     for size in [16, 64, 100, 4096, 32 << 10] {
@@ -86,12 +84,11 @@ fn many_pieces_are_given_back_quickly() {
     }
 }
 
-/// Blocks of all sizes come and go, and nobody ever writes into what someone else has.
 #[test]
 fn blocks_never_overlap() {
     for seed in 0..40 {
         let mut rng = Rng::new(seed);
-        let (heap, memory) = machine();
+        let (heap, memory) = heap_and_the_memory_that_it_gives_out();
         let all = memory.as_ptr_range();
         let mut have: Vec<(*mut u8, Layout, u8)> = vec![];
         let mut full = 0;
@@ -147,10 +144,10 @@ fn blocks_never_overlap() {
     }
 }
 
-/// What had one size can have any other later. Otherwise memory runs out while most of it is free.
+// WHY: otherwise memory runs out while most of it is free.
 #[test]
 fn what_is_free_can_have_any_size() {
-    let (heap, _memory) = machine();
+    let (heap, _memory) = heap_and_the_memory_that_it_gives_out();
     let of = |size: usize| Layout::from_size_align(size, 8).unwrap();
     for size in [100_000, 3 << 20, 70_000, 9 << 20, 200_000, 15 << 20, 65_536, 1 << 20] {
         let mut have = vec![];
@@ -163,8 +160,8 @@ fn what_is_free_can_have_any_size() {
             have.push(p);
         }
         assert!(have.len() * size.next_multiple_of(1 << 16) + size.next_multiple_of(1 << 16) > MEMORY, "{} of {size}", have.len());
-        // In another order than they came.
-        have.sort_by_key(|p| (*p as usize >> 16) % 7);
+        let in_another_order_than_they_came = |p: &*mut u8| (*p as usize >> 16) % 7;
+        have.sort_by_key(in_another_order_than_they_came);
         // SAFETY: they came from here.
         have.into_iter().for_each(|p| unsafe { heap.dealloc(p, of(size)) });
     }

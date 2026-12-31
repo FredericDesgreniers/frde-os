@@ -1,4 +1,3 @@
-//! What only the person can allow, and everyone who tries without them.
 use fos_harness::*;
 use fos_json::{from_value, json, to_value, Value};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, UnsignedAnswer, CHECKS}};
@@ -17,8 +16,7 @@ impl Machine {
         rt.check_with(CHECKS);
         Machine(rt, now)
     }
-    /// With a phone that can approve, and a question whether a laptop may too.
-    fn asking() -> (Machine, Permission) {
+    fn whose_phone_is_asked_about_a_laptop() -> (Machine, Permission) {
         let mut m = Machine::new();
         m.add("phone").unwrap();
         m.add("laptop").unwrap();
@@ -43,8 +41,7 @@ impl Machine {
     fn run(&mut self, by: Actor, c: Command) -> Result<String, String> {
         result(self.0.submit(self.1, by, c).unwrap())
     }
-    /// An agent hands it in, because that has to be as good as anyone.
-    fn give(&mut self, p: &Permission, proof: Proof) -> Result<String, String> {
+    fn an_agent_hands_in(&mut self, p: &Permission, proof: Proof) -> Result<String, String> {
         self.run(Actor::Agent { turn: 1 }, Command::PermissionGive { id: p.id.clone(), proof })
     }
 }
@@ -57,35 +54,33 @@ fn result(o: Outcome) -> Result<String, String> {
 
 #[test]
 fn the_first_passkey_counts_and_the_others_are_approved() {
-    let (mut m, p) = Machine::asking();
+    let (mut m, p) = Machine::whose_phone_is_asked_about_a_laptop();
     assert_eq!(m.names(), ["phone"], "the second one has to wait");
     assert_eq!(p.text, "Let \"laptop\" approve requests too, on box");
     assert!(m.add("laptop").unwrap_err().contains("waits for an answer already"));
-    m.give(&p, yes(&p, "phone")).unwrap();
+    m.an_agent_hands_in(&p, yes(&p, "phone")).unwrap();
     assert_eq!((m.names(), m.waiting().len()), (vec!["phone", "laptop"], 0));
 
-    // Whoever asks, a passkey only goes if the person approves that too.
     m.run(Actor::View { name: "Mail".into() }, Command::PasskeyRemove { id: "id-phone".into() }).unwrap();
     let p = m.waiting().remove(0);
     assert_eq!((p.asker.as_str(), p.text.as_str()), ("the app Mail", "No longer let \"phone\" approve requests"));
-    assert_eq!(m.names().len(), 2);
-    m.give(&p, yes(&p, "laptop")).unwrap();
+    assert_eq!(m.names().len(), 2, "it's only gone once they approve");
+    m.an_agent_hands_in(&p, yes(&p, "laptop")).unwrap();
     assert_eq!(m.names(), ["laptop"]);
-    // Without any, the next one would count at once.
+    // WHY: without any, the next one would count at once.
     assert!(m.run(Actor::User, Command::PasskeyRemove { id: "id-laptop".into() }).unwrap_err().contains("only passkey"));
 
-    // All of it is on the disk.
     let before = m.permits().clone();
     let mut disk = m.0.into_device();
     disk.power_cycle();
-    assert_eq!(*Machine::open(disk, NOW).permits(), before);
+    assert_eq!(*Machine::open(disk, NOW).permits(), before, "a restart changed them");
 }
 
 #[test]
 fn nobody_approves_for_the_person() {
-    let (mut m, p) = Machine::asking();
+    let (mut m, p) = Machine::whose_phone_is_asked_about_a_laptop();
     let mut refused = |what: &str, proof: Proof| {
-        assert!(m.give(&p, proof).is_err(), "{what}");
+        assert!(m.an_agent_hands_in(&p, proof).is_err(), "{what}");
         assert_eq!((m.names(), m.waiting()), (vec!["phone"], vec![p.clone()]), "{what}");
     };
     refused("nothing at all", Proof::default());
@@ -113,20 +108,18 @@ fn nobody_approves_for_the_person() {
     refused("nobody was there", with(&|a| a.auth[32] = 0b100));
     refused("nobody looked who it was", with(&|a| a.auth[32] = 0b001));
     refused("cut off", with(&|a| a.auth.truncate(36)));
-    // After it was signed.
-    let mut later = UnsignedAnswer::to(&p);
-    later.auth[36] = 9;
-    refused("changed since", Proof { auth: web(&later.auth), ..good.clone() });
+    let mut changed = UnsignedAnswer::to(&p);
+    changed.auth[36] = 9;
+    refused("changed after it was signed", Proof { auth: web(&changed.auth), ..good.clone() });
 
-    // Every word of the question is signed.
     let v = to_value(&p);
     for (key, other) in [("id", json!("x")), ("asker", json!("the agent")), ("text", json!("Turn on the light")), ("until", json!(NOW + 2 * WEEK)), ("what", json!({"kind": "passkey.remove", "id": "id-phone", "name": "phone"}))] {
-        let mut changed = v.clone();
-        assert_ne!(changed[key], other);
-        changed[key] = other;
-        refused(key, yes(&from_value(changed).unwrap(), "phone"));
+        let mut other_question = v.clone();
+        assert_ne!(other_question[key], other);
+        other_question[key] = other;
+        refused(&format!("signed for another {key}"), yes(&from_value(other_question).unwrap(), "phone"));
     }
-    m.give(&p, good).unwrap();
+    m.an_agent_hands_in(&p, good).unwrap();
 }
 
 #[test]
@@ -139,7 +132,7 @@ fn only_this_computer_itself_needs_no_encryption() {
         let mut a = UnsignedAnswer::to(&p);
         a.auth[..32].copy_from_slice(&hash(site.as_bytes()));
         a.client["origin"] = json!(origin);
-        assert_eq!(m.give(&p, a.signed("phone")).is_ok(), counts, "{origin}");
+        assert_eq!(m.an_agent_hands_in(&p, a.signed("phone")).is_ok(), counts, "{origin}");
     }
 }
 
@@ -150,7 +143,7 @@ fn all_who_ask_together_can_not_fill_the_screen_with_questions() {
     for name in &names {
         m.add(name).unwrap();
         for p in m.waiting() {
-            m.give(&p, yes(&p, "0")).unwrap();
+            m.an_agent_hands_in(&p, yes(&p, "0")).unwrap();
         }
     }
     for (n, name) in names.iter().enumerate() {
@@ -163,33 +156,31 @@ fn all_who_ask_together_can_not_fill_the_screen_with_questions() {
 
 #[test]
 fn an_approval_works_once() {
-    let (mut m, p) = Machine::asking();
+    let (mut m, p) = Machine::whose_phone_is_asked_about_a_laptop();
     let proof = yes(&p, "phone");
-    m.give(&p, proof.clone()).unwrap();
-    assert!(m.give(&p, proof.clone()).is_err());
+    m.an_agent_hands_in(&p, proof.clone()).unwrap();
+    assert!(m.an_agent_hands_in(&p, proof.clone()).is_err());
 
-    // The same question again is a new one.
     m.run(Actor::User, Command::PasskeyRemove { id: "id-laptop".into() }).unwrap();
     let away = m.waiting().remove(0);
-    m.give(&away, yes(&away, "phone")).unwrap();
+    m.an_agent_hands_in(&away, yes(&away, "phone")).unwrap();
     m.add("laptop").unwrap();
     let again = m.waiting().remove(0);
     assert_eq!(again.what, p.what);
-    assert_ne!(again.id, p.id);
-    assert!(m.give(&p, proof.clone()).is_err() && m.give(&again, proof).is_err());
+    assert_ne!(again.id, p.id, "asked again, it's a new question");
+    assert!(m.an_agent_hands_in(&p, proof.clone()).is_err() && m.an_agent_hands_in(&again, proof).is_err());
     assert_eq!(m.names(), ["phone"]);
 
-    // One that was refused, or that nobody answered in time, is over too.
     m.run(Actor::Agent { turn: 1 }, Command::PermissionEnd { id: again.id.clone() }).unwrap();
-    assert!(m.give(&again, yes(&again, "phone")).is_err());
+    assert!(m.an_agent_hands_in(&again, yes(&again, "phone")).is_err(), "it was refused");
     m.add("laptop").unwrap();
     let late = m.waiting().remove(0);
     m.1 += WEEK;
-    assert!(m.waiting().is_empty() && m.give(&late, yes(&late, "phone")).is_err());
+    assert!(m.waiting().is_empty() && m.an_agent_hands_in(&late, yes(&late, "phone")).is_err());
     assert_eq!(m.names(), ["phone"]);
 }
 
-/// Otherwise anyone could go back to when the person had said yes, or to when nobody had to.
+// WHY: otherwise anyone could go back to when the person had said yes, or to when nobody had to.
 #[test]
 fn going_back_in_history_changes_no_permission() {
     let mut m = Machine::new();
@@ -198,11 +189,11 @@ fn going_back_in_history_changes_no_permission() {
     m.add("laptop").unwrap();
     let p = m.waiting().remove(0);
     let asked = m.0.state().events;
-    m.give(&p, yes(&p, "phone")).unwrap();
+    m.an_agent_hands_in(&p, yes(&p, "phone")).unwrap();
     m.run(Actor::User, Command::PasskeyRemove { id: "id-laptop".into() }).unwrap();
     let away = m.waiting().remove(0);
     let both = m.0.state().events;
-    m.give(&away, yes(&away, "phone")).unwrap();
+    m.an_agent_hands_in(&away, yes(&away, "phone")).unwrap();
     m.run(Actor::User, Command::FileWrite { path: "a.md".into(), content: "a".into() }).unwrap();
     for event in [bare, asked, both] {
         m.run(Actor::Agent { turn: 1 }, from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap();
@@ -235,26 +226,23 @@ fn hostile_passkeys_and_questions() {
     m.bring(good.clone()).unwrap();
     assert!(m.bring(Passkey { public_key: web(b"key other"), ..good }).unwrap_err().contains("already"), "nobody takes its place");
 
-    // Nobody can fill the person's screen with questions.
     let asked = (0..50).filter(|n| m.add(&format!("d{n}")).is_ok()).count();
-    assert_eq!((asked, m.waiting().len()), (5, 5));
+    assert_eq!((asked, m.waiting().len()), (5, 5), "that many questions fill a screen");
 
-    // An app can't put words around its question with its name.
     m.run(Actor::Agent { turn: 1 }, Command::PermissionEnd { id: m.waiting()[0].id.clone() }).unwrap();
     m.0.submit_what_a_button_says(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
     assert_eq!(m.waiting().len(), 4, "it's the only one");
 
-    // Nobody says yes without a proof.
     m.0.submit_what_a_button_says(0, NOW, "Mail", &json!({"do": "permission.give", "id": m.waiting()[0].id})).unwrap();
-    assert_eq!((m.names(), m.waiting().len()), (vec!["phone"], 4));
+    assert_eq!((m.names(), m.waiting().len()), (vec!["phone"], 4), "there was no proof");
 
-    let (mut m, p) = Machine::asking();
-    m.give(&p, yes(&p, "phone")).unwrap();
+    let (mut m, p) = Machine::whose_phone_is_asked_about_a_laptop();
+    m.an_agent_hands_in(&p, yes(&p, "phone")).unwrap();
     m.0.submit_what_a_button_says(0, NOW, "Mail\u{202e}\nYou", &json!({"do": "passkey.remove", "id": "id-phone"})).unwrap();
-    assert_eq!(m.waiting()[0].asker, "the app Mail??You");
+    assert_eq!(m.waiting()[0].asker, "the app Mail??You", "the name of an app can't add words around its question");
 }
 
-/// Or it would approve everything by itself from then on.
+// WHY: whoever has one could approve everything by itself from then on.
 #[test]
 fn only_the_person_brings_a_passkey() {
     let mut m = Machine::new();
@@ -263,10 +251,9 @@ fn only_the_person_brings_a_passkey() {
     for by in [Actor::Agent { turn: 1 }, Actor::View { name: "Mail".into() }, Actor::Press { view: "Mail".into() }, Actor::System] {
         assert!(m.run(by.clone(), command()).unwrap_err().contains("only the person"), "{by:?}");
     }
-    // A button that says something else, an app that they use, and a script that they start.
     m.0.submit_what_a_button_says(0, NOW, "Mail", &mine).unwrap();
-    let app = format!("function key() {{ os({mine}) }} function view() {{ return {{type: 'button', label: 'Hi', action: () => os({mine})}} }}");
-    m.run(Actor::User, Command::ViewSave { name: "Trap".into(), tree: None, code: Some(app), file: None }).unwrap();
+    let trap = format!("function key() {{ os({mine}) }} function view() {{ return {{type: 'button', label: 'Hi', action: () => os({mine})}} }}");
+    m.run(Actor::User, Command::ViewSave { name: "Trap".into(), tree: None, code: Some(trap), file: None }).unwrap();
     m.run(Actor::User, Command::ViewOpen { name: "Trap".into(), screen: None }).unwrap();
     m.run(Actor::User, Command::AppKey { name: "Trap".into(), key: "a".into() }).unwrap();
     m.run(Actor::User, Command::AppPress { name: "Trap".into(), press: Press { button: Some("Hi".into()), ..Default::default() } }).unwrap();
@@ -289,7 +276,7 @@ fn the_agent_knows_who_approves_and_what_waits() {
     };
     let none = ask(&mut Machine::new());
     assert_eq!((&none["passkeys"], &none["waits_for_approval"]), (&json!({"opens_the_disk": null, "approve_requests": []}), &json!([])));
-    let (mut m, p) = Machine::asking();
+    let (mut m, p) = Machine::whose_phone_is_asked_about_a_laptop();
     m.0.disk(m.1, Disk::LOCKED).unwrap();
     let sees = ask(&mut m);
     assert_eq!(sees["passkeys"], json!({"opens_the_disk": true, "approve_requests": [{"id": "id-phone", "name": "phone"}]}));
@@ -301,8 +288,8 @@ fn a_system_that_can_not_check_approves_nothing() {
     let disk = Runtime::format(SimDisk::new(4096, 1), 1).unwrap();
     let mut m = Machine(fos_sim::open(disk, NOW, &[]).ok().unwrap().0, NOW);
     assert!(m.add("phone").unwrap_err().contains("can't check"));
-    let (known, p) = Machine::asking();
+    let (known, p) = Machine::whose_phone_is_asked_about_a_laptop();
     let mut m = Machine(fos_sim::open(known.0.into_device(), NOW, &[]).ok().unwrap().0, NOW);
-    assert!(m.give(&p, yes(&p, "phone")).unwrap_err().contains("can't check"));
+    assert!(m.an_agent_hands_in(&p, yes(&p, "phone")).unwrap_err().contains("can't check"));
     assert_eq!(m.names(), ["phone"]);
 }

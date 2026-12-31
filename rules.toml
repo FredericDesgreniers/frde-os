@@ -78,7 +78,7 @@ rule = "A log without a map isn't taken for an empty disk"
 file = "crates/log/src/sparse.frde"
 code = "[crate::LAYOUT_MAGIC, crate::old::MAGIC].iter().any(|m| copies[0].starts_with(*m))"
 without = "false"
-test = "crates/sim/tests/log_chaos.frde a_map_goes_by_what_is_on_the_disk"
+test = "crates/sim/tests/log_chaos.frde a_log_without_a_map_is_not_taken_for_one"
 
 # The past
 
