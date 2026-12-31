@@ -183,7 +183,7 @@ mod tests {
     use crate::{
         check::{self, nice, usual, Program},
         lang,
-        passed::each,
+        passed::{each, HowMuch::{self, ATenthOfTheRounds, Everything, WhatCouldDoSomethingElse}},
     };
     use std::{
         process::Command,
@@ -457,7 +457,7 @@ mod tests {
     }
 
     #[test]
-    fn a_landing_runs_all_and_finds_wrong_marks() {
+    fn a_landing_skips_what_would_do_the_same_and_a_run_of_everything_finds_wrong_marks() {
         if !usual() {
             return;
         }
@@ -470,24 +470,24 @@ mod tests {
         let (one, two) = (build(1), build(2));
         let name = "crates/sim/tests/history.frde";
         let of = |path: &Path| Program { file: name.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() };
-        let checks = |path: &Path, every: bool| check::run_what_has_not_passed_as_it_is(&[of(path)], &it.passed, every, &|| None);
+        let checks = |path: &Path, how_much: HowMuch| check::run_what_has_not_passed_as_it_is(&[of(path)], &it.passed, how_much, &|| None);
         fs::write(&file, "").unwrap();
-        assert!(checks(&one, false) && checks(&two, false));
+        assert!(checks(&one, ATenthOfTheRounds));
         fs::remove_file(&file).unwrap();
-        assert!(checks(&one, true), "all of it passed as it is");
-        assert!(checks(&two, false), "nobody sees the file");
-        assert!(!checks(&two, true), "`two` was skipped, and that isn't enough to land");
-        assert!(!checks(&two, false), "it isn't believed any more");
+        assert!(checks(&one, WhatCouldDoSomethingElse), "all of it passed as it is");
+        assert!(checks(&two, WhatCouldDoSomethingElse), "nobody sees the file");
+        assert!(!checks(&two, Everything));
+        assert!(!checks(&two, WhatCouldDoSomethingElse), "it isn't believed any more");
         fs::write(&file, "").unwrap();
-        assert!(checks(&two, true));
+        assert!(checks(&two, Everything));
         fs::remove_file(&file).unwrap();
-        assert!(checks(&two, true), "now all of it passed");
+        assert!(checks(&two, WhatCouldDoSomethingElse), "now all of it passed");
         fs::write(&file, "").unwrap();
         let three = build(3);
         fs::hard_link(&three, &path).unwrap();
         let takes_its_place_while_it_runs = &next;
         fs::hard_link(&two, takes_its_place_while_it_runs).unwrap();
-        assert!(!checks(&path, false) && !next.exists());
+        assert!(!checks(&path, ATenthOfTheRounds) && !next.exists());
         let its = Test::of(&it.passed, name, "one");
         assert!(its.passed_when_it_did_the_same(&Marked::read(&fs::read(&three).unwrap()).unwrap(), None).is_empty(), "nobody knows which one it was");
         let names = || ["one", "two"].map(String::from).into();

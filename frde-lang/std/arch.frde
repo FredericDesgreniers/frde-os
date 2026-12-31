@@ -1,4 +1,6 @@
 #[cfg(target_arch = "wasm32")]
+pub(crate) use crate::page::two_random_words;
+#[cfg(target_arch = "wasm32")]
 pub use crate::page::{cycles, x86_clone, x86_first_word_of_this_thread, x86_syscall};
 #[cfg(target_arch = "js")]
 pub use crate::script::{cycles, x86_clone, x86_first_word_of_this_thread, x86_syscall};
@@ -49,4 +51,10 @@ extern "frde" {
 #[cfg(target_arch = "x86_64")]
 #[inline] pub fn cycles() -> u64 { unsafe { x86_rdtsc() } }
 pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] { let mut r = [0; 4]; unsafe { x86_cpuid(leaf, sub, r.as_mut_ptr()) } r }
-pub fn random() -> Option<u64> { let mut v = 0; if unsafe { x86_rdrand(&mut v) } { Some(v) } else { None } }
+pub fn random() -> Option<u64> {
+    const HAS_RDRAND: u32 = 1 << 30;
+    let mut v = 0;
+    (cpuid(1, 0)[2] & HAS_RDRAND != 0 && unsafe { x86_rdrand(&mut v) }).then_some(v)
+}
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn two_random_words() -> [u64; 2] { [random().unwrap_or_else(cycles), random().unwrap_or_else(|| cycles().rotate_left(32))] }

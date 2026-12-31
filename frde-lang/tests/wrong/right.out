@@ -597,3 +597,48 @@ held
 12 3
 //# right-type_as_text_in_a_macro_from_a_macro
 Vec<u8> x
+//# types-right-said_later
+Some(1) ["a"]
+//# types-right-unknown_but_never
+1 3 4
+//# types-right-unknown_error_passed_on
+Err(3) None
+//# types-right-unknown_but_arms_leave
+19
+//# types-right-known_by_what_a_closure_holds
+2
+//# types-right-unknown_in_dead_code
+1
+//# types-right-unknown_given_never
+1
+//# types-right-known_null
+truetruetruetrue
+//# types-right-known_cast_ptr
+true
+//# types-right-known_array_never
+1
+//# types-right-known_empty_said
+00
+[]
+//# types-right-known_closures
+13
+1
+1
+//# types-right-known_const_said
+12
+//# types-right-never_returned
+ok
+//# types-right-never
+Err(7) 12
+true
+true 0
+false
+true
+true
+//# types-right-default
+2 0 true A None S([None, None]) S([None, None])
+true true 0 2
+11
+S([Some('c'), None]) S([Some("text"), None]) B(1.5)
+2 8 S([None, None])
+(2, false) true

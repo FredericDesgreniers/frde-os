@@ -1,4 +1,4 @@
-use crate::{build::may_drop, defs::*, infer::{Infer, closure}, mir::*, ty::*, util::*};
+use crate::{build::{may_drop, no_end_is_noted_for}, defs::*, infer::{Infer, closure}, mir::*, ty::*, util::*};
 
 struct LocalOrPlaceGivenAway {
     place: Place,
@@ -318,7 +318,7 @@ impl Own<'_> {
             }
             if let Step::Set(p, _) | Step::Call(p, ..) = step {
                 // WHY: `let x; x = 1;` gives `x` its first value, and needs no `mut`.
-                if !p.path.is_empty() || bit(&s.may_have_a_value, p.local) && !self.b.vars[p.local as usize].ty.is_unit() {
+                if !p.path.is_empty() || bit(&s.may_have_a_value, p.local) && !no_end_is_noted_for(self.b.vars[p.local as usize].ty) {
                     self.has_to_be_mutable(*p, at);
                 }
                 if !p.path.is_empty() {

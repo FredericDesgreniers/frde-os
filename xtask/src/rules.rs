@@ -2,7 +2,7 @@ use crate::{
     check::{from_toml, repeats, usual},
     lang,
     marks::{FolderUntilDropped, Marked, Test},
-    passed::{built, each, hash, hash_with, turn, turn_to_build_unless_all_is_fine, Passed, Turn},
+    passed::{built, each, hash, hash_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
 };
 use fos_json::FromJson;
 use fos_sim::rounds::TENTH;
@@ -225,7 +225,7 @@ fn what_no_test_guards(root: &Path, own: &Path, build: &Build, passed: &Passed, 
     let marked = |r: &Rule| marked.get(programs.get(&program(r))?);
     let its = |r: &Rule| Test::of(passed, "rule", &r.number_that_stays_when_others_come_and_go().to_string());
     let fine_with_all_that_its_test_enters = |r: &Rule| marked(r).map_or(vec![], |now| its(r).passed_when_it_did_the_same(now, None));
-    let fine_with_the_whole_program = |r: &Rule| built.get(&program(r)).is_some_and(|b| b.repeats && passed.has(&entry(&program(r)), &b.does_with_these_rules));
+    let fine_with_the_whole_program = |r: &Rule| built.get(&program(r)).is_some_and(|b| b.repeats && !every && passed.has(&entry(&program(r)), &b.does_with_these_rules));
     let left = |r: &Rule| !fine_with_the_whole_program(r) && (every || !usual() || fine_with_all_that_its_test_enters(r).is_empty());
     if !rules.iter().any(|(_, r)| left(r)) {
         return Ok(vec![]);
@@ -313,7 +313,7 @@ pub fn problems(root: &Path, landing: bool) -> Vec<String> {
         let _turn = turn_to_build_unless_all_is_fine(landing);
         build(copy, target, wanted, landing)
     };
-    what_no_test_guards(root, &root.join("target/rules"), &build, &Passed::shared_by_checkouts_with_the_same_checks(), &text, LONGEST_FOR_A_GUARD_SECS, &|file, program| usual() && repeats(file, program), landing, &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
+    what_no_test_guards(root, &root.join("target/rules"), &build, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Rules), &text, LONGEST_FOR_A_GUARD_SECS, &|file, program| usual() && repeats(file, program), HowMuch::of(landing) == HowMuch::Everything, &|| Some(turn("tests", landing))).unwrap_or_else(|e| vec![e])
 }
 
 #[cfg(test)]
@@ -472,7 +472,7 @@ mod tests {
     }
 
     #[test]
-    fn a_check_tries_what_a_change_reaches_and_a_landing_tries_all() {
+    fn only_what_a_change_reaches_is_tried_again_unless_all_is_asked_for() {
         if !usual() {
             return;
         }
@@ -517,7 +517,7 @@ mod tests {
         assert_eq!(look(&other, false), [""; 0]);
         assert_eq!(which_ran(&[even.clone(), small.clone()].concat(), false), [true, false], "other rules that come and go changed it");
         write("a/src/lib.frde", &LIB.replace("{ 1 }", "{ 4 }"));
-        assert_eq!([which_ran(&both, false), which_ran(&both, true), which_ran(&both, true)], [[true, false], [true, true], [false, false]], "a check that skipped one can't say to a landing that all was fine");
+        assert_eq!([which_ran(&both, false), which_ran(&both, true), which_ran(&both, true)], [[true, false], [true, true], [true, true]], "all is all, also when nothing changed");
         write("a/src/lib.frde", &LIB.replace("{ 1 }", "{ 5 }"));
         let change_what_the_marks_do_not_see = || write("file", "");
         change_what_the_marks_do_not_see();

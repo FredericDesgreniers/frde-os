@@ -81,6 +81,8 @@ What is different:
 `node.mjs` runs. With `--room 256`, the browser never lets the program have more than 256 MB of memory. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
 used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
+A program that makes a `RandomState`, as a `HashMap` or `HashSet` without a hasher of its own does, imports `page.fill_with_random`, or `node.fill_with_random` with `--node`, which gets an address and a number of bytes: `(at, n) => void crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))`.
+It's asked once. No other program has that import.
 
 ## As JavaScript, and tags
 

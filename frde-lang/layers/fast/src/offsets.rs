@@ -72,5 +72,5 @@ pub fn move_from_the_index_to_the_address(f: &mut Func) {
             }
         }
     }
-    drop_unused(f);
+    drop_unused_once(f);
 }

@@ -1,4 +1,4 @@
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{
@@ -64,7 +64,7 @@ pub fn run(only: &[String], landing_goes_first: bool) {
     drop(build);
     // WHY: we look at what passed only once it's our turn, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing_goes_first);
-    let passed = Passed::shared_by_checkouts_with_the_same_checks();
+    let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Boots);
     let system = hash_with(&[&efi, &kernel_with_tests_inside()], &(hash_of_what_this_program_does() + &vm::hash_of_qemu_and_its_firmware()));
     let with_page = system.clone() + &page.version;
     let hash = |name: &str| if name == DEPENDS_ON_THE_PAGE_TOO { &with_page } else { &system };

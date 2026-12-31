@@ -1,3 +1,4 @@
+use crate::sync::{OnceLock, atomic::{AtomicU64, Ordering::Relaxed}};
 pub trait Hasher {
     fn finish(&self) -> u64;
     fn write(&mut self, b: &[u8]);
@@ -89,7 +90,15 @@ impl Hasher for DefaultHasher {
 }
 #[derive(Clone)]
 pub struct RandomState { a: u64, b: u64 }
-impl RandomState { pub fn new() -> Self { static NEXT: crate::sync::atomic::AtomicU64 = crate::sync::atomic::AtomicU64::new(0); let n = NEXT.fetch_add(1, crate::sync::atomic::Ordering::Relaxed); let seed = crate::arch::cycles(); RandomState { a: seed ^ n.wrapping_mul(0x9e3779b97f4a7c15), b: seed.rotate_left(32).wrapping_add(n) } } }
+impl RandomState {
+    pub fn new() -> Self {
+        static START: OnceLock<[u64; 2]> = OnceLock::new();
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let [a, b] = *START.get_or_init(crate::arch::two_random_words);
+        let n = NEXT.fetch_add(1, Relaxed);
+        RandomState { a: a ^ n.wrapping_mul(0x9e3779b97f4a7c15), b: b.wrapping_add(n) }
+    }
+}
 impl Default for RandomState { fn default() -> Self { Self::new() } }
 impl BuildHasher for RandomState { type Hasher = DefaultHasher; #[inline] fn build_hasher(&self) -> DefaultHasher { DefaultHasher::with_keys(self.a, self.b) } }
 
@@ -113,6 +122,13 @@ impl Hasher for QuickHasher {
 }
 #[derive(Clone)]
 pub struct QuickState { a: u64, b: u64 }
-impl QuickState { pub fn new() -> Self { let s = RandomState::new(); QuickState { a: s.b, b: s.a.wrapping_mul(0x9e3779b97f4a7c15) | 1 << 63 | 1 << 31 | 1 } } }
+impl QuickState {
+    // WHY: without `RandomState`, so that a page that only has these tables needn't import random numbers.
+    pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let (n, start) = (NEXT.fetch_add(1, Relaxed), crate::arch::cycles());
+        QuickState { a: start.rotate_left(32).wrapping_add(n), b: (start ^ n.wrapping_mul(0x9e3779b97f4a7c15)).wrapping_mul(0x9e3779b97f4a7c15) | 1 << 63 | 1 << 31 | 1 }
+    }
+}
 impl Default for QuickState { fn default() -> Self { Self::new() } }
 impl BuildHasher for QuickState { type Hasher = QuickHasher; #[inline] fn build_hasher(&self) -> QuickHasher { QuickHasher { at: self.a, key: self.b } } }

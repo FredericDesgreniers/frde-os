@@ -225,15 +225,16 @@ fn keep_in_memory_what_copies_cut_through(uses: &mut [Uses], copied: &[Copied], 
         }
     }
 }
-pub fn take_the_stack_apart(f: &mut Func) -> bool {
+pub fn take_the_stack_apart(f: &mut Watched) -> bool {
     if f.slots.is_empty() {
         return false;
     }
-    let order = f.reachable_in_order();
+    let over = f.over();
+    let order = &over.order;
     let mut uses: Vec<Uses> = vec![Uses::default(); f.slots.len()];
     let mut copies: Vec<CopiedBetween> = vec![];
     let mut copied: Vec<Copied> = vec![];
-    for b in &order {
+    for b in order {
         let b = &f.blocks[*b as usize];
         for i in &b.all {
             let mut escape = |v: V| {
@@ -379,12 +380,13 @@ pub fn take_the_stack_apart(f: &mut Func) -> bool {
     }
     let mut reachable = vec![false; f.blocks.len()];
     order.iter().for_each(|b| reachable[*b as usize] = true);
-    let before = LeadingTo::new(f, &order);
+    let before = &over.before;
+    let f = f.to_change();
     let blocks = f.blocks.len();
     let mut ways_in_left = before.counts();
-    let mut s = Ssa { f, now: Ends::new(blocks, vars), types, before: &before, all_before_are_done: vec![false; blocks], waiting: vec![vec![]; blocks] };
+    let mut s = Ssa { f, now: Ends::new(blocks, vars), types, before, all_before_are_done: vec![false; blocks], waiting: vec![vec![]; blocks] };
     s.all_before_are_done[0] = ways_in_left[0] == 0;
-    for b in order {
+    for b in order.iter().copied() {
         if ways_in_left[b as usize] == 0 && !s.all_before_are_done[b as usize] {
             s.seal(b);
         }

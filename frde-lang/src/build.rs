@@ -143,6 +143,13 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
             }
         }
     }
+    if !failed() {
+        for (t, at) in &c.still_unknown {
+            if cx.full(*t).has(INFER) {
+                error(*at, "nothing says what type this has");
+            }
+        }
+    }
     let mut env = Env { checked: &c, captures, keeps_what_it_refers_to: false };
     let mut inner = vec![];
     for (n, cl) in c.closures.iter().enumerate() {
@@ -554,6 +561,9 @@ fn closures_in(t: Ty, out: &mut Vec<u32>) {
         }
     });
 }
+pub fn no_end_is_noted_for(t: Ty) -> bool {
+    t.is_unit() || t.is_never()
+}
 pub fn may_drop(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Error | Kind::Const(_) | Kind::Infer(_) | Kind::At(_) | Kind::In(..) => false,
@@ -696,7 +706,7 @@ impl<'a> Build<'a> {
     }
     fn ends(&mut self, scope: usize, l: Loc) {
         let t = self.vars[l as usize].ty;
-        if t.is_unit() || t.is_never() {
+        if no_end_is_noted_for(t) {
             return;
         }
         let drops = may_drop(self.cx, &mut self.copies, t);
@@ -1239,6 +1249,12 @@ impl<'a> Build<'a> {
                 self.set(to, Rv::Agg(Agg::Closure(id), ty, keep_all(v)), at);
             }
             EK::Cast(a) if self.ty(a.ty) == ty && !matches!(*ty, Kind::Ptr(..)) => self.fill_empty(to, a),
+            EK::Cast(a) if self.ty(a.ty).is_never() => {
+                let l = self.local(Ty::never(), at);
+                self.fill_empty(Place::of(l), a);
+                self.end(End::Never);
+                self.go_on_where_nothing_gets();
+            }
             EK::Cast(a) => {
                 let t = self.ty(a.ty);
                 let v = self.value(a);

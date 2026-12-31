@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
+use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside, WithOtherNames}, mono::Inst, lower, noted, opt::{self, PutIn}, pieces::{sources, Piece}, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -150,6 +150,10 @@ impl Names {
         n.said = n.saids.iter().zip(1..).map(|(n, o)| (*n, SaidOfNumber::new(o))).collect();
         n.place = n.places.iter().map(|(at, n)| (*n, *at)).collect();
         n
+    }
+    fn is_none_inside(&self, p: &Piece) -> bool {
+        let first_after_its_start = self.places.partition_point(|(at, _)| *at <= p.at);
+        self.places.get(first_after_its_start).is_none_or(|(at, _)| *at > p.at + p.text.len() as u32)
     }
     fn at(&self, s: Span) -> u64 {
         let (near, by) = ir::LastingNames::place_near(self, s);
@@ -326,6 +330,19 @@ impl File {
         }
     }
 }
+fn write_span(out: &mut Out, s: &opt::Span) {
+    out.byte(1 + s.slow as u8);
+    [s.u.0, s.u.1].into_iter().for_each(|n| out.n(n));
+    [s.s.0, s.s.1].into_iter().for_each(|n| out.i(n));
+}
+fn read_span(from: &mut In) -> Option<opt::Span> {
+    let slow = match from.byte()? {
+        1 => false,
+        2 => true,
+        _ => return None,
+    };
+    Some(opt::Span { u: (from.n()?, from.n()?), s: (from.i()?, from.i()?), slow })
+}
 /// All that is needed to make something again only if it has to be. Without it, everything is made.
 pub struct Keeper {
     names: Names,
@@ -336,14 +353,17 @@ pub struct Keeper {
     new: Mutex<Vec<(u128, u128, Vec<u8>)>>,
     /// The sum of each function as it became, if everything in it has a name.
     sums: Vec<OnceLock<u128>>,
+    pieces_with_no_name_inside: Vec<bool>,
 }
 pub struct Kept(Option<Keeper>);
 impl Kept {
     pub fn new(files: Option<Files>) -> Kept {
         Kept(files.map(|Files { who, mut fast, .. }| {
             let old = Pack::read(std::mem::take(&mut fast.bytes), who).unwrap_or_default();
+            let names = Names::new();
             Keeper {
-                names: Names::new(),
+                pieces_with_no_name_inside: sources().all.iter().map(|p| names.is_none_inside(p)).collect(),
+                names,
                 file: fast,
                 who,
                 needed: (0..old.lines).map(|_| AtomicBool::new(false)).collect(),
@@ -355,16 +375,12 @@ impl Kept {
     }
     /// What has this key, or else what `make` makes, and the sum of it.
     pub fn or<F: std::ops::Fn(&Keeper) -> Option<u128>>(&self, key: F, make: impl FnOnce() -> Func) -> (Func, Option<u128>) {
-        self.one((), |k, _| key(k), |_| make())
-    }
-    /// The same if both are about `it`, which `make` changes.
-    pub fn one<X>(&self, it: X, key: impl FnOnce(&Keeper, &X) -> Option<u128>, make: impl FnOnce(X) -> Func) -> (Func, Option<u128>) {
-        let Some(k) = &self.0 else { return (make(it), None) };
-        let Some(key) = key(k, &it) else { return (make(it), None) };
+        let Some(k) = &self.0 else { return (make(), None) };
+        let Some(key) = key(k) else { return (make(), None) };
         if let Some((f, sum)) = k.find(key) {
             return (f, Some(sum));
         }
-        let f = make(it);
+        let f = make();
         let Some(b) = ir::write(&f, &k.names) else { return (f, None) };
         let n = sum(&b);
         k.new.lock().unwrap().push((key, n, b));
@@ -385,6 +401,17 @@ impl Kept {
             k.new.lock().unwrap().push((key, sum(&b), b));
         }
         c
+    }
+    pub fn what_it_does_if_told(&self, g: Gid, answers: &dyn std::ops::Fn() -> Vec<Option<opt::Span>>, make: &dyn std::ops::Fn() -> opt::WhatOneDoes) -> opt::WhatOneDoes {
+        let Some((k, key)) = self.0.as_ref().and_then(|k| Some((k, k.key_of_what_it_does(g, &answers())?))) else { return make() };
+        if let Some((d, _)) = k.old(key, |b| k.read_what_one_does(b)) {
+            return d;
+        }
+        let d = make();
+        if let Some(b) = k.write_what_one_does(&d) {
+            k.new.lock().unwrap().push((key, sum(&b), b));
+        }
+        d
     }
     /// How much was made, and how much came from before.
     pub fn told(&self) -> String {
@@ -555,8 +582,25 @@ impl Keeper {
         from.0.is_empty().then(|| Code { bytes, needs, sites, stack })
     }
     /// For a function as it was written, with what it hears of others.
-    pub fn first(&self, f: &Func, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
-        let mut out = Out(ir::write(f, &self.names)?);
+    pub fn first(&self, f: &lower::Packed, first_that_is_the_same: &dyn std::ops::Fn(Gid) -> Gid, near: &Map<Gid, HeardOfAnother>) -> Option<u128> {
+        let mut out = Out::default();
+        match f.with_other_names_if_all_its_places_are_in(&self.pieces_with_no_name_inside, &self.names) {
+            Some(WithOtherNames { written, from_there_to_each_place }) => {
+                out.0 = written;
+                from_there_to_each_place.into_iter().for_each(|by| out.n(by as u64));
+                out.byte(0);
+            }
+            None => {
+                out.0 = ir::write(&f.f(), &self.names)?;
+                out.byte(1);
+            }
+        }
+        let others: Vec<(usize, Gid)> = f.calls.iter().map(|g| first_that_is_the_same(*g)).enumerate().filter(|(i, g)| f.calls[*i] != *g).collect();
+        out.n(others.len() as u64);
+        for (i, g) in others {
+            out.n(i as u64);
+            out.whole(ir::LastingNames::thing(&self.names, g)?);
+        }
         // Whoever makes it asks by the name, so the order doesn't matter.
         let mut all = near.iter().map(|(g, n)| Some((ir::LastingNames::thing(&self.names, *g)?, *g, n))).collect::<Option<Vec<_>>>()?;
         all.sort_unstable_by_key(|x| x.0);
@@ -583,18 +627,71 @@ impl Keeper {
     }
     /// For one that was made already, with what is known of the numbers in the program.
     pub fn again(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
+        let mut out = self.what_it_is_and_is_told(g, told)?;
+        out.byte(2);
+        Some(sum(&out.0))
+    }
+    fn key_of_what_it_does(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<u128> {
+        let mut out = self.what_it_is_and_is_told(g, told)?;
+        let who_gives_back_what_it_does = ir::LastingNames::thing(&self.names, g)?;
+        out.whole(who_gives_back_what_it_does);
+        out.byte(3);
+        Some(sum(&out.0))
+    }
+    fn what_it_is_and_is_told(&self, g: Gid, told: &[Option<opt::Span>]) -> Option<Out> {
         let mut out = Out(self.sums[g as usize].get()?.to_le_bytes().to_vec());
         for s in told {
             match s {
                 None => out.byte(0),
-                Some(opt::Span { u, s, slow }) => {
-                    out.byte(1 + *slow as u8);
-                    [u.0, u.1].into_iter().for_each(|n| out.n(n));
-                    [s.0, s.1].into_iter().for_each(|n| out.i(n));
-                }
+                Some(s) => write_span(&mut out, s),
             }
         }
-        out.byte(2);
-        Some(sum(&out.0))
+        Some(out)
+    }
+    fn write_what_one_does(&self, d: &opt::WhatOneDoes) -> Option<Vec<u8>> {
+        let mut out = Out::default();
+        out.n(d.puts.len() as u64);
+        for (x, s, t) in &d.puts {
+            match x {
+                PutIn::Of(o) => {
+                    out.byte(0);
+                    out.whole(ir::LastingNames::said(&self.names, *o)?);
+                }
+                PutIn::Param(g, n) => {
+                    out.byte(1);
+                    out.whole(ir::LastingNames::thing(&self.names, *g)?);
+                    out.n(*n as u64);
+                }
+                PutIn::Ret(g, second) => {
+                    out.byte(2 + *second as u8);
+                    out.whole(ir::LastingNames::thing(&self.names, *g)?);
+                }
+            }
+            write_span(&mut out, s);
+            out.t(*t);
+        }
+        for g in &d.calls {
+            out.whole(ir::LastingNames::thing(&self.names, *g)?);
+        }
+        Some(out.0)
+    }
+    fn read_what_one_does(&self, mut from: In) -> Option<opt::WhatOneDoes> {
+        let thing = |from: &mut In| ir::NumbersOfNow::thing(&self.names, from.whole()?);
+        let n = from.how_many_follow()?;
+        let mut puts = Vec::with_capacity(n);
+        for _ in 0..n {
+            let x = match from.byte()? {
+                0 => PutIn::Of(ir::NumbersOfNow::said(&self.names, from.whole()?)?),
+                1 => PutIn::Param(thing(&mut from)?, from.n()?.try_into().ok()?),
+                second @ (2 | 3) => PutIn::Ret(thing(&mut from)?, second == 3),
+                _ => return None,
+            };
+            puts.push((x, read_span(&mut from)?, from.t()?));
+        }
+        let mut calls = Vec::with_capacity(from.0.len() / 8);
+        while !from.0.is_empty() {
+            calls.push(thing(&mut from)?);
+        }
+        Some(opt::WhatOneDoes { puts, calls })
     }
 }

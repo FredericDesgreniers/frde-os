@@ -1042,6 +1042,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     let mut weight = vec![0f32; n];
     let mut until = vec![0u32; n];
     let mut taken: Vec<Ranges> = vec![vec![]; 32];
+    let mut written_by_steps = 0;
     let mut calls: Vec<(u32, f32, V)> = vec![];
     for b in order.iter().rev() {
         let (s, e) = (start[*b as usize], end[*b as usize]);
@@ -1077,6 +1078,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
                 let to = std::mem::take(&mut until[v]).max(from + 1);
                 ranges[v].push((from, to));
             }
+            written_by_steps |= r.takes;
             let mut takes = r.takes;
             if matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].abi == Abi::Own) {
                 calls.push((p + 1, cost, *i));
@@ -1372,7 +1374,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }
     let (slots, room) = frame(f, &order, &start, &end);
     let lends_its_frame = lends_its_frame(f, &order);
-    let mut p = Plan { lends_its_frame, order, loc, fold, spills: stack.len() as u32, used, slots, room, start, often, pieces: vec![], saves: Map::default(), spare: 0, frames_start: starts.to_vec(), before_the_frame };
+    let mut p = Plan { lends_its_frame, order, loc, fold, spills: stack.len() as u32, used: used | written_by_steps, slots, room, start, often, pieces: vec![], saves: Map::default(), spare: 0, frames_start: starts.to_vec(), before_the_frame };
     let (rare, calls): (Vec<_>, Vec<_>) = calls.into_iter().partition(|c| c.1 <= RARELY);
     put_aside_for(&calls, &mut p, &taken);
     for (at, ..) in &calls {

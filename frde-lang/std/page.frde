@@ -95,3 +95,10 @@ pub(crate) unsafe fn run_test(all: &[crate::rt::Test]) {
 // WHY: there is no clock that everyone may read.
 #[inline]
 pub fn cycles() -> u64 { 0 }
+#[cfg(target_os = "node")]
+#[link(wasm_import_module = "node")]
+extern "C" { fn fill_with_random(at: *mut u8, n: usize); }
+#[cfg(not(target_os = "node"))]
+#[link(wasm_import_module = "page")]
+extern "C" { fn fill_with_random(at: *mut u8, n: usize); }
+pub(crate) fn two_random_words() -> [u64; 2] { let mut w = [0u64; 2]; unsafe { fill_with_random(w.as_mut_ptr().cast(), size_of_val(&w)); } w }

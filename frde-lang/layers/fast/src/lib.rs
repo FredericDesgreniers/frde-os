@@ -21,12 +21,14 @@ mod prove;
 mod recall;
 mod same;
 mod spans;
+mod watched;
 mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
-use whose::Whose;
+use std::rc::Rc;
+pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{PutIn, WhatOneDoes, WholeSeenFrom, Start, Told, Whole}};
+use {watched::Watched, whose::Whose};
 
 #[derive(Clone, Copy)]
 pub enum Means<'a> {
@@ -52,6 +54,9 @@ pub trait World {
     }
     fn whole_program_facts(&self) -> Option<&dyn Facts> {
         None
+    }
+    fn is_optimised_again_with_facts_later(&self) -> bool {
+        false
     }
 }
 
@@ -273,14 +278,15 @@ fn steps_and_whether_known_memory_is_written(f: &Func, over: &Dominators) -> (us
     (steps, writes)
 }
 
-fn round(f: &mut Func, w: &dyn World) -> bool {
-    choose_of_three_by_comparing(f);
-    load_and_store_what_fits_in_a_number(f);
-    let over = Dominators::new(f);
+fn round(f: &mut Watched, w: &dyn World) -> bool {
+    choose_of_three_by_comparing(f.to_change());
+    load_and_store_what_fits_in_a_number(f.to_change());
+    let over = f.over();
     let n = f.blocks.len();
     let (steps, asks) = steps_and_whether_known_memory_is_written(f, &over);
     let mut ways_changed = false;
-    let whose = if asks { Whose::new(f, &over.order) } else { Whose::if_nobody_asks() };
+    let whose = if asks { f.whose() } else { Rc::new(Whose::if_nobody_asks()) };
+    let f = f.to_change();
     let mut is_at_most = NumbersFromBlockOn::default();
     let mut new: Vec<V> = vec![NONE; f.all.len()];
     f.ints.clear();
@@ -618,7 +624,7 @@ fn min_or_max_of_fractions(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op,
     let less = (cc == Cc::LtS) == ((a, b) == (p, q));
     (f.t(p).is_float() && ((a, b) == (p, q) || (a, b) == (q, p))).then(|| (k, Op::Bin(if less { Bin::MinOrSecond } else { Bin::MaxOrSecond }, a, b), f.t(p)))
 }
-pub fn mask_fractions_in_place(f: &mut Func) -> bool {
+pub fn mask_fractions_in_place(f: &mut Watched) -> bool {
     let mut more = false;
     fn make(f: &mut Func, x: V, t: T, deep: u32, new: &mut Vec<V>) -> Option<(V, bool)> {
         match f.op(x) {
@@ -634,7 +640,12 @@ pub fn mask_fractions_in_place(f: &mut Func) -> bool {
             _ => None,
         }
     }
-    for b in f.reachable_in_order() {
+    if !f.blocks.iter().any(|b| b.all.iter().any(|i| matches!(f.op(*i), Op::Conv(Conv::SameBits, _)))) {
+        return false;
+    }
+    let over = f.over();
+    let f = f.to_change();
+    for b in over.order.iter().copied() {
         let mut k = 0;
         while let Some(i) = f.blocks[b as usize].all.get(k).copied() {
             if let (Op::Conv(Conv::SameBits, x), true) = (f.op(i), f.t(i).is_float()) {
@@ -799,9 +810,23 @@ fn shorten_ways(f: &mut Func) -> bool {
     join_blocks_that_only_follow_each_other(f, order) | more
 }
 
-fn drop_unused(f: &mut Func) {
+fn drop_unused(f: &mut Watched) {
+    let over = f.over();
+    let live = what_is_used(f, &over.order, &over.before);
+    let is_as_it_should_be = |b: &B| {
+        let x = &f.blocks[*b as usize];
+        x.all.iter().all(|i| live[*i as usize]) && (*b == 0 || x.params.iter().enumerate().all(|(i, p)| live[*p as usize] && f.op(*p) == Op::Param(i as u32)))
+    };
+    if !over.order.iter().all(is_as_it_should_be) {
+        keep_only(f.to_change(), &over.order, &live);
+    }
+}
+fn drop_unused_once(f: &mut Func) {
     let order = f.reachable_in_order();
-    let before = LeadingTo::new(f, &order);
+    let live = what_is_used(f, &order, &LeadingTo::new(f, &order));
+    keep_only(f, &order, &live);
+}
+fn what_is_used(f: &Func, order: &[B], before: &LeadingTo) -> Vec<bool> {
     let mut live = vec![false; f.all.len()];
     let mut home: Vec<(B, u32)> = vec![(NONE, 0); f.all.len()];
     let mut todo: Vec<V> = vec![];
@@ -818,7 +843,7 @@ fn drop_unused(f: &mut Func) {
             todo.push(v);
         }
     };
-    for b in &order {
+    for b in order {
         let x = &f.blocks[*b as usize];
         for (i, p) in x.params.iter().enumerate() {
             home[*p as usize] = (*b, i as u32);
@@ -849,7 +874,10 @@ fn drop_unused(f: &mut Func) {
         let mut is_address_written_to = slot_written_to(v).is_some();
         f.uses(v, &mut |u| if !std::mem::take(&mut is_address_written_to) { mark(u, &mut todo) });
     }
-    for b in &order {
+    live
+}
+fn keep_only(f: &mut Func, order: &[B], live: &[bool]) {
+    for b in order {
         let mut x = std::mem::replace(&mut f.blocks[*b as usize], Block { params: vec![], all: vec![], end: End::Never, cold: false });
         x.all.retain(|i| live[*i as usize]);
         for t in x.end.targets_mut() {
@@ -867,7 +895,7 @@ fn drop_unused(f: &mut Func) {
         }
         f.blocks[*b as usize] = x;
     }
-    for b in &order {
+    for b in order {
         if *b != 0 {
             let x = &mut f.blocks[*b as usize];
             x.params.retain(|p| live[*p as usize]);
@@ -945,11 +973,12 @@ struct ReadToCompare {
     with: V,
     comparison: V,
 }
-fn compare_neighbours_as_one(f: &mut Func) -> bool {
+fn compare_neighbours_as_one(f: &mut Watched) -> bool {
     let mut uses = vec![0u32; f.all.len()];
     let mut home = vec![NONE; f.all.len()];
-    let order = f.reachable_in_order();
-    for b in &order {
+    let over = f.over();
+    let order = &over.order;
+    for b in order {
         let x = &f.blocks[*b as usize];
         x.params.iter().chain(&x.all).for_each(|v| home[*v as usize] = *b);
         x.all.iter().for_each(|i| f.uses(*i, &mut |v| uses[v as usize] += 1));
@@ -957,7 +986,7 @@ fn compare_neighbours_as_one(f: &mut Func) -> bool {
     }
     let mut more = false;
     let mut at: Vec<Position> = f.all.iter().map(|_| Position { in_block: 0, writes_before: 0 }).collect();
-    for b in &order {
+    for b in order {
         let mut writes_before = 0;
         for (k, i) in f.blocks[*b as usize].all.iter().enumerate() {
             at[*i as usize] = Position { in_block: k as u32, writes_before };
@@ -1009,6 +1038,7 @@ fn compare_neighbours_as_one(f: &mut Func) -> bool {
             }) else { continue };
             let (x, y, c, d) = (low.with, high.with, low.comparison, high.comparison);
             let t = T::int(low.size * 2);
+            let f = f.to_change();
             let mut new = vec![];
             let mut put = |f: &mut Func, mut op: Op, t: T| f.known_or_made_simpler(&mut op, t).unwrap_or_else(|| {
                 let v = f.add(op, t);
@@ -1053,12 +1083,12 @@ fn test_last_if_only_the_end_asks(f: &mut Func, b: usize) {
         f.blocks[b].all.push(c);
     }
 }
-fn compare_as_the_processor_does_best(f: &mut Func) -> bool {
+fn compare_as_the_processor_does_best(f: &mut Watched) -> bool {
     let mut more = false;
-    let order = f.reachable_in_order();
-    let mut over = None;
+    let over = f.over();
+    let f = f.to_change();
     let mut counted_on: Map<(V, i64), (V, B)> = Map::default();
-    for b in order.into_iter().map(|b| b as usize) {
+    for b in over.order.iter().map(|b| *b as usize) {
         test_last_if_only_the_end_asks(f, b);
         for k in 0..f.blocks[b].all.len() {
             let i = f.blocks[b].all[k];
@@ -1071,7 +1101,7 @@ fn compare_as_the_processor_does_best(f: &mut Func) -> bool {
                 Op::Cmp(c, x, y) => {
                     let t = f.t(x);
                     if let (Cc::Eq | Cc::Ne, Some(n)) = (c, f.as_int(y)) {
-                        if let (true, Some((counted_down, _))) = (n != 0, counted_on.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.get_or_insert_with(|| Dominators::new(f)).dominates(m.1, b as B))) {
+                        if let (true, Some((counted_down, _))) = (n != 0, counted_on.get(&(x, sign(n.wrapping_neg(), t))).filter(|m| over.dominates(m.1, b as B))) {
                             let zero = f.int(t, 0);
                             f.all[i as usize].op = Op::Cmp(c, *counted_down, zero);
                             more = true;
@@ -1133,7 +1163,7 @@ pub fn optimise(raw: Func, w: &dyn World) -> Func {
     }
     trace("raw", &f);
     inline(&mut f, w);
-    work(f, w)
+    work(Watched::new(f), w)
 }
 fn forget_which_facts_they_are_about(f: &mut Func) {
     f.all.iter_mut().for_each(|i| i.of = SaidOfNumber::NOTHING);
@@ -1148,31 +1178,30 @@ pub fn optimise_again_with_facts(f: &Func, w: &dyn World) -> Func {
     if let (true, Some(k)) = (cfg!(feature = "doubt"), w.whole_program_facts()) {
         prove::check_spans_when_it_runs(&mut f, k);
     }
-    prove::leave_out_what_never_fails(&mut f, w.whole_program_facts());
-    f = work(f, w);
+    let mut f = work(Watched::new(f), w);
     forget_which_facts_they_are_about(&mut f);
     f
 }
-fn work(mut f: Func, w: &dyn World) -> Func {
-    f.end_after_never_returning();
+fn work(mut f: Watched, w: &dyn World) -> Func {
+    f.to_change().end_after_never_returning();
     trace("inlined", &f);
     promote::take_the_stack_apart(&mut f);
     trace("promoted", &f);
     let mut round_may_find_more = true;
     for _ in 0..6 {
-        f.end_after_never_returning();
+        f.to_change().end_after_never_returning();
         let more = round(&mut f, w);
         trace("a round", &f);
         drop_unused(&mut f);
         // WHY: most tables have a place for each value, also for those that are gone.
         let most_values_are_gone = f.all.len() > 2 * f.steps();
         if most_values_are_gone {
-            f.renumber_without_what_is_gone();
+            f.to_change().renumber_without_what_is_gone();
         }
         trace("swept", &f);
-        let more = more | bits::leave_out_bits_that_nobody_asks_for(&mut f);
+        let more = more || bits::leave_out_bits_that_nobody_asks_for(&mut f);
         trace("only bits that matter", &f);
-        let more = more | together::fewer_steps_for_the_same(&mut f);
+        let more = more || together::fewer_steps_for_the_same(&mut f);
         trace("fewer steps", &f);
         let more = more | loops::thread_jumps(&mut f);
         trace("threaded", &f);
@@ -1184,6 +1213,10 @@ fn work(mut f: Func, w: &dyn World) -> Func {
             break;
         }
         trace("promoted again", &f);
+    }
+    let so_far_only_its_callers_wait_for_it = w.is_optimised_again_with_facts_later() && !f.has_contract_or_proof && !may_be_inlined(&f);
+    if so_far_only_its_callers_wait_for_it {
+        return finished(f);
     }
     for _ in 0..8 {
         if !compare_neighbours_as_one(&mut f) {
@@ -1284,10 +1317,13 @@ fn work(mut f: Func, w: &dyn World) -> Func {
     if cfg!(feature = "sound") {
         assert!(has_loops || !has_loop(&f), "a new loop");
     }
-    f.effect = whose::effects(&f);
-    mark_cold(&mut f, false);
-    f.renumber_without_what_is_gone();
-    f
+    finished(f)
+}
+fn finished(mut f: Watched) -> Func {
+    f.to_change().effect = whose::effects(&f);
+    mark_cold(f.to_change(), false);
+    f.to_change().renumber_without_what_is_gone();
+    f.done()
 }
 fn gives_the_same_if_asked_twice(f: &Func) -> bool {
     f.blocks.iter().flat_map(|b| &b.all).all(|i| {
@@ -1434,34 +1470,25 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
 }
 
 pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
-    let mut seen: Set<Gid> = Set::default();
-    let inside: Set<Gid> = all.iter().copied().collect();
-    let mut out = vec![];
-    let next = |g: Gid| {
-        let mut l = vec![];
-        leads(g, &mut |h| {
-            if inside.contains(&h) {
-                l.push(h)
-            }
-        });
-        l
-    };
+    let mut to_come = vec![false; all.iter().max().map_or(0, |g| *g as usize + 1)];
+    all.iter().for_each(|g| to_come[*g as usize] = true);
+    let mut comes_now = |g: Gid| to_come.get_mut(g as usize).is_some_and(std::mem::take);
+    let mut out = Vec::with_capacity(all.len());
+    let mut called: Vec<Gid> = vec![];
+    let mut todo: Vec<(Gid, usize)> = vec![];
     for g in all {
-        if !seen.insert(*g) {
+        if !comes_now(*g) {
             continue;
         }
-        let mut todo = vec![(*g, next(*g))];
-        while let Some((g, l)) = todo.last_mut() {
-            match l.pop() {
-                Some(h) => {
-                    if seen.insert(h) {
-                        todo.push((h, next(h)));
-                    }
-                }
-                None => {
-                    out.push(*g);
-                    todo.pop();
-                }
+        todo.push((*g, called.len()));
+        leads(*g, &mut |h| called.push(h));
+        while let Some((g, from)) = todo.last().copied() {
+            if called.len() == from {
+                out.push(g);
+                todo.pop();
+            } else if let Some(h) = called.pop().filter(|h| comes_now(*h)) {
+                todo.push((h, called.len()));
+                leads(h, &mut |h| called.push(h));
             }
         }
     }
@@ -1482,7 +1509,7 @@ fn drop_what_was_relied_on(f: &mut Func) {
         f.blocks[b].all = all;
     }
     if some {
-        drop_unused(f);
+        drop_unused_once(f);
     }
 }
 fn short_compares_only_asked_if_equal(f: &Func) -> Map<V, Vec<V>> {

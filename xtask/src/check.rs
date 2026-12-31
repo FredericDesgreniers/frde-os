@@ -1,6 +1,6 @@
 use crate::{
     comments, e2e, lang, marks, names,
-    passed::{built, each, hash, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, Passed, Turn, TRY_ALL_AGAIN},
+    passed::{built, each, hash, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
     rules,
     vm::root,
 };
@@ -216,7 +216,7 @@ fn sees_nothing_else(file: &str) -> bool {
 }
 
 pub fn usual() -> bool {
-    let ask_for_other_runs = ["CHAOS_RUNS", "SEED"];
+    let ask_for_other_runs = ["CHAOS_RUNS", "SEARCH", "SEED"];
     ask_for_other_runs.iter().all(|v| std::env::var_os(v).is_none())
 }
 
@@ -251,14 +251,13 @@ fn tenth_of_its_long_random_tests(program: &[u8], code: &str) -> Option<u8> {
     names(program, TENTH).then(|| u8::from_str_radix(&code[..2], 16).expect("a hash") % 10)
 }
 
-pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, landing: bool, turn: &dyn Fn() -> Option<Turn>) -> bool {
+pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, how_much: HowMuch, turn: &dyn Fn() -> Option<Turn>) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
     built.sort_by_key(|(p, _)| p.file != SLOWEST_SO_IT_STARTS_FIRST);
     let turn = turn();
     let start = Instant::now();
-    let whole = landing || TRY_ALL_AGAIN.load(Relaxed) || !usual();
-    // WHY: whether a landing may skip tests too is for the owner to decide. Until then, each one shows whether that would have been right.
-    let every = whole;
+    let every = how_much == HowMuch::Everything || !usual();
+    let whole = every || how_much == HowMuch::WhatCouldDoSomethingElse;
     let short = AtomicUsize::new(0);
     let (alone, others): (Vec<_>, Vec<_>) = built.into_iter().partition(|(p, _)| measures_time(&p.file));
     let ran = AtomicUsize::new(0);
@@ -267,7 +266,7 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, l
         let remember = usual() && repeats(&p.file, p.path.as_ref());
         let with_some_tests_or_rounds_left_out = format!("{name}-in-part");
         // WHY: only now, because it can fail for someone else while we wait for our turn.
-        if remember && (passed.has(&name, code) || !whole && passed.has(&with_some_tests_or_rounds_left_out, code)) {
+        if remember && !every && (passed.has(&name, code) || !whole && passed.has(&with_some_tests_or_rounds_left_out, code)) {
             return None;
         }
         // WHY: before it runs, so that nothing is believed if someone stops us.
@@ -467,7 +466,7 @@ pub fn run(landing: bool) {
             wrong.is_empty()
         });
         let language = s.spawn(|| {
-            let wrong = lang::problems(&Passed::shared_by_checkouts_with_the_same_checks(), &|| turn("build", landing));
+            let wrong = lang::problems(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &|| turn("build", landing));
             match wrong.is_empty() {
                 true => println!("ok     the compiler's own tests"),
                 false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
@@ -491,7 +490,7 @@ pub fn run(landing: bool) {
         let programs = build_test_programs(landing);
         drop(turn_to_build);
         let tests = match &programs {
-            Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_with_the_same_checks(), landing, &|| Some(turn("tests", landing))),
+            Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), HowMuch::of(landing), &|| Some(turn("tests", landing))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
                 false
@@ -614,7 +613,7 @@ mod tests {
             let all = [Program { file: file.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
                 let before = runs();
-                let ok = run_what_has_not_passed_as_it_is(&all, &passed, false, &|| {
+                let ok = run_what_has_not_passed_as_it_is(&all, &passed, HowMuch::ATenthOfTheRounds, &|| {
                     meanwhile();
                     None
                 });
@@ -659,7 +658,7 @@ mod tests {
         let programs = [Program { file: "crates/sim/tests/history.frde".into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() }];
         let rounds_it_did_if_it_ran = |landing: bool| {
             let _ = fs::remove_file(&said);
-            assert!(run_what_has_not_passed_as_it_is(&programs, &passed, landing, &|| None));
+            assert!(run_what_has_not_passed_as_it_is(&programs, &passed, HowMuch::of(landing), &|| None));
             fs::read_to_string(&said).ok().map(|s| s.trim().to_string())
         };
         // WHY: the program asks for `ENTH`, because it would have long random tests if `TENTH` was in it.

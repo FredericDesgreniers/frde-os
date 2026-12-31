@@ -689,11 +689,11 @@ fn sum_of_step(b: Bin, x: &Sum, y: &Sum) -> Option<Sum> {
         _ => None,
     }
 }
-pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> bool {
+pub fn leave_out_what_never_fails(f: &mut Watched, outside: Option<&dyn Facts>) -> bool {
     if !f.has_contract_or_proof && outside.is_none() && !f.blocks.iter().flat_map(|b| &b.all).any(|i| matches!(f.op(*i), Op::StopIf(..) | Op::StopUnlessLess(..) | Op::CheckedBin(..))) {
         return false;
     }
-    let over = Dominators::new(f);
+    let over = f.over();
     let mut home = vec![NONE; f.all.len()];
     let known = |after_steps: u32, what: What| Fact { after_steps, what, bits: bits_of_fact(f, what) };
     let mut facts: Vec<Vec<Fact>> = (0..f.blocks.len()).map(|_| vec![]).collect();
@@ -778,9 +778,13 @@ pub fn leave_out_what_never_fails(f: &mut Func, outside: Option<&dyn Facts>) -> 
     }
     let more = !found.is_empty() || !ends.is_empty();
     if cfg!(feature = "doubt") {
-        check_when_it_runs(f, &found, &ends);
+        check_when_it_runs(f.to_change(), &found, &ends);
         return false;
     }
+    if !more && !f.blocks.iter().any(|b| b.all.iter().any(|v| f.op(*v) == Op::Gone)) {
+        return false;
+    }
+    let f = f.to_change();
     if f.has_contract_or_proof {
         keep_as_sure_to_show_the_rest(f, &mut found, &ends);
     }
