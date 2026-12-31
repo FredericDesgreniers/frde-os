@@ -111,6 +111,8 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         let all = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w));
         let mut new = [const { vec![] }; unused::TURNS];
         all.for_each(|w| new[unused::in_which_turn_it_is_checked(w)].push(w));
+        // WHY: threads that made some of these at the same time numbered them by luck.
+        new[unused::COULD_GO_ON_WITHOUT_AN_END].sort_by_cached_key(|w| noted::words(*w));
         turns.iter_mut().zip(new).for_each(|(t, new)| drop(t.splice(0..0, new)));
         (f, k) = (defs::funcs(), defs::konsts());
         let [declares @ .., only_look] = &mut turns;

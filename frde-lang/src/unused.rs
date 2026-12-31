@@ -139,18 +139,25 @@ fn body(w: Whole) -> Option<L<Body>> {
 fn a_macro_made_it(w: Whole) -> bool {
     match w { Whole::Fn(f) => f >= early()[0], Whole::ConstOrStatic(c) => c >= early()[1] }
 }
-pub fn a_macro_in_it_could_declare_something(w: Whole) -> bool {
+fn it_calls_a_macro_that_could_declare_something(w: Whole) -> bool {
     static ALL: OnceLock<LeadsTo> = OnceLock::new();
     let all = ALL.get_or_init(|| LeadsTo::new(&[&FOUND_WITHOUT_ITS_NAME[..], &FOUND_BY_ITS_NAME].concat(), Counts::AnyName));
-    a_macro_made_it(w) || body(w).is_some_and(|b| all.one_of(b.names_in_calls_of_macros))
+    body(w).is_some_and(|b| all.one_of(b.names_in_calls_of_macros))
+}
+pub fn a_macro_in_it_could_declare_something(w: Whole) -> bool {
+    a_macro_made_it(w) || it_calls_a_macro_that_could_declare_something(w)
 }
 // WHY: whoever looks for something has to be checked after who declares it. Names alone would often put both into the same turn, as a method can
 // have the name of a macro, so who surely calls one comes before that.
-pub const TURNS: usize = 3;
+// WHY: those that could make others without an end come one after another too, so that it's always the same one that gets too deep, and soon.
+pub const TURNS: usize = 4;
+pub const COULD_GO_ON_WITHOUT_AN_END: usize = 2;
 pub fn in_which_turn_it_is_checked(w: Whole) -> usize {
-    static ALL: OnceLock<[LeadsTo; TURNS - 1]> = OnceLock::new();
+    static ALL: OnceLock<[LeadsTo; COULD_GO_ON_WITHOUT_AN_END]> = OnceLock::new();
     let all = ALL.get_or_init(|| [Counts::OnlyWhatIsCalledOrDeclares, Counts::AnyName].map(|c| LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, c)));
-    body(w).and_then(|b| all.iter().position(|l| l.one_of(b.names_in_calls_of_macros))).unwrap_or(TURNS - 1)
+    let could_go_on = || a_macro_made_it(w) && it_calls_a_macro_that_could_declare_something(w);
+    let declares_an_impl = body(w).and_then(|b| all.iter().position(|l| l.one_of(b.names_in_calls_of_macros)));
+    declares_an_impl.unwrap_or_else(|| if could_go_on() { COULD_GO_ON_WITHOUT_AN_END } else { TURNS - 1 })
 }
 pub fn has_to_be_right_even_if_nothing_uses_it(w: Whole) -> bool {
     let (module_of_it, hides_a_type) = match w { Whole::Fn(f) => (func(f).module, !sig(f).returned_impl_traits.is_empty()), Whole::ConstOrStatic(c) => (konst(c).module, false) };

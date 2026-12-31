@@ -144,6 +144,7 @@ unused() {
   lib "$is" 'pub fn unused() { is!(u16); }' 'pub fn looks() -> u32 { is!(u8); 5u16.is() }'; says yes 2
   main 'lib::text()'; lib 'macro_rules! f { () => { fn q() { f!{} } } } pub fn text() -> u32 { f!{} 5 }'; says no "a macro that makes functions that call it"
   lib 'macro_rules! f { () => { fn q() { f!{} } fn r() { f!{} } } } pub fn text() -> u32 { f!{} 5 }'; says no "a macro that makes two functions that call it"
+  $frde lib=lib.rs prog=prog.rs -o out 2>&1 | grep -q 'a macro makes `q`' || { echo "unused: it's luck which function a macro makes over and over"; exit 1; }
   # What is found out before all is declared doesn't stay: the type behind an `impl Trait`, and that something has no `Drop`.
   of='use std::fmt::Display; pub trait Of { type O: Display; fn of(&self) -> Self::O; } impl Of for &u32 { type O = String; fn of(&self) -> String { "first".to_string() } }
     macro_rules! of { ($t:ty, $n:expr) => { impl Of for $t { type O = u64; fn of(&self) -> u64 { $n } } } }'
