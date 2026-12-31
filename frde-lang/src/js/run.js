@@ -165,7 +165,7 @@ function view(o, k, n) {
 function in_lists(p, n) {
   if (p.o === null || p.o.length === 0) return p;
   const { o: o, k: k } = p;
-  return new P(new Proxy([], {
+  return new P(new Proxy({}, {
     get: (_, i) => view(o, k + i * n, n),
     set: (_, i, v) => {
       v.forEach((v, j) => (o[k + i * n + j] = v));
@@ -189,9 +189,16 @@ function copy(from, to, n, again) {
   else if (a === b && i < j) for (let k = n - 1; k >= 0; k--) b[j + k] = again ? again(a[i + k]) : a[i + k];
   else for (let k = 0; k < n; k++) b[j + k] = again ? again(a[i + k]) : a[i + k];
 }
+function can_not_be_copied() {
+  throw new Error("This can't be copied as a whole, because something in it is only there once");
+}
+// WHY: what isn't an array only looks into another one, and whoever takes something out of that needs it for itself.
+function taken_from(p) {
+  if (Array.isArray(p.o)) return p.o.slice(p.k, p.k + p.w);
+  return Array.from({ length: p.w }, (_, i) => p.o[p.k + i]).map((v) => (Array.isArray(v) ? v.slice() : v));
+}
 function copied(p) {
-  const all = Array.isArray(p.o) ? p.o.slice(p.k, p.k + p.w) : Array.from({ length: p.w }, (_, i) => p.o[p.k + i]);
-  return { p: new P(all, 0), cap: 4503599627370496, len: p.w };
+  return { p: new P(taken_from(p), 0), cap: 4503599627370496, len: p.w };
 }
 function fill(p, v, n) {
   if (n === 1) p.o[p.k] = v;
@@ -214,7 +221,7 @@ function compare(a, b, n) {
   return 0;
 }
 function sort(s, is_less, less) {
-  const all = s.o.slice(s.k, s.k + s.w).map((v) => new P([v], 0));
+  const all = taken_from(s).map((v) => new P([v], 0));
   all.sort((a, b) => (is_less(less, a, b) ? -1 : is_less(less, b, a) ? 1 : 0));
   all.forEach((v, i) => (s.o[s.k + i] = v.o[0]));
 }

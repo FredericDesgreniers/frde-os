@@ -235,6 +235,7 @@ function quietly(f) {
 function named(n) {
   return n;
 }
+function made_from() {}
 function belongs_here(n) {
   named(n);
   if (owner_now) (owner_now.own_ ??= []).push(n);
@@ -516,7 +517,6 @@ function newest(n) {
     const { v: v, x_: x } = look();
     const [m, tell] = told_apart(v);
     m.x_ = x;
-    m.follows_ = n;
     n.newest_ = m;
     look_later(n, () => {
       const r = look();
@@ -529,7 +529,6 @@ function is_changing(n) {
   if (!n.is_changing_) {
     const look = () => [...held].some((h) => !h.sees_no_guesses_ && in_world(n, h)?.x_ === is_waiting);
     const [m, tell] = told_apart(look());
-    m.follows_ = n;
     n.is_changing_ = m;
     look_later(n, () => tell(look()));
   }
@@ -561,7 +560,7 @@ function ask(question, answer, same_question, same, shape) {
 }
 function answered() {}
 function hear(question, begin, same_question, same) {
-  return ask(question, (q, tell) => void begin(q, tell), same_question, same);
+  return ask(question, (q, tell) => void begin(q, tell), same_question, same, null);
 }
 function stop_flight(f) {
   f.nth_++;
@@ -738,6 +737,7 @@ function shown(make, more, at, choose) {
   at ??= new_nothing();
   const n = belongs_here(new Live(() => {
     const v = choose?.();
+    made_from(v);
     return quietly(() => make(v));
   }));
   n.kind_ = SHOWS;
@@ -813,7 +813,6 @@ function with_failures(instead, make) {
   return shown((x) => {
     // WHY: what is shown instead can fail too, and that is for the next one around.
     owner.around_ = { ...owner.around_, failed_: x === null ? f : outer };
-    owner.is_instead_ = x !== null;
     return x === null ? make() : instead(x, () => try_again(x));
   }, { failed_: f }, null, () => see(why));
 }

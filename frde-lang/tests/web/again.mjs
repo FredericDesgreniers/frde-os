@@ -34,6 +34,11 @@ export default async function () {
   is("a page that has all doesn't wait for what is gone", performance.now() < 20000, true);
   is("ways that never change", [...document.querySelectorAll("main > div, main > span")].map((e) => e.textContent).join(), "a,none,b,New");
   is("a name from a guard", plain("#guard"), "<b>3</b>");
+  one("#busy").focus();
+  await fetch("/down");
+  await becomes("a handler that changes what it's chosen from", () => one("#busy").className, "changed");
+  await new Promise((f) => setTimeout(f, 20));
+  is("a choice stays", one("#busy").value, "b");
   is("a fixed value", one("#fixed").value, "a <b>");
   await new Promise((f) => setTimeout(f, Math.max(0, 900 - performance.now())));
   is("the newest answer", plain("#who"), "a browser");

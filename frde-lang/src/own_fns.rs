@@ -72,7 +72,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             }
             no
         }
-        "read" => {
+        "read" | "copy_of" => {
             let l = sized();
             match b.load_as(one(0), 0, l) {
                 Vl::Mem(at, off, _) => {

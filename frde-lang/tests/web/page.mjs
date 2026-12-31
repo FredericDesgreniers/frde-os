@@ -17,7 +17,21 @@ const said = await Promise.race([wrong, (test.at_once ? test() : is_taken_over()
 fetch("/said", { method: "POST", body: said });`;
 const listen = `<script>var wrong = new Promise((_, no) => { const say = (e) => globalThis.may_panic || no(e); addEventListener("error", (e) => say(e.error ?? e.message)); console.error = say; })</script>`;
 let chrome;
+// WHY: what a script sends isn't what a browser does when someone presses a key, as nothing else runs between its handlers.
+async function press(key, code) {
+  const [port] = fs.readFileSync(path.join(own, "DevToolsActivePort"), "utf8").split("\n");
+  const page = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).find((t) => t.type === "page");
+  const to = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((f) => (to.onopen = f));
+  for (const [id, type] of ["keyDown", "keyUp"].entries()) {
+    const done = new Promise((f) => (to.onmessage = f));
+    to.send(JSON.stringify({ id, method: "Input.dispatchKeyEvent", params: { type, key, code: key, windowsVirtualKeyCode: code } }));
+    await done;
+  }
+  to.close();
+}
 const own_files = (q, a) => {
+  if (q.url === "/down") return press("ArrowDown", 40).then(() => a.end(), (e) => over(String(e))), true;
   if (q.url === "/said") {
     let all = "";
     q.on("data", (p) => (all += p)).on("end", () => { a.end(); over(all); });
@@ -30,7 +44,7 @@ const own_files = (q, a) => {
   return true;
 };
 const open = (server) => {
-  const args = ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-background-networking", "--disable-gpu"];
+  const args = ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-background-networking", "--disable-gpu", "--remote-debugging-port=0"];
   chrome = spawn(process.env.CHROME ?? "google-chrome", [...args, `http://127.0.0.1:${server.address().port}/${page.endsWith(".html") ? path.basename(page) : ""}`], { stdio: "ignore", detached: true });
   chrome.on("error", (e) => over(`Chrome has to be there, as google-chrome or what CHROME says: ${e.message}`));
   setTimeout(() => over("Chrome said nothing in 60 seconds"), 60_000).unref();
@@ -46,6 +60,8 @@ if (page.endsWith(".server.js")) {
     if (q.url === "/go") return go(), a.end();
     if (waits && q.url === `/${path.basename(script)}`) return may_go.then(() => a.setHeader("content-type", "text/javascript").end(fs.readFileSync(script)));
     if (path.extname(q.url)) return null;
+    // Styles in a test can name any address, and each would make a page of its own.
+    if (q.url !== "/" && !q.url.startsWith("/_call/")) return a.writeHead(404).end();
     const write = a.write.bind(a);
     let is_first = true;
     a.write = (p) => {

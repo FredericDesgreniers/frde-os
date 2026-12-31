@@ -128,6 +128,7 @@ fn Named() -> Html { <u id="named">{context::<IsInside>().map_or("", |_| "inside
 
 fn main() {
     let (written, set_written) = signal(String::new());
+    let (chosen, set_chosen) = signal("a".to_string());
     let (effects, set_effects) = signal(0);
     effect(|| (), |_| set_effects.update(|n| *n += 1));
     let all = ask(|| (), |_| entries());
@@ -155,6 +156,7 @@ fn main() {
     let stop = action(async |_, _: ()| stops().await);
     start(|| <main>
         <input id="write" value={written.get()} on:input={|e: Event| set_written.set(e.value())} />
+        <select id="early" value={chosen.get()} on:change={|e: Event| set_chosen.set(e.value())}><option>"a"</option><option>"b"</option></select> <p id="chosen">{chosen}</p>
         <p id="written">{written}</p>
         <p id="effects">{effects}</p>
         <ul>{for e in all { <Row entry={e} /> }}</ul>

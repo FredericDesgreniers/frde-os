@@ -1261,7 +1261,7 @@ impl Writer<'_> {
 
     fn taken(&mut self, t: Ty, v: Ex) -> Ex {
         match looks(t) {
-            _ if is_plain(t) => self.p.copy(t, v),
+            _ if is_copy(t) => self.p.copy(t, v),
             // WHY: this can be a part of another list, and what is written there next isn't for whoever took it.
             Looks::List(..) => Ex::of("{}.slice()", MEMBER, vec![(v, MEMBER)]).does(Does::Reads),
             _ => v,
@@ -1296,6 +1296,17 @@ impl Writer<'_> {
                 self.drop_at(x(0), t);
                 plain("undefined")
             }
+            // WHY: taking a value and making a second one are the same on Linux, but not where a value is an object.
+            "copy_of" => {
+                if !is_plain(t) {
+                    self.run(Ex::call("can_not_be_copied", vec![], Does::MayStop));
+                    return plain("undefined");
+                }
+                let p = behind(self, x(0));
+                let v = self.read(&p);
+                let v = self.p.copy(t, v);
+                self.set("v", v)
+            }
             "read" | "volatile_read" | "atomic_load" => {
                 let p = behind(self, x(0));
                 let v = self.read(&p);
@@ -1314,7 +1325,7 @@ impl Writer<'_> {
                     if n.is_text() == Some("1") {
                         let (p, q) = (behind(self, a), behind(self, b));
                         let v = self.read(&p);
-                        let v = self.taken(t, v);
+                        let v = if is_plain(t) { self.p.copy(t, v) } else { self.taken(t, v) };
                         self.write(&q, v);
                     } else {
                         let mut all = vec![a, b, n];

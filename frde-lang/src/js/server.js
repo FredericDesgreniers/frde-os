@@ -205,26 +205,26 @@ function put_text(at, v) {
   n.data = String(v);
   return replace(at, n);
 }
-function with_name(node) {
-  node.setAttribute("h", next_name());
+function with_name(node, id) {
+  node.setAttribute("h", name_of_a_part(id));
   return node;
 }
 function page_part(id) {
-  return with_name(page_part$base(id));
+  return with_name(page_part$base(id), id);
 }
 function drawn_part(id) {
-  return with_name(drawn_part$base(id));
+  return with_name(drawn_part$base(id), id);
 }
-function with_places(all) {
+function with_places(all, id) {
   mark_places(all);
-  all.name_ = next_name();
+  all.name_ = name_of_a_part(id);
   return all;
 }
 function page_parts(id) {
-  return with_places(page_parts$base(id));
+  return with_places(page_parts$base(id), id);
 }
 function drawn_parts(id) {
-  return with_places(drawn_parts$base(id));
+  return with_places(drawn_parts$base(id), id);
 }
 function as_one(all) {
   const last = as_one$base(all);
@@ -270,7 +270,7 @@ function to_find_again(node) {
   const now = current(node);
   if (now.nodeType === 1 || now.first_) return node;
   const all = new_many();
-  all.name_ = next_name();
+  all.name_ = next_name(1);
   all.append(now);
   return as_one(all);
 }
@@ -303,10 +303,11 @@ function answered(n, f) {
   p.asks_--;
   f.page_ = null;
   if (n.shape_) {
-    if (f.x_ === null) p.answers_.push([n.name_, to_send(f.v, n.shape_)]);
+    const name = digest(n.name_, f.q_);
+    if (f.x_ === null) p.answers_.push([name, to_send(f.v, n.shape_)]);
     else {
       if (typeof f.x_.why_ !== "string") say_failure(f.x_);
-      p.answers_.push([n.name_, 0, typeof f.x_.why_ === "string" ? f.x_.why_ : "Something went wrong here"]);
+      p.answers_.push([name, 0, typeof f.x_.why_ === "string" ? f.x_.why_ : "Something went wrong here"]);
     }
   }
   soon(() => send_page(p));

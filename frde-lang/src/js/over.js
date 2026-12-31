@@ -2,39 +2,12 @@ let to_take_over = null;
 let is_more_coming = false;
 const answers = new Map();
 const waiting_for_answers = new Map();
-// WHY: what the server found out was asked with what everything was at the start. What came from a change here can ask for something else under the same name.
-function came_from_a_change(n, seen = new Set()) {
-  if (!n || seen.has(n)) return false;
-  seen.add(n);
-  if (n.was_changed_ || came_from_a_change(n.up_, seen) || came_from_a_change(n.follows_, seen)) return true;
-  for (let l = n.reads_; l; l = l.next_) if (came_from_a_change(l.of_, seen)) return true;
-  return false;
+function counts() {
+  return (to_take_over !== null || is_more_coming) && counts$base();
 }
-function give(n, v) {
-  n.was_changed_ = true;
-  give$base(n, v);
-}
-function guess(n, g) {
-  n.was_changed_ = true;
-  return guess$base(n, g);
-}
-function read(n) {
-  const r = read$base(n);
-  if (!running && owner && (is_more_coming || answers.size) && came_from_a_change(n)) owner.was_changed_ = true;
-  return r;
-}
-// WHY: a server never hears anything, so nothing that it made came from what is heard first.
-function answered(n) {
-  if (n.shape_ !== undefined || n.was_told_) n.was_changed_ = true;
-  n.was_told_ = true;
-}
-// WHY: an answer that is still on its way is found by the name of who asks, and that comes from all that was made before it.
-function has_to_count() {
-  return (to_take_over || is_more_coming) && owner?.name_ !== undefined;
-}
-function from_the_server() {
-  if (!has_to_count()) return null;
-  const name = next_name();
+function from_the_server(id) {
+  if (!counts()) return null;
+  const name = name_of_a_part(id);
   const node = to_take_over?.get(name);
   if (!node) return null;
   to_take_over.delete(name);
@@ -48,23 +21,23 @@ function read_part(id) {
   return t.content;
 }
 function page_part(id) {
-  return from_the_server() ?? page_part$base(id);
+  return from_the_server(id) ?? page_part$base(id);
 }
 function page_parts(id) {
-  return from_the_server() ?? page_parts$base(id);
+  return from_the_server(id) ?? page_parts$base(id);
 }
 function drawn_part(id) {
-  return from_the_server() ?? drawn_part$base(id);
+  return from_the_server(id) ?? drawn_part$base(id);
 }
 function drawn_parts(id) {
-  return from_the_server() ?? drawn_parts$base(id);
+  return from_the_server(id) ?? drawn_parts$base(id);
 }
 function as_one(all) {
   return all.last_ ?? as_one$base(all);
 }
 // WHY: the server gave this a name, so here it has to take one too.
 function to_find_again(node) {
-  if (has_to_count() && current(node).nodeType !== 1 && !current(node).first_) next_name();
+  if (counts() && current(node).nodeType !== 1 && !current(node).first_) next_name(1);
   return node;
 }
 function is_there(node) {
@@ -111,49 +84,53 @@ function node_inside(node, n) {
     return as_a_place(c.previousSibling);
   }
 }
+// WHY: what someone wrote or chose before the script was there stays, if it's only in the place of what the server wrote.
 function set_to(node, name, v) {
-  if (!is_there(node) || node.localName === "select") set_to$base(node, name, v);
+  const was = name === "value" ? node.defaultValue : name === "checked" ? node.defaultChecked : undefined;
+  if (!is_there(node) || was === undefined || was !== (name === "value" ? String(v ?? "") : v)) set_to$base(node, name, v);
 }
-function set_class(node, name, v) {
-  if (!is_there(node)) set_class$base(node, name, v);
+function chosen_by_the_server(select) {
+  const all = [...select.options];
+  return (all.find((o) => o.defaultSelected) ?? all[0])?.value ?? "";
 }
-function set_style(node, name, v) {
-  if (!is_there(node)) set_style$base(node, name, v);
+function set_choice(node, name, v) {
+  const chosen = node.value;
+  node.is_chosen_ = is_there(node) && chosen !== chosen_by_the_server(node);
+  set_choice$base(node, name, v);
+  if (node.is_chosen_) node.value = node.choice_ = chosen;
 }
 function take_off(n, f) {
-  if (waiting_for_answers.get(n.name_)?.[1] === f) waiting_for_answers.delete(n.name_);
-  if (n.name_ !== undefined && n.shape_ && !n.was_told_ && !came_from_a_change(n)) {
-    n.was_told_ = true;
-    const told = answers.get(n.name_);
-    if (told) {
-      answers.delete(n.name_);
-      return take_answer(n, f, told);
-    }
-    if (is_more_coming) {
-      const [m, g] = waiting_for_answers.get(n.name_) ?? [];
-      waiting_for_answers.set(n.name_, [n, f]);
-      if (m && !m.is_gone_) take_off$base(m, g);
-      return;
-    }
-  }
-  return take_off$base(n, f);
+  waiting_for_answers.forEach((l) => l.delete(f));
+  if (n.name_ === undefined || !n.shape_ || f.was_told_) return take_off$base(n, f);
+  f.was_told_ = true;
+  const name = digest(n.name_, f.q_);
+  const told = answers.get(name);
+  if (told) {
+    answers.delete(name);
+    take_answer(n, f, told);
+  } else if (!is_more_coming) return take_off$base(n, f);
+  else waiting_for_answers.set(name, (waiting_for_answers.get(name) ?? new Map()).set(f, n));
 }
 function take_answer(n, f, [, v, why]) {
   if (why === undefined) [f.v, f.x_] = [received(v, n.shape_), null];
   else f.x_ = new Failure(why, n);
 }
 function hear_answer(told) {
-  if (told === 0) {
-    is_more_coming = false;
-    waiting_for_answers.forEach(([n, f]) => take_off$base(n, f));
-    return;
-  }
+  if (told === 0) return no_more_answers();
   const [name] = told;
   const those = waiting_for_answers.get(name);
-  if (!those) return answers.set(name, told);
+  if (!those?.size) return answers.set(name, told);
   waiting_for_answers.delete(name);
-  take_answer(...those, told);
-  again(those[0]);
+  those.forEach((n, f) => take_answer(n, f, told));
+  those.forEach(again);
+}
+// WHY: a page that is all there is as old as its answers, so whoever asks after that asks for what is true then.
+function no_more_answers() {
+  is_more_coming = false;
+  answers.clear();
+  const all = [...waiting_for_answers.values()];
+  waiting_for_answers.clear();
+  all.forEach((those) => those.forEach((n, f) => take_off$base(n, f)));
 }
 function mount(make) {
   in_a_change(() => {
@@ -189,9 +166,12 @@ function start(main) {
   // WHY: what the server showed and nobody here made is something that has changed since.
   to_take_over.forEach((e) => e.isConnected && take_out(e.last_ ?? e));
   to_take_over = null;
+  if (!is_more_coming) no_more_answers();
   for (const e of document.querySelectorAll("input,textarea,select")) {
-    if (e.localName === "select" ? false : e.value !== e.defaultValue && e.type !== "checkbox" && e.type !== "radio") e.dispatchEvent(new Event("input", { bubbles: true }));
-    if (e.checked !== e.defaultChecked) e.dispatchEvent(new Event("change", { bubbles: true }));
+    const tell = (what) => e.dispatchEvent(new Event(what, { bubbles: true }));
+    const is_a_choice = e.localName === "select" && (e.is_chosen_ ?? e.value !== chosen_by_the_server(e));
+    if (is_a_choice || (e.localName !== "select" && e.value !== e.defaultValue && e.type !== "checkbox" && e.type !== "radio")) tell("input");
+    if (is_a_choice || e.checked !== e.defaultChecked) tell("change");
   }
 }
 async function call_server(name, given, shape, failed) {

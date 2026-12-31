@@ -113,7 +113,8 @@ function set_choice(node, name, v) {
       if (!node.multiple) node.value = node.choice_;
     };
     new MutationObserver(choose).observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
-    node.addEventListener("change", () => (node.choice_ = node.value));
+    // WHY: someone's choice has to be known before anything that the program does with it changes the options.
+    for (const e of ["input", "change"]) node.addEventListener(e, () => (node.choice_ = node.value), true);
   }
   node.value = node.choice_ = v ?? "";
 }

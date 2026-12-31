@@ -49,12 +49,14 @@ async function test() {
   is("rows", rows(), as_they_are);
   // What someone writes before the script is there.
   field.value = "early";
+  one("#early").value = "b";
   await fetch("/go");
   while (!globalThis.$f?.over) await pause(1);
   is("the tags are the ones of the server", one("li") === first && one("#write") === field, true);
   is("and stay as they are", rows(), as_they_are);
   is("what was written stays", field.value, "early");
   await becomes("and is told", () => text("#written"), "early");
+  await becomes("and what was chosen", () => `${one("#early").value} ${text("#chosen")}`, "b b");
   is("effects run in the browser, and once", text("#effects"), "1");
   is("elsewhere", one("#dialog").parentNode, document.body);
   const from_the_server = new DOMParser().parseFromString(page, "text/html").querySelectorAll("#styles i");

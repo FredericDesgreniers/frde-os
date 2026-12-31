@@ -12,6 +12,7 @@ extern "frde" {
     pub fn type_id<T: ?Sized>() -> u64;
     pub fn drop_in_place<T: ?Sized>(p: *mut T);
     pub fn read<T>(p: *const T) -> T;
+    pub fn copy_of<T>(p: *const T) -> T;
     pub fn write<T>(p: *mut T, v: T);
     pub fn volatile_read<T>(p: *const T) -> T;
     pub fn volatile_write<T>(p: *mut T, v: T);

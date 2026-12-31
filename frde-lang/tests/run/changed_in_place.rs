@@ -31,4 +31,5 @@ fn main() {
     println!("{grid:?}");
     let d = [1, 2, 3]; let [_, mut copied @ ..] = d; copied[0] = 9; println!("{d:?} {copied:?}");
     let cells = [std::cell::Cell::new(1), std::cell::Cell::new(2)]; let [_, r @ ..] = &cells; r[0].set(5); println!("{}", cells[1].get());
+    let mut chunks = [3, 1, 2, 9, 0, 5]; chunks.as_chunks_mut::<2>().0.sort(); let taken = chunks.as_chunks::<2>().0.to_vec(); chunks[0] = 7; println!("{chunks:?} {taken:?}");
 }

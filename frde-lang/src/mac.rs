@@ -1005,7 +1005,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     };
                     out!("{} if unsafe {{ {} }} => {made},", pattern_of_all_fields(path, &v.fields, "a_"), ask.join("||"));
                 }
-                out!("_ => unsafe {{ ::core::intrinsics::read(self) }} }}");
+                out!("_ => unsafe {{ ::core::intrinsics::copy_of(self) }} }}");
             }
             out!("}} }}");
         }

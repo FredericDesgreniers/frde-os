@@ -137,7 +137,9 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - The page is sent as soon as its first part is known. Where something waits, its `Loading` goes first, and the rest follows in the same answer.
 - **Taking over** a page runs its components once, with what the server had been told, and finds the tags instead of making them. Only the questions of an `ask` run, and not
   the requests. Solid has to put a false `fetch` in place for that moment, because there the two are one function.
-  What the server was told is used once, and only by an `ask` that nothing written in the browser has led to. The graph knows that. All others ask again.
+- **Nothing is taken over on trust.** The name of each tag and answer is a fingerprint of all that it was made from: what made it, the values that it looked at, its HTML, and the
+  question. Both sides work it out. What differs in any of it, because someone clicked early or a clock went on, has another name, isn't found, and is made or asked anew. An answer
+  is used once, and none after the page is all there.
 - `#[server]` is a function that the browser calls and the server runs. What a browser sends is checked against the types before it runs.
 - **What only the server may know isn't in the script.** The body of a `#[server]` function is replaced by the call before anything else looks at it, and only what a page reaches is
   written out. So a key that only such a function uses never gets there. A `#[server]` on anything that can't be replaced so, as a function without `async`, doesn't compile.
