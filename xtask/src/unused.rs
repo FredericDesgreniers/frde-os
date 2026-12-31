@@ -23,6 +23,10 @@ pub fn lists_next_to(program: &Path) -> Vec<PathBuf> {
     all
 }
 
+pub fn forget_lists_next_to(program: &Path) -> Result<(), String> {
+    lists_next_to(program).iter().try_for_each(|f| fs::remove_file(f).map_err(|e| format!("{}: {e}", f.display())))
+}
+
 fn without_dots(path: &str) -> String {
     let mut out: Vec<&str> = vec![];
     for part in path.split('/') {
@@ -108,7 +112,13 @@ pub fn problems(root: &Path, programs: &[PathBuf], files: &[String]) -> Vec<Stri
         if its.is_empty() {
             return vec![format!("{} was made without a list of what it uses.", p.display())];
         }
-        lists.extend(its.iter().map(|f| fs::read_to_string(f).unwrap_or_default()));
+        for f in its {
+            match fs::read_to_string(&f) {
+                Ok(list) if !list.is_empty() => lists.push(list),
+                Ok(_) => return vec![format!("{} is empty.", f.display())],
+                Err(e) => return vec![format!("{}: {e}", f.display())],
+            }
+        }
     }
     let text_of = |file: &str| fs::read_to_string(root.join(file)).unwrap_or_default();
     let root = root.to_str().expect("a folder with a name that is text");
@@ -170,6 +180,10 @@ mod tests {
         ["a.used", "a.b.used", "ab.used", "a", "a.new"].iter().for_each(|f| fs::write(dir.join(f), "").unwrap());
         assert_eq!(lists_next_to(&dir.join("a")), ["a.b.used", "a.used"].map(|f| dir.join(f)));
         assert_eq!(problems(&dir, &[dir.join("none")], &[]).len(), 1, "without a list nobody knows");
+        assert_eq!(problems(&dir, &[dir.join("a")], &[]).len(), 1, "an empty list says nothing");
+        forget_lists_next_to(&dir.join("a")).unwrap();
+        assert_eq!(lists_next_to(&dir.join("a")), [""; 0].map(PathBuf::from), "one of a layer that isn't in it any more would go on to count");
+        assert!(dir.join("ab.used").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

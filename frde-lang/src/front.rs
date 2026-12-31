@@ -27,7 +27,7 @@ struct Old {
     rest_of_the_list_at: usize,
     changed_or_in_another_line: Set<Whole>,
     // WHY: what these declare in their bodies, or hide behind `impl Trait`, is only there for others once they are checked.
-    to_check_in_any_case: Set<Whole>,
+    to_check_if_unchanged: Set<Whole>,
     placed: Vec<BodyAndPieceWithLineAndColumn>,
     ran: Vec<Whole>,
     pieces: Pieces,
@@ -126,9 +126,9 @@ impl Front {
     }
     pub fn needs(&self, w: Whole) -> bool {
         let late = match w { Whole::Fn(f) => f >= early()[KindOfNumber::Fn as usize], Whole::ConstOrStatic(c) => c >= early()[KindOfNumber::Const as usize] };
-        self.old.as_ref().is_none_or(|o| late || o.to_check_in_any_case.contains(&w) || o.changed_or_in_another_line.contains(&w) && has_to_be_right_even_if_nothing_uses_it(w))
+        self.old.as_ref().is_none_or(|o| late || if o.changed_or_in_another_line.contains(&w) { has_to_be_right_even_if_nothing_uses_it(w) } else { o.to_check_if_unchanged.contains(&w) })
     }
-    // WHY: the kept numbers of what bodies declared are only right once all that is in `to_check_in_any_case` was checked. If this can't be
+    // WHY: the kept numbers of what bodies declared are only right once all that is in `to_check_if_unchanged` was checked. If this can't be
     // read, nothing was kept.
     pub fn load(&mut self) -> bool {
         let Some(old) = &self.old else { return false };
@@ -211,8 +211,8 @@ impl Old {
         if changed.iter().any(|w| matches!(w, Whole::ConstOrStatic(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
             return None;
         }
-        let to_check_in_any_case = many(from, read_whole)?.into_iter().chain(hides).collect();
-        Some(Old { bytes, rest_of_the_list_at: BYTES_BEFORE_THE_LIST + list.len() - from.0.len(), changed_or_in_another_line: changed, to_check_in_any_case, placed, ran, pieces })
+        let to_check_if_unchanged = many(from, read_whole)?.into_iter().chain(hides).collect();
+        Some(Old { bytes, rest_of_the_list_at: BYTES_BEFORE_THE_LIST + list.len() - from.0.len(), changed_or_in_another_line: changed, to_check_if_unchanged, placed, ran, pieces })
     }
 }
 
@@ -868,9 +868,9 @@ impl Saver {
         let hides: Vec<u32> = (0..early()[0]).filter(|f| !sig(*f).returned_impl_traits.is_empty()).collect();
         out.n(hides.len() as u64);
         hides.into_iter().for_each(|f| whole(&mut out, Whole::Fn(f)));
-        let to_check_in_any_case = in_order(self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?);
-        out.n(to_check_in_any_case.len() as u64);
-        to_check_in_any_case.into_iter().for_each(|w| whole(&mut out, w));
+        let to_check_if_unchanged = in_order(self.lates.iter().map(|l| outermost(l.by?.0, &self.lates)).collect::<Option<_>>()?);
+        out.n(to_check_if_unchanged.len() as u64);
+        to_check_if_unchanged.into_iter().for_each(|w| whole(&mut out, w));
         out.n(self.names.len() as u64);
         self.names.iter().for_each(|s| put_text(&mut out, s.str()));
         out.n(self.lates.len() as u64);

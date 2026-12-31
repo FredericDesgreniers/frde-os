@@ -96,9 +96,10 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let mut bodies = vec![];
     while f < defs::funcs() || k < defs::konsts() {
         let all = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w));
-        let (others_could_find_what_these_declare, rest): (Vec<Whole>, Vec<Whole>) = all.partition(|w| unused::others_could_find_what_a_macro_in_it_declares(*w));
+        let mut turns = [const { vec![] }; unused::TURNS];
+        all.for_each(|w| turns[unused::in_which_turn_it_is_checked(w)].push(w));
         (f, k) = (defs::funcs(), defs::konsts());
-        for some in [others_could_find_what_these_declare, rest] {
+        for some in turns {
             bodies.extend(some.iter().copied().zip(each(&some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))));
         }
     }
@@ -232,7 +233,6 @@ fn run() {
     if !show.is_empty() {
         (0..defs::funcs()).filter(|f| defs::fn_name(*f) == show).filter_map(globals::fn_body).for_each(|b| eprintln!("{show}\n{b}"));
     }
-    globals::ALL_THAT_HAS_TO_BE_RIGHT_IS.store(true, std::sync::atomic::Ordering::Relaxed);
     let roots = whole::roots();
     let mut all = roots.clone();
     all.extend(whole::all_prove_fns());

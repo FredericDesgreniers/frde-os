@@ -34,6 +34,14 @@ pub fn stop_with_error(at: Span, what: String) -> ! {
     stop_if_failed();
     unreachable!()
 }
+// WHY: what it needs is wrong, which was already said where that is.
+pub fn what_this_thread_makes_is_wrong() {
+    if QUIET.get() {
+        return;
+    }
+    assert!(failed(), "something is wrong that nobody was told");
+    MISTAKES.set(MISTAKES.get() + 1);
+}
 pub fn mistakes_of_this_thread() -> usize {
     MISTAKES.get()
 }
