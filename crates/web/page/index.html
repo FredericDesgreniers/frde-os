@@ -12,6 +12,10 @@ document.documentElement.dataset.theme = "light";
 try {
   if (localStorage.getItem("theme") === "dark") document.documentElement.dataset.theme = "dark";
 } catch {} // Without storage there is no last time either.
+// Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
+const HOME = "/os/", LINKED = false;
+const PROGRAM = { name: "OS_NAME", bytes: Number("OS_BYTES") };
+const onItsWay = { [PROGRAM.name]: fetch(HOME + PROGRAM.name) }; // The rest of this page comes meanwhile.
 </script>
 <style>
   :root { font: 14px/1.4 system-ui, sans-serif; }
@@ -122,10 +126,6 @@ const $ = (q) => document.querySelector(q);
 const screen = $("#screen"), off = $("#off"), typed = $("#typed"), warning = $("#warning"), agreed = $("#agreed");
 const [, sign, opens, on, over] = $("#below").children;
 const LARGEST = [5120, 2880], LOWEST = 320;
-
-// Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
-const HOME = "/os/", LINKED = false;
-const PROGRAM = { name: "OS_NAME", bytes: Number("OS_BYTES") };
 const LATER = [{ is: "theRest", name: "REST_NAME", bytes: Number("REST_BYTES") }, { is: "runsApps", name: "APPS_NAME", bytes: Number("APPS_BYTES") }];
 const code = load(PROGRAM, (part) => {
   const bar = $("#wait");
@@ -157,7 +157,7 @@ code.then(loadLater, () => {});
 
 /** A browser only keeps what it compiled if nobody else reads along, so that only happens the first time. */
 async function load({ name, bytes }, tell) {
-  const got = await fetch(HOME + name);
+  const got = await (onItsWay[name] ?? fetch(HOME + name));
   if (!got.ok) throw Object.assign(new Error(`${name} is ${got.status}`), { isGone: got.status === 404 });
   const had = `had ${name.split(".")[0]}`;
   let isHereAlready = false;

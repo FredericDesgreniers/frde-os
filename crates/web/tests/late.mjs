@@ -7,23 +7,23 @@ import path from "node:path";
 const [, , folderOfTheWebsite, whereToPutPictures] = process.argv;
 const TYPES = { html: "text/html", js: "text/javascript", bin: "application/wasm" };
 const APP = `let state = {n: 0}; function key() { state.n++ } function view() { return [{type: "text", text: "Pressed " + state.n}] }`;
-const isWhatRunsApps = (name) => name.startsWith("apps.");
+const comesLater = (name) => /^(rest|apps)\./.test(name);
 const pause = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function inABrowser(part, does) {
-  const waiting = [], replies = [], site = { apps: "wait", loads: 0 };
+  const waiting = [], replies = [], site = { others: "wait", loads: 0 };
   const server = http.createServer((q, a) => {
     const { pathname } = new URL(q.url, "http://localhost"), name = path.basename(pathname === "/os" ? "index.html" : pathname), file = path.join(folderOfTheWebsite, name);
     if (pathname === "/os/api/model") return a.end(JSON.stringify(replies.shift() ?? { say: "", done: true }));
     if (q.method !== "GET" || pathname === "/" || !fs.existsSync(file)) return (a.statusCode = 404), a.end();
     if (pathname === "/os") site.loads++;
     const send = () => {
-      if (isWhatRunsApps(name) && typeof site.apps === "number") return (a.statusCode = site.apps), a.end();
-      a.writeHead(200, { "Content-Type": TYPES[path.extname(name).slice(1)], "Cache-Control": isWhatRunsApps(name) ? "public, max-age=31536000, immutable" : "no-cache" });
+      if (comesLater(name) && typeof site.others === "number") return (a.statusCode = site.others), a.end();
+      a.writeHead(200, { "Content-Type": TYPES[path.extname(name).slice(1)], "Cache-Control": comesLater(name) ? "public, max-age=31536000, immutable" : "no-cache" });
       a.end(fs.readFileSync(file));
     };
-    if (!isWhatRunsApps(name)) return send();
-    if (site.apps === "wait") waiting.push(send); else send();
+    if (!comesLater(name)) return send();
+    if (site.others === "wait") waiting.push(send); else send();
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-late-")), here = `http://localhost:${server.address().port}`;
@@ -45,7 +45,7 @@ async function inABrowser(part, does) {
         const shown = () => [...document.querySelectorAll("#words > *")].map((o) => o.ariaLabel ?? o.textContent).join(" | ");
         const off = () => document.querySelector("#off").hidden ? "" : document.querySelector("#below p").textContent;
         const waits = () => document.querySelector("#rest").checkVisibility();
-        const type = (line) => [...line, "Enter"].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
+        const type = (line, last = "Enter") => [...line, last].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));
         return (${expression}); })()`, returnByValue: true });
       if (wrong) throw new Error(`${expression}: ${wrong.exception?.description}`);
       return result?.value;
@@ -63,11 +63,11 @@ async function inABrowser(part, does) {
       replies.push({ say: "", commands: [{ do: "view.save", name: "Counter", code: APP }, { do: "view.open", name: "Counter" }] });
       await run(`type("make a counter")`);
     };
-    const appsArrive = () => ((site.apps = "here"), waiting.splice(0).forEach((send) => send()));
+    const theyArrive = () => ((site.others = "here"), waiting.splice(0).forEach((send) => send()));
     await cdp("Page.enable");
     await cdp("Page.navigate", { url: `${here}/os` });
     await until(`!off() && shown().length > 20`);
-    await does({ site, waiting, run, until, picture, askForTheApp, appsArrive, cdp, here });
+    await does({ site, waiting, run, until, picture, askForTheApp, theyArrive, cdp, here });
   } finally {
     chrome.kill("SIGKILL");
     await ended;
@@ -78,9 +78,15 @@ async function inABrowser(part, does) {
 }
 const fail = (why) => { throw new Error(why); };
 
-async function anAppWaitsAndThenRuns({ run, until, picture, askForTheApp, appsArrive }) {
-  await picture("home-without-apps");
-  if (await run(`waits()`)) fail("it waits for apps that nobody wants");
+async function theFirstScreenNeedsOneFileAndAnAppWaitsForTheOthers({ waiting, run, until, picture, askForTheApp, theyArrive }) {
+  await picture("home-with-one-file");
+  await run(`type("h", "i")`);
+  await until(`shown().includes("Type what you need: hi")`);
+  if (await run(`waits()`)) fail("the first screen waits for more than its own file");
+  await run(`type("")`);
+  await until(`waits()`);
+  waiting.splice(0).forEach((send) => send());
+  await until(`!waits()`);
   if (whereToPutPictures) await run(`(type("/home"), 0)`), await pause(2500);
   await askForTheApp();
   await until(`waits()`);
@@ -88,37 +94,37 @@ async function anAppWaitsAndThenRuns({ run, until, picture, askForTheApp, appsAr
   await pause(untilItHasFadedIn + untilThePictureOfThePageHas);
   await picture("waits-for-apps");
   await run(`type("typed meanwhile")`);
-  appsArrive();
+  theyArrive();
   const everyKeyAndEnter = "typed meanwhile".length + 1;
   await until(`!waits() && shown().includes("Pressed ${everyKeyAndEnter}")`);
   await picture("app-runs");
 }
 
-async function theMachineStopsWithoutBlamingTheAppAndGoesOn({ site, run, until, picture, askForTheApp, appsArrive, cdp, here }) {
-  appsArrive();
+async function theMachineStopsWithoutBlamingTheAppAndGoesOn({ site, run, until, picture, askForTheApp, theyArrive, cdp, here }) {
+  theyArrive();
   await askForTheApp();
   await until(`shown().includes("Pressed 0")`);
   await cdp("Network.enable");
   await cdp("Network.clearBrowserCache");
-  site.apps = 503;
+  site.others = 503;
   await cdp("Page.navigate", { url: `${here}/os` });
   await until(`off().startsWith("The rest of the machine")`);
   await picture("apps-did-not-arrive");
-  site.apps = "here";
+  site.others = "here";
   await until(`!off() && shown().includes("Pressed 0")`);
   if (await run(`shown().includes("stopped")`)) fail("the app was said to be broken");
 }
 
 async function anOlderPageGetsTheNewVersion({ site, waiting }) {
-  site.apps = 404;
+  site.others = 404;
   waiting.splice(0).forEach((send) => send());
   for (const end = Date.now() + 50_000; site.loads < 2; await pause(100)) if (Date.now() > end) fail("it stays on a version that is gone");
-  site.apps = "here";
+  site.others = "here";
 }
 
-const parts = { anAppWaitsAndThenRuns, theMachineStopsWithoutBlamingTheAppAndGoesOn, anOlderPageGetsTheNewVersion };
+const parts = { theFirstScreenNeedsOneFileAndAnAppWaitsForTheOthers, theMachineStopsWithoutBlamingTheAppAndGoesOn, anOlderPageGetsTheNewVersion };
 const how = await Promise.allSettled(Object.entries(parts).map(([part, does]) => inABrowser(part, does)));
 const wrong = how.filter((h) => h.status === "rejected");
 wrong.forEach((h) => console.error(h.reason));
-if (!wrong.length) console.log("apps that are late are waited for, and never blamed");
+if (!wrong.length) console.log("the first screen needs one file, and apps that are late are waited for and never blamed");
 process.exit(wrong.length ? 1 : 0);

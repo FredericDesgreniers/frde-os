@@ -1,10 +1,11 @@
 import fs from "node:fs";
 
 // first.mjs program list: writes which blocks of which functions ran in some visits, for a program that was made to tell.
-// first.mjs program.wasm: how many of some other visits with a finished program would have waited for the rest of it, and for what.
-const [, , program, to] = process.argv;
+// first.mjs program: fails if one of these visits with a finished program waits for the rest of it, and says for what.
+// first.mjs program others: the same for visits that weren't in the list. If one of these waits, something like it should be.
+const [, , program, to] = process.argv, others = to === "others", tells = to && !others;
 const code = new WebAssembly.Module(fs.readFileSync(program)), ran = new Map(), waits = new Map();
-const rest = to ? undefined : new WebAssembly.Module(fs.readFileSync(`${program}.rest`));
+const rest = tells ? undefined : new WebAssembly.Module(fs.readFileSync(`${program}.rest`));
 const functions = rest ? [] : Buffer.from(WebAssembly.Module.customSections(code, "blocks")[0]).toString().trimEnd().split("\n").map((line) => ({ blocks: parseInt(line), name: line.slice(line.indexOf(" ") + 1) }));
 const BYTES = (64 << 20) + 8192, FIRST_SECONDS = 4, PICTURES_IN_A_SECOND = 60;
 
@@ -58,7 +59,7 @@ const pointsAndTypes = ([w, h]) => (event, steps) => {
 };
 const files = new Uint8Array(BYTES), visits = [];
 const comes = (size, sharp, how) => visits.push({ size, sharp, graphics: true, files, theDiskIsNew: true, does: pointsAndTypes(size), ...how });
-const SCREENS = to ? [[[1280, 720], 1], [[1512, 860], 2], [[1920, 970], 1], [[2560, 1300], 1], [[1536, 730], 1], [[820, 1180], 2], [[390, 844], 3], [[430, 932], 3], [[360, 780], 3]]
+const SCREENS = !others ? [[[1280, 720], 1], [[1512, 860], 2], [[1920, 970], 1], [[2560, 1300], 1], [[1536, 730], 1], [[820, 1180], 2], [[390, 844], 3], [[430, 932], 3], [[360, 780], 3]]
   : [[[1366, 650], 1], [[1440, 790], 2], [[1728, 1000], 2], [[1680, 930], 1], [[3440, 1300], 1], [[768, 1024], 2], [[412, 915], 3], [[375, 667], 2]];
 for (const [size, sharp] of SCREENS) comes(size, sharp), comes(size, sharp, { theDiskIsNew: false });
 for (const [size, sharp] of [SCREENS[0], SCREENS[5], SCREENS.at(-1)]) comes(size, sharp, { graphics: false }), comes(size, sharp, { graphics: false, theDiskIsNew: false });
@@ -66,12 +67,13 @@ comes(...SCREENS[1], { canLock: false, calm: true });
 comes(...SCREENS[0], { files: undefined });
 visits.forEach((v, i) => {
   if (v.theDiskIsNew) v.files?.fill(0);
-  visit({ ...v, luck: to ? i : 1000 + i });
+  visit({ ...v, luck: others ? 1000 + i : i });
 });
-if (to) {
+if (tells) {
   const inOrder = (a, b) => a - b;
   fs.writeFileSync(to, [...ran.keys()].sort(inOrder).map((i) => `${i} ${[...ran.get(i)].sort(inOrder).join()} ${functions[i].name}\n`).join(""));
   console.log(`${ran.size} of ${functions.length} functions run first`);
 } else {
-  console.log(`${waits.size} of ${visits.length} visits wait`, [...waits.values()]);
+  console.log(`${waits.size} of ${visits.length} visits wait for the rest`, [...waits.values()]);
+  process.exit(waits.size ? 1 : 0);
 }

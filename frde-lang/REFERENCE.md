@@ -84,13 +84,25 @@ used. `std/page.frde` has the little that takes the place of Linux. Between a pr
 A program that makes a `RandomState`, as a `HashMap` or `HashSet` without a hasher of its own does, imports `page.fill_with_random`, or `node.fill_with_random` with `--node`, which gets an address and a number of bytes: `(at, n) => void crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))`.
 It's asked once. No other program has that import.
 
+A page can show something before all of its program is there:
+
+- `--tells` makes a program that notes each block of each function that runs. The section `blocks` has a line for each function, with how many
+  blocks it has and its name, and from the address in the exported `ran` on there is a byte for each block of each function in this order.
+- `--first list` makes two files, the second with `.rest` behind its name. The list has a line for each function that belongs in the first:
+  its number, a space, and its blocks with commas in between. What those blocks can reach in the data is there too. Everything else is in the second.
+- When the first needs the second, it calls `rest.wait`, as often as it takes. The page then makes an instance of the second, once, with the
+  exports of the first as `first` and the page's own functions as in the first. After that there is no difference, and both are about as
+  fast as one. A list that leaves out something is no mistake: only the page waits earlier.
+- `crates/web/tests/first.mjs` makes such a list from visits that it plays, and `web.sh` puts all of this together.
+
 ## How it's tested
 
-`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `s.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
 
 | script | what it does |
 |---|---|
 | `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
+| `s.sh` | the same as `n.sh`, with each program in two files. What is in the first is chosen by chance, also inside functions |
 | `d.sh` | also installs `frde`, and runs the examples with it |
 | `p.sh` | contracts and proofs |
 | `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
