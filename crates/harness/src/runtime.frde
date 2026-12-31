@@ -7,7 +7,7 @@ use crate::{
     system::{system_app, HOME, SYSTEM},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
-        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, JOBS_AT_ONCE, WENT_DOWN, WORKING_MS,
+        Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WENT_DOWN, WORKING_MS,
     },
     quoted::Quoted,
     query::Asking,
@@ -23,7 +23,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::{Cell, RefCell};
-use fos_app::{Did, Fault, Host, Input, Program, Spaces};
+use fos_app::{Did, Fault, Host, Input, Program, Spaces, Trial};
 use fos_log::{history::Moment, AppendError, BlockDevice, Log, OpenError, Report};
 use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
@@ -148,6 +148,7 @@ const TICKS_WAIT_MS: u64 = 250;
 const MAX_RUNS: u32 = 32;
 /// How long a turn waits for an app that takes long, also if that has yet to begin.
 const LEFT_MS: u64 = 60_000;
+const MAY_FIT_AFTER_MS: u64 = 1000;
 /// What is known of an app from its code. It's one entry, so that nothing of it outlives
 /// what it's from.
 struct Learned {
@@ -168,11 +169,16 @@ struct Learned {
     of: Quoted,
     /// One of them changed since. What it says of itself still counts for whoever can't wait.
     old: bool,
+    didnt_fit_at: Option<u64>,
     /// When this was found out, and last of use, counted in `uses`.
     at: u64,
     used: u64,
 }
 impl Learned {
+    fn still_counts(&self, now: u64) -> bool {
+        let its_files_are_the_same = !self.old;
+        its_files_are_the_same && self.didnt_fit_at.is_none_or(|at| now < at + MAY_FIT_AFTER_MS)
+    }
     fn has_read(&self, path: &str) -> bool {
         self.read.as_ref().is_none_or(|r| r.contains(path))
     }
@@ -265,6 +271,9 @@ impl<D: BlockDevice> Runtime<D> {
         rt.make_room_for_ours();
         rt.close_what_is_gone();
         rt.look_for_newer();
+        if let Some(for_apps) = rt.state.spaces.for_apps().filter(|m| rt.state.memory_for_apps != Some(*m)) {
+            rt.emit(&Actor::System, Body::MemoryChanged { for_apps });
+        }
         match rt.commit() {
             Ok(()) => Ok((rt, report)),
             Err(e) => Err((e, Some(rt.into_device()))),
@@ -814,7 +823,8 @@ impl<D: BlockDevice> Runtime<D> {
             _ => COMMAND,
         };
         self.steps.set(self.steps.get() + work);
-        if let Err(mut reason) = self.check(&command) {
+        let checked = self.check(&command);
+        if let Err(mut reason) = checked {
             let coded = matches!(command, Command::Run { .. } | Command::AppTry { .. } | Command::ViewSave { tree: None, .. });
             let what = command.describe();
             if let (Actor::Agent { turn }, Command::ViewSave { name, code: Some(content), .. }) = (actor, command) {
@@ -827,12 +837,13 @@ impl<D: BlockDevice> Runtime<D> {
                 let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
                 if let Some((path, draft)) = draft.filter(|(_, d)| self.check(d).is_ok()) {
                     self.named.file(&self.state, &path);
-                    self.perform(actor, draft);
+                    self.perform(actor, draft, Trial::Worked);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
                 }
             }
             return if coded { self.failed(actor, &what, reason) } else { self.reject(actor, &what, reason) };
         }
+        let trial = checked.unwrap_or(Trial::Worked);
         command.files().into_iter().for_each(|p| self.named.file(&self.state, p));
         // Whatever this makes apps ask for is for the same turn.
         let before = self.asker;
@@ -840,7 +851,7 @@ impl<D: BlockDevice> Runtime<D> {
             self.asker = Some(*turn);
         }
         // The first event of a command leads to all others.
-        let out = self.led_by(self.state.events + 1, |rt| rt.perform(actor, command));
+        let out = self.led_by(self.state.events + 1, |rt| rt.perform(actor, command, trial));
         self.asker = before;
         out
     }
@@ -869,6 +880,28 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn edited(&self, path: &str, old: &str, new: &str, all: bool) -> Result<(String, String), String> {
         tools::edit(self.state.files.get(path).map(|f| &*f.content), old, new, all, self.budget)
+    }
+
+    fn save_app(&mut self, by: &Actor, done: &str, name: String, code: Option<String>, file: Option<String>, was: String, mut trial: Trial) -> Result<Trial, Outcome> {
+        let code = self.code(&beside(&name), &code, &file).map_err(|e| self.failed(by, done, e))?;
+        // An app's `state` outlives changes to its code, unless they don't work together.
+        let old = self.state.views.get(&name).map(|v| v.vars["state"].clone()).filter(|d| !d.is_null());
+        let host = self.host();
+        let mut kept = Value::Null;
+        if let Some(old) = old {
+            if let Ok(with_its_data) = fos_app::try_out(&code, &old, &host, &|_| Ok(())) {
+                kept = old;
+                trial = trial.and(with_its_data);
+            }
+        }
+        let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&kept, &host));
+        let (vars, did) = begun.map_err(|e| Outcome::Rejected(e.into()))?;
+        let before = self.state.kept_view(&name);
+        self.room(before, view_size(written(&code), fos_app::size(&vars))).map_err(|why| self.reject(by, done, why))?;
+        let tree = fos_ui::Node::Column { children: Vec::new() };
+        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file, was });
+        self.obey(&name, did);
+        Ok(trial)
     }
 
     /// Say why code failed to whoever ran it. The log gets the first line.
@@ -931,10 +964,10 @@ impl<D: BlockDevice> Runtime<D> {
     // Apps.
 
     /// The compiled code of an app.
-    fn program(&mut self, name: &str) -> Result<Rc<Program>, String> {
-        let v = self.state.views.get(name).ok_or("that app is gone")?;
+    fn program(&mut self, name: &str) -> Result<Rc<Program>, Fault> {
+        let v = self.state.views.get(name).ok_or_else(|| Fault::Broke("that app is gone".into()))?;
         self.uses += 1;
-        if let Some(known) = self.learned.get_mut(name).filter(|l| !l.old && l.born == v.born && l.code == v.code) {
+        if let Some(known) = self.learned.get_mut(name).filter(|l| l.still_counts(self.now) && l.born == v.born && l.code == v.code) {
             known.used = self.uses;
             if let Some(p) = &known.program {
                 return Ok(p.clone());
@@ -950,7 +983,8 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let (hears, actions) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
         let program = made.as_ref().ok().cloned();
-        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, of, old: false, at: self.uses, used: self.uses };
+        let didnt_fit_at = matches!(made, Err(Fault::Full(_))).then_some(self.now);
+        let learned = Learned { code: v.code.clone(), born: v.born, program, every: None, hears, actions, read, of, old: false, didnt_fit_at, at: self.uses, used: self.uses };
         self.learned.insert(name.into(), learned);
         let p = made?;
         // Better to read some again than to have no memory left. It's rare: this is
@@ -999,7 +1033,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// What an app is for, or `None` if finding out is too much for now, because it
     /// takes running its code.
     fn learned(&mut self, name: &str) -> Option<&Learned> {
-        if self.learned.get(name).is_none_or(|l| l.old) {
+        if self.learned.get(name).is_none_or(|l| !l.still_counts(self.now)) {
             if self.busy() {
                 return None;
             }
@@ -1052,7 +1086,9 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 return None;
             };
-            if !known.actions.is_empty() {
+            if known.didnt_fit_at.is_some() {
+                out.insert(name, UNKNOWN.into());
+            } else if !known.actions.is_empty() {
                 self.quoted.add(&known.of);
                 let known = known.actions.iter().map(|(action, about)| (action.clone(), Value::from(about.as_str())));
                 out.insert(name, Value::Object(known.collect()));
@@ -1063,13 +1099,16 @@ impl<D: BlockDevice> Runtime<D> {
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
     fn every(&mut self, name: &str) -> u64 {
-        if let Some(every) = self.learned.get(name).filter(|l| !l.old).and_then(|l| l.every) {
+        if let Some(every) = self.learned.get(name).filter(|l| l.still_counts(self.now)).and_then(|l| l.every) {
             return every;
         }
-        let program = self.program(name).ok();
-        let every = program.and_then(|p| p.every(&self.state.views[name].vars, &self.host())).unwrap_or(u64::MAX);
+        let found = self.program(name).and_then(|p| p.every(&self.state.views[name].vars, &self.host()));
+        let every = found.as_ref().ok().copied().flatten().unwrap_or(u64::MAX);
         if let Some(l) = self.learned.get_mut(name) {
             l.every = Some(every);
+            if matches!(found, Err(Fault::Full(_))) {
+                l.didnt_fit_at = Some(self.now);
+            }
         }
         every
     }
@@ -1160,8 +1199,8 @@ impl<D: BlockDevice> Runtime<D> {
             return self.later(by, name, input, logged, heard, given);
         }
         let program = self.program(name);
-        let ran = program.map_err(Fault::Broke).and_then(|p| p.run(&self.state.views[name].vars, &input, &self.host()));
-        if let Err(Fault::Long(_)) = ran {
+        let ran = program.and_then(|p| p.run(&self.state.views[name].vars, &input, &self.host()));
+        if let Err(Fault::Long(_) | Fault::Full(_)) = ran {
             return self.later(by, name, input, logged, heard, given);
         }
         self.settle(by, name, input, logged, heard, ran)
@@ -1239,7 +1278,7 @@ impl<D: BlockDevice> Runtime<D> {
                 (Outcome::Done(done), answer)
             }
             Err(Fault::Refused(why)) => (self.reject(by, &what, why), None),
-            Err(Fault::Broke(error) | Fault::Long(error)) => {
+            Err(Fault::Broke(error) | Fault::Long(error) | Fault::Full(error)) => {
                 let input = logged.unwrap_or(input);
                 self.emit(by, Body::AppFailed { name: name.into(), input, error: kept(&error, STOPPED_KEPT) });
                 (Outcome::Rejected(format!("{name} stopped: {error}")), None)
@@ -1278,7 +1317,7 @@ impl<D: BlockDevice> Runtime<D> {
             fos_app::apply(&mut new, &[fos_app::Change { at, to, gone: false, more: false }]);
         }
         self.room(fos_app::size(old), fos_app::size(&new))?;
-        program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {e}"))?;
+        program.view(&new, &self.host()).map_err(|e| format!("the app doesn't work with that: {}", String::from(e)))?;
         Ok(fos_app::diff(old, &new))
     }
 
@@ -1373,7 +1412,38 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Is this command valid right now, whoever is asking?
-    fn check(&self, c: &Command) -> Result<(), String> {
+    fn check(&self, c: &Command) -> Result<Trial, String> {
+        match c {
+            Command::ViewSave { name, tree: None, code, file } if code.is_some() || file.is_some() => self.check_app(name, code, file),
+            Command::AppInstall { name } => {
+                let app = self.offered(name).ok_or_else(|| {
+                    let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
+                    let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
+                    format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
+                })?;
+                self.check_app(app.name, &Some(app.code.into()), &None)
+            }
+            _ => self.check_what_needs_no_trial(c).map(|()| Trial::Worked),
+        }
+    }
+
+    fn check_app(&self, name: &str, code: &Option<String>, file: &Option<String>) -> Result<Trial, String> {
+        self.check_name_to_save(name)?;
+        let code = &self.code(&beside(name), code, file)?;
+        self.room(self.state.kept_view(name), view_size(written(code), 0))?;
+        let command = |c: &Value| parse_command(c).map(|_| ());
+        fos_app::try_out(code, &Value::Null, &self.host(), &command).map_err(|e| format!("the app was tried out and doesn't work yet: {e}"))
+    }
+
+    fn check_name_to_save(&self, name: &str) -> Result<(), String> {
+        check_name(name)?;
+        match system_app(name) {
+            Some(ours) => Err(format!("{ours} comes with the system: open it with view.open, or give yours another name")),
+            None => Ok(()),
+        }
+    }
+
+    fn check_what_needs_no_trial(&self, c: &Command) -> Result<(), String> {
         let s = &self.state;
         let need = |ok: bool, why: &str| if ok { Ok(()) } else { Err(why.to_string()) };
         match c {
@@ -1390,7 +1460,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::FileEdit { path, old, new, all } => {
                 let (content, _) = self.edited(path, old, new, *all).map_err(|e| format!("{}: {e}", clip(path)))?;
-                self.check(&Command::FileWrite { path: path.clone(), content })
+                self.check_what_needs_no_trial(&Command::FileWrite { path: path.clone(), content })
             }
             Command::FileList { .. } => Ok(()),
             Command::ResultRead { text, .. } => need(text.as_ref().is_none_or(|t| !t.is_empty() && t.len() <= 200), "say what to look for"),
@@ -1434,24 +1504,10 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::TimerCancel { id } => need(s.timers.contains_key(id), "that timer doesn't exist"),
             Command::ViewSave { name, tree, code, file } => {
-                check_name(name)?;
-                if let Some(ours) = system_app(name) {
-                    return Err(format!("{ours} comes with the system: open it with view.open, or give yours another name"));
-                }
-                let old = s.kept_view(name);
-                let tree = match tree {
-                    Some(tree) if code.is_none() && file.is_none() => tree,
-                    None if code.is_some() || file.is_some() => {
-                        let code = &self.code(&beside(name), code, file)?;
-                        self.room(old, view_size(written(code), 0))?;
-                        let command = |c: &Value| parse_command(c).map(|_| ());
-                        return fos_app::try_out(code, &Value::Null, &self.host(), &command)
-                            .map_err(|e| format!("the app was tried out and doesn't work yet: {e}"));
-                    }
-                    _ => return Err("a view needs either a tree or code".into()),
-                };
+                self.check_name_to_save(name)?;
+                let tree = tree.as_ref().filter(|_| code.is_none() && file.is_none()).ok_or("a view needs either a tree or code")?;
                 let size = fos_json::to_string(tree).len();
-                self.room(old, view_size(0, size))?;
+                self.room(s.kept_view(name), view_size(0, size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }
             Command::AppKey { name, .. } | Command::AppPress { name, .. } | Command::AppSet { name, .. } => {
@@ -1465,14 +1521,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(app.error.is_none(), "that app has stopped: fix its code, or restart it")?;
                 need(action.len() <= MAX_PATH, "that isn't the name of an action")
             }
-            Command::AppInstall { name } => {
-                let known: Vec<&str> = self.library.iter().map(|a| a.name).collect();
-                let app = self.offered(name).ok_or_else(|| {
-                    let (last, others) = known.split_last().unwrap_or((&"nothing", &[]));
-                    format!("only {}{}{last} can be installed", others.join(", "), if others.is_empty() { "" } else { " and " })
-                })?;
-                self.check(&Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None })
-            }
+            Command::AppInstall { .. } => Err("an app has to be tried out first".into()),
             Command::MapMove { name, center: (lat, lon), zoom, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
                 need((-90.0..=90.0).contains(lat) && (-180.0..=180.0).contains(lon), "the center of a map is its latitude, from -90 to 90, and its longitude, from -180 to 180")?;
@@ -1501,7 +1550,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewRead { name, save, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
-                let write = |path: &String| self.check(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
+                let write = |path: &String| self.check_what_needs_no_trial(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
                 save.as_ref().map_or(Ok(()), write)
             }
             Command::BudgetSet { dollars } => need(millionths(*dollars) >= STEP_GUESS, "a budget is at least a cent"),
@@ -1642,7 +1691,7 @@ impl<D: BlockDevice> Runtime<D> {
     }
 
     /// Carry out a command that has been checked.
-    fn perform(&mut self, by: &Actor, command: Command) -> Outcome {
+    fn perform(&mut self, by: &Actor, command: Command, trial: Trial) -> Outcome {
         let id = self.state.next_id();
         let mut done = command.describe();
         match command {
@@ -1752,26 +1801,9 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(by, Body::ViewSaved { name, tree, code: String::new(), vars: Value::Null, data: Value::Null, source: None, was: before });
                     return Outcome::Done(done);
                 }
-                let code = match self.code(&beside(&name), &code, &file) {
-                    Ok(code) => code,
-                    Err(e) => return self.failed(by, &done, e),
-                };
-                // An app's `state` outlives changes to its code, unless they don't work together.
-                let old = self.state.views.get(&name).map(|v| v.vars["state"].clone()).filter(|d| !d.is_null());
-                let host = self.host();
-                let old = old.filter(|d| fos_app::try_out(&code, d, &host, &|_| Ok(())).is_ok()).unwrap_or(Value::Null);
-                let begun = Program::new(&code, self.now, &host).and_then(|p| p.begin(&old, &host));
-                match begun {
-                    Ok((vars, did)) => {
-                        let was = self.state.kept_view(&name);
-                        if let Err(why) = self.room(was, view_size(written(&code), fos_app::size(&vars))) {
-                            return self.reject(by, &done, why);
-                        }
-                        let tree = fos_ui::Node::Column { children: Vec::new() };
-                        self.emit(by, Body::ViewSaved { name: name.clone(), tree, code, vars, data: Value::Null, source: file, was: before });
-                        self.obey(&name, did);
-                    }
-                    Err(e) => return Outcome::Rejected(e),
+                match self.save_app(by, &done, name, code, file, before, trial) {
+                    Ok(trial) => done += what_a_trial_says(trial),
+                    Err(out) => return out,
                 }
             }
             Command::ViewRead { name, save: Some(path), .. } => {
@@ -1789,10 +1821,14 @@ impl<D: BlockDevice> Runtime<D> {
             Command::AppRun { name, action, with } => return self.drive(by, &name, Input::Run { action, with }, None),
             Command::AppInstall { name } => {
                 let Some(app) = self.offered(&name) else { return self.reject(by, &done, "that can't be installed".into()) };
-                if let Outcome::Rejected(why) = self.perform(by, Command::ViewSave { name: app.name.into(), tree: None, code: Some(app.code.into()), file: None }) {
-                    return Outcome::Rejected(why);
-                }
+                let before = self.state.views.get(app.name).map_or(String::new(), |v| v.was.clone());
+                let saved = self.save_app(by, &done, app.name.into(), Some(app.code.into()), None, before, trial);
+                let trial = match saved {
+                    Ok(trial) => trial,
+                    Err(out) => return out,
+                };
                 self.emit(by, Body::AppOffered { name: app.name.into(), version: app.version(), newer: false });
+                done += what_a_trial_says(trial);
             }
             Command::AppSet { name, values } => match self.changes(&name, values) {
                 Ok(changes) => {
@@ -1810,7 +1846,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let v = &self.state.views[&name];
                 let old = if fresh { Value::Null } else { v.vars["state"].clone() };
                 let host = self.host();
-                match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)) {
+                match Program::new(&v.code, self.now, &host).and_then(|p| p.begin(&old, &host)).map_err(String::from) {
                     Ok((vars, did)) => {
                         if let Err(why) = self.room(self.state.kept_view(&name), view_size(v.code.size(), fos_app::size(&vars))) {
                             return self.reject(by, &done, why);
@@ -2075,8 +2111,8 @@ impl<D: BlockDevice> Runtime<D> {
                     let note = format!("saved to {path} ({} bytes{cut})", body.len());
                     let write = Command::FileWrite { path, content: body };
                     let result = match self.check(&write) {
-                        Ok(()) => {
-                            self.answer(&effect, |rt| rt.perform(&effect.by, write));
+                        Ok(_) => {
+                            self.answer(&effect, |rt| rt.perform(&effect.by, write, Trial::Worked));
                             EffectResult::Ok(note)
                         }
                         Err(why) => EffectResult::Failed(format!("it answered, but the file couldn't be saved: {why}")),
@@ -2301,9 +2337,10 @@ impl<D: BlockDevice> Runtime<D> {
             self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
         }
         let effects = &self.state.effects;
-        self.jobs.retain(|id, _| effects.get(id).is_some_and(|e| matches!(e.state, EffectState::Running { .. })));
+        self.jobs.retain(|id, _| effects.contains_key(id));
         let jobs = &self.jobs;
         self.state.spaces.keep(&|job| jobs.values().any(|j| j.number == job));
+        self.note_who_makes_way();
         let done = self.state.spaces.done();
         for (job, ran) in done {
             let Some(id) = self.jobs.iter().find(|(_, j)| j.number == job).map(|(id, _)| *id) else { continue };
@@ -2320,15 +2357,27 @@ impl<D: BlockDevice> Runtime<D> {
             self.emit(&Actor::System, Body::EffectLeft { id });
             if self.state.turns.contains_key(&turn) {
                 let seconds = LEFT_MS / 1000;
-                let before = self.state.before(name).join(", ");
+                let others = self.state.has_the_memory_that_it_waits_for(name).join(", ");
                 let why = match e.state {
+                    _ if !others.is_empty() => format!("{name} hasn't got to that in {seconds} seconds, because it waits for memory that these apps use: {others}"),
                     EffectState::Running { .. } => format!("{name} has been working on that for {seconds} seconds"),
-                    _ if before.is_empty() => format!("{name} hasn't begun with that in {seconds} seconds, because it's still working on what came before"),
-                    _ => format!("{name} hasn't begun with that in {seconds} seconds, because only {JOBS_AT_ONCE} apps can work on something long at once, and these do: {before}"),
+                    _ => format!("{name} hasn't begun with that in {seconds} seconds, because it's still working on what came before"),
                 };
                 let what = format!("{why}. So go on without it. It may be an endless loop, or just much work. view.read shows whether an app is still working, and app.stop stops it.");
                 self.remark(&e.by, turn, what);
             }
+        }
+    }
+
+    fn note_who_makes_way(&mut self) {
+        let waiting = self.state.spaces.waiting();
+        let changed: Vec<(u64, bool)> = self.jobs.iter().map(|(id, j)| (*id, waiting.contains(&j.number))).filter(|(id, waits)| self.state.effects[id].made_way() != *waits).collect();
+        for (id, waits) in changed {
+            let body = match waits {
+                true => Body::EffectRetry { id, not_before: self.now, reason: "other apps use the memory".into() },
+                false => Body::EffectStarted { id, saw: vec![] },
+            };
+            self.emit(&Actor::System, body);
         }
     }
 
@@ -2342,7 +2391,12 @@ impl<D: BlockDevice> Runtime<D> {
             return self.again(id, "it changed meanwhile");
         }
         // Nobody waits for this one, so it only takes that long if it can't go on.
-        let ran = ran.map_err(|e| if let Fault::Long(why) = e { Fault::Broke(why) } else { e });
+        let only_asked = matches!(input, Input::Run { .. });
+        let ran = ran.map_err(|e| match e {
+            Fault::Long(why) | Fault::Full(why) if only_asked => Fault::Refused(why),
+            Fault::Long(why) | Fault::Full(why) => Fault::Broke(why),
+            e => e,
+        });
         self.led_by(effect.cause, |rt| rt.answer(&effect, |rt| {
             let asked_on = effect.turn.and_then(|t| rt.state.turns.get(&t)).map(|t| rt.state.place(t.screen));
             rt.screen = asked_on.unwrap_or_else(|| rt.home_of(&name));
@@ -2419,8 +2473,8 @@ impl<D: BlockDevice> Runtime<D> {
         let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. }) && !matches!(e.kind, EffectKind::App { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
         let mut news = Vec::new();
-        let first = self.state.at_work().into_iter().take(JOBS_AT_ONCE).map(|(id, _)| id);
-        ready.extend(first.filter(|id| matches!(self.state.effects[id].state, EffectState::Waiting { .. })));
+        let first = self.state.at_work().into_iter().map(|(id, _)| id);
+        ready.extend(first.filter(|id| !self.jobs.contains_key(id)));
         for (id, e) in &self.state.effects {
             if matches!(e.kind, EffectKind::App { .. }) {
                 continue;
@@ -2529,6 +2583,13 @@ fn clean(s: &str) -> bool {
 /// How a layout has this one. In older versions, "" was the empty pane.
 fn leaf(name: &str) -> Option<&str> {
     Some(name).filter(|n| !n.is_empty() && *n != HOME)
+}
+
+fn what_a_trial_says(trial: Trial) -> &'static str {
+    match trial {
+        Trial::Worked => "",
+        Trial::DidntFit => ". Not all of it could be tried out first, because that needs more memory than is free now",
+    }
 }
 
 fn check_name(name: &str) -> Result<(), String> {

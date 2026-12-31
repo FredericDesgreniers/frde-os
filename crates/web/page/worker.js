@@ -156,14 +156,17 @@ const page = {
 // <spaces>
 /** Spaces that are kept at once. Another one that is needed again starts again. */
 const SPACES = 24;
+const DID_WHAT_IT_CANT = -1, GOT_NO_MORE_MEMORY = -2;
 /** Bytes of memory that all of those may have together. `web.sh` says how much one can have, and the browser holds it to that. */
 const HELD = 1 << 30;
+class NoMemory extends Error {}
+const why = (e) => (e instanceof NoMemory ? GOT_NO_MORE_MEMORY : DID_WHAT_IT_CANT);
 /**
  * A program that runs one app, with memory of its own. It can only reach what is here.
  * @param {{ code: WebAssembly.Module, said: number, name: number }} runs The most that it may say, and that the name of a file can have, are from `crates/app`.
  * @param {{ now: number, read(path: string): Uint8Array | undefined, files(): Uint8Array }} host
  */
-function space(runs, host) {
+function space(runs, host, most) {
   let own, found, until = 0;
   const wrong = (what) => { throw new RangeError(what); };
   const bytes = (at, length) => new Uint8Array(own.memory.buffer, at, length);
@@ -174,6 +177,8 @@ function space(runs, host) {
     take: (at) => bytes(at, found.length).set(found),
     now: () => host.now,
     more: () => (performance.now() < until ? 1 : 0),
+    left: () => Math.max(0, most - own.memory.buffer.byteLength),
+    nothing() { throw new NoMemory("nothing is left"); },
     make(at, n) {
       const added = new WebAssembly.Instance(new WebAssembly.Module(bytes(at, n)), { program: own });
       const place = own.table.grow(1);
@@ -181,7 +186,14 @@ function space(runs, host) {
       return place;
     },
   };
-  own = new WebAssembly.Instance(runs.code, { space: border }).exports;
+  const begin = () => {
+    try {
+      return new WebAssembly.Instance(runs.code, { space: border });
+    } catch (e) {
+      throw new NoMemory("the browser has none left", { cause: e });
+    }
+  };
+  own = begin().exports;
   /** What it says to this. After so many milliseconds it's told to stop. */
   const ask = (what, patience) => {
     until = performance.now() + patience;
@@ -195,7 +207,7 @@ function space(runs, host) {
 
 /** The spaces by their number, the one that was used last at the end. */
 const spaces = new Map(), jobs = new Map();
-let runs, said, took = 0;
+let runs, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
 /** The files of the machine, while it waits for a space. */
 const files = {
   get now() {
@@ -212,12 +224,15 @@ const files = {
 
 /** For the machine: runs apps in spaces. */
 const running = {
-  runs: (at, n, said, name) => (runs = { code: new WebAssembly.Module(bytes(at, n)), said, name }),
+  runs(at, n, said, name, inThePage, onTheSide) {
+    runs = { code: new WebAssembly.Module(bytes(at, n)), said, name };
+    memory = { inThePage, onTheSide };
+  },
   /** Answers how long what it said is, or less than 0 if it did what it can't. */
   ask(who, at, n, patience) {
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
-      const one = spaces.get(who) ?? space(runs, files);
+      const one = spaces.get(who) ?? space(runs, files, memory.inThePage);
       spaces.delete(who);
       spaces.set(who, one);
       said = one.ask(what, patience);
@@ -227,7 +242,7 @@ const running = {
     } catch (e) {
       console.warn("An app was stopped", e);
       spaces.delete(who);
-      return -1;
+      return why(e);
     } finally {
       took = performance.now() - begun;
     }
@@ -243,17 +258,17 @@ const running = {
       own.terminate();
       if (!jobs.delete(job) || !timer) return;
       run(() => {
-        if (what) {
+        if (typeof what !== "number") {
           const { read, said } = what, box = wasm.host_box(read.length + said.length);
           bytes(box, read.length).set(read);
           bytes(box + read.length, said.length).set(said);
         }
-        wasm.host_done(job, what ? what.read.length : -1);
+        wasm.host_done(job, typeof what === "number" ? what : what.read.length);
       });
     };
     own.onmessage = ({ data }) => over(data.over);
-    own.onerror = () => over();
-    own.postMessage({ job: JSON.parse(text(at, n)), runs });
+    own.onerror = () => over(DID_WHAT_IT_CANT);
+    own.postMessage({ job: JSON.parse(text(at, n)), runs, memory });
   },
   end(job) {
     jobs.get(job)?.terminate();
@@ -278,7 +293,7 @@ function work({ all, now, files, names }) {
       listed = true;
       return encode(names);
     },
-  });
+  }, memory.onTheSide);
   let last;
   for (const what of all) last = one.ask(encode(what), Infinity);
   return { said: last, read: encode(JSON.stringify({ files: [...read], listed })) };
@@ -946,8 +961,10 @@ onmessage = async ({ data }) => {
     let over;
     try {
       runs = data.runs;
+      memory = data.memory;
       over = work(data.job);
     } catch (e) {
+      over = why(e);
       console.warn("An app was stopped", e);
     }
     return postMessage({ over });

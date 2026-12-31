@@ -42,8 +42,8 @@ pub use base64::{base64, unbase64};
 pub use keep::{apply, diff, fits, Change};
 pub use size::{length, size, start, Start, VALUE};
 pub use question::{Answer, Question, Topic};
-pub use said::MAX_SAID;
-pub use space::{bundle, names, script, try_out, App, Program, Ran, Space, Spaces, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
+pub use said::{MAX_SAID, MOST_TO_READ_WHAT_IS_SAID};
+pub use space::{bundle, names, script, try_out, App, Gone, MemoryForApps, Program, Ran, Space, Spaces, Trial, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
 
 /// The action of a button that calls a function of its app.
 pub const CALL: &str = "app.call";
@@ -57,6 +57,9 @@ pub trait Host {
     /// The same for whoever only passes it on, and says later whether anyone looked at it.
     fn peek(&self, path: &str) -> Option<String> {
         self.read(path)
+    }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.peek(path).map(|text| text.len())
     }
     fn files(&self) -> Vec<String>;
     /// Hears how many steps code took, also when it failed. Who doesn't count them says why.
@@ -119,6 +122,7 @@ pub enum Fault {
     Broke(String),
     /// It isn't done yet, and nobody waits for it any longer. It can run again where that keeps nobody waiting.
     Long(String),
+    Full(String),
 }
 
 impl Fault {
@@ -128,6 +132,7 @@ impl Fault {
             Fault::Refused(why) => Fault::Refused(more(why)),
             Fault::Broke(why) => Fault::Broke(more(why)),
             Fault::Long(why) => Fault::Long(more(why)),
+            Fault::Full(why) => Fault::Full(more(why)),
         }
     }
 }
@@ -135,7 +140,7 @@ impl Fault {
 impl From<Fault> for String {
     fn from(f: Fault) -> String {
         match f {
-            Fault::Refused(why) | Fault::Broke(why) | Fault::Long(why) => why,
+            Fault::Refused(why) | Fault::Broke(why) | Fault::Long(why) | Fault::Full(why) => why,
         }
     }
 }

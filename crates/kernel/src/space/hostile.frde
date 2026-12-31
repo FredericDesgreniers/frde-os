@@ -35,6 +35,7 @@ const WRONG: &[(&str, &[u8])] = &[
     ("says more than anyone reads", &[0x31, 0xff, 0xbe, 0, 0, 0, 8, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0xc7, 0xbe, 1, 0, 0, 4, 0xb8, 0xe8, 3, 0, 0, 0x0f, 5, 0x0f, 0x0b]),
     ("asks for a long name", &[0x31, 0xff, 0xbe, 0, 0, 0, 8, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0xc7, 0xbe, 1, 0x10, 0, 0, 0xb8, 0xea, 3, 0, 0, 0x0f, 5, 0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b]),
 ];
+const TAKES_MEMORY_IN_SMALL_PARTS: &[u8] = &[0x31, 0xff, 0xbe, 0, 0x80, 0, 0, 0xba, 3, 0, 0, 0, 0x41, 0xba, 0x22, 0, 0, 0, 0x49, 0xc7, 0xc0, 0xff, 0xff, 0xff, 0xff, 0x45, 0x31, 0xc9, 0xb8, 9, 0, 0, 0, 0x0f, 5, 0x48, 0x89, 0, 0xeb, 0xd8];
 /// Says that it's done, and waits. If it ever goes on, that is wrong too.
 const RIGHT: &[u8] = &[0xb8, 0xe8, 3, 0, 0, 0x31, 0xf6, 0x0f, 5, 0x0f, 0x0b];
 /// Goes on forever, without a look at the time.
@@ -68,7 +69,7 @@ impl Host for Nobody {
 
 /// A program that only has these instructions.
 fn program(code: &'static [u8]) -> Room {
-    let Ok(mut r) = Room::new() else { panic!("no memory for a program") };
+    let Ok(mut r) = Room::new(None) else { panic!("no memory for a program") };
     let page: &'static mut [u8] = Vec::leak(vec![0; 2 * PAGE]);
     let start = (page.as_ptr() as usize).next_multiple_of(PAGE) - page.as_ptr() as usize;
     page[start..start + code.len()].copy_from_slice(code);
@@ -81,8 +82,6 @@ fn go(rooms: &Rooms, r: &mut Room, slice: u64) -> Step {
 }
 
 pub fn check(rooms: &Rc<Rooms>) {
-    // SAFETY: only the main loop comes here.
-    let held = || unsafe { (*HELD.get()).0 };
     let before = held();
     let had = rooms.all.take();
     // SAFETY: that is memory of the machine, which nobody of ours uses here.
@@ -91,7 +90,7 @@ pub fn check(rooms: &Rc<Rooms>) {
     for _ in 0..2 {
         assert!(matches!(go(rooms, &mut program(RIGHT), 1000), Step::Said(s) if s.is_empty()), "a program that does nothing wrong was stopped");
         for (what, code) in WRONG {
-            assert!(matches!(go(rooms, &mut program(code), 5000), Step::Over), "a program {what}, and goes on");
+            assert!(matches!(go(rooms, &mut program(code), 5000), Step::Over(_)), "a program {what}, and goes on");
         }
         let mut endless = program(ENDLESS);
         assert!((0..5).all(|_| matches!(go(rooms, &mut endless, 8), Step::Later)), "a program without an end had one");
@@ -110,13 +109,20 @@ pub fn check(rooms: &Rc<Rooms>) {
     let view = r#"["view",{"n":1}]"#;
     assert!(ask(1, open).contains("ok") && ask(1, view).contains("ok"));
     // SAFETY: as above.
-    let most = unsafe { &mut (*HELD.get()).1 };
-    let all = core::mem::replace(most, before + (held() - before) * 5);
+    let for_the_system = unsafe { &mut (*MEMORY.get()).for_the_system };
+    let one = held() - before;
+    let (left, small) = (HEAP.left(), program(TAKES_MEMORY_IN_SMALL_PARTS));
+    let usual = core::mem::replace(for_the_system, HEAP.left() - (100 << 20));
+    let ended = go(rooms, &mut { small }, 5000);
+    *for_the_system = usual;
+    assert!(matches!(ended, Step::Over(No::Full)), "a program that gets no more memory seems to have done something wrong");
+    assert!(HEAP.left() + (1 << 20) > left, "a program that is gone leaves {} KiB instead of {}", HEAP.left() >> 10, left >> 10);
+    let usual = core::mem::replace(for_the_system, HEAP.left() - one * 4);
     for who in 2..12 {
         assert!(ask(who, open).contains("ok"));
     }
     assert!(ask(11, view).contains("ok") && ask(1, view).contains("closed"));
-    *most = all;
+    *for_the_system = usual;
     (1..12).for_each(|who| rooms.close(who));
     assert!(held() == before);
 
@@ -137,11 +143,36 @@ pub fn check(rooms: &Rc<Rooms>) {
         assert!(uptime() - begun < 60_000, "what goes on in the background never ends");
     }
     done.sort();
-    assert!(done.iter().map(|d| d.0).eq([1, 2]) && done.iter().all(|d| d.1 == done[0].1 && d.1.as_ref().is_some_and(|s| s.contains("179999"))), "{done:?}");
+    assert!(done.iter().map(|d| d.0).eq([1, 2]) && done.iter().all(|d| d.1 == done[0].1 && d.1.as_ref().is_ok_and(|s| s.contains("179999"))), "{done:?}");
     assert!(slices > 10, "{slices} slices");
     rooms.keep(&|_| false);
     rooms.close(1);
     assert!(held() == before && rooms.jobs.borrow().is_empty());
+
+    *for_the_system = HEAP.left() - ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN - (130 << 20);
+    let fills = |mb: u64| format!(r#"["script","const l = []; for (let i = 0; i < {mb}; i++) l.push('x'.repeat(1048575) + i % 10); print(l.length)"]"#);
+    for (job, mb) in [(1, 70), (2, 70), (3, 200)] {
+        rooms.begin(job, vec![fills(mb)], Rc::new(Nobody));
+    }
+    let (mut done, mut waited, begun) = (BTreeMap::new(), vec![], uptime());
+    while done.len() < 3 {
+        rooms.work(uptime() + 8);
+        waited.extend(rooms.waiting());
+        assert!(ask(1, view).contains("closed"), "what others work on leaves no memory for the screen");
+        done.extend(rooms.done().into_iter().map(|(job, said)| (job, said.unwrap_or_default())));
+        cpu::alive();
+        assert!(uptime() - begun < 60_000, "who waits for memory never gets it: {:?}", done.keys());
+    }
+    assert!(waited.contains(&2) && !waited.contains(&1), "{waited:?}");
+    assert!(done[&1].contains("70") && done[&2].contains("70") && done[&3].contains("more memory than is free"), "{done:?}");
+    assert!(ask(1, open).contains("ok") && ask(1, view).contains("ok"));
+    *for_the_system = HEAP.left() + 1;
+    rooms.leave_the_system_its_part();
+    *for_the_system = usual;
+    assert!(ask(1, view).contains("closed"), "the system can't get its part of the memory back");
+    rooms.close(1);
+    assert!(held() == before);
+    log!("SPACES share the memory");
     rooms.all.replace(had);
     log!("SPACES work, {slices} slices for what takes long");
 }

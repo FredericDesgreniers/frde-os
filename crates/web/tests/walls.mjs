@@ -11,7 +11,7 @@ async function walls() {
   const part = (id, all) => { const b = many(all); return [id, ...leb(b.length), ...b]; };
   const HEAD = [0, 97, 115, 109, 1, 0, 0, 0], INT = 127;
   // What can be asked for, with its type below, and then what the page calls.
-  const ASKS = [["read", 2], ["files", 0], ["take", 3], ["more", 0], ["make", 2]], [READ, FILES, TAKE, , MAKE] = ASKS.keys(), SERVE = ASKS.length + 1;
+  const ASKS = [["read", 2], ["files", 0], ["take", 3], ["more", 0], ["make", 2], ["nothing", 0]], [READ, FILES, TAKE, , MAKE, NOTHING] = ASKS.keys(), SERVE = ASKS.length + 1;
   const put = (n) => [0x41, ...signed(n)], call = (f) => [0x10, f], DROP = 0x1a, GROW = [0x40, 0], STOP = 0, ANSWER = 1024, DATA = 2048;
   function program({ inbox = put(ANSWER), serve = put(2), said = put(ANSWER), data = [] }) {
     const code = new WebAssembly.Module(new Uint8Array([
@@ -62,11 +62,12 @@ async function walls() {
   bytes(0, what.length).set(what);
   const ask = (who) => running.ask(who, 0, what.length, 40);
   runs = program({});
+  memory = { inThePage: 2 ** 28, onTheSide: 2 ** 31 };
   if (ask(1) !== 2) throw new Error("a program that does nothing wrong was stopped");
   for (const [does, parts, why] of WRONG) {
     runs = program(parts);
     try {
-      space(runs, files).ask(what, 40);
+      space(runs, files, memory.inThePage).ask(what, 40);
     } catch (e) {
       if (!why.test(String(e))) throw new Error(`a program ${does}, and was stopped because of something else: ${e}`);
       if (ask(2) !== -1 || spaces.has(2)) throw new Error(`a program ${does}, and is still there`);
@@ -75,6 +76,13 @@ async function walls() {
     }
     throw new Error(`a program ${does}, and goes on`);
   }
+  runs = program({ serve: call(NOTHING) });
+  if (ask(2) !== GOT_NO_MORE_MEMORY || spaces.has(2)) throw new Error("a program that got no more memory seems to have done something wrong");
+  const { Instance } = WebAssembly;
+  WebAssembly.Instance = class { constructor() { throw new RangeError("Out of memory"); } };
+  const answer = ask(2);
+  WebAssembly.Instance = Instance;
+  if (answer !== GOT_NO_MORE_MEMORY || spaces.has(2)) throw new Error("a program that the browser has no memory for seems to have done something wrong");
   // What takes too much together with the others goes, and those that were used last stay.
   spaces.set(3, { held: () => HELD });
   if (ask(1) !== 2 || spaces.has(3) || !spaces.has(1)) throw new Error("apps can hold more together than they may");
@@ -94,9 +102,10 @@ async function walls() {
   begin(2, { serve: [STOP] });
   begin(3, { serve: put(-1) });
   begin(4, { data: name, serve: [...put(DATA), ...put(name.length), ...call(READ), ...put(-1), 0x47, 0x04, 0x40, STOP, 0x0b, ...put(2)] });
-  await until(() => over.length === 3);
+  begin(5, { serve: call(NOTHING) });
+  await until(() => over.length === 4);
   const came = Object.fromEntries(over);
-  if (came[2] !== -1 || came[3] !== -1 || came[4] !== '{"files":[],"listed":false}'.length) throw new Error(`on the side came ${JSON.stringify(over)}`);
+  if (came[2] !== -1 || came[3] !== -1 || came[5] !== GOT_NO_MORE_MEMORY || came[4] !== '{"files":[],"listed":false}'.length) throw new Error(`on the side came ${JSON.stringify(over)}`);
   if (jobs.size !== 1 || spaces.size !== 1 || !spaces.has(1)) throw new Error("what never ends is gone, or what is over isn't");
   running.end(1);
   if (jobs.size) throw new Error("what never ends goes on");

@@ -7,11 +7,12 @@
 pub mod hostile;
 use crate::{
     asm::{outer, switch, write_cr3, wrmsr, Frame},
+    HEAP,
     cpu::{self, quiet, uptime, Racy, NO_EXEC, PRESENT, USER, WRITE},
 };
 use alloc::{alloc::{alloc_zeroed, dealloc}, collections::{BTreeMap, VecDeque}, rc::Rc, string::String, vec, vec::Vec};
 use core::{alloc::Layout, cell::RefCell, ptr};
-use fos_harness::{names, Host, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names, Gone, Host, MemoryForApps, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
 
 /// The program that every space runs.
 static PROGRAM: &[u8] = include_bytes!("../../../frde-lang/target/run/space.elf");
@@ -29,8 +30,9 @@ const PAGE: usize = 4096;
 const PIECE: usize = 1 << 16;
 /// More than a region takes that has no memory yet.
 const NOTE: usize = 1024;
-/// Most that one program gets.
-const MOST: usize = 256 << 20;
+const ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN: usize = 32 << 20;
+const WORTH_WAITING_FOR: usize = 32 << 20;
+const MOST_REGIONS: usize = 1 << 16;
 /// How many milliseconds after it was told to stop a program is ended that doesn't look at the time.
 const HANGS: u64 = 5000;
 
@@ -126,32 +128,60 @@ struct Room {
     own: u64,
     /// All that the machine has less of because of it, also what the system remembers for it.
     held: usize,
+    job: Option<u64>,
     /// What it can take next.
     found: Vec<u8>,
     used: u64,
 }
+#[derive(Clone, Copy)]
 enum No {
     /// It did something that it can't.
     Wrong,
     /// Others would have to make way.
     Full,
 }
+impl From<No> for Gone {
+    fn from(no: No) -> Gone {
+        match no {
+            No::Wrong => Gone::Wrong,
+            No::Full => Gone::Full,
+        }
+    }
+}
 enum Step {
     Said(String),
     Later,
-    Over,
+    MakesWay,
+    Over(No),
 }
-/// How much all programs have, and how much they may have.
-static HELD: Racy<(usize, usize)> = Racy::new((0, 0));
+enum Went {
+    Over(Result<String, Gone>),
+    OnLater,
+    NowhereForNow,
+}
+struct Memory {
+    held: usize,
+    for_the_system: usize,
+}
+static MEMORY: Racy<Memory> = Racy::new(Memory { held: 0, for_the_system: 0 });
+fn held() -> usize {
+    // SAFETY: only the main loop comes here.
+    unsafe { (*MEMORY.get()).held }
+}
+fn left_for(job: Option<u64>) -> usize {
+    // SAFETY: as above.
+    let keep = unsafe { (*MEMORY.get()).for_the_system } + if job.is_some() { ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN } else { 0 };
+    HEAP.left().saturating_sub(keep)
+}
 
 fn block(size: usize) -> Layout {
     // SAFETY: it's a power of two, and at least a page.
     unsafe { Layout::from_size_align_unchecked(size, size) }
 }
 impl Room {
-    fn new() -> Result<Room, No> {
+    fn new(job: Option<u64>) -> Result<Room, No> {
         let mut r = Room {
-            root: 0, tables: vec![], regions: BTreeMap::new(), full: (AREA.0, 0), inner: ptr::null_mut(), entry: number(24, 8), at: 0, stop: None, waits: false, own: 0, held: 0, found: vec![], used: 0,
+            root: 0, tables: vec![], regions: BTreeMap::new(), full: (AREA.0, 0), inner: ptr::null_mut(), entry: number(24, 8), at: 0, stop: None, waits: false, own: 0, held: 0, job, found: vec![], used: 0,
         };
         r.root = r.table()?;
         r.inner = r.take(INNER)?;
@@ -169,21 +199,17 @@ impl Room {
     }
     /// Nothing is kept for a program that this doesn't know of, so that whatever it does, it only uses up its own share.
     fn count(&mut self, size: usize) -> Result<(), No> {
-        if self.held + size > MOST {
-            return Err(No::Wrong);
-        }
-        // SAFETY: only the main loop comes here.
-        let (held, most) = unsafe { &mut *HELD.get() };
-        if *held + size > *most {
+        if size > left_for(self.job) {
             return Err(No::Full);
         }
-        *held += size;
+        // SAFETY: only the main loop comes here.
+        unsafe { (*MEMORY.get()).held += size };
         self.held += size;
         Ok(())
     }
     fn uncount(&mut self, size: usize) {
         // SAFETY: as above.
-        unsafe { (*HELD.get()).0 -= size };
+        unsafe { (*MEMORY.get()).held -= size };
         self.held -= size;
     }
     /// Memory that is all zeros, so that nobody finds what others left.
@@ -203,6 +229,9 @@ impl Room {
         self.uncount(size);
     }
     fn add(&mut self, at: u64, region: Region) -> Result<(), No> {
+        if self.regions.len() >= MOST_REGIONS {
+            return Err(No::Wrong);
+        }
         self.count(region.note())?;
         self.regions.insert(at, region);
         Ok(())
@@ -268,8 +297,11 @@ impl Room {
         Ok((p.wrapping_add(within), size.min(len as usize - first) - within))
     }
     /// Nothing of this can be reached any more, until it's used again.
-    fn hide(&mut self, start: u64, len: u64) {
-        for at in (start..start + len).step_by(PAGE) {
+    fn hide(&mut self, start: u64) {
+        let Some(r) = self.regions.get(&start) else { return };
+        let (size, len) = (r.block as u64, r.len);
+        let used: Vec<u64> = r.blocks.iter().enumerate().filter(|(_, p)| !p.is_null()).map(|(n, _)| n as u64 * size).collect();
+        for at in used.into_iter().flat_map(|at| (start + at..start + (at + size).min(len)).step_by(PAGE)) {
             if let Ok(e) = self.slot(at, false) {
                 // SAFETY: as in `place`. The program isn't running, and the processor forgets what it knew when it does again.
                 unsafe { *e = 0 };
@@ -290,8 +322,11 @@ impl Room {
     }
     fn read(&mut self, at: u64, len: u64) -> Result<Vec<u8>, No> {
         let mut all = vec![];
-        if len > MOST as u64 || all.try_reserve_exact(len as usize).is_err() {
+        if len > self.held as u64 {
             return Err(No::Wrong);
+        }
+        if len > HEAP.left() as u64 || all.try_reserve_exact(len as usize).is_err() {
+            return Err(No::Full);
         }
         // SAFETY: `place` says how much is there.
         self.copy(at, len as usize, false, |p, _, n| all.extend_from_slice(unsafe { core::slice::from_raw_parts(p, n) }))?;
@@ -311,20 +346,30 @@ impl Room {
         (at + len <= AREA.1).then_some(at)
     }
     fn free(&mut self, start: u64) {
+        self.hide(start);
         let Some(r) = self.regions.remove(&start) else { return };
-        self.hide(start, r.len);
-        self.uncount(r.note());
         self.full = (AREA.0, 0);
-        if r.owns() {
-            // SAFETY: the program can't reach them any more.
-            r.blocks.iter().filter(|p| !p.is_null()).for_each(|p| unsafe { self.give(*p, r.block) });
+        self.free_all(vec![r]);
+    }
+    fn free_all(&mut self, regions: Vec<Region>) {
+        let mut blocks: Vec<(*mut u8, usize)> = vec![];
+        for r in regions {
+            self.uncount(r.note());
+            if r.owns() {
+                blocks.extend(r.blocks.iter().filter(|p| !p.is_null()).map(|p| (*p, r.block)));
+            }
         }
+        // WHY: the heap finds the place of each quickly when they come in the order of their addresses, and a program can have very many.
+        blocks.sort_unstable_by_key(|(p, _)| *p as usize);
+        // SAFETY: the program can't reach them any more.
+        blocks.into_iter().for_each(|(p, size)| unsafe { self.give(p, size) });
     }
     /// The calls of Linux that the library makes for memory. What it asks for in another way than that isn't there.
     fn memory(&mut self, what: u64, [at, len, a, b]: [u64; 4]) -> Result<i64, No> {
         const INVALID: i64 = -22;
         const NO_MEMORY: i64 = -12;
-        let round = |n: u64| (1..=MOST as u64).contains(&n).then(|| n.next_multiple_of(PAGE as u64));
+        let all_there_is = (HEAP.left() + held()) as u64;
+        let round = |n: u64| (1..=all_there_is).contains(&n).then(|| n.next_multiple_of(PAGE as u64));
         let Some(len) = round(len) else { return Ok(NO_MEMORY) };
         // Only for a whole region.
         let whole = self.regions.get(&at).is_some_and(|r| r.len == len && at >= AREA.0);
@@ -336,7 +381,7 @@ impl Room {
             }
             // To read and run, or only to read. What can be written can never run.
             10 if whole && matches!(a, 1 | 5) => {
-                self.hide(at, len);
+                self.hide(at);
                 if let Some(r) = self.regions.get_mut(&at) {
                     r.how = if a == 5 { 0 } else { NO_EXEC };
                 }
@@ -355,7 +400,7 @@ impl Room {
                 let Some(to) = self.gap(new) else { return Ok(NO_MEMORY) };
                 let mut longer = Region::new(new, WRITE | NO_EXEC, &[]);
                 self.count(longer.note())?;
-                self.hide(at, len);
+                self.hide(at);
                 let Some(old) = self.regions.remove(&at) else { return Err(No::Wrong) };
                 self.uncount(old.note());
                 self.full = (AREA.0, 0);
@@ -404,10 +449,8 @@ impl Room {
 }
 impl Drop for Room {
     fn drop(&mut self) {
-        while let Some((at, _)) = self.regions.first_key_value() {
-            let at = *at;
-            self.free(at);
-        }
+        let regions = core::mem::take(&mut self.regions).into_values().collect();
+        self.free_all(regions);
         // SAFETY: it never runs again, and the processor uses the tables of the system.
         unsafe {
             self.uncount(self.found.len());
@@ -454,22 +497,30 @@ fn parts() -> Vec<(u64, Region)> {
 /// Something that goes on while everyone else does too.
 struct Job {
     number: u64,
-    left: VecDeque<String>,
+    all: Vec<String>,
+    next: usize,
     last: String,
     host: Rc<dyn Host>,
     room: Option<Room>,
+    makes_way: bool,
+}
+impl Job {
+    fn make_way(&mut self) {
+        (self.room, self.next, self.makes_way) = (None, 0, true);
+        self.last.clear();
+    }
 }
 pub struct Rooms {
     all: RefCell<BTreeMap<u64, Room>>,
     jobs: RefCell<VecDeque<Job>>,
-    done: RefCell<Vec<(u64, Option<String>)>>,
+    done: RefCell<Vec<(u64, Result<String, Gone>)>>,
+    for_apps: usize,
 }
 impl Rooms {
-    /// They may have so much memory together.
-    pub fn new(memory: usize) -> Rooms {
+    pub fn new(for_the_system: usize, for_apps: usize) -> Rooms {
         // SAFETY: only the main loop comes here.
-        unsafe { (*HELD.get()).1 = memory };
-        Rooms { all: RefCell::default(), jobs: RefCell::default(), done: RefCell::default() }
+        unsafe { (*MEMORY.get()).for_the_system = for_the_system };
+        Rooms { all: RefCell::default(), jobs: RefCell::default(), done: RefCell::default(), for_apps }
     }
     /// The one that nobody used for longest makes way. It starts again when someone needs it.
     fn evict(&self) -> bool {
@@ -477,13 +528,28 @@ impl Rooms {
         let oldest = all.iter().min_by_key(|(_, r)| r.used).map(|(who, _)| *who);
         oldest.and_then(|who| all.remove(&who)).is_some()
     }
+    fn later_job_makes_way(&self, than: Option<u64>) -> bool {
+        let mut jobs = self.jobs.borrow_mut();
+        let latest = jobs.iter_mut().filter(|j| j.room.is_some() && than.is_some_and(|n| j.number > n)).max_by_key(|j| j.number);
+        latest.map(Job::make_way).is_some()
+    }
+    fn waits_for_earlier_jobs(&self, job: u64) -> bool {
+        let jobs = self.jobs.borrow();
+        let held: usize = jobs.iter().filter(|j| j.number < job).filter_map(|j| j.room.as_ref()).map(|r| r.held).sum();
+        held >= WORTH_WAITING_FOR
+    }
+    fn could_be_left_for(&self, job: Option<u64>) -> usize {
+        let kept: usize = self.all.borrow().values().map(|r| r.held).sum();
+        let jobs = self.jobs.borrow();
+        let later = jobs.iter().filter(|j| job.is_some_and(|n| j.number > n)).filter_map(|j| j.room.as_ref());
+        left_for(job) + kept + later.map(|r| r.held).sum::<usize>()
+    }
     /// Does this, and if there is no memory left, others make way.
-    fn with_room<T>(&self, mut what: impl FnMut() -> Result<T, No>) -> Option<T> {
+    fn with_room<T>(&self, job: Option<u64>, mut what: impl FnMut() -> Result<T, No>) -> Result<T, No> {
         loop {
             match what() {
-                Ok(v) => return Some(v),
-                Err(No::Full) if self.evict() => {}
-                Err(_) => return None,
+                Err(No::Full) if self.evict() || self.later_job_makes_way(job) => {}
+                other => return other,
             }
         }
     }
@@ -496,23 +562,28 @@ impl Rooms {
             let rip = unsafe { (*s.frame).rip };
             let went_on = match s.vector {
                 32.. if rip < 1 << 47 => return Step::Later,
-                14 if s.error & !(2 | 4 | 16) == 0 => self.with_room(|| r.place(s.address, s.error & 2 != 0, s.error & 16 != 0).map(|_| ())),
+                14 if s.error & !(2 | 4 | 16) == 0 => self.with_room(r.job, || r.place(s.address, s.error & 2 != 0, s.error & 16 != 0).map(|_| ())),
                 // Without that instruction, the processor says that there is none.
-                6 if r.place(rip, false, true).is_ok() && self.with_room(|| r.read(rip, 2)).is_some_and(|b| b == [0x0f, 5]) => {
+                6 if r.place(rip, false, true).is_ok() && r.read(rip, 2).is_ok_and(|b| b == [0x0f, 5]) => {
                     r.stop = Some(s);
                     // SAFETY: that is where the start of the interrupt puts them, right below the frame.
                     let [what, a, b, c, d] = [1, 5, 4, 3, 8].map(|n| unsafe { s.frame.cast::<u64>().sub(n).read() });
                     match self.call(r, host, until, what, [a, b, c, d]) {
-                        Some(Step::Said(s)) => return Step::Said(s),
-                        Some(_) => Some(()),
-                        None => None,
+                        Ok(Step::Said(s)) => return Step::Said(s),
+                        Ok(_) => Ok(()),
+                        Err(no) => Err(no),
                     }
                 }
-                _ => None,
+                _ => Err(No::Wrong),
             };
-            if went_on.is_none() {
+            if let Err(no) = went_on {
+                if let (No::Full, Some(job)) = (no, r.job) {
+                    if self.waits_for_earlier_jobs(job) {
+                        return Step::MakesWay;
+                    }
+                }
                 log!("SPACE stopped: exception {}, error {:#x}, at {rip:#x}, address {:#x}, {} KiB", s.vector, s.error, s.address, r.held >> 10);
-                return Step::Over;
+                return Step::Over(no);
             }
             // The clock only stops it in its own instructions, and it may have next to none between its calls.
             if uptime() >= end {
@@ -520,23 +591,23 @@ impl Rooms {
             }
         }
     }
-    fn tell(&self, r: &mut Room, what: &str) -> Option<()> {
-        self.with_room(|| r.count(what.len()))?;
+    fn tell(&self, r: &mut Room, what: &str) -> Result<(), No> {
+        self.with_room(r.job, || r.count(what.len()))?;
         r.tell(what);
-        Some(())
+        Ok(())
     }
-    fn text(&self, r: &mut Room, at: u64, len: u64, most: usize) -> Option<String> {
+    fn text(&self, r: &mut Room, at: u64, len: u64, most: usize) -> Result<String, No> {
         if len > most as u64 {
-            return None;
+            return Err(No::Wrong);
         }
-        self.with_room(|| r.read(at, len)).and_then(|t| String::from_utf8(t).ok())
+        self.with_room(r.job, || r.read(at, len)).and_then(|t| String::from_utf8(t).map_err(|_| No::Wrong))
     }
     /// Everything that a program can ask for.
-    fn call(&self, r: &mut Room, host: &dyn Host, until: u64, what: u64, with: [u64; 4]) -> Option<Step> {
+    fn call(&self, r: &mut Room, host: &dyn Host, until: u64, what: u64, with: [u64; 4]) -> Result<Step, No> {
         let [a, b, ..] = with;
         let mut found = None;
         let answer = match what {
-            9 | 10 | 11 | 25 => self.with_room(|| r.memory(what, with))?,
+            9 | 10 | 11 | 25 => self.with_room(r.job, || r.memory(what, with))?,
             // Where what belongs to its only thread is.
             158 if a == 0x1002 && b < 1 << 47 => {
                 r.own = b;
@@ -544,7 +615,7 @@ impl Rooms {
             }
             // The library says something only before it gives up.
             1 => {
-                let said = self.with_room(|| r.read(b, with[2].min(500)))?;
+                let said = self.with_room(r.job, || r.read(b, with[2].min(500)))?;
                 log!("SPACE says: {}", String::from_utf8_lossy(&said).trim_end());
                 with[2] as i64
             }
@@ -557,14 +628,18 @@ impl Rooms {
                 let what = core::mem::take(&mut r.found);
                 r.uncount(what.len());
                 if b != what.len() as u64 {
-                    return None;
+                    return Err(No::Wrong);
                 }
                 // SAFETY: `place` says how much room is there, and that it's the program's own.
-                self.with_room(|| r.copy(a, what.len(), true, |p, at, n| unsafe { ptr::copy_nonoverlapping(what[at..].as_ptr(), p, n) }))?;
+                self.with_room(r.job, || r.copy(a, what.len(), true, |p, at, n| unsafe { ptr::copy_nonoverlapping(what[at..].as_ptr(), p, n) }))?;
                 0
             }
             1002 => {
-                found = Some(host.read(&self.text(r, a, b, MAX_NAME)?));
+                let path = self.text(r, a, b, MAX_NAME)?;
+                r.find(vec![]);
+                let len = host.length_of(&path).unwrap_or(0);
+                self.with_room(r.job, || if len > left_for(r.job) { Err(No::Full) } else { Ok(()) })?;
+                found = Some(host.read(&path));
                 0
             }
             1003 => {
@@ -573,11 +648,15 @@ impl Rooms {
             }
             1004 => host.now() as i64,
             1005 => (uptime() < until) as i64,
-            _ => return None,
+            1006 => self.could_be_left_for(r.job) as i64,
+            1007 if r.job.is_some_and(|job| self.waits_for_earlier_jobs(job)) => return Err(No::Full),
+            1007 => 0,
+            1008 => return Err(No::Full),
+            _ => return Err(No::Wrong),
         };
         let answer = match found {
             Some(Some(text)) => {
-                self.with_room(|| r.count(text.len()))?;
+                self.with_room(r.job, || r.count(text.len()))?;
                 r.find(text.into_bytes());
                 r.found.len() as i64
             }
@@ -585,68 +664,96 @@ impl Rooms {
             None => answer,
         };
         r.answer(answer);
-        Some(Step::Later)
+        Ok(Step::Later)
     }
 
     /// Lets what goes on in the background do so until about this time.
     pub fn work(&self, end: u64) {
         // Its host may look for something in the meantime, but never starts or ends one.
-        let Some(mut job) = self.jobs.borrow_mut().pop_front() else { return };
-        let over = 'over: {
-            if job.room.is_none() {
-                job.room = self.with_room(Room::new);
+        let Some(mut job) = self.next_job() else { return };
+        match self.go_on_with(&mut job, end) {
+            Went::Over(said) => self.done.borrow_mut().push((job.number, said)),
+            Went::OnLater => self.jobs.borrow_mut().push_back(job),
+            Went::NowhereForNow => {
+                job.make_way();
+                self.jobs.borrow_mut().push_back(job);
             }
-            let Some(r) = &mut job.room else { break 'over Some(None) };
-            loop {
-                if r.waits {
-                    match job.left.pop_front() {
-                        Some(what) if self.tell(r, &what).is_none() => break 'over Some(None),
-                        Some(_) => {}
-                        None => break 'over Some(Some(core::mem::take(&mut job.last))),
-                    }
-                }
-                match self.go(r, &*job.host, u64::MAX, end) {
-                    Step::Said(s) if job.left.is_empty() => job.last = s,
-                    Step::Said(_) => {}
-                    Step::Later => break 'over None,
-                    Step::Over => break 'over Some(None),
-                }
+        }
+    }
+    pub fn leave_the_system_its_part(&self) {
+        while left_for(None) == 0 && (self.evict() || self.later_job_makes_way(Some(0))) {}
+    }
+    fn next_job(&self) -> Option<Job> {
+        let many = self.jobs.borrow().len();
+        for _ in 0..many {
+            let job = self.jobs.borrow_mut().pop_front()?;
+            if !job.makes_way || !self.waits_for_earlier_jobs(job.number) {
+                return Some(job);
             }
+            self.jobs.borrow_mut().push_back(job);
+        }
+        None
+    }
+    fn go_on_with(&self, job: &mut Job, end: u64) -> Went {
+        let number = job.number;
+        let stopped = |no| match no {
+            No::Full if self.waits_for_earlier_jobs(number) => Went::NowhereForNow,
+            no => Went::Over(Err(no.into())),
         };
-        match over {
-            Some(said) => self.done.borrow_mut().push((job.number, said)),
-            // The others are next.
-            None => self.jobs.borrow_mut().push_back(job),
+        if job.room.is_none() {
+            job.makes_way = false;
+            match self.with_room(Some(number), || Room::new(Some(number))) {
+                Ok(r) => job.room = Some(r),
+                Err(no) => return stopped(no),
+            }
+        }
+        let Some(r) = &mut job.room else { return Went::Over(Err(Gone::Wrong)) };
+        loop {
+            if r.waits {
+                let Some(what) = job.all.get(job.next) else { return Went::Over(Ok(core::mem::take(&mut job.last))) };
+                if let Err(no) = self.tell(r, what) {
+                    return stopped(no);
+                }
+                job.next += 1;
+            }
+            match self.go(r, &*job.host, u64::MAX, end) {
+                Step::Said(s) if job.next == job.all.len() => job.last = s,
+                Step::Said(_) => {}
+                Step::Later => return Went::OnLater,
+                Step::MakesWay => return Went::NowhereForNow,
+                Step::Over(no) => return Went::Over(Err(no.into())),
+            }
         }
     }
 }
 impl Space for Rooms {
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Option<String> {
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn Host) -> Result<String, Gone> {
         let begun = uptime();
         let until = begun + patience;
         // Something that it runs could ask for something else.
         let had = self.all.borrow_mut().remove(&who);
         let mut r = match had {
             Some(r) => r,
-            None => self.with_room(Room::new)?,
+            None => self.with_room(None, || Room::new(None))?,
         };
         let mut told = false;
         let said = loop {
             if r.waits && !told {
-                if self.tell(&mut r, what).is_none() {
-                    break None;
+                if let Err(no) = self.tell(&mut r, what) {
+                    break Err(no.into());
                 }
                 told = true;
             }
             match self.go(&mut r, host, until, until + HANGS) {
-                Step::Said(s) if told => break Some(s),
+                Step::Said(s) if told => break Ok(s),
                 Step::Said(_) => {}
-                _ => break None,
+                Step::Over(no) => break Err(no.into()),
+                Step::Later | Step::MakesWay => break Err(Gone::Wrong),
             }
         };
         host.spent((uptime() - begun) * STEPS_PER_MS);
         cpu::alive();
-        if said.is_some() {
+        if said.is_ok() {
             r.used = uptime();
             self.all.borrow_mut().insert(who, r);
         }
@@ -656,10 +763,17 @@ impl Space for Rooms {
         self.all.borrow_mut().remove(&who);
     }
     fn begin(&self, number: u64, all: Vec<String>, host: Rc<dyn Host>) {
-        self.jobs.borrow_mut().push_back(Job { number, left: all.into(), last: String::new(), host, room: None });
+        self.jobs.borrow_mut().push_back(Job { number, all, next: 0, last: String::new(), host, room: None, makes_way: false });
     }
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         self.done.take()
+    }
+    fn waiting(&self) -> Vec<u64> {
+        self.jobs.borrow().iter().filter(|j| j.makes_way).map(|j| j.number).collect()
+    }
+    fn for_apps(&self) -> Option<MemoryForApps> {
+        let megabytes = self.for_apps as u64 >> 20;
+        Some(MemoryForApps { megabytes_at_once: megabytes, megabytes_in_background: megabytes })
     }
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
         self.jobs.borrow_mut().retain(|j| wanted(j.number));

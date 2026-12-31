@@ -1,7 +1,7 @@
 //! What an app's space could say if someone took it over.
-use fos_app::{bundle, script, Did, Fault, Host, Input, Program, Space, Spaces, MAX_ACTIONS, MAX_SAID};
+use fos_app::{bundle, script, Did, Fault, Gone, Host, Input, Program, Space, Spaces, MAX_ACTIONS, MAX_SAID};
 use fos_json::json;
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
 #[path = "../../run/tests/cost/mod.frde"]
 mod cost;
@@ -9,16 +9,21 @@ use cost::used;
 
 /// Says what it's told to, whatever it's asked.
 #[derive(Default)]
-struct Liar(RefCell<Option<String>>);
+struct Liar(RefCell<Option<String>>, Cell<bool>);
+impl Liar {
+    fn says(&self) -> Result<String, Gone> {
+        self.0.borrow().clone().ok_or(if self.1.get() { Gone::Full } else { Gone::Wrong })
+    }
+}
 impl Space for Liar {
-    fn ask(&self, _: u64, _: &str, _: u64, _: &dyn Host) -> Option<String> {
-        self.0.borrow().clone()
+    fn ask(&self, _: u64, _: &str, _: u64, _: &dyn Host) -> Result<String, Gone> {
+        self.says()
     }
     fn close(&self, _: u64) {}
     fn begin(&self, _: u64, _: Vec<String>, _: Rc<dyn Host>) {}
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         // Also about what nobody began.
-        vec![(7, self.0.borrow().clone())]
+        vec![(7, self.says())]
     }
     fn keep(&self, _: &dyn Fn(u64) -> bool) {}
 }
@@ -37,6 +42,14 @@ impl Host for Here {
     fn spaces(&self) -> &Spaces {
         &self.0
     }
+}
+
+#[test]
+fn a_program_that_got_no_more_memory_did_nothing_wrong() {
+    let full = Rc::new(Liar(RefCell::new(None), Cell::new(true)));
+    let here = Here(Spaces::new(full));
+    assert!(matches!(Program::new("", 0, &here), Err(Fault::Full(_))));
+    assert!(here.0.done().into_iter().all(|(_, did)| matches!(did, Err(Fault::Full(_)))));
 }
 
 /// None of it is a problem for the system, and none of it goes on to anyone else as it is.
@@ -76,7 +89,7 @@ fn a_space_that_lies() {
     let ticks = Program::new("", 0, &here).unwrap();
     for (every, is) in [("0", Some(16)), ("18446744073709551615", Some(86_400_000)), ("-1", None), ("[]", None)] {
         say(&format!(r#"{{"ok":{every}}}"#));
-        assert_eq!(ticks.every(&none, &here), is, "{every}");
+        assert_eq!(ticks.every(&none, &here), Ok(is), "{every}");
     }
 
     // More than there is memory for once it's read, though it's text of a size that is fine. And text of a size that isn't.

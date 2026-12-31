@@ -140,8 +140,8 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
 extern "efiapi" fn main(boot: &'static Boot) -> ! {
     let clock = || boot.time + cpu::uptime();
     log!("memory: {} MiB free", boot.heap.len >> 20);
-    // The rest is for the system, whatever apps do.
-    let rooms = Rc::new(Rooms::new(boot.heap.len as usize / 2));
+    let for_the_system = fos_harness::MOST_TO_READ_WHAT_IS_SAID.min(boot.heap.len as usize / 2);
+    let rooms = Rc::new(Rooms::new(for_the_system, boot.heap.len as usize - for_the_system));
     let (mut rt, disk, notice) = open(clock(), &Spaces::new(rooms.clone()));
     rt.check_with(fos_harness::Checks { hash: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     must(rt.disk(clock(), disk));
@@ -309,6 +309,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         if let Some(d) = &mut display {
             d.show(mouse);
         }
+        rooms.leave_the_system_its_part();
         // While packets are flowing or an app works, look for more instead of sleeping.
         if rt.working() {
             rooms.work(cpu::uptime() + WORK_MS);

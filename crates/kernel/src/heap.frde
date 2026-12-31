@@ -19,10 +19,21 @@ struct Span {
     next: *mut Span,
 }
 
+struct PieceOfBlocks {
+    free: *mut u8,
+    in_use: usize,
+    before: *mut PieceOfBlocks,
+    next: *mut PieceOfBlocks,
+}
+
 struct State {
-    free: [*mut u8; CLASSES],
+    first: usize,
+    table_before_the_pieces: *mut PieceOfBlocks,
+    with_free_blocks: [*mut PieceOfBlocks; CLASSES],
     /// By address, and never two that touch.
     spans: *mut Span,
+    in_spans: usize,
+    near: *mut Span,
 }
 
 /// There is one core, and interrupt handlers never allocate, so no lock is needed.
@@ -30,17 +41,26 @@ pub struct Heap(Racy<State>);
 
 impl Heap {
     pub const fn new() -> Heap {
-        Heap(Racy::new(State { free: [ptr::null_mut(); CLASSES], spans: ptr::null_mut() }))
+        Heap(Racy::new(State { first: 0, table_before_the_pieces: ptr::null_mut(), with_free_blocks: [ptr::null_mut(); CLASSES], spans: ptr::null_mut(), in_spans: 0, near: ptr::null_mut() }))
     }
 
     /// # Safety
     /// The range must be unused, mapped memory.
     pub unsafe fn init(&self, start: usize, len: usize) {
-        let from = start.next_multiple_of(PIECE);
+        let table_before_the_pieces = start.next_multiple_of(align_of::<PieceOfBlocks>());
+        let from = table_before_the_pieces.saturating_add(len / PIECE * size_of::<PieceOfBlocks>()).next_multiple_of(PIECE);
         let len = (start + len).saturating_sub(from) / PIECE * PIECE;
         if len > 0 {
-            (*self.0.get()).give(from as *mut u8, len);
+            let s = &mut *self.0.get();
+            assert!(s.table_before_the_pieces.is_null(), "a heap has only one range");
+            (s.first, s.table_before_the_pieces) = (from, table_before_the_pieces as *mut PieceOfBlocks);
+            s.give(from as *mut u8, len);
         }
+    }
+
+    pub fn left(&self) -> usize {
+        // SAFETY: there is one core, and interrupt handlers never come here.
+        unsafe { (*self.0.get()).in_spans }
     }
 }
 
@@ -51,6 +71,45 @@ fn class(l: &Layout) -> Option<usize> {
 }
 
 impl State {
+    fn piece_of(&self, p: *mut u8) -> usize {
+        (p as usize).wrapping_sub(self.first) / PIECE
+    }
+    fn blocks_around(&self, p: *mut u8) -> *mut PieceOfBlocks {
+        self.table_before_the_pieces.wrapping_add(self.piece_of(p))
+    }
+    unsafe fn list(&mut self, c: usize, cut: *mut PieceOfBlocks) {
+        let next = self.with_free_blocks[c];
+        ((*cut).before, (*cut).next) = (ptr::null_mut(), next);
+        if !next.is_null() {
+            (*next).before = cut;
+        }
+        self.with_free_blocks[c] = cut;
+    }
+    unsafe fn unlist(&mut self, c: usize, cut: *mut PieceOfBlocks) {
+        let (before, next) = ((*cut).before, (*cut).next);
+        if before.is_null() { self.with_free_blocks[c] = next } else { (*before).next = next }
+        if !next.is_null() {
+            (*next).before = before;
+        }
+    }
+    unsafe fn cut(&mut self, c: usize) -> *mut PieceOfBlocks {
+        let piece = self.take(PIECE);
+        if piece.is_null() {
+            return ptr::null_mut();
+        }
+        let mut free = ptr::null_mut();
+        // From its end, so that they're given out from its start.
+        for i in (0..PIECE >> c).rev() {
+            let block = piece.add(i << c);
+            block.cast::<*mut u8>().write(free);
+            free = block;
+        }
+        let cut = self.blocks_around(piece);
+        cut.write(PieceOfBlocks { free, in_use: 0, before: ptr::null_mut(), next: ptr::null_mut() });
+        self.list(c, cut);
+        cut
+    }
+
     /// The first range that has room for this.
     unsafe fn take(&mut self, len: usize) -> *mut u8 {
         let mut link: *mut *mut Span = &mut self.spans;
@@ -63,6 +122,8 @@ impl State {
                     rest.write(Span { len: has - len, next });
                     rest
                 };
+                self.in_spans = self.in_spans.wrapping_sub(len);
+                self.near = ptr::null_mut();
                 return span.cast();
             }
             link = &mut (*span).next;
@@ -73,8 +134,12 @@ impl State {
     /// This range is free again. It joins those that it touches. Both are memory that is there, so
     /// their lengths together are never too much.
     unsafe fn give(&mut self, p: *mut u8, len: usize) {
+        self.in_spans = self.in_spans.wrapping_add(len);
         let span = p.cast::<Span>();
         let (mut before, mut next) = (ptr::null_mut::<Span>(), self.spans);
+        if !self.near.is_null() && self.near < span {
+            (before, next) = (self.near, (*self.near).next);
+        }
         while !next.is_null() && next < span {
             (before, next) = (next, (*next).next);
         }
@@ -82,10 +147,12 @@ impl State {
         if !next.is_null() && p.add(len) == next.cast() {
             span.write(Span { len: len.wrapping_add((*next).len), next: (*next).next });
         }
+        self.near = span;
         if before.is_null() {
             self.spans = span;
         } else if before.cast::<u8>().add((*before).len) == p {
             before.write(Span { len: (*before).len.wrapping_add((*span).len), next: (*span).next });
+            self.near = before;
         } else {
             (*before).next = span;
         }
@@ -99,27 +166,37 @@ unsafe impl GlobalAlloc for Heap {
             let len = l.size().checked_next_multiple_of(PIECE).filter(|_| l.align() <= PIECE);
             return len.map_or(ptr::null_mut(), |len| s.take(len.max(PIECE)));
         };
-        if s.free[c].is_null() {
-            let piece = s.take(PIECE);
-            if piece.is_null() {
-                return piece;
-            }
-            // From its end, so that they're given out from its start.
-            for i in (0..PIECE >> c).rev() {
-                let block = piece.add(i << c);
-                block.cast::<*mut u8>().write(s.free[c]);
-                s.free[c] = block;
+        let mut cut = s.with_free_blocks[c];
+        if cut.is_null() {
+            cut = s.cut(c);
+            if cut.is_null() {
+                return ptr::null_mut();
             }
         }
-        let head = s.free[c];
-        s.free[c] = head.cast::<*mut u8>().read();
-        head
+        let block = (*cut).free;
+        (*cut).free = block.cast::<*mut u8>().read();
+        (*cut).in_use = (*cut).in_use.wrapping_add(1);
+        if (*cut).free.is_null() {
+            s.unlist(c, cut);
+        }
+        block
     }
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let s = &mut *self.0.get();
         let Some(c) = class(&l) else { return s.give(p, l.size().next_multiple_of(PIECE).max(PIECE)) };
-        p.cast::<*mut u8>().write(s.free[c]);
-        s.free[c] = p;
+        let cut = s.blocks_around(p);
+        if (*cut).free.is_null() {
+            s.list(c, cut);
+        }
+        p.cast::<*mut u8>().write((*cut).free);
+        (*cut).free = p;
+        (*cut).in_use = (*cut).in_use.wrapping_sub(1);
+        let others_have_free_blocks = !(*cut).before.is_null() || !(*cut).next.is_null();
+        if (*cut).in_use == 0 && others_have_free_blocks {
+            s.unlist(c, cut);
+            let piece = s.first.wrapping_add(s.piece_of(p) * PIECE);
+            s.give(piece as *mut u8, PIECE);
+        }
     }
     unsafe fn realloc(&self, p: *mut u8, l: Layout, new: usize) -> *mut u8 {
         let to = Layout::from_size_align_unchecked(new, l.align());
