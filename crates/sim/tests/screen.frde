@@ -3819,7 +3819,7 @@ fn what_is_there_is_heard_once_and_a_text_of_many_lines_as_one() {
         {type: 'box', label: 'Milk', action: () => {}, children: [{type: 'text', text: 'Milk'}]},
         {type: 'box', label: 'Eggs', action: () => {}, children: [{type: 'text', text: 'Twelve'}]},
         {type: 'text', text: 'LONG'},
-        {type: 'box', height: 20, children: [{type: 'text', text: 'All'}, {type: 'button', label: 'Without room', action: () => {}}]}] }".replace("LONG", long.trim());
+        {type: 'grid', rows: [20], children: [{type: 'box', children: [{type: 'box', height: 30}, {type: 'box', height: 40, label: 'Without room', action: () => {}}]}]}] }".replace("LONG", long.trim());
     let mut d = Desk::new("Shelf", &code);
     d.draw();
     let read = d.shell.read();
