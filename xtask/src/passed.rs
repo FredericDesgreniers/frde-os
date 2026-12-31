@@ -1,5 +1,3 @@
-//! What has passed, so that the same thing isn't tried again, and whose turn it is
-//! when many agents want to use the whole computer.
 use crate::{land::git, marks::apart, vm::root};
 use sha1::{Digest, Sha1};
 use std::{
@@ -14,17 +12,15 @@ use std::{
     time::Instant,
 };
 
-/// The exact content of these files, as one name.
 pub fn hash(files: &[&Path]) -> String {
     hash_with(files, "")
 }
 
-/// The same, with something that isn't in a file.
 pub fn hash_with(files: &[&Path], text: &str) -> String {
     let mut all = Sha1::new();
     for f in files {
-        // Each by itself first, so that nothing can move from one to the next.
-        all.update(Sha1::digest(fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()))));
+        let fixed_length_so_nothing_moves_to_the_next = Sha1::digest(fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display())));
+        all.update(fixed_length_so_nothing_moves_to_the_next);
     }
     all.update(text);
     hex(&all.finalize())
@@ -34,53 +30,50 @@ pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The hash of this whole program, and one of only what it does: without the information for
-/// debuggers. That also says in which folder it was built, so it's never the same in two checkouts.
-pub fn built(program: &Path) -> (String, String) {
+type HashOfAll = String;
+type HashOfWhatItDoes = String;
+
+pub fn built(program: &Path) -> (HashOfAll, HashOfWhatItDoes) {
     static N: AtomicUsize = AtomicUsize::new(0);
     let to = std::env::temp_dir().join(format!("fos-code-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    // A copy, because someone can build another one meanwhile. And `/proc/self` is someone else to `objcopy`.
+    // WHY: someone can build another one meanwhile, and `/proc/self` is someone else to `objcopy`.
     fs::copy(program, &to).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
     let whole = hash(&[&to]);
-    // The build id is a hash of everything, also of what is left out here.
+    // WHY: the build id is a hash of everything, also of what is left out here.
     let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).arg(&to).output();
-    // What frde-lang made has nothing to strip but its list of functions. What isn't a program has only itself.
-    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { hex(&Sha1::digest(apart(&fs::read(&to).unwrap()).0)) };
+    let without_the_list_of_functions_that_frde_lang_adds = || hex(&Sha1::digest(apart(&fs::read(&to).unwrap()).0));
+    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { without_the_list_of_functions_that_frde_lang_adds() };
     fs::remove_file(&to).unwrap();
     (whole, code)
 }
 
-/// What this program does. It's still itself when someone has built another one in its place.
-pub fn ours() -> String {
-    built("/proc/self/exe".as_ref()).1
+pub fn hash_of_what_this_program_does() -> HashOfWhatItDoes {
+    const ALSO_AFTER_SOMEONE_REPLACED_IT: &str = "/proc/self/exe";
+    built(ALSO_AFTER_SOMEONE_REPLACED_IT.as_ref()).1
 }
 
-/// Whether everything is tried again, whatever has passed, to see that nothing is skipped that fails.
-pub static ALL: AtomicBool = AtomicBool::new(false);
+pub static TRY_ALL_AGAIN: AtomicBool = AtomicBool::new(false);
 
-/// What passed, each with the hash of all that decides whether it does.
 pub struct Passed(pub PathBuf);
+
 impl Passed {
     #[cfg(test)]
     pub fn at(folder: PathBuf) -> Passed {
         Passed(folder)
     }
-    /// For all checkouts on this computer whose checks are exactly the same. A branch that
-    /// changes how things are checked can't say for the others that something passed.
-    pub fn shared() -> Passed {
+    pub fn shared_by_checkouts_with_the_same_checks() -> Passed {
         let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("marks.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
         let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
-        Passed(shared().join("frde-os-passed").join(hex(&Sha1::digest(all))))
+        Passed(folder_of_all_checkouts().join("frde-os-passed").join(hex(&Sha1::digest(all))))
     }
-    pub fn has(&self, name: &str, hash: &str) -> bool {
-        !ALL.load(Relaxed) && self.file(name, hash).is_file()
+    pub fn has(&self, name: &str, hash_of_all_that_decides: &str) -> bool {
+        !TRY_ALL_AGAIN.load(Relaxed) && self.file(name, hash_of_all_that_decides).is_file()
     }
     pub fn add(&self, name: &str, hash: &str) {
         fs::create_dir_all(&self.0).unwrap();
         fs::write(self.file(name, hash), "").unwrap();
     }
-    /// It runs again. If it fails now, an earlier pass of the same thing says nothing either.
-    pub fn remove(&self, name: &str, hash: &str) {
+    pub fn forget_as_it_runs_again(&self, name: &str, hash: &str) {
         let _ = fs::remove_file(self.file(name, hash));
     }
     fn file(&self, name: &str, hash: &str) -> PathBuf {
@@ -88,112 +81,101 @@ impl Passed {
     }
 }
 
-/// The folder that all checkouts on this computer have together.
-fn shared() -> PathBuf {
+fn folder_of_all_checkouts() -> PathBuf {
     git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo").into()
 }
 
-/// The right to use the whole computer for something. It's over when this is dropped,
-/// or this program ends in any way.
 pub struct Turn {
-    file: File,
-    /// Locked by a landing while it waits, so that whoever has the turn can see that.
-    first: File,
-    what: String,
+    locked_until_dropped: File,
+    locked_while_a_landing_waits: File,
+    to_do: String,
     landing: bool,
 }
 
-/// Wait until no other checkout on this computer does the same. A landing goes before
-/// what doesn't land, because everything else that lands waits for it.
 #[must_use]
 pub fn turn(what: &str, landing: bool) -> Turn {
-    turn_at(&shared().join(format!("frde-os-{what}.lock")), what, landing)
+    turn_at(&folder_of_all_checkouts().join(format!("frde-os-{what}.lock")), what, landing)
 }
 
-/// All files of this checkout, as one name. Not what is made from them.
-pub fn here() -> String {
+pub fn hash_of_all_files_of_this_checkout() -> String {
     let list = git(&root(), &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).expect("a git repo");
     let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
     hash_with(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &list)
 }
 
-/// Remember that with these files, everything was built and fine. It's next to what was built, so that both go away together.
-pub fn is_fine(here: &str) {
-    fs::write(fine(), here).unwrap();
+pub fn remember_that_all_is_fine_with(files: &str) {
+    fs::write(fine_next_to_what_was_built(), files).unwrap();
 }
-fn fine() -> PathBuf {
+fn fine_next_to_what_was_built() -> PathBuf {
     root().join("target/fine")
 }
 
-/// The right to use the whole computer for building. What builds side by side in one checkout has it together, until the
-/// last of it is done. There is none, and nothing to wait for, if nothing changed since all was fine.
-///
-/// Nobody may ask for this who has a turn that others wait for while they have this one, such as the one for tests.
+// WHY: whoever has a turn that others wait for while they have this one, such as the one for tests, would wait here forever.
 #[must_use]
-pub fn to_build(landing: bool) -> Option<Arc<Turn>> {
-    to_build_at(&fine(), &here(), &shared().join("frde-os-build.lock"), landing)
+pub fn turn_to_build_unless_all_is_fine(landing: bool) -> Option<Arc<Turn>> {
+    to_build_at(&fine_next_to_what_was_built(), &hash_of_all_files_of_this_checkout(), &folder_of_all_checkouts().join("frde-os-build.lock"), landing)
 }
 
 fn to_build_at(fine: &Path, here: &str, lock: &Path, landing: bool) -> Option<Arc<Turn>> {
     if fs::read_to_string(fine).is_ok_and(|f| f == here) {
         return None;
     }
-    // What is there won't be from those files any more.
     let _ = fs::remove_file(fine);
     Some(Arc::new(turn_at(lock, "build", landing)))
 }
 
 fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
     let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let turn = Turn { file: open(path), first: open(&path.with_extension("first.lock")), what: what.into(), landing };
+    let turn = Turn { locked_until_dropped: open(path), locked_while_a_landing_waits: open(&path.with_extension("first.lock")), to_do: what.into(), landing };
     turn.take();
     turn
 }
 
 impl Turn {
     fn take(&self) {
-        if !self.wanted() && free(self.file.try_lock()) {
+        if !self.a_landing_waits() && free(self.locked_until_dropped.try_lock()) {
             return;
         }
-        println!("waiting for another checkout to finish: {}", self.what);
+        println!("waiting for another checkout to finish: {}", self.to_do);
         let since = Instant::now();
         self.wait();
-        println!("our turn after {} s: {}", since.elapsed().as_secs(), self.what);
+        println!("our turn after {} s: {}", since.elapsed().as_secs(), self.to_do);
     }
 
     fn wait(&self) {
         if self.landing {
-            self.first.lock().unwrap();
-            self.file.lock().unwrap();
-            self.first.unlock().unwrap();
+            self.locked_while_a_landing_waits.lock().unwrap();
+            self.locked_until_dropped.lock().unwrap();
+            self.locked_while_a_landing_waits.unlock().unwrap();
             return;
         }
         loop {
-            // Until no landing waits.
-            self.first.lock_shared().unwrap();
-            self.first.unlock().unwrap();
-            self.file.lock().unwrap();
-            if !self.wanted() {
+            let until_no_landing_waits = self.locked_while_a_landing_waits.lock_shared();
+            until_no_landing_waits.unwrap();
+            self.locked_while_a_landing_waits.unlock().unwrap();
+            self.locked_until_dropped.lock().unwrap();
+            if !self.a_landing_waits() {
                 return;
             }
-            self.file.unlock().unwrap();
+            self.locked_until_dropped.unlock().unwrap();
         }
     }
 
-    /// Whether a landing waits for this, and we aren't one.
-    fn wanted(&self) -> bool {
-        // Shared, so that two who look at once don't take each other for a landing.
-        let wanted = !self.landing && !free(self.first.try_lock_shared());
-        if !wanted && !self.landing {
-            self.first.unlock().unwrap();
+    fn a_landing_waits(&self) -> bool {
+        if self.landing {
+            return false;
         }
-        wanted
+        // WHY: shared, so that two who look at once don't take each other for a landing.
+        let nobody_waits = free(self.locked_while_a_landing_waits.try_lock_shared());
+        if nobody_waits {
+            self.locked_while_a_landing_waits.unlock().unwrap();
+        }
+        !nobody_waits
     }
 
-    /// Let a landing that waits go first, and then go on.
-    fn give_way(&self) {
-        if self.wanted() {
-            self.file.unlock().unwrap();
+    fn give_way_to_a_landing(&self) {
+        if self.a_landing_waits() {
+            self.locked_until_dropped.unlock().unwrap();
             self.take();
         }
     }
@@ -207,17 +189,15 @@ fn free(tried: Result<(), TryLockError>) -> bool {
     }
 }
 
-/// Do all of these, `many` at a time, and give what came of each, in the same order.
-/// Nothing new starts while a landing waits for our turn: it goes first.
-pub fn each<T: Sync, R: Send>(all: &[T], many: usize, turn: Option<&Turn>, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn each<T: Sync, R: Send>(all: &[T], at_a_time: usize, turn: Option<&Turn>, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let mut done = vec![];
     while next.load(Relaxed) < all.len() {
-        turn.inspect(|t| t.give_way());
+        turn.inspect(|t| t.give_way_to_a_landing());
         let some = || {
             let mut some = vec![];
-            // One at least, or landings that keep coming would stop us forever.
-            while some.is_empty() || !turn.is_some_and(Turn::wanted) {
+            // WHY: one at least, or landings that keep coming would stop us forever.
+            while some.is_empty() || !turn.is_some_and(Turn::a_landing_waits) {
                 let n = next.fetch_add(1, Relaxed);
                 let Some(one) = all.get(n) else { break };
                 some.push((n, work(one)));
@@ -225,7 +205,7 @@ pub fn each<T: Sync, R: Send>(all: &[T], many: usize, turn: Option<&Turn>, work:
             some
         };
         thread::scope(|s| {
-            let workers: Vec<_> = (0..many).map(|_| s.spawn(some)).collect();
+            let workers: Vec<_> = (0..at_a_time).map(|_| s.spawn(some)).collect();
             done.extend(workers.into_iter().flat_map(|w| w.join().unwrap()));
         });
     }
@@ -257,18 +237,17 @@ mod tests {
             assert!(!passed.has("t", &other));
         }
         assert_ne!(hash_with(&[&a], "x"), hash_with(&[&a], "y"));
-        // Another checkout is at something else meanwhile.
-        passed.add("t", "other");
-        passed.remove("t", &first);
-        passed.remove("u", &first);
+        let of_another_checkout = "other";
+        passed.add("t", of_another_checkout);
+        passed.forget_as_it_runs_again("t", &first);
+        passed.forget_as_it_runs_again("u", &first);
         assert!(!passed.has("t", &first), "it failed later");
-        assert!(passed.has("t", "other"));
+        assert!(passed.has("t", of_another_checkout));
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Only what a program does counts, and not where it was built or what a debugger is told.
     #[test]
-    fn the_same_code_is_the_same() {
+    fn the_same_code_is_the_same_wherever_it_was_built() {
         let dir = std::env::temp_dir().join(format!("fos-same-{}", std::process::id()));
         let build = |folder: &str, text: &str| {
             let at = dir.join(folder);
@@ -285,14 +264,13 @@ mod tests {
         let code = |program: &Path| built(program).1;
         assert_eq!(code(&one), code(&same));
         assert_ne!(code(&one), code(&other));
-        assert_eq!(ours(), code(&std::env::current_exe().unwrap()), "and not of whoever looks at it");
-        // Something else than a program is compared as it is.
-        assert_ne!(code(&dir.join("one/a.rs")), code(&dir.join("three/a.rs")));
+        assert_eq!(hash_of_what_this_program_does(), code(&std::env::current_exe().unwrap()), "and not of whoever looks at it");
+        assert_ne!(code(&dir.join("one/a.rs")), code(&dir.join("three/a.rs")), "what isn't a program is compared as it is");
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
-    fn one_at_a_time() {
+    fn only_one_at_a_time_has_the_turn() {
         let path = std::env::temp_dir().join(format!("fos-turn-{}", std::process::id()));
         for landing in [false, true] {
             let first = turn_at(&path, "test", !landing);
@@ -311,61 +289,77 @@ mod tests {
         fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 
-    /// The scripts that people and agents start by hand wait for the same turns, and also let a landing go first.
-    #[test]
-    fn scripts_take_turns_too() {
-        let dir = std::env::temp_dir().join(format!("fos-script-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        git(&dir, &["init", "--quiet"]).unwrap();
-        let path = dir.join(".git/frde-os-test.lock");
-        let script = |then: &str| {
-            let mut c = Command::new("sh");
-            c.current_dir(&dir).env_remove("TURN").stderr(std::process::Stdio::null());
-            c.arg("-c").arg(format!(". {}; turn test; {then}", root().join("frde-lang/turn.sh").display()));
-            c
-        };
-        let there = |name: &str| dir.join(name).exists();
-        let until = |done: &dyn Fn() -> bool| {
-            let start = Instant::now();
-            while !done() {
-                assert!(start.elapsed() < crate::vm::STUCK, "stuck");
-                thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let mine = turn_at(&path, "test", false);
-        assert!(script("true").env("TURN", "taken").status().unwrap().success(), "whoever started it has the turn");
-        let mut waits = script("touch ran").stderr(std::process::Stdio::piped()).spawn().unwrap();
-        // It's in line before the landing.
-        let mut says = [0; 7];
-        std::io::Read::read_exact(waits.stderr.as_mut().unwrap(), &mut says).unwrap();
-        assert_eq!(&says, b"waiting");
-        thread::sleep(Duration::from_millis(100));
-        assert!(!there("ran"), "both had the turn");
-        thread::scope(|s| {
-            s.spawn(|| {
-                let _turn = turn_at(&path, "test", true);
-                thread::sleep(Duration::from_millis(100));
-                assert!(!there("ran"), "a landing goes first");
-            });
-            until(&|| mine.wanted());
-            drop(mine);
-        });
-        assert!(waits.wait().unwrap().success() && there("ran"));
-        // The other way round, until it says that it's over, also if something that it started goes on.
-        let mut has = script("(until [ -e end ]; do sleep 0.01; done) & touch has; until [ -e go ]; do sleep 0.01; done; turn_over; wait").spawn().unwrap();
-        until(&|| there("has"));
-        assert!(!free(File::open(&path).unwrap().try_lock()), "it has the turn");
-        fs::write(dir.join("go"), "").unwrap();
-        until(&|| free(File::open(&path).unwrap().try_lock()));
-        assert!(has.try_wait().unwrap().is_none());
-        fs::write(dir.join("end"), "").unwrap();
-        assert!(has.wait().unwrap().success());
-        fs::remove_dir_all(&dir).unwrap();
+    struct TurnsOfScripts {
+        dir: PathBuf,
+        path: PathBuf,
     }
 
-    /// The parts of one check build side by side. They have one turn together, so none of them waits for another.
+    impl TurnsOfScripts {
+        fn new(name: &str) -> TurnsOfScripts {
+            let dir = std::env::temp_dir().join(format!("fos-script-{name}-{}", std::process::id()));
+            fs::create_dir_all(&dir).unwrap();
+            git(&dir, &["init", "--quiet"]).unwrap();
+            TurnsOfScripts { path: dir.join(".git/frde-os-test.lock"), dir }
+        }
+        fn script(&self, then: &str) -> Command {
+            let mut c = Command::new("sh");
+            c.current_dir(&self.dir).env_remove("TURN").stderr(std::process::Stdio::null());
+            c.arg("-c").arg(format!(". {}; turn test; {then}", root().join("frde-lang/turn.sh").display()));
+            c
+        }
+        fn there(&self, name: &str) -> bool {
+            self.dir.join(name).exists()
+        }
+    }
+
+    fn until(done: &dyn Fn() -> bool) {
+        let start = Instant::now();
+        while !done() {
+            assert!(start.elapsed() < crate::vm::STUCK, "stuck");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     #[test]
-    fn building_is_one_turn_for_all_parts() {
+    fn scripts_take_turns_too_and_let_a_landing_go_first() {
+        let turns = TurnsOfScripts::new("first");
+        let mine = turn_at(&turns.path, "test", false);
+        assert!(turns.script("true").env("TURN", "taken").status().unwrap().success(), "whoever started it has the turn");
+        let mut waits = turns.script("touch ran").stderr(std::process::Stdio::piped()).spawn().unwrap();
+        let mut says = [0; 7];
+        std::io::Read::read_exact(waits.stderr.as_mut().unwrap(), &mut says).unwrap();
+        assert_eq!(&says, b"waiting", "it has to be in line before the landing");
+        thread::sleep(Duration::from_millis(100));
+        assert!(!turns.there("ran"), "both had the turn");
+        thread::scope(|s| {
+            s.spawn(|| {
+                let _turn = turn_at(&turns.path, "test", true);
+                thread::sleep(Duration::from_millis(100));
+                assert!(!turns.there("ran"), "a landing goes first");
+            });
+            until(&|| mine.a_landing_waits());
+            drop(mine);
+        });
+        assert!(waits.wait().unwrap().success() && turns.there("ran"));
+        fs::remove_dir_all(&turns.dir).unwrap();
+    }
+
+    #[test]
+    fn the_turn_of_a_script_ends_when_it_says_so_and_not_with_what_it_started() {
+        let turns = TurnsOfScripts::new("over");
+        let mut has = turns.script("(until [ -e end ]; do sleep 0.01; done) & touch has; until [ -e go ]; do sleep 0.01; done; turn_over; wait").spawn().unwrap();
+        until(&|| turns.there("has"));
+        assert!(!free(File::open(&turns.path).unwrap().try_lock()), "it has the turn");
+        fs::write(turns.dir.join("go"), "").unwrap();
+        until(&|| free(File::open(&turns.path).unwrap().try_lock()));
+        assert!(has.try_wait().unwrap().is_none());
+        fs::write(turns.dir.join("end"), "").unwrap();
+        assert!(has.wait().unwrap().success());
+        fs::remove_dir_all(&turns.dir).unwrap();
+    }
+
+    #[test]
+    fn what_builds_side_by_side_in_one_checkout_has_one_turn_together() {
         let dir = std::env::temp_dir().join(format!("fos-build-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let (fine, lock) = (dir.join("fine"), dir.join("lock"));
@@ -384,20 +378,25 @@ mod tests {
             }
             came.recv().unwrap();
         });
-        // Where nothing changed since all was fine, nobody waits, also not for one who has the turn.
-        let other = turn_at(&lock, "build", true);
-        fs::write(&fine, "same").unwrap();
-        assert!(to_build_at(&fine, "same", &lock, false).is_none());
-        // After anything else was built there, it isn't the same any more.
-        drop(other);
-        assert!(to_build_at(&fine, "changed", &lock, false).is_some());
-        assert!(to_build_at(&fine, "same", &lock, false).is_some());
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// It goes before those who waited longer, and between two things of whoever has the turn.
     #[test]
-    fn a_landing_goes_first() {
+    fn who_builds_nothing_new_waits_for_nobody() {
+        let dir = std::env::temp_dir().join(format!("fos-fine-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let (fine, lock) = (dir.join("fine"), dir.join("lock"));
+        let who_has_the_turn = turn_at(&lock, "build", true);
+        fs::write(&fine, "same").unwrap();
+        assert!(to_build_at(&fine, "same", &lock, false).is_none());
+        drop(who_has_the_turn);
+        assert!(to_build_at(&fine, "changed", &lock, false).is_some());
+        assert!(to_build_at(&fine, "same", &lock, false).is_some(), "something else was built there since");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_landing_goes_first_and_between_two_things_of_who_has_the_turn() {
         let path = std::env::temp_dir().join(format!("fos-first-{}", std::process::id()));
         let said = Mutex::new(vec![]);
         let say = |what: String| said.lock().unwrap().push(what);
@@ -421,15 +420,14 @@ mod tests {
                 if *n == 1 {
                     s.spawn(|| {
                         let _turn = turn_at(&path, "test", true);
-                        // What had started is over, and nothing new starts.
-                        assert_eq!(running.load(Relaxed), 0);
+                        assert_eq!(running.load(Relaxed), 0, "what had started isn't over");
                         say("landing".into());
                         thread::sleep(Duration::from_millis(50));
-                        assert_eq!(running.load(Relaxed), 0);
+                        assert_eq!(running.load(Relaxed), 0, "something new started");
                     });
                 }
                 if *n < 2 {
-                    until(&|| mine.wanted());
+                    until(&|| mine.a_landing_waits());
                 }
                 say(n.to_string());
                 running.fetch_sub(1, Relaxed);

@@ -109,12 +109,12 @@ pub fn build(site: &Path) -> Res<()> {
     if !asked.contains(&format!("const MODEL = {};", model["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model["id"]));
     }
-    let program = lang::tried_page()?;
+    let program = lang::page_in_which_the_whole_system_ran()?;
     fs::create_dir_all(&server).unwrap();
 
     // The public name of the website at Google. Without it, nobody can sign in there.
     let google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
-    let version = files(&public, &program, &google)?;
+    let version = write_all_that_browsers_get(&public, &program, &google)?;
     // The server puts these in front of every question, where nobody can change them.
     fs::write(server.join("instructions.md"), [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat()).unwrap();
     println!("built version {version} into {}", public.display());
@@ -122,10 +122,10 @@ pub fn build(site: &Path) -> Res<()> {
 }
 
 /// Everything that a browser gets, with this machine, into this folder. Returns its version.
-pub fn files(public: &Path, program: &Path, google: &str) -> Res<String> {
+pub fn write_all_that_browsers_get(public: &Path, program: &Path, google: &str) -> Res<String> {
     fs::create_dir_all(public).unwrap();
     // What Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
-    let programs = [("os.bin", program.to_path_buf()), ("vault.bin", lang::vault()?)];
+    let programs = [("os.bin", program.to_path_buf()), ("vault.bin", lang::vault_that_locks_the_disk_of_the_page()?)];
     let mut all = vec![google.as_bytes().to_vec()];
     for (name, from) in &programs {
         fs::copy(from, public.join(name)).map_err(|e| e.to_string())?;

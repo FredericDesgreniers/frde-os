@@ -250,7 +250,7 @@ passed or was stopped, one that has to panic, one that asks for its rounds and o
 them, and all tests of a program that always runs or that measures something.
 
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
-the same every time, and one for those that encrypt. `TOGETHER` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
+the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
 file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
 and a check compile all of them. `frde-lang/tests.sh` still compiles each file by itself.
@@ -262,7 +262,7 @@ other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have 
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
-looks at. The rules' copy is compiled with the `std` that is in it. `made_from` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
+looks at. The rules' copy is compiled with the `std` that is in it. `hash_of_all_that_decides_what_is_made` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
 the same although a check would have skipped it. The list of known holes is always asked for.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others

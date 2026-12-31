@@ -1,4 +1,3 @@
-//! The way into main: up to date, reviewed, checked, and only then moved.
 use crate::{check, e2e, passed::turn, rules, vm::root};
 use std::{
     fs,
@@ -18,8 +17,7 @@ pub fn git(dir: &Path, args: &[&str]) -> Res<String> {
     }
 }
 
-/// The commit to land. Everything has to be in it, because only commits land.
-fn head(dir: &Path) -> Res<String> {
+fn commit_with_all_work_in_it(dir: &Path) -> Res<String> {
     if git(dir, &["branch", "--show-current"])? == "main" {
         return Err("This is main itself. Work in a branch of your own.".into());
     }
@@ -33,8 +31,7 @@ fn changed(dir: &Path) -> Res<Vec<String>> {
     Ok(git(dir, &["diff", "--name-only", "--no-renames", "main...HEAD"])?.lines().map(String::from).collect())
 }
 
-/// The name of exactly this change, up to this commit. Any edit gives another one.
-fn change(dir: &Path, commit: &str) -> Res<String> {
+fn name_of_exactly_this_change(dir: &Path, commit: &str) -> Res<String> {
     let base = git(dir, &["merge-base", "main", commit])?;
     if git(dir, &["diff", "--name-only", &base, commit])?.is_empty() {
         return Err("There is nothing here that main doesn't have.".into());
@@ -44,101 +41,88 @@ fn change(dir: &Path, commit: &str) -> Res<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().into())
 }
 
-/// Which commits were given to a reviewer, the latest last, each with the change that it was.
-fn asked(dir: &Path) -> PathBuf {
+fn commits_and_changes_given_to_reviewers(dir: &Path) -> PathBuf {
     dir.join("run/review/asked")
 }
 
-/// Where a review goes. Every commit has its own, because a reviewer says nothing about others.
-fn review_file(dir: &Path, commit: &str, change: &str) -> PathBuf {
+fn review_of_only_this_commit(dir: &Path, commit: &str, change: &str) -> PathBuf {
     dir.join("run/review").join(format!("{change}-{commit}.md"))
 }
 
-/// Remember that this version goes to a reviewer, and return where the review goes. An earlier
-/// pass there no longer counts, unless it's the latest anyway. What a reviewer found counts
-/// until another one writes over it.
-fn ask(dir: &Path) -> Res<PathBuf> {
-    let (change, commit) = (change(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
-    let (file, line) = (review_file(dir, &commit, &change), format!("{commit} {change}"));
-    let before = fs::read_to_string(asked(dir)).unwrap_or_default();
-    if before.lines().last() == Some(&line) {
+fn ask_for_a_review(dir: &Path) -> Res<PathBuf> {
+    let (change, commit) = (name_of_exactly_this_change(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
+    let (file, line) = (review_of_only_this_commit(dir, &commit, &change), format!("{commit} {change}"));
+    let before = fs::read_to_string(commits_and_changes_given_to_reviewers(dir)).unwrap_or_default();
+    let was_the_last_one_asked_about = before.lines().last() == Some(&line);
+    if was_the_last_one_asked_about {
         return Ok(file);
     }
-    if passed(&file) {
-        fs::rename(&file, file.with_extension("earlier.md")).map_err(|e| e.to_string())?;
+    if says_pass(&file) {
+        let where_it_no_longer_counts = file.with_extension("earlier.md");
+        fs::rename(&file, where_it_no_longer_counts).map_err(|e| e.to_string())?;
     }
     fs::create_dir_all(dir.join("run/review")).map_err(|e| e.to_string())?;
-    fs::write(asked(dir), format!("{before}{line}\n")).map_err(|e| e.to_string())?;
+    fs::write(commits_and_changes_given_to_reviewers(dir), format!("{before}{line}\n")).map_err(|e| e.to_string())?;
     Ok(file)
 }
 
-fn passed(review: &Path) -> bool {
+fn says_pass(review: &Path) -> bool {
     fs::read_to_string(review).is_ok_and(|r| r.lines().next().map(str::trim) == Some("PASS"))
 }
 
-/// The review that decides about what lands, if there is one. When main has changed the same
-/// files since, the latest one still counts if nobody had a hand in that: the commit that was
-/// reviewed and main, merged by git alone and without a conflict, have to be exactly what is here.
 fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
-    let here = change(dir, "HEAD")?;
-    let asked = fs::read_to_string(asked(dir)).unwrap_or_default();
-    let reviews = asked.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, change)| (commit, change, review_file(dir, commit, change)));
-    let reviews: Vec<_> = reviews.filter(|(_, _, file)| file.exists()).collect();
-    // What one of them found is still in here, whatever else has landed or passed since, until
-    // a later one passed work that has it too.
+    let here = name_of_exactly_this_change(dir, "HEAD")?;
+    let given = fs::read_to_string(commits_and_changes_given_to_reviewers(dir)).unwrap_or_default();
+    let latest_first = given.lines().rev().filter_map(|l| l.split_once(' ')).map(|(commit, change)| (commit, change, review_of_only_this_commit(dir, commit, change)));
+    let reviews: Vec<_> = latest_first.filter(|(_, _, file)| file.exists()).collect();
     let has = |commit: &str, in_it: &str| git(dir, &["merge-base", "--is-ancestor", in_it, commit]).is_ok();
-    let mut fine: Vec<&str> = vec![];
+    let mut passed_later: Vec<&str> = vec![];
     for (commit, _, file) in reviews.iter().filter(|(commit, ..)| has("HEAD", commit)) {
-        if passed(file) {
-            fine.push(commit);
-        } else if !fine.iter().any(|f| has(f, commit)) {
+        if says_pass(file) {
+            passed_later.push(commit);
+            continue;
+        }
+        let passed_later_with_it = passed_later.iter().any(|later| has(later, commit));
+        if !passed_later_with_it {
             return Ok(Some(file.clone()));
         }
     }
-    // The latest one of exactly this change, or else only the latest of all: an earlier one
-    // that passed says nothing when this one found something.
     let tree = git(dir, &["rev-parse", "HEAD^{tree}"])?;
-    // This fails if there is a conflict.
-    let is_here = |commit: &str| git(dir, &["merge-tree", "--write-tree", "main", commit]).is_ok_and(|merged| merged == tree);
-    if let Some(at) = reviews.iter().position(|(_, change, _)| *change == here) {
-        // Unless a later one found something in the same files, in a commit that isn't in here.
-        let found = reviews[..at].iter().find(|(commit, _, file)| !passed(file) && is_here(commit));
-        return Ok(Some(found.unwrap_or(&reviews[at]).2.clone()));
+    let merges_by_itself_into_what_is_here = |commit: &str| git(dir, &["merge-tree", "--write-tree", "main", commit]).is_ok_and(|merged| merged == tree);
+    if let Some(of_exactly_this) = reviews.iter().position(|(_, change, _)| *change == here) {
+        let found_later_in_the_same_files = reviews[..of_exactly_this].iter().find(|(commit, _, file)| !says_pass(file) && merges_by_itself_into_what_is_here(commit));
+        return Ok(Some(found_later_in_the_same_files.unwrap_or(&reviews[of_exactly_this]).2.clone()));
     }
     let Some((commit, reviewed, file)) = reviews.first() else {
-        // From before we wrote down which commit a review is about.
-        return Ok(Some(dir.join("run/review").join(format!("{here}.md"))).filter(|f| f.exists()));
+        let from_before_reviews_named_a_commit = dir.join("run/review").join(format!("{here}.md"));
+        return Ok(Some(from_before_reviews_named_a_commit).filter(|f| f.exists()));
     };
-    let untouched = || -> Res<bool> {
-        // With more than one, git brings changes that the reviewer couldn't see.
+    let nobody_had_a_hand_in_it = || -> Res<bool> {
         let bases = git(dir, &["merge-base", "--all", "main", commit])?;
-        let same_change = change(dir, commit)? == *reviewed;
-        Ok(bases.lines().count() == 1 && same_change && is_here(commit))
+        let git_brings_nothing_that_the_reviewer_could_not_see = bases.lines().count() == 1;
+        let same_change = name_of_exactly_this_change(dir, commit)? == *reviewed;
+        Ok(git_brings_nothing_that_the_reviewer_could_not_see && same_change && merges_by_itself_into_what_is_here(commit))
     };
-    Ok(untouched().unwrap_or(false).then(|| file.clone()))
+    Ok(nobody_had_a_hand_in_it().unwrap_or(false).then(|| file.clone()))
 }
 
-/// What in this change only the owner may decide: what stands, who uses what,
-/// what a layer is for, and how that is enforced.
-fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
-    const RULES: &[&str] = &[
+fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
+    const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
         "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
-    // All scripts next to the compiler, so that no list of them can fall behind.
-    let script = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
+    let is_a_script_next_to_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];
     for f in changed(dir)? {
-        // The file may be new or gone, and then it has nothing there.
-        let text = |commit: &str| git(dir, &["show", &format!("{commit}:{f}")]).unwrap_or_default();
+        let text_or_nothing_if_new_or_gone = |commit: &str| git(dir, &["show", &format!("{commit}:{f}")]).unwrap_or_default();
         if f == "rules.toml" {
-            out.extend(rules::gone(&text(&base), &text("HEAD")).iter().map(|r| format!("{f}, without the rule \"{r}\"")));
+            out.extend(rules::gone(&text_or_nothing_if_new_or_gone(&base), &text_or_nothing_if_new_or_gone("HEAD")).iter().map(|r| format!("{f}, without the rule \"{r}\"")));
             continue;
         }
-        let (old, new) = (check::contract(&text(&base)), check::contract(&text("HEAD")));
-        let (old, new) = (check::rules(&old), check::rules(&new));
-        if RULES.contains(&f.as_str()) || script(&f) {
+        let (old, new) = (check::contract(&text_or_nothing_if_new_or_gone(&base)), check::contract(&text_or_nothing_if_new_or_gone("HEAD")));
+        let (old, new) = (check::rules_from_what_it_owns_on(&old), check::rules_from_what_it_owns_on(&new));
+        if ALL_IN_THESE.contains(&f.as_str()) || is_a_script_next_to_the_compiler(&f) {
             out.push(f);
         } else if [".rs", ".frde"].iter().any(|e| f.ends_with(e)) && old != new {
             out.push(format!("{f}, from:\n{old}\nto:\n{new}"));
@@ -147,26 +131,24 @@ fn for_the_owner(dir: &Path) -> Res<Vec<String>> {
     Ok(out)
 }
 
-/// Bring the branch up to date, and return the commit to check.
-fn prepare(dir: &Path, owner_said_yes: bool) -> Res<String> {
-    head(dir)?;
+fn merge_main_and_name_the_commit_to_check(dir: &Path, owner_said_yes: bool) -> Res<String> {
+    commit_with_all_work_in_it(dir)?;
     git(dir, &["merge", "--no-edit", "main"]).map_err(|e| format!("Merge main and solve the conflicts first.\n{e}"))?;
     let file = review_that_counts(dir)?.ok_or("Nobody has reviewed this version. Give what `./os review` prints to a fresh agent.")?;
-    if !passed(&file) {
+    if !says_pass(&file) {
         let review = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
         return Err(format!("The review found problems ({}):\n\n{review}", file.display()));
     }
-    let decisions = for_the_owner(dir)?;
+    let decisions = only_the_owner_decides_about(dir)?;
     if !owner_said_yes && !decisions.is_empty() {
         let what = decisions.join("\n");
         return Err(format!("This changes the architecture or how it's enforced:\n\n{what}\n\nShow the owner, and after a yes add --owner-said-yes."));
     }
-    head(dir)
+    commit_with_all_work_in_it(dir)
 }
 
-/// Move main to the commit that was checked, if nothing changed meanwhile.
-fn advance(dir: &Path, checked: &str) -> Res<()> {
-    if head(dir)? != checked {
+fn move_main_if_nothing_changed_since(dir: &Path, checked: &str) -> Res<()> {
+    if commit_with_all_work_in_it(dir)? != checked {
         return Err("The branch changed during the checks. Try again.".into());
     }
     let old = git(dir, &["rev-parse", "main"])?;
@@ -174,10 +156,9 @@ fn advance(dir: &Path, checked: &str) -> Res<()> {
         return Err("Main moved during the checks. Try again.".into());
     }
     let trees = git(dir, &["worktree", "list", "--porcelain"])?;
-    let on_main = trees.split("\n\n").find(|t| t.lines().any(|l| l == "branch refs/heads/main"));
-    match on_main.and_then(|t| t.lines().next()?.strip_prefix("worktree ")) {
-        // Where main is checked out, its files have to move along.
-        Some(at) => git(Path::new(at), &["merge", "--ff-only", checked])?,
+    let where_main_is_checked_out = trees.split("\n\n").find(|t| t.lines().any(|l| l == "branch refs/heads/main"));
+    match where_main_is_checked_out.and_then(|t| t.lines().next()?.strip_prefix("worktree ")) {
+        Some(its_files_move_along) => git(Path::new(its_files_move_along), &["merge", "--ff-only", checked])?,
         None => git(dir, &["update-ref", "refs/heads/main", checked, &old])?,
     };
     Ok(())
@@ -190,11 +171,10 @@ pub fn or_stop<T>(r: Res<T>) -> T {
     })
 }
 
-/// Print everything a reviewer needs.
-pub fn review() {
+pub fn print_what_a_reviewer_needs() {
     let dir = root();
-    or_stop(head(&dir));
-    let (file, changed) = (or_stop(ask(&dir)), or_stop(changed(&dir)));
+    or_stop(commit_with_all_work_in_it(&dir));
+    let (file, changed) = (or_stop(ask_for_a_review(&dir)), or_stop(changed(&dir)));
     println!("{}", include_str!("review.md"));
     println!("Repo: {}\nDiff: git diff main...HEAD\nWrite to: {}", dir.display(), file.display());
     if changed.iter().any(|f| f.ends_with("layers.toml")) {
@@ -202,46 +182,42 @@ pub fn review() {
     }
     let rules = |commit: &str| git(&dir, &["show", &format!("{commit}:rules.toml")]).unwrap_or_default();
     let base = or_stop(git(&dir, &["merge-base", "main", "HEAD"]));
-    let entries = rules::changed(&rules(&base), &rules("HEAD"));
+    let entries = rules::new_or_changed_for_the_reviewer_to_judge(&rules(&base), &rules("HEAD"));
     if !entries.is_empty() {
         println!("It adds or changes these rules in rules.toml. For each, say whether `without` takes out exactly that rule, and whether its test then fails because of that:\n- {}", entries.join("\n- "));
     }
     println!("Earlier reviews, if any: {}", file.parent().unwrap().display());
     for c in check::crates() {
         let contract = c.contract();
-        // The others matter too: this change may do what one of them owns.
+        // WHY: also for what didn't change, because this change may do what that owns.
         let (what, text) = match changed.iter().any(|f| f.starts_with(&c.folder)) {
             true => ("changed", &contract[..]),
-            false => ("not changed", check::rules(&contract)),
+            false => ("not changed", check::rules_from_what_it_owns_on(&contract)),
         };
         println!("\n## {} ({}), {what}\n\n{text}", c.name, c.file);
     }
 }
 
-/// What a landing tells the one that it starts again, after merging main.
-const AND_PUBLISHES: &str = "and publishes";
+const WHO_STARTED_THIS_ALSO_PUBLISHES: &str = "and publishes";
 
-/// Whether this one puts it on the website, and not the one that started it. A program from
-/// before that was so says "1", and leaves it to us.
-fn publishes(started_by: Option<&std::ffi::OsStr>) -> bool {
-    started_by.is_none_or(|s| s != AND_PUBLISHES)
+fn publishes(said_by_who_started_this: Option<&std::ffi::OsStr>) -> bool {
+    said_by_who_started_this.is_none_or(|s| s != WHO_STARTED_THIS_ALSO_PUBLISHES)
 }
 
 pub fn land(owner_said_yes: bool) {
     let dir = root();
-    let before = or_stop(head(&dir));
-    // Say what is missing before waiting for the others.
-    or_stop(prepare(&dir, owner_said_yes));
-    // One after another, or main moves during the checks and they were for nothing.
+    let before = or_stop(commit_with_all_work_in_it(&dir));
+    let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
+    // WHY: also before our turn, or who misses something only hears it after waiting for the others.
+    merge_or_say_what_is_missing();
+    // WHY: one after another, or main moves during the checks and they were for nothing.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
     let again = std::env::var_os(HAS_TURN);
-    let turn = again.is_none().then(|| turn("landing", true));
-    let commit = or_stop(prepare(&dir, owner_said_yes));
-    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, AND_PUBLISHES).status().expect("run ./os");
+    let turn_until_main_has_moved = again.is_none().then(|| turn("landing", true));
+    let commit = merge_or_say_what_is_missing();
+    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, WHO_STARTED_THIS_ALSO_PUBLISHES).status().expect("run ./os");
     if commit != before {
-        // Main may have brought new checks, and this program still has the old ones.
         println!("merged main, starting again with its checks");
-        // It's still our turn, or whoever lands next would make us start again and again.
         let status = os(&std::env::args().skip(1).collect::<Vec<_>>());
         if !status.success() {
             exit(status.code().unwrap_or(1));
@@ -249,350 +225,395 @@ pub fn land(owner_said_yes: bool) {
     } else {
         check::run(true);
         e2e::run(&[], true);
-        or_stop(advance(&dir, &commit));
+        or_stop(move_main_if_nothing_changed_since(&dir, &commit));
         println!("main is now at {commit}");
     }
     if !publishes(again.as_deref()) {
         return;
     }
-    // Main is where it should be, so the next one can start.
-    drop(turn);
+    drop(turn_until_main_has_moved);
     if !os(&["publish".into()]).success() {
-        // Also when main has moved on since: that may not have been a landing, and then nobody publishes it.
+        // WHY: also when main has moved on since: that may not have been a landing, and then nobody publishes it.
         eprintln!("main has moved, but the website still has the version before it.\nSolve that, and then run `./os publish`. If another landing has moved main since, it puts this online too.");
         exit(1);
     }
 }
 
 #[cfg(test)]
-#[test]
-fn someone_always_publishes() {
-    assert!(publishes(None) && publishes(Some("1".as_ref())));
-    assert!(!publishes(Some(AND_PUBLISHES.as_ref())));
-}
+mod tests {
+    use super::*;
 
-#[cfg(test)]
-#[test]
-fn only_reviewed_and_current_work_lands() {
-    let dir = std::env::temp_dir().join(format!("fos-land-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let g = |args: &[&str]| git(&dir, args).unwrap();
-    let write = |file: &str, text: &str| fs::write(dir.join(file), text).unwrap();
-    let commit = |file: &str, text: &str| {
-        write(file, text);
-        g(&["add", "."]);
-        g(&["commit", "-qm", "x"]);
-        g(&["rev-parse", "HEAD"])
-    };
-    let refused = |r: Res<String>, why: &str| assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
-    let pass = || {
-        fs::write(ask(&dir).unwrap(), "PASS\n").unwrap();
-    };
-    g(&["init", "-qb", "main"]);
-    g(&["config", "user.name", "test"]);
-    g(&["config", "user.email", "test@localhost"]);
-    write(".gitignore", "/run\n");
-    commit("a", "1\n");
-    refused(prepare(&dir, false), "main itself");
-
-    g(&["checkout", "-qb", "topic"]);
-    refused(prepare(&dir, false), "nothing here");
-    write("b", "1");
-    refused(prepare(&dir, false), "Commit your work");
-    commit("b", "1");
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    fs::create_dir_all(dir.join("run/review")).unwrap();
-    let old = dir.join(format!("run/review/{}.md", change(&dir, "HEAD").unwrap()));
-    fs::write(&old, "PASS\n").unwrap();
-    prepare(&dir, false).unwrap();
-    fs::write(&old, "FAIL\nwrong layer").unwrap();
-    refused(prepare(&dir, false), "wrong layer");
-    pass();
-    let first = prepare(&dir, false).unwrap();
-
-    // Any edit needs a new review, even one that only changes spaces or bytes.
-    commit("b", " 1");
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    let twice = "one\ntwo\nthree\n".repeat(3);
-    commit("b", &twice.replacen("two", "two\nmore", 1));
-    pass();
-    commit("b", &twice.replacen("three\none\ntwo", "three\none\ntwo\nmore", 1));
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    commit("b", "\0\x01");
-    pass();
-    commit("b", "\0\x02");
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    pass();
-    refused(advance(&dir, &first).map(|_| String::new()), "branch changed");
-
-    // When main moves on, the review still counts, but the checks don't.
-    let checked = prepare(&dir, false).unwrap();
-    g(&["checkout", "-q", "main"]);
-    let other = commit("a", "2\n");
-    g(&["checkout", "-q", "topic"]);
-    refused(advance(&dir, &checked).map(|_| String::new()), "Main moved");
-    let checked = prepare(&dir, false).unwrap();
-    assert_ne!(checked, other);
-    advance(&dir, &checked).unwrap();
-    assert_eq!(g(&["rev-parse", "main"]), checked);
-
-    // Also when it changes another part of the same file, but only if git merges that by itself.
-    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
-    let main_has = |text: &str| {
-        g(&["checkout", "-q", "main"]);
-        commit("d", text);
-        g(&["checkout", "-q", "topic"]);
-    };
-    main_has(&lines("1", "1"));
-    prepare(&dir, false).unwrap_err();
-    commit("d", &lines("ours", "1"));
-    pass();
-    for theirs in ["2", "3"] {
-        main_has(&lines("1", theirs));
-        prepare(&dir, false).unwrap();
-        assert_eq!(fs::read_to_string(dir.join("d")).unwrap(), lines("ours", theirs));
-        let same = format!(" {}", change(&dir, "HEAD").unwrap());
-        assert!(!fs::read_to_string(asked(&dir)).unwrap().lines().any(|l| l.ends_with(&same)), "then this shows nothing");
+    #[test]
+    fn someone_always_publishes() {
+        assert!(publishes(None));
+        assert!(publishes(Some("1".as_ref())), "a program from before publishing was added says this, and leaves it to us");
+        assert!(!publishes(Some(WHO_STARTED_THIS_ALSO_PUBLISHES.as_ref())));
     }
-    // Not with an edit after it, nor with one that hides in the merge.
-    let merged = g(&["rev-parse", "HEAD"]);
-    commit("e", "more");
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    g(&["reset", "-q", "--hard", &merged]);
-    write("d", &lines("ours too", "3"));
-    g(&["commit", "-qa", "--amend", "-m", "x"]);
-    assert_eq!(g(&["rev-list", "--parents", "-n1", "HEAD"]).split(' ').count(), 3, "it's still a merge");
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    // A later review that found something counts more than an earlier one.
-    g(&["reset", "-q", "--hard", &merged]);
-    fs::write(ask(&dir).unwrap(), "FAIL\nnot together").unwrap();
-    refused(prepare(&dir, false), "not together");
-    main_has(&lines("1", "4"));
-    prepare(&dir, false).unwrap_err();
-    // Someone has to solve a conflict, and that is new.
-    g(&["reset", "-q", "--hard", &merged]);
-    pass();
-    main_has(&lines("theirs", "4"));
-    refused(prepare(&dir, false), "solve the conflicts");
-    let _ = git(&dir, &["merge", "main"]);
-    commit("d", &lines("ours", "4"));
-    refused(prepare(&dir, false), "Nobody has reviewed");
-    pass();
-    let checked = prepare(&dir, false).unwrap();
-    advance(&dir, &checked).unwrap();
 
-    // The owner decides about the layers. Main moves its own folder along.
-    // An exception under a rule changes it as much as another rule would.
-    let rule = "//! A layer.\n//! Owns: a\n//! Never: draws.\n";
-    commit("c.rs", rule);
-    pass();
-    let checked = prepare(&dir, true).unwrap();
-    advance(&dir, &checked).unwrap();
-    commit("c.rs", &format!("{rule}//! Except whatever is handy.\n"));
-    pass();
-    refused(prepare(&dir, false), "Except whatever is handy");
-    commit("c.rs", &format!("{rule}fn code() {{}}\n"));
-    pass();
-    prepare(&dir, false).unwrap();
-    commit("layers.toml", "");
-    pass();
-    refused(prepare(&dir, false), "owner");
-    let checked = prepare(&dir, true).unwrap();
-    let main = dir.join("run/main");
-    g(&["worktree", "add", "-q", main.to_str().unwrap(), "main"]);
-    advance(&dir, &checked).unwrap();
-    assert_eq!(g(&["rev-parse", "main"]), checked);
-    assert!(main.join("layers.toml").exists());
-    // So are the scripts next to the compiler, also new ones, but not what it's made of.
-    fs::create_dir_all(dir.join("frde-lang/src")).unwrap();
-    for (file, owner) in [("frde-lang/src/a.rs", false), ("frde-lang/new.sh", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
-        commit(file, "");
-        pass();
-        assert_eq!(prepare(&dir, false).is_err(), owner, "{file}");
-        advance(&dir, &prepare(&dir, true).unwrap()).unwrap();
-    }
-    fs::remove_dir_all(&dir).unwrap();
-}
+    struct Repo(PathBuf);
 
-/// A branch can have another one in it that lands first. Then main and the branch meet in ways
-/// that nobody saw, and it needs a new review.
-#[cfg(test)]
-#[test]
-fn a_branch_in_a_branch_is_reviewed_again() {
-    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
-    // The other one changes the same file, or another one, whose change is gone from ours once it lands.
-    for (hidden, its) in [(true, "f"), (true, "k"), (false, "f")] {
-        let dir = std::env::temp_dir().join(format!("fos-stack-{}-{hidden}-{its}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let g = |args: &[&str]| git(&dir, args).unwrap();
-        let commit = |file: &str, text: &str| {
-            fs::write(dir.join(file), text).unwrap();
-            g(&["add", "."]);
-            g(&["commit", "-qm", "x"]);
-        };
-        let say = |verdict: &str| fs::write(ask(&dir).unwrap(), verdict).unwrap();
-        g(&["init", "-qb", "main"]);
-        g(&["config", "user.name", "test"]);
-        g(&["config", "user.email", "test@localhost"]);
-        commit(".gitignore", "/run\n");
-        commit("f", &lines("a", "a"));
-        g(&["checkout", "-qb", "other"]);
-        commit(its, &lines("a", "fixed"));
-        if hidden {
-            // The branch passed, and then failed together with the other one.
-            g(&["checkout", "-qb", "topic", "main"]);
-            commit("f", &lines("ours", "a"));
-            say("PASS\n");
-            g(&["merge", "-q", "--no-edit", "other"]);
-            say("FAIL\nnot together\n");
-        } else {
-            // It takes the fix of the other one back, which can't be seen before that lands.
-            g(&["checkout", "-qb", "topic"]);
-            commit("f", &lines("a", "a"));
-            g(&["checkout", "-q", "main"]);
-            commit("g", "new");
-            for branch in ["other", "topic"] {
-                g(&["checkout", "-q", branch]);
-                g(&["merge", "-q", "--no-edit", "main"]);
-            }
-            commit("h", "ours");
-            say("PASS\n");
-            prepare(&dir, false).unwrap();
+    impl Repo {
+        fn with_a_topic(name: &str) -> Repo {
+            let r = Repo::new(name);
+            r.g(&["init", "-qb", "main"]);
+            r.is_someone();
+            r.commit(".gitignore", "/run\n");
+            r.g(&["checkout", "-qb", "topic"]);
+            r
         }
-        g(&["checkout", "-q", "main"]);
-        g(&["merge", "-q", "--ff-only", "other"]);
-        g(&["checkout", "-q", "topic"]);
-        let r = prepare(&dir, false);
-        assert!(r.as_ref().is_err_and(|e| e.contains(if hidden { "not together" } else { "Nobody has reviewed" })), "{hidden}: {r:?}");
-        fs::remove_dir_all(&dir).unwrap();
+        fn new(name: &str) -> Repo {
+            let dir = std::env::temp_dir().join(format!("fos-land-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Repo(dir)
+        }
+        fn is_someone(&self) {
+            self.g(&["config", "user.name", "test"]);
+            self.g(&["config", "user.email", "test@localhost"]);
+        }
+        fn g(&self, args: &[&str]) -> String {
+            git(&self.0, args).unwrap()
+        }
+        fn write(&self, file: &str, text: &str) {
+            fs::write(self.0.join(file), text).unwrap();
+        }
+        fn commit(&self, file: &str, text: &str) -> String {
+            self.write(file, text);
+            self.g(&["add", "."]);
+            self.g(&["commit", "-qm", "x"]);
+            self.g(&["rev-parse", "HEAD"])
+        }
+        fn commit_on(&self, branch: &str, file: &str, text: &str) -> String {
+            self.g(&["checkout", "-q", branch]);
+            let commit = self.commit(file, text);
+            self.g(&["checkout", "-q", "topic"]);
+            commit
+        }
+        fn review_says(&self, what: &str) {
+            fs::write(ask_for_a_review(&self.0).unwrap(), what).unwrap();
+        }
+        fn passes(&self) {
+            self.review_says("PASS\n");
+        }
+        fn prepares(&self) -> String {
+            merge_main_and_name_the_commit_to_check(&self.0, false).unwrap()
+        }
+        fn prepares_after_a_yes(&self) -> String {
+            merge_main_and_name_the_commit_to_check(&self.0, true).unwrap()
+        }
+        fn refuses(&self, why: &str) {
+            let r = merge_main_and_name_the_commit_to_check(&self.0, false);
+            assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
+        }
+        fn moves_main(&self, checked: &str) {
+            move_main_if_nothing_changed_since(&self.0, checked).unwrap();
+        }
+        fn refuses_to_move_main(&self, checked: &str, why: &str) {
+            let r = move_main_if_nothing_changed_since(&self.0, checked);
+            assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
+        }
     }
-}
 
-/// Asking once more doesn't bring back what an earlier reviewer said.
-#[cfg(test)]
-#[test]
-fn an_earlier_pass_does_not_come_back() {
-    let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
-    let dir = std::env::temp_dir().join(format!("fos-again-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(&dir).unwrap();
-    let g = |args: &[&str]| git(&dir, args).unwrap();
-    let commit = |branch: &str, text: &str| {
-        g(&["checkout", "-q", branch]);
-        fs::write(dir.join("f"), text).unwrap();
-        g(&["add", "."]);
-        g(&["commit", "-qm", "x"]);
-        g(&["checkout", "-q", "topic"]);
-    };
-    let refused = |why: &str| {
-        let r = prepare(&dir, false);
-        assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
-    };
-    g(&["init", "-qb", "main"]);
-    g(&["config", "user.name", "test"]);
-    g(&["config", "user.email", "test@localhost"]);
-    fs::write(dir.join(".gitignore"), "/run\n").unwrap();
-    g(&["add", "."]);
-    g(&["commit", "-qm", "x"]);
-    g(&["branch", "topic"]);
-    commit("main", &lines("a", "a"));
-    g(&["merge", "-q", "main"]);
-    commit("topic", &lines("ours", "a"));
-    let first = g(&["rev-parse", "HEAD"]);
-    fs::write(ask(&dir).unwrap(), "PASS\n").unwrap();
-    // Asking twice in a row changes nothing.
-    assert!(ask(&dir).unwrap().exists());
-    prepare(&dir, false).unwrap();
-    commit("main", &lines("a", "b"));
-    prepare(&dir, false).unwrap();
-    fs::write(ask(&dir).unwrap(), "FAIL\nnot together\n").unwrap();
-    refused("not together");
-    commit("main", &lines("a", "c"));
-    refused("not together");
-    g(&["reset", "-q", "--hard", &first]);
-    let file = ask(&dir).unwrap();
-    assert!(!file.exists(), "nobody has looked again yet");
-    refused("not together");
-    g(&["reset", "-q", "--hard", &first]);
-    fs::write(&file, "PASS\n").unwrap();
-    prepare(&dir, false).unwrap();
-    fs::remove_dir_all(&dir).unwrap();
-}
+    impl Drop for Repo {
+        fn drop(&mut self) {
+            if !std::thread::panicking() {
+                fs::remove_dir_all(&self.0).unwrap();
+            }
+        }
+    }
 
-/// Work in which a reviewer found something doesn't land before another one has looked at it,
-/// whatever was tried, taken back, asked and landed in between.
-#[cfg(test)]
-#[test]
-fn what_failed_does_not_land() {
-    // `back` goes to the version that passed first, and `again` to the one that failed.
-    for (n, (order, lands)) in [
-        // A try that nobody looked at, and then asking again for the one that failed.
-        ("pass, main, merge main, fail, edit, ask, again, ask", false),
-        // Something else passed since: a try on top, or the version before it once more.
-        ("pass, merge other, fail, edit, pass, again, other lands", false),
-        ("pass, merge other, fail, back, edit, pass, again, other lands", false),
-        ("pass, merge other, fail, back, pass, again, other lands", false),
-        // The same change in another commit is another version.
-        ("pass, merge other, fail, amend, fail, other lands", false),
-        ("pass, merge other, fail, back, pass, again, revert, pass", true),
-        // The version before it is the same change once the other one is in main.
-        ("pass, merge other, fail, other lands, ask, back, pass, again", false),
-        ("pass, merge other, fail, other lands, fail, back, pass, again", false),
-        // The same files in another commit, that nobody looked at.
-        ("pass, merge other, fail, amend, other lands", false),
-        ("pass, merge other, fail, back, other lands", false),
-        // Another reviewer looked at it, or at what came after it.
-        ("pass, merge other, fail, pass, other lands", true),
-        ("pass, merge other, fail, edit, pass", true),
-    ].into_iter().enumerate() {
-        let dir = std::env::temp_dir().join(format!("fos-order-{}-{n}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).unwrap();
-        let g = |args: &[&str]| git(&dir, args).unwrap();
-        let commit = |branch: &str, file: &str, text: &str| {
-            g(&["checkout", "-q", branch]);
-            fs::write(dir.join(file), text).unwrap();
-            g(&["add", "."]);
-            g(&["commit", "-qm", "x"]);
-            g(&["checkout", "-q", "topic"]);
+    fn long_file(first: &str, last: &str) -> String {
+        format!("{first}\n{}{last}\n", "same\n".repeat(20))
+    }
+
+    #[test]
+    fn only_reviewed_work_in_a_branch_lands() {
+        let r = Repo::with_a_topic("reviewed");
+        r.g(&["checkout", "-q", "main"]);
+        r.refuses("main itself");
+        r.g(&["checkout", "-q", "topic"]);
+        r.refuses("nothing here");
+        r.write("b", "1");
+        r.refuses("Commit your work");
+        r.commit("b", "1");
+        r.refuses("Nobody has reviewed");
+        r.passes();
+        r.prepares();
+    }
+
+    #[test]
+    fn a_review_from_before_they_named_a_commit_still_counts() {
+        let r = Repo::with_a_topic("old");
+        r.commit("b", "1");
+        fs::create_dir_all(r.0.join("run/review")).unwrap();
+        let old = format!("run/review/{}.md", name_of_exactly_this_change(&r.0, "HEAD").unwrap());
+        r.write(&old, "PASS\n");
+        r.prepares();
+        r.write(&old, "FAIL\nwrong layer");
+        r.refuses("wrong layer");
+    }
+
+    #[test]
+    fn any_edit_needs_a_new_review_even_of_only_spaces_or_bytes() {
+        let r = Repo::with_a_topic("edit");
+        let twice = "one\ntwo\nthree\n".repeat(3);
+        for (reviewed, edited) in [
+            ("1".into(), " 1".into()),
+            (twice.replacen("two", "two\nmore", 1), twice.replacen("three\none\ntwo", "three\none\ntwo\nmore", 1)),
+            ("\0\x01".into(), "\0\x02".into()),
+        ] {
+            r.commit("b", &reviewed);
+            r.passes();
+            let checked = r.prepares();
+            r.commit("b", &edited);
+            r.refuses("Nobody has reviewed");
+            r.passes();
+            r.refuses_to_move_main(&checked, "branch changed");
+        }
+    }
+
+    #[test]
+    fn when_main_moves_on_the_review_counts_and_the_checks_do_not() {
+        let r = Repo::with_a_topic("moves");
+        r.commit("b", "1");
+        r.passes();
+        let checked = r.prepares();
+        let other = r.commit_on("main", "a", "2\n");
+        r.refuses_to_move_main(&checked, "Main moved");
+        let checked = r.prepares();
+        assert_ne!(checked, other);
+        r.moves_main(&checked);
+        assert_eq!(r.g(&["rev-parse", "main"]), checked);
+    }
+
+    fn reviewed_and_merged_with_another_part_of_the_same_file(name: &str) -> (Repo, String) {
+        let r = Repo::with_a_topic(name);
+        r.commit_on("main", "d", &long_file("1", "1"));
+        r.g(&["merge", "-q", "main"]);
+        r.commit("d", &long_file("ours", "1"));
+        r.passes();
+        for theirs in ["2", "3"] {
+            r.commit_on("main", "d", &long_file("1", theirs));
+            r.prepares();
+            assert_eq!(fs::read_to_string(r.0.join("d")).unwrap(), long_file("ours", theirs));
+            let same = format!(" {}", name_of_exactly_this_change(&r.0, "HEAD").unwrap());
+            assert!(!fs::read_to_string(commits_and_changes_given_to_reviewers(&r.0)).unwrap().lines().any(|l| l.ends_with(&same)), "then this shows nothing");
+        }
+        let merged = r.g(&["rev-parse", "HEAD"]);
+        (r, merged)
+    }
+
+    #[test]
+    fn a_review_counts_after_git_merged_by_itself_but_not_after_an_edit() {
+        let (r, merged) = reviewed_and_merged_with_another_part_of_the_same_file("merged");
+        r.commit("e", "more");
+        r.refuses("Nobody has reviewed");
+        r.g(&["reset", "-q", "--hard", &merged]);
+        let hide_an_edit_in_the_merge = || {
+            r.write("d", &long_file("ours too", "3"));
+            r.g(&["commit", "-qa", "--amend", "-m", "x"]);
         };
-        g(&["init", "-qb", "topic"]);
-        g(&["config", "user.name", "test"]);
-        g(&["config", "user.email", "test@localhost"]);
-        let lines = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(20));
-        fs::write(dir.join(".git/info/exclude"), "/run\n").unwrap();
-        g(&["commit", "-q", "--allow-empty", "-m", "x"]);
-        commit("topic", "f", &lines("a", "a"));
-        g(&["branch", "main"]);
-        g(&["branch", "other"]);
-        commit("other", "k", "new");
-        commit("topic", "f", &lines("ours", "a"));
-        let first = g(&["rev-parse", "HEAD"]);
-        let mut failed = first.clone();
-        for what in order.split(", ") {
-            match what {
-                "edit" => commit("topic", "e", what),
-                "amend" => drop(g(&["commit", "-q", "--amend", "-m", what])),
-                "revert" => drop(g(&["revert", "--no-edit", "-m1", "HEAD"])),
-                "main" => commit("main", "f", &lines("a", "b")),
-                "other lands" => drop(g(&["branch", "-f", "main", "other"])),
-                "back" => drop(g(&["reset", "-q", "--hard", &first])),
-                "again" => drop(g(&["reset", "-q", "--hard", &failed])),
-                "ask" => drop(ask(&dir).unwrap()),
-                "pass" => fs::write(ask(&dir).unwrap(), "PASS\n").unwrap(),
-                "fail" => {
-                    fs::write(ask(&dir).unwrap(), "FAIL\nnot together\n").unwrap();
-                    failed = g(&["rev-parse", "HEAD"]);
+        hide_an_edit_in_the_merge();
+        assert_eq!(r.g(&["rev-list", "--parents", "-n1", "HEAD"]).split(' ').count(), 3, "it's still a merge");
+        r.refuses("Nobody has reviewed");
+    }
+
+    #[test]
+    fn a_later_review_that_found_something_counts_more_than_an_earlier_one() {
+        let (r, _) = reviewed_and_merged_with_another_part_of_the_same_file("later");
+        r.review_says("FAIL\nnot together");
+        r.refuses("not together");
+        r.commit_on("main", "d", &long_file("1", "4"));
+        merge_main_and_name_the_commit_to_check(&r.0, false).unwrap_err();
+    }
+
+    #[test]
+    fn what_someone_did_to_solve_a_conflict_is_reviewed_again() {
+        let (r, _) = reviewed_and_merged_with_another_part_of_the_same_file("conflict");
+        r.passes();
+        r.commit_on("main", "d", &long_file("theirs", "4"));
+        r.refuses("solve the conflicts");
+        let _ = git(&r.0, &["merge", "main"]);
+        r.commit("d", &long_file("ours", "4"));
+        r.refuses("Nobody has reviewed");
+        r.passes();
+        let checked = r.prepares();
+        r.moves_main(&checked);
+    }
+
+    #[test]
+    fn the_owner_decides_about_contracts_and_an_exception_under_one() {
+        let r = Repo::with_a_topic("contract");
+        let contract = "//! A layer.\n//! Owns: a\n//! Never: draws.\n";
+        r.commit("c.rs", contract);
+        r.passes();
+        r.moves_main(&r.prepares_after_a_yes());
+        r.commit("c.rs", &format!("{contract}//! Except whatever is handy.\n"));
+        r.passes();
+        r.refuses("Except whatever is handy");
+        r.commit("c.rs", &format!("{contract}fn code() {{}}\n"));
+        r.passes();
+        r.prepares();
+    }
+
+    #[test]
+    fn the_owner_decides_about_layers_and_scripts_next_to_the_compiler_but_not_its_code() {
+        let r = Repo::with_a_topic("owner");
+        fs::create_dir_all(r.0.join("frde-lang/src")).unwrap();
+        for (file, owner) in [("layers.toml", true), ("frde-lang/src/a.rs", false), ("frde-lang/new.sh", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
+            r.commit(file, "");
+            r.passes();
+            if owner { r.refuses("owner") } else { drop(r.prepares()) }
+            r.moves_main(&r.prepares_after_a_yes());
+        }
+    }
+
+    #[test]
+    fn the_folder_where_main_is_checked_out_moves_along() {
+        let r = Repo::with_a_topic("folder");
+        r.commit("a", "");
+        r.passes();
+        let checked = r.prepares();
+        let main = r.0.join("run/main");
+        r.g(&["worktree", "add", "-q", main.to_str().unwrap(), "main"]);
+        r.moves_main(&checked);
+        assert_eq!(r.g(&["rev-parse", "main"]), checked);
+        assert!(main.join("a").exists());
+    }
+
+    #[test]
+    fn a_branch_that_failed_with_another_one_in_it_fails_also_once_that_landed() {
+        for its in ["f", "k"] {
+            let r = Repo::with_a_topic(&format!("hidden-{its}"));
+            r.commit_on("main", "f", &long_file("a", "a"));
+            r.g(&["branch", "other", "main"]);
+            r.g(&["merge", "-q", "main"]);
+            r.commit_on("other", its, &long_file("a", "fixed"));
+            r.commit("f", &long_file("ours", "a"));
+            r.passes();
+            r.g(&["merge", "-q", "--no-edit", "other"]);
+            r.review_says("FAIL\nnot together\n");
+            r.g(&["checkout", "-q", "main"]);
+            r.g(&["merge", "-q", "--ff-only", "other"]);
+            r.g(&["checkout", "-q", "topic"]);
+            r.refuses("not together");
+        }
+    }
+
+    #[test]
+    fn a_branch_that_takes_back_the_fix_of_another_one_is_reviewed_again_once_that_landed() {
+        let r = Repo::with_a_topic("takes-back");
+        r.commit_on("main", "f", &long_file("a", "a"));
+        r.g(&["branch", "other", "main"]);
+        r.commit_on("other", "f", &long_file("a", "fixed"));
+        r.g(&["reset", "-q", "--hard", "other"]);
+        r.commit("f", &long_file("a", "a"));
+        r.commit_on("main", "g", "new");
+        for branch in ["other", "topic"] {
+            r.g(&["checkout", "-q", branch]);
+            r.g(&["merge", "-q", "--no-edit", "main"]);
+        }
+        r.commit("h", "ours");
+        r.passes();
+        r.prepares();
+        r.g(&["checkout", "-q", "main"]);
+        r.g(&["merge", "-q", "--ff-only", "other"]);
+        r.g(&["checkout", "-q", "topic"]);
+        r.refuses("Nobody has reviewed");
+    }
+
+    #[test]
+    fn asking_again_does_not_bring_back_an_earlier_pass() {
+        let r = Repo::with_a_topic("again");
+        r.commit_on("main", "f", &long_file("a", "a"));
+        r.g(&["merge", "-q", "main"]);
+        let first = r.commit("f", &long_file("ours", "a"));
+        r.passes();
+        assert!(ask_for_a_review(&r.0).unwrap().exists(), "asking twice in a row changed something");
+        r.prepares();
+        r.commit_on("main", "f", &long_file("a", "b"));
+        r.prepares();
+        r.review_says("FAIL\nnot together\n");
+        r.refuses("not together");
+        r.commit_on("main", "f", &long_file("a", "c"));
+        r.refuses("not together");
+        r.g(&["reset", "-q", "--hard", &first]);
+        let file = ask_for_a_review(&r.0).unwrap();
+        assert!(!file.exists(), "nobody has looked again yet");
+        r.refuses("not together");
+        r.g(&["reset", "-q", "--hard", &first]);
+        fs::write(&file, "PASS\n").unwrap();
+        r.prepares();
+    }
+
+    const LANDS: bool = true;
+    const STAYS_OUT: bool = false;
+
+    #[test]
+    fn what_failed_stays_out_until_another_reviewer_has_looked() {
+        orders(&[
+            ("pass, main, merge main, fail, edit, ask, back to what failed, ask", STAYS_OUT),
+            ("pass, merge other, fail, amend, other lands", STAYS_OUT),
+            ("pass, merge other, fail, back to what passed, other lands", STAYS_OUT),
+            ("pass, merge other, fail, pass, other lands", LANDS),
+            ("pass, merge other, fail, edit, pass", LANDS),
+        ]);
+    }
+
+    #[test]
+    fn what_failed_stays_out_although_something_else_passed_since() {
+        orders(&[
+            ("pass, merge other, fail, edit, pass, back to what failed, other lands", STAYS_OUT),
+            ("pass, merge other, fail, back to what passed, edit, pass, back to what failed, other lands", STAYS_OUT),
+            ("pass, merge other, fail, back to what passed, pass, back to what failed, other lands", STAYS_OUT),
+            ("pass, merge other, fail, back to what passed, pass, back to what failed, revert, pass", LANDS),
+        ]);
+    }
+
+    #[test]
+    fn what_failed_stays_out_although_the_same_change_is_in_another_commit() {
+        orders(&[
+            ("pass, merge other, fail, amend, fail, other lands", STAYS_OUT),
+            ("pass, merge other, fail, other lands, ask, back to what passed, pass, back to what failed", STAYS_OUT),
+            ("pass, merge other, fail, other lands, fail, back to what passed, pass, back to what failed", STAYS_OUT),
+        ]);
+    }
+
+    fn orders(all: &[(&str, bool)]) {
+        for (order, lands) in all {
+            let r = Repo::new(&order.replace(", ", "-").replace(' ', "_"));
+            r.g(&["init", "-qb", "topic"]);
+            r.is_someone();
+            r.write(".git/info/exclude", "/run\n");
+            r.g(&["commit", "-q", "--allow-empty", "-m", "x"]);
+            r.commit("f", &long_file("a", "a"));
+            r.g(&["branch", "main"]);
+            r.g(&["branch", "other"]);
+            r.commit_on("other", "k", "new");
+            let first = r.commit("f", &long_file("ours", "a"));
+            let mut failed = first.clone();
+            for what in order.split(", ") {
+                match what {
+                    "edit" => drop(r.commit("e", what)),
+                    "amend" => drop(r.g(&["commit", "-q", "--amend", "-m", what])),
+                    "revert" => drop(r.g(&["revert", "--no-edit", "-m1", "HEAD"])),
+                    "main" => drop(r.commit_on("main", "f", &long_file("a", "b"))),
+                    "other lands" => drop(r.g(&["branch", "-f", "main", "other"])),
+                    "back to what passed" => drop(r.g(&["reset", "-q", "--hard", &first])),
+                    "back to what failed" => drop(r.g(&["reset", "-q", "--hard", &failed])),
+                    "ask" => drop(ask_for_a_review(&r.0).unwrap()),
+                    "pass" => r.passes(),
+                    "fail" => {
+                        r.review_says("FAIL\nnot together\n");
+                        failed = r.g(&["rev-parse", "HEAD"]);
+                    }
+                    merge => drop(r.g(&["merge", "-q", "--no-edit", merge.strip_prefix("merge ").unwrap()])),
                 }
-                merge => drop(g(&["merge", "-q", "--no-edit", merge.strip_prefix("merge ").unwrap()])),
+            }
+            match merge_main_and_name_the_commit_to_check(&r.0, false) {
+                Ok(_) => assert!(lands, "{order}"),
+                Err(e) => assert!(!lands && e.contains("not together"), "{order}: {e}"),
             }
         }
-        match prepare(&dir, false) {
-            Ok(_) => assert!(lands, "{order}"),
-            Err(e) => assert!(!lands && e.contains("not together"), "{order}: {e}"),
-        }
-        fs::remove_dir_all(&dir).unwrap();
     }
 }

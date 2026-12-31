@@ -1,6 +1,6 @@
 //! End-to-end tests: real boots, typed input, and real power cuts. Each case
 //! has its own machine, so they run side by side.
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, to_build, turn, Passed, ours}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{
@@ -59,7 +59,7 @@ pub fn run(only: &[String], landing: bool) {
     let efi = vm::root().join(format!("run/e2e/kernel-{}.efi", std::process::id()));
     fs::create_dir_all(efi.parent().unwrap()).unwrap();
     // Not while we have the turn for e2e, or two checkouts could wait for each other.
-    let build = to_build(landing);
+    let build = turn_to_build_unless_all_is_fine(landing);
     fs::copy(vm::build(None, false), &efi).unwrap();
     no_large_registers(&efi);
     fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true, false).unwrap_or_else(|e| panic!("{e}")), tested()).unwrap();
@@ -68,8 +68,8 @@ pub fn run(only: &[String], landing: bool) {
     // First, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing);
     // Without names, only what hasn't passed yet with exactly this kernel and these cases.
-    let passed = Passed::shared();
-    let system = hash_with(&[&efi, &tested()], &(ours() + &vm::machine()));
+    let passed = Passed::shared_by_checkouts_with_the_same_checks();
+    let system = hash_with(&[&efi, &tested()], &(hash_of_what_this_program_does() + &vm::machine()));
     let with_page = system.clone() + &page.version;
     let hash = |name: &str| if name == APPROVALS { &with_page } else { &system };
     let wanted = |name: &str| match only {
@@ -83,7 +83,7 @@ pub fn run(only: &[String], landing: bool) {
     let all = each(&cases, PARALLEL, Some(&turn), |(name, case)| {
         let dir = vm::root().join("run/e2e").join(name);
         let _ = fs::remove_dir_all(&dir);
-        passed.remove(&format!("e2e-{name}"), hash(name));
+        passed.forget_as_it_runs_again(&format!("e2e-{name}"), hash(name));
         let mut m = Machine::create(dir, &efi, DISK_BYTES);
         let t = Instant::now();
         let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();

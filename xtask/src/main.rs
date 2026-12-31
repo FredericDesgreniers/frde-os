@@ -87,11 +87,11 @@ fn main() {
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("check") => {
-            passed::ALL.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
+            passed::TRY_ALL_AGAIN.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
             check::run(false)
         }
         Some("rules") => check::rules_only(false),
-        Some("review") => land::review(),
+        Some("review") => land::print_what_a_reviewer_needs(),
         Some("land") => land::land(has("--owner-said-yes")),
         Some("bridge") if args.len() == 2 => vm::bridge(&args[1]),
         Some("e2e") => e2e::run(&args[1..], false),
