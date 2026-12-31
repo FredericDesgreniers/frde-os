@@ -6,13 +6,17 @@ use crate::{library::Extension, system::HOME, tour::{Tour, IDEAS}};
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
-const PREVIEW: usize = 400;
+const START_OF_A_FILE: usize = 200;
+const START_OF_WHAT_WAS_SAID: usize = 400;
+const LONGEST_LABEL: usize = 100;
+const MOST_VIEWS: usize = 100;
 const MOST_MEMORY_TO_READ_A_REPLY: usize = 64 << 20;
-const MOST_FILES_OR_TIMERS: usize = 60;
+const MOST_FILES_OR_TIMERS: usize = 30;
 const LATEST_OF_THE_CHAT: usize = 12;
-pub(crate) const LARGEST_TREE_TO_SHOW: usize = 16 * 1024;
+pub(crate) const LARGEST_TREE_TO_SHOW: usize = 6 * 1024;
 
 const ALL_RESULTS_IN_FULL: usize = 64 << 10;
+const SHORTENED_AT_ONCE: usize = 32 << 10;
 const A_SHORT_RESULT: usize = 200;
 const MOST_SHORT_RESULTS: usize = 60;
 
@@ -30,14 +34,17 @@ pub struct Reply {
 }
 
 fn results(t: &Turn) -> Vec<Value> {
-    let (mut room_for_this_and_older, mut short_ones_left) = (ALL_RESULTS_IN_FULL, MOST_SHORT_RESULTS);
+    let bytes_in_all: usize = t.feedback.iter().map(|f| f.text.len()).sum();
+    // WHY: many at once and then none for a while, because whatever changes among the older ones makes a service read all after it again.
+    let bytes_to_shorten = bytes_in_all.saturating_sub(ALL_RESULTS_IN_FULL).next_multiple_of(SHORTENED_AT_ONCE);
+    let (mut older_bytes, mut short_ones_left) = (bytes_in_all, MOST_SHORT_RESULTS);
     let mut out = Vec::new();
     for (i, f) in t.feedback.iter().enumerate().rev() {
         let n = t.gone + 1 + i as u64;
         let size = f.text.len();
         let is_the_newest = out.is_empty();
-        let in_full = size <= room_for_this_and_older || is_the_newest;
-        room_for_this_and_older = room_for_this_and_older.saturating_sub(size);
+        older_bytes -= size;
+        let in_full = older_bytes >= bytes_to_shorten || is_the_newest;
         if !in_full {
             if short_ones_left == 0 {
                 out.push(json!({"n": n, "result": format!("results up to this one are left out here: result.read has them from {}", t.gone + 1)}));
@@ -64,7 +71,7 @@ fn results(t: &Turn) -> Vec<Value> {
 
 pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_app: Option<Value>, actions_of_apps: Value) -> Value {
     let turn = state.turns.get(&turn_id);
-    let preview = |s: &str| -> String { s.chars().take(PREVIEW).collect() };
+    let preview = |s: &str| -> String { s.chars().take(START_OF_A_FILE).collect() };
     let mut files = state.latest_files();
     files.truncate(MOST_FILES_OR_TIMERS);
     let file = |(i, (p, f)): (usize, &(&String, &crate::File))| match i < PREVIEWED {
@@ -80,15 +87,26 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
     let open = open_view.and_then(|v| state.views.get(v));
     let tree = open.filter(|v| !v.is_app()).map(|v| fos_json::to_value(&v.tree));
     let mut shown = json!({
+        // WHY: a service only keeps what is the same from the start, so what changes least comes first, and what changes at every step last.
+        "can_install": library.iter().filter_map(|a| match state.views.get(a.name) {
+            None => Some(json!({"name": a.name, "about": a.about})),
+            Some(v) if v.newer => Some(json!({"name": a.name, "about": "it's installed, but this is a newer version. Installing it replaces the code there, so only when the person wants it"})),
+            Some(_) => None,
+        }).collect::<Vec<_>>(),
+        "actions": actions_of_apps,
+        "views": state.views.keys().take(MOST_VIEWS).collect::<Vec<_>>(),
+        "views_in_total": state.views.len(),
+        "timers": timers.iter()
+            .map(|(id, t)| json!({"id": id, "label": cut(&t.label, LONGEST_LABEL), "due": t.due})).collect::<Vec<_>>(),
+        "timers_in_total": state.timers.len(),
+        "files": files.iter().enumerate().map(file).collect::<Vec<_>>(),
+        "files_in_total": state.files.len(),
         "turn": turn_id,
-        "step": turn.map_or(0, |t| t.steps),
-        "budget": {"spent": dollars(turn.map_or(0, |t| t.spent)), "of": dollars(state.budget)},
         "prompt": turn.map_or("", |t| &t.prompt),
-        "plan": turn.map(|t| t.plan.as_str()).filter(|p| !p.is_empty()),
         "results": turn.map_or(Vec::new(), results),
         "chat": state.chat.iter().rev().take(LATEST_OF_THE_CHAT).rev()
             .map(|c| {
-                let mut text = cut(&c.text, PREVIEW);
+                let mut text = cut(&c.text, START_OF_WHAT_WAS_SAID);
                 if c.earlier > 0 {
                     text += &format!(" ({} earlier from this app, which history has)", c.earlier);
                 }
@@ -96,18 +114,6 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
             }).collect::<Vec<_>>(),
         "by_hand": state.acts.iter()
             .map(|a| json!({"did": a.what, "changed": a.changed.join(" "), "seconds_ago": ago(a.at)})).collect::<Vec<_>>(),
-        "files": files.iter().enumerate().map(file).collect::<Vec<_>>(),
-        "files_in_total": state.files.len(),
-        "timers": timers.iter()
-            .map(|(id, t)| json!({"id": id, "label": cut(&t.label, PREVIEW), "seconds_left": t.due.saturating_sub(state.now) / 1000})).collect::<Vec<_>>(),
-        "timers_in_total": state.timers.len(),
-        "views": state.views.keys().collect::<Vec<_>>(),
-        "actions": actions_of_apps,
-        "can_install": library.iter().filter_map(|a| match state.views.get(a.name) {
-            None => Some(json!({"name": a.name, "about": a.about})),
-            Some(v) if v.newer => Some(json!({"name": a.name, "about": "it's installed, but this is a newer version. Installing it replaces the code there, so only when the person wants it"})),
-            Some(_) => None,
-        }).collect::<Vec<_>>(),
         "open_view": open_view.unwrap_or(HOME),
         "open_app": open_app,
         "open_view_tree": tree.map(|t| match t.to_string().len() {
@@ -136,7 +142,6 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
                 }
                 json!({"id": id, "effect": if e.hidden { json!(e.what()) } else { json!(kind) }})
             }).collect::<Vec<_>>(),
-        "now": state.now,
     });
     if let Some(v) = open.filter(|v| !v.is_app()) {
         let mut its = json!({});
@@ -163,6 +168,10 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
                 one
             }).collect();
     }
+    shown["plan"] = json!(turn.map(|t| t.plan.as_str()).filter(|p| !p.is_empty()));
+    shown["step"] = turn.map_or(0, |t| t.steps).into();
+    shown["budget"] = json!({"spent": dollars(turn.map_or(0, |t| t.spent)), "of": dollars(state.budget)});
+    shown["now"] = state.now.into();
     shown
 }
 

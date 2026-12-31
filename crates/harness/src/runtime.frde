@@ -197,6 +197,7 @@ struct Look {
 
 /// Bytes of the path to a variable of an app.
 const MAX_PLACE: usize = 1000;
+const MOST_APPS_WITH_ACTIONS: usize = 40;
 /// What the model is told of an app that there was no time to look at.
 const UNKNOWN: &str = "not known yet, because apps are doing so much";
 /// Memory for apps that were read already.
@@ -1053,11 +1054,11 @@ impl<D: BlockDevice> Runtime<D> {
     /// What each app can be asked to do, or `None` if finding out is too much for now.
     /// If this can't wait any longer, it's as much as there is time for.
     fn actions(&mut self, now: bool) -> Option<Value> {
-        let apps = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions"));
+        let apps = self.state.views.iter().filter(|(_, v)| v.error.is_none() && v.code.contains("actions")).take(MOST_APPS_WITH_ACTIONS);
         let mut names: Vec<(u64, String)> = apps.map(|(n, _)| (self.learned.get(n).map_or(0, |l| l.at), n.clone())).collect();
         // First those of which nothing is known, so that this ends however often files change.
         names.sort();
-        let mut out = fos_json::Map::new();
+        let mut out = BTreeMap::new();
         for (_, name) in names {
             // If there's no time to look again, something old is better than to wait.
             self.learned(&name);
@@ -1077,7 +1078,8 @@ impl<D: BlockDevice> Runtime<D> {
                 out.insert(name, Value::Object(known.collect()));
             }
         }
-        Some(Value::Object(out))
+        // WHY: in the same order each time, or a service that keeps the start of a request ready has to read it all again.
+        Some(Value::Object(out.into_iter().collect()))
     }
 
     /// Milliseconds between the ticks of an app, or `u64::MAX` if it has none.
@@ -2196,6 +2198,7 @@ impl<D: BlockDevice> Runtime<D> {
                     self.emit(&by, Body::AgentSaid { turn, text });
                 }
                 done = true;
+                let mut waits_for_what_it_looked_up = false;
                 for c in &reply.commands {
                     // Going round in circles is about what one command sets off.
                     self.runs = 0;
@@ -2214,13 +2217,14 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
+                    waits_for_what_it_looked_up = tools::only_looked(c, &text);
                     self.result(&by, turn, did, text, tools::no_code_can_have_said_what_comes_of(c));
                     // It stopped itself, so nobody hears of the rest, or knows what was erased.
                     if !self.state.turns.contains_key(&turn) {
                         return;
                     }
                 }
-                done &= reply.done || reply.commands.is_empty();
+                done &= reply.done && !waits_for_what_it_looked_up || reply.commands.is_empty();
             }
         }
         // An agent may also have stopped itself. Otherwise `pump` asks for the next step.

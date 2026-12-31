@@ -2328,3 +2328,17 @@ file = "crates/harness/src/tour.frde"
 code = "ev.by != Actor::System && !only_looks(body)"
 without = "matches!(body, Body::TurnStarted { .. })"
 test = "crates/sim/tests/welcome.frde only_an_empty_machine_trusts_a_passkey_at_once"
+
+[[rule]]
+rule = "An agent that ends with looking something up is asked again, so that it can answer"
+file = "crates/harness/src/runtime.frde"
+code = "tools::only_looked(c, &text)"
+without = "false"
+test = "crates/sim/tests/tools.frde whoever_looks_something_up_gets_to_answer"
+
+[[rule]]
+rule = "What a request says of earlier results changes seldom, so that a service can keep it ready"
+file = "crates/harness/src/model.frde"
+code = "bytes_in_all.saturating_sub(ALL_RESULTS_IN_FULL).next_multiple_of(SHORTENED_AT_ONCE)"
+without = "bytes_in_all.saturating_sub(ALL_RESULTS_IN_FULL)"
+test = "crates/sim/tests/tools.frde what_was_said_before_stays_the_start_of_the_next_request"

@@ -741,8 +741,8 @@ const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://
     rt.effect_done(NOW, post.id, EffectResult::Unknown).unwrap();
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
     let seen = step(&mut rt, NOW, json!([]));
-    assert!(seen["open_app"]["code_cut"].as_str().unwrap().contains(&format!("{} bytes", code.len())) && seen["unsettled"][0]["id"] == post.id);
-    assert!(seen["open_app"].to_string().len() + seen["unsettled"].to_string().len() < 40_000);
+    assert!(seen["open_app"]["code_not_shown"].as_str().unwrap().contains(&format!("{} bytes", code.len())) && seen["unsettled"][0]["id"] == post.id);
+    assert!(seen["open_app"].to_string().len() + seen["unsettled"].to_string().len() < 10_000);
 }
 
 /// All that is kept goes into every snapshot, so whatever makes it grow is refused once it wouldn't fit.
@@ -1018,7 +1018,7 @@ fn what_is_too_much_at_once_waits() {
     // The agent sees some of the timers, and can find the others.
     user(&mut rt, now, json!({"do": "prompt", "text": "eggs"}));
     let seen = step(&mut rt, now, json!([{"do": "timer.find", "text": "egg 299"}, {"do": "nothing"}]));
-    assert_eq!((seen["timers"].as_array().unwrap().len(), &seen["timers"][0]["label"], &seen["timers_in_total"]), (60, &json!("Egg 0"), &json!(300)));
+    assert_eq!((seen["timers"].as_array().unwrap().len(), &seen["timers"][0]["label"], &seen["timers_in_total"]), (30, &json!("Egg 0"), &json!(300)));
     let found = step(&mut rt, now, json!([]))["results"][0].to_string();
     assert!(found.contains("Egg 299 in 9") && !found.contains("Egg 298"), "{found}");
 }

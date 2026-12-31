@@ -14,7 +14,7 @@ use fos_layout::Layout;
 
 const CHAT_KEPT: usize = 100;
 /// Files whose first words are shown.
-pub(crate) const PREVIEWED: usize = 20;
+pub(crate) const PREVIEWED: usize = 8;
 const RECENT_KEPT: usize = 200;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
@@ -779,12 +779,12 @@ impl State {
             "version": versions,
             "updating": updating,
             "theme": theme,
-            "budget": dollars(*budget),
-            "tour": tour.is_some(),
+            "budget_for_each_request": dollars(*budget),
+            "is_showing_around": tour.is_some(),
             "files": files.iter().map(|(path, f)| (path.clone(), json!({"bytes": f.content.len(), "changed": f.changed}))).collect::<fos_json::Map>(),
             "timers": timers.iter().map(|(id, t)| json!({"id": id, "label": t.label, "due": t.due})).collect::<Vec<_>>(),
             "views": views.iter().map(view).collect::<fos_json::Map>(),
-            "open_view": self.open_on(self.place(*last_screen)),
+            "open_view": self.open_on(self.place(*last_screen)).unwrap_or(crate::system::HOME),
             "screens": screens.iter().map(|(n, s)| json!({"screen": n, "shows": s.views()})).collect::<Vec<_>>(),
             "requests": turns.iter().map(|(id, t)| json!({"id": id, "prompt": t.prompt, "plan": t.plan, "steps": t.steps, "spent": dollars(t.spent)})).collect::<Vec<_>>(),
             "effects": effects.iter().map(effect).collect::<Vec<_>>(),

@@ -1551,7 +1551,7 @@ fn asking_is_paid_for() {
     assert!(d.counted > MAX_WORK && d.counted < MAX_WORK + 5_000_000, "{}", d.counted);
     assert!(asked.len() >= 7, "{} requests", asked.len());
     for a in &asked {
-        assert_eq!(a.request["actions"].as_object().unwrap().len(), MANY);
+        assert_eq!(a.request["actions"].as_object().unwrap().len(), MANY.min(40));
         assert_eq!(a.request["actions"]["v3"]["a"], "does it");
         assert!(a.request["open_app"]["code"].is_string());
     }
@@ -1979,4 +1979,41 @@ fn old_results_are_still_read() {
     assert_eq!(now, t);
     let event = r#"{"at": 1, "by": {"agent": {"turn": 1}}, "event": "turn_feedback", "turn": 1, "text": "x"}"#;
     assert!(fos_json::from_str::<Event>(event).is_ok());
+}
+
+#[test]
+fn what_was_said_before_stays_the_start_of_the_next_request() {
+    let mut d = Desk::new(&[("notes.txt", "Buy stamps")]);
+    let long: Vec<(String, String)> = (0..40).map(|n| (format!("long{n}"), format!("{n} ").repeat(3000))).collect();
+    for (path, content) in &long {
+        d.rt.submit(1000, Actor::User, Command::FileWrite { path: path.clone(), content: content.clone() }).unwrap();
+    }
+    d.step(json!([{"do": "plan", "text": "read them"}]));
+    let (mut before, mut read_again) = (d.call.request.to_string(), 0);
+    for (path, content) in &long[10..23] {
+        d.step(json!([{"do": "file.read", "path": path}]));
+        let now = d.call.request.to_string();
+        let same = before.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+        let up_to_its_results = now.find("\"results\"").unwrap();
+        assert!(same > up_to_its_results, "{}", &now[..same]);
+        let shown = now.find("\"chat\"").unwrap();
+        assert!(shown < up_to_its_results + (64 << 10) + 6000 && now.contains(&content[..5000]));
+        // The end of the last one is where a new one comes.
+        read_again += (same + content.len() + 200 < shown) as usize;
+        before = now;
+    }
+    assert!((1..=3).contains(&read_again), "it changed what came before {read_again} times");
+}
+
+#[test]
+fn whoever_looks_something_up_gets_to_answer() {
+    let mut looks = vec![json!({"do": "file.read", "path": "notes.txt"}), json!({"do": "file.find", "text": "stamps"}), json!({"do": "file.list"}), json!({"do": "view.read", "name": "V"})];
+    looks.extend([json!({"do": "run", "code": "print(read('notes.txt'))"}), json!({"do": "timer.find", "text": "tea"})]);
+    let ends = [json!({"do": "theme.set", "name": "light"}), json!({"do": "run", "code": "print('saved'); os({do: 'file.write', path: 'a', content: 'b'})"}), json!({"do": "view.read", "name": "V", "save": "v.js"})];
+    for (command, is_asked_again) in looks.iter().map(|c| (c, true)).chain(ends.iter().map(|c| (c, false))) {
+        let mut d = Desk::new(&[("notes.txt", "Buy stamps")]);
+        d.rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "V", "tree": {"type": "text", "text": "hello"}})).unwrap()).unwrap();
+        d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "One moment.", "commands": [command], "done": true}).to_string())).unwrap();
+        assert_eq!(!d.rt.state().turns.is_empty(), is_asked_again, "{command}");
+    }
 }
