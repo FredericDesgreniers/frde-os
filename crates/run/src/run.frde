@@ -1,4 +1,5 @@
 use crate::{
+    enter::AllInUseIsWhereCleaningLooks,
     heap::{Cell, Value, S},
     lib_calls::{number_with_a_name, is_native},
     load::Code,
@@ -255,13 +256,13 @@ impl<'h> Machine<'h> {
         Some(self.globals[n as usize]).filter(|v| !matches!(v, Value::Unset))
     }
 
-    pub fn pause(&mut self, top: *mut Value) -> Res<()> {
+    pub fn pause(&mut self, top: *mut Value, so: AllInUseIsWhereCleaningLooks) -> Res<()> {
         self.c.words_until_a_pause += core::mem::take(&mut self.words_after_the_next_pause);
         if self.c.words_until_a_pause < 0 {
             self.more(0)?;
         }
         if self.held > self.clean_at || cfg!(feature = "clean") {
-            self.clean(top);
+            self.clean(top, so);
             self.find_room(0)?;
             self.clean_at = self.clean_at.min(self.most_to_hold);
         }
@@ -275,7 +276,7 @@ impl<'h> Machine<'h> {
         self.c.words_until_a_pause = 0;
     }
 
-    fn clean(&mut self, top: *mut Value) {
+    fn clean(&mut self, top: *mut Value, _: AllInUseIsWhereCleaningLooks) {
         let start: *const Value = self.stack.as_ptr();
         // SAFETY: the code fills each place on the stack before it counts as in use, from the start up to here.
         let stack = unsafe { core::slice::from_raw_parts(start, top.cast_const().offset_from(start) as usize) };

@@ -71,8 +71,8 @@ pub fn is_native(group: &str, name: &str) -> Option<&'static &'static str> {
 pub fn native_at(group: &str, name: &str) -> Option<usize> {
     let start = if group.is_empty() { 0 } else { group.len() + 1 };
     NATIVES.iter().position(|n| {
-        let is_likely = n.len() == start + name.len();
-        is_likely && n.ends_with(name) && (start == 0 || n.starts_with(group) && n.as_bytes()[start - 1] == b'.')
+        let rules_most_out_quickly = n.len() == start + name.len();
+        rules_most_out_quickly && n.ends_with(name) && (start == 0 || n.starts_with(group) && n.as_bytes()[start - 1] == b'.')
     })
 }
 

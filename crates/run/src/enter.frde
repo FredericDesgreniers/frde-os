@@ -64,8 +64,13 @@ pub extern "C" fn make_it_quicker(m: M, n: i64) -> i64 {
     let m = unsafe { &mut *m };
     m.code.clone().make(n as usize, true, m.host) as i64
 }
-pub extern "C" fn pause(m: M, top: P) -> OneIfItWentWrong {
-    tried(m, |m| m.pause(top))
+pub use at_a_pause::{pause, AllInUseIsWhereCleaningLooks};
+mod at_a_pause {
+    use super::{tried, OneIfItWentWrong, M, P};
+    pub struct AllInUseIsWhereCleaningLooks(());
+    pub extern "C" fn pause(m: M, top: P) -> OneIfItWentWrong {
+        tried(m, |m| m.pause(top, AllInUseIsWhereCleaningLooks(())))
+    }
 }
 pub extern "C" fn too_deep(m: M) -> OneIfItWentWrong {
     tried(m, |m| m.too_deep())

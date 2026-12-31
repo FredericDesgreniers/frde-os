@@ -75,7 +75,7 @@ impl<'a> Gen<'a> {
         }
         c
     }
-    fn num_of_what_surely_is_one(&mut self, x: X) -> V {
+    fn num_without_a_look_whether_it_is_one(&mut self, x: X) -> V {
         if let X::Num(v) = x {
             return v;
         }
@@ -236,8 +236,8 @@ impl<'a> Gen<'a> {
         let mut made = false;
         let mut items = items.peekable();
         loop {
-            let place_of_the_list = made as u32;
-            let first = n + place_of_the_list;
+            let places_that_the_list_takes = made as u32;
+            let first = n + places_that_the_list_takes;
             while let Some((_, e)) = items.next_if(|(spread, _)| !spread && self.used - first < MOST_ITEMS_ON_THE_STACK_AT_ONCE as u32) {
                 self.expr_in_the_next_place(e);
             }
@@ -540,7 +540,7 @@ impl<'a> Gen<'a> {
             return self.ask_for_a_value(enter::binary as *const () as usize, &[op, p, q]);
         }
         let quick = |g: &mut Self| {
-            let (a, b) = (g.num_of_what_surely_is_one(x), g.num_of_what_surely_is_one(y));
+            let (a, b) = (g.num_without_a_look_whether_it_is_one(x), g.num_without_a_look_whether_it_is_one(y));
             match how {
                 Some(c) => X::Bool(g.cmp(c, a, b)),
                 None => X::Num(g.bin(Bin::Add, a, b, T::F64)),
@@ -592,7 +592,7 @@ impl<'a> Gen<'a> {
                 }
                 X::Num(a) => {
                     let is_a_number = if let X::Num(_) = y { self.bit(true) } else { self.is(y, &Value::Num(0.0)) };
-                    let b = self.num_of_what_surely_is_one(y);
+                    let b = self.num_without_a_look_whether_it_is_one(y);
                     let same_if_it_is = self.cmp(Cc::Eq, a, b);
                     return self.bin(Bin::And, is_a_number, same_if_it_is, T::I8);
                 }
@@ -751,7 +751,7 @@ impl<'a> Gen<'a> {
         let (next, there) = (self.block(), self.block());
         self.if_(c, next, slow_if_there_is_none);
         self.go_on_in(next);
-        let n = self.num_of_what_surely_is_one(i);
+        let n = self.num_without_a_look_whether_it_is_one(i);
         let k = self.op(Op::Conv(Conv::FloatToSigned, n), T::I64);
         let back = self.op(Op::Conv(Conv::SignedToFloat, k), T::F64);
         let (items, len) = self.address_of_the_items_and_how_many(of);
@@ -1035,7 +1035,7 @@ impl<'a> Gen<'a> {
             let (native, p) = (self.int(native as i64), self.addr(n));
             self.ask_and_go_on_if_it_went_well(enter::native as *const () as usize, &[native, p, count]);
             self.used = n + 1;
-            return if is_math.is_some() { X::Num(self.num_of_what_surely_is_one(X::StaysAt(n))) } else { X::StaysAt(n) };
+            return if is_math.is_some() { X::Num(self.num_without_a_look_whether_it_is_one(X::StaysAt(n))) } else { X::StaysAt(n) };
         }
         match &f.kind {
             Kind::Member(of, name, first) => {
