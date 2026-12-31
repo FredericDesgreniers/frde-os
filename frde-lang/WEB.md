@@ -113,7 +113,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 - A field of a `Live<Entry>` is a `Live` of its own: `entry.done` is a `Live<u32>`. The compiler knows all fields, so this needs no proxies.
 - `set_entries.update(|all| ..)` and a new list from a server can change anything, so what is being read is compared.
-- Rows stay by their `#[key]`: they move, and what is typed in them stays.
+- Rows stay by their `#[key]`: they move, and what is typed in them stays. A `for` over a `Live<Option<Entry>>` is for one that may not be there: what is made of it stays until it's gone.
 - `chosen.is(id)` in a thousand rows runs in two of them when another one is chosen.
 
 ### `page`
@@ -159,7 +159,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
   isn't the page, and `head` takes the place of its title. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
-- `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. `is_lost` says
+- `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
   that nobody answers any more.
 - **A panic ends one answer** there too, with the thread that it's in. If that thread has a lock, the whole program ends, because what the lock guards may be half done. So whatever starts it should start it again.
   What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.

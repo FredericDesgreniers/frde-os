@@ -209,10 +209,12 @@ pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl
     let what_comes_after = kept(what_comes_after);
     let now = hear(|| (), move |_, tell| {
         let is_over = kept(Cell::new(false));
+        let is_seen = window::is_seen();
         on_gone(|| is_over.set(true));
         promise(move || {
             let (mut seen, mut last) = (0, None);
             while !is_over.get() {
+                wait_for(Promise::<()>(unsafe { until(calls(move || is_seen.get() || is_over.get())) }, PhantomData));
                 match wait_for(what_comes_after(seen)) {
                     Ok((n, v)) => { seen = n; last = Some(v.clone()); tell.say((v, false)); }
                     Err(_) => { if let Some(v) = &last { tell.say((v.clone(), true)); } wait_for(after(BEFORE_IT_TRIES_AGAIN)) }
@@ -463,6 +465,15 @@ unsafe impl<T: Keyed + PartialEq + 'static> Rows for Live<Vec<T>> {
     fn key(v: &T) -> Js { v.key() }
     unsafe fn give(row: Js) -> Live<T> { live(row) }
 }
+// WHY: whatever is in there, it's the one that is there, so what is made of it stays as long as there is one.
+unsafe impl<T: PartialEq + 'static> Rows for Live<Option<T>> {
+    type One = T;
+    type Given = Live<T>;
+    const HAVE_KEYS: bool = true;
+    fn all(rows: Self) -> *const [T] { unsafe { &*js::get_at::<Option<T>>(rows.0) }.as_slice() as *const [T] }
+    fn key(_: &T) -> Js { js::value(true) }
+    unsafe fn give(row: Js) -> Live<T> { live(row) }
+}
 pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
     let key = if R::HAVE_KEYS { lends(|v: &R::One| R::key(v)) } else { js::nothing() };
     js::rows(at, calls(move || R::all(items())), key, gives(move |row: Js| make(unsafe { R::give(row) })), same::<R::One>());
@@ -481,6 +492,7 @@ pub fn with_node(node: Node, f: impl FnOnce(Node) + 'static) { let f = Cell::new
 
 pub trait MaybeLive<T> { fn as_live(f: impl Fn() -> Self + Calculates + 'static) -> Live<T> where Self: Sized; }
 impl<T: PartialEq + 'static> MaybeLive<T> for T { fn as_live(f: impl Fn() -> T + Calculates + 'static) -> Live<T> { memo(f) } }
+impl MaybeLive<String> for &'static str { fn as_live(f: impl Fn() -> &'static str + Calculates + 'static) -> Live<String> { memo(move || f().to_string()) } }
 impl<T> MaybeLive<T> for Live<T> { fn as_live(f: impl Fn() -> Live<T> + Calculates + 'static) -> Live<T> { f() } }
 pub fn live_from<T, V: MaybeLive<T>>(f: impl Fn() -> V + Calculates + 'static) -> Live<T> { V::as_live(f) }
 pub fn component(f: impl FnOnce() -> Html) -> Html { quietly(f) }

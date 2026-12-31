@@ -184,10 +184,21 @@ const in_chrome = async () => {
     await fetch("/_call/program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
     for (let i = 0; i < 100 && all()[3] === before[3]; i++) await new Promise((f) => setTimeout(f, 20));
     const more = all()[3];
+    // Nobody looks at it, so what comes after the answer that it waits for isn't asked for until someone does.
+    const look = (is) => { Object.defineProperty(document, "hidden", { value: is, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); };
+    const count = () => fetch("/_call/program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
+    look(true);
+    await count(); await new Promise((f) => setTimeout(f, 200));
+    const hidden = all()[3];
+    await count(); await new Promise((f) => setTimeout(f, 600));
+    const still = all()[3] === hidden;
+    look(false);
+    for (let i = 0; i < 200 && all()[3] === hidden; i++) await new Promise((f) => setTimeout(f, 20));
+    const caught_up = [hidden, still, all()[3]].join();
     // Whoever has a lock and panics leaves half of something behind, so then all of it ends, and the page says so.
     fetch("/_call/program.locked", { method: "POST", headers: { "content-type": "application/json" }, body: "[9]" }).catch(() => {});
-    for (let i = 0; i < 200 && all()[3] === more; i++) await new Promise((f) => setTimeout(f, 20));
-    return [before, after, more, all()[3], document.title];
+    for (let i = 0; i < 200 && all()[3] === '9'; i++) await new Promise((f) => setTimeout(f, 20));
+    return [before, after, more, caught_up, all()[3], document.title];
   })()`;
   // What is asked while the page comes is asked of the one before it, and goes with that.
   let said;
@@ -196,7 +207,7 @@ const in_chrome = async () => {
     to.send(JSON.stringify({ id: i, method: "Runtime.evaluate", params: { expression: looks, awaitPromise: true, returnByValue: true } }));
     said = await told;
   }
-  is("the page", said.result?.result?.value ?? said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "7 but nobody is there", "Someone's page"]);
+  is("the page", said.result?.result?.value ?? said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "8,true,9", "9 but nobody is there", "Someone's page"]);
   chrome.kill();
   await gone;
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });

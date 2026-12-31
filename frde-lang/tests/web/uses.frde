@@ -19,6 +19,8 @@ fn Counts(name: &'static str, gone: Set<Vec<&'static str>>) -> Html {
 fn Later(ms: u32) -> Html { let v = ask(|| (), async |_| { after(ms).await; Ok::<_, String>(ms) }); <i>{v}</i> }
 fn FailsAt(n: Live<i32>, at: i32) -> Html { <b>{if n.get() == at { panic!("too much") } else { n.get() }}</b> }
 
+fn Titled(title: Live<String>, name: String, head: Children, children: Children) -> Html { <p class="titled">{title} "," {name} "," {head} "," {children}</p> }
+
 fn App() -> Html {
     let (n, set_n) = signal(0);
     let (gone, set_gone) = signal(vec![]);
@@ -26,6 +28,7 @@ fn App() -> Html {
     let say = |s: String| set_said.update(|a| a.push(s));
     let (text, set_text) = signal("ab".to_string());
     let (entries, set_entries) = signal(vec![Entry { id: 1, name: "one".into(), note: None }, Entry { id: 2, name: "two".into(), note: Some("!".into()) }]);
+    let (first, set_first) = signal(Some(Entry { id: 1, name: "one".into(), note: None }));
     let (opened, set_opened) = signal(None::<u32>);
     let is_even = memo(|| n.get() % 2 == 0);
     let seen: &'static Cell<i32> = Box::leak(Box::new(Cell::new(0)));
@@ -50,6 +53,10 @@ fn App() -> Html {
                 {for i in 0..e.id.get() { <s>{i}</s> }}
             </li>
         }}</ul>
+        <Titled title="fixed" name={format!("{}{}", 1, 2)} head="words"><i>"in"</i></Titled>
+        <Titled title={format!("{} times", n.get())} name={"x".to_string()} head={<b>{n}</b>}>{()}</Titled>
+        <button id="first" on:click={|| set_first.set(match first.get() { Some(e) if e.name == "last" => None, Some(_) => Some(Entry { id: 9, name: "last".into(), note: None }), None => Some(Entry { id: 1, name: "new".into(), note: None }) })}>"first"</button>
+        <p id="only">{for e in first { <s>{e.name}</s> }}{if first.with(|f| f.is_none()) { "nobody" }}</p>
         <button id="change" on:click={|| set_entries.update(|a| { a.reverse(); a[0].note = None; a[1].note = Some("?".into()); a.push(Entry { id: 3, name: "three".into(), note: None }); })}>"change"</button>
         <form id="form" on:submit={|e| { e.prevent(); say(format!("sent {}", text.get())); }}>
             <input id="text" value={text} on:input={|e| set_text.set(e.value())} on:keydown={|e| if e.key() == "Escape" { e.prevent(); set_text.set(String::new()); land(); say("cleared".into()); }} />
