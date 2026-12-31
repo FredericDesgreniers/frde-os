@@ -90,7 +90,7 @@ pub fn part(t: Ty, at: u64) -> SaidOfNumber {
             if l.fields_at.len() != 1 || matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) {
                 return SaidOfNumber::NOTHING;
             }
-            for (i, (f, o)) in field_types_of(t, 0).into_iter().zip(&l.fields_at[0]).enumerate() {
+            for (i, (f, o)) in field_types_of(t, 0).iter().copied().zip(&l.fields_at[0]).enumerate() {
                 if at >= *o && at < o + layout(f).size {
                     return if number(f) { field(t, 0, i as u32, f) } else { part(f, at - o) };
                 }
@@ -123,7 +123,7 @@ fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
         Kind::Array(..) | Kind::Slice(_) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Dyn(_) => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(a, _) if adt(a).variants.len() > 1 => drop(to.insert((at, Look::Whole(t)))),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
-            for (i, (f, o)) in layout(t).fields_at.first().into_iter().flat_map(|l| field_types_of(t, 0).into_iter().zip(l)).enumerate() {
+            for (i, (f, o)) in layout(t).fields_at.first().into_iter().flat_map(|l| field_types_of(t, 0).iter().copied().zip(l)).enumerate() {
                 let n = field(t, 0, i as u32, f);
                 if n != SaidOfNumber::NOTHING { drop(to.insert((at + o, Look::Number(n.n())))) } else { looks(f, at + o, to) }
             }
@@ -184,7 +184,7 @@ impl Heard {
     }
     // WHY: the parts of a union lie on top of each other, so what is put in one is read from another.
     pub fn overlaps(&mut self, t: Ty) {
-        if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) && field_types_of(t, 0).into_iter().filter(|f| layout(*f).size > 0).count() > 1 {
+        if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) && field_types_of(t, 0).iter().copied().filter(|f| layout(*f).size > 0).count() > 1 {
             self.comes_from_somewhere_else(t);
         }
     }
@@ -282,7 +282,7 @@ impl Known {
             (Kind::Array(e, _), Kind::Slice(f)) if e == f => {}
             (Kind::Adt(x, _), Kind::Adt(y, _)) if x == y => {
                 for v in 0..adt(x).variants.len() as u32 {
-                    for (i, (p, q)) in field_types_of(a, v).into_iter().zip(field_types_of(b, v)).enumerate() {
+                    for (i, (p, q)) in field_types_of(a, v).iter().copied().zip(field_types_of(b, v).iter().copied()).enumerate() {
                         for o in [field(a, v, i as u32, p), field(b, v, i as u32, q)] {
                             if o != SaidOfNumber::NOTHING {
                                 self.word(Word::SomeoneHasTheAddressOf(o));
@@ -306,7 +306,7 @@ impl Known {
             Kind::Array(e, _) | Kind::Slice(e) | Kind::Ref(_, e) | Kind::Ptr(_, e) => self.names(e, seen, to),
             Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => {
                 for v in 0..layout(t).fields_at.len() as u32 {
-                    for (i, f) in field_types_of(t, v).into_iter().enumerate() {
+                    for (i, f) in field_types_of(t, v).iter().copied().enumerate() {
                         let o = field(t, v, i as u32, f);
                         if o != SaidOfNumber::NOTHING { drop(to.insert(o.n())) } else { self.names(f, seen, to) }
                     }

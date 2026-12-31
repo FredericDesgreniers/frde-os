@@ -461,7 +461,7 @@ impl Build {
         if l.fields_at.is_empty() {
             return;
         }
-        let tys = if fields.iter().any(|f| matches!(f.2, Vl::One(_))) { field_types_of(t, v) } else { vec![] };
+        let tys = if fields.iter().any(|f| matches!(f.2, Vl::One(_))) { field_types_of(t, v) } else { &[] };
         for (i, fl, x) in fields {
             if let Vl::One(x) = *x {
                 self.note_that_it_goes_to(said::field(t, v, *i, tys[*i as usize]), x);
@@ -1117,7 +1117,7 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
         }
         Inst::Ctor(a, v, args) => {
             let t = mk(Kind::Adt(a, args));
-            (field_types_of(t, v), t)
+            (field_types_of(t, v).to_vec(), t)
         }
         Inst::CloneOfParts(t) => (vec![t.refer(false)], t),
         Inst::ConstOrStartOfStatic(c, args) => (vec![], put(const_ty(c), args)),
@@ -1334,7 +1334,7 @@ fn lower(i: Inst) -> Lowered {
                 let v = b.load_as(from, 0, l);
                 b.store_as(at, 0, l, v);
             } else {
-                for (i, ft) in field_types_of(t, 0).into_iter().enumerate() {
+                for (i, ft) in field_types_of(t, 0).iter().copied().enumerate() {
                     let off = l.fields_at[0][i] as i32;
                     let p = b.addr(from, off);
                     let clone = trait_(t_clone()).fns.iter().find(|f| f.0 == kw::clone).unwrap().1;

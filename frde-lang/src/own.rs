@@ -1,4 +1,4 @@
-use crate::{build::{may_drop, no_end_is_noted_for}, defs::*, infer::{Infer, closure}, mir::*, ty::*, util::*};
+use crate::{build::{KnownOfTypes, may_drop, no_end_is_noted_for}, defs::*, infer::{Infer, closure}, mir::*, ty::*, util::*};
 
 struct LocalOrPlaceGivenAway {
     place: Place,
@@ -9,7 +9,7 @@ struct LocalOrPlaceGivenAway {
 struct Own<'a> {
     b: &'a mut Body,
     cx: &'a mut Infer,
-    memo: Map<Ty, bool>,
+    known: KnownOfTypes,
     nodes: Vec<LocalOrPlaceGivenAway>,
     locals: Loc,
     words_of_a_set: usize,
@@ -50,7 +50,7 @@ impl State {
 const NONE: u32 = u32::MAX;
 
 pub fn check_moves_and_settle_drops(b: &mut Body, cx: &mut Infer) {
-    let mut o = Own { locals: b.vars.len() as Loc, b, cx, memo: Map::default(), nodes: vec![], words_of_a_set: 0, flags: vec![], complained_about: vec![], given_away_somewhere: vec![] };
+    let mut o = Own { locals: b.vars.len() as Loc, b, cx, known: KnownOfTypes::default(), nodes: vec![], words_of_a_set: 0, flags: vec![], complained_about: vec![], given_away_somewhere: vec![] };
     if !o.find_nodes() {
         return;
     }
@@ -358,7 +358,7 @@ impl Own<'_> {
                             self.drop_what_is_left(&mut at, &s, n, p, span);
                         } else {
                             let t = self.ty(p);
-                            if may_drop(self.cx, &mut self.memo, t) {
+                            if may_drop(self.cx, &mut self.known, t) {
                                 self.b.blocks[at].steps.push((step, span));
                             }
                         }
@@ -436,7 +436,7 @@ impl Own<'_> {
     }
     fn drop_all(&mut self, at: usize, p: Place, span: Span) {
         let t = self.ty(p);
-        if may_drop(self.cx, &mut self.memo, t) {
+        if may_drop(self.cx, &mut self.known, t) {
             self.b.blocks[at].steps.push((Step::Drop(p), span));
         }
     }
@@ -456,7 +456,7 @@ impl Own<'_> {
                 let q = of.field(i as u32, t);
                 match from.iter().copied().find(|k| o.nodes[*k as usize].place.path.last().unwrap().0 == Pj::Field(i as u32)) {
                     Some(k) => o.drop_what_is_left(at, s, k, q, span),
-                    None if may_drop(o.cx, &mut o.memo, t) => o.when(at, s, n, span, |o, at| o.drop_all(*at, q, span)),
+                    None if may_drop(o.cx, &mut o.known, t) => o.when(at, s, n, span, |o, at| o.drop_all(*at, q, span)),
                     None => {}
                 }
             }
@@ -483,7 +483,7 @@ impl Own<'_> {
                     if kid(self, Pj::AsVariant(v)).is_none() {
                         for t in &field_types(a)[v as usize] {
                             let t = self.cx.normal(t.subst(args), span);
-                            other_variants_drop_something |= may_drop(self.cx, &mut self.memo, t);
+                            other_variants_drop_something |= may_drop(self.cx, &mut self.known, t);
                         }
                     }
                 }
@@ -494,7 +494,7 @@ impl Own<'_> {
                     let inner = self.nodes[*k as usize].kids.clone();
                     let left = (0..tys.len()).any(|i| match inner.iter().find(|k| self.nodes[**k as usize].place.path.last().unwrap().0 == Pj::Field(i as u32)) {
                         Some(k) => self.all(*k).any(|n| bit(&s.may_have_a_value, n)),
-                        None => may_drop(self.cx, &mut self.memo, tys[i]),
+                        None => may_drop(self.cx, &mut self.known, tys[i]),
                     });
                     if left {
                         todo.push((v, inner, tys));
