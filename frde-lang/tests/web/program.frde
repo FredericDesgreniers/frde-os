@@ -66,15 +66,28 @@ fn main() { web::start(|| <page::Page />) }
 fn main() {
     let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = at.local_addr().unwrap().port();
-    println!("{port}");
-    web::Server::new([format!("127.0.0.1:{port}"), format!("localhost:{port}")])
-        .first(|q| match q.header("authorization") { Some("nobody") => Some(web::Answer::status(401)), who => { q.who = who.unwrap_or("someone").to_string(); None } })
+    let server = web::Server::new([format!("127.0.0.1:{port}"), format!("localhost:{port}")])
+        .largest_body(2 << 20)
+        .first(|q| match q.header("authorization") { Some("nobody") => Some(web::Answer::status(401)), who => { if q.who.is_empty() { q.who = who.unwrap_or("someone").to_string(); } None } })
         .also(|q| match q.path.as_str() {
             "/hello" => Some(web::Answer::new("text/plain", format!("{} {} {} {}", q.method, q.query, q.who, q.body.len()))),
             "/panic" => panic!("on purpose"),
             "/wire" => Some(web::Answer::takes_the_wire(|w| { let _ = w.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nby hand"); })),
-            "/header" => Some(web::Answer::new("text/plain", "x").with("x-bad", "a\r\nset-cookie: b").with("x-good", "c")),
+            "/header" => Some(web::Answer::new("text/plain", "x").with("x-good", "c")),
+            "/bad" => Some(web::Answer::new("text/plain", "x").with("x-bad", "a\r\nset-cookie: b")),
+            "/much" => Some(web::Answer::new("text/plain", vec![b'x'; 40 << 20])),
             _ => None,
-        })
-        .run(at)
+        });
+    let server = std::sync::Arc::new(server);
+    // Whoever comes in through a file is known by what Linux says of them.
+    let file = std::env::args().nth(1).unwrap();
+    let in_a_file = std::os::unix::net::UnixListener::bind(&file).unwrap();
+    let the_same = server.clone();
+    std::thread::spawn(move || loop {
+        let (s, _) = in_a_file.accept().unwrap();
+        let c = s.peer_cred().unwrap();
+        web::Server::begin(&the_same, s, None, format!("user {} in {}", c.uid, c.pid));
+    });
+    println!("{port}");
+    web::Server::run(&server, at)
 }
