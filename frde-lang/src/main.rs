@@ -103,7 +103,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let (mut f, mut k) = (0, 0);
     let mut turns = [const { vec![] }; unused::TURNS];
     let mut could_declare = vec![];
-    let mut bodies = vec![];
+    let (mut declaring, mut bodies) = (vec![], vec![]);
     // WHY: checking can declare more, in blocks that macros make, and an impl in there matters to others. So whatever could declare one is
     // checked one after another, and what that makes comes right after it. In more threads, it would be luck who finds an impl.
     loop {
@@ -115,15 +115,15 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         let [declares @ .., only_look] = &mut turns;
         if let Some(turn) = declares.iter_mut().find(|t| !t.is_empty()) {
             let one = turn.remove(0);
-            bodies.extend(check(&[one]));
+            declaring.extend(check(&[one]));
             could_declare.push(one);
             continue;
         }
         let impls = defs::impls();
         if impls > defs::early_impls() && !could_declare.is_empty() && !util::failed() {
             // WHY: the first of them chose before the last one declared something that may fit better.
-            globals::forget_bodies();
-            bodies = check(&std::mem::take(&mut could_declare));
+            util::answers_can_be_others_from_now_on();
+            declaring = check(&std::mem::take(&mut could_declare));
         }
         if only_look.is_empty() {
             break;
@@ -134,7 +134,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     check_what_was_put_off();
     stop_if_failed();
-    let finished = each_given_away(bodies, |(w, c)| globals::finish(w, *c));
+    let finished = each_given_away(declaring.into_iter().chain(bodies).collect(), |(w, c)| globals::finish(w, *c));
     stop_if_failed();
     finished.len()
 }

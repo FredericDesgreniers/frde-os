@@ -62,6 +62,9 @@ pub fn name(g: Gid) -> String {
 static FNS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
 static CONSTS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
 static CLOSED: Memo<u32, Arc<mir::Body>> = Memo::new();
+pub fn nothing_is_built() -> bool {
+    FNS.is_empty() && CONSTS.is_empty()
+}
 // WHY: it's only called once everything is lowered, to give back the memory. What is asked for after that is built again.
 pub fn forget_bodies() {
     FNS.clear();

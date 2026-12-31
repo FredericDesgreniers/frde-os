@@ -98,7 +98,7 @@ fn trait_of(t: u32) -> frde_lives::Trait {
 
 macro_rules! kept {
     ($n:expr, $t:ty, $make:expr) => {{
-        static ALL: Memo<u32, &'static $t> = Memo::new();
+        static ALL: MemoOfNow<u32, &'static $t> = MemoOfNow::new();
         ALL.get(&$n).unwrap_or_else(|| ALL.put($n, keep($make($n))))
     }};
 }
@@ -138,7 +138,7 @@ impl<'a> ReasonsOfTraits<'a> {
         ReasonsOfTraits { cx: std::cell::RefCell::new(cx), all: Default::default() }
     }
     pub fn why(&self, t: u32, args: Tys) -> Option<Why> {
-        static SAME_EVERYWHERE: Memo<(u32, Tys), Option<Why>> = Memo::new();
+        static SAME_EVERYWHERE: MemoOfNow<(u32, Tys), Option<Why>> = MemoOfNow::new();
         let plain = args.iter().all(|t| !t.has(PARAM));
         let known = if plain { SAME_EVERYWHERE.get(&(t, args)) } else { self.all.borrow().get(&(t, args)).copied() };
         known.unwrap_or_else(|| {

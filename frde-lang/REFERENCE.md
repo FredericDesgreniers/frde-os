@@ -69,8 +69,8 @@ What is different:
   `for f in &mut v { f() }`), giving away the rest of an array (`let [a, rest @ ..] = array`, but not of `&array`), and a `Box<dyn B>` as a `Box<dyn A>`.
 - A number that has to be known when it's compiled, such as the length of an array, a `{ .. }` for a `const N: usize` or the value of an enum's variant, can't have an
   `impl`, `trait`, `derive`, `mod`, `use` or `macro_rules` in it, nor a macro that could make an `impl`. This also goes for what `cfg` leaves out of it.
-- A macro that is called in a function can make an `impl`, but not bring in a file with `mod x;`. If two functions both make one that way, and one of them
-  can't do without the other's, the other has to come first.
+- A macro that is called in a function can make an `impl`, but not bring in a file with `mod x;`. If two functions both make one that way, or make a function
+  that does, and one of them can't do without the other's, the other has to come first.
 - Where a trait's function returns an `impl Trait`, its caller only knows what the trait says of it, also if the impl names the type. Rust shows
   that type to whoever calls it for a type that is known.
 - A type is refused if it takes more than 2000 steps, from each type to one that is in it or behind its `impl Trait`, until nothing is left. Rust stops much earlier.

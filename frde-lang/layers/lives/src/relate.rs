@@ -1024,7 +1024,7 @@ impl<'a> Look<'a> {
     }
     pub fn prove(&mut self, p: Pred) {
         if !p.parts().iter().any(|t| lives_matter(self.names, *t)) {
-            static SHOWN_FOR_ALL: Memo<Pred, bool> = Memo::new();
+            static SHOWN_FOR_ALL: MemoOfNow<Pred, bool> = MemoOfNow::new();
             if SHOWN_FOR_ALL.get(&p).is_some() {
                 return;
             }

@@ -2244,6 +2244,8 @@ fn late_impls(new: std::ops::Range<u32>, traits: std::ops::Range<u32>) {
     let made: Vec<_> = new.zip(of).map(|(i, t)| (t, head_of(impl_head(i).0), i)).collect();
     IMPLS_MADE_IN_BODIES.write().unwrap().extend(made);
     ANY_LATE.store(true, std::sync::atomic::Ordering::Release);
+    assert!(crate::globals::nothing_is_built(), "a body was built that doesn't know of an impl");
+    answers_can_be_others_from_now_on();
 }
 fn late(t: u32, h: Head) -> Vec<u32> {
     if !any_late() {

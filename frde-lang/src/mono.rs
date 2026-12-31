@@ -44,19 +44,7 @@ impl std::hash::Hash for BodyRef {
 }
 
 pub fn type_behind_impl_trait_in_own_body(f: u32, n: u32) -> Option<Ty> {
-    static ALL: Memo<u32, &'static [Ty]> = Memo::new();
-    static SEEN: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
-    if let Some(l) = ALL.get(&f) {
-        return Some(l[n as usize]);
-    }
-    let mut seen = SEEN.lock().unwrap();
-    while *seen < HIDDEN.len() {
-        let h = HIDDEN.get(*seen);
-        ALL.put(h.f, &h.types[..]);
-        *seen += 1;
-    }
-    drop(seen);
-    ALL.get(&f).map(|l| l[n as usize])
+    HIDDEN.get(&f).map(|l| l[n as usize])
 }
 pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
     static ALL: Steps<(u32, Tys), &'static [Ty]> = Steps::new();
@@ -189,7 +177,7 @@ pub fn is_copy(t: Ty) -> bool {
 // WHY: it can be copied, or it's cloned field by field and that is so for all of them. So `clone` gives the same bytes, and nothing
 // has to happen when it goes.
 pub fn is_plain(t: Ty) -> bool {
-    static ALL: Memo<Ty, bool> = Memo::new();
+    static ALL: MemoOfNow<Ty, bool> = MemoOfNow::new();
     let b = match *t {
         Kind::Tuple(l) => l.iter().all(|t| is_plain(*t)),
         Kind::Array(e, _) => is_plain(e),
@@ -262,7 +250,7 @@ pub fn reach(f: u32, args: Tys) -> Reach {
 
 // WHY: the types are the `dyn` itself and then the arguments of the trait that the method is of.
 pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
-    static ALL: Memo<Ty, &'static [(u32, Tys)]> = Memo::new();
+    static ALL: MemoOfNow<Ty, &'static [(u32, Tys)]> = MemoOfNow::new();
     if let Some(l) = ALL.get(&d) {
         return l;
     }
@@ -295,7 +283,7 @@ fn slot(d: Ty, f: u32) -> Option<u32> {
     methods(d).iter().position(|m| m.0 == f).map(|i| i as u32)
 }
 pub fn drops(t: Ty) -> bool {
-    static ALL: Memo<Ty, bool> = Memo::new();
+    static ALL: MemoOfNow<Ty, bool> = MemoOfNow::new();
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Const(_) => return false,
         Kind::Dyn(_) => return true,
@@ -319,7 +307,7 @@ pub fn drops(t: Ty) -> bool {
     ALL.put(t, b)
 }
 pub fn nobody_changes_it_behind_a_ref(t: Ty) -> bool {
-    static ALL: Memo<Ty, bool> = Memo::new();
+    static ALL: MemoOfNow<Ty, bool> = MemoOfNow::new();
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) => return true,
         Kind::Slice(e) | Kind::Array(e, _) => return nobody_changes_it_behind_a_ref(e),
