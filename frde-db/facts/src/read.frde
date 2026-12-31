@@ -242,7 +242,9 @@ impl<D: BlockDevice> Db<D> {
         };
         let was = self.get_in(space, tenant, entity, attribute, since, bytes)?;
         let is = self.get_in(space, tenant, entity, attribute, now, bytes)?;
-        let value = |b: &Option<Vec<u8>>| b.as_ref().and_then(|b| Value::decode(b));
+        fn value(b: &Option<Vec<u8>>) -> Option<Value<'_>> {
+            b.as_ref().and_then(|b| Value::decode(b))
+        }
         each(&Changed { entity, attribute, was: value(&was), is: value(&is) });
         Ok(())
     }

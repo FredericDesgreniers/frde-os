@@ -2065,6 +2065,7 @@ dependencies = [
  "fos-t3",
  "fos-ui",
  "fos-web",
+ "frde-db",
  "lz4_flex",
  "miniz_oxide",
  "ring",

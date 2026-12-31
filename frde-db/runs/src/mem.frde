@@ -13,7 +13,7 @@ pub struct MemFact {
 }
 
 impl MemFact {
-    pub fn fact(&self) -> Fact {
+    pub fn fact(&self) -> Fact<'_> {
         Fact { tx: self.tx, from: self.from, to: self.to, value: &self.value }
     }
 }

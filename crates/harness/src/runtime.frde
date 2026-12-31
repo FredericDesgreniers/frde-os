@@ -459,7 +459,8 @@ impl<D: BlockDevice> Runtime<D> {
             Moment::Time(at) => self.not_durable_yet.first().map_or(at < self.state.now, |h| at < h.ev.at),
         };
         let saved = if is_saved { past::number_at(db, when).and_then(|n| db.transaction(n).ok()?) } else { None };
-        if let Some(t) = saved && let FileThen::Known(mut f) = file_then(db, t.number, path) {
+        let file_then = saved.map(|t| (file_then(db, t.number, path), t));
+        if let Some((FileThen::Known(mut f), t)) = file_then {
             f.iter_mut().for_each(|f| _ = Erasing::of(&self.state).redact_file(t.number, path, f));
             return Ok((t.number, t.time as u64, f));
         }

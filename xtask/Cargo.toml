@@ -10,6 +10,7 @@ fos-net.workspace = true
 fos-picture.workspace = true
 fos-web.workspace = true
 fos-log.workspace = true
+frde-db.workspace = true
 fos-sim.workspace = true
 fos-t3.workspace = true
 fos-ui.workspace = true

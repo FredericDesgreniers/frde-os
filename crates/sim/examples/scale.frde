@@ -1,5 +1,5 @@
 use fos_harness::*;
-use fos_log::{BlockDevice, IoError, BLOCK};
+use frde_db::{BlockDevice, IoError, BLOCK};
 use fos_sim::Rng;
 use std::{fs::File, os::unix::fs::{FileExt, MetadataExt}, time::{Duration, Instant}};
 
@@ -105,14 +105,15 @@ fn main() {
             println!("{m} million events after {:.0} s", start.elapsed().as_secs_f32());
         }
     }
-    while !rt.log_is_tidy() {
+    while !rt.disk_is_tidy() {
         rt.pump(now).unwrap();
     }
     let took = start.elapsed();
     let n = rt.state().events;
-    let used = rt.log().history().used().map(|b| b as f64 * BLOCK as f64 / 1e6);
+    let used = rt.kept().used();
     println!("{n} events in {:.1} s: {:.1} µs each. The clock moved {:.1} days", took.as_secs_f32(), took.as_secs_f64() * 1e6 / n as f64, (now - 1_800_000_000_000) as f64 / 864e5);
-    println!("  history: {used:.1?} MB per copy, {:.1} bytes per event", used.iter().sum::<f64>() * 1e6 / n as f64);
+    let mb = |bytes: u64| bytes as f64 / 1e6;
+    println!("  what happened: {:.1} MB per copy, {:.1} bytes per event. What was true then: {:.1} MB, now: {:.1} MB, in {} levels", mb(used.journal_bytes), used.journal_bytes as f64 / n as f64, mb(used.buried_bytes), mb(used.live_bytes), used.levels);
     println!("  disk used: {:.0} MB, written: {:.0} MB", size.metadata().unwrap().blocks() as f64 * 512.0 / 1e6, rt.device().written as f64 / 1e6);
     idle.show("one turn of the loop");
     commit.show("a key press, saved");

@@ -5,7 +5,7 @@ use crate::{
     store::{Level, Store, StoreError},
     Fact,
 };
-use alloc::{rc::Rc, vec, vec::Vec};
+use alloc::{rc::Rc, vec::Vec};
 use db_disk::BlockDevice;
 
 const BLOCKS_CLEARED_AT_ONCE: u64 = 256;

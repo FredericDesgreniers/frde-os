@@ -6,7 +6,7 @@ use crate::{
 use alloc::{string::String, vec, vec::Vec};
 use core::cell::Cell;
 use fos_app::Input;
-use frde_db::{may_have, note_in, BlockDevice, Db, Look};
+use frde_db::{may_have, note_in, BlockDevice, Db, DbError, Look};
 
 const BLOCKS_TO_UNPACK_IN_ONE_SEARCH: usize = 96;
 const STEPS_PER_BLOCK_AT_MOST: u64 = 25_000;
@@ -34,11 +34,11 @@ impl Loaded {
         self.last() >= n
     }
 
-    fn read_up_to<D: BlockDevice>(&mut self, db: &mut Db<D>, n: u64) {
+    fn read_up_to<D: BlockDevice>(&mut self, db: &mut Db<D>, n: u64) -> Result<(), DbError> {
         if self.is_whole_up_to(n) {
-            return;
+            return Ok(());
         }
-        let _what_comes_after_damage_is_not_there = db.transactions(self.last() + 1, |t| {
+        let read = db.transactions(self.last() + 1, |t| {
             let Ok(ev) = fos_json::from_slice::<Event>(&t.note) else { return false };
             let nothing_is_missing_in_between = self.last() + ev.count() == t.number;
             let goes_on = nothing_is_missing_in_between && t.number <= n;
@@ -47,6 +47,8 @@ impl Loaded {
             }
             goes_on && t.number < n
         });
+        let what_comes_after_damage_is_not_there = read == Err(DbError::Damaged);
+        if what_comes_after_damage_is_not_there { Ok(()) } else { read }
     }
 
     fn state(&self, n: u64) -> State {
@@ -76,7 +78,7 @@ pub(crate) fn state_or_closest_before<D: BlockDevice>(db: &mut Db<D>, loaded: &m
         *loaded = Some(Loaded { start: state_saved_before(db, n).ok()??.state, events: vec![] });
     }
     let l = loaded.as_mut()?;
-    l.read_up_to(db, n);
+    l.read_up_to(db, n).ok()?;
     let what_comes_next_was_forgotten = l.last() < n && db.oldest_transaction().is_some_and(|oldest| oldest > l.last() + 1);
     (!what_comes_next_was_forgotten).then(|| (l.state(n), was_read))
 }

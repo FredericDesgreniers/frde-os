@@ -5789,6 +5789,14 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
     hear(&mut d, &v);
     assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. GitHub can't be reached."], "one that is withdrawn takes only its own line along");
 
+    d.rt.submit(d.now, Actor::User, Command::Prompt { text: "update".into() }).unwrap();
+    let start = d.rt.pump(d.now).unwrap().pop().expect("a request to the model");
+    let turn = *d.rt.state().turns.keys().next().unwrap();
+    d.rt.effect_done(d.now, start.id, EffectResult::Ok(r#"{"commands": [{"do": "system.update"}]}"#.into())).unwrap();
+    assert!(d.rt.state().updating && d.rt.state().effects.values().any(|e| matches!(e.kind, EffectKind::Update { .. })));
+    d.rt.submit(d.now, Actor::User, Command::CancelTurn { turn }).unwrap();
+    assert!(!d.rt.state().updating && d.rt.state().effects.is_empty(), "the person stopped the agent that asked, and it says forever that it's updating");
+
     ask(&mut d);
     let nobody_updates_it_any_more = None;
     d.rt.versions(d.now, nobody_updates_it_any_more).unwrap();

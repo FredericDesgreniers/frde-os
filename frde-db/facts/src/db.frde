@@ -312,8 +312,10 @@ impl<D: BlockDevice> Db<D> {
             if self.pending.iter().any(|p| p.place.has(w.space, t.tenant, w.entity, w.attribute)) {
                 return Ok(Some(Refusal::IsBeingForgotten));
             }
-            if w.space == Space::System && let Some(why) = self.why_the_system_cannot(t.tenant, w, time)? {
-                return Ok(Some(why));
+            if w.space == Space::System {
+                if let Some(why) = self.why_the_system_cannot(t.tenant, w, time)? {
+                    return Ok(Some(why));
+                }
             }
             if w.space == Space::Data && self.indexes.contains_key(&w.attribute) {
                 // WHY: should what is there now be damaged, that has to be known before this is saved, and not when it's read again.
@@ -443,7 +445,9 @@ impl<D: BlockDevice> Db<D> {
 
     fn absorb(&mut self, t: &Logged) -> Result<(), DbError> {
         let n = t.number;
-        let always = |value| Fact { tx: n, from: SINCE_EVER, to: FOREVER, value };
+        fn always(tx: u64, value: &[u8]) -> Fact<'_> {
+            Fact { tx, from: SINCE_EVER, to: FOREVER, value }
+        }
         let mut value = vec![];
         let mut system = false;
         for w in &t.writes {
@@ -452,7 +456,7 @@ impl<D: BlockDevice> Db<D> {
             }
             for time in [w.from, w.to].into_iter().filter(|x| *x > t.time && *x != FOREVER && w.space == Space::Data) {
                 key::of_what_is_next(t.tenant, time, w.entity, w.attribute, &mut self.key);
-                self.store.put(&self.key, &always(HERE));
+                self.store.put(&self.key, &always(n, HERE));
             }
             value.clear();
             w.value.encode(&mut value);
@@ -466,13 +470,13 @@ impl<D: BlockDevice> Db<D> {
                     value.clear();
                     Value::Bool(true).encode(&mut value);
                     key::of_a_fact(Space::System, EVERYONE, FORGET, t.tenant, &mut self.key);
-                    self.store.put(&self.key, &always(&value));
+                    self.store.put(&self.key, &always(n, &value));
                 }
             }
         }
         if !t.id.is_empty() {
             key::of_what_was_done(t.tenant, t.by, t.id, &mut self.key);
-            self.store.put(&self.key, &always(HERE));
+            self.store.put(&self.key, &always(n, HERE));
         }
         for w in t.writes.iter().filter(|w| w.space == Space::System && w.entity == INDEXES && t.tenant == EVERYONE && w.value == Value::Bool(true)) {
             if !self.indexes.contains_key(&w.attribute) {

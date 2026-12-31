@@ -46,7 +46,7 @@ impl Watches {
 
     pub fn remove(&mut self, id: WatchId) {
         for name in self.names.remove(&id).into_iter().flatten() {
-            if !name.2 && let Some(n) = self.lengths.get_mut(&name.3.len()) {
+            if let Some(n) = self.lengths.get_mut(&name.3.len()).filter(|_| !name.2) {
                 *n -= 1;
                 if *n == 0 {
                     self.lengths.remove(&name.3.len());

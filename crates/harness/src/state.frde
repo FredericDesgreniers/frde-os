@@ -1439,12 +1439,14 @@ impl State {
                         e.cause = who_repeats_it;
                         e.state = EffectState::Waiting { not_before: ev.at };
                     }
-                } else if let Some(e) = self.effects.remove(id).filter(|e| matches!(e.state, EffectState::Waiting { .. })) {
+                } else if let Some(e) = self.effects.remove(id) {
+                    self.updating &= !matches!(e.kind, EffectKind::Update { .. });
+                    let was_waiting = matches!(e.state, EffectState::Waiting { .. });
                     // WHY: they went on without it, so an app that tries it again doesn't do that for them.
-                    if let Some(t) = e.turn_that_hears_of_it().and_then(|t| self.turns.get_mut(&t)) {
+                    if let Some(t) = e.turn_that_hears_of_it().filter(|_| was_waiting).and_then(|t| self.turns.get_mut(&t)) {
                         t.acts_for_the_person = false;
                     }
-                    if self.last_done_by_hand_in == e.cause {
+                    if was_waiting && self.last_done_by_hand_in == e.cause {
                         self.last_done_by_hand_in = 0;
                     }
                 }

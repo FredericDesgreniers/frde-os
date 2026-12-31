@@ -208,7 +208,7 @@ impl Block {
         let to = self.value_end.get(&self.bytes, i) as usize;
         self.bytes.get(self.values_at + from..self.values_at + to).unwrap_or_default()
     }
-    pub fn fact(&self, i: usize) -> Fact {
+    pub fn fact(&self, i: usize) -> Fact<'_> {
         Fact { tx: self.tx(i), from: self.from(i), to: self.to(i), value: self.value(i) }
     }
 }

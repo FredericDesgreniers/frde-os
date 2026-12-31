@@ -654,7 +654,7 @@ impl World {
                     } else {
                         self.deliver(&w.start);
                     }
-                    const TOO_LONG_TO_SHOW_AT_ONCE: u64 = 90_000;
+                    const TOO_LONG_TO_SHOW_AT_ONCE: u64 = 130_000;
                     let most = *self.rng.pick(&[9000, 9000, TOO_LONG_TO_SHOW_AT_ONCE]);
                     // WHY: in front it's a word of a secret file again, if `command` in model.frde asked for one without its `s`.
                     let body = format!("s{} ", web.url.rsplit('/').next().unwrap_or_default()) + &"p".repeat(self.rng.below(most) as usize);

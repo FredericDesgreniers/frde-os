@@ -38,7 +38,6 @@ pub struct RunIndex {
     words_that_say_which_keys_may_be_here: Vec<u64>,
     // WHY: then the first fact that fits is the newest that does, and the rest needn't be looked at.
     each_key_goes_from_new_to_old: bool,
-    pub facts: u64,
     in_memory: RefCell<Vec<Option<Rc<Block>>>>,
     was_used: Vec<Cell<bool>>,
 }
@@ -81,7 +80,6 @@ impl RunIndex {
 
     fn decode(file: Rc<File>, sums: Vec<u32>, bytes: &[u8]) -> Option<RunIndex> {
         let r = &mut Reader(bytes);
-        let facts = r.number()?;
         let each_key_goes_from_new_to_old = r.byte()? == 1;
         let n = r.count(FEWEST_BYTES_OF_AN_ENTRY)?;
         let (mut places, mut keys) = (Vec::with_capacity(n), vec![]);
@@ -102,7 +100,7 @@ impl RunIndex {
         let words = (0..n).map(|_| r.fixed()).collect::<Option<Vec<_>>>()?;
         let many = places.len();
         Some(RunIndex {
-            file, sums, places, keys, words_that_say_which_keys_may_be_here: words, each_key_goes_from_new_to_old, facts, in_memory: RefCell::new(vec![None; many]),
+            file, sums, places, keys, words_that_say_which_keys_may_be_here: words, each_key_goes_from_new_to_old, in_memory: RefCell::new(vec![None; many]),
             was_used: (0..many).map(|_| Cell::new(false)).collect(),
         })
     }
@@ -287,7 +285,6 @@ impl RunWriter {
             self.end_block(files)?;
         }
         let mut out = Writer::default();
-        out.number(self.facts);
         out.byte(!self.some_key_does_not_go_from_new_to_old as u8);
         out.number(self.places);
         out.0.extend_from_slice(&self.index.0);
@@ -529,7 +526,7 @@ impl Everything {
         (self.block.from(self.fact), self.block.tx(self.fact))
     }
     #[inline]
-    pub fn fact(&self) -> (Fact, u64) {
+    pub fn fact(&self) -> (Fact<'_>, u64) {
         (self.block.fact(self.fact), self.block.end(self.fact))
     }
     pub fn next<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Next, StoreError> {
