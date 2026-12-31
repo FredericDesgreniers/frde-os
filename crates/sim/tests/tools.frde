@@ -1469,8 +1469,8 @@ fn large_commands_are_paid_for() {
     assert!(counted(json!({"do": "nothing", "l": "x".repeat(1_000_000)})) >= small + 250_000);
 }
 
-// WHY: code is searched for the names of files, and each text in it can be one.
-// WHY: `timed` is what fails if it isn't, at every step.
+// WHY: code is searched for the names of files, and each text in it can be one. `Desk::timed` fails
+// if a call does more than it counted.
 #[test]
 fn finding_names_in_code_is_paid_for() {
     let mut d = Desk::new(&[]);

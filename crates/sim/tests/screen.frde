@@ -93,6 +93,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
         let mut c = Canvas::new(&mut px, 1000, 400, 1000);
         let scroll = rng.below(500) as i32;
         scene.draw(&mut c, &mut fonts, area, scroll);
+        // WHY: it refuses shapes that make no sense.
         let also_on_a_graphics_processor = seed % 5 == 0;
         if also_on_a_graphics_processor {
             let mut c = Canvas::on_gpu(&gpu, 1000, 400, 1);
@@ -2152,7 +2153,6 @@ fn going_back_stops_when_storage_is_full() {
         assert!(if has_room(n) { done(back) } else { matches!(&back, Outcome::Rejected(why) if why.contains("full")) }, "file {n}");
         assert!(rt.state().stored_bytes() <= most);
     }
-
 }
 
 #[test]
@@ -3056,9 +3056,9 @@ fn names_that_do_not_fit_above_the_conversation_scroll() {
     d.shell.pan(x, y, 40, 0);
     assert_eq!(first.x - place_once_all_stands_still(&mut d, &name).unwrap().x, 40);
     d.shell.pan(x, y, -9000, 0);
-    assert_eq!(place_once_all_stands_still(&mut d, &name), Some(first));
+    assert_eq!(place_once_all_stands_still(&mut d, &name), Some(first), "beyond where they begin");
     d.shell.pan(x, y + 200, 200, 0);
-    assert_eq!(place_once_all_stands_still(&mut d, &name), Some(first));
+    assert_eq!(place_once_all_stands_still(&mut d, &name), Some(first), "by a hand that is elsewhere");
 }
 
 #[test]
@@ -3165,6 +3165,7 @@ fn enter_after_changes_and_count_if_the_focus_stayed(seed: u64, fonts: &mut Opti
     assert!(matches!(d.rt.submit(d.now, Actor::User, set).unwrap(), Outcome::Done(_)), "seed {seed}");
     d.run_the_kernels_loop(50);
     assert_eq!(d.data("Rows")["rows"], fos_json::json!(rows), "seed {seed}");
+    // WHY: the machine draws too, before it takes the next key.
     d.draw();
     let heard = d.shell.read().into_iter().any(|r| r.here);
     d.key(Key::Enter);
@@ -4753,6 +4754,7 @@ fn broken_tiles_never_crash_or_leave_the_map(seeds: std::ops::Range<u64>) {
             for (i, p) in px.iter().enumerate() {
                 assert!(area.contains(i as i32 % 300, i as i32 / 300) || *p == 0xdead_beef, "seed {seed}: drew outside of the map");
             }
+            // WHY: it refuses shapes that make no sense.
             let also_on_a_graphics_processor = seed % 3 == 0;
             if also_on_a_graphics_processor {
                 let mut c = Canvas::on_gpu(&gpu, 300, 260, 1);
@@ -5704,10 +5706,10 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
     hear(&mut d, &v);
     assert_eq!(said(&d), ["An update is ready. Home says what's new."]);
 
-    let turned_out_to_be_bad = v.ready.take();
+    let the_ready_one = v.ready.take();
     hear(&mut d, &v);
     assert!(said(&d).is_empty());
-    v.ready = turned_out_to_be_bad;
+    v.ready = the_ready_one;
     hear(&mut d, &v);
 
     settle(&mut d);
