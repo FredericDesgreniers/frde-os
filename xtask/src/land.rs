@@ -1,4 +1,4 @@
-use crate::{check, e2e, passed::turn, rules, vm::root};
+use crate::{check, e2e, passed::{folder_of_all_checkouts, turn}, rules, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -109,7 +109,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/night.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
     let is_a_script_next_to_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
@@ -198,6 +198,12 @@ pub fn print_what_a_reviewer_needs() {
     }
 }
 
+fn what_the_last_night_found(folder: &Path) -> Option<String> {
+    let file = folder.join("frde-os-night-failed");
+    let runs_now = fs::File::open(folder.join("frde-os-night-failed.lock")).is_ok_and(|lock| lock.try_lock().is_err());
+    (file.is_file() && !runs_now).then(|| format!("The last nightly run of every test on main failed or was stopped: {}\nSolve that before other work. `xtask/night.sh` runs it again.", file.display()))
+}
+
 const WHO_STARTED_THIS_ALSO_PUBLISHES: &str = "and publishes";
 
 fn publishes(said_by_who_started_this: Option<&std::ffi::OsStr>) -> bool {
@@ -227,6 +233,7 @@ pub fn land(owner_said_yes: bool) {
         e2e::run(&[], true);
         or_stop(move_main_if_nothing_changed_since(&dir, &commit));
         println!("main is now at {commit}");
+        what_the_last_night_found(&folder_of_all_checkouts()).inspect(|found| println!("{found}"));
     }
     if !publishes(again.as_deref()) {
         return;
@@ -242,6 +249,45 @@ pub fn land(owner_said_yes: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_landing_says_so_from_a_night_that_failed_or_was_stopped_until_one_is_fine() {
+        let r = Repo::with_a_topic("night");
+        r.g(&["checkout", "-q", "main"]);
+        fs::create_dir_all(r.0.join("xtask")).unwrap();
+        r.write("xtask/night.sh", include_str!("../night.sh"));
+        r.commit("os", "#!/bin/sh\necho \"$@\" > ~/asked; until [ -e ~/end ]; do sleep 0.01; done; exit $(cat ~/end)\n");
+        r.g(&["update-index", "--chmod=+x", "os"]);
+        r.g(&["commit", "-qm", "x"]);
+        r.g(&["checkout", "-qf", "topic"]);
+        r.g(&["checkout", "-q", "main"]);
+        let home = r.0.join("run");
+        fs::create_dir_all(&home).unwrap();
+        let begin = || Command::new("sh").arg(r.0.join("xtask/night.sh")).env("HOME", &home).spawn().unwrap();
+        let says_something = || what_the_last_night_found(&r.0.join(".git")).is_some();
+        let ends_with = |code: &str| {
+            fs::write(home.join("end"), code).unwrap();
+            begin().wait().unwrap().success()
+        };
+        assert!(!says_something());
+        assert!(!ends_with("1") && says_something());
+        assert!(ends_with("0") && !says_something());
+        assert_eq!(fs::read_to_string(home.join("asked")).unwrap(), "check --all\n");
+        for file in ["end", "asked"] {
+            fs::remove_file(home.join(file)).unwrap();
+        }
+        let mut stopped = begin();
+        let start = std::time::Instant::now();
+        while !home.join("asked").exists() {
+            assert!(start.elapsed() < crate::vm::STUCK, "stuck");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(!says_something(), "it still runs");
+        stopped.kill().unwrap();
+        stopped.wait().unwrap();
+        assert!(says_something());
+        assert!(ends_with("0") && !says_something());
+    }
 
     #[test]
     fn someone_always_publishes() {

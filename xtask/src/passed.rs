@@ -1,4 +1,4 @@
-use crate::{land::git, marks::apart, vm::root};
+use crate::{land::{git, Res}, marks::apart, vm::root};
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, TryLockError},
@@ -54,6 +54,46 @@ pub fn hash_of_what_this_program_does() -> HashOfWhatItDoes {
 
 pub static TRY_ALL_AGAIN: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum HowMuch {
+    ATenthOfTheRounds,
+    WhatCouldDoSomethingElse,
+    Everything,
+}
+impl HowMuch {
+    pub fn of(landing: bool) -> HowMuch {
+        match (TRY_ALL_AGAIN.load(Relaxed), landing) {
+            (true, _) => HowMuch::Everything,
+            (_, true) => HowMuch::WhatCouldDoSomethingElse,
+            _ => HowMuch::ATenthOfTheRounds,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Results {
+    Tests,
+    Rules,
+    Boots,
+}
+type NameAndText = (&'static str, &'static str);
+const DECIDE_ABOUT_TESTS: [NameAndText; 4] = [("check", include_str!("check.rs")), ("lang", include_str!("lang.rs")), ("marks", include_str!("marks.rs")), ("passed", include_str!("passed.rs"))];
+const DECIDES_ABOUT_RULES_TOO: NameAndText = ("rules", include_str!("rules.rs"));
+const DECIDE_ABOUT_BOOTS_TOO: [NameAndText; 2] = [("e2e", include_str!("e2e.rs")), ("vm", include_str!("vm.rs"))];
+impl Results {
+    fn decided_by(self) -> Vec<NameAndText> {
+        let more: &[NameAndText] = match self {
+            Results::Tests => &[],
+            Results::Rules => &[DECIDES_ABOUT_RULES_TOO],
+            Results::Boots => &DECIDE_ABOUT_BOOTS_TOO,
+        };
+        [&DECIDE_ABOUT_TESTS, more].concat()
+    }
+}
+fn name_for_all_that_decide_the_same(files: &[NameAndText]) -> String {
+    hex(&Sha1::digest(files.iter().flat_map(|(name, text)| [Sha1::digest(name), Sha1::digest(text)]).flatten().collect::<Vec<u8>>()))
+}
+
 pub struct Passed(pub PathBuf);
 
 impl Passed {
@@ -61,10 +101,8 @@ impl Passed {
     pub fn at(folder: PathBuf) -> Passed {
         Passed(folder)
     }
-    pub fn shared_by_checkouts_with_the_same_checks() -> Passed {
-        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("marks.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
-        let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
-        Passed(folder_of_all_checkouts().join("frde-os-passed").join(hex(&Sha1::digest(all))))
+    pub fn shared_by_checkouts_that_decide_the_same_about(results: Results) -> Passed {
+        Passed(folder_of_all_checkouts().join("frde-os-passed").join(name_for_all_that_decide_the_same(&results.decided_by())))
     }
     pub fn has(&self, name: &str, hash_of_all_that_decides: &str) -> bool {
         !TRY_ALL_AGAIN.load(Relaxed) && self.file(name, hash_of_all_that_decides).is_file()
@@ -76,12 +114,24 @@ impl Passed {
     pub fn forget_as_it_runs_again(&self, name: &str, hash: &str) {
         let _ = fs::remove_file(self.file(name, hash));
     }
+    pub fn run_unless_it_passed(&self, name: &str, hash: &str, run: impl FnOnce() -> Res<()>) -> Res<()> {
+        if self.has(name, hash) {
+            return Ok(());
+        }
+        self.run_anyway(name, hash, run)
+    }
+    fn run_anyway(&self, name: &str, hash: &str, run: impl FnOnce() -> Res<()>) -> Res<()> {
+        self.forget_as_it_runs_again(name, hash);
+        run()?;
+        self.add(name, hash);
+        Ok(())
+    }
     fn file(&self, name: &str, hash: &str) -> PathBuf {
         self.0.join(format!("{name}-{hash}"))
     }
 }
 
-fn folder_of_all_checkouts() -> PathBuf {
+pub fn folder_of_all_checkouts() -> PathBuf {
     git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo").into()
 }
 
@@ -244,6 +294,39 @@ mod tests {
         assert!(!passed.has("t", &first), "it failed later");
         assert!(passed.has("t", of_another_checkout));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_fails_when_all_is_tried_again_has_not_passed_any_more() {
+        let passed = Passed::at(std::env::temp_dir().join(format!("fos-again-{}", std::process::id())));
+        let ran = AtomicUsize::new(0);
+        let run = |result: Res<()>| {
+            let before = ran.load(Relaxed);
+            let ok = passed.run_unless_it_passed("t", "1", || {
+                ran.fetch_add(1, Relaxed);
+                assert!(!passed.file("t", "1").exists(), "whoever is stopped now would have passed");
+                result
+            });
+            (ok.is_ok(), ran.load(Relaxed) - before)
+        };
+        assert_eq!([run(Err("bad".into())), run(Ok(())), run(Err("isn't asked".into()))], [(false, 1), (true, 1), (true, 0)]);
+        assert!(passed.run_anyway("t", "1", || Err("bad".into())).is_err());
+        assert_eq!(run(Ok(())), (true, 1), "it failed since");
+        fs::remove_dir_all(&passed.0).unwrap();
+    }
+
+    #[test]
+    fn only_what_decides_about_results_makes_them_forgotten() {
+        let forgets = |results: Results, changed: &str| {
+            let now = results.decided_by();
+            let then: Vec<NameAndText> = now.iter().map(|(name, text)| (*name, if *name == changed { "other" } else { text })).collect();
+            name_for_all_that_decide_the_same(&now) != name_for_all_that_decide_the_same(&then)
+        };
+        let who_forgets = |changed: &str| [Results::Tests, Results::Rules, Results::Boots].map(|r| forgets(r, changed));
+        for shared in ["check", "lang", "marks", "passed"] {
+            assert_eq!(who_forgets(shared), [true; 3], "{shared}");
+        }
+        assert_eq!([who_forgets("rules"), who_forgets("e2e"), who_forgets("vm")], [[false, true, false], [false, false, true], [false, false, true]]);
     }
 
     #[test]
