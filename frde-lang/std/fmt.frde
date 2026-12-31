@@ -22,10 +22,10 @@ impl Display for Arguments { fn fmt(&self, f: &mut Formatter) -> Result { write(
 impl Debug for Arguments { fn fmt(&self, f: &mut Formatter) -> Result { write(f.out, *self) } }
 #[lang = "argument"]
 #[derive(Clone, Copy)]
-pub struct Argument { v: *const u8, f: fn(*const u8, &mut Formatter) -> Result, of: crate::marker::PhantomData<&u8> }
+pub struct Argument { v: *const (), f: fn(*const (), &mut Formatter) -> Result, of: crate::marker::PhantomData<&u8> }
 #[inline]
 // SAFETY: `f` is only ever called with this `v`, which has the type that it shows.
-pub fn argument<T>(v: &T, f: fn(&T, &mut Formatter) -> Result) -> Argument { Argument { v: v as *const T as *const u8, f: unsafe { mem::transmute(f) }, of: crate::marker::PhantomData } }
+pub fn argument<T>(v: &T, f: fn(&T, &mut Formatter) -> Result) -> Argument { Argument { v: v as *const T as *const (), f: unsafe { mem::transmute(f) }, of: crate::marker::PhantomData } }
 pub fn no_format(_: &usize, _: &mut Formatter) -> Result { Ok(()) }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

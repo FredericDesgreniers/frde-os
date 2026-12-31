@@ -1,0 +1,242 @@
+//! Shows a program on a web page, and keeps the page as the program says.
+//!
+//! Owns: signals, what has to run again when one of them changes, and the calls that tags become.
+//! Never: knows what a page looks like, or finds something on it by its name.
+//! Instead: what tags may look like is in `tag`, and the few things that only JavaScript can do are in `run.js`.
+//! Distrusts: nothing. The text of a page is only ever put there as text, so nobody can write tags into it.
+use std::cell::Cell;
+
+// WHY: it's what JavaScript gave us, as it is. Nothing here ever looks behind it.
+type Thing = *const ();
+#[derive(Clone, Copy)]
+pub struct Node(Thing);
+type OfThePage = &'static str;
+
+#[link(wasm_import_module = "js")]
+extern "C" {
+    pub fn page_part(html: OfThePage) -> Node;
+    fn node_inside(of: Node, n: usize) -> Node;
+    fn put_node(at: Node, node: Node);
+    fn put_string(at: Node, s: &str) -> Node;
+    fn put_number(at: Node, n: i128) -> Node;
+    fn put_nothing(at: Node) -> Node;
+    fn new_nothing() -> Node;
+    fn put_before(next: Node, node: Node) -> Node;
+    fn put_on_page(node: Node);
+    fn take_away(node: Node);
+    fn set_to(node: Node, name: &str, on: bool);
+    fn set_string(node: Node, name: &str, s: &str);
+    fn set_class(node: Node, name: &str, on: bool);
+    fn set_style(node: Node, name: &str, s: &str);
+    fn listen(node: Node, name: &str, run: fn(Thing, Event), f: Thing);
+    fn value_of(e: Event) -> &'static str;
+    fn is_checked(e: Event) -> bool;
+    fn key_of(e: Event) -> &'static str;
+    fn prevent(e: Event);
+    fn soon(f: fn());
+    fn new_group() -> Thing;
+    fn join_group(all: Thing, e: &'static Effect);
+    fn leave_group(all: Thing, e: &'static Effect);
+    fn each_in_group(all: Thing, f: fn(&'static Effect));
+}
+
+struct Only<T>(T);
+// SAFETY: a page has one thread.
+unsafe impl<T> Sync for Only<T> {}
+static NOW: Only<Cell<Option<&'static Effect>>> = Only(Cell::new(None));
+static WAITING: Only<Cell<Vec<&'static Effect>>> = Only(Cell::new(Vec::new()));
+static MADE: Only<Cell<u64>> = Only(Cell::new(0));
+
+// WHY: a tag is filled in long after the function that made it returned, and then what it uses of that function is still there,
+// because in JavaScript nothing goes as long as someone can reach it. The checker can't know that.
+fn stays<'a, A, R>(f: Box<dyn FnMut(A) -> R + 'a>) -> Box<dyn FnMut(A) -> R> { unsafe { std::mem::transmute(f) } }
+
+struct Effect { nth: u64, only_has_others: bool, run: Cell<Option<Box<dyn FnMut(())>>>, inside: Cell<Vec<&'static Effect>>, asked: Cell<Vec<Thing>>, is_waiting: Cell<bool>, is_over: Cell<bool> }
+impl Effect {
+    fn new(run: Option<Box<dyn FnMut(())>>) -> &'static Effect {
+        MADE.0.set(MADE.0.get() + 1);
+        let e = Box::leak(Box::new(Effect { nth: MADE.0.get(), only_has_others: run.is_none(), run: Cell::new(run), inside: Cell::new(Vec::new()), asked: Cell::new(Vec::new()), is_waiting: Cell::new(false), is_over: Cell::new(false) }));
+        if let Some(outer) = NOW.0.get() { outer.has(e); }
+        e
+    }
+    fn has(&self, e: &'static Effect) { let mut all = self.inside.take(); all.push(e); self.inside.set(all); }
+    fn asks_nobody(&'static self) { for s in self.asked.take() { unsafe { leave_group(s, self); } } }
+    fn stop(&'static self) {
+        self.is_over.set(true);
+        self.run.set(None);
+        self.asks_nobody();
+        for e in self.inside.take() { e.stop(); }
+    }
+    fn within<R>(&'static self, f: impl FnOnce() -> R) -> R {
+        let before = NOW.0.replace(Some(self));
+        let r = f();
+        NOW.0.set(before);
+        r
+    }
+    fn go(&'static self) {
+        self.is_waiting.set(false);
+        let Some(mut f) = self.run.take() else { return };
+        self.asks_nobody();
+        for e in self.inside.take() { e.stop(); }
+        self.within(|| f(()));
+        if !self.is_over.get() { self.run.set(Some(f)); }
+    }
+}
+fn wait(e: &'static Effect) {
+    if e.is_waiting.replace(true) { return }
+    let mut all = WAITING.0.take();
+    if all.is_empty() { unsafe { soon(settle); } }
+    all.push(e);
+    WAITING.0.set(all);
+}
+/// Runs what waits for a change now, and not after what is happening now.
+pub fn settle() {
+    loop {
+        let mut all = WAITING.0.take();
+        if all.is_empty() { return }
+        // WHY: what is inside of another is younger, and may be gone after the other ran.
+        all.sort_by_key(|e| e.nth);
+        for e in all { e.go(); }
+    }
+}
+/// Runs now, and again each time that a signal changed which it asked.
+pub fn effect<'a>(mut f: impl FnMut() + 'a) { Effect::new(Some(stays(Box::new(move |_: ()| f())))).go(); }
+
+struct Kept<T> { v: Cell<Option<T>>, asked_by: Thing }
+/// A value that is known by all who show it. Each copy is the same signal.
+pub struct Signal<T: 'static>(&'static Kept<T>);
+impl<T> Clone for Signal<T> { fn clone(&self) -> Self { *self } }
+impl<T> Copy for Signal<T> {}
+pub fn signal<T>(v: T) -> Signal<T> { Signal(Box::leak(Box::new(Kept { v: Cell::new(Some(v)), asked_by: unsafe { new_group() } }))) }
+impl<T> Signal<T> {
+    pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R {
+        if let Some(e) = NOW.0.get().filter(|e| !e.only_has_others) {
+            unsafe { join_group(self.0.asked_by, e); }
+            let mut all = e.asked.take(); all.push(self.0.asked_by); e.asked.set(all);
+        }
+        let Some(v) = self.0.v.take() else { panic!("a signal can't be asked while it's being changed") };
+        let r = f(&v);
+        self.0.v.set(Some(v));
+        r
+    }
+    pub fn get(self) -> T where T: Clone { self.with(|v| v.clone()) }
+    pub fn set(self, v: T) { self.0.v.set(Some(v)); unsafe { each_in_group(self.0.asked_by, wait); } }
+    pub fn update(self, f: impl FnOnce(&mut T)) {
+        let Some(mut v) = self.0.v.take() else { panic!("a signal can't be changed while it's being asked") };
+        f(&mut v);
+        self.set(v);
+    }
+}
+/// A signal that is always what `f` says, and only changes when that is something else.
+pub fn memo<'a, T: PartialEq + Clone>(mut f: impl FnMut() -> T + 'a) -> Signal<T> {
+    let mut made: Option<Signal<T>> = None;
+    let place: Signal<Option<Signal<T>>> = signal(None);
+    effect(|| {
+        let v = f();
+        match made {
+            Some(s) => { let same = quietly(|| s.with(|w| *w == v)); if !same { s.set(v); } }
+            None => { made = Some(signal(v)); place.set(made); }
+        }
+    });
+    quietly(|| place.get()).unwrap()
+}
+/// What it asks here doesn't make anything run again.
+pub fn quietly<R>(f: impl FnOnce() -> R) -> R {
+    let before = NOW.0.replace(None);
+    let r = f();
+    NOW.0.set(before);
+    r
+}
+
+/// A part of the page, made of one tag.
+pub struct Html(pub Node);
+/// What can be between two tags.
+pub trait Show { fn put(&self, at: Node) -> Node; }
+impl Show for Html { fn put(&self, at: Node) -> Node { unsafe { put_node(at, self.0); } self.0 } }
+impl Show for str { fn put(&self, at: Node) -> Node { unsafe { put_string(at, self) } } }
+impl Show for String { fn put(&self, at: Node) -> Node { unsafe { put_string(at, self) } } }
+impl Show for char { fn put(&self, at: Node) -> Node { self.to_string().put(at) } }
+impl Show for f64 { fn put(&self, at: Node) -> Node { self.to_string().put(at) } }
+impl Show for f32 { fn put(&self, at: Node) -> Node { self.to_string().put(at) } }
+impl Show for () { fn put(&self, at: Node) -> Node { unsafe { put_nothing(at) } } }
+impl<T: Show + ?Sized> Show for &T { fn put(&self, at: Node) -> Node { (**self).put(at) } }
+impl<T: Show> Show for Option<T> { fn put(&self, at: Node) -> Node { match self { Some(v) => v.put(at), None => ().put(at) } } }
+macro_rules! numbers { ($($t:ident)*) => { $( impl Show for $t { fn put(&self, at: Node) -> Node { unsafe { put_number(at, *self as i128) } } } )* } }
+numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
+
+/// What an attribute can be given.
+pub trait Value { fn set(&self, node: Node, name: &str); }
+impl Value for bool { fn set(&self, node: Node, name: &str) { unsafe { set_to(node, name, *self) } } }
+impl Value for str { fn set(&self, node: Node, name: &str) { unsafe { set_string(node, name, self) } } }
+impl Value for String { fn set(&self, node: Node, name: &str) { unsafe { set_string(node, name, self) } } }
+impl<T: Value + ?Sized> Value for &T { fn set(&self, node: Node, name: &str) { (**self).set(node, name) } }
+impl<T: Value> Value for Option<T> { fn set(&self, node: Node, name: &str) { match self { Some(v) => v.set(node, name), None => false.set(node, name) } } }
+macro_rules! number_values { ($($t:ident)*) => { $( impl Value for $t { fn set(&self, node: Node, name: &str) { self.to_string().set(node, name) } } )* } }
+number_values!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize f32 f64);
+
+/// What happened on the page.
+#[derive(Clone, Copy)]
+pub struct Event(Thing);
+impl Event {
+    /// What is written in the field.
+    pub fn value(self) -> String { unsafe { value_of(self) }.to_string() }
+    pub fn checked(self) -> bool { unsafe { is_checked(self) } }
+    pub fn key(self) -> String { unsafe { key_of(self) }.to_string() }
+    /// The browser doesn't do what it would.
+    pub fn prevent(self) { unsafe { prevent(self) } }
+}
+
+pub fn inside(of: Node, n: usize) -> Node { unsafe { node_inside(of, n) } }
+pub fn put<T: Show + ?Sized>(at: Node, v: &T) { v.put(at); }
+pub fn put_live<'a, T: Show>(at: Node, mut f: impl FnMut() -> T + 'a) { let mut at = at; effect(move || at = f().put(at)); }
+pub fn made<T: Show>(v: T) -> Html { Html(v.put(unsafe { new_nothing() })) }
+pub fn one_of<'a>(at: Node, mut which: impl FnMut() -> usize + 'a, mut make: impl FnMut(usize) -> Html + 'a) {
+    let (mut at, mut had) = (at, usize::MAX);
+    let ways = Effect::new(None);
+    effect(move || {
+        let n = which();
+        if n == had { return }
+        had = n;
+        for e in ways.inside.take() { e.stop(); }
+        let new = ways.within(|| make(n));
+        at = new.put(at);
+    });
+}
+struct Row<T> { of: T, node: Node, has: &'static Effect }
+// WHY: a row stays the same one as long as what it shows is equal, wherever in the list it is, so what someone wrote in there stays too.
+pub fn each<'a, I: IntoIterator>(at: Node, mut items: impl FnMut() -> I + 'a, mut make: impl FnMut(I::Item) -> Html + 'a) where I::Item: Clone + PartialEq + 'a {
+    let rows_of = Effect::new(None);
+    let mut had: Vec<Option<Row<I::Item>>> = Vec::new();
+    effect(move || {
+        let mut now: Vec<Option<Row<I::Item>>> = Vec::new();
+        for (i, v) in items().into_iter().enumerate() {
+            let same = |r: &Option<Row<I::Item>>| matches!(r, Some(r) if r.of == v);
+            let found = if had.get(i).is_some_and(same) { Some(i) } else { had.iter().position(same) };
+            now.push(match found {
+                Some(k) => had[k].take(),
+                None => {
+                    let has = rows_of.within(|| Effect::new(None));
+                    let Html(node) = has.within(|| make(v.clone()));
+                    Some(Row { of: v, node, has })
+                }
+            });
+        }
+        for r in had.iter().flatten() { r.has.stop(); unsafe { take_away(r.node); } }
+        let mut left = rows_of.inside.take(); left.retain(|e| !e.is_over.get()); rows_of.inside.set(left);
+        let mut next = at;
+        for r in now.iter().rev().flatten() { next = unsafe { put_before(next, r.node) }; }
+        had = std::mem::take(&mut now);
+    });
+}
+pub fn set<T: Value + ?Sized>(node: Node, name: &str, v: &T) { v.set(node, name); }
+pub fn class(node: Node, name: &str, on: &bool) { unsafe { set_class(node, name, *on) } }
+pub fn style<T: AsRef<str> + ?Sized>(node: Node, name: &str, v: &T) { unsafe { set_style(node, name, v.as_ref()) } }
+type Handler = Box<dyn FnMut(Event)>;
+fn call(f: Thing, e: Event) { let f = unsafe { &mut *(f as *mut Handler) }; quietly(|| f(e)); }
+pub fn on_event<'a>(node: Node, name: &str, f: impl FnMut(Event) + 'a) {
+    let f: *mut Handler = Box::into_raw(Box::new(stays(Box::new(f))));
+    unsafe { listen(node, name, call, f as Thing) }
+}
+pub fn on<'a>(node: Node, name: &str, mut f: impl FnMut() + 'a) { on_event(node, name, move |_| f()) }
+/// Puts it at the end of the page.
+pub fn mount(h: Html) { unsafe { put_on_page(h.0) } }

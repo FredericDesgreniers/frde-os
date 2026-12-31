@@ -246,10 +246,17 @@ unsafe fn merge_sorted_to<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n:
     i::copy_apart(l, k, left);
     i::copy_apart(r, k.add(left), i::sub_wrap(e as usize, r as usize) / mem::size_of::<T>());
 }
+#[cfg(target_arch = "js")]
+#[link(wasm_import_module = "js")]
+extern "C" { fn sort<T, F>(s: &mut [T], less: fn(&mut F, &T, &T) -> bool, with: &mut F); }
+#[cfg(target_arch = "js")]
+fn is_less<T, F: FnMut(&T, &T) -> bool>(less: &mut F, a: &T, b: &T) -> bool { less(a, b) }
 fn stable_sort<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) {
     let n = s.len();
     if n < 2 || mem::size_of::<T>() == 0 { return }
     let p = s.as_mut_ptr();
+    #[cfg(target_arch = "js")]
+    return unsafe { sort(s, is_less::<T, F>, less) };
     if n <= 20 { return unsafe { insert_each(p, n, 1, less) } }
     unsafe {
         let mut in_order = 1;
@@ -345,7 +352,7 @@ impl<A: PartialEq<B>, B> PartialEq<[B]> for [A] {
         let n = self.len();
         if n != o.len() { return false }
         // WHY: numbers can only be compared with their own kind.
-        if unsafe { i::is_int_char_or_bool::<A>() } { return unsafe { i::compare_bytes(self.as_ptr() as *const u8, o.as_ptr() as *const u8, n * mem::size_of::<A>()) } == 0 }
+        if !cfg!(target_arch = "js") && unsafe { i::is_int_char_or_bool::<A>() } { return unsafe { i::compare_bytes(self.as_ptr() as *const u8, o.as_ptr() as *const u8, n * mem::size_of::<A>()) } == 0 }
         let mut i = 0;
         while i < n { if !(self[i] == o[i]) { return false } i += 1; }
         true

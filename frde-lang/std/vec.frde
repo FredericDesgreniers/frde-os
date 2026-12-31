@@ -156,7 +156,7 @@ unsafe impl<T> Drop for Vec<T> {
 }
 pub fn from_elem<T: Clone>(v: T, n: usize) -> Vec<T> {
     // WHY: memory that is new from the system is empty already.
-    if unsafe { crate::intrinsics::is_cloned_by_copying::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
+    if !cfg!(target_arch = "js") && unsafe { crate::intrinsics::is_cloned_by_copying::<T>() } && mem::size_of::<T>() > 0 && n >= 65536 / mem::size_of::<T>() && mem::size_of::<T>() <= 32 && unsafe { mem::is_zero(&v) } {
         if let Ok(l) = Layout::array::<T>(n) {
             unsafe { let p = alloc::alloc_zeroed(l); if p.is_null() { alloc::handle_alloc_error(l) } return Vec::from_raw_parts(p as *mut T, n, n); }
         }

@@ -16,6 +16,7 @@ mod defs;
 mod fits;
 mod front;
 mod infer;
+mod js;
 mod json_derive;
 mod keep;
 mod konst;
@@ -35,6 +36,7 @@ mod pieces;
 mod run;
 mod said;
 mod tables;
+mod tag;
 mod tree;
 pub mod wasm;
 mod whole;
@@ -138,6 +140,7 @@ fn run() {
     let mut proven = String::new();
     let mut target = link::Target::Linux(0x400000);
     let mut system = "linux";
+    let mut script = false;
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
@@ -163,6 +166,9 @@ fn run() {
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
+        } else if a == "--js" {
+            (script, target, system) = (true, link::Target::Web(None), "unknown");
+            sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("web.frde"), features: vec![], may_only_name: Some(vec![]) });
         } else if a == "--room" {
             let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
             target = link::Target::Web(Some(room));
@@ -193,7 +199,7 @@ fn run() {
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let web = matches!(target, link::Target::Web(_));
     let unix: &[&str] = if system == "linux" && !web { &["unix"] } else { &[] };
-    parse::configure(unix, &[("target_os", system), ("target_arch", if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     // Which program this is, wherever it's compiled.
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
@@ -223,6 +229,9 @@ fn run() {
     let show = std::env::var("FRDE_SHOW").unwrap_or_default();
     if !show.is_empty() {
         (0..defs::funcs()).filter(|f| defs::fn_name(*f) == show).filter_map(globals::fn_body).for_each(|b| eprintln!("{show}\n{b}"));
+    }
+    if script {
+        return write_script(out, &sources);
     }
     let roots = whole::roots();
     let mut all = roots.clone();
@@ -300,6 +309,27 @@ fn run() {
     }
 }
 
+/// A script, and a page that starts it if the program has parts of one.
+fn write_script(out: Option<String>, sources: &[defs::Source]) {
+    let Some(main) = whole::main_fn() else { return wrong("a script needs a `main`") };
+    let made = js::make(main);
+    stop_if_failed();
+    let Some(out) = out else { return };
+    let stem = out.trim_end_matches(".js");
+    let name = stem.rsplit('/').next().unwrap_or(stem);
+    let css = sources.last().map(|s| s.root.with_extension("css")).and_then(|p| std::fs::read(p).ok());
+    let mut all = vec![(format!("{stem}.js"), made.script.clone().into_bytes())];
+    if !made.parts_of_the_page.is_empty() {
+        all.push((format!("{stem}.html"), js::page(name, &made).into_bytes()));
+        all.push((format!("{stem}.css"), css.unwrap_or_default()));
+    }
+    for (p, bytes) in all {
+        if let Err(e) = std::fs::write(&p, bytes) {
+            return wrong(&format!("{p} can't be written: {e}"));
+        }
+    }
+}
+
 /// As in Cargo.toml, which isn't there when the compiler makes itself.
 const VERSION: &str = "0.1.0";
 const HELP: &str = "frde-lang: Rust's rules, compiled in a blink, with proofs built in.
@@ -313,6 +343,7 @@ Usage:
 Options:
   --web            make WebAssembly for a web page
   --room <MB>      after --web: never let it have more memory than this
+  --js             make JavaScript, and a page if the program has tags
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory

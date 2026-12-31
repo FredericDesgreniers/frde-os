@@ -379,7 +379,7 @@ fn vals_two(vals: &[Vl]) -> Vl {
     }
 }
 /// A type in the words that a program sees. Which number a closure has here is luck, so it gets the how manieth it is where it's written.
-fn told(t: Ty) -> String {
+pub fn told(t: Ty) -> String {
     let text = t.to_string();
     let mut parts = text.split("closure#");
     let mut out = parts.next().unwrap_or_default().to_string();

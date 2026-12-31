@@ -1,0 +1,328 @@
+//! Tags of a page inside of a program, as `<p class="big">"Hello " {name}</p>`.
+//!
+//! Owns: what a tag may look like, and which calls of `web` it becomes.
+//! Never: knows what those calls do, which is in `std/web.frde`, or gives meaning to the names of tags and attributes.
+//! Instead: what doesn't change is text of the page, and only what can change is looked for in there and filled in.
+use crate::{ast::*, lex::*, mac::*, parse::*, util::*};
+use std::fmt::Write;
+
+struct Tag {
+    name: String,
+    fixed: String,
+    given: Vec<Given>,
+    inside: Vec<Inside>,
+}
+struct Given {
+    name: String,
+    value: L<Expr>,
+    is_live: bool,
+    takes_the_event: bool,
+}
+enum Inside {
+    Text(String),
+    Tag(Tag),
+    Value { value: L<Expr>, is_live: bool },
+    OneOf(L<Expr>),
+    Each(L<Pat>, L<Expr>, L<Block>),
+}
+const HAVE_NO_INSIDE: [&str; 9] = ["area", "br", "col", "hr", "img", "input", "link", "meta", "source"];
+
+fn escaped(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;")
+}
+fn is_component(name: &str) -> bool {
+    name.rsplit("::").next().unwrap().starts_with(|c: char| c.is_ascii_uppercase())
+}
+// WHY: what calls nothing can't ask a signal, so it stays what it is.
+fn calls_something(toks: &[Token]) -> bool {
+    toks.windows(2).any(|t| t[0].t == T::Ident && t[1].t == T::P(P::LParen) && !is_keyword(t[0].sym))
+}
+struct Lines {
+    looks: String,
+    does: String,
+    w: SourceWithNodes,
+    count: usize,
+    at: Span,
+}
+impl Lines {
+    fn name(&mut self) -> (String, String) {
+        self.count += 1;
+        let name = Name { sym: sym(&format!("node{}'", self.count)), expansion: ONLY_THE_COMPILER_WROTE_IT, span: self.at };
+        let pat = self.w.node(ParsedNode::Pat(keep(Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name, sub: None }, span: self.at })));
+        let path = keep(Path { segs: keep_all(vec![Seg { name, args: None }]), of: None, global: false, span: self.at });
+        (pat, self.w.node(ParsedNode::Path(path)))
+    }
+    fn expr(&mut self, e: L<Expr>) -> String {
+        self.w.node(ParsedNode::Expr(e))
+    }
+    fn block(&mut self, b: L<Block>) -> String {
+        self.w.node(ParsedNode::Block(b))
+    }
+    // WHY: everything is looked for before anything is filled in, because that changes how many there are.
+    fn tag(&mut self, t: &Tag, me: &str, html: &mut String) {
+        write!(html, "<{}{}>", t.name, t.fixed).unwrap();
+        for g in &t.given {
+            let e = self.expr(g.value);
+            let (what, name) = g.name.split_once(':').unwrap_or(("set", &g.name));
+            let line = match what {
+                "on" if g.takes_the_event => format!("::web::on_event({me}, {name:?}, {e});"),
+                "on" => format!("::web::on({me}, {name:?}, {e});"),
+                _ if g.is_live => format!("::web::effect(|| ::web::{what}({me}, {name:?}, &{e}));"),
+                _ => format!("::web::{what}({me}, {name:?}, &{e});"),
+            };
+            self.does.push_str(&line);
+        }
+        let mut n = 0;
+        let mut last_was_text = false;
+        for i in &t.inside {
+            if let Inside::Text(s) = i {
+                n += !last_was_text as usize;
+                last_was_text = true;
+                html.push_str(&escaped(s));
+                continue;
+            }
+            last_was_text = false;
+            let has_to_be_found = !matches!(i, Inside::Tag(t) if t.never_changes());
+            let mut it = String::new();
+            if has_to_be_found {
+                let (pat, name) = self.name();
+                write!(self.looks, "let {pat} = ::web::inside({me}, {n});").unwrap();
+                it = name;
+            }
+            n += 1;
+            if let Inside::Tag(t) = i {
+                self.tag(t, &it, html);
+                continue;
+            }
+            html.push_str("<!>");
+            let line = match i {
+                Inside::Value { value, is_live } => {
+                    let e = self.expr(value);
+                    if *is_live { format!("::web::put_live({it}, || {e});") } else { format!("::web::put({it}, &{e});") }
+                }
+                Inside::OneOf(e) => self.one_of(e, &it),
+                Inside::Each(p, of, b) => {
+                    let (p, of, b) = (self.w.node(ParsedNode::Pat(p)), self.expr(of), self.block(b));
+                    format!("::web::each({it}, || {of}, |{p}| ::web::made({b}));")
+                }
+                Inside::Text(_) | Inside::Tag(_) => unreachable!(),
+            };
+            self.does.push_str(&line);
+        }
+        if !HAVE_NO_INSIDE.contains(&t.name.as_str()) {
+            write!(html, "</{}>", t.name).unwrap();
+        }
+    }
+    // WHY: which one it is and what is in there are apart, so that it's only made again when it's another one.
+    fn one_of(&mut self, e: L<Expr>, it: &str) -> String {
+        let (mut which, mut makes) = (String::new(), String::new());
+        let mut n = 0;
+        let mut next = Some(e);
+        while let Some(e) = next {
+            next = None;
+            let b = if let ExprKind::If(c, then, els) = e.kind {
+                let c = self.expr(c);
+                write!(which, "if {c} {{ {n} }} else ").unwrap();
+                next = els;
+                self.block(then)
+            } else {
+                write!(which, "{{ {n} }}").unwrap();
+                self.expr(e)
+            };
+            write!(makes, "{n} => ::web::made({b}),").unwrap();
+            n += 1;
+        }
+        if which.ends_with("else ") {
+            write!(which, "{{ {n} }}").unwrap();
+        }
+        format!("::web::one_of({it}, || {which}, |n: usize| match n {{ {makes} _ => ::web::made(()) }});")
+    }
+}
+impl Tag {
+    fn never_changes(&self) -> bool {
+        self.given.is_empty() && self.inside.iter().all(|i| match i {
+            Inside::Text(_) => true,
+            Inside::Tag(t) => t.never_changes(),
+            _ => false,
+        })
+    }
+}
+fn has_a_pattern(e: &Expr) -> bool {
+    matches!(e.kind, ExprKind::If(c, _, els) if has_let(c) || els.is_some_and(has_a_pattern))
+}
+// WHY: what the ways of an `if` make can be different, as a tag and a text, but the `if` needs one type.
+fn each_way_makes_html(e: &Expr, w: &mut dyn FnMut(L<Block>) -> L<Block>) -> Expr {
+    match e.kind {
+        ExprKind::If(c, then, els) => {
+            let nothing = keep(Block { stmts: &[], value: None, items: &[], span: e.span, end: e.span });
+            let els = match els {
+                Some(e) => each_way_makes_html(e, w),
+                None => Expr { kind: ExprKind::Block(w(nothing), None), span: e.span },
+            };
+            Expr { kind: ExprKind::If(c, w(then), Some(keep(els))), span: e.span }
+        }
+        ExprKind::Block(b, None) => Expr { kind: ExprKind::Block(w(b), None), span: e.span },
+        _ => *e,
+    }
+}
+
+impl Parser<'_> {
+    // WHY: `<T as A>::f` and `<T>::f` begin like a tag too.
+    pub fn is_a_tag(&self) -> bool {
+        let rest = self.rest();
+        let is = |n: usize, p: P| rest.get(n).is_some_and(|t| t.t == T::P(p));
+        let ident = |n: usize| rest.get(n).filter(|t| t.t == T::Ident).map(|t| t.sym);
+        if !is(0, P::Lt) || ident(1).is_none_or(|n| matches!(n.str(), "dyn" | "impl")) {
+            return false;
+        }
+        let mut n = 2;
+        while is(n, P::PathSep) && ident(n + 1).is_some() {
+            n += 2;
+        }
+        if is(n, P::Gt) { !is(n + 1, P::PathSep) } else { is(n, P::Slash) || is(n, P::Minus) || ident(n).is_some_and(|s| s != kw::as_) }
+    }
+    fn name_in_a_tag(&mut self) -> R<String> {
+        let mut out = String::new();
+        loop {
+            let t = self.tok();
+            if !matches!(t.t, T::Ident | T::Int) {
+                return self.fail("a name");
+            }
+            self.bump();
+            out.push_str(t.sym.str().trim_start_matches("r#"));
+            let more = [(P::Minus, "-"), (P::PathSep, "::"), (P::Colon, ":")].into_iter().find(|(p, _)| self.is(*p));
+            let Some((_, s)) = more else { return Ok(out) };
+            self.bump();
+            out.push_str(s);
+        }
+    }
+    fn value_in_braces(&mut self) -> R<(Expr, bool)> {
+        self.expect(P::LBrace)?;
+        let toks = self.rest();
+        let e = self.free(|p| p.expr())?;
+        let is_live = calls_something(&toks[..toks.len() - self.rest().len()]);
+        self.expect(P::RBrace)?;
+        Ok((e, is_live))
+    }
+    pub fn tag(&mut self) -> R<Expr> {
+        let at = self.span();
+        let path = self.rest()[1];
+        let (mut t, mut fields) = self.tag_and_fields()?;
+        if !is_component(&t.name) {
+            return self.made(&t, at);
+        }
+        if !t.inside.is_empty() {
+            let all = Tag { name: "div".into(), fixed: " style=\"display:contents\"".into(), given: vec![], inside: std::mem::take(&mut t.inside) };
+            fields.push((Name { sym: sym("children"), expansion: path.expansion, span: at }, keep(self.made(&all, at)?)));
+        }
+        let segs: Vec<Seg> = t.name.split("::").map(|n| Seg { name: Name { sym: sym(n), expansion: path.expansion, span: path.span }, args: None }).collect();
+        let path = keep(Path { segs: keep_all(segs), of: None, global: false, span: path.span });
+        Ok(Expr { kind: ExprKind::CallByName(path, keep_all(fields)), span: at })
+    }
+    fn tag_and_fields(&mut self) -> R<(Tag, Vec<(Name, L<Expr>)>)> {
+        let from = self.tok();
+        self.expect(P::Lt)?;
+        let name = self.name_in_a_tag()?;
+        let mut t = Tag { name, fixed: String::new(), given: vec![], inside: vec![] };
+        let is_component = is_component(&t.name);
+        let mut fields: Vec<(Name, L<Expr>)> = vec![];
+        while !self.is(P::Gt) && !self.is(P::Slash) {
+            let first = self.tok();
+            let name = self.name_in_a_tag()?;
+            let field = Name { sym: sym(&name), expansion: first.expansion, span: first.span };
+            if !self.eat(P::Eq) {
+                if is_component {
+                    fields.push((field, keep(Expr { kind: ExprKind::Lit(Lit::Bool(true)), span: first.span })));
+                }
+                write!(t.fixed, " {name}").unwrap();
+                continue;
+            }
+            if let (T::Str, false) = (self.tok().t, is_component) {
+                write!(t.fixed, " {name}=\"{}\"", escaped(self.bump().sym.str())).unwrap();
+                continue;
+            }
+            let takes_the_event = matches!(self.rest(), [_, a, b, ..] if a.t == T::P(P::Or) || a.sym == kw::move_ && b.t == T::P(P::Or));
+            let (value, is_live) = if let T::Str = self.tok().t { (self.expr()?, false) } else { self.value_in_braces()? };
+            let value = keep(value);
+            if is_component { fields.push((field, value)) } else {
+                if name.split_once(':').is_some_and(|(w, _)| !["on", "class", "style"].contains(&w)) {
+                    error(first.span, "only `on:`, `class:` and `style:` mean something here");
+                }
+                t.given.push(Given { name, value, is_live, takes_the_event })
+            }
+        }
+        if self.eat(P::Slash) {
+            self.expect(P::Gt)?;
+        } else {
+            self.expect(P::Gt)?;
+            t.inside = self.inside_of(&t.name, from)?;
+        }
+        Ok((t, fields))
+    }
+    fn inside_of(&mut self, name: &str, from: Token) -> R<Vec<Inside>> {
+        let mut all = vec![];
+        loop {
+            if self.is(P::Lt) && self.rest().get(1).is_some_and(|t| t.t == T::P(P::Slash)) {
+                self.bump();
+                self.bump();
+                let at = self.span();
+                let end = self.name_in_a_tag()?;
+                if end != name {
+                    error(at, format!("`<{name}>` ends here, and not `<{end}>`"));
+                    return Err(Fail);
+                }
+                self.expect(P::Gt)?;
+                return Ok(all);
+            }
+            match self.tok().t {
+                T::Str => {
+                    let s = self.bump().sym.str();
+                    if !s.is_empty() {
+                        all.push(Inside::Text(s.into()));
+                    }
+                }
+                T::P(P::LBrace) => {
+                    let (e, is_live) = self.value_in_braces()?;
+                    all.push(match e.kind {
+                        ExprKind::For(p, of, b, None) => Inside::Each(p, of, b),
+                        ExprKind::If(..) if !has_a_pattern(&e) => Inside::OneOf(keep(e)),
+                        ExprKind::If(..) => {
+                            let rust = self.rust;
+                            let mut made = |b: L<Block>| {
+                                let mut w = SourceWithNodes { text: String::new(), nodes: vec![] };
+                                let b = w.node(ParsedNode::Block(b));
+                                w.text = format!("{{ ::web::made({b}) }}");
+                                w.parser(e.span, rust).block().unwrap_or_else(|_| unreachable!("it was written here"))
+                            };
+                            Inside::Value { value: keep(each_way_makes_html(&e, &mut made)), is_live }
+                        }
+                        _ => Inside::Value { value: keep(e), is_live },
+                    });
+                }
+                T::P(P::Lt) => {
+                    let next = self.rest();
+                    let is_a_component = matches!(next, [_, a, b, ..] if is_component(a.sym.str()) || b.t == T::P(P::PathSep));
+                    if is_a_component {
+                        all.push(Inside::Value { value: keep(self.tag()?), is_live: false });
+                    } else {
+                        all.push(Inside::Tag(self.tag_and_fields()?.0));
+                    }
+                }
+                T::Eof => {
+                    error(from.span, format!("`<{name}>` never ends"));
+                    return Err(Fail);
+                }
+                _ => return self.fail("a tag, a text in quotes, or `{`"),
+            }
+        }
+    }
+    fn made(&mut self, t: &Tag, at: Span) -> R<Expr> {
+        let mut l = Lines { looks: String::new(), does: String::new(), w: SourceWithNodes { text: String::new(), nodes: vec![] }, count: 0, at };
+        let (pat, me) = l.name();
+        let mut html = String::new();
+        l.tag(t, &me, &mut html);
+        l.w.text = format!("{{ let {pat} = unsafe {{ ::web::page_part({html:?}) }}; {} {} ::web::Html({me}) }}", l.looks, l.does);
+        let block = l.w.parser(at, self.rust).block()?;
+        Ok(Expr { kind: ExprKind::Block(block, None), span: at })
+    }
+}

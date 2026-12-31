@@ -1133,6 +1133,7 @@ impl<'a> Check<'a> {
                 ex(self.nodes, EK::AssignOp(op, x, y), Ty::unit(), at)
             }
             ExprKind::Call(f, args) => self.call(f, args, want, at),
+            ExprKind::CallByName(f, args) => self.call_by_name(f, args, want, at),
             ExprKind::Method(a, seg, args) => {
                 let x = self.expr(a, Nothing);
                 self.method(x, seg, args, want, at)
@@ -1795,6 +1796,29 @@ impl<'a> Check<'a> {
         let t = self.cx.full(x.ty);
         error(at, format!("`{t}` can't be called"));
         ex(self.nodes, EK::Error, Ty::error(), at)
+    }
+    fn call_by_name(&mut self, p: L<ast::Path>, given: ast::Ls<(Name, L<Expr>)>, want: Want, at: Span) -> E<'a> {
+        let name = p.segs.last().unwrap().name.sym;
+        let Ok((Def::Fn(f), _)) = resolve(self.module, p, Space::Values) else {
+            error(at, format!("there is no function `{name}` that makes this tag"));
+            return ex(self.nodes, EK::Error, Ty::error(), at);
+        };
+        let params: Vec<Sym> = func(f).ast.params.iter().map(|p| if let ast::PatKind::Bind { name, .. } = p.pat.kind { name.sym } else { kw::Empty }).collect();
+        if let Some((n, _)) = given.iter().find(|g| !params.contains(&g.0.sym)) {
+            error(n.span, format!("`{name}` isn't given a `{}`", n.sym));
+            return ex(self.nodes, EK::Error, Ty::error(), at);
+        }
+        let mut args = vec![];
+        for n in params {
+            match given.iter().find(|g| g.0.sym == n) {
+                Some(g) => args.push(*g.1),
+                None => {
+                    error(at, format!("`{name}` also needs `{n}`"));
+                    return ex(self.nodes, EK::Error, Ty::error(), at);
+                }
+            }
+        }
+        self.call(keep(Expr { kind: ExprKind::Path(p), span: at }), keep_all(args), want, at)
     }
     fn arguments(&mut self, params: Tys, ret: Ty, args: ast::Ls<Expr>, want: Want, at: Span) -> Vec<E<'a>> {
         if params.len() != args.len() {

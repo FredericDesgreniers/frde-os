@@ -1,0 +1,17 @@
+#!/bin/sh
+# Like d.sh, but as JavaScript in Node. Leaves out what needs files, other programs or threads, and also `over`, which looks at the
+# bytes of what isn't a number, and `moved`, which calls itself deeper than JavaScript lets it.
+cd "$(dirname "$0")"; mkdir -p target/js
+one() {
+  n=$(basename $1 .rs); o=target/js/$n; rm -f $o.mjs $o.js
+  timeout -s KILL 60 ${FRDE:-./target/frde} a=$1:told --js -o $o.js > $o.err 2>&1 || { echo "$n: doesn't compile"; head -${N:-6} $o.err; exit 1; }
+  mv $o.js $o.mjs
+  timeout -s KILL 200 node $o.mjs < $1 > $o.said 2> $o.nodeerr; echo "exit $?" >> $o.said
+  cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
+}
+[ "$1" = --one ] && { one $2; exit; }
+[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
+# WHY: this one takes most of a minute, so it has to begin first.
+[ $# -gt 1 ] && set -- tests/run/decimal.rs $(echo "$@" | tr ' ' '\n' | grep -v /decimal.rs)
+bad=$(echo "$@" | xargs -n 1 -P 6 sh -c './j.sh --one $0 1>&2 || echo bad' | grep -c bad)
+echo "$(($# - bad)) right, $bad wrong"; [ $bad = 0 ]

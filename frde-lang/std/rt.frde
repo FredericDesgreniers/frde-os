@@ -167,6 +167,7 @@ unsafe fn give_large(p: *mut u8, l: Layout) {
 pub static SYSTEM: System = System;
 unsafe impl GlobalAlloc for System {
     #[inline]
+    #[js = "new_block"]
     unsafe fn alloc(&self, l: Layout) -> *mut u8 {
         let c = smallest_that_fits(l);
         if c >= SMALL_SIZES { return take_large(l) }
@@ -178,6 +179,7 @@ unsafe impl GlobalAlloc for System {
         p as *mut u8
     }
     #[inline]
+    #[js = "forget_block"]
     unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
         let c = smallest_that_fits(l);
         if c >= SMALL_SIZES { return give_large(p, l) }
@@ -187,6 +189,7 @@ unsafe impl GlobalAlloc for System {
         pool.counts[c] = pool.counts[c].wrapping_add(1);
         if pool.counts[c] > 256 { pool.give_to_all(c, 128); }
     }
+    #[js = "same_block"]
     unsafe fn realloc(&self, p: *mut u8, l: Layout, n: usize) -> *mut u8 {
         let new = Layout::from_size_align_unchecked(n, l.align());
         if smallest_that_fits(l) == smallest_that_fits(new) && smallest_that_fits(l) < SMALL_SIZES { return p }
@@ -203,6 +206,7 @@ unsafe impl GlobalAlloc for System {
         if !q.is_null() { crate::ptr::copy_nonoverlapping(p as *const u8, q, l.size().min(n)); self.dealloc(p, l); }
         q
     }
+    #[js = "new_zeros"]
     unsafe fn alloc_zeroed(&self, l: Layout) -> *mut u8 { if smallest_that_fits(l) >= SMALL_SIZES && l.align() <= PAGE { let p = kept(l.size()); if p.is_null() { return map(asked_of_linux(l.size())) } p.write_bytes(0, l.size()); return p } let p = self.alloc(l); if !p.is_null() { p.write_bytes(0, l.size()); } p }
 }
 #[default_panic]

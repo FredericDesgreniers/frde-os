@@ -1076,31 +1076,35 @@ pub fn table(t: Ty, d: Ty) -> Gid {
     b.bytes.extend(l.size.to_le_bytes());
     b.bytes.extend(l.align.to_le_bytes());
     for (f, args) in methods(d) {
-        let args = list(&[&[t], &args[1..]].concat());
-        let i = match reach(*f, args) {
-            Reach::Inst(i) => i,
-            Reach::CallOfFirstArg(k, t) => {
-                let all = args[1];
-                match *t {
-                    // What's behind the pointer is just what the closure wants.
-                    Kind::Closure(c, a) if k != FnTrait::FnOnce && *closure(c).kind.get().unwrap() != FnTrait::FnOnce => Inst::Closure(c, a),
-                    _ => Inst::CallBehindPointer(k, t, all),
-                }
-            }
-            r => unreachable!("{r:?}"),
-        };
-        // An `FnOnce` gets a pointer here, and so does what gets its arguments in one.
-        let i = match (i, func(*f).owner) {
-            (Inst::Fn(..), Owner::Trait(tr)) if [t_fn(), t_fn_mut(), t_fn_once()].contains(&tr) => {
-                let k = if tr == t_fn() { FnTrait::Fn } else if tr == t_fn_mut() { FnTrait::FnMut } else { FnTrait::FnOnce };
-                Inst::CallBehindPointer(k, t, args[1])
-            }
-            _ => i,
-        };
+        let i = in_table(*f, t, list(&[&[t], &args[1..]].concat()));
         b.links.push((b.bytes.len() as u32, code(i), 0));
         b.bytes.extend([0; 8]);
     }
     ALL.put((t, d), data(b))
+}
+
+/// What is called for a method of a `dyn` when it's this type that is behind it.
+pub fn in_table(f: u32, t: Ty, args: Tys) -> Inst {
+    let i = match reach(f, args) {
+        Reach::Inst(i) => i,
+        Reach::CallOfFirstArg(k, t) => {
+            let all = args[1];
+            match *t {
+                // What's behind the pointer is just what the closure wants.
+                Kind::Closure(c, a) if k != FnTrait::FnOnce && *closure(c).kind.get().unwrap() != FnTrait::FnOnce => Inst::Closure(c, a),
+                _ => Inst::CallBehindPointer(k, t, all),
+            }
+        }
+        r => unreachable!("{r:?}"),
+    };
+    // An `FnOnce` gets a pointer here, and so does what gets its arguments in one.
+    match (i, func(f).owner) {
+        (Inst::Fn(..), Owner::Trait(tr)) if [t_fn(), t_fn_mut(), t_fn_once()].contains(&tr) => {
+            let k = if tr == t_fn() { FnTrait::Fn } else if tr == t_fn_mut() { FnTrait::FnMut } else { FnTrait::FnOnce };
+            Inst::CallBehindPointer(k, t, args[1])
+        }
+        _ => i,
+    }
 }
 
 /// What goes in and comes out. The first of a closure is what it holds, or where that is.
@@ -2039,11 +2043,11 @@ impl Build {
         }
     }
 }
-fn real(f: u32) -> u32 {
+pub fn real(f: u32) -> u32 {
     if crate::infer::as_ctor(f).is_some() { lang_fn("box_free") } else { f }
 }
 /// The constant that is meant, which can be one of an impl.
-fn named(k: u32, args: Tys) -> Option<Inst> {
+pub fn named(k: u32, args: Tys) -> Option<Inst> {
     let it = konst(k);
     if let Owner::Trait(tr) = it.owner {
         let n = trait_(tr).generics.names.len();

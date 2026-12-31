@@ -79,7 +79,7 @@ impl<'t> Parser<'t> {
     pub fn tok(&self) -> Token {
         self.toks.get(self.at).copied().unwrap_or(Token { span: self.span(), ..END })
     }
-    fn ahead(&self, n: usize) -> Token {
+    pub fn ahead(&self, n: usize) -> Token {
         self.toks.get(self.at + n).copied().unwrap_or(END)
     }
     pub fn span(&self) -> Span {
@@ -1387,7 +1387,7 @@ impl<'t> Parser<'t> {
         self.brace_after_a_path_is_a_block = was;
         e
     }
-    fn free<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
+    pub fn free<X>(&mut self, f: impl FnOnce(&mut Self) -> R<X>) -> R<X> {
         let was = std::mem::replace(&mut self.brace_after_a_path_is_a_block, false);
         let e = f(self);
         self.brace_after_a_path_is_a_block = was;
@@ -1796,6 +1796,7 @@ impl<'t> Parser<'t> {
                 kw::move_ | kw::return_ | kw::break_ | kw::continue_ => return self.unary(),
                 _ => return self.path_expr(),
             },
+            T::P(P::Lt) if self.is_a_tag() => return self.tag(),
             T::P(P::Lt | P::Shl | P::PathSep) => return self.path_expr(),
             T::P(P::Or | P::OrOr) => return self.closure(),
             _ => return self.fail("an expression"),
@@ -1926,7 +1927,7 @@ pub fn needs_no_semicolon(e: &Expr) -> bool {
     }
 }
 
-fn has_let(e: &Expr) -> bool {
+pub fn has_let(e: &Expr) -> bool {
     match e.kind {
         ExprKind::Let(..) => true,
         ExprKind::And(a, b) => has_let(a) || has_let(b),
