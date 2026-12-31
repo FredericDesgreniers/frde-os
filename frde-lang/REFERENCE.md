@@ -102,16 +102,21 @@ program comes along.
   signal that it asked changes. What calls nothing stays what it was.
 - `on:click={|| ..}` is what happens, or `|e|` to also see the `Event`. `class:big={yes}` and `style:width={..}` set one class or style, and any other
   name is an attribute, which is there or not if it's given a `bool`.
-- `{if a { <b/> } else { "text" }}` makes the inside again only when it's another way. `{for x in list.get() { <li/> }}` keeps the rows of what is
-  equal, and moves them. Each way or row is one tag, one text, or one value.
-- A tag with a capital is a function that is given each thing by its name, once: give it a signal if it has to change. What is between its two tags is
-  its `children`.
-- `web` has `signal`, `memo`, `effect` and `mount`. A signal has its new value at once, and what asked it runs after what is happening now.
+- `{if a { <b/> } else { "text" }}` makes the inside again only when it's another way. `{for x in list { <li/> }}` keeps the row of each `#[key]`, moves it, and
+  gives it a `Live` of what is in it. Anything else that can be gone through also works, and is compared as a whole. Each way or row is one tag, one text, or one value.
+- A tag with a capital is a function that is given each thing by its name. What it takes as `Live<T>` can change, and what it takes as `T` is given once. What is between
+  its two tags is its `children`.
+- `web` has `signal`, `memo`, `effect`, `ask`, `hear`, `action`, `Loading`, `Failed`, `Together`, `Context` and `Elsewhere`. `WEB.md` says how they work together.
+- A calculation can only read. If it holds a `Set` or an `Action`, it doesn't compile.
 - What a tag uses of a function is still there after the function returned, also without `move`. But something with a `drop` of its own, as an `Rc`, is
   dropped when the function returns, so move or clone that into what uses it.
 - What is put on a page is only ever text there, so nobody can write tags into it.
 
-`j.sh` runs the test programs that way in Node, and uses two pages in Chrome.
+`--server` makes a page that begins on a server: `<name>.server.js` for the server, and `<name>.js` and `.css` for the browser. `node serve.mjs <name>.server.js 8000` serves
+it at this computer only. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and
+what it takes and gives derives `Crosses`. Anyone can send it anything of those types, so it has to decide itself what is allowed.
+
+`j.sh` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
 
 ## How it's tested
 

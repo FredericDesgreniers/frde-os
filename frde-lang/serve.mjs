@@ -1,4 +1,3 @@
-// Serves a page that `frde build --server` made, with the files next to it: node serve.mjs <page.server.js> [port]
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
@@ -44,6 +43,10 @@ export async function serve(script, port, host = "127.0.0.1", also = () => null)
 }
 if (import.meta.main) {
   const [script, port = "8000"] = process.argv.slice(2);
+  if (!script) {
+    console.error("Serves a page that `frde build --server` made, with the files next to it: node serve.mjs <page.server.js> [port]");
+    process.exit(1);
+  }
   const server = await serve(script, Number(port));
   console.log(`http://127.0.0.1:${server.address().port}`);
 }

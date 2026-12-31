@@ -26,7 +26,7 @@ Each takes data in and gives data out, and keeps nothing for itself.
 
 `js` starts from the steps and not from `ir`, because a script is only short if it still has the objects and names that `ir` takes apart.
 Tags become calls of `web` while they're read, in `src/tag.rs`, so nothing after that knows of them.
-How pages are going to work is in `WEB.md`.
+How pages work is in `WEB.md`.
 
 ## What went wrong until now, and what makes it impossible
 

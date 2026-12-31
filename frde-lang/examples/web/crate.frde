@@ -1,4 +1,3 @@
-//! A record shop: it begins on the server, and shows what pages in this language can do. How to run it: `serve.mjs`.
 use std::cell::Cell;
 use std::sync::Mutex;
 use web::{action, after, ask, hear, memo, on_gone, quietly, signal, start, Action, Crosses, Event, Failed, Html, Live, Loading, Set, Together, Wrong};
