@@ -1,6 +1,3 @@
-//! Takes what a list says doesn't run at first out of a function, in parts: blocks that lead to each other. Each becomes a function of its
-//! own, which is called where the first one had it. It says where that goes on, and leaves what that needs in memory. Together they do
-//! what the function did.
 use crate::regs::slots_without_registers;
 use frde_base::*;
 use frde_ir::*;
@@ -259,7 +256,7 @@ pub fn as_a_function_of_its_own(f: &Func, part: &Part, memory: Gid) -> Func {
     let (at, _) = slots_without_registers(f, &f.reachable_in_order());
     let mut g = f.clone();
     let mut params = vec![];
-    let mut param = |g: &mut Func, params: &mut Vec<V>, t: T| {
+    let param = |g: &mut Func, params: &mut Vec<V>, t: T| {
         params.push(g.add(Op::Param(params.len() as u32), t));
         params[params.len() - 1]
     };

@@ -1,9 +1,12 @@
 import fs from "node:fs";
 
-// first.mjs program list: writes which blocks of which functions ran in some visits, for a program that was made to tell.
-// first.mjs program: fails if one of these visits with a finished program waits for the rest of it, and says for what.
-// first.mjs program others: the same for visits that weren't in the list. If one of these waits, something like it should be.
 const [, , program, to] = process.argv, others = to === "others", tells = to && !others;
+if (!program) {
+  console.error(`first.mjs program list     writes which blocks of which functions ran in some visits, for a program that was made with --tells
+first.mjs program          fails if one of these visits with a finished program waits for the rest of it, and says for what
+first.mjs program others   the same for visits that weren't in the list. If one of these waits, visits like it should be`);
+  process.exit(2);
+}
 const code = new WebAssembly.Module(fs.readFileSync(program)), ran = new Map(), waits = new Map();
 const rest = tells ? undefined : new WebAssembly.Module(fs.readFileSync(`${program}.rest`));
 const functions = rest ? [] : Buffer.from(WebAssembly.Module.customSections(code, "blocks")[0]).toString().trimEnd().split("\n").map((line) => ({ blocks: parseInt(line), name: line.slice(line.indexOf(" ") + 1) }));
@@ -17,7 +20,7 @@ function visit({ luck, size, sharp, graphics, files, theDiskIsNew, canLock = tru
     disk_read: (from, at, n) => (bytes(at, n).set(files.subarray(from, from + n)), 1),
     disk_write: (to, at, n) => (files.set(bytes(at, n), to), 1),
     disk_flush: () => 1,
-    // Hash tables look for things in another order each time, but the same visit has to run the same.
+    // WHY: hash tables look for things in another order each time, but the same visit has to run the same.
     fill_with_random: (at, n) => bytes(at, n).forEach((_, i, all) => (all[i] = (last = Math.imul(last, 1103515245) + 12345) >>> 16)),
     ask() { throw new Error("the first screen needs what runs the apps"); },
   };
