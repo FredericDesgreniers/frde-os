@@ -74,8 +74,10 @@ pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     if let Some(l) = all.iter().find(|l| by.is_some() && l.by == by) {
         return l.module;
     }
-    let from = defs::counts();
+    let (from, impls) = (defs::counts(), defs::impls());
     let module = make();
+    let only_names = (from, impls) == (defs::counts(), defs::impls());
+    assert!(only_names || by.is_none_or(|(w, _)| crate::unused::a_macro_in_it_could_declare_something(w)), "nobody would check what a macro declares here if nothing used it");
     all.push(DeclaredInABody { by, from, to: defs::counts(), module });
     module
 }

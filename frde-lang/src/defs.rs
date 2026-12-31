@@ -60,7 +60,9 @@ get! {
     impl_ impls IMPLS Impl;
     func funcs FNS Fn;
     konst konsts CONSTS Const;
-    alias aliases ALIASES Alias;
+}
+pub fn alias(n: u32) -> &'static Alias {
+    ALIASES.get(n)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Hash)]
@@ -309,10 +311,10 @@ macro_rules! langs {
 langs! {
     t_copy Trait "copy"; t_clone Trait "clone"; t_drop Trait "drop"; t_fn Trait "fn"; t_fn_mut Trait "fn_mut"; t_fn_once Trait "fn_once";
     t_deref Trait "deref"; t_deref_mut Trait "deref_mut"; t_index Trait "index"; t_index_mut Trait "index_mut"; t_iterator Trait "iterator";
-    t_into_iterator Trait "into_iterator"; t_sized Trait "sized"; t_eq Trait "eq"; t_ord Trait "partial_ord"; t_from Trait "from";
-    t_neg Trait "neg"; t_not Trait "not"; t_send Trait "send"; t_sync Trait "sync"; t_unpin Trait "unpin";
+    t_into_iterator Trait "into_iterator"; t_eq Trait "eq"; t_ord Trait "partial_ord"; t_from Trait "from";
+    t_neg Trait "neg"; t_not Trait "not"; t_send Trait "send"; t_sync Trait "sync";
     a_box Adt "box"; a_option Adt "option"; a_result Adt "result"; a_range Adt "range"; a_range_from Adt "range_from"; a_range_to Adt "range_to";
-    a_range_full Adt "range_full"; a_range_incl Adt "range_inclusive"; a_range_to_incl Adt "range_to_inclusive"; a_arguments Adt "arguments"; a_arg Adt "argument"; a_piece Adt "piece";
+    a_range_full Adt "range_full"; a_range_incl Adt "range_inclusive"; a_range_to_incl Adt "range_to_inclusive"; a_arguments Adt "arguments"; a_arg Adt "argument";
     f_box_free Fn "box_free";
 }
 pub fn op_trait(op: ast::BinOp, assign: bool) -> u32 {
@@ -457,6 +459,10 @@ pub fn places_of_all_early_by_number() -> impl Iterator<Item = Span> {
 }
 pub fn is_source(f: &File) -> bool {
     COUNTS_AND_FILES_ONCE_ALL_WAS_READ.get().unwrap().2.contains(&f.start)
+}
+pub fn root_of_the_program() -> u32 {
+    static ROOT: OnceLock<u32> = OnceLock::new();
+    *ROOT.get_or_init(|| CRATES.read().unwrap().last().unwrap().1)
 }
 pub fn read_all(sources: &[Source]) {
     let mut c = Collect::default();
@@ -904,6 +910,7 @@ impl Collect {
             }
             ItemKind::Use(t) => self.tree(m, t, &[], public),
             ItemKind::MacroRules(toks) => {
+                crate::unused::a_macro(i.name.sym, toks);
                 let it = module(m);
                 if let Ok(mac) = mac::declare(toks, it.root, it.rust) {
                     let mac = keep(mac);
@@ -948,6 +955,9 @@ impl Collect {
                     if name.sym == kw::self_ {
                         u.name = u.path.last().copied();
                     }
+                }
+                if let Some(old) = u.path.last().filter(|old| old.sym != name.sym) {
+                    crate::unused::another_name(name.sym, old.sym);
                 }
                 self.uses.push(u);
             }

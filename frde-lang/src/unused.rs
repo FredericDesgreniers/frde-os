@@ -1,0 +1,123 @@
+use crate::{ast::{self, Body, L}, defs::*, globals::Global, lex::{Token, P, T}, noted::Whole, parse::{given, ParsedNode}, pieces, util::*};
+use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock};
+
+pub static ALSO_LOOK_AT_WHAT_NOTHING_USES: AtomicBool = AtomicBool::new(false);
+
+const FOUND_WITHOUT_ITS_NAME: [Sym; 3] = [kw::impl_, kw::trait_, kw::derive];
+const FOUND_BY_ITS_NAME: [Sym; 9] = [kw::fn_, kw::struct_, kw::enum_, kw::union_, kw::static_, kw::const_, kw::type_, kw::extern_, kw::macro_rules];
+const COULD_BE_ANYTHING: Sym = kw::impl_;
+
+// WHY: what a macro declares in a body can matter to others who don't name it, such as an impl. Only checking the body tells what that is,
+// so which ones could is told from the words alone. A macro can put a call together from pieces, so any name in it could be called. It can't
+// make up a name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct NameInAMacro {
+    name: Sym,
+    is_called_or_declares: bool,
+}
+pub fn called(name: Sym) -> NameInAMacro {
+    NameInAMacro { name, is_called_or_declares: true }
+}
+pub fn names_in(toks: &[Token]) -> Vec<NameInAMacro> {
+    let mut all = in_what_was_already_parsed(toks);
+    for (i, t) in toks.iter().enumerate().filter(|(_, t)| t.t == T::Ident) {
+        let before_a_not = toks.get(i + 1).is_some_and(|t| t.t == T::P(P::Not));
+        let is_called_or_declares = before_a_not || FOUND_WITHOUT_ITS_NAME.contains(&t.sym) || FOUND_BY_ITS_NAME.contains(&t.sym);
+        let was_given_to_the_macro = i > 0 && toks[i - 1].t == T::P(P::Dollar);
+        all.push(if before_a_not && was_given_to_the_macro { called(COULD_BE_ANYTHING) } else { NameInAMacro { name: t.sym, is_called_or_declares } });
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+pub fn in_what_was_already_parsed(toks: &[Token]) -> Vec<NameInAMacro> {
+    let mut all = vec![];
+    for (node, written) in toks.iter().filter(|t| t.t == T::AlreadyParsed).map(given) {
+        let nobody_knows_its_words = written.is_empty() && matches!(node, ParsedNode::Expr(_) | ParsedNode::Block(_) | ParsedNode::Stmt(_) | ParsedNode::Item(_));
+        if nobody_knows_its_words { all.push(called(COULD_BE_ANYTHING)) } else { all.extend(names_in(written)) }
+    }
+    all
+}
+static IN_EACH_MACRO: Mutex<Vec<(Sym, Vec<NameInAMacro>)>> = Mutex::new(vec![]);
+pub fn a_macro(name: Sym, rules: &[Token]) {
+    IN_EACH_MACRO.lock().unwrap().push((name, names_in(rules)));
+}
+pub fn another_name(new: Sym, old: Sym) {
+    IN_EACH_MACRO.lock().unwrap().push((new, vec![called(old)]));
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Counts {
+    AnyName,
+    OnlyWhatIsCalledOrDeclares,
+}
+struct LeadsTo(Set<Sym>, Counts);
+impl LeadsTo {
+    fn new(items: &[Sym], counts: Counts) -> LeadsTo {
+        let all = IN_EACH_MACRO.lock().unwrap();
+        let mut out = LeadsTo(items.iter().copied().chain([sym("include"), sym("thread_local")]).collect(), counts);
+        loop {
+            let before = out.0.len();
+            for (name, inside) in all.iter() {
+                if out.one_of(inside) {
+                    out.0.insert(*name);
+                }
+            }
+            if out.0.len() == before {
+                return out;
+            }
+        }
+    }
+    fn one_of(&self, names: &[NameInAMacro]) -> bool {
+        names.iter().any(|n| (n.is_called_or_declares || self.1 == Counts::AnyName) && self.0.contains(&n.name))
+    }
+}
+
+fn body(w: Whole) -> Option<L<Body>> {
+    match w { Whole::Fn(f) => func(f).ast.body, Whole::ConstOrStatic(c) => konst(c).ast.value }
+}
+fn a_macro_made_it(w: Whole) -> bool {
+    match w { Whole::Fn(f) => f >= early()[0], Whole::ConstOrStatic(c) => c >= early()[1] }
+}
+pub fn a_macro_in_it_could_declare_something(w: Whole) -> bool {
+    static ALL: OnceLock<LeadsTo> = OnceLock::new();
+    let all = ALL.get_or_init(|| LeadsTo::new(&[&FOUND_WITHOUT_ITS_NAME[..], &FOUND_BY_ITS_NAME].concat(), Counts::AnyName));
+    a_macro_made_it(w) || body(w).is_some_and(|b| all.one_of(b.names_in_calls_of_macros))
+}
+// WHY: whoever looks for something has to be checked after who declares it. Names alone would often put both into the same turn, as a method can
+// have the name of a macro, so who surely calls one comes before that.
+pub const TURNS: usize = 3;
+pub fn in_which_turn_it_is_checked(w: Whole) -> usize {
+    static ALL: OnceLock<[LeadsTo; TURNS - 1]> = OnceLock::new();
+    let all = ALL.get_or_init(|| [Counts::OnlyWhatIsCalledOrDeclares, Counts::AnyName].map(|c| LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, c)));
+    body(w).and_then(|b| all.iter().position(|l| l.one_of(b.names_in_calls_of_macros))).unwrap_or(TURNS - 1)
+}
+pub fn has_to_be_right_even_if_nothing_uses_it(w: Whole) -> bool {
+    let (module_of_it, hides_a_type) = match w { Whole::Fn(f) => (func(f).module, !sig(f).returned_impl_traits.is_empty()), Whole::ConstOrStatic(c) => (konst(c).module, false) };
+    ALSO_LOOK_AT_WHAT_NOTHING_USES.load(Relaxed) || hides_a_type || module(module_of_it).root == root_of_the_program() || a_macro_in_it_could_declare_something(w)
+}
+
+// WHY: one line for each function with a body: whether something uses it, whether it was checked, whether a trait wants it, where it
+// is, and its name.
+pub fn list(used: &Set<u32>) -> String {
+    let mut all = vec![];
+    for f in 0..funcs() {
+        let it = func(f);
+        let Some(body) = it.ast.body.filter(|_| it.ast.role == ast::Role::Plain && !ast::has(it.ast.attrs, kw::test)) else { continue };
+        let of_a_trait = match it.owner { Owner::None => false, Owner::Trait(_) => true, Owner::Impl(i) => impl_trait(i).is_some() };
+        let (file, first, _) = it.name.span.place();
+        let last = pieces::end_of(body).map(|s| s.place()).filter(|p| p.0 == file).map_or(first, |p| p.1);
+        let [used, checked, of_a_trait] = [used.contains(&f), crate::globals::was_checked(f), of_a_trait].map(|b| b as u8);
+        all.push(format!("{used}\t{checked}\t{of_a_trait}\t{file}\t{first}\t{last}\t{}\n", it.name.sym));
+    }
+    all.sort();
+    all.concat()
+}
+pub fn used(all: &[crate::ir::Gid]) -> Set<u32> {
+    let ran = crate::noted::RAN_WHILE_COMPILING.lock().unwrap();
+    let ran = ran.iter().flatten().filter_map(|w| if let Whole::Fn(f) = w { Some(*f) } else { None });
+    let in_the_program = all.iter().filter_map(|g| match crate::globals::get(*g) {
+        Global::Code(crate::mono::Inst::Fn(f, _)) => Some(f),
+        _ => None,
+    });
+    in_the_program.chain(ran).collect()
+}

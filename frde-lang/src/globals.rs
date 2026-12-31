@@ -83,17 +83,29 @@ fn built(c: crate::tree::Checked, of: Whole) -> Arc<mir::Body> {
     }
     done(b)
 }
+// WHY: what goes on with a body that isn't right would say more that is wrong, of what is. The others go on, so which mistakes are said is
+// no luck.
+fn none_if_it_is_wrong<X>(check: impl FnOnce() -> Option<X>) -> Option<X> {
+    let before = mistakes_of_this_thread();
+    check().filter(|_| mistakes_of_this_thread() == before)
+}
 pub fn fn_body(f: u32) -> Option<Arc<mir::Body>> {
     FNS.get(&f).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = crate::check::check_fn(f, &nodes).map(|b| built(b, Whole::Fn(f)));
+        let b = none_if_it_is_wrong(|| crate::check::check_fn(f, &nodes).map(|b| built(b, Whole::Fn(f))));
         FNS.put(f, b)
     })
+}
+pub fn was_checked(f: u32) -> bool {
+    FNS.get(&f).is_some()
+}
+pub fn was_const_checked(c: u32) -> bool {
+    CONSTS.get(&c).is_some()
 }
 pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
     CONSTS.get(&c).unwrap_or_else(|| {
         let nodes = Nodes::new();
-        let b = crate::check::check_const(c, &nodes).map(|b| built(b, Whole::ConstOrStatic(c)));
+        let b = none_if_it_is_wrong(|| crate::check::check_const(c, &nodes).map(|b| built(b, Whole::ConstOrStatic(c))));
         CONSTS.put(c, b)
     })
 }

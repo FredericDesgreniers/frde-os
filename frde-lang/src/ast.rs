@@ -89,6 +89,7 @@ pub struct Param {
 pub struct Body {
     pub expr: L<Expr>,
     pub blocks: Ls<(L<Block>, IndexOfTheBlockAround)>,
+    pub names_in_calls_of_macros: Ls<crate::unused::NameInAMacro>,
 }
 pub type IndexOfTheBlockAround = Option<usize>;
 #[derive(Clone, Copy, Debug)]

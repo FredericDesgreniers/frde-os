@@ -454,12 +454,6 @@ impl App {
     pub fn tick(&mut self, host: &dyn Host) -> Result<Did, String> {
         self.input(host, Input::Tick)
     }
-    pub fn key(&mut self, host: &dyn Host, key: &str) -> Result<Did, String> {
-        self.input(host, Input::Key(key.into()))
-    }
-    pub fn event(&mut self, host: &dyn Host, event: &Json) -> Result<Did, String> {
-        self.input(host, Input::Event(event.clone()))
-    }
     pub fn view(&self, host: &dyn Host) -> Result<Node, String> {
         Ok(self.program.view(&self.vars, host)?)
     }

@@ -1,4 +1,5 @@
 use crate::{
+    unused::{in_what_was_already_parsed, names_in},
     ast::*,
     contract::{Contract, InOld},
     mac::tokens_text,
@@ -55,6 +56,7 @@ pub struct Parser<'t> {
     toks: &'t [Token],
     at: usize,
     blocks_of_this_body: Vec<(L<Block>, IndexOfTheBlockAround)>,
+    names_in_calls_of_macros: Vec<crate::unused::NameInAMacro>,
     indexes_of_the_blocks_around: Vec<usize>,
     pub rust: bool,
     brace_after_a_path_is_a_block: bool,
@@ -71,7 +73,7 @@ pub fn keep_toks(toks: &[Token]) -> Ls<Token> {
 
 impl<'t> Parser<'t> {
     pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { toks, at: 0, blocks_of_this_body: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false }
+        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false }
     }
     pub fn in_an_impl(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { in_an_impl: true, ..Parser::new(toks, rust) }
@@ -703,17 +705,19 @@ impl<'t> Parser<'t> {
     }
     pub fn body(&mut self, f: impl FnOnce(&mut Self) -> R<Expr>) -> R<L<Body>> {
         let outer = (std::mem::take(&mut self.blocks_of_this_body), std::mem::take(&mut self.indexes_of_the_blocks_around));
+        let called_around_it = std::mem::take(&mut self.names_in_calls_of_macros);
         let brace_after_a_path_is_a_block = std::mem::replace(&mut self.brace_after_a_path_is_a_block, false);
         let in_an_impl = std::mem::replace(&mut self.in_an_impl, false);
+        let (toks, from) = (self.toks, self.at);
         let expr = f(self);
+        self.names_in_calls_of_macros.extend(in_what_was_already_parsed(&toks[from.min(self.at)..self.at]));
         self.in_an_impl = in_an_impl;
         self.brace_after_a_path_is_a_block = brace_after_a_path_is_a_block;
         let blocks = std::mem::replace(&mut self.blocks_of_this_body, outer.0);
         self.indexes_of_the_blocks_around = outer.1;
-        Ok(keep(Body { expr: keep(expr?), blocks: keep_all(blocks) }))
-    }
-    pub fn take_blocks(&mut self) -> Vec<(L<Block>, IndexOfTheBlockAround)> {
-        std::mem::take(&mut self.blocks_of_this_body)
+        let called = std::mem::replace(&mut self.names_in_calls_of_macros, called_around_it);
+        self.names_in_calls_of_macros.extend(&called);
+        Ok(keep(Body { expr: keep(expr?), blocks: keep_all(blocks), names_in_calls_of_macros: keep_all(called) }))
     }
     fn use_tree(&mut self) -> R<UseTree> {
         let mut path = vec![];
@@ -1842,6 +1846,8 @@ impl<'t> Parser<'t> {
         if self.is(P::Not) && matches!(self.ahead(1).t, T::P(P::LParen | P::LBrack | P::LBrace)) {
             self.at += 1;
             let toks = self.inside_brackets()?;
+            self.names_in_calls_of_macros.extend(path.segs.last().map(|s| crate::unused::called(s.name.sym)));
+            self.names_in_calls_of_macros.extend(names_in(toks));
             return Ok(Expr { kind: ExprKind::Macro(path, keep_toks(toks)), span });
         }
         if self.is(P::LBrace) && !self.brace_after_a_path_is_a_block && self.this_brace_has_fields() {
@@ -1910,6 +1916,7 @@ impl<'t> Parser<'t> {
         self.toks = other.rest();
         self.at = 0;
         self.blocks_of_this_body.extend(other.blocks_of_this_body);
+        self.names_in_calls_of_macros.extend(other.names_in_calls_of_macros);
     }
     pub fn one_item(&mut self) -> R<Vec<Item>> {
         let from = self.at;

@@ -29,10 +29,16 @@ An installed `frde` finds its library in `lib/frde/std` of the folder that it wa
 
 What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
 `~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
-checked. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
+checked, and of a library only if something uses them. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
 import, a comment between functions, or the inside of a function that runs while compiling, returns an `impl Trait` or declares something. The same goes for
 every change to a program in which a macro declares an impl inside a function. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes
 everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
+
+A library, also `std`, is read in full, but of its functions, constants and statics only those are looked at that the program uses. So a mistake
+in another one only shows once something uses it, or with `--all`. A function that is only named, and never called, isn't used, and
+neither is one that only an element of a list needs of which just the length is asked. The program itself is always looked at in full, and so is what a library asserts, and each
+function that others can't do without: one that returns an `impl Trait`, or in which a macro could declare something. A macro could if it has or is
+given a name that leads there, also if it doesn't call it. `--used <file>` writes down which functions a program uses, with a line for each (`unused.rs`).
 
 `FRDE_TIMES=1` shows where the time goes.
 
@@ -113,7 +119,7 @@ A page can show something before all of its program is there:
 | `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
 | `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
 | `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
-| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept |
+| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it |
 | `tests.sh` | some of the system's tests, by hand |
 | `fuzz.py` | random programs, compared with rustc, by hand. `less.py` makes one that differs as small as possible |
 | `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |

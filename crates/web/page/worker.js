@@ -701,7 +701,10 @@ function learnUnlessItIsForAnOlderDisk(k) {
   if (headOfTheDiskHere && !same(headOfTheDiskHere.salt, k.salt)) return;
   keyOfTheDisk = k;
   heardTheKey();
-  if (headThatWaitsForItsPasskey) postMessage({ unlocked: true });
+  if (headThatWaitsForItsPasskey) {
+    send({ unlocked: null });
+    postMessage({ unlocked: true });
+  }
   headThatWaitsForItsPasskey = undefined;
 }
 const learnAndTellTheOthers = (k) => (learnUnlessItIsForAnOlderDisk(k), others.postMessage({ known: k }));

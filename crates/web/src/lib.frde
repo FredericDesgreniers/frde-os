@@ -90,6 +90,7 @@ pub enum Event {
     #[json(rename = "gone")]
     TabWasClosed(String),
     Locked,
+    Unlocked,
     #[json(rename = "google")]
     SignedInToGoogle { token: String, seconds: u64 },
     #[json(rename = "can_connect")]

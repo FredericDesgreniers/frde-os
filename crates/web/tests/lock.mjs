@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const PARTS_WITH_A_CHROME_FOR_THE_PASSKEYS_OF_EACH = ["uses", "asks_first", "twice", "moves", "stop", "fail", "lie"], [, me, folderOfTheWebsite, only] = process.argv;
+const PARTS_WITH_A_CHROME_FOR_THE_PASSKEYS_OF_EACH = ["uses", "asks_first", "quietly", "twice", "moves", "stop", "fail", "lie"], [, me, folderOfTheWebsite, only] = process.argv;
 const runsAll = !only;
 if (runsAll) {
   const run = (part) => new Promise((r) => {
@@ -619,9 +619,47 @@ async function asks_first() {
   await shows(NEXT, LOCK);
   await has(t, open(1));
 }
+async function unlockingAfterAWhileIsNoTrouble() {
+  const UNTIL_THE_PERSON_WOULD_BE_TOLD_THAT_NOBODY_ANSWERS = 4500, SAYS_THAT = "that one doesn't answer";
+  const t = await Tab.open("/blank");
+  await t.device();
+  await t.go("/os");
+  await t.answers("Set up passkey");
+  await t.until(`shown().includes("What should we do first?")`);
+  const someoneHasTheMachineFor = async (ms) => (await t.does("Page.addScriptToEvaluateOnNewDocument", { source: `if (location.pathname === "/os") {
+    navigator.locks.request("frde_os", () => new Promise((r) => setTimeout(r, ${ms})));
+    window.alarms = [];
+    addEventListener("DOMContentLoaded", () => new MutationObserver(() => {
+      const off = document.querySelector("#off"), says = off.querySelector("#below p").textContent;
+      if (!off.hidden && says.includes("answer")) alarms.push(says);
+    }).observe(document.querySelector("#off"), { subtree: true, childList: true, attributes: true, characterData: true }));
+  }` })).identifier;
+  const forAMoment = await someoneHasTheMachineFor(1000);
+  await t.go("/blank");
+  await t.go("/os");
+  await t.until(`off().includes("This machine is locked")`);
+  await pause(UNTIL_THE_PERSON_WOULD_BE_TOLD_THAT_NOBODY_ANSWERS);
+  await t.press("Unlock");
+  await t.showsTheMachine();
+  const alarms = await t.run(`alarms.join()`);
+  if (alarms) await fail(`it says after unlocking: ${alarms}`);
+
+  await t.does("Page.removeScriptToEvaluateOnNewDocument", { identifier: forAMoment });
+  await someoneHasTheMachineFor(1e6);
+  await t.go("/blank");
+  await t.go("/os");
+  await t.run(`(window.others = ${CHANNEL}, 0)`);
+  const askUntilItListens = `others.postMessage({ locked: { id: [1], salt: [2] } })`;
+  await t.until(`(${askUntilItListens}, off().includes("This machine is locked"))`);
+  await pause(UNTIL_THE_PERSON_WOULD_BE_TOLD_THAT_NOBODY_ANSWERS);
+  await t.run(`(others.postMessage({ known: { key: new Uint8Array(32), salt: [2] } }), 0)`);
+  await t.until(`!off().includes("This machine is locked")`);
+  if (await t.run(`off().includes(${JSON.stringify(SAYS_THAT)})`)) await fail("it says so at once");
+  await t.until(`off().includes(${JSON.stringify(SAYS_THAT)})`);
+}
 if (only !== "uses") {
   part = only;
-  const others = { twice: twoTabsLockAtTheSameTime, moves: theMachineMovesWhileATabOpensTheFileForItsLock, asks_first };
+  const others = { twice: twoTabsLockAtTheSameTime, moves: theMachineMovesWhileATabOpensTheFileForItsLock, asks_first, quietly: unlockingAfterAWhileIsNoTrouble };
   await (others[only] ?? lockWhileOneStepAfterAnotherGoesWrong)(only);
 }
 over();
