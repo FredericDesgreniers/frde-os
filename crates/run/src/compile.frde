@@ -6,8 +6,8 @@
 //! runs only at the start of a function and in each round of a loop, and never moves anything.
 //! A function answers 0, or 1 if something went wrong, which is then in the machine.
 use crate::{
-    enter,
-    heap::{layout, Layout, Value, S},
+    enter::{self, place_in_the_machine},
+    heap::{places_that_only_our_compiler_knows, PlacesInAList, Value, S},
     names::{at, find, Found},
     parse::*,
 };
@@ -67,7 +67,7 @@ impl Source {
         let parts = tree.len().div_ceil(PART).max(1);
         let mut all = Source { tree, names, found, globals, global_of, parts, arrows: vec![true; parts], entries: Box::new([]), heat: Box::new([]), needs: Box::new([]), texts: RefCell::default() };
         all.arrows = (0..parts).map(|_| true).chain((0..all.found.funcs.len()).map(|n| all.code(n).arrow)).collect();
-        all.entries = all.arrows.iter().map(|_| core::cell::Cell::new(enter::unready as *const () as usize)).collect();
+        all.entries = all.arrows.iter().map(|_| core::cell::Cell::new(enter::make_and_run_it as *const () as usize)).collect();
         all.heat = all.arrows.iter().map(|_| core::cell::Cell::new(HOT)).collect();
         all.needs = all.arrows.iter().map(|_| Default::default()).collect();
         all
@@ -110,7 +110,7 @@ impl Texts {
         if let Some(s) = self.all.get(s) {
             return *s;
         }
-        let new = S::forever(s);
+        let new = S::for_its_maker_to_free(s);
         self.all.insert(s.into(), new);
         new
     }
@@ -123,8 +123,8 @@ impl Texts {
 }
 impl Drop for Texts {
     fn drop(&mut self) {
-        // Nothing runs any more that could have one of them.
-        self.all.values().for_each(|s| s.free());
+        // SAFETY: nothing runs any more that could have one of them.
+        self.all.values().for_each(|s| unsafe { s.free_the_last_one() });
     }
 }
 /// What an expression gave, wherever that is now.
@@ -218,7 +218,7 @@ struct Gen<'a> {
     exit: B,
     went: u32,
     wrong: Option<B>,
-    place: Layout,
+    place: PlacesInAList,
 }
 
 impl<'a> Gen<'a> {
@@ -228,8 +228,8 @@ impl<'a> Gen<'a> {
         let own: Vec<V> = (0..3).map(|n| f.add(Op::Param(n), T::I64)).collect();
         f.blocks.push(ir::Block { params: own.clone(), all: vec![], end: End::Never, cold: false });
         let (machine, base) = (own[0], own[1]);
-        let mut g = Gen { s, n, quick, f, b: 0, machine, base, count: own[2], homes: Map::default(), objects: vec![], ways: vec![], vars: params + 1 + rest as u32, used: LATER, most: LATER, later: vec![], cuts: vec![], line: 0, steps: 0, start: 0, exit: 0, went: 0, wrong: None, place: layout() };
-        // What is above that is the number of the function, for `enter::unready`.
+        let mut g = Gen { s, n, quick, f, b: 0, machine, base, count: own[2], homes: Map::default(), objects: vec![], ways: vec![], vars: params + 1 + rest as u32, used: LATER, most: LATER, later: vec![], cuts: vec![], line: 0, steps: 0, start: 0, exit: 0, went: 0, wrong: None, place: places_that_only_our_compiler_knows() };
+        // What is above that is the number of the function, for `enter::make_and_run_it`.
         let low = g.int(u32::MAX as i64);
         g.count = g.bin(Bin::And, own[2], low, T::I64);
         g.start = g.block();
@@ -238,7 +238,7 @@ impl<'a> Gen<'a> {
         // The blocks outside of this function: each leads to the one around it. The first is kept, and it keeps the others.
         if !around.is_empty() {
             let kept = g.room();
-            let mut scope = g.load(machine, enter::SCOPE, T::I64);
+            let mut scope = g.load(machine, place_in_the_machine::SCOPE_OF_THE_NEXT_FUNCTION, T::I64);
             let t = g.tag(&Value::Scope(0));
             g.fill(kept, X::Two(t, scope));
             for (n, b) in around.iter().enumerate().rev() {
@@ -247,7 +247,7 @@ impl<'a> Gen<'a> {
                 g.objects.push((*b, slot, kept));
                 if n > 0 {
                     let at = g.cell(scope);
-                    scope = g.load(at, enter::PARENT, T::I32);
+                    scope = g.load(at, enter::PLACE_OF_THE_PARENT_IN_A_SCOPE, T::I32);
                     scope = g.op(Op::Conv(Conv::ZeroExtend, scope), T::I64);
                 }
             }
@@ -381,7 +381,7 @@ impl<'a> Gen<'a> {
         if self.line != line {
             self.line = line;
             let n = self.f.int(T::I32, line as i64);
-            self.store(self.machine, enter::LINE, n);
+            self.store(self.machine, place_in_the_machine::LINE, n);
         }
     }
     fn throw(&mut self, why: &str) {
@@ -484,7 +484,7 @@ impl<'a> Gen<'a> {
     }
     /// The cell of a list or object with this number.
     fn cell(&mut self, n: V) -> V {
-        let all = self.load(self.machine, enter::CELLS, T::I64);
+        let all = self.load(self.machine, place_in_the_machine::ADDRESS_OF_THE_CELLS, T::I64);
         let size = self.int(size_of::<crate::heap::Cell>() as i64);
         let off = self.bin(Bin::Mul, n, size, T::I64);
         self.bin(Bin::Add, all, off, T::I64)
@@ -640,7 +640,7 @@ impl<'a> Gen<'a> {
             };
             let kept = self.room();
             let (n, to) = (self.int(shared as i64), self.addr(kept));
-            self.ask(enter::scope as *const () as usize, &[around, n, to]);
+            self.ask(enter::new_scope as *const () as usize, &[around, n, to]);
             let v = self.cell_of(X::At(kept));
             self.put_slot(slot, v);
             self.objects.push((block, slot, kept));
@@ -674,7 +674,7 @@ impl<'a> Gen<'a> {
             self.at_line(line);
             let n = self.s.text(&n);
             let n = self.int(n);
-            return self.made(enter::built_in as *const () as usize, &[n]);
+            return self.made(enter::what_the_app_does_not_declare as *const () as usize, &[n]);
         };
         if self.too_early(part, name) {
             return X::Undefined;
@@ -697,7 +697,7 @@ impl<'a> Gen<'a> {
                 self.there(x, name, line, sure)
             }
             Home::Global(n) => {
-                let all = self.load(self.machine, enter::GLOBALS, T::I64);
+                let all = self.load(self.machine, place_in_the_machine::ADDRESS_OF_THE_GLOBALS, T::I64);
                 let x = self.get(all, n as i32 * VALUE);
                 self.there(x, name, line, sure)
             }
@@ -752,7 +752,7 @@ impl<'a> Gen<'a> {
             }
             Home::Shared(block, n) => {
                 // One from before this input is gone after it, so that would be forgotten.
-                let (o, old) = (self.object(block), self.load(self.machine, enter::OLD_SCOPES, T::I64));
+                let (o, old) = (self.object(block), self.load(self.machine, place_in_the_machine::SCOPES_GONE_AFTER_THE_INPUT, T::I64));
                 let c = self.cmp(Cc::LtU, o, old);
                 let (bad, on) = (self.block(), self.block());
                 self.if_(c, bad, on);
@@ -769,7 +769,7 @@ impl<'a> Gen<'a> {
             Home::Global(n) => {
                 if !first {
                     // `view()` can't change anything. And whoever keeps the variables wants to know.
-                    let how = self.load(self.machine, enter::LOOKING, T::I64);
+                    let how = self.load(self.machine, place_in_the_machine::ONLY_VIEW_RUNS, T::I64);
                     let zero = self.int(0);
                     let c = self.cmp(Cc::Ne, how, zero);
                     let (bad, on) = (self.block(), self.block());
@@ -780,9 +780,9 @@ impl<'a> Gen<'a> {
                     self.go(on);
                     self.at(on);
                     let one = self.int(1);
-                    self.store(self.machine, enter::CHANGED, one);
+                    self.store(self.machine, place_in_the_machine::A_GLOBAL_CHANGED, one);
                 }
-                let all = self.load(self.machine, enter::GLOBALS, T::I64);
+                let all = self.load(self.machine, place_in_the_machine::ADDRESS_OF_THE_GLOBALS, T::I64);
                 if !first {
                     self.there_already(all, n as i32 * VALUE, name);
                 }
@@ -869,20 +869,20 @@ impl<'a> Gen<'a> {
         self.b = self.exit;
         let needs_at = self.int(needs);
         let needed = self.load(needs_at, 0, T::I64);
-        let room = self.load(self.machine, enter::ROOM, T::I64);
+        let room = self.load(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, T::I64);
         let room = self.bin(Bin::Add, room, needed, T::I64);
-        self.store(self.machine, enter::ROOM, room);
+        self.store(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, room);
         let went = self.get_slot(self.went, T::I64);
         self.end(End::Return(vec![went]));
         self.b = 0;
         let needs = self.int(needs);
         let needed = self.load(needs, 0, T::I64);
-        let room = self.load(self.machine, enter::ROOM, T::I64);
+        let room = self.load(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, T::I64);
         let room = self.bin(Bin::Sub, room, needed, T::I64);
-        self.store(self.machine, enter::ROOM, room);
+        self.store(self.machine, place_in_the_machine::LEFT_OF_THE_PROCESSORS_STACK, room);
         // Nothing here can be caught in this function, as none of it has run.
         self.ways.clear();
-        let end = self.load(self.machine, enter::END, T::I64);
+        let end = self.load(self.machine, place_in_the_machine::END_OF_THE_STACK, T::I64);
         let top = self.addr(self.most);
         let (a, b) = (self.cmp(Cc::GtU, top, end), self.cmp(Cc::LtS, room, zero));
         let c = self.bin(Bin::Or, a, b, T::I8);
@@ -906,7 +906,7 @@ impl<'a> Gen<'a> {
         // Before anything else is put where it still is.
         if rest {
             let (n, args) = (self.int(params as i64), self.addr(1));
-            self.ask(enter::rest as *const () as usize, &[args, self.count, n]);
+            self.ask(enter::rest_of_the_args_after as *const () as usize, &[args, self.count, n]);
         }
         for n in params + 1 + rest as u32..self.vars {
             self.fill(n, X::Undefined);
@@ -947,7 +947,7 @@ impl<'a> Gen<'a> {
         self.if_(c, hot, on);
         self.at(hot);
         self.f.blocks[hot as usize].cold = true;
-        let (n, to) = (self.int(self.n as i64), self.int(enter::hot as *const () as usize as i64));
+        let (n, to) = (self.int(self.n as i64), self.int(enter::make_it_quicker as *const () as usize as i64));
         self.call(Callee::Ptr(to), vec![self.machine, n], T::I64);
         self.go(on);
         self.at(on);
@@ -955,10 +955,10 @@ impl<'a> Gen<'a> {
     /// Counts steps, and lets others go first or cleans up if it's time for that. `used` is how much of the stack is in use.
     fn look(&mut self, steps: i64, used: u32) {
         self.warmer();
-        let left = self.load(self.machine, enter::STEPS, T::I64);
+        let left = self.load(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, T::I64);
         let n = self.int(steps);
         let left = self.bin(Bin::Sub, left, n, T::I64);
-        self.store(self.machine, enter::STEPS, left);
+        self.store(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, left);
         let zero = self.int(0);
         let c = self.cmp(Cc::LtS, left, zero);
         let (stop, on) = (self.block(), self.block());
@@ -974,9 +974,9 @@ impl<'a> Gen<'a> {
     fn round(&mut self) -> (V, i64) {
         self.warmer();
         let n = self.f.add(Op::Int(1), T::I64);
-        let left = self.load(self.machine, enter::STEPS, T::I64);
+        let left = self.load(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, T::I64);
         let left = self.bin(Bin::Sub, left, n, T::I64);
-        self.store(self.machine, enter::STEPS, left);
+        self.store(self.machine, place_in_the_machine::WORDS_UNTIL_A_PAUSE, left);
         let zero = self.int(0);
         let c = self.cmp(Cc::LtS, left, zero);
         let (stop, on) = (self.block(), self.block());
@@ -1091,7 +1091,7 @@ impl<'a> Gen<'a> {
                 if let (true, Some((_, slot, room))) = (*captures, self.objects.last().copied().filter(|o| o.0 == block)) {
                     let used = self.used;
                     let old = self.get_slot(slot, T::I64);
-                    let kept = self.made(enter::same_scope as *const () as usize, &[old]);
+                    let kept = self.made(enter::copy_scope_for_the_next_round as *const () as usize, &[old]);
                     let v = self.cell_of(kept);
                     self.put_slot(slot, v);
                     self.fill(room, kept);
@@ -1113,7 +1113,7 @@ impl<'a> Gen<'a> {
                 let (p, to_list) = (self.on_stack(x), self.addr(all));
                 let how = self.int(*keys as i64);
                 self.at_line(s.line);
-                self.ask(enter::each as *const () as usize, &[p, how, to_list]);
+                self.ask(enter::list_of_items_or_keys as *const () as usize, &[p, how, to_list]);
                 let (head, inside, again, out, n) = (self.block(), self.block(), self.block(), self.block(), self.f.slot(8, 8));
                 let zero = self.int(0);
                 self.put_slot(n, zero);
@@ -1248,7 +1248,7 @@ impl<'a> Gen<'a> {
             let used = self.used;
             let (n, l) = (self.take(), self.int(0));
             let p = self.addr(n);
-            self.ask(enter::caught as *const () as usize, &[p, l]);
+            self.ask(enter::take_what_was_thrown as *const () as usize, &[p, l]);
             let e = X::At(n);
             self.open(at(catch) | 2);
             if let Some(p) = name {
@@ -1276,7 +1276,7 @@ impl<'a> Gen<'a> {
             self.if_(c, hold, go);
             self.at(hold);
             let (p, l) = (self.addr(kept), self.addr(line));
-            self.ask(enter::caught as *const () as usize, &[p, l]);
+            self.ask(enter::take_what_was_thrown as *const () as usize, &[p, l]);
             self.go(go);
             self.at(go);
         }

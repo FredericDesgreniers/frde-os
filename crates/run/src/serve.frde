@@ -4,74 +4,71 @@ use crate::{bundle, script, try_out, Host, Program};
 use fos_app::Fault;
 use fos_json::{json, Value as Json};
 
-/// What is in one space: the last program that was opened there.
+const BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP: u64 = 12;
+
 #[derive(Default)]
-pub struct Room {
+pub struct InsideASpace {
     program: Option<Program>,
-    why_not: Option<Fault>,
+    why_not_until_someone_heard: Option<Fault>,
 }
-impl Room {
-    /// What there is to say about this. Whoever asks knows how to read it: it's `space` in `app`.
+impl InsideASpace {
     pub fn serve(&mut self, what: &str, host: &dyn Host) -> String {
         let said = match self.answer(what, host) {
-            Ok(v) => json!({"ok": v}),
+            Ok(Some(v)) => json!({"ok": v}),
+            Ok(None) => json!({"closed": true}),
             Err(Fault::InputDoesntFit(why)) => json!({"refused": why}),
             Err(Fault::Broke(why)) => json!({"broke": why}),
             Err(Fault::TooLongToWaitFor(why)) => json!({"long": why}),
             Err(Fault::Full(why)) => json!({"full": why}),
-        };
-        // An answer without a program has a mark of its own.
-        let said = if said["ok"] == "closed" { json!({"closed": true}).to_string() } else { said.to_string() };
-        // Both sides write it, copy it, look it over and read it.
-        host.spent((what.len() + said.len()) as u64 / 12);
+        }.to_string();
+        host.spent((what.len() + said.len()) as u64 / BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP);
         said
     }
 
-    fn answer(&mut self, what: &str, host: &dyn Host) -> Result<Json, Fault> {
+    fn answer(&mut self, what: &str, host: &dyn Host) -> Result<Option<Json>, Fault> {
         let mut what: Json = fos_json::from_str(what).map_err(|e| Fault::Broke(format!("that isn't JSON: {e}")))?;
         let mut part = |n: usize| what.get_mut(n).map_or(Json::Null, Json::take);
         let (kind, first, second) = (part(0), part(1), part(2));
         let text = |v: &Json| v.as_str().unwrap_or("").to_string();
         match kind.as_str().unwrap_or("") {
             "open" => {
-                // The old one goes first, since both may not fit.
                 self.program = None;
                 let p = Program::new(&text(&first), second.as_u64().unwrap_or(0), host).map_err(|e| match e {
                     Fault::Full(why) => Fault::Full(why),
                     e => Fault::Broke(e.into()),
                 });
-                self.why_not = p.as_ref().err().cloned();
+                self.why_not_until_someone_heard = p.as_ref().err().cloned();
                 let p = p?;
-                let actions: Vec<Json> = p.actions.iter().map(|(name, about)| json!([name, about])).collect();
-                let about = json!({"room": p.room(), "ticks": p.ticks, "keys": p.keys, "hears": p.hears, "actions": actions});
+                let actions: Vec<Json> = p.actions_and_what_each_is_about.iter().map(|(name, about)| json!([name, about])).collect();
+                let about = json!({"room": p.most_memory_it_takes(), "ticks": p.ticks, "keys": p.keys, "hears": p.hears, "actions": actions});
                 self.program = Some(p);
-                return Ok(about);
+                return Ok(Some(about));
             }
-            "bundle" => return bundle(&text(&first), &text(&second), host).map(Json::from),
+            "bundle" => return bundle(&text(&first), &text(&second), host).map(|code| Some(code.into())),
             "script" => {
                 let ran = script(&text(&first), host);
-                return Ok(json!({"error": ran.error, "did": {"commands": ran.commands_unless_it_failed, "printed": ran.printed}}));
+                return Ok(Some(json!({"error": ran.error, "did": {"commands": ran.commands_unless_it_failed, "printed": ran.printed}})));
             }
             "try" => {
                 let tried = try_out(&text(&first), &second, host);
-                return Ok(json!({"commands": tried.commands, "actions": tried.actions, "didnt_fit": tried.didnt_fit, "error": tried.error}));
+                return Ok(Some(json!({"commands": tried.commands_each_once, "actions": tried.commands_on_buttons_each_once, "didnt_fit": tried.didnt_fit, "error": tried.error})));
             }
             _ => {}
         }
-        let Some(p) = &self.program else { return self.why_not.take().map_or(Ok("closed".into()), Err) };
-        Ok(match kind.as_str().unwrap_or("") {
+        let Some(p) = &self.program else { return self.why_not_until_someone_heard.take().map_or(Ok(None), Err) };
+        Ok(Some(match kind.as_str().unwrap_or("") {
             "begin" => {
                 let (vars, mut did) = p.begin(&first, host)?;
                 did.changed_vars = Some(vars);
                 did.as_a_space_says_it()
             }
-            "every" => json!(p.every(&first, host)?),
+            "every" => json!(p.ms_between_ticks(&first, host)?),
             "run" => {
                 let input = fos_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
                 p.run(&first, &input, host)?.as_a_space_says_it()
             }
             "view" => fos_json::to_value(p.view(&first, host)?),
             _ => return Err(Fault::Broke("nobody here knows what that means".into())),
-        })
+        }))
     }
 }

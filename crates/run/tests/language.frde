@@ -33,7 +33,7 @@ fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, String> {
 /// What is wrong with an app, if something is.
 fn try_out(code: &str, saved: &Value, host: &dyn Host, valid: &dyn Fn(&Value) -> Result<(), String>) -> Result<(), String> {
     let tried = fos_run::try_out(code, saved, host);
-    tried.commands.iter().chain(&tried.actions).try_for_each(valid)?;
+    tried.commands_each_once.iter().chain(&tried.commands_on_buttons_each_once).try_for_each(valid)?;
     tried.error.map_or(Ok(()), Err)
 }
 
@@ -230,7 +230,7 @@ fn no_built_in_takes_more_than_is_free() {
 fn code_that_doesnt_fit_now_isnt_wrong() {
     let code = format!("let a; function view() {{ return ['x'] }} function f() {{ return\n{} }}", ";".repeat(300_000));
     let open = format!("[\"open\",{},0]", fos_json::to_string(&code));
-    let (mut room, host) = (fos_run::Room::default(), WithMemory(40, Cell::new(false)));
+    let (mut room, host) = (fos_run::InsideASpace::default(), WithMemory(40, Cell::new(false)));
     for what in [&*open, r#"["view",{}]"#] {
         assert!(room.serve(what, &host).starts_with(r#"{"full":"line 2: this is too much code"#), "{what:.10}");
     }
@@ -243,7 +243,7 @@ fn a_trial_says_whether_it_all_fit() {
     let code = "let state = {n: 0}; function tick() { const l = Array(6000000).fill(0); state.n = l.length } function view() { return ['x'] }";
     let what = format!("[\"try\",{},null]", fos_json::to_string(code));
     for (free, didnt_fit) in [(40, true), (400, false)] {
-        let said = fos_run::Room::default().serve(&what, &WithMemory(free, Cell::new(false)));
+        let said = fos_run::InsideASpace::default().serve(&what, &WithMemory(free, Cell::new(false)));
         let said: Value = fos_json::from_str(&said).unwrap();
         assert_eq!((&said["ok"]["didnt_fit"], &said["ok"]["error"]), (&json!(didnt_fit), &Value::Null), "{said}");
     }
@@ -303,10 +303,46 @@ fn a_space_without_its_program_says_only_once_that_it_didnt_fit() {
     let code = "let n = 1; function view() { return [] }".to_string() + &";".repeat(300_000);
     let (open, view) = (json!(["open", code, 5]).to_string(), r#"["view",{"n":1}]"#);
     let (little, enough) = (WithMemory(40, Cell::new(false)), WithMemory(400, Cell::new(false)));
-    let mut space = fos_run::Room::default();
+    let mut space = fos_run::InsideASpace::default();
     assert!(space.serve(&open, &little).contains("full") && space.serve(view, &little).contains("full"));
     assert!(space.serve(view, &enough).contains("closed"), "nobody would open it again");
     assert!(space.serve(&open, &enough).contains("ok") && space.serve(view, &enough).contains("ok"));
+}
+
+#[test]
+fn a_space_closes_the_old_program_before_it_opens_a_new_one() {
+    let code = "const l = Array(500000).fill(0); function view() { return [] }".to_string() + &";".repeat(100_000);
+    let open = json!(["open", code, 5]).to_string();
+    let mut space = fos_run::InsideASpace::default();
+    let before = held();
+    assert!(space.serve(&open, &Nothing).contains("ok"));
+    let one = held() - before;
+    let most = used(|| assert!(space.serve(&open, &Nothing).contains("ok")));
+    let mut other = fos_run::InsideASpace::default();
+    let most_of_the_first = used(|| assert!(other.serve(&open, &Nothing).contains("ok")));
+    assert!(one > 8 << 20 && most + (one >> 21) < most_of_the_first, "{most} MB more, {most_of_the_first} MB the first time, and one takes {one} bytes");
+}
+
+#[test]
+fn code_that_reads_like_an_answer_is_still_code() {
+    let mut space = fos_run::InsideASpace::default();
+    assert_eq!(space.serve(r#"["bundle","","closed"]"#, &Nothing), r#"{"ok":"closed"}"#);
+}
+
+#[test]
+fn the_code_at_the_top_sees_the_same_time_at_every_input() {
+    struct Later(Cell<u64>);
+    impl Host for Later {
+        fn now(&self) -> u64 { self.0.replace(self.0.get() + 1000) }
+        fn read(&self, _: &str) -> Option<String> { None }
+        fn files(&self) -> Vec<String> { vec![] }
+    }
+    let host = Later(Cell::new(5));
+    let (mut app, _) = App::start("const began = now(); let seen = []; function tick() { seen.push(began, now()) } function view() { return [] }", &Value::Null, &host).unwrap();
+    app.tick(&host).unwrap();
+    app.tick(&host).unwrap();
+    let seen: Vec<u64> = app.vars["seen"].as_array().unwrap().iter().map(|n| n.as_u64().unwrap()).collect();
+    assert!(seen[0] == seen[2] && seen[1] < seen[3], "{seen:?}");
 }
 
 #[test]
@@ -671,15 +707,15 @@ fn room_is_enough() {
         let before = held();
         let program = fos_run::Program::new(&code, 0, &Nothing).unwrap();
         let took = held() - before;
-        assert!(took <= program.room() as isize, "{dense} takes {took} bytes, not {}", program.room());
-        println!("{dense} {took} of {}", program.room());
+        assert!(took <= program.most_memory_it_takes() as isize, "{dense} takes {took} bytes, not {}", program.most_memory_it_takes());
+        println!("{dense} {took} of {}", program.most_memory_it_takes());
     }
     for constant in ["Array(20).fill('x'.repeat(1000000))", "Array(20000).fill(0)", "Array(300).fill(0).map(() => Array(100).fill({a: 0}))", "Array(20000).fill(0).map(() => ({a: 0}))", "new Set(Array(500).fill(0).map((x, i) => i))"] {
         let before = held();
         let program = fos_run::Program::new(&format!("const l = {constant}; function view() {{ return [] }}"), 0, &Nothing).unwrap();
         let took = held() - before;
-        assert!(took <= program.room() as isize, "{constant} takes {took} bytes, not {}", program.room());
-        println!("{constant} {took} of {}", program.room());
+        assert!(took <= program.most_memory_it_takes() as isize, "{constant} takes {took} bytes, not {}", program.most_memory_it_takes());
+        println!("{constant} {took} of {}", program.most_memory_it_takes());
     }
 }
 
@@ -1246,7 +1282,7 @@ const actions = {
   reset: {about: 'start again', run: () => { state.sum = 0 }}
 };";
     let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
-    let names: Vec<&str> = app.program.actions.iter().map(|(n, _)| n.as_str()).collect();
+    let names: Vec<&str> = app.program.actions_and_what_each_is_about.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["add", "reset"]);
     let mut run = |action: &str, with: Value| app.input(&Nothing, Input::Run { action: action.into(), with }).map(|d| d.answer);
     assert_eq!(run("add", json!({"n": 2})), Ok(Some(json!({"sum": 2}))));
@@ -1263,7 +1299,7 @@ const actions = {
     assert!(e.contains("the action add needs a text `about`"), "{e}");
     // An app may use the name for something else.
     let (app, _) = App::start("let actions = {left: 3}; function view() { return [] }", &Value::Null, &Nothing).unwrap();
-    assert!(app.program.actions.is_empty());
+    assert!(app.program.actions_and_what_each_is_about.is_empty());
 }
 
 /// Drive an app, and check at every step that what was kept says it all.

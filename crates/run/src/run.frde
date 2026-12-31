@@ -10,53 +10,39 @@ use crate::{
 use crate::Host;
 use std::rc::Rc;
 
-/// How many values can be on the stack: what functions were given, their variables, and what they are working on.
-const STACK: usize = 1 << 16;
-/// How much of the processor's own stack functions may take. Each says about how much it needs, which is more than it does.
-const ROOM: i64 = if cfg!(target_arch = "wasm32") { 400 << 10 } else { 1 << 20 };
-/// A step is what a built-in function does for a value or a few dozen letters. What the code of an app does by itself is much
-/// quicker than that, so each of its words and signs only counts as a part of one.
-const PARTS: i64 = 16;
-/// After so many new bytes, it's time to look for what can go.
-const CLEAN: usize = 16 << 20;
+const MOST_VALUES_ON_THE_STACK: usize = 1 << 16;
+const KEPT_FREE_FOR_WHAT_IS_BUILT_IN: usize = 64;
+const MOST_OF_THE_PROCESSORS_STACK: i64 = if cfg!(target_arch = "wasm32") { 400 << 10 } else { 1 << 20 };
+const NONE: u32 = 0;
+const WORDS_OF_CODE_IN_A_STEP: i64 = 16;
+const NEW_BYTES_UNTIL_A_CLEANING: usize = 16 << 20;
+const LONGEST_NUMBER_THAT_ANYONE_WRITES: usize = 400;
 const TOO_LITTLE_TO_GO_ON: usize = 32 << 20;
 const MOST_THAT_A_COUNTED_BYTE_TAKES: usize = 4;
 const ALWAYS_FITS: usize = 1 << 20;
 pub const LONGEST_LIST: u32 = u32::MAX;
 
 pub enum Error {
-    /// Something the app can catch.
     Thrown(Value, u32),
-    /// Over a limit. Nothing catches this.
-    Stop(String, u32),
-    /// Whoever waits for it had enough of that.
-    Long(u32),
+    OverALimit(String, u32),
+    TooLongToWaitFor(u32),
     Full(u32),
 }
 pub type Res<T> = core::result::Result<T, Error>;
 
-/// What the code reads and writes itself, at the places that `enter` has.
 #[repr(C)]
 pub struct Shared {
-    /// Parts of steps until someone has to look, which may be sooner than all of them.
-    pub steps: i64,
+    pub words_until_a_pause: i64,
     pub line: u32,
-    /// Where the stack of values ends.
-    pub end: usize,
-    /// What is left of the processor's stack.
-    pub room: i64,
-    pub cells: usize,
-    pub globals: usize,
-    /// The variables around the function that starts now.
-    pub scope: u64,
-    /// Cells before this one were there before the input.
-    pub old: u64,
-    /// And scopes before this one are gone after it.
-    pub old_scopes: u64,
-    /// `view()` is running, which only looks.
-    pub looking: u64,
-    /// A variable at the top level was changed.
-    pub changed: u64,
+    pub end_of_the_stack: usize,
+    pub left_of_the_processors_stack: i64,
+    pub address_of_the_cells: usize,
+    pub address_of_the_globals: usize,
+    pub scope_of_the_next_function: u64,
+    pub old_cells: u64,
+    pub scopes_gone_after_the_input: u64,
+    pub only_view_runs: u64,
+    pub a_global_changed: u64,
 }
 
 #[repr(C)]
@@ -64,41 +50,34 @@ pub struct Machine<'h> {
     pub c: Shared,
     pub code: Rc<Code>,
     cells: Vec<Cell>,
-    /// The first cell that is free, or 0.
-    free: u32,
+    first_free: u32,
     pub globals: Vec<Value>,
     stack: Vec<Value>,
-    /// The first place that isn't in use while something built in runs.
-    pub top: *mut Value,
-    /// What built-in functions still need while the code of the app runs for them.
-    pub roots: Vec<Value>,
-    /// What went wrong, until someone takes it.
-    pub wrong: Option<Error>,
-    /// How many texts there were before this machine.
-    texts: usize,
-    /// Steps that were taken out of `c.steps`, so that someone looks sooner.
-    kept: i64,
+    pub first_unused_place: *mut Value,
+    pub still_needed_by_what_is_built_in: Vec<Value>,
+    pub went_wrong: Option<Error>,
+    texts_from_before: usize,
+    words_after_the_next_pause: i64,
     granted: u64,
-    /// Steps taken before the last refill.
-    spent: u64,
-    /// Bytes that are held, as far as that's known, and how many it can be until the next look.
+    spent_before_the_refill: u64,
     held: usize,
     clean_at: usize,
-    most: usize,
-    within: usize,
-    /// Bytes that were ever asked for.
-    allocated: usize,
+    most_to_hold: usize,
+    most_to_hold_for_what_goes_on: usize,
+    ever_allocated: usize,
     pub random: u64,
-    /// Commands the app gave during this call.
     pub commands: Vec<fos_json::Value>,
-    /// And how many it may give.
     pub most_commands: usize,
-    pub given: usize,
-    /// What it printed, for whoever is trying it out.
+    pub memory_of_commands: usize,
     pub printed: String,
     pub host: &'h dyn Host,
-    /// For each cell that was there before this input, whether it changed.
-    pub touched: Vec<bool>,
+    pub old_cells_that_changed: Vec<bool>,
+}
+
+pub struct GlobalNow {
+    pub name: Rc<str>,
+    pub value: Value,
+    pub constant: bool,
 }
 
 #[derive(Default)]
@@ -115,7 +94,6 @@ impl Text {
         self.0.push_str(s);
         Ok(())
     }
-    /// The same, for any value.
     pub fn write(&mut self, m: &mut Machine, v: &Value) -> Res<()> {
         let s = m.text(v)?;
         self.add(m, &s)
@@ -135,7 +113,6 @@ impl core::ops::Deref for Text {
     }
 }
 
-/// How the language writes a number.
 pub fn number(n: f64) -> String {
     if n.is_nan() {
         "NaN".into()
@@ -161,127 +138,118 @@ pub fn int32(n: f64) -> i32 {
 
 impl Drop for Machine<'_> {
     fn drop(&mut self) {
-        self.host.spent(self.spent + self.granted - self.left());
-        // Nothing of it is marked, so all of it goes.
-        S::sweep(self.texts);
+        self.host.spent(self.spent_before_the_refill + self.granted - self.left());
+        let none_is_marked_between_two_cleanings = self.texts_from_before;
+        S::free_unmarked_and_measure_the_rest(none_is_marked_between_two_cleanings);
     }
 }
 
 impl<'h> Machine<'h> {
     pub fn new(code: Rc<Code>, host: &'h dyn Host, random: u64) -> Box<Self> {
-        let mut stack = Vec::with_capacity(STACK);
+        let mut stack = Vec::with_capacity(MOST_VALUES_ON_THE_STACK);
         let start: *mut Value = stack.as_mut_ptr();
         let globals = vec![Value::Unset; code.source.globals.len()];
         let mut m = Box::new(Machine {
             c: Shared {
-                steps: 0,
+                words_until_a_pause: 0,
                 line: 0,
-                // What someone builds in puts there has room after it.
-                end: start as usize + (STACK - 64) * size_of::<Value>(),
-                room: ROOM,
-                cells: 0,
-                globals: globals.as_ptr() as usize,
-                scope: 0,
-                old: 0,
-                old_scopes: 0,
-                looking: 0,
-                changed: 0,
+                end_of_the_stack: start as usize + (MOST_VALUES_ON_THE_STACK - KEPT_FREE_FOR_WHAT_IS_BUILT_IN) * size_of::<Value>(),
+                left_of_the_processors_stack: MOST_OF_THE_PROCESSORS_STACK,
+                address_of_the_cells: 0,
+                address_of_the_globals: globals.as_ptr() as usize,
+                scope_of_the_next_function: NONE as u64,
+                old_cells: 0,
+                scopes_gone_after_the_input: 0,
+                only_view_runs: 0,
+                a_global_changed: 0,
             },
             code,
-            // No scope has the number 0, so that it can say that there is none.
-            cells: vec![Cell::Free(0)],
-            free: 0,
+            cells: vec![Cell::Free { next: NONE }],
+            first_free: NONE,
             globals,
             stack,
-            top: start,
-            roots: vec![],
-            wrong: None,
-            texts: S::made(),
-            kept: 0,
+            first_unused_place: start,
+            still_needed_by_what_is_built_in: vec![],
+            went_wrong: None,
+            texts_from_before: S::how_many_were_made(),
+            words_after_the_next_pause: 0,
             granted: 0,
-            spent: 0,
+            spent_before_the_refill: 0,
             held: 0,
-            clean_at: CLEAN,
-            most: 0,
-            within: usize::MAX,
-            allocated: 0,
+            clean_at: NEW_BYTES_UNTIL_A_CLEANING,
+            most_to_hold: 0,
+            most_to_hold_for_what_goes_on: usize::MAX,
+            ever_allocated: 0,
             random,
             commands: vec![],
             most_commands: 20,
-            given: 0,
+            memory_of_commands: 0,
             printed: String::new(),
             host,
-            touched: vec![],
+            old_cells_that_changed: vec![],
         });
-        m.c.cells = m.cells.as_ptr() as usize;
+        m.c.address_of_the_cells = m.cells.as_ptr() as usize;
         m
     }
 
     fn left(&self) -> u64 {
-        ((self.c.steps + self.kept).max(0) / PARTS) as u64
+        ((self.c.words_until_a_pause + self.words_after_the_next_pause).max(0) / WORDS_OF_CODE_IN_A_STEP) as u64
     }
-    /// Steps for the next part of the work.
     pub fn refill(&mut self, steps: u64) {
-        self.spent += self.granted - self.left();
-        (self.c.steps, self.kept, self.granted) = (steps as i64 * PARTS, 0, steps);
+        self.spent_before_the_refill += self.granted - self.left();
+        (self.c.words_until_a_pause, self.words_after_the_next_pause, self.granted) = (steps as i64 * WORDS_OF_CODE_IN_A_STEP, 0, steps);
     }
-    /// More steps, and at least so many, unless that takes longer than whoever waits for it wants to.
     fn more(&mut self, needed: u64) -> Res<()> {
-        if !self.host.more(self.spent + self.granted - self.left() + needed) {
-            (self.c.steps, self.kept) = (0, 0);
-            return Err(Error::Long(self.c.line));
+        if !self.host.more(self.spent_before_the_refill + self.granted - self.left() + needed) {
+            (self.c.words_until_a_pause, self.words_after_the_next_pause) = (0, 0);
+            return Err(Error::TooLongToWaitFor(self.c.line));
         }
-        let steps = needed.max(crate::STEPS);
-        self.c.steps += steps as i64 * PARTS;
+        let steps = needed.max(crate::STEPS_UNTIL_ASKED_WHETHER_TO_GO_ON);
+        self.c.words_until_a_pause += steps as i64 * WORDS_OF_CODE_IN_A_STEP;
         self.granted += steps;
         Ok(())
     }
 
-    /// Everything that exists now was there before the input.
-    pub fn settle(&mut self) {
-        self.touched = vec![false; self.cells.len()];
-        self.c.old = self.cells.len() as u64;
-        self.c.old_scopes = self.c.old;
-        self.c.changed = 0;
-        self.allocated = 0;
-        self.unsay();
+    pub fn begin_the_input(&mut self) {
+        self.old_cells_that_changed = vec![false; self.cells.len()];
+        self.c.old_cells = self.cells.len() as u64;
+        self.c.scopes_gone_after_the_input = self.c.old_cells;
+        self.c.a_global_changed = 0;
+        self.ever_allocated = 0;
+        self.forget_commands();
         self.printed.clear();
     }
 
-    /// As if no command had been given.
-    pub fn unsay(&mut self) {
+    pub fn forget_commands(&mut self) {
         self.commands.clear();
-        self.given = 0;
+        self.memory_of_commands = 0;
     }
 
-    /// `view()` is done, and what it left behind is only good for this input.
-    pub fn looked(&mut self) {
-        self.c.looking = 0;
-        self.c.old_scopes = self.cells.len() as u64;
+    pub fn view_is_done(&mut self) {
+        self.c.only_view_runs = 0;
+        self.c.scopes_gone_after_the_input = self.cells.len() as u64;
     }
 
     pub fn changed(&self) -> bool {
-        self.c.changed != 0 || self.touched.contains(&true)
+        self.c.a_global_changed != 0 || self.old_cells_that_changed.contains(&true)
     }
 
     pub fn only_looks<T>(&mut self) -> Res<T> {
         self.throw("view() only shows things, so it can't change them. Do that in tick, key, event or a button's action, or work on a copy, as in [...list].sort()")
     }
-    /// Something in this cell is about to change.
-    fn touch(&mut self, i: u32) -> Res<()> {
-        if (i as usize) < self.touched.len() {
-            if self.c.looking != 0 {
+    fn is_about_to_change(&mut self, i: u32) -> Res<()> {
+        if (i as usize) < self.old_cells_that_changed.len() {
+            if self.c.only_view_runs != 0 {
                 return self.only_looks();
             }
-            self.touched[i as usize] = true;
+            self.old_cells_that_changed[i as usize] = true;
         }
         Ok(())
     }
 
-    /// The top-level variables in order: name, value, and whether it's constant.
-    pub fn globals(&self) -> Vec<(Rc<str>, Value, bool)> {
+    pub fn globals(&self) -> Vec<GlobalNow> {
         let all = self.code.source.globals.iter().zip(&self.globals);
-        all.map(|(g, v)| (g.name.clone(), if let Value::Unset = v { Value::Undefined } else { *v }, g.constant)).collect()
+        all.map(|(g, v)| GlobalNow { name: g.name.clone(), value: if let Value::Unset = v { Value::Undefined } else { *v }, constant: g.constant }).collect()
     }
     pub fn set_global(&mut self, n: usize, v: Value) {
         self.globals[n] = v;
@@ -291,36 +259,32 @@ impl<'h> Machine<'h> {
         Some(self.globals[n as usize]).filter(|v| !matches!(v, Value::Unset))
     }
 
-    // What is still in use.
 
-    /// The code stops here whenever its steps are up. `top` is where the part of the stack that is in use ends.
     pub fn pause(&mut self, top: *mut Value) -> Res<()> {
-        self.c.steps += core::mem::take(&mut self.kept);
-        if self.c.steps < 0 {
+        self.c.words_until_a_pause += core::mem::take(&mut self.words_after_the_next_pause);
+        if self.c.words_until_a_pause < 0 {
             self.more(0)?;
         }
         if self.held > self.clean_at || cfg!(feature = "clean") {
             self.clean(top);
             self.find_room(0)?;
-            self.clean_at = self.clean_at.min(self.most);
+            self.clean_at = self.clean_at.min(self.most_to_hold);
         }
         if cfg!(feature = "clean") {
-            self.look_soon();
+            self.pause_soon();
         }
         Ok(())
     }
-    /// Makes the code stop at the next place where it can.
-    fn look_soon(&mut self) {
-        self.kept += self.c.steps;
-        self.c.steps = 0;
+    fn pause_soon(&mut self) {
+        self.words_after_the_next_pause += self.c.words_until_a_pause;
+        self.c.words_until_a_pause = 0;
     }
 
-    /// Finds everything that can still be reached, and gives back the rest.
     fn clean(&mut self, top: *mut Value) {
         let start: *const Value = self.stack.as_ptr();
         // SAFETY: the code fills each place on the stack before it counts as in use, from the start up to here.
         let stack = unsafe { core::slice::from_raw_parts(start, top.cast_const().offset_from(start) as usize) };
-        let old = self.c.old.max(self.c.old_scopes) as usize;
+        let old = self.c.old_cells.max(self.c.scopes_gone_after_the_input) as usize;
         let mut seen = vec![false; self.cells.len()];
         let mut left: Vec<u32> = (0..old as u32).collect();
         seen[..old].fill(true);
@@ -334,9 +298,9 @@ impl<'h> Machine<'h> {
                 }
             }
         };
-        let wrong = if let Some(Error::Thrown(v, _)) = &self.wrong { Some(v) } else { None };
-        stack.iter().chain(&self.globals).chain(&self.roots).chain(wrong).for_each(|v| reach(v, &mut left));
-        reach(&Value::Scope(self.c.scope as u32), &mut left);
+        let wrong = if let Some(Error::Thrown(v, _)) = &self.went_wrong { Some(v) } else { None };
+        stack.iter().chain(&self.globals).chain(&self.still_needed_by_what_is_built_in).chain(wrong).for_each(|v| reach(v, &mut left));
+        reach(&Value::Scope(self.c.scope_of_the_next_function as u32), &mut left);
         while let Some(i) = left.pop() {
             match &self.cells[i as usize] {
                 Cell::Object(all) => all.iter().for_each(|(k, v)| {
@@ -356,42 +320,41 @@ impl<'h> Machine<'h> {
                     reach(&Value::Scope(*scope), &mut left);
                     reach(this, &mut left);
                 }
-                Cell::Free(_) => {}
+                Cell::Free { .. } => {}
             }
         }
-        self.free = 0;
+        self.first_free = NONE;
         let mut held = 0;
         for i in (1..self.cells.len()).rev() {
             if !seen[i] {
-                self.cells[i] = Cell::Free(self.free);
-                self.free = i as u32;
+                self.cells[i] = Cell::Free { next: self.first_free };
+                self.first_free = i as u32;
             } else {
-                held += weight(&self.cells[i]);
+                held += about_how_many_bytes(&self.cells[i]);
             }
         }
-        self.held = held + S::sweep(self.texts);
-        self.clean_at = self.held + CLEAN.max(self.held / 2);
+        self.held = held + S::free_unmarked_and_measure_the_rest(self.texts_from_before);
+        self.clean_at = self.held + NEW_BYTES_UNTIL_A_CLEANING.max(self.held / 2);
     }
 
     pub fn stop<T>(&self, why: &str) -> Res<T> {
-        Err(Error::Stop(why.into(), self.c.line))
+        Err(Error::OverALimit(why.into(), self.c.line))
     }
 
     pub fn throw<T>(&mut self, why: &str) -> Res<T> {
-        // It may have a long name in it, and finding the words takes a while.
+        const STEPS_TO_FIND_THE_WORDS: usize = 10;
         let message = self.string(why)?;
-        self.work(10)?;
+        self.work(STEPS_TO_FIND_THE_WORDS)?;
         let e = self.alloc(Cell::Object(vec![(S::word("name"), Value::Str(S::word("Error"))), (S::word("message"), message)]))?;
         Err(Error::Thrown(Value::Object(e), self.c.line))
     }
 
-    /// Count work, so that built-ins on large values cost what they should.
     pub fn work(&mut self, n: usize) -> Res<()> {
-        let parts = n as i64 * PARTS;
-        if self.c.steps + self.kept < parts {
+        let words = n as i64 * WORDS_OF_CODE_IN_A_STEP;
+        if self.c.words_until_a_pause + self.words_after_the_next_pause < words {
             self.more(n as u64)?;
         }
-        self.c.steps -= parts;
+        self.c.words_until_a_pause -= words;
         Ok(())
     }
 
@@ -400,22 +363,21 @@ impl<'h> Machine<'h> {
         self.work(bytes / 64)
     }
 
-    /// Count memory for which the work is paid elsewhere.
     pub fn hold(&mut self, bytes: usize) -> Res<()> {
-        self.allocated = self.allocated.saturating_add(bytes);
+        self.ever_allocated = self.ever_allocated.saturating_add(bytes);
         self.held = self.held.saturating_add(bytes);
         if self.held > self.clean_at { self.held_much(bytes) } else { Ok(()) }
     }
     #[cold]
     #[inline(never)]
     fn held_much(&mut self, the_last: usize) -> Res<()> {
-        if self.held > self.within {
+        if self.held > self.most_to_hold_for_what_goes_on {
             return self.stop(crate::save::TOO_MUCH_TO_KEEP);
         }
-        if self.held > self.most {
+        if self.held > self.most_to_hold {
             self.find_room(the_last)?;
         }
-        self.look_soon();
+        self.pause_soon();
         Ok(())
     }
     pub fn find_room_for(&mut self, bytes: usize) -> Res<()> {
@@ -449,30 +411,28 @@ impl<'h> Machine<'h> {
             self.host.has_too_little();
             return Err(Error::Full(self.c.line));
         }
-        self.most = self.held.saturating_add(left / MOST_THAT_A_COUNTED_BYTE_TAKES);
+        self.most_to_hold = self.held.saturating_add(left / MOST_THAT_A_COUNTED_BYTE_TAKES);
         Ok(())
     }
 
-    /// Does something that can only take so much memory.
     pub fn within<T>(&mut self, bytes: usize, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        let (within, clean_at) = (self.within, self.clean_at);
-        self.within = within.min(self.held + bytes);
-        self.clean_at = clean_at.min(self.within);
+        let (within, clean_at) = (self.most_to_hold_for_what_goes_on, self.clean_at);
+        self.most_to_hold_for_what_goes_on = within.min(self.held + bytes);
+        self.clean_at = clean_at.min(self.most_to_hold_for_what_goes_on);
         let out = f(self);
-        (self.within, self.clean_at) = (within, clean_at);
+        (self.most_to_hold_for_what_goes_on, self.clean_at) = (within, clean_at);
         out
     }
 
-    /// How much memory was counted so far.
-    pub fn held(&self) -> usize {
-        self.allocated
+    pub fn allocated_so_far(&self) -> usize {
+        self.ever_allocated
     }
 
     pub fn alloc(&mut self, c: Cell) -> Res<u32> {
-        self.charge(weight(&c))?;
-        if let Cell::Free(next) = self.cells[self.free as usize] {
-            if self.free > 0 {
-                let i = core::mem::replace(&mut self.free, next);
+        self.charge(about_how_many_bytes(&c))?;
+        if let Cell::Free { next } = self.cells[self.first_free as usize] {
+            if self.first_free != NONE {
+                let i = core::mem::replace(&mut self.first_free, next);
                 self.cells[i as usize] = c;
                 return Ok(i);
             }
@@ -481,7 +441,7 @@ impl<'h> Machine<'h> {
             self.find_room_for(3 * self.cells.len() * size_of::<Cell>())?;
         }
         self.cells.push(c);
-        self.c.cells = self.cells.as_ptr() as usize;
+        self.c.address_of_the_cells = self.cells.as_ptr() as usize;
         Ok(self.cells.len() as u32 - 1)
     }
     pub fn delete(&mut self, of: &Value, key: &Value) -> Res<()> {
@@ -501,12 +461,10 @@ impl<'h> Machine<'h> {
     pub fn cell(&self, i: u32) -> &Cell {
         &self.cells[i as usize]
     }
-    /// How many there are, with those that are free.
-    pub fn cells(&self) -> usize {
+    pub fn how_many_cells(&self) -> usize {
         self.cells.len()
     }
 
-    // Values.
 
     pub fn string(&mut self, s: &str) -> Res<Value> {
         Ok(Value::Str(self.make(s)?))
@@ -528,7 +486,6 @@ impl<'h> Machine<'h> {
             _ => unreachable!(),
         }
     }
-    /// A copy of a list, for code that may change the list while it's used.
     pub fn copy_list(&mut self, i: u32) -> Res<Vec<Value>> {
         self.charge(self.list(i).len() * 32)?;
         Ok(self.list(i).to_vec())
@@ -544,7 +501,7 @@ impl<'h> Machine<'h> {
         Ok((set, entries.clone()))
     }
     pub fn list_mut(&mut self, i: u32) -> Res<&mut Vec<Value>> {
-        self.touch(i)?;
+        self.is_about_to_change(i)?;
         match &mut self.cells[i as usize] {
             Cell::Array(a) => Ok(a),
             _ => unreachable!(),
@@ -557,7 +514,7 @@ impl<'h> Machine<'h> {
         }
     }
     pub fn props_mut(&mut self, i: u32) -> Res<&mut Vec<(S, Value)>> {
-        self.touch(i)?;
+        self.is_about_to_change(i)?;
         match &mut self.cells[i as usize] {
             Cell::Object(p) => Ok(p),
             _ => unreachable!(),
@@ -571,17 +528,15 @@ impl<'h> Machine<'h> {
     }
 
     pub fn table_mut(&mut self, i: u32) -> Res<&mut Vec<(Value, Value)>> {
-        self.touch(i)?;
+        self.is_about_to_change(i)?;
         Ok(self.table(i).1)
     }
 
-    /// Where a property is.
     pub fn place_of(&mut self, i: u32, name: &str) -> Res<Option<usize>> {
         let props = self.props(i);
-        // Long names of the same length may differ only at the end.
-        let long = name.len() / 64;
-        let alike = if long > 0 { props.iter().filter(|(k, _)| k.len() == name.len()).count() } else { 0 };
-        self.work(self.props(i).len() / 16 + alike * long)?;
+        let steps_to_compare_one = name.len() / 64;
+        let may_differ_only_at_the_end = if steps_to_compare_one > 0 { props.iter().filter(|(k, _)| k.len() == name.len()).count() } else { 0 };
+        self.work(self.props(i).len() / 16 + may_differ_only_at_the_end * steps_to_compare_one)?;
         Ok(self.props(i).iter().position(|(k, _)| **k == *name))
     }
 
@@ -604,8 +559,8 @@ impl<'h> Machine<'h> {
     }
 
     pub fn delete_prop(&mut self, i: u32, name: &str) -> Res<()> {
-        // Also moves the ones after it.
-        self.work(self.props(i).len() / 16)?;
+        let steps_to_move_those_after_it = self.props(i).len() / 16;
+        self.work(steps_to_move_those_after_it)?;
         let at = self.place_of(i, name)?;
         let props = self.props_mut(i)?;
         if let Some(at) = at {
@@ -624,15 +579,13 @@ impl<'h> Machine<'h> {
         }
     }
 
-    /// The number that this is. Reading it from a text is paid for, by how long it is.
     pub fn num(&mut self, v: &Value) -> Res<f64> {
         Ok(match v {
             Value::Num(n) | Value::Date(n) => *n,
             Value::Bool(b) => *b as u8 as f64,
             Value::Null => 0.0,
             Value::Str(s) => {
-                // Nobody writes a longer number, and reading one takes a while.
-                if s.len() > 400 {
+                if s.len() > LONGEST_NUMBER_THAT_ANYONE_WRITES {
                     return Ok(f64::NAN);
                 }
                 self.work(s.len() / 8)?;
@@ -658,8 +611,8 @@ impl<'h> Machine<'h> {
         }
         let mut out = Text::default();
         self.write(v, &mut out, 0)?;
-        // Whoever asked goes over it, as with one that was a text before.
-        self.work(out.0.len() / 16)?;
+        let steps_for_who_goes_over_it = out.0.len() / 16;
+        self.work(steps_for_who_goes_over_it)?;
         self.hold(S::AROUND)?;
         Ok(S::counted_by_the_machine(&out.0))
     }
@@ -705,13 +658,11 @@ impl<'h> Machine<'h> {
         Ok(())
     }
 
-    /// The same, counting what it takes to compare a long text.
     pub fn equal(&mut self, a: &Value, b: &Value) -> Res<bool> {
-        self.comparing(a, 1)?;
+        self.pay_for_comparing(a, 1)?;
         Ok(Self::same(a, b))
     }
-    /// Pays for comparing this with so many others.
-    pub fn comparing(&mut self, a: &Value, times: usize) -> Res<()> {
+    pub fn pay_for_comparing(&mut self, a: &Value, times: usize) -> Res<()> {
         match a {
             Value::Str(s) => self.work(s.len() / 64 * times),
             _ => Ok(()),
@@ -759,8 +710,7 @@ impl<'h> Machine<'h> {
         }
     }
 
-    /// Everything `for … of` and `...` go through.
-    pub fn items(&mut self, v: &Value) -> Res<Vec<Value>> {
+    pub fn all_to_go_over(&mut self, v: &Value) -> Res<Vec<Value>> {
         Ok(match v {
             Value::Array(i) => {
                 self.work(self.list(*i).len())?;
@@ -877,19 +827,18 @@ impl<'h> Machine<'h> {
         }
     }
 
-    /// Texts and numbers that follow each other are one text, and what is left of `cond && x` is nothing.
-    pub fn put_inside(&mut self, v: Value, flat: bool, out: &mut Vec<Value>, text: &mut Text) -> Res<()> {
+    pub fn add_what_a_tag_holds(&mut self, v: Value, flat: bool, out: &mut Vec<Value>, text: &mut Text) -> Res<()> {
         self.work(1)?;
         match v {
             Value::Null | Value::Undefined | Value::Bool(_) => {}
             Value::Str(_) | Value::Num(_) => text.write(self, &v)?,
             Value::Array(i) if flat => {
                 for v in self.copy_list(i)? {
-                    self.deeper(|m| m.put_inside(v, flat, out, text))?;
+                    self.go_deeper(|m| m.add_what_a_tag_holds(v, flat, out, text))?;
                 }
             }
             v => {
-                said(self, out, text, flat)?;
+                end_the_text(self, out, text, flat)?;
                 out.push(v);
             }
         }
@@ -924,7 +873,7 @@ impl<'h> Machine<'h> {
                 out.done(self)?
             }
             "<" | ">" | "<=" | ">=" => {
-                self.comparing(a, 1)?;
+                self.pay_for_comparing(a, 1)?;
                 let order = match (a, b) {
                     (Value::Str(a), Value::Str(b)) => Some(a.cmp(b)),
                     _ => self.num(a)?.partial_cmp(&self.num(b)?),
@@ -973,10 +922,9 @@ impl<'h> Machine<'h> {
     }
 
 
-    /// Calls a function of the app, or one that is built in.
     pub fn call(&mut self, f: &Value, args: &[Value], this: Option<Value>) -> Res<Value> {
-        let at = self.top;
-        if at as usize + args.len() * size_of::<Value>() > self.c.end {
+        let at = self.first_unused_place;
+        if at as usize + args.len() * size_of::<Value>() > self.c.end_of_the_stack {
             return self.too_deep();
         }
         // SAFETY: there is room for all of them, and nobody uses what comes after `top`.
@@ -985,18 +933,18 @@ impl<'h> Machine<'h> {
             args.iter().enumerate().for_each(|(n, v)| at.add(1 + n).write(*v));
         }
         let line = self.c.line;
-        self.call_at(f, at, args.len())?;
+        self.call_in_place_of_this(f, at, args.len())?;
         self.c.line = line;
         // SAFETY: that's where it leaves what it returns.
         Ok(unsafe { at.read() })
     }
-    /// The same, with `this` and what it's given on the stack already. What it returns comes where `this` was.
-    pub fn call_at(&mut self, f: &Value, at: *mut Value, count: usize) -> Res<()> {
+    pub fn call_in_place_of_this(&mut self, f: &Value, at: *mut Value, count: usize) -> Res<()> {
+        const FOR_ONE_THAT_IS_BUILT_IN_AND_CALLS_IT: i64 = 4096;
         let i = match f {
             Value::Function(i) => *i,
             Value::Native(name) => {
                 let name: &'static str = name;
-                return self.built_in(at, count, |m, _, args| m.native(name, args));
+                return self.run_built_in(at, count, |m, _, args| m.native(name, args));
             }
             _ => return self.throw("this isn't a function"),
         };
@@ -1005,59 +953,54 @@ impl<'h> Machine<'h> {
             // SAFETY: whoever calls this put `this` there.
             unsafe { at.write(this) };
         }
-        self.c.scope = scope as u64;
-        // Those that are built in and call each other need some too.
-        self.c.room -= 4096;
+        self.c.scope_of_the_next_function = scope as u64;
+        self.c.left_of_the_processors_stack -= FOR_ONE_THAT_IS_BUILT_IN_AND_CALLS_IT;
         let went = self.code.clone().enter(code, self, at, count);
-        self.c.room += 4096;
+        self.c.left_of_the_processors_stack += FOR_ONE_THAT_IS_BUILT_IN_AND_CALLS_IT;
         match went {
             0 => Ok(()),
-            _ => Err(self.wrong.take().unwrap_or_else(|| unreachable!("it says what went wrong"))),
+            _ => Err(self.went_wrong.take().unwrap_or_else(|| unreachable!("it says what went wrong"))),
         }
     }
-    /// Runs something built in with what is on the stack. What it still needs is in `roots` until it's done.
-    pub fn built_in(&mut self, at: *mut Value, count: usize, f: impl FnOnce(&mut Self, Value, &[Value]) -> Res<Value>) -> Res<()> {
-        let (top, roots) = (self.top, self.roots.len());
+    pub fn run_built_in(&mut self, at: *mut Value, count: usize, f: impl FnOnce(&mut Self, Value, &[Value]) -> Res<Value>) -> Res<()> {
+        let (top, roots) = (self.first_unused_place, self.still_needed_by_what_is_built_in.len());
         // SAFETY: that's where they are, and only what comes after them is used while this runs.
         let (this, args) = unsafe { (at.read(), core::slice::from_raw_parts(at.add(1), count)) };
-        self.top = at.wrapping_add(1 + count);
+        self.first_unused_place = at.wrapping_add(1 + count);
         let out = f(self, this, args);
-        self.top = top;
-        self.roots.truncate(roots);
+        self.first_unused_place = top;
+        self.still_needed_by_what_is_built_in.truncate(roots);
         // SAFETY: the same place.
         unsafe { at.write(out?) };
         Ok(())
     }
-    /// For what goes into itself: it takes a part of the processor's stack each time.
-    fn deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
-        const EACH: i64 = 1024;
-        if self.c.room < EACH {
+    fn go_deeper<T>(&mut self, f: impl FnOnce(&mut Self) -> Res<T>) -> Res<T> {
+        const OF_THE_PROCESSORS_STACK: i64 = 1024;
+        if self.c.left_of_the_processors_stack < OF_THE_PROCESSORS_STACK {
             return self.too_deep();
         }
-        self.c.room -= EACH;
+        self.c.left_of_the_processors_stack -= OF_THE_PROCESSORS_STACK;
         let out = f(self);
-        self.c.room += EACH;
+        self.c.left_of_the_processors_stack += OF_THE_PROCESSORS_STACK;
         out
     }
     pub fn too_deep<T>(&mut self) -> Res<T> {
         self.stop("functions call each other too deeply")
     }
-    /// Runs the code at the top level, which makes its variables.
-    pub fn program(&mut self) -> Res<()> {
+    pub fn run_the_top_level(&mut self) -> Res<()> {
         for part in 0..self.code.source.parts {
-            let at = self.top;
+            let at = self.first_unused_place;
             // SAFETY: nothing runs, so all of the stack is free.
             unsafe { at.write(Value::Undefined) };
             if self.code.clone().enter(part as u32, self, at, 0) != 0 {
-                return Err(self.wrong.take().unwrap_or_else(|| unreachable!("it says what went wrong")));
+                return Err(self.went_wrong.take().unwrap_or_else(|| unreachable!("it says what went wrong")));
             }
         }
         Ok(())
     }
 }
 
-/// About how many bytes this takes.
-fn weight(c: &Cell) -> usize {
+fn about_how_many_bytes(c: &Cell) -> usize {
     64 + match c {
         Cell::Object(p) => p.len() * 48,
         Cell::Array(a) => a.len() * 32,
@@ -1066,10 +1009,9 @@ fn weight(c: &Cell) -> usize {
         _ => 0,
     }
 }
-/// Between components, room is only there to line up the code. In a text it's part of it.
-pub fn said(m: &mut Machine, out: &mut Vec<Value>, text: &mut Text, all: bool) -> Res<()> {
+pub fn end_the_text(m: &mut Machine, out: &mut Vec<Value>, text: &mut Text, room_around_it_belongs_to_it: bool) -> Res<()> {
     let s = core::mem::take(text);
-    let s = if all { &*s } else { s.trim() };
+    let s = if room_around_it_belongs_to_it { &*s } else { s.trim() };
     if !s.is_empty() {
         out.push(m.string(s)?);
     }

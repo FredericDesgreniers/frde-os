@@ -1,5 +1,5 @@
 //! The language's built-in functions and methods.
-use crate::save::Fields;
+use crate::save::PaidObject;
 use crate::heap::{Cell, Value, S};
 use crate::run::{number, Error, Machine, Res, Text, LONGEST_LIST};
 use std::collections::BTreeMap;
@@ -214,10 +214,10 @@ impl Machine<'_> {
         }
         Ok(match name {
             "os" => {
-                let before = self.held();
-                let command = self.leaving(&arg(0), crate::GIVEN, None)?;
-                self.given += self.held() - before;
-                if self.commands.len() >= self.most_commands || self.given > crate::GIVEN.0 {
+                let before = self.allocated_so_far();
+                let command = self.leaving(&arg(0), crate::MOST_TO_GIVE_AWAY, None)?;
+                self.memory_of_commands += self.allocated_so_far() - before;
+                if self.commands.len() >= self.most_commands || self.memory_of_commands > crate::MOST_TO_GIVE_AWAY.memory {
                     return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
@@ -301,7 +301,7 @@ impl Machine<'_> {
                         let len = self.prop(i, "length")?.map_or(Ok(0.0), |v| self.num(&v))?;
                         self.blank(len)?
                     }
-                    v => self.items(&v)?,
+                    v => self.all_to_go_over(&v)?,
                 };
                 match args.get(1) {
                     Some(f) => self.map(&items, f)?,
@@ -323,8 +323,8 @@ impl Machine<'_> {
             }
             "Object.fromEntries" => {
                 let o = self.alloc(Cell::Object(vec![]))?;
-                for e in self.items(&arg(0))? {
-                    let pair = self.items(&e)?;
+                for e in self.all_to_go_over(&arg(0))? {
+                    let pair = self.all_to_go_over(&e)?;
                     let k = self.text(pair.first().unwrap_or(&Value::Undefined))?;
                     self.set_prop(o, k, pair.get(1).cloned().unwrap_or(Value::Undefined))?;
                 }
@@ -456,11 +456,11 @@ impl Machine<'_> {
             "Set" | "Map" => {
                 let t = self.alloc(Cell::Table { set: what == "Set", entries: vec![] })?;
                 if !matches!(first, Value::Undefined | Value::Null) {
-                    for e in self.items(&first)? {
+                    for e in self.all_to_go_over(&first)? {
                         let (k, v) = if what == "Set" {
                             (e, Value::Undefined)
                         } else {
-                            let pair = self.items(&e)?;
+                            let pair = self.all_to_go_over(&e)?;
                             (pair.first().cloned().unwrap_or(Value::Undefined), pair.get(1).cloned().unwrap_or(Value::Undefined))
                         };
                         self.put(t, k, v)?;
@@ -498,7 +498,7 @@ impl Machine<'_> {
 
     fn slot(&mut self, t: u32, k: &Value) -> Res<Option<usize>> {
         let len = self.table(t).1.len();
-        self.comparing(k, len)?;
+        self.pay_for_comparing(k, len)?;
         let at = self.table(t).1.iter().position(|(e, _)| Self::same(e, k));
         self.work(at.unwrap_or(len) / 4)?;
         Ok(at)
@@ -517,10 +517,10 @@ impl Machine<'_> {
 
     fn map(&mut self, items: &[Value], f: &Value) -> Res<Value> {
         let mut out = Vec::with_capacity(items.len());
-        self.roots.extend_from_slice(items);
+        self.still_needed_by_what_is_built_in.extend_from_slice(items);
         for (i, v) in items.iter().enumerate() {
             let v = self.call(f, &[*v, Value::Num(i as f64)], None)?;
-            self.roots.push(v);
+            self.still_needed_by_what_is_built_in.push(v);
             out.push(v);
         }
         self.array(out)
@@ -600,7 +600,7 @@ impl Machine<'_> {
             }
             "indexOf" | "lastIndexOf" | "includes" => {
                 self.work(len / 8)?;
-                self.comparing(&arg(0), len)?;
+                self.pay_for_comparing(&arg(0), len)?;
             }
             _ => self.work(len / 8)?,
         }
@@ -651,7 +651,7 @@ impl Machine<'_> {
         let f = arg(0);
         // The code may take them out of the list meanwhile.
         if matches!(f, Value::Function(_)) {
-            self.roots.extend_from_slice(&items);
+            self.still_needed_by_what_is_built_in.extend_from_slice(&items);
         }
         let on = |m: &mut Self, n: usize| m.call(&f, &[items[n], Value::Num(n as f64), *of], None);
         Ok(Some(match name {
@@ -663,7 +663,7 @@ impl Machine<'_> {
                 let mut all = items;
                 for a in args {
                     match a {
-                        Value::Array(_) => all.extend(self.items(a)?),
+                        Value::Array(_) => all.extend(self.all_to_go_over(a)?),
                         v => all.push(v.clone()),
                     }
                 }
@@ -745,14 +745,14 @@ impl Machine<'_> {
             "flat" | "flatMap" => {
                 let items = if name == "flatMap" {
                     let v = self.map(&items, &f)?;
-                    self.items(&v)?
+                    self.all_to_go_over(&v)?
                 } else {
                     items
                 };
                 let mut out = vec![];
                 for v in items {
                     match v {
-                        Value::Array(_) => out.extend(self.items(&v)?),
+                        Value::Array(_) => out.extend(self.all_to_go_over(&v)?),
                         v => out.push(v),
                     }
                 }
@@ -895,7 +895,7 @@ impl Machine<'_> {
             "replace" | "replaceAll" => {
                 let with = arg(1);
                 // What it looks for may be a text that was only just made.
-                self.roots.push(Value::Str(first));
+                self.still_needed_by_what_is_built_in.push(Value::Str(first));
                 let mut out = Text::default();
                 let mut rest = &**s;
                 while let Some(at) = rest.find(&*first) {
@@ -1015,7 +1015,7 @@ impl Machine<'_> {
             }
             "forEach" => {
                 let (set, entries) = self.copy_table(t)?;
-                self.roots.extend(entries.iter().flat_map(|(k, v)| [*k, *v]));
+                self.still_needed_by_what_is_built_in.extend(entries.iter().flat_map(|(k, v)| [*k, *v]));
                 for (k, v) in entries {
                     let v = if set { k } else { v };
                     self.call(&arg(0), &[v, k], None)?;
@@ -1061,13 +1061,13 @@ impl Machine<'_> {
 
     /// Data for someone outside of the code, and the only way out. It's copied and
     /// written as text a few more times there, so both sizes have a limit.
-    pub fn leaving(&mut self, v: &Value, (room, long): crate::Limit, actions: Option<&mut Vec<Value>>) -> Res<Json> {
-        let before = self.held();
+    pub fn leaving(&mut self, v: &Value, most: crate::Most, actions: Option<&mut Vec<Value>>) -> Res<Json> {
+        let before = self.allocated_so_far();
         let out = self.json_of(v, 0, actions)?;
-        let length = fos_app::length_up_to(&out, long);
+        let length = fos_app::length_up_to(&out, most.bytes_as_json);
         // Some letters are written as six, one by one.
-        self.work(length.unwrap_or(long) / 64)?;
-        if self.held() - before > room || length.is_none() {
+        self.work(length.unwrap_or(most.bytes_as_json) / 64)?;
+        if self.allocated_so_far() - before > most.memory || length.is_none() {
             return self.stop("this is too large to give to the system or another app");
         }
         Ok(out)
@@ -1103,7 +1103,7 @@ impl Machine<'_> {
             }
             Value::Object(i) => {
                 let props = self.copy_props(*i)?;
-                let mut out = Fields::default();
+                let mut out = PaidObject::default();
                 for (k, v) in &props {
                     if !matches!(v, Value::Undefined) {
                         let v = self.json_of(v, depth + 1, actions.as_deref_mut())?;
@@ -1121,7 +1121,7 @@ impl Machine<'_> {
             Value::Function(_) | Value::Native(_) => match actions {
                 Some(list) => {
                     list.push(v.clone());
-                    let mut out = Fields::default();
+                    let mut out = PaidObject::default();
                     out.put(self, "do", fos_app::CALL_A_FUNCTION_OF_THE_APP.into())?;
                     out.put(self, "n", (list.len() - 1).into())?;
                     Json::Object(out.done())

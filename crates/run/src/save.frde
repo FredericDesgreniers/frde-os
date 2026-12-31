@@ -7,31 +7,25 @@
 //! `$set`, `$map`, and `$object` for objects that would look like one of these.
 use crate::{
     heap::{Cell, Value, S},
-    run::{Machine, Res},
+    run::{GlobalNow, Machine, Res},
 };
 use fos_json::{json, Map, Value as Json};
 
-const MAX_DEPTH: u32 = 60;
-/// Bytes that all of it may take on its way out. The system holds it a few more times.
-const MAX_SAVED: usize = 48 << 20;
-/// And as text, in which some letters are written as six.
-const MAX_TEXT: usize = 32 << 20;
-const _: () = assert!(2 * MAX_TEXT <= fos_app::MAX_SAID, "an app within its limits could say too much to be read");
+const DEEPEST: u32 = 60;
+const MOST_MEMORY_FOR_WHAT_IS_SAVED: usize = 48 << 20;
+const MOST_BYTES_ONCE_IT_IS_TEXT: usize = 32 << 20;
+const _: () = assert!(2 * MOST_BYTES_ONCE_IT_IS_TEXT <= fos_app::MAX_SAID, "what an app keeps could be too much to be read");
 pub const TOO_MUCH_TO_KEEP: &str = "this keeps too much in its variables: put what is large in files";
 
-/// An object as JSON. Even one with a single value takes hundreds of bytes, far more
-/// than its text, so there is no other way to make one from what an app has.
 #[derive(Default)]
-pub struct Fields(Map);
-impl Fields {
-    /// The first comes with a table and room for a few more. When that's full, all of
-    /// it moves to twice the room.
-    const FIRST: usize = 640;
-    const MORE: usize = 130;
+pub struct PaidObject(Map);
+impl PaidObject {
+    const BYTES_WITH_THE_FIRST_FEW: usize = 640;
+    const BYTES_FOR_ONE_MORE_WITH_MOVING: usize = 130;
+    const STEPS_TO_MAKE_ONE_AND_CLEAR_IT_AWAY: usize = 3;
     pub fn put(&mut self, m: &mut Machine, name: &str, v: Json) -> Res<()> {
-        m.hold(if self.0.is_empty() { Self::FIRST } else { Self::MORE })?;
-        // Making and clearing away an object takes about this long.
-        m.work(if self.0.is_empty() { 3 } else { 0 })?;
+        m.hold(if self.0.is_empty() { Self::BYTES_WITH_THE_FIRST_FEW } else { Self::BYTES_FOR_ONE_MORE_WITH_MOVING })?;
+        m.work(if self.0.is_empty() { Self::STEPS_TO_MAKE_ONE_AND_CLEAR_IT_AWAY } else { 0 })?;
         m.charge(name.len())?;
         self.0.insert(name.into(), v);
         Ok(())
@@ -39,9 +33,8 @@ impl Fields {
     pub fn done(self) -> Map {
         self.0
     }
-    /// One of the objects that say what JSON has no word for.
-    fn only(m: &mut Machine, name: &str, v: Json) -> Res<Json> {
-        let mut out = Fields::default();
+    fn for_what_json_has_no_word_for(m: &mut Machine, name: &str, v: Json) -> Res<Json> {
+        let mut out = PaidObject::default();
         out.put(m, name, v)?;
         Ok(Json::Object(out.0))
     }
@@ -53,22 +46,18 @@ enum Step {
     Index(usize),
 }
 
-/// Where in the variables something was found.
 #[derive(Default)]
-struct Seen {
-    /// For each cell, its place in `places` plus one.
-    cells: Vec<u32>,
+struct WhereItWasFound {
+    place_of_each_cell_plus_one: Vec<u32>,
     places: Vec<(u32, Step)>,
-    /// How many `$same` were written.
-    links: usize,
+    links_written: usize,
 }
 
-impl Seen {
+impl WhereItWasFound {
     fn add(&mut self, parent: u32, step: Step) -> u32 {
         self.places.push((parent, step));
         self.places.len() as u32
     }
-    /// The same thing may be found very often, so each path is paid for before it's made.
     fn path(&self, m: &mut Machine, mut at: u32) -> Res<Json> {
         let mut out = vec![];
         while at > 0 {
@@ -85,92 +74,94 @@ impl Seen {
     }
 }
 
-/// Something that refers to a place that may not be loaded yet.
-enum Link {
+enum WhereALinkIs {
     Var(usize),
     Prop(u32, S),
     Item(u32, usize),
     Entry(u32, usize, bool),
 }
-type Links<'a> = Vec<(Link, &'a Json)>;
+type Links<'a> = Vec<(WhereALinkIs, &'a Json)>;
 
-fn special(j: &Json) -> Option<(&str, &Json)> {
+fn what_json_has_no_word_for(j: &Json) -> Option<(&str, &Json)> {
     let o = j.as_object().filter(|o| o.len() == 1)?;
     let (k, v) = o.iter().next()?;
     k.starts_with('$').then_some((k.as_str(), v))
 }
 
+#[derive(Clone, Copy)]
+pub enum Saves<'a> {
+    OnlyWhatTheCodeMakesAgain,
+    AllButThis(&'a Map),
+}
+
 impl Machine<'_> {
-    /// Every variable that can change, as JSON. Constants are left out while
-    /// they are as in `constants`: the code makes them again.
-    pub fn save(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
-        let out = self.within(MAX_SAVED, |m| m.save_all(initial, constants))?;
-        let length = fos_app::length_up_to(&out, MAX_TEXT);
-        self.work(length.unwrap_or(MAX_TEXT) / 64)?;
+    pub fn save(&mut self, initial: &[Value], what: Saves) -> Res<Json> {
+        let out = self.within(MOST_MEMORY_FOR_WHAT_IS_SAVED, |m| m.save_all(initial, what))?;
+        let length = fos_app::length_up_to(&out, MOST_BYTES_ONCE_IT_IS_TEXT);
+        self.work(length.unwrap_or(MOST_BYTES_ONCE_IT_IS_TEXT) / 64)?;
         if length.is_none() {
             return self.stop(TOO_MUCH_TO_KEEP);
         }
         Ok(out)
     }
-    fn save_all(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
-        let mut seen = Seen { cells: vec![0; self.cells()], ..Default::default() };
+    fn save_all(&mut self, initial: &[Value], what: Saves) -> Res<Json> {
+        let mut seen = WhereItWasFound { place_of_each_cell_plus_one: vec![0; self.how_many_cells()], ..Default::default() };
         let vars = self.globals();
-        for (name, v, _) in &vars {
+        for GlobalNow { name, value: v, .. } in &vars {
             if let Value::Function(i) = v {
-                if seen.cells[*i as usize] == 0 {
-                    seen.cells[*i as usize] = seen.add(0, Step::Key(self.make(name)?));
+                if seen.place_of_each_cell_plus_one[*i as usize] == 0 {
+                    seen.place_of_each_cell_plus_one[*i as usize] = seen.add(0, Step::Key(self.make(name)?));
                 }
             }
         }
-        let mut out = Fields::default();
-        for (n, (name, v, constant)) in vars.iter().enumerate() {
-            let first = initial.get(n);
-            let unchanged = matches!((v, first), (Value::Function(a), Some(Value::Function(b))) if a == b);
+        let mut out = PaidObject::default();
+        for (n, GlobalNow { name, value: v, constant }) in vars.iter().enumerate() {
+            let as_the_code_made_it = initial.get(n);
+            let unchanged = matches!((v, as_the_code_made_it), (Value::Function(a), Some(Value::Function(b))) if a == b);
             if unchanged || (*constant && v.cell().is_none()) {
                 continue;
             }
-            let links = seen.links;
+            let links = seen.links_written;
             let at = seen.add(0, Step::Key(self.make(name)?));
-            let Some(j) = self.save_value(v, first, &mut seen, at, 0)? else { continue };
-            // One with links must stay, or it would lead to the wrong things.
-            let fixed = *constant && seen.links == links;
-            let wanted = match constants {
-                Some(c) => !fixed || c.get(name) != Some(&j),
-                // Finding out what the constants are.
-                None => fixed,
+            let Some(j) = self.save_value(v, as_the_code_made_it, &mut seen, at, 0)? else { continue };
+            let links_would_lead_to_the_wrong_things_if_it_was_made_again = seen.links_written != links;
+            let can_be_made_again = *constant && !links_would_lead_to_the_wrong_things_if_it_was_made_again;
+            let wanted = match what {
+                Saves::OnlyWhatTheCodeMakesAgain => can_be_made_again,
+                Saves::AllButThis(made_again) => !can_be_made_again || made_again.get(name) != Some(&j),
             };
             if wanted {
                 out.put(self, name, j)?;
             }
         }
-        if constants.is_some() {
-            self.nothing_hidden(&seen)?;
+        if let Saves::AllButThis(_) = what {
+            self.refuse_changes_that_only_a_function_sees(&seen)?;
         }
         Ok(Json::Object(out.done()))
     }
 
-    fn save_value(&mut self, v: &Value, first: Option<&Value>, seen: &mut Seen, at: u32, depth: u32) -> Res<Option<Json>> {
+    fn save_value(&mut self, v: &Value, as_the_code_made_it: Option<&Value>, seen: &mut WhereItWasFound, at: u32, depth: u32) -> Res<Option<Json>> {
         self.work(1)?;
-        if depth > MAX_DEPTH {
+        if depth > DEEPEST {
             return self.throw("the app's variables are nested too deeply");
         }
         if let Some(i) = v.cell() {
-            let known = seen.cells[i as usize];
+            let known = seen.place_of_each_cell_plus_one[i as usize];
             if known > 0 {
-                seen.links += 1;
+                seen.links_written += 1;
                 let path = seen.path(self, known)?;
-                return Fields::only(self, "$same", path).map(Some);
+                return PaidObject::for_what_json_has_no_word_for(self, "$same", path).map(Some);
             }
-            seen.cells[i as usize] = at;
+            seen.place_of_each_cell_plus_one[i as usize] = at;
         }
         Ok(Some(match v {
-            Value::Undefined | Value::Unset | Value::Scope(_) => Fields::only(self, "$undefined", true.into())?,
+            Value::Undefined | Value::Unset | Value::Scope(_) => PaidObject::for_what_json_has_no_word_for(self, "$undefined", true.into())?,
             Value::Null => Json::Null,
             Value::Bool(b) => Json::Bool(*b),
-            Value::Num(n) if !n.is_finite() => Fields::only(self, "$number", crate::run::number(*n).into())?,
+            Value::Num(n) if !n.is_finite() => PaidObject::for_what_json_has_no_word_for(self, "$number", crate::run::number(*n).into())?,
             Value::Num(n) if libm::trunc(*n) == *n && n.abs() < 9e15 => Json::from(*n as i64),
             Value::Num(n) => Json::from(*n),
-            Value::Date(t) => Fields::only(self, "$date", if t.is_finite() { Json::from(*t) } else { Json::Null })?,
+            Value::Date(t) => PaidObject::for_what_json_has_no_word_for(self, "$date", if t.is_finite() { Json::from(*t) } else { Json::Null })?,
             Value::Str(s) => {
                 self.charge(s.len())?;
                 Json::String(s.to_string())
@@ -180,18 +171,18 @@ impl Machine<'_> {
                 self.hold(items.len() * fos_app::MEMORY_OF_A_VALUE)?;
                 let mut out = Vec::with_capacity(items.len());
                 for (n, v) in items.iter().enumerate() {
-                    let first = match first {
+                    let as_the_code_made_it = match as_the_code_made_it {
                         Some(Value::Array(f)) => self.list(*f).get(n).cloned(),
                         _ => None,
                     };
                     let here = seen.add(at, Step::Index(n));
-                    // The code makes the same function again in the same place.
-                    let j = self.save_value(v, first.as_ref(), seen, here, depth + 1)?;
-                    out.push(match j {
+                    let j = self.save_value(v, as_the_code_made_it.as_ref(), seen, here, depth + 1)?;
+                    let unless_the_code_makes_it_here_again = j;
+                    out.push(match unless_the_code_makes_it_here_again {
                         Some(j) => j,
                         None => {
                             let path = seen.path(self, here)?;
-                            Fields::only(self, "$same", path)?
+                            PaidObject::for_what_json_has_no_word_for(self, "$same", path)?
                         }
                     });
                 }
@@ -199,21 +190,20 @@ impl Machine<'_> {
             }
             Value::Object(i) => {
                 let props = self.copy_props(*i)?;
-                let mut out = Fields::default();
+                let mut out = PaidObject::default();
                 for (n, (k, v)) in props.iter().enumerate() {
                     if matches!(v, Value::Undefined) {
                         continue;
                     }
-                    let first = match first {
-                        // It's mostly in the same place, and looking through all of a large object for each takes long.
+                    let as_the_code_made_it = match as_the_code_made_it {
                         Some(Value::Object(f)) => match self.props(*f).get(n) {
-                            Some((name, v)) if name == k => Some(v.clone()),
+                            Some((usual_place, v)) if usual_place == k => Some(v.clone()),
                             _ => self.prop(*f, k)?,
                         },
                         _ => None,
                     };
                     let here = seen.add(at, Step::Key(k.clone()));
-                    if let Some(j) = self.save_value(v, first.as_ref(), seen, here, depth + 1)? {
+                    if let Some(j) = self.save_value(v, as_the_code_made_it.as_ref(), seen, here, depth + 1)? {
                         out.put(self, k, j)?;
                     }
                 }
@@ -221,7 +211,7 @@ impl Machine<'_> {
                 match out.iter().next() {
                     Some((k, _)) if out.len() == 1 && k.starts_with('$') => {
                         let (k, v) = out.into_iter().next().unwrap_or_default();
-                        Fields::only(self, "$object", json!([k, v]))?
+                        PaidObject::for_what_json_has_no_word_for(self, "$object", json!([k, v]))?
                     }
                     _ => Json::Object(out),
                 }
@@ -238,9 +228,9 @@ impl Machine<'_> {
                     let k = part(self, k, 0)?;
                     out.push(if set { k } else { json!([k, part(self, v, 1)?]) });
                 }
-                Fields::only(self, if set { "$set" } else { "$map" }, Json::Array(out))?
+                PaidObject::for_what_json_has_no_word_for(self, if set { "$set" } else { "$map" }, Json::Array(out))?
             }
-            Value::Function(i) if matches!(first, Some(Value::Function(f)) if f == i) => return Ok(None),
+            Value::Function(i) if matches!(as_the_code_made_it, Some(Value::Function(f)) if f == i) => return Ok(None),
             Value::Function(_) | Value::Native(_) => {
                 let path = seen.path(self, at)?;
                 let path: Vec<String> = path.as_array().into_iter().flatten().map(|p| p.as_str().map_or(p.to_string(), String::from)).collect();
@@ -252,13 +242,12 @@ impl Machine<'_> {
         }))
     }
 
-    /// Data that only a closure can see would be forgotten, so refuse it.
-    fn nothing_hidden(&mut self, seen: &Seen) -> Res<()> {
-        let lost = |i: usize| self.touched[i] && seen.cells[i] == 0 && !matches!(self.cell(i as u32), Cell::Scope { .. });
-        if !(0..self.touched.len()).any(lost) {
+    fn refuse_changes_that_only_a_function_sees(&mut self, seen: &WhereItWasFound) -> Res<()> {
+        let lost = |i: usize| self.old_cells_that_changed[i] && seen.place_of_each_cell_plus_one[i] == 0 && !matches!(self.cell(i as u32), Cell::Scope { .. });
+        if !(0..self.old_cells_that_changed.len()).any(lost) {
             return Ok(());
         }
-        let mut reached = vec![false; self.cells()];
+        let mut reached = vec![false; self.how_many_cells()];
         let mut left: Vec<u32> = self.globals.iter().filter_map(Value::cell).collect();
         while let Some(i) = left.pop() {
             if core::mem::replace(&mut reached[i as usize], true) {
@@ -269,52 +258,50 @@ impl Machine<'_> {
                 Cell::Array(a) => left.extend(a.iter().filter_map(Value::cell)),
                 Cell::Table { entries, .. } => left.extend(entries.iter().flat_map(|(k, v)| [k.cell(), v.cell()]).flatten()),
                 Cell::Function { scope, this, .. } => left.extend([Some(*scope), this.cell()].into_iter().flatten()),
-                Cell::Free(_) => {}
+                Cell::Free { .. } => {}
                 Cell::Scope { vars, parent } => {
                     left.extend(vars.iter().filter_map(|v| v.cell()));
                     left.push(*parent);
                 }
             }
         }
-        if (0..self.touched.len()).any(|i| lost(i) && reached[i]) {
+        if (0..self.old_cells_that_changed.len()).any(|i| lost(i) && reached[i]) {
             return self.throw("this changes data that only a function can see, which isn't kept. Move it to a variable at the top level");
         }
         Ok(())
     }
 
-    /// Put saved variables in place of the ones the code just made.
     pub fn load(&mut self, saved: &Json, initial: &[Value]) -> Res<()> {
         let Some(saved) = saved.as_object() else { return Ok(()) };
         let vars = self.globals();
         let mut links = vec![];
-        for (n, (name, ..)) in vars.iter().enumerate() {
+        for (n, GlobalNow { name, .. }) in vars.iter().enumerate() {
             if let Some(j) = saved.get(name) {
-                let v = self.load_value(j, initial.get(n), &mut links, &|| Link::Var(n))?;
+                let v = self.load_value(j, initial.get(n), &mut links, &|| WhereALinkIs::Var(n))?;
                 self.set_global(n, v);
             }
         }
-        self.link(links)
+        self.follow(links)
     }
 
-    fn link(&mut self, links: Links) -> Res<()> {
+    fn follow(&mut self, links: Links) -> Res<()> {
         for (from, path) in links {
-            let v = self.at(path).unwrap_or(Value::Undefined);
+            let v = self.value_at(path).unwrap_or(Value::Undefined);
             match from {
-                Link::Var(n) => self.set_global(n, v),
-                Link::Prop(o, k) => self.set_prop(o, k, v)?,
-                Link::Item(a, n) => self.list_mut(a)?[n] = v,
-                Link::Entry(t, n, false) => self.table_mut(t)?[n].0 = v,
-                Link::Entry(t, n, true) => self.table_mut(t)?[n].1 = v,
+                WhereALinkIs::Var(n) => self.set_global(n, v),
+                WhereALinkIs::Prop(o, k) => self.set_prop(o, k, v)?,
+                WhereALinkIs::Item(a, n) => self.list_mut(a)?[n] = v,
+                WhereALinkIs::Entry(t, n, false) => self.table_mut(t)?[n].0 = v,
+                WhereALinkIs::Entry(t, n, true) => self.table_mut(t)?[n].1 = v,
             }
         }
         Ok(())
     }
 
-    /// What is at a path from the top level.
-    fn at(&mut self, path: &Json) -> Option<Value> {
+    fn value_at(&mut self, path: &Json) -> Option<Value> {
         let mut steps = path.as_array()?.iter();
-        let first = steps.next()?.as_str()?;
-        let mut v = self.global(first)?;
+        let name_at_the_top = steps.next()?.as_str()?;
+        let mut v = self.global(name_at_the_top)?;
         while let Some(s) = steps.next() {
             v = match v {
                 Value::Object(i) => self.prop(i, s.as_str()?).ok()??,
@@ -330,9 +317,9 @@ impl Machine<'_> {
         Some(v)
     }
 
-    fn load_value<'a>(&mut self, j: &'a Json, first: Option<&Value>, links: &mut Links<'a>, from: &dyn Fn() -> Link) -> Res<Value> {
+    fn load_value<'a>(&mut self, j: &'a Json, as_the_code_made_it: Option<&Value>, links: &mut Links<'a>, from: &dyn Fn() -> WhereALinkIs) -> Res<Value> {
         self.work(1)?;
-        Ok(match (special(j), j) {
+        Ok(match (what_json_has_no_word_for(j), j) {
             (Some(("$same", path)), _) => {
                 links.push((from(), path));
                 Value::Undefined
@@ -350,8 +337,8 @@ impl Machine<'_> {
                 let t = self.alloc(Cell::Table { set, entries: blank })?;
                 for (n, e) in entries.iter().enumerate() {
                     let (k, v) = if set { (e, &Json::Null) } else { (&e[0], &e[1]) };
-                    let k = self.load_value(k, None, links, &|| Link::Entry(t, n, false))?;
-                    let v = if set { k.clone() } else { self.load_value(v, None, links, &|| Link::Entry(t, n, true))? };
+                    let k = self.load_value(k, None, links, &|| WhereALinkIs::Entry(t, n, false))?;
+                    let v = if set { k.clone() } else { self.load_value(v, None, links, &|| WhereALinkIs::Entry(t, n, true))? };
                     self.table_mut(t)?[n] = (k, v);
                 }
                 Value::Table(t)
@@ -359,40 +346,40 @@ impl Machine<'_> {
             (Some(("$object", Json::Array(pair))), _) if pair.len() == 2 => {
                 let o = self.alloc(Cell::Object(vec![]))?;
                 let k = self.make(pair[0].as_str().unwrap_or(""))?;
-                let v = self.load_value(&pair[1], None, links, &|| Link::Prop(o, k.clone()))?;
+                let v = self.load_value(&pair[1], None, links, &|| WhereALinkIs::Prop(o, k.clone()))?;
                 self.set_prop(o, k, v)?;
                 Value::Object(o)
             }
             (_, Json::Array(a)) => {
                 let Value::Array(i) = self.array(vec![Value::Undefined; a.len()])? else { unreachable!() };
                 for (n, j) in a.iter().enumerate() {
-                    let first = match first {
+                    let as_the_code_made_it = match as_the_code_made_it {
                         Some(Value::Array(f)) => self.list(*f).get(n).cloned(),
                         _ => None,
                     };
-                    // A function that stands here in the code.
-                    if let (Some(("$same", _)), Some(f @ Value::Function(_))) = (special(j), &first) {
+                    let is_a_function_of_the_code_here = (what_json_has_no_word_for(j), &as_the_code_made_it);
+                    if let (Some(("$same", _)), Some(f @ Value::Function(_))) = is_a_function_of_the_code_here {
                         self.list_mut(i)?[n] = f.clone();
                         continue;
                     }
-                    let v = self.load_value(j, first.as_ref(), links, &|| Link::Item(i, n))?;
+                    let v = self.load_value(j, as_the_code_made_it.as_ref(), links, &|| WhereALinkIs::Item(i, n))?;
                     self.list_mut(i)?[n] = v;
                 }
                 Value::Array(i)
             }
             (_, Json::Object(o)) => {
                 let i = self.alloc(Cell::Object(Vec::with_capacity(o.len())))?;
-                let old = match first {
+                let old = match as_the_code_made_it {
                     Some(Value::Object(f)) => self.copy_props(*f)?,
                     _ => vec![],
                 };
                 for (k, j) in o {
                     let k = self.make(k)?;
-                    let first = match first {
+                    let as_the_code_made_it = match as_the_code_made_it {
                         Some(Value::Object(f)) => self.prop(*f, &k)?,
                         _ => None,
                     };
-                    let v = self.load_value(j, first.as_ref(), links, &|| Link::Prop(i, k.clone()))?;
+                    let v = self.load_value(j, as_the_code_made_it.as_ref(), links, &|| WhereALinkIs::Prop(i, k.clone()))?;
                     self.props_mut(i)?.push((k, v));
                 }
                 for (k, v) in old {
@@ -406,22 +393,21 @@ impl Machine<'_> {
         })
     }
 
-    /// Carry `state` over to new code: keep what still has the same kind.
-    pub fn carry(&mut self, saved: &Json) -> Res<()> {
+    pub fn carry_over_what_has_the_same_kind(&mut self, saved: &Json) -> Res<()> {
         let (Some(Value::Object(state)), Some(saved)) = (self.global("state"), saved.as_object()) else { return Ok(()) };
         let mut links = vec![];
         for (k, j) in saved {
             let old = self.prop(state, k)?;
             let k = self.make(k)?;
-            if matches!(special(j), Some(("$same", _))) {
+            if matches!(what_json_has_no_word_for(j), Some(("$same", _))) {
                 continue;
             }
-            let new = self.load_value(j, old.as_ref(), &mut links, &|| Link::Prop(state, k.clone()))?;
-            if old.is_none_or(|old| crate::compatible(&old, &new)) {
+            let new = self.load_value(j, old.as_ref(), &mut links, &|| WhereALinkIs::Prop(state, k.clone()))?;
+            if old.is_none_or(|old| crate::can_stand_in_for(&old, &new)) {
                 self.set_prop(state, k, new)?;
             }
         }
-        self.link(links)
+        self.follow(links)
     }
 }
 

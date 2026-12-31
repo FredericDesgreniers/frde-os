@@ -19,7 +19,7 @@ enum Spot<'a> {
 impl<'a> Gen<'a> {
     fn word(&mut self, s: &str) -> X {
         let at = self.s.text(s);
-        let (t, v) = (self.tag(&Value::Str(S::NONE)), self.int(at));
+        let (t, v) = (self.tag(&Value::Str(S::JUST_TO_MEASURE)), self.int(at));
         X::Two(t, v)
     }
     /// Puts it in the next free place, which is where it already is if it was the last to be worked out.
@@ -239,7 +239,7 @@ impl<'a> Gen<'a> {
     fn glue(&mut self, n: u32, line: u32) {
         self.at_line(line);
         let (p, count) = (self.addr(n), self.int((self.used - n) as i64));
-        self.ask(enter::template as *const () as usize, &[p, count]);
+        self.ask(enter::join_as_one_text as *const () as usize, &[p, count]);
         self.used = n + 1;
     }
 
@@ -333,7 +333,7 @@ impl<'a> Gen<'a> {
         let n = self.next(e);
         self.at_line(line);
         let p = self.addr(n);
-        self.ask(enter::text as *const () as usize, &[p]);
+        self.ask(enter::make_a_text_of as *const () as usize, &[p]);
         n
     }
 
@@ -644,7 +644,7 @@ impl<'a> Gen<'a> {
         self.put_slot(out, c);
         self.go(on);
         self.at(texts);
-        let text = self.f.int(T::I8, Value::Str(S::NONE).tag() as i64);
+        let text = self.f.int(T::I8, Value::Str(S::JUST_TO_MEASURE).tag() as i64);
         let (a, b) = (self.cmp(Cc::Eq, s, text), self.cmp(Cc::Eq, v, w));
         let c = self.bin(Bin::And, a, b, T::I8);
         self.put_slot(out, c);
@@ -863,7 +863,7 @@ impl<'a> Gen<'a> {
                 let (slow, on, new) = (self.block(), self.block(), self.block());
                 // Lists from before this input have to hear that they change.
                 let n = self.cell_of(*of);
-                let old = self.load(self.machine, enter::OLD, T::I64);
+                let old = self.load(self.machine, place_in_the_machine::OLD_CELLS, T::I64);
                 let c = self.cmp(Cc::GeU, n, old);
                 self.if_(c, new, slow);
                 self.at(new);
@@ -934,7 +934,7 @@ impl<'a> Gen<'a> {
             Pattern::Array(slots, rest) => {
                 let used = self.used;
                 let p = self.on_stack(x);
-                let list = self.made(enter::items as *const () as usize, &[p]);
+                let list = self.made(enter::list_to_go_over as *const () as usize, &[p]);
                 for (i, slot) in slots.all().iter().enumerate() {
                     if let Some(s) = slot {
                         let now = self.used;
@@ -948,7 +948,7 @@ impl<'a> Gen<'a> {
                 if let Some(r) = rest {
                     let p = self.on_stack(list);
                     let n = self.int(slots.all().len() as i64);
-                    let left = self.made(enter::tail as *const () as usize, &[p, n]);
+                    let left = self.made(enter::list_without_its_first as *const () as usize, &[p, n]);
                     self.bind(r, left, first);
                 }
                 self.used = used;
@@ -957,7 +957,7 @@ impl<'a> Gen<'a> {
                 let used = self.used;
                 let x = self.hold(x);
                 let p = self.on_stack(x);
-                self.ask(enter::some as *const () as usize, &[p]);
+                self.ask(enter::refuse_nothing as *const () as usize, &[p]);
                 // What is left needs to know what was taken.
                 let taken = self.used;
                 for _ in slots.all().iter().filter(|_| rest.is_some()) {
@@ -983,7 +983,7 @@ impl<'a> Gen<'a> {
                 if let Some(r) = rest {
                     let n = self.int(slots.all().len() as i64);
                     let (p, keys) = (self.on_stack(x), if slots.all().is_empty() { n } else { self.addr(taken) });
-                    let left = self.made(enter::others as *const () as usize, &[p, keys, n]);
+                    let left = self.made(enter::object_without_these as *const () as usize, &[p, keys, n]);
                     self.write(at(to), *r, left, first);
                 }
                 self.used = used;
@@ -1016,7 +1016,7 @@ impl<'a> Gen<'a> {
         }
         self.array(args.iter().map(|a| (a.spread, &a.value)), line);
         self.at_line(line);
-        let (to, p) = (self.int(enter::spread as *const () as usize as i64), self.addr(n));
+        let (to, p) = (self.int(enter::spread_list_after_this as *const () as usize as i64), self.addr(n));
         let count = self.call(Callee::Ptr(to), vec![self.machine, p], T::I64);
         let zero = self.int(0);
         let c = self.cmp(Cc::LtS, count, zero);
@@ -1082,7 +1082,7 @@ impl<'a> Gen<'a> {
                 let key = self.s.text(name);
                 let key = self.int(key);
                 if let (true, Some(cut)) = (maybe, self.cuts.last().copied()) {
-                    let (to, p) = (self.int(enter::lacks as *const () as usize as i64), self.addr(n));
+                    let (to, p) = (self.int(enter::has_nothing_to_call as *const () as usize as i64), self.addr(n));
                     let v = self.call(Callee::Ptr(to), vec![self.machine, p, key], T::I64);
                     let zero = self.int(0);
                     let c = self.cmp(Cc::Ne, v, zero);
