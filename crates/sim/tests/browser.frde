@@ -593,11 +593,11 @@ fn a_tab_only_joins_a_machine_that_it_asked() {
     (20..24).for_each(hostile_notes_to_a_follower);
 }
 
-type HowOftenEachWasSent = [u32; 36];
+type HowOftenEachWasSent = [u32; 37];
 type HowOftenABoxScrolled = u32;
 
 fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenABoxScrolled) {
-    let (mut sent, mut moved) = ([0; 36], 0);
+    let (mut sent, mut moved) = ([0; 37], 0);
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut p = Page::new(seed);
