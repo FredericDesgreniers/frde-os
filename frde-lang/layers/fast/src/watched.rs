@@ -24,6 +24,7 @@ impl Watched {
         if let Some((over, leads)) = &self.over {
             if !self.changed || leads.is_still_so(&self.f) {
                 self.changed = false;
+                assert!(!cfg!(feature = "sound") || over.order == Dominators::new(&self.f).order, "an outdated overview");
                 return over.clone();
             }
         }
