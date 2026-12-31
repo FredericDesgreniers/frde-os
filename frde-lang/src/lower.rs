@@ -37,10 +37,11 @@ pub struct Build {
     args: Tys,
     pub at: Span,
     pub heard: said::Heard,
+    only_runs_while_compiling: bool,
 }
 impl Build {
     fn new(args: Tys, at: Span) -> Build {
-        let mut b = Build { f: Func::new(), cur: 0, args, at, heard: said::Heard::default() };
+        let mut b = Build { f: Func::new(), cur: 0, args, at, heard: said::Heard::default(), only_runs_while_compiling: false };
         b.block();
         b
     }
@@ -210,6 +211,17 @@ impl Build {
     }
     fn check(&mut self, bad: V, what: u8) {
         self.put(Op::StopIf(bad, what, self.at), T::No);
+    }
+    fn repeat_by_doubling(&mut self, at: V, el: La, x: Vl, n: u64) {
+        self.store_as(at, 0, el, x);
+        let mut done = 1;
+        while done < n {
+            let more = done.min(n - done);
+            let (to, size) = (self.word(done * el.size), self.word(more * el.size));
+            let to = self.bin(Bin::Add, at, to);
+            self.put(Op::CopyOverlapping(to, at, size), T::No);
+            done += more;
+        }
     }
     /// A loop over so many, with what to do for each.
     pub fn count(&mut self, n: V, f: impl FnOnce(&mut Build, V)) {
@@ -1215,6 +1227,7 @@ fn lower(i: Inst) -> Lowered {
     let mut b = Build::new(args, Span(0));
     let l = layout(ret);
     b.f.never_returns = ret.is_never();
+    b.only_runs_while_compiling = matches!(i, Inst::Const(..) | Inst::ConstWithoutAName(..));
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
         if b.f.abi != Abi::Own || crate::whole::name_for_other_languages(f).is_some() {
@@ -2026,6 +2039,9 @@ impl Build {
                         self.store_as(at, (i * el.size) as i32, el, x);
                     }
                     return;
+                }
+                if self.only_runs_while_compiling {
+                    return self.repeat_by_doubling(at, el, x, n as u64);
                 }
                 let n = self.word(n as u64);
                 self.count(n, |b, i| {
