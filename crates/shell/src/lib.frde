@@ -602,8 +602,8 @@ impl Shell {
     }
 
     fn play(&mut self, key: Key) -> Option<Intent> {
-        let playing = self.keys == Keys::App;
-        let types_to_the_agent = !playing && !(self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone { .. }));
+        let an_app_has_the_keys = self.keys == Keys::App;
+        let types_to_the_agent = !an_app_has_the_keys && !(self.prompt.is_empty() && matches!(self.keys, Keys::Prompt | Keys::Gone { .. }));
         let free = !self.agent.is_open() && !types_to_the_agent;
         let app = self.on.app.as_ref().filter(|a| a.wants_keys() && free)?;
         let mut letter = [0; 4];
@@ -612,9 +612,9 @@ impl Shell {
             Key::Down => "ArrowDown",
             Key::Left | Key::Edit(Edit::Select(To::Left)) => "ArrowLeft",
             Key::Right | Key::Edit(Edit::Select(To::Right)) => "ArrowRight",
-            Key::Char(c) if playing => c.encode_utf8(&mut letter),
-            Key::Enter if playing => "Enter",
-            Key::Backspace if playing => "Backspace",
+            Key::Char(c) if an_app_has_the_keys => c.encode_utf8(&mut letter),
+            Key::Enter if an_app_has_the_keys => "Enter",
+            Key::Backspace if an_app_has_the_keys => "Backspace",
             _ => return None,
         };
         Some(Intent::User(Command::AppKey { name: app.name.clone(), key: key.to_string() }))
@@ -1740,7 +1740,7 @@ impl Shell {
             has_the_focus: pick.as_ref(),
             lit: self.on.lit_as_drawn,
             caret_shows: self.caret_shown(),
-            playing: self.keys == Keys::App,
+            an_app_has_the_keys: self.keys == Keys::App,
             conversation_still_fades: self.fades.as_ref().is_some_and(|f| f.conversation_came_or_went && f.new_of_256.get() < 256),
             covered_by_a_keyboard: (self.covered_by_a_keyboard.get(), self.covered_by_a_keyboard.target()),
             page: &self.on.page,

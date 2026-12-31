@@ -84,6 +84,10 @@ const LEAST_HEIGHT_OF_A_MAP: i32 = 240;
 const LEAST_HEIGHT_OF_WHAT_SCROLLS: i32 = 160;
 const LEAST_HEIGHT_OF_WHAT_KEEPS_ITS_SHAPE: i32 = 160;
 
+fn part_of(whole: i64, part: i64, of: i64) -> i64 {
+    (whole as i128 * part as i128 / of as i128) as i64
+}
+
 fn divide(room: impl Into<Length>, needs: &[Need]) -> Vec<Length> {
     let large = |n: Length| n.px() as i64;
     let room = large(room.into().max(0));
@@ -97,7 +101,7 @@ fn divide(room: impl Into<Length>, needs: &[Need]) -> Vec<Length> {
             for (o, n) in out.iter_mut().zip(needs) {
                 let from = seen;
                 seen += *o - large(n.least);
-                *o -= over * seen / soft - over * from / soft;
+                *o -= part_of(over, seen, soft) - part_of(over, from, soft);
             }
         }
         let total: i64 = out.iter().sum();
@@ -106,7 +110,7 @@ fn divide(room: impl Into<Length>, needs: &[Need]) -> Vec<Length> {
             for o in &mut out {
                 let from = seen;
                 seen += *o;
-                *o = room * seen / total - room * from / total;
+                *o = part_of(room, seen, total) - part_of(room, from, total);
             }
         }
     } else if needs.iter().any(|n| n.share_of_the_rest > 0) {
@@ -118,7 +122,7 @@ fn divide(room: impl Into<Length>, needs: &[Need]) -> Vec<Length> {
                 break;
             }
             let fits = |n: &Need, needs_more: bool| {
-                let part = free * n.share_of_the_rest as i64 / shares;
+                let part = part_of(free, n.share_of_the_rest as i64, shares);
                 if needs_more { part >= large(n.least) } else { part <= large(n.most.max(n.least)) }
             };
             let mut settled = false;
@@ -137,7 +141,7 @@ fn divide(room: impl Into<Length>, needs: &[Need]) -> Vec<Length> {
                 for (o, n) in out.iter_mut().zip(needs).zip(&open).filter(|(_, open)| **open).map(|(x, _)| x) {
                     let from = seen;
                     seen += n.share_of_the_rest as i64;
-                    *o = free * seen / shares - free * from / shares;
+                    *o = part_of(free, seen, shares) - part_of(free, from, shares);
                 }
                 break;
             }
@@ -1492,11 +1496,18 @@ mod tests {
             json!({"type": "row", "height": 4000, "children": [{"type": "box", "ratio": [10000, 1], "height": "fill"}, {"type": "canvas", "width": 1, "height": 4000, "size": "fill", "shapes": []}, {"type": "canvas", "width": 4000, "height": 1, "size": "fill", "shapes": []}]}),
             json!({"type": "box", "children": vec![json!({"type": "box", "children": vec![json!({"type": "box", "ratio": [1, 1000], "height": "fill"}); 1100]}); 2]}),
             json!({"type": "box", "children": vec![json!({"type": "box", "ratio": [1, 1000]}); 2200]}),
+            json!({"type": "box", "ratio": [1, 1000], "children": vec![json!({"type": "box", "height": "100%"}); 9000]}),
             json!({"type": "grid", "height": "fill", "children": vec![json!({"type": "box", "ratio": [1, 1000]}); 400]}),
         ] {
             let mut px = vec![0; 2000 * 300];
             show(v, 2000).draw(&mut Canvas::new(&mut px, 2000, 300, 2000), &mut Fonts::new(), Rect::new(0, 0, 2000, 300), 0);
         }
+    }
+
+    #[test]
+    fn the_widths_of_all_there_can_be_add_up_to_what_a_number_holds() {
+        let widest_with_the_widest_gap = super::WIDEST_WISH + 4000;
+        assert!(widest_with_the_widest_gap.checked_mul(crate::MAX_NODES as i32).is_some());
     }
 
     #[test]

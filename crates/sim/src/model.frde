@@ -503,9 +503,12 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
             let mut children: Vec<_> = (0..rng.below(6)).map(|_| random_tree(rng, depth + 1)).collect();
             let is_crowded = rng.below(80) == 0;
             if is_crowded {
-                let high = json!({"type": "box", "ratio": [1, 1000], "height": (*rng.pick(&["fill", "fit"]))});
-                children.push(json!({"type": "box", "children": vec![high.clone(); 1100]}));
-                children.extend(vec![high; 1100]);
+                let height = any(rng, &sizes);
+                let ratio = *rng.pick(&[[1, 1000], [1, 1], [1000, 1]]);
+                let one = json!({"type": "box", "ratio": ratio, "height": height});
+                let many = 1100 + rng.below(2500) as usize;
+                children.push(json!({"type": "box", "children": vec![one.clone(); many]}));
+                children.extend(vec![one; many]);
             }
             let mut f = json!({"type": "box", "children": children, "flow": (*rng.pick(&["column", "row", "wrap", "grid", "layers"]))});
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
