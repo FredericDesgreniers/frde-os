@@ -135,6 +135,13 @@ unused() {
   lib "$is pub fn unused() { fn inside() { more!(u32); } }"; says yes 2
   lib "$is mod m { pub(crate) use is as other; } use m::other; pub fn unused() { other!(u32); }" 'pub fn hides() -> impl Fn() -> u32 { || 3 }'; says yes 2; main 'lib::hides()()'; says yes 3
   main '{ use lib::Is; (&5u32).is() }'; lib "$is" 'macro_rules! does { ($e:expr) => { pub fn unused() { $e } } } does!({ impl Is for u32 { fn is(&self) -> u32 { 4 } } });'; says yes 4
+  # What a macro makes can declare more by itself, and others that declare something can look for it too.
+  for more in 'macro_rules! f { () => { fn q() { is!(u32); } } } pub fn unused() { f!{} }' 'macro_rules! f { () => { const Q: u32 = { is!(u32); 3 }; } } pub fn unused() { f!{} }' \
+      'macro_rules! f { () => { fn q() { g!{} } } } macro_rules! g { () => { fn r() { more!(u32); } } } pub fn unused() { f!{} }'; do lib "$is" "$more"; says yes 2; done
+  main 'lib::looks()'; looks='pub fn looks() -> u32 { is!(u8); (&5u32).is() }'
+  lib "$is" "$looks" 'pub fn unused() { is!(u32); }'; says yes 2; lib "$is" "$looks" 'macro_rules! f { () => { fn q() { is!(u32); } } } pub fn unused() { f!{} }'; says yes 2
+  lib "$is" 'pub fn looks() -> u32 { is!(u8); 5u16.is() }' 'pub fn unused() { is!(u16); }'; says no "one that declares something before another declares what it needs"
+  lib "$is" 'pub fn unused() { is!(u16); }' 'pub fn looks() -> u32 { is!(u8); 5u16.is() }'; says yes 2
   # What nobody needs isn't even parsed.
   main 'lib::five()'; lib 'pub fn no_words() -> u32 { 5 5 }'; says yes 5
   $frde --all lib=lib.rs prog=prog.rs -o out 2> /dev/null && { echo "unused: --all doesn't parse it"; exit 1; }

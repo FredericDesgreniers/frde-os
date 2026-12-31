@@ -98,18 +98,38 @@ fn declarations(from: HowManyThereWere, to: HowManyThereWere) {
     }
 }
 fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
-    // WHY: checking can declare more, in blocks that macros make.
-    let (mut f, mut k) = (0, 0);
     let nodes = util::Nodes::new();
+    let check = |some: &[Whole]| some.iter().copied().zip(each(some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))).collect::<Vec<_>>();
+    let (mut f, mut k) = (0, 0);
+    let mut turns = [const { vec![] }; unused::TURNS];
+    let mut could_declare = vec![];
     let mut bodies = vec![];
-    while f < defs::funcs() || k < defs::konsts() {
+    // WHY: checking can declare more, in blocks that macros make, and an impl in there matters to others. So whatever could declare one is
+    // checked one after another, and what that makes comes right after it. In more threads, it would be luck who finds an impl.
+    loop {
         let all = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w));
-        let mut turns = [const { vec![] }; unused::TURNS];
-        all.for_each(|w| turns[unused::in_which_turn_it_is_checked(w)].push(w));
+        let mut new = [const { vec![] }; unused::TURNS];
+        all.for_each(|w| new[unused::in_which_turn_it_is_checked(w)].push(w));
+        turns.iter_mut().zip(new).for_each(|(t, new)| drop(t.splice(0..0, new)));
         (f, k) = (defs::funcs(), defs::konsts());
-        for some in turns {
-            bodies.extend(some.iter().copied().zip(each(&some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))));
+        let [declares @ .., only_look] = &mut turns;
+        if let Some(turn) = declares.iter_mut().find(|t| !t.is_empty()) {
+            let one = turn.remove(0);
+            bodies.extend(check(&[one]));
+            could_declare.push(one);
+            continue;
         }
+        let impls = defs::impls();
+        if impls > defs::early_impls() && !could_declare.is_empty() && !util::failed() {
+            // WHY: the first of them chose before the last one declared something that may fit better.
+            globals::forget_bodies();
+            bodies = check(&std::mem::take(&mut could_declare));
+        }
+        if only_look.is_empty() {
+            break;
+        }
+        bodies.extend(check(&std::mem::take(only_look)));
+        assert!(defs::impls() == impls, "an impl was declared after others had looked for one");
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     check_what_was_put_off();
