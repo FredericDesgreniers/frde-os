@@ -503,7 +503,7 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
             let children: Vec<_> = (0..rng.below(6)).map(|_| random_tree(rng, depth + 1)).collect();
             let mut f = json!({"type": "box", "children": children, "flow": (*rng.pick(&["column", "row", "wrap", "grid", "layers"]))});
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
-                ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
+                ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5]), json!([i32::MAX, 1]), json!([1, i32::MAX])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
                 ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("side", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
                 if rng.below(4) == 0 {

@@ -193,7 +193,7 @@ impl Part<'_> {
         if !matches!(self.item.place.height, Some(Size::Share(_))) || matches!(self.item.place.width, Some(Size::Px(_))) {
             return None;
         }
-        let across = |h: i32, [a, b]: [i32; 2]| (h.max(0) as i64 * a.clamp(1, MOST_IN_A_SHAPE) as i64 / b.clamp(1, MOST_IN_A_SHAPE) as i64) as i32;
+        let across = |h: i32, [a, b]: [i32; 2]| (h.max(0) as i64 * a.clamp(1, MOST_IN_A_SHAPE) as i64 / b.clamp(1, MOST_IN_A_SHAPE) as i64).min(WIDEST_WISH as i64) as i32;
         let shape_of = |k: &Part| if let Kind::Frame(f, _) = &k.item.kind { f.width_to_height } else { None };
         match (&self.item.kind, &self.how) {
             (Kind::Canvas(Node::Canvas { width, height, size: Some(_), .. }), _) => Some(across(h, [*width, *height])),
@@ -1474,6 +1474,8 @@ mod tests {
             json!({"type": "row", "children": vec![json!({"type": "row", "columns": shares, "children": [{"type": "text", "text": "W".repeat(4000), "size": 64}]}); 9]}),
             json!({"type": "row", "children": [long]}),
             json!({"type": "box", "children": vec![json!({"type": "grid", "rows": {"count": 400, "size": "1fr"}, "children": [{"type": "box", "ratio": [1, 1000]}]}); 9]}),
+            json!({"type": "row", "height": 4000, "children": [{"type": "grid", "columns": 400, "height": "fill", "children": [{"type": "box", "ratio": [10000, 1]}]}]}),
+            json!({"type": "row", "height": 4000, "children": [{"type": "box", "ratio": [10000, 1], "height": "fill"}, {"type": "canvas", "width": 1, "height": 4000, "size": "fill", "shapes": []}, {"type": "canvas", "width": 4000, "height": 1, "size": "fill", "shapes": []}]}),
         ] {
             let mut px = vec![0; 2000 * 300];
             show(v, 2000).draw(&mut Canvas::new(&mut px, 2000, 300, 2000), &mut Fonts::new(), Rect::new(0, 0, 2000, 300), 0);

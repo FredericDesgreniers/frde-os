@@ -561,7 +561,7 @@ fn hostile_screens() {
     let more_than_anyone_may_say = "x".repeat(LONGEST_NOTE + 100);
     w.send(700, &more_than_anyone_may_say);
     w.on_the_way_to_the_machine.extend(b"99999999999 {}\nstart\n-1 {}\n 5\n");
-    w.run(20);
+    w.run(100);
     assert_eq!(w.state(), &before);
     let mut lines = Lines::new(10);
     lines.read(&[&b"7 12345"[..], &[b'x'; 5000]].concat());
