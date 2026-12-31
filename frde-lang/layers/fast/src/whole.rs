@@ -1,10 +1,14 @@
 use crate::{spans::*, *};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum PutIn {
+pub enum PutIn {
     Of(SaidOfNumber),
     Param(Gid, u32),
     Ret(Gid, bool),
+}
+pub struct WhatOneDoes {
+    pub puts: Vec<(PutIn, Span, T)>,
+    pub calls: Vec<Gid>,
 }
 #[derive(Default)]
 pub struct Whole {
@@ -94,6 +98,7 @@ pub struct Start<'a> {
     pub called_by_anybody: &'a Set<Gid>,
     pub always: &'a (dyn Fn(SaidOfNumber) -> Option<Span> + Sync),
     pub before_it_runs: &'a (dyn Fn(SaidOfNumber) -> Option<Span> + Sync),
+    pub from_before: &'a (dyn Fn(Gid, &dyn Fn() -> Vec<Option<Span>>, &dyn Fn() -> WhatOneDoes) -> WhatOneDoes + Sync),
 }
 impl Whole {
     fn at(&self, s: PutIn) -> Span {
@@ -102,16 +107,20 @@ impl Whole {
     pub fn new(s: &Start) -> Whole {
         let mut w = Whole { looked_at: s.all.iter().map(|x| x.0).collect(), ..Whole::default() };
         let mut who_asks: Map<PutIn, Vec<u32>> = Map::default();
+        let mut asks: Vec<Vec<PutIn>> = Vec::with_capacity(s.all.len());
         let ids: Map<Gid, u32> = s.all.iter().enumerate().map(|(i, x)| (x.0, i as u32)).collect();
         for (i, (g, f)) in s.all.iter().enumerate() {
+            let mut asked = vec![];
             for (k, p) in f.blocks[0].params.iter().enumerate() {
                 let t = f.t(*p);
+                asked.push(PutIn::Param(*g, k as u32));
                 w.all.insert(PutIn::Param(*g, k as u32), (if s.called_by_anybody.contains(g) && !t.is_float() { Span::all(t) } else { Span::NONE }, t));
             }
             let mut ask = |x: PutIn| {
                 let l = who_asks.entry(x).or_default();
                 if l.last() != Some(&(i as u32)) {
                     l.push(i as u32);
+                    asked.push(x);
                 }
             };
             for v in f.blocks[0].params.iter().chain(f.blocks.iter().flat_map(|b| &b.all)) {
@@ -132,20 +141,26 @@ impl Whole {
                     _ => {}
                 }
             }
+            asks.push(asked);
         }
+        let overs = each(s.all, |x| Dominators::new(x.1));
+        let one = |w: &Whole, i: u32| {
+            let me = s.all[i as usize].0;
+            let answers = || asks[i as usize].iter().map(|x| w.answer(s, *x)).collect();
+            (s.from_before)(me, &answers, &|| w.what_one_does(s, i, &overs[i as usize]))
+        };
         for (_, f) in s.all {
             for x in f.all.iter().filter(|x| x.of != SaidOfNumber::NOTHING) {
                 let also_if_nobody_writes_it = w.all.entry(PutIn::Of(x.of));
                 also_if_nobody_writes_it.or_insert_with(|| ((s.before_it_runs)(x.of).unwrap_or(Span::all(x.t)), x.t));
             }
         }
-        let overs = each(s.all, |x| Dominators::new(x.1));
         let mut puts_when_last_gone_through: Vec<Vec<(PutIn, Span, T)>> = vec![vec![]; s.all.len()];
         let mut reached: Vec<bool> = s.all.iter().map(|x| s.called_by_anybody.contains(&x.0)).collect();
         let mut todo: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
         while !todo.is_empty() {
             let news = each(&todo, |i| {
-                let (got, called) = w.puts_and_calls(s, *i, &overs[*i as usize]);
+                let WhatOneDoes { puts: got, calls: called } = one(&w, *i);
                 let grows: Vec<(PutIn, Span, T)> = got.iter().copied().filter(|(x, n, _)| w.at(*x).join(*n) != w.at(*x)).collect();
                 let called_for_the_first_time: Vec<u32> = called.iter().filter_map(|h| ids.get(h).copied()).filter(|i| !reached[*i as usize]).collect();
                 (got, grows, called_for_the_first_time)
@@ -176,7 +191,7 @@ impl Whole {
                     _ => Span::all(e.1),
                 };
                 match x {
-                    PutIn::Param(g, _) => drop(next.insert(ids[&g])),
+                    PutIn::Param(g, _) => next.extend(ids.get(&g)),
                     _ => next.extend(who_asks.get(&x).into_iter().flatten().filter(|i| reached[**i as usize])),
                 }
             }
@@ -187,8 +202,8 @@ impl Whole {
         let every: Vec<u32> = (0..s.all.len() as u32).filter(|i| reached[*i as usize]).collect();
         let mut asked_for_what_changed: Vec<u32> = vec![];
         for _ in 0..2 {
-            for (i, (got, _)) in asked_for_what_changed.iter().zip(each(&asked_for_what_changed, |i| w.puts_and_calls(s, *i, &overs[*i as usize]))) {
-                puts_when_last_gone_through[*i as usize] = got;
+            for (i, does) in asked_for_what_changed.iter().zip(each(&asked_for_what_changed, |i| one(&w, *i))) {
+                puts_when_last_gone_through[*i as usize] = does.puts;
             }
             let mut all: Map<PutIn, (Span, T)> = w
                 .all
@@ -209,7 +224,7 @@ impl Whole {
             let mut again: Set<u32> = Set::default();
             for (x, _) in all.iter().filter(|(x, n)| w.at(**x) != n.0) {
                 match x {
-                    PutIn::Param(g, _) => drop(again.insert(ids[g])),
+                    PutIn::Param(g, _) => again.extend(ids.get(g)),
                     _ => again.extend(who_asks.get(x).into_iter().flatten()),
                 }
             }
@@ -219,9 +234,16 @@ impl Whole {
         }
         w
     }
-    fn puts_and_calls(&self, s: &Start, i: u32, over: &Dominators) -> (Vec<(PutIn, Span, T)>, Vec<Gid>) {
+    fn answer(&self, s: &Start, x: PutIn) -> Option<Span> {
+        match x {
+            PutIn::Of(o) => Some((s.always)(o).unwrap_or_else(|| self.at(x))),
+            PutIn::Param(..) => Some(self.at(x)),
+            PutIn::Ret(g, _) => self.looked_at.contains(&g).then(|| self.at(x)),
+        }
+    }
+    fn what_one_does(&self, s: &Start, i: u32, over: &Dominators) -> WhatOneDoes {
         let (me, f) = s.all[i as usize];
-        let (mut got, mut called): (Map<PutIn, (Span, T)>, Vec<Gid>) = Default::default();
+        let (mut got, mut called): (Map<PutIn, (Span, T)>, Set<Gid>) = Default::default();
         let mut put = |x: PutIn, n: Span, t: T| {
             if !t.is_float() && t != T::No {
                 let e = got.entry(x).or_insert((Span::NONE, t));
@@ -232,8 +254,8 @@ impl Whole {
             See::Note(o, n, t) => put(PutIn::Of(o), n, t),
             See::Call(c, l) => {
                 if let Callee::Global(h) = c.to {
-                    called.push(h);
-                    if !s.called_by_anybody.contains(&h) && self.looked_at.contains(&h) {
+                    called.insert(h);
+                    if self.looked_at.contains(&h) {
                         l.iter().zip(&c.args).enumerate().for_each(|(k, (n, v))| put(PutIn::Param(h, k as u32), *n, f.t(*v)));
                     }
                 }
@@ -241,7 +263,7 @@ impl Whole {
             See::Return(l) => l.iter().zip([(false, f.rets.0), (true, f.rets.1)]).for_each(|(n, (k, t))| put(PutIn::Ret(me, k), *n, t)),
             _ => {}
         });
-        (got.into_iter().map(|(x, (n, t))| (x, n, t)).collect(), called)
+        WhatOneDoes { puts: got.into_iter().map(|(x, (n, t))| (x, n, t)).collect(), calls: called.into_iter().collect() }
     }
     pub fn what_names_stand_for(&self) -> Vec<(SaidOfNumber, Span, T)> {
         self.all.iter().filter_map(|(x, (s, t))| if let PutIn::Of(o) = x { Some((*o, *s, *t)) } else { None }).collect()

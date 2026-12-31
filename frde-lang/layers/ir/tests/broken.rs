@@ -107,6 +107,18 @@ impl NumbersOfNow for NameIsTwiceTheNumber {
         (n < 1 << 30).then(|| Span(n as u32 / 2 * 100 + self.higher_now_by))
     }
 }
+struct NameIsThreeTimesTheNumber;
+impl LastingNames for NameIsThreeTimesTheNumber {
+    fn thing(&self, g: Gid) -> Option<u64> {
+        Some(g as u64 * 3)
+    }
+    fn said(&self, o: SaidOfNumber) -> Option<u64> {
+        Some(o.n() as u64 * 3)
+    }
+    fn place_near(&self, s: Span) -> (u64, u32) {
+        (s.0 as u64 / 100 * 3, s.0 % 100)
+    }
+}
 fn back(b: &[u8], by: &NameIsTwiceTheNumber) -> Option<Func> {
     let mut from = In(b);
     let out = Outside::read_before_the_function(&mut from, by)?;
@@ -164,6 +176,11 @@ fn every_function_comes_back_as_it_was_written() {
         };
         assert_eq!(text(&f), text(&g));
         assert_eq!(f.ints, g.ints);
+        let renamed = with_other_names(&b, &AT_FIRST, &NameIsThreeTimesTheNumber).expect("everything has another name");
+        let written_by_those_names = write(&f, &NameIsThreeTimesTheNumber).expect("everything has a name");
+        assert!(renamed.from_there_to_each_place.iter().all(|by| *by == 0), "each place here is named by a hundred");
+        assert_eq!(renamed.if_places_have_names_themselves(), Some(written_by_those_names));
+        assert!(with_other_names(&b, &LATER, &NameIsThreeTimesTheNumber).is_none(), "one of them has no name any more");
         let later = back(&b, &LATER);
         assert!(later.is_none(), "one of them has no name any more");
         assert!((0..b.len()).all(|n| back(&b[..n], &AT_FIRST).is_none()), "its end is missing");

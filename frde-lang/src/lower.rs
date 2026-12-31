@@ -7,6 +7,7 @@ use crate::{
     layout::*,
     mir::{self, Agg, Con, Pj, Place, Rv, Step, Val},
     mono::*,
+    pieces::{sources, Pieces},
     said,
     ty::*,
     util::*,
@@ -1136,8 +1137,10 @@ pub struct Packed {
     pub calls_as_often_as_made: Box<[Gid]>,
     pub steps: usize,
 }
-// WHY: in one run of the compiler, the number of something is a name for it.
-struct Itself;
+// WHY: in one run of the compiler, the number of something is a name for it. Places are counted from their piece of the source, so that
+// all but these names is the same the next time.
+struct Itself(&'static Pieces);
+const FIRST_NAME_OF_A_PLACE_IN_NO_PIECE: u64 = 1 << 32;
 impl ir::LastingNames for Itself {
     fn thing(&self, g: Gid) -> Option<u64> {
         Some(g as u64)
@@ -1146,7 +1149,7 @@ impl ir::LastingNames for Itself {
         Some(o.n() as u64)
     }
     fn place_near(&self, s: Span) -> (u64, u32) {
-        (s.0 as u64 >> 12, s.0 & 4095)
+        self.0.piece_and_offset(s).map_or((FIRST_NAME_OF_A_PLACE_IN_NO_PIECE | s.0 as u64, 0), |(p, by)| (p as u64, by))
     }
 }
 impl ir::NumbersOfNow for Itself {
@@ -1157,29 +1160,56 @@ impl ir::NumbersOfNow for Itself {
         Some(SaidOfNumber::new(n as u32))
     }
     fn place(&self, n: u64) -> Option<Span> {
-        Some(Span((n as u32) << 12))
+        Some(if n < FIRST_NAME_OF_A_PLACE_IN_NO_PIECE { Span(self.0.all[n as usize].at) } else { Span(n as u32) })
+    }
+}
+struct ItselfOnlyIn<'a>(&'a [bool]);
+impl ir::NumbersOfNow for ItselfOnlyIn<'_> {
+    fn thing(&self, n: u64) -> Option<Gid> {
+        Itself(sources()).thing(n)
+    }
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
+        Itself(sources()).said(n)
+    }
+    fn place(&self, n: u64) -> Option<Span> {
+        Itself(sources()).place(n).filter(|_| self.0.get(n as usize) == Some(&true))
     }
 }
 impl Packed {
+    pub fn as_if_lowered_again(written: &[u8], was: &dyn ir::NumbersOfNow, heard: &said::Heard, names: &[Gid], calls_as_often_as_made: &[Gid], steps: usize) -> Option<Packed> {
+        let bytes = ir::with_other_names(written, was, &Itself(sources()))?.if_places_have_names_themselves()?.into();
+        Some(Packed { bytes, heard: heard.clone(), names: names.into(), calls_as_often_as_made: calls_as_often_as_made.into(), steps })
+    }
     pub fn new(Lowered { f, heard }: Lowered) -> Packed {
         Packed {
-            bytes: ir::write(&f, &Itself).expect("everything has a number").into(),
+            bytes: ir::write(&f, &Itself(sources())).expect("everything has a number").into(),
             heard,
             names: f.all.iter().filter_map(|i| if let Op::Global(g, _) = i.op { Some(g) } else { None }).collect(),
             calls_as_often_as_made: f.calls.iter().filter_map(|c| if let Callee::Global(g) = c.to { Some(g) } else { None }).collect(),
             steps: f.steps(),
         }
     }
+    // WHY: two that differ only in whom they call have the same bytes after the list of whom they lead to, but for one that calls the
+    // same twice where the other doesn't. Those only stay two functions.
+    pub fn hash_without_whom_it_calls(&self) -> u64 {
+        hash_of(&(ir::after_the_things_it_leads_to(&self.bytes), &self.names))
+    }
+    pub fn with_other_names(&self, by: &dyn ir::LastingNames) -> Option<ir::WithOtherNames> {
+        ir::with_other_names(&self.bytes, &Itself(sources()), by)
+    }
+    pub fn with_other_names_if_all_its_places_are_in(&self, pieces: &[bool], by: &dyn ir::LastingNames) -> Option<ir::WithOtherNames> {
+        ir::with_other_names(&self.bytes, &ItselfOnlyIn(pieces), by)
+    }
     pub fn f(&self) -> Func {
         let mut from = In(&self.bytes);
-        Outside::read_before_the_function(&mut from, &Itself).and_then(|out| ir::read_after_outside(from, &out)).expect("it's as it was written")
+        Outside::read_before_the_function(&mut from, &Itself(sources())).and_then(|out| ir::read_after_outside(from, &out)).expect("it's as it was written")
     }
 }
 static LOWERED: Memo<Inst, Arc<Packed>> = Memo::new();
 pub fn lowered(i: Inst) -> Arc<Packed> {
     LOWERED.get(&i).unwrap_or_else(|| {
         let was = LOWERED_NOW.replace(Some(i));
-        let f = LOWERED.put(i, Arc::new(Packed::new(crate::front::lowered(i).unwrap_or_else(|| lower(i)))));
+        let f = LOWERED.put(i, Arc::new(crate::front::lowered(i).unwrap_or_else(|| Packed::new(lower(i)))));
         LOWERED_NOW.set(was);
         f
     })

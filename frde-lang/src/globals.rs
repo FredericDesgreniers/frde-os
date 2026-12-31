@@ -205,4 +205,7 @@ impl crate::opt::World for World<'_> {
     fn whole_program_facts(&self) -> Option<&dyn crate::opt::Facts> {
         self.facts
     }
+    fn is_optimised_again_with_facts_later(&self) -> bool {
+        self.facts.is_none()
+    }
 }

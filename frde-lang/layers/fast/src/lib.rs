@@ -27,7 +27,7 @@ mod whose;
 use frde_base::*;
 use frde_ir::*;
 use std::rc::Rc;
-pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
+pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{PutIn, WhatOneDoes, WholeSeenFrom, Start, Told, Whole}};
 use {watched::Watched, whose::Whose};
 
 #[derive(Clone, Copy)]
@@ -54,6 +54,9 @@ pub trait World {
     }
     fn whole_program_facts(&self) -> Option<&dyn Facts> {
         None
+    }
+    fn is_optimised_again_with_facts_later(&self) -> bool {
+        false
     }
 }
 
@@ -1175,9 +1178,7 @@ pub fn optimise_again_with_facts(f: &Func, w: &dyn World) -> Func {
     if let (true, Some(k)) = (cfg!(feature = "doubt"), w.whole_program_facts()) {
         prove::check_spans_when_it_runs(&mut f, k);
     }
-    let mut f = Watched::new(f);
-    prove::leave_out_what_never_fails(&mut f, w.whole_program_facts());
-    let mut f = work(f, w);
+    let mut f = work(Watched::new(f), w);
     forget_which_facts_they_are_about(&mut f);
     f
 }
@@ -1198,9 +1199,9 @@ fn work(mut f: Watched, w: &dyn World) -> Func {
             f.to_change().renumber_without_what_is_gone();
         }
         trace("swept", &f);
-        let more = more | bits::leave_out_bits_that_nobody_asks_for(&mut f);
+        let more = more || bits::leave_out_bits_that_nobody_asks_for(&mut f);
         trace("only bits that matter", &f);
-        let more = more | together::fewer_steps_for_the_same(&mut f);
+        let more = more || together::fewer_steps_for_the_same(&mut f);
         trace("fewer steps", &f);
         let more = more | loops::thread_jumps(&mut f);
         trace("threaded", &f);
@@ -1212,6 +1213,10 @@ fn work(mut f: Watched, w: &dyn World) -> Func {
             break;
         }
         trace("promoted again", &f);
+    }
+    let so_far_only_its_callers_wait_for_it = w.is_optimised_again_with_facts_later() && !f.has_contract_or_proof && !may_be_inlined(&f);
+    if so_far_only_its_callers_wait_for_it {
+        return finished(f);
     }
     for _ in 0..8 {
         if !compare_neighbours_as_one(&mut f) {
@@ -1312,6 +1317,9 @@ fn work(mut f: Watched, w: &dyn World) -> Func {
     if cfg!(feature = "sound") {
         assert!(has_loops || !has_loop(&f), "a new loop");
     }
+    finished(f)
+}
+fn finished(mut f: Watched) -> Func {
     f.to_change().effect = whose::effects(&f);
     mark_cold(f.to_change(), false);
     f.to_change().renumber_without_what_is_gone();
@@ -1462,34 +1470,25 @@ fn inline_call(f: &mut Func, b: usize, i: usize, c: V, inner: &Func) -> usize {
 }
 
 pub fn bottom_up(all: &[Gid], leads: impl Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
-    let mut seen: Set<Gid> = Set::default();
-    let inside: Set<Gid> = all.iter().copied().collect();
-    let mut out = vec![];
-    let next = |g: Gid| {
-        let mut l = vec![];
-        leads(g, &mut |h| {
-            if inside.contains(&h) {
-                l.push(h)
-            }
-        });
-        l
-    };
+    let mut to_come = vec![false; all.iter().max().map_or(0, |g| *g as usize + 1)];
+    all.iter().for_each(|g| to_come[*g as usize] = true);
+    let mut comes_now = |g: Gid| to_come.get_mut(g as usize).is_some_and(std::mem::take);
+    let mut out = Vec::with_capacity(all.len());
+    let mut called: Vec<Gid> = vec![];
+    let mut todo: Vec<(Gid, usize)> = vec![];
     for g in all {
-        if !seen.insert(*g) {
+        if !comes_now(*g) {
             continue;
         }
-        let mut todo = vec![(*g, next(*g))];
-        while let Some((g, l)) = todo.last_mut() {
-            match l.pop() {
-                Some(h) => {
-                    if seen.insert(h) {
-                        todo.push((h, next(h)));
-                    }
-                }
-                None => {
-                    out.push(*g);
-                    todo.pop();
-                }
+        todo.push((*g, called.len()));
+        leads(*g, &mut |h| called.push(h));
+        while let Some((g, from)) = todo.last().copied() {
+            if called.len() == from {
+                out.push(g);
+                todo.pop();
+            } else if let Some(h) = called.pop().filter(|h| comes_now(*h)) {
+                todo.push((h, called.len()));
+                leads(h, &mut |h| called.push(h));
             }
         }
     }
