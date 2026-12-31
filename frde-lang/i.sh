@@ -102,6 +102,7 @@ says() { # yes or no, whether it's right, and with yes also what the program pri
 }
 unused() {
   o=target/run/keep/unused; mkdir -p $o; cd $o
+  echo 'fn main() { println!("{}", lib::five()) }' > five.rs
   main() { echo "fn main() { println!(\"{}\", $1) }" > prog.rs; }
   lib() { printf '%s\n' 'pub fn five() -> u32 { 5 }' "$@" > lib.rs; }
   wrong='pub fn wrong() -> u32 { "five" }'; right='pub fn wrong() -> u32 { 6 }'
@@ -142,6 +143,12 @@ unused() {
   lib 'pub fn items() -> u32 { const TWO: u32 = 2; fn three() -> u32 { 3 } struct S(u32); S(TWO + three()).0 }'; main 'lib::items()'; says yes 5
   lib 'pub fn of_each() -> u32 { thread_local! { static N: std::cell::Cell<u32> = std::cell::Cell::new(7) } N.get() }'; main 'lib::of_each()'; says yes 7
   lib 'impl Clone for std::net::Ipv4Addr { fn clone(&self) -> Self { *self } }'; main 'lib::five()'; says no "a second impl for something of std"
+  # Each kind of item in a body that nothing uses, also in a block in the middle of something.
+  main '{ use lib::Is; (&5u32).is() }'; is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {}'; two='impl Is for u32 { fn is(&self) -> u32 { 2 } }'
+  for in in "$two" "let _ = 2 * const { $two 3 };" "let _ = 2 * { $two 3 };" "unsafe { $two }" "let _ = || { $two };" "mod m { use crate::Is; $two }"; do lib "$is pub fn unused() { $in }"; says yes 2; done
+  for in in 'fn f() {}' 'struct S;' 'enum E { A }' 'trait T {}' 'const C: u8 = 1;' 'static S: u8 = 1;' 'type T = u8;' 'use std::fmt;' 'mod m {}' 'extern "C" { fn g(); }' 'macro_rules! m { () => {} }' 'unsafe fn f() {}' 'const fn f() {}' 'extern "C" fn f() {}' '#[derive(Clone)] struct S;'; do
+    lib "pub fn unused() { $in }"; $frde --all lib=lib.rs prog=five.rs -o out > say 2>&1 || { echo "unused: $in"; head -3 say; exit 1; }
+  done
   # An impl can make two of std clash that it doesn't name.
   main 'lib::five()'; lib 'use std::collections::HashMap; impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } }'; says no "a map that is an iterator"
   lib 'use std::collections::HashMap; pub fn f() { impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } } }'; says no "a map that is an iterator, in a function"

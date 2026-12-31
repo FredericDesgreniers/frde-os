@@ -621,7 +621,7 @@ impl<'t> Parser<'t> {
         let body = if self.eat(P::Semi) {
             None
         } else {
-            let (from, mut to) = (self.span(), Span(0));
+            let (from, mut to, first) = (self.span(), Span(0), self.at);
             let nobody_has_to_see_it_now = self.bodies_can_wait && contract.asks.is_empty() && contract.promises.is_empty();
             let b = match nobody_has_to_see_it_now.then(|| self.body_for_later()).flatten() {
                 Some(b) => {
@@ -634,6 +634,8 @@ impl<'t> Parser<'t> {
                     Ok(Expr { kind: ExprKind::Block(b, None), span: from })
                 })?,
             };
+            let has_items = b.blocks.iter().any(|b| !b.0.items.is_empty());
+            assert!(!has_items || could_have_items(self.since(first)), "an unused function with this in it would wait to be parsed, and nobody would hear of what it declares");
             if self.is_a_file_as_written {
                 crate::pieces::body(from, to, b);
             }
@@ -1827,10 +1829,7 @@ impl<'t> Parser<'t> {
                 }
                 kw::const_ => {
                     self.at += 1;
-                    ExprKind::Const(self.body(|p| {
-                        let span = p.span();
-                        Ok(Expr { kind: ExprKind::Block(p.block()?, None), span })
-                    })?)
+                    ExprKind::Const(self.block()?)
                 }
                 kw::loop_ | kw::while_ | kw::for_ => return self.labelled(None),
                 kw::Under => {
