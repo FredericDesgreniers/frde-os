@@ -12,7 +12,7 @@ mod surface;
 mod tabs;
 
 use fos_effects::Carrier;
-use fos_harness::{Command, EffectKind, EffectResult, EffectState, Fatal, Runtime, Spaces, State};
+use fos_harness::{Command, Disk, EffectKind, EffectResult, EffectState, Fatal, Runtime, Spaces, State};
 use fos_link::{carry_out, Host, Note, Wanted};
 use fos_log::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
@@ -87,6 +87,7 @@ pub enum Event {
     Rejoin,
     /// A tab that had joined was closed.
     Gone(String),
+    Locked,
     /// The visitor signed in to Google, and this proves it for so many seconds.
     Google { token: String, seconds: u64 },
     /// The page can connect a Google account.
@@ -197,17 +198,14 @@ pub struct Machine<D> {
     carrier: Carrier,
     fetches: Fetches,
     online: bool,
-    durable: bool,
     /// The other tabs.
     host: Host,
 }
 
 impl<D: BlockDevice> Machine<D> {
-    /// Start from what is on the disk, setting it up if it's blank. `durable`
-    /// is false for a disk that is gone when the page closes. Apps run in `spaces`.
-    pub fn open(mut dev: D, now: u64, salt: u64, durable: bool, spaces: Spaces) -> Result<Self, Fatal> {
+    pub fn open(mut dev: D, now: u64, salt: u64, disk: Disk, spaces: Spaces) -> Result<Self, Fatal> {
         let mut formatted = false;
-        let rt = loop {
+        let mut rt = loop {
             match Runtime::open(dev, now, EXTENSIONS, spaces.clone()) {
                 Ok((rt, _)) => break rt,
                 Err((Fatal::Open(OpenError::Blank), Some(d))) if !formatted => {
@@ -218,10 +216,11 @@ impl<D: BlockDevice> Machine<D> {
                 Err((e, _)) => return Err(e),
             }
         };
+        rt.disk(now, disk)?;
         let screen = rt.state().place(0);
         Ok(Machine {
             surface: Surface::new(screen, rt.state(), true), rt, screen, borrowed: None, seen: true, carrier: Carrier::new(SERVICES), fetches: Fetches::default(),
-            online: true, durable, host: Host::default(),
+            online: true, host: Host::default(),
         })
     }
 
@@ -313,6 +312,8 @@ impl<D: BlockDevice> Machine<D> {
             }
             Event::LockQuestion { open } => self.rt.lock_question(now, open)?,
             Event::Gone(tab) => self.host.gone(&tab),
+            // WHY: a file that can't be read can be locked too, while the machine runs from memory, and that still won't last.
+            Event::Locked => if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? },
             event => {
                 if let Some(intent) = self.surface.input(event, self.rt.state()) {
                     self.want(now, tabs::wanted(intent))?;
@@ -330,7 +331,7 @@ impl<D: BlockDevice> Machine<D> {
                 self.make_room(now)?;
             }
         }
-        self.host.hear(&mut self.rt, now, self.screen, self.durable, note)
+        self.host.hear(&mut self.rt, now, self.screen, note)
     }
 
     /// While Google isn't connected, what someone wants from there waits.
@@ -343,7 +344,7 @@ impl<D: BlockDevice> Machine<D> {
     /// nobody sees, and may put it to sleep. Work in progress would be cut off, so that goes first.
     fn heir(&self) -> Option<String> {
         let busy = self.rt.state().effects.values().any(|e| matches!(e.state, EffectState::Running { .. }));
-        if self.seen || busy || !self.durable || !self.rt.settled() {
+        if self.seen || busy || !self.rt.state().is_saved() || !self.rt.settled() {
             return None;
         }
         self.host.seen().map(String::from)
@@ -381,7 +382,7 @@ impl<D: BlockDevice> Machine<D> {
         self.host.tell(&mut self.rt);
         out.give = self.heir();
         out.drawn = {
-            let status = Status { durable: self.durable, saying: self.rt.saying(), asks: self.surface.asks(self.rt.state(), self.fetches.knows_visitor(up)) };
+            let status = Status { saying: self.rt.saying(), asks: self.surface.asks(self.rt.state(), self.fetches.knows_visitor(up)) };
             self.surface.draw(self.rt.state(), now, up, self.rt.beat(), status)
         };
         (out.texts, out.caret, out.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);

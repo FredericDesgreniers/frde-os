@@ -203,7 +203,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 72 everyday requests, three times each, and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 91 requests, three times each (--about-itself only asks how the system is and was), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -825,7 +825,12 @@ When the log is compacted, old events move to history, and
 any moment in it can be looked at and brought back. People have Undo for that, and the agent has the rest:
 
 - `/undo` takes back what the agent changed in its last request, and again the one
-  before. An agent has `undo`, `rewind`, `history.read` and `history.find`, so ask it for anything earlier.
+  before. An agent has `undo`, `rewind`, `history.read` and `history.find`, and its scripts can ask for anything else, so ask it for anything earlier.
+- A script can ask the log. `system()` is all that the system knows, now or at a moment such as `{ago: 3600}`, `events({kind, text, ago, since, before, most})`
+  is what happened, and `read("a.txt", {ago: 3600})` is a file as it was. Counting, comparing and adding up is up to the script, so nobody has to build a
+  command for each question. `print(Object.keys(system()))` says what there is, and a wrong kind of event names all of them. One script gets 5000 events
+  or 4 MB of them at most, with texts cut to 2000 bytes, and hears where to go on. Apps can't ask, because what they do has to come out the same when it's done again.
+- What only the page or the kernel can know, such as whether the disk is locked, they tell the machine, and it's an event like any other.
 - Going back is a new event, so that can be taken back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other

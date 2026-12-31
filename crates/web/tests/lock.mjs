@@ -209,7 +209,10 @@ const files = (tab) => tab.run(`await (async () => {
     all[name] = has ? "readable" : b[136] || b[137] ? "locked" : "open";
   }
   return JSON.stringify(Object.fromEntries(Object.entries(all).sort()));
-})()`);
+})().catch((e) => {
+  if (e.name === "NotReadableError") return "written to while they were read";
+  throw e;
+})`);
 async function has(tab, wanted) {
   // Once its worker is gone, the browser needs a moment to let go of them.
   for (let i = 0; i < 100; i++, await pause(50)) if (await files(tab) === JSON.stringify(wanted)) return;
@@ -275,6 +278,8 @@ await has(a, { ...open(1), ...OTHER });
 await a.device();
 await a.lock();
 await has(a, { ...locked(2), ...OTHER });
+await a.run(`type("/about")`);
+await a.until(`shown().includes("It's locked")`);
 await a.writes("later.txt", `${WORD}-later`);
 await has(a, { ...locked(2), ...OTHER });
 await a.run(`(async () => (await navigator.storage.getDirectory()).removeEntry("other.txt"))(), 0`);
@@ -310,7 +315,11 @@ await b.until(`off().startsWith("That didn't work")`);
 await a.press("Unlock");
 await a.ready();
 await b.ready();
+await a.run(`type("/about")`);
+await a.until(`shown().includes("It's locked")`);
 for (const [name, more] of [["note.txt", ""], ["later.txt", "-later"], ["third.txt", "-third"]]) await a.shows(name, WORD + more);
+await b.run(`type("/about")`);
+await b.until(`shown().includes("It's locked")`);
 await b.close();
 
 part = "a damaged disk";
@@ -575,7 +584,13 @@ async function asks_first() {
     await t.until(`shown().includes("Only your passkey opens it now.")`);
     const touches = await t.run(`JSON.stringify([made, used, sheet()])`);
     if (touches !== JSON.stringify([made, used, ""])) await fail(`it made, used and showed ${touches}`);
-    if (!leaves_at_once) await shows(NEXT, LOCK);
+    if (!leaves_at_once) {
+      await shows(NEXT, LOCK);
+      await t.run(`type("/about")`);
+      await t.until(`shown().includes("It's locked")`);
+      await t.run(`type("/home")`);
+      await shows(NEXT, "It's locked");
+    }
     await starts();
     await has(t, locked(2));
     await t.press("Unlock");

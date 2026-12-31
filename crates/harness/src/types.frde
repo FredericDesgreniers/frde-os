@@ -565,6 +565,17 @@ impl EffectKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct Disk {
+    pub saved: bool,
+    pub locked: bool,
+}
+impl Disk {
+    pub const OPEN: Disk = Disk { saved: true, locked: false };
+    pub const LOCKED: Disk = Disk { saved: true, locked: true };
+    pub const NONE: Disk = Disk { saved: false, locked: false };
+}
+
 /// What the computer that runs this one says about versions of the system. It gets, tests and
 /// installs them, and we only say when.
 #[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
@@ -816,6 +827,7 @@ pub enum Body {
         #[json(default, skip_serializing_if = "Option::is_none")]
         heard: Option<Heard>,
     },
+    DiskChanged { disk: Disk },
     /// The command may have been malformed, so it is kept as raw data.
     CommandRejected { command: Value, reason: String },
     EffectRequested {

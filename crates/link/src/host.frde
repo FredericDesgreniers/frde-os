@@ -41,7 +41,7 @@ impl Host {
         had_before.or_else(nobody_looks_at).or_else(new).unwrap_or(0)
     }
 
-    pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, own_screen: u64, durable: bool, note: Note) -> Result<(), Fatal> {
+    pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, own_screen: u64, note: Note) -> Result<(), Fatal> {
         match note {
             Note::Hello { tab, screen, seen } => {
                 let known = self.guests.get(&tab).map(|g| g.screen);
@@ -57,7 +57,7 @@ impl Host {
                 }
                 self.guests.insert(tab.clone(), ScreenElsewhere { screen, someone_sees_it: seen });
                 let state = Box::new(rt.state().clone());
-                self.out.push(Note::Welcome { tab, screen, state, saying: rt.saying().map(String::from), durable });
+                self.out.push(Note::Welcome { tab, screen, state, saying: rt.saying().map(String::from) });
             }
             Note::Seen { tab, seen } => {
                 if let Some(g) = self.guests.get_mut(&tab) {

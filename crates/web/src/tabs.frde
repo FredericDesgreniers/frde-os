@@ -50,7 +50,6 @@ struct Follower {
     state: Option<State>,
     beat: u64,
     saying: Option<String>,
-    durable: bool,
     joined: bool,
     /// When we last asked to join.
     asked: Option<u64>,
@@ -80,7 +79,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>, linked: bool, spaces: Spaces) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, durable: true, joined: false,
+            surface: Surface::new(0, &State::default(), !linked), linked, screen, state: None, beat: 0, saying: None, joined: false,
             asked: None, waiting: None, full: false, spaces, refused: false, checking: false, alive: false, quiet: None, dead: None, sent: BTreeMap::new(), queue: vec![], count: 0,
         }
     }
@@ -126,7 +125,7 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose(),
-            Note::Welcome { tab, screen, mut state, saying, durable } if tab == me && !self.joined && self.asked.is_some() => {
+            Note::Welcome { tab, screen, mut state, saying } if tab == me && !self.joined && self.asked.is_some() => {
                 state.modernize();
                 state.spaces = self.spaces.clone();
                 self.saying = saying;
@@ -135,7 +134,7 @@ impl Follower {
                 } else {
                     self.surface.move_to(screen);
                 }
-                (self.screen, self.state, self.durable) = (Some(screen), Some(*state), durable);
+                (self.screen, self.state) = (Some(screen), Some(*state));
                 (self.joined, self.full) = (true, false);
                 self.catch_up(me, out);
             }
@@ -197,7 +196,7 @@ impl Follower {
             }
         }
         if let Some(state) = &self.state {
-            let status = Status { durable: self.durable, saying: self.saying.as_deref(), asks: self.surface.asks(state, connected) };
+            let status = Status { saying: self.saying.as_deref(), asks: self.surface.asks(state, connected) };
             step.drawn = self.surface.draw(state, now, up, self.beat, status);
             (step.texts, step.caret, step.ends) = (self.surface.take_texts(), self.surface.caret, self.surface.ends);
             (step.words, step.depth) = self.surface.take_words(up);
@@ -313,7 +312,7 @@ impl<D: BlockDevice> Tab<D> {
         match std::mem::replace(&mut self.role, follower) {
             Role::Machine(mut m) => {
                 let Role::Follower(f) = &mut self.role else { return None };
-                (f.screen, f.state, f.durable) = (Some(m.screen), Some(m.state().clone()), m.durable);
+                (f.screen, f.state) = (Some(m.screen), Some(m.state().clone()));
                 self.out.extend(m.host.notes());
                 // What the others want from now on has to wait for the next machine.
                 self.out.push(Note::Here { tab: None });

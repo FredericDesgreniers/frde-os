@@ -1,4 +1,4 @@
-use fos_harness::{model_request, Actor, Command, Runtime, Tour};
+use fos_harness::{model_request, Actor, Command, Disk, Runtime, Tour};
 use fos_json::{json, Value};
 use fos_log::Sparse;
 use fos_net::Request;
@@ -21,7 +21,7 @@ struct Page {
 impl Page {
     fn new(w: i32, h: i32) -> Page {
         let disk = Sparse::open(SimDisk::new(2050, 7), true).ok().unwrap();
-        let mut p = Page { m: Machine::open(disk, NOW, 7, true, fos_sim::spaces()).ok().unwrap(), size: (w, h), up: 0, waiting: vec![], outside: vec![] };
+        let mut p = Page { m: Machine::open(disk, NOW, 7, Disk::OPEN, fos_sim::spaces()).ok().unwrap(), size: (w, h), up: 0, waiting: vec![], outside: vec![] };
         p.event(Event::Size(w, h));
         p.run(4);
         p

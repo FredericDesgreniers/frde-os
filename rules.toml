@@ -1351,8 +1351,15 @@ test = "crates/sim/tests/tabs.frde the_machine_moves_to_where_you_look"
 [[rule]]
 rule = "The machine doesn't leave a disk that won't last"
 file = "crates/web/src/lib.frde"
-code = "!self.durable"
+code = "!self.rt.state().is_saved()"
 without = "false"
+test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
+
+[[rule]]
+rule = "A lock doesn't make a machine that runs from memory a saved one"
+file = "crates/web/src/lib.frde"
+code = "if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? }"
+without = "self.rt.disk(now, Disk::LOCKED)?"
 test = "crates/sim/tests/tabs.frde a_machine_without_a_disk_stays"
 
 [[rule]]
@@ -2235,6 +2242,41 @@ file = "crates/app/src/said.frde"
 code = "n.clamp(PACE.0, PACE.1)"
 without = "n"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
+
+[[rule]]
+rule = "What a script asks about the past only takes so long"
+file = "crates/harness/src/query.frde"
+code = "self.steps_left.get().saturating_sub(steps)"
+without = "self.steps_left.get()"
+test = "crates/sim/tests/asking.frde hostile_questions_end_soon"
+
+[[rule]]
+rule = "What is being erased is gone from the events that a script gets"
+file = "crates/harness/src/past.frde"
+code = "erasing.redact(n, &mut redacted)"
+without = "false"
+test = "crates/sim/tests/asking.frde what_was_erased_can_not_be_asked_for"
+
+[[rule]]
+rule = "What a script heard of the past goes when a file that it may quote is erased"
+file = "crates/harness/src/query.frde"
+code = "rt.host().quoted.any()"
+without = "()"
+test = "crates/sim/tests/asking.frde what_a_script_heard_goes_with_the_file"
+
+[[rule]]
+rule = "What a file was made from is known when a script reads it as it was"
+file = "crates/harness/src/query.frde"
+code = "rt.host_at(s, s.now).read(&path)"
+without = "s.files.get(&path).map(|f| f.content.to_string())"
+test = "crates/sim/tests/tools.frde what_is_said_of_a_long_answer_leaves_with_the_file"
+
+[[rule]]
+rule = "What a file is made from now is known when a script asks for a time before it"
+file = "crates/harness/src/query.frde"
+code = "rt.host().read(&path)"
+without = "None"
+test = "crates/sim/tests/tools.frde what_is_said_with_the_name_of_an_answer_that_came_later_leaves_with_the_file"
 
 [[rule]]
 rule = "Once anything is on a machine, a passkey has to show twice that it makes the same secret"
