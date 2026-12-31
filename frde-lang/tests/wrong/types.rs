@@ -335,6 +335,10 @@ const _: () = assert!(size_of::<u8>() == 2, "a byte is {} long", 1);
 const TWO_LONG: () = assert!(size_of::<u8>() == 2);
 //# check_in_a_body
 fn never_called() { const _: () = assert!(size_of::<u8>() == 2); }
+//# expression_between_repetitions_in_a_macro_from_a_macro
+macro_rules! a { ($d:tt $e:expr) => { macro_rules! b { ($d($d x:expr),*) => { { $d(let _ = $d x;) $e * } } } } }
+a!($ 1 + 2);
+fn main() { b!(1, 2); }
 //# check_from_a_macro_in_a_body
 macro_rules! is_long { ($n:literal) => { const _: () = assert!(size_of::<u8>() == $n); } } fn never_called() { is_long!(2); }
 //# check_of_a_number

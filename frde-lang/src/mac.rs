@@ -70,10 +70,11 @@ fn trees(p: &mut Parser, end: Option<P>, pattern: bool) -> R<Vec<Tree>> {
                     let inside = trees(p, Some(P::RParen), pattern)?;
                     p.expect(P::RParen)?;
                     let mut sep = None;
-                    if !matches!(p.tok().t, T::P(P::Star | P::Plus | P::Question)) {
+                    if !matches!(p.tok().t, T::P(P::Star | P::Plus | P::Question) | T::AlreadyParsed) {
                         sep = Some(p.bump());
                     }
-                    let T::P(op @ (P::Star | P::Plus | P::Question)) = p.bump().t else { return p.fail("`*`, `+` or `?`") };
+                    let T::P(op @ (P::Star | P::Plus | P::Question)) = p.tok().t else { return p.fail("`*`, `+` or `?`") };
+                    p.bump();
                     out.push(Tree::Repeat(inside, sep, op));
                 } else {
                     let name = p.bump();
@@ -284,14 +285,17 @@ impl WordsOfOneExpansion {
         self.now_by_before.push((before, now));
         now
     }
+    fn token(&mut self, of: &Token, span: Span) -> Token {
+        // WHY: the expansion of what was parsed is half of its address.
+        let expansion = if of.t == T::AlreadyParsed { of.expansion } else { self.now(of.expansion) };
+        Token { expansion, span, ..*of }
+    }
 }
 fn write_out(of: &[Tree], binds: &[&Binds], words: &mut WordsOfOneExpansion, span: Span, out: &mut Vec<Token>) -> Result<(), String> {
     let find = |name: Sym| binds.iter().rev().find_map(|b| b.iter().find(|(k, _)| *k == name).map(|(_, v)| v));
     for t in of {
         match t {
-            // WHY: its expansion is half of the address of what was parsed.
-            Tree::Tok(t) if t.t == T::AlreadyParsed => out.push(*t),
-            Tree::Tok(t) => out.push(Token { expansion: words.now(t.expansion), span, ..*t }),
+            Tree::Tok(t) => out.push(words.token(t, span)),
             Tree::Group(open, inside, _) => {
                 out.push(Token { t: T::P(*open), sym: Sym::default(), expansion: 0, span });
                 write_out(inside, binds, words, span, out)?;
@@ -315,7 +319,7 @@ fn write_out(of: &[Tree], binds: &[&Binds], words: &mut WordsOfOneExpansion, spa
                 }
                 for i in 0..n {
                     if let (true, Some(s)) = (i > 0, sep) {
-                        out.push(Token { expansion: words.now(s.expansion), span, ..*s });
+                        out.push(words.token(s, span));
                     }
                     let mut now = binds.to_vec();
                     now.extend(lists.iter().map(|l| &l[i]));

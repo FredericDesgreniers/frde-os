@@ -595,3 +595,5 @@ ok
 held
 //# right-expression_in_a_macro_from_a_macro
 12 3
+//# right-type_as_text_in_a_macro_from_a_macro
+Vec<u8> x
