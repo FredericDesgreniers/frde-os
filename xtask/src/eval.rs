@@ -851,6 +851,7 @@ fn simulated_internet(w: &Web) -> EffectResult {
         "news.test" => "The Daily Test\n\n1. Otter elected mayor of small town\n2. Bridge reopens\n3. Rain expected",
         "weather.test" => "Forecast\nToday: sunny, 14 degrees\nTomorrow: heavy rain all day, 9 degrees",
         "flights.test" => "Flights to Lisbon\nAB100  departs 07:10  $140\nKX204  departs 13:45  $89\nZZ9    departs 19:30  $112",
+        // WHY: more than is shown at once, so the model has to look for it.
         "records.test" => {
             long = format!("Town records\n\n{}\nThe town bought a ferry and named it Marigold.\n{}", filler("Meeting"), filler("Vote"));
             &long

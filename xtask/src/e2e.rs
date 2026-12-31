@@ -99,7 +99,8 @@ pub fn run(only: &[String], landing_goes_first: bool) {
 }
 
 // WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/src/emit.rs`), so whatever uses
-// more could spoil its own results, or keys. Our own compiler can't, so only what rustc makes is looked at.
+// more could spoil its own results, or keys. Our own compiler can't, so only what
+// rustc makes is looked at: before that, a table between two functions can look like anything.
 fn no_registers_that_interrupts_do_not_save(efi: &Path) {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
@@ -441,8 +442,8 @@ fn hostile_network(m: &mut Machine) {
     m.expect_after(from, "network down");
     m.plug_the_network_cable(true);
     m.expect_after(from, "network up, address 10.0.2.15");
-    m.type_line("/get http://10.0.2.100/page after-the-attack");
-    m.expect_after(from, "wrote after-the-attack (34 B)");
+    m.type_line("/get http://10.0.2.100/page after");
+    m.expect_after(from, "wrote after (34 B)");
     assert_eq!(m.said_since_the_last_start.iter().filter(|l| l.contains("READY")).count(), 1, "it had to restart");
 }
 
@@ -684,7 +685,8 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     assert_eq!(get(&format!("/{key}")).unwrap(), "the page");
     assert!(get("/").is_err() && get("/link?v=1").is_err(), "it's open to everyone");
 
-    assert!(PageOverASocket::new(port, &path).comes_to("everything", |s| s.files.contains_key("10.0.2.100/large")));
+    let mut still_connected_under_the_same_name = PageOverASocket::new(port, &path);
+    assert!(still_connected_under_the_same_name.comes_to("everything", |s| s.files.contains_key("10.0.2.100/large")));
     const ALSO_WHEN_THE_RELAY_IS_SLOW: usize = 10;
     for _ in 0..ALSO_WHEN_THE_RELAY_IS_SLOW {
         assert!(PageOverASocket::new(port, &path).comes_to("everything, each time", |s| s.files.contains_key("more8")));
@@ -724,6 +726,8 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     m.expect_after(from, "READY");
     let mut e = PageOverASocket::new(port, &path);
     assert!(e.comes_to("everything again", |s| ["here", "there"].iter().all(|f| s.files.contains_key(*f))));
+    // WHY: until here, because a page can come back on a new connection before its old one has ended.
+    drop(still_connected_under_the_same_name);
 }
 
 fn someone_approves_in_a_browser(m: &mut Machine) {
@@ -879,6 +883,6 @@ fn failed_flush_recovers(m: &mut Machine) {
     m.expect(while_it_opens_a_disk_with_something_on_it);
     let open = m.expect("OPEN events=");
     // WHY: the failed flush was for the boot record, which had in fact reached the disk, and the retry must keep it.
-    let all_that_happened_and_two_more_boots = "events=8 ";
-    assert!(open.contains("boots=3") && open.contains(all_that_happened_and_two_more_boots), "{open}");
+    let all_that_happened = ["the first boot", "the tour", "the memory", "the disk", "the network", "the file", "the second boot", "the third boot"].len();
+    assert!(open.contains("boots=3") && open.contains(&format!("events={all_that_happened} ")), "{open}");
 }

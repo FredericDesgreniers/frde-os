@@ -125,6 +125,12 @@ fn nobody_keeps_what_the_model_is_asked() {
 
 #[cfg(test)]
 #[test]
+fn only_services_that_heed_every_option_are_asked() {
+    assert_eq!(question("a/b", "low", "", &json!({}))["provider"]["require_parameters"], json!(true), "others may ignore that it has to be JSON, or how hard to think");
+}
+
+#[cfg(test)]
+#[test]
 fn only_the_instructions_are_marked_to_be_kept_ready() {
     let asked = |step: u64| question("a/b", "low", "Be kind.", &json!({"step": step}));
     let (one, two) = (asked(1), asked(2));

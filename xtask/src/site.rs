@@ -104,6 +104,7 @@ pub fn build(site: &Path) -> Res<()> {
     let program = lang::page_in_which_the_whole_system_ran()?;
     fs::create_dir_all(&server).unwrap();
 
+    // WHY: without this, nobody can sign in there with Google.
     let public_name_at_google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
     let version = write_all_that_browsers_get(&public, &program, &public_name_at_google)?;
     let put_before_every_question_by_the_server = [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat();
@@ -246,7 +247,7 @@ fn only_extensions_from_this_repo_go_online() {
     let web = fs::read_to_string(root().join("extensions/web.frde")).unwrap();
     for file in web.split("include").skip(1) {
         let name = file.strip_prefix("_str!(\"").and_then(|f| f.split_once('"')).expect("only `include_str!(\"name.js\")`").0;
-        assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo");
+        assert!(git(&root(), &["ls-files", "--error-unmatch", &format!("extensions/{name}")]).is_ok(), "{name} isn't in this repo, and everyone can download the machine");
         assert!(!name.contains('/'), "{name} isn't in `extensions`");
     }
 }
