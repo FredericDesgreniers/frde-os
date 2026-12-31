@@ -203,7 +203,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 91 requests, three times each (--about-itself only asks how the system is and was), and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 97 requests, three times each (--about-itself only asks how the system is and was), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -830,6 +830,8 @@ any moment in it can be looked at and brought back. People have Undo for that, a
   is what happened, and `read("a.txt", {ago: 3600})` is a file as it was. Counting, comparing and adding up is up to the script, so nobody has to build a
   command for each question. `print(Object.keys(system()))` says what there is, and a wrong kind of event names all of them. One script gets 5000 events
   or 4 MB of them at most, with texts cut to 2000 bytes, and hears where to go on. Apps can't ask, because what they do has to come out the same when it's done again.
+- What a request shows the agent and what `system()` gives have the same names. `passkeys` has both uses of one: `opens_the_disk`, and `approve_requests` with
+  those that approve. The instructions name every part and every kind of event, and a test compares them with what there is.
 - What only the page or the kernel can know, such as whether the disk is locked, they tell the machine, and it's an event like any other.
 - Going back is a new event, so that can be taken back too. It doesn't unsend messages.
 - `/erase name` deletes a file and removes its content from history, for good, also

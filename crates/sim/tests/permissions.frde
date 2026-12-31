@@ -254,10 +254,13 @@ fn the_agent_knows_who_approves_and_what_waits() {
         m.run(Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         m.0.pump(m.1).unwrap().pop().unwrap().request
     };
-    assert!(ask(&mut Machine::new())["approvals"].is_null());
+    let none = ask(&mut Machine::new());
+    assert_eq!((&none["passkeys"], &none["waits_for_approval"]), (&json!({"opens_the_disk": null, "approve_requests": []}), &json!([])));
     let (mut m, p) = Machine::asking();
-    let sees = ask(&mut m)["approvals"].clone();
-    assert_eq!(sees, json!({"passkeys": [{"id": "id-phone", "name": "phone"}], "waits": [{"id": p.id, "text": p.text, "asked_by": "you"}]}));
+    m.0.disk(m.1, Disk::LOCKED).unwrap();
+    let sees = ask(&mut m);
+    assert_eq!(sees["passkeys"], json!({"opens_the_disk": true, "approve_requests": [{"id": "id-phone", "name": "phone"}]}));
+    assert_eq!(sees["waits_for_approval"], json!([{"id": p.id, "text": p.text, "asked_by": "you", "until": p.until}]));
 }
 
 #[test]

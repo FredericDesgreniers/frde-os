@@ -787,8 +787,8 @@ impl State {
             "effects": effects.iter().map(effect).collect::<Vec<_>>(),
             "chat": chat.iter().map(|c| json!({"at": c.at, "from": c.from, "text": c.text, "app": c.app})).collect::<Vec<_>>(),
             "by_hand": acts.iter().map(|a| json!({"at": a.at, "did": a.what, "changed": a.changed})).collect::<Vec<_>>(),
-            "passkeys": permits.passkeys.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
-            "permissions": permits.open(at).map(|p| json!({"id": p.id, "text": p.text, "asked_by": p.asker, "until": p.until})).collect::<Vec<_>>(),
+            "passkeys": permits.passkeys_by_use(*disk),
+            "waits_for_approval": permits.what_waits(at),
             "erasing": erasing.keys().collect::<Vec<_>>(),
         })
     }
@@ -2150,8 +2150,8 @@ pub(crate) fn describe(body: &Body, before: Option<&State>) -> String {
         Body::PermissionAsked { permission } => format!("the person was asked: {}", clip(&permission.text)),
         Body::PermissionGiven { .. } => "the person approved a request".to_string(),
         Body::PermissionEnded { .. } => "a request for approval ended without one".to_string(),
-        Body::PasskeyAdded { passkey } => format!("passkey {} added", clip(&passkey.name)),
-        Body::PasskeyRemoved { name, .. } => format!("passkey {} removed", clip(name)),
+        Body::PasskeyAdded { passkey } => format!("passkey {} added, to approve requests", clip(&passkey.name)),
+        Body::PasskeyRemoved { name, .. } => format!("passkey {} removed, which approved requests", clip(name)),
         Body::CommandRejected { reason, .. } => format!("rejected: {}", clip(reason)),
         Body::EffectRequested { id, effect, of, .. } => {
             let kind = match effect {

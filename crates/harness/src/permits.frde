@@ -4,10 +4,10 @@
 //!
 //! The passkey signs the hash of the whole permission, also of its words. So nobody can show one
 //! thing and have another approved. See `docs/permissions.md`.
-use crate::types::Actor;
+use crate::types::{Actor, Disk};
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_app::{base64, unbase64};
-use fos_json::{FromJson, ToJson, Value};
+use fos_json::{json, FromJson, ToJson, Value};
 
 /// How long a question waits for its answer.
 const ASKED_MS: u64 = 7 * 24 * 60 * 60 * 1000;
@@ -158,6 +158,18 @@ impl Permits {
     /// Those that can still be answered.
     pub fn open(&self, now: u64) -> impl Iterator<Item = &Permission> {
         self.waiting.iter().filter(move |p| now < p.until)
+    }
+
+    // WHY: to the person a passkey is a passkey, so whoever looks for one has to find both kinds in one place, also when there is none.
+    pub(crate) fn passkeys_by_use(&self, disk: Option<Disk>) -> Value {
+        json!({
+            "opens_the_disk": disk.map(|d| d.locked),
+            "approve_requests": self.passkeys.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
+        })
+    }
+
+    pub(crate) fn what_waits(&self, now: u64) -> Value {
+        self.open(now).map(|p| json!({"id": p.id, "text": p.text, "asked_by": p.asker, "until": p.until})).collect()
     }
 
     /// Whether this passkey can be added. The first one counts at once, and the others need one that is there.

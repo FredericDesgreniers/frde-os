@@ -143,6 +143,8 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         }),
         "online": state.network.is_some(),
         "disk": state.disk,
+        "passkeys": state.permits.passkeys_by_use(state.disk),
+        "waits_for_approval": state.permits.what_waits(state.now),
         // Interrupted partway. `effect.resolve` repeats or drops them.
         "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
             .map(|(id, e)| {
@@ -161,13 +163,6 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, app: Op
         if let Some(maps) = its.get_mut("maps") {
             shown["open_view_maps"] = maps.take();
         }
-    }
-    let permits = &state.permits;
-    if !permits.passkeys.is_empty() {
-        shown["approvals"] = json!({
-            "passkeys": permits.passkeys.iter().map(|p| json!({"id": p.id, "name": p.name})).collect::<Vec<_>>(),
-            "waits": permits.open(state.now).map(|p| json!({"id": p.id, "text": p.text, "asked_by": p.asker})).collect::<Vec<_>>(),
-        });
     }
     if open_view.is_none() && (state.tour == Some(Tour::Ask) || state.views.is_empty() && state.tour != Some(Tour::Lock)) {
         shown["ideas"] = json!(IDEAS);
