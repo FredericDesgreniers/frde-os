@@ -14,8 +14,15 @@ extern "C" {
     fn now() -> f64;
     /// 1 if whoever waits for this has the time for more.
     fn more() -> i32;
+    fn left() -> usize;
+    fn nothing();
     /// Makes this function part of the program, and says which one it is now.
     fn make(code: *const u8, len: usize) -> i32;
+}
+
+pub fn nothing_is_left() {
+    // SAFETY: it takes and gives nothing.
+    unsafe { nothing() }
 }
 
 struct Border;
@@ -34,6 +41,10 @@ impl Host for Border {
         // SAFETY: the page only reads the text during the call.
         found(unsafe { read(path.as_ptr(), path.len()) })
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        // SAFETY: the page only reads the text during the call.
+        usize::try_from(unsafe { read(path.as_ptr(), path.len()) } as isize).ok()
+    }
     fn files(&self) -> Vec<String> {
         // SAFETY: it takes nothing and gives a number.
         found(unsafe { files() }).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
@@ -43,6 +54,10 @@ impl Host for Border {
     fn more(&self, _: u64) -> bool {
         // SAFETY: it takes nothing and gives a number.
         unsafe { more() == 1 }
+    }
+    fn left(&self, _: usize) -> usize {
+        // SAFETY: it takes nothing and gives a number.
+        crate::counted::left(unsafe { left() })
     }
 }
 

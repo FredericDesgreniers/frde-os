@@ -200,7 +200,7 @@ pub extern "C" fn binary(m: M, op: i64, a: P, b: P, to: P) -> i64 {
 }
 pub extern "C" fn type_of(m: M, p: P, to: P) -> i64 {
     tried(m, |_| {
-        put(to, Value::Str(Machine::kind(&at(p)).into()));
+        put(to, Value::Str(S::word(Machine::kind(&at(p)))));
         Ok(())
     })
 }
@@ -219,7 +219,7 @@ pub extern "C" fn template(m: M, p: P, count: i64) -> i64 {
         for v in some_at(p, count) {
             out.write(m, v)?;
         }
-        put(p, out.done());
+        put(p, out.done(m)?);
         Ok(())
     })
 }
@@ -234,10 +234,13 @@ pub extern "C" fn array(m: M, to: P, from: P, count: i64) -> i64 {
 /// More for the end of a list that is being made.
 fn add(m: &mut Machine, list: P, more: &[Value]) -> Res<()> {
     let Value::Array(i) = at(list) else { unreachable!() };
+    if more.is_empty() {
+        return Ok(());
+    }
     m.charge(more.len() * 32)?;
-    let all = m.list_mut(i)?;
-    all.extend_from_slice(more);
-    if all.len() > crate::run::MAX_LIST { m.stop("that list is too long") } else { Ok(()) }
+    m.find_room_to_grow(m.list(i).len(), m.list(i).capacity(), more.len())?;
+    m.list_mut(i)?.extend_from_slice(more);
+    Ok(())
 }
 pub extern "C" fn push(m: M, list: P, from: P, count: i64) -> i64 {
     tried(m, |m| add(m, list, some_at(from, count)))
@@ -285,7 +288,8 @@ pub extern "C" fn spread_into(m: M, of: P, from: P) -> i64 {
             }
             Value::Array(from) => {
                 for (i, v) in m.copy_list(from)?.into_iter().enumerate() {
-                    m.set_prop(o, format!("{i}").into(), v)?;
+                    let name = m.make(&format!("{i}"))?;
+                    m.set_prop(o, name, v)?;
                 }
             }
             _ => {}
@@ -419,7 +423,7 @@ pub extern "C" fn element(m: M, props: P, inside: P, name: i64, own: i64) -> i64
         for v in m.copy_list(inside)? {
             m.put_inside(v, words.is_some(), &mut out, &mut text)?;
         }
-        said(&mut out, &mut text, words.is_some());
+        said(m, &mut out, &mut text, words.is_some())?;
         if name.is_empty() {
             let v = m.array(out)?;
             put(props, v);
@@ -428,22 +432,25 @@ pub extern "C" fn element(m: M, props: P, inside: P, name: i64, own: i64) -> i64
         if own != 0 {
             if !out.is_empty() {
                 let inside = if out.len() == 1 { out[0] } else { m.array(out)? };
-                m.set_prop(o, "children".into(), inside)?;
+                m.set_prop(o, S::word("children"), inside)?;
             }
             return Ok(());
         }
-        m.set_prop(o, "type".into(), Value::Str(name))?;
+        m.set_prop(o, S::word("type"), Value::Str(name))?;
         // It names what is pressed, and people give one to everything in a list.
         match (m.prop(o, "key")?, m.prop(o, "action")?) {
-            (Some(Value::Num(n)), Some(_)) => m.set_prop(o, "key".into(), Value::Str(number(n).into()))?,
+            (Some(Value::Num(n)), Some(_)) => {
+                let key = m.string(&number(n))?;
+                m.set_prop(o, S::word("key"), key)?;
+            }
             (Some(_), None) => m.delete_prop(o, "key")?,
             _ => {}
         }
         if let (Some(words), [Value::Str(_)]) = (words, &out[..]) {
-            m.set_prop(o, words.into(), out[0])?;
+            m.set_prop(o, S::word(words), out[0])?;
         } else if !out.is_empty() {
             let inside = m.array(out)?;
-            m.set_prop(o, "children".into(), inside)?;
+            m.set_prop(o, S::word("children"), inside)?;
         }
         Ok(())
     })

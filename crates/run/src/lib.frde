@@ -13,6 +13,8 @@
 //! Instead: both go in `harness`; what the others see of an app is in `app`, and components go in `ui`.
 //! Distrusts: the code of every app, and the values it's given.
 mod compile;
+#[cfg(any(feature = "alone", target_arch = "wasm32"))]
+mod counted;
 mod enter;
 mod files;
 mod heap;
@@ -29,6 +31,10 @@ mod serve;
 mod system;
 #[cfg(target_arch = "wasm32")]
 mod web;
+#[cfg(feature = "alone")]
+use own::nothing_is_left;
+#[cfg(target_arch = "wasm32")]
+use web::nothing_is_left;
 
 use core::cell::{Cell, RefCell};
 pub use files::bundle;
@@ -60,6 +66,8 @@ const PER_STEP: u64 = 8;
 /// Steps after which an app that is tried out before it's saved has shown enough.
 const TRIAL_STEPS: u64 = 10_000_000;
 
+const LEFT_BY_WHO_DOESNT_SAY: usize = 96 << 20;
+
 /// What the language gets from whoever runs it.
 pub trait Host {
     fn now(&self) -> u64;
@@ -71,6 +79,13 @@ pub trait Host {
     fn more(&self, steps: u64) -> bool {
         steps < 1_000_000
     }
+    fn length_of(&self, _path: &str) -> Option<usize> {
+        None
+    }
+    fn left(&self, held: usize) -> usize {
+        LEFT_BY_WHO_DOESNT_SAY.saturating_sub(held)
+    }
+    fn has_too_little(&self) {}
 }
 
 /// An app's code, ready to run on any state of it.
@@ -111,13 +126,22 @@ impl Host for AtBirth<'_> {
     fn more(&self, steps: u64) -> bool {
         self.0.more(steps)
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.0.length_of(path)
+    }
+    fn left(&self, held: usize) -> usize {
+        self.0.left(held)
+    }
+    fn has_too_little(&self) {
+        self.0.has_too_little();
+    }
 }
 
 impl Program {
-    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, String> {
+    pub fn new(code: &str, born: u64, host: &dyn Host) -> Result<Program, Fault> {
         host.spent(files::PARSING * code.len() as u64);
         let code_len = code.len();
-        let (code, tree) = read(code)?;
+        let (code, tree) = read(code, host)?;
         let code = Rc::new(code);
         let start = STATEMENT * code.source.parts as u64;
         let room = tree + code.size() + code_len;
@@ -127,9 +151,9 @@ impl Program {
         let mut has = |name: &str| matches!(m.global(name), Some(Value::Function(_)));
         let shows = has("view");
         (p.ticks, p.keys, p.hears) = (has("tick"), has("key"), has("event"));
-        p.actions = actions(&mut m)?;
+        p.actions = actions(&mut m).map_err(Fault::Broke)?;
         if !shows && !p.hears && p.actions.is_empty() {
-            return Err("the app needs a function view() that returns components, or else actions or a function event()".into());
+            return Err(Fault::Broke("the app needs a function view() that returns components, or else actions or a function event()".into()));
         }
         let before = m.held();
         let constants = m.save(&initial, None).map_err(|e| explain(&mut m, e))?;
@@ -176,7 +200,7 @@ impl Program {
     /// The variables a new app starts with, and the commands it gives at once.
     /// Values in `state` replace those the code starts with, if they are of the
     /// same kind.
-    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), String> {
+    pub fn begin(&self, state: &Json, host: &dyn Host) -> Result<(Json, Did), Fault> {
         let birth = AtBirth(host, self.born);
         let (mut m, initial) = self.top(&birth)?;
         let (commands, given, printed) = (core::mem::take(&mut m.commands), m.given, core::mem::take(&mut m.printed));
@@ -194,12 +218,13 @@ impl Program {
     }
 
     /// Milliseconds between ticks, if the app has any.
-    pub fn every(&self, vars: &Json, host: &dyn Host) -> Option<u64> {
+    pub fn every(&self, vars: &Json, host: &dyn Host) -> Result<Option<u64>, Fault> {
         if !self.ticks {
-            return None;
+            return Ok(None);
         }
         let birth = AtBirth(host, self.born);
-        self.wake(vars, host, &birth).ok().and_then(|(mut m, _)| self.every_in(&mut m))
+        let (mut m, _) = self.wake(vars, host, &birth)?;
+        Ok(self.every_in(&mut m))
     }
 
     /// Reduce: one input on top of `vars`.
@@ -270,7 +295,7 @@ impl Program {
     }
 
     /// The components to show for `vars`. Changes nothing.
-    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, String> {
+    pub fn view(&self, vars: &Json, host: &dyn Host) -> Result<Node, Fault> {
         let birth = AtBirth(host, self.born);
         let (mut m, _) = self.wake(vars, host, &birth)?;
         Ok(show(&mut m, &mut vec![], self.strict)?)
@@ -280,21 +305,21 @@ impl Program {
 /// Bytes that a word or sign in the code may take once it's read.
 const TREE: usize = 200;
 /// Reads code, which may be made of several files, and makes it ready to run. Also says about how much memory that takes.
-fn read(code: &str) -> Result<(Code, usize), String> {
-    files::fits(code.len(), 0)?;
+fn read(code: &str, host: &dyn Host) -> Result<(Code, usize), Fault> {
+    files::fits(code.len(), 0, host)?;
     let mut names = parse::Names::default();
-    names.files = files::marks(code);
-    let tree = parse::parse(code, &mut names).map_err(|(line, why)| at(&names.files, line, &why))?;
-    let (files, room) = (core::mem::take(&mut names.files), names.size * TREE);
+    let files = files::marks(code);
+    let tree = files::tree(code, &mut names, host, |line| files::place(&files, line))?;
+    let room = names.size * TREE;
     Ok((Code::new(compile::Source::new(tree, names), files), room))
 }
 
 /// Run code from the top, once.
 pub fn script(code: &str, host: &dyn Host) -> Ran {
     host.spent(files::PARSING * code.len() as u64);
-    let (code, _) = match read(code) {
+    let (code, _) = match read(code, host) {
         Ok(it) => it,
-        Err(e) => return Ran { error: Some(e), ..Default::default() },
+        Err(e) => return Ran { error: Some(e.into()), ..Default::default() },
     };
     let mut m = Machine::new(Rc::new(code), host, host.now());
     // The memory they take is all that counts.
@@ -442,6 +467,9 @@ pub struct App {
 impl App {
     /// `saved` is an earlier `state` to continue from.
     pub fn start(code: &str, saved: &Json, host: &dyn Host) -> Result<(App, Did), String> {
+        Ok(App::open(code, saved, host)?)
+    }
+    fn open(code: &str, saved: &Json, host: &dyn Host) -> Result<(App, Did), Fault> {
         let program = Program::new(code, host.now(), host)?;
         let (vars, did) = program.begin(saved, host)?;
         Ok((App { program, vars }, did))
@@ -467,7 +495,7 @@ impl App {
         self.input(host, Input::Event(event.clone()))
     }
     pub fn view(&self, host: &dyn Host) -> Result<Node, String> {
-        self.program.view(&self.vars, host)
+        Ok(self.program.view(&self.vars, host)?)
     }
 }
 
@@ -488,6 +516,7 @@ fn explain(m: &mut Machine, e: Error) -> Fault {
     Fault::Broke(match e {
         Error::Stop(why, line) => at(&m.code.files, line, &why),
         Error::Long(line) => return Fault::Long(at(&m.code.files, line, "this took too long: do less work at once, or check for an endless loop")),
+        Error::Full(line) => return Fault::Full(at(&m.code.files, line, "this needs more memory than is free: hold less of it at once")),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
             m.refill(10_000);
@@ -625,6 +654,15 @@ impl Host for Counting<'_> {
     fn more(&self, steps: u64) -> bool {
         self.host.more(steps)
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        self.host.length_of(path)
+    }
+    fn left(&self, held: usize) -> usize {
+        self.host.left(held)
+    }
+    fn has_too_little(&self) {
+        self.host.has_too_little();
+    }
 }
 
 /// Why trying an app out ends early. As an error, so that `?` passes it on and no
@@ -632,6 +670,7 @@ impl Host for Counting<'_> {
 enum End {
     /// It took as much as it may, and nothing was wrong until then.
     Enough,
+    DidntFit,
     Wrong(String),
 }
 impl From<String> for End {
@@ -644,6 +683,7 @@ impl From<Fault> for End {
         match e {
             // What takes long isn't wrong. It goes on by itself once the app is used.
             Fault::Long(_) => End::Enough,
+            Fault::Full(_) => End::DidntFit,
             e => End::Wrong(e.into()),
         }
     }
@@ -656,6 +696,7 @@ pub struct Tried {
     pub commands: Vec<Json>,
     /// And of those that its buttons have.
     pub actions: Vec<Json>,
+    pub didnt_fit: bool,
     pub error: Option<String>,
 }
 
@@ -665,8 +706,10 @@ pub fn try_out(code: &str, saved: &Json, host: &dyn Host) -> Tried {
     let out = RefCell::new(Tried::default());
     let end = try_all(code, saved, host, &out);
     let mut out = out.into_inner();
-    if let Err(End::Wrong(e)) = end {
-        out.error = Some(e);
+    match end {
+        Ok(()) | Err(End::Enough) => {}
+        Err(End::DidntFit) => out.didnt_fit = true,
+        Err(End::Wrong(e)) => out.error = Some(e),
     }
     out
 }
@@ -695,10 +738,10 @@ fn try_all(code: &str, saved: &Json, host: &dyn Host, out: &RefCell<Tried>) -> R
         node.validate(&mut keep).map_err(|e| e.0)?;
         if host.steps.get() < TRIAL_STEPS { Ok(()) } else { Err(End::Enough) }
     };
-    let (mut app, did) = App::start(code, saved, host)?;
+    let (mut app, did) = App::open(code, saved, host)?;
     app.program.strict = true;
     check(did, &app)?;
-    let first = app.view(host)?;
+    let first = app.program.view(&app.vars, host)?;
     first.slip().map_err(|e| e.0)?;
     let begun = app.vars.clone();
     for round in 0..3 {

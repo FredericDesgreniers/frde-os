@@ -9,11 +9,13 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 struct Held {
     all: fos_sim::Local,
     hold: Cell<bool>,
+    full_for: Cell<Option<&'static str>>,
     begun: RefCell<Vec<u64>>,
+    waiting: RefCell<Vec<u64>>,
 }
 impl Space for Held {
-    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Option<String> {
-        self.all.ask(who, what, patience, host)
+    fn ask(&self, who: u64, what: &str, patience: u64, host: &dyn fos_app::Host) -> Result<String, Gone> {
+        if self.full_for.get().is_some_and(|kind| what.contains(kind)) { Err(Gone::Full) } else { self.all.ask(who, what, patience, host) }
     }
     fn close(&self, who: u64) {
         self.all.close(who);
@@ -22,12 +24,18 @@ impl Space for Held {
         self.begun.borrow_mut().push(job);
         self.all.begin(job, all, host);
     }
-    fn done(&self) -> Vec<(u64, Option<String>)> {
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         if self.hold.get() { vec![] } else { self.all.done() }
     }
     fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
         self.begun.borrow_mut().retain(|j| wanted(*j));
         self.all.keep(wanted);
+    }
+    fn waiting(&self) -> Vec<u64> {
+        self.waiting.borrow().clone()
+    }
+    fn for_apps(&self) -> Option<MemoryForApps> {
+        Some(MemoryForApps { megabytes_at_once: 256, megabytes_in_background: 2048 })
     }
 }
 
@@ -51,7 +59,7 @@ impl Test {
     }
     fn start(&mut self, disk: SimDisk) {
         self.held = Rc::new(Held { hold: Cell::new(true), ..Default::default() });
-        let mut rt = Runtime::open(disk, self.now, &[], Spaces::new(self.held.clone())).ok().unwrap().0;
+        let mut rt = Runtime::open(disk, self.now, &[LAMP], Spaces::new(self.held.clone())).ok().unwrap().0;
         rt.network(self.now, Some("10.0.0.7".into())).unwrap();
         self.rt = Some(rt);
     }
@@ -66,6 +74,13 @@ impl Test {
         let now = self.now;
         let did = self.rt().submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
         assert!(matches!(did, Outcome::Done(_)), "{did:?}");
+    }
+    fn run(&mut self, code: &str) -> String {
+        let now = self.now;
+        match self.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "run", "code": code})).unwrap()).unwrap() {
+            Outcome::Done(said) => said,
+            Outcome::Rejected(why) => panic!("{why}"),
+        }
     }
     fn live(&mut self, ms: u64) {
         let end = self.now + ms;
@@ -92,6 +107,8 @@ impl Test {
         self.rt().state().views[app].error.clone()
     }
 }
+
+const LAMP: Extension = Extension::new("// Lamp: the light on the desk\nlet state = {on: false};\nfunction view() { return [] }\n");
 
 /// Counts very far for one key, and hardly for the others.
 const SLOW: &str = "let state = {n: 0, said: ''}
@@ -254,33 +271,184 @@ fn an_agent_isnt_kept_by_an_app_that_others_change() {
 }
 
 #[test]
-fn only_so_many_work_at_once_and_an_agent_hears_which() {
+fn any_number_work_at_once_and_an_agent_hears_who_has_the_memory() {
     let forever = |app: &str| json!({"do": "app.run", "name": app, "action": "forever"});
-    let names = ["A", "B", "C", "D", "E"];
+    let names = ["A", "B", "C", "D", "E", "F"];
     let mut t = Test::new(&names.map(|n| (n, SLOW)));
-    names[..4].iter().for_each(|n| t.user(forever(n)));
+    names[..5].iter().for_each(|n| t.user(forever(n)));
     t.steps = vec![
-        json!({"say": "", "commands": [{"do": "app.run", "name": "E", "action": "count"}]}),
-        json!({"say": "", "commands": [{"do": "view.read", "name": "E"}, {"do": "app.stop", "name": "B"}]}),
+        json!({"say": "", "commands": [{"do": "app.run", "name": "F", "action": "count"}]}),
+        json!({"say": "", "commands": [{"do": "view.read", "name": "F"}, {"do": "app.stop", "name": "B"}]}),
     ];
     t.live(2000);
     t.user(json!({"do": "prompt", "text": "go"}));
     t.live(500);
-    let beat = t.rt().beat();
-    t.live(29_500);
-    assert_eq!(t.rt().beat(), beat + 1, "the person sees that it waits");
-    let before = |t: &mut Test, app: &str| (t.rt().state().before(app).join(""), t.held.begun.borrow().len());
-    assert_eq!((before(&mut t, "D"), before(&mut t, "E")), ((String::new(), 4), ("ABCD".into(), 4)));
-    // Time while it was off doesn't count, because nothing could begin then.
+    let last = |t: &Test| t.held.begun.borrow().last().copied();
+    let has_it = |t: &mut Test, app: &str| t.rt().state().has_the_memory_that_it_waits_for(app).join("");
+    assert_eq!(t.held.begun.borrow().len(), 6);
+    assert_eq!(has_it(&mut t, "F"), "");
+    let what_the_system_says = "print(system().effects.filter(e => !JSON.stringify(e.state).includes('running')).map(e => e.what).join())";
+    assert!(!t.run(what_the_system_says).contains("F"));
+    t.held.waiting.borrow_mut().extend(last(&t));
+    t.live(20);
+    assert!(t.run(what_the_system_says).contains("F"));
+    assert_eq!((has_it(&mut t, "D"), has_it(&mut t, "F")), (String::new(), "ABCDE".into()));
+    t.live(62_000);
+    assert!(t.seen[1].contains("F hasn't got to that in 60 seconds, because it waits for memory that these apps use: A, B, C, D, E"), "{}", t.seen[1]);
+    assert!(t.seen[2].contains("or rather waiting for memory that these apps use: A, B, C, D, E"), "{}", t.seen[2]);
+    assert_eq!(has_it(&mut t, "F"), "ACDE", "one was stopped");
+    t.held.waiting.borrow_mut().clear();
+    t.live(20);
+    assert_eq!(has_it(&mut t, "F"), "");
+    assert!(!t.run(what_the_system_says).contains("F"));
+    assert_eq!(t.held.begun.borrow().iter().filter(|j| Some(**j) == last(&t)).count(), 1, "it's still the same work");
+    t.release();
+    assert!(t.rt().state().working("F").is_none() && t.rt().state().working("A").is_some());
+}
+
+#[test]
+fn an_app_that_only_waits_for_memory_isnt_stopped_because_the_system_went_down() {
+    let mut t = Test::new(&[("A", SLOW), ("B", SLOW)]);
+    for name in ["A", "B"] {
+        t.user(json!({"do": "app.run", "name": name, "action": "forever"}));
+    }
+    for _three_times_is_too_many in 0..3 {
+        t.live(100);
+        let last = t.held.begun.borrow().last().copied();
+        t.held.waiting.borrow_mut().extend(last);
+        t.live(100);
+        t.restart();
+    }
+    t.live(100);
+    assert!(t.error("A").is_some_and(|e| e.contains("went down")), "{:?}", t.error("A"));
+    assert_eq!((t.error("B"), t.rt().state().working("B").is_some()), (None, true));
+}
+
+#[test]
+fn anyone_can_ask_how_much_memory_apps_can_have() {
+    let mut t = Test::new(&[]);
+    t.restart();
+    let said = t.run("const m = system().memory_for_apps; print(m.megabytes_at_once, m.megabytes_in_background, events({kind: 'memory_changed'}).length)");
+    assert!(said.contains("256 2048 1"), "{said}");
+}
+
+#[test]
+fn time_while_the_machine_was_off_doesnt_count_for_an_agent_that_waits() {
+    let mut t = Test::new(&[("A", SLOW)]);
+    t.steps = vec![json!({"say": "", "commands": [{"do": "app.run", "name": "A", "action": "forever"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(32_000);
     t.restart();
     t.live(59_000);
     assert_eq!(t.seen.len(), 1);
     t.live(3000);
-    assert!(t.seen[1].contains("only 4 apps can work on something long at once, and these do: A, B, C, D"), "{}", t.seen[1]);
-    assert!(t.seen[2].contains("or rather waiting, because only 4 apps"), "{}", t.seen[2]);
-    assert_eq!(before(&mut t, "E"), (String::new(), 4), "with one stopped, it has a place");
+    assert!(t.seen[1].contains("for 60 seconds"), "{}", t.seen[1]);
+}
+
+const ANYTHING: &str = "";
+const TICKS_AND_HEARS: &str = "let state = {ticks: 0, heard: 0, asked: 0}
+let every = 100
+function tick() { state.ticks++ }
+function event(e) { if (e.type == 'file') state.heard++ }
+let actions = {ask: {about: 'counts', run: () => { state.asked++ }}}
+function view() { return [{type: 'text', text: '' + state.ticks}] }";
+
+#[test]
+fn an_app_that_didnt_fit_for_a_moment_misses_nothing() {
+    let mut t = Test::new(&[("Clock", TICKS_AND_HEARS)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    t.restart();
+    t.held.full_for.set(Some(ANYTHING));
+    t.live(1500);
+    let ticks = t.var("Clock", "ticks").as_u64().unwrap();
+    t.user(json!({"do": "file.write", "path": "a.md", "content": "x"}));
+    t.live(500);
+    assert!(t.rt().state().views["Clock"].error.is_none());
+    t.held.full_for.set(None);
+    t.steps = vec![json!({"say": "", "commands": []})];
+    t.live(3000);
+    assert!(t.var("Clock", "ticks").as_u64().unwrap() > ticks + 10, "it never ticks again");
+    assert_eq!(t.var("Clock", "heard"), 1);
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(500);
+    assert!(t.seen[0].contains("\"ask\":\"counts\""), "{}", t.seen[0]);
+}
+
+#[test]
+fn code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone() {
+    let mut t = Test::new(&[("Clock", TICKS_AND_HEARS)]);
+    t.user(json!({"do": "view.open", "name": "Clock"}));
+    t.live(2000);
+    let ticks = t.var("Clock", "ticks").as_u64().unwrap();
+    assert!(ticks > 5);
+    let save = |t: &mut Test| {
+        let (now, code) = (t.now, TICKS_AND_HEARS.replace("counts", "counts more"));
+        t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "Clock", "code": code})).unwrap()).unwrap()
+    };
+    t.held.full_for.set(Some(ANYTHING));
+    assert!(matches!(save(&mut t), Outcome::Rejected(why) if why.contains("more memory")));
+    t.held.full_for.set(Some("[\"try\""));
+    let untried = |o: &Outcome| matches!(o, Outcome::Done(what) if what.contains("Not all of it could be tried out"));
+    assert!(untried(&save(&mut t)));
+    assert!(t.var("Clock", "ticks").as_u64().unwrap() >= ticks, "its data is gone");
+    t.held.full_for.set(None);
+    let saved = save(&mut t);
+    assert!(matches!(saved, Outcome::Done(_)) && !untried(&saved), "{saved:?}");
+}
+
+#[test]
+fn an_app_that_saves_another_one_only_hears_of_itself() {
+    let small = "function view() { return ['x'] }";
+    let large = "let state = {n: 0}; function tick() { const l = Array(6000000).fill(0); state.n = l.length } function view() { return ['x'] }";
+    let mut t = Test::new(&[]);
+    for (name, itself, other, untried) in [("A", large, small, true), ("B", small, large, false)] {
+        let code = format!("os({}); {itself}", json!({"do": "view.save", "name": format!("{name} too"), "code": other}));
+        let now = t.now;
+        let said = t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": name, "code": code})).unwrap()).unwrap();
+        assert!(matches!(&said, Outcome::Done(what) if what.contains("Not all of it could be tried out") == untried), "{name}: {said:?}");
+        assert!(t.rt().state().views.contains_key(&*format!("{name} too")), "it saved none");
+    }
+}
+
+#[test]
+fn whoever_saves_an_app_hears_that_it_doesnt_fit_with_its_data() {
+    let code = |big: bool, words: &str| format!("let state = {{big: {big}, n: 0}}
+function tick() {{ if (state.big) {{ const l = Array(6000000).fill(0); state.n = l.length }} }}
+function view() {{ return ['{words}'] }}");
+    let mut t = Test::new(&[("Old", "let state = {big: true}; function view() { return ['x'] }")]);
+    for (name, big, untried) in [("New", false, false), ("Old", false, true), ("Large", true, true)] {
+        let save = json!({"do": "view.save", "name": name, "code": code(big, name)});
+        let now = t.now;
+        let said = t.rt().submit(now, Actor::User, fos_json::from_value(save).unwrap()).unwrap();
+        let Outcome::Done(what) = said else { panic!("{name}: {said:?}") };
+        assert_eq!(what.contains("Not all of it could be tried out"), untried, "{what}");
+        assert_eq!(t.var(name, "big"), big || untried);
+    }
+    t.held.full_for.set(Some("[\"try\""));
+    let now = t.now;
+    let said = t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "app.install", "name": "Lamp"})).unwrap()).unwrap();
+    assert!(matches!(&said, Outcome::Done(what) if what.contains("Not all of it could be tried out")), "{said:?}");
+}
+
+#[test]
+fn an_action_that_needs_too_much_memory_only_fails_itself() {
+    let code = "let state = {n: 0}
+function fill() { for (let i = 0; i < 3000000; i++) {} const l = []; for (;;) l.push('x'.repeat(1000000) + l.length) }
+let actions = {fill: {about: 'takes all there is', run: () => fill()}}
+function key(k) { if (k == 'f') fill(); state.n++ }
+function view() { return [{type: 'text', text: '' + state.n}] }";
+    let mut t = Test::new(&[("Hungry", code)]);
+    t.steps = vec![json!({"say": "", "commands": [{"do": "app.run", "name": "Hungry", "action": "fill"}]})];
+    t.user(json!({"do": "prompt", "text": "go"}));
+    t.live(100);
+    assert!(t.rt().state().working("Hungry").is_some());
     t.release();
-    assert!(t.rt().state().working("E").is_none() && t.rt().state().working("A").is_some());
+    assert!(t.seen[1].contains("this needs more memory than is free"), "{}", t.seen[1]);
+    t.user(json!({"do": "app.key", "name": "Hungry", "key": "a"}));
+    assert_eq!((t.var("Hungry", "n"), t.error("Hungry")), (json!(1), None));
+    t.user(json!({"do": "app.key", "name": "Hungry", "key": "f"}));
+    t.release();
+    assert!(t.error("Hungry").unwrap().contains("this needs more memory than is free"));
 }
 
 #[test]

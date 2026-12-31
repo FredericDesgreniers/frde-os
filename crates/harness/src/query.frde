@@ -152,6 +152,10 @@ impl<D: BlockDevice> Host for Asking<'_, D> {
             Some(question) => Some(Answer(question.and_then(|q| self.answer(q))).said()),
         }
     }
+    fn length_of(&self, path: &str) -> Option<usize> {
+        let only_known_once_answered = Question::from_name(path).is_some();
+        if only_known_once_answered { None } else { self.rt.borrow().host().length_of(path) }
+    }
     fn files(&self) -> Vec<String> {
         self.rt.borrow().host().files()
     }
@@ -253,6 +257,7 @@ kinds! {
     "tour_changed": Body::Tour { .. },
     "network_changed": Body::NetworkChanged { .. },
     "disk_changed": Body::DiskChanged { .. },
+    "memory_changed": Body::MemoryChanged { .. },
     "versions_changed": Body::VersionsChanged { .. },
     "rejected": Body::CommandRejected { .. },
     "effect_asked": Body::EffectRequested { .. } | Body::EffectShared { .. },

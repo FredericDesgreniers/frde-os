@@ -180,6 +180,7 @@ fn any_window_and_any_key_works() {
 #[test]
 fn a_demo_says_so_first() {
     let mut p = Page::new(5);
+    p.event(Event::Size(1280, 1700), b"").unwrap();
     p.run(200);
     let press = |p: &mut Page, text: &str| {
         let at = p.m().words().iter().find(|w| w.text == text).map(|w| w.rect).unwrap_or_else(|| panic!("no {text}"));
