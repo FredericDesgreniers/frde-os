@@ -1541,6 +1541,7 @@ impl<'a> Scope<'a> {
     pub fn dynamic(&self, bounds: &[ast::Bound], span: Span) -> Ty {
         let self_until_it_is_taken_out = mk(Kind::Param(u32::MAX, kw::Self_));
         let mut preds = vec![];
+        let before = mistakes_of_this_thread();
         bounds.iter().for_each(|b| self.bound(b, self_until_it_is_taken_out, &mut preds));
         let mut out: Vec<DynBound> = vec![];
         for p in &preds {
@@ -1563,7 +1564,7 @@ impl<'a> Scope<'a> {
             error(span, "this has to say by which trait it's known");
             return Ty::error();
         }
-        if !failed() {
+        if mistakes_of_this_thread() == before {
             WRITTEN_DYNS.lock().unwrap().entry(out[0].of).or_default().push((out[0].binds.iter().map(|b| b.0).collect(), span));
         }
         mk(Kind::Dyn(keep_all(out)))

@@ -165,9 +165,9 @@ unused() {
   is='pub trait Is {} macro_rules! c { () => { impl Is for u32 {} } } pub fn is<T: Is>(_: T) -> u32 { 5 }'
   main 'lib::is(1u32)'; lib "$is" 'pub fn unused() { c!() }'; says yes 5; lib "$is" 'pub fn unused() {}'; says no "an impl that is gone"
   # All mistakes are said each time, whoever finds one first.
-  main '(lib::a(), lib::b(String::new()), lib::c(), lib::d()).0'
-  lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO }'
-  for _ in 1 2 3 4 5 6 7 8 9 10; do says no "four mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "4 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
+  main '(lib::a(), lib::b(String::new()), lib::c(), lib::d(), lib::e()).0'
+  lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO } pub trait Bad { fn new() -> Self; } pub fn e() -> usize { size_of::<&dyn Bad>() }'
+  for _ in 1 2 3 4 5 6 7 8 9 10; do says no "five mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "5 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
   main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
 }
 
