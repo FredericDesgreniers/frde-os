@@ -1249,10 +1249,7 @@ impl<'a> Check<'a> {
                 self.in_unsafe = was;
                 x
             }
-            ExprKind::Const(b) => match b.expr() {
-                Ok(e) => self.expr(e, want),
-                Err(_) => ex(self.nodes, EK::Error, Ty::error(), at),
-            },
+            ExprKind::Const(b) => self.block(b, want),
             ExprKind::If(c, then, els) => {
                 let names = self.names.len();
                 let c = self.condition(c);
