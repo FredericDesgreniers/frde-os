@@ -122,19 +122,26 @@ function is_minus(v) {
   return v < 0 || Object.is(v, -0);
 }
 function pad_float(f, v, is_32, is_debug) {
-  return pad_digits(f, !is_minus(v), "", float_text(v, is_32, is_debug));
+  const n = at(f).o.precision;
+  return pad_digits(f, !is_minus(v), "", n === null || !Number.isFinite(v) ? float_text(v, is_32, is_debug) : exact_text(Math.abs(v), n));
 }
-function fixed(m, e, n, s) {
-  let v = BigInt(m) * 10n ** BigInt(n);
-  if (e >= 0) v <<= BigInt(e);
-  else {
-    const by = BigInt(-e), half = 1n << (by - 1n);
-    const left = v & ((1n << by) - 1n);
+// WHY: `toFixed` rounds what lies in the middle up, and Rust rounds it to the even one.
+function exact_text(v, n) {
+  let by = 0n;
+  for (; !Number.isInteger(v); v *= 2) by++;
+  return fixed_text(BigInt(v) * 10n ** BigInt(n), by, n);
+}
+function fixed_text(v, by, n) {
+  if (by > 0n) {
+    const half = 1n << (by - 1n), left = v & ((1n << by) - 1n);
     v >>= by;
     if (left > half || (left === half && v & 1n)) v++;
   }
   const t = String(v).padStart(n + 1, "0");
-  put(s, string_of(n === 0 ? t : `${t.slice(0, -n)}.${t.slice(-n)}`));
+  return n === 0 ? t : `${t.slice(0, -n)}.${t.slice(-n)}`;
+}
+function fixed(m, e, n, s) {
+  put(s, string_of(fixed_text((BigInt(m) * 10n ** BigInt(n)) << BigInt(Math.max(e, 0)), BigInt(Math.max(-e, 0)), n)));
 }
 function encode_utf8(c, to) {
   const t = text(String.fromCodePoint(c));
