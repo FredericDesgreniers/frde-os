@@ -142,7 +142,8 @@ something from outside. Contracts can't be written on the functions of a trait y
 
 Next to rustc with the settings of the kernel, on the same Linux computer (2026-12-29): whole pieces of the system's
 work take about 5% longer, and what the app language does about 2% longer. frde-lang looks for every overflow, and rustc doesn't
-there; with that it's 2% slower itself. What only works on many numbers at once is further behind, up to 1.4 times.
+there; with that it's 2% slower itself. Since then the code got faster (2026-12-31): the compiler, as a program, takes 8% more cycles than
+from `rustc -O`, where it was 21%, and twenty small programs take 9% fewer on average, between 0.4 and 1.3 times as many.
 Numbers taken while other work runs on the machine differ by a few percent each time. `./prof.sh` shows where a program spends its time.
 
 ## How it compiles
@@ -160,8 +161,10 @@ layers/lives   how long each thing lasts: first all rules, then whether they hol
 lower          values (SSA), one version for each set of types. run.rs runs them while compiling
 opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
 whole, spans   between what each number in the whole program is. said.rs has the names of the fields
-lanes          four times around a loop at once, where it goes through rows of 32-bit numbers. Not on a web page
+lanes          several times around a loop at once, where it goes through rows of numbers. Not on a web page
+moved, carry   values are made where they end up, and sums in a loop go on from the last time around
 whose, recall  who else can know of an address, and what doesn't have to be read again
+frames, merge  only the ways through a function that need room on the stack make it, and blocks that are the same become one
 regs, asm      registers and x86-64 machine code
 link           an ELF or EFI file
 ```

@@ -1,6 +1,6 @@
 # frde-lang
 
-Rust, but large programs compile 8× faster, and it can prove that a function never fails.
+Rust, but large programs compile 6× faster, and it can prove that a function never fails.
 
 ```rust
 prove fn middle(a: u32, b: u32) -> u32 { (a + b) / 2 }
@@ -71,24 +71,24 @@ ret                         ret
 
 ## Speed
 
-Compiling 42,600 lines from nothing:
+Compiling 47,400 lines from nothing:
 
 | frde | `cargo build --release` |
 |---|---|
-| **1.3 s** | 10.9 s |
+| **1.6 s** | 10.1 s |
 
 Running:
 
 | | frde | `rustc -O` |
 |---|---|---|
-| [small allocations](bench/tree.rs) | **0.61 s** | 1.65 s |
-| [quicksort](bench/sort.rs) | 0.72 s | **0.60 s** |
-| [SHA-256](bench/sha256.rs) | 0.75 s | **0.59 s** |
-| [counting words](bench/words.rs) | 0.38 s | **0.29 s** |
-| [floating point](bench/nbody.rs) | 1.02 s | **0.71 s** |
-| [blending pixels](bench/pixels.rs) | 1.27 s | **0.78 s** |
+| [small allocations](bench/tree.rs) | **0.58 s** | 1.66 s |
+| [quicksort](bench/sort.rs) | 0.68 s | **0.61 s** |
+| [SHA-256](bench/sha256.rs) | 0.65 s | **0.59 s** |
+| [counting words](bench/words.rs) | 0.36 s | **0.30 s** |
+| [floating point](bench/nbody.rs) | 0.95 s | **0.73 s** |
+| [blending pixels](bench/pixels.rs) | **0.51 s** | 0.82 s |
 
-**The trade-off:** rustc uses LLVM, which takes long to compile and makes faster code, most of all for work on many numbers at once.
+**The trade-off:** rustc uses LLVM, which takes long to compile and mostly makes faster code.
 frde-lang has its own small optimiser. It also checks for overflow, which rustc leaves out of a release.
 A single short file takes both about 0.1 s to compile.
 
