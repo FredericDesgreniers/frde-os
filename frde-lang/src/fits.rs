@@ -280,7 +280,8 @@ pub fn check_impl(i: u32) {
             }
         }
         "drop" => {
-            // WHY: one that a macro declares in a body comes after what can be copied was looked at.
+            // WHY: what a macro declares in a body comes after all impls of `Copy` were checked, so it has to be looked for from this side
+            // too.
             if i >= early_impls() && impls_for(t_copy(), head_of(me)).next().is_some() {
                 error(it.span, "what can be copied can't do something when it's dropped");
             }
@@ -319,7 +320,7 @@ fn has_to_be_as_the_trait_says(g: u32, f: u32, i: u32, args: Tys) {
     }
     let args_of_the_traits_fn: Vec<Ty> = args[..around].iter().chain(&mine.generics.identity()[outer..]).copied().collect();
     let mut env = impl_preds(i).clone();
-    // WHY: what the trait itself asks for follows from the impl.
+    // WHY: what the trait itself asks for comes first in these, and is left out because the impl has it already.
     let Owner::Trait(t) = said.owner else { return };
     env.extend(theirs.preds[trait_preds(t).len()..].iter().map(|p| p.subst(&args_of_the_traits_fn)));
     let mut cx = Infer::new(env);

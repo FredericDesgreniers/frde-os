@@ -219,7 +219,7 @@ pub fn lex(f: &'static File) -> Vec<Token> {
                     (b'<', b'=', _) => P::Le,
                     (b'>', b'=', _) => P::Ge,
                     _ => match P::TEXT.iter().position(|t| t.as_bytes() == [c]) {
-                        // SAFETY: `TEXT` has one for each.
+                        // SAFETY: `TEXT` has one for each `P`, in the same order.
                         Some(n) => unsafe { std::mem::transmute::<u8, P>(n as u8) },
                         None => {
                             error(span, format!("`{}` means nothing here", c as char));

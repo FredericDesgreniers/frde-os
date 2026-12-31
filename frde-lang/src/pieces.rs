@@ -34,7 +34,7 @@ impl Pieces {
     }
     fn of(files: Vec<&'static File>) -> Pieces {
         let mut bodies = BODIES.lock().unwrap().clone();
-        // WHY: what a body declares is known outside of it, if only by its number.
+        // WHY: a body that declares something is no piece of its own, because others count on the numbers of what it declares.
         bodies.retain(|b| b.2.blocks.iter().all(|b| b.0.items.is_empty()));
         bodies.sort_unstable_by_key(|b| b.0);
         let (mut all, mut starts) = (vec![], vec![]);

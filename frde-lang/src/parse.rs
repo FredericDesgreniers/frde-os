@@ -1200,7 +1200,7 @@ impl<'t> Parser<'t> {
         if t.t == T::Ident && !is_keyword(t.sym) && !matches!(self.ahead(1).t, T::P(P::PathSep | P::LParen | P::LBrace | P::DotDot | P::DotDotEq | P::Not)) {
             let name = self.name()?;
             let sub = if self.eat(P::At) { Some(keep(self.pat_without_or()?)) } else { None };
-            // WHY: it can be a constant too, which is only known once names are.
+            // WHY: a single name can also be a constant, but that is only known once all names are.
             return Ok(Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name, sub }, span });
         }
         let path = self.path(true)?;
@@ -1275,7 +1275,7 @@ impl<'t> Parser<'t> {
             let from = self.at;
             let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
             blocks_before_what_was_left_out = (!there).then_some(self.blocks_of_this_body.len());
-            // WHY: what was left out leaves the expression before it as the value of the block.
+            // WHY: an expression before something that `cfg` leaves out is still the value of the block.
             if there {
                 stmts.extend(value.take().map(|e| Stmt::Expr(e, false)));
             }

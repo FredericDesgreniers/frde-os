@@ -7,7 +7,7 @@ use std::sync::{Arc, OnceLock};
 pub enum Global {
     Code(Inst),
     Foreign(Sym),
-    // WHY: it never changes, so what looks the same is the same.
+    // WHY: data that looks the same is only there once, which is right because it never changes.
     Data(&'static Blob),
     Static(u32),
 }
@@ -58,7 +58,7 @@ pub fn name(g: Gid) -> String {
 static FNS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
 static CONSTS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
 static CLOSED: Memo<u32, Arc<mir::Body>> = Memo::new();
-// WHY: everything is lowered by now. If someone wants one of these after all, it's made again.
+// WHY: it's only called once everything is lowered, to give back the memory. What is asked for after that is built again.
 pub fn forget_bodies() {
     FNS.clear();
     CONSTS.clear();
@@ -67,7 +67,7 @@ pub fn forget_bodies() {
 fn built(c: crate::tree::Checked, of: Whole) -> Arc<mir::Body> {
     let ids: Vec<u32> = c.closures.iter().map(|c| c.id).collect();
     let (b, inner) = crate::noted::build_with_closures(&ids, || crate::build::build(c, of));
-    // WHY: they stay until everything is lowered, and nothing is added to them any more.
+    // WHY: these stay until everything is lowered, so the room that they have left over is given back.
     let done = |mut b: mir::Body| {
         b.blocks.shrink_to_fit();
         b.vars.shrink_to_fit();
@@ -109,7 +109,7 @@ pub fn finish(it: Whole, c: crate::tree::Checked) {
 }
 pub fn closure_body(c: u32) -> Arc<mir::Body> {
     CLOSED.get(&c).unwrap_or_else(|| {
-        // WHY: it's built with what is around it, which nobody may have needed until now.
+        // WHY: a closure is built together with the function that it's in, which nobody may have needed until now.
         match crate::infer::closure(c).of {
             Some((Whole::Fn(f), _)) => drop(fn_body(f)),
             Some((Whole::ConstOrStatic(k), _)) => drop(const_body(k)),
@@ -171,7 +171,8 @@ pub fn means(g: Gid) -> Meaning {
         _ => Meaning::Other,
     }
 }
-// WHY: all that `fast` has to know of the program around a function is in here, so that `keep` can look whether anything changed.
+// WHY: `keep` makes its keys from this. If `fast` heard of the program around a function in another way, old code would stay when that
+// changes.
 #[derive(Default)]
 pub struct World<'a> {
     pub near: Map<Gid, HeardOfAnother>,

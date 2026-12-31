@@ -26,7 +26,7 @@ struct Old {
     bytes: &'static [u8],
     rest_of_the_list_at: usize,
     changed_or_in_another_line: Set<Whole>,
-    // WHY: others need what checking these leaves.
+    // WHY: what these declare in their bodies, or hide behind `impl Trait`, is only there for others once they are checked.
     to_check_in_any_case: Set<Whole>,
     placed: Vec<BodyAndPieceWithLineAndColumn>,
     ran: Vec<Whole>,
@@ -128,7 +128,8 @@ impl Front {
         let late = match w { Whole::Fn(f) => f >= early()[KindOfNumber::Fn as usize], Whole::ConstOrStatic(c) => c >= early()[KindOfNumber::Const as usize] };
         self.old.as_ref().is_none_or(|o| late || o.to_check_in_any_case.contains(&w) || o.changed_or_in_another_line.contains(&w))
     }
-    // WHY: it's only for after all that has to be is checked. If it can't be read, nothing was kept.
+    // WHY: the kept numbers of what bodies declared are only right once all that is in `to_check_in_any_case` was checked. If this can't be
+    // read, nothing was kept.
     pub fn load(&mut self) -> bool {
         let Some(old) = &self.old else { return false };
         match Some(old).filter(|_| what_macros_declared_is_only_found_by_name()).and_then(KeptWithNumbersOfNow::new) {
@@ -196,7 +197,7 @@ impl Old {
                 }
             }
         }
-        // WHY: those files come after all others, in the order of their names.
+        // WHY: `Saver::new` counted the pieces in this order, and what follows names them by their number.
         let pieces = Pieces::with_each_once(own, &more);
         let placed = many(from, |from| Some((read_whole(from)?, u(from)?, u(from)?, u(from)?)))?;
         for (w, p, line, column) in &placed {
@@ -205,7 +206,7 @@ impl Old {
                 changed.insert(*w);
             }
         }
-        // WHY: more rests on these than what was kept says.
+        // WHY: what ran while compiling, and what is behind an `impl Trait`, also changes others that don't say so in what was kept.
         let (ran, hides) = (many(from, read_whole)?, many(from, read_whole)?);
         if changed.iter().any(|w| matches!(w, Whole::ConstOrStatic(_))) || ran.iter().chain(&hides).any(|w| changed.contains(w)) {
             return None;
@@ -292,7 +293,6 @@ impl KeptWithNumbersOfNow {
             let count = [u(from)?, u(from)?, u(from)?, u(from)?];
             let there = by.filter(|w| outermost(*w, &lates).is_some_and(|w| !old.changed_or_in_another_line.contains(&w)));
             numbers.0.push(match there {
-                // WHY: it's there, because all that declare something were checked.
                 Some(w) => Some(lates.iter().find(|l| l.by == Some((w, nth)) && (0..4).all(|k| l.to[k] - l.from[k] == count[k]))?.from),
                 None => None,
             });
@@ -358,7 +358,7 @@ impl KeptWithNumbersOfNow {
         for c in &closures {
             let (kind, params, ret, holds) = (*FNS.get(from.byte()? as usize)?, tys(from, &types)?, one_ty(from, &types)?, tys(from, &types)?);
             if let Some(c) = c {
-                // WHY: those that were checked again know it already, and it's the same.
+                // WHY: for a closure that was checked again, these are there already and the same.
                 let it = closure(*c);
                 let _ = (it.sig.set((params?, ret?)), it.holds.set(holds?.to_vec()));
                 let _ = it.kind.set(kind);
@@ -463,8 +463,8 @@ impl ir::LastingNames for Saver {
         Some(o.n() as u64 - 1)
     }
     fn place_near(&self, s: Span) -> (u64, u32) {
-        // WHY: one that isn't in any file can't be found again either.
-        self.pieces.piece_and_offset(s).map_or((u64::MAX, 0), |(p, by)| (p as u64, by))
+        const IN_NO_FILE: u64 = u64::MAX;
+        self.pieces.piece_and_offset(s).map_or((IN_NO_FILE, 0), |(p, by)| (p as u64, by))
     }
 }
 impl Saver {
@@ -479,7 +479,7 @@ impl Saver {
             ran.extend(&o.ran);
         }
         for (w, at) in noted::ASKED_IN_WHICH_LINE_IT_IS.lock().unwrap().iter() {
-            // WHY: if nobody knows who looked where it is, nothing can be kept.
+            // WHY: if it wasn't asked in a body, anyone can know the line by now, so nothing can be kept.
             let (p, _) = pieces.piece_and_offset(*at)?;
             let (_, line, column) = Span(pieces.all[p].at).place();
             placed.push((outermost((*w)?, &lates)?, p as u32, line, column));
@@ -631,7 +631,6 @@ impl Saver {
                 out.byte(19);
                 out.0.extend(n.to_le_bytes())
             }
-            // WHY: nothing that is finished has one of these.
             Kind::Infer(_) | Kind::At(_) | Kind::In(..) | Kind::Error => return None,
         }
         self.types_after_those_in_them.0.extend(out.0);
@@ -693,7 +692,7 @@ impl Saver {
         Some(())
     }
     fn save(mut self, who: u128, all: &[Gid]) -> Option<Vec<u8>> {
-        // WHY: data comes after what it leads to, and that after all that can't lead anywhere here.
+        // WHY: data is read back in this order, and needs what it leads to. That comes first, and nothing else here leads to data.
         let mut order: Vec<Gid> = all.iter().copied().filter(|g| !matches!(get(*g), Global::Data(_))).collect();
         fn after(g: Gid, seen: &mut Set<Gid>, order: &mut Vec<Gid>) {
             if let Global::Data(b) = get(g) {
@@ -739,7 +738,6 @@ impl Saver {
                         out.n(v as u64);
                         self.tys(out, l)?
                     }
-                    // WHY: these only ever run while compiling.
                     Inst::Const(..) | Inst::ConstWithoutAName(..) => return None,
                 },
                 Global::Foreign(s) => {
@@ -773,7 +771,7 @@ impl Saver {
                 }
             }
         }
-        // WHY: what was heard of types has to have numbers before all threads want them.
+        // WHY: the threads below can only read `self`, so all types get their numbers before.
         let here: Vec<Option<std::sync::Arc<lower::Packed>>> = order.iter().map(|g| if let Global::Code(i) = get(*g) { Some(lower::lowered(i)) } else { None }).collect();
         let with: Vec<Option<(Option<&lower::Packed>, &Heard, Option<&Blob>)>> = order.iter().zip(&here).map(|(g, l)| match get(*g) {
             Global::Code(_) => l.as_ref().map(|l| (Some(&**l), &l.heard, None)),
@@ -787,7 +785,6 @@ impl Saver {
                 Word::AddressLosesSize(a, b) => drop((self.number_of_type(*a)?, self.number_of_type(*b)?)),
             }
         }
-        // WHY: a closure can hold others, which nobody saw until now.
         let mut closed = Out::default();
         let mut i = 0;
         while let Some(c) = self.closures.get(i).copied() {

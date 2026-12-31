@@ -65,7 +65,7 @@ struct Build<'a> {
 
 pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     let mut cx = std::mem::take(&mut c.cx);
-    // WHY: what a closure takes depends on those in it, and on those that were made before it.
+    // WHY: what a closure holds depends on what those in it hold, so they come first. It can also hold one that was made before it.
     let mut order = vec![];
     fn after(c: &Checked, around: u32, order: &mut Vec<usize>) {
         for (n, _) in c.closures.iter().enumerate().filter(|x| x.1.closure_around_or_0 == around) {
@@ -110,7 +110,6 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         }
         let mut inside = vec![];
         out.iter().for_each(|c| closures_in(c.ty, &mut inside));
-        // WHY: like a struct that has itself in it, it would need room without an end.
         if inside.contains(&c.closures[n].id) {
             error(it.at, "this closure would have itself in what it holds");
             out.clear();
@@ -119,8 +118,9 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         if let Some(s) = cx.sigs_of_open_closures.iter().find(|x| x.0 == c.closures[n].id) {
             let _ = it.sig.set((cx.full_all(s.1), cx.full(s.2)));
         }
-        // WHY: what rests on this closure was only for as long as nobody knew what it holds and how it can be called.
-        cx.forget();
+        // WHY: these answers were found before it was known what this closure holds and how it can be called, such as whether it can be
+        // copied.
+        cx.forget_answers();
         captures[n] = out;
     }
     for (id, want, at) in std::mem::take(&mut cx.closures_that_have_to_be) {
@@ -155,7 +155,7 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
         };
         let tys: Vec<Ty> = std::iter::once(me).chain(cl.params.iter().map(|p| p.ty)).collect();
         let mut b = Build::new(&env, &mut cx, n as u32 + 1, cl.ret);
-        // WHY: its parameters come after the closure itself.
+        // WHY: 0 is what it returns and 1 the closure itself, so its parameters start at 2.
         b.written_types_with_lives = cl.written_types_with_lives.iter().enumerate().filter_map(|(i, t)| Some((if i == 0 { 0 } else { i as Loc + 1 }, (*t)?))).collect();
         let b = b.body(&tys, &cl.params, 1, cl.body, cl.span);
         inner.push((id, b));
@@ -181,6 +181,7 @@ struct Taker<'a> {
     out: Vec<Capture>,
     copies: Map<Ty, bool>,
 }
+type EndsAtAList = bool;
 fn copyable(cx: &mut Infer, memo: &mut Map<Ty, bool>, t: Ty) -> bool {
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Ref(false, _) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) | Kind::Never => return true,
@@ -210,8 +211,7 @@ impl<'a> Taker<'a> {
         let t = self.cx.full(t);
         copyable(self.cx, &mut self.copies, t)
     }
-    // WHY: what is one of several is taken with all of them.
-    fn place(&mut self, e: E<'a>) -> Option<(u32, Vec<(Pj, Ty)>, bool)> {
+    fn place(&mut self, e: E<'a>) -> Option<(u32, Vec<(Pj, Ty)>, EndsAtAList)> {
         match e.kind {
             EK::Local(n) => (!self.is_of_this_closure_or_one_in_it(n)).then(|| (n, vec![], false)),
             EK::Field(a, i) => {
@@ -285,7 +285,6 @@ impl<'a> Taker<'a> {
     fn add(&mut self, local: u32, path: Vec<(Pj, Ty)>, by: By, span: Span) {
         let ty = self.cx.full(self.c.locals[local as usize].ty);
         let path: Vec<(Pj, Ty)> = path.into_iter().map(|(p, t)| (p, self.cx.full(t))).collect();
-        // WHY: what is changed or given away behind a shared reference isn't a use of the closure's own.
         self.out.push(Capture { local, path: keep_all(path), by, ty, how_the_body_uses_it: by, span });
     }
     fn value(&mut self, e: E<'a>) {
@@ -377,7 +376,7 @@ impl<'a> Taker<'a> {
             _ => {}
         }
     }
-    // WHY: a pattern takes only what it binds, and looks at what it tests.
+    // WHY: what a pattern binds is held as it's bound, what it only tests is looked at, and for `_` nothing is held.
     fn matched(&mut self, e: E<'a>, pats: &[Pt<'a>]) {
         if !is_place(e) {
             return self.value(e);
@@ -411,7 +410,6 @@ impl<'a> Taker<'a> {
                 };
                 let mut any = whole;
                 for (i, q) in l {
-                    // WHY: the fields of a variant are taken with the whole value.
                     let f = if plain { to(EK::Field(e, *i), q.ty) } else { e };
                     any |= if plain { self.pattern(f, q) } else { self.pattern_of_what_is_only_taken_whole(e, q) };
                 }
@@ -479,7 +477,8 @@ fn settle_captures(all: &mut Vec<Capture>, moves: bool) {
     for c in all.iter_mut() {
         let ty_at = |i: usize| if i == 0 { c.ty } else { c.path[i - 1].1 };
         let derefs = c.path.iter().position(|p| p.0 == Pj::Deref);
-        // WHY: changing what a reference leads to doesn't change the reference, but only one may do it.
+        // WHY: whatever the body does behind a `&T` or a raw pointer, the reference that the closure holds stays as it is, so the closure
+        // can still be an `Fn`.
         let through_shared = (0..c.path.len()).any(|i| c.path[i].0 == Pj::Deref && matches!(*ty_at(i), Kind::Ref(false, _) | Kind::Ptr(..)));
         if through_shared && c.how_the_body_uses_it > By::Ref {
             c.how_the_body_uses_it = By::Ref;
@@ -525,7 +524,7 @@ fn settle_captures(all: &mut Vec<Capture>, moves: bool) {
             out.push(c);
         }
     }
-    // WHY: taking the whole of something can't go through a reference to it.
+    // WHY: two that became one can now be taken whole from behind a reference, and that has to end at the reference once more.
     if out.iter().any(|c| c.by == By::Value && c.path.iter().any(|p| p.0 == Pj::Deref)) {
         settle_captures(&mut out, moves);
     }
@@ -592,7 +591,7 @@ type NumbersLeft = Vec<(i128, i128)>;
 struct Known {
     place: Place,
     of_how_many: bool,
-    // WHY: empty for what isn't a number.
+    // WHY: empty means that it's no number, and not that nothing is left.
     can_still_be: NumbersLeft,
 }
 struct Tree<'a> {
@@ -643,10 +642,9 @@ impl<'a> Build<'a> {
                 self.bind(Place::of(l), p, None);
             }
         }
-        // WHY: what the last expression works with ends before the parameters do.
+        // WHY: in Rust, what the last expression works with is dropped before the parameters are.
         self.scopes.push(Scope { ends: vec![] });
         (self.var_scope, self.temp_scope) = (1, 1);
-        // WHY: what a constant refers to stays, like for a `let` of it.
         if self.env.keeps_what_it_refers_to {
             self.extend(e, false);
             self.how_many_stay_forever = self.temps_as_long_as_the_variable.len();
@@ -673,14 +671,14 @@ impl<'a> Build<'a> {
                 }
             }
         });
-        // WHY: only what never gets a value can still be unknown.
+        // WHY: what is still unknown never gets a value, so any type will do.
         if u.has(INFER) { u.fold(&mut |t| if let Kind::Infer(_) = *t { Some(Ty::unit()) } else { None }) } else { u }
     }
     fn local(&mut self, ty: Ty, span: Span) -> Loc {
         self.vars.push(Var { ty, name: None, mutable: true, span });
         self.vars.len() as Loc - 1
     }
-    // WHY: it goes away before what it was made with, which was there first.
+    // WHY: it only gets its place among what has to be dropped after what it was made with, so that it's dropped before that.
     fn temp(&mut self, e: E<'a>, ty: Ty) -> Loc {
         let l = self.local(ty, e.span);
         self.fill_empty(Place::of(l), e);
@@ -720,8 +718,7 @@ impl<'a> Build<'a> {
     fn goto(&mut self, b: Blk) {
         self.end(End::Goto(b));
     }
-    // WHY: nothing gets here, but what follows still has to be somewhere.
-    fn nowhere(&mut self) {
+    fn go_on_where_nothing_gets(&mut self) {
         self.at = self.block();
     }
     fn copies(&mut self, t: Ty) -> bool {
@@ -772,11 +769,11 @@ impl<'a> Build<'a> {
         let all = &self.env.captures[me];
         let at = all.iter().position(|c| c.local == n && c.path.len() <= p.path.len() && c.path.iter().zip(p.path).all(|(a, b)| a.0 == b.0));
         let Some(at) = at else {
-            // WHY: only parts of it were taken along. A pattern is about to say which.
+            // WHY: the closure only holds parts of it. A pattern asks for the whole first, and goes on to one of the parts.
             if all.iter().any(|c| c.local == n && c.path.len() > p.path.len() && c.path.iter().zip(p.path).all(|(a, b)| a.0 == b.0)) {
                 return p;
             }
-            // WHY: something that is never used can still be mentioned.
+            // WHY: the closure doesn't hold it, because the body names it without using it, as in `let _ = x`.
             let t = self.ty(self.env.checked.locals[n as usize].ty);
             let l = self.local(t, Span(0));
             return Place { local: l, path: p.path };
@@ -806,7 +803,7 @@ impl<'a> Build<'a> {
                     return Place::of(l);
                 }
                 if self.env.checked.locals[n as usize].in_closure_or_0 == self.this_closure_or_0 {
-                    // WHY: only in code that nothing gets to.
+                    // WHY: it's declared before it's used, except in code that nothing gets to.
                     return Place::of(self.declare(n));
                 }
                 Place { local: n | LOCAL_AROUND_THE_CLOSURE, path: &[] }
@@ -929,7 +926,7 @@ impl<'a> Build<'a> {
         self.step(Step::Call(to, f, keep_all(args)), span);
         if self.place_ty(to).is_never() {
             self.end(End::Never);
-            self.nowhere();
+            self.go_on_where_nothing_gets();
         }
     }
     fn place_ty(&self, p: Place) -> Ty {
@@ -937,7 +934,7 @@ impl<'a> Build<'a> {
     }
     fn run_for_its_effects(&mut self, e: E<'a>) {
         match e.kind {
-            // WHY: a place that is only named isn't looked at.
+            // WHY: `let _ = x` neither reads nor moves `x`.
             _ if is_place(e) => {
                 self.place(e);
             }
@@ -1004,7 +1001,7 @@ impl<'a> Build<'a> {
                 let p = self.place(a);
                 let t = self.ty(a.ty);
                 if may_drop(self.cx, &mut self.copies, t) {
-                    // WHY: the old value goes only when the new one is there.
+                    // WHY: the new value can be a part of the old one, so it's put aside before that is dropped.
                     let v = self.kept_apart(v, t, at);
                     self.step(Step::Drop(p), at);
                     self.set(p, Rv::Use(v), at);
@@ -1064,7 +1061,7 @@ impl<'a> Build<'a> {
             }
             EK::CallByTrait(f, args) => {
                 let t = self.ty(f.ty);
-                // WHY: a reference to a function that can be called while it's lent is lent on.
+                // WHY: to call `f`, which is a `&mut F`, lends what it leads to and doesn't give `f` away.
                 let (by, x) = match *t {
                     Kind::Ref(m, u) => {
                         let u = self.ty(u);
@@ -1078,7 +1075,7 @@ impl<'a> Build<'a> {
                         FnTrait::FnOnce => {
                             let now = args.iter().all(|a| only_looks_up(a));
                             let v = match (&*t, &f.kind) {
-                                // WHY: nobody knows how large it is, so it can't be put aside. Its box can.
+                                // WHY: a value without a known size can't be put aside, but its box can.
                                 (Kind::Dyn(_), EK::Deref(b)) if !now => {
                                     let v = self.value(b);
                                     match self.kept(v, b) {
@@ -1137,12 +1134,11 @@ impl<'a> Build<'a> {
             EK::Block(all, last) => self.scoped(all, last, to, at),
             EK::If(c, a, b) => {
                 let (yes, no, on) = (self.block(), self.block(), self.block());
-                // WHY: what the condition binds is there for the first part only.
                 let vars = std::mem::replace(&mut self.var_scope, self.scopes.len());
                 self.scopes.push(Scope { ends: vec![] });
                 let depth = self.scopes.len();
                     self.cond(c, yes, no);
-                // WHY: of several `let`s, the first ones can have bound something already.
+                // WHY: in `if let A = a && let B = b`, what the first one bound has to be dropped here too if the second one fails.
                 let ends = self.scopes[depth - 1].ends.clone();
                 self.at = no;
                 self.finish(ends, at);
@@ -1200,14 +1196,14 @@ impl<'a> Build<'a> {
                 }
                 self.end_all_down_to(depth, at);
                 self.goto(out);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
             EK::Continue(id) => {
                 let Some(x) = self.exits.iter().rfind(|x| x.id == id) else { return };
                 let (depth, again) = (x.depth, x.again.unwrap());
                 self.end_all_down_to(depth, at);
                 self.goto(again);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
             EK::Return(v) => {
                 match v {
@@ -1216,7 +1212,7 @@ impl<'a> Build<'a> {
                 }
                 self.end_all_down_to(0, at);
                 self.end(End::Return);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
             EK::Closure(n) => {
                 let mut v = vec![];
@@ -1258,7 +1254,7 @@ impl<'a> Build<'a> {
             EK::NeverEnds(a) => {
                 self.run_for_its_effects(a);
                 self.end(End::Never);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
             EK::Unsize(a) => {
                 let t = self.ty(a.ty);
@@ -1273,7 +1269,7 @@ impl<'a> Build<'a> {
             EK::Contract(..) => self.unit(to, at),
             EK::Error => {
                 self.end(End::Never);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
             _ => unreachable!("{:?}", e.kind),
         }
@@ -1387,7 +1383,6 @@ impl<'a> Build<'a> {
         };
         self.extend(e, binds_by_ref(p));
         if let PK::Bind { local: n, by_ref: None, sub: None } = p.kind {
-            // WHY: the value goes right where the variable is.
             let l = self.declare(n);
             self.var_of_local[n as usize] = None;
             self.written_types_with_lives.extend(said.map(|t| (l, t)));
@@ -1396,7 +1391,7 @@ impl<'a> Build<'a> {
             return self.ends(self.var_scope, l);
         }
         if let (PK::Wild, None) = (p.kind, said) {
-            // WHY: nothing is taken, so it's gone at the end of the statement.
+            // WHY: `let _ = f()` drops what `f` returns at the end of the statement.
             self.run_for_its_effects(e);
             return;
         }
@@ -1410,13 +1405,12 @@ impl<'a> Build<'a> {
                 self.goto(on);
                 self.at = no;
                 let l = self.local(Ty::never(), span);
-                // WHY: nothing that the pattern would bind is there yet.
                 let was = std::mem::take(&mut self.scopes[self.var_scope].ends);
                 let mut names = vec![];
                 each_binding(p, &mut |n, _| names.push(n));
-                let mine: Vec<Loc> = names.iter().filter_map(|n| self.var_of_local[*n as usize]).collect();
-                self.scopes[self.var_scope].ends = was.iter().copied().filter(|x| !mine.contains(&x.0)).collect();
-                // WHY: what was only needed for the value is gone before the other way begins.
+                let bound_by_the_pattern: Vec<Loc> = names.iter().filter_map(|n| self.var_of_local[*n as usize]).collect();
+                self.scopes[self.var_scope].ends = was.iter().copied().filter(|x| !bound_by_the_pattern.contains(&x.0)).collect();
+                // WHY: in `let .. else`, what the value was made with is dropped before the `else` runs.
                 let temps = std::mem::take(&mut self.scopes[self.temp_scope].ends);
                 self.finish(temps.clone(), span);
                 self.with_temps_of_its_own(|s| s.fill_empty(Place::of(l), x));
@@ -1446,7 +1440,7 @@ impl<'a> Build<'a> {
             }
             EK::Match(_, arms) => arms.iter().for_each(|a| self.extend(a.body, false)),
             EK::Call(f, l) if as_ctor_ty(f.ty) => l.iter().for_each(|a| self.extend(a, false)),
-            // WHY: a reference that is lent on, or a list seen as a slice.
+            // WHY: `&mut temp()` can become `&mut *&mut temp()` when it's lent on, and `temp()` has to last as long in there.
             EK::Deref(a) => self.extend(a, false),
             _ => {}
         }
@@ -1480,13 +1474,13 @@ impl<'a> Build<'a> {
                 let from = self.place_or_temp(x);
                 self.bind(from, p, Some(no));
                 self.goto(yes);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
             _ => {
                 let mut v = Val::Con(Con::int(0), Ty::bool());
                 self.with_temps_of_its_own(|s| {
                     v = s.value(e);
-                    // WHY: what it's read from can be gone when the temporaries are.
+                    // WHY: the switch comes after the temporaries are dropped, and it can be read from one of them.
                     if let (true, Val::Copy(p)) = (is_place(e) || matches!(e.kind, EK::Field(..)), v) {
                         let l = s.local(Ty::bool(), e.span);
                         s.set(Place::of(l), Rv::Use(Val::Copy(p)), e.span);
@@ -1494,7 +1488,7 @@ impl<'a> Build<'a> {
                     }
                 });
                 self.temp_value(v, yes, no);
-                self.nowhere();
+                self.go_on_where_nothing_gets();
             }
         }
     }
@@ -1517,7 +1511,7 @@ impl<'a> Build<'a> {
         let from = self.place_or_temp(x);
         if arms.is_empty() {
             self.end(End::Never);
-            return self.nowhere();
+            return self.go_on_where_nothing_gets();
         }
         let on = self.block();
         for a in arms {
@@ -1635,11 +1629,11 @@ impl<'a> Build<'a> {
                 let (yes, no) = (self.block(), self.block());
                 self.temp_value(Val::Copy(Place::of(ok)), yes, no);
                 let same = |x: &Pt<'a>| matches!(x.kind, PK::Is(f) if same_con(e, f));
+                let is_another_text = |x: &Pt<'a>| !same(x) && matches!((x.kind, e.kind), (PK::Is(Ex { kind: EK::Str(_), .. }), EK::Str(_)));
                 self.at = yes;
                 let left = cases.iter().filter_map(|c| {
                     let mut c = c.clone();
-                    // WHY: two different texts are never the same.
-                    if c.tests.iter().any(|x| x.0 == p && !same(&x.1) && matches!((x.1.kind, e.kind), (PK::Is(Ex { kind: EK::Str(_), .. }), EK::Str(_)))) {
+                    if c.tests.iter().any(|x| x.0 == p && is_another_text(&x.1)) {
                         return None;
                     }
                     c.tests.retain(|x| x.0 != p || !same(&x.1));
@@ -1693,22 +1687,21 @@ impl<'a> Build<'a> {
         } else {
             Val::Copy(p)
         };
-        // WHY: single numbers all go in one switch.
-        let mut single: Vec<i128> = vec![];
+        let mut single_numbers_for_one_switch: Vec<i128> = vec![];
         if lo == hi {
             for c in &cases {
                 for (q, x) in &c.tests {
                     if *q == p {
                         if let Test::Range { from: a, to: b, .. } = self.test(x) {
-                            if a == b && !single.contains(&a) {
-                                single.push(a);
+                            if a == b && !single_numbers_for_one_switch.contains(&a) {
+                                single_numbers_for_one_switch.push(a);
                             }
                         }
                     }
                 }
             }
         }
-        let ranges: Vec<(i128, i128)> = if lo == hi { single.iter().map(|v| (*v, *v)).collect() } else { vec![(lo, hi)] };
+        let ranges: Vec<(i128, i128)> = if lo == hi { single_numbers_for_one_switch.iter().map(|v| (*v, *v)).collect() } else { vec![(lo, hi)] };
         let depth = t.known.len();
         let from = self.at;
         let mut to = vec![];
@@ -1755,7 +1748,6 @@ impl<'a> Build<'a> {
         if lo == hi {
             return self.end(End::Switch(v, ty, keep_all(to), other));
         }
-        // WHY: inside the range means not below it and not above it.
         let (min, max) = (rest.first().map_or(lo, |r| r.0), rest.last().map_or(hi, |r| r.1));
         for (op, end, needed) in [(BinOp::Ge, lo, min < lo), (BinOp::Le, hi, max > hi)] {
             if needed {
@@ -1799,8 +1791,8 @@ impl<'a> Build<'a> {
             self.blocks.len() as Blk - 1
         });
         let Some(g) = guard else { return self.goto(to) };
-        // WHY: where to go on was found out before the condition, and a copy was made before it too, so it can't change what those are
-        // from.
+        // WHY: which arms are left was found out before the guard runs, and what the arm binds was copied before it. So the guard mustn't
+        // change any of it.
         let held = Place::of(self.local(Ty::unit(), g.span));
         self.unit(held, g.span);
         let on: Vec<Place> = t.known.iter().map(|k| k.place).chain(c.binds.iter().filter(|b| b.1.is_none()).map(|b| b.2)).collect();
@@ -1812,7 +1804,6 @@ impl<'a> Build<'a> {
         self.lent_to_the_guard.truncate(lent);
         for b in [no, yes] {
             self.at = b;
-            // WHY: here all of that is counted on, and so is the way there.
             for p in &on {
                 self.step(Step::KeepFixed { place: *p, while_used: held.local }, g.span);
             }
@@ -1935,7 +1926,7 @@ impl<'a> Build<'a> {
             EK::Neg(a) => self.number_if_known(a).map(|v| -v),
             EK::Block([], Some(a)) => self.number_if_known(a),
             EK::Const(c, args, _) if matches!(*self.ty(e.ty), Kind::Int(_) | Kind::Char | Kind::Bool) => {
-                // WHY: one that takes more work is compared while the program runs.
+                // WHY: if `konst` can't tell what it is, it's compared while the program runs.
                 crate::konst::value_of(c, args)
             }
             _ => None,
@@ -1997,7 +1988,7 @@ impl<'a> Build<'a> {
         let vt = self.ty(e.ty);
         let hold = self.local(vt, at);
         self.set(Place::of(hold), Rv::Use(v), at);
-        // WHY: a text can be behind the reference that the pattern went through.
+        // WHY: the pattern already went through the reference to a `str`, but the constant is still a `&str`.
         let (x, y, t) = if *t == Kind::Str {
             (r(self, p, t), Val::Copy(Place::of(hold)), t)
         } else {
@@ -2007,7 +1998,8 @@ impl<'a> Build<'a> {
         self.step(Step::Call(Place::of(ok), Callee::Fn(f, list(&[t, t]), None), keep_all(vec![x, y])), at);
     }
 }
-// WHY: only from how many there are at least it can be seen that the first and the last one aren't the same.
+// WHY: the first and the last of a list only count as two different places, which can be lent at once, if it's known how many there are at
+// least.
 fn with_least(t: &Tree, p: Place) -> Place {
     let mut out = Place::of(p.local);
     for (i, (pj, ty)) in p.path.iter().enumerate() {

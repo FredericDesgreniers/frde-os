@@ -59,7 +59,7 @@ fn write_stop_unless(w: &mut SourceWithNodes, all: &[Ask], who: &str) {
 pub fn stop_unless(all: &[Ask], who: &str, span: Span, rust: bool) -> R<Vec<Stmt>> {
     let mut w = SourceWithNodes { text: "{".into(), nodes: vec![] };
     write_stop_unless(&mut w, all, who);
-    // WHY: or the last one would be the value of the block, and not one of its statements.
+    // WHY: without `()`, the last one would be the value of the block, and not one of its statements.
     w.text.push_str("()}");
     Ok(w.parser(span, rust).block()?.stmts.to_vec())
 }

@@ -75,7 +75,7 @@ pub fn settled(t: Ty) -> Ty {
         Kind::Opaque(f, n, args) => {
             Some(settled(type_behind_impl_trait(f, n)?.subst(args)))
         }
-        // WHY: what isn't open is quickly seen.
+        // WHY: most types have no `impl Trait` in them, and the rest of it isn't looked at then, which is quicker.
         _ => (!u.has(OPAQUE)).then_some(u),
     });
     let mut cx = knowing();
@@ -199,7 +199,7 @@ pub fn reach(f: u32, args: Tys) -> Reach {
     }
 }
 
-// WHY: each comes with the arguments of its trait after `Self`.
+// WHY: the types are the `dyn` itself and then the arguments of the trait that the method is of.
 pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
     static ALL: Memo<Ty, &'static [(u32, Tys)]> = Memo::new();
     if let Some(l) = ALL.get(&d) {
@@ -220,7 +220,7 @@ pub fn methods(d: Ty) -> &'static [(u32, Tys)] {
             }
         }
         for (_, f) in &trait_(t).fns {
-            // WHY: only what can be called without knowing the type.
+            // WHY: the table of a `dyn` can only have what takes `self`, is generic over nothing itself and doesn't ask for `Self: Sized`.
             let ast = &func(*f).ast;
             let own = sig(*f).generics.names.len() > trait_(t).generics.names.len();
             if ast.first_param_is_self && !own && sig(*f).generics.unsized_[0] {

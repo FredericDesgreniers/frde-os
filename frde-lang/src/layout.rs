@@ -329,7 +329,7 @@ fn of_adt(t: Ty, a: u32) -> Layout {
                     l.gap = Some(Gap { at: 0, t, first_used: 1, last_used: Gap::mask(t) });
                 }
             }
-            // WHY: what is changed while others look can't tell them anything.
+            // WHY: what is in a cell can change while others look, so a value that it can't have mustn't stand for another variant.
             "unsafe_cell" => l.gap = None,
             _ => {}
         }

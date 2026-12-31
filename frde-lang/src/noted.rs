@@ -12,7 +12,7 @@ struct Now {
 thread_local! {
     static NOW: RefCell<Now> = const { RefCell::new(Now { whole: None, closures: 0, lates: 0 }) };
 }
-// WHY: it can be in the middle of another body that needs this one.
+// WHY: checking a body can need another one in the middle of it, so what was noted for the first is put aside.
 pub fn while_checking<R>(whole: Option<Whole>, f: impl FnOnce() -> R) -> R {
     let was = NOW.replace(Now { whole, closures: 0, lates: 0 });
     let open = OPEN.take();
@@ -46,14 +46,14 @@ pub fn next_closure(at: Span) -> u32 {
     open(id);
     id
 }
-// WHY: when that's done, all is known of them, also for others.
+// WHY: until these are built, only this thread knows what they hold. See `OPEN`.
 pub fn build_with_closures<R>(ids: &[u32], build: impl FnOnce() -> R) -> R {
     let was = OPEN.take();
     ids.iter().for_each(|id| open(*id));
     let r = build();
     for (id, now) in OPEN.replace(was) {
         let it = CLOSURES.get(id);
-        // WHY: another thread may have been first, with the same.
+        // WHY: another thread may have been first, and found the same.
         let _ = (now.sig.get().map(|s| it.sig.set(*s)), now.holds.get().map(|h| it.holds.set(h.clone())), now.kind.get().map(|k| it.kind.set(*k)));
     }
     r
@@ -67,7 +67,7 @@ pub struct DeclaredInABody {
     module: u32,
 }
 static DECLARED_IN_BODIES: Mutex<Vec<DeclaredInABody>> = Mutex::new(vec![]);
-// WHY: one at a time, so that all that it declares is next to each other.
+// WHY: nobody else declares anything in the meantime, so the numbers of all that this declares are next to each other.
 pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     let by = whose_and_the_how_manieth(|n| &mut n.lates);
     let mut all = DECLARED_IN_BODIES.lock().unwrap();
@@ -93,7 +93,6 @@ pub fn words(w: Whole) -> String {
     l.and_then(|l| l.by.map(|(by, nth)| format!("{} {nth} {k} {}", words(by), n - l.from[k]))).unwrap_or_default()
 }
 
-// WHY: without a body, it's something that everyone can know.
 pub static ASKED_IN_WHICH_LINE_IT_IS: Mutex<Vec<(Option<Whole>, Span)>> = Mutex::new(vec![]);
 pub fn asked_in_which_line_it_is(at: Span) {
     let whole = NOW.with_borrow(|n| n.whole);
@@ -111,7 +110,7 @@ pub fn answer(value: Option<&str>) -> u128 {
 pub fn asked_of_the_environment(key: &str, value: Option<&str>) {
     ASKED_OF_THE_ENVIRONMENT.lock().unwrap().insert(key.into(), answer(value));
 }
-// WHY: more depends on what ran while compiling than what calls it.
+// WHY: if one of these changes, more than what calls it can come out in another way, so `front` keeps nothing then.
 pub static RAN_WHILE_COMPILING: Mutex<Option<Set<Whole>>> = Mutex::new(None);
 pub fn ran_while_compiling(i: Inst) {
     if let Some(w) = i.whole() {

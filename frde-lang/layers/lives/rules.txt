@@ -82,4 +82,4 @@ relate.rs | self.must_outlive_as(t, l.put(args, n), !named); | self.must_outlive
 src/infer.rs | self.found_with_what_is_still_looked_at = true;\n            return *h; | return *h; | kept_send_between | A type that could be sent if one that has it in it can isn't remembered as one that can
 src/infer.rs | Has::Yes(_) if self.last_yes_is_a_guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
 src/infer.rs | Has::Yes(_) if !s.last_yes_is_a_guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in
-src/build.rs | cx.forget(); | (); | right-guess_copy_holds | What was a guess before it was known what a closure holds is looked at again then
+src/build.rs | cx.forget_answers(); | (); | right-guess_copy_holds | What was a guess before it was known what a closure holds is looked at again then

@@ -524,7 +524,8 @@ pub fn read_all(sources: &[Source]) {
             let plain = name.sym.str().trim_start_matches("r#");
             let tries = match path {
                 Some(p) => {
-                    // WHY: a path can start in the folder that a module would have, also if it isn't there.
+                    // WHY: `#[path]` starts in the folder that the module would have. That doesn't have to be there, so `..` is taken off
+                    // by name.
                     let mut to = dir.clone();
                     for part in std::path::Path::new(&*p.str()).components() {
                         match part { std::path::Component::ParentDir if to.file_name().is_some() => drop(to.pop()), part => to.push(part) }
@@ -565,7 +566,7 @@ pub fn read_all(sources: &[Source]) {
                 }
             }
             if left.len() == before {
-                // WHY: a macro can come from another crate through a `use`.
+                // WHY: a macro can come through a `use`, so those are resolved before the rest is looked for once more.
                 c.resolve_uses_until_nothing_changes(false);
                 left.retain(|call| {
                     let known = find_macro(call.module, call.path).is_some();
@@ -599,7 +600,7 @@ pub fn read_all(sources: &[Source]) {
     let _ = COUNTS_AND_FILES_ONCE_ALL_WAS_READ.set((counts(), impls(), files().iter().map(|f| f.start).collect()));
 }
 
-// WHY: all that goes through what a trait needs counts on that this ends.
+// WHY: whoever goes through all that a trait needs would never stop.
 fn refuse_traits_that_need_themselves() {
     fn go(t: u32, on: &mut Vec<u32>, done: &mut Vec<bool>) {
         if on.contains(&t) {
@@ -1448,7 +1449,8 @@ impl<'a> Scope<'a> {
                 let d = self.dynamic(b, t.span);
                 self.lives.map_or(d, |l| {
                     let open = matches!(l.unnamed.get(), Unnamed::FoundOutLater);
-                    // WHY: nobody wrote it if it lasts forever, so it isn't what a function returns either.
+                    // WHY: a `dyn` without a lifetime lasts forever, also in what a function returns, where the lifetime of a reference
+                    // would come from the parameters.
                     mk(Kind::In(if life.is_none() && !open { crate::lives::fixed() } else { l.life(life, t.span) }, d))
                 })
             }
@@ -1724,7 +1726,8 @@ impl<'a> Scope<'a> {
                     let lives = it.bounds.lives.iter().enumerate().map(|(i, n)| mk(Kind::Param(FIRST_LIFE_PARAM + i as u32, *n)));
                     let own = impl_(i).types.iter().find(|x| x.0 == name.sym).map_or(0, |x| x.1.generics.lives.len());
                     let own = self.lives_of_the_type_itself(own, seg);
-                    // WHY: what it asks for wouldn't be seen any more in what it is.
+                    // WHY: if the type asks for something, such as `where Self: 'a`, it isn't replaced by what it stands for, because there
+                    // nobody could see that any more.
                     if let Some((t, args)) = it.of.filter(|of| !crate::lives::outlives_that_a_type_asks_for(of.0, name.sym).is_empty()) {
                         return mk(Kind::Proj(t, name.sym, list(&[args, &own[..]].concat())));
                     }
@@ -1814,14 +1817,14 @@ impl<'a> Scope<'a> {
             self.put_each_in_a_for_with_all_lives_from(&mut out[n..], from, b.path.span);
         }
     }
-    // WHY: or everyone could choose another lifetime for the same.
+    // WHY: whoever calls it could choose any lifetime for the result otherwise.
     fn refuse_lives_in_the_last_that_the_rest_does_not_say(&self, all: &[Ty], from: u32, at: Span) {
         let Some((last, rest)) = all.split_last() else { return };
         last.each_life_not_determined_by(rest, &mut |l| if matches!(*l, Kind::At(Life::OfForNotKnownYet(n)) if n >= from) {
             error(at, "nothing that it takes says which lifetime this is in what it returns");
         });
     }
-    // WHY: the same lifetime has the same number in all of them.
+    // WHY: a lifetime that is in several of them has the same number in each, so they are numbered together.
     fn put_each_in_a_for_with_all_lives_from(&self, all: &mut [Pred], from: u32, at: Span) {
         if self.lives.is_some() {
             all.iter().filter(|p| matches!(p, Pred::Proj(..))).for_each(|p| self.refuse_lives_in_the_last_that_the_rest_does_not_say(&p.parts(), from, at));
@@ -1923,7 +1926,7 @@ fn how_long_all_with_this_trait_last(tr: u32) -> Option<ForeverOrAsLongAsItsPara
     let all: Vec<Option<usize>> = t.ast.outlived.iter().copied().chain(me).filter_map(own).chain(supers).collect();
     all.iter().find(|l| l.is_none()).or(all.first()).copied()
 }
-// WHY: what its trait says goes first, because it has to last that long anyway.
+// WHY: with `trait A: 'static`, every `dyn A` lasts that long anyway, so this goes before the usual lifetime.
 pub fn dyn_lasts_as_its_trait_says_or(d: Ty, usual: impl FnOnce() -> Ty) -> Ty {
     let said = if let Kind::Dyn([b, ..]) = *d {
         how_long_all_with_this_trait_last(b.of).and_then(|l| l.map_or(Some(crate::lives::fixed()), |i| b.args.get(trait_(b.of).generics.names.len() - 1 + i).copied()))
@@ -2156,7 +2159,8 @@ fn index_impls() {
     let mut consts: Map<(Head, Sym), Vec<(u32, u32)>> = Map::default();
     let mut of: Vec<Vec<u32>> = vec![vec![]; traits() as usize];
     let mut by: Vec<Map<Head, Vec<u32>>> = vec![Map::default(); traits() as usize];
-    // WHY: types of impls can need the impls of traits, but only to find a type without its trait.
+    // WHY: to read the types of an impl can need impls of traits, which are only looked for by their trait then. So all traits come before
+    // the first type.
     for i in 0..impls() {
         if let Some(p) = impl_(i).ast.of {
             if let Ok((Def::Trait(t), _)) = resolve(impl_(i).module, p, Space::Types) {

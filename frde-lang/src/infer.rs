@@ -75,23 +75,23 @@ pub struct Infer {
     // WHY: it has an impl, but nobody knows yet whether all is so that this asks for. That's enough to go on with, but not to
     // copy or send something.
     pub last_yes_is_a_guess: bool,
-    // WHY: that is no guess, so nobody could tell later. A guess can be remembered: nobody takes it for more, and each thing that
-    // it asks for is written down and looked at by itself.
+    // WHY: an answer that counts on a type that is still looked at can turn out wrong, and nobody could tell later, so it isn't remembered.
+    // A guess can be: nobody takes it for more, and each thing that it asks for is written down and looked at by itself.
     found_with_what_is_still_looked_at: bool,
     done: Map<(u32, Option<Sym>, Tys), (Ty, u32)>,
     done_in_this_attempt: Vec<(u32, Option<Sym>, Tys)>,
-    // WHY: nothing is so only because of itself.
+    // WHY: which answers rest on which, to find those that would only be so because of themselves.
     needs_by_number: Vec<Vec<u32>>,
     needing_in_this_attempt: Vec<u32>,
     looked_at_now: u32,
-    // WHY: only code that is made for a machine may do that.
+    // WHY: what is behind an `impl Trait` mustn't matter to whoever checks a caller, only when machine code is made.
     pub looks_behind_impl_trait: bool,
 }
 
 pub type Wrong = Vec<(Pred, Span)>;
 
 const DEEPEST: u32 = 64;
-// WHY: one that has another one in it each time would never end.
+// WHY: a type can have a larger one of its own kind in it, again and again, and looking at all of them would never end.
 const MOST_TYPES_IN_ONE: usize = 20_000;
 fn is_made_of_at_most(t: Ty, most: &mut u32) -> bool {
     *most = most.saturating_sub(1);
@@ -111,7 +111,7 @@ impl Infer {
             let p = self.env[i];
             let q = self.normal_pred(p, Span(0));
             if p != q {
-                // WHY: both would be two answers to the same question.
+                // WHY: it replaces the old one, because both would count as two answers to the same question.
                 self.env[i] = q;
             }
         }
@@ -128,7 +128,7 @@ impl Infer {
             Kind::Adt(a, args) if adt(a).shape == Shape::Struct && adt(a).lang.is_none_or(|l| l.str() != "phantom") => match adt(a).variants[0].fields.last().map(|_| field_types(a)[0].last().unwrap()) {
                 None => true,
                 Some(t) => match **t {
-                    // WHY: most are known right away.
+                    // WHY: this only saves the `subst` below, which would say the same.
                     Kind::Param(i, _) => self.is_sized(args[i as usize]),
                     Kind::Adt(b, _) if b == a => true,
                     Kind::Adt(..) | Kind::Str | Kind::Slice(_) | Kind::Dyn(_) => self.is_sized(t.subst(args)),
@@ -143,7 +143,7 @@ impl Infer {
             return;
         }
         self.env.push(p);
-        self.forget();
+        self.forget_answers();
         if let Pred::Trait(t, args) = p {
             for s in supers(t) {
                 self.assume_with_supers(s.subst(args));
@@ -214,7 +214,7 @@ impl Infer {
         self.undo(at, n, p, c, k);
         r
     }
-    // WHY: an answer that nobody looks at again needs all that can be worked out by now of what is still needed.
+    // WHY: this answer is final, unlike one that waits in `pending`, so all that can be worked out by now has to be before it's asked.
     pub fn try_settled_and_undo<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
         let needed = self.pending.clone();
         let r = self.try_and_undo(|s| {
@@ -331,7 +331,7 @@ impl Infer {
         (n, std::mem::replace(&mut self.looked_at_now, n))
     }
     fn needs_what_is_done(&mut self, n: u32, pred: Pred, at: Span) {
-        // WHY: nothing needs what is written in a body.
+        // WHY: 0 is the body itself, and no answer rests on what that needs.
         if self.looked_at_now == 0 {
             return;
         }
@@ -418,8 +418,7 @@ impl Infer {
         }
     }
 
-    // WHY: something is known now that wasn't, such as what a closure holds.
-    pub fn forget(&mut self) {
+    pub fn forget_answers(&mut self) {
         self.found.clear();
         self.done.clear();
     }
@@ -433,7 +432,7 @@ impl Infer {
         let args = self.full_all(args);
         let open = args.iter().any(|a| a.has(INFER));
         let q = (t, if open { self.with_unknowns_in_order(args) } else { args });
-        // WHY: a type that has itself in it can be sent if all else in it can, and `has_if_all_in_it_does` sees to that.
+        // WHY: a marker such as `Send` goes on here, because `has_if_all_in_it_does` sees to types that have themselves in them.
         if (open || !is_marker(t)) && self.being_answered.contains(&q) {
             self.depth -= 1;
             return Has::Maybe;
@@ -481,7 +480,7 @@ impl Infer {
         if me.has(ERROR) {
             return Has::Yes(From::Known);
         }
-        // WHY: what is given goes before any impl.
+        // WHY: as in Rust, what a `where` says goes before any impl.
         let mut fits: Vec<Pred> = vec![];
         for i in 0..self.env.len() {
             if let p @ Pred::Trait(u, with) = self.env[i] {
@@ -597,7 +596,7 @@ impl Infer {
                     let mut left = vec![];
                     let mut asked = vec![];
                     for p in open {
-                        // WHY: one at a time, because what was found for one makes the next one easy.
+                        // WHY: each is worked out only when it's its turn, because the one before it can have said which type is meant.
                         let p = s.normal_pred(p, Span(0));
                         asked.push(s.full_pred(p));
                         match s.holds(p) {
@@ -714,14 +713,13 @@ impl Infer {
             return *h;
         }
         let first = self.found_by_all_in_it.is_empty();
-        // WHY: one that has a larger one of itself in it never ends.
         if self.found_by_all_in_it.len() > MOST_TYPES_IN_ONE || !is_made_of_at_most(me, &mut 10_000) {
             return Has::No;
         }
         self.found_by_all_in_it.insert((t, me), Has::Yes(From::Known));
-        // WHY: how deep they are in each other says nothing about whether this ends.
+        // WHY: types can be deeper in each other than `DEEPEST`. That this ends is up to `MOST_TYPES_IN_ONE`.
         let depth = std::mem::take(&mut self.depth);
-        // WHY: how something inside has it isn't how this does.
+        // WHY: where a type inside has it from says nothing about where this one does.
         let h = match self.all_in_it_have(t, me, sync) { Has::Yes(_) => Has::Yes(From::Known), h => h };
         self.depth = depth;
         if !matches!(h, Has::Yes(_)) {
@@ -775,7 +773,7 @@ impl Infer {
             Pred::Trait(t, args) => {
                 let h = self.has(t, args);
                 let guess = self.last_yes_is_a_guess;
-                // WHY: what this one says decides whether the rest fits.
+                // WHY: to confirm it also says what the unknown types are, and that can fail to fit.
                 if let Has::Yes(f) = h {
                     if args.iter().any(|a| a.has(INFER)) && self.confirm(t, args, f, Span(0)).is_none() {
                         return Has::No;
@@ -884,7 +882,7 @@ impl Infer {
                 if !self.unify_impl(args, with, made) {
                     return None;
                 }
-                // WHY: they say more about the types in the impl.
+                // WHY: what the impl asks for can say which types are meant that are still unknown in it.
                 for p in impl_preds(i) {
                     if made.iter().any(|t| self.unknown(*t)) || matches!(p, Pred::Proj(..)) {
                         self.need(p.subst(made), at);
@@ -904,7 +902,7 @@ impl Infer {
             }
             Has::Yes(_) => Some(mk(Kind::Proj(t, name, self.full_all(args)))),
             Has::No => {
-                // WHY: whether the trait is there is checked elsewhere.
+                // WHY: this is no error yet: the layer `lives` asks for the trait once more, and gives it.
                 let full = self.full_all(args);
                 if full.iter().any(|t| t.has(INFER)) { None } else { Some(mk(Kind::Proj(t, name, full))) }
             }

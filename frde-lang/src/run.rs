@@ -178,7 +178,8 @@ impl Machine {
             self.end = self.stack + STACK;
         }
         let before = self.stack;
-        // WHY: what the outermost has on its stack can be part of the result.
+        // WHY: what is made can point to something on the stack of the outermost function, so that isn't taken from ours, which is used
+        // again.
         let slots: Vec<usize> = f.slots.iter().map(|Slot { size: n, align: a, .. }| {
             if keep {
                 let p = take(*n as usize, *a as usize);
@@ -187,7 +188,7 @@ impl Machine {
             }
             let p = self.stack.next_multiple_of((*a).max(16) as usize);
             self.stack = p + *n as usize + 16;
-            // WHY: what was here before isn't part of anything.
+            // WHY: what an earlier call left here mustn't get into what is made.
             if self.stack < self.end {
                 // SAFETY: it's inside of the stack.
                 unsafe { std::ptr::write_bytes(p as *mut u8, 0, *n as usize) };
@@ -404,7 +405,7 @@ impl Writer<'_> {
         }
         b
     }
-    // WHY: any word that is an address here must be one that was made here.
+    // WHY: without a type, every word that looks like one of our addresses is taken for one.
     fn scan(&mut self, at: usize, from: usize, n: usize, b: &mut Blob) {
         copy(at, from, n, b);
         let mut o = (at + from).next_multiple_of(8) - at;
@@ -413,7 +414,7 @@ impl Writer<'_> {
             o += 8;
         }
     }
-    // WHY: only what is part of the value is written down. What is left of others in between is an address of this time.
+    // WHY: between the parts of a value can be old addresses, which are other ones each time, so only the parts are written down.
     fn walk(&mut self, t: Ty, at: usize, off: usize, b: &mut Blob) {
         if !has_links(t) {
             return copy(at, off, layout(t).size as usize, b);
@@ -446,7 +447,7 @@ impl Writer<'_> {
             Kind::Array(e, n) => {
                 let Kind::Const(n) = *n else { return };
                 let size = layout(e).size as usize;
-                // WHY: a large table that is still empty leads nowhere.
+                // WHY: to go through a large table one by one takes long, and one that is all zero has no addresses in it.
                 if is_zero(at + off, size * n as usize) {
                     return;
                 }
@@ -463,7 +464,7 @@ impl Writer<'_> {
                 if let Tag::Number { at: o, t } | Tag::Gap { at: o, t, .. } = l.tag {
                     copy(at, off + o as usize, t.size() as usize, b);
                 }
-                // SAFETY: as above.
+                // SAFETY: a value of this type is here.
                 let v = unsafe {
                     match l.tag {
                         Tag::OnlyVariant(v) => v,
@@ -514,7 +515,7 @@ impl Writer<'_> {
                 b.links.push((off as u32, g, add));
                 0u64
             }
-            // WHY: nothing is there, but it's not null.
+            // WHY: nobody may look there, but a reference is never null.
             None => 16,
         };
         b.bytes[off..off + 8].copy_from_slice(&zero.to_le_bytes());

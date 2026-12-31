@@ -17,7 +17,7 @@ use std::sync::OnceLock;
 pub enum Want {
     Nothing,
     Is(Ty),
-    // WHY: it's only likely, because a value of another type can still become this one.
+    // WHY: a value of another type can still become this one, so nobody may count on it.
     Like(Ty),
 }
 use Want::*;
@@ -49,7 +49,7 @@ pub struct Check<'a> {
     generics: &'a Generics,
     owner: Owner,
     me: Option<Ty>,
-    // WHY: nobody looks at lifetimes in a number, so there are none in one.
+    // WHY: `None` in a number that is part of a type, because nobody looks at lifetimes there.
     lives: Option<&'static [Sym]>,
     locals: Vec<Local>,
     names: Vec<(Sym, u32, u32)>,
@@ -120,7 +120,6 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     c.lives = Some(&lives::sig(f).bounds.lives);
     let at = it.name.span;
     let mut hidden = vec![];
-    // WHY: what it hides is found out like any other type that isn't written.
     let mut ret = s.ret;
     if !s.returned_impl_traits.is_empty() {
         hidden = c.cx.fresh_args(s.returned_impl_traits.len());
@@ -213,14 +212,12 @@ impl<'a> Check<'a> {
     }
     fn finish(&mut self, at: Span) {
         self.settle();
-        for round in 0..3 {
+        for _ in 0..3 {
             for n in 0..self.cx.vars.len() {
                 let t = mk(Kind::Infer(n as u32));
                 match self.cx.vars[n] {
                     Var::Int => drop(self.cx.unify(t, Ty::int(Int::I32))),
                     Var::Float => drop(self.cx.unify(t, mk(Kind::Float(64)))),
-                    // WHY: nothing says what it is, so it's likely from something that never ends.
-                    Var::Any if round == 2 => {}
                     _ => {}
                 }
             }
@@ -258,7 +255,7 @@ impl<'a> Check<'a> {
             for p in &self.cx.pending {
                 if let Pred::Trait(t, a) = p.pred {
                     let me = self.cx.full(a[0]);
-                    // WHY: what a closure holds isn't known yet, so what has one in it is asked again when it is.
+                    // WHY: what a closure holds is only known once its body is built, so what has one in it is asked again there.
                     let mut waits = false;
                     me.walk(&mut |t| waits |= matches!(*t, Kind::Closure(..)));
                     if !waits && !is_marker(t) {
@@ -381,20 +378,19 @@ impl<'a> Check<'a> {
         match (*self.cx.look(a), *self.cx.look(b)) {
             (Kind::Array(a, _), Kind::Slice(b)) => Some(self.cx.unify(a, b)),
             (Kind::Dyn(a), Kind::Dyn(b)) => {
-                // WHY: it can be known by less.
+                // WHY: `dyn A + Send` can become `dyn A`.
                 let fewer = a.len() > b.len() && a[0].of == b[0].of && b.iter().all(|b| a.iter().any(|a| a.of == b.of));
                 fewer.then(|| self.cx.unify_all(a[0].args, b[0].args) && a[0].binds.iter().zip(b[0].binds).all(|(a, b)| self.cx.unify(a.1, b.1)))
             }
             (Kind::Infer(_), Kind::Dyn(_)) if self.cx.unknown(a) => None,
-            // WHY: a struct loses its size with its last field.
+            // WHY: a struct can only lose its size with its last field, as when `S<[u8; 4]>` becomes `S<[u8]>`.
             (Kind::Adt(d, x), Kind::Adt(e, y)) if d == e && x != y && adt(d).shape == Shape::Struct => {
                 let mut k = None;
                 field_types(d)[0].last()?.walk(&mut |t| if let Kind::Param(n, _) = *t { k = Some(n as usize) });
                 let k = k?;
-                // WHY: another field that knows the type would be of another type then.
-                let mut other = false;
-                field_types(d)[0].split_last()?.1.iter().for_each(|t| t.walk(&mut |t| other |= matches!(*t, Kind::Param(n, _) if n as usize == k)));
-                if other {
+                let mut another_field_has_it = false;
+                field_types(d)[0].split_last()?.1.iter().for_each(|t| t.walk(&mut |t| another_field_has_it |= matches!(*t, Kind::Param(n, _) if n as usize == k)));
+                if another_field_has_it {
                     return None;
                 }
                 let to = self.cx.look(y[k]);
@@ -423,7 +419,7 @@ impl<'a> Check<'a> {
         let (from, to) = (self.known(x.ty), self.known(to));
         let at = x.span;
         if from == to {
-            // WHY: a reference that can change something is lent, and not given away.
+            // WHY: a `&mut` is lent on and not moved, so that it can be used again afterwards.
             if let Kind::Ref(true, t) = *from {
                 return Some(ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Deref(x), t, at)), from, at));
             }
@@ -512,7 +508,7 @@ impl<'a> Check<'a> {
         if let Some(x) = self.cx_try(x, ty) {
             return x;
         }
-        // WHY: functions by their names have different types, but the same address type.
+        // WHY: each function has a type of its own, so branches with two of them become a pointer to a function.
         let (a, b) = (self.cx.look(ty), self.cx.look(x.ty));
         if let (Kind::FnDef(..) | Kind::Closure(..), Kind::FnDef(..) | Kind::Closure(..)) = (*a, *b) {
             if let Some((p, r)) = self.cx.call_sig(a) {
@@ -528,7 +524,6 @@ impl<'a> Check<'a> {
                 return self.coerce(x, ptr);
             }
         }
-        // WHY: what came before can also be made into the new one.
         let made: Option<Vec<E<'a>>> = all.iter().map(|e| self.try_coerce(e, b)).collect();
         if let (Some(made), false) = (made, all.is_empty()) {
             all.copy_from_slice(&made);
@@ -578,7 +573,7 @@ impl<'a> Check<'a> {
             }
             EK::IndexByTrait(false, y, i) => {
                 self.cx.need(Pred::Trait(t_index_mut(), list(&[y.ty, i.ty])), x.span);
-                // WHY: an array that `index` made a slice of.
+                // WHY: this is how `index` sees an array as a slice, so it goes back to the array and makes the slice from that.
                 if let EK::Deref(Ex { kind: EK::Unsize(Ex { kind: EK::Ref(false, a), .. }), span, .. }) = y.kind {
                     if *span == x.span {
                         let r = ex(self.nodes, EK::Ref(true, self.reached_to_change_it(a)), a.ty.refer(true), x.span);
@@ -633,7 +628,6 @@ impl<'a> Check<'a> {
         }
         ex(self.nodes, EK::Fn(None), mk(Kind::FnDef(f, args)), at)
     }
-    // WHY: what a type says of its parameters has to be so where one is made.
     fn needs_what_the_type_asks_for(&mut self, a: u32, args: Tys, at: Span) {
         for p in adt_preds(a) {
             self.cx.need(p.subst(args), at);
@@ -697,7 +691,6 @@ impl<'a> Check<'a> {
                 }
             }
         }
-        // WHY: what begins with a type goes on in that.
         if segs.len() > 1 && !p.global && (first.sym == kw::Self_ || self.scope().param(first.sym).is_some()) {
             let me = if first.sym == kw::Self_ { self.me } else { self.scope().param(first.sym) };
             let Some(me) = me else {
@@ -878,7 +871,7 @@ impl<'a> Check<'a> {
         }
         list(&out)
     }
-    // WHY: nothing else is known of what it's in than the type.
+    // WHY: `me` is all that is known of what it's in, so what that is generic over stands as an error.
     fn said_own(&self, f: u32, me: Option<Ty>, outer: usize, seg: &ast::Seg) -> Option<&'static WrittenArgs> {
         let around = lives::owner_lives(func(f).owner).len();
         self.said_args(fn_generics(f), me, vec![Ty::error(); outer], vec![life_to_find(); around], seg.args, seg.name.span)
@@ -1021,7 +1014,7 @@ impl<'a> Check<'a> {
             }
             match b.value {
                 Some(e) => todo.push((Stmt::Expr(e, semi), is_last)),
-                // WHY: what was before it is the value then.
+                // WHY: a macro that gives nothing, at the end of a block, leaves the expression before it as the value of the block.
                 None if is_last && b.stmts.is_empty() => {
                     if let Some(Stmt::Expr(e, false)) = out.last() {
                         last = Some(*e);
@@ -1058,7 +1051,7 @@ impl<'a> Check<'a> {
                     }
                     return ex(self.nodes, EK::IntCharOrBool(-v), x.ty, at);
                 }
-                // WHY: only what can be below zero has a negative.
+                // WHY: -1 fits in every number that has negatives, and in no other.
                 self.numbers_that_have_to_fit.push((-1, x.ty, at));
                 self.unary(t_neg(), EK::Neg(x), x, at)
             }
@@ -1083,11 +1076,7 @@ impl<'a> Check<'a> {
             }
             ExprKind::Ref(m, a) => {
                 let inner = match want.ty().map(|t| *self.cx.look(t)) {
-                    Some(Kind::Ref(_, t) | Kind::Ptr(_, t)) => match *self.cx.look(t) {
-                        Kind::Slice(_) | Kind::Str | Kind::Dyn(_) => Like(t),
-                        // WHY: a value of another type may still lead to it.
-                        _ => Like(t),
-                    },
+                    Some(Kind::Ref(_, t) | Kind::Ptr(_, t)) => Like(t),
                     _ => Nothing,
                 };
                 let x = self.expr(a, inner);
@@ -1190,7 +1179,6 @@ impl<'a> Check<'a> {
                     .map(|(i, e)| match (wants, want) {
                         (Some(l), Is(_)) => {
                             let x = self.expr(e, Is(l[i]));
-                            // WHY: it's only made into what is wanted if it can be.
                             self.cx_try(x, l[i]).unwrap_or(x)
                         }
                         (Some(l), _) => self.expr(e, Like(l[i])),
@@ -1283,7 +1271,7 @@ impl<'a> Check<'a> {
                 let (mut pats, mut bodies, mut guards): (Vec<Pt<'a>>, Vec<E<'a>>, Vec<Option<E<'a>>>) = (vec![], vec![], vec![]);
                 let mut all_dead = true;
                 let mut writes = false;
-                // WHY: the patterns can say more about the type than what comes before.
+                // WHY: the patterns of all arms come before the first body, because they can say more about the type of `x`.
                 let mut names = vec![];
                 for arm in arms {
                     let from = self.names.len();
@@ -1341,7 +1329,8 @@ impl<'a> Check<'a> {
             ExprKind::For(p, of, b, label) => {
                 let of = self.expr(of, Nothing);
                 let all = self.for_loop(p, of, b, label, at);
-                // WHY: what it goes through is gone when it ends, also where it's the last thing in a block.
+                // WHY: what `for` goes through is dropped when it ends. As the last expression of a block it would last longer without this
+                // one.
                 ex(self.nodes, EK::Block(self.nodes.all(&vec![St::Expr(all)]), None), all.ty, at)
             }
             ExprKind::Break(label, value) => {
@@ -1379,11 +1368,10 @@ impl<'a> Check<'a> {
                 };
                 let x = self.expr(a, hint);
                 let from = self.known(x.ty);
-                // WHY: what would happen by itself can also be asked for.
-                let plain = !(self.is_number(from) && (self.is_number(to) || self.cx.unknown(to)));
-                // WHY: from one pointer to another, `as` can also say that it's for another lifetime.
+                let could_happen_by_itself = !(self.is_number(from) && (self.is_number(to) || self.cx.unknown(to)));
+                // WHY: `as` from one raw pointer to another can also change a lifetime in it, which can't happen by itself.
                 let pointers = matches!((*from, *self.cx.look(to)), (Kind::Ptr(..), Kind::Ptr(..)));
-                if plain && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
+                if could_happen_by_itself && from != to && !pointers && !(self.cx.unknown(from) && self.is_number(to)) {
                     let y = self.cx.try_and_undo_if_it_fails(|_| Some(())).and_then(|_| self.quiet_coerce(x, to));
                     if let Some(y) = y {
                         return as_said(ex(self.nodes, y.kind, to, at));
@@ -1415,11 +1403,10 @@ impl<'a> Check<'a> {
     }
     fn quiet_coerce(&mut self, x: E<'a>, to: Ty) -> Option<E<'a>> {
         self.cx.try_and_undo_if_it_fails(|_| Some(()))?;
-        // WHY: unsizing asks for traits, which is only right if that is what happens.
-        let was = self.cx.pending.len();
+        let needed_before = self.cx.pending.len();
         let r = self.try_coerce(x, to);
         if r.is_none() {
-            self.cx.pending.truncate(was);
+            self.cx.pending.truncate(needed_before);
         }
         r
     }
@@ -1434,7 +1421,7 @@ impl<'a> Check<'a> {
                 error(at, "this macro makes something that can't be here");
                 return None;
             }
-            // WHY: one expression stays that, so that a place stays a place.
+            // WHY: in `&mut m!()`, what the macro gives has to stay a place, and a block around it would move the value out.
             return Some(match (b.stmts, b.value, b.items) {
                 ([], Some(e), []) => e,
                 _ => keep(Expr { kind: ExprKind::Block(b, None), span: at }),
@@ -1508,7 +1495,7 @@ impl<'a> Check<'a> {
         if compares {
             let mut wanted = Like(t);
             if !self.is_plain(t) && !self.cx.unknown(t) && !matches!(*t, Kind::Ptr(..)) {
-                // WHY: if it can only be compared with one thing, the other side is made into that.
+                // WHY: if this type can only be compared with one other, the other side can be made into that.
                 let r = self.cx.fresh();
                 self.cx.need(Pred::Trait(op_trait(op, false), list(&[t, r])), at);
                 self.settle();
@@ -1548,7 +1535,7 @@ impl<'a> Check<'a> {
                 self.same(y.span, u, t);
                 return ex(self.nodes, EK::Bin(op, x, y), t, at);
             }
-            // WHY: the other side can still say what this one is.
+            // WHY: in `1 + &x`, `x` says which kind of number the `1` is.
             if let (Kind::Ref(_, v), Some(Var::Int | Var::Float)) = (*u, self.cx.var_of(t)) {
                 self.cx.unify(t, v);
             }
@@ -1572,7 +1559,7 @@ impl<'a> Check<'a> {
         let out = self.cx.normal(mk(Kind::Proj(tr, kw::Output, list(&[t, r]))), at);
         ex(self.nodes, EK::Bin(op, x, y), out, at)
     }
-    // WHY: numbers behind references are calculated with directly, and not by calling a trait.
+    // WHY: `&a + &b` with numbers becomes the instruction itself, and not a call of `Add`.
     fn number_behind(&mut self, x: E<'a>, t: Ty) -> (E<'a>, Ty) {
         if let Kind::Ref(_, u) = *t {
             let u = self.known(u);
@@ -1696,7 +1683,7 @@ impl<'a> Check<'a> {
         ];
         let body = ex(self.nodes, EK::Match(call, self.nodes.all(&arms)), Ty::unit(), at);
         let bind = self.nodes.keep(Pat { kind: PK::Bind { local: n, by_ref: None, sub: None }, ty: it, span: at });
-        // WHY: what it goes over can come from something without a name, which has to last until the end.
+        // WHY: in `for x in f().iter()`, what `f` returns has to last until the end. It does in a `match`, and wouldn't in a `let`.
         ex(self.nodes, EK::Match(made, self.nodes.all(&vec![Arm { pat: bind, guard: None, body: ex(self.nodes, EK::Loop(id, body), Ty::unit(), at) }])), Ty::unit(), at)
     }
     fn option_variants(&self) -> (u32, u32) {
@@ -1791,7 +1778,6 @@ impl<'a> Check<'a> {
                         let ret = self.cx.normal(mk(Kind::Proj(once, kw::Output, of)), at);
                         let Kind::Tuple(params) = *self.known(given) else { break };
                         let xs = self.arguments(params, ret, args, want, at);
-                        // WHY: it changes something, so what it's in has to be reached that way.
                         let mut has = |t: u32| matches!(self.cx.has(t, of), Has::Yes(_));
                         if has(t_fn_mut()) && !has(t_fn()) {
                             x = self.reached_to_change_it(x);
@@ -1816,7 +1802,6 @@ impl<'a> Check<'a> {
             args.iter().for_each(|a| { self.expr(a, Nothing); });
             return vec![];
         }
-        // WHY: what is wanted of the result can say what the arguments are.
         let mut hints: Vec<Ty> = params.to_vec();
         if let Is(w) = want {
             let w = self.cx.look(w);
@@ -1837,7 +1822,7 @@ impl<'a> Check<'a> {
                     Some(params.iter().map(|p| c.full(*p)).collect::<Vec<_>>())
                 });
                 if let Some(found) = found {
-                    // WHY: whatever only existed during the attempt is unknown again.
+                    // WHY: unknown types that were made during the attempt are gone with it, so each gets a new one.
                     let mut new: Vec<(u32, Ty)> = vec![];
                     hints = found
                         .iter()
@@ -1919,7 +1904,6 @@ impl<'a> Check<'a> {
                 let Some((f, outer)) = self.method_that_takes_exactly(target, t, name, at) else { continue };
                 let me = match how {
                     None => match *t {
-                        // WHY: it's lent, and not given away.
                         Kind::Ref(true, u) => {
                             let p = self.reached_to_change_it(place);
                             ex(self.nodes, EK::Ref(true, ex(self.nodes, EK::Deref(p), u, at)), t, at)
@@ -1946,7 +1930,6 @@ impl<'a> Check<'a> {
                 return ex(self.nodes, EK::Call(item, self.nodes.all(&all)), ret, at);
             }
         }
-        // WHY: a field can hold something to call, which needs brackets around it.
         let t = self.cx.full(x.ty);
         error(at, format!("`{t}` has no method `{name}`"));
         args.iter().for_each(|a| { self.expr(a, Nothing); });
@@ -1984,7 +1967,6 @@ impl<'a> Check<'a> {
                     if !c.unify(me, target) {
                         return None;
                     }
-                    // WHY: an impl can be for only some of the types.
                     let fits = impl_preds(*i).iter().all(|p| c.try_and_undo(|c| c.holds(p.subst(&made))) != Has::No);
                     fits.then_some(made)
                 });
@@ -1994,7 +1976,7 @@ impl<'a> Check<'a> {
             }
         }
         let scope = traits_with_methods_that_can_be_called_in(self.module);
-        // WHY: inside an impl, the trait that it's for is there too.
+        // WHY: as in Rust, inside an impl the methods of its trait can be called without a `use` for it.
         let here = match self.owner {
             Owner::Impl(i) => impl_trait(i).map(|t| t.0),
             _ => None,
@@ -2102,7 +2084,7 @@ impl<'a> Check<'a> {
                     return ex(self.nodes, EK::Index(place, y), e, at);
                 }
                 Kind::Array(e, _) => {
-                    // WHY: everything else works on slices.
+                    // WHY: only slices have impls of `Index`.
                     let r = ex(self.nodes, EK::Unsize(ex(self.nodes, EK::Ref(false, place), t.refer(false), at)), e.slice().refer(false), at);
                     let s = ex(self.nodes, EK::Deref(r), e.slice(), at);
                     let args = list(&[e.slice(), it]);
@@ -2188,7 +2170,6 @@ impl<'a> Check<'a> {
         };
         let ty = mk(Kind::Adt(a, args));
         if let Some(w) = want.ty() {
-            // WHY: what is wanted can say what it's generic over.
             if let Kind::Adt(b, _) = *self.cx.look(w) {
                 if a == b && !args.is_empty() && self.cx.is_sized(w) {
                     self.cx.try_and_undo_if_it_fails(|c| c.unify(ty, w).then_some(()));
@@ -2334,7 +2315,6 @@ impl<'a> Check<'a> {
             }
             xs.push(x);
         }
-        // WHY: each way to write each argument is an entry of its own.
         let mut entries: Vec<(usize, Sym)> = vec![];
         let mut template: Vec<u8> = vec![];
         let mut entry = |arg: usize, how: Sym| match entries.iter().position(|e| *e == (arg, how)) {
@@ -2377,7 +2357,6 @@ impl<'a> Check<'a> {
         let mut made = vec![];
         for (arg, how) in entries {
             let x = xs[arg];
-            // WHY: an argument is written through a reference to it, and never moved.
             let r = ex(self.nodes, EK::Ref(false, x), x.ty.refer(false), x.span);
             let write = if how.str() == "count" {
                 self.same(x.span, x.ty, Ty::usize());
@@ -2422,10 +2401,9 @@ impl<'a> Check<'a> {
     fn pat(&mut self, p: L<ast::Pat>, ty: Ty, by_ref_because_behind_one: Option<bool>) -> Pt<'a> {
         let at = p.span;
         let make = |kind, ty| -> Pt<'a> { self.nodes.keep(Pat { kind, ty, span: at }) };
-        // WHY: patterns for what is behind a reference go through it by themselves.
-        let looks_through = match p.kind {
+        let looks_through_refs = match p.kind {
             PatKind::Tuple(_) | PatKind::TupleStruct(..) | PatKind::Struct(..) | PatKind::Slice(_) => true,
-            // WHY: a constant that is a reference itself is compared as one.
+            // WHY: a constant that is a reference itself is compared as one, so the pattern doesn't go through the reference.
             PatKind::Path(ref p) => !matches!(resolve(self.module, p, Space::Values), Ok((Def::Const(c), _)) if matches!(*const_ty(c), Kind::Ref(..))),
             PatKind::Bind { name, by_ref: None, mutable: false, sub: None } => match self.const_or_variant(name) {
                 Some(Def::Const(c)) => !matches!(*const_ty(c), Kind::Ref(..)),
@@ -2435,7 +2413,7 @@ impl<'a> Check<'a> {
             PatKind::Range(..) => true,
             _ => false,
         };
-        if looks_through {
+        if looks_through_refs {
             let t = self.known(ty);
             if let Kind::Ref(m, inner) = *t {
                 let by_ref_because_behind_one = Some(by_ref_because_behind_one.unwrap_or(true) && m);
@@ -2453,7 +2431,6 @@ impl<'a> Check<'a> {
                 }
                 let how = by_ref.or(if mutable { None } else { by_ref_because_behind_one });
                 let t = how.map_or(ty, |m| ty.refer(m));
-                // WHY: in `a | b`, both sides bind the same.
                 let n = match self.names_from_another_side_of_or.iter().find(|x| x.0 == name.sym && x.1 == name.expansion) {
                     Some(x) => {
                         let n = x.2;
@@ -2469,7 +2446,6 @@ impl<'a> Check<'a> {
             PatKind::Lit(e) => {
                 let t = self.known(ty);
                 let x = self.expr(e, Like(t));
-                // WHY: a literal `b"..."` is also a slice.
                 if let (EK::Bytes(s), Kind::Slice(_) | Kind::Array(..)) = (x.kind, self.behind(t)) {
                     let u8s = Ty::int(Int::U8);
                     let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(self.nodes, EK::IntCharOrBool(c as i128), u8s, at)), ty: u8s, span: at }).collect::<Vec<_>>();
@@ -2478,7 +2454,7 @@ impl<'a> Check<'a> {
                     return make(PK::Deref(make(PK::Slice(self.nodes.all(&each), None, &[]), inner)), t);
                 }
                 if let (EK::Str(_), Kind::Str) = (x.kind, *t) {
-                    // WHY: the text itself is behind the reference that was looked through.
+                    // WHY: the pattern already went through the reference to the `str`, so `x`, which is a `&str`, isn't of the same type.
                     return make(PK::Is(x), ty);
                 }
                 self.same(at, x.ty, ty);
@@ -2519,7 +2495,7 @@ impl<'a> Check<'a> {
                         let q = self.pat(q, inner, None);
                         make(PK::Deref(q), t)
                     }
-                    // WHY: its own type is behind a reference that was looked through.
+                    // WHY: the pattern `&x` already went through a reference here, and that is the one that it names.
                     _ if by_ref_because_behind_one.is_some() => {
                         let q = self.pat(q, t, None);
                         make(q.kind, t)

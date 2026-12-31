@@ -107,7 +107,7 @@ impl Own<'_> {
             }
         }
         for l in 0..self.locals {
-            // WHY: the number of a local is also that of its node.
+            // WHY: the number of a local is also that of its node, which is counted on wherever a node is looked for.
             self.nodes.push(LocalOrPlaceGivenAway { place: Place::of(l), parent: NONE, kids: vec![], end_of_those_in_it: l + 1 });
         }
         for (l, t) in &trees {
@@ -154,7 +154,7 @@ impl Own<'_> {
         let mut n = p.local;
         let mut t = self.b.vars[p.local as usize].ty;
         for (i, (pj, u)) in p.path.iter().enumerate() {
-            // WHY: any field of a union is all of it.
+            // WHY: the fields of a union are the same bytes, so if one is given away, all of it is.
             if matches!(*t, Kind::Adt(a, _) if adt(a).shape == Shape::Union) {
                 return (n, true);
             }
@@ -170,7 +170,7 @@ impl Own<'_> {
         (n, self.nodes[n as usize].end_of_those_in_it)
     }
     fn put(&self, s: &mut State, n: u32, there: bool) {
-        // WHY: a local's own number isn't next to those in it.
+        // WHY: the nodes of all locals come first, so that of a local isn't next to those of its parts.
         let node = &self.nodes[n as usize];
         s.put(n, n + 1, there);
         if node.place.path.is_empty() {
@@ -260,7 +260,7 @@ impl Own<'_> {
         if exact {
             return or_a_part && self.all(n).any(|n| bit(&s.may_have_none, n));
         }
-        // WHY: it's in something of which only parts can be gone. In a list, those can be what this is or has in it.
+        // WHY: only a part of this list can be gone, but an index can lead to just that one, or to something in it.
         let i = self.nodes[n as usize].place.path.len();
         let len = array_len(self.ty(Place { local: p.local, path: &p.path[..i] }));
         let part = |k: u32| self.nodes[k as usize].place.path[i].0;
@@ -316,7 +316,7 @@ impl Own<'_> {
                 self.has_to_be_mutable(*p, at);
             }
             if let Step::Set(p, _) | Step::Call(p, ..) = step {
-                // WHY: the first value of a variable doesn't change it.
+                // WHY: `let x; x = 1;` gives `x` its first value, and needs no `mut`.
                 if !p.path.is_empty() || bit(&s.may_have_a_value, p.local) && !self.b.vars[p.local as usize].ty.is_unit() {
                     self.has_to_be_mutable(*p, at);
                 }

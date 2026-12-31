@@ -5,7 +5,7 @@ use crate::{defs::*, ir::{SaidOfNumber, T}, opt::Span as Reach, layout::*, lower
 // whoever has the address of just this number, whoever makes something of one type look like another, whoever isn't compiled with
 // it, and types with a form that others know too, such as devices. Such a field can be anything.
 // Every way in which memory gets another type has to come through one of the functions of `Heard`: `looks_like`, `leaves` and `is_a`
-// for a cast, `loses_size`, `becomes` for `transmute`, `overlaps` for a union, `foreign`, and `any` for bytes written over it.
+// for a cast, `loses_size`, `becomes` for `transmute`, `overlaps` for a union, `foreign`, and `comes_from_somewhere_else` for bytes written over it.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Said {
     Between(i64, i64),
@@ -22,7 +22,7 @@ pub struct Heard {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Word {
     SomeoneHasTheAddressOf(SaidOfNumber),
-    // WHY: also what is behind the addresses in it.
+    // WHY: this type, and all that is behind the addresses in it.
     ComesFromSomewhereElse(Ty),
     AddressLosesSize(Ty, Ty),
     AskedForTypeId(Ty),
@@ -34,7 +34,7 @@ struct Behind {
 }
 
 fn of(s: Said) -> SaidOfNumber {
-    // WHY: 0 says nothing.
+    // WHY: 0 is `SaidOfNumber::NOTHING`.
     SaidOfNumber::new(IDS.get_or_make(s, || ALL.add(s)) + 1)
 }
 pub fn between(lo: i64, hi: i64) -> SaidOfNumber {
@@ -46,10 +46,9 @@ pub fn field_of(t: Ty, v: u32, i: u32) -> SaidOfNumber {
 fn number(t: Ty) -> bool {
     matches!(*t, Kind::Int(i) if i.size() < 16)
 }
-// WHY: someone outside of the program can know how it's laid out, or its parts lie on top of each other.
 fn others_can_write_its_fields(a: u32) -> bool {
     let it = adt(a);
-    // WHY: what is in a cell can be written by whoever sees it, without a word.
+    // WHY: whoever has a `&Cell` can write it, and `Heard` isn't told of that.
     it.lang.is_some_and(|l| l.str() == "unsafe_cell") || it.shape == Shape::Union || it.repr.c || it.repr.packed || it.repr.transparent
 }
 pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> SaidOfNumber {
@@ -58,22 +57,21 @@ pub fn field(parent: Ty, v: u32, i: u32, t: Ty) -> SaidOfNumber {
     }
     match *parent {
         Kind::Adt(a, _) if others_can_write_its_fields(a) => SaidOfNumber::NOTHING,
-        // WHY: as many as are in memory.
-        Kind::Adt(a, l) if adt(a).variants[v as usize].fields[i as usize].is_how_many_or_a_place_among_them && layout(l[0]).size > 0 => most(layout(l[0]).size),
+        Kind::Adt(a, l) if adt(a).variants[v as usize].fields[i as usize].is_how_many_or_a_place_among_them && layout(l[0]).size > 0 => most_in_memory(layout(l[0]).size),
         Kind::Adt(..) | Kind::Tuple(_) | Kind::Closure(..) => of(Said::Field { of: parent, variant: v, field: i }),
         _ => SaidOfNumber::NOTHING,
     }
 }
-// WHY: all of it is in memory, and addresses have 47 bits.
 pub fn length(t: Ty) -> SaidOfNumber {
     let size = match *t {
         Kind::Str => 1,
         Kind::Slice(e) => layout(e).size,
         _ => 0,
     };
-    if size == 0 { SaidOfNumber::NOTHING } else { most(size) }
+    if size == 0 { SaidOfNumber::NOTHING } else { most_in_memory(size) }
 }
-fn most(size: u64) -> SaidOfNumber {
+// WHY: all of them are in memory, and addresses have 47 bits.
+fn most_in_memory(size: u64) -> SaidOfNumber {
     between(0, ((1u64 << 47) / size) as i64)
 }
 pub fn part(t: Ty, at: u64) -> SaidOfNumber {
@@ -133,7 +131,7 @@ fn looks(t: Ty, at: u64, to: &mut Set<(u64, Look)>) {
         k => nothing_in(k),
     }
 }
-// WHY: a single byte, or nothing, doesn't say what is there.
+// WHY: an address of bytes, or of nothing, is used for anything, so it doesn't say what is really there.
 fn is_just_bytes(t: Ty) -> bool {
     match *t {
         Kind::Dyn(_) | Kind::Str | Kind::Fn(..) => true,
@@ -148,7 +146,7 @@ impl Heard {
         }
     }
     pub fn looks_like(&mut self, a: Ty, b: Ty, at: Span) {
-        // WHY: an address of one is one of many too.
+        // WHY: an address of a `T` and one of a `[T]` lead to the same, so only the `T` counts.
         let one = |mut t: Ty| {
             while let Kind::Array(e, _) | Kind::Slice(e) = *t {
                 t = e;
@@ -177,7 +175,7 @@ impl Heard {
             self.all.insert(Word::AddressLosesSize(a, b));
         }
     }
-    // WHY: everything behind the addresses in it is taken for the other type too.
+    // WHY: unlike with a cast, what is behind the addresses in it gets another type too.
     pub fn becomes(&mut self, a: Ty, b: Ty) {
         if a != b {
             self.comes_from_somewhere_else(a);
@@ -230,7 +228,7 @@ impl Heard {
         o.put_while_compiling.iter().for_each(|(o, s)| self.put(*o, *s));
     }
 }
-// WHY: in which order the functions of a program come doesn't matter.
+// WHY: the functions come in any order, so it has to come out the same in each.
 #[derive(Default)]
 pub struct Known {
     heard: Heard,
@@ -273,7 +271,7 @@ impl Known {
         match (*a, *b) {
             _ if a == b => {}
             (Kind::Ref(_, a) | Kind::Ptr(_, a), Kind::Ref(_, b) | Kind::Ptr(_, b)) => self.word(Word::AddressLosesSize(a, b)),
-            // WHY: this is all that changes: the last field, which has the same in it.
+            // WHY: the value stays what it is. `behind` has its type, for when the `dyn` can be anything.
             (_, Kind::Dyn(_)) => {
                 let it = self.behind.entry(b).or_default();
                 it.all.push(a);

@@ -3,7 +3,7 @@ use frde_lives::*;
 
 pub struct Tables;
 
-// WHY: these can exist wherever something is of the impl, because whoever uses it shows that.
+// WHY: whoever uses the impl already shows that these types are allowed, so the contract can count on that.
 fn types_that_the_impl_is_for(owner: Owner) -> Vec<Ty> {
     let Owner::Impl(i) = owner else { return vec![] };
     let it = lives::impl_in(i);
@@ -27,7 +27,7 @@ fn func_of(f: u32) -> Func {
     let (it, s) = (func(f), lives::sig(f));
     let exist = s.params.iter().chain([&s.ret]).copied().chain(types_that_the_impl_is_for(it.owner)).collect();
     let mut c = contract(&sig(f).generics, &s.bounds, exist);
-    // WHY: what is said of an `impl Trait` is kept with that.
+    // WHY: what is said of an `impl Trait` is in `impl_traits` below, and would be asked twice.
     c.bounds.outlives.retain(|o| !matches!(*o.0, Kind::Opaque(..)));
     let impl_traits = s.returned_impl_traits.iter().zip(&s.lives_each_can_hold).enumerate().map(|(n, (preds, held))| {
         let seen_from_outside = |t: Ty| t.fold(&mut |t| match *t {
@@ -152,7 +152,7 @@ fn find(cx: &mut Infer, t: u32, args: Tys) -> Option<Why> {
         let Has::Yes(f) = cx.has(t, args) else { return None };
         Some(match cx.confirm(t, args, f, Span(0))? {
             From::Impl(i, made) => {
-                // WHY: what it's generic over can follow from what it asks for.
+                // WHY: what the impl asks for can say which types are meant that are still unknown in it.
                 cx.settle();
                 let made = cx.full_all(made);
                 if made.iter().any(|t| t.has(INFER)) {
@@ -190,7 +190,8 @@ pub fn check(it: &Declared) {
         Declared::Impl(i) => (impl_preds(i).clone(), Thing::Impl(i)),
         Declared::Adt(a) => (adt_preds(a).clone(), Thing::Adt(a)),
         Declared::Does(i, f) => {
-            // WHY: what the trait says of what this is generic over is all that is known of that.
+            // WHY: whoever calls it through the trait only shows what the trait asks for, so it can't count on what the impl asks for
+            // beyond that.
             let mut env = impl_preds(i).clone();
             let Some((t, args)) = impl_trait(i) else { return };
             let Some((_, g)) = trait_(t).fns.iter().find(|x| x.0 == func(f).name.sym) else { return };

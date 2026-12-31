@@ -37,7 +37,7 @@ pub fn known(all: &[Gid]) -> said::Known {
     let statics = all.iter().filter_map(|g| if let Global::Static(s) = get(*g) { run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.heard) } else { None });
     said::Known::new(code.iter().map(|l| &l.heard).chain(statics))
 }
-// WHY: always in the same order, whoever found something first.
+// WHY: the program is put together in this order, so it has to be the same each time, whoever found something first.
 fn with_all_they_lead_to(roots: &[Gid], leads: impl std::ops::Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
     let mut seen: Set<Gid> = Set::default();
     let mut out: Vec<Gid> = roots.iter().copied().filter(|g| seen.insert(*g)).collect();
@@ -67,7 +67,6 @@ pub fn needed(roots: &[Gid]) -> Vec<Gid> {
 }
 pub fn roots() -> Vec<Gid> {
     let mut out = vec![];
-    // WHY: what the standard library offers to others is only there if somebody asks for it.
     out.extend(exports().into_iter().map(|(f, _)| code(Inst::Fn(f, &[]))));
     if let Some(m) = main_fn() {
         out.push(code(Inst::Fn(m, &[])));
@@ -129,7 +128,7 @@ pub fn sorts(all: &[Gid]) -> String {
 
 #[derive(Clone)]
 enum GoodOnItsOwn {
-    // WHY: it's looked at often, so it isn't packed.
+    // WHY: whoever calls it looks at it to be made fast, and to unpack it each time would take long.
     CanBeInlined(Arc<Func>),
     IsOnlyCalled(Arc<lower::Packed>, EffectOnMemory),
 }
@@ -166,7 +165,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     let code = |g: &Gid| matches!(get(*g), Global::Code(_));
     let every: Vec<Gid> = in_program(&[all, right_whoever_calls_them].concat(), &|g| optimised(g).unwrap());
     let fns: Vec<(Gid, GoodOnItsOwn)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
-    // WHY: the rest is a part of others by now, or was never called.
+    // WHY: this gives back the memory of those that aren't in `every`: they became a part of others or are never called.
     OPTIMISED.clear();
     let fns: Vec<(Gid, Arc<Func>)> = fns.into_iter().map(|(g, f)| (g, f.f())).collect();
     // WHY: what has an address can be called by anyone, and so can what the last steps put in.
@@ -188,14 +187,14 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         l.sort();
         l.iter().for_each(|l| eprintln!("{l}"));
     }
-    // WHY: how each was is gone once it's made again, or there would be two of all of them.
+    // WHY: the old one of each is dropped as soon as the new one is made, so that there are never two of all of them in memory.
     let fns: Vec<(Gid, Mutex<Option<Arc<Func>>>)> = fns.into_iter().map(|(g, f)| (g, Mutex::new(Some(f)))).collect();
     let new = each(&fns, |(g, f)| {
         let f = &f.lock().unwrap().take().unwrap();
         let facts = opt::Told::new(f, &opt::WholeSeenFrom { whole: &known, me: *g, always: &said::always });
         kept.or(|k| k.again(*g, &facts.every_answer), || opt::optimise_again_with_facts(f, &World { facts: Some(&facts), ..World::default() })).0
     });
-    // WHY: some were only different in which fields their numbers are from.
+    // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
     let ids: Vec<Gid> = fns.into_iter().map(|x| x.0).collect();
     let new: Map<Gid, Arc<Func>> = ids.iter().copied().zip(new.into_iter().map(Arc::new)).collect();
     let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| new[&g].clone());
@@ -222,12 +221,12 @@ fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
         }
     }
 }
-// WHY: `order` has what a function calls before it.
+// WHY: what a function calls has to come before it in `order`.
 fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
     let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
     let mut found: Map<u64, Vec<Gid>> = Map::default();
     for (g, m) in order.iter().zip(each(order, |g| opt::hash_without_whom_it_calls(&how(*g)))) {
-        // WHY: what the compiler knows by its name stays what it is.
+        // WHY: the compiler finds these by their name, so none is replaced by another that does the same.
         if matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).lang.is_some() || func(f).ast.role != ast::Role::Plain) {
             continue;
         }
@@ -255,13 +254,13 @@ fn heard_of_others(f: &Func, called_only_once: &dyn std::ops::Fn(Gid) -> bool, r
         for c in &f.calls {
             let Callee::Global(g) = c.to else { continue };
             let made = if first { ready(g) } else { of.and_then(|h| knew(h, g)) };
-            // WHY: more can be known of it through another one.
+            // WHY: what is there already stays, unless more is known of it this time.
             if out.get(&g).is_some_and(|n| n.effect_if_made.is_some() || made.is_none()) {
                 continue;
             }
             let means = means(g);
             let effect_if_made = made.as_ref().map(|f| f.does());
-            // WHY: `assume` and `old` are looked into however they are.
+            // WHY: whoever calls `assume` or `old` needs the code itself, also if it would be too large to be a part of others.
             let code_if_it_matters = made.filter(|f| matches!(means, Meaning::Assume | Meaning::Old) || matches!(f, GoodOnItsOwn::CanBeInlined(_))).map(|f| f.f());
             // WHY: until it's made, all there is of one with a contract is its outside.
             let means = if matches!(means, Meaning::OutsideOfContract(_)) && effect_if_made.is_some() { Meaning::Other } else { means };
@@ -326,7 +325,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         let once = |h: Gid| times_called.get(first(h) as usize) == Some(&1);
         let ready = |h: Gid| Some(first(h)).and_then(|h| place_in_order.get(h as usize).filter(|x| **x < place_in_order[g as usize]).and_then(|_| optimised(h)));
         let mut f = raw(g).f();
-        // WHY: others only ask how the outside of a contract was written.
+        // WHY: the outside of a contract stays, because those that call it ask how it was written.
         match get(g) {
             Global::Code(i) if !is_outside_of_contract(i) => lower::forget(i),
             _ => {}
@@ -386,7 +385,7 @@ pub fn prove_fns_and_listed(all: &[Gid], names: &str) -> Vec<Gid> {
     let names: Set<&str> = names.lines().map(str::trim).collect();
     all.iter().copied().filter(|g| matches!(get(*g), Global::Code(i @ Inst::Fn(f, _)) if func(f).ast.must_never_fail || !names.is_empty() && names.contains(&inst_name(i)[..]))).collect()
 }
-// WHY: running out of memory or stack, and never being done, are not looked at.
+// WHY: a function that runs out of memory or stack, or is never done, still counts as one that never fails.
 pub fn check_proofs(all: &[Gid]) {
     let asked: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(Inst::Fn(f, _)) if func(f).ast.must_never_fail)).collect();
     let why = why_each_could_fail(&asked);
@@ -454,7 +453,7 @@ pub fn check_listed_as_if_prove_fns(all: &[Gid], names: &str) {
     }
 }
 type Why = (Span, &'static str);
-// WHY: what it calls is only named: nobody looks in there.
+// WHY: what a function calls is given back by its number, and nobody looks into it here.
 fn what_could_go_wrong(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
     let Global::Code(i) = get(g) else { return to(Ok((Span(0), "what comes from elsewhere works"))) };
     if out_of_memory(i) {
@@ -463,7 +462,7 @@ fn what_could_go_wrong(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
     let Some(f) = made(g) else { return to(Ok((Span(0), "this was compiled"))) };
     for i in f.blocks.iter().flat_map(|b| &b.all) {
         match f.op(*i) {
-            // WHY: what was shown is only looked at again to test the one who shows it.
+            // WHY: it was shown that this can't fail. Only a compiler with `doubt` still looks when the program runs.
             Op::StopIf(_, CANNOT_FAIL | 12, _) => {}
             Op::StopIf(_, what, at) => to(Ok((
                 at,
@@ -479,7 +478,7 @@ fn what_could_go_wrong(g: Gid, to: &mut dyn FnMut(Result<Why, Gid>)) {
             Op::Call(n) => {
                 let c = &f.calls[n as usize];
                 match c.to {
-                    // WHY: what stops the program is told where it's called.
+                    // WHY: for something that never returns, the mistake is at the call, and not in what is called.
                     Callee::Global(h) if c.never_returns && !matches!(get(h), Global::Code(i) if out_of_memory(i)) => to(Ok((c.at, "this never happens"))),
                     Callee::Global(h) => to(Err(h)),
                     Callee::Ptr(_) => to(Ok((c.at, "whatever is called here works"))),

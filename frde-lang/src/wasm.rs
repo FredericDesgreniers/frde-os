@@ -1,11 +1,11 @@
 use crate::{defs::*, globals::*, ir::*, layout::layout, link, mono::*, ty::{Abi, Int, Kind}, util::*, whole};
 pub use frde_code::web::*;
 
-// WHY: it comes first, so that one that is too deep stops the program.
+// WHY: the stack is the first thing in memory, so going too deep ends below 0 and stops the program, and writes over nothing.
 const BYTES_FOR_THE_STACK: u64 = 2 << 20;
 
-// WHY: what goes over the border, in or out, has to fit through it. Smaller numbers don't either, because what is above their own bits
-// doesn't mean anything here, and it would there. `Help::Outside` looks at a `usize`.
+// WHY: a number smaller than 32 bits can have anything above its own bits here, and the page would read that too. `Help::Outside` checks a
+// `usize`.
 fn check_border(f: u32) {
     let s = sig(f);
     for t in s.params.iter().chain([&s.ret]) {
@@ -13,7 +13,7 @@ fn check_border(f: u32) {
             Kind::Int(i) => matches!(i, Int::I32 | Int::U32 | Int::Usize),
             Kind::Tuple(all) => all.is_empty(),
             Kind::Float(_) | Kind::Never => true,
-            // WHY: one to a slice also has its length.
+            // WHY: an address of a slice is two numbers, with its length.
             Kind::Ref(..) | Kind::Ptr(..) => layout(*t).size == 8,
             _ => false,
         };
@@ -109,7 +109,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         at.insert(g, next);
         next += size;
     }
-    // WHY: the first place in the table is never used.
+    // WHY: no function is at place 0, so that none has an address that is null.
     let mut placed: Vec<Gid> = vec![];
     let mut place = |g: Gid| at.get(&g).copied().unwrap_or_else(|| {
         let i = placed.iter().position(|p| *p == g).unwrap_or_else(|| {
@@ -226,7 +226,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
         b.push(0);
         leb(&mut b, first + count as u64 - 1);
     }
-    // WHY: whoever adds functions while the program runs needs these.
+    // WHY: `add_to_this_program` puts compiled apps into a program that runs, and needs these.
     words(&mut b, "table");
     b.extend([1, 0]);
     words(&mut b, "stack");
@@ -245,7 +245,6 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
     leb(&mut b, image.len() as u64);
     b.extend(image);
     section(&mut o, 11, Some(1), b);
-    // WHY: for whoever looks for a mistake.
     if std::env::var("FRDE_NAMES").is_ok() {
         let mut l = vec![];
         leb(&mut l, fns.len() as u64);

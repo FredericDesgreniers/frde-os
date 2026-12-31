@@ -67,7 +67,7 @@ fn leaves_out_a_life(t: &ast::Ty, it: &Adt, may_need_one: &mut Vec<u32>) -> bool
                 if adt(a).generics.lives.len() > given {
                     return true;
                 }
-                // WHY: one more than it says is the name of the one that isn't written there.
+                // WHY: all lifetimes that it declares are written here, but it can still have the one that isn't.
                 if adt(a).generics.lives.len() == given && !may_need_one.contains(&a) {
                     may_need_one.push(a);
                 }
@@ -138,7 +138,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
             }
             let mine = &mut of.get_mut(&b).unwrap().outlives;
             for (t, l) in new {
-                // WHY: only what is generic about it says something. What can be any lifetime isn't the type's own.
+                // WHY: this only says something about what the type is generic over: a type like `u8` lasts as long as anything.
                 t.walk(&mut |t| {
                     let open = t.is_life() || matches!(*t, Kind::Param(..) | Kind::Proj(..));
                     if open && t != l && l != fixed_or(t, l) && !mine.contains(&(t, l)) {
@@ -157,7 +157,7 @@ pub fn adt_bounds(a: u32) -> &'static Bounds {
     }
     ALL.get(&a).unwrap()
 }
-// WHY: nothing is learned from two lifetimes where one can be any.
+// WHY: a lifetime of a `for<..>` can be any, so to compare with one says nothing.
 fn fixed_or(t: Ty, l: Ty) -> Ty {
     let any = |t: Ty| t.has(FOR);
     if any(t) || any(l) || t == fixed() { l } else { fixed() }
@@ -272,7 +272,7 @@ pub fn impl_in(i: u32) -> &'static ImplIn {
             let mut s = Scope::new(it.module, &it.generics);
             s.lives = Some(&l);
             let me = match it.ast.ty.kind {
-                // WHY: what a trait's values can do, they can for as long as they last.
+                // WHY: in frde-lang, an impl for `dyn A` is for one with any lifetime, unless `A` says how long it lasts.
                 TyKind::Dyn(b, None) if !module(it.module).rust => dyn_lasts_as_its_trait_says_or(s.dynamic(b, it.ast.ty.span), || l.add()),
                 _ => s.ty(it.ast.ty),
             };
@@ -400,7 +400,7 @@ fn make_sig(f: u32) -> SigIn {
     l.unnamed.set(match from[..] {
         [one] => Unnamed::Is(one),
         _ if !own => Unnamed::No,
-        // WHY: nobody knows for how long, which only `unsafe` can get away with.
+        // WHY: without a parameter that it could come from, the result lasts forever, but whoever calls an `unsafe fn` chooses how long.
         [] if it.ast.is_unsafe => Unnamed::OneMoreParam,
         [] => Unnamed::Is(fixed()),
         _ => {
@@ -439,7 +439,6 @@ fn result_as_the_trait_says(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u
     if said.ret.has(OPAQUE) || !said.ret.has(LIFE | PROJ | PARAM) {
         return None;
     }
-    // WHY: the lifetimes that the trait gives the method are those at the same places here.
     let mut lives = vec![None; said.bounds.lives.len()];
     args[g.names.len()..].iter().enumerate().for_each(|(i, a)| lives[i] = Some(*a));
     for (a, b) in said.params.iter().zip(params) {

@@ -1021,7 +1021,7 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                     let all = v.fields.all();
                     let mut each: Vec<String> = all.iter().map(|f| format!("*a_{0} == *b_{0}", plain(f.name.sym))).collect();
                     if (2..=6).contains(&all.len()) {
-                        // WHY: to find out one by one takes longer, when nobody can guess which one differs.
+                        // WHY: a branch for each field takes longer than to compare all, when nobody can guess which one differs.
                         let easy: Vec<String> = all.iter().map(|f| { let t = w.node(ParsedNode::Ty(f.ty)); format!("unsafe {{ ::core::intrinsics::is_the_same_if_its_number_is::<{t}>() }}") }).collect();
                         let now: Vec<String> = each.iter().zip(&easy).map(|(e, k)| format!("(!{k} || {e})")).collect();
                         each = std::iter::once(format!("({})", now.join(" & "))).chain(each.iter().zip(&easy).map(|(e, k)| format!("({k} || {e})"))).collect();
