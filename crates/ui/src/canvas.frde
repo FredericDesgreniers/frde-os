@@ -1,7 +1,7 @@
 use crate::{gpu::{how, kind, Gpu, LONGEST_SIDE, Spot, Texture}, maps::Maps};
 use fos_picture::{Album, Picture};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
-use core::{cell::Cell, ops::Range};
+use core::{cell::{Cell, OnceCell}, ops::Range};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Rect {
@@ -152,7 +152,7 @@ struct GlyphKey {
 }
 
 pub struct Fonts {
-    faces: [fontdue::Font; 3],
+    faces: [Face; 3],
     cache: BTreeMap<GlyphKey, Glyph>,
     advances_in_64ths: BTreeMap<(Style, char), i32>,
     // WHY: a page asks for tens of thousands, so these are measured once and then only looked up.
@@ -186,6 +186,44 @@ fn empty_box(size: i32) -> Glyph {
     Glyph { w, h, left: size / 20, top: h, coverage: (0..w * h).map(|i| if edge(i) { 200 } else { 0 }).collect(), spot: Cell::default() }
 }
 
+/// The common letters of a font, and all of them once one is needed that isn't among those. Someone who opens the page can't wait for both.
+struct Face {
+    font: Font,
+    common: Option<fontdue::Font>,
+    whole: OnceCell<fontdue::Font>,
+}
+impl Face {
+    fn new(font: Font) -> Face {
+        let common: Option<&[u8]> = match font {
+            Font::Regular => Some(include_bytes!("../../../assets/fonts/ui-regular-common.otf")),
+            Font::Semibold => Some(include_bytes!("../../../assets/fonts/ui-semibold-common.otf")),
+            Font::Mono => None,
+        };
+        Face { font, common: common.map(read), whole: OnceCell::new() }
+    }
+    fn whole(&self) -> &fontdue::Font {
+        self.whole.get_or_init(|| read(match self.font {
+            Font::Regular => include_bytes!("../../../assets/fonts/ui-regular.otf"),
+            Font::Semibold => include_bytes!("../../../assets/fonts/ui-semibold.otf"),
+            Font::Mono => include_bytes!("../../../assets/fonts/mono.ttf"),
+        }))
+    }
+    fn with(&self, c: char) -> &fontdue::Font {
+        self.with_both(c, c)
+    }
+    fn with_both(&self, a: char, b: char) -> &fontdue::Font {
+        let has_both = |f: &&fontdue::Font| f.lookup_glyph_index(a) != 0 && f.lookup_glyph_index(b) != 0;
+        self.common.as_ref().filter(has_both).unwrap_or_else(|| self.whole())
+    }
+    fn has(&self, c: char) -> bool {
+        self.with(c).lookup_glyph_index(c) != 0
+    }
+}
+fn read(file: &[u8]) -> fontdue::Font {
+    let asks_for_glyphs_that_are_no_character = false;
+    fontdue::Font::from_bytes(file, fontdue::FontSettings { scale: 24.0, load_substitutions: asks_for_glyphs_that_are_no_character, ..Default::default() }).expect("built-in font")
+}
+
 impl Default for Fonts {
     fn default() -> Self {
         Self::new()
@@ -194,17 +232,8 @@ impl Default for Fonts {
 
 impl Fonts {
     pub fn new() -> Self {
-        let load = |b: &[u8]| {
-            let asks_for_glyphs_that_are_no_character = false;
-            fontdue::Font::from_bytes(b, fontdue::FontSettings { scale: 24.0, load_substitutions: asks_for_glyphs_that_are_no_character, ..Default::default() })
-                .expect("built-in font")
-        };
         Fonts {
-            faces: [
-                load(include_bytes!("../../../assets/fonts/ui-regular.otf")),
-                load(include_bytes!("../../../assets/fonts/ui-semibold.otf")),
-                load(include_bytes!("../../../assets/fonts/mono.ttf")),
-            ],
+            faces: [Font::Regular, Font::Semibold, Font::Mono].map(Face::new),
             cache: BTreeMap::new(),
             advances_in_64ths: BTreeMap::new(),
             steps_between_ascii_in_64ths: Vec::new(),
@@ -256,7 +285,7 @@ impl Fonts {
         match c {
             _ if c.is_control() || c.is_whitespace() => ' ',
             _ if only_changes_its_neighbours(c) => IS_NEVER_SEEN,
-            _ if self.faces[font as usize].lookup_glyph_index(c) != 0 => c,
+            _ if self.faces[font as usize].has(c) => c,
             _ => HAS_A_BOX,
         }
     }
@@ -275,7 +304,7 @@ impl Fonts {
             if c == IS_NEVER_SEEN {
                 return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new(), spot: Cell::default() };
             }
-            let (m, three_times_as_large) = face.rasterize(c, (size * THIRDS) as f32);
+            let (m, three_times_as_large) = face.with(c).rasterize(c, (size * THIRDS) as f32);
             let (fw, fh) = (m.width as i32, m.height as i32);
             if fw == 0 || fh == 0 {
                 return Glyph { w: 0, h: 0, left: 0, top: 0, coverage: Vec::new(), spot: Cell::default() };
@@ -302,7 +331,7 @@ impl Fonts {
 
     pub fn warm(&mut self, scale: i32) -> bool {
         use Style as S;
-        let styles = [S::BODY, S::CAPTION, S::STRONG, S::TITLE, S::MONO];
+        let styles = [S::BODY, S::CAPTION, S::STRONG, S::TITLE];
         let n = self.thirds_warmed;
         let Some(style) = styles.get(n / THIRDS as usize) else { return false };
         self.thirds_warmed += 1;
@@ -344,7 +373,7 @@ impl Fonts {
         let size = style.size as f32;
         let digit = |c: char| c.is_ascii_digit() && style.even_digits;
         let kern = match before {
-            Some(b) if !(digit(b) && digit(c)) => face.horizontal_kern(b, c, size).unwrap_or(0.0),
+            Some(b) if !(digit(b) && digit(c)) => face.with_both(b, c).horizontal_kern(b, c, size).unwrap_or(0.0),
             _ => 0.0,
         };
         let drawn_as = self.drawn_as(style.font, if digit(c) { '0' } else { c });
@@ -352,7 +381,7 @@ impl Fonts {
         let own = *self.advances_in_64ths.entry((style, drawn_as)).or_insert_with(|| match drawn_as {
             IS_NEVER_SEEN => 0,
             HAS_A_BOX => style.size as i32 * 42,
-            _ => (face.metrics(drawn_as, size).advance_width * 64.0) as i32 - style.closer_in_64ths(),
+            _ => (face.with(drawn_as).metrics(drawn_as, size).advance_width * 64.0) as i32 - style.closer_in_64ths(),
         });
         own + (kern * 64.0) as i32
     }
@@ -361,7 +390,7 @@ impl Fonts {
         if !c.is_ascii_digit() || !style.even_digits {
             return 0;
         }
-        let wide = |c| self.faces[style.font as usize].metrics(c, style.size as f32).advance_width;
+        let wide = |c| self.faces[style.font as usize].with(c).metrics(c, style.size as f32).advance_width;
         ((wide('0') - wide(c)) * 32.0) as i32
     }
 }

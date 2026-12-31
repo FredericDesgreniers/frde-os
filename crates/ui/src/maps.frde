@@ -72,6 +72,7 @@ impl Maps {
     }
 
     pub(crate) fn show_and_get_version(&mut self, view: View) -> u64 {
+        self.atlas.have_the_world();
         self.shown.push(view);
         self.version
     }

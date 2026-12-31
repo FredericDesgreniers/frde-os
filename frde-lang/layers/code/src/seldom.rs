@@ -7,7 +7,7 @@ use frde_ir::*;
 
 pub const ROOM_FOR_ONE: u32 = 16;
 const BYTES_OF_A_STEP: usize = 3;
-const BYTES_OF_A_FUNCTION_ELSEWHERE: usize = 14;
+const BYTES_OF_A_FUNCTION_ELSEWHERE: usize = 40;
 const BYTES_OF_A_CALL: usize = 8;
 const BYTES_TO_PASS_ONE: usize = 2;
 const BYTES_TO_GET_ONE_BACK: usize = 6;
@@ -49,12 +49,14 @@ pub fn parts(f: &Func, ran: &Set<B>) -> Vec<Part> {
     let seldom: Set<B> = order.iter().copied().filter(|b| !ran.contains(b)).collect();
     connected(f, &order, &seldom).into_iter().map(|blocks| Part::new(f, &order, &home, blocks)).filter(|p| p.is_worth_it(f)).collect()
 }
-/// A list can say that a block ran, but none that leads to it. Then a part would make what others need.
+/// Those that lead to each other from the start on. A list can have others too, and then a part would make what they need. What only goes on
+/// elsewhere isn't in a list, as no code is made for it.
 fn with_a_way_there(f: &Func, ran: &Set<B>) -> Set<B> {
+    let only_goes_on = |b: B| f.blocks[b as usize].all.is_empty() && matches!(f.blocks[b as usize].end, End::Goto(_));
     let (mut seen, mut todo) = (Set::default(), vec![0]);
     while let Some(b) = todo.pop() {
         if seen.insert(b) {
-            todo.extend(f.blocks[b as usize].end.targets().map(|t| t.b).filter(|b| ran.contains(b)));
+            todo.extend(f.blocks[b as usize].end.targets().map(|t| t.b).filter(|b| ran.contains(b) || only_goes_on(*b)));
         }
     }
     seen

@@ -32,15 +32,21 @@ pub struct Atlas {
 
 impl Default for Atlas {
     fn default() -> Self {
-        let mut atlas = Atlas { kept: BTreeMap::new(), weight: 0, asked: Vec::new(), on_the_screen: Vec::new(), failed: BTreeMap::new(), uses: 0, now_ms: 0 };
-        if let Ok(world) = Tile::read(WORLD) {
-            atlas.keep_if_there_is_room(TileId::WORLD, world);
-        }
-        atlas
+        Atlas { kept: BTreeMap::new(), weight: 0, asked: Vec::new(), on_the_screen: Vec::new(), failed: BTreeMap::new(), uses: 0, now_ms: 0 }
     }
 }
 
 impl Atlas {
+    /// A map has something to show before any part of it came.
+    pub fn have_the_world(&mut self) {
+        if self.kept.contains_key(&TileId::WORLD) {
+            return;
+        }
+        if let Ok(world) = Tile::read(WORLD) {
+            self.keep_if_there_is_room(TileId::WORLD, world);
+        }
+    }
+
     pub fn best(&mut self, id: TileId) -> Option<(TileId, &Tile)> {
         let found = self.source(id)?;
         self.uses += 1;
