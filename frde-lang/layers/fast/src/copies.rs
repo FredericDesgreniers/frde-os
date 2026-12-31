@@ -1,4 +1,4 @@
-use crate::*;
+use crate::{whose::start_and_distance, *};
 
 const ONE_FOR_EACH_BIT: usize = u128::BITS as usize;
 #[derive(Clone, Copy)]
@@ -43,17 +43,10 @@ impl Known<'_> {
         *now = *now & !self.forgotten_after(i, *now) | self.bit_of_step[i as usize];
     }
 }
-fn start_and_distance(f: &Func, v: V) -> (Op, i64) {
-    match f.op(v) {
-        Op::Slot(s, o) => (Op::Slot(s, 0), o as i64),
-        Op::Bin(Bin::Add, a, n) if f.as_int(n).is_some() && !f.op(a).has_no_block() => (Op::HideWhatIsKnown(a), f.as_int(n).unwrap()),
-        _ => (Op::HideWhatIsKnown(v), 0),
-    }
-}
 
 pub fn read_from_the_original(f: &mut Func) -> bool {
     let copy = |f: &Func, i: V| match f.op(i) {
-        Op::CopyApartOrSame(to, from, size) if size > 8 && to != from => Some(Copied { to, from, size }),
+        Op::CopyApartOrSame(to, from, size) if !matches!(size, 1 | 2 | 4 | 8) && to != from => Some(Copied { to, from, size }),
         _ => None,
     };
     if !f.blocks.iter().flat_map(|b| &b.all).any(|i| copy(f, *i).is_some()) {

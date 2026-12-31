@@ -11,7 +11,7 @@
 //! this fast, and not what makes it right.
 //!
 //! It distrusts the file: another compiler could have written it, or something could have damaged it. Then nothing was kept.
-use crate::{asm::Need, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
+use crate::{asm::{CountedFrom, Need}, defs::*, emit::Code, globals::*, infer::CLOSURES, ir::{self, sum, Func, Gid, In, SaidOfNumber, Out, Outside}, mono::Inst, noted, opt, said, ty::*, util::*};
 use frde_lives::Whole;
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Mutex, OnceLock};
 
@@ -498,7 +498,7 @@ impl Keeper {
                         _ => return None,
                     }
                     out.i(*off as i64);
-                    out.byte(*after);
+                    out.byte(after.to_byte());
                 }
                 Need::Site(n) => {
                     out.byte(1);
@@ -541,7 +541,7 @@ impl Keeper {
                         let links = (0..n).map(|_| Some((u(&mut from)?, ir::NumbersOfNow::thing(&self.names, from.whole()?)?, from.i()?))).collect::<Option<_>>()?;
                         data(Blob { bytes, links, align })
                     };
-                    Need::Near(g, from.i()?.try_into().ok()?, from.byte()?)
+                    Need::Near(g, from.i()?.try_into().ok()?, CountedFrom::from_byte(from.byte()?))
                 }
                 1 => Need::Site(u(&mut from)?),
                 2 => Need::Fail(false),

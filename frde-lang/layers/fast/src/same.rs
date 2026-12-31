@@ -14,9 +14,9 @@ pub fn hash_without_whom_it_calls(f: &Func) -> u64 {
 
 pub fn same(f: &Func, g: &Func, same_to_call: &dyn Fn(Gid, Gid) -> bool) -> bool {
     // WHY: Everything is named, without `..`, so that whoever adds something has to say here whether it matters.
-    let Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: never, has_contract_or_proof: careful, has_error_code: numbered, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: _ } = f;
+    let Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: never, has_contract_or_proof: careful, has_error_code: numbered, first_param_is_empty_room_for_the_result: room, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: _ } = f;
     let EffectOnMemory { keeps_args: keeps, writes_behind_args: changes, writes_elsewhere: wild, said_to_be_rare: rare } = *does;
-    (*rets, *abi, *inline, *never, *careful, *numbered) == (g.rets, g.abi, g.inline, g.never_returns, g.has_contract_or_proof, g.has_error_code)
+    (*rets, *abi, *inline, *never, *careful, *numbered, *room) == (g.rets, g.abi, g.inline, g.never_returns, g.has_contract_or_proof, g.has_error_code, g.first_param_is_empty_room_for_the_result)
         && (*points, *only, *fixed) == (g.address_params, g.params_nobody_else_uses, g.params_nobody_writes)
         && (keeps, changes, wild, rare) == (g.effect.keeps_args, g.effect.writes_behind_args, g.effect.writes_elsewhere, g.effect.said_to_be_rare)
         && *lists == g.args_of_special

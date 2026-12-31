@@ -9,7 +9,7 @@ pub mod atomic {
         unsafe impl Sync for $n {}
         impl $n {
             #[inline] pub const fn new(v: $t) -> Self { $n { v: UnsafeCell::new(v) } }
-            #[inline] pub fn load(&self, _: Ordering) -> $t { unsafe { i::atomic_load(self.v.get() as *const $t) } }
+            #[inline] pub fn load(&self, o: Ordering) -> $t { unsafe { if let Ordering::Relaxed = o { i::volatile_read(self.v.get() as *const $t) } else { i::atomic_load(self.v.get() as *const $t) } } }
             #[inline] pub fn store(&self, v: $t, o: Ordering) { unsafe { if let Ordering::SeqCst = o { i::atomic_swap(self.v.get(), v); } else { i::atomic_store(self.v.get(), v) } } }
             #[inline] pub fn swap(&self, v: $t, _: Ordering) -> $t { unsafe { i::atomic_swap(self.v.get(), v) } }
             #[inline] pub fn compare_exchange(&self, old: $t, new: $t, _: Ordering, _: Ordering) -> Result<$t, $t> { let was = unsafe { i::atomic_swap_if(self.v.get(), old, new) }; if was == old { Ok(was) } else { Err(was) } }

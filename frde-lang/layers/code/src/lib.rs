@@ -15,6 +15,7 @@ use std::sync::{atomic::AtomicBool, OnceLock};
 
 /// Whether every function says that it's entered.
 pub static MARKS: AtomicBool = AtomicBool::new(false);
+pub static ADDRESSES_FIT_IN_31_BITS: AtomicBool = AtomicBool::new(false);
 /// What only whoever hands out the numbers can say of one.
 pub struct Outer {
     /// It's outside of the program.

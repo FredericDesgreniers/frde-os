@@ -114,25 +114,25 @@ fn back(b: &[u8], by: &NameIsTwiceTheNumber) -> Option<Func> {
 }
 // WHY: a new sort of anything doesn't compile in `bytes.rs` until it has a place there, but nothing says that it's missing here.
 fn every_function_comes_back_as_it_was_written() {
-    let bins = [Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::MinOrSecond, Bin::MaxOrSecond];
+    let bins = [Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::MinOrSecond, Bin::MaxOrSecond, Bin::LeastU, Bin::MostU, Bin::LeastS, Bin::MostS, Bin::MulHalvesU, Bin::MulHalvesS, Bin::AllOnesIfSame, Bin::AllOnesIfMoreS];
     let mut ops = vec![
         Op::Int(0), Op::Int(-1), Op::Int(i64::MIN), Op::Int(i64::MAX), Op::Int(64), Op::Undef, Op::Global(7, -8), Op::Global(999, i32::MAX), Op::Slot(3, i32::MIN), Op::Param(200), Op::Select(1, 2, 3),
         Op::CheckedBin(Bin::Add, true, 1, 2, Span(12345)), Op::CheckedBin(Bin::Mul, false, 1, 2, Span(0)), Op::Overflows(Bin::Sub, true, 4, 5), Op::StopIf(6, CANNOT_FAIL, Span(99)), Op::StopUnlessLess(7, 8, Span(1 << 31)), Op::Load(9, -1), Op::Store(10, 300, 11), Op::VolatileLoad(12),
         Op::VolatileStore(13, 14), Op::CopyApartOrSame(15, 16, u32::MAX), Op::CopyOverlapping(17, 18, 19), Op::Fill(20, 21, 22), Op::Compare(23, 24, 25), Op::Fence, Op::Call(1), Op::SecondResult(26), Op::HideWhatIsKnown(27), Op::SlotDone(28), Op::Note(SaidOfNumber::new(5), 29), Op::Gone,
     ];
     ops.extend(bins.map(|b| Op::Bin(b, 1, 1 << 20)));
-    ops.extend([Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt, Un::Round(0), Un::Round(3)].map(|u| Op::Un(u, 2)));
-    ops.extend([Conv::ZeroExtend, Conv::SignExtend, Conv::Cut, Conv::SignedToFloat, Conv::FloatToSigned, Conv::FloatToFloat, Conv::SameBits, Conv::FourTimes].map(|c| Op::Conv(c, 3)));
+    ops.extend([Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt, Un::FirstWordOfThisThread, Un::Round(0), Un::Round(3)].map(|u| Op::Un(u, 2)));
+    ops.extend([Conv::ZeroExtend, Conv::SignExtend, Conv::Cut, Conv::SignedToFloat, Conv::FloatToSigned, Conv::FloatToFloat, Conv::SameBits, Conv::InEach].map(|c| Op::Conv(c, 3)));
     ops.extend([Cc::Eq, Cc::Ne, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS, Cc::LtU, Cc::LeU, Cc::GtU, Cc::GeU].map(|c| Op::Cmp(c, 4, 5)));
     ops.extend([At::Load, At::Store, At::Swap, At::Add, At::Cas].map(|a| Op::Atomic(a, 6, 7, 8)));
     ops.extend(
         [
             X86::Trap, X86::Pause, X86::Rdtsc, X86::In(T::I8), X86::Out(T::I32), X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::ReadCr(3), X86::WriteCr(4), X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg,
-            X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall, X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::WhichOf16AreSame, X86::Are64Same, X86::AnyHighBitOf64, X86::GrowWebMemory,
+            X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall, X86::Clone, X86::RepMovs, X86::RepStos, X86::WhichOf16AreSame, X86::Are64Same, X86::AnyHighBitOf64, X86::GrowWebMemory,
         ]
         .map(|x| Op::Special(x, 1)),
     );
-    let ts = [T::I8, T::I16, T::I32, T::I64, T::F32, T::F64, T::FourTimes32, T::No];
+    let ts = [T::I8, T::I16, T::I32, T::I64, T::F32, T::F64, T::SixteenTimes8, T::EightTimes16, T::FourTimes32, T::TwoTimes64, T::FourTimesF32, T::TwoTimesF64, T::No];
     let to = |b: B, args: &[V]| To { b, args: args.to_vec() };
     let call = |to: Callee, abi: Abi| Call { to, args: vec![1, 2, 3], rets: (T::I64, T::No), abi, never_returns: abi == Abi::C, effect: EffectOnMemory { keeps_args: 5, writes_behind_args: !0, writes_elsewhere: true, said_to_be_rare: false }, at: Span(1234) };
     let mut f = Func::new();

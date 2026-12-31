@@ -161,7 +161,9 @@ pub fn loops_inner_first(f: &Func, over: &Dominators) -> Vec<Loop> {
 }
 
 pub fn loops_around_each(f: &Func) -> Vec<u32> {
-    let over = Dominators::new(f);
+    loops_around(f, &Dominators::new(f))
+}
+fn loops_around(f: &Func, over: &Dominators) -> Vec<u32> {
     let mut depth = vec![0u32; f.blocks.len()];
     if !over.has_loop {
         return depth;
@@ -184,4 +186,54 @@ pub fn loops_around_each(f: &Func) -> Vec<u32> {
         }
     }
     depth
+}
+
+pub const RARELY: f32 = 0.001;
+pub fn how_often_each_runs(f: &Func) -> Vec<f32> {
+    let over = &Dominators::new(f);
+    const TIMES_AROUND: f32 = 8.0;
+    let depth = loops_around(f, over);
+    let mut each = vec![0f32; f.blocks.len()];
+    each[0] = 1.0;
+    let mut heads = vec![false; f.blocks.len()];
+    for b in &over.order {
+        for t in f.blocks[*b as usize].end.targets() {
+            heads[t.b as usize] |= over.dominates(t.b, *b);
+        }
+    }
+    for b in &over.order {
+        let x = &f.blocks[*b as usize];
+        let i = *b as usize;
+        if heads[i] {
+            each[i] *= TIMES_AROUND;
+        }
+        each[i] = if x.cold { RARELY } else { each[i].clamp(RARELY, 1e6) };
+        let same = match x.end {
+            End::If(c, ..) => match f.op(c) {
+                Op::Cmp(Cc::Eq, ..) => Some(0),
+                Op::Cmp(Cc::Ne, ..) => Some(1),
+                _ => None,
+            },
+            _ => None,
+        };
+        let share = |(k, t): (usize, &To)| {
+            if f.blocks[t.b as usize].cold {
+                RARELY
+            } else if depth[t.b as usize] < depth[i] {
+                1.0 / (TIMES_AROUND - 1.0)
+            } else if same == Some(k) {
+                0.6
+            } else {
+                1.0
+            }
+        };
+        let all: f32 = x.end.targets().enumerate().map(share).sum();
+        for (k, t) in x.end.targets().enumerate() {
+            let often = each[i] * share((k, t)) / all;
+            if !over.dominates(t.b, *b) {
+                each[t.b as usize] += often;
+            }
+        }
+    }
+    each
 }

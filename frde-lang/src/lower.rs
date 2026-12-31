@@ -1239,6 +1239,7 @@ fn lower(i: Inst) -> Lowered {
     let to = if l.shape == Shape_::Memory && !b.f.never_returns { Some(b.param(0, T::I64)) } else { None };
     if to.is_some() {
         (b.f.address_params, b.f.params_nobody_else_uses) = (1, 1);
+        b.f.first_param_is_empty_room_for_the_result = true;
     }
     let vals: Vec<Vl> = params.iter().map(|t| {
         let v = b.entry(*t);

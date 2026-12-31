@@ -1357,7 +1357,7 @@ impl<'a> Emit<'a> {
                 self.a.op(0x88);
                 self.a.op(0xa7);
             }
-            Bin::MinOrSecond | Bin::MaxOrSecond => unreachable!("only for fractions"),
+            Bin::MinOrSecond | Bin::MaxOrSecond | Bin::LeastU | Bin::MostU | Bin::LeastS | Bin::MostS | Bin::MulHalvesU | Bin::MulHalvesS | Bin::AllOnesIfSame | Bin::AllOnesIfMoreS => unreachable!("only for fractions, or for many at once"),
         }
     }
     /// By how many bits, which is never more than there are.
@@ -1615,7 +1615,7 @@ impl<'a> Emit<'a> {
                 self.get(x);
                 self.a.op(if t == T::F64 { 0xbb } else { 0xb6 });
             }
-            Conv::FourTimes => unreachable!("only made for other machines"),
+            Conv::InEach => unreachable!("only made for other machines"),
             Conv::SameBits => {
                 self.get(x);
                 match (from, t) {

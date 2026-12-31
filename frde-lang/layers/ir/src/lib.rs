@@ -31,7 +31,12 @@ pub enum T {
     F32,
     F64,
     // WHY: only `lanes` in `fast` makes these, at the very end, so nothing before that has to know them.
+    SixteenTimes8,
+    EightTimes16,
     FourTimes32,
+    TwoTimes64,
+    FourTimesF32,
+    TwoTimesF64,
     No,
 }
 impl T {
@@ -41,8 +46,8 @@ impl T {
             T::I16 => 2,
             T::I32 | T::F32 => 4,
             T::I64 | T::F64 => 8,
-            T::FourTimes32 => 16,
-            T::No => 0,
+            _ if self.is_many() => 16,
+            _ => 0,
         }
     }
     pub fn int(size: u64) -> T {
@@ -55,8 +60,18 @@ impl T {
         }
     }
     pub fn is_float(self) -> bool {
-        matches!(self, T::F32 | T::F64 | T::FourTimes32)
+        matches!(self, T::F32 | T::F64) || self.is_many()
     }
+    pub fn is_many(self) -> bool {
+        matches!(self, T::SixteenTimes8 | T::EightTimes16 | T::FourTimes32 | T::TwoTimes64 | T::FourTimesF32 | T::TwoTimesF64)
+    }
+    pub fn each(self) -> T {
+        T::BY_SIDE.iter().find(|x| x.1 == self).map_or(self, |x| x.0)
+    }
+    pub fn as_many_as_fit(self) -> T {
+        T::BY_SIDE.iter().find(|x| x.0 == self).map_or(self, |x| x.1)
+    }
+    const BY_SIDE: [(T, T); 6] = [(T::I8, T::SixteenTimes8), (T::I16, T::EightTimes16), (T::I32, T::FourTimes32), (T::I64, T::TwoTimes64), (T::F32, T::FourTimesF32), (T::F64, T::TwoTimesF64)];
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Abi {
@@ -89,17 +104,18 @@ pub struct Blob {
 pub enum Bin {
     Add, Sub, Mul, DivS, DivU, RemS, RemU, And, Or, Xor, Shl, ShrS, ShrU, Rol, HighU, HighS,
     MinOrSecond, MaxOrSecond,
+    LeastU, MostU, LeastS, MostS, MulHalvesU, MulHalvesS, AllOnesIfSame, AllOnesIfMoreS,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Un {
-    Neg, Not, Leading, Trailing, Ones, Swap, Sqrt, Round(u8),
+    Neg, Not, Leading, Trailing, Ones, Swap, Sqrt, Round(u8), FirstWordOfThisThread,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Conv {
     ZeroExtend, SignExtend, Cut,
     SignedToFloat, FloatToSigned, FloatToFloat,
     SameBits,
-    FourTimes,
+    InEach,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Cc {
@@ -136,7 +152,7 @@ pub enum At {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum X86 {
-    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, Syscall, Clone, Fs, RepMovs, RepStos,
+    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, Syscall, Clone, RepMovs, RepStos,
     WhichOf16AreSame, Are64Same, AnyHighBitOf64, GrowWebMemory,
 }
 type Signed = bool;
@@ -307,6 +323,7 @@ pub struct Func {
     pub never_returns: bool,
     pub has_contract_or_proof: bool,
     pub has_error_code: bool,
+    pub first_param_is_empty_room_for_the_result: bool,
     pub address_params: BitForEachParam,
     pub params_nobody_else_uses: BitForEachParam,
     pub params_nobody_writes: BitForEachParam,
@@ -340,7 +357,7 @@ impl Op {
 }
 impl Func {
     pub fn new() -> Func {
-        Func { all: vec![], blocks: vec![], calls: vec![], args_of_special: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Own, inline: Inline::May, never_returns: false, has_contract_or_proof: false, has_error_code: false, address_params: 0, params_nobody_else_uses: 0, params_nobody_writes: 0, effect: EffectOnMemory::ALL, ints: Map::default() }
+        Func { all: vec![], blocks: vec![], calls: vec![], args_of_special: vec![], slots: vec![], rets: (T::No, T::No), abi: Abi::Own, inline: Inline::May, never_returns: false, has_contract_or_proof: false, has_error_code: false, first_param_is_empty_room_for_the_result: false, address_params: 0, params_nobody_else_uses: 0, params_nobody_writes: 0, effect: EffectOnMemory::ALL, ints: Map::default() }
     }
     pub fn t(&self, v: V) -> T {
         self.all[v as usize].t
@@ -397,6 +414,22 @@ impl Func {
     }
     pub fn change(&mut self, v: V, f: &mut dyn FnMut(&mut V)) {
         each_use(&mut self.all[v as usize].op, &mut self.calls, &mut self.args_of_special, f)
+    }
+    pub fn add_same_again(&mut self, v: V) -> V {
+        let mut n = self.all[v as usize];
+        match &mut n.op {
+            Op::Call(c) => {
+                self.calls.push(self.calls[*c as usize].clone());
+                *c = self.calls.len() as u32 - 1;
+            }
+            Op::Special(_, l) => {
+                self.args_of_special.push(self.args_of_special[*l as usize].clone());
+                *l = self.args_of_special.len() as u32 - 1;
+            }
+            _ => {}
+        }
+        self.all.push(n);
+        self.all.len() as V - 1
     }
     pub fn give_back_spare_room(&mut self) {
         self.all.shrink_to_fit();

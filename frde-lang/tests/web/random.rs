@@ -45,7 +45,7 @@ fn run() {
             sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
             let mut g = frde_fast::optimise(f.clone(), &Others(&fast, 0));
             fast.push(Box::leak(Box::new(g.clone())));
-            frde_fast::settle(&mut g, &Others(&fast, 0));
+            frde_fast::settle_well(&mut g, &Others(&fast, 0));
             raw.push(Box::leak(Box::new(f.clone())));
             for (mut f, start) in [(f, start), (g, start + many * 2)] {
                 f.calls.iter_mut().for_each(|c| if let Callee::Global(g) = &mut c.to { *g = start + *g * 2 });

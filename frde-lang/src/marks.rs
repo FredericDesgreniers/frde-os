@@ -112,7 +112,7 @@ impl Look {
             match n {
                 // The list of checks, in the few steps that no function is.
                 Need::Near(u32::MAX, off, _) => h.n(*off as i64),
-                Need::Near(g, off, after) => h.n(place(*g, &mut found)).n(*off as i64).n(*after as i64),
+                Need::Near(g, off, after) => h.n(place(*g, &mut found)).n(*off as i64).n(after.to_byte() as i64),
                 Need::Site(n) => h.n(sites[*n as usize].0 as i64),
                 Need::Fail(two) => h.n(*two as i64),
                 Need::Mark => &mut *h,

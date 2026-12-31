@@ -2,11 +2,13 @@ use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, values: *mut Value, room: usize, ending: bool, pool: crate::rt::Pool }
+struct Own { me: *const Own, near: [*const u8; NEAR], values: *mut Value, room: usize, ending: bool, pool: crate::rt::Pool }
+// WHY: nothing is ever kept at 0, so a key that nobody has asked for yet needs no test of its own.
+const NEAR: usize = 64;
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, values: 0 as *mut Value, room: 0, ending: false, pool: crate::rt::Pool::new() } }
+    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; NEAR], values: 0 as *mut Value, room: 0, ending: false, pool: crate::rt::Pool::new() } }
     // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -33,7 +35,7 @@ pub(crate) unsafe fn pool() -> &mut crate::rt::Pool { &mut (*own()).pool }
 #[inline]
 fn own() -> *mut Own { unsafe { x86_first_word_of_this_thread() as usize as *mut Own } }
 
-pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize }
+pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize, near: AtomicUsize }
 unsafe impl<T> Sync for LocalKey<T> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessError;
@@ -41,16 +43,13 @@ static KEYS: AtomicUsize = AtomicUsize::new(0);
 unsafe fn done<T>(p: *mut u8) { crate::ptr::drop_in_place(p as *mut T); SYSTEM.dealloc(p, Layout::new::<T>()); }
 unsafe fn nothing(_: *mut u8) {}
 impl<T> LocalKey<T> {
-    pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0) } }
+    pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0), near: AtomicUsize::new(0) } }
     #[inline]
     fn get_ref(&self) -> Option<*const T> {
-        let id = self.id.load(Acquire);
-        if id != 0 {
-            unsafe {
-                let me = own();
-                if id <= (*me).room { let at = (*(*me).values.add(id - 1)).at; if !at.is_null() { return Some(at as *const T) } }
-            }
-        }
+        let near = self.near.load(Relaxed);
+        // SAFETY: only `make_ref` writes to `near`, and only numbers that are less than `NEAR`.
+        let at = unsafe { *(&raw const (*own()).near as *const *const u8).add(near) };
+        if !at.is_null() { return Some(at as *const T) }
         self.make_ref()
     }
     #[cold]
@@ -72,7 +71,12 @@ impl<T> LocalKey<T> {
                 (at as *mut T).write(v);
                 (*me).put(id - 1, Value { at, done: done::<T> });
             }
-            Some((*(*me).values.add(id - 1)).at as *const T)
+            let at = (*(*me).values.add(id - 1)).at;
+            if id < NEAR {
+                self.near.store(id, Relaxed);
+                (*me).near[id] = at;
+            }
+            Some(at as *const T)
         }
     }
     pub fn try_with<R>(&self, f: impl FnOnce(&T) -> R) -> crate::result::Result<R, AccessError> { match self.get_ref() { Some(p) => Ok(f(unsafe { &*p })), None => Err(AccessError) } }
@@ -103,7 +107,7 @@ unsafe fn enter(s: *mut Start) {
     let mut i = 0;
     while i < (*s).own.room {
         let v = *(*s).own.values.add(i);
-        if !v.at.is_null() { (*(*s).own.values.add(i)).at = 0 as *mut u8; (v.done)(v.at); }
+        if !v.at.is_null() { (*(*s).own.values.add(i)).at = 0 as *mut u8; if i + 1 < NEAR { (*s).own.near[i + 1] = 0 as *const u8; } (v.done)(v.at); }
         i += 1;
     }
     if (*s).own.room > 0 { SYSTEM.dealloc((*s).own.values as *mut u8, Layout::array::<Value>((*s).own.room).unwrap()); }

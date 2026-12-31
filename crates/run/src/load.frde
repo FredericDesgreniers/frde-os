@@ -10,7 +10,7 @@ use core::cell::RefCell;
 use crate::Host;
 use frde_base::Map;
 #[cfg(not(target_arch = "wasm32"))]
-use frde_code::{asm::Need, emit};
+use frde_code::{asm::{CountedFrom, Need}, emit};
 #[cfg(target_arch = "wasm32")]
 use frde_code::web;
 use frde_fast::{Means, MemoryHelper, World};
@@ -74,8 +74,10 @@ impl Code {
         host.spent(work as u64 * if quick { 20 } else { 14 });
         if quick && f.steps() < BEST {
             f = frde_fast::optimise(f, &Alone);
+            frde_fast::settle_well(&mut f, &Alone);
+        } else {
+            frde_fast::settle(&mut f, &Alone);
         }
-        frde_fast::settle(&mut f, &Alone);
         let (memory, stack) = place(f, n as Gid);
         self.source.needs[n][quick as usize].set(stack as i64);
         let at = memory.at;
@@ -115,7 +117,7 @@ fn place(f: Func, n: Gid) -> (Memory, u32) {
     });
     for (place, need) in c.needs {
         let place = place as usize;
-        let Need::Near(g, off, after) = need else { unreachable!("nothing in an app can stop the machine: {need:?}") };
+        let Need::Near(g, off, CountedFrom::BytesAfterThese(after)) = need else { unreachable!("nothing in an app can stop the machine: {need:?}") };
         let far = constants[(g - DATA) as usize] as i64 + off as i64 - (place as i64 + 4 + after as i64);
         bytes[place..place + 4].copy_from_slice(&(far as i32).to_le_bytes());
     }

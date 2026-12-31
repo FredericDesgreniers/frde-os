@@ -2,6 +2,14 @@ use crate::*;
 
 type Undo = Box<dyn Fn(i64) -> Option<i64>>;
 
+pub struct Chosen {
+    pub from: V,
+    pub is: Cc,
+    pub limit: i64,
+    pub back: Undo,
+    pub otherwise: i64,
+}
+
 pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
     match b {
         Bin::And if t.is_float() => return Some(x & y),
@@ -53,6 +61,14 @@ pub fn bin(b: Bin, x: i64, y: i64, t: T) -> Option<i64> {
         Bin::Rol => if by == 0 { x } else { (ux << by | ux >> (bits as u32 - by)) as i64 },
         Bin::HighU => (ux as u128 * uy as u128 >> bits) as i64,
         Bin::HighS => (sx as i128 * sy as i128 >> bits) as i64,
+        Bin::LeastU => ux.min(uy) as i64,
+        Bin::MostU => ux.max(uy) as i64,
+        Bin::LeastS => sx.min(sy),
+        Bin::MostS => sx.max(sy),
+        Bin::MulHalvesU => cut(x, T::int(t.size() / 2)).wrapping_mul(cut(y, T::int(t.size() / 2))) as i64,
+        Bin::MulHalvesS => sign(x, T::int(t.size() / 2)).wrapping_mul(sign(y, T::int(t.size() / 2))),
+        Bin::AllOnesIfSame => -((ux == uy) as i64),
+        Bin::AllOnesIfMoreS => -((sx > sy) as i64),
         Bin::MinOrSecond | Bin::MaxOrSecond => return None,
     }, t))
 }
@@ -71,6 +87,7 @@ pub fn un(u: Un, x: i64, t: T) -> Option<i64> {
     let bits = (t.size() * 8) as u32;
     let c = cut(x, t);
     Some(match (u, t) {
+        (Un::FirstWordOfThisThread, _) => return None,
         (Un::Neg, T::F64) => x ^ i64::MIN,
         (Un::Neg, T::F32) => (x as u32 ^ 1 << 31) as i32 as i64,
         (Un::Neg, _) => sign(x.wrapping_neg(), t),
@@ -96,7 +113,7 @@ pub fn conv(c: Conv, x: i64, from: T, to: T) -> i64 {
         Conv::ZeroExtend => sign(cut(x, from) as i64, to),
         Conv::SignExtend => sign(sign(x, from), to),
         Conv::Cut => sign(x, to),
-        Conv::SameBits | Conv::FourTimes => sign(x, to),
+        Conv::SameBits | Conv::InEach => sign(x, to),
         Conv::SignedToFloat => {
             let x = sign(x, from);
             if to == T::F64 { (x as f64).to_bits() as i64 } else { (x as f32).to_bits() as i32 as i64 }
@@ -186,6 +203,28 @@ impl Func {
             _ => None,
         }
     }
+    pub fn as_number_or_another_beyond_a_limit(&self, v: V) -> Option<Chosen> {
+        let Op::Select(k, x, y) = self.op(v) else { return None };
+        let Op::Cmp(cc, from, limit) = self.op(k) else { return None };
+        let (limit, t) = (self.as_int(limit).filter(|_| !self.t(from).is_float())?, self.t(from));
+        let (is, x, otherwise) = match (self.as_int(x), self.as_int(y)) {
+            (None, Some(n)) => (cc, x, n),
+            (Some(n), None) => (cc.not(), y, n),
+            _ => return None,
+        };
+        let back: Undo = match self.op(x) {
+            _ if x == from => Box::new(Some),
+            Op::Conv(..) => {
+                let (y, back) = self.made_reversibly_from(x)?;
+                if y != from {
+                    return None;
+                }
+                Box::new(move |n| back(n).map(|n| sign(n, t)))
+            }
+            _ => return None,
+        };
+        Some(Chosen { from, is, limit, back, otherwise })
+    }
     pub fn known_or_made_simpler(&mut self, op: &mut Op, t: T) -> Option<V> {
         loop {
             match *op {
@@ -197,6 +236,12 @@ impl Func {
                         }
                     }
                     if t.is_float() {
+                        let two = if t == T::F64 { 2f64.to_bits() as i64 } else { 2f32.to_bits() as i64 };
+                        *op = match (b, cx == Some(two), cy == Some(two)) {
+                            (Bin::Mul, true, _) => Op::Bin(Bin::Add, y, y),
+                            (Bin::Mul, _, true) => Op::Bin(Bin::Add, x, x),
+                            _ => return None,
+                        };
                         return None;
                     }
                     let turns = matches!(b, Bin::Add | Bin::Mul | Bin::And | Bin::Or | Bin::Xor | Bin::HighU | Bin::HighS);
@@ -426,7 +471,13 @@ impl Func {
                                     }
                                 }
                             }
-                            return None;
+                            let asks_for_one = matches!(c, Cc::Eq | Cc::Ne);
+                            let Chosen { from, is, limit, back, .. } = self.as_number_or_another_beyond_a_limit(x).filter(|x| asks_for_one && x.otherwise != n)?;
+                            let from_t = self.t(from);
+                            let Some(m) = back(n).filter(|m| is.of(*m, limit, from_t)) else { return Some(self.int(T::I8, (c == Cc::Ne) as i64)) };
+                            let m = self.int(from_t, m);
+                            *op = Op::Cmp(c, from, m);
+                            continue;
                         }
                         Op::Conv(Conv::ZeroExtend, w) if n >= 0 => {
                             let s = self.t(w);
@@ -514,6 +565,17 @@ impl Func {
                     }
                     if !s && b == Bin::Sub {
                         *op = Op::Cmp(Cc::LtU, x, y);
+                        continue;
+                    }
+                    if b != Bin::Sub && self.as_int(x).is_some() {
+                        *op = Op::Overflows(b, s, y, x);
+                        continue;
+                    }
+                    if let (Bin::Mul, false, Some(n)) = (b, s, self.as_int(y)) {
+                        let t = self.t(x);
+                        let largest_that_fits = cut(-1, t).checked_div(cut(n, t)).unwrap_or(u64::MAX);
+                        let largest_that_fits = self.int(t, largest_that_fits as i64);
+                        *op = Op::Cmp(Cc::GtU, x, largest_that_fits);
                         continue;
                     }
                     return None;

@@ -33,6 +33,13 @@ impl Twins {
         }
         for i in &old.all {
             let Ins { mut op, t, of } = f.all[*i as usize];
+            if matches!(op, Op::Call(_) | Op::Special(..)) {
+                let v = f.add_same_again(*i);
+                f.change(v, &mut |v| *v = *in_second.get(v).unwrap_or(v));
+                x.all.push(v);
+                in_second.insert(*i, v);
+                continue;
+            }
             each_use(&mut op, &mut [], &mut [], &mut |v| *v = *in_second.get(v).unwrap_or(v));
             let v = f.known_or_made_simpler(&mut op, t);
             if op == Op::Gone {
@@ -179,9 +186,14 @@ pub fn thread_jumps(f: &mut Func) -> bool {
             let (mut a, mut to) = (*b, n);
             for up in 0..8 {
                 match &f.blocks[a as usize].end {
-                    End::If(d, x, y) if *d == c && x.b != y.b => {
-                        tested_on_the_way_here = Some((x.b == to) as i64);
-                        break;
+                    End::If(_, x, y) if x.b != to && y.b != to => break,
+                    End::If(d, x, y) if x.b != y.b => {
+                        let given = |v: V| f.blocks[n as usize].params.iter().position(|p| *p == v).map_or(v, |k| t.args[k]);
+                        let is_so = if *d == c { Some(x.b == to) } else { follows_from_another(f, (*d, x.b == to), c, given) };
+                        tested_on_the_way_here = is_so.map(|x| x as i64);
+                        if is_so.is_some() {
+                            break;
+                        }
                     }
                     _ => {}
                 }
@@ -210,6 +222,57 @@ pub fn thread_jumps(f: &mut Func) -> bool {
     }
     twins.send_values_through_the_stack(f);
     true
+}
+fn follows_from_another(f: &Func, (known, is_so): (V, bool), asked: V, given: impl Fn(V) -> V) -> Option<bool> {
+    let (Op::Cmp(k, x, y), Op::Cmp(c, p, q)) = (f.op(known), f.op(asked)) else { return None };
+    let (p, q) = (given(p), given(q));
+    let t = f.t(x);
+    if x != p || t.is_float() || t.is_many() {
+        return None;
+    }
+    let k = if is_so { k } else { k.not() };
+    const LESS: u8 = 1;
+    const SAME: u8 = 2;
+    const MORE: u8 = 4;
+    let kind = |c| match c {
+        Cc::Eq => (SAME, None),
+        Cc::Ne => (LESS | MORE, None),
+        Cc::LtS => (LESS, Some(true)),
+        Cc::LeS => (LESS | SAME, Some(true)),
+        Cc::GtS => (MORE, Some(true)),
+        Cc::GeS => (MORE | SAME, Some(true)),
+        Cc::LtU => (LESS, Some(false)),
+        Cc::LeU => (LESS | SAME, Some(false)),
+        Cc::GtU => (MORE, Some(false)),
+        Cc::GeU => (MORE | SAME, Some(false)),
+    };
+    let ((can_be, signed), (asks, asks_signed)) = (kind(k), kind(c));
+    let signed = match (signed, asks_signed) {
+        (Some(a), Some(b)) if a != b => return None,
+        (a, b) => a.or(b).unwrap_or(false),
+    };
+    let answer = |can_be: u8| if can_be & !asks == 0 { Some(true) } else if can_be & asks == 0 { Some(false) } else { None };
+    if y == q {
+        return answer(can_be);
+    }
+    let (a, b) = (f.as_int(y)?, f.as_int(q)?);
+    let whole = |n: i64| if signed { sign(n, t) as i128 } else { cut(n, t) as u64 as i128 };
+    let (a, b) = (whole(a), whole(b));
+    if a == b {
+        return answer(can_be);
+    }
+    let from_here = if b < a { MORE } else { LESS };
+    let next_to_it = a.abs_diff(b) == 1;
+    match can_be {
+        SAME => answer(from_here),
+        LESS if a < b => answer(LESS),
+        MORE if a > b => answer(MORE),
+        LESS if next_to_it => answer(LESS | SAME),
+        MORE if next_to_it => answer(MORE | SAME),
+        3 if a < b => answer(LESS),
+        6 if a > b => answer(MORE),
+        _ => None,
+    }
 }
 fn known_if_given(args: &[V], f: &mut Func, b: B, v: V, deep: u32) -> Option<i64> {
     let get = |f: &mut Func, v: V| -> Option<V> {
@@ -273,6 +336,8 @@ pub fn test_at_their_end(f: &mut Func) -> bool {
     true
 }
 
+const MOST_TIMES_TO_COUNT: usize = 1000;
+const MOST_STEPS_IN_A_RING: usize = 420;
 pub fn unroll_single_blocks(f: &mut Func) -> bool {
     let mut before_that_can_be_reached = vec![vec![]; f.blocks.len()];
     for b in f.reachable_in_order() {
@@ -311,6 +376,28 @@ pub fn unroll_single_blocks(f: &mut Func) -> bool {
             times += 1;
         }
         if times > 16 || times * x.all.len() > 250 {
+            let passed_on = back.args.iter().enumerate().filter(|(k, v)| x.params.iter().position(|q| q == *v).is_some_and(|q| q != *k)).count();
+            let size = x.all.len();
+            while times <= MOST_TIMES_TO_COUNT && compare(cc, sign(now.wrapping_add(ahead), t), n, t) == stays {
+                now = sign(now.wrapping_add(step), t);
+                times += 1;
+            }
+            let together = [8, 4].into_iter().find(|n| times % n == 0 && n * size <= MOST_STEPS_IN_A_RING);
+            if let (Some(together), true, true) = (together, passed_on >= 3, times <= MOST_TIMES_TO_COUNT) {
+                let end = f.blocks[h as usize].end.clone();
+                let (mut args, mut last) = (back.args.clone(), h);
+                for _ in 1..together {
+                    let b = twins.copy(f, h, None);
+                    let in_second = &twins.all.last().unwrap().in_second;
+                    let to = |v: &V| *in_second.get(v).unwrap_or(v);
+                    let given = std::mem::replace(&mut args, back.args.iter().map(to).collect());
+                    let mut end = end.clone();
+                    end.change(&mut |v| *v = to(v));
+                    f.blocks[b as usize].end = end;
+                    f.blocks[last as usize].end = End::Goto(To { b, args: given });
+                    last = b;
+                }
+            }
             continue;
         }
         let mut args = first.args.clone();
@@ -380,7 +467,7 @@ pub fn unroll_several_blocks(f: &mut Func) -> bool {
         }
         let from: Vec<B> = over.before[h as usize].iter().copied().filter(|b| !within(*b)).collect();
         let [from] = from[..] else { continue };
-        if touches_one_that_was_unrolled[from as usize] || blocks.iter().any(|b| touches_one_that_was_unrolled[*b as usize] || f.blocks[*b as usize].cold || !can_copy(f, *b, 40)) {
+        if touches_one_that_was_unrolled[from as usize] || blocks.iter().any(|b| touches_one_that_was_unrolled[*b as usize] || f.blocks[*b as usize].cold || f.blocks[*b as usize].all.len() > 40) {
             continue;
         }
         let args = |f: &Func, b: B| -> Vec<Vec<V>> { f.blocks[b as usize].end.targets().filter(|t| t.b == h).map(|t| t.args.clone()).collect() };
@@ -639,6 +726,51 @@ pub fn choose_without_jumping(f: &mut Func, kind: Choice) -> bool {
     more
 }
 
+pub fn count_without_jumping(f: &mut Func) -> bool {
+    let mut ins = vec![0u32; f.blocks.len()];
+    let order = f.reachable_in_order();
+    for b in &order {
+        f.blocks[*b as usize].end.targets().for_each(|t| ins[t.b as usize] += 1);
+    }
+    let mut more = false;
+    for b in order.into_iter().rev() {
+        let End::If(c, x, y) = &f.blocks[b as usize].end else { continue };
+        if x.b == y.b || f.blocks[b as usize].cold || !matches!(f.op(*c), Op::Cmp(_, p, _) if !f.t(p).is_float()) {
+            continue;
+        }
+        let (c, x, y) = (*c, x.clone(), y.clone());
+        let counts = |one: &To, other: &To| {
+            let n = &f.blocks[one.b as usize];
+            let (End::Goto(to), [i], 1, false) = (&n.end, &n.all[..], ins[one.b as usize], n.cold) else { return None };
+            let Op::Bin(Bin::Add, before, by) = f.op(*i) else { return None };
+            let mut differ = to.args.iter().zip(&other.args).filter(|(a, b)| a != b);
+            let only_that = differ.next() == Some((i, &before)) && differ.next().is_none();
+            (to.b == other.b && to.b != b && only_that && f.t(*i).size() >= 4 && matches!(f.as_int(by), Some(1 | -1))).then(|| (*i, before, f.as_int(by) == Some(1), to.clone()))
+        };
+        let (i, before, up, to, if_so) = match (counts(&x, &y), counts(&y, &x)) {
+            (Some((i, p, up, to)), _) => (i, p, up, to, true),
+            (_, Some((i, p, up, to))) => (i, p, up, to, false),
+            _ => continue,
+        };
+        let c = if if_so { c } else {
+            let Op::Cmp(cc, p, q) = f.op(c) else { unreachable!() };
+            let c = f.add(Op::Cmp(cc.not(), p, q), T::I8);
+            f.blocks[b as usize].all.push(c);
+            c
+        };
+        let one_or_none = f.add(Op::Conv(Conv::ZeroExtend, c), f.t(i));
+        f.all[i as usize].op = Op::Bin(if up { Bin::Add } else { Bin::Sub }, before, one_or_none);
+        for t in [x.b, y.b] {
+            f.blocks[t as usize].all.retain(|v| *v != i);
+        }
+        let n = &mut f.blocks[b as usize];
+        n.all.extend([one_or_none, i]);
+        n.end = End::Goto(to);
+        more = true;
+    }
+    more
+}
+
 #[derive(Clone, Copy)]
 struct InARowAllAround {
     first: u128,
@@ -679,6 +811,10 @@ fn in_both_if_in_a_row(a: InARowAllAround, b: InARowAllAround, all: u128) -> Opt
         return None;
     };
     Some(InARowAllAround { first: (a.first + from) % all, count: to.saturating_sub(from) })
+}
+const MOST_TESTS_BETWEEN_BOTH_LIMITS: usize = 6;
+fn can_be_left_out(op: Op) -> bool {
+    matches!(op, Op::Bin(..) | Op::Un(..) | Op::Conv(..) | Op::Cmp(..) | Op::Select(..) | Op::Overflows(..) | Op::Note(..))
 }
 pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
     let order = f.reachable_in_order();
@@ -734,28 +870,37 @@ pub fn compare_once_with_both_limits(f: &mut Func) -> bool {
             k += 1;
         }
         let End::If(c, x, y) = f.blocks[b].end.clone() else { continue };
+        let Some((v, first)) = test(f, c) else { continue };
         for (next, other, yes) in [(&x, &y, true), (&y, &x, false)] {
-            let n = &f.blocks[next.b as usize];
-            let End::If(d, p, q) = &n.end else { continue };
-            if ins[next.b as usize] != 1 || next.b as usize == b || !n.params.is_empty() || n.all.iter().any(|i| i != d) || used[*d as usize] != 1 {
-                continue;
-            }
             let same = |a: &To| a.b == other.b && a.args == other.args;
-            let (to, so) = if same(q) { (p, true) } else if same(p) { (q, false) } else { continue };
-            let (Some((v, r)), Some((w, s))) = (test(f, c), test(f, *d)) else { continue };
-            if v != w {
-                continue;
+            let (mut at, mut found) = (next.b, None);
+            for _ in 0..MOST_TESTS_BETWEEN_BOTH_LIMITS {
+                let n = &f.blocks[at as usize];
+                let End::If(d, p, q) = &n.end else { break };
+                if ins[at as usize] != 1 || at as usize == b || !n.params.is_empty() || !n.all.iter().all(|i| can_be_left_out(f.op(*i))) {
+                    break;
+                }
+                let (to, so) = if same(q) { (p, true) } else if same(p) { (q, false) } else { break };
+                if let Some((_, s)) = test(f, *d).filter(|(w, _)| *w == v && used[*d as usize] == 1 && n.all.contains(d)) {
+                    found = Some((at, *d, to.clone(), s, so));
+                    break;
+                }
+                at = to.b;
             }
+            let Some((at, d, to, s, so)) = found else { continue };
+            let r = first;
             let all = count_of_all(f.t(v));
             let not = |r: InARowAllAround| InARowAllAround { first: (r.first + r.count) % all, count: all - r.count };
             let (r, s) = (if yes { r } else { not(r) }, if so { s } else { not(s) });
             let Some(r) = in_both_if_in_a_row(r, s, all).filter(|r| r.count > 0 && r.count < all) else { continue };
-            let to = to.clone();
             let mut new = vec![];
             let c = make(f, v, r, &mut new);
-            let other = other.clone();
             f.blocks[b].all.extend(new);
-            f.blocks[b].end = End::If(c, to, other);
+            let (next, other) = (next.clone(), other.clone());
+            f.blocks[b].end = End::If(c, next, other);
+            let n = &mut f.blocks[at as usize];
+            n.all.retain(|i| *i != d);
+            n.end = End::Goto(to);
             more = true;
             break;
         }

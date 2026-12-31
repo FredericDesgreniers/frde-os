@@ -25,7 +25,7 @@ fn put(s: &mut State, at: Option<u32>, v: V) {
     }
 }
 pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
-    let holds = |s: &State, v: V, at: u32| key(p.at(v, at)).is_some_and(|k| s.get(&k).is_some_and(|l| l.contains(&v)));
+    let holds = |s: &State, v: V, at: u32| key(p.at(f, v, at)).is_some_and(|k| s.get(&k).is_some_and(|l| l.contains(&v)));
     // What is in a register from here on, next to where it is on the stack.
     let fetch = |s: &mut State, at: u32| -> Result<(), String> {
         for q in p.pieces.iter().filter(|q| q.from == at && !q.made) {
@@ -60,7 +60,7 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
                 if !holds(&s, v, at) {
                     wrong = Some(format!("v{i} in block {b} reads v{v}, which isn't in {:?}", p.loc[v as usize]));
                 }
-                if let Loc::R(r) = p.at(v, at) {
+                if let Loc::R(r) = p.at(f, v, at) {
                     if rule.late >> n.min(31) & 1 == 1 && !rule.after && (p.loc[i as usize] == Loc::R(r) || p.made(i) == Some(r)) {
                         wrong = Some(format!("v{i} in block {b} is written over v{v} before that is read"));
                     }
@@ -102,7 +102,7 @@ pub fn check(f: &Func, p: &Plan) -> Result<(), String> {
         for t in x.end.targets() {
             // All of them move at the same time.
             let params = &f.blocks[t.b as usize].params;
-            let from: Vec<Vec<V>> = t.args.iter().map(|a| key(p.at(*a, at)).and_then(|k| s.get(&k)).filter(|_| !f.op(*a).has_no_block()).cloned().unwrap_or_default()).collect();
+            let from: Vec<Vec<V>> = t.args.iter().map(|a| key(p.at(f, *a, at)).and_then(|k| s.get(&k)).filter(|_| !f.op(*a).has_no_block()).cloned().unwrap_or_default()).collect();
             let mut n = s.clone();
             n.values_mut().for_each(|l| l.retain(|x| !params.contains(x)));
             for ((q, _), mut same) in params.iter().zip(&t.args).zip(from) {

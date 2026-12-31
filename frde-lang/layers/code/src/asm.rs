@@ -1,4 +1,5 @@
 //! Writes instructions of an x86-64 processor as bytes.
+use frde_base::Set;
 use frde_ir::{Cc, Gid};
 
 pub type R = u8;
@@ -45,8 +46,8 @@ impl M {
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Need {
-    /// Four bytes, from the end of the instruction, which is so many bytes later.
-    Near(Gid, i32, u8),
+    /// Four bytes.
+    Near(Gid, i32, CountedFrom),
     /// Four bytes: the number of a check of this function.
     Site(u32),
     /// Four bytes, to where checks end that say this or that much.
@@ -56,8 +57,25 @@ pub enum Need {
     /// Four bytes: the line that a panic tells.
     Line,
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum CountedFrom {
+    BytesAfterThese(u8),
+    Zero,
+}
+impl CountedFrom {
+    pub fn to_byte(self) -> u8 {
+        match self {
+            CountedFrom::BytesAfterThese(n) => n,
+            CountedFrom::Zero => u8::MAX,
+        }
+    }
+    pub fn from_byte(n: u8) -> CountedFrom {
+        if n == u8::MAX { CountedFrom::Zero } else { CountedFrom::BytesAfterThese(n) }
+    }
+}
 #[derive(Default)]
 pub struct Asm {
+    pub addresses_fit_in_31_bits: bool,
     pub code: Vec<u8>,
     pub needs: Vec<(u32, Need)>,
     /// Where jumps are: the place of their distance, to which block, and whether they are conditional.
@@ -67,6 +85,7 @@ pub struct Asm {
     pub tables: Vec<(u32, Vec<u32>)>,
     /// The last result that the flags are about: where the code was after it, how wide, and in which register.
     pub flags: (u32, u64, R),
+    pub nothing_was_carried: bool,
     /// The last comparison that the flags still know: where the code was after it, of what, and whether it was turned around.
     pub asked: (u32, u32, u32, bool),
 }
@@ -88,6 +107,8 @@ pub const B: u8 = 2;
 pub const AE: u8 = 3;
 pub const E: u8 = 4;
 pub const NE: u8 = 5;
+pub const S: u8 = 8;
+pub const NS: u8 = 9;
 pub const P: u8 = 10;
 pub const NP: u8 = 11;
 pub fn cond(c: Cc) -> u8 {
@@ -114,7 +135,7 @@ impl Asm {
         self.code.extend_from_slice(&d.to_le_bytes())
     }
     /// The byte before an instruction that names the higher registers. `small` ones need it to be named at all.
-    fn rex(&mut self, wide: bool, reg: R, index: R, base: R, small: bool) {
+    pub fn rex(&mut self, wide: bool, reg: R, index: R, base: R, small: bool) {
         let r = 0x40 | (wide as u8) << 3 | (reg >> 3 & 1) << 2 | (index >> 3 & 1) << 1 | (base >> 3 & 1);
         if r != 0x40 || small {
             self.b(r);
@@ -143,10 +164,16 @@ impl Asm {
         self.code.extend_from_slice(op);
         let reg = (reg & 7) << 3;
         match m.base {
+            Base::G(g) if let Some((i, s)) = m.index => {
+                assert!(self.addresses_fit_in_31_bits);
+                self.b(reg | 4);
+                self.b(s << 6 | (i & 7) << 3 | 5);
+                self.needs.push((self.code.len() as u32, Need::Near(g, m.off, CountedFrom::Zero)));
+                self.d(0);
+            }
             Base::G(g) => {
-                debug_assert!(m.index.is_none());
                 self.b(reg | 5);
-                self.needs.push((self.code.len() as u32, Need::Near(g, m.off, after)));
+                self.needs.push((self.code.len() as u32, Need::Near(g, m.off, CountedFrom::BytesAfterThese(after))));
                 self.d(0);
             }
             Base::Here => {
@@ -258,6 +285,7 @@ impl Asm {
     }
     fn told(&mut self, a: Alu, size: u64, r: R) {
         self.flags = if a == Alu::Cmp { (0, 0, 0) } else { (self.code.len() as u32, size, r) };
+        self.nothing_was_carried = matches!(a, Alu::And | Alu::Or | Alu::Xor);
     }
     pub fn alu_mem(&mut self, a: Alu, size: u64, to: R, m: M) {
         let op = (a as u8) << 3 | 2;
@@ -472,6 +500,11 @@ impl Asm {
     }
     /// To one of these blocks, by the number in this register, which isn't too large.
     pub fn table(&mut self, n: R, s: R, to: Vec<u32>) {
+        if self.addresses_fit_in_31_bits {
+            self.rm(0, false, &[0xff], 4, M { base: Base::None, index: Some((n, 3)), off: 0 }, false, 0);
+            self.tables.push((self.code.len() as u32 - 4, to));
+            return;
+        }
         // lea s, [table]; movsxd n, [s + n * 4]; add n, s; jmp n
         self.rm(0, true, &[0x8d], s, M { base: Base::Here, index: None, off: 0 }, false, 0);
         self.tables.push((self.code.len() as u32 - 4, to));
@@ -479,15 +512,36 @@ impl Asm {
         self.alu(Alu::Add, 8, n, s);
         self.rr(0, false, &[0xff], 4, n, false);
     }
-    pub fn call(&mut self, g: Gid) {
-        self.b(0xe8);
-        self.needs.push((self.code.len() as u32, Need::Near(g, 0, 0)));
+    pub fn go_on_in(&mut self, g: Gid) {
+        self.b(0xe9);
+        self.needs.push((self.code.len() as u32, Need::Near(g, 0, CountedFrom::BytesAfterThese(0))));
         self.d(0);
     }
+    pub fn call(&mut self, g: Gid) {
+        self.b(0xe8);
+        self.needs.push((self.code.len() as u32, Need::Near(g, 0, CountedFrom::BytesAfterThese(0))));
+        self.d(0);
+    }
+    fn turn_around_what_jumps_over_a_jump(&mut self, code: &mut [u8]) {
+        let mut landed_on: Option<Set<u32>> = None;
+        for i in 1..self.jumps.len() {
+            let ((at, over), (next, to)) = (self.jumps[i - 1], self.jumps[i]);
+            let (first, second) = (code[at as usize - 1], code[next as usize - 1]);
+            if first == 0xe9 || second != 0xe9 || next != at + 5 || self.labels[over as usize] != next + 4 {
+                continue;
+            }
+            if !landed_on.get_or_insert_with(|| self.labels.iter().copied().collect()).contains(&(at + 4)) {
+                code[at as usize - 1] ^= 1;
+                self.jumps[i - 1].1 = to;
+                self.jumps[i].1 = over;
+            }
+        }
+    }
     /// Makes jumps as short as they can be, and fills in where they go.
-    pub fn finish(&mut self) {
+    pub fn finish(&mut self, me: Gid) {
         let n = self.jumps.len();
-        let old = std::mem::take(&mut self.code);
+        let mut old = std::mem::take(&mut self.code);
+        self.turn_around_what_jumps_over_a_jump(&mut old);
         // By how much each jump gets shorter: 3 bytes, or 4 if it's conditional. One to what follows anyway goes.
         let start = |j: u32| if old[j as usize - 1] == 0xe9 { j - 1 } else { j - 2 };
         let mut short = vec![0u32; n];
@@ -553,6 +607,15 @@ impl Asm {
         // The tables come last. In them is how far each block is from the start of the table.
         for (at, to) in std::mem::take(&mut self.tables) {
             let at = place(at, &self.jumps) as usize;
+            if self.addresses_fit_in_31_bits {
+                code.resize(code.len().next_multiple_of(8), 0xcc);
+                self.needs.push((at as u32, Need::Near(me, code.len() as i32, CountedFrom::Zero)));
+                for b in to {
+                    self.needs.push((code.len() as u32, Need::Near(me, self.labels[b as usize] as i32, CountedFrom::Zero)));
+                    code.extend_from_slice(&[0; 8]);
+                }
+                continue;
+            }
             code.resize(code.len().next_multiple_of(4), 0xcc);
             let start = code.len() as i32;
             code[at..at + 4].copy_from_slice(&(start - at as i32 - 4).to_le_bytes());

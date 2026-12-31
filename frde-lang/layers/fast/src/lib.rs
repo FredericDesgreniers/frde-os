@@ -5,9 +5,17 @@
 //! Never: knows where a function came from or what it's called. A function that does something else afterwards is a mistake here.
 //! Instead: what it has to know of others is asked through `World`.
 //! Distrusts: itself: with `sound`, every step is looked over.
+mod bits;
+mod carry;
 mod copies;
+mod fractions;
+mod frames;
 mod lanes;
+mod moved;
+mod offsets;
+mod together;
 mod loops;
+mod merge;
 mod promote;
 mod prove;
 mod recall;
@@ -17,7 +25,7 @@ mod whole;
 mod whose;
 use frde_base::*;
 use frde_ir::*;
-pub use {lanes::four, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
+pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
 use whose::Whose;
 
 #[derive(Clone, Copy)]
@@ -163,7 +171,7 @@ fn key_of_result(op: Op, t: T) -> (u64, u64) {
         Op::Bin(b, x, y) => (4, b as u8, 0, two(x, y)),
         Op::Un(Un::Round(n), x) => (5, n, 0, two(x, 0)),
         Op::Un(u, x) => {
-            let u = match u { Un::Neg => 0, Un::Not => 1, Un::Leading => 2, Un::Trailing => 3, Un::Ones => 4, Un::Swap => 5, Un::Sqrt => 6, Un::Round(_) => unreachable!() };
+            let u = match u { Un::Neg => 0, Un::Not => 1, Un::Leading => 2, Un::Trailing => 3, Un::Ones => 4, Un::Swap => 5, Un::Sqrt => 6, Un::FirstWordOfThisThread => 7, Un::Round(_) => unreachable!() };
             (6, u, 0, two(x, 0))
         }
         Op::Conv(c, x) => (7, c as u8, 0, two(x, 0)),
@@ -519,6 +527,12 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
             }
         }
         if let End::Switch(c, l, d) = &end {
+            if let Some(better) = switch_on_what_it_is_chosen_by(f, *c, l, d) {
+                end = better;
+                ways_changed = true;
+            }
+        }
+        if let End::Switch(c, l, d) = &end {
             if let [(n, to)] = &l[..] {
                 let n = f.int(f.t(*c), *n);
                 let v = f.add(Op::Cmp(Cc::Eq, *c, n), T::I8);
@@ -570,6 +584,31 @@ fn round(f: &mut Func, w: &dyn World) -> bool {
     // WHY: Without a way back, new values are known to all that need them in the same round. Then another one can only find
     // more if the ways changed.
     shorten_ways(f) | ways_changed | more && over.has_loop
+}
+fn switch_on_what_it_is_chosen_by(f: &Func, c: V, l: &[(i64, To)], d: &To) -> Option<End> {
+    let Chosen { from, is, limit, back, otherwise } = f.as_number_or_another_beyond_a_limit(c)?;
+    let t = f.t(from);
+    let to = |n: i64| l.iter().find(|x| x.0 == n).map_or(d, |x| &x.1);
+    let beyond = to(otherwise);
+    let mut new: Vec<(i64, To)> = l.iter().filter_map(|(n, to)| Some((back(*n)?, to.clone()))).filter(|x| is.of(x.0, limit, t)).collect();
+    let never = |to: &To| f.blocks[to.b as usize].all.is_empty() && matches!(f.blocks[to.b as usize].end, End::Never);
+    if !never(d) && !same_way(d, beyond) {
+        const MOST_WITHOUT_A_CASE: usize = 8;
+        let last = match is {
+            Cc::LtU => cut(limit, t).checked_sub(1)?,
+            Cc::LeU => cut(limit, t),
+            _ => return None,
+        };
+        if last >= 256 {
+            return None;
+        }
+        let without: Vec<i64> = (0..=last as i64).map(|n| sign(n, t)).filter(|n| !new.iter().any(|x| x.0 == *n)).collect();
+        if without.len() > MOST_WITHOUT_A_CASE {
+            return None;
+        }
+        new.extend(without.into_iter().map(|n| (n, d.clone())));
+    }
+    Some(End::Switch(from, new, beyond.clone()))
 }
 fn min_or_max_of_fractions(f: &Func, c: V, x: &To, y: &To) -> Option<(usize, Op, T)> {
     let mut differ = (0..x.args.len()).filter(|k| x.args[*k] != y.args[*k]);
@@ -839,14 +878,50 @@ fn drop_unused(f: &mut Func) {
 }
 fn mark_cold(f: &mut Func, also_what_is_rare: bool) {
     let order = f.reachable_in_order();
+    let mut rare = vec![false; f.blocks.len()];
+    if also_what_is_rare {
+        for b in &order {
+            rare[*b as usize] = f.blocks[*b as usize].all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].effect.said_to_be_rare));
+        }
+    }
+    mark_cold_what_only_leads_to(f, &order, &rare);
+    if !rare.contains(&true) {
+        return;
+    }
+    for b in rare_but_on_every_way_to_an_end(f, &order, &rare) {
+        rare[b as usize] = false;
+    }
+    mark_cold_what_only_leads_to(f, &order, &rare);
+}
+fn mark_cold_what_only_leads_to(f: &mut Func, order: &[B], rare: &[bool]) {
     for b in order.iter().rev() {
-        let x = &f.blocks[*b as usize];
-        let cold = match &x.end {
+        let cold = rare[*b as usize] || match &f.blocks[*b as usize].end {
             End::Never => true,
             e => e.targets().count() > 0 && e.targets().all(|t| f.blocks[t.b as usize].cold),
-        } || also_what_is_rare && x.all.iter().any(|i| matches!(f.op(*i), Op::Call(c) if f.calls[c as usize].effect.said_to_be_rare));
+        };
         f.blocks[*b as usize].cold = cold && *b != 0;
     }
+}
+fn rare_but_on_every_way_to_an_end(f: &Func, order: &[B], rare: &[bool]) -> Vec<B> {
+    let mut on_every_way = vec![];
+    let mut seen = vec![false; f.blocks.len()];
+    let mut todo = vec![0];
+    while let Some(b) = todo.pop() {
+        if !std::mem::replace(&mut seen[b as usize], true) {
+            match &f.blocks[b as usize].end {
+                End::Return(_) => return on_every_way,
+                e => todo.extend(e.targets().map(|t| t.b).filter(|t| !rare[*t as usize] || seen[*t as usize])),
+            }
+        }
+        if todo.is_empty() {
+            let next = order.iter().copied().find(|b| rare[*b as usize] && !seen[*b as usize] && order.iter().any(|q| seen[*q as usize] && f.blocks[*q as usize].end.targets().any(|t| t.b == *b)));
+            if let Some(b) = next {
+                on_every_way.push(b);
+                todo.push(b);
+            }
+        }
+    }
+    on_every_way
 }
 
 const SMALL: usize = 40;
@@ -1094,9 +1169,13 @@ fn work(mut f: Func, w: &dyn World) -> Func {
             f.renumber_without_what_is_gone();
         }
         trace("swept", &f);
+        let more = more | bits::leave_out_bits_that_nobody_asks_for(&mut f);
+        trace("only bits that matter", &f);
+        let more = more | together::fewer_steps_for_the_same(&mut f);
+        trace("fewer steps", &f);
         let more = more | loops::thread_jumps(&mut f);
         trace("threaded", &f);
-        let more = more | copies::read_from_the_original(&mut f) | copies::read_constant_tables_in_place(&mut f, w);
+        let more = more | copies::read_from_the_original(&mut f) | copies::read_constant_tables_in_place(&mut f, w) | moved::build_in_place(&mut f);
         trace("copied less", &f);
         let known_now_without_going_through_the_stack = promote::take_the_stack_apart(&mut f);
         if !(known_now_without_going_through_the_stack | more) {
@@ -1136,6 +1215,8 @@ fn work(mut f: Func, w: &dyn World) -> Func {
         }
         let more = recall::reuse_what_was_read_or_written(&mut f);
         trace("recalled", &f);
+        let more = more | has_loops && carry::keep_in_a_register_for_the_next_time_around(&mut f);
+        trace("carried", &f);
         if !(has_loops && loops::move_out_what_stays_the_same(&mut f) | more) {
             break;
         }
@@ -1186,6 +1267,11 @@ fn work(mut f: Func, w: &dyn World) -> Func {
             break;
         }
         trace("chosen", &f);
+        round(&mut f, w);
+        drop_unused(&mut f);
+    }
+    if loops::count_without_jumping(&mut f) {
+        trace("counted", &f);
         round(&mut f, w);
         drop_unused(&mut f);
     }
@@ -1421,6 +1507,13 @@ fn short_compares_only_asked_if_equal(f: &Func) -> Map<V, Vec<V>> {
         }
     }
     asked
+}
+pub fn settle_well(f: &mut Func, w: &dyn World) {
+    drop_what_was_relied_on(f);
+    offsets::move_from_the_index_to_the_address(f);
+    fractions::stay_in_registers_for_fractions(f);
+    merge::blocks_that_do_the_same(f);
+    settle(f, w);
 }
 pub fn settle(f: &mut Func, w: &dyn World) {
     drop_what_was_relied_on(f);

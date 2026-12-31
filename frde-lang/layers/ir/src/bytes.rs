@@ -47,20 +47,20 @@ pub trait NumbersOfNow {
     fn place(&self, n: LastingName) -> Option<Span>;
 }
 
-const TS: [T; 8] = [T::I8, T::I16, T::I32, T::I64, T::F32, T::F64, T::FourTimes32, T::No];
+const TS: [T; 13] = [T::I8, T::I16, T::I32, T::I64, T::F32, T::F64, T::SixteenTimes8, T::EightTimes16, T::FourTimes32, T::TwoTimes64, T::FourTimesF32, T::TwoTimesF64, T::No];
 const SOMETHING_IS_SAID: u8 = 128;
-const BINS: [Bin; 18] = [
-    Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::MinOrSecond, Bin::MaxOrSecond,
+const BINS: [Bin; 26] = [
+    Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::MinOrSecond, Bin::MaxOrSecond, Bin::LeastU, Bin::MostU, Bin::LeastS, Bin::MostS, Bin::MulHalvesU, Bin::MulHalvesS, Bin::AllOnesIfSame, Bin::AllOnesIfMoreS,
 ];
-const CONVS: [Conv; 8] = [Conv::ZeroExtend, Conv::SignExtend, Conv::Cut, Conv::SignedToFloat, Conv::FloatToSigned, Conv::FloatToFloat, Conv::SameBits, Conv::FourTimes];
+const CONVS: [Conv; 8] = [Conv::ZeroExtend, Conv::SignExtend, Conv::Cut, Conv::SignedToFloat, Conv::FloatToSigned, Conv::FloatToFloat, Conv::SameBits, Conv::InEach];
 const CCS: [Cc; 10] = [Cc::Eq, Cc::Ne, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS, Cc::LtU, Cc::LeU, Cc::GtU, Cc::GeU];
 const ATS: [At; 5] = [At::Load, At::Store, At::Swap, At::Add, At::Cas];
 const ABIS: [Abi; 4] = [Abi::Own, Abi::C, Abi::Efi, Abi::Interrupt];
 const INLINES: [Inline; 4] = [Inline::May, Inline::Want, Inline::Always, Inline::Never];
-const UNS: [Un; 7] = [Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt];
-const X86S: [X86; 27] = [
+const UNS: [Un; 8] = [Un::Neg, Un::Not, Un::Leading, Un::Trailing, Un::Ones, Un::Swap, Un::Sqrt, Un::FirstWordOfThisThread];
+const X86S: [X86; 26] = [
     X86::Trap, X86::Pause, X86::Rdtsc, X86::Cli, X86::Sti, X86::Hlt, X86::StiHlt, X86::Flags, X86::Rdmsr, X86::Wrmsr, X86::Lgdt, X86::Lidt, X86::Ltr, X86::Invlpg, X86::Wbinvd, X86::Cpuid, X86::Rdrand, X86::Enter, X86::Switch, X86::Outer, X86::Syscall,
-    X86::Clone, X86::Fs, X86::RepMovs, X86::RepStos, X86::WhichOf16AreSame, X86::Are64Same,
+    X86::Clone, X86::RepMovs, X86::RepStos, X86::WhichOf16AreSame, X86::Are64Same,
 ];
 fn at<X: PartialEq>(all: &[X], x: &X) -> u8 {
     all.iter().position(|y| y == x).expect("each has a place in its list") as u8
@@ -325,7 +325,7 @@ fn ints_with_the_last_of_those_that_are_the_same(all: &[Ins]) -> Map<(T, i64), V
     all.iter().enumerate().filter_map(|(v, i)| if let Op::Int(n) = i.op { Some(((i.t, n), v as V)) } else { None }).collect()
 }
 pub fn write(f: &Func, by: &dyn LastingNames) -> Option<Vec<u8>> {
-    let Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: never, has_contract_or_proof: careful, has_error_code: numbered, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: known } = f;
+    let Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: never, has_contract_or_proof: careful, has_error_code: numbered, first_param_is_empty_room_for_the_result: room, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: known } = f;
     let mut w = Writer { out: Out(Vec::with_capacity(all.len() * 6 + 64)), by, things: NamedOnce::new(), saids: NamedOnce::new(), places: NamedOnce::new() };
     w.out.n(all.len() as u64);
     for Ins { op, t, of } in all {
@@ -399,7 +399,7 @@ pub fn write(f: &Func, by: &dyn LastingNames) -> Option<Vec<u8>> {
     w.ts(*rets);
     w.out.byte(at(&ABIS, abi));
     w.out.byte(at(&INLINES, inline));
-    w.out.byte(*never as u8 | (*careful as u8) << 1 | (*numbered as u8) << 2);
+    w.out.byte(*never as u8 | (*careful as u8) << 1 | (*numbered as u8) << 2 | (*room as u8) << 3);
     [points, only, fixed].into_iter().for_each(|n| w.out.n(*n));
     w.out.does(does);
     let usual = *known == ints_with_the_last_of_those_that_are_the_same(all);
@@ -603,5 +603,5 @@ pub fn read_after_outside(from: In, out: &Outside) -> Option<Func> {
         let n = r.from.how_many_follow()?;
         (0..n).map(|_| Some(((r.from.one(&TS)?, r.from.i()?), r.from.u()?))).collect::<Option<_>>()?
     };
-    r.from.0.is_empty().then(|| Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: b & 1 != 0, has_contract_or_proof: b & 2 != 0, has_error_code: b & 4 != 0, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: known })
+    r.from.0.is_empty().then(|| Func { all, blocks, calls, args_of_special: lists, slots, rets, abi, inline, never_returns: b & 1 != 0, has_contract_or_proof: b & 2 != 0, has_error_code: b & 4 != 0, first_param_is_empty_room_for_the_result: b & 8 != 0, address_params: points, params_nobody_else_uses: only, params_nobody_writes: fixed, effect: does, ints: known })
 }

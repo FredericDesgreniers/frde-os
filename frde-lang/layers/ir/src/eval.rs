@@ -60,13 +60,13 @@ impl Eval<'_> {
             };
         }
         f.blocks[0].params.iter().zip(args).for_each(|(p, v)| all[*p as usize] = *v);
-        let mut fours: Map<V, [i64; 4]> = Map::default();
+        let mut many: Map<V, Vec<i64>> = Map::default();
         let mut b = 0;
         let out = loop {
             let x = &f.blocks[b as usize];
             self.steps_left = self.steps_left.checked_sub(x.all.len() as u64 + 1).ok_or(Stop::TooManySteps)?;
             for i in &x.all {
-                if !self.is_done_for_each_of_four(f, &all, &mut fours, *i)? {
+                if !self.is_done_for_each_of_many(f, &mut all, &mut many, *i)? {
                     all[*i as usize] = self.step(f, &mut all, *i)?;
                 }
             }
@@ -78,41 +78,55 @@ impl Eval<'_> {
                 End::Return(l) => break [0, 1].map(|i| l.get(i).map_or(0, |v| is(*v))),
                 End::Never => return Err(Stop::MadeWrong(format!("it goes on after the end of {b}"))),
             };
-            let new: Vec<i64> = to.args.iter().map(|v| is(*v)).collect();
+            let new: Vec<(i64, Option<Vec<i64>>)> = to.args.iter().map(|v| (is(*v), many.get(v).cloned())).collect();
             b = to.b;
-            f.blocks[b as usize].params.iter().zip(new).for_each(|(p, v)| all[*p as usize] = v);
+            for (p, (v, m)) in f.blocks[b as usize].params.iter().zip(new) {
+                all[*p as usize] = v;
+                m.and_then(|m| many.insert(*p, m));
+            }
         };
         self.areas.truncate(first);
         Ok(out)
     }
-    fn is_done_for_each_of_four(&mut self, f: &Func, all: &[i64], fours: &mut Map<V, [i64; 4]>, i: V) -> Result<bool, Stop> {
-        const T4: [i64; 4] = [0, 4, 8, 12];
+    fn is_done_for_each_of_many(&mut self, f: &Func, all: &mut [i64], many: &mut Map<V, Vec<i64>>, i: V) -> Result<bool, Stop> {
         let is = |v: V| all[v as usize];
-        let four = match f.op(i) {
-            Op::Store(p, o, v) if f.t(v) == T::FourTimes32 => {
+        let t = f.t(i).each();
+        let as_other_numbers = |v: &[i64], from: T, to: T| -> Vec<i64> {
+            let bytes: Vec<u8> = v.iter().flat_map(|x| x.to_le_bytes()[..from.size() as usize].to_vec()).collect();
+            bytes.chunks(to.size() as usize).map(|c| { let mut x = [0; 8]; x[..c.len()].copy_from_slice(c); sign(i64::from_le_bytes(x), to) }).collect()
+        };
+        let new = match f.op(i) {
+            Op::Store(p, o, v) if f.t(v).is_many() => {
                 // WHY: all or nothing, as the processor does it.
                 self.at(is(p).wrapping_add(o as i64), 16)?;
-                for (k, n) in T4.into_iter().zip(fours[&v]) {
-                    self.write(is(p).wrapping_add(o as i64 + k), T::I32, n)?;
+                let t = f.t(v).each();
+                for (k, n) in many[&v].iter().enumerate() {
+                    self.write(is(p).wrapping_add(o as i64 + k as i64 * t.size() as i64), t, *n)?;
                 }
                 return Ok(true);
             }
-            _ if f.t(i) != T::FourTimes32 => return Ok(false),
-            Op::Load(p, o) => {
-                let mut l = [0; 4];
-                for (n, k) in l.iter_mut().zip(T4) {
-                    *n = self.read(is(p).wrapping_add(o as i64 + k), T::I32)?;
-                }
-                l
+            Op::Cmp(c @ (Cc::Eq | Cc::Ne), x, y) if f.t(x).is_many() => {
+                let y = many.get(&y).cloned().unwrap_or(vec![is(y); many[&x].len()]);
+                all[i as usize] = ((c == Cc::Eq) == (many[&x] == y)) as i64;
+                return Ok(true);
             }
-            Op::Conv(Conv::FourTimes, x) => [is(x); 4],
+            _ if !f.t(i).is_many() => return Ok(false),
+            Op::Load(p, o) => (0..16 / t.size() as i64).map(|k| self.read(is(p).wrapping_add(o as i64 + k * t.size() as i64), t)).collect::<Result<_, _>>()?,
+            Op::Conv(Conv::InEach, x) => vec![is(x); 16 / t.size() as usize],
+            Op::Conv(Conv::SameBits, x) => as_other_numbers(&many[&x], f.t(x).each(), t),
+            Op::Conv(c @ (Conv::ZeroExtend | Conv::SignExtend), x) => {
+                let each = 16 / t.size();
+                let small = T::int(f.t(x).size() / each);
+                as_other_numbers(&[is(x)], f.t(x), small).iter().map(|n| conv(c, *n, small, t)).collect()
+            }
+            Op::Un(u, x) => many[&x].iter().map(|x| un(u, *x, t).unwrap()).collect(),
             Op::Bin(b, x, y) => {
-                let (x, y) = (fours[&x], fours.get(&y).copied().unwrap_or([is(y); 4]));
-                std::array::from_fn(|k| bin(b, x[k], y[k], T::I32).unwrap())
+                let y = many.get(&y).cloned().unwrap_or(vec![is(y); 16 / t.size() as usize]);
+                many[&x].iter().zip(y).map(|(x, y)| bin(b, *x, y, t).unwrap()).collect()
             }
-            op => return Err(Stop::MadeWrong(format!("nothing is said of four times {op:?}"))),
+            op => return Err(Stop::MadeWrong(format!("nothing is said of many times {op:?}"))),
         };
-        fours.insert(i, four);
+        many.insert(i, new);
         Ok(true)
     }
     fn step(&mut self, f: &Func, all: &mut [i64], i: V) -> Result<i64, Stop> {

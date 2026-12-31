@@ -90,7 +90,7 @@ impl Piece {
 /// How a function is right before it becomes instructions.
 pub fn settled(f: &crate::ir::Func) -> crate::ir::Func {
     let mut f = f.clone();
-    crate::opt::settle(&mut f, &World::default());
+    crate::opt::settle_well(&mut f, &World::default());
     f
 }
 /// Makes the code of every function that anything leads to, and says what there is, in the order in which it's found from
@@ -264,7 +264,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
         image[p as usize..p as usize + 4].copy_from_slice(&d.to_le_bytes());
     };
     for (p, n) in &a.needs {
-        if let Need::Near(g, off, after) = n {
+        if let Need::Near(g, off, CountedFrom::BytesAfterThese(after)) = n {
             // The table of checks isn't a thing of the program.
             let to = if *g == u32::MAX { base_of(*off, table, files) } else { at[*g as usize] + *off as u64 };
             near(&mut image, PAGE + *p as u64, to, *after as u64);
@@ -278,7 +278,11 @@ pub fn link(roots: &[Gid], target: Target, with: &[Piece], kept: &crate::keep::K
         for (o, n) in &c.needs {
             let o = s + *o as u64;
             match n {
-                Need::Near(g, off, after) => near(&mut image, o, (at[*g as usize] as i64 + *off as i64) as u64, *after as u64),
+                Need::Near(g, off, CountedFrom::BytesAfterThese(after)) => near(&mut image, o, (at[*g as usize] as i64 + *off as i64) as u64, *after as u64),
+                Need::Near(g, off, CountedFrom::Zero) => {
+                    let to = i32::try_from((base + at[*g as usize]) as i64 + *off as i64).expect("the program is where all addresses fit in 31 bits");
+                    image[o as usize..o as usize + 4].copy_from_slice(&to.to_le_bytes());
+                }
                 Need::Site(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
                 Need::Fail(two) => near(&mut image, o, PAGE + if *two { own.fail_index } else { own.fail } as u64, 0),
                 Need::Mark => near(&mut image, o, marks::HERE - base + i as u64, 1),

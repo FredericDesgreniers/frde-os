@@ -8,6 +8,14 @@ const NO_ADDRESS_SO_FAR: u32 = u32::MAX;
 const FROM_ELSEWHERE: u32 = u32::MAX - 1;
 const ANYTHING: u32 = u32::MAX - 2;
 
+pub fn start_and_distance(f: &Func, v: V) -> (Op, i64) {
+    match f.op(v) {
+        Op::Slot(s, o) => (Op::Slot(s, 0), o as i64),
+        Op::Bin(Bin::Add, a, n) if f.as_int(n).is_some() && !f.op(a).has_no_block() => (Op::HideWhatIsKnown(a), f.as_int(n).unwrap()),
+        _ => (Op::HideWhatIsKnown(v), 0),
+    }
+}
+
 pub struct Whose {
     slot_or_param: Vec<u32>,
     others_may_know: Vec<bool>,
@@ -127,7 +135,7 @@ impl Whose {
             _ => FROM_ELSEWHERE,
         }
     }
-    fn root(&self, f: &Func, v: V) -> u32 {
+    pub fn root(&self, f: &Func, v: V) -> u32 {
         self.slot_or_param.get(v as usize).copied().unwrap_or_else(|| self.root_if_made_since(f, v))
     }
     fn root_if_made_since(&self, f: &Func, v: V) -> u32 {
@@ -142,10 +150,10 @@ impl Whose {
             _ => ANYTHING,
         }
     }
-    fn param(&self, r: u32) -> Option<usize> {
+    pub fn param(&self, r: u32) -> Option<usize> {
         (r >= self.first_param && r < ANYTHING).then(|| (r - self.first_param) as usize)
     }
-    fn only_this_function_can_use(&self, r: u32) -> bool {
+    pub fn only_this_function_can_use(&self, r: u32) -> bool {
         self.others_may_know.get(r as usize) == Some(&false) && self.param(r).is_none_or(|p| p < 63 && self.only >> p & 1 != 0)
     }
     pub fn is_unknown_to_others(&self, s: u32) -> bool {
@@ -176,8 +184,10 @@ impl Whose {
         self.only_this_function_can_use(a) || self.only_this_function_can_use(b) || self.never_changes(a) || self.never_changes(b) || (slot(a) || self.param(a).is_some()) && slot(b) || slot(a) && self.param(b).is_some()
     }
     pub fn write_leaves_alone(&self, f: &Func, (p, written, write_size): (V, i32, u64), (q, read, read_size): (V, i32, u64)) -> bool {
-        if q == p {
-            return read as i64 + read_size as i64 <= written as i64 || written as i64 + write_size as i64 <= read as i64;
+        let ((write_start, write_at), (read_start, read_at)) = (start_and_distance(f, p), start_and_distance(f, q));
+        if write_start == read_start {
+            let (written, read) = (write_at + written as i64, read_at + read as i64);
+            return read + read_size as i64 <= written || written + write_size as i64 <= read;
         }
         self.never_lead_to_the_same(f, p, q)
     }

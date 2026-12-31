@@ -589,7 +589,7 @@ fn make_with(d: &mut Dice, functions_to_call: u32, with_everything: bool, with_s
 fn with_one_thing_changed(d: &mut Dice, f: &Func) -> Func {
     let mut g = f.clone();
     let (v, b) = (d.below(g.all.len()), d.below(g.blocks.len()));
-    match d.below(13) {
+    match d.below(14) {
         0 if !g.calls.is_empty() => {
             let c = d.below(g.calls.len());
             match d.below(3) {
@@ -617,6 +617,7 @@ fn with_one_thing_changed(d: &mut Dice, f: &Func) -> Func {
             _ => End::Never,
         },
         11 => drop(g.blocks[b].all.push(v as V)),
+        12 => g.first_param_is_empty_room_for_the_result ^= true,
         _ => g.all[v].op = match g.all[v].op {
             Op::Int(n) => Op::Int(n ^ 1),
             Op::Bin(b, x, y) => Op::Bin(if b == Bin::Add { Bin::Sub } else { Bin::Add }, x, y),
@@ -724,6 +725,71 @@ fn two_places_that_are_only_copied_to_each_other_go_away() {
     assert_eq!(does_when_fast_too(&f, 5), Ok([5, 0]));
     assert_eq!(optimise(f, &Others(&[], 0)).steps(), 1);
 }
+fn read_from_a_place_filled_elsewhere(then: impl Fn(&mut Func, &mut dyn FnMut(&mut Func, Op, T) -> V, [V; 2], V)) -> (Func, usize) {
+    let f = by_hand(|f, put, x, _| {
+        let [made, wanted] = [(); 2].map(|_| { let s = f.slot(400, 8); f.add(Op::Slot(s, 0), T::I64) });
+        let (most, eight) = (f.int(T::I64, 31), f.int(T::I64, 8));
+        let k = put(f, Op::Bin(Bin::And, x, most), T::I64);
+        let k = put(f, Op::Bin(Bin::Mul, k, eight), T::I64);
+        let q = put(f, Op::Bin(Bin::Add, made, k), T::I64);
+        put(f, Op::Store(q, 0, x), T::No);
+        put(f, Op::CopyApartOrSame(wanted, made, 400), T::No);
+        then(f, put, [made, wanted], x);
+        let q = put(f, Op::Bin(Bin::Add, wanted, k), T::I64);
+        put(f, Op::Load(q, 0), T::I64)
+    });
+    let g = optimise(f.clone(), &Others(&[], 0));
+    let copies = g.blocks.iter().flat_map(|b| &b.all).filter(|i| matches!(g.op(**i), Op::CopyApartOrSame(..))).count();
+    (f, copies)
+}
+fn what_is_only_made_to_be_copied_is_made_there() {
+    let (f, copies) = read_from_a_place_filled_elsewhere(|_, _, _, _| {});
+    assert_eq!((does_when_fast_too(&f, 5), copies), (Ok([5, 0]), 0));
+}
+fn what_is_written_after_it_was_copied_stays_out_of_the_copy() {
+    let (f, copies) = read_from_a_place_filled_elsewhere(|f, put, [made, _], x| {
+        let (most, eight, other) = (f.int(T::I64, 31), f.int(T::I64, 8), f.int(T::I64, 77));
+        let k = put(f, Op::Bin(Bin::And, x, most), T::I64);
+        let k = put(f, Op::Bin(Bin::Mul, k, eight), T::I64);
+        let q = put(f, Op::Bin(Bin::Add, made, k), T::I64);
+        put(f, Op::Store(q, 0, other), T::No);
+        let read_again = put(f, Op::Load(q, 0), T::I64);
+        put(f, Op::Store(x, 0, read_again), T::No);
+    });
+    let an_address = FIRST_AREA + 8;
+    assert_eq!((does_when_fast_too(&f, an_address), copies), (Ok([an_address, 0]), 1));
+}
+fn what_a_check_guards_is_not_read_before_it() {
+    let mut f = Func::new();
+    f.blocks.extend((0..3).map(|_| Block { params: vec![], all: vec![], end: End::Never, cold: false }));
+    let (row, guarded) = (f.add(Op::Param(0), T::I64), f.add(Op::Param(1), T::I64));
+    f.blocks[0].params = vec![row, guarded];
+    let (k, sum) = (f.add(Op::Param(0), T::I64), f.add(Op::Param(1), T::I64));
+    f.blocks[1].params = vec![k, sum];
+    let (none, one, eight, most) = (f.int(T::I64, 0), f.int(T::I64, 1), f.int(T::I64, 8), f.int(T::I64, 30));
+    f.blocks[0].end = End::Goto(To { b: 1, args: vec![none, none] });
+    let mut put = |op, t| { let v = f.add(op, t); f.blocks[1].all.push(v); v };
+    let at = put(Op::Bin(Bin::Mul, k, eight), T::I64);
+    let at = put(Op::Bin(Bin::Add, row, at), T::I64);
+    let x = put(Op::Load(at, 0), T::I64);
+    let twice = put(Op::CheckedBin(Bin::Add, false, x, x, Span(0)), T::I64);
+    let y = put(Op::Load(guarded, 0), T::I64);
+    let more = put(Op::Bin(Bin::Add, sum, twice), T::I64);
+    let more = put(Op::Bin(Bin::Add, more, y), T::I64);
+    let next = put(Op::Bin(Bin::Add, k, one), T::I64);
+    let c = put(Op::Cmp(Cc::LtU, next, most), T::I8);
+    f.blocks[1].end = End::If(c, To { b: 1, args: vec![next, more] }, To { b: 2, args: vec![more] });
+    let r = f.add(Op::Param(0), T::I64);
+    f.blocks[2].params = vec![r];
+    f.blocks[2].end = End::Return(vec![r]);
+    f.rets = (T::I64, T::No);
+    sound(&f).unwrap();
+    let mut g = f.clone();
+    many_at_a_time(&mut g);
+    let nothing_is_there = 0;
+    let run = |f: &Func| Eval { code: &|_| unreachable!(), areas: vec![vec![0xff; 400]], steps_left: 9999 }.run(f, &[FIRST_AREA, nothing_is_there]);
+    assert_eq!([run(&f), run(&g)], [Err(Stop::FailedCheck), Err(Stop::FailedCheck)], "{g}");
+}
 fn a_constant_table_is_read_in_place_unless_its_copy_could_change() {
     #[derive(Clone, Copy, Debug)]
     enum Copied {
@@ -803,7 +869,7 @@ fn whole_program(seed: u64) -> WholeOutcome {
     let last: Vec<&'static Func> = all.iter().map(|(g, f)| {
         let w = KnowsWholeProgram(Others(&fast, 0), WholeSeenFrom { whole: &known, me: *g, always: &|_| None });
         let mut h = optimise_again_with_facts(f, &w);
-        settle(&mut h, &w);
+        settle_well(&mut h, &w);
         sound(&h).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{h}"));
         &*Box::leak(Box::new(h))
     }).collect();
@@ -843,7 +909,7 @@ fn whole_program(seed: u64) -> WholeOutcome {
     let steps = |l: &[&'static Func]| l.iter().map(|f| f.steps()).sum::<usize>();
     let alone: Vec<&'static Func> = fast.iter().map(|f| {
         let mut h = optimise_again_with_facts(f, &Others(&fast, 0));
-        settle(&mut h, &Others(&fast, 0));
+        settle_well(&mut h, &Others(&fast, 0));
         &*Box::leak(Box::new(h))
     }).collect();
     WholeOutcome { returned, steps_alone: steps(&alone), steps_with_what_others_say: steps(&last) }
@@ -976,15 +1042,17 @@ fn what_starts_near_the_end_of_slow_numbers_goes_past_it() {
     }
 }
 #[derive(Default)]
-struct FourAtATime {
+struct ManyAtATime {
     is_there: bool,
     was_used: bool,
 }
-fn loop_through_rows(seed: u64) -> FourAtATime {
+fn loop_through_rows(seed: u64) -> ManyAtATime {
     let mut d = Dice(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
     (0..4).for_each(|_| { d.next(); });
     let mut f = Func::new();
-    f.rets = (T::I64, T::I32);
+    let e = [T::I8, T::I16, T::I32, T::I32, T::I64, T::I64, T::F32, T::F64][d.below(8)];
+    let (e_size, as_int) = (e.size() as i64, T::int(e.size()));
+    f.rets = (T::I64, as_int);
     let new = |f: &mut Func| {
         f.blocks.push(Block { params: vec![], all: vec![], end: End::Never, cold: false });
         f.blocks.len() - 1
@@ -1001,10 +1069,11 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     };
     let [start, head, rare, body, end] = [(); 5].map(|_| new(&mut f));
     f.blocks[rare].cold = true;
-    let [many, colour, to, from] = [T::I64, T::I32, T::I64, T::I64].map(|t| param(&mut f, start, t));
+    let [many, colour, to, from] = [T::I64, as_int, T::I64, T::I64].map(|t| param(&mut f, start, t));
+    let colour = if e.is_float() { put(&mut f, start, Op::Conv(Conv::SameBits, colour), e) } else { colour };
     let t = if d.chance(30) { T::I32 } else { T::I64 };
     let (up, first) = (d.chance(50), d.below(3) as i64);
-    let (one, size, less) = (f.int(t, 1), f.int(T::I64, 4), f.int(t, -1));
+    let (one, size, less) = (f.int(t, 1), f.int(T::I64, e_size), f.int(t, -1));
     let limit = if t == T::I32 { put(&mut f, start, Op::Conv(Conv::Cut, many), t) } else { many };
     let (counts, stop) = if up { (f.int(t, first), limit) } else { (limit, f.int(t, first)) };
     let mut args = vec![counts, to, from];
@@ -1016,6 +1085,11 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     }
     let of_another_size = d.chance(15).then(|| f.int(T::I8, 120));
     args.extend(of_another_size);
+    let collects: Vec<(usize, bool, V)> = if !e.is_float() && e_size >= 4 && d.chance(50) { (0..1 + d.below(2)).map(|_| {
+        let n = if d.chance(70) { d.below(100) as i64 } else { d.number() };
+        (d.below(10), d.chance(50), f.int(e, n))
+    }).collect() } else { vec![] };
+    args.extend(collects.iter().map(|c| c.2));
     let entry = To { b: head as B, args: args.clone() };
     f.blocks[start].end = End::Goto(entry.clone());
     let with_a_rare_way_in = d.chance(20);
@@ -1030,10 +1104,12 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     let (p, q) = (param(&mut f, head, T::I64), param(&mut f, head, T::I64));
     let next = with_the_next_place.then(|| param(&mut f, head, T::I64));
     let of_another_size = of_another_size.map(|_| param(&mut f, head, T::I8));
-    let by_number = t == T::I64 && up && d.chance(40);
+    let collects: Vec<(usize, bool, V)> = collects.into_iter().map(|(how, signed, _)| (how, signed, param(&mut f, head, e))).collect();
+    let by_number = t == T::I64 && up && d.chance(50);
+    let stores = collects.is_empty() || d.chance(40);
     let place = |f: &mut Func, b: usize, base: V| if by_number {
-        let two = f.int(T::I64, 2);
-        let o = put(f, b, Op::Bin(Bin::Shl, i, two), T::I64);
+        let by = f.int(T::I64, e_size.trailing_zeros() as i64);
+        let o = put(f, b, Op::Bin(Bin::Shl, i, by), T::I64);
         put(f, b, Op::Bin(Bin::Add, base, o), T::I64)
     } else if base == to { p } else { q };
     let mut has = vec![colour];
@@ -1053,33 +1129,62 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     let rare_detour_at = d.chance(40).then(|| d.below(50) as i64);
     let work = |f: &mut Func, d: &mut Dice, b: usize, has: &mut Vec<V>| {
         for _ in 0..1 + d.below(5) {
-            let any = |f: &mut Func, d: &mut Dice, has: &[V]| if d.chance(20) { let n = d.number(); f.int(T::I32, n) } else { has[has.len() - 1 - d.below(has.len().min(4))] };
-            let v = match d.below(10) {
-                0..4 => {
+            let any = |f: &mut Func, d: &mut Dice, has: &[V]| if d.chance(20) { let n = if d.chance(50) { d.below(9) as i64 } else { d.number() }; f.int(e, n) } else { has[has.len() - 1 - d.below(has.len().min(4))] };
+            let v = match d.below(18) {
+                0..5 => {
                     let base = if d.chance(70) { from } else { to };
                     let p = place(f, b, base);
-                    let o = d.below(4) as i32 * 4 - 4;
-                    put(f, b, Op::Load(p, o), T::I32)
+                    let o = (d.below(4) as i64 * e_size - e_size) as i32;
+                    put(f, b, Op::Load(p, o), e)
                 }
-                4 => put(f, b, Op::Load(if d.chance(50) { from } else { to }, d.below(40) as i32), T::I32),
-                5 => {
-                    let (x, n) = (any(f, d, has), f.int(T::I32, d.below(32) as i64));
-                    put(f, b, Op::Bin([Bin::Shl, Bin::ShrU, Bin::ShrS][d.below(3)], x, n), T::I32)
+                5 => put(f, b, Op::Load(if d.chance(50) { from } else { to }, d.below(40) as i32), e),
+                6 | 7 if !e.is_float() => {
+                    let (x, n) = (any(f, d, has), f.int(e, d.below(e_size as usize * 8) as i64));
+                    put(f, b, Op::Bin([Bin::Shl, Bin::ShrU, Bin::ShrS, Bin::Rol][d.below(4)], x, n), e)
                 }
-                6 if d.chance(10) => {
+                8 | 9 if by_number && !e.is_float() && e_size > 1 => {
+                    let small = T::int(1 << d.below(e_size.trailing_zeros() as usize));
+                    let by = f.int(T::I64, small.size().trailing_zeros() as i64);
+                    let at = put(f, b, Op::Bin(Bin::Shl, i, by), T::I64);
+                    let at = put(f, b, Op::Bin(Bin::Add, from, at), T::I64);
+                    let x = put(f, b, Op::Load(at, d.below(5) as i32), small);
+                    let x = if d.chance(30) { let n = f.int(small, d.below(300) as i64); put(f, b, Op::Bin([Bin::Add, Bin::Sub, Bin::And, Bin::Xor][d.below(4)], x, n), small) } else { x };
+                    let x = put(f, b, Op::Conv(if d.chance(50) { Conv::ZeroExtend } else { Conv::SignExtend }, x), e);
+                    if d.chance(40) { put(f, b, Op::Bin(Bin::Mul, x, x), e) } else { x }
+                }
+                10 | 11 if !e.is_float() => {
+                    let (x, y, p, q) = (any(f, d, has), any(f, d, has), any(f, d, has), any(f, d, has));
+                    let how = [Cc::Eq, Cc::Ne, Cc::LtU, Cc::LeU, Cc::GtU, Cc::GeU, Cc::LtS, Cc::LeS, Cc::GtS, Cc::GeS][d.below(10)];
+                    let c = put(f, b, Op::Cmp(how, x, y), T::I8);
+                    let (p, q) = if d.chance(40) { (x, y) } else { (p, q) };
+                    if d.chance(30) && e != T::I8 { put(f, b, Op::Conv(Conv::ZeroExtend, c), e) } else { put(f, b, Op::Select(c, p, q), e) }
+                }
+                12 if !e.is_float() => {
                     let (x, y) = (any(f, d, has), any(f, d, has));
-                    let not_possible_four_at_a_time = Bin::Rol;
-                    put(f, b, Op::Bin(not_possible_four_at_a_time, x, y), T::I32)
+                    let few = f.int(e, 7);
+                    let (x, y) = if d.chance(80) { (put(f, b, Op::Bin(Bin::And, x, few), e), put(f, b, Op::Bin(Bin::And, y, few), e)) } else { (x, y) };
+                    let (how, signed) = if d.chance(60) { (Bin::Add, d.chance(50)) } else { (Bin::Sub, d.chance(80)) };
+                    put(f, b, Op::CheckedBin(how, signed, x, y, Span(0)), e)
+                }
+                13 => {
+                    let x = any(f, d, has);
+                    put(f, b, Op::Un(if e.is_float() { [Un::Neg, Un::Sqrt][d.below(2)] } else { [Un::Neg, Un::Not][d.below(2)] }, x), e)
+                }
+                14 if d.chance(10) && !e.is_float() => {
+                    let (x, y) = (any(f, d, has), any(f, d, has));
+                    let not_possible_many_at_a_time = Bin::Rol;
+                    put(f, b, Op::Bin(not_possible_many_at_a_time, x, y), e)
                 }
                 _ => {
                     let (x, y) = (any(f, d, has), any(f, d, has));
-                    put(f, b, Op::Bin([Bin::Add, Bin::Sub, Bin::Mul, Bin::And, Bin::Or, Bin::Xor][d.below(6)], x, y), T::I32)
+                    let how = if e.is_float() { [Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::MinOrSecond, Bin::MaxOrSecond][d.below(6)] } else { [Bin::Add, Bin::Sub, Bin::Mul, Bin::And, Bin::Or, Bin::Xor][d.below(6)] };
+                    put(f, b, Op::Bin(how, x, y), e)
                 }
             };
             has.push(v);
-            if d.chance(40) {
+            if stores && d.chance(40) {
                 let p = place(f, b, if d.chance(85) { to } else { from });
-                put(f, b, Op::Store(p, d.below(3) as i32 * 4 - 4, v), T::No);
+                put(f, b, Op::Store(p, (d.below(3) as i64 * e_size - e_size) as i32, v), T::No);
             }
         }
     };
@@ -1088,7 +1193,7 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     if let Some(k) = rare_detour_at {
         let k = f.int(t, k);
         let c = put(&mut f, here, Op::Cmp(Cc::Eq, i, k), T::I8);
-        let (v, other) = (param(&mut f, body, T::I32), f.int(T::I32, 77));
+        let (v, other) = (param(&mut f, body, e), f.int(e, 77));
         f.blocks[rare].end = End::Goto(To { b: body as B, args: vec![other] });
         f.blocks[here].end = End::If(c, To::new(rare as B), To { b: body as B, args: vec![has[has.len() - 1]] });
         has.push(v);
@@ -1097,7 +1202,7 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
         work(&mut f, &mut d, here, &mut has);
     }
     let (last, at) = (has[has.len() - 1], place(&mut f, here, to));
-    put(&mut f, here, Op::Store(at, 0, last), T::No);
+    if stores { put(&mut f, here, Op::Store(at, 0, last), T::No); }
     let j = put(&mut f, here, Op::Bin(Bin::Add, i, if up { one } else { less }), t);
     let on = |f: &mut Func, v: V| put(f, here, Op::Bin(Bin::Add, v, size), T::I64);
     let mut back = vec![j, on(&mut f, p)];
@@ -1109,6 +1214,29 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
         let some = f.int(T::I8, d.below(2) as i64);
         back.push(put(&mut f, here, Op::Bin(Bin::Add, v, some), T::I8));
     }
+    let sums: Vec<V> = collects.iter().map(|(how, signed, so_far)| {
+        let v = has[has.len() - 1 - d.below(has.len().min(3))];
+        match how {
+            0..4 => put(&mut f, here, Op::Bin([Bin::Add, Bin::Xor, Bin::Or, Bin::And][*how], *so_far, v), e),
+            4 | 5 => {
+                let c = put(&mut f, here, Op::Cmp(if *signed { [Cc::LtS, Cc::GtS] } else { [Cc::LeU, Cc::GtU] }[how - 4], v, *so_far), T::I8);
+                put(&mut f, here, if d.chance(50) { Op::Select(c, *so_far, v) } else { Op::Select(c, v, *so_far) }, e)
+            }
+            6 => {
+                let few = f.int(e, 3);
+                let c = put(&mut f, here, Op::Cmp(Cc::Ne, v, few), T::I8);
+                let more = put(&mut f, here, Op::Bin(Bin::Add, *so_far, v), e);
+                put(&mut f, here, Op::Select(c, more, *so_far), e)
+            }
+            _ => {
+                let by = f.int(e, d.below(e_size as usize * 8) as i64);
+                let v = if d.chance(70) { put(&mut f, here, Op::Bin(Bin::ShrU, v, by), e) } else { v };
+                put(&mut f, here, Op::CheckedBin(Bin::Add, *signed, *so_far, v, Span(0)), e)
+            }
+        }
+    }).collect();
+    back.extend(&sums);
+    let last = if e.is_float() { put(&mut f, here, Op::Conv(Conv::SameBits, last), as_int) } else { sums.iter().fold(last, |a, b| put(&mut f, here, Op::Bin(Bin::Xor, a, *b), e)) };
     let (how_it_compares_at_the_end, leaves_if_so) = match (d.below(4), up) {
         (0, _) => (Cc::Eq, true),
         (1, _) => (Cc::Ne, false),
@@ -1120,7 +1248,7 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     let turned = d.chance(30);
     let c = if turned { put(&mut f, here, Op::Cmp(how_it_compares_at_the_end.swap(), stop, j), T::I8) } else { put(&mut f, here, Op::Cmp(how_it_compares_at_the_end, j, stop), T::I8) };
     let (again, out) = (To { b: head as B, args: back }, To { b: end as B, args: vec![p, last] });
-    let (x, y) = (param(&mut f, end, T::I64), param(&mut f, end, T::I32));
+    let (x, y) = (param(&mut f, end, T::I64), param(&mut f, end, as_int));
     f.blocks[here].end = if leaves_if_so { End::If(c, out, again) } else { End::If(c, again, out) };
     let x = match of_another_size {
         Some(v) => {
@@ -1133,18 +1261,22 @@ fn loop_through_rows(seed: u64) -> FourAtATime {
     sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
 
     let mut g = f.clone();
-    four(&mut g);
+    many_at_a_time(&mut g);
     sound(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{g}"));
-    let mut out = FourAtATime { is_there: g.all.iter().any(|i| i.t == T::FourTimes32), was_used: false };
+    let mut out = ManyAtATime { is_there: g.all.iter().any(|i| i.t.is_many()), was_used: false };
     for _ in 0..if out.is_there { 12 } else { 0 } {
         const APART: i64 = SECOND_AREA;
-        let distance = match d.below(4) { 0 => 0, 1 => d.below(25) as i64 * 4 - 48, 2 => d.below(50) as i64 - 25, _ => APART };
+        let distance = match d.below(4) { 0 => 0, 1 => d.below(25) as i64 * e_size - 12 * e_size, 2 => d.below(50) as i64 - 25, _ => APART };
         let far_from_the_ends = 64;
         let to = FIRST_AREA + far_from_the_ends + d.below(4) as i64;
-        let most = if d.chance(50) { 50 } else { 14 };
-        let args = [d.below(most) as i64, sign(d.number(), T::I32), to, if distance == APART { APART + far_from_the_ends } else { to + distance }];
+        let most = if d.chance(50) { 38 } else { 14 };
+        let args = [d.below(most) as i64, sign(d.number(), as_int), to, if distance == APART { APART + far_from_the_ends } else { to + distance }];
+        let only_an_overflow_would_end_it = args[0] <= first && (!up || matches!(how_it_compares_at_the_end, Cc::Eq | Cc::Ne));
+        if only_an_overflow_would_end_it {
+            continue;
+        }
         let run = |f: &Func| {
-            let areas = (0..2).map(|k| (0..384u64).map(|i| (seed ^ i << 8).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect();
+            let areas = (0..2).map(|k| (0..640u64).map(|i| (seed ^ i << 8).wrapping_mul(i * 31 + k * 7 + 1).to_le_bytes()[2]).collect()).collect();
             let mut e = Eval { code: &|_| unreachable!(), areas, steps_left: 20_000 };
             let r = e.run(f, &args);
             e.areas.truncate(2);
@@ -1169,6 +1301,9 @@ fn main() {
     what_is_written_at_a_remainder_can_be_read_after_it();
     a_copy_of_one_of_two_is_not_read_from_the_original_once_that_is_over();
     two_places_that_are_only_copied_to_each_other_go_away();
+    what_is_only_made_to_be_copied_is_made_there();
+    what_is_written_after_it_was_copied_stays_out_of_the_copy();
+    what_a_check_guards_is_not_read_before_it();
     a_constant_table_is_read_in_place_unless_its_copy_could_change();
     what_starts_near_the_end_of_slow_numbers_goes_past_it();
     let mut args = std::env::args().skip(1).map(|a| a.parse::<u64>().expect("random [how many] [first seed]"));
@@ -1189,8 +1324,8 @@ fn main() {
             let g = optimise(f.clone(), &Others(&fast, d.next() & d.next()));
             sound(&g).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{f}\nbecame\n{g}"));
             let mut last = g.clone();
-            settle(&mut last, &Others(&fast, 0));
-            four(&mut last);
+            settle_well(&mut last, &Others(&fast, 0));
+            many_at_a_time(&mut last);
             sound(&last).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{g}\nbecame at the end\n{last}"));
             before += f.steps();
             after += g.steps();
@@ -1236,8 +1371,8 @@ fn main() {
     for x in (first..first + n).map(loop_through_rows) {
         (did, used) = (did + x.is_there as u64, used + x.was_used as u64);
     }
-    println!("{n} loops through rows: {did} go four at a time, and {used} of them did.");
-    assert!(did * 6 > n && used * 2 > did || n < 100);
+    println!("{n} loops through rows: {did} go many at a time, and {used} of them did.");
+    assert!(did * 8 > n && used * 2 > did || n < 100);
     println!("{n} seeds: {returned} returned, {stopped} stopped and {long} took too long. {before} steps became {after}, with {calls} calls.");
     let few_seeds = n < 100;
     let looks_at_something = returned > stopped && stopped > 0 && after * 10 < before * 9 && calls * 4 > n as usize;
