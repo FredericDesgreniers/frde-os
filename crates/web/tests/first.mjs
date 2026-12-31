@@ -47,6 +47,7 @@ function visit({ luck, size, sharp, graphics, files, theDiskIsNew, canLock = tru
   for (const e of [{ size }, { online: true }, { seen: true }, { can_connect: null }]) event(e);
   const WHILE_THE_DISK_IS_OPENED = isLocked ? 3 : 0.05;
   steps(WHILE_THE_DISK_IS_OPENED);
+  if (isLocked) event({ unlocked: null }), steps(0.05);
   w.take(now, 7, files ? files.length - 8192 : 0, theDiskIsNew ? 1 : 0, isLocked ? 1 : 0);
   steps(0.1);
   for (const e of [{ size }, { online: true }, { seen: true }, { sharp }, { covered: 0 }, { calm }]) event(e);

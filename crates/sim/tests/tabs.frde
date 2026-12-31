@@ -386,6 +386,24 @@ fn the_machine_moves_to_where_you_look() {
 }
 
 #[test]
+fn nobody_can_answer_while_the_machine_is_locked_so_that_time_does_not_count() {
+    let mut b = two();
+    b.ask("b", "/write late x");
+    let waits = |b: &mut Browser, ms: u64| {
+        for _ in 0..ms / 16 {
+            b.up += 16;
+            b.step("b");
+        }
+        b.trouble.contains_key("b")
+    };
+    assert!(!waits(&mut b, 2900));
+    b.event("b", Event::Unlocked);
+    assert!(!waits(&mut b, 2900) && waits(&mut b, 200));
+    b.event("b", Event::Unlocked);
+    assert!(!waits(&mut b, 2900) && waits(&mut b, 200), "also if it was told before");
+}
+
+#[test]
 fn a_machine_that_sleeps_is_not_waited_for_in_silence() {
     let mut b = two();
     for wait in [100, 200] {
