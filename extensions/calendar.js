@@ -5,8 +5,7 @@ const DAY = 24 * 60 * 60 * 1000;
 
 let state = {events: [], synced: 0, offset: 0, error: ""};
 let every = 10 * 60 * 1000;
-// A sync on its way: how many answers are missing, and what came so far.
-let round = 0, left = 0, failed = false, found = [];
+let syncs = 0, answersToCome = 0, oneFailed = false, found = [];
 
 function get(path, tag) {
   os({do: "web.request", url: API + path, sign_in: "google", tag});
@@ -21,7 +20,7 @@ function event(e) {
   if (e.type === "network" && e.online && now() > state.synced + every) sync();
   if (e.type !== "web") return;
   const [what, n] = e.tag.split(" ");
-  if (what === "events" && Number(n) !== round) return;
+  if (what === "events" && Number(n) !== syncs) return;
   let items = null;
   if (e.status === 200) {
     try { items = JSON.parse(e.body).items || [] } catch (_) { state.error = "Google's answer was too long to read." }
@@ -31,21 +30,20 @@ function event(e) {
   if (what === "calendars") {
     if (!items) return {error: state.error};
     const shown = items.filter(c => c.primary || c.selected).slice(0, 8);
-    round++; left = shown.length; failed = false; found = [];
+    syncs++; answersToCome = shown.length; oneFailed = false; found = [];
     const from = new Date(now() - DAY).toISOString(), to = new Date(now() + 30 * DAY).toISOString();
     for (const c of shown) {
-      get(`calendars/${encodeURIComponent(c.id)}/events?singleEvents=true&orderBy=startTime&maxResults=100&timeMin=${from}&timeMax=${to}&fields=items(summary,location,status,start,end)`, `events ${round}`);
+      get(`calendars/${encodeURIComponent(c.id)}/events?singleEvents=true&orderBy=startTime&maxResults=100&timeMin=${from}&timeMax=${to}&fields=items(summary,location,status,start,end)`, `events ${syncs}`);
     }
-    if (left > 0) return;
+    if (answersToCome > 0) return;
   } else {
     if (items) found.push(...items.filter(i => i.status !== "cancelled" && i.start && i.end));
-    else failed = true;
-    if (--left > 0) return;
+    else oneFailed = true;
+    if (--answersToCome > 0) return;
   }
-  // Without all of the answers, what we have is better than what came.
-  if (failed) return {error: state.error};
+  if (oneFailed) return {error: state.error};
   const timed = found.find(i => i.start.dateTime);
-  if (timed) state.offset = offset(timed.start.dateTime);
+  if (timed) state.offset = msFromUTC(timed.start.dateTime);
   state.events = found.map(i => ({
     title: i.summary || "(no title)", place: i.location || "", allDay: !!i.start.date,
     start: i.start.dateTime || i.start.date, end: i.end.dateTime || i.end.date
@@ -58,15 +56,15 @@ function event(e) {
   return {events: upcoming(7)};
 }
 
-// Times are kept as Google writes them: the clock on the wall, and then how far it is from UTC.
-function offset(s) {
-  const o = s.slice(19);
-  if (o.length < 6) return 0;
-  return (o[0] === "-" ? -1 : 1) * (Number(o.slice(1, 3)) * 60 + Number(o.slice(4, 6))) * 60 * 1000;
+const CLOCK_ON_THE_WALL = "2026-12-28T14:30:00".length;
+function msFromUTC(s) {
+  const zone = s.slice(CLOCK_ON_THE_WALL);
+  if (zone.length < 6) return 0;
+  return (zone[0] === "-" ? -1 : 1) * (Number(zone.slice(1, 3)) * 60 + Number(zone.slice(4, 6))) * 60 * 1000;
 }
 function at(s) {
-  const away = s.length > 10 ? offset(s) : state.offset;
-  return new Date(s.slice(0, 19)).getTime() - away;
+  const away = s.length > 10 ? msFromUTC(s) : state.offset;
+  return new Date(s.slice(0, CLOCK_ON_THE_WALL)).getTime() - away;
 }
 function day(t) { return new Date(t + state.offset).toISOString().slice(0, 10) }
 function hours(e) { return e.allDay ? "all day" : `${e.start.slice(11, 16)}-${e.end.slice(11, 16)}` }

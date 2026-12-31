@@ -228,9 +228,9 @@ impl Space for AsksHowLongItIs {
         self.0.ask(who, what, patience, host)
     }
     fn close(&self, who: u64) { self.0.close(who) }
-    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) { self.0.begin(job, all, host) }
+    fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) { self.0.begin_in_a_new_space(job, all, host) }
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> { self.0.done() }
-    fn keep(&self, wanted: &dyn Fn(u64) -> bool) { self.0.keep(wanted) }
+    fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) { self.0.end_all_but(wanted) }
 }
 
 #[test]

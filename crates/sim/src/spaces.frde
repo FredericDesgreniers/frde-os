@@ -50,7 +50,7 @@ impl Space for Local {
     fn close(&self, who: u64) {
         self.rooms.borrow_mut().remove(&who);
     }
-    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
+    fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
         let (mut room, mut last) = (Room::default(), String::new());
         // Something without an end is never done, but nobody here has the time to find out.
         let host = Next(&*host, LONG, Cell::new(false));
@@ -64,7 +64,7 @@ impl Space for Local {
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         self.jobs.take()
     }
-    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+    fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) {
         self.jobs.borrow_mut().retain(|(job, _)| wanted(*job));
     }
 }

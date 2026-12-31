@@ -39,34 +39,28 @@ use alloc::{
 use fos_json::{FromJson, Map, ToJson, Value as Json};
 use fos_ui::Node;
 pub use base64::{base64, unbase64};
-pub use keep::{apply, diff, fits, Change};
-pub use size::{length, size, start, Start, VALUE};
+pub use keep::{apply, diff, leads_to_something_or_right_next_to_it, Change};
+pub use size::{length_up_to, size_to_keep, start, Start, MEMORY_OF_A_VALUE};
 pub use question::{Answer, Question, Topic};
 pub use said::{MAX_SAID, MOST_TO_READ_WHAT_IS_SAID};
-pub use space::{bundle, names, script, try_out, App, Gone, MemoryForApps, Program, Ran, Space, Spaces, Trial, MAX_ACTIONS, MAX_NAME, STEPS_PER_MS};
+pub use space::{bundle, names_of_files_for_a_space, script, try_out, App, Gone, MemoryForApps, Program, Ran, Space, Spaces, Trial, MOST_BYTES_ABOUT_ACTIONS, LONGEST_NAME_OF_A_FILE, STEPS_PER_MS};
 
-/// The action of a button that calls a function of its app.
-pub const CALL: &str = "app.call";
+pub const CALL_A_FUNCTION_OF_THE_APP: &str = "app.call";
 
-/// What the machine offers to a running app.
 pub trait Host {
-    /// Where to run it.
     fn spaces(&self) -> &Spaces;
     fn now(&self) -> u64;
     fn read(&self, path: &str) -> Option<String>;
-    /// The same for whoever only passes it on, and says later whether anyone looked at it.
-    fn peek(&self, path: &str) -> Option<String> {
+    fn read_to_pass_on(&self, path: &str) -> Option<String> {
         self.read(path)
     }
     fn length_of(&self, path: &str) -> Option<usize> {
-        self.peek(path).map(|text| text.len())
+        self.read_to_pass_on(path).map(|text| text.len())
     }
     fn files(&self) -> Vec<String>;
-    /// Hears how many steps code took, also when it failed. Who doesn't count them says why.
     fn spent(&self, steps: u64);
 }
 
-/// The one way anything reaches an app.
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
 pub enum Input {
@@ -74,25 +68,21 @@ pub enum Input {
     Key(String),
     Event(Json),
     Press(Press),
-    /// Someone asks for one of its `actions`.
     Run { action: String, with: Json },
 }
 
-/// A button by its label, its number, or both, or by its key. A canvas by the place on it, and a map by the latitude and longitude.
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
 pub struct Press {
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub button: Option<String>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub n: Option<usize>,
-    /// What the app calls it, whatever it says: that it is from 5 minutes ago is over soon.
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<String>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<(i32, i32)>,
     #[json(default, skip_serializing_if = "Option::is_none")]
     pub place: Option<(f64, f64)>,
-    /// What was typed into the inputs.
     #[json(default, skip_serializing_if = "Map::is_empty")]
     pub form: Map,
 }
@@ -116,52 +106,41 @@ impl Input {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Fault {
-    /// The input doesn't fit what is on screen. The app is fine.
-    Refused(String),
-    /// The app's code failed. Its variables are as they were.
+    InputDoesntFit(String),
     Broke(String),
-    /// It isn't done yet, and nobody waits for it any longer. It can run again where that keeps nobody waiting.
-    Long(String),
+    TooLongToWaitFor(String),
     Full(String),
 }
 
 impl Fault {
-    /// Says more about it, of the same kind.
-    pub fn say(self, more: impl FnOnce(String) -> String) -> Fault {
+    pub fn say_more(self, more: impl FnOnce(String) -> String) -> Fault {
         match self {
-            Fault::Refused(why) => Fault::Refused(more(why)),
+            Fault::InputDoesntFit(why) => Fault::InputDoesntFit(more(why)),
             Fault::Broke(why) => Fault::Broke(more(why)),
-            Fault::Long(why) => Fault::Long(more(why)),
+            Fault::TooLongToWaitFor(why) => Fault::TooLongToWaitFor(more(why)),
             Fault::Full(why) => Fault::Full(more(why)),
         }
     }
 }
-/// For whoever only wants to know why.
 impl From<Fault> for String {
     fn from(f: Fault) -> String {
         match f {
-            Fault::Refused(why) | Fault::Broke(why) | Fault::Long(why) | Fault::Full(why) => why,
+            Fault::InputDoesntFit(why) | Fault::Broke(why) | Fault::TooLongToWaitFor(why) | Fault::Full(why) => why,
         }
     }
 }
 
-/// What an input made the app do.
 #[derive(Debug, Default)]
 pub struct Did {
-    /// The new variables, if any changed.
-    pub vars: Option<Json>,
+    pub changed_vars: Option<Json>,
     pub commands: Vec<Json>,
-    /// About how much memory those take.
-    pub given: usize,
-    /// What the function returned, for whoever asked. Only for actions and events.
+    pub memory_of_commands: usize,
     pub answer: Option<Json>,
-    /// Milliseconds until the next tick, if the app has any.
-    pub every: Option<u64>,
+    pub ms_between_ticks: Option<u64>,
     pub printed: String,
 }
 
-/// The labels of everything that can be pressed, with a number for each function.
-pub fn buttons(tree: &Node) -> Vec<(String, Json)> {
+pub fn labels_and_actions_of_all_that_can_be_pressed(tree: &Node) -> Vec<(String, Json)> {
     let mut out = vec![];
     tree.walk(&mut |n| {
         if let Some((label, action)) = n.press() {

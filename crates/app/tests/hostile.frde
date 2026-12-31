@@ -1,5 +1,4 @@
-//! What an app's space could say if someone took it over.
-use fos_app::{bundle, script, Did, Fault, Gone, Host, Input, Program, Space, Spaces, MAX_ACTIONS, MAX_SAID};
+use fos_app::{bundle, length_up_to, script, start, Did, Fault, Gone, Host, Input, Program, Space, Spaces, MOST_BYTES_ABOUT_ACTIONS, MAX_SAID};
 use fos_json::json;
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
@@ -7,26 +6,27 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 mod cost;
 use cost::used;
 
-/// Says what it's told to, whatever it's asked.
 #[derive(Default)]
-struct Liar(RefCell<Option<String>>, Cell<bool>);
-impl Liar {
+struct SaysWhatItIsToldTo(RefCell<Option<String>>, Cell<bool>, Cell<u32>);
+impl SaysWhatItIsToldTo {
     fn says(&self) -> Result<String, Gone> {
         self.0.borrow().clone().ok_or(if self.1.get() { Gone::Full } else { Gone::Wrong })
     }
 }
-impl Space for Liar {
+impl Space for SaysWhatItIsToldTo {
     fn ask(&self, _: u64, _: &str, _: u64, _: &dyn Host) -> Result<String, Gone> {
         self.says()
     }
-    fn close(&self, _: u64) {}
-    fn begin(&self, _: u64, _: Vec<String>, _: Rc<dyn Host>) {}
-    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
-        // Also about what nobody began.
-        vec![(7, self.says())]
+    fn close(&self, _: u64) {
+        self.2.set(self.2.get() + 1);
     }
-    fn keep(&self, _: &dyn Fn(u64) -> bool) {}
+    fn begin_in_a_new_space(&self, _: u64, _: Vec<String>, _: Rc<dyn Host>) {}
+    fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
+        vec![(NOBODY_BEGAN_THIS, self.says())]
+    }
+    fn end_all_but(&self, _: &dyn Fn(u64) -> bool) {}
 }
+const NOBODY_BEGAN_THIS: u64 = 7;
 struct Here(Spaces);
 impl Host for Here {
     fn now(&self) -> u64 {
@@ -46,84 +46,118 @@ impl Host for Here {
 
 #[test]
 fn a_program_that_got_no_more_memory_did_nothing_wrong() {
-    let full = Rc::new(Liar(RefCell::new(None), Cell::new(true)));
+    let full = Rc::new(SaysWhatItIsToldTo(RefCell::new(None), Cell::new(true), Cell::new(0)));
     let here = Here(Spaces::new(full));
     assert!(matches!(Program::new("", 0, &here), Err(Fault::Full(_))));
     assert!(here.0.done().into_iter().all(|(_, did)| matches!(did, Err(Fault::Full(_)))));
 }
 
-/// None of it is a problem for the system, and none of it goes on to anyone else as it is.
+struct TakenOver {
+    space: Rc<SaysWhatItIsToldTo>,
+    here: Here,
+    app: Program,
+}
+impl TakenOver {
+    fn new() -> TakenOver {
+        let space = Rc::new(SaysWhatItIsToldTo::default());
+        let here = Here(Spaces::new(space.clone()));
+        *space.0.borrow_mut() = Some(r#"{"ok":{"room":1}}"#.into());
+        let app = Program::new("", 0, &here).unwrap();
+        TakenOver { space, here, app }
+    }
+    fn says(&self, what: &str) {
+        *self.space.0.borrow_mut() = Some(what.into());
+    }
+    fn run(&self) -> Result<Did, Fault> {
+        self.app.run(&json!({}), &Input::Tick, &self.here)
+    }
+    fn is_broken_in_the_background(&self) -> bool {
+        self.here.0.done().into_iter().all(|(_, did)| broken(did))
+    }
+    fn is_broken_wherever_it_runs(&self) -> bool {
+        broken(self.run()) && self.is_broken_in_the_background()
+    }
+    fn view(&self) -> Result<fos_ui::Node, Fault> {
+        self.app.view(&json!({}), &self.here)
+    }
+}
+fn broken(r: Result<Did, Fault>) -> bool {
+    matches!(r, Err(Fault::Broke(_)))
+}
+
 #[test]
 fn a_space_that_lies() {
-    let liar = Rc::new(Liar::default());
-    let here = Here(Spaces::new(liar.clone()));
-    let say = |what: &str| *liar.0.borrow_mut() = Some(what.into());
-    say(r#"{"ok":{"room":1}}"#);
-    let app = Program::new("", 0, &here).unwrap();
-    let none = json!({});
-    let run = || app.run(&none, &Input::Tick, &here);
-    let broken = |r: Result<Did, Fault>| matches!(r, Err(Fault::Broke(_)));
+    let lies = TakenOver::new();
+    what_has_not_the_form_of_an_answer_is_no_answer(&lies);
+    parts_that_are_something_else_are_left_out_or_refused(&lies);
+    what_takes_too_much_memory_to_read_is_never_read(&lies);
+    where_a_few_words_belong_only_a_few_come_through(&lies);
+    what_components_cannot_be_is_not_shown(&lies);
+}
 
-    // Nothing that has the form of an answer.
+fn what_has_not_the_form_of_an_answer_is_no_answer(lies: &TakenOver) {
+    let (none, here) = (json!({}), &lies.here);
     let deep = format!("{}{}", "[".repeat(1_000_000), "]".repeat(1_000_000));
     for what in ["", "{", "null", "7", "[]", "{}", r#"{"ok"}"#, r#"{"no":1}"#, r#"{"broke":7}"#, r#"{"closed":true}"#, &deep] {
-        say(what);
-        assert!(broken(run()) && app.view(&none, &here).is_err() && app.begin(&none, &here).is_err(), "{:.100}", what);
-        assert!(Program::new("", 0, &here).is_err() && bundle("", "", &here).is_err() && script("", &here).error.is_some(), "{:.100}", what);
-        assert!(here.0.done().into_iter().all(|(_, did)| broken(did)));
+        lies.says(what);
+        assert!(lies.is_broken_wherever_it_runs(), "{:.100}", what);
+        assert!(lies.view().is_err() && lies.app.begin(&none, here).is_err(), "{:.100}", what);
+        assert!(Program::new("", 0, here).is_err() && bundle("", "", here).is_err() && script("", here).error.is_some(), "{:.100}", what);
     }
-    *liar.0.borrow_mut() = None;
-    assert!(broken(run()) && here.0.done().into_iter().all(|(_, did)| broken(did)));
+    *lies.space.0.borrow_mut() = None;
+    assert!(lies.is_broken_wherever_it_runs());
+}
 
-    // Parts that aren't what they should be.
+fn parts_that_are_something_else_are_left_out_or_refused(lies: &TakenOver) {
     for vars in ["[]", "7", "\"text\"", "true"] {
-        say(&json!({"ok": {"vars": fos_json::from_str::<fos_json::Value>(vars).unwrap()}}).to_string());
-        assert!(broken(run()), "{vars}");
+        lies.says(&json!({"ok": {"vars": fos_json::from_str::<fos_json::Value>(vars).unwrap()}}).to_string());
+        assert!(broken(lies.run()), "{vars}");
     }
-    say(r#"{"ok":{"vars":{},"commands":7,"every":0,"printed":[]}}"#);
-    let did = run().unwrap();
-    assert!(did.commands.is_empty() && did.every == Some(16) && did.printed.is_empty());
-    say(r#"{"ok":{"vars":{},"every":18446744073709551615}}"#);
-    assert_eq!(run().unwrap().every, Some(86_400_000));
-    say(r#"{"ok":{"ticks":true}}"#);
-    let ticks = Program::new("", 0, &here).unwrap();
+    lies.says(r#"{"ok":{"vars":{},"commands":7,"every":0,"printed":[]}}"#);
+    let did = lies.run().unwrap();
+    assert!(did.commands.is_empty() && did.ms_between_ticks == Some(16) && did.printed.is_empty());
+    lies.says(r#"{"ok":{"vars":{},"every":18446744073709551615}}"#);
+    assert_eq!(lies.run().unwrap().ms_between_ticks, Some(86_400_000));
+    lies.says(r#"{"ok":{"ticks":true}}"#);
+    let ticks = Program::new("", 0, &lies.here).unwrap();
     for (every, is) in [("0", Some(16)), ("18446744073709551615", Some(86_400_000)), ("-1", None), ("[]", None)] {
-        say(&format!(r#"{{"ok":{every}}}"#));
-        assert_eq!(ticks.every(&none, &here), Ok(is), "{every}");
-    }
-
-    // More than there is memory for once it's read, though it's text of a size that is fine. And text of a size that isn't.
-    for part in ["0,", "[],", "{},", "{\"a\":0},"] {
-        let what = format!(r#"{{"ok":{{"vars":{{}},"answer":[{}0]}}}}"#, part.repeat((32 << 20) / part.len()));
-        for done in [false, true] {
-            say(&what);
-            let used = used(|| assert!(if done { here.0.done().into_iter().all(|(_, did)| broken(did)) } else { broken(run()) }, "{part}"));
-            assert!(used < 80, "{used} MB for {part}");
-        }
-    }
-    say(&format!(r#"{{"ok":{{"vars":{{}},"answer":"{}"}}}}"#, "x".repeat(MAX_SAID)));
-    assert!(broken(run()));
-    // The same signs in a text take no more than they are.
-    say(&json!({"ok": {"vars": {"a": "[,{:\\\"".repeat(1 << 20)}}}).to_string());
-    assert!(run().is_ok());
-
-    // Long texts where only a few words belong.
-    for kind in ["broke", "refused", "long"] {
-        say(&json!({kind: "x".repeat(5_000_000)}).to_string());
-        assert!(run().is_err_and(|e| String::from(e).len() < 2000), "{kind}");
-    }
-    say(&json!({"ok": {"actions": [["go", "x".repeat(MAX_ACTIONS)]]}}).to_string());
-    assert!(Program::new("", 0, &here).is_err());
-
-    // What components can't be.
-    for node in [json!({"type": "nothing"}), json!("text"), json!({"type": "column", "children": 7}), nested(), wide()] {
-        say(&json!({"ok": node}).to_string());
-        assert!(app.view(&none, &here).is_err(), "{:.100}", node.to_string());
+        lies.says(&format!(r#"{{"ok":{every}}}"#));
+        assert_eq!(ticks.ms_between_ticks(&json!({}), &lies.here), Ok(is), "{every}");
     }
 }
 
-/// More levels than anyone can use.
-fn nested() -> fos_json::Value {
+fn what_takes_too_much_memory_to_read_is_never_read(lies: &TakenOver) {
+    for part in ["0,", "[],", "{},", "{\"a\":0},"] {
+        let as_text_it_is_small_enough = format!(r#"{{"ok":{{"vars":{{}},"answer":[{}0]}}}}"#, part.repeat((32 << 20) / part.len()));
+        for in_the_background in [false, true] {
+            lies.says(&as_text_it_is_small_enough);
+            let used = used(|| assert!(if in_the_background { lies.is_broken_in_the_background() } else { broken(lies.run()) }, "{part}"));
+            assert!(used < 80, "{used} MB for {part}");
+        }
+    }
+    lies.says(&format!(r#"{{"ok":{{"vars":{{}},"answer":"{}"}}}}"#, "x".repeat(MAX_SAID)));
+    assert!(broken(lies.run()));
+    lies.says(&json!({"ok": {"vars": {"a": "[,{:\\\"".repeat(1 << 20)}}}).to_string());
+    assert!(lies.run().is_ok(), "the same signs in a text take no more than they are");
+}
+
+fn where_a_few_words_belong_only_a_few_come_through(lies: &TakenOver) {
+    for kind in ["broke", "refused", "long"] {
+        lies.says(&json!({kind: "x".repeat(5_000_000)}).to_string());
+        assert!(lies.run().is_err_and(|e| String::from(e).len() < 2000), "{kind}");
+    }
+    lies.says(&json!({"ok": {"actions": [["go", "x".repeat(MOST_BYTES_ABOUT_ACTIONS)]]}}).to_string());
+    assert!(Program::new("", 0, &lies.here).is_err());
+}
+
+fn what_components_cannot_be_is_not_shown(lies: &TakenOver) {
+    for node in [json!({"type": "nothing"}), json!("text"), json!({"type": "column", "children": 7}), nested_deeper_than_anyone_can_use(), too_many_parts_that_are_each_fine()] {
+        lies.says(&json!({"ok": node}).to_string());
+        assert!(lies.view().is_err(), "{:.100}", node.to_string());
+    }
+}
+
+fn nested_deeper_than_anyone_can_use() -> fos_json::Value {
     let mut node = json!({"type": "divider"});
     for _ in 0..200 {
         node = json!({"type": "column", "children": [node]});
@@ -131,7 +165,53 @@ fn nested() -> fos_json::Value {
     node
 }
 
-/// More than fits on a screen. Each part of it is fine.
-fn wide() -> fos_json::Value {
+fn too_many_parts_that_are_each_fine() -> fos_json::Value {
     json!({"type": "column", "children": vec![json!({"type": "divider"}); 100_000]})
+}
+
+struct WritesForever;
+impl std::fmt::Display for WritesForever {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        loop {
+            f.write_str("more ")?;
+        }
+    }
+}
+
+#[test]
+fn measuring_a_text_or_taking_its_start_never_makes_more_than_was_asked_for() {
+    assert_eq!(length_up_to(&WritesForever, 1000), None);
+    assert_eq!(start(&WritesForever, 7), "more mo…");
+}
+
+#[test]
+fn an_app_whose_code_cannot_be_opened_leaves_no_space_behind() {
+    let space = Rc::new(SaysWhatItIsToldTo::default());
+    let here = Here(Spaces::new(space.clone()));
+    *space.0.borrow_mut() = Some(r#"{"broke":"line 1: no"}"#.into());
+    assert!(Program::new("", 0, &here).is_err());
+    assert_eq!(space.2.get(), 1);
+}
+
+#[test]
+fn a_program_whose_space_made_way_is_opened_again_and_then_asked_again() {
+    #[derive(Default)]
+    struct MadeWayOnce(RefCell<Vec<String>>);
+    impl Space for MadeWayOnce {
+        fn ask(&self, _: u64, what: &str, _: u64, _: &dyn Host) -> Result<String, Gone> {
+            let mut asked = self.0.borrow_mut();
+            asked.push(what.into());
+            Ok(if asked.len() == 2 { r#"{"closed":true}"# } else { r#"{"ok":{"vars":{"n":1}}}"# }.into())
+        }
+        fn close(&self, _: u64) {}
+        fn begin_in_a_new_space(&self, _: u64, _: Vec<String>, _: Rc<dyn Host>) {}
+        fn done(&self) -> Vec<(u64, Result<String, Gone>)> { vec![] }
+        fn end_all_but(&self, _: &dyn Fn(u64) -> bool) {}
+    }
+    let space = Rc::new(MadeWayOnce::default());
+    let here = Here(Spaces::new(space.clone()));
+    let app = Program::new("code", 5, &here).unwrap();
+    assert_eq!(app.run(&json!({}), &Input::Tick, &here).unwrap().changed_vars, Some(json!({"n": 1})));
+    let asked = space.0.borrow();
+    assert!(asked[0] == asked[2] && asked[1] == asked[3] && asked.len() == 4, "{asked:?}");
 }

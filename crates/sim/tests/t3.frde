@@ -1067,9 +1067,9 @@ impl Desk {
     }
     /// The same, and T3 Code hasn't heard of it yet.
     fn push(&mut self, label: &str, form: Value) {
-        let mut all = fos_app::buttons(&self.tree());
+        let mut all = fos_app::labels_and_actions_of_all_that_can_be_pressed(&self.tree());
         // The page itself comes before the list beside it.
-        let beside = self.side().map_or(0, |s| fos_app::buttons(&s).len());
+        let beside = self.side().map_or(0, |s| fos_app::labels_and_actions_of_all_that_can_be_pressed(&s).len());
         all.rotate_left(beside);
         let (name, action) = all.iter().find(|(l, _)| l.contains(label)).unwrap_or_else(|| panic!("no {label} in {all:?}"));
         let n = action["n"].clone();
@@ -1172,7 +1172,7 @@ fn rough_day(seed: u64, count: &mut [u32; 5]) {
             0..=2 => {
                 let words = format!("message {n} of the day");
                 let button = if d.shows().contains("\"Queue\"") && rng.below(2) == 0 { "Queue" } else { "Send" };
-                let all = fos_app::buttons(&d.tree());
+                let all = fos_app::labels_and_actions_of_all_that_can_be_pressed(&d.tree());
                 let (name, action) = all.iter().find(|(l, _)| l == button).unwrap_or_else(|| panic!("seed {seed}: no {button} in {all:?}"));
                 let (name, press) = (name.clone(), action["n"].clone());
                 d.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": press, "form": {"text": words}}));
@@ -2076,8 +2076,8 @@ fn rough_days_in_a_terminal() {
         d.press("Terminal", json!({}));
         d.pass(1500);
         for n in 0..12 {
-            if fos_app::buttons(&d.tree()).iter().any(|(l, _)| l == "Enter") {
-                let all = fos_app::buttons(&d.tree());
+            if fos_app::labels_and_actions_of_all_that_can_be_pressed(&d.tree()).iter().any(|(l, _)| l == "Enter") {
+                let all = fos_app::labels_and_actions_of_all_that_can_be_pressed(&d.tree());
                 let (name, action) = all.iter().find(|(l, _)| l == "Enter").unwrap();
                 d.tell(json!({"do": "app.press", "name": "Threads", "button": name, "n": action["n"], "form": {"line": format!("line {n}")}}));
             }
@@ -2476,7 +2476,7 @@ fn the_others_are_beside_a_thread() {
     let mut d = all_kinds();
     assert!(d.side().is_none(), "the list is the page itself");
     d.press("Dark mode", json!({}));
-    let names = |d: &Desk| fos_app::buttons(&d.side().unwrap()).into_iter().map(|(l, _)| l).filter(|l| !l.starts_with("Settle ") && !l.starts_with("What to do")).collect::<Vec<_>>();
+    let names = |d: &Desk| fos_app::labels_and_actions_of_all_that_can_be_pressed(&d.side().unwrap()).into_iter().map(|(l, _)| l).filter(|l| !l.starts_with("Settle ") && !l.starts_with("What to do")).collect::<Vec<_>>();
     let order = |d: &Desk, all: &[&str]| {
         let names = names(d);
         let at: Vec<_> = all.iter().map(|t| names.iter().position(|n| n.contains(t)).unwrap_or_else(|| panic!("no {t} in {names:?}"))).collect();
@@ -2500,7 +2500,7 @@ fn the_others_are_beside_a_thread() {
     assert!(snoozed["type"] == "thread.snooze" && snoozed["threadId"] == "b5f00000-0000-4000-8000-000000000001", "{snoozed}");
     assert_eq!(d.state()["on"]["id"], open);
     // One that works or waits isn't settled by one press.
-    assert!(!fos_app::buttons(&d.side().unwrap()).iter().any(|(l, _)| l == "Settle Dark mode" || l == "Settle Move to the new API"));
+    assert!(!fos_app::labels_and_actions_of_all_that_can_be_pressed(&d.side().unwrap()).iter().any(|(l, _)| l == "Settle Dark mode" || l == "Settle Move to the new API"));
     // To another one, and back to all of them.
     d.press("Move to the new API", json!({}));
     assert_eq!(d.state()["on"]["id"], "b3f00000-0000-4000-8000-000000000001");

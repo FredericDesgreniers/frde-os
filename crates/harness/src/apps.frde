@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fos_app::{buttons, Host, Program};
+use fos_app::{labels_and_actions_of_all_that_can_be_pressed, Host, Program};
 use fos_ui::Node;
 use fos_json::{json, Value};
 
@@ -19,7 +19,7 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: 
         return out;
     }
     let mut vars = v.vars.clone();
-    if fos_app::length(&v.vars, most_for_variables).is_none() {
+    if fos_app::length_up_to(&v.vars, most_for_variables).is_none() {
         for v in vars.as_object_mut().into_iter().flat_map(|o| o.values_mut()) {
             let size = v.to_string().len();
             if size > 1000 {
@@ -38,7 +38,7 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: 
     }
     match Program::new(&v.code, v.born, host).and_then(|p| p.view(&v.vars, host)).map_err(String::from) {
         Ok(tree) => {
-            out["buttons"] = buttons(&tree).into_iter().map(|(label, _)| label).take(60).collect();
+            out["buttons"] = labels_and_actions_of_all_that_can_be_pressed(&tree).into_iter().map(|(label, _)| label).take(60).collect();
             maps(v, &tree, most_for_variables, &mut out);
             let mut words_on_the_page = Vec::new();
             add_words_on_the_page(&fos_json::to_value(&tree), &mut words_on_the_page);

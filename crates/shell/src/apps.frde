@@ -91,11 +91,11 @@ impl Shown {
     }
 
     pub fn press(&self, tree: &Node, action: &Value, fields: &BTreeMap<String, String>, at: Option<At>) -> Option<Command> {
-        let is_a_command_of_its_own = action["do"] != fos_app::CALL;
+        let is_a_command_of_its_own = action["do"] != fos_app::CALL_A_FUNCTION_OF_THE_APP;
         if is_a_command_of_its_own {
             return None;
         }
-        let label_of_the_button_that_was_seen = fos_app::buttons(tree).into_iter().find(|(_, a)| a == action).map(|(label, _)| label);
+        let label_of_the_button_that_was_seen = fos_app::labels_and_actions_of_all_that_can_be_pressed(tree).into_iter().find(|(_, a)| a == action).map(|(label, _)| label);
         let mut inputs: Vec<&String> = vec![];
         tree.walk(&mut |n| {
             if let Node::Input { name, .. } = n {

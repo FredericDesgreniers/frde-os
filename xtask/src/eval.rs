@@ -354,7 +354,7 @@ fn tasks() -> Vec<Task> {
             let Some(mut p) = Player::new(a) else { return false };
             let mut action = None;
             p.tree().walk(&mut |n| if let Node::Map(m) = n { action = Some(m.action.clone()) });
-            let Some(n) = action.filter(|a| a["do"] == fos_app::CALL).and_then(|a| a["n"].as_u64()) else { return false };
+            let Some(n) = action.filter(|a| a["do"] == fos_app::CALL_A_FUNCTION_OF_THE_APP).and_then(|a| a["n"].as_u64()) else { return false };
             let r = p.app.input(&p.world, Input::Press(Press { n: Some(n as usize), place: Some((45.5, -73.6)), ..Default::default() }));
             p.did(r);
             let mut pins = 0;
@@ -397,7 +397,7 @@ fn tasks() -> Vec<Task> {
         ),
         task("I often need to turn litres per 100 km into miles per US gallon. Make a tool for yourself that does that", vec![], |a| {
             let Some((_, v)) = a.state.views.iter().find(|(_, v)| v.is_app()) else { return false };
-            fos_app::Program::new(&v.code, v.born, &Live(a.state, a.state.now)).is_ok_and(|p| !p.actions.is_empty())
+            fos_app::Program::new(&v.code, v.born, &Live(a.state, a.state.now)).is_ok_and(|p| !p.actions_and_what_each_is_about.is_empty())
         }),
         task("make a tool for yourself that looks up the headlines on news.test, and tell me the first one with it", vec![], |a| {
             let tool = a.state.views.values().any(|v| v.code.contains("actions") && v.error.is_none());
@@ -650,7 +650,7 @@ impl<'a> Player<'a> {
         out
     }
     fn act(&mut self, action: &Value, args: &[Value]) {
-        if action["do"] == fos_app::CALL {
+        if action["do"] == fos_app::CALL_A_FUNCTION_OF_THE_APP {
             let at = |i: usize| args.get(i).and_then(Value::as_i64).map(|v| v as i32);
             let form = args.first().and_then(Value::as_object).cloned().unwrap_or_default();
             let press = Press { n: action["n"].as_u64().map(|n| n as usize), at: at(0).zip(at(1)), form, ..Default::default() };
@@ -706,7 +706,7 @@ impl<'a> Player<'a> {
         self.did(r);
     }
     fn every(&self) -> Option<u64> {
-        self.app.program.every(&self.app.vars, &self.world).ok().flatten()
+        self.app.program.ms_between_ticks(&self.app.vars, &self.world).ok().flatten()
     }
     /// Let the app's clock tick this often.
     fn wait(&mut self, ticks: u32) {

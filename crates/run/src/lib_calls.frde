@@ -158,7 +158,7 @@ impl Machine<'_> {
     }
 
     fn question(&mut self, topic: Topic, about: &Value, path: String) -> Res<Value> {
-        self.work(fos_app::MAX_NAME / 8)?;
+        self.work(fos_app::LONGEST_NAME_OF_A_FILE / 8)?;
         let about = self.json_of(about, 0, None)?;
         let Some(asked) = (Question { topic, about, path }).as_name_to_read() else {
             return self.throw(&format!("{}() was asked too much at once", topic.name()));
@@ -231,7 +231,7 @@ impl Machine<'_> {
                     return self.question(Topic::Read, &arg(1), path.to_string());
                 }
                 // Whoever keeps the files hears of no name that none can have.
-                let path = Some(&path).filter(|p| p.len() <= fos_app::MAX_NAME);
+                let path = Some(&path).filter(|p| p.len() <= fos_app::LONGEST_NAME_OF_A_FILE);
                 self.find_room_for(path.and_then(|p| self.host.length_of(p)).unwrap_or(0).saturating_mul(3))?;
                 match path.and_then(|p| self.host.read(p)) {
                     Some(s) => self.string(&s)?,
@@ -1064,7 +1064,7 @@ impl Machine<'_> {
     pub fn leaving(&mut self, v: &Value, (room, long): crate::Limit, actions: Option<&mut Vec<Value>>) -> Res<Json> {
         let before = self.held();
         let out = self.json_of(v, 0, actions)?;
-        let length = fos_app::length(&out, long);
+        let length = fos_app::length_up_to(&out, long);
         // Some letters are written as six, one by one.
         self.work(length.unwrap_or(long) / 64)?;
         if self.held() - before > room || length.is_none() {
@@ -1094,7 +1094,7 @@ impl Machine<'_> {
             }
             Value::Array(i) => {
                 let items = self.copy_list(*i)?;
-                self.hold(items.len() * fos_app::VALUE)?;
+                self.hold(items.len() * fos_app::MEMORY_OF_A_VALUE)?;
                 let mut out = Vec::with_capacity(items.len());
                 for v in &items {
                     out.push(self.json_of(v, depth + 1, actions.as_deref_mut())?);
@@ -1112,7 +1112,7 @@ impl Machine<'_> {
                 }
                 let mut out = out.done();
                 // Its number says nothing about what it does, and is another one's in the next view.
-                if out.get("action").is_some_and(|a| a["do"] == fos_app::CALL) && out.get("key").is_some_and(Json::is_string) {
+                if out.get("action").is_some_and(|a| a["do"] == fos_app::CALL_A_FUNCTION_OF_THE_APP) && out.get("key").is_some_and(Json::is_string) {
                     let key = out.remove("key");
                     out.get_or_add("action")["key"] = key.unwrap_or_default();
                 }
@@ -1122,7 +1122,7 @@ impl Machine<'_> {
                 Some(list) => {
                     list.push(v.clone());
                     let mut out = Fields::default();
-                    out.put(self, "do", fos_app::CALL.into())?;
+                    out.put(self, "do", fos_app::CALL_A_FUNCTION_OF_THE_APP.into())?;
                     out.put(self, "n", (list.len() - 1).into())?;
                     Json::Object(out.done())
                 }

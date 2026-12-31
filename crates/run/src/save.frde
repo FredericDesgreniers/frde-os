@@ -104,7 +104,7 @@ impl Machine<'_> {
     /// they are as in `constants`: the code makes them again.
     pub fn save(&mut self, initial: &[Value], constants: Option<&Map>) -> Res<Json> {
         let out = self.within(MAX_SAVED, |m| m.save_all(initial, constants))?;
-        let length = fos_app::length(&out, MAX_TEXT);
+        let length = fos_app::length_up_to(&out, MAX_TEXT);
         self.work(length.unwrap_or(MAX_TEXT) / 64)?;
         if length.is_none() {
             return self.stop(TOO_MUCH_TO_KEEP);
@@ -176,7 +176,7 @@ impl Machine<'_> {
             }
             Value::Array(i) => {
                 let items = self.copy_list(*i)?;
-                self.hold(items.len() * fos_app::VALUE)?;
+                self.hold(items.len() * fos_app::MEMORY_OF_A_VALUE)?;
                 let mut out = Vec::with_capacity(items.len());
                 for (n, v) in items.iter().enumerate() {
                     let first = match first {

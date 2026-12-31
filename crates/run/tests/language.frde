@@ -1,5 +1,5 @@
 //! The app language, checked through what apps show and keep.
-use fos_app::{apply, diff, fits, Fault, Input, Press};
+use fos_app::{apply, diff, leads_to_something_or_right_next_to_it, Fault, Input, Press};
 use fos_run::Host;
 use fos_run::App;
 use fos_ui::Node;
@@ -949,7 +949,7 @@ fn large_apps_are_paid_for() {
                 fine(&format!("{size}, {what}"), &host, &mut || drop(app.input(&host, Input::Key("a".into()))));
                 // What changed is kept in the log, so it can't be much larger than all of it.
                 let mut changes = vec![];
-                let all = fos_app::size(&before) + fos_app::size(&app.vars);
+                let all = fos_app::size_to_keep(&before) + fos_app::size_to_keep(&app.vars);
                 assert!(used(|| changes = diff(&before, &app.vars)) < 20 + ((8 * all as isize) >> 20), "{size}, {what}");
                 assert!(fos_json::to_string(&changes).len() < 200_000 + 2 * all, "{size}, {what}");
                 let mut after = before;
@@ -1097,13 +1097,13 @@ fn nothing_fills_the_memory() {
 
     // What it takes to keep says so too.
     let data = json!({"what": "Call the dentist about Tuesday", "done": false});
-    assert_eq!(fos_app::size(&data), data.to_string().len());
+    assert_eq!(fos_app::size_to_keep(&data), data.to_string().len());
     // Many small values by what they take in memory, and the same with every compiler.
-    assert_eq!(fos_app::size(&json!(vec![0; 100])), 101 * 32 / 16);
+    assert_eq!(fos_app::size_to_keep(&json!(vec![0; 100])), 101 * 32 / 16);
     let keys = |n: u32| Value::Object((0..n).map(|k| (format!("{k:x}"), json!(0))).collect());
     for tiny in [json!(vec![0; 1 << 20]), keys(1 << 18), json!(vec![keys(1); 1 << 17])] {
         let used = used(|| drop(tiny.clone())) as usize;
-        assert!(fos_app::size(&tiny) * 20 > used << 20, "{used}");
+        assert!(fos_app::size_to_keep(&tiny) * 20 > used << 20, "{used}");
     }
 }
 
@@ -1255,7 +1255,7 @@ const actions = {
     assert!(run("fly", Value::Null).unwrap_err().contains("only: add, reset"));
     // Asking for nonsense says so, and the app goes on.
     let wrong = app.program.run(&app.vars, &Input::Run { action: "add".into(), with: Value::Null }, &Nothing);
-    assert!(matches!(wrong, Err(fos_app::Fault::Refused(why)) if why.contains("in an action: line 3")));
+    assert!(matches!(wrong, Err(fos_app::Fault::InputDoesntFit(why)) if why.contains("in an action: line 3")));
     assert!(fos_json::to_string(&app.view(&Nothing).unwrap()).contains("add n to the sum"));
     try_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap();
 
@@ -1354,7 +1354,7 @@ fn differences_say_what_changed() {
     assert_eq!(other, json!({"t": 5}));
     let v = json!({"state": {"items": [1]}});
     for (at, ok) in [(json!(["state", "items", 1]), true), (json!(["state", "new"]), true), (json!(["new"]), false), (json!(["state", "items", 2]), false), (json!([]), false)] {
-        assert_eq!(fits(&v, at.as_array().unwrap()), ok, "{at}");
+        assert_eq!(leads_to_something_or_right_next_to_it(&v, at.as_array().unwrap()), ok, "{at}");
     }
 }
 
@@ -1517,17 +1517,17 @@ b` + `c`, `${4}` / 2)";
 fn scripts_are_held_in() {
     let run = |code: &str| fos_run::script(code, &Nothing);
     let ran = run("for (const l of read('a.txt').split('\\n')) os({do: 'file.write', path: l, content: l}); print(files())");
-    assert_eq!((ran.commands.len(), ran.printed.as_str()), (2, "[\"a.txt\"]\n"));
+    assert_eq!((ran.commands_unless_it_failed.len(), ran.printed.as_str()), (2, "[\"a.txt\"]\n"));
     // What failed halfway does nothing, but says how far it came.
     let ran = run("os({do: 'undo'}); print('here'); nope()");
-    assert!(ran.commands.is_empty() && ran.printed == "here\n" && ran.error.unwrap().contains("nope isn't defined"));
+    assert!(ran.commands_unless_it_failed.is_empty() && ran.printed == "here\n" && ran.error.unwrap().contains("nope isn't defined"));
     assert!(run("while (true) print('x'.repeat(1000))").printed.len() < 70 << 10);
     assert!(run("while (true) {}").error.unwrap().contains("took too long"));
     // A file as large as the storage fits in a command, and something that takes many times more room doesn't.
     assert_eq!(run("os({do: 'file.write', path: 'a', content: 'x'.repeat(8 << 20)})").error, None);
     assert!(run("os({do: 'file.list', l: Array(40000).fill({a: 0})})").error.unwrap().contains("too large"));
     assert_eq!(fos_app::start(&json!(["éé", 1]), 5), "[\"é…");
-    assert_eq!((fos_app::start(&12345, 5), fos_app::length(&12345, 5), fos_app::length(&12345, 4)), ("12345".into(), Some(5), None));
+    assert_eq!((fos_app::start(&12345, 5), fos_app::length_up_to(&12345, 5), fos_app::length_up_to(&12345, 4)), ("12345".into(), Some(5), None));
     assert!(run("while (true) os({do: 'undo'})").error.unwrap().contains("too many commands"));
     assert!(run("let s = 'x'; while (true) s += s").error.is_some());
 }

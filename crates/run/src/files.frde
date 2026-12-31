@@ -20,7 +20,7 @@ pub const PARSING: u64 = 4;
 /// isn't in a file it's empty, or a folder with a `/` at the end.
 pub fn bundle(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {
     // What is wrong may quote any name in it.
-    join(path, code, host).map_err(|e| e.say(|e| start(&e, MAX_WHY)))
+    join(path, code, host).map_err(|e| e.say_more(|e| start(&e, MAX_WHY)))
 }
 
 fn join(path: &str, code: &str, host: &dyn Host) -> Result<String, Fault> {

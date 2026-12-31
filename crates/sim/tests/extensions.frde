@@ -182,6 +182,42 @@ fn the_mail() {
     order(&screen(&rt, "Mail", now), &["Search", "Running late", "Your invoice"]);
 }
 
+#[test]
+fn a_calendar_that_didnt_answer_takes_no_events_away() {
+    let (mut rt, mut now, mut asked) = (runtime(), NOW, vec![]);
+    user(&mut rt, now, json!({"do": "app.install", "name": "Calendar"}));
+    live(&mut rt, &mut now, 1000, &mut nobody(), &mut google(&mut asked));
+    let before = rt.state().files["calendar.txt"].content.to_string();
+    let mut one_of_two_fails = |w: &Web| {
+        let body = match w.url.contains("/calendarList") {
+            true => json!({"items": [{"id": "a", "primary": true}, {"id": "b", "selected": true}]}).to_string(),
+            false if w.url.contains("/calendars/a/") => return EffectResult::Failed("it was cut".into()),
+            false => json!({"items": []}).to_string(),
+        };
+        EffectResult::Answer { status: 200, body, truncated: false }
+    };
+    now += 11 * 60_000;
+    live(&mut rt, &mut now, 1000, &mut nobody(), &mut one_of_two_fails);
+    assert_eq!(rt.state().files["calendar.txt"].content.to_string(), before);
+    order(&screen(&rt, "Calendar", now), &["may be out of date", "it was cut", "Standup"]);
+}
+
+#[test]
+fn a_mail_that_didnt_come_is_asked_for_again() {
+    let (mut rt, mut now, mut asked) = (runtime(), NOW, vec![]);
+    user(&mut rt, now, json!({"do": "app.install", "name": "Mail"}));
+    live(&mut rt, &mut now, 1000, &mut nobody(), &mut |w: &Web| match w.url.contains("/m2?") {
+        true => EffectResult::Failed("it was cut".into()),
+        false => google(&mut vec![])(w),
+    });
+    let shown = screen(&rt, "Mail", now);
+    assert!(shown.contains("it was cut") && shown.contains("Dinner on Friday?") && !shown.contains("Your invoice"), "{shown}");
+    now += 5 * 60_000;
+    live(&mut rt, &mut now, 1000, &mut nobody(), &mut google(&mut asked));
+    order(&screen(&rt, "Mail", now), &["Dinner on Friday?", "Your invoice"]);
+    assert_eq!(asked.iter().filter(|url| url.contains("/m1?")).count(), 0, "{asked:?}");
+}
+
 /// Counts what it asks and hears.
 const COUNTER: &str = "
 let state = {asked: 0, told: 0, wrong: 0};

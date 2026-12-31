@@ -55,7 +55,7 @@ impl<'a> Things<'a> {
             Target::Input { name, .. } => Does::Type(name.clone()),
             Target::Map { name, .. } => Does::LookAtAMap { name: name.clone(), zooms_by: 0 },
             Target::Zoom { map, by } => Does::LookAtAMap { name: map.clone(), zooms_by: *by },
-            Target::Button { action, .. } | Target::Canvas { action, .. } if action["do"] == fos_app::CALL => Does::CallAnApp(action.clone()),
+            Target::Button { action, .. } | Target::Canvas { action, .. } if action["do"] == fos_app::CALL_A_FUNCTION_OF_THE_APP => Does::CallAnApp(action.clone()),
             Target::Button { action, .. } | Target::Canvas { action, .. } => Does::Act(action.clone()),
         };
         let on = || self.scene.says[hit.says.clone()].iter();

@@ -38,7 +38,7 @@ use web::nothing_is_left;
 
 use core::cell::{Cell, RefCell};
 pub use files::bundle;
-use fos_app::{buttons, length, start, Did, Fault, Input, Press, Ran, CALL, MAX_ACTIONS};
+use fos_app::{labels_and_actions_of_all_that_can_be_pressed, length_up_to, start, Did, Fault, Input, Press, Ran, CALL_A_FUNCTION_OF_THE_APP, MOST_BYTES_ABOUT_ACTIONS};
 pub use serve::Room;
 use fos_json::{json, Map, Value as Json};
 use fos_ui::{At, Node};
@@ -190,7 +190,7 @@ impl Program {
         m.host = host;
         m.refill(STEPS);
         // Every input gets its own random numbers.
-        let size = length(vars, usize::MAX).unwrap_or(0) as u64;
+        let size = length_up_to(vars, usize::MAX).unwrap_or(0) as u64;
         // They are read and written as text a few times in each run.
         host.spent(size / PER_STEP);
         m.random = host.now().wrapping_mul(0x2545_F491_4F6C_DD1D) ^ self.born ^ size << 40;
@@ -207,7 +207,7 @@ impl Program {
         m.refill(STEPS);
         let vars = m.carry(state).and_then(|_| m.save(&initial, Some(&self.constants))).map_err(|e| explain(&mut m, e))?;
         let every = self.every_in(&mut m);
-        Ok((vars, Did { commands, given, every, printed, ..Default::default() }))
+        Ok((vars, Did { commands, memory_of_commands: given, ms_between_ticks: every, printed, ..Default::default() }))
     }
 
     fn every_in(&self, m: &mut Machine) -> Option<u64> {
@@ -238,7 +238,7 @@ impl Program {
             Input::Run { action, with } => {
                 if !self.actions.iter().any(|(name, _)| name == action) {
                     let all: Vec<&str> = self.actions.iter().map(|(name, _)| name.as_str()).collect();
-                    return Err(Fault::Refused(format!("it has no action {}, only: {}", start(action, 100), start(&all.join(", "), MAX_WHY))));
+                    return Err(Fault::InputDoesntFit(format!("it has no action {}, only: {}", start(action, 100), start(&all.join(", "), MAX_WHY))));
                 }
                 ("an action", run_of(&mut m, action), vec![with.clone()])
             }
@@ -247,15 +247,15 @@ impl Program {
                 let tree = show(&mut m, &mut actions, self.strict)?;
                 m.looked();
                 m.refill(STEPS);
-                let (action, arg) = find(&tree, p).map_err(Fault::Refused)?;
-                if action["do"] != CALL {
+                let (action, arg) = find(&tree, p).map_err(Fault::InputDoesntFit)?;
+                if action["do"] != CALL_A_FUNCTION_OF_THE_APP {
                     // A button may also hold a command as plain data.
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
-                    let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::Refused("too much was typed for this button".into()))?;
+                    let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::InputDoesntFit("too much was typed for this button".into()))?;
                     // It's another command than the one that `view` gave, and maybe much longer.
                     let command = m.value_of(&filled).and_then(|v| m.leaving(&v, GIVEN, None));
-                    let commands = vec![command.map_err(|e| Fault::Refused(explain(&mut m, e).into()))?];
-                    return Ok(Did { vars: None, commands, given: m.held(), answer: None, every: self.every_in(&mut m), printed: String::new() });
+                    let commands = vec![command.map_err(|e| Fault::InputDoesntFit(explain(&mut m, e).into()))?];
+                    return Ok(Did { changed_vars: None, commands, memory_of_commands: m.held(), answer: None, ms_between_ticks: self.every_in(&mut m), printed: String::new() });
                 }
                 let n = action["n"].as_u64().unwrap_or(0) as usize;
                 ("a button's action", actions.get(n).copied(), arg)
@@ -264,8 +264,8 @@ impl Program {
         // Who asks with the wrong things gets an error. That's no reason to stop the app.
         let asked = matches!(input, Input::Run { .. });
         let broke = |m: &mut Machine, e| {
-            match explain(m, e).say(|why| format!("in {place}: {why}")) {
-                Fault::Broke(why) if asked => Fault::Refused(why),
+            match explain(m, e).say_more(|why| format!("in {place}: {why}")) {
+                Fault::Broke(why) if asked => Fault::InputDoesntFit(why),
                 other => other,
             }
         };
@@ -291,7 +291,7 @@ impl Program {
         }
         m.refill(STEPS);
         let printed = core::mem::take(&mut m.printed);
-        Ok(Did { vars: new, commands, given: m.given, answer, every: self.every_in(&mut m), printed })
+        Ok(Did { changed_vars: new, commands, memory_of_commands: m.given, answer, ms_between_ticks: self.every_in(&mut m), printed })
     }
 
     /// The components to show for `vars`. Changes nothing.
@@ -327,7 +327,7 @@ pub fn script(code: &str, host: &dyn Host) -> Ran {
     m.refill(STEPS);
     let error = m.program().err().map(|e| explain(&mut m, e).into());
     let commands = if error.is_none() { core::mem::take(&mut m.commands) } else { vec![] };
-    Ran { printed: core::mem::take(&mut m.printed), commands, error }
+    Ran { printed: core::mem::take(&mut m.printed), commands_unless_it_failed: commands, error }
 }
 
 /// The function of an action.
@@ -345,7 +345,7 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
     if !runs.contains(&true) {
         return Ok(vec![]);
     }
-    let (mut out, mut left) = (vec![], MAX_ACTIONS);
+    let (mut out, mut left) = (vec![], MOST_BYTES_ABOUT_ACTIONS);
     for (name, runs) in names.into_iter().zip(runs) {
         let about = match m.prop(all, &name).ok().flatten() {
             Some(Value::Object(one)) => m.prop(one, "about").ok().flatten(),
@@ -368,14 +368,14 @@ fn show(m: &mut Machine, actions: &mut Vec<Value>, strict: bool) -> Result<Node,
     let shown = match m.global("view") {
         Some(f) => m.call(&f, &[], None).and_then(|v| m.leaving(&v, SCREEN, Some(actions))).and_then(|v| {
             // It's gone over a few times until it's known to be right.
-            m.work(fos_app::size(&v) / 2 * 3)?;
+            m.work(fos_app::size_to_keep(&v) / 2 * 3)?;
             Ok(v)
         }),
         None => return Ok(without_a_screen(m)),
     };
     // It may quote whatever is there.
     let wrong = |e: &dyn core::fmt::Display| Fault::Broke(format!("view() returned a component that isn't right: {}", start(&e, 500)));
-    let tree = shown.map_err(|e| explain(m, e).say(|why| format!("in view(): {why}")))?;
+    let tree = shown.map_err(|e| explain(m, e).say_more(|why| format!("in view(): {why}")))?;
     m.unsay();
     let tree = match tidy(tree, false) {
         Some(Json::Array(children)) => json!({"type": "column", "children": children}),
@@ -429,7 +429,7 @@ fn find(tree: &Node, press: &Press) -> Result<(Json, Vec<Json>), String> {
         });
         return Ok((found.ok_or("there's no map to press there")?, vec![json!(lat), json!(lon)]));
     }
-    let all = buttons(tree);
+    let all = labels_and_actions_of_all_that_can_be_pressed(tree);
     let numbered = |(label, action): &&(String, Json)| {
         press.n.is_some_and(|n| action["n"] == n) && press.button.as_ref().is_none_or(|b| b == label)
     };
@@ -477,7 +477,7 @@ impl App {
 
     fn run(&mut self, host: &dyn Host, input: Input) -> Result<Did, Fault> {
         let did = self.program.run(&self.vars, &input, host)?;
-        if let Some(v) = &did.vars {
+        if let Some(v) = &did.changed_vars {
             self.vars = v.clone();
         }
         Ok(did)
@@ -515,7 +515,7 @@ fn at(files: &[(u32, Rc<str>)], line: u32, why: &str) -> String {
 fn explain(m: &mut Machine, e: Error) -> Fault {
     Fault::Broke(match e {
         Error::Stop(why, line) => at(&m.code.files, line, &why),
-        Error::Long(line) => return Fault::Long(at(&m.code.files, line, "this took too long: do less work at once, or check for an endless loop")),
+        Error::Long(line) => return Fault::TooLongToWaitFor(at(&m.code.files, line, "this took too long: do less work at once, or check for an endless loop")),
         Error::Full(line) => return Fault::Full(at(&m.code.files, line, "this needs more memory than is free: hold less of it at once")),
         Error::Thrown(v, line) => {
             // Describing it needs a few steps of its own.
@@ -682,7 +682,7 @@ impl From<Fault> for End {
     fn from(e: Fault) -> Self {
         match e {
             // What takes long isn't wrong. It goes on by itself once the app is used.
-            Fault::Long(_) => End::Enough,
+            Fault::TooLongToWaitFor(_) => End::Enough,
             Fault::Full(_) => End::DidntFit,
             e => End::Wrong(e.into()),
         }
@@ -730,7 +730,7 @@ fn try_all(code: &str, saved: &Json, host: &dyn Host, out: &RefCell<Tried>) -> R
         }
         let node = app.program.view(&app.vars, host)?;
         let mut keep = |a: &Json| {
-            if a["do"] != CALL && !out.actions.contains(a) {
+            if a["do"] != CALL_A_FUNCTION_OF_THE_APP && !out.actions.contains(a) {
                 out.actions.push(a.clone());
             }
             Ok(())
@@ -759,7 +759,7 @@ fn try_all(code: &str, saved: &Json, host: &dyn Host, out: &RefCell<Tried>) -> R
         if round == 0 {
             let mut presses = vec![];
             first.actions(&mut |a, form, at| {
-                if a["do"] == CALL {
+                if a["do"] == CALL_A_FUNCTION_OF_THE_APP {
                     let form = form.as_object().cloned().unwrap_or_default();
                     let mut press = Press { n: Some(a["n"].as_u64().unwrap_or(0) as usize), form, ..Default::default() };
                     match at {

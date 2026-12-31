@@ -20,16 +20,16 @@ impl Space for Held {
     fn close(&self, who: u64) {
         self.all.close(who);
     }
-    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
+    fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn fos_app::Host>) {
         self.begun.borrow_mut().push(job);
-        self.all.begin(job, all, host);
+        self.all.begin_in_a_new_space(job, all, host);
     }
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
         if self.hold.get() { vec![] } else { self.all.done() }
     }
-    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+    fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) {
         self.begun.borrow_mut().retain(|j| wanted(*j));
-        self.all.keep(wanted);
+        self.all.end_all_but(wanted);
     }
     fn waiting(&self) -> Vec<u64> {
         self.waiting.borrow().clone()

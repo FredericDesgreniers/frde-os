@@ -1164,7 +1164,7 @@ test = "crates/sim/tests/tools.frde crowded_answers_are_small"
 [[rule]]
 rule = "A command pays for its size before it's read"
 file = "crates/harness/src/runtime.frde"
-code = "self.steps_of_code.set(self.steps_of_code.get() + fos_app::length(command, usize::MAX).unwrap_or(0) as u64 / 4);"
+code = "self.steps_of_code.set(self.steps_of_code.get() + fos_app::length_up_to(command, usize::MAX).unwrap_or(0) as u64 / 4);"
 without = ""
 test = "crates/sim/tests/tools.frde large_commands_are_paid_for"
 
@@ -1307,7 +1307,7 @@ test = "crates/run/tests/language.frde large_apps_are_paid_for"
 [[rule]]
 rule = "Saying what changed in an app never takes much more than all of it"
 file = "crates/app/src/keep.frde"
-code = "named > 1000 && crate::length(v, named - 1).is_some()"
+code = "named > 1000 && crate::length_up_to(v, named - 1).is_some()"
 without = "false"
 test = "crates/run/tests/language.frde large_apps_are_paid_for"
 
@@ -2248,7 +2248,7 @@ test = "crates/app/tests/hostile.frde a_space_that_lies"
 [[rule]]
 rule = "Whatever a space gives as an app's variables is an object"
 file = "crates/app/src/said.frde"
-code = "vars.as_ref().is_some_and(|v| !v.is_object())"
+code = "changed_vars.as_ref().is_some_and(|v| !v.is_object())"
 without = "false"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 
@@ -2269,7 +2269,7 @@ test = "crates/app/tests/hostile.frde a_space_that_lies"
 [[rule]]
 rule = "What a space says is refused before it's read if that would take too much memory"
 file = "crates/app/src/said.frde"
-code = "weight(s) <= MAX_READ"
+code = "memory_once_it_is_read(s) <= MOST_MEMORY_TO_READ_IT"
 without = "true"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 
@@ -2283,7 +2283,7 @@ test = "crates/app/tests/hostile.frde a_space_that_lies"
 [[rule]]
 rule = "However often a space says that an app ticks, the machine has time for others"
 file = "crates/app/src/said.frde"
-code = "n.clamp(PACE.0, PACE.1)"
+code = "n.clamp(FEWEST_MS_BETWEEN_TICKS, A_DAY_IN_MS)"
 without = "n"
 test = "crates/app/tests/hostile.frde a_space_that_lies"
 

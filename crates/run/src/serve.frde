@@ -15,9 +15,9 @@ impl Room {
     pub fn serve(&mut self, what: &str, host: &dyn Host) -> String {
         let said = match self.answer(what, host) {
             Ok(v) => json!({"ok": v}),
-            Err(Fault::Refused(why)) => json!({"refused": why}),
+            Err(Fault::InputDoesntFit(why)) => json!({"refused": why}),
             Err(Fault::Broke(why)) => json!({"broke": why}),
-            Err(Fault::Long(why)) => json!({"long": why}),
+            Err(Fault::TooLongToWaitFor(why)) => json!({"long": why}),
             Err(Fault::Full(why)) => json!({"full": why}),
         };
         // An answer without a program has a mark of its own.
@@ -50,7 +50,7 @@ impl Room {
             "bundle" => return bundle(&text(&first), &text(&second), host).map(Json::from),
             "script" => {
                 let ran = script(&text(&first), host);
-                return Ok(json!({"error": ran.error, "did": {"commands": ran.commands, "printed": ran.printed}}));
+                return Ok(json!({"error": ran.error, "did": {"commands": ran.commands_unless_it_failed, "printed": ran.printed}}));
             }
             "try" => {
                 let tried = try_out(&text(&first), &second, host);
@@ -62,13 +62,13 @@ impl Room {
         Ok(match kind.as_str().unwrap_or("") {
             "begin" => {
                 let (vars, mut did) = p.begin(&first, host)?;
-                did.vars = Some(vars);
-                did.say()
+                did.changed_vars = Some(vars);
+                did.as_a_space_says_it()
             }
             "every" => json!(p.every(&first, host)?),
             "run" => {
                 let input = fos_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
-                p.run(&first, &input, host)?.say()
+                p.run(&first, &input, host)?.as_a_space_says_it()
             }
             "view" => fos_json::to_value(p.view(&first, host)?),
             _ => return Err(Fault::Broke("nobody here knows what that means".into())),

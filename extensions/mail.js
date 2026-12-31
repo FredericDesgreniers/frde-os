@@ -5,9 +5,7 @@ const API = "https://gmail.googleapis.com/gmail/v1/users/me/messages";
 
 let state = {mails: [], unread: [], synced: 0, error: ""};
 let every = 5 * 60 * 1000;
-// Lists on their way: the ids in each, and the mails that came so far.
-let jobs = {}, count = 0;
-// What is on screen instead of the inbox.
+let listsOnTheirWay = {}, count = 0;
 let reading = null, results = null;
 
 function get(path, tag) {
@@ -20,7 +18,7 @@ function sync() {
 sync();
 function tick() { sync() }
 
-// `what` is "search" for what the person wants on screen, and "find" for others.
+const FOR_THE_SCREEN = "search", FOR_WHOEVER_ASKED = "find";
 function search(words, what) {
   get(`?q=${encodeURIComponent(words)}&maxResults=10&fields=messages/id`, what);
 }
@@ -39,7 +37,7 @@ function event(e) {
   }
   if (what === "read") {
     const mail = known(n);
-    const text = content(e.body) || (mail ? mail.start : "");
+    const text = textEvenIfCutOff(e.body) || (mail ? mail.start : "");
     if (reading && reading.id === n) reading.text = text;
     return {id: n, from: mail && mail.from, subject: mail && mail.subject, text: text.slice(0, 20000)};
   }
@@ -51,10 +49,10 @@ function event(e) {
   if (what === "mail") return arrived(n, data);
   const ids = (data.messages || []).map(m => m.id);
   if (what === "unread") { state.unread = ids; return }
-  // The start of a mail never changes, so only get those that are new here.
+  // WHY: the start of a mail never changes, so those that are here already aren't asked for again.
   const missing = ids.filter(id => !known(id));
   const job = String(++count);
-  jobs[job] = {what, ids, left: missing.length, got: []};
+  listsOnTheirWay[job] = {what, ids, toCome: missing.length, came: []};
   for (const id of missing) {
     get(`/${id}?format=metadata&metadataHeaders=From&metadataHeaders=Subject&fields=id,snippet,internalDate,payload/headers`, `mail ${job}`);
   }
@@ -64,31 +62,29 @@ function known(id) {
   return state.mails.find(m => m.id === id) || (results || []).find(m => m.id === id);
 }
 function arrived(job, data) {
-  if (!jobs[job]) return;
+  if (!listsOnTheirWay[job]) return;
   if (data) {
     const header = name => ((data.payload.headers || []).find(h => h.name.toLowerCase() === name) || {value: ""}).value;
-    jobs[job].got.push({
+    listsOnTheirWay[job].came.push({
       id: data.id, from: header("from"), subject: header("subject") || "(no subject)",
       start: plain(data.snippet || ""), time: Number(data.internalDate)
     });
   }
-  if (--jobs[job].left === 0) return done(job);
+  if (--listsOnTheirWay[job].toCome === 0) return done(job);
 }
 function done(job) {
-  const {what, ids, got} = jobs[job];
-  delete jobs[job];
-  // One that didn't come is asked for again next time.
-  const mails = ids.map(id => got.find(m => m.id === id) || known(id)).filter(m => m);
+  const {what, ids, came} = listsOnTheirWay[job];
+  delete listsOnTheirWay[job];
+  const mails = ids.map(id => came.find(m => m.id === id) || known(id)).filter(m => m);
   if (mails.length === ids.length) state.error = "";
-  if (what === "find") return {found: mails.map(short)};
-  if (what === "search") { results = mails; return }
+  if (what === FOR_WHOEVER_ASKED) return {found: mails.map(short)};
+  if (what === FOR_THE_SCREEN) { results = mails; return }
   state.mails = mails;
   state.synced = now();
   return {inbox: mails.map(short)};
 }
 
-// The text of a mail. Even if the answer was cut off, its first part is useful.
-function content(body) {
+function textEvenIfCutOff(body) {
   let parts = [];
   const collect = p => {
     if (p.body && p.body.data) parts.push([p.mimeType, p.body.data]);
@@ -133,7 +129,7 @@ const actions = {
       return {mails: all, unread_in_total: state.unread.length, synced: state.synced, error: state.error || undefined};
     }
   },
-  search: {about: "find mails anywhere in Gmail, also old ones. with: {words: \"from:sam invoice after:2026/01/01\"}, as in Gmail's own search", run(w) { search(String(w.words), "find") }},
+  search: {about: "find mails anywhere in Gmail, also old ones. with: {words: \"from:sam invoice after:2026/01/01\"}, as in Gmail's own search", run(w) { search(String(w.words), FOR_WHOEVER_ASKED) }},
   read: {about: "the whole text of one mail. with: {id}, as the others give it", run(w) { open(String(w.id)) }},
   refresh: {about: "look for new mail now", run() { sync() }}
 };
@@ -163,7 +159,7 @@ function view() {
     problem,
     {type: "row", children: [
       {type: "input", name: "words", placeholder: "Search all of your mail"},
-      {type: "button", label: "Search", action: f => { if (f.words.trim()) search(f.words, "search") }}
+      {type: "button", label: "Search", action: f => { if (f.words.trim()) search(f.words, FOR_THE_SCREEN) }}
     ]},
     ...mails.map(m => ({type: "card", title: m.subject, children: [
       {type: "text", text: `${sender(m)}, ${when(m.time)}${state.unread.includes(m.id) ? ", new" : ""}`, tone: state.unread.includes(m.id) ? "accent" : "muted"},

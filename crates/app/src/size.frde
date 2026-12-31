@@ -1,69 +1,65 @@
-//! Looking at how long something is as text, without making more of the text than
-//! was asked for. Values can say in a few bytes what takes gigabytes to write: the
-//! same text many times, or letters that JSON writes with six others.
 use alloc::string::String;
 use core::fmt::{Display, Result, Write};
 use fos_json::Value as Json;
 
-struct Count(usize);
-impl Write for Count {
+struct CountsDown(usize);
+impl Write for CountsDown {
     fn write_str(&mut self, s: &str) -> Result {
         self.0 = self.0.checked_sub(s.len()).ok_or(core::fmt::Error)?;
         Ok(())
     }
 }
 
-/// How long this is as text, unless that's more than `most`.
-pub fn length(v: &impl Display, most: usize) -> Option<usize> {
-    let mut left = Count(most);
+pub fn length_up_to(v: &impl Display, most: usize) -> Option<usize> {
+    let mut left = CountsDown(most);
     write!(left, "{v}").ok().map(|_| most - left.0)
 }
 
-/// A text that only gets so long. Writing more adds a sign that there was more, and fails.
-pub struct Start(String, usize);
+pub struct Start {
+    text: String,
+    most: usize,
+}
 impl Start {
     pub fn new(most: usize) -> Self {
-        Start(String::new(), most)
+        Start { text: String::new(), most }
     }
     pub fn text(self) -> String {
-        self.0
+        self.text
     }
 }
 impl Write for Start {
     fn write_str(&mut self, s: &str) -> Result {
-        let room = self.1.saturating_sub(self.0.len());
-        self.0.push_str(&s[..s.floor_char_boundary(room)]);
+        let room = self.most.saturating_sub(self.text.len());
+        self.text.push_str(&s[..s.floor_char_boundary(room)]);
         if s.len() <= room {
             return Ok(());
         }
-        self.0.push('…');
-        self.1 = 0;
+        self.text.push('…');
+        self.most = 0;
         Err(core::fmt::Error)
     }
 }
 
-/// This as text, or its start and a sign that there was more.
 pub fn start(v: &impl Display, most: usize) -> String {
     let mut out = Start::new(most);
     let _ = write!(out, "{v}");
-    out.0
+    out.text
 }
 
-/// What a value takes as JSON in memory, what an object takes on top of that, and what each thing in it adds.
-/// Fixed, so that the same data fits whichever compiler made us.
-pub const VALUE: usize = 32;
-const OBJECT: usize = 128;
-const ENTRY: usize = 72;
+// WHY: written down and not measured, so that the same data fits whichever compiler made us.
+pub const MEMORY_OF_A_VALUE: usize = 32;
+const MORE_FOR_AN_OBJECT: usize = 128;
+const MORE_FOR_EACH_THING_IN_IT: usize = 72;
+const BYTES_OF_MEMORY_THAT_COUNT_AS_ONE: usize = 16;
 
-/// What data takes to keep: as text on the disk, or a part of what it takes in memory if
-/// that is more. Otherwise many tiny values could fill the memory long before the disk.
-pub fn size(data: &Json) -> usize {
+pub fn size_to_keep(data: &Json) -> usize {
     fn memory(v: &Json) -> usize {
-        VALUE + match v {
+        MEMORY_OF_A_VALUE + match v {
             Json::Array(a) => a.iter().map(memory).sum(),
-            Json::Object(o) => OBJECT + o.values().map(|v| ENTRY + memory(v)).sum::<usize>(),
+            Json::Object(o) => MORE_FOR_AN_OBJECT + o.values().map(|v| MORE_FOR_EACH_THING_IN_IT + memory(v)).sum::<usize>(),
             _ => 0,
         }
     }
-    length(data, usize::MAX).unwrap_or(usize::MAX).max(memory(data) / 16)
+    let as_text = length_up_to(data, usize::MAX).unwrap_or(usize::MAX);
+    as_text.max(memory(data) / BYTES_OF_MEMORY_THAT_COUNT_AS_ONE)
 }

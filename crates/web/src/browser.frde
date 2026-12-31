@@ -3,7 +3,7 @@
 //!
 //! A panic stops the machine. The worker then starts it again from its disk.
 use crate::{Event, Machine, Tab};
-use fos_harness::{names, Fatal, Gone, Host, MemoryForApps, Space, Spaces, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names_of_files_for_a_space, Fatal, Gone, Host, MemoryForApps, Space, Spaces, LONGEST_NAME_OF_A_FILE, MAX_SAID, STEPS_PER_MS};
 use fos_shell::{Outside, Read, Role};
 use fos_log::{BlockDevice, IoError, OpenError, Sparse, BLOCK};
 use fos_ui::quad::Programs;
@@ -103,10 +103,10 @@ impl Space for Page {
         // SAFETY: it only takes a number.
         unsafe { close(who as f64) }
     }
-    fn begin(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) {
+    fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) {
         // Nobody can ask for one while it works, so it gets all of them.
-        let files: fos_json::Map = host.files().into_iter().filter_map(|path| host.peek(&path).map(|text| (path, text.into()))).collect();
-        let json = fos_json::json!({"all": all, "now": host.now(), "files": files, "names": names(&*host)}).to_string();
+        let files: fos_json::Map = host.files().into_iter().filter_map(|path| host.read_to_pass_on(&path).map(|text| (path, text.into()))).collect();
+        let json = fos_json::json!({"all": all, "now": host.now(), "files": files, "names": names_of_files_for_a_space(&*host)}).to_string();
         JOBS.with_borrow_mut(|jobs| jobs.push((job, host, None)));
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { begin(job as f64, json.as_ptr(), json.len()) }
@@ -127,7 +127,7 @@ impl Space for Page {
     fn for_apps(&self) -> Option<MemoryForApps> {
         Some(IN_THE_PAGE_AND_ON_THE_SIDE)
     }
-    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+    fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) {
         JOBS.with_borrow_mut(|jobs| jobs.retain(|(job, _, over)| {
             if !wanted(*job) && over.is_none() {
                 // SAFETY: it only takes a number.
@@ -324,7 +324,7 @@ extern "C" fn start(name: usize, screen: f64, linked: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
     let bytes = |megabytes: u64| (megabytes << 20) as f64;
     // SAFETY: JavaScript only reads the program during the call.
-    unsafe { runs(RUNS.as_ptr(), RUNS.len(), MAX_SAID, MAX_NAME, bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_at_once), bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_in_background)) };
+    unsafe { runs(RUNS.as_ptr(), RUNS.len(), MAX_SAID, LONGEST_NAME_OF_A_FILE, bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_at_once), bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_in_background)) };
     let spaces = Spaces::new(Rc::new(Page));
     SPACES.with_borrow_mut(|s| *s = spaces.clone());
     let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..name]).into_owned());

@@ -1,9 +1,7 @@
-crates/app/
 crates/kernel/
 crates/run/
 crates/sim/
 crates/web/
-extensions/
 frde-lang/layers/code/
 frde-lang/node.mjs
 frde-lang/page.mjs

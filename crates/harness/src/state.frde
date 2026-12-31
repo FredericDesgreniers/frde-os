@@ -149,7 +149,7 @@ impl View {
     }
     fn measure(&mut self) {
         let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
-        self.size = view_size(self.code.size(), shown + fos_app::size(&self.vars)) + self.maps_size();
+        self.size = view_size(self.code.size(), shown + fos_app::size_to_keep(&self.vars)) + self.maps_size();
     }
     fn maps_size(&self) -> usize {
         self.maps.keys().map(|name| map_size(name)).sum()

@@ -12,7 +12,7 @@ use crate::{
 };
 use alloc::{alloc::{alloc_zeroed, dealloc}, collections::{BTreeMap, VecDeque}, rc::Rc, string::String, vec, vec::Vec};
 use core::{alloc::Layout, cell::RefCell, ptr};
-use fos_harness::{names, Gone, Host, MemoryForApps, Space, MAX_NAME, MAX_SAID, STEPS_PER_MS};
+use fos_harness::{names_of_files_for_a_space, Gone, Host, MemoryForApps, Space, LONGEST_NAME_OF_A_FILE, MAX_SAID, STEPS_PER_MS};
 
 /// The program that every space runs.
 static PROGRAM: &[u8] = include_bytes!("../../../frde-lang/target/run/space.elf");
@@ -635,7 +635,7 @@ impl Rooms {
                 0
             }
             1002 => {
-                let path = self.text(r, a, b, MAX_NAME)?;
+                let path = self.text(r, a, b, LONGEST_NAME_OF_A_FILE)?;
                 r.find(vec![]);
                 let len = host.length_of(&path).unwrap_or(0);
                 self.with_room(r.job, || if len > left_for(r.job) { Err(No::Full) } else { Ok(()) })?;
@@ -643,7 +643,7 @@ impl Rooms {
                 0
             }
             1003 => {
-                found = Some(Some(names(host)));
+                found = Some(Some(names_of_files_for_a_space(host)));
                 0
             }
             1004 => host.now() as i64,
@@ -762,7 +762,7 @@ impl Space for Rooms {
     fn close(&self, who: u64) {
         self.all.borrow_mut().remove(&who);
     }
-    fn begin(&self, number: u64, all: Vec<String>, host: Rc<dyn Host>) {
+    fn begin_in_a_new_space(&self, number: u64, all: Vec<String>, host: Rc<dyn Host>) {
         self.jobs.borrow_mut().push_back(Job { number, all, next: 0, last: String::new(), host, room: None, makes_way: false });
     }
     fn done(&self) -> Vec<(u64, Result<String, Gone>)> {
@@ -775,7 +775,7 @@ impl Space for Rooms {
         let megabytes = self.for_apps as u64 >> 20;
         Some(MemoryForApps { megabytes_at_once: megabytes, megabytes_in_background: megabytes })
     }
-    fn keep(&self, wanted: &dyn Fn(u64) -> bool) {
+    fn end_all_but(&self, wanted: &dyn Fn(u64) -> bool) {
         self.jobs.borrow_mut().retain(|j| wanted(j.number));
     }
 }
