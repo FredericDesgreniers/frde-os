@@ -212,9 +212,11 @@ impl Eyes {
         self.draw_what_changed(After::Gliding);
         let (wide, n) = ((self.size.0 * self.size.2) as usize, self.size.2);
         let at = |i: usize| ((i % wide) as i32 / n, (i / wide) as i32 / n);
-        let old: Vec<_> = (0..part.len()).filter(|i| part[*i] != self.px[*i]).map(at).collect();
-        if !old.is_empty() {
-            return Err(format!("{what}: something old is still there, {} pixels from {:?} to {:?}", old.len(), old.first(), old.last()));
+        if part != self.px {
+            let all = core::mem::replace(&mut self.px, vec![0; part.len()]);
+            self.shell.forget();
+            self.draw_what_changed(After::Gliding);
+            return Err(format!("{what}: something old is still there, {}", where_and_which_colors([&part, &all, &self.px], at)));
         }
         let mut out = (0..part.len()).filter(|i| part[*i] != before[*i]).map(at).filter(|(x, y)| !said.iter().any(|r| r.contains(*x, *y)));
         out.next().map_or(Ok(()), |at| Err(format!("{what}: drawn at {at:?}, outside of {said:?}")))
@@ -342,6 +344,19 @@ fn tries_twice(page: &str, size: WidthHeightAndScale, set: fn(&mut Eyes), change
         }
     }
     if does { Ok(()) } else { Err(" does nothing here".into()) }
+}
+
+fn where_and_which_colors([part, all, all_once_more]: [&[u32]; 3], at: impl Fn(usize) -> (i32, i32)) -> String {
+    let old: Vec<_> = (0..part.len()).filter(|i| part[*i] != all[*i]).collect();
+    let (first, last) = (old[0], old[old.len() - 1]);
+    let changes_by_itself = all.iter().zip(all_once_more).filter(|(a, b)| a != b).count();
+    format!("{} pixels from {:?} to {:?}. The first is {:08x} and should be {:08x}. Drawn once more it is {:08x}, and {changes_by_itself} pixels differ from the time before", old.len(), at(first), at(last), part[first], all[first], all_once_more[first])
+}
+
+#[test]
+fn a_wrong_pixel_says_its_colors() {
+    let said = where_and_which_colors([&[1, 0xff10_2030, 3], &[1, 0xff10_2034, 3], &[1, 0xff10_2034, 7]], |i| (i as i32, 9));
+    assert_eq!(said, "1 pixels from (1, 9) to (1, 9). The first is ff102030 and should be ff102034. Drawn once more it is ff102034, and 1 pixels differ from the time before");
 }
 
 fn differs(a: &[u32], b: &[u32]) -> bool {

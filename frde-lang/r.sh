@@ -1,20 +1,21 @@
 #!/bin/sh
 # Random input for each layer that has a test for it: r.sh [how many] [first seed]. What a function does has to be the same before and
-# after it's made fast, and as WebAssembly, in Node. That takes longer for each, so there are fewer of them.
+# after it's made fast, and then as instructions of this processor, and as WebAssembly, in Node. Those take longer for each, so there are fewer of them.
 # And small programs, with `r.sh lives [how many] [first seed]` only those: none that the compiler accepts may look at something that is gone.
 # With `r.sh rules`, the same for a compiler that forgets a rule, for each of those in `layers/lives/rules.txt`: that has to be noticed.
 cd "$(dirname "$0")"; . ./turn.sh; turn build
 mkdir -p target/run; k=4
 export FRDE_STD=$PWD/std/lib.frde; frde=$(realpath ${FRDE:-./target/frde})
 fast() {
-  n=${1:-60000}; from=${2:-1}; o=target/run/random; rm -f $o $o.* $o-web*
+  n=${1:-60000}; from=${2:-1}; o=target/run/random; rm -f $o $o.* $o-web* $o-code*
   l="random=layers/fast/tests/random.rs::frde_base,frde_ir,frde_fast"
   CARGO_MANIFEST_DIR=$PWD $frde $(./own.sh sound | head -n 3) $l -o $o || return 1
+  CARGO_MANIFEST_DIR=$PWD $frde $(./own.sh | head -n 4) $l code=layers/code/tests/random.rs::frde_base,frde_ir,frde_fast,frde_code,random -o $o-code || return 1
   CARGO_MANIFEST_DIR=$PWD $frde $(./own.sh) $l web=tests/web/random.rs::frde_base,frde_ir,frde_fast,random,frde -o $o-web || return 1
   for i in $(seq 0 $((k-1))); do
-    { $o $((n/k)) $((from+i*n/k)); w=$o-web.$i; m=$((n/k/20)); $o-web $w $m $((from+i*m)) && node tests/web/random.mjs $w; } > $o.$i 2>&1 &
+    { $o $((n/k)) $((from+i*n/k)); w=$o-web.$i; m=$((n/k/20)); $o-code $m $((from+i*m)) && $o-web $w $m $((from+i*m)) && node tests/web/random.mjs $w; } > $o.$i 2>&1 &
   done; wait
-  cat $o.?; [ "$(cat $o.? | grep -c '^[0-9]* seeds')" = $k ] && [ "$(cat $o.? | grep -c 'as WebAssembly.$')" = $k ]
+  cat $o.?; [ "$(cat $o.? | grep -c '^[0-9]* seeds')" = $k ] && [ "$(cat $o.? | grep -c ' on this processor, ')" = $k ] && [ "$(cat $o.? | grep -c 'as WebAssembly.$')" = $k ]
 }
 lives() {
   n=${1:-4000}; from=${2:-1}; rm -f target/run/lives target/run/lives.?.txt

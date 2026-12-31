@@ -1,4 +1,4 @@
-use frde::frde_code::{asm::*, emit::emit, Outer, OUTER};
+use frde_code::{asm::*, emit::emit, Outer, OUTER};
 use frde_ir::*;
 use random::*;
 use std::{arch::x86_syscall, cell::{Cell, RefCell}};
