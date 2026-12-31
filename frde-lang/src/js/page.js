@@ -75,18 +75,22 @@ function put_text(at, v) {
   return at;
 }
 function show_text(at, read) {
-  effect(read, (v) => {
-    at = put_text(at, v);
-  }, SHOWS);
+  effect(read, (v, _, instead) => (instead === HERE ? current(at).parentNode : (at = instead ? replace(at, instead) : put_text(at, v))), SHOWS, OF_A_TEXT);
+}
+function show_made(at, read, put, is_a_part) {
+  effect(read, (v, _, instead) => (instead === HERE ? at : (at = instead ? replace(at, instead) : put(at, v))), SHOWS, is_a_part ? OF_A_PART : OF_A_TEXT);
+}
+function show_attribute(node, read, set) {
+  effect(read, (v, _, instead) => (instead ? node : set(v)), SHOWS, OF_AN_ATTRIBUTE);
 }
 function show_set(node, name, read) {
-  effect(read, (v) => set_to(node, name, v), SHOWS);
+  show_attribute(node, read, (v) => set_to(node, name, v));
 }
 function show_class(node, name, read) {
-  effect(read, (v) => set_class(node, name, v), SHOWS);
+  show_attribute(node, read, (v) => set_class(node, name, v));
 }
 function show_style(node, name, read) {
-  effect(read, (v) => set_style(node, name, v), SHOWS);
+  show_attribute(node, read, (v) => set_style(node, name, v));
 }
 function put_nothing(at) {
   at = current(at);
@@ -119,10 +123,10 @@ function set_choice(node, name, v) {
   node.value = node.choice_ = v ?? "";
 }
 function show_choice(node, name, read) {
-  effect(read, (v) => set_choice(node, name, v), SHOWS);
+  show_attribute(node, read, (v) => set_choice(node, name, v));
 }
 function show_address(node, name, read) {
-  effect(read, (v) => set_address(node, name, v), SHOWS);
+  show_attribute(node, read, (v) => set_address(node, name, v));
 }
 function set_class(node, name, v) {
   node.classList.toggle(name, v);
@@ -131,7 +135,15 @@ function set_style(node, name, v) {
   node.style.setProperty(name, v);
 }
 function listen(node, name, f) {
-  node.addEventListener(name, (e) => or_lets_go(f, e));
+  node.addEventListener(name, (e) => {
+    const before = pressed;
+    pressed = (e.submitter ?? e.target).closest?.("button,a,summary,[role=button],[role=tab]") ?? null;
+    try {
+      or_lets_go(f, e);
+    } finally {
+      pressed = before;
+    }
+  });
 }
 function value_of(e) {
   return text(e.target.value);

@@ -1,0 +1,52 @@
+//! Nobody writes here what is shown while something waits, takes long or fails. `signs.mjs` looks at what is there all the same.
+use std::cell::Cell;
+use web::{action, after, ask, on_gone, signal, start, Html, Live, Promise, Set};
+
+#[derive(Clone, PartialEq)]
+struct Entry { #[key] id: u32, name: String }
+#[derive(Clone, PartialEq)]
+struct Told { name: String, many: Option<u32>, all: Vec<Entry> }
+
+async fn told(of: u32) -> Result<Told, String> {
+    after(60).await;
+    Ok(Told { name: format!("name {of}"), many: Some(of), all: (0..2).map(|i| Entry { id: i, name: format!("row {i} of {of}") }).collect() })
+}
+fn Page(of: Live<u32>, set_of: Set<u32>, made: &'static Cell<u32>) -> Html {
+    made.set(made.get() + 1);
+    let t = ask(|| of.get(), told);
+    let go = action(async |_, ms: u32| after(ms).await);
+    <section>
+        <h1>"Here at once"</h1>
+        <p id="name" title={t.name}>{t.name}</p>
+        <p id="inside">{if t.many.get() == Some(0) { "none" } else { <b>{t.many}</b> }}</p>
+        <div id="part">{if t.many.with(|m| m.is_some()) { <p>"a part"</p> }} {match t.many.get() { Some(_) => <p>"another"</p>, None => () }}</div>
+        <ul>{for e in t.all { <li>{e.name}</li> }}</ul>
+        <button id="next" on:click={|| set_of.update(|n| *n += 1)}><i>"next"</i></button>
+        <button id="go" on:click={|| go.run(60)}>"go"</button>
+        <p id="of">{of}</p>
+    </section>
+}
+fn Fails() -> Html {
+    let tries: &'static Cell<u32> = Box::leak(Box::new(Cell::new(0)));
+    let v = ask(|| (), move |_| {
+        tries.set(tries.get() + 1);
+        let nth = tries.get();
+        async { after(20).await; if nth < 3 { Err(format!("try {nth} went wrong")) } else { Ok(vec![Entry { id: nth, name: "right".into() }]) } }
+    });
+    <section id="fails"><p>{v.with(|v| v.len())}</p><ul>{for e in v { <li>{e.name}</li> }}</ul></section>
+}
+fn Leaves(set_left: Set<u32>, made: &'static Cell<u32>) -> Html {
+    made.set(made.get() + 1);
+    on_gone(|| set_left.update(|n| *n += 1));
+    <b>"leaves"</b>
+}
+fn main() {
+    let made: &'static Cell<u32> = Box::leak(Box::new(Cell::new(0)));
+    let ((of, set_of), (left, set_left), (which, set_which)) = (signal(1), signal(0), signal(0));
+    start(|| <main>
+        <button id="open" on:click={|| set_which.set(1)}>"open"</button>
+        <button id="fail" on:click={|| set_which.set(2)}>"fail"</button>
+        {match which.get() { 0 => <Leaves set_left={set_left} made={made} />, 1 => <Page of={of} set_of={set_of} made={made} />, _ => <Fails /> }}
+        <p id="counts">{{ left.get(); made.get() }} " " {left}</p>
+    </main>);
+}

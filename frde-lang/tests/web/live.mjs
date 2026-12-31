@@ -3,7 +3,7 @@
 import fs from "node:fs";
 import vm from "node:vm";
 
-const source = ["run.js", "live.js", "page.js"].map((f) => fs.readFileSync(new URL(`../../src/js/${f}`, import.meta.url), "utf8")).join("\n");
+const source = ["run.js", "live.js", "page.js", "signs.js"].map((f) => fs.readFileSync(new URL(`../../src/js/${f}`, import.meta.url), "utf8")).join("\n");
 const NAMES = "signal memo effect ask ask_again give see settle newest is_changing is_the_one guess until in_a_change shown held P SHOWS ACTS on_gone Failure";
 const fresh_library = vm.runInThisContext(`() => { ${source}\nreturn { ${NAMES.split(" ").join(", ")} }; }`);
 

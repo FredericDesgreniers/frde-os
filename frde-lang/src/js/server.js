@@ -247,6 +247,10 @@ function set_to(node, name, v) {
   else node.setAttribute(name, v === true ? "" : v);
 }
 function listen() {}
+// WHY: nobody presses anything here, and what waits without a place of its own is there before the page is sent.
+function new_signs() {
+  return null;
+}
 function is_drawn_at(node) {
   for (let n = node.parentNode; n; n = n.parentNode) if (n.localName === "svg" || n.localName === "foreignobject") return n.localName === "svg";
   return false;

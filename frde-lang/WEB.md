@@ -68,7 +68,8 @@ Each only knows the ones above it.
 | `graph` | values, calculations, who asked what, and who belongs to whom | knows about time, a page or a network | `src/js/live.js` |
 | `time` | changes that wait, guesses, failures, and when something lands | knows what a page is | `src/js/live.js` |
 | `data` | the fields and rows of a value, by key | decides when something lands | `src/js/live.js` |
-| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the two below | `std/web.frde`, `src/tag.rs` |
+| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.rs` |
+| `signs` | what is shown while something waits, takes long or fails, if nobody says otherwise | decides what waits | `src/js/signs.js` |
 | `browser` | the page in a browser, and taking over one that came from a server | calculates | `src/js/page.js`, `src/js/over.js` |
 | `server` | the page as text, sent while it's made, and calls from the browser | trusts what a browser sends | `src/js/server.js`, `src/js/cross.js` |
 
@@ -98,13 +99,16 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 
 - What is written in one go lands together. Until then `get` says what the page shows. `land()` lands it now.
 - **`ask(question, answer)`** is a value from elsewhere. The first part is a calculation, and the second is `async` and gets what the first came to.
-- A change that makes something on the page wait is held back as a whole, until the answer is there. Other changes go ahead. If two change the same thing, they become one.
-- What waits for the first time shows the nearest `Loading` instead, and the change doesn't wait for it.
+- A change that makes something wait that is already on the page is held back as a whole, until the answer is there. Other changes go ahead. If two change the same thing, they become one.
+- **What waits for the first time never holds anything up.** All else is shown at once, with a quiet sign where the value will be. Nobody has to write anything for that, and `Loading` is for showing something
+  of your own instead. A server that begins the page waits for what has no `Loading` around it, so it's there from the start.
+- **What was pressed, and what is about to change, says so** if it takes longer than a moment, with `aria-busy`. That goes for a change that is held back and for an `action`.
+- The signs are only tags, `<is-coming>`, `<went-wrong>` and `[aria-busy=true]`, and any rule of a page's own style wins over how they look.
 - Asking the same question again is quiet. `is_changing()` is only true when the question is another one, or when an action says so.
 - `x.newest()` reads ahead of what is held back, as for a tab that has to look pressed at once.
 - An answer to a question that isn't asked any more is thrown away, and its request is stopped.
 - `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change. `follow` does it with a `#[server]` function that waits for news.
-- An error goes to the nearest `Failed`, which can try again. All else goes on.
+- An error goes to the nearest `Failed`, which can try again. If there is none, it says why in the place of what is missing, with a button to try again. All else goes on.
 - In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses.
 
 ### `data`
@@ -120,7 +124,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 `if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
-needs the tag itself. `window` has what's around the page as something live: its `address` after the `#`, whether it `fits`, and if anyone sees it. `passkeys` makes one and signs with it: what comes back is as the browser gave it, and
+needs the tag itself. `window` has what's around the page as something live: its `address` after the `#`, whether it `fits`, and if anyone sees it. Its `site`, `path` and `browser` never change, and a server that begins the page knows them too. `passkeys` makes one and signs with it: what comes back is as the browser gave it, and
 only a server can say if it's right. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
 
 A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
@@ -188,9 +192,9 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 
 | | script |
 |---|---|
-| `card.frde`, one value and one button | 5.5 kB |
-| `bench.frde`, a table with a thousand rows | 9.6 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
-| `crate.frde`, the shop, taken over from a server | 19.1 kB |
+| `card.frde`, one value and one button | 5.9 kB |
+| `bench.frde`, a table with a thousand rows | 9.9 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `crate.frde`, the shop, taken over from a server | 20.6 kB |
 
 In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 

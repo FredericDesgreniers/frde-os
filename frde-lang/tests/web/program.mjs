@@ -126,6 +126,22 @@ const follows = async () => {
   is("something new comes at once", [JSON.parse((await next)[1])[1][1], Date.now() - from < 750], [6, true]);
 };
 const things = () => [...["task", "fd"].map((w) => fs.readdirSync(`/proc/${server.pid}/${w}`).length), fs.readFileSync(`/proc/${server.pid}/maps`, "utf8").split("\n").length];
+// Someone takes only a part of a long answer, so the server waits to write when it's stopped for a moment.
+const goes_on_to_write = async () => {
+  const s = net.connect(port, "127.0.0.1", () => s.write(get("", "/much")));
+  await new Promise((f) => s.once("readable", f));
+  await sleep(200);
+  // The first time it may have written a part. After that there is no room for anything.
+  for (let i = 0; i < 3; i++) {
+    server.kill("SIGSTOP");
+    await sleep(50);
+    server.kill("SIGCONT");
+    await sleep(50);
+  }
+  let n = 0;
+  for await (const b of s) n += b.length;
+  is("all of an answer, also after a signal", n > 40 << 20, true);
+};
 const come = (many, port) => Promise.all(Array.from({ length: many }, () => new Promise((f) => { const s = net.connect(port, "127.0.0.1", () => f(s)); s.on("error", () => {}); s.on("close", () => (s.is_gone = true)); })));
 const goes_on = async () => {
   const slow = call("late", '["slow",700]');
@@ -269,7 +285,7 @@ const in_chrome = async () => {
   await gone;
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });
 };
-await Promise.all([written_wrong().then(several).then(who).then(values).then(follows).then(goes_on), too_slow(), with_little()]);
+await Promise.all([written_wrong().then(several).then(who).then(values).then(follows).then(goes_on_to_write).then(goes_on), too_slow(), with_little()]);
 await in_chrome();
 is("what else it complained of", complained.replaceAll(/panicked at [^ ]*\/(program|serve).frde:\d+:\n(on purpose|a line break in `x-bad` would begin another header, or another answer|index out of bounds: the len is 3 but the index is 9)\n/g, ""), "");
 is("a panic with a lock", await Promise.race([ended, sleep(5000)]), 101);

@@ -25,6 +25,7 @@ for (const host of ["evil.example", "evil.example:PORT", "127.0.0.1", "localhost
   is(`a script, as ${host}`, await ask(server, host, "/served.js"), 421);
 }
 is("the page without a name", await ask(server, null, "/"), 400);
+is("a whole address", await ask(server, "localhost:PORT", "http://evil.example/"), 400);
 is("one with a name of its own", await ask(named, "shop.example:PORT", "/"), 200);
 is("which has no other", await ask(named, "127.0.0.1:PORT", "/"), 421);
 const own = path.basename(script);

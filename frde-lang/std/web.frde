@@ -28,6 +28,7 @@ extern "C" {
     fn show_choice(node: Node, name: Js, read: Js);
     fn show_address(node: Node, name: Js, read: Js);
     fn show_text(at: Node, read: Js);
+    fn show_made(at: Node, read: Js, put: Js, is_a_part: bool);
     fn show_set(node: Node, name: Js, read: Js);
     fn show_class(node: Node, name: Js, read: Js);
     fn show_style(node: Node, name: Js, read: Js);
@@ -153,7 +154,7 @@ pub fn effect<T: 'static>(read: impl Fn() -> T + Calculates + 'static, act: impl
     // WHY: the page may act on the same value twice, and `act` has it for itself.
     js::effect(calls(move || Cell::new(Some(read()))), lends(move |v: &Cell<Option<T>>| if let Some(v) = v.take() { act(v) }), EFFECT)
 }
-fn shows<T: 'static>(read: impl Fn() -> T + 'static, act: impl Fn(&T) + 'static) { js::effect(calls(read), lends(act), 1) }
+fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, is_a_part: bool) { unsafe { show_made(at, calls(read), js::function(move |at: Node, v: ManuallyDrop<T>| put(at, &v)), is_a_part) } }
 pub fn on_gone(f: impl FnOnce() + 'static) { js::on_gone(calls_once(f)) }
 pub fn land() { unsafe { settle() } }
 pub fn quietly<T>(f: impl FnOnce() -> T) -> T { js::quietly(js::function(f)) }
@@ -390,8 +391,7 @@ impl<T: Show + 'static> Show for Live<T> {
     fn stay_at(&self, at: Node) {
         let me = *self;
         if T::IS_TEXT { return unsafe { show_text(at, calls(move || me.text())) } }
-        let at = Cell::new(at);
-        shows(move || me.make(), move |made: &Js| at.set(me.put(at.get(), *made)));
+        shows(at, move || me.make(), move |at, made: &Js| me.put(at, *made), T::IS_MADE_FIRST);
     }
 }
 
@@ -458,9 +458,8 @@ pub fn put_live<T: Show + 'static>(at: Node, f: impl Fn() -> T + Calculates + 's
 // WHY: what is in the tags that it makes can change something later. If it does so itself, the page stops there.
 pub fn put_made<T: Show + 'static>(at: Node, f: impl Fn() -> T + 'static) {
     if T::IS_TEXT { return unsafe { show_text(at, calls(move || f().text())) } }
-    let at = Cell::new(at);
-    if T::IS_MADE_FIRST { return shows(move || { let v = f(); let made = v.make(); (v, made) }, move |v: &(T, Js)| at.set(v.0.put(at.get(), v.1))) }
-    shows(f, move |v: &T| at.set(v.put(at.get(), js::nothing())));
+    if T::IS_MADE_FIRST { return shows(at, move || { let v = f(); let made = v.make(); (v, made) }, |at, v: &(T, Js)| v.0.put(at, v.1), true) }
+    shows(at, f, |at, v: &T| v.put(at, js::nothing()), false);
 }
 pub fn made<T: Show>(v: T) -> Html { v.html() }
 pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: impl Fn(usize) -> Html + 'static) { js::one_of(at, calls(which), gives(make)) }

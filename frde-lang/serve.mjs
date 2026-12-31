@@ -18,6 +18,7 @@ export async function serve(script, port, { host = "127.0.0.1", names = ["127.0.
     // WHY: any site can give its own name this address, and then a browser takes both for the same site.
     const { port: here } = server.address();
     if (!names.some((n) => q.headers.host === `${n}:${here}` || (here === 80 && q.headers.host === n))) return a.writeHead(421).end();
+    if (!q.url.startsWith("/")) return a.writeHead(400).end();
     const url = new URL(`http://${q.headers.host}${q.url}`);
     const own = also(q, a);
     if (own) return own;

@@ -33,7 +33,7 @@ pub fn is_for(what: For) -> bool {
 fn shared() -> &'static str {
     static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
-        let mut files = vec![include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"), include_str!("js/cross.js")];
+        let mut files = vec![include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"), include_str!("js/signs.js"), include_str!("js/cross.js")];
         match FOR.get_or_init(|| For::Page) {
             For::Page if ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) => files.push(include_str!("js/asks.js")),
             For::Page => {}
