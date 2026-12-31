@@ -167,7 +167,13 @@ const with_little = async () => {
 };
 const too_slow = async () => {
   const from = Date.now();
-  is("a head that never ends", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\n`), [408]);
+  const slow = only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\n`);
+  // Linux wakes whoever waits when the program goes on, and that isn't the end of the time.
+  await sleep(500);
+  server.kill("SIGSTOP");
+  await sleep(50);
+  server.kill("SIGCONT");
+  is("a head that never ends", await slow, [408]);
   const took = Date.now() - from;
   is("when its time is over", took > 9500 && took < 13000 ? "then" : took, "then");
 };
