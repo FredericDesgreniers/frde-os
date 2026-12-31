@@ -33,6 +33,9 @@ static HOW_OFTEN_ANSWERS_CHANGED: AtomicU32 = AtomicU32::new(0);
 pub fn answers_can_be_others_from_now_on() {
     HOW_OFTEN_ANSWERS_CHANGED.fetch_add(1, Release);
 }
+pub fn how_often_answers_changed() -> u32 {
+    HOW_OFTEN_ANSWERS_CHANGED.load(Acquire)
+}
 type Since = u32;
 // WHY: for answers that something declared later can change. It has none that are from before that.
 pub struct MemoOfNow<K: 'static, V: 'static>([RwLock<(Since, Map<K, V>)>; SHARDS]);
@@ -42,11 +45,11 @@ impl<K: std::hash::Hash + Eq, V: Clone> MemoOfNow<K, V> {
     }
     pub fn get(&self, k: &K) -> Option<V> {
         let some = self.0[(hash_of(k) >> 17) as usize % SHARDS].read().unwrap();
-        if some.0 == HOW_OFTEN_ANSWERS_CHANGED.load(Acquire) { some.1.get(k).cloned() } else { None }
+        if some.0 == how_often_answers_changed() { some.1.get(k).cloned() } else { None }
     }
     pub fn put(&self, k: K, v: V) -> V {
         let mut some = self.0[(hash_of(&k) >> 17) as usize % SHARDS].write().unwrap();
-        let now = HOW_OFTEN_ANSWERS_CHANGED.load(Acquire);
+        let now = how_often_answers_changed();
         if some.0 != now {
             *some = (now, Map::default());
         }

@@ -68,6 +68,7 @@ pub struct DeclaredInABody {
     in_how_many_others: u32,
 }
 const MOST_IN_EACH_OTHER: u32 = 500;
+const MOST_IN_ANOTHER: usize = 10_000;
 static DECLARED_IN_BODIES: Mutex<Vec<DeclaredInABody>> = Mutex::new(vec![]);
 fn kind_and_number(w: Whole) -> (usize, u32) {
     match w { Whole::Fn(f) => (0, f), Whole::ConstOrStatic(c) => (1, c) }
@@ -85,7 +86,7 @@ pub fn declare_in_this_body(make: impl FnOnce() -> u32) -> u32 {
     }
     let made_this = by.and_then(|(w, _)| made_in(w, &all));
     let in_how_many_others = made_this.map_or(0, |l| l.in_how_many_others + 1);
-    if let (Some((w, _)), true) = (by, in_how_many_others > MOST_IN_EACH_OTHER) {
+    if let (Some((w, _)), true) = (by, in_how_many_others > MOST_IN_EACH_OTHER || in_how_many_others > 0 && all.iter().filter(|l| l.in_how_many_others > 0).count() > MOST_IN_ANOTHER) {
         let name = match w { Whole::Fn(f) => defs::func(f).name, Whole::ConstOrStatic(c) => defs::konst(c).name };
         stop_with_error(name.span, format!("a macro makes `{}`, which calls a macro that makes another, over and over", name.sym));
     }

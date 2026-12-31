@@ -103,6 +103,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let (mut f, mut k) = (0, 0);
     let mut turns = [const { vec![] }; unused::TURNS];
     let mut could_declare = vec![];
+    let answers_changed_before = util::how_often_answers_changed();
     let (mut declaring, mut bodies) = (vec![], vec![]);
     // WHY: checking can declare more, in blocks that macros make, and an impl in there matters to others. So whatever could declare one is
     // checked one after another, and what that makes comes right after it. In more threads, it would be luck who finds an impl.
@@ -119,8 +120,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
             could_declare.push(one);
             continue;
         }
-        let impls = defs::impls();
-        if impls > defs::early_impls() && !could_declare.is_empty() && !util::failed() {
+        if util::how_often_answers_changed() > answers_changed_before && !could_declare.is_empty() && !util::failed() {
             // WHY: the first of them chose before the last one declared something that may fit better.
             util::answers_can_be_others_from_now_on();
             declaring = check(&std::mem::take(&mut could_declare));
@@ -128,12 +128,15 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         if only_look.is_empty() {
             break;
         }
+        let answers_changed = util::how_often_answers_changed();
         bodies.extend(check(&std::mem::take(only_look)));
-        assert!(defs::impls() == impls, "an impl was declared after others had looked for one");
+        assert!(util::how_often_answers_changed() == answers_changed, "an impl or a trait was declared after others had looked for one");
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     check_what_was_put_off();
     stop_if_failed();
+    let is_known = |w: &Whole| if let Whole::Fn(f) = w { check::HIDDEN.get(f).is_some() || defs::sig(*f).returned_impl_traits.is_empty() } else { true };
+    assert!(declaring.iter().chain(&bodies).all(|b| is_known(&b.0)), "the type behind an `impl Trait` was forgotten");
     let finished = each_given_away(declaring.into_iter().chain(bodies).collect(), |(w, c)| globals::finish(w, *c));
     stop_if_failed();
     finished.len()

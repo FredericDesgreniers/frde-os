@@ -143,12 +143,14 @@ unused() {
   lib "$is" 'pub fn looks() -> u32 { is!(u8); 5u16.is() }' 'pub fn unused() { is!(u16); }'; says no "one that declares something before another declares what it needs"
   lib "$is" 'pub fn unused() { is!(u16); }' 'pub fn looks() -> u32 { is!(u8); 5u16.is() }'; says yes 2
   main 'lib::text()'; lib 'macro_rules! f { () => { fn q() { f!{} } } } pub fn text() -> u32 { f!{} 5 }'; says no "a macro that makes functions that call it"
+  lib 'macro_rules! f { () => { fn q() { f!{} } fn r() { f!{} } } } pub fn text() -> u32 { f!{} 5 }'; says no "a macro that makes two functions that call it"
   # What is found out before all is declared doesn't stay: the type behind an `impl Trait`, and that something has no `Drop`.
   of='use std::fmt::Display; pub trait Of { type O: Display; fn of(&self) -> Self::O; } impl Of for &u32 { type O = String; fn of(&self) -> String { "first".to_string() } }
     macro_rules! of { ($t:ty, $n:expr) => { impl Of for $t { type O = u64; fn of(&self) -> u64 { $n } } } }'
   lib "$of" 'pub fn text() -> impl Display { of!(u8, 3); (&5u32).of() } pub fn unused() { of!(u32, 81985529216486895); }'; says yes 81985529216486895
   lib "$of" 'pub fn text() -> impl Display { let v = (&5u32).of(); { of!(u32, 81985529216486895); } v }'; says yes 81985529216486895
   lib "$of" 'pub fn text() -> u64 { all().sum() } pub fn all() -> impl Iterator<Item = u64> { of!(u8, 3); let n = (&5u32).of(); [1u64, 2].into_iter().map(move |x| x + n.to_string().len() as u64) } pub fn unused() { of!(u32, 1234567); }'; says yes 17
+  lib 'macro_rules! t { () => { trait T { fn t(&self) {} } } } pub fn text() -> impl std::fmt::Display { t!{} 5u32 } pub fn also() -> String { text().to_string() } pub fn unused() { t!{} }'; says yes 5; main 'lib::also()'; says yes 5; main 'lib::text()'
   dropped='macro_rules! d { () => { impl Drop for S<'"'_"'> { fn drop(&mut self) { assert!(!self.0.is_empty()) } } } } pub struct S<'"'a>(pub &'a str);"
   lib "$dropped" 'pub fn text() -> u32 { d!{} let s; let x = String::from("x"); s = S(&x); 3 }'; says no "one that is dropped after what it has in it"
   lib "$dropped" 'pub fn text() -> u32 { d!{} let x = String::from("x"); let _s = S(&x); 3 }'; says yes 3
