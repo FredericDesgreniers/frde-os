@@ -16,6 +16,7 @@ use db_wal::{AppendError, Place, RecoverError, Wal};
 const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
 const LEVELS_THAT_ARE_TOO_MANY_TO_WAIT: usize = 32;
+const LEVELS_THAT_ARE_TOO_MANY_WHEN_SHORT: usize = 12;
 const SEGMENTS_THAT_BECOME_ONE: usize = 8;
 const MOST_IN_MEMORY: usize = 4 << 20;
 const CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE: u32 = 8;
@@ -251,7 +252,9 @@ impl<D: BlockDevice> Store<D> {
 
     pub fn log(&mut self, record: &[u8]) -> Result<Logged, StoreError> {
         let in_memory = self.active.bytes + self.frozen.as_ref().map_or(0, |m| m.bytes);
-        self.make_room(self.chunks_for(in_memory + record.len() * 2))?;
+        let needed = self.chunks_for(in_memory + record.len() * 2);
+        self.leave_room_to_merge_all_after(needed)?;
+        self.make_room(needed)?;
         for _ in 0..2 {
             match self.wal.append(&mut self.files.disk, record) {
                 Ok(()) => return Ok(Logged::Saved),
@@ -311,12 +314,16 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn do_what_cannot_wait(&mut self) -> Result<(), StoreError> {
+        while self.soon_has_no_room_to_merge() && self.merge_what_is_there_twice()? {}
         while self.cannot_wait() && self.merge_or_join()? {}
+        while self.is_short() && self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_WHEN_SHORT && self.merge_as_many_levels_as_fit()? {}
         Ok(())
     }
+    fn is_short(&self) -> bool {
+        self.files.space.free() < self.files.space.chunks() / 4
+    }
     fn cannot_wait(&self) -> bool {
-        let is_short = self.files.space.free() < self.files.space.chunks() / 4;
-        self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT || self.soon_has_no_room_to_merge() || is_short && self.segments_to_join().is_some()
+        self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT || self.is_short() && self.segments_to_join().is_some()
     }
 
     pub(crate) fn finish_the_flush(&mut self) -> Result<(), StoreError> {
@@ -391,37 +398,75 @@ impl<D: BlockDevice> Store<D> {
                 self.save_root()?;
             } else if self.merge.is_some() || self.join.is_some() {
                 self.stop_work_that_can_begin_again();
-            } else if !self.forget_the_oldest()? && !self.make_one_of_as_many_as_fit()? {
+            } else if !self.forget_the_oldest()? && !self.merge_as_many_levels_as_fit()? && !self.join_as_many_segments_as_fit()? {
                 return Err(StoreError::Full);
             }
         }
         Ok(())
     }
 
-    // WHY: whoever is restarted all the time never gets to a step, and has only small files left that together would fit easily.
-    fn make_one_of_as_many_as_fit(&mut self) -> Result<bool, StoreError> {
-        let room = self.files.space.free().saturating_sub(CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE);
-        let of_levels: Vec<u32> = (0..self.levels.len()).map(|i| if self.levels[i].can_be_merged() { self.chunks_to_merge(&(i..i + 1)) } else { u32::MAX }).collect();
-        let of_segments: Vec<u32> = self.journal.iter().map(|(s, _)| if s.is_damaged { u32::MAX } else { s.file.chunk_count() }).collect();
-        let (levels, segments) = (largest_that_fits(&of_levels, room), largest_that_fits(&of_segments, room.min(self.files.space.chunks() / 16)));
-        let that_could_be_one = |s: &Self| s.levels.iter().filter(|l| l.can_be_merged()).count() + s.journal.iter().filter(|(s, _)| !s.is_damaged).count();
-        let before = that_could_be_one(self);
-        if let Some((_, r)) = levels.filter(|(many, _)| segments.as_ref().is_none_or(|(m, _)| m <= many)) {
-            let tier = self.levels[r.clone()].iter().map(|l| l.tier).max().unwrap_or(0);
-            let most = self.most_bytes_of_one();
-            match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
-                Err(StoreError::Damaged | StoreError::Unreadable) => return Ok(true),
-                merge => self.merge = Some(merge?),
+    // WHY: what is covered only goes once all that is live was written once more next to it. A disk that has no room for that any more never gets it back.
+    fn leave_room_to_merge_all_after(&mut self, chunks: u32) -> Result<(), StoreError> {
+        while self.files.space.free() < self.live_chunks() + 2 * chunks {
+            if self.files.space.free_after_more_roots() {
+                self.save_root()?;
+            } else if !self.merge_what_is_there_twice()? && !self.forget_the_oldest()? {
+                break;
             }
-        } else if let Some((_, r)) = segments {
-            self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
-        } else {
-            return Ok(false);
         }
+        Ok(())
+    }
+
+    fn merge_what_is_there_twice(&mut self) -> Result<bool, StoreError> {
+        self.finish_what_began()?;
+        self.levels_that_hold_the_same_again(self.room_to_merge()).map_or(Ok(false), |r| self.merge_now(r))
+    }
+
+    fn merge_now(&mut self, levels: core::ops::Range<usize>) -> Result<bool, StoreError> {
+        let before = self.levels.len();
+        self.begin_to_merge(levels)?;
+        self.finish_what_began()?;
+        Ok(self.levels.len() < before)
+    }
+
+    fn begin_to_merge(&mut self, r: core::ops::Range<usize>) -> Result<(), StoreError> {
+        let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
+        let most = self.most_bytes_of_one();
+        match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
+            Err(StoreError::Damaged | StoreError::Unreadable) => {}
+            merge => self.merge = Some(merge?),
+        }
+        Ok(())
+    }
+
+    // WHY: whoever is restarted all the time never gets to a step, and has only small files left that together would fit easily.
+    fn merge_as_many_levels_as_fit(&mut self) -> Result<bool, StoreError> {
+        self.finish_what_began()?;
+        let chunks: Vec<u32> = (0..self.levels.len()).map(|i| if self.levels[i].can_be_merged() { self.chunks_to_merge(&(i..i + 1)) } else { u32::MAX }).collect();
+        largest_that_fits(&chunks, self.room_to_merge()).map_or(Ok(false), |r| self.merge_now(r))
+    }
+
+    fn join_as_many_segments_as_fit(&mut self) -> Result<bool, StoreError> {
+        self.finish_what_began()?;
+        let chunks: Vec<u32> = self.journal.iter().map(|(s, _)| if s.is_damaged { u32::MAX } else { s.file.chunk_count() }).collect();
+        let so_few_that_it_can_be_forgotten_in_parts = self.files.space.chunks() / 16;
+        let Some(r) = largest_that_fits(&chunks, self.room_to_merge().min(so_few_that_it_can_be_forgotten_in_parts)) else { return Ok(false) };
+        let before = self.journal.len();
+        self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
+        self.finish_what_began()?;
+        Ok(self.journal.len() < before)
+    }
+
+    fn room_to_merge(&self) -> u32 {
+        const CHUNKS_THAT_IT_MAY_TAKE_MORE: u32 = 3;
+        self.files.space.free().saturating_sub(CHUNKS_THAT_IT_MAY_TAKE_MORE)
+    }
+
+    fn finish_what_began(&mut self) -> Result<(), StoreError> {
         while self.merge.is_some() || self.join.is_some() {
             self.merge_or_join()?;
         }
-        Ok(that_could_be_one(self) < before)
+        Ok(())
     }
 
     fn oldest_that_may_go(&self) -> (Option<u64>, Option<u64>) {
@@ -534,11 +579,11 @@ impl<D: BlockDevice> Store<D> {
     }
 
     // WHY: each level may still hold what a later one covers, and that only becomes free room once they are one. So when room is short those after a level never get much larger than a part of it.
-    fn levels_that_hold_the_same_again(&self) -> Option<core::ops::Range<usize>> {
+    fn levels_that_hold_the_same_again(&self, room: u32) -> Option<core::ops::Range<usize>> {
         let is_short = (self.files.space.free() as u64) < 3 * self.live_chunks() as u64;
         let end = self.levels.len();
         let is_worth_it = |i: &usize| self.chunks_to_merge(&(*i + 1..end)) as u64 * PART_THAT_MAY_BE_THERE_TWICE >= self.chunks_to_merge(&(*i..*i + 1)) as u64;
-        let fits = |i: &usize| self.has_room_beside_a_flush(self.chunks_to_merge(&(*i..end)));
+        let fits = |i: &usize| self.chunks_to_merge(&(*i..end)) <= room;
         let first = self.levels.iter().rposition(|l| !l.can_be_merged()).map_or(0, |i| i + 1);
         (first..end.saturating_sub(1)).filter(|_| is_short).find(|i| is_worth_it(i) && fits(i)).map(|i| i..end)
     }
@@ -548,13 +593,12 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn soon_has_no_room_to_merge(&self) -> bool {
-        self.files.space.free() < self.live_chunks() && self.levels_that_hold_the_same_again().is_some()
+        self.files.space.free() < self.live_chunks() + self.chunks_beside_a_flush() && self.levels_that_hold_the_same_again(self.room_to_merge()).is_some()
     }
 
     // WHY: before what is covered can go, everything that is still seen has to be written once more, next to what it's made of.
     fn chunks_to_keep_free(&self) -> u32 {
-        let beside_a_flush = self.chunks_for(2 * self.most_in_memory()).min(self.files.space.chunks() / 8);
-        (self.live_chunks() * 5 / 4 + beside_a_flush).max(self.files.space.chunks() / 6)
+        (self.live_chunks() * 5 / 4 + self.chunks_beside_a_flush()).max(self.files.space.chunks() / 6)
     }
 
     fn chunks_to_merge(&self, levels: &core::ops::Range<usize>) -> u32 {
@@ -564,13 +608,18 @@ impl<D: BlockDevice> Store<D> {
         self.bytes_for_files() / 32
     }
 
+    fn chunks_beside_a_flush(&self) -> u32 {
+        self.chunks_for(2 * self.most_in_memory()).min(self.files.space.chunks() / 8)
+    }
+    fn room_beside_a_flush(&self) -> u32 {
+        self.files.space.free().saturating_sub(self.chunks_beside_a_flush() + 1)
+    }
     fn has_room_beside_a_flush(&self, chunks: u32) -> bool {
-        let in_memory = 2 * self.most_in_memory();
-        self.files.space.free() > chunks + self.chunks_for(in_memory).min(self.files.space.chunks() / 8)
+        chunks <= self.room_beside_a_flush()
     }
 
     pub(crate) fn has_to_merge_before_anything_else(&self) -> bool {
-        self.merge.is_some() || self.join.is_some() || self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT / 2 || self.levels_that_hold_the_same_again().is_some()
+        self.merge.is_some() || self.join.is_some() || self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT / 2 || self.levels_that_hold_the_same_again(self.room_beside_a_flush()).is_some()
     }
 
     pub(crate) fn merge_or_join(&mut self) -> Result<bool, StoreError> {
@@ -612,14 +661,9 @@ impl<D: BlockDevice> Store<D> {
             }
             return Ok(true);
         }
-        if let Some(r) = self.levels_that_hold_the_same_again().or_else(|| self.levels_to_merge()) {
+        if let Some(r) = self.levels_that_hold_the_same_again(self.room_beside_a_flush()).or_else(|| self.levels_to_merge()) {
             if self.has_room_beside_a_flush(self.chunks_to_merge(&r)) {
-                let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
-                let most = self.most_bytes_of_one();
-                match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
-                    Err(StoreError::Damaged | StoreError::Unreadable) => {}
-                    merge => self.merge = Some(merge?),
-                }
+                self.begin_to_merge(r)?;
                 return Ok(true);
             }
             if self.forget_the_oldest()? {
@@ -785,13 +829,16 @@ pub enum Look {
     Stop,
 }
 
-fn largest_that_fits(chunks: &[u32], room: u32) -> Option<(u32, core::ops::Range<usize>)> {
+fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize>> {
     let from = |start: usize| {
         let mut sum = 0u32;
-        let many = chunks[start..].iter().take_while(|c| { sum = sum.saturating_add(**c); sum <= room }).count();
-        (chunks[start..start + many].iter().sum(), start..start + many)
+        let many = chunks[start..].iter().take_while(|c| {
+            sum = sum.saturating_add(**c);
+            sum <= room
+        }).count();
+        start..start + many
     };
-    (0..chunks.len()).map(from).filter(|(_, r)| r.len() > 1).max_by_key(|(sum, _)| *sum)
+    (0..chunks.len()).map(from).filter(|r| r.len() > 1).max_by_key(|r| chunks[r.clone()].iter().sum::<u32>())
 }
 
 fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<Layout, OpenError> {

@@ -1352,6 +1352,12 @@ fn a_click_is_told_from_the_same_command_by_the_app_itself() {
     assert!(d.rt.state().acts.back().unwrap().changed[0].contains('…'), "what doesn't fit is gone in silence");
 }
 
+fn an_old_disk_with(mut state: fos_json::Value) -> fos_log::Log<SimDisk> {
+    let events = state["events"].as_u64().unwrap().max(1);
+    state["events"] = events.into();
+    fos_log::Log::format_at(SimDisk::new(2048, 5), 5, state.to_string().as_bytes(), events + 1).unwrap()
+}
+
 #[test]
 fn disks_from_before_apps_were_reductions_open_with_their_data() {
     let mut state = fos_json::to_value(State::default());
@@ -1359,7 +1365,7 @@ fn disks_from_before_apps_were_reductions_open_with_their_data() {
     state["recent"] = fos_json::json!(["user      view Walk saved"]);
     state["events"] = 1.into();
     state.as_object_mut().unwrap().retain(|k, _| k != "recent_at" && k != "ticked");
-    let mut log = fos_log::Log::format(SimDisk::new(2048, 5), 5, state.to_string().as_bytes()).unwrap();
+    let mut log = an_old_disk_with(state);
     let old = [
         fos_json::json!({"at": 5, "by": "user", "event": "view_opened", "name": "Walk"}),
         fos_json::json!({"at": 6, "by": {"view": {"name": "Walk"}}, "event": "view_data_changed", "name": "Walk", "data": {"x": 80, "ticks": 2, "seen": []}}),
@@ -1381,7 +1387,7 @@ fn a_snapshot_from_when_there_was_one_screen_keeps_its_open_view() {
     state["open_view"] = "V".into();
     state["opened_at"] = 3.into();
     state.as_object_mut().unwrap().retain(|k, _| k != "screens" && k != "last_screen");
-    let log = fos_log::Log::format(SimDisk::new(2048, 5), 5, state.to_string().as_bytes()).unwrap();
+    let log = an_old_disk_with(state);
     let rt = fos_sim::open(log.into_device(), 1000, &[]).ok().unwrap().0;
     assert_eq!(rt.state().open_on(0), Some("V"));
     assert!(fos_json::to_value(rt.state()).get("open_view").is_none());
@@ -1470,7 +1476,7 @@ fn a_disk_from_before_causes_opens_and_lays_nothing_on_the_wrong_act() {
     state["acts"] = fos_json::json!([{"at": 1, "what": "Old: pressed Go", "changed": ["Now n = 1."]}]);
     state["effects"] = fos_json::json!({"7": {"by": {"view": {"name": "Old"}}, "kind": {"kind": "web", "url": "https://a.test/", "save": "old.txt"}, "state": {"running": {"since": 1}}, "attempts": 1}});
     state.as_object_mut().unwrap().remove("typing");
-    let mut log = fos_log::Log::format(SimDisk::new(2048, 5), 5, state.to_string().as_bytes()).unwrap();
+    let mut log = an_old_disk_with(state);
     log.append(&[fos_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"}).to_string()]).unwrap();
     let mut rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
@@ -1485,7 +1491,7 @@ fn a_disk_from_before_causes_opens_and_lays_nothing_on_the_wrong_act() {
 fn an_old_disk_that_was_brought_a_file_by_the_website_still_opens() {
     let mut state = fos_json::to_value(State::default());
     state["given"] = fos_json::json!(["fred.md"]);
-    let mut log = fos_log::Log::format(SimDisk::new(2048, 5), 5, state.to_string().as_bytes()).unwrap();
+    let mut log = an_old_disk_with(state);
     log.append(&[
         fos_json::json!({"at": 5, "by": "system", "event": "file_written", "path": "fred.md", "content": "hello"}).to_string(),
         fos_json::json!({"at": 5, "by": "system", "event": "file_given", "path": "fred.md"}).to_string(),
@@ -1499,7 +1505,7 @@ fn new_machines_are_light_and_old_ones_stay_dark() {
     assert_eq!(runtime().state().theme, "light");
     let mut state = fos_json::to_value(State::default());
     state["theme"] = "dark".into();
-    let log = fos_log::Log::format(SimDisk::new(2048, 5), 5, state.to_string().as_bytes()).unwrap();
+    let log = an_old_disk_with(state);
     let rt = fos_sim::open(log.into_device(), 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().theme, "dark");
 }
