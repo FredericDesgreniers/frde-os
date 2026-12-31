@@ -1,4 +1,4 @@
-use crate::{permits::Permits, system::{system_app, SYSTEM}, tour::Tour, types::*};
+use crate::{permits::Permits, system::{system_app, SYSTEM_APPS}, tour::Tour, types::*};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -836,7 +836,7 @@ impl State {
 
     /// Whether there is something with this name to open: a view, or an app that comes with the system.
     pub fn can_open(&self, name: &str) -> bool {
-        self.views.contains_key(name) || SYSTEM.contains(&name)
+        self.views.contains_key(name) || SYSTEM_APPS.contains(&name)
     }
 
     fn close_everywhere(&mut self, name: &str) {

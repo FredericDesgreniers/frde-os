@@ -1,6 +1,6 @@
 //! Brings a disk image from before there was history up to date. The old one is
 //! kept next to it, and only replaced once the new one is known to be right.
-use fos_harness::convert;
+use fos_harness::copy_from_before_history;
 use fos_log::{old, BlockDevice, IoError, BLOCK};
 use std::{fs::{self, File}, os::unix::{fs::{FileExt, MetadataExt}, net::UnixStream}, path::Path};
 
@@ -43,7 +43,7 @@ pub fn migrate(path: &Path, size: u64) -> Result<(), String> {
     let file = File::options().read(true).write(true).create(true).truncate(true).open(&new).map_err(|e| e.to_string())?;
     file.set_len(size).map_err(|e| e.to_string())?;
     let salt = std::time::UNIX_EPOCH.elapsed().map_or(1, |d| d.as_nanos() as u64 | 1);
-    convert(&mut from, Image(file), salt)?;
+    copy_from_before_history(&mut from, Image(file), salt)?;
     // The old disk gets its second name first, so whenever this stops, a whole one is in place.
     let backup = path.with_file_name("disk-before-history.img");
     if same_file(path, &backup) {

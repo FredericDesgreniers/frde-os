@@ -40,7 +40,7 @@ pub use demo::{Demo, Outside};
 pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
-use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, ABOUT, FILES, HELP, SYSTEM};
+use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, ABOUT, FILES, HELP, SYSTEM_APPS};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use pages::built_in_page;
@@ -1048,7 +1048,7 @@ impl Shell {
                 let action = fill_action(action, &self.on.fields)?;
                 self.on.fields.clear();
                 let the_app_does_it_and_not_the_person = match &self.on.scene_is_of {
-                    Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(name.clone()),
+                    Page::View(name) if !SYSTEM_APPS.contains(&name.as_str()) => Some(name.clone()),
                     _ => None,
                 };
                 match the_app_does_it_and_not_the_person {
@@ -1496,7 +1496,7 @@ impl Shell {
             if !opened_by_a_hand_here {
                 self.on.scroll.aim(end);
             }
-        } else if self.on.scene_is_of == self.on.page && matches!(self.on.page, Page::View(ref v) if !SYSTEM.contains(&&v[..])) && (*old != self.on.tree || self.on.scene.has_pictures_of_other_sizes_than(before)) {
+        } else if self.on.scene_is_of == self.on.page && matches!(self.on.page, Page::View(ref v) if !SYSTEM_APPS.contains(&&v[..])) && (*old != self.on.tree || self.on.scene.has_pictures_of_other_sizes_than(before)) {
             self.move_along_with_most_words_in_sight(before);
         }
         let comes_after_the_rest_of_its_page = self.on.scene.show_first.filter(|_| began.is_none());
@@ -1866,7 +1866,7 @@ impl Shell {
         let most = match self.on.page {
             Page::Show(_) => WIDEST_TEXT,
             Page::Home if room.is_some() => WIDEST_TEXT,
-            Page::View(ref name) if SYSTEM.contains(&&name[..]) => WIDEST_TEXT,
+            Page::View(ref name) if SYSTEM_APPS.contains(&&name[..]) => WIDEST_TEXT,
             _ => self.on.tree.page(),
         };
         let w = if self.on.tree.beside(widest) { widest } else { widest.min(most) };

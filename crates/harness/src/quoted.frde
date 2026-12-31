@@ -1,48 +1,40 @@
-//! Which files something may quote. A file can only be added together with what it was
-//! made from itself, because erasing any of those has to take the quote along. That is
-//! only known while the file is as it was read, so whoever keeps text for later keeps one of these with it.
 use crate::state::{mark, State, ANY};
 use alloc::{collections::BTreeSet, string::String, vec, vec::Vec};
 use core::cell::RefCell;
 
-/// More than this is as if it were all files.
-const NAMED: usize = 100;
+const MOST_NOTED_BY_NAME: usize = 100;
+
+// WHY: what a file was made from is only known while it's as it was read, so whoever keeps a text for later keeps this with it.
+pub type StepsTaken = u64;
 
 #[derive(Default)]
 pub struct Quoted(RefCell<BTreeSet<String>>);
 
 impl Quoted {
-    /// A file, or what may become one, and what it was made from.
-    pub fn file(&self, s: &State, path: &str) {
+    pub fn file_and_its_sources(&self, s: &State, path: &str) {
         let mut all = self.0.borrow_mut();
         all.extend(s.files.get(path).into_iter().flat_map(|f| f.of.iter().cloned()));
         all.insert(path.into());
     }
 
-    /// A name where there's no file now. Only a mark of it stays, because it may be words from one.
-    /// Returns how much work that was.
-    pub fn missing(&self, s: &State, path: &str) -> u64 {
-        self.0.borrow_mut().insert(mark(path));
-        // Of a file that is gone, nobody knows what it was made from. Whoever saw it saw that too,
-        // but others can have only its name.
-        let saw = s.turns.values().filter(|t| t.seen.iter().any(|p| p == path || p == ANY));
-        saw.map(|t| {
+    pub fn missing(&self, s: &State, path: &str) -> StepsTaken {
+        let says_no_words_of_a_file = mark(path);
+        self.0.borrow_mut().insert(says_no_words_of_a_file);
+        let may_have_seen_what_it_was_made_from = s.turns.values().filter(|t| t.seen.iter().any(|p| p == path || p == ANY));
+        may_have_seen_what_it_was_made_from.map(|t| {
             self.list(&t.seen);
             t.seen.len() as u64
         }).sum()
     }
 
-    /// Any file at all.
     pub fn any(&self) {
         self.0.borrow_mut().insert(ANY.into());
     }
 
-    /// What something else may quote, as it was noted then.
     pub fn list(&self, of: &[String]) {
         self.0.borrow_mut().extend(of.iter().cloned());
     }
 
-    /// The same as another.
     pub fn add(&self, other: &Quoted) {
         self.0.borrow_mut().extend(other.0.borrow().iter().cloned());
     }
@@ -59,9 +51,8 @@ impl Quoted {
         Quoted(RefCell::new(self.0.take()))
     }
 
-    /// As it's noted in an event. Several are noted as one.
     pub fn noted(&self) -> Vec<String> {
         let all = self.0.borrow();
-        if all.len() > NAMED { vec![ANY.into()] } else { all.iter().cloned().collect() }
+        if all.len() > MOST_NOTED_BY_NAME { vec![ANY.into()] } else { all.iter().cloned().collect() }
     }
 }

@@ -1,10 +1,10 @@
 use crate::{
     archive::{read_state, write_state, Erasing, Keeper},
     library::Extension,
-    model::{MAX_TREE, model_request, parse_command, parse_reply, said_so_far},
+    model::{LARGEST_TREE_TO_SHOW, model_request, parse_command, parse_reply, said_so_far},
     past::{self, Hit, Loaded, Reads},
     permits::{Checks, Passkey, What},
-    system::{system_app, HOME, SYSTEM},
+    system::{system_app, HOME, SYSTEM_APPS},
     state::{
         about, clip, cut, date, file_size, filed, forget_answer, gone, kept, map_size, part, printable, timer_size, view_size, whole_or_start, written, Changed, Code, Effect, EffectState,
         Live, State, ANY, APP_ALLOWANCE, APP_REGAIN_MS, BACKGROUND_MS, ERROR_KEPT, STOPPED_BY_AGENT, STOPPED_BY_YOU, STOPPED_KEPT, WENT_DOWN, WORKING_MS,
@@ -307,7 +307,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// undoes an update didn't want that one, so it isn't offered again either.
     fn look_for_newer(&mut self) {
         for app in self.library {
-            let Some(v) = self.state.views.get(app.name).filter(|v| app.made(v)) else { continue };
+            let Some(v) = self.state.views.get(app.name).filter(|v| app.was_installed_as(v)) else { continue };
             let (version, newer) = (app.version(), v.code != app.code);
             // Also when it's the same code, because one that is changed here later isn't older because of that.
             if v.offered != version {
@@ -474,7 +474,7 @@ impl<D: BlockDevice> Runtime<D> {
         match self.log.append(&raw) {
             Ok(_) => Ok(()),
             // The state already includes this batch, so a snapshot of it is the commit.
-            Err(AppendError::Full) => self.keeper.overflow(&mut self.log, &self.state, &raw).map_err(|_| Fatal::Disk),
+            Err(AppendError::Full) => self.keeper.checkpoint_because_live_is_full(&mut self.log, &self.state, &raw).map_err(|_| Fatal::Disk),
             Err(AppendError::Failed) => Err(Fatal::Disk),
         }
     }
@@ -536,7 +536,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
         if let Some(name) = view {
             s.views.get(&name).ok_or(format!("there was no view called {name} at {when}"))?;
-            let (place, shown) = part(&crate::apps::describe(&s, &name, &self.host_at(&s, s.now), usize::MAX).to_string(), which);
+            let (place, shown) = part(&crate::apps::describe(&s, &name, &self.host_at(&s, s.now), crate::apps::ALL_OF_IT).to_string(), which);
             return Ok(format!("{name} at {when} was{place}:\n{shown}"));
         }
         let files: Vec<_> = s.files.keys().take(100).collect();
@@ -656,7 +656,7 @@ impl<D: BlockDevice> Runtime<D> {
     fn exactly(&mut self, n: u64) -> Option<State> {
         let state = self.past(Moment::Event(n))?;
         let saved = n.min(self.log.next_seq() - 1);
-        self.loaded.as_ref().is_some_and(|l| l.reaches(saved)).then_some(state)
+        self.loaded.as_ref().is_some_and(|l| l.is_whole_up_to(saved)).then_some(state)
     }
 
     /// Bring back what a request changed, except what someone else has changed since.
@@ -794,7 +794,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn run(&mut self, actor: &Actor, command: Command) -> Outcome {
         // A name that isn't a file's may be words from one, so it counts only once it's checked.
-        command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).for_each(|p| self.named.file(&self.state, p));
+        command.files().into_iter().filter(|p| self.state.files.contains_key(*p)).for_each(|p| self.named.file_and_its_sources(&self.state, p));
         if self.full() {
             return self.reject(actor, &command.describe(), TOO_MUCH.into());
         }
@@ -819,7 +819,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let free = names.find(|(n, p)| !self.state.files.contains_key(p) || *n > 0 && its(p));
                 let draft = free.map(|(_, path)| (path.clone(), Command::FileWrite { path, content }));
                 if let Some((path, draft)) = draft.filter(|(_, d)| self.check(d).is_ok()) {
-                    self.named.file(&self.state, &path);
+                    self.named.file_and_its_sources(&self.state, &path);
                     self.perform(actor, draft, Trial::Worked);
                     reason += &format!(". The code is in {path}: fix it there with file.edit, then use view.save with that \"file\"");
                 }
@@ -827,7 +827,7 @@ impl<D: BlockDevice> Runtime<D> {
             return if coded { self.failed(actor, &what, reason) } else { self.reject(actor, &what, reason) };
         }
         let trial = checked.unwrap_or(Trial::Worked);
-        command.files().into_iter().for_each(|p| self.named.file(&self.state, p));
+        command.files().into_iter().for_each(|p| self.named.file_and_its_sources(&self.state, p));
         // Whatever this makes apps ask for is for the same turn.
         let before = self.asker;
         if let Actor::Agent { turn } = actor {
@@ -898,7 +898,7 @@ impl<D: BlockDevice> Runtime<D> {
         let asking = Asking::new(self);
         let ran = tools::script(&asking, code);
         let notes: String = asking.notes_for_the_author.take().iter().map(|n| format!("\n({n})")).collect();
-        let (mut text, commands) = match ran {
+        let tools::RanScript { says: mut text, commands } = match ran {
             Ok(ran) => ran,
             Err(e) => return self.failed(by, what, e + &notes),
         };
@@ -914,7 +914,7 @@ impl<D: BlockDevice> Runtime<D> {
                 break;
             }
             // Scripts read files by themselves, so a line is enough.
-            let brief = tools::brief(c, &self.host());
+            let brief = tools::note_its_files_and_shorten(c, &self.host());
             text += &match self.run_raw(by, c) {
                 Outcome::Done(what) => format!("\n- {}", clip(&what)),
                 Outcome::Rejected(why) => {
@@ -956,12 +956,12 @@ impl<D: BlockDevice> Runtime<D> {
                 return Ok(p.clone());
             }
         }
-        let host = tools::Reading { host: self.host(), read: RefCell::new(Some(BTreeSet::new())) };
+        let host = tools::Reading { host: self.host(), asked_for_unless_too_many: RefCell::new(Some(BTreeSet::new())) };
         let made = Program::new(&v.code, v.born, &host).map(Rc::new);
-        let read = host.read.into_inner();
+        let read = host.asked_for_unless_too_many.into_inner();
         let of = Quoted::default();
         match &read {
-            Some(read) => read.iter().for_each(|p| of.file(&self.state, p)),
+            Some(read) => read.iter().for_each(|p| of.file_and_its_sources(&self.state, p)),
             None => of.any(),
         }
         let (hears, actions) = made.as_ref().map_or((false, vec![]), |p| (p.hears, p.actions.clone()));
@@ -1034,7 +1034,7 @@ impl<D: BlockDevice> Runtime<D> {
         for name in open {
             if !apps.contains_key(name) {
                 let app = match self.busy() {
-                    false => crate::apps::describe(&self.state, name, &self.host(), MAX_TREE),
+                    false => crate::apps::describe(&self.state, name, &self.host(), LARGEST_TREE_TO_SHOW),
                     true if now => UNKNOWN.into(),
                     true => return None,
                 };
@@ -1525,7 +1525,7 @@ impl<D: BlockDevice> Runtime<D> {
                 need(there, "the focus has to be on something that is in the layout")
             }
             Command::ViewOpen { name, .. } => need(s.can_open(name), &format!("there's no view called {}", clip(name))),
-            Command::ViewDelete { name } | Command::ViewRead { name, .. } if SYSTEM.contains(&name.as_str()) => {
+            Command::ViewDelete { name } | Command::ViewRead { name, .. } if SYSTEM_APPS.contains(&name.as_str()) => {
                 Err(format!("{name} comes with the system: it can be opened, but not read or deleted"))
             }
             Command::ViewDelete { name } => {
@@ -1533,7 +1533,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
             Command::ViewRead { name, save, .. } => {
                 need(s.views.contains_key(name), &format!("there's no view called {}", clip(name)))?;
-                let write = |path: &String| self.check_what_needs_no_trial(&Command::FileWrite { path: path.clone(), content: tools::source(s, name) });
+                let write = |path: &String| self.check_what_needs_no_trial(&Command::FileWrite { path: path.clone(), content: tools::code_or_tree(s, name) });
                 save.as_ref().map_or(Ok(()), write)
             }
             Command::BudgetSet { dollars } => need(millionths(*dollars) >= STEP_GUESS, "a budget is at least a cent"),
@@ -1608,7 +1608,7 @@ impl<D: BlockDevice> Runtime<D> {
         text.retain(printable);
         // What may quote a file that was erased isn't told, so it isn't kept either.
         let Some((path, whole)) = self.keep_long("web/app ", &text, false, Some(turn)) else { return said };
-        self.quoted.file(&self.state, &path);
+        self.quoted.file_and_its_sources(&self.state, &path);
         filed(&what, &path, &text, !whole)
     }
 
@@ -1790,12 +1790,12 @@ impl<D: BlockDevice> Runtime<D> {
                 }
             }
             Command::ViewRead { name, save: Some(path), .. } => {
-                let content = tools::source(&self.state, &name);
+                let content = tools::code_or_tree(&self.state, &name);
                 done = format!("Saved {name} to {path} ({} bytes)", content.len());
                 self.write_file(by, path, &content);
             }
             Command::ViewRead { name, save: None, part: which } => {
-                let (place, shown) = part(&crate::apps::describe(&self.state, &name, &self.host(), usize::MAX).to_string(), which);
+                let (place, shown) = part(&crate::apps::describe(&self.state, &name, &self.host(), crate::apps::ALL_OF_IT).to_string(), which);
                 return Outcome::Done(format!("{name} is{place}:\n{shown}"));
             }
             Command::ViewClose { screen } => self.emit_on(screen, by, Body::ViewClosed),
@@ -2067,7 +2067,7 @@ impl<D: BlockDevice> Runtime<D> {
             (EffectKind::Model { turn }, EffectResult::Ok(text)) => {
                 // The reply's text lives on in the events it causes, so don't store it twice.
                 self.finished(id, EffectResult::Ok(String::new()));
-                self.emit(&Actor::System, Body::Spent { turn, millionths: crate::model::cost(&text) });
+                self.emit(&Actor::System, Body::Spent { turn, millionths: crate::model::cost_in_millionths(&text) });
                 self.take_step(turn, parse_reply(&text));
             }
             (EffectKind::Web(w), EffectResult::Answer { status, body, truncated }) => {
@@ -2202,7 +2202,8 @@ impl<D: BlockDevice> Runtime<D> {
                     let name = c.get("do").and_then(Value::as_str).map(clip).unwrap_or_default();
                     self.quoted.clear();
                     self.named.clear();
-                    let did = tools::brief(c, &self.host());
+                    // WHY: before it's done, because then a file that it names can be gone, and what that was made from too.
+                    let did = tools::note_its_files_and_shorten(c, &self.host());
                     let done_or_why = self.run_raw(&by, c);
                     let text = match done_or_why {
                         Outcome::Done(what) => what,
@@ -2213,7 +2214,7 @@ impl<D: BlockDevice> Runtime<D> {
                             format!("{name}: rejected, {why}")
                         }
                     };
-                    self.result(&by, turn, did, text, tools::is_plain(c));
+                    self.result(&by, turn, did, text, tools::no_code_can_have_said_what_comes_of(c));
                     // It stopped itself, so nobody hears of the rest, or knows what was erased.
                     if !self.state.turns.contains_key(&turn) {
                         return;
@@ -2592,7 +2593,7 @@ impl<D: BlockDevice> Runtime<D> {
             return Some(self.state.clone());
         }
         self.times_unpacked += !self.loaded.as_ref().is_some_and(|l| l.has(when)) as u64;
-        let mut s = past::load(&mut self.log, &mut self.loaded, when)?.state(when);
+        let mut s = past::load_or_closest_before(&mut self.log, &mut self.loaded, when)?.state(when);
         // Some may not be in the log yet.
         for (n, (ev, _)) in (self.log.next_seq()..).zip(&self.batch) {
             if match when {
@@ -2606,15 +2607,15 @@ impl<D: BlockDevice> Runtime<D> {
         // make a copy that nobody erases.
         s.spaces = self.state.spaces.clone();
         let next = s.events + 1;
-        Erasing::of(&self.state).state(&mut s, next);
+        Erasing::of(&self.state).redact_state(&mut s, next);
         Some(s)
     }
 
     /// The first moment that can be looked at: its event number and its time.
     pub fn oldest(&mut self) -> Option<(u64, u64)> {
-        let key = (self.log.generation(), self.keeper.moved);
+        let key = (self.log.generation(), self.keeper.times_history_moved);
         if self.oldest.is_none_or(|(k, _)| k != key) {
-            self.oldest = Some((key, past::oldest(&mut self.log)?));
+            self.oldest = Some((key, past::number_and_time_of_the_oldest(&mut self.log)?));
         }
         self.oldest.map(|(_, o)| o)
     }
@@ -2622,7 +2623,7 @@ impl<D: BlockDevice> Runtime<D> {
     /// What happened, by the words in its summary, newest first. The second part
     /// is where to go on looking, if there may be more.
     pub fn find(&mut self, text: &str, before: Option<u64>, most: usize) -> (Vec<Hit>, Option<u64>) {
-        past::find(&mut self.log, text, before.unwrap_or(u64::MAX), most)
+        past::find_newest_first(&mut self.log, text, before.unwrap_or(u64::MAX), most)
     }
 }
 

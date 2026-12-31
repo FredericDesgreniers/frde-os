@@ -1,5 +1,3 @@
-//! Showing someone around. Each step waits for something that really happens,
-//! whoever's idea it was, so people learn by using their own machine.
 use crate::{
     state::State,
     types::{Actor, Body, Event},
@@ -8,16 +6,12 @@ use fos_app::Input;
 use fos_json::{FromJson, ToJson};
 use fos_ui::Node;
 
-/// What someone new does next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
 pub enum Tour {
     Lock,
-    /// Ask for something, and get a screen.
     Ask,
-    /// Use that screen by hand.
     Use,
-    /// Have the agent go on from there.
     Share,
     #[json(alias = "undo")]
     Look,
@@ -87,8 +81,7 @@ impl Tour {
             _ if map => "Add the best places for ice cream",
             _ => "Surprise me with something fun here",
         };
-        // A model can answer with something to read, where there's nothing to try.
-        let useful = open.and_then(|name| state.views.get(name)).is_some_and(|v| {
+        let has_something_to_try = open.and_then(|name| state.views.get(name)).is_some_and(|v| {
             let mut found = v.is_app();
             v.tree.walk(&mut |n| found |= n.press().is_some());
             found
@@ -98,7 +91,7 @@ impl Tour {
             Tour::Ask => ("What should we do first?", "Type it, or start with one of these.", None),
             Tour::Use if open.is_none() => ("It's yours now.", "What you make stays here. Open it, and try it out.", None),
             Tour::Use if map => ("It's yours now.", "Drag it to look around. I can add anything to it.", Some(change)),
-            Tour::Use if !useful => ("It's yours now.", "I can change anything I make, as often as you like.", Some("Let me tick things off here")),
+            Tour::Use if !has_something_to_try => ("It's yours now.", "I can change anything I make, as often as you like.", Some("Let me tick things off here")),
             Tour::Use if groceries => ("It's yours. Try it.", "Tick off something you already have.", None),
             Tour::Use if game => ("It's yours. Try it.", "Make your first move.", None),
             Tour::Use if pet => ("It's yours. Try it.", "Go on, it's hungry.", None),

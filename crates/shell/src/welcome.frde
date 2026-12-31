@@ -1,6 +1,6 @@
 use crate::{agent::Offer, demo::{Demo, Outside}, ease::Ease, pages::{boxed, button, ideas, ideas_upright, as_wide_as_there_is_room}, Page, Shell, ABOVE_A_PAGE_WITHOUT_A_TITLE, HEIGHT_OF_THE_STATUS_LINE};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
-use fos_harness::{EffectState, Live, State, Tour, SYSTEM};
+use fos_harness::{EffectState, Live, State, Tour, SYSTEM_APPS};
 use fos_json::{json, FromJson, ToJson};
 use fos_ui::{layout, Align, Fill, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, OWN_MARK, Size, Text, Theme, Tone};
 
@@ -188,7 +188,7 @@ impl Shell {
         let tour = state.tour.filter(|t| !matches!(t, Tour::Lock | Tour::Ask) && self.tour_swiped_away != Some(*t) && !self.asks)?;
         let view = match &self.on.page {
             Page::Home => None,
-            Page::View(name) if !SYSTEM.contains(&name.as_str()) => Some(name.clone()),
+            Page::View(name) if !SYSTEM_APPS.contains(&name.as_str()) => Some(name.clone()),
             _ => return None,
         };
         let room = self.wallpaper.1 .0.h - self.covered_by_a_keyboard.target() >= LOW;

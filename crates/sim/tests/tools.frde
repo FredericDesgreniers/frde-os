@@ -1243,6 +1243,24 @@ fn a_search_goes_on() {
     assert!(seen.contains("in/a:1: needle 0.") && seen.contains("in/b:250: needle 249."));
 }
 
+#[test]
+fn a_search_in_one_file_gives_the_place_that_reading_takes() {
+    let before = "İ".repeat(300);
+    let mut d = Desk::new(&[("a", &format!("{before}\nThe Needle\n"))]);
+    let said = d.give(json!({"do": "file.find", "text": "needle", "path": "a"}));
+    assert!(said.contains("\n305 (line 2): "), "{said}");
+    assert!(d.give(json!({"do": "file.read", "path": "a", "from": 305, "length": 6})).ends_with(":\nNeedle"));
+}
+
+#[test]
+fn results_older_than_one_that_did_not_fit_are_short_too() {
+    let (small, huge) = ("few words. ".repeat(100), "many words. ".repeat(6000));
+    let mut d = Desk::new(&[("small", &small), ("huge", &huge)]);
+    let read = |path: &str| json!({"do": "file.read", "path": path, "length": 100_000});
+    let seen = d.step(json!([read("small"), read("huge"), read("small")]));
+    assert_eq!(seen.iter().map(|r| r["more"].is_null()).collect::<Vec<_>>(), [false, false, true], "{seen:?}");
+}
+
 /// Apps can have others give commands too, and all of them wait in memory for the last.
 #[test]
 fn apps_in_a_row_fit_in_memory() {

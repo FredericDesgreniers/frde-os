@@ -434,8 +434,7 @@ fn converting_an_old_disk_survives_anything() {
     for at in 0.. {
         let mut new = SimDisk::new(4096, at);
         new.crash_in = Some(at);
-        // `convert` keeps the disk when it fails, so lend it.
-        let done = convert(&mut old, Loan(&mut new), 5).is_ok();
+        let done = copy_from_before_history(&mut old, Loan(&mut new), 5).is_ok();
         let crashed = new.crashed;
         assert!(!(done && crashed), "cut {at}: said yes without power");
         new.power_cycle();
@@ -1009,7 +1008,7 @@ fn a_damaged_old_disk_is_never_trusted() {
             // An event takes about this much of its block.
             old.rot_at(*rng.pick(&used), rng.below(150) as usize);
         }
-        match convert(&mut old, SimDisk::new(4096, seed), 5) {
+        match copy_from_before_history(&mut old, SimDisk::new(4096, seed), 5) {
             Ok(new) => {
                 let (rt, _) = fos_sim::open(new, 2_000_000, fos_sim::EXTENSIONS).ok().unwrap();
                 let n = rt.state().events - 1; // this start is one too

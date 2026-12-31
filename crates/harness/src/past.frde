@@ -1,6 +1,5 @@
-//! Looking at the past: the state as it was at any moment that is still kept.
 use crate::{
-    archive::{read_state, words, Erasing},
+    archive::{read_state, words_that_records_are_marked_with, Erasing},
     state::{summary, State},
     types::*,
 };
@@ -11,87 +10,78 @@ use fos_log::{
     BlockDevice, Cursor, Log, Piece,
 };
 
-/// Keep a copy of the state every so many events, so that stepping around is quick.
-const COPIES: usize = 24;
-/// Records to unpack in one search.
-const LOOK_AT: usize = 24;
+const MOST_COPIES_OF_THE_STATE: usize = 24;
+const FEWEST_EVENTS_BETWEEN_COPIES: usize = 500;
+const RECORDS_TO_UNPACK_IN_ONE_SEARCH: usize = 24;
 const STEPS_PER_RECORD: u64 = 100_000;
 const STEPS_PER_EVENT: u64 = 100;
 const BYTES_PER_STEP: usize = 3;
-/// Records to pass by in one search.
-const PASS_BY: usize = 3000;
+const RECORDS_TO_PASS_BY_IN_ONE_SEARCH: usize = 3000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Place {
-    /// A chapter in a ring.
-    Ring(usize, u64),
-    /// An area, by the event it started after, up to an event.
-    Area(u64, u64),
+struct Copy {
+    events_before_it: usize,
+    state: State,
 }
 
-/// A stretch of the past, unpacked.
 pub(crate) struct Loaded {
-    place: Place,
-    /// States at some points, with how many events led there. The first is the start.
-    states: Vec<(usize, State)>,
-    pub events: Vec<Event>,
-    /// The number of each event, or of the last tick in it.
-    pub numbers: Vec<u64>,
+    start_and_copies_along_the_way: Vec<Copy>,
+    events: Vec<Event>,
+    last_number_of_each: Vec<u64>,
 }
 
 impl Loaded {
-    fn new(place: Place, start: State) -> Loaded {
-        Loaded { place, states: vec![(0, start)], events: vec![], numbers: vec![] }
+    fn new(start: State) -> Loaded {
+        Loaded { start_and_copies_along_the_way: vec![Copy { events_before_it: 0, state: start }], events: vec![], last_number_of_each: vec![] }
     }
 
-    pub fn start(&self) -> &State {
-        &self.states[0].1
+    fn start(&self) -> &State {
+        &self.start_and_copies_along_the_way[0].state
+    }
+
+    fn last(&self) -> u64 {
+        self.last_number_of_each.last().copied().unwrap_or(self.start().events)
     }
 
     fn add(&mut self, ev: Event) {
-        let last = self.numbers.last().copied().unwrap_or(self.start().events);
-        self.numbers.push(last + ev.count());
+        self.last_number_of_each.push(self.last() + ev.count());
         self.events.push(ev);
     }
 
-    /// Copies of the state at regular distances.
-    fn index(&mut self) {
-        let every = (self.events.len() / COPIES).max(500);
+    fn keep_copies_along_the_way(&mut self) {
+        let every = (self.events.len() / MOST_COPIES_OF_THE_STATE).max(FEWEST_EVENTS_BETWEEN_COPIES);
         let mut s = self.start().clone();
         for (i, ev) in self.events.iter().enumerate() {
             if i > 0 && i % every == 0 {
-                self.states.push((i, s.clone()));
+                self.start_and_copies_along_the_way.push(Copy { events_before_it: i, state: s.clone() });
             }
             s.apply(ev);
         }
     }
 
-    /// How many of the events had happened at a moment.
-    fn until(&self, when: Moment) -> usize {
+    fn how_many_had_happened(&self, when: Moment) -> usize {
         match when {
-            Moment::Event(n) => self.numbers.partition_point(|x| *x <= n),
+            Moment::Event(n) => self.last_number_of_each.partition_point(|x| *x <= n),
             Moment::Time(at) => self.events.partition_point(|e| e.at <= at),
         }
     }
 
     pub fn has(&self, when: Moment) -> bool {
         match when {
-            Moment::Event(n) => self.start().events <= n && self.numbers.last().is_some_and(|l| n <= *l),
+            Moment::Event(n) => self.start().events <= n && self.last_number_of_each.last().is_some_and(|l| n <= *l),
             Moment::Time(at) => self.start().now <= at && self.events.last().is_some_and(|e| at <= e.at),
         }
     }
 
-    /// Whether it goes up to event `n`. If not, something between is damaged.
-    pub fn reaches(&self, n: u64) -> bool {
-        self.numbers.last().copied().unwrap_or(self.start().events) >= n
+    pub fn is_whole_up_to(&self, n: u64) -> bool {
+        self.last() >= n
     }
 
     pub fn state(&self, when: Moment) -> State {
-        let n = self.until(when);
-        let near = self.states.partition_point(|(i, _)| *i <= n);
-        let (from, start) = &self.states[near.saturating_sub(1)];
-        let mut s = start.clone();
-        for ev in &self.events[*from..n] {
+        let n = self.how_many_had_happened(when);
+        let copies = &self.start_and_copies_along_the_way;
+        let nearest = &copies[copies.partition_point(|c| c.events_before_it <= n).saturating_sub(1)];
+        let mut s = nearest.state.clone();
+        for ev in &self.events[nearest.events_before_it..n] {
             s.apply(ev);
         }
         s
@@ -103,14 +93,14 @@ fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> 
     let parts = log.key(&first)?;
     let mut at = parts.last()?.0;
     let key = parts.iter().map(|(_, p)| p.open()).collect::<Option<Vec<_>>>()?.concat();
-    let mut out = Loaded::new(Place::Ring(found.tier, found.chapter), read_state(&key)?);
+    let mut out = Loaded::new(read_state(&key)?);
     let mut next = out.start().events + 1;
     while let Some(e) = log.history_from(at.tier, at.end()).filter(|e| e.chapter == found.chapter && e.first == next) {
         let Some(raw) = log.content(&e) else { break };
         let lines = raw.split(|b| *b == b'\n').filter(|l| !l.is_empty());
         let Ok(events) = lines.map(fos_json::from_slice::<Event>).collect::<Result<Vec<_>, _>>() else { break };
-        // Erasing can have emptied it. The numbers after it would be too low then.
-        if events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first {
+        let erasing_emptied_it = events.iter().map(Event::count).sum::<u64>() != e.last + 1 - e.first;
+        if erasing_emptied_it {
             break;
         }
         events.into_iter().for_each(|ev| out.add(ev));
@@ -120,23 +110,20 @@ fn load_ring<D: BlockDevice>(log: &mut Log<D>, found: &Entry) -> Option<Loaded> 
     Some(out)
 }
 
-/// The start of an area, and the rest of it if that is wanted.
-fn load_area<D: BlockDevice>(log: &mut Log<D>, mut at: Cursor, wanted: impl Fn(&State) -> bool) -> Option<Loaded> {
-    let Ok(Some(Piece::Snapshot { seq, bytes })) = log.read(&mut at) else { return None };
-    let start = read_state(&bytes).filter(|s| wanted(s))?;
-    let mut out = Loaded::new(Place::Area(seq, 0), start);
+fn load_area<D: BlockDevice>(log: &mut Log<D>, mut at: Cursor, is_wanted_from: impl Fn(&State) -> bool) -> Option<Loaded> {
+    let Ok(Some(Piece::Snapshot { bytes, .. })) = log.read(&mut at) else { return None };
+    let start = read_state(&bytes).filter(|s| is_wanted_from(s))?;
+    let mut out = Loaded::new(start);
     while let Ok(Some(Piece::Events { events, .. })) = log.read(&mut at) {
         for raw in events {
             let Ok(ev) = fos_json::from_slice(&raw) else { return Some(out) };
             out.add(ev);
         }
     }
-    out.place = Place::Area(seq, out.numbers.last().copied().unwrap_or(0));
     Some(out)
 }
 
-/// Makes sure that `loaded` holds a moment, or the closest one before it.
-pub(crate) fn load<'a, D: BlockDevice>(log: &mut Log<D>, loaded: &'a mut Option<Loaded>, when: Moment) -> Option<&'a Loaded> {
+pub(crate) fn load_or_closest_before<'a, D: BlockDevice>(log: &mut Log<D>, loaded: &'a mut Option<Loaded>, when: Moment) -> Option<&'a Loaded> {
     if !loaded.as_ref().is_some_and(|l| l.has(when)) {
         let holds = |s: &State| match when {
             Moment::Event(n) => s.events <= n,
@@ -144,10 +131,8 @@ pub(crate) fn load<'a, D: BlockDevice>(log: &mut Log<D>, loaded: &'a mut Option<
         };
         let mut new = None;
         let areas = [Some(log.live()), log.unarchived()];
-        // What the numbers rule out doesn't have to be read.
-        let too_new = |area: usize| matches!(when, Moment::Event(n) if area == 0 && n + 1 < log.seq_after_snapshot());
-        let skip = [too_new(0), too_new(1)];
-        for (at, _) in areas.into_iter().zip(skip).filter(|(_, skip)| !skip) {
+        let all_of_live_is_newer = matches!(when, Moment::Event(n) if n + 1 < log.seq_after_snapshot());
+        for at in areas.into_iter().skip(if all_of_live_is_newer { 1 } else { 0 }) {
             new = at.and_then(|at| load_area(log, at, holds));
             if new.is_some() {
                 break;
@@ -155,14 +140,13 @@ pub(crate) fn load<'a, D: BlockDevice>(log: &mut Log<D>, loaded: &'a mut Option<
         }
         if new.is_none() {
             let mut found = log.find_history(when);
-            // If this chapter is damaged, an earlier one is the closest.
             while let Some(e) = found.filter(|_| new.is_none()) {
                 new = load_ring(log, &e);
                 found = if new.is_none() { chapter_before(log, &e) } else { None };
             }
         }
         let mut l = new?;
-        l.index();
+        l.keep_copies_along_the_way();
         *loaded = Some(l);
     }
     loaded.as_ref()
@@ -176,8 +160,7 @@ fn chapter_before<D: BlockDevice>(log: &mut Log<D>, e: &Entry) -> Option<Entry> 
     Some(at)
 }
 
-/// The first moment that is still kept: the number of its last event, and its time.
-pub(crate) fn oldest<D: BlockDevice>(log: &mut Log<D>) -> Option<(u64, u64)> {
+pub(crate) fn number_and_time_of_the_oldest<D: BlockDevice>(log: &mut Log<D>) -> Option<(u64, u64)> {
     for tier in (0..TIERS).rev() {
         let mut at = log.history_start(tier);
         while let Some(e) = at {
@@ -194,7 +177,6 @@ pub(crate) fn oldest<D: BlockDevice>(log: &mut Log<D>) -> Option<(u64, u64)> {
     })
 }
 
-/// Something that a search found.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Hit {
     pub event: u64,
@@ -213,25 +195,24 @@ impl Reads {
 }
 
 struct Text {
-    marks: Vec<String>,
-    numbers: Vec<String>,
+    whole_words: Vec<String>,
+    parts_with_no_word: Vec<String>,
 }
 impl Text {
     fn new(text: &str) -> Text {
         let text = text.to_lowercase();
-        // Only whole words, since that is what records are marked with.
-        let numbers = text.split(|c: char| !c.is_alphanumeric()).filter(|w| words(w).next().is_none()).map(String::from).collect();
-        Text { marks: words(&text).collect(), numbers }
+        let parts_with_no_word = text.split(|c: char| !c.is_alphanumeric()).filter(|w| words_that_records_are_marked_with(w).next().is_none()).map(String::from).collect();
+        Text { whole_words: words_that_records_are_marked_with(&text).collect(), parts_with_no_word }
     }
     fn is_in(&self, line: &str) -> bool {
-        let has: Vec<String> = words(line).collect();
-        self.marks.iter().all(|w| has.contains(w)) && self.numbers.iter().all(|n| line.contains(n.as_str()))
+        let has: Vec<String> = words_that_records_are_marked_with(line).collect();
+        self.whole_words.iter().all(|w| has.contains(w)) && self.parts_with_no_word.iter().all(|n| line.contains(n.as_str()))
     }
 }
 
-/// Events before number `before` with all these words, newest first, and
-/// where to go on looking if this isn't all.
-pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, most: usize) -> (Vec<Hit>, Option<u64>) {
+pub(crate) type GoOnBefore = Option<u64>;
+
+pub(crate) fn find_newest_first<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, most: usize) -> (Vec<Hit>, GoOnBefore) {
     let text = Text::new(text);
     let hit = |n: u64, ev: &Event| {
         if matches!(ev.body, Body::AppRan { input: Input::Tick, .. }) {
@@ -240,7 +221,7 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
         let line = summary(ev, None);
         text.is_in(&line).then(|| Hit { event: n, at: ev.at, line })
     };
-    let (mut hits, more) = walk(log, &text.marks, before, 0, &mut Reads { records_left: LOOK_AT, steps: 0 }, &hit, &|found| found > most, vec![]);
+    let (mut hits, more) = walk(log, &text.whole_words, before, 0, &mut Reads { records_left: RECORDS_TO_UNPACK_IN_ONE_SEARCH, steps: 0 }, &hit, &|found| found > most, vec![]);
     if hits.len() > most {
         hits.truncate(most);
         let last = hits.last().map(|h| h.event);
@@ -253,9 +234,9 @@ pub(crate) fn find<D: BlockDevice>(log: &mut Log<D>, text: &str, before: u64, mo
 pub(crate) fn events<D: BlockDevice, T>(
     log: &mut Log<D>, batch: &[(Event, Vec<u8>)], erasing: &Erasing, text: &str, before: u64, since: u64, reads: &mut Reads,
     wanted: &dyn Fn(u64, &Event) -> Option<T>, enough: &dyn Fn(usize) -> bool,
-) -> (Vec<T>, Option<u64>) {
+) -> (Vec<T>, GoOnBefore) {
     let text = Text::new(text);
-    let any = text.marks.is_empty() && text.numbers.iter().all(String::is_empty);
+    let any = text.whole_words.is_empty() && text.parts_with_no_word.iter().all(String::is_empty);
     let hit = |n: u64, ev: &Event| {
         let mut redacted;
         let ev = if erasing.is_empty() {
@@ -274,14 +255,14 @@ pub(crate) fn events<D: BlockDevice, T>(
             found.extend(hit(n, ev));
         }
     }
-    walk(log, &text.marks, before, since, reads, &hit, enough, found)
+    walk(log, &text.whole_words, before, since, reads, &hit, enough, found)
 }
 
 #[expect(clippy::too_many_arguments, reason = "all of it is one question")]
 fn walk<D: BlockDevice, T>(
-    log: &mut Log<D>, marks: &[String], before: u64, since: u64, reads: &mut Reads,
+    log: &mut Log<D>, whole_words: &[String], before: u64, since: u64, reads: &mut Reads,
     hit: &dyn Fn(u64, &Event) -> Option<T>, enough: &dyn Fn(usize) -> bool, mut hits: Vec<T>,
-) -> (Vec<T>, Option<u64>) {
+) -> (Vec<T>, GoOnBefore) {
     for mut at in [Some(log.live()), log.unarchived()].into_iter().flatten() {
         let mut all = vec![];
         while let Ok(Some(piece)) = log.read(&mut at) {
@@ -304,13 +285,12 @@ fn walk<D: BlockDevice, T>(
     }
     let mut passed = 0;
     let mut at = log.find_history(Moment::Event(before.min(log.seq_after_snapshot()).saturating_sub(1)));
-    // From one ring to the older one, each has only what is older.
     while let Some(e) = at {
         passed += 1;
         if e.to < since {
             return (hits, None);
         }
-        if e.kind == Kind::Events && marks.iter().all(|w| may_be_inside(&e.marks, w)) {
+        if e.kind == Kind::Events && whole_words.iter().all(|w| may_be_inside(&e.marks, w)) {
             if reads.records_left == 0 {
                 return (hits, Some(e.last + 1));
             }
@@ -331,10 +311,11 @@ fn walk<D: BlockDevice, T>(
                 }
             }
         }
-        if passed >= PASS_BY {
+        if passed >= RECORDS_TO_PASS_BY_IN_ONE_SEARCH {
             return (hits, Some(e.first));
         }
-        at = log.history_before(&e).or_else(|| (e.tier + 1..TIERS).find_map(|t| log.history_end(t)));
+        let end_of_an_older_ring = |log: &mut Log<D>| (e.tier + 1..TIERS).find_map(|t| log.history_end(t));
+        at = log.history_before(&e).or_else(|| end_of_an_older_ring(log));
     }
     (hits, None)
 }

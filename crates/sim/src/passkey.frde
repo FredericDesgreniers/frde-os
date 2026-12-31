@@ -19,7 +19,7 @@ pub fn hash(of: &[u8]) -> [u8; 32] {
 fn sign(key: &[u8], what: &[u8]) -> [u8; 32] {
     hash(&[key, what].concat())
 }
-pub const CHECKS: Checks = Checks { hash, is_key: |k| k.starts_with(b"key "), signed: |key, what, signature| sign(key, what) == signature };
+pub const CHECKS: Checks = Checks { sha256: hash, is_key: |k| k.starts_with(b"key "), signed: |key, what, signature| sign(key, what) == signature };
 
 pub fn web(bytes: &[u8]) -> String {
     const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
@@ -28,7 +28,7 @@ pub fn web(bytes: &[u8]) -> String {
 }
 
 pub fn passkey(name: &str) -> Passkey {
-    Passkey { id: format!("id-{name}"), key: web(format!("key {name}").as_bytes()), site: "box".into(), name: name.into() }
+    Passkey { id: format!("id-{name}"), public_key: web(format!("key {name}").as_bytes()), site: "box".into(), name: name.into() }
 }
 
 /// What a browser answers, before anyone changes it.

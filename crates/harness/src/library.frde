@@ -1,21 +1,16 @@
-//! Extensions: apps that a build offers. Once installed, one is like any other
-//! app: its code is in the log, and an agent can change it. So a machine keeps
-//! the ones it has, also in a build that no longer offers them.
-
 use crate::state::View;
 
-/// Its code, which starts with a line that says what it is:
-/// `// Calendar: what's on in the next 30 days`
+const FNV_1A_START: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_1A_PRIME: u64 = 0x100_0000_01b3;
+
 #[derive(Clone, Copy, Debug)]
 pub struct Extension {
     pub name: &'static str,
-    /// For whoever decides whether to install it.
     pub about: &'static str,
     pub code: &'static str,
 }
 
 impl Extension {
-    /// In a constant, so that a mistake in the first line stops the build.
     pub const fn new(code: &'static str) -> Extension {
         let b = code.as_bytes();
         assert!(b.len() > 3 && b[0] == b'/' && b[1] == b'/' && b[2] == b' ', "an extension starts with `// Name: what it is`");
@@ -34,14 +29,13 @@ impl Extension {
         Extension { name: name.split_at(3).1, about: about.split_at(2).1, code }
     }
 
-    /// Tells versions apart (FNV-1a).
     pub(crate) fn version(&self) -> u64 {
-        self.code.bytes().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3))
+        self.code.bytes().fold(FNV_1A_START, |h, b| (h ^ u64::from(b)).wrapping_mul(FNV_1A_PRIME))
     }
 
-    /// Whether this app was once installed from here, and isn't one that someone made themselves with
-    /// the same name. Before versions were kept, only its first line says so.
-    pub(crate) fn made(&self, view: &View) -> bool {
-        view.offered != 0 || view.code.strip_prefix("// ").and_then(|c| c.strip_prefix(self.name)).is_some_and(|c| c.starts_with(": "))
+    pub(crate) fn was_installed_as(&self, view: &View) -> bool {
+        let since_versions_are_kept = view.offered != 0;
+        let begins_like_an_extension_of_this_name = || view.code.strip_prefix("// ").and_then(|c| c.strip_prefix(self.name)).is_some_and(|c| c.starts_with(": "));
+        since_versions_are_kept || begins_like_an_extension_of_this_name()
     }
 }

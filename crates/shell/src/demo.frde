@@ -28,7 +28,7 @@ pub(crate) fn approvals(state: &State, now: u64, one_or_all_if_empty: &str) -> O
     let all = json!({
         "about": one_or_all_if_empty,
         "passkeys": state.permits.passkeys.iter().map(one).collect::<Vec<_>>(),
-        "waiting": state.permits.open(now).map(Permission::whole).collect::<Vec<_>>(),
+        "waiting": state.permits.open(now).map(Permission::all_that_is_signed).collect::<Vec<_>>(),
     });
     Outside::Approvals(format!("{all}"))
 }
