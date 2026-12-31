@@ -53,6 +53,7 @@ fn main() {
         <p id="evens">{evens}</p>
         <p id="runs">{runs}</p>
         <input id="focused" with_node={|n: Node| n.focus()} />
+        <i id="styled" class="was" class:is={count.get() > 0} style:--much={count} />
         <Box title="A box" open><em>"in"</em> " it"</Box>
         <p id="numbers">{1.5} " " {-7i64} " " {u64::MAX} " " {'é'} " " {Some("some")} {None::<u32>}</p>
     </main>);

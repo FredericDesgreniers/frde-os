@@ -249,6 +249,10 @@ impl Parser<'_> {
             let Some((_, s)) = more else { return Ok(out) };
             self.bump();
             out.push_str(s);
+            while s == ":" && self.is(P::Minus) {
+                self.bump();
+                out.push('-');
+            }
         }
     }
     fn value_in_braces(&mut self) -> R<(Expr, bool)> {

@@ -784,6 +784,7 @@ function from_around(key) {
 }
 
 function rows(at, items, key, make, same) {
+  same ??= (a, b) => a === b;
   const n = belongs_here(new Live((had, r) => {
     const all = items();
     const quick = (o, v) => (key ? o.key_ === key(v) : same(o.v, v));

@@ -1881,6 +1881,41 @@ pub struct Made {
 }
 // WHY: the name of a part of an object isn't a use of what has the same name.
 fn each_name(s: &str, f: &mut dyn FnMut(&str)) {
+    each_place_of_a_name(s, &mut |from, to| f(&s[from..to]));
+}
+fn renamed(s: &str, new: &Map<String, String>) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut done = 0;
+    each_place_of_a_name(s, &mut |from, to| if let Some(n) = new.get(&s[from..to]) {
+        out.push_str(&s[done..from]);
+        out.push_str(n);
+        done = to;
+    });
+    out + &s[done..]
+}
+// WHY: many types have the same parts, so what is made for each of them often comes out the same.
+fn each_only_once(all: &mut Lines, stays: &str) {
+    loop {
+        let without_its_name = |n: &str, t: &str| renamed(t, &[(n.to_string(), "_".to_string())].into_iter().collect());
+        let mut first: Map<String, String> = all.iter().filter(|l| l.0 == stays).map(|(n, t)| (without_its_name(n, t), n.clone())).collect();
+        let mut same: Map<String, String> = Map::default();
+        all.retain(|(n, t)| {
+            if n == stays || !["function ", "async function ", "const shape_"].iter().any(|s| t.starts_with(s)) {
+                return true;
+            }
+            let text = without_its_name(n, t);
+            match first.get(&text) {
+                Some(o) => { same.insert(n.clone(), o.clone()); false }
+                None => { first.insert(text, n.clone()); true }
+            }
+        });
+        if same.is_empty() {
+            return;
+        }
+        all.iter_mut().for_each(|l| l.1 = renamed(&l.1, &same));
+    }
+}
+fn each_place_of_a_name(s: &str, f: &mut dyn FnMut(usize, usize)) {
     let b = s.as_bytes();
     let is_part = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'$';
     let mut i = 0;
@@ -1898,7 +1933,7 @@ fn each_name(s: &str, f: &mut dyn FnMut(&str)) {
             }
             let after_a_dot = s[..from].ends_with('.') && !s[..from].ends_with("...");
             if !after_a_dot && !s[i..].starts_with(": ") {
-                f(&s[from..i]);
+                f(from, i);
             }
         } else {
             i += 1;
@@ -1978,10 +2013,12 @@ pub fn make(main: u32, name: &str) -> Made {
     let taken = |n: &str| p.taken.contains_key(n) || is_shared(n);
     let mut all: Lines = split_by_name(shared());
     let shared_count = all.len();
-    all.extend(split_by_name(&p.lines.join("\n")));
+    let mut ours = split_by_name(&p.lines.join("\n"));
     let mut texts: Lines = order.iter().filter_map(|n| Some((n.clone(), done.get(n)?.show(n, &taken)))).collect();
     texts.reverse();
-    all.extend(texts);
+    ours.extend(texts);
+    each_only_once(&mut ours, &start);
+    all.extend(ours);
     let mut by_name: Map<String, usize> = Map::default();
     all.iter().enumerate().for_each(|(i, l)| drop(by_name.insert(l.0.clone(), i)));
     let mut needed: Set<String> = Set::default();

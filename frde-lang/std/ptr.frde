@@ -8,7 +8,7 @@ pub const fn null<T>() -> *const T { 0usize as *const T }
 #[inline]
 pub const fn null_mut<T>() -> *mut T { 0usize as *mut T }
 #[inline]
-pub const fn dangling<T>() -> *const T { crate::mem::align_of::<T>() as *const T }
+pub const fn dangling<T>() -> *const T { if cfg!(target_arch = "js") { 1 as *const T } else { crate::mem::align_of::<T>() as *const T } }
 #[inline]
 pub unsafe fn read<T>(p: *const T) -> T { i::read(p) }
 #[inline]

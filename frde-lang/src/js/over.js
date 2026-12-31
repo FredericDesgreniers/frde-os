@@ -2,10 +2,14 @@ let to_take_over = null;
 let is_more_coming = false;
 const answers = new Map();
 const waiting_for_answers = new Map();
+// WHY: an answer that is still on its way is found by the name of who asks, and that comes from all that was made before it.
+function has_to_count() {
+  return (to_take_over || is_more_coming) && owner?.name_ !== undefined;
+}
 function page_part(id) {
-  if (to_take_over && owner?.name_ !== undefined) {
+  if (has_to_count()) {
     const name = next_name();
-    const node = to_take_over.get(name);
+    const node = to_take_over?.get(name);
     if (node && node.localName !== "x-wait") {
       to_take_over.delete(name);
       // WHY: something else may have been in its place for a moment, until all was known.
@@ -22,7 +26,7 @@ function page_part(id) {
 }
 // WHY: the server gave this a name, so here it has to take one too.
 function to_find_again(node) {
-  if (to_take_over && owner?.name_ !== undefined && current(node).nodeType !== 1) next_name();
+  if (has_to_count() && current(node).nodeType !== 1) next_name();
   return node;
 }
 function is_there(node) {
@@ -107,7 +111,7 @@ function start(main) {
   to_take_over = new Map(Array.from(all, (e) => [e.getAttribute("h"), e]));
   is_more_coming = !told.includes(0);
   told.forEach((t) => t && answers.set(t[0], t));
-  told.push = hear_answer;
+  told.push = (...all) => all.forEach(hear_answer);
   told.over = true;
   under_a_top(new Live(null, null), main);
   // WHY: what the server showed and nobody here made is something that has changed since.

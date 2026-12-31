@@ -564,6 +564,9 @@ fn shorter(l: Vec<St>, end_is_like: &[Jump]) -> Vec<St> {
                     _ => out.push(St::If(x, a, b)),
                 }
             }
+            St::Choose(at, x, l, d) if x.does < Does::MayStop && !jumps_to(&d, at) && l.iter().all(|w| are_same(&w.1, &d)) => {
+                out.extend(shorter(d, like));
+            }
             St::Choose(at, x, l, d) => {
                 let like = and(Jump::Out(at));
                 let mut l: Vec<_> = l.into_iter().map(|(n, l)| (n, shorter(l, &like))).collect();
@@ -595,6 +598,9 @@ fn shorter(l: Vec<St>, end_is_like: &[Jump]) -> Vec<St> {
         }
     }
     out
+}
+fn are_same(a: &[St], b: &[St]) -> bool {
+    a.len() == b.len() && a.iter().map(size).sum::<usize>() == b.iter().map(size).sum::<usize>() && format!("{a:?}") == format!("{b:?}")
 }
 // WHY: what comes after a way that leaves here is the other way, and without the jump both can become one value.
 fn rest_as_the_other_way(mut l: Vec<St>, at: Label) -> Vec<St> {
@@ -841,6 +847,12 @@ fn returned(l: Vec<St>, at: Label, x: &Option<Ex>) -> Vec<St> {
     }).collect()
 }
 fn chosen(x: Ex, p: Ex, q: Ex) -> Ex {
+    if let [Bit::Var(v, Use::Value(_)), Bit::Text(t)] = &x.bits[..] {
+        let same = match t.as_str() { " === null" => Some((&p, &q)), " !== null" => Some((&q, &p)), _ => None };
+        if let Some((_, it)) = same.filter(|(none, it)| none.is_text() == Some("null") && it.is_var() == Some(*v)) {
+            return it.clone();
+        }
+    }
     match (p.is_text(), q.is_text()) {
         (Some("true"), Some("false")) => x,
         (_, Some("false")) => Ex::of("{} && {}", AND, vec![(x, AND), (p, AND)]),
@@ -1268,8 +1280,14 @@ fn known(mut x: Ex) -> Ex {
             return Ex::text(if is { a } else { b }, WHOLE);
         }
     }
+    if let Some((b, c)) = t.strip_prefix("(null === null ? ").and_then(|t| t.split_once(" : ")) {
+        if let (true, Some((_, after))) = (is_literal(b), c.split_once(')')) {
+            return known(Ex::text(format!("{b}{after}"), x.strength));
+        }
+    }
+    let is_fixed = |t: &str| is_literal(t) || t == "null" || t.strip_suffix('n').is_some_and(|t| t.trim_start_matches('-').bytes().all(|c| c.is_ascii_digit()));
     if let Some((a, b)) = t.split_once(" === ") {
-        return if is_literal(a) && is_literal(b) { yes(a == b) } else { x };
+        return if is_fixed(a) && is_fixed(b) { yes(a == b) } else { x };
     }
     let inside = |f: &str| t.strip_prefix(f)?.strip_suffix(')');
     if let Some((Some(i), Some((Some(n), _)))) = inside("index(").and_then(|t| t.split_once(", ")).map(|(i, r)| (literal(i), r.split_once(", ").map(|(n, at)| (literal(n), at)))) {

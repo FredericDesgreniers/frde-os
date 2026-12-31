@@ -21,7 +21,7 @@ impl<T> Vec<T> {
     #[inline] pub const fn new() -> Vec<T> { Vec { p: NonNull::dangling(), cap: 0, len: 0, of: PhantomData } }
     #[inline] pub fn with_capacity(n: usize) -> Vec<T> { let mut v = Vec::new(); if n > 0 { v.set_room(n); } v }
     #[inline] pub unsafe fn from_raw_parts(p: *mut T, len: usize, cap: usize) -> Vec<T> { Vec { p: NonNull::new_unchecked(p), cap, len, of: PhantomData } }
-    fn set_room(&mut self, n: usize) { unsafe { self.p = NonNull::new_unchecked(with_room_for(self.p.as_ptr() as *mut u8, mem::size_of::<T>(), mem::align_of::<T>(), self.cap, n) as *mut T); } self.cap = n; }
+    fn set_room(&mut self, n: usize) { let (size, align) = if cfg!(target_arch = "js") { (0, 0) } else { (mem::size_of::<T>(), mem::align_of::<T>()) }; unsafe { self.p = NonNull::new_unchecked(with_room_for(self.p.as_ptr() as *mut u8, size, align, self.cap, n) as *mut T); } self.cap = n; }
     #[cold]
     fn grow(&mut self, more: usize) {
         if cfg!(target_arch = "js") { return self.set_room(ENOUGH_FOR_ALL) }
@@ -174,18 +174,18 @@ impl<T, I: SliceIndex<[T]>> IndexMut<I> for Vec<T> { #[inline] fn index_mut(&mut
 impl<T: Clone> Clone for Vec<T> { fn clone(&self) -> Self { let mut v = Vec::with_capacity(self.len); v.extend_from_slice(self); v } }
 impl<T> Default for Vec<T> { #[inline] fn default() -> Self { Vec::new() } }
 impl<T: fmt::Debug> fmt::Debug for Vec<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { self.as_slice().fmt(f) } }
-impl<A: PartialEq<B>, B> PartialEq<Vec<B>> for Vec<A> { #[inline] fn eq(&self, o: &Vec<B>) -> bool { self[..] == o[..] } }
-impl<A: PartialEq<B>, B> PartialEq<[B]> for Vec<A> { fn eq(&self, o: &[B]) -> bool { self[..] == *o } }
-impl<A: PartialEq<B>, B> PartialEq<&[B]> for Vec<A> { fn eq(&self, o: &&[B]) -> bool { self[..] == **o } }
-impl<A: PartialEq<B>, B, const N: usize> PartialEq<[B; N]> for Vec<A> { fn eq(&self, o: &[B; N]) -> bool { self[..] == o[..] } }
-impl<A: PartialEq<B>, B, const N: usize> PartialEq<&[B; N]> for Vec<A> { fn eq(&self, o: &&[B; N]) -> bool { self[..] == o[..] } }
-impl<A: PartialEq<B>, B> PartialEq<Vec<B>> for [A] { fn eq(&self, o: &Vec<B>) -> bool { *self == o[..] } }
-impl<A: PartialEq<B>, B> PartialEq<Vec<B>> for &[A] { fn eq(&self, o: &Vec<B>) -> bool { **self == o[..] } }
-impl<A: PartialEq<B>, B, const N: usize> PartialEq<Vec<B>> for [A; N] { fn eq(&self, o: &Vec<B>) -> bool { self[..] == o[..] } }
+impl<A: PartialEq<B>, B> PartialEq<Vec<B>> for Vec<A> { #[inline] fn eq(&self, o: &Vec<B>) -> bool { *self.as_slice() == *o.as_slice() } }
+impl<A: PartialEq<B>, B> PartialEq<[B]> for Vec<A> { fn eq(&self, o: &[B]) -> bool { *self.as_slice() == *o } }
+impl<A: PartialEq<B>, B> PartialEq<&[B]> for Vec<A> { fn eq(&self, o: &&[B]) -> bool { *self.as_slice() == **o } }
+impl<A: PartialEq<B>, B, const N: usize> PartialEq<[B; N]> for Vec<A> { fn eq(&self, o: &[B; N]) -> bool { *self.as_slice() == o[..] } }
+impl<A: PartialEq<B>, B, const N: usize> PartialEq<&[B; N]> for Vec<A> { fn eq(&self, o: &&[B; N]) -> bool { *self.as_slice() == o[..] } }
+impl<A: PartialEq<B>, B> PartialEq<Vec<B>> for [A] { fn eq(&self, o: &Vec<B>) -> bool { *self == *o.as_slice() } }
+impl<A: PartialEq<B>, B> PartialEq<Vec<B>> for &[A] { fn eq(&self, o: &Vec<B>) -> bool { **self == *o.as_slice() } }
+impl<A: PartialEq<B>, B, const N: usize> PartialEq<Vec<B>> for [A; N] { fn eq(&self, o: &Vec<B>) -> bool { self[..] == *o.as_slice() } }
 impl<T: Eq> Eq for Vec<T> {}
-impl<T: PartialOrd> PartialOrd for Vec<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self[..].partial_cmp(&o[..]) } }
-impl<T: Ord> Ord for Vec<T> { fn cmp(&self, o: &Self) -> Ordering { self[..].cmp(&o[..]) } }
-impl<T: Hash> Hash for Vec<T> { fn hash<H: Hasher>(&self, h: &mut H) { self[..].hash(h) } }
+impl<T: PartialOrd> PartialOrd for Vec<T> { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { self.as_slice().partial_cmp(o.as_slice()) } }
+impl<T: Ord> Ord for Vec<T> { fn cmp(&self, o: &Self) -> Ordering { self.as_slice().cmp(o.as_slice()) } }
+impl<T: Hash> Hash for Vec<T> { fn hash<H: Hasher>(&self, h: &mut H) { self.as_slice().hash(h) } }
 impl<T> AsRef<[T]> for Vec<T> { fn as_ref(&self) -> &[T] { self } }
 impl<T> AsRef<Vec<T>> for Vec<T> { fn as_ref(&self) -> &Vec<T> { self } }
 impl<T> AsMut<[T]> for Vec<T> { fn as_mut(&mut self) -> &mut [T] { self } }
