@@ -127,6 +127,7 @@ fn check_what_was_put_off() {
         each(&konst::read_but_not_checked(), |c| globals::const_body(*c));
         check_written_dyns();
     }
+    unused::refuse_numbers_whose_macros_could_declare_something();
 }
 fn check_written_dyns() {
     let dyns = std::mem::take(&mut *defs::WRITTEN_DYNS.lock().unwrap());

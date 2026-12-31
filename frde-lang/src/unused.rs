@@ -104,6 +104,24 @@ impl LeadsTo {
     }
 }
 
+static NUMBERS_WITH_MACROS: Mutex<Vec<(Span, Vec<NameInAMacro>)>> = Mutex::new(vec![]);
+pub fn a_number_that_is_only_read(at: Span, names_in_calls_of_macros: &[NameInAMacro]) {
+    if !names_in_calls_of_macros.is_empty() {
+        NUMBERS_WITH_MACROS.lock().unwrap().push((at, names_in_calls_of_macros.to_vec()));
+    }
+}
+pub fn refuse_what_a_number_declares(at: Span) {
+    error(at, "nothing can be declared in a number that is part of a type or of an enum");
+}
+// WHY: a macro in a number is never followed, so what it declares would be lost without a word.
+pub fn refuse_numbers_whose_macros_could_declare_something() {
+    let all = std::mem::take(&mut *NUMBERS_WITH_MACROS.lock().unwrap());
+    if !all.is_empty() {
+        let could = LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, Counts::AnyName);
+        all.iter().filter(|n| could.one_of(&n.1)).for_each(|n| refuse_what_a_number_declares(n.0));
+    }
+}
+
 fn body(w: Whole) -> Option<L<Body>> {
     match w { Whole::Fn(f) => func(f).ast.body, Whole::ConstOrStatic(c) => konst(c).ast.value }
 }
