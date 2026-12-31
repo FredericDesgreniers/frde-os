@@ -1,5 +1,5 @@
 use crate::{ast::{self, Body, L}, defs::*, globals::Global, lex::{Token, P, T}, noted::Whole, parse::{given, ParsedNode}, pieces, util::*};
-use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex, OnceLock};
+use std::sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex};
 
 pub static ALSO_LOOK_AT_WHAT_NOTHING_USES: AtomicBool = AtomicBool::new(false);
 
@@ -83,25 +83,36 @@ enum Counts {
     AnyName,
     OnlyWhatIsCalledOrDeclares,
 }
-struct LeadsTo(Set<Sym>, Counts);
+struct LeadsTo {
+    all: Set<Sym>,
+    counts: Counts,
+    macros_looked_at: usize,
+}
 impl LeadsTo {
     fn new(items: &[Sym], counts: Counts) -> LeadsTo {
-        let all = IN_EACH_MACRO.lock().unwrap();
-        let mut out = LeadsTo(items.iter().copied().chain([sym("include"), sym("thread_local")]).collect(), counts);
+        let mut out = LeadsTo { all: items.iter().copied().chain([sym("include"), sym("thread_local")]).collect(), counts, macros_looked_at: 0 };
+        out.look_at_new_macros();
+        out
+    }
+    // WHY: a macro in a body can make another macro, which is only known from then on.
+    fn look_at_new_macros(&mut self) {
+        let macros = IN_EACH_MACRO.lock().unwrap();
+        let mut from = std::mem::replace(&mut self.macros_looked_at, macros.len());
         loop {
-            let before = out.0.len();
-            for (name, inside) in all.iter() {
-                if out.one_of(inside) {
-                    out.0.insert(*name);
+            let before = self.all.len();
+            for (name, inside) in &macros[from..] {
+                if self.one_of(inside) {
+                    self.all.insert(*name);
                 }
             }
-            if out.0.len() == before {
-                return out;
+            if self.all.len() == before {
+                return;
             }
+            from = 0;
         }
     }
     fn one_of(&self, names: &[NameInAMacro]) -> bool {
-        names.iter().any(|n| (n.is_called_or_declares || self.1 == Counts::AnyName) && self.0.contains(&n.name))
+        names.iter().any(|n| (n.is_called_or_declares || self.counts == Counts::AnyName) && self.all.contains(&n.name))
     }
 }
 
@@ -140,8 +151,10 @@ fn a_macro_made_it(w: Whole) -> bool {
     match w { Whole::Fn(f) => f >= early()[0], Whole::ConstOrStatic(c) => c >= early()[1] }
 }
 fn it_calls_a_macro_that_could_declare_something(w: Whole) -> bool {
-    static ALL: OnceLock<LeadsTo> = OnceLock::new();
-    let all = ALL.get_or_init(|| LeadsTo::new(&[&FOUND_WITHOUT_ITS_NAME[..], &FOUND_BY_ITS_NAME].concat(), Counts::AnyName));
+    static ALL: Mutex<Option<LeadsTo>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap();
+    let all = all.get_or_insert_with(|| LeadsTo::new(&[&FOUND_WITHOUT_ITS_NAME[..], &FOUND_BY_ITS_NAME].concat(), Counts::AnyName));
+    all.look_at_new_macros();
     body(w).is_some_and(|b| all.one_of(b.names_in_calls_of_macros))
 }
 pub fn a_macro_in_it_could_declare_something(w: Whole) -> bool {
@@ -153,8 +166,10 @@ pub const TURNS: usize = 4;
 // WHY: those that could make others without an end come one after another too, so that it's always the same one that gets too deep, and soon.
 pub const COULD_GO_ON_WITHOUT_AN_END: usize = 2;
 pub fn in_which_turn_it_is_checked(w: Whole) -> usize {
-    static ALL: OnceLock<[LeadsTo; COULD_GO_ON_WITHOUT_AN_END]> = OnceLock::new();
-    let all = ALL.get_or_init(|| [Counts::OnlyWhatIsCalledOrDeclares, Counts::AnyName].map(|c| LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, c)));
+    static ALL: Mutex<Option<[LeadsTo; COULD_GO_ON_WITHOUT_AN_END]>> = Mutex::new(None);
+    let mut all = ALL.lock().unwrap();
+    let all = all.get_or_insert_with(|| [Counts::OnlyWhatIsCalledOrDeclares, Counts::AnyName].map(|c| LeadsTo::new(&FOUND_WITHOUT_ITS_NAME, c)));
+    all.iter_mut().for_each(|l| l.look_at_new_macros());
     let could_go_on = || a_macro_made_it(w) && it_calls_a_macro_that_could_declare_something(w);
     let declares_an_impl = body(w).and_then(|b| all.iter().position(|l| l.one_of(b.names_in_calls_of_macros)));
     declares_an_impl.unwrap_or_else(|| if could_go_on() { COULD_GO_ON_WITHOUT_AN_END } else { TURNS - 1 })

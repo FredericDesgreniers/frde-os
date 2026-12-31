@@ -149,6 +149,13 @@ unused() {
   for n in 1 2 3 4 5 6 7 8; do $frde --all lib=lib.rs prog=prog.rs -o out 2>&1 | grep '^error: a macro makes'; done | sort | uniq -c | grep -q '^ *8 ' || { echo "unused: it's luck which function a macro makes over and over"; exit 1; }
   lib $(awk 'BEGIN { printf "macro_rules! endless { () => { "; for (i = 0; i < 300; i++) printf "fn q%d() { endless!{} } ", i; print "} } pub fn text() -> u32 { endless!{} 5 }" }')
   timeout 10 $frde lib=lib.rs prog=prog.rs -o out > /dev/null 2>&1; [ $? = 1 ] || { echo "unused: many functions that a macro makes over and over aren't stopped soon"; exit 1; }
+  # A macro that a macro makes is only known once a body that calls that is checked.
+  ends='macro_rules! ends { () => { fn z() {} } }'
+  lib "$ends" $(awk 'BEGIN { printf "macro_rules! endless { () => { macro_rules! again { () => { endless!{} } } fn g() { again!{} } "; for (i = 0; i < 100; i++) printf "fn q%d() { ends!{} } ", i; print "} } pub fn text() -> u32 { endless!{} 5 }" }')
+  timeout 10 $frde lib=lib.rs prog=prog.rs -o out 2>&1 | grep -q 'a macro makes `g`' || { echo "unused: many functions that a macro in a macro makes over and over aren't stopped soon"; exit 1; }
+  lib 'macro_rules! endless { () => { macro_rules! again { () => { endless!{} } } fn g() { again!{} } fn h() { again!{} } } } pub fn text() -> u32 { endless!{} 5 }'
+  $frde lib=lib.rs prog=prog.rs -o out 2>&1 | grep -q 'a macro makes `g`' || { echo "unused: a macro in a macro makes two functions over and over, and nobody says which"; exit 1; }
+  main '{ use lib::Is; (&5u32).is() }'; lib "$is" 'macro_rules! f { () => { macro_rules! again { () => { is!(u32); } } fn q() { again!{} } } } pub fn unused() { f!{} }'; says yes 2; main 'lib::text()'
   # Functions that others make while the last ones are checked, after a trait was declared.
   late='macro_rules! e { () => { fn z() {} } } macro_rules! f { () => { fn q() { e!{} } } } macro_rules! t { () => { trait T {} } } pub fn text() -> u32 { f!{} 5 }'
   lib "$late" 'pub fn other() { t!{} }'; says yes 5

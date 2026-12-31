@@ -44,7 +44,7 @@ mod unused;
 pub mod wasm;
 mod whole;
 use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
-use std::{path::PathBuf, time::Instant};
+use std::{collections::VecDeque, path::PathBuf, time::Instant};
 use noted::Whole;
 use util::*;
 
@@ -104,7 +104,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
     let nodes = util::Nodes::new();
     let check = |some: &[Whole]| some.iter().copied().zip(each(some, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))).collect::<Vec<_>>();
     let (mut f, mut k) = (0, 0);
-    let mut turns = [const { vec![] }; unused::TURNS];
+    let mut turns = [const { VecDeque::new() }; unused::TURNS];
     let mut could_declare = vec![];
     let mut were_numbered_by_luck = false;
     let mut answers_changed_before = util::how_often_answers_changed();
@@ -118,11 +118,10 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
         if std::mem::take(&mut were_numbered_by_luck) {
             new[unused::COULD_GO_ON_WITHOUT_AN_END].sort_by_cached_key(|w| noted::words(*w));
         }
-        turns.iter_mut().zip(new).for_each(|(t, new)| drop(t.splice(0..0, new)));
+        turns.iter_mut().zip(new).for_each(|(t, new)| new.into_iter().rev().for_each(|w| t.push_front(w)));
         (f, k) = (defs::funcs(), defs::konsts());
         let [declares @ .., only_look] = &mut turns;
-        if let Some(turn) = declares.iter_mut().find(|t| !t.is_empty()) {
-            let one = turn.remove(0);
+        if let Some(one) = declares.iter_mut().find_map(|t| t.pop_front()) {
             declaring.extend(check(&[one]));
             could_declare.push(one);
             continue;
@@ -137,7 +136,7 @@ fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool +
             break;
         }
         let answers_changed = util::how_often_answers_changed();
-        bodies.extend(check(&std::mem::take(only_look)));
+        bodies.extend(check(&Vec::from(std::mem::take(only_look))));
         were_numbered_by_luck = true;
         assert!(util::how_often_answers_changed() == answers_changed, "an impl or a trait was declared after others had looked for one");
     }
