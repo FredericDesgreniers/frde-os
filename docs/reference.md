@@ -198,6 +198,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
+xtask/night.sh on          # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 110 requests, three times each (--about-itself only asks how the system is and was, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
@@ -214,12 +215,13 @@ repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 
 `./os check` runs a test program only if its code never passed exactly as it is now,
 in any checkout on this computer. What is only for debuggers doesn't count. Seeds are
-fixed, so the same code does the same. Checkouts whose checks differ, as in a branch
-that changes them, don't count on each other. Always run are test programs that
+fixed, so the same code does the same. Checkouts that decide in another way whether something passed, as in a branch
+that changes that, don't count on each other: `Results` in `xtask/src/passed.rs` says which files decide about the tests, which about the
+rules and which about e2e. So a change to `e2e.rs` leaves alone what is known of the tests. Always run are test programs that
 contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
-test enters in the copy, with the rule or without it. Where the test program has no marks, or in a landing, all rules
+test enters in the copy, with the rule or without it. Where the test program has no marks, all rules
 of the program are tried again when it or that list changed. The exceptions are the same. `./os e2e` skips a case that passed with the same kernel, the same
 `./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
 folder that `git rev-parse --git-common-dir` names.
@@ -252,11 +254,13 @@ them, and all tests of a program that always runs or that measures something.
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
 the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
-file, wherever it's in. A change to one of these files makes a landing run the tests of all that are in the same program,
-and a check compile all of them. `frde-lang/tests.sh` still compiles each file by itself.
+file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `frde-lang/tests.sh` still compiles each file by itself.
 
-`./os land` runs every test of a program that changed, and doesn't count what a check only ran in part. If one fails that
-a check would have skipped, it says that the marks are wrong and since which commit. Then something decides
+`./os land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./os check --all` runs
+every one, and `xtask/night.sh on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
+is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails, every landing says where its text is until a later run is
+fine, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
+If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
 other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
 

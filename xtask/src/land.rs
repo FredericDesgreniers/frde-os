@@ -1,4 +1,4 @@
-use crate::{check, e2e, passed::turn, rules, vm::root};
+use crate::{check, e2e, passed::{folder_of_all_checkouts, turn}, rules, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -109,7 +109,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/night.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
     ];
     let is_a_script_next_to_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
@@ -198,6 +198,11 @@ pub fn print_what_a_reviewer_needs() {
     }
 }
 
+fn what_the_last_night_found(folder: &Path) -> Option<String> {
+    let file = folder.join("frde-os-night-failed");
+    file.is_file().then(|| format!("Last night, a run of every test failed on main: {}\nSolve that before other work. `xtask/night.sh` runs it again.", file.display()))
+}
+
 const WHO_STARTED_THIS_ALSO_PUBLISHES: &str = "and publishes";
 
 fn publishes(said_by_who_started_this: Option<&std::ffi::OsStr>) -> bool {
@@ -227,6 +232,7 @@ pub fn land(owner_said_yes: bool) {
         e2e::run(&[], true);
         or_stop(move_main_if_nothing_changed_since(&dir, &commit));
         println!("main is now at {commit}");
+        what_the_last_night_found(&folder_of_all_checkouts()).inspect(|found| println!("{found}"));
     }
     if !publishes(again.as_deref()) {
         return;
@@ -242,6 +248,17 @@ pub fn land(owner_said_yes: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_landing_says_what_the_night_found_until_it_is_gone() {
+        let folder = std::env::temp_dir().join(format!("fos-night-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(what_the_last_night_found(&folder), None);
+        let as_the_script_calls_it = include_str!("../night.sh").split("--git-common-dir)/").nth(1).and_then(|s| s.split(';').next()).unwrap();
+        fs::write(folder.join(as_the_script_calls_it), "").unwrap();
+        assert!(what_the_last_night_found(&folder).is_some_and(|found| found.contains(as_the_script_calls_it)));
+        fs::remove_dir_all(&folder).unwrap();
+    }
 
     #[test]
     fn someone_always_publishes() {

@@ -54,6 +54,46 @@ pub fn hash_of_what_this_program_does() -> HashOfWhatItDoes {
 
 pub static TRY_ALL_AGAIN: AtomicBool = AtomicBool::new(false);
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum HowMuch {
+    ATenthOfTheRounds,
+    WhatCouldDoSomethingElse,
+    Everything,
+}
+impl HowMuch {
+    pub fn of(landing: bool) -> HowMuch {
+        match (TRY_ALL_AGAIN.load(Relaxed), landing) {
+            (true, _) => HowMuch::Everything,
+            (_, true) => HowMuch::WhatCouldDoSomethingElse,
+            _ => HowMuch::ATenthOfTheRounds,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Results {
+    Tests,
+    Rules,
+    Boots,
+}
+type NameAndText = (&'static str, &'static str);
+const DECIDE_ABOUT_TESTS: [NameAndText; 4] = [("check", include_str!("check.rs")), ("lang", include_str!("lang.rs")), ("marks", include_str!("marks.rs")), ("passed", include_str!("passed.rs"))];
+const DECIDES_ABOUT_RULES_TOO: NameAndText = ("rules", include_str!("rules.rs"));
+const DECIDE_ABOUT_BOOTS_TOO: [NameAndText; 2] = [("e2e", include_str!("e2e.rs")), ("vm", include_str!("vm.rs"))];
+impl Results {
+    fn decided_by(self) -> Vec<NameAndText> {
+        let more: &[NameAndText] = match self {
+            Results::Tests => &[],
+            Results::Rules => &[DECIDES_ABOUT_RULES_TOO],
+            Results::Boots => &DECIDE_ABOUT_BOOTS_TOO,
+        };
+        [&DECIDE_ABOUT_TESTS, more].concat()
+    }
+}
+fn name_for_all_that_decide_the_same(files: &[NameAndText]) -> String {
+    hex(&Sha1::digest(files.iter().flat_map(|(name, text)| [Sha1::digest(name), Sha1::digest(text)]).flatten().collect::<Vec<u8>>()))
+}
+
 pub struct Passed(pub PathBuf);
 
 impl Passed {
@@ -61,10 +101,8 @@ impl Passed {
     pub fn at(folder: PathBuf) -> Passed {
         Passed(folder)
     }
-    pub fn shared_by_checkouts_with_the_same_checks() -> Passed {
-        let checks = [include_str!("check.rs"), include_str!("e2e.rs"), include_str!("lang.rs"), include_str!("marks.rs"), include_str!("passed.rs"), include_str!("rules.rs"), include_str!("vm.rs")];
-        let all: Vec<u8> = checks.iter().flat_map(Sha1::digest).collect();
-        Passed(folder_of_all_checkouts().join("frde-os-passed").join(hex(&Sha1::digest(all))))
+    pub fn shared_by_checkouts_that_decide_the_same_about(results: Results) -> Passed {
+        Passed(folder_of_all_checkouts().join("frde-os-passed").join(name_for_all_that_decide_the_same(&results.decided_by())))
     }
     pub fn has(&self, name: &str, hash_of_all_that_decides: &str) -> bool {
         !TRY_ALL_AGAIN.load(Relaxed) && self.file(name, hash_of_all_that_decides).is_file()
@@ -81,7 +119,7 @@ impl Passed {
     }
 }
 
-fn folder_of_all_checkouts() -> PathBuf {
+pub fn folder_of_all_checkouts() -> PathBuf {
     git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo").into()
 }
 
@@ -244,6 +282,20 @@ mod tests {
         assert!(!passed.has("t", &first), "it failed later");
         assert!(passed.has("t", of_another_checkout));
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_what_decides_about_results_makes_them_forgotten() {
+        let forgets = |results: Results, changed: &str| {
+            let now = results.decided_by();
+            let then: Vec<NameAndText> = now.iter().map(|(name, text)| (*name, if *name == changed { "other" } else { text })).collect();
+            name_for_all_that_decide_the_same(&now) != name_for_all_that_decide_the_same(&then)
+        };
+        let who_forgets = |changed: &str| [Results::Tests, Results::Rules, Results::Boots].map(|r| forgets(r, changed));
+        for shared in ["check", "lang", "marks", "passed"] {
+            assert_eq!(who_forgets(shared), [true; 3], "{shared}");
+        }
+        assert_eq!([who_forgets("rules"), who_forgets("e2e"), who_forgets("vm")], [[false, true, false], [false, false, true], [false, false, true]]);
     }
 
     #[test]

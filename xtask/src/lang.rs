@@ -1,7 +1,7 @@
 use crate::{
     check::{measures_time_or_counts_steps, nice, Program},
     land::Res,
-    passed::{each, hash, hash_with, Passed, Turn},
+    passed::{each, hash, hash_with, Passed, Results, Turn},
     site,
     vm::root,
 };
@@ -115,7 +115,7 @@ fn make_unless_nothing_changed(passed: &Passed, to: &Path, anyway: bool, from: &
 }
 
 pub fn system(every: bool) -> Res<()> {
-    let (passed, edition) = (Passed::shared_by_checkouts_with_the_same_checks(), root().join("extensions/computer.frde"));
+    let (passed, edition) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("extensions/computer.frde"));
     compiler()?;
     done(script(&root(), "vault.sh").arg("--if-older"))?;
     let from = |layer: &str| {
@@ -167,7 +167,7 @@ pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
 }
 
 fn try_in_node(page: &Path) -> Res<()> {
-    let passed = Passed::shared_by_checkouts_with_the_same_checks();
+    let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
     let program = hash(&[page, &root().join("frde-lang/page.mjs")]);
     if !passed.has("page", &program) {
         done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page))?;
@@ -179,7 +179,7 @@ fn try_in_node(page: &Path) -> Res<()> {
 pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
 
 fn try_in_chrome(page: &Path) -> Res<()> {
-    let (passed, [chrome, worker]) = (Passed::shared_by_checkouts_with_the_same_checks(), ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
+    let (passed, [chrome, worker]) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
     for file in IN_CHROME {
         let test = root().join(file);
         let name = &file.replace('/', "-");
@@ -193,7 +193,7 @@ fn try_in_chrome(page: &Path) -> Res<()> {
 }
 
 fn try_lock_with_a_passkey(page: &Path) -> Res<()> {
-    let (passed, site, test) = (Passed::shared_by_checkouts_with_the_same_checks(), root().join("target/site"), root().join("crates/web/tests/lock.mjs"));
+    let (passed, site, test) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"), root().join("crates/web/tests/lock.mjs"));
     let all = hash_with(&[&test], &site::write_all_that_browsers_get(&site, page, "")?);
     if !passed.has("lock", &all) {
         done(nice("node").arg(&test).arg(&site))?;
@@ -298,7 +298,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
         let path = to.join(format!("{layer}-{test}"));
         let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
         let from = || hash_of_all_that_decides_what_is_made(copy, if its.is_empty() { std::slice::from_ref(file) } else { its }, &format!("{words} {modules} {marks:?}"));
-        make_unless_nothing_changed(&Passed::shared_by_checkouts_with_the_same_checks(), &path, every, &from, &|| {
+        make_unless_nothing_changed(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &path, every, &from, &|| {
             let made = path.with_extension("new");
             done(compiler()?
                 .current_dir(copy.join("frde-lang"))
