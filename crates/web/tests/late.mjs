@@ -59,6 +59,14 @@ async function inABrowser(part, does) {
       if (!whereToPutPictures) return;
       fs.writeFileSync(path.join(whereToPutPictures, `${name}.png`), Buffer.from((await cdp("Page.captureScreenshot")).data, "base64"));
     };
+    const press = async (label) => {
+      await until(`shown().includes(${JSON.stringify(label)}) || !!off()`);
+      const [x, y] = await run(`(() => {
+        const { x, y, width, height } = [...document.querySelectorAll("#words > *, #below button")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)}).getBoundingClientRect();
+        return [x + width / 2, y + height / 2];
+      })()`);
+      for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+    };
     const askForTheApp = async () => {
       replies.push({ say: "", commands: [{ do: "view.save", name: "Counter", code: APP }, { do: "view.open", name: "Counter" }] });
       await run(`type("make a counter")`);
@@ -67,7 +75,7 @@ async function inABrowser(part, does) {
     await cdp("Page.enable");
     await cdp("Page.navigate", { url: `${here}/os` });
     await until(`!off() && shown().length > 20`);
-    await does({ site, waiting, run, until, picture, askForTheApp, theyArrive, cdp, here });
+    await does({ site, waiting, run, until, picture, press, askForTheApp, theyArrive, cdp, here });
   } finally {
     chrome.kill("SIGKILL");
     await ended;
@@ -78,16 +86,36 @@ async function inABrowser(part, does) {
 }
 const fail = (why) => { throw new Error(why); };
 
-async function theFirstScreenNeedsOneFileAndAnAppWaitsForTheOthers({ waiting, run, until, picture, askForTheApp, theyArrive }) {
-  await picture("home-with-one-file");
+async function onlyAnAppIsWaitedFor({ run, until, picture, press, askForTheApp, theyArrive, cdp, here }) {
+  const seesWhetherItEverWaits = () => run(`(() => {
+    const rest = document.querySelector("#rest");
+    window.waited = !rest.hidden;
+    new MutationObserver(() => (window.waited ||= !rest.hidden)).observe(rest, { attributes: true });
+  })()`);
+  const nothingWaited = async (when) => { if (await run(`waited`)) fail(`${when} waits for more than the first file`); };
+  await cdp("WebAuthn.enable");
+  await cdp("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  await seesWhetherItEverWaits();
+  await until(`shown().includes("Set up passkey")`);
+  await picture("lock-with-one-file");
+  await press("Set up passkey");
+  await until(`shown().includes("Only your passkey opens it now.")`);
+  await until(`shown().includes("What should we do first?")`);
+  await nothingWaited("locking");
+  await cdp("Page.navigate", { url: `${here}/os` });
+  await until(`off().includes("This machine is locked")`);
+  await seesWhetherItEverWaits();
+  await run(`(document.querySelector("#rest").hidden = false)`);
+  if (await run(`waits()`)) fail("the message lies over what opens the lock");
+  await run(`(document.querySelector("#rest").hidden = true)`);
+  await seesWhetherItEverWaits();
+  await press("Unlock");
+  await until(`!off() && shown().includes("What should we do first?")`);
   await run(`type("h", "i")`);
   await until(`shown().includes("Type what you need: hi")`);
-  if (await run(`waits()`)) fail("the first screen waits for more than its own file");
-  await run(`type("")`);
-  await until(`waits()`);
-  waiting.splice(0).forEach((send) => send());
-  await until(`!waits()`);
-  if (whereToPutPictures) await run(`(type("/home"), 0)`), await pause(2500);
+  await run(`type("", "Backspace"), type("", "Backspace")`);
+  await picture("home-with-one-file");
+  await nothingWaited("the first screen");
   await askForTheApp();
   await until(`waits()`);
   const untilItHasFadedIn = 700, untilThePictureOfThePageHas = whereToPutPictures ? 2500 : 0;
@@ -95,9 +123,10 @@ async function theFirstScreenNeedsOneFileAndAnAppWaitsForTheOthers({ waiting, ru
   await picture("waits-for-apps");
   await run(`type("typed meanwhile")`);
   theyArrive();
-  const everyKeyAndEnter = "typed meanwhile".length + 1;
-  await until(`!waits() && shown().includes("Pressed ${everyKeyAndEnter}")`);
+  await until(`!waits() && shown().includes("Pressed 0")`);
   await picture("app-runs");
+  await press("Open the conversation");
+  await until(`shown().includes("typed meanwhile")`);
 }
 
 async function theMachineStopsWithoutBlamingTheAppAndGoesOn({ site, run, until, picture, askForTheApp, theyArrive, cdp, here }) {
@@ -122,9 +151,9 @@ async function anOlderPageGetsTheNewVersion({ site, waiting }) {
   site.others = "here";
 }
 
-const parts = { theFirstScreenNeedsOneFileAndAnAppWaitsForTheOthers, theMachineStopsWithoutBlamingTheAppAndGoesOn, anOlderPageGetsTheNewVersion };
+const parts = { onlyAnAppIsWaitedFor, theMachineStopsWithoutBlamingTheAppAndGoesOn, anOlderPageGetsTheNewVersion };
 const how = await Promise.allSettled(Object.entries(parts).map(([part, does]) => inABrowser(part, does)));
 const wrong = how.filter((h) => h.status === "rejected");
 wrong.forEach((h) => console.error(h.reason));
-if (!wrong.length) console.log("the first screen needs one file, and apps that are late are waited for and never blamed");
+if (!wrong.length) console.log("the lock and the first screen need one file, and only an app waits for the others and is never blamed");
 process.exit(wrong.length ? 1 : 0);

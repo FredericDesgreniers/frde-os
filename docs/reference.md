@@ -89,11 +89,12 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
-- **The first screen needs one small file**, `os.….bin`, a fifth of what there is in all. It has what ran in the first seconds of the visits that
-  `crates/web/tests/first.mjs` plays, also of each function only the parts that ran, and the data that this can reach. The compiler puts everything else
+- **The first screen needs one small file**, `os.….bin`, a fifth of what there is in all. It has what ran in the visits that
+  `crates/web/tests/first.mjs` plays: the lock, the first screen and what is asked there, up to the answer. Of each function it only has
+  the parts that ran, and it has the data that they can reach. The compiler puts everything else
   into `rest.….bin` (see `frde-lang/REFERENCE.md`), and what runs the apps is a program of its own, `apps.….bin`. The page downloads these two once the
-  first is there. If one is needed before that, the machine stands still until it's there, and the page says
-  "Almost ready…". What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
+  first is there. If one is needed before that, mostly because an app has to run, the machine stands still until it's there, and the page says
+  "Almost ready…", but never over the lock. What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
   and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
 - What the first screen starts to use makes the first file larger. Whatever is large and rarely needed at once is only read when it is, such as the world
   behind a map (`Atlas::have_the_world`), and the whole fonts: `assets/fonts/common.sh` makes small ones with the letters of most first screens, and
