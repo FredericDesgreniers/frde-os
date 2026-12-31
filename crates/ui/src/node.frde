@@ -1,4 +1,4 @@
-use crate::{draw::CURVE_POINTS_PER_STOP, icon_names, Map, Picture, prim::{refuse_unknown, Frame, Icon, Place, Size, Text, UnknownProperties}, Theme};
+use crate::{draw::CURVE_POINTS_PER_STOP, icon_names, Map, Picture, prim::{AsLargeAsFits, refuse_unknown, Frame, Icon, Place, Size, Text, UnknownProperties}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
 use fos_json::{FromJson, ToJson, Value};
 
@@ -157,6 +157,8 @@ pub enum Node {
         stretch: bool,
         #[json(default, skip_serializing_if = "core::ops::Not::not")]
         wide: bool,
+        #[json(default, skip_serializing_if = "Option::is_none")]
+        size: Option<AsLargeAsFits>,
         #[json(default, skip_serializing_if = "Value::is_null")]
         action: Value,
     },
@@ -417,7 +419,7 @@ impl Node {
     fn width_around_a_canvas(&self) -> Option<i32> {
         let (mut has_canvas, mut boxes_say_what_goes_where) = (false, false);
         self.walk(&mut |n| {
-            has_canvas |= matches!(n, Node::Canvas { stretch: false, wide: false, .. });
+            has_canvas |= matches!(n, Node::Canvas { stretch: false, wide: false, size: None, .. });
             boxes_say_what_goes_where |= matches!(n, Node::Frame(_));
         });
         (has_canvas && !boxes_say_what_goes_where).then(|| self.wants().max(400))

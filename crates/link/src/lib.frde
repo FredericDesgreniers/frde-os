@@ -19,8 +19,20 @@ pub use host::{carry_out, Host};
 pub use wire::{close, is_one_line, say, Door, Line, Lines, LONGEST_NOTE, START};
 
 use alloc::{boxed::Box, string::String, vec::Vec};
-use fos_harness::{Command, Event, State};
+use fos_harness::{Command, Display, Event, State};
 use fos_json::{FromJson, ToJson, Value};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct Size {
+    pub width: i32,
+    pub height: i32,
+    pub touch: bool,
+}
+impl Size {
+    pub fn seen(self, visible: bool) -> Display {
+        Display { width: self.width, height: self.height, touch: self.touch, visible }
+    }
+}
 
 #[derive(Debug, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
@@ -31,6 +43,7 @@ pub enum Note {
     Full { tab: String },
     Events { after: u64, events: Vec<Event>, beat: u64, saying: Option<String> },
     Seen { tab: String, seen: bool },
+    Size { tab: String, size: Size },
     // WHY: a connection can die in silence, so someone who comes back to a page can only tell that the machine is
     // there if it answers `Seen`.
     Heard { tab: String },
@@ -41,7 +54,7 @@ pub enum Note {
 impl Note {
     fn said_by_a_screen(&self) -> Option<&str> {
         match self {
-            Note::Hello { tab, .. } | Note::Seen { tab, .. } | Note::Do { tab, .. } => Some(tab),
+            Note::Hello { tab, .. } | Note::Seen { tab, .. } | Note::Size { tab, .. } | Note::Do { tab, .. } => Some(tab),
             Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => None,
         }
     }
@@ -49,7 +62,7 @@ impl Note {
         match self {
             Note::Here { tab } => tab.as_deref(),
             Note::Welcome { tab, .. } | Note::Full { tab } | Note::Heard { tab } | Note::Did { tab, .. } => Some(tab),
-            Note::Events { .. } | Note::Hello { .. } | Note::Seen { .. } | Note::Do { .. } => None,
+            Note::Events { .. } | Note::Hello { .. } | Note::Seen { .. } | Note::Size { .. } | Note::Do { .. } => None,
         }
     }
 }

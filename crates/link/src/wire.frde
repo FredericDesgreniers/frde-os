@@ -151,7 +151,8 @@ impl Door {
     }
 
     pub fn step<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, up: u64) -> Result<(), Fatal> {
-        self.host.tidy(rt, now, up, self.own_screen)?;
+        let told_once_as_it_never_changes = None;
+        self.host.tidy(rt, now, up, self.own_screen, told_once_as_it_never_changes)?;
         self.host.tell(rt);
         self.pass_on();
         Ok(())

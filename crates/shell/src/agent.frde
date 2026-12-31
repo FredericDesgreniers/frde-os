@@ -24,7 +24,7 @@ const PULLED_DOWN_TO_BE_PUT_AWAY: i32 = 24;
 const GONE_FROM_SIGHT_WHEN_PULLED_DOWN: i32 = 96;
 const PUSHED_DOWN_TO_CLOSE: i32 = 60;
 const LINES_IN_THE_BUBBLE: usize = 5;
-const HINT_STAYS_IN_A_GAME_MS: u64 = 3000;
+const HINT_STAYS_WHILE_AN_APP_HAS_THE_KEYS_MS: u64 = 3000;
 const OPENS_INTO_A_RING_MS: i64 = 130;
 const LIGHT_GOES_ROUND_MS: u64 = 1600;
 
@@ -61,7 +61,7 @@ pub struct Agent {
     working: bool,
     opened_into_a_ring_of_256: Ease,
     button_sends_of_256: Ease,
-    playing_ms: u64,
+    app_has_the_keys_ms: u64,
     words_in_the_bubble: Words,
     offers: Vec<(Rect, Offer)>,
     lines: Vec<Line>,
@@ -244,7 +244,7 @@ pub struct Talk<'a> {
     pub has_the_focus: Option<&'a Touch>,
     pub lit: [Glow; 2],
     pub caret_shows: bool,
-    pub playing: bool,
+    pub an_app_has_the_keys: bool,
     pub conversation_still_fades: bool,
     pub page: &'a Page,
     pub foot_of_the_page: Option<i32>,
@@ -288,7 +288,7 @@ impl Agent {
             working: false,
             opened_into_a_ring_of_256: Ease::default(),
             button_sends_of_256: Ease::default(),
-            playing_ms: 0,
+            app_has_the_keys_ms: 0,
             words_in_the_bubble: Words::default(),
             offers: Vec::new(),
             lines: Vec::new(),
@@ -424,7 +424,7 @@ impl Agent {
         self.said = Some(item.clone());
     }
 
-    pub fn step(&mut self, ms: u64, playing: bool, calm: bool) -> bool {
+    pub fn step(&mut self, ms: u64, an_app_has_the_keys: bool, calm: bool) -> bool {
         let go = |e: &mut Ease, pace: i64| if calm { e.arrive() } else { e.spring(ms, pace) };
         let mut moved = go(&mut self.pulled_past_an_end, crate::PULLED_PAGE_COMES_BACK_MS) | go(&mut self.pulled_down, crate::PULLED_PAGE_COMES_BACK_MS) | go(&mut self.w, PACE / 2) | go(&mut self.bubble_w, PACE / 2) | go(&mut self.bubble_h, PACE / 2);
         for scroll in [&mut self.scroll, &mut self.names_scrolled] {
@@ -448,9 +448,9 @@ impl Agent {
             self.said_ms = self.said_ms.saturating_sub(ms);
             moved |= self.said_ms == 0;
         }
-        let before = self.playing_ms;
-        self.playing_ms = if playing { before.saturating_add(ms) } else { 0 };
-        moved | (before < HINT_STAYS_IN_A_GAME_MS && self.playing_ms >= HINT_STAYS_IN_A_GAME_MS)
+        let before = self.app_has_the_keys_ms;
+        self.app_has_the_keys_ms = if an_app_has_the_keys { before.saturating_add(ms) } else { 0 };
+        moved | (before < HINT_STAYS_WHILE_AN_APP_HAS_THE_KEYS_MS && self.app_has_the_keys_ms >= HINT_STAYS_WHILE_AN_APP_HAS_THE_KEYS_MS)
     }
 
     pub fn buttons(&self) -> Vec<(Rect, Touch)> {
@@ -691,7 +691,7 @@ impl Agent {
         let open_w = OPEN_W.min(full.w - 32);
         let nothing_more_important_to_say = !self.open && (talk.work_waits_for_the_answer || state.turns.is_empty()) && talk.notice.is_none();
         let hint = talk.hint.as_ref().filter(|_| nothing_more_important_to_say);
-        let makes_room_for_a_game = talk.playing && hint.is_none() && talk.prompt.is_empty() && self.playing_ms >= HINT_STAYS_IN_A_GAME_MS && !self.working && !self.open;
+        let makes_room_for_an_app_with_the_keys = talk.an_app_has_the_keys && hint.is_none() && talk.prompt.is_empty() && self.app_has_the_keys_ms >= HINT_STAYS_WHILE_AN_APP_HAS_THE_KEYS_MS && !self.working && !self.open;
         let w = if self.open { open_w } else { PILL_W.min(full.w - 32) };
         let body = Style::BODY;
         let mut lines = line_ranges(fonts, body, talk.prompt, w - 2 * PILL - 4);
@@ -730,7 +730,7 @@ impl Agent {
             self.scroll.clamp(0, self.most_scroll);
             more = self.scroll.get() < self.most_scroll;
         }
-        self.w.aim(if makes_room_for_a_game { PILL } else { w });
+        self.w.aim(if makes_room_for_an_app_with_the_keys { PILL } else { w });
         let all = head + chat_h + RULE + foot;
         self.h.aim(if self.open { all } else { foot });
         if self.a_finger_holds_it && self.open {
@@ -1180,7 +1180,7 @@ impl Agent {
             }
             if talk.prompt.is_empty() {
                 let hint = match () {
-                    _ if talk.playing => "Press Ctrl+K to ask for something",
+                    _ if talk.an_app_has_the_keys => "Press Ctrl+K to ask for something",
                     _ if waiting => "Waiting for the network",
                     _ if self.working => "Working…",
                     _ if talk.work_waits_for_the_answer => "Waiting for you",
@@ -1321,8 +1321,8 @@ fn what_is_left_around(r: Rect, hole: Rect) -> Vec<Rect> {
 }
 
 fn has_a_round_button(p: Rect) -> bool {
-    let made_room_for_a_game = p.w <= PILL * 3;
-    !made_room_for_a_game
+    let made_room_for_an_app_with_the_keys = p.w <= PILL * 3;
+    !made_room_for_an_app_with_the_keys
 }
 
 pub fn nearest(stops: &[CaretStop], x: i32) -> usize {

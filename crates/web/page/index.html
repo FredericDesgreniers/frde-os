@@ -317,6 +317,7 @@ async function start(why = "") {
     if (worker !== mine) return;
     if (data.ready) {
       send({ size: size() });
+      send({ touch_first: PHONE });
       send({ online: navigator.onLine });
       send({ seen: !document.hidden });
       send({ sharp: sharp() });
@@ -669,7 +670,7 @@ function edit(e) {
   let to = SIDES[e.key];
   if (!to) return;
   const erase = e.key === "Backspace" || e.key === "Delete";
-  // Games know these by their own names.
+  // WHY: apps know these by their own names.
   if (!main && !word && (e.key === "Backspace" || (e.key.startsWith("Arrow") && !e.shiftKey))) return;
   if (MAC && main) to = { Left: "Start", Right: "End" }[to] ?? to;
   else if (word && (to === "Left" || to === "Right")) to = `Word${to}`;

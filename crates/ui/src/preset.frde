@@ -2,7 +2,7 @@ use crate::{
     arrange::{Item, Kind},
     layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
     markdown::{blocks, make_stand_out, Block, Change, Mark, DONE_ALREADY, NOT_DONE_YET},
-    prim::{Align, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
+    prim::{Align, AsLargeAsFits, AS_LARGE_AS_FITS, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
@@ -285,6 +285,10 @@ impl<'a> Ctx<'a> {
         let all = |children: &'a [Node]| -> Vec<Item<'a>> { children.iter().map(|c| self.item(c)).collect() };
         match n {
             Node::Frame(f) => Item { card: n.is_card(), ..Item::new(Kind::Frame(Cow::Borrowed(f), all(&f.children)), f.place.clone()) },
+            Node::Text(t) if t.size == AS_LARGE_AS_FITS => {
+                let place = Place { width: t.place.width.or(Some(Size::Share(1))), height: t.place.height.or(Some(Size::Share(1))), ..t.place.clone() };
+                Item::new(Kind::Text(Cow::Owned(Text { align: t.align.or(Some(Align::Center)), ..(**t).clone() })), place)
+            }
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
             Node::Markdown { text, mark: words } => {
                 let mut all = blocks(text);
@@ -293,6 +297,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
+            Node::Canvas { size: Some(AsLargeAsFits), .. } => Item::new(Kind::Canvas(n), Place { width: Some(Size::Share(1)), height: Some(Size::Share(1)), ..Place::default() }),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
             Node::Map(m) => Item::new(Kind::Map(m), m.place.clone()),
             Node::Picture(p) => {

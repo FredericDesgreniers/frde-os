@@ -2085,6 +2085,16 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(true)
     }
 
+    pub fn display(&mut self, now: u64, screen: u64, display: Display) -> Result<(), Fatal> {
+        let to = display.as_far_as_one_can_be();
+        if self.state.screens.get(&screen).is_some_and(|s| s.display != Some(to)) {
+            self.tick(now);
+            self.emit_on(Some(screen), &Actor::System, Body::ScreenChanged { to });
+            self.commit()?;
+        }
+        Ok(())
+    }
+
     pub fn an_app_works_on_something_long(&self) -> bool {
         !self.jobs.is_empty()
     }
