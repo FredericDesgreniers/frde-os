@@ -313,6 +313,7 @@ impl<D: BlockDevice> Tab<D> {
         match event {
             Event::PartOfALongNoteCame => f.something_came_since_the_last_step = true,
             Event::Online(true) if f.checking_whether_the_way_still_works => self.out.push(Note::Seen { tab: self.name.clone(), seen: self.seen }),
+            Event::Unlocked => f.start_all_waiting_again(),
             Event::ConnectionIsNewOrBroke => f.lose_the_machine_and_say_what_is_uncertain(),
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
             Event::NoteOfAnotherTab => {

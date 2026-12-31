@@ -331,7 +331,7 @@ async function start(why = "") {
     else if (data.screen !== undefined) sessionStorage.setItem("screen", data.screen);
     else if (data.locked) locked(data.locked);
     else if (data.unlocked) {
-      waits = false;
+      [waits, trouble] = [false, ""];
       forget();
       opens.hidden = over.hidden = true;
       say("Starting…", true);

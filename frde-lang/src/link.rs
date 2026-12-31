@@ -505,7 +505,7 @@ fn pe(mut image: Vec<u8>, base: u64, places: &[Place], start: u64, mut relocs: V
     let own = Place { first: relocs_at, in_the_file_until: relocs_at + list.0.len() as u64, end: relocs_at + list.0.len() as u64, may: 0 };
     for Place { first, in_the_file_until, end, may } in places.iter().chain([&own]) {
         let (first, in_the_file_until, end) = (*first, *in_the_file_until, *end);
-        let (n, how) = match may {
+        let (n, how) = match *may {
             0 => (b".reloc\0\0", 0x42000040),
             MAY_READ_AND_RUN => (b".text\0\0\0", 0x60000020),
             MAY_READ => (b".rdata\0\0", 0x40000040),
