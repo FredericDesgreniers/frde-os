@@ -129,6 +129,40 @@ fn odd(n: u32) -> bool {
 fn third(n: u32) -> bool {
     n == 0 || even(n - 1)
 }
+/// These two are the same once they are made fast, and only the calls tell what each of them is given. So what is known of one
+/// says nothing of the other, and it still has to be looked whether the numbers from both are in the list.
+#[inline(never)]
+fn last_digit(n: u32) -> u32 {
+    (n % 10).wrapping_add(1)
+}
+#[inline(never)]
+fn last_digit_the_long_way(n: u32) -> u32 {
+    let nobody_needs_it = n ^ 5;
+    let _ = nobody_needs_it.wrapping_mul(3);
+    (n % 10).wrapping_add(1)
+}
+#[inline(never)]
+fn one_of(l: &[u32; 4], i: u32) -> u32 {
+    l[i as usize]
+}
+#[inline(never)]
+fn another_of(l: &[u32; 4], i: u32) -> u32 {
+    l[i as usize] ^ 1
+}
+/// They declare something inside, and what is outside of them is all the same when they change places. But a panic says in which line
+/// it was.
+#[inline(never)]
+fn one_deep(l: &[u32], i: usize) -> u32 { //-13
+//13 fn two_deep(l: &[u32], i: usize) -> u32 { //+13
+    use std::convert::identity;
+    identity(l[i])
+}
+#[inline(never)]
+fn two_deep(l: &[u32], i: usize) -> u32 { //-13
+//13 fn one_deep(l: &[u32], i: usize) -> u32 { //+13
+    use std::convert::identity;
+    identity(l[i]) ^ 1
+}
 trait Say {
     fn say(&self) -> String;
 }
@@ -151,11 +185,15 @@ fn main() {
     println!("{} {} {}", even(l[2]), third(l[3]), odd(l[0]));
 //2     println!("{}", more(&l));
 //4     println!("{}", other(&l));
+    println!("{} {}", one_deep(&l, l[3] as usize), two_deep(&l, l[4] as usize));
     let mut m = l.clone();
     four(&mut m);
     println!("{} {} {m:?} {}", tenth(l[1] as f32), third_of(l[2] as f64), one as usize != two as usize);
     let all: [Box<dyn Say>; 2] = [Box::new(l), Box::new(vec!["a", "b"])]; //-9
 //9     let all: [Box<dyn Say>; 2] = [Box::new(l), Box::new(HashMap::from([(1, 2)]))];
     println!("{} {} {} {}", first_odd(), some_odd(all.len() - 2), first_two(), some_two(all.len() - 2));
+    let n = all.len() as u32 * 7;
+    println!("{}", if n > 100 { one_of(&TABLE, 3) } else { one_of(&TABLE, last_digit_the_long_way(n & 63)) });
+    println!("{}", if n > 100 { another_of(&TABLE, 3) } else { another_of(&TABLE, last_digit(n & 63)) });
     all.iter().for_each(|s| println!("{}", s.say()));
 }

@@ -1,4 +1,4 @@
-use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
+use crate::{util, defs::*, globals::*, infer::closure, keep::{File, Files}, ir::{self, sum, Abi, Blob, Gid, In, SaidOfNumber, Out, Outside}, lower::{self, Lowered, Packed}, mono::Inst, noted::{self, Whole}, opt::Span as Reach, pieces::{sources, Pieces}, run::{self, Value}, said::{self, Heard, Word}, ty::*, util::*};
 use crate::mir::FnTrait;
 use std::{path::Path, sync::OnceLock};
 
@@ -229,12 +229,17 @@ struct KeptWithNumbersOfNow {
     made_again: std::sync::atomic::AtomicU32,
 }
 static KEPT_WITH_NUMBERS_OF_NOW: OnceLock<KeptWithNumbersOfNow> = OnceLock::new();
-pub fn lowered(i: Inst) -> Option<Lowered> {
+pub fn lowered(i: Inst) -> Option<Packed> {
     let l = KEPT_WITH_NUMBERS_OF_NOW.get()?;
     let it = l.find(code(i)).filter(|_| i.whole().is_none_or(|w| !l.changed.contains(&w))).and_then(|mut from| {
         let heard = l.heard(&mut from)?;
+        let things = |from: &mut In| many(from, |from| ir::NumbersOfNow::thing(l, from.n()?));
+        let (names, calls, steps) = (things(&mut from)?, things(&mut from)?, from.n()? as usize);
+        if let Some(p) = Packed::as_if_lowered_again(from.0, &OnlyInOwnPieces(l), &heard, &names, &calls, steps) {
+            return Some(p);
+        }
         let out = Outside::read_before_the_function(&mut from, l)?;
-        Some(Lowered { f: ir::read_after_outside(from, &out)?, heard })
+        Some(Packed::new(Lowered { f: ir::read_after_outside(from, &out)?, heard }))
     });
     if it.is_none() {
         l.made_again.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -242,7 +247,7 @@ pub fn lowered(i: Inst) -> Option<Lowered> {
     it
 }
 pub fn value(i: Inst) -> Option<Value> {
-    let Inst::Const(c, []) = i else { return None };
+    let Inst::ConstOrStartOfStatic(c, []) = i else { return None };
     let l = KEPT_WITH_NUMBERS_OF_NOW.get()?;
     let mut from = l.find(global(Global::Static(c)))?;
     Some(Value { heard: l.heard(&mut from)?, blob: l.blob(&mut from)?? })
@@ -256,6 +261,19 @@ impl ir::NumbersOfNow for KeptWithNumbersOfNow {
     }
     fn place(&self, n: u64) -> Option<Span> {
         self.pieces.get(n as usize).copied()
+    }
+}
+// WHY: what isn't in a piece that is there each time has another name when it's lowered again.
+struct OnlyInOwnPieces<'a>(&'a KeptWithNumbersOfNow);
+impl ir::NumbersOfNow for OnlyInOwnPieces<'_> {
+    fn thing(&self, n: u64) -> Option<Gid> {
+        self.0.thing(n)
+    }
+    fn said(&self, n: u64) -> Option<SaidOfNumber> {
+        self.0.said(n)
+    }
+    fn place(&self, n: u64) -> Option<Span> {
+        self.0.place(n).filter(|_| (n as usize) < sources().all.len())
     }
 }
 struct FirstNumbersOfWhatBodiesDeclared(Vec<Option<[u32; 4]>>);
@@ -738,7 +756,7 @@ impl Saver {
                         out.n(v as u64);
                         self.tys(out, l)?
                     }
-                    Inst::Const(..) | Inst::ConstWithoutAName(..) => return None,
+                    Inst::ConstOrStartOfStatic(..) | Inst::ConstWithoutAName(..) => return None,
                 },
                 Global::Foreign(s) => {
                     out.byte(7);
@@ -748,7 +766,7 @@ impl Saver {
                     out.byte(8);
                     self.number(out, KindOfNumber::Const, c)?
                 }
-                Global::Seldom(..) | Global::LeftBySeldom => unreachable!("the linker makes these, after everything else"),
+                Global::PartOfAFunction(..) | Global::LeftByAPartOfAFunction => unreachable!("the linker makes these, after everything else"),
                 Global::Data(b) => {
                     out.byte(9);
                     self.blob(out, b)?
@@ -776,7 +794,7 @@ impl Saver {
         let here: Vec<Option<std::sync::Arc<lower::Packed>>> = order.iter().map(|g| if let Global::Code(i) = get(*g) { Some(lower::lowered(i)) } else { None }).collect();
         let with: Vec<Option<(Option<&lower::Packed>, &Heard, Option<&Blob>)>> = order.iter().zip(&here).map(|(g, l)| match get(*g) {
             Global::Code(_) => l.as_ref().map(|l| (Some(&**l), &l.heard, None)),
-            Global::Static(s) => run::value(Inst::Const(s, &[]), Span(0)).map(|v| (None, &v.heard, Some(&v.blob))),
+            Global::Static(s) => run::value(Inst::ConstOrStartOfStatic(s, &[]), Span(0)).map(|v| (None, &v.heard, Some(&v.blob))),
             _ => None,
         }).collect();
         for w in with.iter().flatten().flat_map(|w| &w.1.all) {
@@ -802,7 +820,19 @@ impl Saver {
             if let Some((f, heard, blob)) = w {
                 self.heard(&mut out, heard)?;
                 match (f, blob) {
-                    (Some(f), _) => out.0.extend(ir::write(&f.f(), &self)?),
+                    (Some(f), _) => {
+                        for l in [&f.names, &f.calls_as_often_as_made] {
+                            out.n(l.len() as u64);
+                            for g in l.iter() {
+                                out.n(ir::LastingNames::thing(&self, *g)?);
+                            }
+                        }
+                        out.n(f.steps as u64);
+                        match f.with_other_names(&self)?.if_places_have_names_themselves() {
+                            Some(b) => out.0.extend(b),
+                            None => out.0.extend(ir::write(&f.f(), &self)?),
+                        }
+                    }
                     (_, Some(b)) => self.blob(&mut out, b)?,
                     _ => {}
                 }

@@ -10,10 +10,8 @@ pub enum Global {
     // WHY: data that looks the same is only there once, which is right because it never changes.
     Data(&'static Blob),
     Static(u32),
-    /// A part of this function that is a function of its own in a program for a page. Only the linker makes these, after everything else.
-    Seldom(Gid, u32),
-    /// Where such a part leaves what the function goes on with.
-    LeftBySeldom,
+    PartOfAFunction(Gid, u32),
+    LeftByAPartOfAFunction,
 }
 static ALL: Table<Global> = Table::new();
 static IDS: Memo<Global, Gid> = Memo::new();
@@ -51,8 +49,8 @@ pub fn name(g: Gid) -> String {
     match get(g) {
         Global::Code(i) => inst_name(i),
         Global::Foreign(s) => s.str().into(),
-        Global::LeftBySeldom => "what a part left".into(),
-        Global::Seldom(g, k) => format!("part {k} of {}", name(g)),
+        Global::LeftByAPartOfAFunction => "what a part left".into(),
+        Global::PartOfAFunction(g, k) => format!("part {k} of {}", name(g)),
         Global::Static(c) => konst(c).name.sym.str().into(),
         Global::Data(b) => match std::str::from_utf8(&b.bytes) {
             Ok(s) if b.links.is_empty() && b.align == 1 => format!("{s:?}"),
@@ -210,5 +208,8 @@ impl crate::opt::World for World<'_> {
     }
     fn whole_program_facts(&self) -> Option<&dyn crate::opt::Facts> {
         self.facts
+    }
+    fn is_optimised_again_with_facts_later(&self) -> bool {
+        self.facts.is_none()
     }
 }

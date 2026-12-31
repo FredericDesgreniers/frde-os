@@ -1,56 +1,50 @@
-//! Writes the instructions for a function, once it's known where every value is.
 use crate::{asm::*, outer, regs::*};
 use frde_base::*;
 use frde_ir::*;
 
-/// A function as bytes, with what has to be filled in when everything has its place.
+type WhichCheck = u8;
 pub struct Code {
     pub bytes: Vec<u8>,
     pub needs: Vec<(u32, Need)>,
-    /// What can go wrong in it: which check, and where that is in the source.
-    pub sites: Vec<(u8, Span)>,
-    /// How much of the stack it takes while it runs, with where it goes back to.
+    pub sites: Vec<(WhichCheck, Span)>,
+    // WHY: this counts the address where it goes back to as well.
     pub stack: u32,
 }
+type Label = u32;
+type NumberOfTheCheck = u32;
+type Step = u32;
 struct Emit<'a> {
     a: Asm,
     f: &'a Func,
     p: &'a Plan,
-    /// Where the places on the stack start, after what goes to others and before the slots.
+    // WHY: from the bottom of the frame, there is what goes to others, then these places of `unit` bytes, then the slots.
     spill_at: i32,
-    /// How much room each of them has.
     unit: i32,
     slot_at: i32,
     frame: i32,
     saved: Vec<R>,
-    sites: Vec<(u8, Span)>,
-    /// Checks that fail: where they start, which, and what is said about it.
-    stubs: Vec<(u32, u32, Option<(V, V)>, u32)>,
-    /// Which place this is, for `Plan::at`.
+    sites: Vec<(WhichCheck, Span)>,
+    ends_of_failed_checks: Vec<(Label, NumberOfTheCheck, Option<(V, V)>, Step)>,
     at: u32,
-    /// What the last step did to the flags where that depends on how it was done: it left them alone, or an address had to be worked out.
-    calm: bool,
-    loud: bool,
+    left_the_flags_alone: bool,
+    changed_the_flags_for_an_address: bool,
     nobody_asks_for_flags: bool,
     has_frame: bool,
     goes_on_there: bool,
 }
-/// Where something comes from.
 #[derive(Clone, Copy, Debug)]
 enum From {
     V(V),
     R(R),
-    /// In the frame of whoever called this.
-    In(i32),
+    FrameOfTheCaller(i32),
 }
 
-/// Blocks in which nothing is left to do are gone past.
-fn straighten(f: &mut Func, p: &mut Plan) {
+fn go_past_empty_blocks(f: &mut Func, p: &mut Plan) {
     let mut to: Vec<Option<To>> = vec![None; f.blocks.len()];
     for b in &p.order {
         let x = &f.blocks[*b as usize];
         let own = p.start[*b as usize]..p.start[*b as usize] + 4 + x.all.len() as u32 * 2;
-        if *b == 0 || p.frames_start.contains(b) || p.pieces.iter().any(|p| own.contains(&p.from)) || !x.all.iter().all(|i| p.fold[*i as usize]) {
+        if *b == 0 || p.frames_start.contains(b) || p.pieces_by_value_and_place.iter().any(|p| own.contains(&p.from)) || !x.all.iter().all(|i| p.fold[*i as usize]) {
             continue;
         }
         if let End::Goto(t) = &x.end {
@@ -128,10 +122,10 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     if let Err(e) = crate::placed::check(&f, &p) {
         panic!("{}: {e}\n{f}", called(me));
     }
-    straighten(&mut f, &mut p);
+    go_past_empty_blocks(&mut f, &mut p);
     loops_end_where_they_may_be_left(&f, &mut p);
-    let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (FREE >> r & 1 == 0 || f.abi == Abi::Efi && FREE_EFI >> r & 1 == 0)).collect();
-    // The registers for fractions that others under this ABI expect to stay.
+    let saved: Vec<R> = [RBX, RBP, 12, 13, 14, 15, RSI, RDI].into_iter().filter(|r| p.used >> r & 1 == 1 && (MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 0 || f.abi == Abi::Efi && MAY_BE_CHANGED_BY_AN_EFI_CALL >> r & 1 == 0)).collect();
+    // WHY: the registers for fractions that others under this ABI expect to stay.
     let floats: Vec<R> = if f.abi == Abi::Efi { (X + 6..X + 16).collect() } else { vec![] };
     let last_calls: Vec<Option<V>> = f.blocks.iter().map(|x| match &x.end {
         End::Return(l) if !p.lends_its_frame => call_that_is_last(&f, &x.all, l).map(|n| x.all[n]),
@@ -157,17 +151,17 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     if !floats.is_empty() {
         frame = floats_at + floats.len() as i32 * 16;
     }
-    // Calls start with the stack at a multiple of 16, and this one came with 8 on top of it.
+    // WHY: calls start with the stack at a multiple of 16, and this one came with 8 on top of it.
     let pushed = saved.len() as i32 * 8 + 8;
     if frame > 0 || calls {
         frame = ((frame + pushed + 15) & !15) - pushed;
     }
-    let mut e = Emit { a: Asm { addresses_fit_in_31_bits: crate::ADDRESSES_FIT_IN_31_BITS.load(std::sync::atomic::Ordering::Relaxed), ..Asm::default() }, f: &f, p: &p, spill_at, unit, slot_at, frame, saved, sites: vec![], stubs: vec![], at: 0, calm: false, loud: false, nobody_asks_for_flags: false, has_frame: true, goes_on_there: false };
+    let mut e = Emit { a: Asm { addresses_fit_in_31_bits: crate::ADDRESSES_FIT_IN_31_BITS.load(std::sync::atomic::Ordering::Relaxed), ..Asm::default() }, f: &f, p: &p, spill_at, unit, slot_at, frame, saved, sites: vec![], ends_of_failed_checks: vec![], at: 0, left_the_flags_alone: false, changed_the_flags_for_an_address: false, nobody_asks_for_flags: false, has_frame: true, goes_on_there: false };
     e.a.labels = vec![0; f.blocks.len()];
-    if crate::MARKS.load(std::sync::atomic::Ordering::Relaxed) {
-        // One byte is set to 1. That changes no register and no flag, so all that follows stays as it is.
+    if crate::EVERY_FUNCTION_MARKS_THAT_IT_WAS_ENTERED.load(std::sync::atomic::Ordering::Relaxed) {
+        // WHY: this sets one byte to 1, which changes no register and no flag, so all that follows stays as it is.
         e.a.code.extend([0xc6, 5, 0, 0, 0, 0, 1]);
-        e.a.needs.push((2, Need::Mark));
+        e.a.needs.push((2, Need::MarkOfThisFunction));
     }
     let thunk = if f.abi == Abi::Interrupt { e.interrupt(me) } else { None };
     if p.frames_start.is_empty() {
@@ -176,20 +170,19 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
     for (i, r) in floats.iter().enumerate() {
         e.a.store16(M::frame(floats_at + i as i32 * 16), *r);
     }
-    // What was given is moved to where it's wanted.
     let abi = if f.abi == Abi::Interrupt { Abi::Own } else { f.abi };
     let params = &f.blocks[0].params;
     let above = if p.frames_start.is_empty() { e.frame + e.saved.len() as i32 * 8 + 8 } else { 8 };
     let moves = params.iter().zip(args(abi, params.iter().map(|v| f.t(*v)))).map(|(v, l)| {
         let from = match l {
             Loc::R(r) => From::R(r),
-            Loc::S(s) => From::In(above + s as i32 * 8),
+            Loc::S(s) => From::FrameOfTheCaller(above + s as i32 * 8),
             _ => unreachable!(),
         };
         (p.loc[*v as usize], from, f.t(*v))
     }).collect();
-    e.moves(moves);
-    let mut fetch: Vec<Piece> = p.pieces.iter().filter(|p| !p.made).copied().collect();
+    e.move_as_if_at_the_same_time(moves);
+    let mut fetch: Vec<Piece> = p.pieces_by_value_and_place.iter().filter(|p| !p.made).copied().collect();
     fetch.sort_by_key(|p| p.from);
     for (n, b) in p.order.iter().enumerate() {
         e.a.label(*b);
@@ -206,22 +199,22 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
             if p.fold[*i as usize] {
                 continue;
             }
-            let known = e.known();
-            e.fetch(&fetch);
-            e.still(known);
-            (e.loud, e.calm) = (false, false);
+            let known = e.flags_still_compare();
+            e.load_what_has_a_register_from_here(&fetch);
+            e.say_whether_flags_still_compare(known);
+            (e.changed_the_flags_for_an_address, e.left_the_flags_alone) = (false, false);
             e.goes_on_there = last_calls[*b as usize] == Some(*i);
             e.step(*i, x.all.get(k + 1).copied());
             if e.goes_on_there {
                 break;
             }
-            let calm = match f.op(*i) {
+            let leaves_them_alone = match f.op(*i) {
                 Op::Load(..) | Op::VolatileLoad(_) | Op::Conv(..) | Op::SecondResult(_) => true,
                 Op::Store(_, _, x) | Op::VolatileStore(_, x) => !p.fold[x as usize],
-                Op::Bin(..) => e.calm,
+                Op::Bin(..) => e.left_the_flags_alone,
                 _ => false,
             };
-            e.still(known && calm && !e.loud);
+            e.say_whether_flags_still_compare(known && leaves_them_alone && !e.changed_the_flags_for_an_address);
             if let Op::Call(c) = f.op(*i) {
                 done = f.calls[c as usize].never_returns;
             }
@@ -229,16 +222,16 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
         e.at = start + x.all.len() as u32 * 2;
         if last_calls[*b as usize].is_some() {
         } else if !done {
-            e.fetch(&fetch);
+            e.load_what_has_a_register_from_here(&fetch);
             e.end(&x.end, next, &floats, floats_at);
         } else {
-            // Something has to be after the call, or it looks like it came from what is next.
+            // WHY: something has to be after the call, or it looks like it came from what is next.
             e.a.b(0x0f);
             e.a.b(0x0b);
         }
     }
     e.fails();
-    e.a.finish(me);
+    e.a.finish_with_the_shortest_jumps(me);
     if let Some(n) = thunk {
         let len = e.a.labels[n as usize] as i32;
         for x in &mut e.a.needs {
@@ -253,17 +246,14 @@ pub fn emit(mut f: Func, me: Gid) -> Code {
 }
 
 impl Emit<'_> {
-    // ---- Where things are ----
 
     fn loc(&self, v: V) -> Loc {
         self.p.at(self.f, v, self.at)
     }
-    /// Where it goes when it's made.
-    fn goal(&self, v: V) -> Loc {
+    fn place_when_made(&self, v: V) -> Loc {
         self.p.made(v).map_or(self.p.loc[v as usize], Loc::R)
     }
-    /// All the places where it goes when it's made.
-    fn goals(&self, v: V, from: From, t: T) -> impl Iterator<Item = (Loc, From, T)> {
+    fn all_places_when_made(&self, v: V, from: From, t: T) -> impl Iterator<Item = (Loc, From, T)> {
         [Some(self.p.loc[v as usize]), self.p.made(v).map(Loc::R)].into_iter().flatten().map(move |l| (l, from, t))
     }
     fn spill(&self, s: u32) -> M {
@@ -285,7 +275,7 @@ impl Emit<'_> {
         let it = self.f.slots[s as usize];
         let m = M::frame(self.slot_at + self.p.slots[s as usize] as i32);
         if it.align > 16 {
-            // Nobody expects a comparison to be forgotten here.
+            // WHY: whoever asks for this may still need what a comparison left in the flags, so they are saved around it.
             self.a.b(0x9c);
             self.a.lea(r, m.plus(it.align as i32 - 1 + 8));
             self.a.alu_int(Alu::And, 8, r, -(it.align as i32));
@@ -294,25 +284,21 @@ impl Emit<'_> {
         }
         m.plus(off)
     }
-    /// Whether the flags still say how the last comparison went.
-    fn known(&self) -> bool {
-        self.a.asked.0 == self.a.code.len() as u32
+    fn flags_still_compare(&self) -> bool {
+        self.a.flags_compare.code_ends_at == self.a.code.len() as u32
     }
-    /// They still do, because nothing since then changed them.
-    fn still(&mut self, known: bool) {
+    fn say_whether_flags_still_compare(&mut self, known: bool) {
         if known {
-            self.a.asked.0 = self.a.code.len() as u32;
+            self.a.flags_compare.code_ends_at = self.a.code.len() as u32;
         }
     }
-    /// Reads what is in a register from here on.
-    fn fetch(&mut self, all: &[Piece]) {
+    fn load_what_has_a_register_from_here(&mut self, all: &[Piece]) {
         for p in all[all.partition_point(|p| p.from < self.at)..].iter().take_while(|p| p.from == self.at) {
             let Loc::S(s) = self.p.loc[p.v as usize] else { unreachable!() };
             let m = self.spill(s);
-            if p.r >= X { self.a.sse_mem(0x10, self.wide(p.v), p.r, m) } else { self.a.load(8, p.r, m) }
+            if p.r >= X { self.a.fractions_mem(fractions::LOAD, self.wide(p.v), p.r, m) } else { self.a.load_with_zeros_above(8, p.r, m) }
         }
     }
-    /// Puts a value into this register.
     fn into(&mut self, r: R, v: V) {
         match self.f.op(v) {
             Op::Undef => {}
@@ -321,14 +307,14 @@ impl Emit<'_> {
                 if n == 0 {
                     self.a.zerof(r);
                 } else {
-                    let m = self.pool(n, size);
-                    self.a.sse_mem(0x10, size, r, m);
+                    let m = self.constant_in_memory(n, size);
+                    self.a.fractions_mem(fractions::LOAD, size, r, m);
                 }
             }
             Op::Int(n) => {
-                // Only as many bits as it has, because that is shorter.
+                // WHY: only as many bits as it has, because that is shorter.
                 let n = if self.wide(v) <= 4 { n as u32 as i64 } else { n };
-                if self.nobody_asks_for_flags { self.a.set(r, n) } else { self.a.set_calm(r, n) }
+                if self.nobody_asks_for_flags { self.a.set(r, n) } else { self.a.set_without_changing_flags(r, n) }
             }
             Op::Global(g, o) if self.a.addresses_fit_in_31_bits => {
                 self.a.rex(false, 0, 0, r, false);
@@ -336,7 +322,7 @@ impl Emit<'_> {
                 self.a.needs.push((self.a.code.len() as u32, Need::Near(g, o, CountedFrom::Zero)));
                 self.a.d(0);
             }
-            Op::Global(g, o) => self.a.lea(r, M { base: Base::G(g), index: None, off: o }),
+            Op::Global(g, o) => self.a.lea(r, M { base: Base::ThingOfTheProgram(g), index: None, off: o }),
             Op::Slot(s, o) => {
                 let m = self.slot(s, o, r);
                 if m != M::at(r, 0) {
@@ -352,17 +338,16 @@ impl Emit<'_> {
                 }
                 Loc::S(s) => {
                     let m = self.spill(s);
-                    if r >= X { self.a.sse_mem(0x10, self.wide(v), r, m) } else { self.a.load(self.wide(v).max(4), r, m) }
+                    if r >= X { self.a.fractions_mem(fractions::LOAD, self.wide(v), r, m) } else { self.a.load_with_zeros_above(self.wide(v).max(4), r, m) }
                 }
                 Loc::No => {
-                    let (p, o) = direct(self.f, &self.p.fold, v).unwrap_or_else(|| unreachable!("v{v} {:?}", self.f.op(v)));
+                    let (p, o) = read_by_the_step_that_uses_it(self.f, &self.p.fold, v).unwrap_or_else(|| unreachable!("v{v} {:?}", self.f.op(v)));
                     let m = self.mem(p, o, if r >= X { S2 } else { r });
-                    if r >= X { self.a.sse_mem(0x10, self.wide(v), r, m) } else { self.a.load(self.wide(v), r, m) }
+                    if r >= X { self.a.fractions_mem(fractions::LOAD, self.wide(v), r, m) } else { self.a.load_with_zeros_above(self.wide(v), r, m) }
                 }
             },
         }
     }
-    /// The register with a value, which is this one if it's nowhere else.
     fn reg(&mut self, v: V, other: R) -> R {
         if let Loc::R(r) = self.loc(v) {
             return r;
@@ -370,9 +355,8 @@ impl Emit<'_> {
         self.into(other, v);
         other
     }
-    /// Where a result goes, and what to do once it's there.
     fn to(&self, v: V) -> R {
-        match self.goal(v) {
+        match self.place_when_made(v) {
             Loc::R(r) => r,
             _ if self.t(v).is_float() => F1,
             _ => S1,
@@ -382,7 +366,7 @@ impl Emit<'_> {
         if let (Some(_), Loc::S(s)) = (self.p.made(v), self.p.loc[v as usize]) {
             self.keep(s, r, self.t(v));
         }
-        match self.goal(v) {
+        match self.place_when_made(v) {
             Loc::R(q) if q >= X => self.a.movf(q, r),
             Loc::R(q) => {
                 if q != r {
@@ -395,35 +379,32 @@ impl Emit<'_> {
     }
     fn keep(&mut self, s: u32, r: R, t: T) {
         let m = self.spill(s);
-        if r >= X { self.a.sse_mem(0x11, t.size().max(8), r, m) } else { self.a.store(8, m, r) }
+        if r >= X { self.a.fractions_mem(fractions::STORE, t.size().max(8), r, m) } else { self.a.store(8, m, r) }
     }
-    /// Where a value is in memory, if it's there and not in a register. `s` can be used to work that out.
-    fn away(&mut self, v: V, s: R) -> Option<M> {
+    fn in_memory(&mut self, v: V, s: R) -> Option<M> {
         match self.loc(v) {
             Loc::S(n) => Some(self.spill(n)),
             Loc::No => match self.f.op(v) {
                 Op::Int(0) => None,
-                Op::Int(n) if self.t(v).is_float() => Some(self.pool(n, self.wide(v))),
-                _ => direct(self.f, &self.p.fold, v).map(|(p, o)| self.mem(p, o, s)),
+                Op::Int(n) if self.t(v).is_float() => Some(self.constant_in_memory(n, self.wide(v))),
+                _ => read_by_the_step_that_uses_it(self.f, &self.p.fold, v).map(|(p, o)| self.mem(p, o, s)),
             },
             _ => None,
         }
     }
-    /// A number that is kept with the program.
-    fn pool(&mut self, n: i64, size: u64) -> M {
-        let g = (outer().expect("someone keeps the constants").data)(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
-        M { base: Base::G(g), index: None, off: 0 }
+    fn constant_in_memory(&mut self, n: i64, size: u64) -> M {
+        let g = (outer().expect("someone keeps the constants").number_for_bytes_that_never_change)(Blob { bytes: n.to_le_bytes()[..size as usize].to_vec(), links: vec![], align: size as u32 });
+        M { base: Base::ThingOfTheProgram(g), index: None, off: 0 }
     }
-    /// An address, where `s` can be used to work it out.
     fn mem(&mut self, v: V, off: i32, s: R) -> M {
         let Addr { base, index } = addr(self.f, &self.p.fold, v);
         let index = index.map(|(i, k)| (i, k, self.loc(i)));
         if let (Op::Global(g, o), Some((i, k, l))) = (self.f.op(base), index) {
             if let (Loc::R(r), true) = (l, self.a.addresses_fit_in_31_bits) {
-                return M { base: Base::G(g), index: Some((r, k)), off: o + off };
+                return M { base: Base::ThingOfTheProgram(g), index: Some((r, k)), off: o + off };
             }
-            // Only the start of it can be named from here, so that goes into a register first.
-            self.a.lea(s, M { base: Base::G(g), index: None, off: o });
+            // WHY: only the start of it can be named from here, so that goes into a register first.
+            self.a.lea(s, M { base: Base::ThingOfTheProgram(g), index: None, off: o });
             if let Loc::R(r) = l {
                 return M { base: Base::R(s), index: Some((r, k)), off };
             }
@@ -431,7 +412,7 @@ impl Emit<'_> {
             self.a.push(other);
             if let Loc::S(n) = l {
                 let m = self.spill(n).plus(8);
-                self.a.load(8, other, m);
+                self.a.load_with_zeros_above(8, other, m);
             } else {
                 self.into(other, i);
             }
@@ -442,9 +423,9 @@ impl Emit<'_> {
         if let Some((i, k, l)) = index {
             if !matches!(l, Loc::R(_)) || matches!(self.f.op(base), Op::Slot(s, _) if self.f.slots[s as usize].align > 16) {
                 self.into(s, i);
-                self.loud = true;
+                self.changed_the_flags_for_an_address = true;
                 if k > 0 {
-                    self.a.shift_int(4, 8, s, k);
+                    self.a.shift_int(shifts::LEFT, 8, s, k);
                 }
                 return match (self.f.op(base), self.loc(base)) {
                     (Op::Slot(b, o), _) if self.f.slots[b as usize].align <= 16 => {
@@ -452,7 +433,7 @@ impl Emit<'_> {
                         M { index: Some((s, 0)), ..m }
                     }
                     (Op::Slot(b, o), _) => {
-                        // Both need room to be worked out, so one after the other.
+                        // WHY: both need room to be worked out, so one after the other.
                         let it = self.f.slots[b as usize];
                         let at = M::frame(self.slot_at + self.p.slots[b as usize] as i32);
                         let other = if s == S1 { S2 } else { S1 };
@@ -488,17 +469,15 @@ impl Emit<'_> {
         let index = index.map(|(_, k, l)| if let Loc::R(r) = l { (r, k) } else { unreachable!() });
         let m = match self.f.op(base) {
             Op::Slot(b, o) => self.slot(b, o + off, s),
-            Op::Global(g, o) if index.is_none() => return M { base: Base::G(g), index: None, off: o + off },
+            Op::Global(g, o) if index.is_none() => return M { base: Base::ThingOfTheProgram(g), index: None, off: o + off },
             Op::Int(n) if i32::try_from(n + off as i64).is_ok() => M { base: Base::None, index: None, off: (n + off as i64) as i32 },
             _ => M::at(self.reg(base, s), off),
         };
         M { index, ..m }
     }
 
-    // ---- Moving many at once ----
 
-    /// All of these happen as if at the same time.
-    fn moves(&mut self, all: Vec<(Loc, From, T)>) {
+    fn move_as_if_at_the_same_time(&mut self, all: Vec<(Loc, From, T)>) {
         self.nobody_asks_for_flags = true;
         self.move_all(all);
         self.nobody_asks_for_flags = false;
@@ -507,7 +486,7 @@ impl Emit<'_> {
         let same = |e: &Emit, to: Loc, from: From| match from {
             From::R(r) => to == Loc::R(r),
             From::V(v) => !e.f.op(v).has_no_block() && e.loc(v) == to,
-            From::In(_) => false,
+            From::FrameOfTheCaller(_) => false,
         };
         if cfg!(feature = "sound") {
             let twice = all.iter().enumerate().any(|(i, m)| m.0 != Loc::No && all[..i].iter().any(|n| n.0 == m.0));
@@ -528,14 +507,14 @@ impl Emit<'_> {
                 any = true;
             }
             if !any {
-                // They go around in a circle. Take one out, and it's a line.
+                // WHY: they go around in a circle. With one taken out, it's a line.
                 let (_, from, t) = all[0];
                 let r = if t.is_float() { F1 } else { S1 };
                 self.one(Loc::R(r), from, t);
                 let at = match from {
                     From::R(r) => Loc::R(r),
                     From::V(v) => self.loc(v),
-                    From::In(_) => unreachable!(),
+                    From::FrameOfTheCaller(_) => unreachable!(),
                 };
                 for m in &mut all {
                     if same(self, at, m.1) {
@@ -572,21 +551,19 @@ impl Emit<'_> {
                     self.a.mov(8, r, q)
                 }
             }
-            From::In(o) if float => self.a.sse_mem(0x10, t.size(), r, M::frame(o)),
-            From::In(o) => self.a.load(8, r, M::frame(o)),
+            From::FrameOfTheCaller(o) if float => self.a.fractions_mem(fractions::LOAD, t.size(), r, M::frame(o)),
+            From::FrameOfTheCaller(o) => self.a.load_with_zeros_above(8, r, M::frame(o)),
         }
         if let Loc::S(s) = to {
             self.keep(s, r, t);
         }
     }
 
-    // ---- Instructions ----
 
-    /// Says when something is so that must not be.
-    fn guard(&mut self, c: u8, what: u8, at: Span, more: Option<(V, V)>) {
+    fn fail_if(&mut self, c: u8, what: u8, at: Span, more: Option<(V, V)>) {
         let l = self.a.new_label();
         self.sites.push((what, at));
-        self.stubs.push((l, self.sites.len() as u32 - 1, more, self.at));
+        self.ends_of_failed_checks.push((l, self.sites.len() as u32 - 1, more, self.at));
         self.a.jcc(c, l);
     }
     fn leave_frame(&mut self) {
@@ -617,13 +594,13 @@ impl Emit<'_> {
         }
     }
     fn fails(&mut self) {
-        for (l, site, more, at) in std::mem::take(&mut self.stubs) {
+        for (l, site, more, at) in std::mem::take(&mut self.ends_of_failed_checks) {
             self.at = at;
             self.a.label(l);
             if let Some((x, y)) = more {
                 let mut up = 0;
-                // What was compared right in memory is read once more.
-                let read = [x, y].iter().any(|v| direct(self.f, &self.p.fold, *v).is_some());
+                // WHY: what was compared right in memory is read once more.
+                let read = [x, y].iter().any(|v| read_by_the_step_that_uses_it(self.f, &self.p.fold, *v).is_some());
                 if read {
                     self.into(S1, x);
                     self.into(S2, y);
@@ -652,15 +629,14 @@ impl Emit<'_> {
                 }
             }
             self.a.b(0x68);
-            self.a.needs.push((self.a.code.len() as u32, Need::Site(site)));
+            self.a.needs.push((self.a.code.len() as u32, Need::NumberOfACheck(site)));
             self.a.d(0);
             self.a.b(0xe9);
-            self.a.needs.push((self.a.code.len() as u32, Need::Fail(more.is_some())));
+            self.a.needs.push((self.a.code.len() as u32, Need::WhereChecksFail { with_two_numbers: more.is_some() }));
             self.a.d(0);
         }
     }
-    /// Compares, and says with which condition the result can be used.
-    fn compare(&mut self, c: Cc, x: V, y: V) -> u8 {
+    fn condition_after_comparing(&mut self, c: Cc, x: V, y: V) -> u8 {
         let t = self.t(x);
         let size = t.size();
         if t.is_many() {
@@ -670,7 +646,7 @@ impl Emit<'_> {
             return cond(c);
         }
         if t.is_float() {
-            // Turned around so that something that isn't a number is never less.
+            // WHY: turned around so that something that isn't a number is never less.
             let (x, y, k) = match c {
                 Cc::LtS | Cc::LtU => (y, x, 7),
                 Cc::LeS | Cc::LeU => (y, x, AE),
@@ -680,7 +656,7 @@ impl Emit<'_> {
                 Cc::Ne => (x, y, NE),
             };
             let a = self.reg(x, F1);
-            if let Some(m) = self.away(y, S2) {
+            if let Some(m) = self.in_memory(y, S2) {
                 self.a.ucomis_mem(size, a, m);
             } else {
                 let b = self.reg(y, F2);
@@ -688,28 +664,28 @@ impl Emit<'_> {
             }
             return k;
         }
-        if self.known() && (self.a.asked.1, self.a.asked.2) == (x, y) {
-            return cond(if self.a.asked.3 { c.swap() } else { c });
+        if self.flags_still_compare() && self.a.flags_compare.of == (x, y) {
+            return cond(if self.a.flags_compare.turned_around { c.swap() } else { c });
         }
-        let k = self.compare_ints(c, x, y, size);
+        let k = self.condition_after_comparing_ints(c, x, y, size);
         if let Some(turned) = k.1 {
-            self.a.asked = (self.a.code.len() as u32, x, y, turned);
+            self.a.flags_compare = LastComparison { code_ends_at: self.a.code.len() as u32, of: (x, y), turned_around: turned };
         }
         k.0
     }
-    /// Says as well whether they were turned around, if every other question about these two can be answered from it.
-    fn compare_ints(&mut self, c: Cc, x: V, y: V, size: u64) -> (u8, Option<bool>) {
+    // WHY: the second result says whether they were turned around. It's `None` if the flags can't answer every other question about these two.
+    fn condition_after_comparing_ints(&mut self, c: Cc, x: V, y: V, size: u64) -> (u8, Option<bool>) {
         if let (Op::Bin(Bin::And, ..), true) = (self.f.op(x), self.p.fold[x as usize]) {
-            self.bits(x);
+            self.test_for_bits_in_common(x);
             return (cond(c), None);
         }
         if let Some(n) = self.small(y) {
-            match self.away(x, S2) {
+            match self.in_memory(x, S2) {
                 Some(m) => self.a.alu_mem_int(Alu::Cmp, size, m, n),
                 _ => {
                     let r = self.reg(x, S1);
-                    // The last step may have told already whether it's zero.
-                    if n == 0 && self.a.flags == (self.a.code.len() as u32, size, r) {
+                    // WHY: the last step may have told already whether it's zero.
+                    if n == 0 && self.a.flags_are_of == (LastResult { code_ends_at: self.a.code.len() as u32, size, in_register: r }) {
                         match c {
                             Cc::Eq | Cc::Ne => return (cond(c), None),
                             Cc::LtS => return (S, None),
@@ -723,14 +699,14 @@ impl Emit<'_> {
             }
             return (cond(c), Some(false));
         }
-        if direct(self.f, &self.p.fold, x).is_some() {
+        if read_by_the_step_that_uses_it(self.f, &self.p.fold, x).is_some() {
             let r = self.reg(y, S1);
-            let m = self.away(x, S2).unwrap();
+            let m = self.in_memory(x, S2).unwrap();
             self.a.alu_mem(Alu::Cmp, size, r, m);
             return (cond(c.swap()), Some(true));
         }
         let r = self.reg(x, S1);
-        match self.away(y, S2) {
+        match self.in_memory(y, S2) {
             Some(m) => self.a.alu_mem(Alu::Cmp, size, r, m),
             _ => {
                 let q = self.reg(y, S2);
@@ -739,8 +715,7 @@ impl Emit<'_> {
         }
         (cond(c), Some(false))
     }
-    /// Whether two have any bits in common.
-    fn bits(&mut self, v: V) {
+    fn test_for_bits_in_common(&mut self, v: V) {
         let Op::Bin(_, x, y) = self.f.op(v) else { unreachable!() };
         let size = self.t(v).size();
         let r = self.reg(x, S1);
@@ -752,14 +727,14 @@ impl Emit<'_> {
             }
         }
     }
-    /// The condition under which this is true. Fractions that are the same need a second look, for which this says how.
-    fn test(&mut self, v: V) -> (u8, Option<bool>) {
+    // WHY: flags also say "the same" if one of two fractions isn't a number, and `P` is set only then. So with `Some(true)` that must not be so as well, and with `Some(false)` it's enough by itself.
+    fn condition_for(&mut self, v: V) -> (u8, Option<bool>) {
         if self.p.fold[v as usize] && in_whose_register(self.f, &self.p.fold, v) == v {
             let Op::Cmp(c, x, y) = self.f.op(v) else {
-                self.bits(v);
+                self.test_for_bits_in_common(v);
                 return (NE, None);
             };
-            let k = self.compare(c, x, y);
+            let k = self.condition_after_comparing(c, x, y);
             let more = match c {
                 _ if self.t(x).is_many() => None,
                 Cc::Eq if self.t(x).is_float() => Some(true),
@@ -768,9 +743,9 @@ impl Emit<'_> {
             };
             return (k, more);
         }
-        if let (Op::Cmp(c, x, y), true) = (self.f.op(v), self.known()) {
-            if (self.a.asked.1, self.a.asked.2) == (x, y) {
-                return (self.compare(c, x, y), None);
+        if let (Op::Cmp(c, x, y), true) = (self.f.op(v), self.flags_still_compare()) {
+            if self.a.flags_compare.of == (x, y) {
+                return (self.condition_after_comparing(c, x, y), None);
             }
         }
         match self.loc(v) {
@@ -789,7 +764,7 @@ impl Emit<'_> {
         if let Some(n) = self.small(v) {
             return self.a.alu_int(a, size, r, n);
         }
-        match self.away(v, S2) {
+        match self.in_memory(v, S2) {
             Some(m) => self.a.alu_mem(a, size, r, m),
             _ => {
                 let q = self.reg(v, S2);
@@ -797,8 +772,7 @@ impl Emit<'_> {
             }
         }
     }
-    /// The first value in the register for the result, with the second one still there.
-    fn first(&mut self, v: V, x: V, y: V, turns: bool) -> (R, V, bool) {
+    fn start_with_the_first(&mut self, v: V, x: V, y: V, turns: bool) -> (R, V, bool) {
         let d = self.to(v);
         let there = |e: &Emit, y: V| !e.f.op(y).has_no_block() && e.loc(y) == Loc::R(d);
         if there(self, y) && !there(self, x) {
@@ -816,11 +790,10 @@ impl Emit<'_> {
         self.a.mov(4, r, r);
     }
     fn extended(&mut self, r: R, v: V, signed: bool) {
-        // To at least 32 bits.
         let size = self.wide(v);
         if let Some(n) = self.int(v) {
             let n = if signed { n } else { cut(n, self.t(v)) as i64 };
-            return self.a.set_calm(r, if size == 8 { n } else { n as u32 as i64 });
+            return self.a.set_without_changing_flags(r, if size == 8 { n } else { n as u32 as i64 });
         }
         if size >= 4 {
             return self.into(r, v);
@@ -842,27 +815,27 @@ impl Emit<'_> {
             Op::Bin(b, x, y) if t.is_many() => self.many(v, b, x, y),
             Op::Bin(b, x, y) if t.is_float() => {
                 let op = match b {
-                    Bin::Add => 0x58,
-                    Bin::Sub => 0x5c,
-                    Bin::Mul => 0x59,
-                    Bin::MinOrSecond => 0x5d,
-                    Bin::MaxOrSecond => 0x5f,
-                    Bin::And | Bin::Or | Bin::Xor => return self.mask(v, b, x, y),
-                    _ => 0x5e,
+                    Bin::Add => fractions::ADD,
+                    Bin::Sub => fractions::SUB,
+                    Bin::Mul => fractions::MUL,
+                    Bin::MinOrSecond => fractions::MIN,
+                    Bin::MaxOrSecond => fractions::MAX,
+                    Bin::And | Bin::Or | Bin::Xor => return self.bits_of_fractions(v, b, x, y),
+                    _ => fractions::DIV,
                 };
-                let (d, y, moved) = self.first(v, x, y, matches!(b, Bin::Add | Bin::Mul));
+                let (d, y, moved) = self.start_with_the_first(v, x, y, matches!(b, Bin::Add | Bin::Mul));
                 if moved {
-                    self.a.sse(op, size, d, F2);
-                } else if let Some(m) = self.away(y, S2) {
-                    self.a.sse_mem(op, size, d, m);
+                    self.a.fractions(op, size, d, F2);
+                } else if let Some(m) = self.in_memory(y, S2) {
+                    self.a.fractions_mem(op, size, d, m);
                 } else {
                     let q = self.reg(y, F2);
-                    self.a.sse(op, size, d, q);
+                    self.a.fractions(op, size, d, q);
                 }
                 self.done(v, d);
             }
             Op::Bin(b, x, y) if self.p.fold[y as usize] && carry(self.f, v).is_some() => {
-                let d = self.carry(v, b, x, y);
+                let d = self.add_what_a_comparison_left(v, b, x, y);
                 self.done(v, d);
             }
             Op::Bin(Bin::Add, x, y) if self.p.fold[y as usize] && is_one_lea(self.f, v) => {
@@ -871,7 +844,7 @@ impl Emit<'_> {
                 let base = Base::R(self.reg(x, S2));
                 let d = self.to(v);
                 self.a.rm(0, size == 8, &[0x8d], d, M { base, index, off: 0 }, false, 0);
-                self.calm = true;
+                self.left_the_flags_alone = true;
                 self.done(v, d);
             }
             Op::Bin(b, x, y) => self.bin(v, b, x, y),
@@ -879,24 +852,24 @@ impl Emit<'_> {
             Op::Conv(c, x) => self.conv(v, c, x),
             Op::Cmp(c, x, y) => {
                 let float = self.t(x).is_float() && !self.t(x).is_many();
-                let k = self.compare(c, x, y);
-                let known = self.known();
+                let k = self.condition_after_comparing(c, x, y);
+                let known = self.flags_still_compare();
                 let d = self.to(v);
                 self.a.setcc(k, d);
                 if float && matches!(c, Cc::Eq | Cc::Ne) {
-                    // Not a number: the comparison says that it's the same.
+                    // WHY: if one isn't a number, the flags say that they are the same.
                     self.a.setcc(if c == Cc::Eq { NP } else { P }, S2);
                     self.a.alu(if c == Cc::Eq { Alu::And } else { Alu::Or }, 1, d, S2);
                 }
                 self.done(v, d);
-                self.still(known);
+                self.say_whether_flags_still_compare(known);
             }
             Op::Select(c, x, y) => {
-                let (k, more) = self.test(c);
-                let known = self.known() && !t.is_float();
+                let (k, more) = self.condition_for(c);
+                let known = self.flags_still_compare() && !t.is_float();
                 if t.is_float() {
                     let (l, end) = (self.a.new_label(), self.a.new_label());
-                    // Through its own register, because the result can be in either one's place.
+                    // WHY: the result can be in the place of either one, so it's made in a register of its own first.
                     self.a.jcc(k ^ 1, l);
                     match more {
                         Some(true) => self.a.jcc(P, l),
@@ -923,7 +896,7 @@ impl Emit<'_> {
                     let q = self.reg(y, S2);
                     self.a.cmov(k ^ 1, wide, d, q);
                     self.done(v, d);
-                    return self.still(known);
+                    return self.say_whether_flags_still_compare(known);
                 }
                 let direct = self.f.op(x).has_no_block() || self.loc(x) != Loc::R(d);
                 let r = if direct { d } else { S1 };
@@ -936,7 +909,7 @@ impl Emit<'_> {
                         self.a.cmov(P, wide, r, q);
                     }
                     Some(true) => {
-                        // Only if both are so: start from the first, and go back if one isn't.
+                        // WHY: this needs two conditions, and `cmov` asks for one.
                         let l = self.a.new_label();
                         self.a.jcc(NE, l);
                         self.a.jcc(P, l);
@@ -945,11 +918,11 @@ impl Emit<'_> {
                     }
                 }
                 self.done(v, r);
-                self.still(known);
+                self.say_whether_flags_still_compare(known);
             }
             Op::CheckedBin(b, signed, x, y, at) if self.p.fold[y as usize] && carry(self.f, v).is_some() => {
-                let d = self.carry(v, b, x, y);
-                self.guard(if signed { O } else { B }, if b == Bin::Add { 1 } else { 2 }, at, None);
+                let d = self.add_what_a_comparison_left(v, b, x, y);
+                self.fail_if(if signed { O } else { B }, if b == Bin::Add { 1 } else { 2 }, at, None);
                 self.done(v, d);
             }
             Op::CheckedBin(b, signed, x, y, at) => {
@@ -960,19 +933,19 @@ impl Emit<'_> {
                 };
                 if b == Bin::Mul {
                     let d = self.to(v);
-                    let (r, k) = self.mul_over(d, signed, x, y);
-                    self.guard(k, what, at, None);
+                    let (r, k) = self.multiply_and_say_when_it_does_not_fit(d, signed, x, y);
+                    self.fail_if(k, what, at, None);
                     return self.done(v, r);
                 }
-                let (d, y, moved) = self.first(v, x, y, b == Bin::Add);
+                let (d, y, moved) = self.start_with_the_first(v, x, y, b == Bin::Add);
                 let a = if b == Bin::Add { Alu::Add } else { Alu::Sub };
                 if moved { self.a.alu(a, size, d, S2) } else { self.alu(a, size, d, y) }
-                self.guard(if signed { O } else { B }, what, at, None);
+                self.fail_if(if signed { O } else { B }, what, at, None);
                 self.done(v, d);
             }
             Op::Overflows(b, signed, x, y) => {
                 let k = if b == Bin::Mul {
-                    self.mul_over(S1, signed, x, y).1
+                    self.multiply_and_say_when_it_does_not_fit(S1, signed, x, y).1
                 } else {
                     self.into(S1, x);
                     let s = self.wide(x);
@@ -986,43 +959,43 @@ impl Emit<'_> {
                 if let Some(n) = self.int(c) {
                     if n != 0 {
                         self.a.alu(Alu::Cmp, 4, RAX, RAX);
-                        self.guard(E, what, at, None);
+                        self.fail_if(E, what, at, None);
                     }
                     return;
                 }
-                let (k, more) = self.test(c);
+                let (k, more) = self.condition_for(c);
                 match more {
                     Some(true) => {
                         let l = self.a.new_label();
                         self.a.jcc(P, l);
-                        self.guard(k, what, at, None);
+                        self.fail_if(k, what, at, None);
                         self.a.label(l);
                     }
                     Some(false) => {
-                        self.guard(k, what, at, None);
-                        self.guard(P, what, at, None);
+                        self.fail_if(k, what, at, None);
+                        self.fail_if(P, what, at, None);
                     }
-                    None => self.guard(k, what, at, None),
+                    None => self.fail_if(k, what, at, None),
                 }
             }
             Op::StopUnlessLess(x, y, at) => {
                 if self.int(x).is_some() && self.int(y).is_none() {
-                    let k = self.compare(Cc::LeU, y, x);
-                    return self.guard(k, 0, at, Some((x, y)));
+                    let k = self.condition_after_comparing(Cc::LeU, y, x);
+                    return self.fail_if(k, 0, at, Some((x, y)));
                 }
-                let k = self.compare(Cc::GeU, x, y);
-                self.guard(k, 0, at, Some((x, y)));
+                let k = self.condition_after_comparing(Cc::GeU, x, y);
+                self.fail_if(k, 0, at, Some((x, y)));
             }
             Op::Load(p, o) => {
                 let m = self.mem(p, o, S2);
                 let d = self.to(v);
-                if t.is_float() { self.a.sse_mem(0x10, size, d, m) } else { self.a.load(size, d, m) }
+                if t.is_float() { self.a.fractions_mem(fractions::LOAD, size, d, m) } else { self.a.load_with_zeros_above(size, d, m) }
                 self.done(v, d);
             }
             Op::VolatileLoad(p) => {
                 let m = self.mem(p, 0, S2);
                 let d = self.to(v);
-                if t.is_float() { self.a.sse_mem(0x10, size, d, m) } else { self.a.load(size, d, m) }
+                if t.is_float() { self.a.fractions_mem(fractions::LOAD, size, d, m) } else { self.a.load_with_zeros_above(size, d, m) }
                 self.done(v, d);
             }
             Op::Store(p, o, x) => self.put(p, o, x),
@@ -1044,25 +1017,24 @@ impl Emit<'_> {
             Op::SpecialThatStays(X86SameAllThroughAFunction::FirstWordOfThisThread) => {
                 let d = self.to(v);
                 self.a.b(0x64);
-                self.a.load(8, d, M { base: Base::None, index: None, off: 0 });
+                self.a.load_with_zeros_above(8, d, M { base: Base::None, index: None, off: 0 });
                 self.done(v, d);
             }
         }
     }
-    /// One more or less if a comparison says so.
-    fn carry(&mut self, v: V, b: Bin, x: V, y: V) -> R {
+    fn add_what_a_comparison_left(&mut self, v: V, b: Bin, x: V, y: V) -> R {
         let (d, size) = (self.to(v), self.wide(v));
         let (Op::Conv(_, c), add) = (self.f.op(y), b == Bin::Add) else { unreachable!() };
         let Op::Cmp(c, p, q) = self.f.op(c) else { unreachable!() };
         let k = if matches!(c, Cc::Eq | Cc::Ne) {
-            // Only nothing is less than one.
+            // WHY: only zero is less than one, and `B` and `AE` can be added without making a number of them.
             let r = self.reg(p, S1);
             self.a.alu_int(Alu::Cmp, self.wide(p), r, 1);
             if c == Cc::Eq { B } else { AE }
         } else {
-            self.compare(c, p, q)
+            self.condition_after_comparing(c, p, q)
         };
-        let known = self.known();
+        let known = self.flags_still_compare();
         if !matches!(k, B | AE) {
             self.a.setcc(k, S2);
             self.a.extend(false, 1, 4, S2, S2);
@@ -1071,8 +1043,8 @@ impl Emit<'_> {
             return d;
         }
         self.into(d, x);
-        self.still(known);
-        // If it's the other way around: one more, unless it isn't so.
+        self.say_whether_flags_still_compare(known);
+        // WHY: with `AE`, the flag says the opposite. So this adds or takes away one, and undoes that if the flag is set.
         let (n, a) = if k == B { (0, if add { Alu::Adc } else { Alu::Sbb }) } else { (-1, if add { Alu::Sbb } else { Alu::Adc }) };
         self.a.alu_int(a, size, d, n);
         d
@@ -1089,19 +1061,19 @@ impl Emit<'_> {
             self.a.b(n as u8);
             return self.done(v, d);
         }
-        let (d, y, moved) = self.first(v, x, y, !matches!(b, Bin::Sub | Bin::AllOnesIfMoreS | Bin::DivS | Bin::MinOrSecond | Bin::MaxOrSecond));
+        let (d, y, moved) = self.start_with_the_first(v, x, y, !matches!(b, Bin::Sub | Bin::AllOnesIfMoreS | Bin::DivS | Bin::MinOrSecond | Bin::MaxOrSecond));
         let q = if moved { F2 } else { self.reg(y, F2) };
         let (longer, op) = match (b, each) {
             (Bin::And, _) => (false, 0xdb),
             (Bin::Or, _) => (false, 0xeb),
             (Bin::Xor, _) => (false, 0xef),
             _ if is_float => (false, match b {
-                Bin::Add => 0x58,
-                Bin::Mul => 0x59,
-                Bin::Sub => 0x5c,
-                Bin::MinOrSecond => 0x5d,
-                Bin::DivS => 0x5e,
-                Bin::MaxOrSecond => 0x5f,
+                Bin::Add => fractions::ADD,
+                Bin::Mul => fractions::MUL,
+                Bin::Sub => fractions::SUB,
+                Bin::MinOrSecond => fractions::MIN,
+                Bin::DivS => fractions::DIV,
+                Bin::MaxOrSecond => fractions::MAX,
                 _ => unreachable!("{b:?} of {t:?}"),
             }),
             (Bin::Add, 8) => (false, 0xd4),
@@ -1133,7 +1105,7 @@ impl Emit<'_> {
             Some(0) => return self.a.rr(0, false, &[0x0f, 0x57], d - X, d - X, false),
             Some(-1) if !self.t(x).is_float() => return self.a.rr(0x66, false, &[0x0f, 0x76], d - X, d - X, false),
             Some(n) => {
-                let m = self.sixteen(n, size);
+                let m = self.repeated_in_16_bytes(n, size);
                 return self.a.load16(d, m);
             }
             None => {}
@@ -1176,18 +1148,18 @@ impl Emit<'_> {
         let wide = if size == 8 { 8 } else { 4 };
         match b {
             Bin::Add | Bin::Sub | Bin::And | Bin::Or | Bin::Xor => {
-                // Somewhere else than where it was: the processor can add without changing what went in.
+                // WHY: `lea` adds without changing what went in, so that needn't be copied before.
                 if b == Bin::Add && size >= 4 {
-                    if let (Loc::R(d), Loc::R(p)) = (self.goal(v), self.loc(x)) {
+                    if let (Loc::R(d), Loc::R(p)) = (self.place_when_made(v), self.loc(x)) {
                         match (self.small(y), self.loc(y)) {
                             (Some(n), _) if d != p => {
                                 self.a.rm(0, size == 8, &[0x8d], d, M::at(p, n), false, 0);
-                                self.calm = true;
+                                self.left_the_flags_alone = true;
                                 return self.done(v, d);
                             }
                             (None, Loc::R(q)) if d != p && d != q => {
                                 self.a.rm(0, size == 8, &[0x8d], d, M { base: Base::R(p), index: Some((q, 0)), off: 0 }, false, 0);
-                                self.calm = true;
+                                self.left_the_flags_alone = true;
                                 return self.done(v, d);
                             }
                             _ => {}
@@ -1209,14 +1181,12 @@ impl Emit<'_> {
                     Bin::Or => Alu::Or,
                     _ => Alu::Xor,
                 };
-                // The lowest 8 or 16 bits, from wherever it is.
                 if let (Bin::And, Some(n @ (0xff | 0xffff)), Loc::R(q), true) = (b, self.int(y), self.loc(x), size >= 4) {
                     let d = self.to(v);
                     self.a.extend(false, if n == 0xff { 1 } else { 2 }, 4, d, q);
                     return self.done(v, d);
                 }
-                let (d, y, moved) = self.first(v, x, y, b != Bin::Sub);
-                // A mask for the lowest 32 bits.
+                let (d, y, moved) = self.start_with_the_first(v, x, y, b != Bin::Sub);
                 if b == Bin::And && self.int(y) == Some(0xffff_ffff) && !moved {
                     self.a.mov(4, d, d);
                 } else if moved {
@@ -1236,10 +1206,10 @@ impl Emit<'_> {
                     }
                     return self.done(v, d);
                 }
-                let (d, y, moved) = self.first(v, x, y, true);
+                let (d, y, moved) = self.start_with_the_first(v, x, y, true);
                 if moved {
                     self.a.mul(wide, d, S2);
-                } else if let Some(m) = self.away(y, S2) {
+                } else if let Some(m) = self.in_memory(y, S2) {
                     self.a.mul_mem(wide, d, m);
                 } else {
                     let q = self.reg(y, S2);
@@ -1250,10 +1220,10 @@ impl Emit<'_> {
             Bin::MinOrSecond | Bin::MaxOrSecond | Bin::LeastU | Bin::MostU | Bin::LeastS | Bin::MostS | Bin::MulHalvesU | Bin::MulHalvesS | Bin::AllOnesIfSame | Bin::AllOnesIfMoreS => unreachable!("only for fractions, or for many at once"),
             Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol => {
                 let k = match b {
-                    Bin::Rol => 0,
-                    Bin::Shl => 4,
-                    Bin::ShrU => 5,
-                    _ => 7,
+                    Bin::Rol => shifts::AROUND_TO_THE_LEFT,
+                    Bin::Shl => shifts::LEFT,
+                    Bin::ShrU => shifts::RIGHT_WITH_ZEROS,
+                    _ => shifts::RIGHT_WITH_ITS_SIGN,
                 };
                 let small = b != Bin::Shl && size < 4;
                 let wide = if b == Bin::Rol { size } else { wide };
@@ -1268,7 +1238,7 @@ impl Emit<'_> {
                     }
                     return self.done(v, d);
                 }
-                // The count has to be in one register, where the other value may be.
+                // WHY: the count has to be in `cl`, where the other value may be.
                 let d = self.to(v);
                 if !self.f.op(x).has_no_block() && self.loc(x) == Loc::R(RCX) || !self.f.op(y).has_no_block() && self.loc(y) == Loc::R(d) {
                     if small { self.extended(S1, x, b == Bin::ShrS) } else { self.into(S1, x) }
@@ -1297,7 +1267,7 @@ impl Emit<'_> {
                 };
                 self.extended(RAX, x, signed);
                 if signed {
-                    // Its sign, over all of the other register.
+                    // WHY: `cdq` fills the other register with its sign, as the division wants it.
                     if size == 8 {
                         self.a.b(0x48);
                     }
@@ -1305,7 +1275,7 @@ impl Emit<'_> {
                 } else {
                     self.a.set(RDX, 0);
                 }
-                self.a.unary(if signed { 7 } else { 6 }, wide, q);
+                self.a.with_one_operand(if signed { one_operand::IDIV } else { one_operand::DIV }, wide, q);
                 self.done(v, if matches!(b, Bin::DivS | Bin::DivU) { RAX } else { RDX });
             }
             Bin::HighS | Bin::HighU => {
@@ -1321,18 +1291,17 @@ impl Emit<'_> {
                         self.clear_above_32_bits(RDX);
                     }
                     self.a.mul(8, RAX, RDX);
-                    self.a.shift_int(if signed { 7 } else { 5 }, 8, RAX, size as u8 * 8);
+                    self.a.shift_int(if signed { shifts::RIGHT_WITH_ITS_SIGN } else { shifts::RIGHT_WITH_ZEROS }, 8, RAX, size as u8 * 8);
                     return self.done(v, RAX);
                 }
                 let q = self.reg(y, S1);
                 self.into(RAX, x);
-                self.a.unary(if signed { 5 } else { 4 }, 8, q);
+                self.a.with_one_operand(if signed { one_operand::IMUL } else { one_operand::MUL }, 8, q);
                 self.done(v, RDX);
             }
         }
     }
-    /// Multiplies, and says where the result is and which condition means that it doesn't fit.
-    fn mul_over(&mut self, d: R, signed: bool, x: V, y: V) -> (R, u8) {
+    fn multiply_and_say_when_it_does_not_fit(&mut self, d: R, signed: bool, x: V, y: V) -> (R, u8) {
         let size = self.wide(x);
         if let (true, Some(n)) = (signed && size >= 4, self.small(y)) {
             let q = self.reg(x, S1);
@@ -1340,7 +1309,6 @@ impl Emit<'_> {
             return (d, O);
         }
         if signed && size >= 2 {
-            // Right where it goes, if that isn't where the second one still is.
             if let (Loc::R(p), Loc::R(q), true) = (self.loc(x), self.loc(y), d != S1) {
                 let (p, q) = if q == d { (q, p) } else { (p, q) };
                 if p != d {
@@ -1350,7 +1318,7 @@ impl Emit<'_> {
                 return (d, O);
             }
             self.into(S1, x);
-            if let Some(m) = self.away(y, S2) {
+            if let Some(m) = self.in_memory(y, S2) {
                 self.a.mul_mem(size, S1, m);
             } else {
                 let q = self.reg(y, S2);
@@ -1361,13 +1329,13 @@ impl Emit<'_> {
         if size == 8 {
             let q = self.reg(y, S1);
             self.into(RAX, x);
-            self.a.unary(4, 8, q);
+            self.a.with_one_operand(one_operand::MUL, 8, q);
             return (RAX, O);
         }
         self.extended(S1, x, signed);
         self.extended(S2, y, signed);
         self.a.mul(8, S1, S2);
-        // What is left above has to be nothing.
+        // WHY: the result fits if making it as wide again from its own bits gives the same.
         if signed {
             self.a.extend(true, 1, 8, S2, S1);
             self.a.alu(Alu::Cmp, 4, S2, S1);
@@ -1380,13 +1348,12 @@ impl Emit<'_> {
         }
         (S1, NE)
     }
-    /// Bits of fractions, all 16 bytes at once.
-    fn mask(&mut self, v: V, b: Bin, x: V, y: V) {
+    fn bits_of_fractions(&mut self, v: V, b: Bin, x: V, y: V) {
         let op = [0x0f, match b { Bin::And => 0x54, Bin::Or => 0x56, _ => 0x57 }];
-        let (d, y, moved) = self.first(v, x, y, true);
+        let (d, y, moved) = self.start_with_the_first(v, x, y, true);
         debug_assert!(!moved);
         if let Some(n) = self.int(y) {
-            let m = self.sixteen(n, self.wide(y));
+            let m = self.repeated_in_16_bytes(n, self.wide(y));
             self.a.rm(0, false, &op, d - X, m, false, 0);
         } else {
             let q = self.reg(y, F2);
@@ -1394,10 +1361,9 @@ impl Emit<'_> {
         }
         self.done(v, d)
     }
-    /// The same number over and over, in 16 bytes.
-    fn sixteen(&mut self, n: i64, size: u64) -> M {
-        let g = (outer().expect("someone keeps the constants").data)(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
-        M { base: Base::G(g), index: None, off: 0 }
+    fn repeated_in_16_bytes(&mut self, n: i64, size: u64) -> M {
+        let g = (outer().expect("someone keeps the constants").number_for_bytes_that_never_change)(Blob { bytes: n.to_le_bytes()[..size as usize].repeat(16 / size as usize), links: vec![], align: 16 });
+        M { base: Base::ThingOfTheProgram(g), index: None, off: 0 }
     }
     fn un(&mut self, v: V, u: Un, x: V) {
         let t = self.t(v);
@@ -1409,7 +1375,7 @@ impl Emit<'_> {
             match u {
                 Un::Neg => {
                     self.into(d, x);
-                    let m = self.sixteen(if size == 8 { i64::MIN } else { 1 << 31 }, size);
+                    let m = self.repeated_in_16_bytes(if size == 8 { i64::MIN } else { 1 << 31 }, size);
                     self.a.rm(0, false, &[0x0f, 0x57], d - X, m, false, 0);
                 }
                 Un::Sqrt => {
@@ -1430,12 +1396,12 @@ impl Emit<'_> {
             match u {
                 Un::Neg => {
                     self.into(d, x);
-                    let m = self.sixteen(if size == 8 { i64::MIN } else { 1 << 31 }, size);
+                    let m = self.repeated_in_16_bytes(if size == 8 { i64::MIN } else { 1 << 31 }, size);
                     self.a.rm(0, false, &[0x0f, 0x57], d - X, m, false, 0);
                 }
                 Un::Sqrt => {
                     let q = self.reg(x, F2);
-                    self.a.sse(0x51, size, d, q);
+                    self.a.fractions(fractions::SQRT, size, d, q);
                 }
                 Un::Round(h) => {
                     let q = self.reg(x, F2);
@@ -1450,7 +1416,7 @@ impl Emit<'_> {
             Un::Neg | Un::Not => {
                 let d = self.to(v);
                 self.into(d, x);
-                self.a.unary(if u == Un::Neg { 3 } else { 2 }, wide, d);
+                self.a.with_one_operand(if u == Un::Neg { one_operand::NEG } else { one_operand::NOT }, wide, d);
                 self.done(v, d);
             }
             Un::Swap => {
@@ -1460,7 +1426,7 @@ impl Emit<'_> {
                 self.a.b(0x0f);
                 self.a.b(0xc8 | d & 7);
                 if size == 2 {
-                    self.a.shift_int(5, 4, d, 16);
+                    self.a.shift_int(shifts::RIGHT_WITH_ZEROS, 4, d, 16);
                 }
                 self.done(v, d);
             }
@@ -1492,13 +1458,13 @@ impl Emit<'_> {
         let d = self.to(v);
         match c {
             _ if self.loc(x) == Loc::No && !self.f.op(x).has_no_block() => {
-                let m = self.away(x, S2).unwrap();
-                if c == Conv::Cut { self.a.load(to.size(), d, m) } else { self.a.extend_mem(c == Conv::SignExtend, from.size(), to.size(), d, m) }
+                let m = self.in_memory(x, S2).unwrap();
+                if c == Conv::Cut { self.a.load_with_zeros_above(to.size(), d, m) } else { self.a.extend_mem(c == Conv::SignExtend, from.size(), to.size(), d, m) }
             }
             Conv::ZeroExtend | Conv::SignExtend if to.is_many() => self.widened(d, x, c == Conv::SignExtend, to.each().size()),
             Conv::ZeroExtend | Conv::SignExtend => {
                 let signed = c == Conv::SignExtend;
-                // Steps with 32 bits leave zeros in front.
+                // WHY: steps with 32 bits leave zeros in front.
                 if !signed && has_zeros_in_front(self.f, x) {
                     if let Loc::R(q) = self.loc(x) {
                         if q != d {
@@ -1543,7 +1509,7 @@ impl Emit<'_> {
             }
             Conv::FloatToFloat => {
                 let q = self.reg(x, F2);
-                self.a.sse(0x5a, from.size(), d, q);
+                self.a.fractions(fractions::TO_THE_OTHER_SIZE, from.size(), d, q);
             }
             Conv::InEach => self.into_each(d, x),
             Conv::SameBits => {
@@ -1584,7 +1550,7 @@ impl Emit<'_> {
                 }
             }
             let r = self.reg(x, F1);
-            return self.a.sse_mem(0x11, size, r, m);
+            return self.a.fractions_mem(fractions::STORE, size, r, m);
         }
         if let Some(n) = self.small(x) {
             return self.a.store_int(size, m, n);
@@ -1593,12 +1559,12 @@ impl Emit<'_> {
         self.a.store(size, m, r);
     }
     fn copy(&mut self, to: V, from: V, n: u32) {
-        if n > INLINE_COPY {
+        if n > LARGEST_COPY_WITHOUT_A_LOOP {
             let all = [(RDI, to), (RSI, from)].map(|(r, v)| (Loc::R(r), From::V(v), T::I64)).to_vec();
-            self.moves(all);
+            self.move_as_if_at_the_same_time(all);
             let (mut left, mut at) = (n % 8, 0);
             if n <= 4096 {
-                // The processor's own way to copy takes a while to start.
+                // WHY: the processor's own way to copy takes a while to start.
                 self.a.set(RCX, (n / 32) as i64);
                 let l = self.a.new_label();
                 self.a.label(l);
@@ -1622,7 +1588,7 @@ impl Emit<'_> {
             }
             while left > 0 {
                 let s = if left >= 8 { 8 } else if left >= 4 { 4 } else if left >= 2 { 2 } else { 1 };
-                self.a.load(s as u64, S1, M::at(RSI, at));
+                self.a.load_with_zeros_above(s as u64, S1, M::at(RSI, at));
                 self.a.store(s as u64, M::at(RDI, at), S1);
                 at += s;
                 left -= s as u32;
@@ -1631,13 +1597,12 @@ impl Emit<'_> {
         }
         let p = self.mem(from, 0, S1);
         let q = self.mem(to, 0, S2);
-        // What is on the stack was mostly put there just now, a field at a time. Asking for more than one of them at
-        // once would have to wait until all of them have arrived in memory.
+        // WHY: what is on the stack was mostly put there just now, a field at a time. Asking for more than one of them at once would have to wait until all of them have arrived in memory.
         let parts = n <= 64 && matches!(self.f.op(from), Op::Slot(..));
         let mut at = 0;
         while at < n {
             let left = n - at;
-            // The end can be copied twice, which is less than many small steps.
+            // WHY: the end can be copied twice, which is less than many small steps.
             let (s, o) = match left {
                 _ if parts => (1 << left.min(8).ilog2(), at),
                 16.. => (16, at),
@@ -1655,20 +1620,20 @@ impl Emit<'_> {
                     self.a.store16(q, F1);
                 }
                 8 | 4 => {
-                    self.a.sse_mem(0x10, s, F1, p);
-                    self.a.sse_mem(0x11, s, F1, q);
+                    self.a.fractions_mem(fractions::LOAD, s, F1, p);
+                    self.a.fractions_mem(fractions::STORE, s, F1, q);
                 }
                 _ => {
-                    // Small ones go through a register that no address is in, if there is one.
+                    // WHY: small ones go through a register that no address is in, if there is one.
                     let r = [S1, S2].into_iter().find(|r| !uses(p, *r) && !uses(q, *r));
                     if let Some(r) = r {
-                        self.a.load(s, r, p);
+                        self.a.load_with_zeros_above(s, r, p);
                         self.a.store(s, q, r);
                     } else {
                         let r = [RAX, RCX, RDX].into_iter().find(|r| !uses(p, *r) && !uses(q, *r)).unwrap();
                         self.a.push(r);
-                        let up = |m: M| if m.base == Base::Frame { m.plus(8) } else { m };
-                        self.a.load(s, r, up(p));
+                        let up = |m: M| if m.base == Base::OwnFrame { m.plus(8) } else { m };
+                        self.a.load_with_zeros_above(s, r, up(p));
                         self.a.store(s, up(q), r);
                         self.a.pop(r);
                     }
@@ -1687,7 +1652,7 @@ impl Emit<'_> {
         match a {
             At::Load => {
                 let d = self.to(v);
-                self.a.load(size, d, m);
+                self.a.load_with_zeros_above(size, d, m);
                 self.done(v, d);
             }
             At::Store => {
@@ -1719,20 +1684,20 @@ impl Emit<'_> {
         let places = args(c.abi, c.args.iter().map(|a| self.t(*a)));
         for (k, r) in self.p.saves.get(&v).into_iter().flatten().enumerate() {
             let m = self.spill(self.p.spills + k as u32);
-            if *r >= X { self.a.sse_mem(0x11, 8, *r, m) } else { self.a.store(8, m, *r) }
+            if *r >= X { self.a.fractions_mem(fractions::STORE, 8, *r, m) } else { self.a.store(8, m, *r) }
         }
-        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if outer().is_some_and(|o| (o.panics)(g))));
-        // First what goes on the stack, while everything is still where it was.
+        let line = c.args.last().and_then(|a| self.small(*a)).filter(|n| *n > 0 && matches!(c.to, Callee::Global(g) if outer().is_some_and(|o| (o.tells_the_line_that_it_is_given_last)(g))));
+        // WHY: first what goes on the stack, while everything is still where it was.
         for (k, (a, l)) in c.args.iter().zip(&places).enumerate() {
             if let Loc::S(s) = l {
                 let m = M::frame(*s as i32 * 8);
                 if self.t(*a).is_float() {
                     let r = self.reg(*a, F1);
-                    self.a.sse_mem(0x11, 8, r, m);
+                    self.a.fractions_mem(fractions::STORE, 8, r, m);
                 } else if let Some(n) = self.small(*a) {
                     self.a.store_int(8, m, n);
                     if line.is_some() && k + 1 == places.len() {
-                        self.line();
+                        self.the_last_four_bytes_are_the_line_of_a_panic();
                     }
                 } else {
                     let r = self.reg(*a, S1);
@@ -1741,15 +1706,15 @@ impl Emit<'_> {
             }
         }
         let mut moves: Vec<(Loc, From, T)> = c.args.iter().zip(&places).filter(|x| matches!(x.1, Loc::R(_))).map(|(a, l)| (*l, From::V(*a), self.t(*a))).collect();
-        // Others expect small numbers to fill at least 32 bits.
+        // WHY: others expect small numbers to fill at least 32 bits.
         let small: Vec<(R, u64)> = c.args.iter().zip(&places).filter(|x| c.abi != Abi::Own && self.wide(*x.0) < 4).filter_map(|(a, l)| if let Loc::R(r) = l { Some((*r, self.wide(*a))) } else { None }).collect();
         match c.to {
             Callee::Global(g) => {
                 let last = moves.pop_if(|_| line.is_some() && matches!(places.last(), Some(Loc::R(_))));
-                self.moves(moves);
+                self.move_as_if_at_the_same_time(moves);
                 if let (Some((Loc::R(r), ..)), Some(n)) = (last, line) {
                     self.a.set(r, n as i64);
-                    self.line();
+                    self.the_last_four_bytes_are_the_line_of_a_panic();
                 }
                 for (r, n) in small {
                     self.a.extend(false, n, 4, r, r);
@@ -1761,7 +1726,7 @@ impl Emit<'_> {
                 self.a.call(g);
             }
             Callee::Ptr(p) => {
-                let table = direct(self.f, &self.p.fold, p).map(|(t, o)| (t, o, self.loc(t)));
+                let table = read_by_the_step_that_uses_it(self.f, &self.p.fold, p).map(|(t, o)| (t, o, self.loc(t)));
                 let at = match table {
                     Some((_, o, Loc::R(r))) if !(self.goes_on_there && self.saved.contains(&r)) && !moves.iter().any(|m| m.0 == Loc::R(r)) => Some(M::at(r, o)),
                     Some((t, o, _)) => {
@@ -1773,7 +1738,7 @@ impl Emit<'_> {
                         None
                     }
                 };
-                self.moves(moves);
+                self.move_as_if_at_the_same_time(moves);
                 for (r, n) in small {
                     self.a.extend(false, n, 4, r, r);
                 }
@@ -1794,26 +1759,25 @@ impl Emit<'_> {
         }
         if c.rets.0 != T::No {
             let r = rets(c.rets);
-            let mut back: Vec<(Loc, From, T)> = self.goals(v, From::R(r[0]), c.rets.0).collect();
+            let mut back: Vec<(Loc, From, T)> = self.all_places_when_made(v, From::R(r[0]), c.rets.0).collect();
             if let Some(n) = next.filter(|n| self.f.op(*n) == Op::SecondResult(v)) {
-                back.extend(self.goals(n, From::R(r[1]), c.rets.1));
+                back.extend(self.all_places_when_made(n, From::R(r[1]), c.rets.1));
             }
-            self.moves(back);
+            self.move_as_if_at_the_same_time(back);
         }
         for (k, r) in self.p.saves.get(&v).into_iter().flatten().enumerate() {
             let m = self.spill(self.p.spills + k as u32);
-            if *r >= X { self.a.sse_mem(0x10, 8, *r, m) } else { self.a.load(8, *r, m) }
+            if *r >= X { self.a.fractions_mem(fractions::LOAD, 8, *r, m) } else { self.a.load_with_zeros_above(8, *r, m) }
         }
     }
-    /// What was written last is the line that a panic tells.
-    fn line(&mut self) {
-        self.a.needs.push((self.a.code.len() as u32 - 4, Need::Line));
+    fn the_last_four_bytes_are_the_line_of_a_panic(&mut self) {
+        self.a.needs.push((self.a.code.len() as u32 - 4, Need::LineOfAPanic));
     }
     fn special(&mut self, v: V, x: X86, l: u32) {
         let l = self.f.args_of_special[l as usize].clone();
         let raw = |e: &mut Emit, b: &[u8]| e.a.code.extend_from_slice(b);
         let port = |e: &mut Emit| {
-            // The port is a number of 16 bits, but more doesn't hurt.
+            // WHY: the port is a number of 16 bits, but more doesn't hurt.
             e.into(RDX, l[0]);
         };
         match x {
@@ -1821,7 +1785,7 @@ impl Emit<'_> {
             X86::Pause => raw(self, &[0xf3, 0x90]),
             X86::Rdtsc => {
                 raw(self, &[0x0f, 0x31]);
-                self.a.shift_int(4, 8, RDX, 32);
+                self.a.shift_int(shifts::LEFT, 8, RDX, 32);
                 self.a.alu(Alu::Or, 8, RAX, RDX);
                 self.done(v, RAX);
             }
@@ -1832,7 +1796,7 @@ impl Emit<'_> {
             }
             X86::Out(t) => {
                 let all = vec![(Loc::R(RDX), From::V(l[0]), T::I64), (Loc::R(RAX), From::V(l[1]), T::I64)];
-                self.moves(all);
+                self.move_as_if_at_the_same_time(all);
                 raw(self, match t { T::I8 => &[0xee], T::I16 => &[0x66, 0xef], _ => &[0xef] });
             }
             X86::Cli => raw(self, &[0xfa]),
@@ -1855,24 +1819,24 @@ impl Emit<'_> {
             X86::Rdmsr => {
                 self.into(RCX, l[0]);
                 raw(self, &[0x0f, 0x32]);
-                self.a.shift_int(4, 8, RDX, 32);
+                self.a.shift_int(shifts::LEFT, 8, RDX, 32);
                 self.a.alu(Alu::Or, 8, RAX, RDX);
                 self.done(v, RAX);
             }
             X86::Wrmsr => {
                 let all = vec![(Loc::R(RCX), From::V(l[0]), T::I64), (Loc::R(RAX), From::V(l[1]), T::I64)];
-                self.moves(all);
+                self.move_as_if_at_the_same_time(all);
                 self.a.mov(8, RDX, RAX);
-                self.a.shift_int(5, 8, RDX, 32);
+                self.a.shift_int(shifts::RIGHT_WITH_ZEROS, 8, RDX, 32);
                 raw(self, &[0x0f, 0x30]);
             }
             X86::Lgdt => {
                 let m = self.mem(l[0], 0, S1);
                 self.a.rm(0, false, &[0x0f, 0x01], 2, m, false, 0);
-                // The code segment changes by returning into it.
+                // WHY: the code segment changes by returning into it.
                 self.extended(S1, l[1], false);
                 self.a.push(S1);
-                // The address of what comes after the return, which is 4 bytes after this one: push, and lretq.
+                // WHY: the address is that of what comes after the return, 4 bytes on.
                 raw(self, &[0x4c, 0x8d, 0x1d]);
                 self.a.d(4);
                 self.a.push(S1);
@@ -1897,7 +1861,7 @@ impl Emit<'_> {
             X86::Wbinvd => raw(self, &[0x0f, 0x09]),
             X86::Cpuid => {
                 self.into(S1, l[2]);
-                // What goes in isn't in any of these, because they are written.
+                // WHY: what goes in isn't in any of these, because they are written.
                 self.into(RAX, l[0]);
                 self.into(RCX, l[1]);
                 raw(self, &[0x0f, 0xa2]);
@@ -1924,9 +1888,9 @@ impl Emit<'_> {
             X86::Switch => {
                 self.into(S1, l[0]);
                 self.into(S2, l[1]);
-                // What a function has to give back as it was, and how fractions are rounded: push rbx, rbp and r12 to r15; sub rsp, 8; stmxcsr [rsp].
+                // WHY: push rbx, rbp and r12 to r15; sub rsp, 8; stmxcsr [rsp]. A function has to give these back as they were, and how fractions are rounded too.
                 raw(self, &[0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 8, 0x0f, 0xae, 0x1c, 0x24]);
-                // Where it goes on is what the call puts on the stack, and that is a jump over the rest.
+                // WHY: the call puts the address of the next step on the stack, where it goes on later. That is a jump over the rest.
                 raw(self, &[0xe8, 2, 0, 0, 0, 0xeb, 0]);
                 let from = self.a.code.len();
                 self.a.store(8, M::at(S1, 0), RSP);
@@ -1937,10 +1901,10 @@ impl Emit<'_> {
             }
             X86::Outer => {
                 let all = [RDI, RSI, RDX, RCX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
-                self.moves(all);
-                // As if it had been interrupted there: push rcx, rsi, the flags, rdx and rdi.
+                self.move_as_if_at_the_same_time(all);
+                // WHY: push rcx, rsi, the flags, rdx and rdi: `iretq` goes to where these say, as if that had been interrupted.
                 raw(self, &[0x51, 0x56, 0x68, 2, 2, 0, 0, 0x52, 0x57]);
-                // Nothing of ours stays in a register.
+                // WHY: nothing of ours stays in a register.
                 for r in (0..16).filter(|r| *r != RSP) {
                     self.a.set(r, 0);
                 }
@@ -1952,7 +1916,7 @@ impl Emit<'_> {
             X86::RepMovs | X86::RepStos => {
                 let second = if x == X86::RepMovs { RSI } else { RAX };
                 let all = [RDI, second, RCX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
-                self.moves(all);
+                self.move_as_if_at_the_same_time(all);
                 raw(self, if x == X86::RepMovs { &[0xf3, 0xa4] } else { &[0xf3, 0x48, 0xab] });
             }
             X86::AnyHighBitOf64 => {
@@ -1977,7 +1941,7 @@ impl Emit<'_> {
                 self.done(v, S1);
             }
             X86::Are64Same => {
-                // Every bit that differs somewhere, all together.
+                // WHY: this collects every bit that differs somewhere, so that there is one question in the end.
                 let t = X + 13;
                 for k in 0..4 {
                     let (a, b) = if k == 0 { (F1, F2) } else { (F2, t) };
@@ -1997,10 +1961,10 @@ impl Emit<'_> {
             X86::GrowWebMemory => panic!("only a web page can ask for memory like this"),
             X86::Syscall | X86::Clone => {
                 let all = [RAX, RDI, RSI, RDX, 10, 8, 9].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
-                self.moves(all);
+                self.move_as_if_at_the_same_time(all);
                 raw(self, &[0x0f, 0x05]);
                 if x == X86::Clone {
-                    // The new thread is where the answer is 0. It takes what it's to call from its own stack.
+                    // WHY: the new thread is where the answer is 0. It takes what it's to call from its own stack:
                     // test eax, eax; jne over; pop rdi; pop rax; call rax; ud2
                     raw(self, &[0x85, 0xc0, 0x75, 6, 0x5f, 0x58, 0xff, 0xd0, 0x0f, 0x0b]);
                 }
@@ -2009,7 +1973,6 @@ impl Emit<'_> {
         }
     }
 
-    // ---- Ends ----
 
     fn end(&mut self, e: &End, next: B, floats: &[R], floats_at: i32) {
         match e {
@@ -2019,13 +1982,13 @@ impl Emit<'_> {
             }
             End::Goto(t) => {
                 let moves = self.f.blocks[t.b as usize].params.iter().zip(&t.args).map(|(p, a)| (self.p.loc[*p as usize], From::V(*a), self.t(*p))).collect();
-                self.moves(moves);
+                self.move_as_if_at_the_same_time(moves);
                 if t.b != next {
                     self.a.jmp(t.b);
                 }
             }
             End::If(c, x, y) => {
-                let (k, more) = self.test(*c);
+                let (k, more) = self.condition_for(*c);
                 match more {
                     None => {
                         if x.b == next {
@@ -2064,7 +2027,7 @@ impl Emit<'_> {
                 if self.bits_of_cases(*c, r, &l, d.b, next) || self.table(*c, r, &l, d.b) {
                     return;
                 }
-                self.search(r, size, &l, d.b);
+                self.find_the_case_by_halves(r, size, &l, d.b);
                 if d.b != next || l.len() > 3 {
                     self.a.jmp(d.b);
                 }
@@ -2072,7 +2035,7 @@ impl Emit<'_> {
             End::Return(l) => {
                 let to = rets(self.f.rets);
                 let moves = l.iter().zip(to).map(|(v, r)| (Loc::R(r), From::V(*v), self.t(*v))).collect();
-                self.moves(moves);
+                self.move_as_if_at_the_same_time(moves);
                 for (i, r) in floats.iter().enumerate() {
                     self.a.load16(*r, M::frame(floats_at + i as i32 * 16));
                 }
@@ -2120,7 +2083,7 @@ impl Emit<'_> {
     }
     fn number_of_case(&mut self, c: V, r: R, first: i64) {
         let size = self.wide(c);
-        // The numbers are kept with their sign, so what is taken away may leave more than fits.
+        // WHY: the numbers are kept with their sign, so what is taken away may leave more than fits.
         if first >= 0 && size < 4 && has_zeros_in_front(self.f, c) {
             self.a.rm(0, false, &[0x8d], S1, M::at(r, -(first as i32)), false, 0);
         } else if first == 0 {
@@ -2142,11 +2105,11 @@ impl Emit<'_> {
         self.number_of_case(c, r, first.0);
         self.a.alu_int(Alu::Cmp, size.max(4), S1, n as i32);
         self.a.jcc(7, other);
-        self.a.table(S1, S2, to);
+        self.a.jump_by_table(S1, S2, to);
         true
     }
-    /// Finds the case by halves. If it's none of them, it goes on after this.
-    fn search(&mut self, r: R, size: u64, l: &[(i64, B)], other: B) {
+    // WHY: if it's none of the cases, it goes on after this.
+    fn find_the_case_by_halves(&mut self, r: R, size: u64, l: &[(i64, B)], other: B) {
         let one = |e: &mut Emit, n: i64| {
             if let Ok(n) = i32::try_from(n) {
                 if n == 0 { e.a.test(size, r, r) } else { e.a.alu_int(Alu::Cmp, size, r, n) }
@@ -2167,21 +2130,19 @@ impl Emit<'_> {
         self.a.jcc(E, l[mid].1);
         let right = self.a.new_label();
         self.a.jcc(15, right);
-        self.search(r, size, &l[..mid], other);
+        self.find_the_case_by_halves(r, size, &l[..mid], other);
         self.a.jmp(other);
         self.a.label(right);
-        self.search(r, size, &l[mid + 1..], other);
+        self.find_the_case_by_halves(r, size, &l[mid + 1..], other);
     }
-    /// What comes before a function that the processor calls by itself: everything has to be as it was afterwards.
-    /// The words right below what it's given are rax, rcx, rdx, rsi, rdi and r8 to r11, down from there, unless there's a number in between.
-    /// Whoever changes them there changes what the interrupted code finds.
+    // WHY: everything has to be as it was afterwards. The function can change that on purpose: right below what it's given are rax, rcx, rdx, rsi, rdi and r8 to r11, down from there (below the number, if there is one).
     fn interrupt(&mut self, me: Gid) -> Option<u32> {
         let numbered = self.f.has_error_code;
         const ALL: [R; 9] = [RAX, RCX, RDX, RSI, RDI, 8, 9, 10, 11];
         for r in ALL {
             self.a.push(r);
         }
-        // 40 bytes from the processor, maybe 8 for the number, and 72 from here.
+        // WHY: 40 bytes come from the processor, maybe 8 for the number, and 72 from here. This makes it a multiple of 16.
         let pad = if numbered { 8 } else { 0 };
         let room = 256 + pad;
         self.a.alu_int(Alu::Sub, 8, RSP, room);
@@ -2190,11 +2151,11 @@ impl Emit<'_> {
         }
         let top = room + 72;
         if numbered {
-            self.a.load(8, RSI, M::frame(top));
+            self.a.load_with_zeros_above(8, RSI, M::frame(top));
         }
         self.a.lea(RDI, M::frame(top + numbered as i32 * 8));
         self.a.b(0xfc);
-        // To what comes after this, which is only known once it's written.
+        // WHY: this calls what comes right after this part, and how far that is gets known once the rest of it is written.
         self.a.b(0xe8);
         self.a.needs.push((self.a.code.len() as u32, Need::Near(me, -1, CountedFrom::BytesAfterThese(0))));
         self.a.d(0);

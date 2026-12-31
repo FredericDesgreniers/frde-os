@@ -37,7 +37,6 @@ impl Default for Atlas {
 }
 
 impl Atlas {
-    /// A map has something to show before any part of it came.
     pub fn have_the_world(&mut self) {
         if self.kept.contains_key(&TileId::WORLD) {
             return;

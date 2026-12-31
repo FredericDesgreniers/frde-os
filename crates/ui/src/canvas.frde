@@ -186,10 +186,9 @@ fn empty_box(size: i32) -> Glyph {
     Glyph { w, h, left: size / 20, top: h, coverage: (0..w * h).map(|i| if edge(i) { 200 } else { 0 }).collect(), spot: Cell::default() }
 }
 
-/// The common letters of a font, and all of them once one is needed that isn't among those. Someone who opens the page can't wait for both.
 struct Face {
     font: Font,
-    common: Option<fontdue::Font>,
+    common_letters: Option<fontdue::Font>,
     whole: OnceCell<fontdue::Font>,
 }
 impl Face {
@@ -199,7 +198,7 @@ impl Face {
             Font::Semibold => Some(include_bytes!("../../../assets/fonts/ui-semibold-common.otf")),
             Font::Mono => None,
         };
-        Face { font, common: common.map(read), whole: OnceCell::new() }
+        Face { font, common_letters: common.map(read), whole: OnceCell::new() }
     }
     fn whole(&self) -> &fontdue::Font {
         self.whole.get_or_init(|| read(match self.font {
@@ -213,7 +212,7 @@ impl Face {
     }
     fn with_both(&self, a: char, b: char) -> &fontdue::Font {
         let has_both = |f: &&fontdue::Font| f.lookup_glyph_index(a) != 0 && f.lookup_glyph_index(b) != 0;
-        self.common.as_ref().filter(has_both).unwrap_or_else(|| self.whole())
+        self.common_letters.as_ref().filter(has_both).unwrap_or_else(|| self.whole())
     }
     fn has(&self, c: char) -> bool {
         self.with(c).lookup_glyph_index(c) != 0

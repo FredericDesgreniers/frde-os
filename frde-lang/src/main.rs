@@ -5,7 +5,7 @@
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
-// The tree of a program says all that was read, also what nobody asks for yet.
+// WHY: the tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod ast;
 mod build;
@@ -38,7 +38,6 @@ mod tables;
 mod tree;
 pub mod wasm;
 mod whole;
-// Those of these that are layers of their own already.
 use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{path::PathBuf, time::Instant};
 use noted::Whole;
@@ -47,7 +46,6 @@ use util::*;
 #[global_allocator]
 static HEAP: util::Bump = util::Bump;
 
-/// Where the standard library is: next to the compiler's sources, or where FRDE_STD says.
 fn std_root() -> PathBuf {
     std::env::var("FRDE_STD").map_or(concat!(env!("CARGO_MANIFEST_DIR"), "/std/lib.frde").into(), PathBuf::from)
 }
@@ -62,20 +60,20 @@ impl Clock {
     }
 }
 
-/// Everything in the program.
-fn look(clock: &mut Clock) {
+fn check_everything(clock: &mut Clock) {
     declarations(([0; 4], 0), (defs::early(), defs::early_impls()));
     clock.lap("declarations");
-    let n = check(&|_| true);
+    let n = check_bodies_and_what_they_declare(&|_| true);
     each(&(0..defs::funcs()).filter(|f| !defs::sig(*f).returned_impl_traits.is_empty()).collect::<Vec<_>>(), |f| fits::check_hidden(*f));
     stop_if_failed();
     clock.lap(&format!("check and build {n} functions"));
 }
-/// What was declared between these: how many functions, constants, types, traits and impls there were.
-fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
+type FnsConstsTypesTraits = [u32; 4];
+type HowManyThereWere = (FnsConstsTypesTraits, u32);
+fn declarations(from: HowManyThereWere, to: HowManyThereWere) {
     let all = |k: usize| (from.0[k]..to.0[k]).collect::<Vec<_>>();
     let impls: Vec<u32> = (from.1..to.1).collect();
-    // An impl can be in the way of others for the same trait.
+    // WHY: an impl can be in the way of others for the same trait.
     let mut traits = all(3);
     traits.extend(impls.iter().filter_map(|i| Some(defs::impl_trait(*i)?.0)).filter(|t| *t < from.0[3]));
     traits.sort_unstable();
@@ -90,9 +88,8 @@ fn declarations(from: ([u32; 4], u32), to: ([u32; 4], u32)) {
         each(&tables::declared(from.0[2]..to.0[2], from.1..to.1), tables::check);
     }
 }
-/// The bodies of those that `needs` wants, with all that is declared in them.
-fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
-    // Checking can declare more, in blocks that macros make.
+fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
+    // WHY: checking can declare more, in blocks that macros make.
     let (mut f, mut k) = (0, 0);
     let nodes = util::Nodes::new();
     let mut bodies = vec![];
@@ -113,12 +110,11 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
 fn run() {
     let mut all: Vec<String> = std::env::args().skip(1).collect();
     let word = all.first().filter(|w| ["build", "check", "run", "test"].contains(&w.as_str())).cloned();
-    // What comes after the file belongs to the program, with `run` and `test`.
-    let mut its = vec![];
+    let mut args_of_the_program = vec![];
     if let Some(word) = &word {
         all.remove(0);
         if let (Some(at), "run" | "test") = (all.iter().position(|a| is_file(a)), word.as_str()) {
-            its = all.split_off(at + 1);
+            args_of_the_program = all.split_off(at + 1);
         }
     }
     match all.first().map(|a| a.as_str()) {
@@ -145,7 +141,7 @@ fn run() {
             out = rest.next().cloned();
         } else if a == "--with" {
             let Some(p) = rest.next() else { return wrong("--with needs a file") };
-            match std::fs::read(p).ok().and_then(|b| link::Piece::read(&b)) {
+            match std::fs::read(p).ok().and_then(|b| link::MadeByOthers::read_elf_that_can_be_anywhere(&b)) {
                 Some(p) => with.push(p),
                 None => error(Span(0), format!("{p} isn't something that can be linked")),
             }
@@ -168,25 +164,24 @@ fn run() {
             let (Some(room), link::Target::Web(_)) = (rest.next().and_then(|n| n.parse().ok()), target) else { return wrong("--room comes after --web, and needs a number of MB") };
             target = link::Target::Web(Some(room));
         } else if a == "--tells" {
-            files = wasm::Files::OneThatTellsWhatRan;
+            files = wasm::Files::OneThatNotesWhichBlocksRan;
         } else if a == "--first" {
             let Some(names) = rest.next().and_then(|p| std::fs::read_to_string(p).ok()) else { return wrong("--first needs a file with what ran") };
-            files = wasm::Files::FirstWith(names.lines().filter_map(|l| {
+            files = wasm::Files::SplitWithTheseBlocksFirst(names.lines().filter_map(|l| {
                 let mut words = l.split(' ');
                 Some((words.next()?.parse().ok()?, words.next()?.split(',').filter_map(|b| b.parse().ok()).collect()))
             }).collect());
         } else if let Some((name, path)) = a.split_once('=') {
-            // name=path, name=path:feature,feature or name=path:feature:crate,crate
             let (path, features) = path.split_once(':').unwrap_or((path, ""));
             let (features, uses) = features.split_once(':').map_or((features, None), |(f, u)| (f, Some(u.split(',').map(String::from).collect())));
             if features.split(',').any(|f| f == "test") {
-                testing(true);
+                debug_asserts_and_tests_are_on(true);
             }
             sources.push(defs::Source { name: name.to_string().leak(), root: path.into(), features: features.split(',').map(String::from).collect(), may_only_name: uses });
         } else if is_file(a) {
             let name = std::path::Path::new(a).file_stem().unwrap().to_string_lossy().replace('-', "_");
             let test = word.as_deref() == Some("test");
-            testing(test);
+            debug_asserts_and_tests_are_on(test);
             if word.as_deref() == Some("build") && out.is_none() {
                 out = Some(name.clone());
             }
@@ -203,14 +198,14 @@ fn run() {
     let web = matches!(target, link::Target::Web(_));
     let unix: &[&str] = if system == "linux" && !web { &["unix"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
-    // Which program this is, wherever it's compiled.
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
+    // WHY: it says which program this is, wherever it's compiled.
     let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
-    // In doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
+    // WHY: in doubt, when someone wants to see how it goes, and with marks, which only the instructions have, nothing comes from before.
     let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
-    // There is time for it while the sources are read.
+    // WHY: there is time for it while the sources are read.
     let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
     defs::read_all(&sources);
     let mut before = before.and_then(|b| b.join().ok()?);
@@ -218,14 +213,14 @@ fn run() {
     let mut front = before.as_mut().map(front::Front::new);
     if front.as_ref().is_some_and(|f| f.nothing_outside_of_bodies_changed()) {
         clock.lap("what changed");
-        let n = check(&|w| front.as_ref().unwrap().needs(w));
+        let n = check_bodies_and_what_they_declare(&|w| front.as_ref().unwrap().needs(w));
         let there = front.as_mut().unwrap().load();
         clock.lap(&format!("check {n} functions"));
         if !there {
-            look(&mut clock);
+            check_everything(&mut clock);
         }
     } else {
-        look(&mut clock);
+        check_everything(&mut clock);
     }
     whole::stop_if_a_check_fails(|w| front.as_ref().is_none_or(|f| f.needs(w)));
     clock.lap("checks while compiling");
@@ -262,7 +257,7 @@ fn run() {
     let asked = whole::prove_fns_and_listed(&all, &proven);
     let left = whole::narrow_with_facts_of_the_whole_program(&left, &roots, &asked, &said, &kept);
     whole::check_proofs(&asked);
-    // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
+    // WHY: what was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
         whole::check_listed_as_if_prove_fns(&asked, &proven);
     }
@@ -282,7 +277,7 @@ fn run() {
             }
         }
     }
-    // What is wrong with the program is no reason to make all of it again.
+    // WHY: what is wrong with the program is no reason to make all of it again.
     if failed() {
         kept.save();
     }
@@ -297,7 +292,7 @@ fn run() {
         _ => link::link(&roots, target, &with, &kept),
     });
     clock.lap(&format!("link {} kB", bytes.as_ref().map_or(0, |b| b.len()) / 1024));
-    let told = if clock.1 { kept.told() } else { String::new() };
+    let told = if clock.1 { kept.how_many_kept_and_new() } else { String::new() };
     kept.save();
     clock.lap(&format!("keep: {told}"));
     stop_if_failed();
@@ -316,14 +311,14 @@ fn run() {
         clock.lap("write");
     }
     if go {
-        let end = std::process::Command::new(&made).args(its).status();
+        let end = std::process::Command::new(&made).args(args_of_the_program).status();
         let _ = std::fs::remove_file(&made);
-        // A program that was stopped has no number of its own.
+        // WHY: a program that was stopped has no number of its own.
         std::process::exit(end.map_or(1, |e| e.code().unwrap_or(101)));
     }
 }
 
-/// As in Cargo.toml, which isn't there when the compiler makes itself.
+// WHY: `Cargo.toml` says it too, but isn't there when the compiler makes itself.
 const VERSION: &str = "0.1.0";
 const HELP: &str = "frde-lang: Rust's rules, compiled in a blink, with proofs built in.
 
@@ -350,8 +345,7 @@ Options:
 
 Libraries go in front, as name=path[:feature,feature[:library,library]]. The last part says which others it can name.";
 
-/// Programs that run tests, in which `debug_assert!` counts.
-fn testing(on: bool) {
+fn debug_asserts_and_tests_are_on(on: bool) {
     whole::TESTING.store(on, std::sync::atomic::Ordering::Relaxed);
     mac::DEBUG_ASSERTS_ARE_ON.store(on, std::sync::atomic::Ordering::Relaxed);
 }
@@ -367,14 +361,14 @@ fn main() {
     util::start_names();
     let _ = util::LIBRARY.set(std_root());
     let foreign = |g| matches!(globals::get(g), globals::Global::Foreign(_));
-    let _ = frde_code::OUTER.set(frde_code::Outer { foreign, panics: marks::panics, data: globals::data });
+    let _ = frde_code::OUTER.set(frde_code::Outer { is_outside_of_the_program: foreign, tells_the_line_that_it_is_given_last: marks::tells_the_line_that_it_is_given_last, number_for_bytes_that_never_change: globals::data });
     let _ = ir::NAME_OF_GLOBAL.set(globals::name);
     let _ = ty::NAMES.set(defs::called);
     let _ = ty::ENDLESS.set(defs::endless);
     let usual = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |i| {
         usual(i);
-        if let Some(i) = lower::NOW.get() {
+        if let Some(i) = lower::LOWERED_NOW.get() {
             eprintln!("in {}", mono::inst_name(i));
         }
     }));

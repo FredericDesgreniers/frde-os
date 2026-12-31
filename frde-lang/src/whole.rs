@@ -5,7 +5,7 @@ pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
     match get(g) {
         Global::Code(i) => {
             let c = lower::lowered(i);
-            c.names.iter().chain(c.calls.iter()).for_each(|g| f(*g))
+            c.names.iter().chain(c.calls_as_often_as_made.iter()).for_each(|g| f(*g))
         }
         Global::Data(b) => b.links.iter().for_each(|l| f(l.1)),
         Global::Static(s) => {
@@ -13,11 +13,11 @@ pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
                 b.links.iter().for_each(|l| f(l.1))
             }
         }
-        Global::Foreign(_) | Global::Seldom(..) | Global::LeftBySeldom => {}
+        Global::Foreign(_) | Global::PartOfAFunction(..) | Global::LeftByAPartOfAFunction => {}
     }
 }
 pub fn static_value(s: u32) -> Option<&'static Blob> {
-    run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.blob)
+    run::value(Inst::ConstOrStartOfStatic(s, &[]), konst(s).name.span).map(|v| &v.blob)
 }
 fn is_only_a_check(c: u32) -> bool {
     let it = konst(c);
@@ -28,23 +28,29 @@ pub fn stop_if_a_check_fails(is_new: impl std::ops::Fn(Whole) -> bool) {
     // WHY: those that macros declare in bodies get their numbers by luck, and the first mistake is the one that's shown.
     checks.sort_by_cached_key(|c| konst(*c).name.span.place());
     for c in checks {
-        run::value(Inst::Const(c, &[]), konst(c).name.span);
+        run::value(Inst::ConstOrStartOfStatic(c, &[]), konst(c).name.span);
         stop_if_failed();
     }
 }
 pub fn known(all: &[Gid]) -> said::Known {
     let code: Vec<Arc<lower::Packed>> = all.iter().filter_map(|g| if let Global::Code(i) = get(*g) { Some(lower::lowered(i)) } else { None }).collect();
-    let statics = all.iter().filter_map(|g| if let Global::Static(s) = get(*g) { run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.heard) } else { None });
+    let statics = all.iter().filter_map(|g| if let Global::Static(s) = get(*g) { run::value(Inst::ConstOrStartOfStatic(s, &[]), konst(s).name.span).map(|v| &v.heard) } else { None });
     said::Known::new(code.iter().map(|l| &l.heard).chain(statics))
 }
 // WHY: the program is put together in this order, so it has to be the same each time, whoever found something first.
 fn with_all_they_lead_to(roots: &[Gid], leads: impl std::ops::Fn(Gid, &mut dyn FnMut(Gid))) -> Vec<Gid> {
-    let mut seen: Set<Gid> = Set::default();
-    let mut out: Vec<Gid> = roots.iter().copied().filter(|g| seen.insert(*g)).collect();
+    let mut seen = vec![false; globals() as usize];
+    let mut is_new = |g: Gid| {
+        if g as usize >= seen.len() {
+            seen.resize(g as usize + 1, false);
+        }
+        !std::mem::replace(&mut seen[g as usize], true)
+    };
+    let mut out: Vec<Gid> = roots.iter().copied().filter(|g| is_new(*g)).collect();
     let mut i = 0;
     while i < out.len() {
         leads(out[i], &mut |h| {
-            if seen.insert(h) {
+            if is_new(h) {
                 out.push(h)
             }
         });
@@ -129,26 +135,26 @@ pub fn sorts(all: &[Gid]) -> String {
 #[derive(Clone)]
 enum GoodOnItsOwn {
     // WHY: it's looked at each time that a caller is made fast, and to unpack it each time would take long.
-    CanBeInlined(Arc<Func>),
+    WithItsCode(Arc<Func>),
     IsOnlyCalled(Arc<lower::Packed>, EffectOnMemory),
 }
 impl GoodOnItsOwn {
     fn new(f: Func) -> GoodOnItsOwn {
         if opt::may_be_inlined(&f) {
-            return GoodOnItsOwn::CanBeInlined(Arc::new(f));
+            return GoodOnItsOwn::WithItsCode(Arc::new(f));
         }
         let does = f.effect;
         GoodOnItsOwn::IsOnlyCalled(Arc::new(lower::Packed::new(lower::Lowered { f, heard: Default::default() })), does)
     }
     fn f(self) -> Arc<Func> {
         match self {
-            GoodOnItsOwn::CanBeInlined(f) => f,
+            GoodOnItsOwn::WithItsCode(f) => f,
             GoodOnItsOwn::IsOnlyCalled(p, _) => Arc::new(p.f()),
         }
     }
     fn does(&self) -> EffectOnMemory {
         match self {
-            GoodOnItsOwn::CanBeInlined(f) => f.effect,
+            GoodOnItsOwn::WithItsCode(f) => f.effect,
             GoodOnItsOwn::IsOnlyCalled(_, does) => *does,
         }
     }
@@ -181,7 +187,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         }
     }
     every.iter().filter(|g| !code(g)).for_each(|g| each_that_it_leads_to(*g, &mut |h| if code(&h) { drop(called_by_anybody.insert(h)) }));
-    let known = opt::Whole::new(&opt::Start { all: &fns.iter().map(|(g, f)| (*g, &**f)).collect::<Vec<_>>(), called_by_anybody: &called_by_anybody, always: &said::always, before_it_runs: &|o| said.before_the_program_starts(o) });
+    let known = opt::Whole::new(&opt::Start { all: &fns.iter().map(|(g, f)| (*g, &**f)).collect::<Vec<_>>(), called_by_anybody: &called_by_anybody, always: &said::always, before_it_runs: &|o| said.before_the_program_starts(o), from_before: &|g, answers, make| kept.what_it_does_if_told(g, answers, make) });
     if std::env::var("FRDE_SAID").is_ok() {
         let mut l: Vec<_> = known.what_names_stand_for().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
         l.sort();
@@ -190,12 +196,12 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     // WHY: the old one of each is dropped as soon as the new one is made, so that there are never two of all of them in memory.
     let new: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| {
         let facts = opt::Told::new(&f, &opt::WholeSeenFrom { whole: &known, me: g, always: &said::always });
-        (g, Arc::new(kept.or(|k| k.again(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
+        (g, Arc::new(kept.or(|k| k.key_with_facts_of_the_program(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
     });
     // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
     let ids: Vec<Gid> = new.iter().map(|x| x.0).collect();
     let new: Map<Gid, Arc<Func>> = new.into_iter().collect();
-    let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| new[&g].clone());
+    let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| hash_and_calls(&new[&g]), &|g| new[&g].clone());
     for (g, f) in new {
         let mut f = Arc::unwrap_or_clone(f);
         for c in &mut f.calls {
@@ -205,7 +211,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         }
         MADE_AGAIN_WITH_FACTS.put(g, Arc::new(f));
     }
-    in_program(roots, &|g| GoodOnItsOwn::CanBeInlined(made(g).unwrap()))
+    in_program(roots, &|g| GoodOnItsOwn::WithItsCode(made(g).unwrap()))
 }
 fn is_code(g: Gid) -> bool {
     matches!(get(g), Global::Code(_))
@@ -219,14 +225,14 @@ fn all_calls(f: &Func, to: &mut dyn FnMut(Gid)) {
         }
     }
 }
+fn hash_and_calls(f: &Func) -> (u64, Vec<Gid>) {
+    let mut calls = vec![];
+    all_calls(f, &mut |h| calls.push(h));
+    (opt::hash_without_whom_it_calls(f), calls)
+}
 // WHY: what a function calls has to come before it in `order`.
-fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
-    let hashes: Vec<(u64, Vec<Gid>)> = each(order, |g| {
-        let f = how(*g);
-        let mut calls = vec![];
-        all_calls(&f, &mut |h| calls.push(h));
-        (opt::hash_without_whom_it_calls(&f), calls)
-    });
+fn first_that_is_the_same(order: &[Gid], hash_and_calls: &(dyn std::ops::Fn(Gid) -> (u64, Vec<Gid>) + Sync), how: &(dyn std::ops::Fn(Gid) -> Arc<Func> + Sync)) -> Vec<Gid> {
+    let hashes = each(order, |g| hash_and_calls(*g));
     let mut only_have_the_same_hash: Set<(Gid, Gid)> = Set::default();
     loop {
         let mut firsts: Vec<Gid> = (0..order.iter().max().map_or(0, |g| *g + 1)).collect();
@@ -260,16 +266,14 @@ fn first_that_is_the_same(order: &[Gid], how: &(dyn std::ops::Fn(Gid) -> Arc<Fun
 }
 // WHY: what those that it calls call can become a part of it too. `ready` has those that it waited for. Of the rest nobody knows whether
 // they are done, which is only luck, so what one of those calls is heard of only if it knew that one itself: `knew` has which those are.
-fn heard_of_others(f: &Func, called_only_once: &dyn std::ops::Fn(Gid) -> bool, ready: &dyn std::ops::Fn(Gid) -> Option<GoodOnItsOwn>, knew: &dyn std::ops::Fn(Gid, Gid) -> Option<GoodOnItsOwn>) -> Map<Gid, HeardOfAnother> {
+fn heard_of_others(calls: Vec<Gid>, called_only_once: &dyn std::ops::Fn(Gid) -> bool, ready: &dyn std::ops::Fn(Gid) -> Option<GoodOnItsOwn>, knew: &dyn std::ops::Fn(Gid, Gid) -> Option<GoodOnItsOwn>) -> Map<Gid, HeardOfAnother> {
     let mut out: Map<Gid, HeardOfAnother> = Map::default();
     type WhoseIfDone = Option<Gid>;
-    let mut todo: Vec<(Arc<Func>, WhoseIfDone)> = vec![];
-    let mut now: Option<(Arc<Func>, WhoseIfDone)> = None;
+    let calls_of = |f: &Func| f.calls.iter().filter_map(|c| if let Callee::Global(g) = c.to { Some(g) } else { None }).collect();
+    let mut todo: Vec<(Vec<Gid>, WhoseIfDone)> = vec![];
+    let (mut calls, mut of, mut first) = (calls, None, true);
     loop {
-        let first = now.is_none();
-        let (f, of) = now.as_ref().map_or((f, None), |(f, of)| (&**f, *of));
-        for c in &f.calls {
-            let Callee::Global(g) = c.to else { continue };
+        for g in calls {
             let made = if first { ready(g) } else { of.and_then(|h| knew(h, g)) };
             // WHY: what is there already stays, unless more is known of it this time.
             if out.get(&g).is_some_and(|n| n.effect_if_made.is_some() || made.is_none()) {
@@ -278,19 +282,18 @@ fn heard_of_others(f: &Func, called_only_once: &dyn std::ops::Fn(Gid) -> bool, r
             let means = means(g);
             let effect_if_made = made.as_ref().map(|f| f.does());
             // WHY: whoever calls `assume` or `old` needs the code itself, also if it would be too large to be a part of others.
-            let code_if_it_matters = made.filter(|f| matches!(means, Meaning::Assume | Meaning::Old) || matches!(f, GoodOnItsOwn::CanBeInlined(_))).map(|f| f.f());
+            let code_if_it_matters = made.filter(|f| matches!(means, Meaning::Assume | Meaning::Old) || matches!(f, GoodOnItsOwn::WithItsCode(_))).map(|f| f.f());
             // WHY: until it's made, all there is of one with a contract is its outside.
             let means = if matches!(means, Meaning::OutsideOfContract(_)) && effect_if_made.is_some() { Meaning::Other } else { means };
-            todo.extend(code_if_it_matters.clone().map(|f| (f, Some(g))));
+            todo.extend(code_if_it_matters.iter().map(|f| (calls_of(f), Some(g))));
             if let Meaning::OutsideOfContract(f) = &means {
-                todo.push((f.clone(), None));
+                todo.push((calls_of(f), None));
             }
             out.insert(g, HeardOfAnother { called_only_once: code_if_it_matters.is_some() && called_only_once(g), means, effect_if_made, code_if_it_matters });
         }
-        now = todo.pop();
-        if now.is_none() {
-            return out;
-        }
+        let Some(next) = todo.pop() else { return out };
+        (calls, of) = next;
+        first = false;
     }
 }
 pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
@@ -300,9 +303,13 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         lower::lowered(i)
     };
     let code: Vec<Gid> = all.iter().copied().filter(|g| matches!(get(*g), Global::Code(_))).collect();
-    let order = opt::bottom_up(&code, |g, f| raw(g).calls.iter().filter(|g| is_code(**g)).for_each(|g| f(*g)));
+    let order = opt::bottom_up(&code, |g, f| raw(g).calls_as_often_as_made.iter().filter(|g| is_code(**g)).for_each(|g| f(*g)));
     let most = order.iter().max().map_or(0, |g| *g as usize + 1);
-    let firsts = first_that_is_the_same(&order, &|g| Arc::new(raw(g).f()));
+    let raw_hash_and_calls = |g: Gid| {
+        let f = raw(g);
+        (f.hash_without_whom_it_calls(), f.calls_as_often_as_made.iter().copied().filter(|h| is_code(*h)).collect())
+    };
+    let firsts = first_that_is_the_same(&order, &raw_hash_and_calls, &|g| Arc::new(raw(g).f()));
     let first = |g: Gid| firsts.get(g as usize).copied().unwrap_or(g);
     let (order, others): (Vec<Gid>, Vec<Gid>) = order.into_iter().partition(|g| first(*g) == *g);
     for g in &others {
@@ -317,7 +324,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
     let mut callers: Vec<Vec<Gid>> = vec![vec![]; most];
     for g in &order {
         let f = raw(*g);
-        for h in f.calls.iter().filter(|h| is_code(**h)).map(|h| first(*h)) {
+        for h in f.calls_as_often_as_made.iter().filter(|h| is_code(**h)).map(|h| first(*h)) {
             times_called[h as usize] += 1;
             if place_in_order[h as usize] < place_in_order[*g as usize] {
                 callers[h as usize].push(*g);
@@ -346,25 +353,26 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
         // WHY: what comes from elsewhere has no place here, and its number can be higher than all that have.
         let once = |h: Gid| times_called.get(first(h) as usize) == Some(&1);
         let ready = |h: Gid| Some(first(h)).and_then(|h| place_in_order.get(h as usize).filter(|x| **x < place_in_order[g as usize]).and_then(|_| optimised(h)));
-        let mut f = raw(g).f();
+        let f = raw(g);
         // WHY: the outside of a contract stays, because those that call it ask how it was written.
         match get(g) {
             Global::Code(i) if !is_outside_of_contract(i) => lower::forget(i),
             _ => {}
         }
-        for c in &mut f.calls {
-            if let Callee::Global(h) = &mut c.to {
-                *h = first(*h);
-            }
-        }
         let knew = |h: Gid, k: Gid| done_before_it[first(h) as usize].get().filter(|l| l.contains(&first(k))).and_then(|_| optimised(first(k)));
-        let w = World { near: heard_of_others(&f, &once, &ready, &knew), facts: None };
-        let (f, sum) = kept.one(f, |k, f| k.first(f, &w.near), |f| {
-            let mut f = opt::optimise(f, &w);
+        let w = World { near: heard_of_others(f.calls_as_often_as_made.iter().map(|h| first(*h)).collect(), &once, &ready, &knew), facts: None };
+        let (f, sum) = kept.or(|k| k.key_as_it_was_written(&f, &first, &w.near), || {
+            let mut raw = f.f();
+            for c in &mut raw.calls {
+                if let Callee::Global(h) = &mut c.to {
+                    *h = first(*h);
+                }
+            }
+            let mut f = opt::optimise(raw, &w);
             f.give_back_spare_room();
             f
         });
-        kept.is(g, sum);
+        kept.say_how_it_became(g, sum);
         let mut here = vec![];
         all_calls(&f, &mut |h| if w.near.get(&h).is_some_and(|n| n.effect_if_made.is_some()) { here.push(first(h)) });
         let _ = done_before_it[g as usize].set(here);
@@ -382,8 +390,8 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
 fn in_program(from: &[Gid], how: &dyn std::ops::Fn(Gid) -> GoodOnItsOwn) -> Vec<Gid> {
     with_all_they_lead_to(from, |g, add| match get(g) {
         Global::Code(_) => match how(g) {
-            GoodOnItsOwn::IsOnlyCalled(p, _) => p.names.iter().chain(p.calls.iter()).for_each(|g| add(*g)),
-            GoodOnItsOwn::CanBeInlined(f) => {
+            GoodOnItsOwn::IsOnlyCalled(p, _) => p.names.iter().chain(p.calls_as_often_as_made.iter()).for_each(|g| add(*g)),
+            GoodOnItsOwn::WithItsCode(f) => {
                 for i in &f.all {
                     if let Op::Global(g, _) = i.op {
                         add(g)

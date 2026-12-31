@@ -831,6 +831,15 @@ impl World for TableOutside {
     fn body_to_inline(&self, _: Gid) -> Option<&Func> { None }
 }
 
+struct IsOptimisedAgain<'a>(Others<'a>);
+impl World for IsOptimisedAgain<'_> {
+    fn constant_data(&self, g: Gid) -> Option<&'static Blob> { self.0.constant_data(g) }
+    fn means(&self, g: Gid) -> Means<'_> { self.0.means(g) }
+    fn helper(&self, h: MemoryHelper) -> Gid { self.0.helper(h) }
+    fn called_only_once(&self, g: Gid) -> bool { self.0.called_only_once(g) }
+    fn body_to_inline(&self, g: Gid) -> Option<&Func> { self.0.body_to_inline(g) }
+    fn is_optimised_again_with_facts_later(&self) -> bool { true }
+}
 struct KnowsWholeProgram<'a>(Others<'a>, WholeSeenFrom<'a>);
 impl World for KnowsWholeProgram<'_> {
     fn constant_data(&self, g: Gid) -> Option<&'static Blob> { self.0.constant_data(g) }
@@ -857,7 +866,7 @@ fn whole_program(seed: u64) -> WholeOutcome {
             f.inline = Inline::Never;
         }
         sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
-        let g = optimise(f.clone(), &Others(&fast, 0));
+        let g = optimise(f.clone(), &IsOptimisedAgain(Others(&fast, 0)));
         raw.push(Box::leak(Box::new(f)));
         fast.push(Box::leak(Box::new(g)));
     }
@@ -865,7 +874,7 @@ fn whole_program(seed: u64) -> WholeOutcome {
     let only_the_last_one: Set<Gid> = [n - 1].into_iter().collect();
     let in_fields_if_that_can_be_said: Vec<Option<i64>> = (0..FIELDS).map(|k| match d.below(6) { 0 => None, 1 | 2 => Some(sign(d.number(), INTS[k % 4])), _ => Some(0) }).collect();
     let start = |o: SaidOfNumber| in_fields_if_that_can_be_said[o.n() as usize - 1].map(|n| Reach::one(n, INTS[(o.n() as usize - 1) % 4]));
-    let known = Whole::new(&Start { all: &all, called_by_anybody: &only_the_last_one, always: &|_| None, before_it_runs: &start });
+    let known = Whole::new(&Start { all: &all, called_by_anybody: &only_the_last_one, always: &|_| None, before_it_runs: &start, from_before: &|_, _, make| make() });
     let last: Vec<&'static Func> = all.iter().map(|(g, f)| {
         let w = KnowsWholeProgram(Others(&fast, 0), WholeSeenFrom { whole: &known, me: *g, always: &|_| None });
         let mut h = optimise_again_with_facts(f, &w);

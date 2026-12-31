@@ -45,12 +45,28 @@ impl Known<'_> {
     }
 }
 
+fn steps(f: &Func) -> impl Iterator<Item = V> + '_ {
+    f.blocks.iter().flat_map(|b| b.all.iter().copied())
+}
 pub fn read_from_the_original(f: &mut Watched) -> bool {
     let copy = |f: &Func, i: V| match f.op(i) {
         Op::CopyApartOrSame(to, from, size) if !matches!(size, 1 | 2 | 4 | 8) && to != from => Some(Copied { to, from, size }),
         _ => None,
     };
-    if !f.blocks.iter().flat_map(|b| &b.all).any(|i| copy(f, *i).is_some()) {
+    let copied_to: Vec<(Op, i64, i64)> = steps(f).filter_map(|i| copy(f, i)).map(|c| {
+        let (root, at) = start_and_distance(f, c.to);
+        (root, at, at + c.size as i64)
+    }).collect();
+    let is_read_from_a_copy = |p: V, o: i64, size: i64| {
+        let (root, at) = start_and_distance(f, p);
+        copied_to.iter().any(|(r, from, to)| *r == root && at + o >= *from && at + o + size <= *to)
+    };
+    let any_is_read = !copied_to.is_empty() && steps(f).any(|i| match f.op(i) {
+        Op::Load(p, o) => is_read_from_a_copy(p, o as i64, f.t(i).size() as i64),
+        Op::CopyApartOrSame(_, q, n) => is_read_from_a_copy(q, 0, n as i64),
+        _ => false,
+    });
+    if !any_is_read {
         return false;
     }
     let (over, whose) = (f.over(), f.whose());

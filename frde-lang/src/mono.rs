@@ -15,14 +15,14 @@ pub enum Inst {
     ClosureAsFn(u32, Tys),
     Ctor(u32, u32, Tys),
     CloneOfParts(Ty),
-    Const(u32, Tys),
+    ConstOrStartOfStatic(u32, Tys),
     ConstWithoutAName(BodyRef, Tys),
 }
 impl Inst {
     pub fn whole(self) -> Option<frde_lives::Whole> {
         match self {
             Inst::Fn(f, _) => Some(frde_lives::Whole::Fn(f)),
-            Inst::Const(c, _) => Some(frde_lives::Whole::ConstOrStatic(c)),
+            Inst::ConstOrStartOfStatic(c, _) => Some(frde_lives::Whole::ConstOrStatic(c)),
             Inst::Closure(c, _) | Inst::ClosureAsFn(c, _) => closure(c).of.map(|o| o.0),
             Inst::DropInPlace(_) | Inst::CallBehindPointer(..) | Inst::Ctor(..) | Inst::CloneOfParts(_) | Inst::ConstWithoutAName(..) => None,
         }
@@ -257,23 +257,23 @@ pub fn drops(t: Ty) -> bool {
     };
     ALL.put(t, b)
 }
-pub fn frozen(t: Ty) -> bool {
+pub fn nobody_changes_it_behind_a_ref(t: Ty) -> bool {
     static ALL: Memo<Ty, bool> = Memo::new();
     match *t {
         Kind::Int(_) | Kind::Float(_) | Kind::Bool | Kind::Char | Kind::Str | Kind::Never | Kind::Ref(..) | Kind::Ptr(..) | Kind::Fn(..) | Kind::FnDef(..) => return true,
-        Kind::Slice(e) | Kind::Array(e, _) => return frozen(e),
+        Kind::Slice(e) | Kind::Array(e, _) => return nobody_changes_it_behind_a_ref(e),
         _ => {}
     }
     if let Some(b) = ALL.get(&t) {
         return b;
     }
     let b = match *t {
-        Kind::Tuple(l) => l.iter().all(|t| frozen(*t)),
-        Kind::Closure(c, args) => closure(c).holds.get().unwrap().iter().all(|t| frozen(put(*t, args))),
+        Kind::Tuple(l) => l.iter().all(|t| nobody_changes_it_behind_a_ref(*t)),
+        Kind::Closure(c, args) => closure(c).holds.get().unwrap().iter().all(|t| nobody_changes_it_behind_a_ref(put(*t, args))),
         Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
             "unsafe_cell" => false,
             "box" => true,
-            _ => field_types(a).iter().flatten().all(|f| frozen(put(*f, args))),
+            _ => field_types(a).iter().flatten().all(|f| nobody_changes_it_behind_a_ref(put(*f, args))),
         },
         _ => false,
     };
@@ -297,7 +297,7 @@ pub fn inst_name(i: Inst) -> String {
         Inst::ClosureAsFn(c, a) => format!("plain closure#{c}{}", with(a)),
         Inst::Ctor(a, v, _) => format!("{}::{}", adt(a).name.sym, adt(a).variants[v as usize].name.sym),
         Inst::CloneOfParts(t) => format!("clone<{t}>"),
-        Inst::Const(c, a) => format!("{}{}", konst(c).name.sym, with(a)),
+        Inst::ConstOrStartOfStatic(c, a) => format!("{}{}", konst(c).name.sym, with(a)),
         Inst::ConstWithoutAName(b, a) => format!("constant at {}{}", b.0.span, with(a)),
     }
 }

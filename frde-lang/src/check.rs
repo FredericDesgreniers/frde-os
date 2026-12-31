@@ -2145,7 +2145,14 @@ impl<'a> Check<'a> {
         }
         ex(self.nodes, EK::Error, Ty::error(), at)
     }
-    fn type_and_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
+    fn struct_or_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
+        let found = self.find_struct_or_variant(p, space);
+        if found.is_none() && !failed() {
+            error(p.span, "this isn't something with fields");
+        }
+        found
+    }
+    fn find_struct_or_variant(&mut self, p: &ast::Path, space: Space) -> Option<(u32, u32, Tys, Option<&'static WrittenArgs>)> {
         let at = p.span;
         let segs = p.segs;
         let from_ty = |c: &mut Self, (t, said): (Ty, Ty), rest: &[ast::Seg]| {
@@ -2191,10 +2198,7 @@ impl<'a> Check<'a> {
         }
     }
     fn structure(&mut self, p: L<ast::Path>, fields: ast::Ls<(Name, L<Expr>)>, base: Option<L<Expr>>, want: Want, at: Span) -> E<'a> {
-        let Some((a, v, args, said)) = self.type_and_variant(p, Space::Types) else {
-            if !failed() {
-                error(at, "this isn't something with fields");
-            }
+        let Some((a, v, args, said)) = self.struct_or_variant(p, Space::Types) else {
             fields.iter().for_each(|f| { self.expr(f.1, Nothing); });
             return ex(self.nodes, EK::Error, Ty::error(), at);
         };
@@ -2480,7 +2484,10 @@ impl<'a> Check<'a> {
                 if let (EK::Bytes(s), Kind::Slice(_) | Kind::Array(..)) = (x.kind, self.behind(t)) {
                     let u8s = Ty::int(Int::U8);
                     let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(self.nodes, EK::IntCharOrBool(c as i128), u8s, at)), ty: u8s, span: at }).collect::<Vec<_>>();
-                    let Kind::Ref(_, inner) = *t else { return make(PK::Wild, ty) };
+                    let Kind::Ref(_, inner) = *t else {
+                        self.same(at, x.ty, ty);
+                        return make(PK::Wild, ty);
+                    };
                     self.same(at, if matches!(*self.cx.look(inner), Kind::Slice(_)) { u8s.slice() } else { u8s.array(s.str().chars().count() as u64) }, inner);
                     return make(PK::Deref(make(PK::Slice(self.nodes.all(&each), None, &[]), inner)), t);
                 }
@@ -2578,7 +2585,7 @@ impl<'a> Check<'a> {
                 }
             }
             PatKind::TupleStruct(path, all) => {
-                let Some((a, v, args, _)) = self.type_and_variant(path, Space::Values) else {
+                let Some((a, v, args, _)) = self.struct_or_variant(path, Space::Values) else {
                     all.iter().for_each(|p| { self.pat(p, Ty::error(), by_ref_because_behind_one); });
                     return make(PK::Wild, ty);
                 };
@@ -2599,7 +2606,7 @@ impl<'a> Check<'a> {
                 make(PK::Fields(v, f), ty)
             }
             PatKind::Struct(path, fields, rest) => {
-                let Some((a, v, args, _)) = self.type_and_variant(path, Space::Types) else {
+                let Some((a, v, args, _)) = self.struct_or_variant(path, Space::Types) else {
                     fields.iter().for_each(|p| { self.pat(&p.1, Ty::error(), by_ref_because_behind_one); });
                     return make(PK::Wild, ty);
                 };

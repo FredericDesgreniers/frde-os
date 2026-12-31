@@ -14,17 +14,13 @@ pub mod web;
 use frde_ir::{Blob, Gid};
 use std::sync::{atomic::AtomicBool, OnceLock};
 
-/// Whether every function says that it's entered.
-pub static MARKS: AtomicBool = AtomicBool::new(false);
+pub static EVERY_FUNCTION_MARKS_THAT_IT_WAS_ENTERED: AtomicBool = AtomicBool::new(false);
 pub static ADDRESSES_FIT_IN_31_BITS: AtomicBool = AtomicBool::new(false);
-/// What only whoever hands out the numbers can say of one.
+// WHY: only whoever hands out the numbers can say this of one, and that is no layer that this one knows.
 pub struct Outer {
-    /// It's outside of the program.
-    pub foreign: fn(Gid) -> bool,
-    /// It tells the line that it's given last.
-    pub panics: fn(Gid) -> bool,
-    /// A number for these bytes, which never change.
-    pub data: fn(Blob) -> Gid,
+    pub is_outside_of_the_program: fn(Gid) -> bool,
+    pub tells_the_line_that_it_is_given_last: fn(Gid) -> bool,
+    pub number_for_bytes_that_never_change: fn(Blob) -> Gid,
 }
 pub static OUTER: OnceLock<Outer> = OnceLock::new();
 fn outer() -> Option<&'static Outer> {

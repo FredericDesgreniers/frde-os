@@ -85,6 +85,9 @@ impl Out {
     pub fn whole(&mut self, n: u64) {
         self.0.extend_from_slice(&n.to_le_bytes())
     }
+    pub fn t(&mut self, t: T) {
+        self.byte(at(&TS, &t))
+    }
     pub fn does(&mut self, d: &EffectOnMemory) {
         let EffectOnMemory { keeps_args: keeps, writes_behind_args: changes, writes_elsewhere: wild, said_to_be_rare: rare } = *d;
         self.n(!keeps);
@@ -134,6 +137,9 @@ impl<'a> In<'a> {
     }
     fn one<X: Copy>(&mut self, all: &[X]) -> Option<X> {
         all.get(self.byte()? as usize).copied()
+    }
+    pub fn t(&mut self) -> Option<T> {
+        self.one(&TS)
     }
     fn yes(&mut self) -> Option<bool> {
         self.one(&[false, true])
@@ -196,7 +202,7 @@ impl Writer<'_> {
         self.vs(&t.args)
     }
     fn t(&mut self, t: T) {
-        self.out.byte(at(&TS, &t))
+        self.out.t(t)
     }
     fn ts(&mut self, (a, b): (T, T)) {
         self.t(a);
@@ -424,6 +430,11 @@ pub fn write(f: &Func, by: &dyn LastingNames) -> Option<Vec<u8>> {
     Some(out.0)
 }
 
+pub fn after_the_things_it_leads_to(written: &[u8]) -> &[u8] {
+    let mut from = In(written);
+    let bytes_of_things = from.how_many_follow().unwrap_or(0) * size_of::<LastingName>();
+    from.0.get(bytes_of_things..).unwrap_or_default()
+}
 pub struct Outside {
     things: Vec<Gid>,
     saids: Vec<SaidOfNumber>,
@@ -442,6 +453,36 @@ impl Outside {
             places: places.into_iter().map(|n| now.place(n)).collect::<Option<_>>()?,
         })
     }
+}
+pub struct WithOtherNames {
+    pub written: Vec<u8>,
+    pub from_there_to_each_place: Vec<BytesFromThere>,
+}
+impl WithOtherNames {
+    pub fn if_places_have_names_themselves(self) -> Option<Vec<u8>> {
+        self.from_there_to_each_place.iter().all(|by| *by == 0).then_some(self.written)
+    }
+}
+pub fn with_other_names(written: &[u8], was: &dyn NumbersOfNow, by: &dyn LastingNames) -> Option<WithOtherNames> {
+    let mut from = In(written);
+    let Outside { things, saids, places } = Outside::read_before_the_function(&mut from, was)?;
+    let mut out = Out(Vec::with_capacity(written.len()));
+    out.n(things.len() as u64);
+    for g in things {
+        out.whole(by.thing(g)?);
+    }
+    out.n(saids.len() as u64);
+    for o in saids {
+        out.whole(by.said(o)?);
+    }
+    out.n(places.len() as u64);
+    let from_there_to_each_place = places.into_iter().map(|s| {
+        let (near, more) = by.place_near(s);
+        out.whole(near);
+        more
+    }).collect();
+    out.0.extend_from_slice(from.0);
+    Some(WithOtherNames { written: out.0, from_there_to_each_place })
 }
 struct Reader<'a> {
     from: In<'a>,

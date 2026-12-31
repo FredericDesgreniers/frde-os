@@ -1,4 +1,4 @@
-//! The functions that `std` declares but the compiler writes.
+use crate::pieces::steady;
 use crate::{
     ast::BinOp,
     defs::*,
@@ -53,7 +53,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "is_cloned_by_copying" => Vl::One(b.f.int(T::I8, crate::mono::is_plain(t) as i64)),
         "is_copy" => Vl::One(b.f.int(T::I8, crate::mono::is_copy(t) as i64)),
         "type_name" => {
-            let s = told(t);
+            let s = name_that_a_program_sees(t);
             let g = b.f.add(Op::Global(text(s.as_bytes()), 0), T::I64);
             Vl::Two(g, b.f.int(T::I64, s.len() as i64))
         }
@@ -76,7 +76,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let l = sized();
             match b.load_as(one(0), 0, l) {
                 Vl::Mem(at, off, _) => {
-                    // What is read stays as it was, whatever happens there later.
+                    // WHY: what is read stays as it was, whatever happens there later.
                     let r = b.room(l);
                     b.store_as(r, 0, l, Vl::Mem(at, off, l));
                     Vl::Mem(r, 0, l)
@@ -92,7 +92,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             Shape_::One(t) => put!(Op::VolatileLoad(one(0)), t),
             _ => {
                 let r = b.room(sized());
-                in_pieces(b, sized(), |b, t, o| {
+                for_each_largest_aligned_piece(b, sized(), |b, t, o| {
                     let p = b.bin(Bin::Add, one(0), o);
                     let v = b.put(Op::VolatileLoad(p), t);
                     let q = b.bin(Bin::Add, r, o);
@@ -106,7 +106,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             v => {
                 let r = b.room(sized());
                 b.store_as(r, 0, sized(), v);
-                in_pieces(b, sized(), |b, t, o| {
+                for_each_largest_aligned_piece(b, sized(), |b, t, o| {
                     let q = b.bin(Bin::Add, r, o);
                     let v = b.put(Op::Load(q, 0), t);
                     let p = b.bin(Bin::Add, one(0), o);
@@ -141,7 +141,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let (from, to) = (layout(t), layout(args[1]));
             if from.size != to.size {
                 error(b.at, format!("`{t}` and `{}` aren't as large", args[1]));
-                return b.nothing(to);
+                return b.anything_after_a_mistake(to);
             }
             b.heard.becomes(t, args[1]);
             if from.shape == to.shape && from.shape != Shape_::Memory {
@@ -160,7 +160,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "discriminant" => {
             let l = sized();
             let v = b.load_as(one(0), 0, l);
-            Vl::One(b.number_of(t, v))
+            Vl::One(b.declared_number_of_its_variant(t, v))
         }
         "slice_parts" => vals_two(vals),
         "slice_len" => Vl::One(two(vals[0]).1),
@@ -183,7 +183,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                     "sub_over" => (BinOp::Sub, b.sub_wide(x, y)),
                     _ => (BinOp::Mul, (NONE, NONE)),
                 };
-                return Vl::One(b.wide_spills(op, signed, x, y, r));
+                return Vl::One(b.does_not_fit_in_128_bits(op, signed, x, y, r));
             }
             let op = match name { "add_over" => Bin::Add, "sub_over" => Bin::Sub, _ => Bin::Mul };
             put!(Op::Overflows(op, signed, one(0), one(1)), T::I8)
@@ -250,7 +250,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "atomic_load" | "atomic_swap" | "atomic_add" | "atomic_swap_if" | "atomic_store" => {
             let Shape_::One(at) = sized().shape else {
                 error(b.at, format!("`{t}` can't be changed in one step"));
-                return b.nothing(layout(ret));
+                return b.anything_after_a_mistake(layout(ret));
             };
             match name {
                 "atomic_load" => put!(Op::Atomic(At::Load, one(0), NONE, NONE), at),
@@ -261,15 +261,15 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             }
         }
         "atomic_fence" => put!(Op::Fence),
-        // Nothing here moves what is in memory past something unknown.
+        // WHY: there is no step yet that only holds back the compiler. So this holds back nothing, and none of our programs asks for it.
         "compiler_fence" => no,
         "abort" => {
             special(b, X86::Trap, vec![], T::No);
-            b.stop();
+            b.never_goes_on_from_here();
             no
         }
         "unreachable_unchecked" => {
-            b.stop();
+            b.never_goes_on_from_here();
             no
         }
         "hide" => match vals[0] {
@@ -301,7 +301,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
                 blob.links.push((at as u32 + 16, code(Inst::Fn(*f, &[])), 0));
                 blob.bytes[at + 24] = *fails as u8;
             }
-            // How many there are isn't in the code, or every new test would change it.
+            // WHY: how many there are isn't in the code, or every new test would change it.
             let mut list = Blob { bytes: vec![0; 16], links: vec![(0, data(blob), 0)], align: 8 };
             list.bytes[8..].copy_from_slice(&(all.len() as u64).to_le_bytes());
             let list = data(list);
@@ -345,13 +345,13 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         "x86_rdrand" => special(b, X86::Rdrand, vec![one(0)], T::I8),
         "x86_enter" => {
             special(b, X86::Enter, vec![one(0), one(1), one(2)], T::No);
-            b.stop();
+            b.never_goes_on_from_here();
             no
         }
         "x86_switch" => special(b, X86::Switch, vec![one(0), one(1)], T::No),
         "x86_run_untrusted_with_empty_registers" => {
             special(b, X86::Outer, (0..4).map(one).collect(), T::No);
-            b.stop();
+            b.never_goes_on_from_here();
             no
         }
         "x86_rep_movs" => special(b, X86::RepMovs, (0..3).map(one).collect(), T::No),
@@ -368,7 +368,7 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
         _ => {
             let _ = tys;
             error(b.at, format!("the compiler doesn't know `{name}`"));
-            b.nothing(layout(ret))
+            b.anything_after_a_mistake(layout(ret))
         }
     }
 }
@@ -378,8 +378,8 @@ fn vals_two(vals: &[Vl]) -> Vl {
         _ => unreachable!(),
     }
 }
-/// A type in the words that a program sees. Which number a closure has here is luck, so it gets the how manieth it is where it's written.
-fn told(t: Ty) -> String {
+// WHY: which number a closure has here is luck, so it's called by its place among those that are written in the same body.
+fn name_that_a_program_sees(t: Ty) -> String {
     let text = t.to_string();
     let mut parts = text.split("closure#");
     let mut out = parts.next().unwrap_or_default().to_string();
@@ -389,15 +389,14 @@ fn told(t: Ty) -> String {
     }
     out
 }
-/// The same for the same type in every build, and different for every other type, which `said::Known` looks over.
-use crate::pieces::steady;
+// WHY: it's the same for the same type in every build, and different for every other type, which `said::Known` looks over.
 pub fn type_id(t: Ty) -> u64 {
     static ALL: Memo<Ty, u64> = Memo::new();
     if let Some(n) = ALL.get(&t) {
         return n;
     }
-    let mut s = told(t);
-    // Two types can have the same name in different places.
+    let mut s = name_that_a_program_sees(t);
+    // WHY: two types can have the same name in different places.
     t.walk(&mut |t| match *t {
         Kind::Adt(a, _) => s.push_str(&steady(adt(a).name.span)),
         Kind::Closure(c, _) => {
@@ -410,8 +409,7 @@ pub fn type_id(t: Ty) -> u64 {
     ALL.put(t, hash_of(s.as_str()))
 }
 
-/// Goes through something in the largest pieces that it is aligned to.
-fn in_pieces(b: &mut Build, l: La, mut f: impl FnMut(&mut Build, T, V)) {
+fn for_each_largest_aligned_piece(b: &mut Build, l: La, mut f: impl FnMut(&mut Build, T, V)) {
     let t = T::int(l.align.min(8));
     let n = l.size / t.size();
     if n <= 8 {
@@ -422,7 +420,7 @@ fn in_pieces(b: &mut Build, l: La, mut f: impl FnMut(&mut Build, T, V)) {
         return;
     }
     let n = b.word(n);
-    b.count(n, |b, i| {
+    b.loop_over(n, |b, i| {
         let s = b.word(t.size());
         let o = b.bin(Bin::Mul, i, s);
         f(b, t, o)
