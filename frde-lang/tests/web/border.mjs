@@ -1,8 +1,10 @@
 // Whether each number arrives as it was, and one that is too long stops the program instead: border.mjs border.wasm
 import { readFileSync } from "node:fs";
+import { hashTables } from "./start.mjs";
 let got;
 const page = { whole: (n) => (got = n) - 1, length: (n) => got = n >>> 0, part: (n) => (got = n) + 1 };
-const it = new WebAssembly.Instance(new WebAssembly.Module(readFileSync(process.argv[2])), { page }).exports;
+const program = new WebAssembly.Module(readFileSync(process.argv[2]));
+const it = new WebAssembly.Instance(program, { page }).exports;
 let bad = 0;
 const is = (what, a, b) => { if (!Object.is(a, b)) { bad++; console.log(`${what}: ${a} instead of ${b}`) } };
 const stops = (what, f) => { got = "nothing"; try { is(what, f(), "a stop") } catch (e) { is(what, e instanceof WebAssembly.RuntimeError, true) } is(`${what}, in the page`, got, "nothing") };
@@ -16,4 +18,5 @@ stops("a length that is too long", () => it.length_out(65536, 65536));
 stops("one for the page", () => it.length_in(65536, 65537));
 stops("one that is written down", () => it.constant_in());
 is("an address", it.pointer_out(2 ** 32 - 1) >>> 0, 2 ** 32 - 1);
+hashTables(is, program);
 process.exit(bad ? 1 : 0);
