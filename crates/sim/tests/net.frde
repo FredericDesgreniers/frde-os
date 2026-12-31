@@ -147,7 +147,7 @@ fn what_is_sent_does_not_follow_a_redirect() {
     assert_eq!((r.status, i.how_often_each_was_posted.get("once")), (307, Some(&1)));
 }
 
-fn connections_to_get_one_after_the_other(i: &mut Internet, urls: &[&str]) -> usize {
+fn connections_that_it_takes(i: &mut Internet, urls: &[&str]) -> usize {
     let before = i.ports_we_connected_from.len();
     for url in urls {
         fetch(i, url).unwrap();
@@ -177,7 +177,7 @@ fn some_connections_are_never_used_again() {
         ("one is encrypted", "https://good.test/page", "http://good.test/page"),
     ] {
         let mut i = internet(4, CLEAN);
-        assert_eq!(connections_to_get_one_after_the_other(&mut i, &[first, second]), 2, "{why}");
+        assert_eq!(connections_that_it_takes(&mut i, &[first, second]), 2, "{why}");
     }
 }
 
@@ -185,7 +185,7 @@ fn some_connections_are_never_used_again() {
 fn a_connection_that_ends_just_as_we_ask_is_replaced() {
     for site in ["http://a.test", "https://good.test"] {
         let mut i = internet(4, CLEAN);
-        assert_eq!(connections_to_get_one_after_the_other(&mut i, &[&format!("{site}/tired"), &format!("{site}/bytes/9")]), 2, "{site}");
+        assert_eq!(connections_that_it_takes(&mut i, &[&format!("{site}/tired"), &format!("{site}/bytes/9")]), 2, "{site}");
     }
 }
 

@@ -323,7 +323,7 @@ fn a_new_page_has_no_connection_to_give_up_yet() {
 }
 
 #[test]
-fn a_computer_that_is_off_is_said_once_a_new_connection_did_not_help() {
+fn a_computer_that_is_off_is_said_after_a_second_try() {
     let mut w = two();
     w.die_in_silence("b");
     w.event("b", Event::Seen(true));

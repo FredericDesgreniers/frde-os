@@ -1,4 +1,3 @@
-//! Several things beside each other on one screen, for hands, keys, agents and apps.
 use fos_harness::*;
 use fos_json::{from_value, json, to_value, Value};
 use fos_shell::*;
@@ -7,8 +6,7 @@ use fos_ui::*;
 
 const STATUS: Status = Status { saying: None, asks: false };
 
-/// A list that is longer than any screen, with a button and an input at its top.
-const LONG: &str = r##"
+const LONGER_THAN_ANY_SCREEN: &str = r##"
 let state = {n: 0, ticks: 0};
 let every = 100;
 function tick() { state.ticks++ }
@@ -37,20 +35,19 @@ struct Desk {
     size: (i32, i32),
     px: Vec<u32>,
     fonts: Fonts,
-    /// All is laid out, but not painted.
-    unseen: bool,
+    laid_out_but_not_painted: bool,
 }
 
 impl Desk {
     fn new(size: (i32, i32)) -> Desk {
         let disk = Runtime::format(SimDisk::new(1024, 1), 1).unwrap();
         let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
-        for (name, code) in [("A", LONG), ("B", LONG), ("Game", GAME), ("Leads", LEADS)] {
+        for (name, code) in [("A", LONGER_THAN_ANY_SCREEN), ("B", LONGER_THAN_ANY_SCREEN), ("Game", GAME), ("Leads", LEADS)] {
             let done = rt.submit(1000, Actor::User, Command::ViewSave { name: name.into(), tree: None, code: Some(code.into()), file: None }).unwrap();
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
         let shell = Shell::new(rt.state());
-        let mut d = Desk { rt, shell, now: 1000, size, px: vec![0; (size.0 * size.1) as usize], fonts: Fonts::new(), unseen: false };
+        let mut d = Desk { rt, shell, now: 1000, size, px: vec![0; (size.0 * size.1) as usize], fonts: Fonts::new(), laid_out_but_not_painted: false };
         d.draw();
         d
     }
@@ -59,7 +56,6 @@ impl Desk {
         d.does(json!({"do": "layout.set", "layout": layout}));
         d
     }
-    /// As anyone can: a person, an agent or an app.
     fn tries(&mut self, command: Value) -> Outcome {
         let done = self.rt.submit(self.now, Actor::User, from_value(command).unwrap()).unwrap();
         self.pass(0);
@@ -88,7 +84,7 @@ impl Desk {
     }
     fn draw(&mut self) {
         let mut c = Canvas::new(&mut self.px, self.size.0, self.size.1, self.size.0 as usize);
-        let seen = if self.unseen { Rect::default() } else { c.size };
+        let seen = if self.laid_out_but_not_painted { Rect::default() } else { c.size };
         c.clipped(seen, |c| self.shell.draw(self.rt.state(), 1000, STATUS, c, &mut self.fonts));
     }
     fn key(&mut self, k: Key) {
@@ -107,12 +103,11 @@ impl Desk {
         self.carry_out(up);
         self.pass(20);
     }
-    /// Press what says this, as it was read from the pane with the focus.
     fn press(&mut self, text: &str) {
-        let (x, y) = self.at(text);
+        let (x, y) = self.button_in_the_pane_with_the_focus(text);
         self.click(x, y);
     }
-    fn at(&self, text: &str) -> (i32, i32) {
+    fn button_in_the_pane_with_the_focus(&self, text: &str) -> (i32, i32) {
         let words = self.shell.read();
         let r = words.iter().find(|w| w.text == text && w.role == Role::Button).unwrap_or_else(|| panic!("no {text} in {words:?}")).rect;
         (r.x + r.w / 2, r.y + r.h / 2)
@@ -139,12 +134,10 @@ fn both_are_there_and_go_on() {
     assert_eq!((d.open(), d.page().as_str()), (Some("A"), "A"));
     d.pass(1000);
     assert!(d.n("A", "ticks").as_u64() > Some(5) && d.n("B", "ticks").as_u64() > Some(5), "both can be seen, so both go on");
-    // The agent sees what is beside what, and only when there is something.
     let sees = |d: &Desk| model_request(d.rt.state(), &[], 0, None, Value::Null);
     assert_eq!((&sees(&d)["layout"], &sees(&d)["open_view"]), (&json!({"row": ["A", "B"]}), &json!("A")));
     d.does(json!({"do": "layout.set", "layout": "B"}));
-    assert_eq!((d.page().as_str(), sees(&d).get("layout")), ("B", None));
-    // What makes no sense is refused with a reason.
+    assert_eq!((d.page().as_str(), sees(&d).get("layout")), ("B", None), "nothing is beside it");
     for (c, why) in [(json!({"do": "layout.set", "layout": {"row": ["A", "Nope"]}}), "no view called Nope"), (json!({"do": "layout.set", "layout": {"row": ["A", "B"]}, "focus": "Game"}), "in the layout"), (json!({"do": "layout.set", "layout": "A", "screen": 7}), "no screen 7")] {
         assert!(matches!(d.tries(c), Outcome::Rejected(said) if said.contains(why)), "{why}");
     }
@@ -154,26 +147,27 @@ fn both_are_there_and_go_on() {
 #[test]
 fn a_press_goes_to_the_pane_it_is_in() {
     let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
-    let (x, y) = d.at("Add");
-    // The same place in the other one.
-    let there = x + (BIG.0 + 12) / 2;
-    d.click(there, y);
+    let (x, y) = d.button_in_the_pane_with_the_focus("Add");
+    const TO_THE_OTHER_PANE: i32 = (BIG.0 + 12) / 2;
+    d.click(x + TO_THE_OTHER_PANE, y);
     assert_eq!((d.open(), d.n("A", "n"), d.n("B", "n")), (Some("B"), json!(0), json!(1)));
     d.click(x, y);
     d.click(x, y);
     assert_eq!((d.open(), d.n("A", "n"), d.n("B", "n")), (Some("A"), json!(2), json!(1)));
-    // What a button there opens takes the place of that one, though the other had the focus a moment ago.
-    let (x, y) = d.at("Other");
-    d.click(x + (BIG.0 + 12) / 2, y);
-    assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Game"]}), Some("Game")));
-    // So does what is chosen on the page of the system there.
+    let (x, y) = d.button_in_the_pane_with_the_focus("Other");
+    d.click(x + TO_THE_OTHER_PANE, y);
+    assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Game"]}), Some("Game")), "it takes the place of the pane that was pressed, though the other had the focus");
     d.does(json!({"do": "layout.set", "layout": {"row": ["Home", "A"]}, "focus": ""}));
-    let (x, y) = d.at("B");
+    let (x, y) = d.button_in_the_pane_with_the_focus("B");
     d.does(json!({"do": "layout.set", "layout": {"row": ["Home", "A"]}, "focus": "A"}));
     d.click(x, y);
-    assert_eq!((d.layout(), d.open()), (json!({"row": ["B", "A"]}), Some("B")));
+    assert_eq!((d.layout(), d.open()), (json!({"row": ["B", "A"]}), Some("B")), "so does what is chosen on a page of the system");
+}
+
+#[test]
+fn a_game_only_has_the_keys_while_it_has_the_focus() {
+    let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
     d.does(json!({"do": "layout.set", "layout": {"row": ["A", "Game"]}, "focus": "Game"}));
-    // A game has the keys as soon as someone goes there, and an input keeps its own.
     d.key(Key::Right);
     assert_eq!(d.n("Game", "keys"), "A");
     d.key(Key::F(6));
@@ -190,46 +184,48 @@ fn splits_and_closes_by_hand() {
     d.press("Show something beside this");
     assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!({"row": ["A", "Home"]}), None, "Home"));
     assert!(d.shell.read().iter().all(|w| w.text != "Show something beside this"), "there is one empty pane already");
-    // What someone opens there leaves the rest alone.
     d.key(Key::F(2));
-    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files"]}), "Files"));
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files"]}), "Files"), "what is opened there leaves the rest alone");
     d.typed("/help");
     assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Help"]}), "Help"));
     d.typed("B");
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "B"]}), Some("B")));
     d.typed("/split Game");
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", {"column": ["B", "Game"]}]}), Some("Game")));
-    // One that is there already gets the focus.
     d.key(Key::Agent);
     d.typed("A");
-    assert_eq!((d.layout(), d.open()), (json!({"row": ["A", {"column": ["B", "Game"]}]}), Some("A")));
+    assert_eq!((d.layout(), d.open()), (json!({"row": ["A", {"column": ["B", "Game"]}]}), Some("A")), "one that is there already gets the focus");
     d.typed("/split Nope");
     assert_eq!(d.layout(), json!({"row": ["A", {"column": ["B", "Game"]}]}));
-    // The way back is a step at a time, as many as the browser was told, until nothing is left.
-    let mut steps = d.shell.depth();
-    assert_eq!(steps, 5);
-    while steps > 0 {
+    let mut steps_that_the_browser_was_told = d.shell.depth();
+    assert_eq!(steps_that_the_browser_was_told, 5);
+    while steps_that_the_browser_was_told > 0 {
         let i = d.shell.back();
         d.carry_out(i);
         d.pass(20);
-        steps -= 1;
-        assert_eq!(d.shell.depth(), steps, "{}", d.layout());
+        steps_that_the_browser_was_told -= 1;
+        assert_eq!(d.shell.depth(), steps_that_the_browser_was_told, "{}", d.layout());
     }
     assert_eq!((d.layout(), d.page().as_str()), (json!("Home"), "Home"));
 }
 
+const HALF: i32 = (BIG.0 - 12) / 2;
+
+fn width_of_b(d: &Desk) -> i32 {
+    d.shell.read().iter().find(|w| w.text.starts_with("Go to B")).unwrap().rect.w
+}
+
 #[test]
-fn an_edge_can_be_pulled() {
+fn a_hand_pulls_an_edge() {
     let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
     let events = d.rt.state().events;
-    let width = |d: &Desk| d.shell.read().iter().find(|w| w.text.starts_with("Go to B")).unwrap().rect.w;
-    assert_eq!(width(&d), 634);
+    assert_eq!(width_of_b(&d), HALF);
     d.shell.down(640, 300, d.rt.state());
     for x in [600, 500, 440] {
         d.shell.drag(x, 310);
         d.pass(10);
     }
-    assert!((833..=835).contains(&width(&d)), "it follows the hand");
+    assert!((HALF + 199..=HALF + 201).contains(&width_of_b(&d)), "it follows the hand");
     assert_eq!(d.layout(), json!({"row": ["A", "B"]}), "and the system hears of it once it lets go");
     d.shell.up(440, 310, d.rt.state());
     d.pass(10);
@@ -237,23 +233,39 @@ fn an_edge_can_be_pulled() {
     assert!(sizes[1].as_f64().unwrap() / sizes[0].as_f64().unwrap() > 1.9, "{sizes}");
     let set = d.rt.state().news(events).filter(|(_, l)| l.contains("laid out")).count();
     assert_eq!((set, d.open()), (1, Some("A")));
-    // A finger does the same, and so do the arrows.
-    d.shell.finger(Some((440, 300)));
-    d.shell.pan(440, 300, -200, 0);
+}
+
+#[test]
+fn a_finger_pulls_an_edge() {
+    const THE_EDGE: i32 = 428;
+    let mut d = Desk::with(BIG, json!({"row": ["A", "B"], "sizes": [1, 2]}));
+    let before = width_of_b(&d);
+    d.shell.finger(Some((THE_EDGE, 300)));
+    d.shell.pan(THE_EDGE, 300, -200, 0);
     d.shell.finger(None);
     d.pass(10);
-    assert!((632..=636).contains(&width(&d)), "{}", width(&d));
+    assert!((before - 202..=before - 198).contains(&width_of_b(&d)), "{before}, {}", width_of_b(&d));
+}
+
+#[test]
+fn arrows_move_an_edge() {
+    let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
     while !d.shell.read().iter().any(|w| w.here && w.text.starts_with("Edge 1")) {
         d.key(Key::Tab);
     }
     d.key(Key::Left);
-    assert!((672..=676).contains(&width(&d)), "{}", width(&d));
-    // No further than what is of use.
-    d.shell.down(600, 300, d.rt.state());
+    assert!((HALF + 38..=HALF + 42).contains(&width_of_b(&d)), "{}", width_of_b(&d));
+}
+
+#[test]
+fn an_edge_stops_where_a_pane_is_still_of_use() {
+    let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
+    d.shell.down(640, 300, d.rt.state());
     d.shell.drag(-9000, 300);
     d.shell.up(-9000, 300, d.rt.state());
     d.pass(10);
-    assert_eq!(width(&d), BIG.0 - 12 - 320);
+    const NARROWEST: i32 = 320;
+    assert_eq!(width_of_b(&d), BIG.0 - 12 - NARROWEST);
 }
 
 #[test]
@@ -261,8 +273,8 @@ fn a_wheel_scrolls_what_is_under_it() {
     let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
     let left = |d: &Desk| d.px.chunks(BIG.0 as usize).skip(60).take(600).flat_map(|r| r[20..600].to_vec()).collect::<Vec<_>>();
     let right = |d: &Desk| d.px.chunks(BIG.0 as usize).skip(60).take(600).flat_map(|r| r[670..1260].to_vec()).collect::<Vec<_>>();
-    // Until the pages have come in.
-    (0..30).for_each(|_| d.pass(100));
+    let until_the_pages_have_come_in = 30;
+    (0..until_the_pages_have_come_in).for_each(|_| d.pass(100));
     let before = (left(&d), right(&d));
     d.shell.wheel(900, 400, 0, 300);
     d.pass(2000);
@@ -283,10 +295,12 @@ fn a_small_screen_shows_one_at_a_time() {
         assert_eq!((d.page().as_str(), d.open()), (next, Some(next)));
     }
     assert_eq!(d.layout(), all, "on a larger screen, it's as it was");
-    // There is no room for more.
     d.typed("/split");
-    assert_eq!(d.layout(), all);
-    // Below each other, two are as wide as they need to be.
+    assert_eq!(d.layout(), all, "there is no room for more");
+}
+
+#[test]
+fn a_narrow_screen_splits_below_if_it_is_high_enough() {
     let mut d = Desk::with((390, 844), json!("A"));
     d.press("Show something beside this");
     assert_eq!((d.layout(), d.page().as_str()), (json!({"column": ["A", "Home"]}), "Home"));
@@ -296,12 +310,17 @@ fn a_small_screen_shows_one_at_a_time() {
 
 #[test]
 fn apps_keep_to_their_own_pane() {
-    // One that opens another by itself gives up its own place, and never the one that someone is using.
     let mut d = Desk::with(BIG, json!({"row": ["Leads", "A"]}));
     d.does(json!({"do": "layout.set", "layout": {"row": ["Leads", "A"]}, "focus": "A"}));
     d.pass(5000);
-    assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!({"row": ["B", "A"]}), Some("A"), "A"));
-    // What is deleted leaves its room to the others.
+    assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!({"row": ["B", "A"]}), Some("A"), "A"), "Leads gave up its own place, and not the one that is used");
+}
+
+#[test]
+fn what_is_deleted_leaves_its_room_to_the_others() {
+    let mut d = Desk::with(BIG, json!({"row": ["B", "A"]}));
+    d.does(json!({"do": "layout.set", "layout": {"row": ["B", "A"]}, "focus": "A"}));
+    assert_eq!((d.open(), d.page().as_str()), (Some("A"), "A"));
     d.does(json!({"do": "view.delete", "name": "A"}));
     assert_eq!((d.layout(), d.open(), d.page().as_str()), (json!("B"), Some("B"), "B"));
     d.does(json!({"do": "view.delete", "name": "B"}));
@@ -322,12 +341,11 @@ fn it_is_kept_and_comes_back() {
     disk.power_cycle();
     let rt = fos_sim::open(disk, d.now, &[]).ok().unwrap().0;
     assert_eq!((to_value(rt.state().layout_on(0)), rt.state().open_on(0)), (all, Some("B")));
-    // A snapshot has it too, and one from before there were layouts is still a machine.
-    let state = to_value(rt.state());
-    assert_eq!(from_value::<State>(state).unwrap().layout_on(0), rt.state().layout_on(0));
+    let snapshot = to_value(rt.state());
+    assert_eq!(from_value::<State>(snapshot).unwrap().layout_on(0), rt.state().layout_on(0));
 }
 
-/// A snapshot can come from another version, so what it says is only used if it fits together.
+// WHY: a snapshot can come from another version, so what it says is only used if it fits together.
 #[test]
 fn an_odd_snapshot_shows_what_is_open() {
     let d = Desk::with((1280, 800), json!({"row": ["A", "B"]}));
@@ -347,49 +365,44 @@ fn an_odd_snapshot_shows_what_is_open() {
     }
 }
 
-/// Over a slow connection, what someone did shows at once, and the answers to it that come later change nothing.
 #[test]
 fn far_from_the_machine() {
     let mut d = Desk::with(BIG, json!({"row": ["A", "B"]}));
     let mut states = vec![];
     let mut said = vec![];
-    // The machine hears everything, and this screen sees none of it yet.
-    let old = d.rt.state().clone();
+    let what_this_screen_knows = d.rt.state().clone();
     for (n, page) in ["B", "A", "B"].into_iter().enumerate() {
-        d.shell.key(Key::F(6), &old);
-        while let Some(i) = d.shell.left(&old) {
+        d.shell.key(Key::F(6), &what_this_screen_knows);
+        while let Some(i) = d.shell.left(&what_this_screen_knows) {
             said.push(i.clone());
             d.carry_out(Some(i));
         }
-        assert_eq!((said.len(), d.page().as_str()), (n + 1, page));
+        assert_eq!((said.len(), d.page().as_str()), (n + 1, page), "it shows at once");
         states.push(d.rt.state().clone());
     }
-    for s in states {
-        assert_eq!(d.shell.left(&s), None);
+    for news_of_long_ago in states {
+        assert_eq!(d.shell.left(&news_of_long_ago), None);
         assert_eq!(d.page(), "B");
     }
     assert_eq!(d.open(), Some("B"));
 }
 
-/// Whatever anyone does, the layout holds what has the focus, and the screen and the system agree in the
-/// end. `drawing.frde` is about what that looks like, so nothing is painted here.
-fn random(seeds: std::ops::Range<u64>) {
-    // `SEED=n` repeats one.
-    let one: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
-    let seeds = one.map_or(rounds(seeds), |n| n..n + 1);
+fn anyone_does_anything(seeds: std::ops::Range<u64>) {
+    let repeated: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let seeds = repeated.map_or(rounds(seeds), |n| n..n + 1);
     let (mut most, mut pulled, mut turned) = (0, 0, 0);
     let mut fonts = Some(Fonts::new());
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let mut d = Desk::new(*rng.pick(&[(1280, 800), (900, 1100), (1500, 600), (390, 700)]));
-        (d.fonts, d.unseen) = (fonts.take().unwrap(), true);
+        (d.fonts, d.laid_out_but_not_painted) = (fonts.take().unwrap(), true);
         for step in 0..60 {
             let (x, y) = (rng.below(d.size.0 as u64) as i32, rng.below(d.size.1 as u64) as i32);
             let state = d.rt.state().clone();
             let name = *rng.pick(&["A", "B", "Game", "Leads"]);
             let (before, open) = (d.layout(), d.open().map(String::from));
             let what = rng.below(24);
-            if one.is_some() {
+            if repeated.is_some() {
                 eprintln!("{step}: {what} at {x}, {y} on {before}, {}", d.page());
             }
             let asked = match what {
@@ -439,31 +452,29 @@ fn random(seeds: std::ops::Range<u64>) {
             d.carry_out(asked);
             d.pass(rng.below(3) * 60);
             let screen = &d.rt.state().screens[&0];
-            assert!(screen.layout().has(d.open()), "seed {seed}");
+            assert!(screen.layout().has(d.open()), "seed {seed}: what has the focus isn't in the layout");
             most = most.max(screen.views().len());
             pulled += (before["sizes"] != d.layout()["sizes"]) as u32;
             turned += (before == d.layout() && open.as_deref() != d.open()) as u32;
         }
-        // Let go of everything, and they agree.
         d.shell.finger(None);
         d.shell.up(-1, -1, d.rt.state());
         d.pass(200);
         let events = d.rt.state().events;
         assert_eq!(d.shell.left(d.rt.state()), None, "seed {seed}");
         if let Some(open) = d.open() {
-            assert_eq!(d.page(), open, "seed {seed}");
+            assert_eq!(d.page(), open, "seed {seed}: the screen and the system don't agree");
         }
         assert_eq!(d.rt.state().events, events);
         fonts = Some(d.fonts);
     }
-    assert!(one.is_some() || !all_rounds() || most >= 3 && pulled > 10 && turned > 10, "{most} {pulled} {turned}");
+    assert!(repeated.is_some() || !all_rounds() || most >= 3 && pulled > 10 && turned > 10, "{most} {pulled} {turned}");
 }
 #[test]
 fn random_a() {
-    random(0..160);
+    anyone_does_anything(0..160);
 }
 
-/// The apps of the system are opened and laid out like any other, by anyone.
 #[test]
 fn the_systems_apps_are_like_any_other() {
     let mut d = Desk::with(BIG, json!({"row": ["A", "Help"]}));
@@ -472,26 +483,22 @@ fn the_systems_apps_are_like_any_other() {
     d.does(json!({"do": "layout.set", "layout": {"column": ["A", "Help"]}}));
     assert!(beside(&d, "Help"));
     assert_eq!(d.layout(), json!({"column": ["A", "Help"]}));
-    // Each keeps to its own pane, also when several of them are there.
     d.does(json!({"do": "layout.set", "layout": {"row": ["A", "Files", "Help"]}, "focus": "Files"}));
     d.does(json!({"do": "file.write", "path": "a.md", "content": "x"}));
     let row = d.shell.read().into_iter().find(|w| w.text.starts_with("a.md")).unwrap().rect;
     d.click(row.x + 20, row.y + 20);
-    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files", "Help"]}), "a.md"));
+    assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files", "Help"]}), "a.md"), "each keeps to its own pane");
     let back = d.shell.back();
     d.carry_out(back);
     d.pass(20);
     assert_eq!((d.layout(), d.page().as_str()), (json!({"row": ["A", "Files", "Help"]}), "Files"));
-    // Closing one shows Home there, by whatever name.
     d.does(json!({"do": "view.open", "name": "Home"}));
     assert_eq!((d.layout(), d.open()), (json!({"row": ["A", "Home", "Help"]}), None));
-    // They can't be mistaken for something that someone made, or lost.
     for wrong in [json!({"do": "view.save", "name": "files", "tree": {"type": "divider"}}), json!({"do": "view.delete", "name": "Help"}), json!({"do": "view.open", "name": "Nope"})] {
         assert!(matches!(d.tries(wrong.clone()), Outcome::Rejected(_)), "{wrong}");
     }
 }
 
-/// What is pressed can lead to a pane with less on it, or nothing yet.
 #[test]
 fn a_press_can_lead_to_a_pane_with_less_on_it() {
     for size in [BIG, (390, 800)] {
