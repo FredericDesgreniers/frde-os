@@ -645,7 +645,7 @@ fn no_ring_is_around_nothing() {
 }
 
 // WHY: this is no test of what is known, but a search for what isn't. `xtask/search.sh` asks for one part after the other, and
-// what it finds belongs into `ONCE`. Without `SEARCH` it does nothing.
+// what it finds belongs in `ONCE`. Without `SEARCH` it does nothing.
 #[test]
 fn search() {
     const PART: usize = 300;
@@ -682,6 +682,7 @@ fn says_the_fewest_that_go_wrong_and_goes_on(page: &str, size: WidthHeightAndSca
         let mut changes = left[..left.len().min(step + 1)].to_vec();
         let to_the_end_of_that_row_of_three = step / 3 * 3 + 3;
         left.drain(..left.len().min(to_the_end_of_that_row_of_three));
+        // WHY: how long each one waits follows from its place modulo four, so whole fours leave that of the others as it was.
         let mut many = changes.len().next_power_of_two() / 2;
         while many > 0 {
             let mut at = 0;

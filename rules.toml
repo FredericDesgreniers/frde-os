@@ -1588,7 +1588,7 @@ rule = "The focus never goes to another of several buttons with the same name"
 file = "crates/shell/src/thing.frde"
 code = "there.named() != was.named() && (was.around_is_still(there) || it_is_the_only_one_then_and_now())"
 without = "there.named() == was.named() || was.around_is_still(there) || then_named.len() == 1"
-test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
+test = "crates/sim/tests/screen.frde a_press_is_only_for_what_is_still_called_the_same"
 
 [[rule]]
 rule = "Of several with the same name, none is taken for the one that had the focus"
@@ -1609,21 +1609,21 @@ rule = "What moved elsewhere on the page counts as a change, also while a clock 
 file = "crates/shell/src/thing.frde"
 code = "a.at_if_not_scrolled.0 == b.at_if_not_scrolled.0"
 without = "(a.at_if_not_scrolled.0 == b.at_if_not_scrolled.0 || true)"
-test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
+test = "crates/sim/tests/screen.frde a_press_is_only_for_what_is_still_called_the_same"
 
 [[rule]]
 rule = "What something to press is called counts, also if that isn't drawn on it"
 file = "crates/ui/src/layout.frde"
 code = "self.say(whole, label, What::Label)"
 without = "()"
-test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
+test = "crates/sim/tests/screen.frde a_press_is_only_for_what_is_still_called_the_same"
 
 [[rule]]
 rule = "What there is no room for on a button counts too"
 file = "crates/ui/src/arrange.frde"
 code = "more && end == text.len()"
 without = "more && end == text.len() && false"
-test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
+test = "crates/sim/tests/screen.frde a_press_is_only_for_what_is_still_called_the_same"
 
 [[rule]]
 rule = "What there is no room for at all is still said"
@@ -1644,14 +1644,14 @@ rule = "What moved up or down on the page counts as a change"
 file = "crates/shell/src/thing.frde"
 code = "a.at_if_not_scrolled.1 == b.at_if_not_scrolled.1"
 without = "(a.at_if_not_scrolled.1 == b.at_if_not_scrolled.1 || true)"
-test = "crates/sim/tests/screen.frde the_focus_follows_what_it_is_on"
+test = "crates/sim/tests/screen.frde a_press_is_only_for_what_is_still_called_the_same"
 
 [[rule]]
 rule = "Enter twice on what leads to another page doesn't send what is still being written"
 file = "crates/shell/src/lib.frde"
 code = "self.prompt.is_empty() || self.keys == Keys::Prompt"
 without = "(self.prompt.is_empty() || self.keys == Keys::Prompt || true)"
-test = "crates/sim/tests/screen.frde a_draft_is_only_sent_from_the_prompt"
+test = "crates/sim/tests/screen.frde enter_twice_on_what_leads_elsewhere_sends_no_draft"
 
 [[rule]]
 rule = "Enter for a button that is gone doesn't send what is still being written"
