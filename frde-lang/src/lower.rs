@@ -1119,7 +1119,7 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
             (field_types_of(t, v), t)
         }
         Inst::CloneOfParts(t) => (vec![t.refer(false)], t),
-        Inst::Const(c, args) => (vec![], put(const_ty(c), args)),
+        Inst::ConstOrStartOfStatic(c, args) => (vec![], put(const_ty(c), args)),
         Inst::ConstWithoutAName(b, args) => (vec![], put(b.0.vars[mir::Body::RETURNED as usize].ty, args)),
     }
 }
@@ -1190,13 +1190,13 @@ pub fn forget(i: Inst) {
 fn lower(i: Inst) -> Lowered {
     let (params, ret) = sig_of(i);
     let args = match i {
-        Inst::Fn(_, a) | Inst::Closure(_, a) | Inst::ClosureAsFn(_, a) | Inst::Ctor(_, _, a) | Inst::Const(_, a) | Inst::ConstWithoutAName(_, a) => a,
+        Inst::Fn(_, a) | Inst::Closure(_, a) | Inst::ClosureAsFn(_, a) | Inst::Ctor(_, _, a) | Inst::ConstOrStartOfStatic(_, a) | Inst::ConstWithoutAName(_, a) => a,
         _ => &[],
     };
     let mut b = Build::new(args, Span(0));
     let l = layout(ret);
     b.f.never_returns = ret.is_never();
-    b.only_runs_while_compiling = matches!(i, Inst::Const(..) | Inst::ConstWithoutAName(..));
+    b.only_runs_while_compiling = matches!(i, Inst::ConstOrStartOfStatic(..) | Inst::ConstWithoutAName(..));
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
         if b.f.abi != Abi::Own || crate::whole::name_for_other_languages(f).is_some() {
@@ -1244,7 +1244,7 @@ fn lower(i: Inst) -> Lowered {
             b.f.inline = Inline::Want;
             b.body(&closure_body(c), vals, to, l)
         }
-        Inst::Const(c, _) => match const_body(c) {
+        Inst::ConstOrStartOfStatic(c, _) => match const_body(c) {
             Some(body) => b.body(&body, vals, to, l),
             None => error(konst(c).name.span, "this constant has no value"),
         },
@@ -1324,7 +1324,7 @@ impl Build {
         let n = self.f.blocks[0].params.len();
         let (points, only, fixed) = match *t {
             Kind::Ref(true, _) => (true, true, false),
-            Kind::Ref(false, u) => (true, false, frozen(u)),
+            Kind::Ref(false, u) => (true, false, nobody_changes_it_behind_a_ref(u)),
             Kind::Ptr(..) => (true, false, false),
             _ => (l.shape == Shape_::Memory && (self.f.abi != Abi::Own || l.passed_as.is_empty()), true, false),
         };
@@ -2030,11 +2030,11 @@ fn const_that_is_meant(k: u32, args: Tys) -> Option<Inst> {
         let n = trait_(tr).generics.names.len();
         if let Some(From::Impl(i, made)) = how(tr, list(&args[..n])) {
             if let Some((_, c)) = impl_(i).consts.iter().find(|c| c.0 == it.name.sym) {
-                return Some(Inst::Const(*c, list(&[made, &args[n..]].concat())));
+                return Some(Inst::ConstOrStartOfStatic(*c, list(&[made, &args[n..]].concat())));
             }
         }
     }
-    it.ast.value.map(|_| Inst::Const(k, args))
+    it.ast.value.map(|_| Inst::ConstOrStartOfStatic(k, args))
 }
 use crate::infer::From;
 thread_local! {

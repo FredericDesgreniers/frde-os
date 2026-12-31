@@ -17,7 +17,7 @@ pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
     }
 }
 pub fn static_value(s: u32) -> Option<&'static Blob> {
-    run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.blob)
+    run::value(Inst::ConstOrStartOfStatic(s, &[]), konst(s).name.span).map(|v| &v.blob)
 }
 fn is_only_a_check(c: u32) -> bool {
     let it = konst(c);
@@ -28,13 +28,13 @@ pub fn stop_if_a_check_fails(is_new: impl std::ops::Fn(Whole) -> bool) {
     // WHY: those that macros declare in bodies get their numbers by luck, and the first mistake is the one that's shown.
     checks.sort_by_cached_key(|c| konst(*c).name.span.place());
     for c in checks {
-        run::value(Inst::Const(c, &[]), konst(c).name.span);
+        run::value(Inst::ConstOrStartOfStatic(c, &[]), konst(c).name.span);
         stop_if_failed();
     }
 }
 pub fn known(all: &[Gid]) -> said::Known {
     let code: Vec<Arc<lower::Packed>> = all.iter().filter_map(|g| if let Global::Code(i) = get(*g) { Some(lower::lowered(i)) } else { None }).collect();
-    let statics = all.iter().filter_map(|g| if let Global::Static(s) = get(*g) { run::value(Inst::Const(s, &[]), konst(s).name.span).map(|v| &v.heard) } else { None });
+    let statics = all.iter().filter_map(|g| if let Global::Static(s) = get(*g) { run::value(Inst::ConstOrStartOfStatic(s, &[]), konst(s).name.span).map(|v| &v.heard) } else { None });
     said::Known::new(code.iter().map(|l| &l.heard).chain(statics))
 }
 // WHY: the program is put together in this order, so it has to be the same each time, whoever found something first.
@@ -129,26 +129,26 @@ pub fn sorts(all: &[Gid]) -> String {
 #[derive(Clone)]
 enum GoodOnItsOwn {
     // WHY: it's looked at each time that a caller is made fast, and to unpack it each time would take long.
-    CanBeInlined(Arc<Func>),
+    WithItsCode(Arc<Func>),
     IsOnlyCalled(Arc<lower::Packed>, EffectOnMemory),
 }
 impl GoodOnItsOwn {
     fn new(f: Func) -> GoodOnItsOwn {
         if opt::may_be_inlined(&f) {
-            return GoodOnItsOwn::CanBeInlined(Arc::new(f));
+            return GoodOnItsOwn::WithItsCode(Arc::new(f));
         }
         let does = f.effect;
         GoodOnItsOwn::IsOnlyCalled(Arc::new(lower::Packed::new(lower::Lowered { f, heard: Default::default() })), does)
     }
     fn f(self) -> Arc<Func> {
         match self {
-            GoodOnItsOwn::CanBeInlined(f) => f,
+            GoodOnItsOwn::WithItsCode(f) => f,
             GoodOnItsOwn::IsOnlyCalled(p, _) => Arc::new(p.f()),
         }
     }
     fn does(&self) -> EffectOnMemory {
         match self {
-            GoodOnItsOwn::CanBeInlined(f) => f.effect,
+            GoodOnItsOwn::WithItsCode(f) => f.effect,
             GoodOnItsOwn::IsOnlyCalled(_, does) => *does,
         }
     }
@@ -205,7 +205,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         }
         MADE_AGAIN_WITH_FACTS.put(g, Arc::new(f));
     }
-    in_program(roots, &|g| GoodOnItsOwn::CanBeInlined(made(g).unwrap()))
+    in_program(roots, &|g| GoodOnItsOwn::WithItsCode(made(g).unwrap()))
 }
 fn is_code(g: Gid) -> bool {
     matches!(get(g), Global::Code(_))
@@ -278,7 +278,7 @@ fn heard_of_others(f: &Func, called_only_once: &dyn std::ops::Fn(Gid) -> bool, r
             let means = means(g);
             let effect_if_made = made.as_ref().map(|f| f.does());
             // WHY: whoever calls `assume` or `old` needs the code itself, also if it would be too large to be a part of others.
-            let code_if_it_matters = made.filter(|f| matches!(means, Meaning::Assume | Meaning::Old) || matches!(f, GoodOnItsOwn::CanBeInlined(_))).map(|f| f.f());
+            let code_if_it_matters = made.filter(|f| matches!(means, Meaning::Assume | Meaning::Old) || matches!(f, GoodOnItsOwn::WithItsCode(_))).map(|f| f.f());
             // WHY: until it's made, all there is of one with a contract is its outside.
             let means = if matches!(means, Meaning::OutsideOfContract(_)) && effect_if_made.is_some() { Meaning::Other } else { means };
             todo.extend(code_if_it_matters.clone().map(|f| (f, Some(g))));
@@ -383,7 +383,7 @@ fn in_program(from: &[Gid], how: &dyn std::ops::Fn(Gid) -> GoodOnItsOwn) -> Vec<
     with_all_they_lead_to(from, |g, add| match get(g) {
         Global::Code(_) => match how(g) {
             GoodOnItsOwn::IsOnlyCalled(p, _) => p.names.iter().chain(p.calls.iter()).for_each(|g| add(*g)),
-            GoodOnItsOwn::CanBeInlined(f) => {
+            GoodOnItsOwn::WithItsCode(f) => {
                 for i in &f.all {
                     if let Op::Global(g, _) = i.op {
                         add(g)

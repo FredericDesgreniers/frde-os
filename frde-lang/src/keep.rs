@@ -193,7 +193,7 @@ impl Names {
             Inst::ClosureAsFn(c, l) => name_of(&[54, self.closures[c as usize], self.tys(l)]),
             Inst::Ctor(a, v, l) => name_of(&[55, self.adts[a as usize], v as u64, self.tys(l)]),
             Inst::CloneOfParts(t) => name_of(&[56, self.ty(t)]),
-            Inst::Const(c, l) => name_of(&[57, self.consts[c as usize], self.tys(l)]),
+            Inst::ConstOrStartOfStatic(c, l) => name_of(&[57, self.consts[c as usize], self.tys(l)]),
             Inst::ConstWithoutAName(b, l) => name_of(&[58, self.at(b.0.span), self.tys(l)]),
         }
     }

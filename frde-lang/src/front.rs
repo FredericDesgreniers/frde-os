@@ -242,7 +242,7 @@ pub fn lowered(i: Inst) -> Option<Lowered> {
     it
 }
 pub fn value(i: Inst) -> Option<Value> {
-    let Inst::Const(c, []) = i else { return None };
+    let Inst::ConstOrStartOfStatic(c, []) = i else { return None };
     let l = KEPT_WITH_NUMBERS_OF_NOW.get()?;
     let mut from = l.find(global(Global::Static(c)))?;
     Some(Value { heard: l.heard(&mut from)?, blob: l.blob(&mut from)?? })
@@ -738,7 +738,7 @@ impl Saver {
                         out.n(v as u64);
                         self.tys(out, l)?
                     }
-                    Inst::Const(..) | Inst::ConstWithoutAName(..) => return None,
+                    Inst::ConstOrStartOfStatic(..) | Inst::ConstWithoutAName(..) => return None,
                 },
                 Global::Foreign(s) => {
                     out.byte(7);
@@ -775,7 +775,7 @@ impl Saver {
         let here: Vec<Option<std::sync::Arc<lower::Packed>>> = order.iter().map(|g| if let Global::Code(i) = get(*g) { Some(lower::lowered(i)) } else { None }).collect();
         let with: Vec<Option<(Option<&lower::Packed>, &Heard, Option<&Blob>)>> = order.iter().zip(&here).map(|(g, l)| match get(*g) {
             Global::Code(_) => l.as_ref().map(|l| (Some(&**l), &l.heard, None)),
-            Global::Static(s) => run::value(Inst::Const(s, &[]), Span(0)).map(|v| (None, &v.heard, Some(&v.blob))),
+            Global::Static(s) => run::value(Inst::ConstOrStartOfStatic(s, &[]), Span(0)).map(|v| (None, &v.heard, Some(&v.blob))),
             _ => None,
         }).collect();
         for w in with.iter().flatten().flat_map(|w| &w.1.all) {
