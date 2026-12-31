@@ -1100,7 +1100,7 @@ test = "crates/sim/tests/tools.frde an_error_is_short"
 rule = "What trying an app out tells can only be so long"
 file = "crates/app/src/size.frde"
 code = "s.len() <= room"
-without = "{ self.0.push_str(&s[s.floor_char_boundary(room)..]); true }"
+without = "{ self.text.push_str(&s[s.floor_char_boundary(room)..]); true }"
 test = "crates/sim/tests/tools.frde an_error_is_short"
 
 [[rule]]
