@@ -85,7 +85,7 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 
 - `Live<T>` can only be read and `Set<T>` can only write. **A calculation that holds a `Set` doesn't compile**, and neither does a `Set` that everyone can reach.
   It works like `Send`: the compiler looks at what a closure holds, through all it's made of. What hides its type, as a `dyn` or a type that is only
-  given later, can still have one in it. Then the page stops at the write, and says so.
+  given later, can still have one in it. Then the page stops at the write, and says so. The same goes for a value with tags in it, because their handlers may have a `Set`.
 - A change marks what depends on it, and a value is worked out when someone reads it. So a value is never old, and what nobody reads costs nothing.
 - If a calculation comes to an equal value, nothing after it runs. An effect doesn't act again if all that it asked is still the same, or if it comes to
   the same number, `bool` or `char`.
@@ -117,7 +117,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 ### `page`
 
-`if`, `match` and `for` are the ones of the language. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
+`if`, `match` and `for` are the ones of the language, but each way can be something else, such as a tag or a text. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
 needs the tag itself.
 
@@ -192,7 +192,8 @@ It's written differently there: each label is a signal of its own. Here it's a p
 - `status`, `header` and `cookie` for how a page is answered, its title, `later` for a component whose code is loaded when it's needed, `..rest` to hand attributes on, and
   a write to one field of one row.
 - What someone clicks before the script is there is lost. What they write is kept.
-- A `<tr>` right inside of a `<table>` isn't found again, because a browser puts a `<tbody>` around it. Write the `<tbody>`.
+- A `<tr>` right inside of a `<table>` isn't found again, because a browser puts a `<tbody>` around it. Write the `<tbody>`. A component with a `<div>` can't be in a `<p>` for the same
+  reason, and the page says so. In one piece it doesn't compile.
 - Random programs test what waits and lands, but not rows, `Loading` and taking over. Those have tests of their own.
 
 Not part of it: finding the page for an address, forms, and keeping answers for later. Solid has those in packages of its own too.

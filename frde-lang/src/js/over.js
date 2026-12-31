@@ -53,8 +53,9 @@ function node_inside(node, n) {
   if (to_take_over === null) return node.childNodes[n];
   for (let c = node.firstChild; ; c = c.nextSibling) {
     const first = c;
-    const is_a_place = c.nodeType === 8 && c.data === "[";
-    while (is_a_place && !(c.nodeType === 8 && c.data === "]")) c = c.nextSibling;
+    const is_a_place = c?.nodeType === 8 && c.data === "[";
+    while (is_a_place && c && !(c.nodeType === 8 && c.data === "]")) c = c.nextSibling;
+    if (!c) throw new Error("A browser reads this part of the page in another way than it was made. Is there something in a <p> that can't be in one, as a <div>?");
     if (n-- > 0) continue;
     if (!is_a_place) return c;
     if (c.previousSibling === first) c.before(new_nothing());

@@ -73,6 +73,7 @@ pub struct Parser<'t> {
     brace_after_a_path_is_a_block: bool,
     in_an_impl: bool,
     is_a_file_as_written: bool,
+    pub(crate) tags_so_far: u32,
     bodies_can_wait: bool,
 }
 
@@ -105,7 +106,7 @@ impl<'t> Parser<'t> {
         Parser { bodies_can_wait: true, ..self }
     }
     pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, bodies_can_wait: false }
+        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, tags_so_far: 0, bodies_can_wait: false }
     }
     pub fn in_an_impl(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { in_an_impl: true, ..Parser::new(toks, rust) }

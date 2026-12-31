@@ -319,6 +319,7 @@ impl Show for Children {
     fn put(&self, at: Node, made: Js) -> Node { unsafe { replace(at, Node(made)) } }
 }
 impl Show for () { fn put(&self, at: Node, _: Js) -> Node { unsafe { put_nothing(at) } } }
+impl Show for ! { fn put(&self, _: Node, _: Js) -> Node { *self } }
 impl<T: Show + ?Sized> Show for &T {
     const IS_MADE_FIRST: bool = T::IS_MADE_FIRST;
     const IS_TEXT: bool = T::IS_TEXT;
@@ -367,7 +368,9 @@ pub fn nothing() -> Node { unsafe { new_nothing() } }
 pub fn alone_inside(of: Node) -> Node { unsafe { only_inside(of) } }
 pub fn inside(of: Node, n: usize) -> Node { unsafe { node_inside(of, n) } }
 pub fn put<T: Show + ?Sized>(at: Node, v: &T) { v.stay_at(at) }
-pub fn put_live<T: Show + 'static>(at: Node, f: impl Fn() -> T + Calculates + 'static) {
+pub fn put_live<T: Show + 'static>(at: Node, f: impl Fn() -> T + Calculates + 'static) { put_made(at, f) }
+// WHY: what is in the tags that it makes can change something later. If it does so itself, the page stops there.
+pub fn put_made<T: Show + 'static>(at: Node, f: impl Fn() -> T + 'static) {
     if T::IS_TEXT { return unsafe { show_text(at, calls(move || f().text())) } }
     let at = Cell::new(at);
     if T::IS_MADE_FIRST { return shows(move || { let v = f(); let made = v.make(); (v, made) }, move |v: &(T, Js)| at.set(v.0.put(at.get(), v.1))) }

@@ -156,3 +156,5 @@ fn main() { start(|| { slow(1); <b>"a"</b> }); }
 async fn slow(a: std::sync::MutexGuard<'static, u32>) { after(50).await; println!("{}", *a); }
 static ONE: std::sync::Mutex<u32> = std::sync::Mutex::new(1);
 fn main() { start(|| { slow(ONE.lock().unwrap()); <b>"a"</b> }); }
+//# what a paragraph can't have in it: a `<ul>` can't be in a `<p>`
+fn main() { start(|| <p>"a " <b><ul><li>"b"</li></ul></b></p>) }

@@ -16,7 +16,7 @@ struct Given {
 enum Inside {
     Text(String),
     Tag(Tag),
-    Value { value: L<Expr>, is_live: bool },
+    Value { value: L<Expr>, is_live: bool, makes_tags: bool },
     OneOf(L<Expr>),
     Each(L<Pat>, L<Expr>, L<Block>),
 }
@@ -130,9 +130,9 @@ impl Lines {
     }
     fn fill(&mut self, i: &Inside, it: &str) -> String {
         match i {
-            Inside::Value { value, is_live } => {
+            Inside::Value { value, is_live, makes_tags } => {
                 let e = self.expr(value);
-                if *is_live { format!("::web::put_live({it}, || {e});") } else { format!("::web::put({it}, &{e});") }
+                if *is_live { format!("::web::{}({it}, || {e});", if *makes_tags { "put_made" } else { "put_live" }) } else { format!("::web::put({it}, &{e});") }
             }
             Inside::OneOf(e) => self.one_of(e, it),
             Inside::Each(p, of, b) => {
@@ -170,7 +170,15 @@ impl Lines {
         format!("::web::one_of({it}, || {which}, |{pat}: usize| match {way} {{ {makes} }});")
     }
 }
+const END_A_PARAGRAPH: &str = " address article aside blockquote center details dialog dir div dl fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hgroup hr main menu nav ol p pre search section summary table ul ";
 impl Tag {
+    fn what_ends_a_paragraph(&self) -> Option<&str> {
+        self.inside.iter().find_map(|i| match i {
+            Inside::Tag(t) if END_A_PARAGRAPH.contains(&format!(" {} ", t.name)) => Some(&*t.name),
+            Inside::Tag(t) if !matches!(t.name.as_str(), "button" | "object") => t.what_ends_a_paragraph(),
+            _ => None,
+        })
+    }
     fn never_changes(&self) -> bool {
         self.given.is_empty() && self.inside.iter().all(|i| match i {
             Inside::Text(_) => true,
@@ -182,18 +190,22 @@ impl Tag {
 fn has_a_pattern(e: &Expr) -> bool {
     matches!(e.kind, ExprKind::If(c, _, els) if has_let(c) || els.is_some_and(has_a_pattern))
 }
-// WHY: what the ways of an `if` make can be different, as a tag and a text, but the `if` needs one type.
-fn each_way_makes_html(e: &Expr, w: &mut dyn FnMut(L<Block>) -> L<Block>) -> Expr {
+// WHY: what the ways of an `if` or a `match` make can be different, as a tag and a text, but it needs one type.
+fn each_way_makes_html(e: &Expr, w: &mut dyn FnMut(ParsedNode) -> L<Block>) -> Expr {
     match e.kind {
         ExprKind::If(c, then, els) => {
             let nothing = keep(Block { stmts: &[], value: None, items: &[], span: e.span, end: e.span });
             let els = match els {
                 Some(e) => each_way_makes_html(e, w),
-                None => Expr { kind: ExprKind::Block(w(nothing), None), span: e.span },
+                None => Expr { kind: ExprKind::Block(w(ParsedNode::Block(nothing)), None), span: e.span },
             };
-            Expr { kind: ExprKind::If(c, w(then), Some(keep(els))), span: e.span }
+            Expr { kind: ExprKind::If(c, w(ParsedNode::Block(then)), Some(keep(els))), span: e.span }
         }
-        ExprKind::Block(b, None) => Expr { kind: ExprKind::Block(w(b), None), span: e.span },
+        ExprKind::Block(b, None) => Expr { kind: ExprKind::Block(w(ParsedNode::Block(b)), None), span: e.span },
+        ExprKind::Match(of, ways) => {
+            let ways: Vec<Arm> = ways.iter().map(|a| Arm { body: keep(Expr { kind: ExprKind::Block(w(ParsedNode::Expr(a.body)), None), span: a.body.span }), ..*a }).collect();
+            Expr { kind: ExprKind::Match(of, keep_all(ways)), span: e.span }
+        }
         _ => *e,
     }
 }
@@ -327,6 +339,7 @@ impl Parser<'_> {
         self.around("::web::told($0)", Expr { kind: ExprKind::Macro(path, toks), span: e.span }, e.span)
     }
     pub fn tag(&mut self) -> R<Expr> {
+        self.tags_so_far += 1;
         let at = self.span();
         let path = self.rest()[1];
         let (mut t, mut fields) = self.tag_and_fields()?;
@@ -356,7 +369,7 @@ impl Parser<'_> {
             }
             _ => {}
         }
-        self.made(&Tag { name: "div".into(), fixed: " style=\"display:contents\"".into(), given: vec![], inside: std::mem::take(&mut all) }, at)
+        self.made(&Tag { name: "x-all".into(), fixed: " style=\"display:contents\"".into(), given: vec![], inside: std::mem::take(&mut all) }, at)
     }
     pub fn async_expr(&mut self) -> R<Expr> {
         let at = self.span();
@@ -418,6 +431,9 @@ impl Parser<'_> {
             if matches!(t.name.as_str(), "script" | "style") && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {
                 error(from.span, format!("what is in a `<{}>` is a program, so nothing that is worked out can be in there", t.name));
             }
+            if t.name == "p" && let Some(what) = t.what_ends_a_paragraph() {
+                error(from.span, format!("a `<{what}>` can't be in a `<p>`: a browser ends the paragraph where it begins"));
+            }
             if t.name == "textarea" && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {
                 error(from.span, "what changes in a `<textarea>` is its `value`");
             }
@@ -447,28 +463,30 @@ impl Parser<'_> {
                     }
                 }
                 T::P(P::LBrace) => {
+                    let before = self.tags_so_far;
                     let (e, is_live) = self.value_in_braces()?;
+                    let makes_tags = self.tags_so_far > before;
                     all.push(match e.kind {
                         ExprKind::For(p, of, b, None) => Inside::Each(p, of, b),
                         ExprKind::If(..) if !has_a_pattern(&e) => Inside::OneOf(keep(e)),
-                        ExprKind::If(..) => {
+                        ExprKind::If(..) | ExprKind::Match(..) if makes_tags || matches!(e.kind, ExprKind::If(..)) => {
                             let rust = self.rust;
-                            let mut made = |b: L<Block>| {
+                            let mut made = |b: ParsedNode| {
                                 let mut w = SourceWithNodes { text: String::new(), nodes: vec![] };
-                                let b = w.node(ParsedNode::Block(b));
+                                let b = w.node(b);
                                 w.text = format!("{{ ::web::made({b}) }}");
                                 w.parser(e.span, rust).block().unwrap_or_else(|_| unreachable!("it was written here"))
                             };
-                            Inside::Value { value: keep(each_way_makes_html(&e, &mut made)), is_live }
+                            Inside::Value { value: keep(each_way_makes_html(&e, &mut made)), is_live, makes_tags }
                         }
-                        _ => Inside::Value { value: keep(e), is_live },
+                        _ => Inside::Value { value: keep(e), is_live, makes_tags },
                     });
                 }
                 T::P(P::Lt) => {
                     let next = self.rest();
                     let is_a_component = matches!(next, [_, a, b, ..] if is_component(a.sym.str()) || b.t == T::P(P::PathSep));
                     if is_a_component {
-                        all.push(Inside::Value { value: keep(self.tag()?), is_live: false });
+                        all.push(Inside::Value { value: keep(self.tag()?), is_live: false, makes_tags: true });
                     } else {
                         all.push(Inside::Tag(self.tag_and_fields()?.0));
                     }

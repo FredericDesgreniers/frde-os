@@ -100,8 +100,10 @@ function mount(make) {
   });
 }
 function elsewhere(make) {
-  const there = shown(make);
+  let there = null;
+  // WHY: what is in there can ask for the tag itself, as to open a dialog, and then it has to be in the page already.
   effect(() => {}, () => document.body.append(current(there)), ACTS);
+  there = shown(make);
   on_gone(() => current(there).remove());
   return new_nothing();
 }
