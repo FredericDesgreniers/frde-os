@@ -1688,3 +1688,32 @@ for (const c of [3, 3, 2, 4]) { const b = drop(state.board, c, 1); if (b) state.
     let ran = fos_run::script(code, &NobodyWaitsForIt);
     assert_eq!((ran.printed.trim(), ran.error), ("000000000020000002000000100000021000011200", None));
 }
+
+#[test]
+fn what_a_step_gives_can_always_be_read() {
+    let host = WithMemory(400, Cell::new(false));
+    let says = |space: &mut fos_run::InsideASpace, what: Value| {
+        let said = space.serve(&what.to_string(), &host);
+        assert!(fos_app::can_be_read(&said), "{} MB: {what:.300}", said.len() >> 20);
+        fos_json::from_str::<Value>(&said).unwrap()
+    };
+    let script = |code: &str| says(&mut Default::default(), json!(["script", code]));
+    let letters = |n: u32| format!("const k = '\\u0001'.repeat(1900000); for (let i = 0; i < {n}; i++) os({{l: k}})");
+    assert_eq!(script(&letters(2))["ok"]["did"]["commands"].as_array().unwrap().len(), 2);
+    assert_eq!(script(&letters(8))["ok"]["error"], json!("line 1: this sends too many commands at once"));
+    let too_much = |said: &Value| said["broke"].as_str().is_some_and(|why| why.contains("too much at once"));
+    assert!(too_much(&script("os({l: Array(250000).fill({})})")));
+
+    let app = "const k = '\\u0001'.repeat(1900000); let l = 0; function view() { return ['x'] } function key() { l = Array(700000).fill(0).map(() => ({})) }
+        const actions = {both: {about: 'b', run() { l = k + k; os({l: k}); return k }}, more: {about: 'm', run() { os({l: k}); os({l: k}); return k }}}";
+    let after = |input: Value| {
+        let mut space = fos_run::InsideASpace::default();
+        assert!(says(&mut space, json!(["open", app, 0]))["ok"].is_object());
+        says(&mut space, json!(["run", {"l": 0}, input]))
+    };
+    let both = after(json!({"run": {"action": "both", "with": null}}));
+    assert!(both["ok"]["answer"].is_string(), "{both:.300}");
+    let more = after(json!({"run": {"action": "more", "with": null}}));
+    assert!(more["refused"].as_str().is_some_and(|why| why.contains("too many commands at once")), "{more:.300}");
+    assert!(too_much(&after(json!({"key": "a"}))));
+}

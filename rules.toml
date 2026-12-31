@@ -1078,7 +1078,7 @@ test = "crates/run/tests/language.frde only_so_much_comes_out"
 [[rule]]
 rule = "A command with what was typed in it leaves an app like any other"
 file = "crates/run/src/lib.frde"
-code = "m.value_of(&filled).and_then(|v| m.data_for_others(&v, MOST_TO_GIVE_AWAY, None))"
+code = "m.value_of(&filled).and_then(|v| m.give_away(&v))"
 without = "Ok::<_, Error>(filled.clone())"
 test = "crates/run/tests/language.frde only_so_much_comes_out"
 
@@ -1088,6 +1088,20 @@ file = "crates/run/src/lib_calls.frde"
 code = "self.memory_of_commands += self.allocated_so_far() - before;"
 without = "let _ = before;"
 test = "crates/run/tests/language.frde only_so_much_comes_out"
+
+[[rule]]
+rule = "All that a step gives away is still small enough to be read once it's text"
+file = "crates/run/src/lib_calls.frde"
+code = "self.bytes_given_away += length;"
+without = "let _ = length;"
+test = "crates/run/tests/language.frde what_a_step_gives_can_always_be_read"
+
+[[rule]]
+rule = "A program that says more than can be read hears why"
+file = "crates/run/src/serve.frde"
+code = "if can_be_read(&said)"
+without = "if true"
+test = "crates/run/tests/language.frde what_a_step_gives_can_always_be_read"
 
 [[rule]]
 rule = "What is wrong with a command is said in few words"

@@ -66,6 +66,7 @@ pub struct Machine<'h> {
     pub commands: Vec<fos_json::Value>,
     pub most_commands: usize,
     pub memory_of_commands: usize,
+    pub bytes_given_away: usize,
     pub printed: String,
     pub host: &'h dyn Host,
     pub old_cells_that_changed: Vec<bool>,
@@ -181,6 +182,7 @@ impl<'h> Machine<'h> {
             commands: vec![],
             most_commands: 20,
             memory_of_commands: 0,
+            bytes_given_away: 0,
             printed: String::new(),
             host,
             old_cells_that_changed: vec![],
@@ -220,6 +222,7 @@ impl<'h> Machine<'h> {
     pub fn forget_commands(&mut self) {
         self.commands.clear();
         self.memory_of_commands = 0;
+        self.bytes_given_away = 0;
     }
 
     pub fn view_is_done(&mut self) {

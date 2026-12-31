@@ -54,7 +54,7 @@ struct Most {
     bytes_as_json: usize,
 }
 const MOST_TO_GIVE_AWAY: Most = Most { memory: 16 << 20, bytes_as_json: 24 << 20 };
-const _: () = assert!(2 * MOST_TO_GIVE_AWAY.bytes_as_json < fos_app::MAX_SAID, "a command or an answer could be too much to be read");
+const _: () = assert!(save::MOST_BYTES_ONCE_IT_IS_TEXT + MOST_TO_GIVE_AWAY.bytes_as_json + lib_calls::MOST_BYTES_OF_WHAT_WAS_PRINTED_AS_JSON + (1 << 10) <= fos_app::MAX_SAID, "all that comes out of a step could be too much to be read");
 const MOST_BYTES_ABOUT_WHAT_WENT_WRONG: usize = 1000;
 const MOST_ON_THE_SCREEN: Most = Most { memory: 24 << 20, bytes_as_json: 4 << 20 };
 const STEPS_UNTIL_ASKED_WHETHER_TO_GO_ON: u64 = 100_000;
@@ -235,7 +235,7 @@ impl Program {
                 if is_a_command_as_plain_data {
                     let fields = p.form.iter().map(|(k, v)| (k.clone(), v.as_str().map_or(v.to_string(), String::from))).collect();
                     let filled = fos_ui::fill_action(&action, &fields).ok_or(Fault::InputDoesntFit("too much was typed for this button".into()))?;
-                    let command = m.value_of(&filled).and_then(|v| m.data_for_others(&v, MOST_TO_GIVE_AWAY, None));
+                    let command = m.value_of(&filled).and_then(|v| m.give_away(&v));
                     let commands = vec![command.map_err(|e| Fault::InputDoesntFit(explain(&mut m, e).into()))?];
                     return Ok(Did { changed_vars: None, commands, memory_of_commands: m.allocated_so_far(), answer: None, ms_between_ticks: self.ms_between_ticks_in(&mut m), printed: String::new() });
                 }
@@ -255,7 +255,7 @@ impl Program {
             let done = args.iter().map(|a| m.value_of(a)).collect::<Res<_>>().and_then(|args: Vec<Value>| m.call(&f, &args, None));
             let returned = done.map_err(|e| broke(&mut m, e))?;
             if (who_asked_may_be_wrong || matches!(input, Input::Event(_))) && !matches!(returned, Value::Undefined | Value::Null) {
-                match m.data_for_others(&returned, MOST_TO_GIVE_AWAY, None) {
+                match m.give_away(&returned) {
                     Ok(v) => answer = Some(v),
                     Err(e) if who_asked_may_be_wrong => return Err(broke(&mut m, e)),
                     Err(_nobody_asked) => {}
@@ -340,7 +340,7 @@ fn actions(m: &mut Machine) -> Result<Vec<(String, String)>, String> {
 fn show(m: &mut Machine, actions: &mut Vec<Value>, every_mistake_counts: bool) -> Result<Node, Fault> {
     m.c.only_view_runs = 1;
     let shown = match m.global("view") {
-        Some(f) => m.call(&f, &[], None).and_then(|v| m.data_for_others(&v, MOST_ON_THE_SCREEN, Some(actions))).and_then(|v| {
+        Some(f) => m.call(&f, &[], None).and_then(|v| m.data_for_others(&v, MOST_ON_THE_SCREEN, Some(actions))).and_then(|(v, _)| {
             let steps_to_look_whether_it_is_right = fos_app::size_to_keep(&v) / 2 * 3;
             m.work(steps_to_look_whether_it_is_right)?;
             Ok(v)

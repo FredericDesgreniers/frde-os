@@ -1,5 +1,5 @@
 use crate::{bundle, script, try_out, Host, Program};
-use fos_app::Fault;
+use fos_app::{can_be_read, Fault};
 use fos_json::{json, Value as Json};
 
 const BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP: u64 = 12;
@@ -19,6 +19,7 @@ impl InsideASpace {
             Err(Fault::TooLongToWaitFor(why)) => json!({"long": why}),
             Err(Fault::Full(why)) => json!({"full": why}),
         }.to_string();
+        let said = if can_be_read(&said) { said } else { json!({"broke": "this gives, keeps or returns too much at once: do it in more steps"}).to_string() };
         host.spent((what.len() + said.len()) as u64 / BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP);
         said
     }
