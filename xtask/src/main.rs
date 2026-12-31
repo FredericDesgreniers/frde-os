@@ -103,11 +103,11 @@ fn main() {
 
 enum Screen {
     WindowOrBrowser,
-    Browser(Port),
+    Browser(PortIfItStaysTheSame),
     Nowhere,
 }
 
-type Port = Option<u16>;
+type PortIfItStaysTheSame = Option<u16>;
 
 fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, fresh: bool, screen: Screen) {
     let model = model::Model::choose(model).unwrap_or_else(|why| {

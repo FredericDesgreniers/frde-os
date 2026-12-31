@@ -117,6 +117,7 @@ pub fn keep_secret(at: &Path, what: &Value) -> Result<(), String> {
     fs::create_dir_all(at.parent().unwrap()).map_err(|e| e.to_string())?;
     let new = at.with_extension("new");
     let _ = fs::remove_file(&new);
+    // WHY: it may never be readable by others, not even for a moment, so it has these rights from the start.
     let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new).map_err(|e| e.to_string())?;
     f.write_all(what.to_string().as_bytes()).and_then(|_| f.sync_all()).and_then(|_| fs::rename(&new, at)).map_err(|e| e.to_string())
 }

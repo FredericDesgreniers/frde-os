@@ -374,7 +374,7 @@ impl Machine {
         });
     }
 
-    // WHY: the keyboard and the mouse only hold 16 bytes each, and what comes on top of that is lost.
+    // WHY: the keyboard and the mouse only hold 16 bytes each, and what comes on top of that is lost. So `events` have to fit, as one press of some keys or one movement does.
     fn input_and_wait_until_it_is_taken(&mut self, events: Vec<Value>) {
         self.qmp("input-send-event", json!({"events": events}));
         let end = Instant::now() + STUCK;

@@ -185,11 +185,14 @@ mod made_up {
         }
         pub fn started() -> MadeUpMachine {
             let mut m = Self::in_its_firmware();
-            m.says("BdsDxe: loading\n\nstart\n");
-            while !m.relay.there.lock().unwrap().machine_listens {
+            m.starts();
+            m
+        }
+        pub fn starts(&mut self) {
+            self.says("BdsDxe: loading\n\nstart\n");
+            while !self.relay.there.lock().unwrap().machine_listens {
                 thread::sleep(Duration::from_millis(1));
             }
-            m
         }
         pub fn says(&mut self, lines: &str) {
             self.wire.write_all(lines.as_bytes()).unwrap();
@@ -225,7 +228,10 @@ mod made_up {
         }
         pub fn gets(&self) -> Option<String> {
             let (mut s, mut head) = (&self.0, [0; 2]);
-            s.read_exact(&mut head).ok()?;
+            if let Err(why) = s.read_exact(&mut head) {
+                assert!(why.kind() != std::io::ErrorKind::WouldBlock, "it was neither told anything nor sent away");
+                return None;
+            }
             let mut body = vec![0; head[1] as usize];
             s.read_exact(&mut body).ok()?;
             Some(String::from_utf8(body).unwrap())
@@ -236,7 +242,10 @@ mod made_up {
 #[cfg(test)]
 #[test]
 fn nobody_is_let_in_while_the_firmware_would_hear_them() {
-    assert_eq!(made_up::MadeUpMachine::in_its_firmware().browser().gets(), None);
+    let mut m = made_up::MadeUpMachine::in_its_firmware();
+    assert_eq!(m.browser().gets(), None);
+    m.starts();
+    let _is_the_first_that_it_hears_of = m.browser_and_its_number();
 }
 
 #[cfg(test)]

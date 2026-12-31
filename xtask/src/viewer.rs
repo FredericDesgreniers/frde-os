@@ -160,6 +160,7 @@ impl Viewer {
                 let bytes_and_never_a_page = "application/octet-stream";
                 web::answer_with(&s, status, bytes_and_never_a_page, "Cache-Control: no-store\r\nX-Content-Type-Options: nosniff", &file);
             }
+            // WHY: no sheet for approvals, because pictures of the screen can't ask for a passkey.
             ("/screen", _) => web::answer(&s, "200 OK", "text/html; charset=utf-8", with_sheet_for_pairing(PICTURES_OF_ITS_SCREEN).as_bytes()),
             ("/pairing", Some(key)) => {
                 let _ = s.set_read_timeout(None);
