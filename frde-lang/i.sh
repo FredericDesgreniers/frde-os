@@ -125,6 +125,7 @@ unused() {
   number 'pub const W: u32 = 3usize;' 'match 3u32 { 0..=lib::W => 1, _ => 2 }'
   number 'pub const W: [u32; 3] = "x";' '[0u8; lib::W.len()].len()'
   number 'pub const W: &[u32] = &["x", "y"];' '[0u8; lib::W.len()].len()'
+  number 'pub trait Bad { fn new() -> Self; } const L: [usize; 1] = [size_of::<&dyn Bad>()]; pub fn w() -> usize { [0u8; L.len()].len() }' 'lib::w()'
   number 'const W: isize = 3u32; pub mod m { macro_rules! e { () => { #[repr(isize)] pub enum E { A = super::W } } } pub fn w() -> isize { e!(); E::A as isize } }' 'lib::m::w()'
   # These change what others mean, so they are always looked at.
   is='pub trait Is { fn is(&self) -> u32 { 1 } } impl Is for &u32 {} macro_rules! is { ($t:ty) => { impl Is for $t { fn is(&self) -> u32 { 2 } } } } macro_rules! more { ($($t:tt)*) => { is!($($t)*); } }'
