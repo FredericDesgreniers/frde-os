@@ -460,6 +460,9 @@ pub fn places_of_all_early_by_number() -> impl Iterator<Item = Span> {
 pub fn is_source(f: &File) -> bool {
     COUNTS_AND_FILES_ONCE_ALL_WAS_READ.get().unwrap().2.contains(&f.start)
 }
+pub fn is_in_std(m: u32) -> bool {
+    Some(module(m).root) == crate_named(kw::std)
+}
 pub fn root_of_the_program() -> u32 {
     static ROOT: OnceLock<u32> = OnceLock::new();
     *ROOT.get_or_init(|| CRATES.read().unwrap().last().unwrap().1)
@@ -510,7 +513,9 @@ pub fn read_all(sources: &[Source]) {
                 }
             }
             read_with_the_features_of(*m);
-            let mut p = Parser::new(&toks, *rust);
+            let all_that_nothing_uses_is_wanted_too = crate::unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+            let p = Parser::new(&toks, *rust);
+            let mut p = if root == root_of_the_program() || all_that_nothing_uses_is_wanted_too { p } else { p.whose_bodies_can_wait() };
             let items = p.file().map(|f| f.1).unwrap_or_default();
             (*m, items, dir.clone())
         });
@@ -1981,7 +1986,7 @@ pub fn number_of_each_variant(a: u32) -> &'static Vec<i128> {
             .iter()
             .map(|v| {
                 if let Some(e) = v.value {
-                    next = crate::konst::number_as(&s, e.expr, it.repr.int.or(Some(Int::Isize))).unwrap_or_else(|at| {
+                    next = e.expr().map_err(|_| v.name.span).and_then(|e| crate::konst::number_as(&s, e, it.repr.int.or(Some(Int::Isize)))).unwrap_or_else(|at| {
                         error(at, "this number has to be known when it's compiled");
                         0
                     });
@@ -2246,8 +2251,8 @@ pub fn impls_for(t: u32, h: Head) -> impl Iterator<Item = u32> {
     let all = (h == Head::Any).then(|| trait_impls(t).iter().copied()).into_iter().flatten();
     all.chain(some.filter(move |_| h != Head::Any)).chain(late(t, h))
 }
-pub fn inherent_names_that_several_impls_have(all: std::ops::Range<u32>) -> Vec<(Head, Sym)> {
-    let names = all.filter(|i| impl_trait(*i).is_none()).flat_map(|i| impl_(i).fns.iter().map(move |f| (head_of(impl_ty(i)), f.0)));
+pub fn inherent_names_that_several_impls_have(all: &[u32]) -> Vec<(Head, Sym)> {
+    let names = all.iter().copied().filter(|i| impl_trait(*i).is_none()).flat_map(|i| impl_(i).fns.iter().map(move |f| (head_of(impl_ty(i)), f.0)));
     names.collect::<Set<_>>().into_iter().filter(|(h, n)| inherent(*h, *n).len() > 1).collect()
 }
 pub fn inherent(h: Head, name: Sym) -> &'static [(u32, u32)] {

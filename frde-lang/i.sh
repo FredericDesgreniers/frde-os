@@ -120,6 +120,20 @@ unused() {
   lib "$is pub fn unused() { fn inside() { more!(u32); } }"; says yes 2
   lib "$is mod m { pub(crate) use is as other; } use m::other; pub fn unused() { other!(u32); }" 'pub fn hides() -> impl Fn() -> u32 { || 3 }'; says yes 2; main 'lib::hides()()'; says yes 3
   main '{ use lib::Is; (&5u32).is() }'; lib "$is" 'macro_rules! does { ($e:expr) => { pub fn unused() { $e } } } does!({ impl Is for u32 { fn is(&self) -> u32 { 4 } } });'; says yes 4
+  # What nobody needs isn't even parsed.
+  main 'lib::five()'; lib 'pub fn no_words() -> u32 { 5 5 }'; says yes 5
+  $frde --all lib=lib.rs prog=prog.rs -o out 2> /dev/null && { echo "unused: --all doesn't parse it"; exit 1; }
+  main 'lib::no_words()'; says no "one that isn't in our language"
+  lib 'pub fn no_end() -> u32 { ('; main 'lib::five()'; says no "a brace without an end"
+  lib 'pub fn items() -> u32 { const TWO: u32 = 2; fn three() -> u32 { 3 } struct S(u32); S(TWO + three()).0 }'; main 'lib::items()'; says yes 5
+  lib 'pub fn of_each() -> u32 { thread_local! { static N: std::cell::Cell<u32> = std::cell::Cell::new(7) } N.get() }'; main 'lib::of_each()'; says yes 7
+  lib 'impl Clone for std::net::Ipv4Addr { fn clone(&self) -> Self { *self } }'; main 'lib::five()'; says no "a second impl for something of std"
+  # The library that is read last has other features than the one whose body is parsed then.
+  echo 'pub fn six() -> u32 { 6 }' > other.rs; main 'lib::which() + other::six()'
+  lib '#[cfg(feature = "a")] const A: u32 = 1; #[cfg(not(feature = "a"))] const B: u32 = 2; pub fn which() -> u32 { #[cfg(feature = "a")] { return A; } #[cfg(not(feature = "a"))] { return B; } }'
+  for f in a:7 b:8; do
+    $frde lib=lib.rs:${f%:*} other=other.rs:c prog=prog.rs -o out && [ "$(./out)" = ${f#*:} ] || { echo "unused: a body is read with the features of another library"; exit 1; }
+  done
   main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
 }
 

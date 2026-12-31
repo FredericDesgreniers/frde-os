@@ -131,7 +131,7 @@ pub fn number_as(s: &Scope, e: L<Expr>, known_kind: Option<Int>) -> Result<i128,
                             return Ok(n);
                         }
                     }
-                    if let Some(n) = konst(c).ast.value.and_then(|b| length(b.expr)) {
+                    if let Some(n) = konst(c).ast.value.and_then(|b| length(b.expr().ok()?)) {
                         return Ok(n);
                     }
                 }
@@ -218,7 +218,7 @@ pub fn of_const(c: u32) -> Result<i128, TooHard> {
         Kind::Int(i) => Some(i),
         _ => None,
     };
-    number_as(&Scope::of(it.module, &it.generics, it.owner), b.expr, known_kind)
+    number_as(&Scope::of(it.module, &it.generics, it.owner), b.expr().map_err(|_| it.name.span)?, known_kind)
 }
 pub fn value_of(c: u32, args: Tys) -> Option<i128> {
     if args.is_empty() { of_const(c).ok() } else { None }

@@ -72,21 +72,24 @@ fn check_all_that_has_to_be_right(clock: &mut Clock) {
 type FnsConstsTypesTraits = [u32; 4];
 type HowManyThereWere = (FnsConstsTypesTraits, u32);
 fn declarations(from: HowManyThereWere, to: HowManyThereWere) {
-    let all = |k: usize| (from.0[k]..to.0[k]).collect::<Vec<_>>();
-    let impls: Vec<u32> = (from.1..to.1).collect();
+    // WHY: std comes with the compiler, and `./os check` looks at all of it with `--all`. So only what is new next to it can be wrong.
+    let is_new = |module: u32| !defs::is_in_std(module) || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+    let all = |k: usize, module: fn(u32) -> u32| (from.0[k]..to.0[k]).filter(|n| is_new(module(*n))).collect::<Vec<_>>();
+    let impls: Vec<u32> = (from.1..to.1).filter(|i| is_new(defs::impl_(*i).module)).collect();
     // WHY: an impl can be in the way of others for the same trait.
-    let mut traits = all(3);
-    traits.extend(impls.iter().filter_map(|i| Some(defs::impl_trait(*i)?.0)).filter(|t| *t < from.0[3]));
+    let mut traits = all(3, |t| defs::trait_(t).module);
+    traits.extend(impls.iter().filter_map(|i| Some(defs::impl_trait(*i)?.0)));
     traits.sort_unstable();
     traits.dedup();
-    each(&all(2), |a| fits::check_adt(*a));
-    each(&all(0), |f| fits::check_sig(*f));
+    let adts = all(2, |a| defs::adt(a).module);
+    each(&adts, |a| fits::check_adt(*a));
+    each(&all(0, |f| defs::func(f).module), |f| fits::check_sig(*f));
     each(&impls, |i| fits::check_impl(*i));
     each(&traits, |t| fits::check_trait(*t));
-    each(&defs::inherent_names_that_several_impls_have(from.1..to.1), |(h, n)| fits::check_inherent(*h, *n));
-    each(&all(1), |c| fits::check_static(*c));
+    each(&defs::inherent_names_that_several_impls_have(&impls), |(h, n)| fits::check_inherent(*h, *n));
+    each(&all(1, |c| defs::konst(c).module), |c| fits::check_static(*c));
     if !failed() {
-        each(&tables::declared(from.0[2]..to.0[2], from.1..to.1), tables::check);
+        each(&tables::declared(&adts, &impls), tables::check);
     }
 }
 fn check_bodies_and_what_they_declare(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
