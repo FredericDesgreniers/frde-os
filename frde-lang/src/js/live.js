@@ -1,0 +1,870 @@
+// WHY: a name that ends in `_` is a part of something of ours, so it can be made short. All others belong to the browser.
+const is_waiting = { wait_: 1 };
+class Failure {
+  constructor(why, asked) {
+    this.why_ = why;
+    this.asked_ = asked;
+  }
+}
+const FRESH = 0, MAYBE = 1, OLD = 2;
+const SHOWS = 1, ACTS = 2, ASKS = 3, CHOOSES = 4, WAITS = 5;
+const guessed = new Set();
+class Change {
+  constructor() {
+    this.queue_ = [];
+    this.touched_ = [];
+    this.after_ = [];
+    this.held_by_ = new Set();
+    this.boundaries_ = new Set();
+    this.rows_gone_ = new Set();
+    this.became_ = null;
+    this.landed_ = false;
+    this.owners_ran_ = false;
+  }
+}
+let made_so_far = 0;
+class Live {
+  constructor(f, v) {
+    this.f_ = f;
+    this.v_ = v;
+    this.x_ = f ? is_waiting : null;
+    this.state_ = f ? OLD : FRESH;
+    this.nth_ = ++made_so_far;
+    this.readers_ = null;
+    this.reads_ = null;
+    this.last_read_ = null;
+    this.run_ = 0;
+    this.runs_ = 0;
+    this.worlds_ = null;
+    this.own_ = null;
+    this.kind_ = 0;
+    this.act_ = null;
+    this.same_ = null;
+    this.has_ran_ = false;
+    this.flight_ = null;
+    this.is_gone_ = false;
+    this.born_ = world;
+    this.up_ = owner;
+    this.around_ = owner ? owner.around_ : nothing_around;
+    this.extra_ = null;
+  }
+}
+const nothing_around = { loading_: null, failed_: null, together_: null, has_: null };
+let world = null, running = null, owner = null, owner_now = null;
+let collecting = null, is_settling = false;
+const held = new Set();
+const waiting_changes = [];
+
+function is_in(change, c) {
+  while (change && change.became_) change = change.became_;
+  return change === c;
+}
+function in_world(n, c) {
+  if (c === null) return n;
+  let o = n.worlds_;
+  while (o && o.change_ !== c) o = o.next_;
+  return o || (n.born_ && !n.born_.landed_ && is_in(n.born_, c) ? n : null);
+}
+function own_in_world(n, c) {
+  const there = in_world(n, c);
+  if (there) return there;
+  c.touched_.push(n);
+  return (n.worlds_ = { change_: c, v_: n.v_, x_: n.x_, state_: n.state_, run_: n.run_, own_: null, has_ran_: false, flight_: n.flight_, next_: n.worlds_ });
+}
+function leave_world(n, r) {
+  if (n.worlds_ === r) n.worlds_ = r.next_;
+  else {
+    let o = n.worlds_;
+    while (o && o.next_ !== r) o = o.next_;
+    if (o) o.next_ = r.next_;
+  }
+}
+function is_seen_in(n, c) {
+  return !n.is_gone_ && (!n.born_ || n.born_.landed_ || is_in(n.born_, c));
+}
+
+function note_read(n, by) {
+  const last = by.last_read_;
+  if (last && last.of_ === n) return;
+  const next = last ? last.next_ : by.reads_;
+  if (next && next.of_ === n) {
+    next.run_ = by.runs_;
+    by.last_read_ = next;
+    return;
+  }
+  const l = { of_: n, by_: by, run_: by.runs_, next_: next, before_: null, after_: n.readers_ };
+  if (n.readers_) n.readers_.before_ = l;
+  n.readers_ = l;
+  if (last) last.next_ = l;
+  else by.reads_ = l;
+  by.last_read_ = l;
+  if (!n.worlds_) return;
+  for (let o = by.reads_; o; o = o.next_) if (o !== l && o.of_ === n) return;
+  for (let o = n.worlds_; o; o = o.next_) {
+    if (is_in(world, o.change_) || !is_seen_in(by, o.change_)) continue;
+    old_in(by, o.change_);
+    if (held.has(o.change_)) waiting_changes.push(o.change_);
+  }
+}
+function forget_read(l) {
+  if (l.before_) l.before_.after_ = l.after_;
+  else l.of_.readers_ = l.after_;
+  if (l.after_) l.after_.before_ = l.before_;
+  if (!l.of_.readers_) l.of_.when_unread_?.();
+}
+function forget_reads(n) {
+  for (let l = n.reads_; l; l = l.next_) forget_read(l);
+  n.reads_ = null;
+}
+function forget_old_reads(n) {
+  let before = null;
+  for (let l = n.reads_; l; l = l.next_) {
+    if (l.run_ === n.runs_) before = l;
+    else {
+      forget_read(l);
+      if (before) before.next_ = l.next_;
+      else n.reads_ = l.next_;
+    }
+  }
+}
+function mark(n, c, state) {
+  for (let l = n.readers_; l; l = l.after_) {
+    const m = l.by_;
+    if (!is_seen_in(m, c)) continue;
+    const had = in_world(m, c);
+    const r = had ?? own_in_world(m, c);
+    const was = r.state_;
+    if (was < state) r.state_ = state;
+    if (had && was !== FRESH) continue;
+    if (m.kind_) c.queue_.push(m);
+    if (m.kind_ === 0 || m.kind_ === ASKS) mark(m, c, MAYBE);
+  }
+}
+function fresh(n) {
+  let r = in_world(n, world);
+  if (r === null) {
+    if (n.state_ === FRESH) return n;
+    r = own_in_world(n, world);
+  }
+  if (n.chooser_) fresh(n.chooser_);
+  if (r.state_ === MAYBE) {
+    for (let l = n.reads_; l && r.state_ === MAYBE; l = l.next_) if (l.of_.f_ && l.run_ >= r.run_) fresh(l.of_);
+    if (r.state_ === MAYBE) r.state_ = FRESH;
+  }
+  if (r.state_ === OLD) run(n, r);
+  return r;
+}
+function run(n, r) {
+  const before = [running, owner, owner_now];
+  if (r.own_) {
+    all_gone(r.own_);
+    r.own_ = null;
+  }
+  if (world && n.own_) world.owners_ran_ = true;
+  running = owner = n;
+  owner_now = r;
+  r.run_ = ++n.runs_;
+  n.last_read_ = null;
+  r.state_ = FRESH;
+  let v, x = null;
+  try {
+    const guesses = n.guesses_ ? get(n.guesses_) : [];
+    v = n.f_(r.v_, r);
+    for (const g of guesses) v = g(v);
+  } catch (e) {
+    x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
+  }
+  [running, owner, owner_now] = before;
+  r.has_ran_ = true;
+  if (r === n && !n.worlds_) forget_old_reads(n);
+  if (x === null && r.x_ === null && (n.same_ ? n.same_(r.v_, v) : v === r.v_)) {
+    if (!n.kind_) return;
+  }
+  if (x === null) r.v_ = v;
+  r.x_ = x;
+  if (n.kind_ === CHOOSES) return;
+  for (let l = n.readers_; l; l = l.after_) {
+    const m = is_seen_in(l.by_, world) && in_world(l.by_, world);
+    if (m && m.state_ === MAYBE) m.state_ = OLD;
+  }
+}
+function read(n) {
+  if (running) note_read(n, running);
+  const r = n.f_ ? fresh(n) : in_world(n, world) || n;
+  if (r.x_ !== null) {
+    if (!running && owner?.f_) note_read(n, owner);
+    throw r.x_;
+  }
+  return r;
+}
+function get(n) {
+  return read(n).v_;
+}
+function get_at(n) {
+  return new P(read(n), "v_");
+}
+function quietly(f) {
+  const before = running;
+  running = null;
+  try {
+    return f();
+  } finally {
+    running = before;
+  }
+}
+
+function belongs_here(n) {
+  if (owner_now) (owner_now.own_ ??= []).push(n);
+  return n;
+}
+function all_gone(all) {
+  for (const n of all) {
+    if (typeof n === "function") carefully(n);
+    else gone(n);
+  }
+}
+function gone(n) {
+  if (n.is_gone_) return;
+  n.is_gone_ = true;
+  forget_reads(n);
+  if (n.own_) all_gone(n.own_);
+  for (let o = n.worlds_; o; o = o.next_) if (o.own_) all_gone(o.own_);
+  n.when_gone_?.(n);
+}
+function on_gone(f) {
+  belongs_here(f);
+}
+function carefully(f) {
+  try {
+    f();
+  } catch (e) {
+    say_failure(e);
+  }
+}
+function say_failure(e) {
+  if (e instanceof Failure) e = e.why_;
+  if (!(e instanceof Stop)) console.error(e instanceof P ? said(e) : e);
+}
+
+function signal(v) {
+  return new Live(null, v);
+}
+function memo(f, same) {
+  const n = belongs_here(new Live(f));
+  n.same_ = same;
+  return n;
+}
+function effect(f, act, kind) {
+  const n = belongs_here(new Live(f));
+  n.kind_ = kind;
+  n.act_ = act;
+  in_a_change(() => {
+    run(n, n);
+    settled(n, n, world);
+  });
+}
+function in_a_change(f) {
+  if (world) return f();
+  const c = new Change();
+  world = c;
+  try {
+    return f();
+  } finally {
+    world = null;
+    waiting_changes.push(c);
+    if (!is_settling) settle();
+  }
+}
+function settled(n, r, c) {
+  const { loading_: l, failed_: f } = n.around_;
+  const waits = r.x_ === is_waiting;
+  c.held_by_.delete(n);
+  if (n.kind_ === WAITS) n.act_(r);
+  if (n.kind_ > ACTS) return;
+  if (l && !l.is_shown_) {
+    c.boundaries_.add(l);
+    if (waits) l.waits_.add(n);
+  } else if (waits && n.kind_ === SHOWS) c.held_by_.add(n);
+  if (waits) return;
+  if (r.x_) {
+    if (f) f.fails_(r.x_, c);
+    else c.after_.push(() => say_failure(r.x_));
+  } else if (r === n) {
+    if (n.kind_ === SHOWS) n.act_(n.v_);
+    else c.after_.push(() => act(n, n.v_));
+  }
+}
+function act(n, v, before) {
+  if (!n.is_gone_) carefully(() => n.act_(v, before));
+}
+function will_be_gone(n, c) {
+  if (n.is_gone_) return true;
+  if (!c.owners_ran_) return false;
+  for (let m = n; m; m = m.up_) {
+    if (c.rows_gone_.has(m)) return true;
+    if (!m.up_) return false;
+    if (m.born_ && !m.born_.landed_ && is_in(m.born_, c)) continue;
+    const r = in_world(m.up_, c);
+    if (r && r !== m.up_ && r.has_ran_ && !m.stays_) return true;
+  }
+  return false;
+}
+function collect(n) {
+  const c = (collecting ??= (soon(settle), new Change()));
+  for (const h of held) if (!h.sees_no_guesses_ && in_world(n, h)) join(h, c);
+  return c;
+}
+function join(h, c) {
+  held.delete(h);
+  h.became_ = c;
+  for (const n of h.touched_) {
+    const old = in_world(n, h);
+    if (!old || old === n) continue;
+    const there = in_world(n, c);
+    if (there) {
+      if (old.own_) all_gone(old.own_);
+      leave_world(n, old);
+      if (n.f_) there.state_ = OLD;
+    } else {
+      old.change_ = c;
+      c.touched_.push(n);
+      if (n.f_) old.state_ = OLD;
+    }
+    if (n.kind_) c.queue_.push(n);
+  }
+  for (const n of h.held_by_) c.queue_.push(n);
+  c.queue_.push(...h.queue_);
+  c.after_.push(...h.after_);
+  h.boundaries_.forEach((b) => c.boundaries_.add(b));
+  h.rows_gone_.forEach((b) => c.rows_gone_.add(b));
+  c.owners_ran_ ||= h.owners_ran_;
+}
+function put_in_world(n, v, c) {
+  const r = own_in_world(n, c);
+  r.v_ = v;
+  r.x_ = null;
+  mark(n, c, OLD);
+}
+function newest_world(n) {
+  return [collecting, ...held].find((c) => c && !c.sees_no_guesses_ && in_world(n, c)) ?? null;
+}
+function newest_of(n) {
+  return in_world(n, newest_world(n)) ?? n;
+}
+function set(n, v) {
+  n = n.written_ ?? n;
+  put_in_world(n, v, collect(n));
+}
+function newest_at(n) {
+  return new P(newest_of(n.written_ ?? n), "v_");
+}
+function apart(f) {
+  const c = new Change();
+  f(c);
+  waiting_changes.push(c);
+  if (!is_settling) settle();
+}
+function old_in(n, c) {
+  own_in_world(n, c).state_ = OLD;
+  if (n.kind_) c.queue_.push(n);
+  mark(n, c, OLD);
+}
+function again(n) {
+  if (n.is_gone_) return;
+  for (const h of held) {
+    if (!in_world(n, h)) continue;
+    old_in(n, h);
+    waiting_changes.push(h);
+  }
+  apart((c) => is_seen_in(n, c) && old_in(n, c));
+}
+
+function settle() {
+  if (is_settling) return;
+  is_settling = true;
+  let rounds = 0;
+  try {
+    while (collecting || waiting_changes.length) {
+      if (++rounds > 1e5) throw new Error("effects change what they ask for, without an end");
+      const c = waiting_changes.shift() ?? collecting;
+      if (c === collecting) collecting = null;
+      if (!c.landed_ && !c.became_) go_on(c);
+    }
+  } finally {
+    is_settling = false;
+  }
+}
+function go_on(c) {
+  world = c;
+  while (c.queue_.length) {
+    const all = c.queue_.sort((a, b) => a.nth_ - b.nth_);
+    c.queue_ = [];
+    for (const n of all) {
+      if (will_be_gone(n, c)) continue;
+      const r = own_in_world(n, c);
+      if (r.state_ === FRESH && !(r.x_ === is_waiting)) continue;
+      const had_ran = r.has_ran_;
+      r.has_ran_ = false;
+      fresh(n);
+      if (r.has_ran_) settled(n, r, c);
+      r.has_ran_ ||= had_ran;
+    }
+  }
+  world = null;
+  for (const n of c.held_by_) if (will_be_gone(n, c)) c.held_by_.delete(n);
+  if (c.held_by_.size) held.add(c);
+  else land(c);
+  for (const n of c.touched_) n.extra_?.forEach((f) => f(n));
+}
+function land(c) {
+  held.delete(c);
+  c.landed_ = true;
+  const acts = [];
+  for (const n of c.touched_) {
+    const r = in_world(n, c);
+    if (!r || r === n) continue;
+    leave_world(n, r);
+    if (n.is_gone_) continue;
+    const before = n.v_;
+    n.v_ = r.v_;
+    n.x_ = r.x_;
+    n.state_ = r.state_ === FRESH ? FRESH : OLD;
+    n.flight_ = r.flight_;
+    n.run_ = r.run_;
+    if (!r.has_ran_) continue;
+    if (n.own_) all_gone(n.own_);
+    n.own_ = r.own_;
+    if (!n.worlds_ && r.run_ === n.runs_) forget_old_reads(n);
+    if ((n.kind_ === SHOWS || n.kind_ === ACTS) && r.x_ === null) acts.push([n, r.v_, before]);
+  }
+  acts.sort((a, b) => a[0].kind_ - b[0].kind_ || a[0].nth_ - b[0].nth_);
+  for (const [n, v, before] of acts) act(n, v, before);
+  for (const b of c.boundaries_) b.look_();
+  for (const f of c.after_) carefully(f);
+  for (const h of new Set([...held, ...waiting_changes, collecting])) {
+    if (!h || h.landed_ || h.became_) continue;
+    for (const n of c.touched_) {
+      const r = n.f_ && in_world(n, h);
+      if (r) old_in(n, h);
+      else mark(n, h, OLD);
+    }
+    for (const n of [...h.touched_]) {
+      if (in_world(n, h) === n || !in_world(n, h)) continue;
+      for (let l = n.readers_; l; l = l.after_) if (is_in(l.by_.born_, c) && !in_world(l.by_, h)) old_in(l.by_, h);
+    }
+    if (held.has(h) && h.queue_.length) waiting_changes.push(h);
+  }
+}
+
+function look_later(n, f) {
+  (n.extra_ ??= []).push(f);
+}
+function told_apart(v) {
+  const n = signal(v);
+  n.born_ = null;
+  return [n, (v) => n.is_gone_ || n.v_ === v || apart((c) => put_in_world(n, v, c))];
+}
+function newest(n) {
+  if (!n.newest_) {
+    const look = () => {
+      const before = world;
+      world = newest_world(n);
+      const r = fresh(n);
+      world = before;
+      return r;
+    };
+    const { v_: v, x_: x } = look();
+    const [m, tell] = told_apart(v);
+    m.x_ = x;
+    n.newest_ = m;
+    look_later(n, () => {
+      const r = look();
+      if (r.x_ === null) tell(r.v_);
+    });
+  }
+  return n.newest_;
+}
+function is_changing(n) {
+  if (!n.is_changing_) {
+    const look = () => [...held].some((h) => !h.sees_no_guesses_ && in_world(n, h)?.x_ === is_waiting);
+    const [m, tell] = told_apart(look());
+    n.is_changing_ = m;
+    look_later(n, () => tell(look()));
+  }
+  return n.is_changing_;
+}
+
+function ask(question, answer, same_question, same) {
+  const q = memo(question, same_question);
+  const n = belongs_here(new Live((_, r) => {
+    const v = get(q);
+    let f = n.flights_.find((f) => (same_question ? same_question(f.q_, v) : f.q_ === v));
+    if (!f) {
+      n.flights_.push((f = { q_: v, v_: undefined, x_: is_waiting, nth_: 0, own_: null }));
+      take_off(n, f);
+    }
+    r.flight_ = f;
+    if (f.x_) throw f.x_;
+    return f.v_;
+  }));
+  n.flights_ = [];
+  n.answer_ = answer;
+  n.same_ = same;
+  n.kind_ = ASKS;
+  n.when_gone_ = () => n.flights_.forEach(stop_flight);
+  look_later(n, forget_flights);
+  in_a_change(() => run(n, n));
+  return n;
+}
+function stop_flight(f) {
+  f.nth_++;
+  if (f.own_) all_gone(f.own_);
+  f.own_ = null;
+}
+function forget_flights(n) {
+  n.flights_ = n.flights_.filter((f) => {
+    let is_asked = n.flight_ === f;
+    for (let o = n.worlds_; o; o = o.next_) is_asked ||= o.flight_ === f;
+    if (!is_asked) stop_flight(f);
+    return is_asked;
+  });
+}
+function take_off(n, f) {
+  stop_flight(f);
+  const nth = f.nth_;
+  const tell = (v, x) => {
+    if (f.nth_ !== nth) return;
+    f.v_ = v;
+    f.x_ = x;
+    again(n);
+  };
+  const before = [running, owner, owner_now, world];
+  running = world = null;
+  owner = n;
+  owner_now = f;
+  try {
+    return n.answer_(f.q_, (v) => tell(v, null))?.then((v) => tell(v, null), (e) => tell(undefined, failure_of(e, n)));
+  } catch (e) {
+    soon(() => tell(undefined, failure_of(e, n)));
+  } finally {
+    [running, owner, owner_now, world] = before;
+  }
+}
+function failure_of(e, n) {
+  return e instanceof Failure ? new Failure(e.why_, n) : new Failure(e, n);
+}
+function ask_again(n) {
+  const f = newest_of(n).flight_;
+  return f ? take_off(n, f) : Promise.resolve();
+}
+
+function is_the_one(n, key_of_value, key) {
+  const s = (n.chooser_of_ ??= chooser(n, key_of_value));
+  const m = new Live(() => {
+    let all = s.by_key_.get(key);
+    if (!all) s.by_key_.set(key, (all = new Set()));
+    all.add(m);
+    return get(s) === key;
+  });
+  m.born_ = null;
+  m.chooser_ = s;
+  m.when_unread_ = () => {
+    if (m.worlds_) return;
+    const all = s.by_key_.get(key);
+    all?.delete(m);
+    if (all?.size === 0) s.by_key_.delete(key);
+    forget_reads(m);
+    m.state_ = OLD;
+  };
+  return m;
+}
+function chooser(n, key_of_value) {
+  const s = new Live((had, r) => {
+    const tell = (all) => all?.forEach((m) => old_in(m, world));
+    const tell_all = () => s.by_key_.forEach(tell);
+    const had_none = r.x_ !== null || s.x_ !== null;
+    try {
+      const now = key_of_value(get_at(n));
+      const those = new Set([had, now, s.v_]);
+      if (had_none) tell_all();
+      else if (those.size > 1) those.forEach((k) => tell(s.by_key_.get(k)));
+      return now;
+    } catch (e) {
+      tell_all();
+      throw e;
+    }
+  });
+  s.born_ = s.up_ = null;
+  s.kind_ = CHOOSES;
+  s.by_key_ = new Map();
+  return s;
+}
+function field(n, name, part, same) {
+  const all = (n.fields_ ??= new Map());
+  let m = all.get(name);
+  if (!m) {
+    all.set(name, (m = new Live(() => part(get_at(n)))));
+    m.born_ = m.up_ = null;
+    m.same_ = same;
+  }
+  return m;
+}
+
+function guess(n, g) {
+  if (!n.guesses_) {
+    if (!n.f_) {
+      const m = (n.written_ = signal(n.v_));
+      m.born_ = null;
+      for (let o = n.worlds_; o; o = o.next_) {
+        own_in_world(m, o.change_).v_ = o.v_;
+        o.state_ = OLD;
+      }
+      n.f_ = () => get(m);
+      note_read(m, n);
+    }
+    n.guesses_ = signal([]);
+    n.guesses_.born_ = null;
+    note_read(n.guesses_, n);
+    for (const h of held) if (h.sees_no_guesses_) own_in_world(n.guesses_, h);
+  }
+  const m = n.guesses_;
+  const turn = (f) => {
+    const all = f(newest_of(m).v_);
+    apart((c) => {
+      for (const h of held) if (!h.sees_no_guesses_ && in_world(m, h)) join(h, c);
+      put_in_world(m, all, c);
+    });
+    if (all.length) guessed.add(m);
+    else guessed.delete(m);
+  };
+  turn((all) => [...all, g]);
+  return () => turn((all) => all.filter((o) => o !== g));
+}
+function until(f) {
+  return new Promise((done, fails) => {
+    const c = new Change();
+    c.sees_no_guesses_ = true;
+    world = c;
+    const n = new Live(f);
+    world = null;
+    n.kind_ = WAITS;
+    n.up_ = null;
+    c.held_by_.add(n);
+    c.queue_.push(n);
+    n.act_ = (r) => {
+      if (r.x_ === is_waiting || (r.x_ === null && !r.v_)) return c.held_by_.add(n);
+      gone(n);
+      if (r.x_) fails(r.x_);
+      else done();
+    };
+    for (const m of guessed) put_in_world(m, [], c);
+    waiting_changes.push(c);
+    if (!is_settling) settle();
+  });
+}
+
+function mounted(make, put) {
+  in_a_change(() => {
+    const node = shown(make);
+    world.after_.push(() => put(current(node)));
+  });
+}
+function put_on(n, more) {
+  n.around_ = { ...n.around_, ...more };
+}
+function current(node) {
+  while (node.now_) node = node.now_;
+  return node;
+}
+function replace(at, node) {
+  at = current(at);
+  node = current(node);
+  if (at !== node) {
+    at.replaceWith(node);
+    at.now_ = node;
+  }
+  return node;
+}
+function shown(make, more) {
+  const at = new_nothing();
+  const n = belongs_here(new Live(make));
+  n.kind_ = SHOWS;
+  let now = at;
+  n.act_ = (node) => (now = replace(now, node));
+  put_on(n, more);
+  in_a_change(() => {
+    run(n, n);
+    settled(n, n, world);
+  });
+  return at;
+}
+function loading(instead, make) {
+  const t = owner?.around_.together_;
+  const first = new_nothing();
+  let now = first, content;
+  const l = {
+    waits_: new Set(),
+    is_shown_: false,
+    is_ready_() {
+      l.waits_.forEach((n) => (n.is_gone_ || n.x_ !== is_waiting) && l.waits_.delete(n));
+      return l.waits_.size === 0;
+    },
+    show_(is_ready) {
+      l.is_shown_ ||= is_ready;
+      now = replace(now, is_ready ? content : instead);
+    },
+    look_: () => (t ? t.look_() : l.show_(l.is_ready_())),
+  };
+  if (t) {
+    t.all_.add(l);
+    on_gone(() => {
+      t.all_.delete(l);
+      t.look_();
+    });
+  }
+  in_a_change(() => {
+    world.boundaries_.add(l);
+    content = shown(make, { loading_: l, together_: null });
+  });
+  return first;
+}
+function together(in_order, make) {
+  const t = {
+    all_: new Set(),
+    look_() {
+      let before = in_order || [...t.all_].every((l) => l.is_shown_ || l.is_ready_());
+      for (const l of t.all_) if (!l.is_shown_) l.show_((before &&= l.is_ready_()));
+    },
+  };
+  return shown(make, { together_: t });
+}
+function failed(instead, make) {
+  const why = signal(null);
+  const f = {
+    outer_: owner?.around_.failed_,
+    fails_(x, c) {
+      if ((in_world(why, c) ?? why).v_ === null) put_in_world(why, x, c);
+      else if (f.outer_) f.outer_.fails_(x, c);
+      else c.after_.push(() => say_failure(x));
+    },
+  };
+  const try_again = (x) => {
+    if (x.asked_) ask_again(x.asked_);
+    set(why, null);
+  };
+  return shown(() => {
+    const x = get(why);
+    return x === null ? make() : instead(x, () => try_again(x));
+  }, { failed_: f });
+}
+function around(key, v, make) {
+  return shown(make, { has_: { key_: key, v_: v, next_: owner?.around_.has_ } });
+}
+function from_around(key) {
+  let h = owner?.around_.has_;
+  while (h && h.key_ !== key) h = h.next_;
+  return h ? new P(h, "v_") : null;
+}
+
+function rows(at, items, key, make, same) {
+  const n = belongs_here(new Live((had, r) => {
+    const all = items();
+    const quick = (o, v) => (key ? o.key_ === key(v) : same(new P(o, "v_"), v));
+    const landed = r === n ? had : n.v_;
+    const now = new Array(all.w);
+    let i = 0, end = 0, old = landed;
+    const use = (i, o) => {
+      now[i] = o;
+      if (key && !same(new P(in_world(o, world) ?? o, "v_"), all_at(i))) put_in_world(o, all_at(i).o[all_at(i).k], world);
+    };
+    const all_at = (i) => new P(all.o, all.k + i);
+    while (i < all.w && i < old.length && quick(old[i], all_at(i))) use(i, old[i++]);
+    while (end < all.w - i && end < old.length - i && quick(old[old.length - 1 - end], all_at(all.w - 1 - end))) use(all.w - 1 - end, old[old.length - 1 - end++]);
+    old = old.slice(i, old.length - end);
+    if (had !== landed) old.push(...had.filter((o) => o.born_ && !o.born_.landed_ && !o.is_gone_));
+    const by_key = key && new Map(old.toReversed().map((o) => [o.key_, o]));
+    const left = new Set(old);
+    for (; i < all.w - end; i++) {
+      const v = all_at(i);
+      let found;
+      if (key) found = by_key.get(key(v));
+      else for (const o of left) if (quick(o, v)) { found = o; break; }
+      if (found && left.delete(found)) use(i, found);
+      else now[i] = row(n, v, key, make);
+    }
+    if (world) for (const o of now) world.rows_gone_.delete(o);
+    for (const o of left) {
+      if (o.born_ && !o.born_.landed_) gone(o);
+      else {
+        world.rows_gone_.add(o);
+        world.owners_ran_ = true;
+      }
+    }
+    return now;
+  }, []));
+  n.kind_ = SHOWS;
+  let placed = [];
+  n.act_ = (now) => {
+    place_rows(at, now, placed);
+    placed = now;
+  };
+  n.when_gone_ = () => {
+    n.v_.forEach(gone);
+    for (let o = n.worlds_; o; o = o.next_) o.v_.forEach(gone);
+  };
+  in_a_change(() => {
+    run(n, n);
+    settled(n, n, world);
+  });
+}
+function row(n, v, key, make) {
+  const o = new Live(null, v.o[v.k]);
+  const before = [running, owner, owner_now];
+  o.up_ = n;
+  o.stays_ = true;
+  o.key_ = key?.(v);
+  running = null;
+  owner = owner_now = o;
+  try {
+    o.node_ = make(o);
+  } finally {
+    [running, owner, owner_now] = before;
+  }
+  return o;
+}
+function place_rows(at, now, had) {
+  const stay = new Set(now);
+  const nth = new Map();
+  if (now.length === 0 && had.length > 0 && at.parentNode.childNodes.length === had.length + 1) at.parentNode.replaceChildren(at);
+  for (const o of had) {
+    if (stay.has(o)) nth.set(o, nth.size);
+    else {
+      current(o.node_).remove();
+      gone(o);
+    }
+  }
+  const keep = longest_in_order(now.map((o) => nth.get(o) ?? -1));
+  let next = at;
+  for (let i = now.length - 1; i >= 0; i--) {
+    const node = current(now[i].node_);
+    if (!keep.has(i)) next.before(node);
+    next = node;
+  }
+}
+function longest_in_order(all) {
+  const ends = [], before = [];
+  all.forEach((v, i) => {
+    if (v < 0) return;
+    let a = 0, b = ends.length;
+    while (a < b) {
+      const m = (a + b) >> 1;
+      if (all[ends[m]] < v) a = m + 1;
+      else b = m;
+    }
+    before[i] = ends[a - 1];
+    ends[a] = i;
+  });
+  const keep = new Set();
+  for (let i = ends.at(-1); i !== undefined; i = before[i]) keep.add(i);
+  return keep;
+}
