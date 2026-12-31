@@ -63,6 +63,8 @@ pub fn all_that_is_built_in_by_kind_and_name() -> impl Iterator<Item = (&'static
 
 const QUOTED_AT_ONCE: usize = 64 << 10;
 const MAX_PRINTED: usize = 64 << 10;
+const LONGEST_ESCAPE: usize = r"\u0001".len();
+pub const MOST_BYTES_OF_WHAT_WAS_PRINTED_AS_JSON: usize = (MAX_PRINTED + CUT.len()) * LONGEST_ESCAPE;
 const CUT: &str = "(more was printed than fits)\n";
 
 pub fn is_native(group: &str, name: &str) -> Option<&'static &'static str> {
@@ -202,7 +204,7 @@ impl Machine<'_> {
         Ok(match name {
             "os" => {
                 let before = self.allocated_so_far();
-                let command = self.data_for_others(&arg(0), crate::MOST_TO_GIVE_AWAY, None)?;
+                let command = self.give_away(&arg(0))?;
                 self.memory_of_commands += self.allocated_so_far() - before;
                 if self.commands.len() >= self.most_commands || self.memory_of_commands > crate::MOST_TO_GIVE_AWAY.memory {
                     return self.stop("this sends too many commands at once");
@@ -1034,13 +1036,22 @@ impl Machine<'_> {
         })
     }
 
-    pub fn data_for_others(&mut self, v: &Value, most: crate::Most, actions: Option<&mut Vec<Value>>) -> Res<Json> {
+    pub fn data_for_others(&mut self, v: &Value, most: crate::Most, actions: Option<&mut Vec<Value>>) -> Res<(Json, usize)> {
         let before = self.allocated_so_far();
         let out = self.data_with_its_functions_in(actions, v, 0)?;
         let length = fos_app::length_up_to(&out, most.bytes_as_json);
         self.work(length.unwrap_or(most.bytes_as_json) / 64)?;
         if self.allocated_so_far() - before > most.memory || length.is_none() {
             return self.stop("this is too large to give to the system or another app");
+        }
+        Ok((out, length.unwrap_or(0)))
+    }
+
+    pub fn give_away(&mut self, v: &Value) -> Res<Json> {
+        let (out, length) = self.data_for_others(v, crate::MOST_TO_GIVE_AWAY, None)?;
+        self.bytes_given_away += length + ",".len();
+        if self.bytes_given_away > self.most_bytes_to_give_away {
+            return self.stop("this gives away too much at once: send or return less in one step");
         }
         Ok(out)
     }
