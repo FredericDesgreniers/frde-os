@@ -1998,8 +1998,8 @@ fn what_was_said_before_stays_the_start_of_the_next_request() {
         assert!(same > up_to_its_results, "{}", &now[..same]);
         let shown = now.find("\"chat\"").unwrap();
         assert!(shown < up_to_its_results + (64 << 10) + 6000 && now.contains(&content[..5000]));
-        // The end of the last one is where a new one comes.
-        read_again += (same + content.len() + 200 < shown) as usize;
+        let changed_before_the_newest = same + content.len() + 200 < shown;
+        read_again += changed_before_the_newest as usize;
         before = now;
     }
     assert!((1..=3).contains(&read_again), "it changed what came before {read_again} times");

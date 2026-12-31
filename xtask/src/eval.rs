@@ -615,13 +615,12 @@ fn a_full_machine() -> Vec<Value> {
     all.push(app("Cellar", "{items: [{what: \"red\", amount: 21}, {what: \"white\", amount: 16}]}", "adds bottles"));
     all.push(app("Feathers", "{items: [{what: \"robin\", amount: 2}, {what: \"grey heron\", amount: 1}]}", "adds a bird that was seen"));
     all.extend(["Books", "Films", "Plants", "Gifts", "Savings", "Guests", "Chores", "Pills", "Miles", "Tools", "Songs"].map(|n| app(n, "{items: [{what: \"first\", amount: 1}]}", "adds one to the list")));
-    all.push(json!({"do": "view.save", "name": "Ledger", "code": ledger()}));
+    all.push(json!({"do": "view.save", "name": "Ledger", "code": a_long_app_whose_average_is_wrong()}));
     all.push(json!({"do": "view.open", "name": "Ledger"}));
     all
 }
 
-/// An app of 12 KB, whose average is wrong.
-fn ledger() -> String {
+fn a_long_app_whose_average_is_wrong() -> String {
     let kinds = ["rent", "food", "travel", "clothes", "gifts", "health", "books", "music", "garden", "tools", "repairs", "school"];
     let rules: String = kinds.iter().enumerate().map(|(i, k)| format!(
         "function rulesFor_{k}(entries) {{\n  const own = entries.filter(e => e.kind === \"{k}\");\n  const sum = own.reduce((n, e) => n + e.amount, 0);\n  const most = own.reduce((n, e) => Math.max(n, e.amount), 0);\n  const limit = {};\n  if (sum > limit) return {{kind: \"{k}\", tone: \"warning\", text: \"{k} is over its limit of \" + limit + \" by \" + (sum - limit)}};\n  if (most > limit / 2) return {{kind: \"{k}\", tone: \"note\", text: \"one entry of {k} takes more than half of its limit\"}};\n  if (own.length > {}) return {{kind: \"{k}\", tone: \"note\", text: \"there are many small entries of {k} this month\"}};\n  return null;\n}}\n\n",
