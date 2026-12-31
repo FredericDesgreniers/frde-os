@@ -550,11 +550,11 @@ impl Rewrites for Forgets {
     }
 }
 
-fn erased_for_good(seeds: std::ops::Range<u64>, cuts: bool) {
+fn erased_for_good(seeds: std::ops::Range<u64>, blocks: u64, cuts: bool) {
     let mut said_everywhere = 0;
     for seed in seeds {
         let mut rng = Rng::new(seed);
-        let mut s = Store::format(SimDisk::new(1200, seed), seed, Settings::default(), no_marks).unwrap();
+        let mut s = Store::format(SimDisk::new(blocks, seed), seed, Settings::default(), no_marks).unwrap();
         let mut all = vec![];
         let many = 60 + rng.below(200);
         for tx in 1..=many {
@@ -565,7 +565,7 @@ fn erased_for_good(seeds: std::ops::Range<u64>, cuts: bool) {
                 facts.push(Known { key: key.to_vec(), tx, from: SINCE_EVER, to: FOREVER, value });
             }
             if cuts && rng.one_in(9) {
-                s.device().read_only = (0..rng.below(4)).map(|_| 600 * rng.below(2) + rng.below(600)).collect();
+                s.device().read_only = (0..rng.below(4)).map(|_| blocks / 2 * rng.below(2) + rng.below(600)).collect();
             }
             if commit(&mut s, tx, tx as i64, &facts).is_err() {
                 break;
@@ -620,9 +620,11 @@ fn is_all_there_after_opening(s: Store<SimDisk>, all: &[Known], seed: u64) {
     let known = s.last_tx();
     assert!(everything(&mut s, known).unwrap() == by_looking_at_everything(all, b"", b"", At { valid: 500, known }), "seed {seed}");
 }
-#[test] fn erased_for_good_a() { erased_for_good(0..40, false) }
-#[test] fn erased_for_good_whatever_goes_wrong_a() { erased_for_good(40..140, true) }
-#[test] fn erased_for_good_whatever_goes_wrong_b() { erased_for_good(140..240, true) }
+#[test] fn erased_for_good_a() { erased_for_good(0..40, 1200, false) }
+#[test] fn erased_for_good_from_a_disk_with_large_chunks() { erased_for_good(240..250, 131_072, false) }
+#[test] fn erased_for_good_from_a_disk_with_large_chunks_whatever_goes_wrong() { erased_for_good(250..262, 131_072, true) }
+#[test] fn erased_for_good_whatever_goes_wrong_a() { erased_for_good(40..140, 1200, true) }
+#[test] fn erased_for_good_whatever_goes_wrong_b() { erased_for_good(140..240, 1200, true) }
 
 #[test]
 fn a_full_disk_takes_new_writes_while_something_is_erased() {

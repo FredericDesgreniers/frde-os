@@ -129,7 +129,7 @@ impl<D: BlockDevice> Store<D> {
         let space = Space::new(layout.heap(), layout.blocks_of_a_chunk, layout.chunks());
         let last = (root.last_tx, root.last_time);
         Store {
-            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs }, cache: Cache::new(32 << 20), unpacked: Default::default(),
+            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
@@ -319,7 +319,7 @@ impl<D: BlockDevice> Store<D> {
         self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_TO_WAIT || self.soon_has_no_room_to_merge() || is_short && self.segments_to_join().is_some()
     }
 
-    fn finish_the_flush(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn finish_the_flush(&mut self) -> Result<(), StoreError> {
         while self.frozen.is_some() {
             self.flush_step()?;
         }

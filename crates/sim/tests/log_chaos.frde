@@ -1,4 +1,5 @@
 use fos_log::{history::*, *};
+use frde_db::{BlockDevice, IoError, BLOCK};
 use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, Rng};
 
 // WHY: this makes areas of 15 blocks, so checkpoints happen constantly.

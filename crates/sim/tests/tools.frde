@@ -1898,7 +1898,7 @@ fn actions_can_be_tried_out() {
 #[test]
 fn a_file_larger_than_a_record_of_history_comes_back() {
     let big: String = (0..).map(|n| format!("{n} ")).scan(0, |all, s| { *all += s.len(); (*all <= A_LARGE_FILE).then_some(s) }).collect();
-    let mut d = Desk::new(&[("big", &big)]);
+    let mut d = Desk::with(&[("big", &big)], 65_536);
     assert!(big.len() > A_LARGE_FILE - 10);
     let event = d.rt.state().events;
     d.give(json!({"do": "file.delete", "path": "big"}));

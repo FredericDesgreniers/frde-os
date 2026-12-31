@@ -44,7 +44,8 @@ pub use pack::{Packed, Packer};
 use history::{Heads, History, TIERS};
 
 pub use sparse::Sparse;
-use db_disk::{crc32c, BlockDevice, IoError, BLOCK, STARTS_A_DATABASE};
+pub use db_disk::crc32c;
+use db_disk::{BlockDevice, IoError, BLOCK, STARTS_A_DATABASE};
 
 const HEADER: usize = 64;
 const MAGIC: &[u8; 8] = b"FRDELOG2";

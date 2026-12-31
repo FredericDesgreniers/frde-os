@@ -725,10 +725,10 @@ fn a_long_answer_is_kept_whole() {
     }
     let left = rt.state().files.len();
     assert!(left > 2 && left < 20 && rt.state().files.contains_key(&path), "an answer that was changed stays when others make way: {left}");
-    let note = "x".repeat(1_200_000);
+    let note = "x".repeat(most_that_may_be_kept(&rt) * 6 / 10);
     assert!(matches!(user(&mut rt, NOW, json!({"do": "file.write", "path": "mine", "content": note})), Outcome::Done(_)));
     assert!(rt.state().files.contains_key(&path) && rt.state().files["mine"].content.len() == note.len());
-    assert!(rt.state().stored_bytes() <= 2 << 20 && rt.state().files.len() < left);
+    assert!(rt.state().stored_bytes() <= most_that_may_be_kept(&rt) && rt.state().files.len() < left);
     let mut disk = rt.into_device();
     disk.power_cycle();
     let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
@@ -737,7 +737,7 @@ fn a_long_answer_is_kept_whole() {
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
     let start = rt.pump(NOW).unwrap().remove(0);
     rt.effect_done(NOW, start.id, EffectResult::Ok(json!({"commands": ask}).to_string())).unwrap();
-    answer_the_only_request(&mut rt, NOW, "y".repeat(3 << 20));
+    answer_the_only_request(&mut rt, NOW, "y".repeat(5 << 20));
     assert!(last(&step_of_an_agent_that_thinks_it_is_done(&mut rt, NOW, json!([]))).contains("as far as there was room"), "it was cut in silence");
 }
 
@@ -748,7 +748,7 @@ fn nothing_is_left_out_in_silence() {
 const actions = {go: {about: 'go', run() { os({do: 'web.request', url: 'https://a.test/', tag: 'x'}) }}, all: {about: 'all', run() { return 'z'.repeat(200000) }}};";
     user(&mut rt, NOW, json!({"do": "view.save", "name": "A", "code": code}));
     user(&mut rt, NOW, json!({"do": "app.run", "name": "A", "action": "go"}));
-    answer_the_only_request(&mut rt, NOW, "y".repeat(3 << 20));
+    answer_the_only_request(&mut rt, NOW, "y".repeat(5 << 20));
     let state = &rt.state().views["A"].vars["state"];
     assert!(state["cut"] == true && state["status"] == 200 && state["error"].as_str().unwrap().contains("larger than there is room for"), "{state}");
     user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
@@ -883,7 +883,7 @@ const actions = {
     let run = |action: &str| json!({"do": "app.run", "name": "Greedy", "action": action});
     let headers: fos_json::Map = (0..50).map(|n| (format!("x-{n}"), "\"".repeat(7000).into())).collect();
     let mut rt = on_a_disk_as_large_as_in_a_browser();
-    let area = an_area_of(on_a_disk_as_large_as_in_a_browser());
+    let the_disk_can_hold = most_that_may_be_kept(&rt) * 3;
     for (n, greedy) in [
         run("code"), run("keep"), run("fail"), run("post"),
         json!({"do": "view.save", "name": "#", "code": format!("function view() {{ return [] }} //{}", zeros(100_000))}),
@@ -900,7 +900,7 @@ const actions = {
             user(&mut rt, NOW, fos_json::from_str(&one).unwrap());
         }
         let size = fos_json::to_vec(rt.state()).len();
-        assert!(size < the_disk_can_hold, "{size} of {area} after {}", greedy.to_string().chars().take(80).collect::<String>());
+        assert!(size < the_disk_can_hold, "{size} of {the_disk_can_hold} after {}", greedy.to_string().chars().take(80).collect::<String>());
         let mut disk = rt.into_device();
         disk.power_cycle();
         rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
@@ -929,7 +929,7 @@ fn what_requests_hear_can_be_saved_on_top_of_a_full_storage() {
     }
     let stopped_until_it_was_full = rt.state().views.values().filter(|v| v.error.is_some()).count();
     let size = fos_json::to_vec(rt.state()).len();
-    assert!((1000..2500).contains(&stopped_until_it_was_full) && size < the_disk_can_hold, "{stopped_until_it_was_full} take {size}");
+    assert!((1000..2900).contains(&stopped_until_it_was_full) && size < the_disk_can_hold, "{stopped_until_it_was_full} take {size}");
     for _ in 0..8 {
         user(&mut rt, NOW, json!({"do": "prompt", "text": "go"}));
     }
@@ -1156,8 +1156,8 @@ fn what_waits_fits_in_a_snapshot() {
             assert!(n < 50_000, "there is no end to it");
         }
         let size = fos_json::to_vec(rt.state()).len() - before;
-        let area = 8 << 20;
-        assert!(n > 100 && size < area / 2, "{n} take {size}: {}", &command.to_string()[..40]);
+        let the_disk_can_hold = most_that_may_be_kept(&rt) * 3;
+        assert!(n > 100 && size < the_disk_can_hold, "{n} take {size}: {}", &command.to_string()[..40]);
         let disk = rt.into_device();
         let rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
         assert_eq!(rt.state().turns.len() + rt.state().timers.len() + rt.state().effects.len(), n);

@@ -64,6 +64,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub fn stop_rewriting(&mut self, r: Rewrite) {
+        self.files.nothing_stays_behind_a_file = false;
         match r.phase {
             Phase::Journal(Some(InOneFile { out: Some(mut o), .. })) => o.abandon(&mut self.files),
             Phase::Runs(Some(InOneFile { out: Some(mut o), .. })) => o.abandon(&mut self.files),
@@ -78,12 +79,15 @@ impl<D: BlockDevice> Store<D> {
         r.phase = match core::mem::replace(&mut r.phase, Phase::Done) {
             Phase::PutAllInFiles => {
                 self.begin_to_rewrite()?;
+                self.files.nothing_stays_behind_a_file = true;
                 Phase::Journal(None)
             }
             Phase::Journal(now) => self.rewrite_the_journal(now, r, by)?,
             Phase::Runs(now) => self.rewrite_the_runs(now, r, by)?,
             Phase::LookOver { files, block } => self.look_over_what_is_used(files, block, r),
             Phase::ClearChunks { chunk } => {
+                // WHY: one that is given up later would leave a chunk that was passed over here, with all that was in it.
+                self.finish_the_flush()?;
                 let size = self.files.space.blocks_of_a_chunk;
                 let end = (chunk + (BLOCKS_CLEARED_AT_ONCE / size).max(1) as u32).min(self.files.space.chunks());
                 for c in (chunk..end).filter(|c| self.files.space.is_free(*c)).collect::<Vec<_>>() {
@@ -98,6 +102,7 @@ impl<D: BlockDevice> Store<D> {
                 }
                 None => {
                     self.files.disk.flush()?;
+                    self.files.nothing_stays_behind_a_file = false;
                     r.may_still_be_somewhere |= self.writes_missed_by_a_copy() != r.missed_before;
                     return Ok(if r.may_still_be_somewhere { Rewritten::MayStillBeSomewhere } else { Rewritten::Everywhere });
                 }
@@ -110,6 +115,9 @@ impl<D: BlockDevice> Store<D> {
     fn look_over_what_is_used(&mut self, mut files: Vec<Rc<File>>, mut block: u64, r: &mut Rewrite) -> Phase {
         let Some(file) = files.last() else { return Phase::ClearChunks { chunk: 0 } };
         let is_used = self.files_in_use().any(|f| Rc::ptr_eq(f, file));
+        if is_used && block == 0 {
+            r.may_still_be_somewhere |= !self.files.clear_what_is_behind(file);
+        }
         let looked = if is_used { self.files.both_copies_are_right(file, &mut block, BLOCKS_CLEARED_AT_ONCE) } else { Ok(None) };
         match looked {
             Ok(Some(right)) => {

@@ -395,6 +395,34 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "db-disk"
+version = "0.1.0"
+
+[[package]]
+name = "db-facts"
+version = "0.1.0"
+dependencies = [
+ "db-disk",
+ "db-runs",
+]
+
+[[package]]
+name = "db-runs"
+version = "0.1.0"
+dependencies = [
+ "db-disk",
+ "db-wal",
+ "miniz_oxide",
+]
+
+[[package]]
+name = "db-wal"
+version = "0.1.0"
+dependencies = [
+ "db-disk",
+]
+
+[[package]]
 name = "defmt"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -649,6 +677,7 @@ dependencies = [
  "fos-layout",
  "fos-log",
  "fos-ui",
+ "frde-db",
 ]
 
 [[package]]
@@ -669,11 +698,11 @@ dependencies = [
  "fos-effects",
  "fos-harness",
  "fos-link",
- "fos-log",
  "fos-net",
  "fos-shell",
  "fos-ui",
  "fos-vault",
+ "frde-db",
 ]
 
 [[package]]
@@ -689,13 +718,14 @@ version = "0.1.0"
 dependencies = [
  "fos-harness",
  "fos-json",
- "fos-log",
+ "frde-db",
 ]
 
 [[package]]
 name = "fos-log"
 version = "0.1.0"
 dependencies = [
+ "db-disk",
  "miniz_oxide",
 ]
 
@@ -765,6 +795,7 @@ dependencies = [
  "fos-t3",
  "fos-ui",
  "fos-web",
+ "frde-db",
 ]
 
 [[package]]
@@ -810,6 +841,7 @@ dependencies = [
  "fos-net",
  "fos-shell",
  "fos-ui",
+ "frde-db",
 ]
 
 [[package]]
@@ -823,6 +855,14 @@ dependencies = [
  "frde-base",
  "frde-fast",
  "frde-ir",
+]
+
+[[package]]
+name = "frde-db"
+version = "0.1.0"
+dependencies = [
+ "db-disk",
+ "db-facts",
 ]
 
 [[package]]
