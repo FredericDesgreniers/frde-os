@@ -120,6 +120,25 @@ mod held_as_dyn_or_called_inside {
     impl P for Y { fn p(&self) -> impl Fn() -> u32 { let f: Box<dyn Fn() -> u32> = if self.0 == 0 { Box::new(|| 4) } else { Box::new(Box::leak(Box::new(Y(self.0 - 1))).p()) }; move || f() * 2 } }
     pub fn run() { println!("{} {}", X(3).p()(), Y(3).p()()); }
 }
+mod itself_behind_a_box {
+    trait P { fn p(&self, n: u32) -> impl Iterator<Item = u32>; }
+    struct X;
+    trait Gives { type O; fn give(&self, n: u32) -> Self::O; }
+    struct Again;
+    struct Kept<G: Gives>(G, u32, Option<Box<G::O>>);
+    impl<G: Gives> Drop for Kept<G> { fn drop(&mut self) { println!("drop {}", self.1); } }
+    impl<G: Gives> Iterator for Kept<G> { type Item = u32; fn next(&mut self) -> Option<u32> { if self.1 == 0 { return None; } self.1 -= 1; self.2 = Some(Box::new(self.0.give(self.1))); Some(self.1) } }
+    impl Gives for Again { type O = Vec<Kept<Again>>; fn give(&self, n: u32) -> Vec<Kept<Again>> { if n > 1 { vec![Kept(Again, n - 1, None)] } else { vec![] } } }
+    impl P for X { fn p(&self, n: u32) -> impl Iterator<Item = u32> { let mut i = Kept(Again, n, None).peekable(); i.peek(); i } }
+    pub fn run() { println!("{}", X.p(3).sum::<u32>()); }
+}
+mod own_type_behind_a_box {
+    trait P { fn p(&self) -> impl Sized; }
+    struct X;
+    fn again(_: u8) -> impl Sized { X.p() }
+    impl P for X { fn p(&self) -> impl Sized { Box::new(std::iter::once(1u8).map(again).peekable()) } }
+    pub fn run() { let x = X.p(); println!("{}", std::mem::size_of_val(&x)); }
+}
 fn main() {
     another_type_than_the_default::run();
     nested_generic_and_without_self::run();
@@ -127,4 +146,6 @@ fn main() {
     said_by_name_and_through_a_box::run();
     through_more_than_a_hundred_impls::run();
     held_as_dyn_or_called_inside::run();
+    itself_behind_a_box::run();
+    own_type_behind_a_box::run();
 }

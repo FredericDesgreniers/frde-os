@@ -75,7 +75,7 @@ pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
     BEING_FOUND.with_borrow_mut(|l| l.push(of));
     let types = types_behind_impl_traits_of_the_function_that_is_called(f, of.1).filter(|l| {
         let mut seen = Set::default();
-        l.iter().all(|t| all_that_closures_in_it_hold_is_found(*t, &mut seen))
+        l.iter().all(|t| all_that_it_holds_is_found(*t, true, &mut seen))
     });
     BEING_FOUND.with_borrow_mut(|l| l.pop());
     Some(ALL.put(of, keep_all(types?))[n as usize])
@@ -98,15 +98,20 @@ fn how_many_within_each_other(t: Ty, seen: &mut Map<Ty, u32>) -> u32 {
     seen.insert(t, n);
     n
 }
-fn all_that_closures_in_it_hold_is_found(t: Ty, seen: &mut Set<Ty>) -> bool {
-    if !seen.insert(t) {
+fn all_that_it_holds_is_found(t: Ty, itself_and_not_its_address: bool, seen: &mut Set<(Ty, bool)>) -> bool {
+    if !seen.insert((t, itself_and_not_its_address)) {
         return true;
     }
-    let held = match *t {
-        Kind::Closure(c, args) => closure(c).holds.get().map(|l| l.iter().map(|t| put(*t, args)).collect()),
-        _ => Some(vec![]),
+    let held: Vec<Ty> = match *t {
+        Kind::Closure(c, args) => match closure(c).holds.get() {
+            Some(l) => l.iter().map(|t| put(*t, args)).collect(),
+            None => return false,
+        },
+        Kind::Adt(a, args) if itself_and_not_its_address => field_types(a).iter().flatten().map(|t| put(*t, args)).collect(),
+        _ => vec![],
     };
-    held.is_some_and(|l| l.into_iter().chain(t.parts()).all(|t| all_that_closures_in_it_hold_is_found(t, seen)))
+    let parts_are_in_it = itself_and_not_its_address && matches!(*t, Kind::Tuple(_) | Kind::Array(..) | Kind::Slice(_));
+    held.into_iter().all(|t| all_that_it_holds_is_found(t, itself_and_not_its_address, seen)) && t.parts().into_iter().all(|t| all_that_it_holds_is_found(t, parts_are_in_it, seen))
 }
 fn types_behind_impl_traits_of_the_function_that_is_called(f: u32, args: Tys) -> Option<Vec<Ty>> {
     let Reach::Inst(Inst::Fn(called, its_args)) = reach(f, args) else { return None };

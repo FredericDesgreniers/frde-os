@@ -536,6 +536,18 @@ trait P { fn p(&self) -> impl Fn() -> u32; } struct X<T>(T); impl<T: Copy> P for
 trait Say { fn say(&self) -> u32; } struct A(u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X<T>(T); impl<T: Copy> P for X<T> { fn p(&self) -> impl Say { X((self.0, 1u8)).p() } } fn main() { println!("{}", X(1u8).p().say()); }
 //# closure_holds_itself_in_a_box
 trait P { fn p(&self) -> impl Fn() -> u32; } struct X; impl P for X { fn p(&self) -> impl Fn() -> u32 { let f = Box::new(X.p()); move || f() + 1 } } fn main() { println!("{}", X.p()()); }
+//# closure_gives_itself_to_a_field
+trait P { fn p(&self) -> impl Sized; } struct X; struct Y; impl P for X { fn p(&self) -> impl Sized { let mut i = std::iter::once(1u8).map(|_| X.p()).peekable(); i.peek(); i } } fn main() { let _x = X.p(); }
+//# function_gives_itself_to_a_field
+trait P { fn p(&self) -> impl Sized; } struct X; struct Y; fn again(_: u8) -> impl Sized { X.p() } impl P for X { fn p(&self) -> impl Sized { let mut i = std::iter::once(1u8).map(again).peekable(); i.peek(); i } } fn main() { let _x = X.p(); }
+//# closures_give_each_other_to_a_field
+trait P { fn p(&self) -> impl Sized; } struct X; struct Y; impl P for X { fn p(&self) -> impl Sized { let mut i = std::iter::once(1u8).map(|_| Y.p()).peekable(); i.peek(); i } } impl P for Y { fn p(&self) -> impl Sized { let mut i = std::iter::once(1u8).map(|_| X.p()).peekable(); i.peek(); i } } fn main() { let _x = X.p(); }
+//# own_field_is_what_hides_it
+trait G { type O; fn g(&self) -> Self::O; } impl<R, F: Fn() -> R> G for F { type O = R; fn g(&self) -> R { self() } } struct S<T: G>(T, Option<T::O>); trait P { fn p(&self) -> impl Sized; } struct X; struct Y; impl P for X { fn p(&self) -> impl Sized { S(|| X.p(), None) } } fn main() { let _x = X.p(); }
+//# closure_of_a_default_gives_itself_to_a_field
+trait P { fn p(&self) -> impl Sized { let mut i = std::iter::once(1u8).map(|_| X.p()).peekable(); i.peek(); i } } struct X; impl P for X {} fn main() { let _x = X.p(); }
+//# impl_hides_only_what_grows
+trait P { fn p(&self) -> impl Sized; } impl<T: Copy> P for (T,) { fn p(&self) -> impl Sized { ((self.0, 1u8),).p() } } fn main() { let _x = (1u8,).p(); }
 //# hidden_by_an_impl_isnt_known
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { A(1) } } fn f<T: P>(t: T) -> A { t.p() } fn main() { f(X); }
 //# hidden_by_two_impls
