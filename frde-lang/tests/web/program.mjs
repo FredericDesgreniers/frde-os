@@ -1,5 +1,6 @@
 // Whether a program that serves a page holds against whoever is there: program.mjs <the program>
 import { spawn } from "node:child_process";
+import { createHash, createPublicKey, verify } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -74,6 +75,7 @@ const several = async () => {
   is("an older one", (await raw(`GET /hello HTTP/1.0\r\nhost: ${here}\r\n\r\n`)).includes("connection: close"), true);
   is("one that waits before it sends", (await raw(`POST /hello HTTP/1.1\r\nhost: ${here}\r\nexpect: 100-continue\r\ncontent-length: 5\r\n\r\n`, { quiet: 300 })).startsWith("HTTP/1.1 100 Continue\r\n\r\n"), true);
   is("one who writes it by hand", (await raw(get("", "/wire"))).endsWith("by hand"), true);
+  is("one that is said and heard at once", await raw(get("", "/both") + "hello").then((a) => [a.slice(0, 3), a.slice(-5)]), ["012", "hello"]);
   const h = await raw(get("", "/header"));
   is("a header", h.includes("x-good: c"), true);
   is("one with a line in it", await raw(get("", "/bad")).then((a) => [statuses(a), a.includes("set-cookie")]), [[500], false]);
@@ -175,7 +177,18 @@ const in_chrome = async () => {
   for (let i = 0; i < 200 && !page; i++) { page = (await (await fetch(`http://127.0.0.1:${its_port}/json/list`)).json()).find((t) => t.type === "page" && t.url.includes(here)); await sleep(20); }
   const to = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((f) => (to.onopen = f));
+  let n = 0;
+  const waits = new Map();
+  to.onmessage = ({ data }) => { const m = JSON.parse(data); waits.get(m.id)?.(m.result ?? m); };
+  const send = (method, params = {}) => new Promise((f) => { waits.set(++n, f); to.send(JSON.stringify({ id: n, method, params })); });
+  // What is asked while the page comes is asked of the one before it, and goes with that.
+  const asks = async (expression) => {
+    let r;
+    for (let i = 0; i < 20 && (!r?.result?.value || r.exceptionDetails); i++) r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    return r.exceptionDetails ?? r.result?.value ?? r;
+  };
   const looks = `(async () => {
+    if (location.hostname === "localhost") return null;
     const all = () => ["#same", "#who", "button", "#count"].map((s) => document.querySelector("body > main " + s)?.textContent);
     const until = async (words) => { for (let i = 0; i < 400 && all()[2] !== words; i++) await new Promise((f) => setTimeout(f, 20)); return all(); };
     const before = await until("0 came");
@@ -200,14 +213,34 @@ const in_chrome = async () => {
     for (let i = 0; i < 200 && all()[3] === '9'; i++) await new Promise((f) => setTimeout(f, 20));
     return [before, after, more, caught_up, all()[3], document.title];
   })()`;
-  // What is asked while the page comes is asked of the one before it, and goes with that.
-  let said;
-  for (let i = 0; i < 20 && !said?.result?.result?.value; i++) {
-    const told = new Promise((f) => (to.onmessage = (m) => f(JSON.parse(m.data))));
-    to.send(JSON.stringify({ id: i, method: "Runtime.evaluate", params: { expression: looks, awaitPromise: true, returnByValue: true } }));
-    said = await told;
-  }
-  is("the page", said.result?.result?.value ?? said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "8,true,9", "9 but nobody is there", "Someone's page"]);
+  const inside = `(async () => {
+    if (location.hostname !== "localhost") return null;
+    const f = document.body.appendChild(Object.assign(document.createElement("iframe"), { src: "/inside" }));
+    const q = (s) => f.contentDocument?.querySelector(s), until = async (g) => { for (let i = 0; i < 400 && !g(); i++) await new Promise((f) => setTimeout(f, 20)); return g(); };
+    const press = (s) => q(s).click(), said = () => q("#said").textContent;
+    await until(() => q("#where"));
+    press("#hide"); const hidden = f.style.display; press("#show"); const seen = f.style.display;
+    f.contentWindow.focus();
+    press("#make"); await until(() => said().startsWith("new")); const made = said().split(" ");
+    press("#sign"); await until(() => said().startsWith("signed")); const signed = said().split(" ");
+    press("#other"); const wrong = await until(() => q("#wrong").textContent);
+    f.remove();
+    return { hidden, seen, made, signed, wrong };
+  })()`;
+  await send("WebAuthn.enable");
+  await send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
+  await send("Page.navigate", { url: `http://localhost:${port}/` });
+  const p = await asks(inside);
+  is("a page in a frame", [p.hidden, p.seen, p.wrong], ["none", "", "NotAllowedError"]);
+  const [, id, client, auth, key] = p.made ?? [], [, by, client2, auth2, signature] = p.signed ?? [], of = (s) => Buffer.from(s ?? "", "base64url");
+  is("what a passkey signs", [client, client2].map((c) => { const { type, challenge, origin } = JSON.parse(of(c) + "" || "{}"); return [type, challenge, origin]; }), ["create", "get"].map((t) => [`webauthn.${t}`, "BwcH_-A", `http://localhost:${port}`]));
+  const site = createHash("sha256").update("localhost").digest("hex");
+  is("for which site, and that someone is there", [auth, auth2].map((a) => [of(a).subarray(0, 32).toString("hex"), of(a)[32] & 5]), [[site, 5], [site, 5]]);
+  is("the same one", by === id, true);
+  is("a signature that is right", key !== undefined && verify("sha256", Buffer.concat([of(auth2), createHash("sha256").update(of(client2)).digest()]), createPublicKey({ key: of(key), format: "der", type: "spki" }), of(signature)), true);
+  await send("Page.navigate", { url: `http://${here}/` });
+  const said = await asks(looks);
+  is("the page", said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "8,true,9", "9 but nobody is there", "Someone's page"]);
   chrome.kill();
   await gone;
   fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });

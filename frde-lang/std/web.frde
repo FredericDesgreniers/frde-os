@@ -45,6 +45,13 @@ extern "C" {
     fn is_seen_now() -> bool;
     fn begin_anew();
     fn time_of_day(seconds: f64) -> &'static str;
+    fn site_now() -> &'static str;
+    fn path_now() -> &'static str;
+    fn browser_now() -> &'static str;
+    fn show_own_frame(on: bool);
+    fn can_have_passkeys() -> bool;
+    fn make_a_passkey(site: &str, who: &str, challenge: &str) -> Js;
+    fn sign_with_a_passkey(challenge: &str, known: &str) -> Js;
     fn scrolled() -> f64;
     fn scroll_to(y: f64);
     fn do_to(node: Node, what: Js);
@@ -412,8 +419,28 @@ pub mod window {
     pub fn is_seen() -> Live<bool> { as_it_changes(js::nothing(), js::literal("visibilitychange"), || unsafe { is_seen_now() }) }
     pub fn time_of_day(seconds_since_1970: f64) -> String { unsafe { super::time_of_day(seconds_since_1970) }.to_string() }
     pub fn begin_anew() { unsafe { super::begin_anew() } }
+    pub fn site() -> String { unsafe { site_now() }.to_string() }
+    pub fn path() -> String { unsafe { path_now() }.to_string() }
+    pub fn browser() -> String { unsafe { browser_now() }.to_string() }
+    pub fn show_own_frame(on: bool) { unsafe { super::show_own_frame(on) } }
     pub fn scrolled() -> f64 { unsafe { super::scrolled() } }
     pub fn scroll_to(y: f64) { unsafe { super::scroll_to(y) } }
+}
+// WHY: what comes out of here proves nothing until a server has looked at the signature, the challenge and the site. So it's all still written as it was signed, in base64 for addresses.
+pub mod passkeys {
+    use super::*;
+    pub struct New { pub id: String, pub client: String, pub auth: String, pub key: String }
+    pub struct Signed { pub id: String, pub client: String, pub auth: String, pub signature: String }
+    pub fn can_be_here() -> bool { unsafe { can_have_passkeys() } }
+    fn asked<T: 'static>(of: Js, f: fn([String; 4]) -> T) -> Promise<Result<T, String>> {
+        promise(move || {
+            let all = wait_for(Promise::<&'static str>(of, PhantomData));
+            let mut p = all.split(' ').map(|p| p.to_string());
+            match (p.next(), p.next(), p.next(), p.next()) { (Some(a), Some(b), Some(c), Some(d)) => Ok(f([a, b, c, d])), _ => Err(all.to_string()) }
+        })
+    }
+    pub fn make(site: &str, who: &str, challenge: &str) -> Promise<Result<New, String>> { asked(unsafe { make_a_passkey(site, who, challenge) }, |[id, client, auth, key]| New { id, client, auth, key }) }
+    pub fn sign(challenge: &str, known: &[String]) -> Promise<Result<Signed, String>> { asked(unsafe { sign_with_a_passkey(challenge, &known.join(" ")) }, |[id, client, auth, signature]| Signed { id, client, auth, signature }) }
 }
 impl Node {
     pub fn focus(self) { unsafe { do_to(self, js::literal("focus")) } }

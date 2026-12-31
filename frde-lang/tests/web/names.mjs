@@ -12,5 +12,16 @@ for (const f of fs.readdirSync(here).filter((f) => f.endsWith(".js"))) {
     console.log(`${f}: \`${name}\` belongs to JavaScript, so it has to be in the list of small.rs`);
     wrong++;
   }
+  // `{ a }` would be `{ e }` after that, which is another part. So a part is always written out, as `{ a: a }`.
+  const open = [];
+  let last = "";
+  for (const { 0: word } of code.matchAll(/[\w$]+|=>|\S/g)) {
+    const [in_an_object, begins] = open.at(-1) ?? [];
+    if (in_an_object && (word === "," || word === "}") && begins && /^[A-Za-z_$]/.test(last)) { console.log(`${f}: \`{ ${last} }\` has to be \`{ ${last}: .. }\``); wrong++; }
+    if ("([{".includes(word)) open.push([word === "{" && /^([(,=:[?]|return|const|let)$/.test(last), true]);
+    else if (")]}".includes(word)) { open.pop(); if (open.length) open.at(-1)[1] = false; }
+    else if (open.length) open.at(-1)[1] = word === "," || (open.at(-1)[1] && (last === "{" || last === ",") && /^[A-Za-z_$]/.test(word));
+    last = word;
+  }
 }
 process.exit(wrong ? 1 : 0);

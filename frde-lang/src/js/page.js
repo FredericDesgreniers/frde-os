@@ -181,6 +181,49 @@ function begin_anew() {
 function time_of_day(seconds) {
   return text(new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 }
+function site_now() {
+  return text(location.hostname);
+}
+function path_now() {
+  return text(location.pathname);
+}
+function browser_now() {
+  return text(navigator.userAgent);
+}
+function show_own_frame(on) {
+  // WHY: another site's page has no such tag for whoever is in it.
+  const f = globalThis.frameElement;
+  if (f) f.style.display = on ? "" : "none";
+}
+function can_have_passkeys() {
+  return Boolean(globalThis.PublicKeyCredential && navigator.credentials);
+}
+function in_base64(b) {
+  return btoa(String.fromCharCode(...new Uint8Array(b))).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+function of_base64(s) {
+  return Uint8Array.from(atob(s.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+}
+async function in_four_parts(asked, last) {
+  // WHY: an error of the browser has a name without a space in it, so it can't be taken for four parts.
+  try {
+    const made = await asked, r = made.response;
+    return text([made.id, in_base64(r.clientDataJSON), in_base64(r.getAuthenticatorData?.() ?? r.authenticatorData), in_base64(last(r))].join(" "));
+  } catch (e) {
+    return text(e.name);
+  }
+}
+function make_a_passkey(site, who, challenge) {
+  const name = said(who), with_ecdsa = [{ type: "public-key", alg: -7 }];
+  const user = { id: crypto.getRandomValues(new Uint8Array(16)), name: name, displayName: name };
+  const asked = { rp: { id: location.hostname, name: said(site) }, user: user, challenge: of_base64(said(challenge)), pubKeyCredParams: with_ecdsa, authenticatorSelection: { userVerification: "required", residentKey: "preferred" }, timeout: 120000 };
+  return in_four_parts(navigator.credentials.create({ publicKey: asked }), (r) => r.getPublicKey());
+}
+function sign_with_a_passkey(challenge, known) {
+  const allowed = said(known).split(" ").filter(Boolean).map((id) => ({ type: "public-key", id: of_base64(id) }));
+  const asked = { rpId: location.hostname, challenge: of_base64(said(challenge)), userVerification: "required", timeout: 120000, allowCredentials: allowed };
+  return in_four_parts(navigator.credentials.get({ publicKey: asked }), (r) => r.signature);
+}
 function scrolled() {
   return globalThis.scrollY;
 }
