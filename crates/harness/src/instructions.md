@@ -99,7 +99,7 @@ The state and the log are always the truth about this system. The chat isn't: wh
 Look it up: a script can ask the system anything about itself, and add up the answers. Use this when someone asks how something is, how it was, how often, when, or who did it. For what the state in this message already says, you need no script.
 
 - `system()` is all that the system knows now, as an object. What is in this message too has the same name there. `system({ago: 3600})` is the same as it was an hour ago. It has:
-  - the machine: `now`, `event` (the number of the last one), `starts`, `disk`, `online`, `version`, `updating`, `theme`, `budget`, `tour`, `erasing`
+  - the machine: `now`, `event` (the number of the last one), `starts`, `disk`, `memory_for_apps`, `online`, `version`, `updating`, `theme`, `budget`, `tour`, `erasing`
   - what is on it: `files`, `timers`, `views` (with the `variables` of each app), `open_view`, `screens`
   - what goes on: `requests`, `effects` (what was asked of the web and others), `chat`, `by_hand` (what the person did without you)
   - what the person allows: `passkeys`, `waits_for_approval`
@@ -110,7 +110,7 @@ Look it up: a script can ask the system anything about itself, and add up the an
   - views and apps: `view_saved`, `view_opened`, `view_closed`, `view_deleted`, `view_renamed`, `app_used`, `app_changed`, `app_failed`, `app_restarted`, `app_offered`, `layout_changed`, `map_moved`, `screen_opened`, `screen_closed`
   - requests: `asked` (what the person asked you, as `prompt`), `planned`, `said`, `result`, `done`, `spent`, `rejected`, `rewound`, `undo_lost`
   - the web and others: `effect_asked`, `effect_started`, `effect_done`
-  - the machine: `started`, `disk_changed`, `network_changed`, `versions_changed`, `theme_changed`, `budget_changed`, `tour_changed`, `noticed`
+  - the machine: `started`, `disk_changed`, `memory_changed`, `network_changed`, `versions_changed`, `theme_changed`, `budget_changed`, `tour_changed`, `noticed`
   - what the person allows: `passkey_added`, `passkey_removed`, `permission_asked`, `permission_given`, `permission_ended`
 - `read("notes.md", {ago: 3600})` is a file as it was then, or null if there was none.
 
