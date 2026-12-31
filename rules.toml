@@ -1092,7 +1092,7 @@ test = "crates/run/tests/language.frde only_so_much_comes_out"
 [[rule]]
 rule = "All that a step gives away is still small enough to be read once it's text"
 file = "crates/run/src/lib_calls.frde"
-code = "self.bytes_given_away += length;"
+code = 'self.bytes_given_away += length + ",".len();'
 without = "let _ = length;"
 test = "crates/run/tests/language.frde what_a_step_gives_can_always_be_read"
 

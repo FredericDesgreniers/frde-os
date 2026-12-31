@@ -61,7 +61,6 @@ pub fn all_that_is_built_in_by_kind_and_name() -> impl Iterator<Item = (&'static
     NATIVES.iter().map(|n| ("", *n)).chain(methods)
 }
 
-const TOO_MANY_COMMANDS: &str = "this sends too many commands at once";
 const QUOTED_AT_ONCE: usize = 64 << 10;
 const MAX_PRINTED: usize = 64 << 10;
 const LONGEST_ESCAPE: usize = r"\u0001".len();
@@ -208,7 +207,7 @@ impl Machine<'_> {
                 let command = self.give_away(&arg(0))?;
                 self.memory_of_commands += self.allocated_so_far() - before;
                 if self.commands.len() >= self.most_commands || self.memory_of_commands > crate::MOST_TO_GIVE_AWAY.memory {
-                    return self.stop(TOO_MANY_COMMANDS);
+                    return self.stop("this sends too many commands at once");
                 }
                 self.commands.push(command);
                 Value::Undefined
@@ -1050,9 +1049,9 @@ impl Machine<'_> {
 
     pub fn give_away(&mut self, v: &Value) -> Res<Json> {
         let (out, length) = self.data_for_others(v, crate::MOST_TO_GIVE_AWAY, None)?;
-        self.bytes_given_away += length;
-        if self.bytes_given_away > crate::MOST_TO_GIVE_AWAY.bytes_as_json {
-            return self.stop(TOO_MANY_COMMANDS);
+        self.bytes_given_away += length + ",".len();
+        if self.bytes_given_away > self.most_bytes_to_give_away {
+            return self.stop("this gives away too much at once: send or return less in one step");
         }
         Ok(out)
     }

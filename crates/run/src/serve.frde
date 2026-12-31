@@ -1,5 +1,5 @@
 use crate::{bundle, script, try_out, Host, Program};
-use fos_app::{can_be_read, Fault};
+use fos_app::{can_be_read, Fault, Input};
 use fos_json::{json, Value as Json};
 
 const BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP: u64 = 12;
@@ -8,6 +8,7 @@ const BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP: u64 = 12;
 pub struct InsideASpace {
     program: Option<Program>,
     why_not_until_someone_heard: Option<Fault>,
+    who_asked_may_be_wrong: bool,
 }
 impl InsideASpace {
     pub fn serve(&mut self, what: &str, host: &dyn Host) -> String {
@@ -19,12 +20,16 @@ impl InsideASpace {
             Err(Fault::TooLongToWaitFor(why)) => json!({"long": why}),
             Err(Fault::Full(why)) => json!({"full": why}),
         }.to_string();
-        let said = if can_be_read(&said) { said } else { json!({"broke": "this gives, keeps or returns too much at once: do it in more steps"}).to_string() };
         host.spent((what.len() + said.len()) as u64 / BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP);
-        said
+        if can_be_read(&said) {
+            return said;
+        }
+        let whose_fault = if self.who_asked_may_be_wrong { "refused" } else { "broke" };
+        json!({whose_fault: "this gives, keeps or returns too much at once: do it in more steps"}).to_string()
     }
 
     fn answer(&mut self, what: &str, host: &dyn Host) -> Result<Option<Json>, Fault> {
+        self.who_asked_may_be_wrong = false;
         let mut what: Json = fos_json::from_str(what).map_err(|e| Fault::Broke(format!("that isn't JSON: {e}")))?;
         let mut part = |n: usize| what.get_mut(n).map_or(Json::Null, Json::take);
         let (kind, first, second) = (part(0), part(1), part(2));
@@ -64,6 +69,7 @@ impl InsideASpace {
             "every" => json!(p.ms_between_ticks(&first, host)?),
             "run" => {
                 let input = fos_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
+                self.who_asked_may_be_wrong = matches!(input, Input::Run { .. });
                 p.run(&first, &input, host)?.as_a_space_says_it()
             }
             "view" => fos_json::to_value(p.view(&first, host)?),

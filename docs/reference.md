@@ -748,7 +748,7 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   the files are a draft: the app stays as it was until it's saved again, and needs
   none of them to run. An error names the file and its own line. There can be any number of
   them, but they can't import each other over 64 deep.
-- All that an app gives for one input can take 16 MB of memory together, and so can what it answers. As text, both together can be 24 MB.
+- All that an app gives for one input can take 16 MB of memory together, and so can what it answers. As text, both together can be 31 MB, and what a script gives 63 MB.
   Names and descriptions of its actions can have 64 KiB, because an agent sees them in every step.
 - An app's variables and files can take all the storage there is. Functions made while it runs
   can't be kept, and are refused with an explanation.

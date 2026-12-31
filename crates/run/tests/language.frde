@@ -1699,13 +1699,13 @@ fn what_a_step_gives_can_always_be_read() {
     };
     let script = |code: &str| says(&mut Default::default(), json!(["script", code]));
     let letters = |n: u32| format!("const k = '\\u0001'.repeat(1900000); for (let i = 0; i < {n}; i++) os({{l: k}})");
-    assert_eq!(script(&letters(2))["ok"]["did"]["commands"].as_array().unwrap().len(), 2);
-    assert_eq!(script(&letters(8))["ok"]["error"], json!("line 1: this sends too many commands at once"));
+    assert_eq!(script(&letters(5))["ok"]["did"]["commands"].as_array().unwrap().len(), 5);
+    assert_eq!(script(&letters(8))["ok"]["error"], json!("line 1: this gives away too much at once: send or return less in one step"));
     let too_much = |said: &Value| said["broke"].as_str().is_some_and(|why| why.contains("too much at once"));
     assert!(too_much(&script("os({l: Array(250000).fill({})})")));
 
     let app = "const k = '\\u0001'.repeat(1900000); let l = 0; function view() { return ['x'] } function key() { l = Array(700000).fill(0).map(() => ({})) }
-        const actions = {both: {about: 'b', run() { l = k + k; os({l: k}); return k }}, more: {about: 'm', run() { os({l: k}); os({l: k}); return k }}}";
+        const actions = {both: {about: 'b', run() { l = k + k; os({l: k}); return k }}, more: {about: 'm', run() { os({l: k}); os({l: k}); return k }}, again: {about: 'a', run(w) { return [w, w] }}}";
     let after = |input: Value| {
         let mut space = fos_run::InsideASpace::default();
         assert!(says(&mut space, json!(["open", app, 0]))["ok"].is_object());
@@ -1714,6 +1714,8 @@ fn what_a_step_gives_can_always_be_read() {
     let both = after(json!({"run": {"action": "both", "with": null}}));
     assert!(both["ok"]["answer"].is_string(), "{both:.300}");
     let more = after(json!({"run": {"action": "more", "with": null}}));
-    assert!(more["refused"].as_str().is_some_and(|why| why.contains("too many commands at once")), "{more:.300}");
+    assert!(more["refused"].as_str().is_some_and(|why| why.contains("too much at once")), "{more:.300}");
+    let again = after(json!({"run": {"action": "again", "with": vec![json!({}); 120_000]}}));
+    assert!(again["refused"].is_string(), "what someone asks can't break an app: {again:.300}");
     assert!(too_much(&after(json!({"key": "a"}))));
 }
