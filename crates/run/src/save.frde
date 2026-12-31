@@ -6,7 +6,7 @@ use fos_json::{json, Map, Value as Json};
 
 const DEEPEST: u32 = 60;
 const MOST_MEMORY_FOR_WHAT_IS_SAVED: usize = 48 << 20;
-const MOST_BYTES_ONCE_IT_IS_TEXT: usize = 32 << 20;
+pub const MOST_BYTES_ONCE_IT_IS_TEXT: usize = 32 << 20;
 const _: () = assert!(2 * MOST_BYTES_ONCE_IT_IS_TEXT <= fos_app::MAX_SAID, "what an app keeps could be too much to be read");
 pub const TOO_MUCH_TO_KEEP: &str = "this keeps too much in its variables: put what is large in files";
 

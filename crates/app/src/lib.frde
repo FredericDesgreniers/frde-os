@@ -42,7 +42,7 @@ pub use base64::{base64, unbase64};
 pub use keep::{apply, diff, leads_to_something_or_right_next_to_it, Change};
 pub use size::{length_up_to, size_to_keep, start, Start, MEMORY_OF_A_VALUE};
 pub use question::{Answer, Question, Topic};
-pub use said::{MAX_SAID, MOST_TO_READ_WHAT_IS_SAID};
+pub use said::{can_be_read, MAX_SAID, MOST_TO_READ_WHAT_IS_SAID};
 pub use space::{bundle, names_of_files_for_a_space, script, try_out, what_a_program_asks_for, App, Gone, MemoryForApps, Program, Ran, Space, Spaces, Trial, MOST_BYTES_ABOUT_ACTIONS, LONGEST_NAME_OF_A_FILE, STEPS_PER_MS};
 
 pub const CALL_A_FUNCTION_OF_THE_APP: &str = "app.call";

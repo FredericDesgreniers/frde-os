@@ -30,6 +30,11 @@ fn memory_once_it_is_read(said: &str) -> usize {
     all
 }
 
+pub fn can_be_read(s: &str) -> bool {
+    let is_short_enough = s.len() <= MAX_SAID;
+    is_short_enough && memory_once_it_is_read(s) <= MOST_MEMORY_TO_READ_IT
+}
+
 pub struct Said(Json);
 impl Said {
     pub fn read_unless_it_has_no_program(said: Result<String, Gone>) -> Result<Option<Said>, Fault> {
@@ -37,7 +42,7 @@ impl Said {
         if said == Err(Gone::Full) {
             return Err(Fault::Full("it needs more memory than is free".into()));
         }
-        let said = said.ok().filter(|s| s.len() <= MAX_SAID).filter(|s| memory_once_it_is_read(s) <= MOST_MEMORY_TO_READ_IT);
+        let said = said.ok().filter(|s| can_be_read(s));
         let Some(Json::Object(mut said)) = said.and_then(|s| fos_json::from_str(&s).ok()) else { return Err(broke()) };
         if let Some(ok) = said.remove("ok") {
             return Ok(Some(Said(ok)));
