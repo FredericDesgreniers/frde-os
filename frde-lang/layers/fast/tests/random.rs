@@ -1338,7 +1338,7 @@ fn main() {
             settle_well(&mut last, &Others(&fast, 0));
             many_at_a_time(&mut last);
             sound(&last).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{g}\nbecame at the end\n{last}"));
-            let with_a_late_frame = split_where_a_frame_starts(&mut Dice(seed | 1), &last);
+            let with_a_late_frame = split_where_a_frame_starts(&mut Dice((seed * 4 + k as u64).wrapping_mul(0x517c_c1b7_2722_0a95) | 1), &last);
             with_a_late_frame.iter().for_each(|x| sound(x).unwrap_or_else(|e| panic!("seed {seed}: {e}\n{last}\nbecame with a late frame\n{x}")));
             split += with_a_late_frame.is_some() as usize;
             before += f.steps();

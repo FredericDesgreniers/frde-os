@@ -47,7 +47,10 @@ impl Text {
         h.finish()
     }
     fn is(&self, o: &Text) -> bool {
-        let same_call = |(a, b): (&Call, &Call)| (a.to, &a.args, a.rets, a.abi, a.never_returns) == (b.to, &b.args, b.rets, b.abi, b.never_returns);
+        fn what_counts(Call { to, args, rets, abi, never_returns, effect: _, at: _ }: &Call) -> impl PartialEq + '_ {
+            (*to, args, *rets, *abi, *never_returns)
+        }
+        let same_call = |(a, b): (&Call, &Call)| what_counts(a) == what_counts(b);
         let same_end = match (&self.end, &o.end) {
             (End::Goto(_), End::Goto(_)) | (End::Never, End::Never) => true,
             (End::If(a, ..), End::If(b, ..)) => a == b,
