@@ -99,15 +99,15 @@ fn check(needs: &(dyn std::ops::Fn(Whole) -> bool + Sync)) -> usize {
     while f < defs::funcs() || k < defs::konsts() {
         let all: Vec<Whole> = (f..defs::funcs()).map(Whole::Fn).chain((k..defs::konsts()).map(Whole::ConstOrStatic)).filter(|w| needs(*w)).collect();
         (f, k) = (defs::funcs(), defs::konsts());
-        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(|c| std::sync::Mutex::new(Some(Box::new(c)))))).filter_map(|(w, c)| Some((w, c?))));
+        bodies.extend(all.iter().copied().zip(each(&all, |w| globals::check(*w, &nodes).map(Box::new))).filter_map(|(w, c)| Some((w, c?))));
     }
     declarations((defs::early(), defs::early_impls()), (defs::counts(), defs::impls()));
     let dyns = std::mem::take(&mut *defs::WRITTEN_DYNS.lock().unwrap());
     each(&dyns.into_iter().flat_map(|(t, l)| l.into_iter().map(move |x| (t, x))).collect::<Vec<_>>(), |(t, (binds, at))| fits::check_dyn(*t, binds, *at));
     stop_if_failed();
-    each(&bodies, |(w, c)| globals::finish(*w, *c.lock().unwrap().take().unwrap()));
+    let finished = each_given_away(bodies, |(w, c)| globals::finish(w, *c));
     stop_if_failed();
-    bodies.len()
+    finished.len()
 }
 
 fn run() {

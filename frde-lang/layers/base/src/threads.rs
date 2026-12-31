@@ -44,6 +44,10 @@ pub fn each<T: Sync, R: Send>(all: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     parts.sort_by_key(|p| p.0);
     parts.into_iter().flat_map(|p| p.1).collect()
 }
+pub fn each_given_away<T: Send, R: Send>(all: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<R> {
+    let all: Vec<Mutex<Option<T>>> = all.into_iter().map(|t| Mutex::new(Some(t))).collect();
+    each(&all, |t| f(t.lock().unwrap().take().unwrap()))
+}
 
 pub fn spread<T: Send + Ord>(start: Vec<T>, f: impl Fn(T, &mut Vec<T>) + Sync) {
     spread_highest_first(start, |_| 0, f)

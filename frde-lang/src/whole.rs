@@ -167,7 +167,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     let fns: Vec<(Gid, GoodOnItsOwn)> = every.iter().filter(|g| code(g)).map(|g| (*g, optimised(*g).unwrap())).collect();
     // WHY: this gives back the memory of those that aren't in `every`: they became a part of others or are never called.
     OPTIMISED.clear();
-    let fns: Vec<(Gid, Arc<Func>)> = each(&fns, |(g, f)| (*g, f.clone().f()));
+    let fns: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| (g, f.f()));
     // WHY: what has an address can be called by anyone, and so can what the last steps put in.
     let mut called_by_anybody: Set<Gid> = roots.iter().chain(right_whoever_calls_them).copied().filter(code).collect();
     let w = World::default();
@@ -188,15 +188,13 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         l.iter().for_each(|l| eprintln!("{l}"));
     }
     // WHY: the old one of each is dropped as soon as the new one is made, so that there are never two of all of them in memory.
-    let fns: Vec<(Gid, Mutex<Option<Arc<Func>>>)> = fns.into_iter().map(|(g, f)| (g, Mutex::new(Some(f)))).collect();
-    let new = each(&fns, |(g, f)| {
-        let f = &f.lock().unwrap().take().unwrap();
-        let facts = opt::Told::new(f, &opt::WholeSeenFrom { whole: &known, me: *g, always: &said::always });
-        kept.or(|k| k.again(*g, &facts.every_answer), || opt::optimise_again_with_facts(f, &World { facts: Some(&facts), ..World::default() })).0
+    let new: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| {
+        let facts = opt::Told::new(&f, &opt::WholeSeenFrom { whole: &known, me: g, always: &said::always });
+        (g, Arc::new(kept.or(|k| k.again(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
     });
     // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
-    let ids: Vec<Gid> = fns.into_iter().map(|x| x.0).collect();
-    let new: Map<Gid, Arc<Func>> = ids.iter().copied().zip(new.into_iter().map(Arc::new)).collect();
+    let ids: Vec<Gid> = new.iter().map(|x| x.0).collect();
+    let new: Map<Gid, Arc<Func>> = new.into_iter().collect();
     let firsts = first_that_is_the_same(&opt::bottom_up(&ids, |g, to| all_calls(&new[&g], to)), &|g| new[&g].clone());
     for (g, f) in new {
         let mut f = Arc::unwrap_or_clone(f);
