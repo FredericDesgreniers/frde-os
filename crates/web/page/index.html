@@ -317,6 +317,7 @@ async function start(why = "") {
     if (worker !== mine) return;
     if (data.ready) {
       send({ size: size() });
+      send({ touch_first: PHONE });
       send({ online: navigator.onLine });
       send({ seen: !document.hidden });
       send({ sharp: sharp() });

@@ -30,6 +30,7 @@ don't wait for the network. What changes something does: it's done once the mach
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
   kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
+- A browser that is silent for 50 seconds, because its computer sleeps or lost its network, is gone. It answers by itself when it's asked, every 20 seconds.
 - A machine that comes back as another version makes the page load itself again.
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
   the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
@@ -144,7 +145,7 @@ publishes `main`, and needs the right to push to the website.
   busy, from a tab that nobody sees to one that you see, because browsers slow down
   or stop hidden tabs. A tab that hears that it will be stopped lets go of the disk, and starts again when it goes on. What was
   half typed there is lost, and a new tab may have its screen by then. If one was stopped without hearing it, the others say so.
-- A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
+- The screen of a tab that is gone is closed after 10 seconds, so a page that is loaded again
   shows what it did. There can be 16 at once.
 - Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
@@ -525,6 +526,9 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
 {"do": "layout.set", "layout": {"row": ["Maps", {"column": ["Threads", "Home"]}], "sizes": [2, 1]}, "focus": "Maps"}
 ```
 
+- **The system knows what each screen is like**: its width, height, whether it's made for fingers, and whether it's in sight. A hidden tab isn't.
+  The page says so, and once nothing changed for half a second, it's the event `screen_changed`. Agents see it in `screens`, and scripts in `system().screens`. Apps don't hear of it, because
+  an app is drawn once for all screens: what depends on the screen is for the layout. The machine's own display always counts as in sight.
 - People, agents and apps use the same command, and it always replaces the whole layout. Each screen has its own. It's in
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
@@ -596,6 +600,9 @@ will be familiar.
   a row that doesn't fit breaks, on any screen. A button is as wide as its words, or can shrink to its `min`. Where that makes no sense, as in a week, a box has a
   `scroll`: the least width it keeps inside. It then moves with a wheel, a finger, a drag or Tab.
   With a fixed `height` it scrolls down too. One can't be inside another.
+- **`height="fill"` on a page is what is left of the screen**, above the pill, worked out on each screen by itself. If all else on the page
+  takes more than there is, a map keeps 240 pixels, a box with a `scroll` 160 and anything else what is in it, and the page scrolls. Columns and cards pass it on by themselves,
+  while a row or a grid needs it too. A canvas that has `stretch` is at most three quarters as high as what shows.
 - **A word that has no room is cut**, and ends in an ellipsis.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
 - An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the

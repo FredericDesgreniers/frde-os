@@ -565,6 +565,7 @@ fn number(e: &Event) -> usize {
         Event::LockQuestion { .. } => 34,
         Event::Locking(_) => 35,
         Event::Unlocked => 36,
+        Event::IsMadeForFingers(_) => 37,
     }
 }
 

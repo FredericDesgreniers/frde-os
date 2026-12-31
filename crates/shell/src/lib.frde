@@ -41,7 +41,7 @@ pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, ABOUT, FILES, HELP, SYSTEM_APPS};
-use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
+use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InSight, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 use hand::{Glow, Hand, How, Lit, On};
 use pages::built_in_page;
 use thing::Things;
@@ -1873,25 +1873,25 @@ impl Shell {
         let before = (self.on.content, self.on.with_light_and_bar());
         let top = if self.on.tree.is_titled() && self.panes.edges.is_empty() { 0 } else { ABOVE_A_PAGE_WITHOUT_A_TITLE };
         self.on.content = Rect::new(slot.x + (slot.w - w) / 2, slot.y + top, w, slot.h - top);
-        let size = (w, self.on.content.h - ABOVE_A_PAGE_WITHOUT_A_TITLE);
+        let in_sight = InSight { width: w, height: self.on.content.h - ABOVE_A_PAGE_WITHOUT_A_TITLE, height_above_the_pill: (self.on.content.h - self.on.room_for_the_pill()).max(0) };
         // WHY: before the page, because the maps that count are those of what is laid out last.
         self.on.end_button = layout(&to_end_button(END_BUTTON), END_BUTTON, fonts, t, &live, &BTreeMap::new(), None);
         let boxes = self.boxes();
-        let mut scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.selected_in_the_input)), &boxes);
+        let mut scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.selected_in_the_input)), &boxes);
         let had_the_focus_on_another_page = self.keys.page().is_some() && self.on.scene_is_of != self.on.page;
         if had_the_focus_on_another_page {
             self.keys = Keys::Gone { tab_goes_on_from: 0 };
-            scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, None, &boxes);
+            scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, None, &boxes);
         } else if let Some(i) = self.keys.page().filter(|_| old != self.on.tree || !scene.hits.iter().map(|h| &h.target).eq(self.on.scene.hits.iter().map(|h| &h.target))) {
             let (old, new) = (Things::of(&self.on.scene), Things::of(&scene));
             self.keys = old.follow_unless_it_could_be_one_of_several(i, &new).map_or_else(|| Keys::Gone { tab_goes_on_from: old.after_the_nearest_before_it_that_is_still_there(i, &new) }, Keys::Page);
             if self.keys != Keys::Page(i) {
-                scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.selected_in_the_input)), &boxes);
+                scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, self.selected_in_the_input)), &boxes);
             }
         }
         if let Some(i) = asks_focus(&self.on.tree).filter(|name| self.on.pressed_and_did_nothing_since && asks_focus(&old) != Some(name)).and_then(|name| scene.hits.iter().position(|h| matches!(&h.target, Target::Input { name: n, .. } if n == name))) {
             (self.keys, self.selected_in_the_input, self.on.pressed_and_did_nothing_since) = (Keys::Page(i), Selection::at(usize::MAX), false);
-            scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, Some((i, self.selected_in_the_input)), &boxes);
+            scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, Some((i, self.selected_in_the_input)), &boxes);
         }
         let says = |s: &Scene, i: usize| match s.hits.get(i).map(|h| &h.target) {
             Some(Target::Input { name, value, .. }) if !self.on.fields.contains_key(name) => Some((name.clone(), value.clone())),
@@ -1905,7 +1905,7 @@ impl Shell {
             let the_app_put_another_text_there = before.is_some_and(|b| *b != value);
             if the_app_put_another_text_there {
                 self.selected_in_the_input = Selection::at(usize::MAX);
-                scene = layout_scrolled(&self.on.tree, size, fonts, t, &live, &self.on.fields, Some((i, self.selected_in_the_input)), &boxes);
+                scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, Some((i, self.selected_in_the_input)), &boxes);
             }
         }
         scene.show_caret(self.caret_shown(), t);

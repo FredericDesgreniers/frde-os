@@ -76,6 +76,8 @@ const SMALLEST_WITH_A_SHADOW: i32 = 32;
 const HIGHEST: i32 = 1_000_000;
 const TOO_NARROW_TO_GO_ON_BELOW: i32 = 120;
 const ROOM_FOR_A_SCROLL_BAR: i32 = 10;
+const LEAST_HEIGHT_OF_A_MAP: i32 = 240;
+const LEAST_HEIGHT_OF_WHAT_SCROLLS: i32 = 160;
 
 fn divide(room: i32, needs: &[Need]) -> Vec<i32> {
     let room = room.max(0) as i64;
@@ -160,8 +162,30 @@ impl Part<'_> {
         (self.h, self.height_of_all) = (CONTROL, self.height_of_all + missing);
     }
 
-    pub fn height(&self) -> i32 {
-        self.h
+    pub fn height_on_a_screen_that_shows(&self, seen: i32) -> i32 {
+        if seen > 0 && self.share_of_what_is_left().is_some() { self.least_height().max(seen) } else { self.h }
+    }
+
+    fn share_of_what_is_left(&self) -> Option<i32> {
+        match (self.item.place.height, &self.item.kind) {
+            (Some(Size::Share(n)), _) => Some(n),
+            (None, Kind::Frame(f, _)) if f.flow == Flow::Column && !f.is_grid() && f.scroll.is_none() => self.kids.iter().any(|k| k.share_of_what_is_left().is_some()).then_some(1),
+            _ => None,
+        }
+    }
+
+    fn least_height(&self) -> i32 {
+        let less = |k: &Part| if k.share_of_what_is_left().is_some() { k.h - k.least_height() } else { 0 };
+        match (&self.item.kind, &self.how) {
+            (Kind::Map(_), _) => self.h.min(LEAST_HEIGHT_OF_A_MAP),
+            (Kind::Frame(..), _) if self.content_size.is_some() => self.h.min(LEAST_HEIGHT_OF_WHAT_SCROLLS),
+            (Kind::Frame(f, _), How::Plain) if f.flow == Flow::Column && f.width_to_height.is_none() => self.h - self.kids.iter().map(less).sum::<i32>(),
+            (Kind::Frame(f, _), How::Rows(lines)) if lines.len() == 1 && f.width_to_height.is_none() => {
+                let highest = self.kids.iter().map(|k| k.h).max().unwrap_or(0);
+                self.h - highest + self.kids.iter().map(|k| k.h - less(k)).max().unwrap_or(0)
+            }
+            _ => self.h,
+        }
     }
 
     pub fn foot(&self) -> Option<i32> {
@@ -771,6 +795,9 @@ impl<'a> Ctx<'a> {
     }
 
     pub(crate) fn settle(&mut self, p: &mut Part<'a>, h: i32) {
+        if p.share_of_what_is_left().is_some() && p.content_size.is_none() {
+            p.height_of_all = p.height_of_all.min(p.least_height().max(h));
+        }
         p.h = h.max(0);
         let Kind::Frame(f, _) = &p.item.kind else { return };
         let [mut top, _, mut bottom, _] = f.pad.0;
@@ -851,9 +878,10 @@ impl<'a> Ctx<'a> {
             }
             _ => {
                 let gaps = gap * (p.kids.len() as i32 - 1).max(0);
-                let needs: Vec<Need> = p.kids.iter().map(|k| match k.item.place.height {
-                    Some(Size::Share(n)) => Need { want: k.h, least: k.h, most: i32::MAX, share_of_the_rest: n },
-                    Some(Size::BasisPoints(n)) => Need { want: part(room, n).max(k.height_of_all.min(HIGHEST)), least: k.height_of_all.min(HIGHEST), most: i32::MAX, share_of_the_rest: 0 },
+                let all_fit = p.kids.iter().map(|k| k.h).sum::<i32>() + gaps <= room;
+                let needs: Vec<Need> = p.kids.iter().map(|k| match (k.share_of_what_is_left(), k.item.place.height) {
+                    (Some(n), _) => Need { want: k.h, least: if all_fit { k.h } else { k.least_height() }, most: i32::MAX, share_of_the_rest: n },
+                    (_, Some(Size::BasisPoints(n))) => Need { want: part(room, n).max(k.height_of_all.min(HIGHEST)), least: k.height_of_all.min(HIGHEST), most: i32::MAX, share_of_the_rest: 0 },
                     _ => Need::exactly(k.h),
                 }).collect();
                 let some_will_be_cut = needs.iter().map(|n| n.least).sum::<i32>() + gaps > room;
@@ -1264,7 +1292,7 @@ mod tests {
         let page = node(json!({"type": "box", "children": [
             {"type": "box", "side": true, "width": 9999, "children": [{"type": "card", "children": [press("a"), press("b"), press("c")]}]},
             {"type": "card", "children": [press("main")]}, {"type": "box", "side": true, "children": [press("not the first")]}]}));
-        let at = |w: i32| layout_scrolled(&page, (w, 100), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::new());
+        let at = |w: i32| layout_scrolled(&page, (w, 100).into(), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::new());
         let (wide, narrow) = (at(1200), at(899));
         assert_eq!((wide.side, narrow.side), (Some(400 + SIDE_GAP / 2), None));
         assert_eq!((wide.hits.len(), narrow.hits.len()), (5, 2));
@@ -1302,7 +1330,7 @@ mod tests {
         let week = json!({"type": "grid", "columns": 5, "scroll": 500, "children": (0..5).map(|_| press_40_high("Day")).collect::<Vec<_>>()});
         assert_eq!(show(week.clone(), 800).scrolls[0].most, (0, 0));
         let n = node(week);
-        let at = |x: i32| layout_scrolled(&n, (300, 0), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (x, 0))]));
+        let at = |x: i32| layout_scrolled(&n, (300, 0).into(), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (x, 0))]));
         let days = |x| at(x).hits.iter().map(|h| (h.rect.x, h.rect.w)).collect::<Vec<_>>();
         assert_eq!((at(0).scrolls[0].most, days(0)[..3].to_vec()), ((200, 0), vec![(0, 100), (100, 100), (200, 100)]));
         assert_eq!(days(9999)[2..], [(0, 100), (100, 100), (200, 100)]);
@@ -1442,7 +1470,7 @@ mod tests {
         assert!(!texts(&s).contains(&"j".to_string()));
         assert_eq!(s.says.iter().map(|s| s.text.as_str()).collect::<String>(), "beforeaxbcdefhijaftergOne that is much too long for its line, and then says more");
         assert_eq!(s.says.iter().filter(|s| s.what == What::Icon).count(), 1);
-        let far = layout_scrolled(&page, (300, 0), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100)), (1, (0, 20))]));
+        let far = layout_scrolled(&page, (300, 0).into(), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 100)), (1, (0, 20))]));
         assert_eq!(on(&far), on(&s));
         let place = |s: &Scene| s.says.iter().map(|s| s.at_if_not_scrolled).collect::<Vec<_>>();
         assert_eq!(place(&far), place(&s), "scrolled, it's still in the same place");
@@ -1657,6 +1685,47 @@ mod tests {
         assert_eq!((r[1].x, r[1].w), (100, 100));
     }
 
+    fn on_a_screen(v: Value, width: i32, height: i32) -> Scene {
+        layout_scrolled(&node(v), (width, height).into(), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::new())
+    }
+
+    #[test]
+    fn what_fills_a_page_takes_what_is_left_of_each_screen() {
+        let filler = json!({"type": "box", "height": "fill", "fill": "red"});
+        let page = |inside: Value| json!({"type": "column", "children": [{"type": "box", "height": 50}, inside, {"type": "box", "height": 30}]});
+        let high = |inside: &Value, screen: i32| (on_a_screen(page(inside.clone()), 600, screen).height, red_also_where_it_is_cut(&on_a_screen(page(inside.clone()), 600, screen))[0].h);
+        let gaps = high(&filler, 500).0 - high(&filler, 500).1 - 80;
+        assert_eq!([400, 900].map(|s| high(&filler, s)), [(400, 320 - gaps), (900, 820 - gaps)]);
+        let in_a_box_of_its_own = json!({"type": "box", "children": [filler]});
+        assert_eq!(high(&in_a_box_of_its_own, 900), (900, 820 - gaps));
+        assert!(show(page(filler.clone()), 600).height < 200, "without a screen it's as high as what is in it");
+    }
+
+    #[test]
+    fn a_map_that_fills_a_low_screen_can_still_be_used() {
+        let page = json!({"type": "column", "children": [{"type": "box", "height": 50}, {"type": "map", "height": "fill"}]});
+        let on = |h: i32| on_a_screen(page.clone(), 600, h).height;
+        assert_eq!(on(700), 700);
+        assert_eq!((on(100), on(200)), (on(1), on(1)));
+        assert!((290..340).contains(&on(100)), "{}", on(100));
+    }
+
+    #[test]
+    fn a_long_list_that_fills_a_page_scrolls_in_it() {
+        let list = json!({"type": "box", "scroll": true, "height": "fill", "width": "fill", "children": (0..40).map(|_| press_40_high("One")).collect::<Vec<_>>()});
+        for page in [json!({"type": "column", "children": [list, {"type": "box", "height": 30}]}), json!({"type": "row", "height": "fill", "children": [list, {"type": "map", "height": "fill"}]})] {
+            let s = on_a_screen(page, 700, 500);
+            assert_eq!(s.height, 500);
+            assert!(s.scrolls[0].most.1 > 1000, "{:?}", s.scrolls[0].most);
+        }
+    }
+
+    #[test]
+    fn a_drawing_that_stretches_is_never_higher_than_the_screen() {
+        let page = json!({"type": "column", "children": [{"type": "canvas", "width": 100, "height": 100, "stretch": true, "background": "red", "shapes": []}]});
+        assert_eq!([400, 2000].map(|h| on_a_screen(page.clone(), 800, h).height), [300, 800]);
+    }
+
     #[test]
     fn a_box_with_round_ends_and_one_letter_is_a_circle() {
         let height = |radius: i32| show(json!({"type": "box", "children": [a(json!({"width": 40, "radius": radius, "pad": 6, "children": [{"type": "text", "text": "7"}]}))]}), 300).height;
@@ -1842,7 +1911,7 @@ mod tests {
     #[test]
     fn a_map_that_is_cut_off_knows_where_its_corner_is() {
         let v = node(json!({"type": "box", "height": 100, "scroll": true, "children": [{"type": "map", "height": 400, "action": {"do": "x"}}]}));
-        let s = layout_scrolled(&v, (300, 100), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 60))]));
+        let s = layout_scrolled(&v, (300, 100).into(), &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None, &BTreeMap::from([(0, (0, 60))]));
         let cut_off = s.hits.iter().find_map(|h| if let crate::Target::Map { cut_off, .. } = h.target { Some((h.rect.y, cut_off)) } else { None });
         assert_eq!(cut_off, Some((0, (0, 60))));
     }

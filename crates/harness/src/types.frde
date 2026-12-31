@@ -663,6 +663,7 @@ pub enum Body {
     LaidOut { layout: Layout, open: Option<String> },
     ScreenOpened,
     ScreenClosed,
+    ScreenChanged { to: Display },
     ViewDeleted { name: String },
     MapMoved {
         name: String,
@@ -737,6 +738,24 @@ pub enum Body {
     EraseStarted { path: String },
     FileGiven { path: String },
     Erased { path: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct Display {
+    pub width: i32,
+    pub height: i32,
+    pub touch: bool,
+    pub visible: bool,
+}
+impl Display {
+    const LONGEST_SIDE: i32 = 16_384;
+
+    pub(crate) fn as_far_as_one_can_be(self) -> Display {
+        Display { width: self.width.clamp(0, Self::LONGEST_SIDE), height: self.height.clamp(0, Self::LONGEST_SIDE), ..self }
+    }
+    pub(crate) fn describe_in(&self, one: &mut Value) {
+        (one["width"], one["height"], one["touch"], one["visible"]) = (self.width.into(), self.height.into(), self.touch.into(), self.visible.into());
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, ToJson, FromJson)]

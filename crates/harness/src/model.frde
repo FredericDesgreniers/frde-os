@@ -157,10 +157,13 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
     if layout.is_split() {
         shown["layout"] = layout.said();
     }
-    if state.screens.len() > 1 {
+    if state.screens.len() > 1 || state.screens.values().any(|s| s.display.is_some()) {
         shown["screens"] = state.screens.iter()
             .map(|(n, s)| {
                 let mut one = json!({"screen": n, "open_view": s.open.as_deref().unwrap_or(HOME), "asked_here": *n == here});
+                if let Some(d) = &s.display {
+                    d.describe_in(&mut one);
+                }
                 let layout = s.layout();
                 if layout.is_split() {
                     one["layout"] = layout.said();

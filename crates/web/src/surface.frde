@@ -1,6 +1,7 @@
 use crate::{key, sites::{self, Fetches}, Ends, Event};
 use fos_effects::{Carrier, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::{Command, State};
+use fos_link::Size;
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
 use fos_ui::{gpu::{Gpu, LONGEST_SIDE}, Canvas, Fonts, Rect, TileId};
@@ -25,6 +26,8 @@ pub struct Surface {
     is_the_demo_on_the_website: bool,
     fonts: Fonts,
     pub size: (i32, i32),
+    the_page_said_its_size: bool,
+    is_made_for_fingers: bool,
     pixels_to_a_unit_of_the_display: i32,
     covered_by_a_keyboard: i32,
     frame_unless_a_graphics_processor_draws_it: Vec<u32>,
@@ -61,7 +64,7 @@ impl Surface {
     pub fn new(screen: u64, state: &State, is_the_demo_on_the_website: bool) -> Self {
         let shell = shell(screen, state, is_the_demo_on_the_website);
         let services = if is_the_demo_on_the_website { sites::SERVICES } else { sites::SERVICES_NEXT_TO_A_PAGE_WHOSE_ADDRESS_IS_A_KEY };
-        Surface { shell, is_the_demo_on_the_website, texts_that_the_page_knows: vec![], caret: Rect::default(), ends: Ends::default(), words_that_the_page_heard: vec![], it_heard_them_at: 0, they_may_have_changed_since: false, steps_back_that_the_page_knows: 0, theme: String::new(), can_connect_google: false, asked: false, carrier_of_this_tab: Carrier::new(services), fetches_of_this_tab: Fetches::default(), maps_that_the_page_knows: vec![], fonts: Fonts::new(), size: (1280, 800), pixels_to_a_unit_of_the_display: 1, covered_by_a_keyboard: 0, frame_unless_a_graphics_processor_draws_it: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, is_the_demo_on_the_website, texts_that_the_page_knows: vec![], caret: Rect::default(), ends: Ends::default(), words_that_the_page_heard: vec![], it_heard_them_at: 0, they_may_have_changed_since: false, steps_back_that_the_page_knows: 0, theme: String::new(), can_connect_google: false, asked: false, carrier_of_this_tab: Carrier::new(services), fetches_of_this_tab: Fetches::default(), maps_that_the_page_knows: vec![], fonts: Fonts::new(), size: (1280, 800), the_page_said_its_size: false, is_made_for_fingers: false, pixels_to_a_unit_of_the_display: 1, covered_by_a_keyboard: 0, frame_unless_a_graphics_processor_draws_it: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     pub fn begin_with_a_screen_that_nobody_saw_here(&mut self, screen: u64, state: &State) {
@@ -224,7 +227,8 @@ impl Surface {
             }
             Event::Locking(l) => self.shell.locking(l),
             Event::CanConnectGoogle => self.can_connect_google = true,
-            Event::PageSize(w, h) => self.size = (w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)),
+            Event::PageSize(w, h) => (self.size, self.the_page_said_its_size) = ((w.clamp(WIDTHS.0, WIDTHS.1), h.clamp(HEIGHTS.0, HEIGHTS.1)), true),
+            Event::IsMadeForFingers(yes) => self.is_made_for_fingers = yes,
             Event::DrawsByItself => {
                 self.gpu.get_or_insert_default().forget();
                 self.frame_unless_a_graphics_processor_draws_it = vec![];
@@ -237,6 +241,10 @@ impl Surface {
             _ => {}
         }
         None
+    }
+
+    pub fn size_once_the_page_said_it(&self) -> Option<Size> {
+        self.the_page_said_its_size.then_some(Size { width: self.size.0, height: self.size.1, touch: self.is_made_for_fingers })
     }
 
     fn say_where_the_next_key_leads(&mut self) {

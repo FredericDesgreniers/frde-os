@@ -652,7 +652,8 @@ fn two_apps_that_run_do_not_fill_what_just_happened() {
         b.command("b", fos_json::json!({"do": "view.save", "name": name, "code": code}));
         b.ask(tab, &format!("/open {name}"));
     }
-    b.run(3);
+    let until_it_is_known_what_each_screen_is_like = 60;
+    b.run(until_it_is_known_what_each_screen_is_like);
     let lines = b.state("a").recent.len();
     b.run(300);
     assert!(b.state("a").recent.len() <= lines + 2, "{:?}", b.state("a").recent);

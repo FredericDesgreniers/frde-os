@@ -310,6 +310,35 @@ fn a_connection_that_works_is_kept_also_when_it_is_slow() {
     assert_eq!((w.state().timers.len(), w.screens["b"].connections_it_gave_up), (5, 0));
 }
 
+fn displays(w: &World) -> Vec<(u64, Option<(i32, i32, bool, bool)>)> {
+    w.state().screens.iter().map(|(n, s)| (*n, s.display.map(|d| (d.width, d.height, d.touch, d.visible)))).collect()
+}
+
+#[test]
+fn the_machine_knows_what_each_screen_is_like_once_it_stays_so() {
+    let mut w = two();
+    let b = w.screens["b"].tab.screen().unwrap();
+    let of_b = |w: &World| displays(w).into_iter().find(|(n, _)| *n == b).unwrap().1;
+    w.event("b", Event::IsMadeForFingers(true));
+    w.event("b", Event::PageSize(390, 700));
+    w.run(100);
+    assert_eq!(of_b(&w), Some((390, 700, true, true)));
+    let before = w.state().events;
+    for n in 0..40 {
+        w.event("b", Event::PageSize(400 + n, 700));
+        w.run(2);
+    }
+    w.run(100);
+    assert_eq!((of_b(&w), w.state().events), (Some((439, 700, true, true)), before + 1), "pulling a window is one event");
+    w.event("b", Event::Seen(false));
+    w.run(100);
+    assert_eq!(of_b(&w), Some((439, 700, true, false)));
+    w.power_cut();
+    w.run(1500);
+    assert_eq!(of_b(&w), Some((439, 700, true, false)));
+    w.everyone_sees_what_the_machine_has();
+}
+
 #[test]
 fn a_new_page_has_no_connection_to_give_up_yet() {
     let mut w = two();

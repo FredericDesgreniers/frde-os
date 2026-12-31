@@ -63,6 +63,8 @@ pub enum Event {
     Zoom(X, Y, PercentOfTwiceAsClose),
     #[json(rename = "size")]
     PageSize(i32, i32),
+    #[json(rename = "touch_first")]
+    IsMadeForFingers(bool),
     #[json(rename = "sharp")]
     PixelsToAUnit(i32),
     #[json(rename = "graphics")]
@@ -357,7 +359,7 @@ impl<D: BlockDevice> Machine<D> {
         out.requests = self.fetches.whose_turn_it_is(up);
         out.show_that_a_person_is_here_with = self.fetches.take_what_to_show_a_person_with();
         self.borrowed_since.take_if(|since| up >= *since + ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS);
-        self.other_tabs.tidy(&mut self.rt, now, up, self.screen)?;
+        self.other_tabs.tidy(&mut self.rt, now, up, self.screen, self.surface.size_once_the_page_said_it().map(|s| s.seen(self.seen)))?;
         self.other_tabs.tell(&mut self.rt);
         out.give_the_machine_to = self.tab_that_someone_sees_if_nobody_sees_this_one();
         out.parts_of_the_picture_that_changed = {

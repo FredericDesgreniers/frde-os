@@ -627,6 +627,7 @@ pub(crate) struct Ctx<'a> {
     pub(crate) inside_hit: Option<usize>,
     pub(crate) scrolled: &'a BTreeMap<usize, (i32, i32)>,
     pub(crate) roomy: bool,
+    pub(crate) in_sight: InSight,
     pub(crate) live_bytes_left: core::cell::Cell<usize>,
 }
 
@@ -639,7 +640,19 @@ pub fn layout(
     fields: &BTreeMap<String, String>,
     focus: Option<(usize, Selection)>,
 ) -> Scene {
-    layout_scrolled(node, (width, 0), fonts, theme, data, fields, focus, &BTreeMap::new())
+    layout_scrolled(node, (width, 0).into(), fonts, theme, data, fields, focus, &BTreeMap::new())
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InSight {
+    pub width: i32,
+    pub height: i32,
+    pub height_above_the_pill: i32,
+}
+impl From<(i32, i32)> for InSight {
+    fn from((width, height): (i32, i32)) -> InSight {
+        InSight { width, height, height_above_the_pill: height }
+    }
 }
 
 const SIDE_WIDTH: i32 = 280;
@@ -647,7 +660,7 @@ pub(crate) const SIDE_GAP: i32 = 32;
 
 pub fn layout_scrolled(
     node: &Node,
-    (width, seen_height): (i32, i32),
+    in_sight: InSight,
     fonts: &mut Fonts,
     theme: &Theme,
     data: &dyn Data,
@@ -655,8 +668,9 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
+    let InSight { width, height: seen_height, height_above_the_pill } = in_sight;
     fonts.maps().begin_a_page();
-    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), live_bytes_left: crate::MAX_TEXT.into() };
+    let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), in_sight, live_bytes_left: crate::MAX_TEXT.into() };
     let mut item = cx.page(node);
     let has_a_side_on_a_wide_screen = node.beside(i32::MAX);
     let side = if has_a_side_on_a_wide_screen { item.take_side() } else { None };
@@ -665,7 +679,7 @@ pub fn layout_scrolled(
     let main = if across.is_some() { (width - from).min(node.page()) } else { width };
     cx.roomy = crate::roomy(main);
     let mut page = cx.solve(item, main.max(1));
-    let h = page.height();
+    let h = page.height_on_a_screen_that_shows(height_above_the_pill);
     cx.settle(&mut page, h);
     match (side, across) {
         (Some(side), Some(w)) => {

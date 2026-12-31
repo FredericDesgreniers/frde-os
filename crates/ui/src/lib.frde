@@ -33,7 +33,7 @@ pub use fos_picture::Album;
 pub use fos_map::{Spot, TileId, View};
 pub use geo::{Drawn, Map, Marker, MAX_MARKERS};
 pub use glass::REACH;
-pub use layout::{clock, CaretStop, fill_action, layout, layout_scrolled, line_ranges, span, stops, wrap, wrap_finished, Data, FileRow, Hit, InputLine, Op, Parts, Said, Scene, Selection, Target, TimerRow, What};
+pub use layout::{clock, CaretStop, fill_action, layout, layout_scrolled, line_ranges, InSight, span, stops, wrap, wrap_finished, Data, FileRow, Hit, InputLine, Op, Parts, Said, Scene, Selection, Target, TimerRow, What};
 pub use maps::{Maps, Moved};
 pub use node::{At, Item, Node, Point, Shape, Tone, TreeError, MAX_DEPTH, MAX_NODES, MAX_POINTS, MAX_TEXT};
 pub use draw::{icon_names, OWN_MARK, PICTURES_PER_TURN};

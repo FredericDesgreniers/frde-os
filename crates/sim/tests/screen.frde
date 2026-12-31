@@ -34,7 +34,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
         let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let mut scrolled = BTreeMap::from([(0, (rng.below(300) as i32, rng.below(300) as i32))]);
-        let scene = layout_scrolled(&node, (area.w, area.h), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+        let scene = layout_scrolled(&node, (area.w, area.h).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
         let plain = |s: &str| s.split_whitespace().collect::<String>();
         let says = plain(&scene.says.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "));
         let mut said = node.clone();
@@ -80,7 +80,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
         for (i, h) in scene.hits.iter().enumerate() {
             if let Some((n, r)) = h.inside.filter(|_| h.rect.is_empty()) {
                 scrolled.insert(n, (r.x, r.y));
-                let scrolled_to_it = layout_scrolled(&node, (area.w, area.h), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+                let scrolled_to_it = layout_scrolled(&node, (area.w, area.h).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
                 assert!(!scrolled_to_it.hits[i].rect.is_empty(), "seed {seed}: can't be scrolled into sight: {:?}", scrolled_to_it.hits[i]);
                 hidden += 1;
                 continue;
@@ -1758,6 +1758,12 @@ fn what_has_no_screen_goes_where_the_person_was_last() {
     rt.submit(1000, Actor::User, Command::Prompt { text: "hello".into() }).unwrap();
     let turn = *rt.state().turns.keys().next().unwrap();
     assert!(model_request(rt.state(), &[], turn, None, fos_json::Value::Null).get("screens").is_none(), "one screen needs no list");
+    let like = |rt: &mut Runtime<SimDisk>, width: i32| rt.display(1000, 0, fos_harness::Display { width, height: 900, touch: false, visible: true }).unwrap();
+    like(&mut rt, i32::MAX);
+    assert_eq!(rt.state().screens[&0].display.unwrap().width, 16_384, "nobody has a screen like that");
+    like(&mut rt, 1400);
+    let shown = model_request(rt.state(), &[], turn, None, fos_json::Value::Null)["screens"][0].clone();
+    assert_eq!((shown["width"].clone(), shown["height"].clone(), shown["touch"].clone(), shown["visible"].clone()), (1400.into(), 900.into(), false.into(), true.into()));
     for screen in 1..4 {
         assert!(rt.screen(1000, screen, true).unwrap());
     }
