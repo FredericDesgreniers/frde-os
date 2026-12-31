@@ -16,17 +16,17 @@ one() {
 bad=$(echo "$@" | xargs -n 1 -P 6 sh -c './j.sh --one $0 1>&2 || echo bad' | grep -c bad)
 good=$(($# - bad))
 # And what pages run on, against working everything out from scratch.
-node tests/web/live.mjs 3000 $$ > target/js/live.said || { head -20 target/js/live.said; bad=$((bad+1)); }
+node tests/web/live.mjs 3000 ${SEED:-1} > target/js/live.said || { head -20 target/js/live.said; bad=$((bad+1)); }
 node tests/web/names.mjs || bad=$((bad+1))
 # And pages made of tags, in Chrome.
 page() {
-  n=$(basename $1 .frde); o=target/js/$n
+  n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
   ${FRDE:-./target/frde} build --js $1 -o $o.js && node tests/web/page.mjs $o.html tests/web/$n.mjs || { echo "$n: isn't right"; return 1; }
 }
 for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde; do page $f && good=$((good+1)) || bad=$((bad+1)); done
 # And the same ones, begun on a server.
 served() {
-  n=$(basename $1 .frde); o=target/js/served; mkdir -p $o
+  n=$(basename $1 .frde); o=target/js/served; mkdir -p $o; rm -f $o/$n.js $o/$n.server.js
   ${FRDE:-./target/frde} build --server $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; return 1; }
 }
 for f in tests/web/tags.frde tests/web/waits.frde tests/web/served.frde examples/web/crate.frde; do served $f && good=$((good+1)) || bad=$((bad+1)); done

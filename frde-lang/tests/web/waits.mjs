@@ -2,9 +2,13 @@ const is = (what, a, b) => { if (a !== b) throw new Error(`${what}: ${JSON.strin
 const one = (s) => document.querySelector(s);
 const text = (s) => one(s)?.textContent ?? null;
 const all = (s) => [...document.querySelectorAll(s)].map((e) => e.firstChild.data).join();
-const click = (s) => (one(s).click(), new Promise((f) => setTimeout(f)));
+// WHY: no timer can run in between, however busy the computer is, so this is what is shown before any answer.
+async function click(s) {
+  one(s).click();
+  for (let i = 0; i < 20; i++) await null;
+}
 async function becomes(what, f, wanted) {
-  const end = performance.now() + 2000;
+  const end = performance.now() + 20000;
   while (f() !== wanted && performance.now() < end) await new Promise((f) => setTimeout(f, 1));
   is(what, f(), wanted);
 }

@@ -120,12 +120,13 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 
 ## How it's tested
 
-`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `j.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
 
 | script | what it does |
 |---|---|
 | `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
 | `d.sh` | also installs `frde`, and runs the examples with it |
+| `j.sh` | the same programs as JavaScript, and web pages in Chrome, also begun on a server. `SEED=<n>` tries other random programs of values that wait |
 | `p.sh` | contracts and proofs |
 | `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
 | `b.sh` | broken functions have to be refused |

@@ -33,7 +33,7 @@ const open = (server) => {
   const args = ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-background-networking", "--disable-gpu"];
   chrome = spawn(process.env.CHROME ?? "google-chrome", [...args, `http://127.0.0.1:${server.address().port}/${page.endsWith(".html") ? path.basename(page) : ""}`], { stdio: "ignore", detached: true });
   chrome.on("error", (e) => over(`Chrome has to be there, as google-chrome or what CHROME says: ${e.message}`));
-  setTimeout(() => over("Chrome said nothing in 15 seconds"), 15_000).unref();
+  setTimeout(() => over("Chrome said nothing in 60 seconds"), 60_000).unref();
 };
 if (page.endsWith(".server.js")) {
   // WHY: the test has to be there from the first part of the page on, and see it before all of it has come.

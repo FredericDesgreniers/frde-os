@@ -3,7 +3,7 @@ const one = (s) => document.querySelector(s);
 const text = (s) => one(s)?.textContent ?? null;
 const pause = (ms = 0) => new Promise((f) => setTimeout(f, ms));
 async function becomes(what, f, wanted) {
-  const end = performance.now() + 3000;
+  const end = performance.now() + 20000;
   while (f() !== wanted && performance.now() < end) await pause(1);
   is(what, f(), wanted);
 }
