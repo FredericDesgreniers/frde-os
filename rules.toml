@@ -1099,8 +1099,8 @@ test = "crates/run/tests/language.frde what_a_step_gives_can_always_be_read"
 [[rule]]
 rule = "A program that says more than can be read hears why"
 file = "crates/run/src/serve.frde"
-code = "if can_be_read(&said)"
-without = "if true"
+code = "can_be_read(&said)"
+without = "true"
 test = "crates/run/tests/language.frde what_a_step_gives_can_always_be_read"
 
 [[rule]]

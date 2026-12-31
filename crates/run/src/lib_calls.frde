@@ -1042,10 +1042,10 @@ impl Machine<'_> {
         let out = self.data_with_its_functions_in(actions, v, 0)?;
         let length = fos_app::length_up_to(&out, most.bytes_as_json);
         self.work(length.unwrap_or(most.bytes_as_json) / 64)?;
-        match length {
-            Some(length) if self.allocated_so_far() - before <= most.memory => Ok((out, length)),
-            _ => self.stop("this is too large to give to the system or another app"),
+        if self.allocated_so_far() - before > most.memory || length.is_none() {
+            return self.stop("this is too large to give to the system or another app");
         }
+        Ok((out, length.unwrap_or(0)))
     }
 
     pub fn give_away(&mut self, v: &Value) -> Res<Json> {

@@ -31,7 +31,8 @@ fn memory_once_it_is_read(said: &str) -> usize {
 }
 
 pub fn can_be_read(s: &str) -> bool {
-    s.len() <= MAX_SAID && memory_once_it_is_read(s) <= MOST_MEMORY_TO_READ_IT
+    let is_short_enough = s.len() <= MAX_SAID;
+    is_short_enough && memory_once_it_is_read(s) <= MOST_MEMORY_TO_READ_IT
 }
 
 pub struct Said(Json);
