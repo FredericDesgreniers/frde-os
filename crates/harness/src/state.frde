@@ -14,6 +14,7 @@ use fos_layout::Layout;
 
 const CHAT_KEPT: usize = 100;
 pub(crate) const FILES_WHOSE_START_IS_SHOWN: usize = 8;
+const FILES_WHOSE_START_ANY_VERSION_SHOWED: usize = 20;
 const RECENT_KEPT: usize = 200;
 const SIGNALS_KEPT: usize = 50;
 const FINISHED_KEPT: usize = 50;
@@ -1361,7 +1362,7 @@ impl State {
             Body::EffectStarted { id, apps_may_have_shown_the_model } => {
                 if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
                     let turn = *turn;
-                    let shown: Vec<String> = self.files_with_the_latest_first_if_there_are_many().into_iter().take(FILES_WHOSE_START_IS_SHOWN).flat_map(|(p, f)| f.of.iter().chain([p])).cloned().collect();
+                    let shown: Vec<String> = self.files_with_the_latest_first_if_there_are_many().into_iter().take(FILES_WHOSE_START_ANY_VERSION_SHOWED).flat_map(|(p, f)| f.of.iter().chain([p])).cloned().collect();
                     if let Some(t) = self.turns.get_mut(&turn) {
                         shown.iter().for_each(|p| remember(&mut t.seen, p));
                         apps_may_have_shown_the_model.iter().for_each(|p| remember(&mut t.seen, p));

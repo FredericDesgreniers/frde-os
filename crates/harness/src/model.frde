@@ -9,9 +9,9 @@ use fos_json::{json, FromJson, Value};
 const START_OF_A_FILE: usize = 200;
 const START_OF_WHAT_WAS_SAID: usize = 400;
 const LONGEST_LABEL: usize = 100;
-const MOST_VIEWS: usize = 100;
+pub(crate) const MOST_VIEWS: usize = 100;
 const MOST_MEMORY_TO_READ_A_REPLY: usize = 64 << 20;
-const MOST_FILES_OR_TIMERS: usize = 30;
+pub(crate) const MOST_FILES_OR_TIMERS: usize = 30;
 const LATEST_OF_THE_CHAT: usize = 12;
 pub(crate) const LARGEST_TREE_TO_SHOW: usize = 6 * 1024;
 

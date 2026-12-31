@@ -2045,3 +2045,11 @@ fn what_apps_can_do_is_told_in_the_same_order_after_one_was_looked_at_again() {
     d.step(json!([{"do": "file.write", "path": "prices", "content": "2"}]));
     assert_eq!(told(&d), r#"{"A":{"a":"costs 2"},"B":{"a":"does b"},"C":{"a":"does c"}}"#);
 }
+
+#[test]
+fn a_request_from_before_an_update_may_quote_the_20_files_that_were_shown_then() {
+    let files: Vec<(String, String)> = (0..24).map(|n| (format!("f{n:02}"), "x".into())).collect();
+    let d = Desk::new(&files.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect::<Vec<_>>());
+    let request = d.rt.state().turns.values().next().unwrap();
+    assert_eq!(files.iter().filter(|(p, _)| request.seen.contains(p)).count(), 20);
+}
