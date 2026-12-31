@@ -37,7 +37,7 @@ pub mod rt;
 pub mod io;
 pub mod env;
 pub mod fs;
-pub mod os { pub mod unix { pub use crate::fs::unix as fs; pub use crate::net::unix as net; } }
+pub mod os { pub mod fd { pub type RawFd = i32; pub trait AsRawFd { fn as_raw_fd(&self) -> RawFd; } } pub mod unix { pub use crate::fs::unix as fs; pub use crate::net::unix as net; } }
 pub mod path;
 pub mod process;
 pub mod arch;

@@ -156,14 +156,16 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 `frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/program.frde` is a small one.
 
 - What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
-- `web::Server::new(names).run(listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
+- `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
   isn't the page, and `head` takes the place of its title. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. `is_lost` says
   that nobody answers any more.
 - **A panic ends one answer** there too, with the thread that it's in. If that thread has a lock, the whole program ends, because what the lock guards may be half done. So whatever starts it should start it again.
+  What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
 - It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
-  browser does. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire.
+  browser does. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire, as a socket that is a file, and is told `who` is there.
+- There are 512 places for all who come, and whoever says nothing keeps one for a minute. So if the whole internet can reach it, something in front of it has to limit how many each may have.
 
 ## What the language takes over
 

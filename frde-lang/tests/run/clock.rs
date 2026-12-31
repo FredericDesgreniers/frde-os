@@ -23,8 +23,8 @@ fn main() {
     std::fs::create_dir_all(&long).unwrap();
     std::fs::write(format!("{long}/e"), "").unwrap();
     let f = std::fs::File::open(format!("{long}/e")).unwrap();
-    let link = std::fs::read_dir("/proc/self/fd").unwrap().filter_map(|e| std::fs::read_link(e.unwrap().path()).ok()).find(|p| p.ends_with("e"));
-    println!("{:?}", link.map(|l| l.to_string_lossy().len() == long.len() + 2));
+    let link = std::fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f)));
+    println!("{:?}", link.ok().map(|l| l.to_string_lossy().len() == long.len() + 2));
     drop(f);
     println!("{:?} {:?}", std::fs::read_link(format!("{p}/a")).unwrap_err().kind(), std::fs::read_link(format!("{p}/b")).unwrap_err().kind());
     std::process::Command::new("rm").args(["-r", &p]).status().unwrap();

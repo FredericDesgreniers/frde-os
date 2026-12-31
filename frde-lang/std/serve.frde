@@ -326,14 +326,19 @@ impl Wire for std::os::unix::net::UnixStream { fn wait_at_most(&self, d: Duratio
 
 type TakesTheWire = Box<dyn FnOnce(&mut dyn Wire) + Send>;
 enum Body { Bytes(Vec<u8>), Fixed(&'static [u8]), TakesTheWire(TakesTheWire) }
-pub struct Answer { pub status: u16, pub headers: Vec<(&'static str, String)>, body: Body }
+pub struct Answer { status: u16, headers: Vec<(&'static str, String)>, body: Body }
 impl Answer {
     pub fn status(status: u16) -> Answer { Answer { status, headers: vec![], body: Body::Bytes(vec![]) } }
-    pub fn new(kind: &str, body: impl Into<Vec<u8>>) -> Answer { Answer { status: 200, headers: vec![("content-type", kind.to_string())], body: Body::Bytes(body.into()) } }
-    pub fn file(kind: &str, body: &'static [u8]) -> Answer { Answer { status: 200, headers: vec![("content-type", kind.to_string()), ("cache-control", "no-cache".into())], body: Body::Fixed(body) } }
+    pub fn new(kind: &str, body: impl Into<Vec<u8>>) -> Answer { Answer { status: 200, headers: vec![], body: Body::Bytes(body.into()) }.with("content-type", kind) }
+    pub fn file(kind: &str, body: &'static [u8]) -> Answer { Answer { status: 200, headers: vec![], body: Body::Fixed(body) }.with("content-type", kind).with("cache-control", "no-cache") }
     // WHY: whoever takes the wire writes the whole answer, and after it nothing else is asked there.
     pub fn takes_the_wire(f: impl FnOnce(&mut dyn Wire) + Send + 'static) -> Answer { Answer { status: 200, headers: vec![], body: Body::TakesTheWire(Box::new(f)) } }
-    pub fn with(mut self, name: &'static str, v: impl Into<String>) -> Answer { self.headers.push((name, v.into())); self }
+    pub fn with(mut self, name: &'static str, v: impl Into<String>) -> Answer {
+        let v = v.into();
+        assert!(v.bytes().all(|b| b == b'\t' || b >= b' ' && b != 127), "a line break in `{name}` would begin another header, or another answer");
+        self.headers.push((name, v));
+        self
+    }
 }
 
 type LooksAtTheHead = Box<dyn Fn(&mut Request) -> Option<Answer> + Send + Sync>;
@@ -344,6 +349,7 @@ const MOST_AT_ONCE: usize = 512;
 const TO_ASK_AGAIN: Duration = Duration::from_secs(60);
 const FOR_A_HEAD: Duration = Duration::from_secs(10);
 const FOR_A_BODY: Duration = Duration::from_secs(60);
+const SLOWEST_IN_A_SECOND: u64 = 16 << 10;
 impl Server {
     // WHY: any site can give its own name this address, and then a browser takes both for the same site. So it only answers to names that it knows, each with its port, as a browser writes it.
     pub fn new(names: impl IntoIterator<Item = impl Into<String>>) -> Server {
@@ -354,8 +360,7 @@ impl Server {
     pub fn also(self, f: impl Fn(&Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { also: Box::new(f), ..self } }
     pub fn head(self, tags: &str) -> Server { Server { page: PAGE.replacen(TITLE, tags, 1).into_bytes(), ..self } }
     pub fn largest_body(self, n: usize) -> Server { Server { largest_body: n, ..self } }
-    pub fn run(self, at: TcpListener) -> ! {
-        let me = Arc::new(self);
+    pub fn run(me: &Arc<Server>, at: TcpListener) -> ! {
         loop {
             let Ok((s, from)) = at.accept() else {
                 // WHY: mostly there are too many files open, and that passes.
@@ -363,17 +368,19 @@ impl Server {
                 continue;
             };
             let _ = s.set_nodelay(true);
-            Server::begin(&me, s, Some(from.ip()), String::new());
+            Server::begin(me, s, Some(from.ip()), String::new());
         }
     }
     pub fn begin(me: &Arc<Server>, wire: impl Wire + 'static, from: Option<IpAddr>, who: String) {
         if me.busy.fetch_add(1, SeqCst) >= MOST_AT_ONCE { me.busy.fetch_sub(1, SeqCst); return }
-        let me = me.clone();
-        thread::spawn(move || {
+        let it = me.clone();
+        let is_begun = thread::Builder::new().spawn(move || {
             let mut wire = wire;
-            me.serve(&mut wire, from, who);
-            me.busy.fetch_sub(1, SeqCst);
+            it.serve(&mut wire, from, who);
+            it.busy.fetch_sub(1, SeqCst);
         });
+        // WHY: there can be too many threads for a moment. Then this one is left out, and all others go on.
+        if is_begun.is_err() { me.busy.fetch_sub(1, SeqCst); }
     }
     fn serve(&self, wire: &mut dyn Wire, from: Option<IpAddr>, who: String) {
         let mut have = vec![];
@@ -486,18 +493,27 @@ fn read_head(all: &[u8]) -> Result<(Request, bool), NotARequest> {
 fn send(wire: &mut dyn Wire, a: Answer, stays: bool, is_head: bool) -> bool {
     let body: &[u8] = match &a.body { Body::Bytes(b) => b, Body::Fixed(b) => b, Body::TakesTheWire(_) => { let Body::TakesTheWire(f) = a.body else { return false }; caught(move || f(wire)); return false } };
     let mut out = format!("HTTP/1.1 {} {}\r\ncontent-length: {}\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n", a.status, name_of(a.status), body.len());
-    for (name, v) in &a.headers {
-        // WHY: a line break in there would begin another header, or another answer.
-        if v.bytes().any(|b| b < b' ' || b == 127) { continue }
-        out.push_str(&format!("{name}: {v}\r\n"));
-    }
+    for (name, v) in &a.headers { out.push_str(&format!("{name}: {v}\r\n")); }
     if !stays { out.push_str("connection: close\r\n"); }
     out.push_str("\r\n");
     let mut out = out.into_bytes();
     if !is_head { out.extend_from_slice(body); }
-    let is_sent = wire.wait_at_most(FOR_A_BODY).is_ok() && wire.write_all(&out).is_ok();
+    let is_sent = write_all_in_time(wire, &out).is_ok();
     if is_sent && !stays { let_them_read_it(wire); }
     is_sent
+}
+// WHY: whoever reads only a little now and then would keep a place for as long as they like.
+fn write_all_in_time(wire: &mut dyn Wire, mut b: &[u8]) -> io::Result<()> {
+    let until = Instant::now() + FOR_A_BODY + Duration::from_secs(b.len() as u64 / SLOWEST_IN_A_SECOND);
+    while !b.is_empty() {
+        let left = until.duration_since(Instant::now());
+        if left == Duration::ZERO { return Err(io::Error::new(io::ErrorKind::TimedOut, "too slow")) }
+        wire.wait_at_most(left)?;
+        let n = wire.write(&b[..b.len().min(64 << 10)])?;
+        if n == 0 { return Err(io::Error::new(io::ErrorKind::WriteZero, "gone")) }
+        b = &b[n..];
+    }
+    Ok(())
 }
 // WHY: if there is something left that nobody read, Linux tells them that all is over, and they throw away what they had of the answer.
 fn let_them_read_it(wire: &mut dyn Wire) {
