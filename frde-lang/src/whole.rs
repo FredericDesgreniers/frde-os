@@ -181,7 +181,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
         }
     }
     every.iter().filter(|g| !code(g)).for_each(|g| each_that_it_leads_to(*g, &mut |h| if code(&h) { drop(called_by_anybody.insert(h)) }));
-    let known = opt::Whole::new(&opt::Start { all: &fns.iter().map(|(g, f)| (*g, &**f)).collect::<Vec<_>>(), called_by_anybody: &called_by_anybody, always: &said::always, before_it_runs: &|o| said.before_the_program_starts(o) });
+    let known = opt::Whole::new(&opt::Start { all: &fns.iter().map(|(g, f)| (*g, &**f)).collect::<Vec<_>>(), called_by_anybody: &called_by_anybody, always: &said::always, before_it_runs: &|o| said.before_the_program_starts(o), from_before: &|g, answers, make| kept.what_one_does(g, answers, make) });
     if std::env::var("FRDE_SAID").is_ok() {
         let mut l: Vec<_> = known.what_names_stand_for().into_iter().filter(|x| said::always(x.0).is_none()).map(|(o, s, t)| format!("{} {t:?} {:?} {:?}", said::name(o), s.u, s.s)).collect();
         l.sort();

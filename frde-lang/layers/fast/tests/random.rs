@@ -874,7 +874,7 @@ fn whole_program(seed: u64) -> WholeOutcome {
     let only_the_last_one: Set<Gid> = [n - 1].into_iter().collect();
     let in_fields_if_that_can_be_said: Vec<Option<i64>> = (0..FIELDS).map(|k| match d.below(6) { 0 => None, 1 | 2 => Some(sign(d.number(), INTS[k % 4])), _ => Some(0) }).collect();
     let start = |o: SaidOfNumber| in_fields_if_that_can_be_said[o.n() as usize - 1].map(|n| Reach::one(n, INTS[(o.n() as usize - 1) % 4]));
-    let known = Whole::new(&Start { all: &all, called_by_anybody: &only_the_last_one, always: &|_| None, before_it_runs: &start });
+    let known = Whole::new(&Start { all: &all, called_by_anybody: &only_the_last_one, always: &|_| None, before_it_runs: &start, from_before: &|_, _, make| make() });
     let last: Vec<&'static Func> = all.iter().map(|(g, f)| {
         let w = KnowsWholeProgram(Others(&fast, 0), WholeSeenFrom { whole: &known, me: *g, always: &|_| None });
         let mut h = optimise_again_with_facts(f, &w);

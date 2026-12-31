@@ -27,7 +27,7 @@ mod whose;
 use frde_base::*;
 use frde_ir::*;
 use std::rc::Rc;
-pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{WholeSeenFrom, Start, Told, Whole}};
+pub use {frames::{blocks_before, may_return_from, split_off_what_needs_no_frame}, lanes::many_at_a_time, prove::check_spans_when_it_runs, same::{hash_without_whom_it_calls, same}, spans::{Facts, Span, FARTHEST_IF_SLOW, MOST_TO_GROW_SLOWLY_FROM}, whole::{PutIn, WhatOneDoes, WholeSeenFrom, Start, Told, Whole}};
 use {watched::Watched, whose::Whose};
 
 #[derive(Clone, Copy)]

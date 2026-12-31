@@ -85,6 +85,9 @@ impl Out {
     pub fn whole(&mut self, n: u64) {
         self.0.extend_from_slice(&n.to_le_bytes())
     }
+    pub fn t(&mut self, t: T) {
+        self.byte(at(&TS, &t))
+    }
     pub fn does(&mut self, d: &EffectOnMemory) {
         let EffectOnMemory { keeps_args: keeps, writes_behind_args: changes, writes_elsewhere: wild, said_to_be_rare: rare } = *d;
         self.n(!keeps);
@@ -134,6 +137,9 @@ impl<'a> In<'a> {
     }
     fn one<X: Copy>(&mut self, all: &[X]) -> Option<X> {
         all.get(self.byte()? as usize).copied()
+    }
+    pub fn t(&mut self) -> Option<T> {
+        self.one(&TS)
     }
     fn yes(&mut self) -> Option<bool> {
         self.one(&[false, true])
@@ -196,7 +202,7 @@ impl Writer<'_> {
         self.vs(&t.args)
     }
     fn t(&mut self, t: T) {
-        self.out.byte(at(&TS, &t))
+        self.out.t(t)
     }
     fn ts(&mut self, (a, b): (T, T)) {
         self.t(a);
