@@ -60,9 +60,12 @@ pub fn type_behind_impl_trait_in_own_body(f: u32, n: u32) -> Option<Ty> {
 }
 pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
     static ALL: Steps<(u32, Tys), &'static [Ty]> = Steps::new();
-    let of_a_trait = matches!(func(f).owner, Owner::Trait(_));
-    if args.iter().any(|t| t.has(INFER)) || of_a_trait && args.iter().any(|t| t.has(PARAM)) && args != sig(f).generics.identity() {
-        return if of_a_trait { None } else { Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args)) };
+    let an_impl_may_replace_it = matches!(func(f).owner, Owner::Trait(_)) && args.iter().any(|t| t.has(INFER | PARAM));
+    if an_impl_may_replace_it {
+        return None;
+    }
+    if args.iter().any(|t| t.has(INFER)) {
+        return Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args));
     }
     let args = settled_all(args);
     let types = ALL.get_or_try((f, args), Some(Step::BehindImplTraitOf(f)), || {
@@ -82,9 +85,23 @@ fn closures_in_it_hold_what_is_known(t: Ty, seen: &mut Set<Ty>) -> bool {
     };
     held.is_some_and(|l| l.into_iter().chain(t.parts()).all(|t| closures_in_it_hold_what_is_known(t, seen)))
 }
+pub fn default_has_itself_in_it(f: u32) -> bool {
+    fn is_in(f: u32, t: Ty, seen: &mut Set<Ty>) -> bool {
+        if !seen.insert(t) {
+            return false;
+        }
+        let held = match *t {
+            Kind::Opaque(g, _, args) if g == f && args == sig(f).generics.identity() => return true,
+            Kind::Closure(c, args) => closure(c).holds.get().map_or(vec![], |l| l.iter().map(|t| put(*t, args)).collect()),
+            _ => vec![],
+        };
+        held.into_iter().chain(t.parts()).any(|t| is_in(f, t, seen))
+    }
+    let mut seen = Set::default();
+    (0..sig(f).returned_impl_traits.len() as u32).filter_map(|n| type_behind_impl_trait_in_own_body(f, n)).any(|t| is_in(f, settled(t), &mut seen))
+}
 fn types_behind_impl_traits_of_the_function_that_is_called(f: u32, args: Tys) -> Option<Vec<Ty>> {
-    let is_its_own = !matches!(func(f).owner, Owner::Trait(_)) || args.iter().any(|t| t.has(PARAM));
-    let (called, its_args) = if is_its_own { (f, args) } else if let Reach::Inst(Inst::Fn(g, l)) = reach(f, args) { (g, l) } else { return None };
+    let (called, its_args) = if !matches!(func(f).owner, Owner::Trait(_)) { (f, args) } else if let Reach::Inst(Inst::Fn(g, l)) = reach(f, args) { (g, l) } else { return None };
     let mut cx = knowing();
     let types = if called == f {
         (0..sig(f).returned_impl_traits.len() as u32).map(|n| Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args))).collect::<Option<_>>()?

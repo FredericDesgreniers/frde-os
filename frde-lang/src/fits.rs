@@ -1,4 +1,4 @@
-use crate::{defs::*, infer::*, mono::{type_behind_impl_trait, with_unknowns_for_impl_traits}, ty::*, util::*};
+use crate::{defs::*, ends::RETURNS_ITSELF, infer::*, mono::{default_has_itself_in_it, type_behind_impl_trait, with_unknowns_for_impl_traits}, ty::*, util::*};
 
 fn infer_inside_impl(i: u32) -> Infer {
     let mut cx = Infer::new(impl_preds(i).clone());
@@ -146,6 +146,12 @@ pub fn check_static(c: u32) {
 }
 pub fn check_hidden(f: u32) {
     let s = sig(f);
+    if matches!(func(f).owner, Owner::Trait(_)) {
+        if default_has_itself_in_it(f) {
+            error(func(f).name.span, RETURNS_ITSELF);
+        }
+        return;
+    }
     (0..s.returned_impl_traits.len() as u32).for_each(|n| {
         type_behind_impl_trait(f, n, s.generics.identity());
     });

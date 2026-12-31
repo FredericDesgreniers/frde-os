@@ -64,12 +64,13 @@ fn first_place_in(t: Ty) -> Option<Span> {
     });
     first
 }
+pub const RETURNS_ITSELF: &str = "what this returns would have itself in it, or always another one, so it would never end: return a `Box<dyn ..>`";
 fn stop_because_it_never_ends(steps: &[Step]) -> ! {
-    // WHY: how it came to where it goes on without an end says nothing about why.
-    let over_and_over = &steps[steps.len() / 2..];
+    // WHY: how it came to where it goes on without an end says nothing about why, and nor does what it happens to be in at the limit.
+    let over_and_over = &steps[steps.len() / 2..=steps.len() * 3 / 4];
     let hides = over_and_over.iter().filter_map(|s| if let Step::BehindImplTraitOf(f) = *s { Some(func(f).name.span) } else { None });
     if let Some(at) = hides.min_by_key(|s| s.0) {
-        stop_with_error(at, "what this returns would have itself in it, or always another one, so it would never end: return a `Box<dyn ..>`".into());
+        stop_with_error(at, RETURNS_ITSELF.into());
     }
     let types = || over_and_over.iter().filter_map(|s| if let Step::Into(t) = *s { Some(t) } else { None });
     let own = types().filter_map(|t| if let Kind::Adt(a, _) = *t { Some(adt(a)) } else { None }).filter(|a| !is_from_std(a.module));

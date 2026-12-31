@@ -512,6 +512,12 @@ trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say f
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say; } struct X; impl P for X { fn p(&self) -> impl Say { W(X.p()) } } fn main() { println!("{}", X.p().say()); }
 //# default_hides_itself
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { fn p(&self) -> impl Say { W(self.p()) } } struct X; impl P for X {} fn main() {}
+//# closure_of_a_default_holds_itself_and_nobody_uses_the_trait
+trait P { fn p(&self) -> impl Fn() -> u32 { let f = self.p(); move || f() + 1 } } fn main() {}
+//# default_hides_itself_by_a_generic_function
+fn w<T: Fn() -> u32>(t: T) -> impl Fn() -> u32 { move || t() + 1 } trait P { fn p(&self) -> impl Fn() -> u32 { w(self.p()) } } fn main() {}
+//# defaults_hide_each_other_and_nothing_replaces_one
+trait P { fn a(&self) -> impl Fn() -> bool { let f = self.b(); move || !f() } fn b(&self) -> impl Fn() -> bool { let f = self.a(); move || !f() } } struct X; impl P for X {} fn main() { println!("{}", X.a()()); }
 //# impl_hides_itself_by_a_type_of_the_trait
 trait Say { fn say(&self) -> u32; } struct A(u32); struct B(u8, u32); impl Say for A { fn say(&self) -> u32 { self.0 } } struct W<T>(T); impl<T: Say> Say for W<T> { fn say(&self) -> u32 { self.0.say() } } trait P { type N: P; fn n(&self) -> Self::N; fn p(&self) -> impl Say { { let n = self.n(); let r = Box::leak(Box::new(n)); W(r.p()) } } } struct X; impl P for X { type N = X; fn n(&self) -> X { X } } fn main() { println!("{}", X.p().say()); }
 //# impls_hide_each_other
