@@ -463,7 +463,7 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
             let text: String = (0..rng.below(20)).map(|_| if rng.below(3) == 0 { w(rng) } else { rng.pick(&PIECES_OF_MARKDOWN).to_string() }).collect();
             json!({"type": "markdown", "text": text, "mark": (*rng.pick(&["", "a", "piece of", "漢"]))})
         }
-        0 | 1 => json!({"type": "text", "text": w(rng), "size": rng.below(80), "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
+        0 | 1 => json!({"type": "text", "text": w(rng), "size": if rng.below(4) == 0 { json!("fill") } else { json!(rng.below(80)) }, "align": (*rng.pick(&["start", "center", "end"])), "lines": rng.below(3), "color": any(rng, &colors)}),
         2 => json!({"type": "text", "spans": [w(rng), {"text": w(rng), "bold": true, "color": "red"}, {"text": w(rng), "mono": true}], "strike": true}),
         3 => match rng.below(5) {
             4 => {
@@ -487,7 +487,7 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
                 if far_too_many {
                     shapes.resize(rng.below(3000) as usize, json!({"arc": [400, 400, 4000, 0, 360], "width": 400}));
                 }
-                json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "shapes": shapes})
+                json!({"type": "canvas", "width": 1 + rng.below(900), "height": 1 + rng.below(300), "stretch": rng.below(2) == 0, "wide": rng.below(3) == 0, "size": if rng.below(3) == 0 { json!("fill") } else { json!(null) }, "shapes": shapes})
             }
         },
         5 if rng.below(3) == 0 => {
@@ -500,10 +500,19 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
             n
         }
         _ => {
-            let children: Vec<_> = (0..rng.below(6)).map(|_| random_tree(rng, depth + 1)).collect();
+            let mut children: Vec<_> = (0..rng.below(6)).map(|_| random_tree(rng, depth + 1)).collect();
+            let is_crowded = rng.below(80) == 0;
+            if is_crowded {
+                let height = any(rng, &sizes);
+                let ratio = *rng.pick(&[[1, 1000], [1, 1], [1000, 1]]);
+                let one = json!({"type": "box", "ratio": ratio, "height": height});
+                let many = 1100 + rng.below(2500) as usize;
+                children.push(json!({"type": "box", "children": vec![one.clone(); many]}));
+                children.extend(vec![one; many]);
+            }
             let mut f = json!({"type": "box", "children": children, "flow": (*rng.pick(&["column", "row", "wrap", "grid", "layers"]))});
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
-                ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5])]),
+                ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5]), json!([i32::MAX, 1]), json!([1, i32::MAX])]),
                 ("align", &[json!("start"), json!("center"), json!("end"), json!("stretch"), json!("baseline")]), ("justify", &[json!("center"), json!("between"), json!("end")]),
                 ("action", &[json!({"do": "timer.set", "secs": 5, "label": "x"})]), ("label", &[json!("Go")]), ("scroll", &[json!(true), json!(500), json!(1e18), json!(-1)]), ("foot", &[json!(true)]), ("side", &[json!(true)]), ("follow", &[json!("one"), json!("")])] {
                 if rng.below(4) == 0 {

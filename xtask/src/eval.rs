@@ -2,7 +2,7 @@ use std::hash::{BuildHasher, Hasher};
 use crate::model::{Answer, Model, DEFAULT};
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::Google};
-use fos_ui::Node;
+use fos_ui::{layout_scrolled, Fonts, InSight, Node, Theme};
 use fos_json::{json, Value};
 use std::{sync::Mutex, thread};
 
@@ -525,6 +525,44 @@ fn about_itself() -> Vec<Task> {
     ]
 }
 
+fn on_any_screen() -> Vec<Task> {
+    let task = |prompt, more: Vec<Value>, passed| Task { prompt, commands_and_news_before: [vec![json!({"display": {"width": 1628, "height": 1290, "touch": false, "visible": true}})], more].concat(), passed };
+    let montreal = |height: Value| vec![
+        json!({"do": "view.save", "name": "Montreal", "code": format!("<column>\n  <heading>Montreal</heading>\n  <map height={{{height}}} center={{[45.5088, -73.554]}} zoom={{12}}/>\n</column>")}),
+        json!({"do": "view.open", "name": "Montreal"}),
+    ];
+    vec![
+        task("map of montreal", vec![], |a| fits_each_screen(a) && fills_a_large_one(a)),
+        task("make hte map bigger", montreal(json!(360)), |a| fits_each_screen(a) && fills_a_large_one(a)),
+        task("even bigger", montreal(json!(720)), |a| fits_each_screen(a) && fills_a_large_one(a)),
+        task("make a snake game", vec![], fits_each_screen),
+        task("make a chess board that I can move the pieces on", vec![], fits_each_screen),
+        task("make a paint app where I press to put dots of a colour I choose", vec![], fits_each_screen),
+        task("Do you know how tall my screen is?", vec![], |a| a.said.replace(',', "").contains("1290") && a.state.views.is_empty()),
+        task("a page for my trip to Lisbon: a few words about the city, what to pack, a map with three sights, and the plan for each of 3 days", vec![], |a| {
+            let words_and_lists_have_room = components_on_screen(a).len() > 12;
+            words_and_lists_have_room && components_on_screen(a).iter().any(|n| matches!(n, Node::Map(m) if m.markers.len() > 2))
+        }),
+    ]
+}
+
+const LARGE: InSight = InSight { width: 1080, height: 1200, height_that_nothing_covers: 1150 };
+const LOW: InSight = InSight { width: 1080, height: 620, height_that_nothing_covers: 570 };
+const PHONE: InSight = InSight { width: 358, height: 690, height_that_nothing_covers: 640 };
+
+fn height_on(a: &After, screen: InSight) -> i32 {
+    let Some(page) = &a.view_on_screen else { return 0 };
+    layout_scrolled(page, screen, &mut Fonts::new(), &Theme::DARK, &Live(a.state, a.state.now), &Default::default(), None, &Default::default()).height
+}
+
+fn fits_each_screen(a: &After) -> bool {
+    a.view_on_screen.is_some() && [LARGE, LOW, PHONE].iter().all(|s| height_on(a, *s) <= s.height_that_nothing_covers)
+}
+
+fn fills_a_large_one(a: &After) -> bool {
+    height_on(a, LARGE) == LARGE.height_that_nothing_covers
+}
+
 fn on_a_full_machine() -> Vec<Task> {
     let write = |path: &str, content: &str| json!({"do": "file.write", "path": path, "content": content});
     let task = |prompt, more: Vec<Value>, passed| Task { prompt, commands_and_news_before: [a_full_machine(), more].concat(), passed };
@@ -916,6 +954,10 @@ fn attempt(model: &Model, task: &Task) -> Run {
             rt.network(now, online(on)).unwrap();
             continue;
         }
+        if c["display"].is_object() {
+            rt.display(now, 0, fos_json::from_value(c["display"].clone()).unwrap()).unwrap();
+            continue;
+        }
         if c["disk"].is_object() {
             rt.disk(now, fos_json::from_value(c["disk"].clone()).unwrap()).unwrap();
             continue;
@@ -977,13 +1019,17 @@ fn attempt(model: &Model, task: &Task) -> Run {
         true => fos_app::Program::new(&v.code, v.born, &Live(state, now)).ok()?.view(&v.vars, &Live(state, now)).ok(),
         false => Some(v.tree.clone()),
     });
-    let passed = ended && (task.passed)(&After { state, sent, web, said, view_on_screen });
+    let after = After { state, sent, web, said, view_on_screen };
+    let passed = ended && (task.passed)(&after);
+    if after.view_on_screen.is_some() {
+        what_happened += &format!("    on a large screen, a low one and a phone it's {:?} high, of {:?}\n", [LARGE, LOW, PHONE].map(|s| height_on(&after, s)), [LARGE, LOW, PHONE].map(|s| s.height_that_nothing_covers));
+    }
     Run { passed, calls, what_happened }
 }
 
 pub fn run(names: &[String]) {
     let detail = names.iter().any(|n| n == "--detail");
-    let only = names.iter().find(|n| *n == "--about-itself" || *n == "--full-machine").cloned();
+    let only = names.iter().find(|n| *n == "--about-itself" || *n == "--full-machine" || *n == "--any-screen").cloned();
     let mut names: Vec<&str> = names.iter().map(String::as_str).filter(|n| !n.starts_with("--")).collect();
     if names.is_empty() {
         names.push(DEFAULT);
@@ -1001,8 +1047,9 @@ fn score(name: &str, detail: bool, only: Option<&str>) {
     let model = Model::open(name).unwrap_or_else(|why| panic!("{why}"));
     let tasks = match only {
         Some("--about-itself") => about_itself(),
+        Some("--any-screen") => on_any_screen(),
         Some(_) => on_a_full_machine(),
-        None => [tasks(), about_itself(), on_a_full_machine()].concat(),
+        None => [tasks(), about_itself(), on_any_screen(), on_a_full_machine()].concat(),
     };
     let queue = Mutex::new((0..tasks.len() * REPEATS).collect::<Vec<_>>());
     let runs = Mutex::new(vec![]);

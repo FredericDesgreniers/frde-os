@@ -125,8 +125,11 @@ async function onlyAnAppIsWaitedFor({ run, until, picture, press, askForTheApp, 
   theyArrive();
   await until(`!waits() && shown().includes("Pressed 0")`);
   await picture("app-runs");
-  await press("Open the conversation");
-  await until(`shown().includes("typed meanwhile")`);
+  const ctrlK = `document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }))`;
+  const [takesTheKeysBackFromTheApp, opensTheConversation] = [ctrlK, ctrlK];
+  await run(takesTheKeysBackFromTheApp);
+  await run(opensTheConversation);
+  await until(`shown().includes("You: typed meanwhile")`);
 }
 
 async function theMachineStopsWithoutBlamingTheAppAndGoesOn({ site, run, until, picture, askForTheApp, theyArrive, cdp, here }) {

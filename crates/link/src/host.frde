@@ -1,19 +1,22 @@
-use crate::{Note, Wanted};
+use crate::{Note, Size, Wanted};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
-use fos_harness::{Actor, Fatal, Outcome, Runtime, State};
+use fos_harness::{Actor, Display, Fatal, Outcome, Runtime, State};
 use fos_log::BlockDevice;
 
 const LOADING_A_PAGE_AGAIN_MS: u64 = 10_000;
+const UNTIL_A_WINDOW_IS_NO_LONGER_PULLED_MS: u64 = 500;
 
 struct ScreenElsewhere {
     screen: u64,
     someone_sees_it: bool,
+    size: Option<Size>,
 }
 
 #[derive(Default)]
 pub struct Host {
     guests: BTreeMap<String, ScreenElsewhere>,
     empty_since: BTreeMap<u64, u64>,
+    changing: BTreeMap<u64, (Display, u64)>,
     beat: u64,
     said_to_the_others: Option<String>,
     out: Vec<Note>,
@@ -55,7 +58,7 @@ impl Host {
                 if known.is_none() {
                     self.joined.push(tab.clone());
                 }
-                self.guests.insert(tab.clone(), ScreenElsewhere { screen, someone_sees_it: seen });
+                self.guests.insert(tab.clone(), ScreenElsewhere { screen, someone_sees_it: seen, size: None });
                 let state = Box::new(rt.state().clone());
                 self.out.push(Note::Welcome { tab, screen, state, saying: rt.saying().map(String::from) });
             }
@@ -65,6 +68,11 @@ impl Host {
                     if seen {
                         self.out.push(Note::Heard { tab });
                     }
+                }
+            }
+            Note::Size { tab, size } => {
+                if let Some(g) = self.guests.get_mut(&tab) {
+                    g.size = Some(size);
                 }
             }
             Note::Do { tab, n, wanted } => {
@@ -96,13 +104,31 @@ impl Host {
         }
     }
 
-    pub fn tidy<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, up: u64, own_screen: u64) -> Result<(), Fatal> {
+    pub fn tidy<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, up: u64, own_screen: u64, own_display: Option<Display>) -> Result<(), Fatal> {
+        self.say_what_displays_are_like_once_they_stay_so(rt, now, up, own_display.map(|d| (own_screen, d)))?;
         let screens = rt.state().screens.keys().copied();
         let empty: Vec<u64> = screens.filter(|s| *s != own_screen && self.guests.values().all(|g| g.screen != *s)).collect();
         self.empty_since.retain(|s, _| empty.contains(s));
         for s in empty {
             if up >= *self.empty_since.entry(s).or_insert(up) + LOADING_A_PAGE_AGAIN_MS {
                 rt.screen(now, s, false)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn say_what_displays_are_like_once_they_stay_so<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, up: u64, own: Option<(u64, Display)>) -> Result<(), Fatal> {
+        let of_guests = self.guests.values().filter_map(|g| Some((g.screen, g.size?.seen(g.someone_sees_it))));
+        let all: BTreeMap<u64, Display> = of_guests.chain(own).collect();
+        self.changing.retain(|s, _| all.contains_key(s));
+        for (screen, display) in all {
+            let (last, since) = self.changing.entry(screen).or_insert((display, up));
+            if *last != display {
+                (*last, *since) = (display, up);
+            }
+            let nothing_is_known_yet = rt.state().screens.get(&screen).is_none_or(|s| s.display.is_none());
+            if nothing_is_known_yet || up >= *since + UNTIL_A_WINDOW_IS_NO_LONGER_PULLED_MS {
+                rt.display(now, screen, display)?;
             }
         }
         Ok(())

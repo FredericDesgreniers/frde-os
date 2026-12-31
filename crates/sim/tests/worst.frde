@@ -120,7 +120,7 @@ fn maps_only_take_so_much_memory() {
             for scroll in [0, 1500] {
                 loop {
                     let boxes = BTreeMap::from([(0, (scroll, scroll))]);
-                    let scene = layout_scrolled(&node, (1900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &boxes);
+                    let scene = layout_scrolled(&node, (1900, 0).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &boxes);
                     let before = asked;
                     while let Some(id) = fonts.maps().wanted() {
                         fonts.maps().put(id, Some(tile));
@@ -150,7 +150,7 @@ fn maps_only_take_so_much_memory() {
         let mut came = 0;
         for pulled_along in 0..60 {
             let node: Node = fos_json::from_value(json!({"type": "map", "height": 900, "center": [city * 5, pulled_along], "zoom": 14})).unwrap();
-            layout_scrolled(&node, (900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
+            layout_scrolled(&node, (900, 0).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
             while let Some(id) = fonts.maps().wanted() {
                 fonts.maps().put(id, Some(&tile));
                 came += 1;
@@ -455,7 +455,7 @@ fn pages_full_of_pictures(only: Option<OneOfThem>) {
             let mut px = vec![0u32; 2 * 1900 * 2 * 1000];
             let mut asked = 0;
             for step in 0..8 {
-                let scene = layout_scrolled(&node, (1900, 0), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
+                let scene = layout_scrolled(&node, (1900, 0).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
                 scene.draw(&mut Canvas::sharp(&mut px, 1900, 1000, 3800, 2), &mut fonts, Rect::new(0, 0, 1900, 1000), step / 4 * 1500);
                 while let Some(from) = fonts.pictures().wanted() {
                     fonts.pictures().put(&from, Some(file));
