@@ -6,6 +6,7 @@ use crate::{
     infer::{as_ctor, ctor, needs_unsafe_to_be_called, show_pred, From, Has, Infer, Var, CLOSURES},
     lives, mac,
     mir::WrittenArgs,
+    mono::with_unknowns_for_impl_traits,
     parse::Parser,
     tree::*,
     ty::*,
@@ -122,25 +123,8 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let body = it.ast.body?;
     let mut c = Check::new(nodes, it.module, &s.generics, it.owner, s.preds.clone(), &lives::sig(f).bounds.lives);
     let at = it.name.span;
-    let mut hidden = vec![];
-    let mut ret = s.ret;
-    if !s.returned_impl_traits.is_empty() {
-        hidden = c.cx.fresh_args(s.returned_impl_traits.len());
-        let show = |t: Ty| {
-            t.fold(&mut |t| match *t {
-                Kind::Opaque(g, n, _) if g == f => Some(hidden[n as usize]),
-                _ => None,
-            })
-        };
-        ret = show(ret);
-        for p in s.returned_impl_traits.iter().flatten() {
-            let p = match *p {
-                Pred::Trait(t, a) => Pred::Trait(t, list(&a.iter().map(|t| show(*t)).collect::<Vec<_>>())),
-                Pred::Proj(t, n, a, ty) => Pred::Proj(t, n, list(&a.iter().map(|t| show(*t)).collect::<Vec<_>>()), show(ty)),
-            };
-            c.cx.need(p, at);
-        }
-    }
+    let (ret, hidden, preds_of_hidden) = with_unknowns_for_impl_traits(&mut c.cx, f);
+    preds_of_hidden.into_iter().for_each(|p| c.cx.need(p, at));
     c.ret = c.cx.normal(ret, at);
     c.in_unsafe = it.ast.is_unsafe;
     c.place_of_all_that_is_checked = at;

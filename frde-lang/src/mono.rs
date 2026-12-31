@@ -42,7 +42,7 @@ impl std::hash::Hash for BodyRef {
     }
 }
 
-pub fn type_behind_impl_trait(f: u32, n: u32) -> Option<Ty> {
+pub fn type_behind_impl_trait_in_own_body(f: u32, n: u32) -> Option<Ty> {
     static ALL: Memo<u32, &'static [Ty]> = Memo::new();
     static SEEN: std::sync::Mutex<u32> = std::sync::Mutex::new(0);
     if let Some(l) = ALL.get(&f) {
@@ -56,6 +56,79 @@ pub fn type_behind_impl_trait(f: u32, n: u32) -> Option<Ty> {
     }
     drop(seen);
     ALL.get(&f).map(|l| l[n as usize])
+}
+type FnOfTrait = (u32, Tys);
+thread_local!(static BEING_FOUND: std::cell::RefCell<Vec<FnOfTrait>> = const { std::cell::RefCell::new(vec![]) });
+pub const RETURNS_A_TYPE_WITH_ITSELF_IN_IT: &str = "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`";
+pub fn type_behind_impl_trait(f: u32, n: u32, args: Tys) -> Option<Ty> {
+    let Owner::Trait(_) = func(f).owner else { return Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args)) };
+    if args.iter().any(|t| t.has(INFER | PARAM)) {
+        return None;
+    }
+    static ALL: Memo<FnOfTrait, &'static [Ty]> = Memo::new();
+    let of = (f, settled_all(args));
+    if let Some(l) = ALL.get(&of) {
+        return Some(l[n as usize]);
+    }
+    refuse_one_that_leads_to_itself(of);
+    BEING_FOUND.with_borrow_mut(|l| l.push(of));
+    let types = types_behind_impl_traits_of_the_function_that_is_called(f, of.1).filter(|l| {
+        let mut seen = Set::default();
+        l.iter().all(|t| all_that_it_holds_is_found(*t, true, &mut seen))
+    });
+    BEING_FOUND.with_borrow_mut(|l| l.pop());
+    Some(ALL.put(of, keep_all(types?))[n as usize])
+}
+fn refuse_one_that_leads_to_itself(of: FnOfTrait) {
+    let first_in_the_source = BEING_FOUND.with_borrow(|l| l[l.iter().position(|x| *x == of)?..].iter().map(|x| x.0).min());
+    let gets_bigger_each_time = of.1.iter().any(|t| t.is_huge());
+    if let Some(f) = first_in_the_source.or_else(|| gets_bigger_each_time.then_some(of.0)) {
+        stop_with_error(func(f).name.span, RETURNS_A_TYPE_WITH_ITSELF_IN_IT.into());
+    }
+}
+fn all_that_it_holds_is_found(t: Ty, itself_and_not_its_address: bool, seen: &mut Set<(Ty, bool)>) -> bool {
+    if !seen.insert((t, itself_and_not_its_address)) {
+        return true;
+    }
+    let held: Vec<Ty> = match *t {
+        Kind::Closure(c, args) => match closure(c).holds.get() {
+            Some(l) => l.iter().map(|t| put(*t, args)).collect(),
+            None => return false,
+        },
+        Kind::Adt(a, args) if itself_and_not_its_address => field_types(a).iter().flatten().map(|t| put(*t, args)).collect(),
+        _ => vec![],
+    };
+    let parts_are_in_it = itself_and_not_its_address && matches!(*t, Kind::Tuple(_) | Kind::Array(..));
+    held.into_iter().all(|t| all_that_it_holds_is_found(t, itself_and_not_its_address, seen)) && t.parts().into_iter().all(|t| all_that_it_holds_is_found(t, parts_are_in_it, seen))
+}
+fn types_behind_impl_traits_of_the_function_that_is_called(f: u32, args: Tys) -> Option<Vec<Ty>> {
+    let Reach::Inst(Inst::Fn(called, its_args)) = reach(f, args) else { return None };
+    let mut cx = knowing();
+    let types = if called == f {
+        (0..sig(f).returned_impl_traits.len() as u32).map(|n| Some(type_behind_impl_trait_in_own_body(f, n)?.subst(args))).collect::<Option<_>>()?
+    } else {
+        let (ret, types, preds) = with_unknowns_for_impl_traits(&mut cx, f);
+        let ret = cx.normal(ret.subst(args), Span(0));
+        if !cx.unify(ret, put(sig(called).ret, its_args)) {
+            return None;
+        }
+        preds.iter().for_each(|p| cx.need(p.subst(args), Span(0)));
+        cx.settle();
+        types
+    };
+    let types: Vec<Ty> = types.into_iter().map(|t| settled(cx.full(t))).collect();
+    (!types.iter().any(|t| t.has(INFER | OPAQUE))).then_some(types)
+}
+pub fn with_unknowns_for_impl_traits(cx: &mut Infer, f: u32) -> (Ty, Vec<Ty>, Vec<Pred>) {
+    let s = sig(f);
+    let types = cx.fresh_args(s.returned_impl_traits.len());
+    let mut show = |t: Ty| match *t {
+        Kind::Opaque(g, n, _) if g == f => Some(types[n as usize]),
+        _ => None,
+    };
+    let ret = s.ret.fold(&mut show);
+    let preds = s.returned_impl_traits.iter().flatten().map(|p| p.fold(&mut show)).collect();
+    (ret, types, preds)
 }
 pub fn knowing() -> Infer {
     let mut cx = Infer::new(vec![]);
@@ -73,7 +146,7 @@ pub fn settled(t: Ty) -> Ty {
     }
     let shown = t.fold(&mut |u| match *u {
         Kind::Opaque(f, n, args) => {
-            Some(settled(type_behind_impl_trait(f, n)?.subst(args)))
+            Some(settled(type_behind_impl_trait(f, n, args)?))
         }
         // WHY: most types have no `impl Trait` in them, and the rest of it isn't looked at then, which is quicker.
         _ => (!u.has(OPAQUE)).then_some(u),

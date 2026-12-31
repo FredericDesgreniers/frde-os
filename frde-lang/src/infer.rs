@@ -168,8 +168,8 @@ impl Infer {
                     Var::Is(u) => t = u,
                     _ => return t,
                 },
-                Kind::Opaque(f, n, args) if self.looks_behind_impl_trait => match crate::mono::type_behind_impl_trait(f, n) {
-                    Some(u) => t = u.subst(args),
+                Kind::Opaque(f, n, args) if self.looks_behind_impl_trait => match crate::mono::type_behind_impl_trait(f, n, self.full_all(args)) {
+                    Some(u) => t = u,
                     None => return t,
                 },
                 _ => return t,
@@ -680,7 +680,7 @@ impl Infer {
             Pred::Proj(_, _, a, ty) => has(a) || has(&[ty]),
         }
     }
-    fn full_pred(&self, p: Pred) -> Pred {
+    pub fn full_pred(&self, p: Pred) -> Pred {
         match p {
             Pred::Trait(t, a) => Pred::Trait(t, self.full_all(a)),
             Pred::Proj(t, n, a, ty) => Pred::Proj(t, n, self.full_all(a), self.full(ty)),
@@ -762,8 +762,8 @@ impl Infer {
                 None => Has::Maybe,
             },
             Kind::Dyn(_) | Kind::Param(..) | Kind::Proj(..) => Has::No,
-            Kind::Opaque(f, n, args) => match crate::mono::type_behind_impl_trait(f, n) {
-                Some(u) => self.has_for_sure(t, list(&[u.subst(args)])),
+            Kind::Opaque(f, n, args) => match crate::mono::type_behind_impl_trait(f, n, args) {
+                Some(u) => self.has_for_sure(t, list(&[u])),
                 None => Has::Maybe,
             },
             Kind::Infer(_) => Has::Maybe,

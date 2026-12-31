@@ -1169,10 +1169,10 @@ impl ir::NumbersOfNow for Itself {
 struct ItselfOnlyIn<'a>(&'a [bool]);
 impl ir::NumbersOfNow for ItselfOnlyIn<'_> {
     fn thing(&self, n: u64) -> Option<Gid> {
-        Itself(sources()).thing(n)
+        ir::NumbersOfNow::thing(&Itself(sources()), n)
     }
     fn said(&self, n: u64) -> Option<SaidOfNumber> {
-        Itself(sources()).said(n)
+        ir::NumbersOfNow::said(&Itself(sources()), n)
     }
     fn place(&self, n: u64) -> Option<Span> {
         Itself(sources()).place(n).filter(|_| self.0.get(n as usize) == Some(&true))
