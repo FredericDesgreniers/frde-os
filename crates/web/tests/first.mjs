@@ -50,7 +50,7 @@ function visit({ luck, size, sharp, graphics, files, theDiskIsNew, canLock = tru
   if (isLocked) event({ unlocked: null }), steps(0.05);
   w.take(now, 7, files ? files.length - 8192 : 0, theDiskIsNew ? 1 : 0, isLocked ? 1 : 0);
   steps(0.1);
-  for (const e of [{ size }, { online: true }, { seen: true }, { sharp }, { covered: 0 }, { calm }]) event(e);
+  for (const e of [{ size }, { touch_first: size[0] < 1000 }, { online: true }, { seen: true }, { sharp }, { covered: 0 }, { calm }]) event(e);
   if (isLocked) event({ lock_question: { open: false } });
   else if (theDiskIsNew && canLock) event({ lock_question: { open: true } });
   steps(FIRST_SECONDS);

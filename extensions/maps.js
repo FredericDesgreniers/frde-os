@@ -118,7 +118,7 @@ function far(metres) { return metres < 950 ? `${Math.round(metres / 10) * 10} m`
 function long(minutes) { return minutes < 60 ? `${Math.max(1, minutes)} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min` }
 function map() {
   const r = state.route, chosen = state.places[state.chosen];
-  const m = {type: "map", name: "Maps", height: 380};
+  const m = {type: "map", name: "Maps", height: "fill"};
   if (r) return {...m, shapes: [{path: r.path, width: 6, color: "blue"}], markers: [{at: r.from.at, label: r.from.name, color: "green"}, {at: r.to.at, label: r.to.name, icon: "flag", color: "red"}]};
   if (chosen) return {...m, center: chosen.at, zoom: chosen.zoom, markers: [{at: chosen.at, label: chosen.name, icon: "map-pin", color: "red"}]};
   return {...m, markers: state.places.map((p, i) => ({at: p.at, label: p.name, icon: "map-pin", color: "red", action: () => { state.chosen = i }}))};

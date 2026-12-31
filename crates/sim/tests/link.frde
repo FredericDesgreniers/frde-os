@@ -1,5 +1,5 @@
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
-use fos_link::{close, is_one_line, say, Door, Host, Line, Lines, Note, Wanted, LONGEST_NOTE, START};
+use fos_link::{close, is_one_line, say, Door, Host, Line, Lines, Note, Size, Wanted, LONGEST_NOTE, START};
 use fos_shell::{Outside, Read};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
@@ -56,6 +56,7 @@ impl World {
     fn open(&mut self, name: &str, screen: Option<u64>) {
         let mut tab = Tab::of_a_machine_on_another_computer(name.into(), screen, fos_sim::spaces());
         tab.event(NOW, Event::PageSize(0, 0), b"").unwrap();
+        tab.event(NOW, Event::IsMadeForFingers(false), b"").unwrap();
         self.screens.insert(name.into(), Screen { tab, number_on_the_wire: None, inbox: VecDeque::new(), asked_of_the_page: vec![], outside: vec![], words: vec![], trouble: None, died_in_silence: false, connections_it_gave_up: 0 });
         self.connect(name);
     }
@@ -310,6 +311,46 @@ fn a_connection_that_works_is_kept_also_when_it_is_slow() {
     assert_eq!((w.state().timers.len(), w.screens["b"].connections_it_gave_up), (5, 0));
 }
 
+fn displays(w: &World) -> Vec<(u64, Option<(i32, i32, bool, bool)>)> {
+    w.state().screens.iter().map(|(n, s)| (*n, s.display.map(|d| (d.width, d.height, d.touch, d.visible)))).collect()
+}
+
+#[test]
+fn the_machine_knows_what_each_screen_is_like_once_it_stays_so() {
+    let mut w = two();
+    let b = w.screens["b"].tab.screen().unwrap();
+    let of_b = |w: &World| displays(w).into_iter().find(|(n, _)| *n == b).unwrap().1;
+    w.event("b", Event::IsMadeForFingers(true));
+    w.event("b", Event::PageSize(390, 700));
+    w.run(100);
+    assert_eq!(of_b(&w), Some((390, 700, true, true)));
+    let before = w.state().events;
+    for n in 0..40 {
+        w.event("b", Event::PageSize(400 + n, 700));
+        w.run(2);
+    }
+    w.run(100);
+    assert_eq!((of_b(&w), w.state().events), (Some((439, 700, true, true)), before + 1), "pulling a window is one event");
+    w.event("b", Event::Seen(false));
+    w.run(100);
+    assert_eq!(of_b(&w), Some((439, 700, true, false)));
+    w.power_cut();
+    w.run(1500);
+    assert_eq!(of_b(&w), Some((439, 700, true, false)));
+    w.everyone_sees_what_the_machine_has();
+}
+
+#[test]
+fn a_new_screen_is_known_before_it_stayed_the_same_for_a_while() {
+    let mut w = two();
+    w.open("c", None);
+    let known_after = (0..100).find(|_| {
+        w.run(1);
+        w.screens["c"].tab.screen().is_some_and(|c| displays(&w).iter().any(|(n, d)| *n == c && d.is_some()))
+    });
+    assert!(known_after.is_some_and(|steps| steps < 15), "{known_after:?}");
+}
+
 #[test]
 fn a_new_page_has_no_connection_to_give_up_yet() {
     let mut w = two();
@@ -488,6 +529,9 @@ fn hello(name: &str) -> String {
 fn delete(name: &str) -> String {
     fos_json::to_string(&Note::Do { tab: name.into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) })
 }
+fn size(name: &str, width: i32, height: i32) -> String {
+    fos_json::to_string(&Note::Size { tab: name.into(), size: Size { width, height, touch: true } })
+}
 
 #[test]
 fn hostile_screens() {
@@ -498,13 +542,13 @@ fn hostile_screens() {
     let deep = "[".repeat(100_000);
     let state = fos_json::to_string(&Note::Welcome { tab: "a".into(), screen: 1, state: Box::default(), saying: None });
     let events = r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into();
-    let bad = [String::new(), "{}".into(), "\u{0}".into(), deep, state, events, delete("x"), delete("a"), hello(&"n".repeat(65)), r#"{"do":{"tab":"c","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into()];
+    let bad = [String::new(), "{}".into(), "\u{0}".into(), deep, state, events, delete("x"), delete("a"), size("x", 1, 1), size("a", i32::MIN, i32::MAX), hello(&"n".repeat(65)), r#"{"do":{"tab":"c","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into()];
     for (i, note) in bad.iter().enumerate() {
         w.send(100 + i as u32, note);
     }
     let mut rng = Rng::new(3);
     for n in 0..5000 {
-        let mut note = rng.pick(&[hello("a"), delete("b"), hello("z")]).clone().into_bytes();
+        let mut note = rng.pick(&[hello("a"), delete("b"), hello("z"), size("b", 5, 5)]).clone().into_bytes();
         for _ in 0..1 + rng.below(5) {
             let i = rng.below(note.len() as u64) as usize;
             note[i] = *rng.pick(&[0, b'"', b'{', b' ', b'9', 0x80, 0xff]);
@@ -517,7 +561,7 @@ fn hostile_screens() {
     let more_than_anyone_may_say = "x".repeat(LONGEST_NOTE + 100);
     w.send(700, &more_than_anyone_may_say);
     w.on_the_way_to_the_machine.extend(b"99999999999 {}\nstart\n-1 {}\n 5\n");
-    w.run(20);
+    w.run(100);
     assert_eq!(w.state(), &before);
     let mut lines = Lines::new(10);
     lines.read(&[&b"7 12345"[..], &[b'x'; 5000]].concat());
@@ -536,14 +580,32 @@ fn nobody_speaks_for_another() {
     w.run(5);
     w.send(50, &hello("c"));
     w.send(50, &delete("a"));
+    w.send(50, &size("a", 9, 9));
     w.send(50, &hello("a"));
-    w.run(5);
+    w.run(100);
+    assert!(displays(&w).iter().all(|(_, d)| d.is_none_or(|d| d.0 != 9)), "{:?}", displays(&w));
     assert_eq!(w.state().files.len(), 1);
     assert_eq!(w.screens["a"].number_on_the_wire, Some(1), "someone else took its place");
     assert!(!is_one_line(format!("x\n1 {}", delete("a")).as_bytes()), "the second line is in the name of another");
     w.send(50, &delete("c"));
     w.run(5);
     assert_eq!(w.state().files.len(), 0, "it can still speak for itself");
+}
+
+#[test]
+fn a_size_that_cannot_be_or_never_stays_does_no_harm() {
+    let mut w = two();
+    w.send(50, &hello("c"));
+    w.send(50, &size("c", i32::MIN, i32::MAX));
+    w.run(100);
+    let impossible_ones_become = Some((0, 16384, true, true));
+    assert!(displays(&w).iter().any(|(_, d)| *d == impossible_ones_become), "{:?}", displays(&w));
+    let before = w.state().events;
+    for n in 0..500 {
+        w.send(50, &size("c", n, n));
+        w.run(1);
+    }
+    assert_eq!(w.state().events, before, "one that always changes would fill the log");
 }
 
 #[test]

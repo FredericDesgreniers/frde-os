@@ -7,10 +7,11 @@ use std::{
     os::unix::net::UnixStream,
     sync::{
         atomic::{AtomicUsize, Ordering::SeqCst},
-        mpsc::{channel, Receiver, Sender},
+        mpsc::{channel, Receiver, RecvTimeoutError, Sender},
         Arc, Mutex,
     },
     thread,
+    time::{Duration, Instant},
 };
 
 const LONGEST_NOTE_FROM_THE_MACHINE: usize = 64 << 20;
@@ -41,15 +42,28 @@ impl There {
     }
 }
 
+// WHY: a computer that sleeps or loses its network doesn't close anything. A browser answers a ping by itself, also for a hidden page.
+#[derive(Clone, Copy)]
+struct Silence {
+    asks_every: Duration,
+    is_gone_after: Duration,
+}
+const SILENCE: Silence = Silence { asks_every: Duration::from_secs(20), is_gone_after: Duration::from_secs(50) };
+
 pub struct Relay {
+    silence: Silence,
     wire: Mutex<UnixStream>,
     there: Mutex<There>,
 }
 
 impl Relay {
     pub fn start(wire: UnixStream) -> std::io::Result<Arc<Relay>> {
+        Relay::with(wire, SILENCE)
+    }
+
+    fn with(wire: UnixStream, silence: Silence) -> std::io::Result<Arc<Relay>> {
         let mut from = wire.try_clone()?;
-        let relay = Arc::new(Relay { wire: Mutex::new(wire), there: Mutex::default() });
+        let relay = Arc::new(Relay { silence, wire: Mutex::new(wire), there: Mutex::default() });
         let r = relay.clone();
         thread::spawn(move || {
             let (mut lines, mut bytes) = (Lines::new(LONGEST_NOTE_FROM_THE_MACHINE), vec![0; 1 << 16]);
@@ -95,11 +109,26 @@ impl Relay {
     }
 
     pub fn serve_until_it_is_gone(&self, s: &TcpStream, packs: bool) {
+        if s.set_read_timeout(Some(self.silence.is_gone_after)).is_err() {
+            return;
+        }
         let Some((who, notes, bytes_waiting)) = self.join(s) else { return };
         thread::scope(|t| {
-            t.spawn(|| {
+            t.spawn(move || {
                 let (mut to, mut packer) = (s, packs.then(web::Packer::new));
-                for note in notes {
+                let mut asks_at = Instant::now() + self.silence.asks_every;
+                loop {
+                    if Instant::now() >= asks_at {
+                        if to.write_all(&web::ping()).is_err() {
+                            break;
+                        }
+                        asks_at = Instant::now() + self.silence.asks_every;
+                    }
+                    let note = match notes.recv_timeout(asks_at.saturating_duration_since(Instant::now())) {
+                        Ok(note) => note,
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    };
                     let sent = messages_whose_last_ends_the_line(&note).try_for_each(|p| to.write_all(&packer.as_mut().map_or_else(|| web::text_message(&p), |k| k.text_message(&p))));
                     bytes_waiting.fetch_sub(note.len(), SeqCst);
                     if sent.is_err() {
@@ -167,7 +196,7 @@ fn packed_notes_only_say_what_is_new() {
 #[cfg(test)]
 mod made_up {
     use super::*;
-    use std::{io::BufRead, net::TcpListener, time::Duration};
+    use std::{io::BufRead, net::TcpListener};
 
     pub struct MadeUpMachine {
         wire: UnixStream,
@@ -178,10 +207,13 @@ mod made_up {
 
     impl MadeUpMachine {
         pub fn in_its_firmware() -> MadeUpMachine {
+            Self::with(SILENCE)
+        }
+        pub(super) fn with(silence: Silence) -> MadeUpMachine {
             let (wire, ours) = UnixStream::pair().unwrap();
             wire.set_read_timeout(Some(crate::vm::STUCK)).unwrap();
             let heard = BufReader::new(wire.try_clone().unwrap());
-            MadeUpMachine { wire, heard, relay: Relay::start(ours).unwrap(), browsers: TcpListener::bind("127.0.0.1:0").unwrap() }
+            MadeUpMachine { wire, heard, relay: Relay::with(ours, silence).unwrap(), browsers: TcpListener::bind("127.0.0.1:0").unwrap() }
         }
         pub fn started() -> MadeUpMachine {
             let mut m = Self::in_its_firmware();
@@ -270,4 +302,16 @@ fn a_machine_that_starts_again_knows_nobody() {
     m.says(&format!("{b_is} half a no\nstart\n"));
     while b.gets().is_some() {}
     assert!(m.relay.there.lock().unwrap().browsers.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn whoever_no_longer_answers_is_gone() {
+    let mut m = made_up::MadeUpMachine::with(Silence { asks_every: Duration::from_millis(50), is_gone_after: Duration::from_secs(1) });
+    m.starts();
+    let (b, b_is) = m.browser_and_its_number();
+    let was_asked = b.gets();
+    assert_eq!(was_asked, Some(String::new()));
+    assert_eq!(m.hears(), format!("{b_is}\n"));
+    while b.gets().is_some() {}
 }

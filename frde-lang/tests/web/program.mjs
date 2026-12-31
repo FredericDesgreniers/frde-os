@@ -129,12 +129,20 @@ const goes_on = async () => {
   is("others go on meanwhile", await slow, [200, '[0,"slow came"]']);
   is("and after it", await call("one_of", "[1]"), [200, "[0,2]"]);
   // Who only comes to take a place keeps others out for as long as they are there, and no longer.
-const all = await come(700, port);
+  const all = await come(700, port);
   await sleep(300);
   is("how many can stay", all.filter((s) => !s.is_gone).length <= 512, true);
   all.forEach((s) => s.destroy());
   await sleep(300);
   is("then there is room", await only_status(get()), [200]);
+  // They are gone before the server gets to them. It has to stand still for that, or it would be luck.
+  server.kill("SIGSTOP");
+  (await come(200, port)).forEach((s) => s.resetAndDestroy());
+  await sleep(100);
+  server.kill("SIGCONT");
+  const then = Date.now();
+  is("who left early", await only_status(get()), [200]);
+  is("holds nobody up", Date.now() - then < 5000, true);
   // They ask for much, and don't wait for the answer.
   for (let i = 0; i < 100; i++) await new Promise((f) => { const s = net.connect(port, "127.0.0.1", () => { s.write(get("", "/program.js").repeat(20), () => { s.resetAndDestroy(); f(); }); }); s.on("error", () => {}); });
   let left;

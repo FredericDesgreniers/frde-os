@@ -165,7 +165,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
   What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
 - It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
   browser does. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire, as a socket that is a file, and is told `who` is there.
-- There are 512 places for all who come, and whoever says nothing keeps one for a minute. So if the whole internet can reach it, something in front of it has to limit how many each may have.
+- There are 512 places for all who come, and whoever says nothing keeps one for a minute. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
 
 ## What the language takes over
 

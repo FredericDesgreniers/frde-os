@@ -250,6 +250,7 @@ kinds! {
     "layout_changed": Body::LaidOut { .. },
     "screen_opened": Body::ScreenOpened,
     "screen_closed": Body::ScreenClosed,
+    "screen_changed": Body::ScreenChanged { .. },
     "map_moved": Body::MapMoved { .. },
     "theme_changed": Body::ThemeChanged { .. },
     "budget_changed": Body::BudgetChanged { .. },

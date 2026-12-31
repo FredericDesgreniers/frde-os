@@ -1,6 +1,6 @@
 use crate::{sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, Spaces, State};
-use fos_link::{Note, Wanted};
+use fos_link::{Note, Size, Wanted};
 use fos_log::BlockDevice;
 use fos_shell::{Intent, Status};
 use fos_ui::gpu::Gpu;
@@ -35,6 +35,7 @@ struct Follower {
     beat: u64,
     saying: Option<String>,
     joined: bool,
+    size_it_told: Option<Size>,
     asked_to_join_at: Option<u64>,
     without_an_answer_since: Option<u64>,
     full: bool,
@@ -53,7 +54,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>, linked: bool, spaces: Spaces) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, beat: 0, saying: None, joined: false,
+            surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, beat: 0, saying: None, joined: false, size_it_told: None,
             asked_to_join_at: None, without_an_answer_since: None, full: false, spaces_that_only_show: spaces, refused_since_we_asked: false, checking_whether_the_way_still_works: false,
             something_came_since_the_last_step: false, without_a_word_since: None, without_a_word_on_this_connection_since: None, not_confirmed_in_words: BTreeMap::new(), done_while_there_was_no_machine_to_tell: vec![], count: 0,
         }
@@ -110,7 +111,7 @@ impl Follower {
                     self.surface.go_on_with_a_screen_of_a_machine_that_may_be_another(screen);
                 }
                 (self.screen, self.state) = (Some(screen), Some(*state));
-                (self.joined, self.full) = (true, false);
+                (self.joined, self.full, self.size_it_told) = (true, false, None);
                 self.tell_what_had_to_wait(me, out);
             }
             Note::Heard { tab } if tab == me && self.joined => self.tell_what_had_to_wait(me, out),
@@ -165,6 +166,11 @@ impl Follower {
             } else {
                 "The machine runs in another tab, and that one doesn't answer. Your browser may have put it to sleep. Open it or close it to go on here."
             });
+        }
+        let size = self.surface.size_once_the_page_said_all_of_it();
+        if let Some(size) = size.filter(|_| self.joined && size != self.size_it_told) {
+            self.size_it_told = Some(size);
+            out.push(Note::Size { tab: me.into(), size });
         }
         if let (true, Some(state)) = (self.joined, &self.state) {
             if let Some(i) = self.surface.shell.left(state) {
@@ -324,7 +330,7 @@ impl<D: BlockDevice> Tab<D> {
             }
             Event::TriedToConnectGoogle(worked) => f.surface.tried_to_connect_google(worked && self.google_in_case_the_machine_comes_here.as_ref().is_some_and(|p| self.up < p.until)),
             event => {
-                let also_counts_before_the_first_state = matches!(event, Event::PageSize(..) | Event::PixelsToAUnit(_) | Event::DrawsByItself | Event::WantsLessMotion(_) | Event::PixelsThatAKeyboardCovers(_) | Event::CanConnectGoogle | Event::Locking(_));
+                let also_counts_before_the_first_state = matches!(event, Event::PageSize(..) | Event::IsMadeForFingers(_) | Event::PixelsToAUnit(_) | Event::DrawsByItself | Event::WantsLessMotion(_) | Event::PixelsThatAKeyboardCovers(_) | Event::CanConnectGoogle | Event::Locking(_));
                 if also_counts_before_the_first_state {
                     f.surface.input(event, &State::default());
                 } else if let Some(intent) = f.state.as_ref().and_then(|s| f.surface.input(event, s)) {
