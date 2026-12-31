@@ -5,7 +5,7 @@
 use crate::{
     heap::{Cell, Value, S},
     lib_calls::{fixed, is_native, NATIVES},
-    run::{end_the_text, number, Error, Machine, Res, Shared, Text},
+    run::{end_the_text, number, Error, Machine, Res, Text},
 };
 
 pub mod place_in_the_machine {
@@ -20,7 +20,6 @@ pub mod place_in_the_machine {
     pub const SCOPES_GONE_AFTER_THE_INPUT: i32 = 64;
     pub const ONLY_VIEW_RUNS: i32 = 72;
     pub const A_GLOBAL_CHANGED: i32 = 80;
-    const _: () = assert!(size_of::<super::Shared>() == A_GLOBAL_CHANGED as usize + 8);
 }
 pub const PLACE_OF_THE_PARENT_IN_A_SCOPE: i32 = 32;
 
@@ -482,4 +481,28 @@ pub extern "C" fn method(m: M, name: i64, this: P, count: i64) -> i64 {
             None => m.run_built_in(this, count as usize, |m, of, args| m.method(&of, &name, args)),
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::place_in_the_machine::*;
+    use crate::run::Shared;
+
+    #[test]
+    fn the_code_finds_everything_where_the_machine_has_it() {
+        let c = Shared {
+            words_until_a_pause: 1, line: 2, end_of_the_stack: 3, left_of_the_processors_stack: 4, address_of_the_cells: 5, address_of_the_globals: 6,
+            scope_of_the_next_function: 7, old_cells: 8, scopes_gone_after_the_input: 9, only_view_runs: 10, a_global_changed: 11,
+        };
+        let places = [
+            WORDS_UNTIL_A_PAUSE, LINE, END_OF_THE_STACK, LEFT_OF_THE_PROCESSORS_STACK, ADDRESS_OF_THE_CELLS, ADDRESS_OF_THE_GLOBALS,
+            SCOPE_OF_THE_NEXT_FUNCTION, OLD_CELLS, SCOPES_GONE_AFTER_THE_INPUT, ONLY_VIEW_RUNS, A_GLOBAL_CHANGED,
+        ];
+        assert_eq!(size_of::<Shared>(), places.len() * 8);
+        for (n, place) in places.into_iter().enumerate() {
+            // SAFETY: each place is within `c`, whose fields have no gaps but the second half of `line`, which isn't read.
+            let there = unsafe { core::ptr::from_ref(&c).cast::<u8>().add(place as usize).cast::<u32>().read() };
+            assert_eq!(there as usize, n + 1);
+        }
+    }
 }

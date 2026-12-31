@@ -197,7 +197,7 @@ impl Machine<'_> {
                     }
                     let as_the_code_made_it = match as_the_code_made_it {
                         Some(Value::Object(f)) => match self.props(*f).get(n) {
-                            Some((usual_place, v)) if usual_place == k => Some(v.clone()),
+                            Some((name_at_the_usual_place, v)) if name_at_the_usual_place == k => Some(v.clone()),
                             _ => self.prop(*f, k)?,
                         },
                         _ => None,

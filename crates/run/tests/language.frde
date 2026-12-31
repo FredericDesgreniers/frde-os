@@ -129,6 +129,33 @@ fn destructuring_and_spread() {
 }
 
 #[test]
+fn a_loop_sees_what_is_added_to_its_list() {
+    is("const l = [1, 2]; out = []; for (const x of l) { out.push(x); if (x < 4) l.push(x + 2) }", json!([1, 2, 3, 4, 5]));
+}
+
+#[test]
+fn what_is_built_in_keeps_what_it_holds_while_the_code_of_the_app_runs() {
+    let cleans = "let last = 0; const t = () => 'text ' + ++last, o = () => ({n: t()});
+        const clean = () => { for (let i = 0; i < 17; i++) 'x'.repeat(1 << 20) + i; for (let i = 0; i < 50; i++) [t(), o()] };
+        const l = [o(), o(), o(), o()], gone = () => { l.splice(0); clean() };\n";
+    let texts = |ns: &[u32]| json!(ns.iter().map(|n| format!("text {n}")).collect::<Vec<_>>());
+    for (code, want) in [
+        ("out = l.map(x => { gone(); return x.n + '!' }).map(x => x.slice(0, -1))", texts(&[1, 2, 3, 4])),
+        ("out = l.map(x => { gone(); return x }).map(x => x.n)", texts(&[1, 2, 3, 4])),
+        ("out = Array.from(l, x => { gone(); return x }).map(x => x.n)", texts(&[1, 2, 3, 4])),
+        ("out = l.flatMap(x => { gone(); return [x] }).map(x => x.n)", texts(&[1, 2, 3, 4])),
+        ("out = l.filter(x => { gone(); return true }).map(x => x.n)", texts(&[1, 2, 3, 4])),
+        ("out = l.toSorted((a, b) => { gone(); return a.n < b.n ? 1 : -1 }).map(x => x.n)", texts(&[4, 3, 2, 1])),
+        ("out = l.reduce((all, x) => { gone(); return [...all, x.n] }, [])", texts(&[1, 2, 3, 4])),
+        ("out = []; const m = new Map(l.map(x => [x.n, x])); l.splice(0); m.forEach((v, k) => { m.clear(); clean(); out.push(v.n); if (k !== v.n) out.push(k) })", texts(&[1, 2, 3, 4])),
+        ("let n = 0; out = ['1234 or 1234'.replaceAll(1234, x => { x = 'other'; clean(); return n++ })]", json!(["0 or 1"])),
+        ("out = []; try { clean(); throw o() } catch (e) { clean(); out.push(e.n.slice(0, 4)) } finally { clean() }", json!(["text"])),
+    ] {
+        is(&format!("{cleans}{code}"), want);
+    }
+}
+
+#[test]
 fn lists() {
     is("[3, 1, 10, 2].sort()", json!([1, 10, 2, 3]));
     is("[3, 1, 10, 2].sort((a, b) => b - a)", json!([10, 3, 2, 1]));
@@ -1251,6 +1278,8 @@ fn trying_out_finds_what_would_break_later() {
     let web = |then: &str| format!("{view}os({{do: 'web.request', url: 'https://a.test', tag: 'x'}}); function event(e) {{ if (e.type == 'web') {{ {then} }} }}");
     broken(&web("JSON.parse(e.body)"), "in event()");
     try_out(&web("if (e.status == 200) JSON.parse(e.body)"), &Value::Null, &Nothing, &ok).unwrap();
+    let each_button_on_the_first_screen = "let l = [1]; function view() { return [{type: 'button', label: 'Clear', action: () => { l = [] }}, ...l.map(x => ({type: 'button', label: 'x', action: () => { l[0].toFixed() }}))] }";
+    try_out(each_button_on_the_first_screen, &Value::Null, &Nothing, &ok).unwrap();
     let e = try_out(COUNTER, &Value::Null, &Nothing, &|_| Err("no".into())).unwrap_err();
     assert!(e.contains("no"));
 }

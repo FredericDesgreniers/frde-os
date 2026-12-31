@@ -112,7 +112,9 @@ impl S {
         S(at as *const Head)
     }
     fn head(&self) -> &Head {
-        // SAFETY: one that the machine counts is only freed by its cleaning, which finds every place where it's kept, or with the machine.
+        // SAFETY: one that the machine counts is freed with it, or once `Machine::clean` doesn't find it: that looks at the stack, the globals, what went wrong,
+        // all cells that these lead to, and `still_needed_by_what_is_built_in`, where whatever is built in puts what it holds before it calls the app's code.
+        // Those of the code are freed with the code, which the machine shares, and simple letters never.
         unsafe { &*self.0 }
     }
     pub fn mark(self) {
@@ -132,7 +134,7 @@ impl S {
     pub fn how_many_were_made() -> usize {
         TEXTS.with_borrow(|t| t.in_the_order_they_were_made.len())
     }
-    pub fn free_unmarked_and_measure_the_rest(from: usize) -> usize {
+    pub unsafe fn free_unmarked_and_measure_the_rest(from: usize) -> usize {
         TEXTS.with_borrow_mut(|t| {
             let (mut to, mut room) = (from, 0);
             for n in from..t.in_the_order_they_were_made.len() {
@@ -142,7 +144,7 @@ impl S {
                     t.in_the_order_they_were_made[to] = s;
                     to += 1;
                 } else {
-                    // SAFETY: whoever cleans has marked all that anyone can still reach.
+                    // SAFETY: whoever calls this has marked all that anyone can still reach.
                     unsafe { s.free_the_last_one() };
                 }
             }
