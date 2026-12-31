@@ -682,7 +682,7 @@ pub fn layout_scrolled(
     cx.settle(&mut page, h);
     match (side, across) {
         (Some(side), Some(w)) => {
-            let high = if seen_height > 0 { seen_height } else { h };
+            let high = if seen_height > 0 { seen_height } else { h.px() };
             let mut part = cx.solve(side.scrolling_in_a_height_of(high), w);
             cx.settle(&mut part, high);
             cx.emit(&part, 0, 0, theme.bg, None);
@@ -692,7 +692,7 @@ pub fn layout_scrolled(
         _ => {}
     }
     cx.emit(&page, from + (width - from - main) / 2, 0, theme.bg, None);
-    (cx.scene.height, cx.scene.foot, cx.scene.show_first) = (h, page.foot(), page.top_of_what_is_sought());
+    (cx.scene.height, cx.scene.foot, cx.scene.show_first) = (h.px(), page.foot(), page.top_of_what_is_sought());
     // WHY: every test that shows a page looks for it here.
     debug_assert!(width < NARROWEST_THAT_EVERYTHING_FITS || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
     cx.scene

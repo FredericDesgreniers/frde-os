@@ -1,0 +1,118 @@
+use core::{iter::Sum, ops::{Add, AddAssign, Div, Mul, Neg, Sub, SubAssign}};
+
+const MOST: i32 = 50_000_000;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Length(i32);
+
+impl Length {
+    pub const ENDLESS: Length = Length(MOST);
+
+    pub fn px(self) -> i32 {
+        self.0
+    }
+    pub fn max(self, o: impl Into<Length>) -> Length {
+        Length(self.0.max(o.into().0))
+    }
+    pub fn min(self, o: impl Into<Length>) -> Length {
+        Length(self.0.min(o.into().0))
+    }
+    pub fn times_a_part(self, of: i32, from: i32) -> Length {
+        Length::from_large(self.0 as i64 * of as i64 / from.max(1) as i64)
+    }
+    pub fn from_large(n: i64) -> Length {
+        Length(n.clamp(-(MOST as i64), MOST as i64) as i32)
+    }
+}
+impl From<i32> for Length {
+    fn from(n: i32) -> Length {
+        Length::from_large(n as i64)
+    }
+}
+impl PartialEq<i32> for Length {
+    fn eq(&self, o: &i32) -> bool {
+        self.0 == *o
+    }
+}
+impl PartialOrd<i32> for Length {
+    fn partial_cmp(&self, o: &i32) -> Option<core::cmp::Ordering> {
+        self.0.partial_cmp(o)
+    }
+}
+impl Add for Length {
+    type Output = Length;
+    fn add(self, o: Length) -> Length {
+        Length::from_large(self.0 as i64 + o.0 as i64)
+    }
+}
+impl Add<i32> for Length {
+    type Output = Length;
+    fn add(self, o: i32) -> Length {
+        self + Length::from(o)
+    }
+}
+impl Sub for Length {
+    type Output = Length;
+    fn sub(self, o: Length) -> Length {
+        self + -o
+    }
+}
+impl Sub<i32> for Length {
+    type Output = Length;
+    fn sub(self, o: i32) -> Length {
+        self - Length::from(o)
+    }
+}
+impl Neg for Length {
+    type Output = Length;
+    fn neg(self) -> Length {
+        Length(-self.0)
+    }
+}
+impl Mul<i32> for Length {
+    type Output = Length;
+    fn mul(self, o: i32) -> Length {
+        Length::from_large(self.0 as i64 * o as i64)
+    }
+}
+impl Div<i32> for Length {
+    type Output = Length;
+    fn div(self, o: i32) -> Length {
+        Length(self.0 / o)
+    }
+}
+impl AddAssign for Length {
+    fn add_assign(&mut self, o: Length) {
+        *self = *self + o;
+    }
+}
+impl AddAssign<i32> for Length {
+    fn add_assign(&mut self, o: i32) {
+        *self = *self + o;
+    }
+}
+impl SubAssign for Length {
+    fn sub_assign(&mut self, o: Length) {
+        *self = *self - o;
+    }
+}
+impl Sum for Length {
+    fn sum<I: Iterator<Item = Length>>(all: I) -> Length {
+        all.fold(Length(0), |a, b| a + b)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_length_stops_where_a_number_would_overflow() {
+        let most = Length::from(i32::MAX);
+        assert_eq!([most + most, most * i32::MAX, most - -most, vec![most; 10_000].into_iter().sum()], [Length::ENDLESS; 4]);
+        assert_eq!([-most - most, most * i32::MIN, Length::from(i32::MIN)], [-Length::ENDLESS; 3]);
+        assert_eq!((Length::from(700).times_a_part(10_000, 1), Length::from(30) + 12 - 2), (Length::from(7_000_000), Length::from(40)));
+        let boxes_in_boxes_that_all_start_at_the_end = 40;
+        assert!(Length::ENDLESS.px().checked_mul(boxes_in_boxes_that_all_start_at_the_end).is_some());
+    }
+}

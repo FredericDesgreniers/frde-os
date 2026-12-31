@@ -500,7 +500,13 @@ fn primitive_with_any_properties(rng: &mut Rng, depth: u32, w: &dyn Fn(&mut Rng)
             n
         }
         _ => {
-            let children: Vec<_> = (0..rng.below(6)).map(|_| random_tree(rng, depth + 1)).collect();
+            let mut children: Vec<_> = (0..rng.below(6)).map(|_| random_tree(rng, depth + 1)).collect();
+            let is_crowded = rng.below(80) == 0;
+            if is_crowded {
+                let high = json!({"type": "box", "ratio": [1, 1000], "height": (*rng.pick(&["fill", "fit"]))});
+                children.push(json!({"type": "box", "children": vec![high.clone(); 1100]}));
+                children.extend(vec![high; 1100]);
+            }
             let mut f = json!({"type": "box", "children": children, "flow": (*rng.pick(&["column", "row", "wrap", "grid", "layers"]))});
             for (key, all) in [("columns", &tracks[..]), ("rows", &tracks), ("fill", &colors), ("border", &colors), ("color", &colors), ("gap", &[json!(8), json!(4000), json!([2, 20])]),
                 ("pad", &[json!(12), json!(4000), json!([4, 8]), json!([0, 1, 2, 3])]), ("radius", &[json!(8), json!(i32::MAX)]), ("ratio", &[json!([1, 1]), json!([16, 9]), json!([0, -5]), json!([i32::MAX, 1]), json!([1, i32::MAX])]),
