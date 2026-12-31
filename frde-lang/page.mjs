@@ -1,5 +1,4 @@
-// Runs what `web.sh` made in Node, with a border of its own instead of most of the page, and says how long everything takes: page.mjs file.wasm
-import fs from "node:fs"; const f = process.argv[2]; const buf = fs.readFileSync(f);
+import fs from "node:fs"; const [, , program] = process.argv; const buf = fs.readFileSync(program);
 let t = performance.now(); const m = new WebAssembly.Module(buf); let w, shows = 0, logs = [], reqs = [];
 const text = (a, n) => Buffer.from(w.memory.buffer, a, n).toString();
 const worker = fs.readFileSync(new URL("../crates/web/page/worker.js", import.meta.url), "utf8");

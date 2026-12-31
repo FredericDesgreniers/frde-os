@@ -110,7 +110,7 @@ pub struct Hidden {
 }
 
 pub fn check_fn(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::during(Some(Whole::Fn(f)), || check_fn_(f, nodes))
+    noted::while_checking(Some(Whole::Fn(f)), || check_fn_(f, nodes))
 }
 fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = func(f);
@@ -157,7 +157,7 @@ fn check_fn_(f: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     Some(c.done(params, ret, body))
 }
 pub fn check_const(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
-    noted::during(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
+    noted::while_checking(Some(Whole::ConstOrStatic(n)), || check_const_(n, nodes))
 }
 fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     let it = konst(n);
@@ -175,7 +175,7 @@ fn check_const_(n: u32, nodes: &Nodes) -> Option<Checked<'_>> {
     Some(c.done(vec![], ty, body))
 }
 pub fn check_expr<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
-    noted::during(None, || check_expr_(s, e, ty, nodes))
+    noted::while_checking(None, || check_expr_(s, e, ty, nodes))
 }
 fn check_expr_<'a>(s: &Scope<'a>, e: L<Expr>, ty: Ty, nodes: &'a Nodes) -> Checked<'a> {
     let mut c = Check::new(nodes, s.module, s.generics, Owner::None, vec![]);

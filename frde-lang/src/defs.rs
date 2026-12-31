@@ -344,7 +344,7 @@ pub fn block_module(b: L<ast::Block>) -> Option<u32> {
     MODULE_OF_EACH_EARLY_BLOCK_WITH_ITEMS.get().unwrap().get(&at).copied().or_else(|| MODULE_OF_EACH_BLOCK_WITH_ITEMS.read().unwrap().iter().find(|x| x.0 == at).map(|x| x.1))
 }
 pub fn declare_block_that_a_macro_made(m: u32, b: L<ast::Block>) -> u32 {
-    crate::noted::late(|| declare_late(m, b))
+    crate::noted::declare_in_this_body(|| declare_late(m, b))
 }
 fn declare_late(m: u32, b: L<ast::Block>) -> u32 {
     let mut c = Collect::default();

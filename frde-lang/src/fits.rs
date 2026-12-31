@@ -153,7 +153,7 @@ pub fn check_hidden(f: u32) {
                     found = true;
                 } else if !seen.contains(&t) && seen.len() < 200 {
                     seen.push(t);
-                    found |= crate::mono::behind(f, n).is_some_and(|u| look(u.subst(args), of, seen));
+                    found |= crate::mono::type_behind_impl_trait(f, n).is_some_and(|u| look(u.subst(args), of, seen));
                 }
             }
             if let Kind::Closure(c, args) = *t {
@@ -168,7 +168,7 @@ pub fn check_hidden(f: u32) {
     }
     let s = sig(f);
     for n in 0..s.returned_impl_traits.len() as u32 {
-        if crate::mono::behind(f, n).is_some_and(|t| look(t, f, &mut vec![])) {
+        if crate::mono::type_behind_impl_trait(f, n).is_some_and(|t| look(t, f, &mut vec![])) {
             error(func(f).name.span, "what this returns would have itself in it, so it would never end: return a `Box<dyn ..>`");
         }
     }

@@ -55,8 +55,6 @@ impl Build {
         Some(&v.blob)
     }
 
-    // ---- Small steps ----
-
     pub fn block(&mut self) -> B {
         self.f.blocks.push(ir::Block { params: vec![], all: vec![], end: ir::End::Never, cold: false });
         self.f.blocks.len() as B - 1
@@ -230,8 +228,6 @@ impl Build {
         self.cur = out;
     }
 
-    // ---- Calls ----
-
     /// The registers that a value takes when it's given to a function.
     fn flat(&mut self, v: Vl, abi: Abi, to: &mut Vec<V>) {
         match v {
@@ -396,7 +392,7 @@ impl Build {
     /// Calls a function by its name.
     fn call_fn(&mut self, f: u32, args: Tys, vals: &[Vl], tys: Vec<Ty>, ret: Ty, dest: Option<(V, i32)>, never: bool) -> Vl {
         match reach(f, args) {
-            Reach::Inst(Inst::Make(a, v, args)) => {
+            Reach::Inst(Inst::Ctor(a, v, args)) => {
                 let t = mk(Kind::Adt(a, args));
                 let l = layout(t);
                 let (at, off) = dest.unwrap_or_else(|| (self.room(l), 0));
@@ -409,9 +405,9 @@ impl Build {
                 let it = func(f);
                 self.heard.foreign(&tys, ret);
                 let name = ast::attr(it.ast.attrs, kw::link_name).and_then(|a| a.toks.iter().find(|t| t.sym != kw::Empty && t.sym.str() != "=")).map_or(it.name.sym, |t| t.sym);
-                self.call(Callee::Global(crate::whole::named(name)), vals, ret, dest, it.abi, never)
+                self.call(Callee::Global(crate::whole::by_name_for_other_languages(name)), vals, ret, dest, it.abi, never)
             }
-            Reach::Table(n) => {
+            Reach::InTable(n) => {
                 let Vl::Two(at, table) = vals[0] else { unreachable!() };
                 let p = self.load(table, 24 + n as i32 * 8, T::I64);
                 let mut all = vec![Vl::One(at)];
@@ -428,11 +424,11 @@ impl Build {
                 }
                 self.call(Callee::Ptr(p), &all, ret, dest, Abi::Own, never)
             }
-            Reach::Call(k, t) => {
+            Reach::CallOfFirstArg(k, t) => {
                 let spread = self.spread(tys[1], vals[1]);
                 self.call_by(k, t, vals[0], &spread, ret, dest)
             }
-            Reach::Own(f, args) => {
+            Reach::WrittenByTheCompiler(f, args) => {
                 let v = crate::own_fns::call(self, func(f).name.sym.str(), args, vals, &tys, ret);
                 if let Some((at, off)) = dest {
                     self.store_as(at, off, layout(ret), v);
@@ -460,10 +456,8 @@ impl Build {
             return;
         }
         let v = if meta == NONE { Vl::One(at) } else { Vl::Two(at, meta) };
-        self.call_inst(Inst::Drop(t), &[v], Ty::unit(), None);
+        self.call_inst(Inst::DropInPlace(t), &[v], Ty::unit(), None);
     }
-
-    // ---- Values of types ----
 
     /// Puts a struct or a variant together from its fields.
     fn make(&mut self, at: V, off: i32, t: Ty, v: u32, fields: &[(u32, La, Vl)]) {
@@ -658,8 +652,6 @@ impl Build {
         }
         n
     }
-
-    // ---- Arithmetic ----
 
     fn arith(&mut self, op: BinOp, x: Vl, y: Vl, a: Ty, b: Ty) -> Vl {
         if let (Vl::Two(x, xh), Vl::Two(y, yh)) = (x, y) {
@@ -1013,13 +1005,13 @@ impl Build {
         match *t {
             Kind::FnDef(f, a) => match reach(f, a) {
                 Reach::Inst(i) => self.global(code(i)),
-                Reach::Foreign(f) => self.global(crate::whole::named(func(f).name.sym)),
+                Reach::Foreign(f) => self.global(crate::whole::by_name_for_other_languages(func(f).name.sym)),
                 r => {
                     error(self.at, format!("this function has no address ({r:?})"));
                     self.word(0)
                 }
             },
-            Kind::Closure(c, a) => self.global(code(Inst::Plain(c, a))),
+            Kind::Closure(c, a) => self.global(code(Inst::ClosureAsFn(c, a))),
             _ => unreachable!("{t}"),
         }
     }
@@ -1079,7 +1071,7 @@ pub fn table(t: Ty, d: Ty) -> Gid {
     let l = layout(t);
     let mut b = Blob { bytes: vec![0; 8], links: vec![], align: 8 };
     if drops(t) {
-        b.links.push((0, code(Inst::Drop(t)), 0));
+        b.links.push((0, code(Inst::DropInPlace(t)), 0));
     }
     b.bytes.extend(l.size.to_le_bytes());
     b.bytes.extend(l.align.to_le_bytes());
@@ -1087,12 +1079,12 @@ pub fn table(t: Ty, d: Ty) -> Gid {
         let args = list(&[&[t], &args[1..]].concat());
         let i = match reach(*f, args) {
             Reach::Inst(i) => i,
-            Reach::Call(k, t) => {
+            Reach::CallOfFirstArg(k, t) => {
                 let all = args[1];
                 match *t {
                     // What's behind the pointer is just what the closure wants.
                     Kind::Closure(c, a) if k != FnTrait::FnOnce && *closure(c).kind.get().unwrap() != FnTrait::FnOnce => Inst::Closure(c, a),
-                    _ => Inst::Call(k, t, all),
+                    _ => Inst::CallBehindPointer(k, t, all),
                 }
             }
             r => unreachable!("{r:?}"),
@@ -1101,7 +1093,7 @@ pub fn table(t: Ty, d: Ty) -> Gid {
         let i = match (i, func(*f).owner) {
             (Inst::Fn(..), Owner::Trait(tr)) if [t_fn(), t_fn_mut(), t_fn_once()].contains(&tr) => {
                 let k = if tr == t_fn() { FnTrait::Fn } else if tr == t_fn_mut() { FnTrait::FnMut } else { FnTrait::FnOnce };
-                Inst::Call(k, t, args[1])
+                Inst::CallBehindPointer(k, t, args[1])
             }
             _ => i,
         };
@@ -1128,23 +1120,23 @@ pub fn sig_of(i: Inst) -> (Vec<Ty>, Ty) {
             let (p, r) = it.sig.get().unwrap();
             (std::iter::once(me).chain(p.iter().map(|t| put(*t, args))).collect(), put(*r, args))
         }
-        Inst::Drop(t) => (vec![t.ptr(true)], Ty::unit()),
-        Inst::Call(_, t, args) => {
+        Inst::DropInPlace(t) => (vec![t.ptr(true)], Ty::unit()),
+        Inst::CallBehindPointer(_, t, args) => {
             let ret = settled(mk(Kind::Proj(t_fn_once(), kw::Output, list(&[t, args]))));
             let Kind::Tuple(l) = *args else { unreachable!() };
             (std::iter::once(t.ptr(true)).chain(l.iter().copied()).collect(), ret)
         }
-        Inst::Plain(c, args) => {
+        Inst::ClosureAsFn(c, args) => {
             let (p, r) = closure(c).sig.get().unwrap();
             (p.iter().map(|t| put(*t, args)).collect(), put(*r, args))
         }
-        Inst::Make(a, v, args) => {
+        Inst::Ctor(a, v, args) => {
             let t = mk(Kind::Adt(a, args));
             (field_types_of(t, v), t)
         }
-        Inst::Clone(t) => (vec![t.refer(false)], t),
+        Inst::CloneOfParts(t) => (vec![t.refer(false)], t),
         Inst::Const(c, args) => (vec![], put(const_ty(c), args)),
-        Inst::Kept(b, args) => (vec![], put(b.0.vars[mir::Body::RETURNED as usize].ty, args)),
+        Inst::ConstWithoutAName(b, args) => (vec![], put(b.0.vars[mir::Body::RETURNED as usize].ty, args)),
     }
 }
 
@@ -1217,7 +1209,7 @@ pub fn forget(i: Inst) {
 fn lower(i: Inst) -> Lowered {
     let (params, ret) = sig_of(i);
     let args = match i {
-        Inst::Fn(_, a) | Inst::Closure(_, a) | Inst::Plain(_, a) | Inst::Make(_, _, a) | Inst::Const(_, a) | Inst::Kept(_, a) => a,
+        Inst::Fn(_, a) | Inst::Closure(_, a) | Inst::ClosureAsFn(_, a) | Inst::Ctor(_, _, a) | Inst::Const(_, a) | Inst::ConstWithoutAName(_, a) => a,
         _ => &[],
     };
     let mut b = Build::new(args, Span(0));
@@ -1225,7 +1217,7 @@ fn lower(i: Inst) -> Lowered {
     b.f.never_returns = ret.is_never();
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
-        if b.f.abi != Abi::Own || crate::whole::exported(f).is_some() {
+        if b.f.abi != Abi::Own || crate::whole::name_for_other_languages(f).is_some() {
             b.heard.foreign(&params, ret);
         }
     }
@@ -1274,8 +1266,8 @@ fn lower(i: Inst) -> Lowered {
             Some(body) => b.body(&body, vals, to, l),
             None => error(konst(c).name.span, "this constant has no value"),
         },
-        Inst::Kept(body, _) => b.body(body.0, vals, to, l),
-        Inst::Drop(t) => {
+        Inst::ConstWithoutAName(body, _) => b.body(body.0, vals, to, l),
+        Inst::DropInPlace(t) => {
             let (at, meta) = match vals[0] {
                 Vl::Two(a, m) => (a, m),
                 Vl::One(a) => (a, NONE),
@@ -1284,7 +1276,7 @@ fn lower(i: Inst) -> Lowered {
             b.drop_glue(t, at, meta);
             b.end(ir::End::Return(vec![]));
         }
-        Inst::Call(k, t, _) => {
+        Inst::CallBehindPointer(k, t, _) => {
             let me = match (k, vals[0]) {
                 (FnTrait::FnOnce, Vl::One(p)) => b.load_as(p, 0, layout(t)),
                 (_, v) => v,
@@ -1293,7 +1285,7 @@ fn lower(i: Inst) -> Lowered {
             let v = b.call_by(k, t, me, &args, ret, to.map(|t| (t, 0)));
             b.give(v);
         }
-        Inst::Plain(c, a) => {
+        Inst::ClosureAsFn(c, a) => {
             let t = mk(Kind::Closure(c, a));
             let me = match closure(c).kind.get().unwrap() {
                 FnTrait::FnOnce => Vl::No,
@@ -1303,14 +1295,14 @@ fn lower(i: Inst) -> Lowered {
             let v = b.call_inst(Inst::Closure(c, a), &all, ret, to.map(|t| (t, 0)));
             b.give(v);
         }
-        Inst::Make(_, v, _) => {
+        Inst::Ctor(_, v, _) => {
             let fields: Vec<(u32, La, Vl)> = vals.iter().enumerate().map(|(i, v)| (i as u32, layout(params[i]), *v)).collect();
             let at = to.unwrap_or_else(|| b.room(l));
             b.make(at, 0, ret, v, &fields);
             let v = b.load_as(at, 0, l);
             b.give(v);
         }
-        Inst::Clone(t) => {
+        Inst::CloneOfParts(t) => {
             let Vl::One(from) = vals[0] else { unreachable!() };
             let at = to.unwrap_or_else(|| b.room(l));
             if is_copy(t) {
@@ -1475,8 +1467,6 @@ impl Build {
 fn layout_never(t: Ty, v: u32) -> bool {
     field_types_of(t, v).iter().any(|f| layout(*f).impossible)
 }
-
-// ---- Bodies ----
 
 struct Locals {
     at: Vec<(V, Ty)>,
@@ -1740,7 +1730,7 @@ impl Build {
                 }
             }
             Con::AddressOfUnnamedConst(b) => {
-                let i = Inst::Kept(BodyRef(b), self.args);
+                let i = Inst::ConstWithoutAName(BodyRef(b), self.args);
                 match self.value(i) {
                     Some(b) => {
                         let g = data(b.clone());
@@ -1869,7 +1859,7 @@ impl Build {
             Rv::Ref(_, q) | Rv::Raw(_, q) => {
                 if !matches!(rv, Rv::Ref(false, _)) {
                     let o = self.field_at(vars, *q);
-                    self.heard.open(o);
+                    self.heard.someone_has_the_address_of(o);
                 }
                 // From a raw address of one part, others can go on to the parts next to it.
                 if let Rv::Raw(..) = rv {

@@ -168,7 +168,7 @@ impl Infer {
                     Var::Is(u) => t = u,
                     _ => return t,
                 },
-                Kind::Opaque(f, n, args) if self.looks_behind_impl_trait => match crate::mono::behind(f, n) {
+                Kind::Opaque(f, n, args) if self.looks_behind_impl_trait => match crate::mono::type_behind_impl_trait(f, n) {
                     Some(u) => t = u.subst(args),
                     None => return t,
                 },
@@ -762,7 +762,7 @@ impl Infer {
                 None => Has::Maybe,
             },
             Kind::Dyn(_) | Kind::Param(..) | Kind::Proj(..) => Has::No,
-            Kind::Opaque(f, n, args) => match crate::mono::behind(f, n) {
+            Kind::Opaque(f, n, args) => match crate::mono::type_behind_impl_trait(f, n) {
                 Some(u) => self.has_for_sure(t, list(&[u.subst(args)])),
                 None => Has::Maybe,
             },

@@ -88,7 +88,7 @@ impl Look {
             Global::Data(b) => drop(h.add(&b.bytes).n(b.align as i64)),
             Global::Static(s) => {
                 let l = layout(const_ty(s));
-                let changes = konst(s).ast.mutable || !crate::run::frozen(const_ty(s));
+                let changes = konst(s).ast.mutable || !crate::run::never_changes_even_behind_a_ref(const_ty(s));
                 h.add(&whole::static_value(s).unwrap().bytes).n(l.size as i64).n(l.align as i64).n(changes as i64);
             }
             Global::Foreign(_) => drop(h.add(&self.with.to_le_bytes())),

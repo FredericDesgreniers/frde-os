@@ -205,7 +205,7 @@ fn run() {
     let mut before = before.and_then(|b| b.join().ok()?);
     clock.lap("read");
     let mut front = before.as_mut().map(front::Front::new);
-    if front.as_ref().is_some_and(|f| f.same()) {
+    if front.as_ref().is_some_and(|f| f.nothing_outside_of_bodies_changed()) {
         clock.lap("what changed");
         let n = check(&|w| front.as_ref().unwrap().needs(w));
         let there = front.as_mut().unwrap().load();
@@ -224,7 +224,7 @@ fn run() {
     }
     let roots = whole::roots();
     let mut all = roots.clone();
-    all.extend(whole::to_prove());
+    all.extend(whole::all_prove_fns());
     let all = whole::needed(&all);
     if clock.1 {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
@@ -248,15 +248,15 @@ fn run() {
     if clock.1 {
         clock.lap(&format!("optimise {}", whole::sorts(&left)));
     }
-    let asked = whole::asked(&all, &proven);
-    let left = whole::narrow(&left, &roots, &asked, &said, &kept);
+    let asked = whole::prove_fns_and_listed(&all, &proven);
+    let left = whole::narrow_with_facts_of_the_whole_program(&left, &roots, &asked, &said, &kept);
     whole::check_proofs(&asked);
     // What was shown is looked at again when in doubt, and that gets in the way of showing the rest.
     if !proven.is_empty() && !cfg!(feature = "doubt") {
-        whole::check_listed(&asked, &proven);
+        whole::check_listed_as_if_prove_fns(&asked, &proven);
     }
     if sure {
-        whole::tell_sure(&left);
+        whole::tell_which_can_never_fail(&left);
     }
     let all = left;
     if clock.1 {

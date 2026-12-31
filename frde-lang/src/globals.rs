@@ -1,4 +1,3 @@
-//! Everything in the program that has an address: functions, data and tables. Each has a number.
 pub use crate::ir::Blob;
 use frde_lives::Whole;
 use crate::{ast, defs::*, ir::{EffectOnMemory, Func, Gid}, mir, mono::*, opt::{MemoryHelper, Means}, ty::{Kind, mk}, util::*};
@@ -7,9 +6,8 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Global {
     Code(Inst),
-    /// In another object, by this name.
     Foreign(Sym),
-    /// It never changes, so what looks the same is the same.
+    // WHY: it never changes, so what looks the same is the same.
     Data(&'static Blob),
     Static(u32),
 }
@@ -21,7 +19,6 @@ pub fn global(g: Global) -> Gid {
 pub fn get(g: Gid) -> Global {
     *ALL.get(g)
 }
-/// How many there are.
 pub fn globals() -> u32 {
     ALL.len()
 }
@@ -58,12 +55,10 @@ pub fn name(g: Gid) -> String {
     }
 }
 
-// ---- The steps of everything that has them ----
-
 static FNS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
 static CONSTS: Memo<u32, Option<Arc<mir::Body>>> = Memo::new();
 static CLOSED: Memo<u32, Arc<mir::Body>> = Memo::new();
-/// Everything is lowered. If someone wants one of these after all, it's made again.
+// WHY: everything is lowered by now. If someone wants one of these after all, it's made again.
 pub fn forget_bodies() {
     FNS.clear();
     CONSTS.clear();
@@ -71,8 +66,8 @@ pub fn forget_bodies() {
 }
 fn built(c: crate::tree::Checked, of: Whole) -> Arc<mir::Body> {
     let ids: Vec<u32> = c.closures.iter().map(|c| c.id).collect();
-    let (b, inner) = crate::noted::closing(&ids, || crate::build::build(c, of));
-    // They stay until everything is lowered, and nothing is added to them any more.
+    let (b, inner) = crate::noted::build_with_closures(&ids, || crate::build::build(c, of));
+    // WHY: they stay until everything is lowered, and nothing is added to them any more.
     let done = |mut b: mir::Body| {
         b.blocks.shrink_to_fit();
         b.vars.shrink_to_fit();
@@ -98,7 +93,6 @@ pub fn const_body(c: u32) -> Option<Arc<mir::Body>> {
         CONSTS.put(c, b)
     })
 }
-/// The next step for something that nobody needed until now. What was built before stays.
 pub fn check(it: Whole, nodes: &Nodes) -> Option<crate::tree::Checked<'_>> {
     let there = match it { Whole::Fn(f) => FNS.get(&f).is_some(), Whole::ConstOrStatic(c) => CONSTS.get(&c).is_some() };
     if there {
@@ -106,7 +100,6 @@ pub fn check(it: Whole, nodes: &Nodes) -> Option<crate::tree::Checked<'_>> {
     }
     match it { Whole::Fn(f) => crate::check::check_fn(f, nodes), Whole::ConstOrStatic(c) => crate::check::check_const(c, nodes) }
 }
-/// Builds what `check` said of it.
 pub fn finish(it: Whole, c: crate::tree::Checked) {
     match it {
         Whole::Fn(f) if FNS.get(&f).is_none() => drop(FNS.put(f, Some(built(c, it)))),
@@ -116,7 +109,7 @@ pub fn finish(it: Whole, c: crate::tree::Checked) {
 }
 pub fn closure_body(c: u32) -> Arc<mir::Body> {
     CLOSED.get(&c).unwrap_or_else(|| {
-        // It's built with what is around it, which nobody may have needed until now.
+        // WHY: it's built with what is around it, which nobody may have needed until now.
         match crate::infer::closure(c).of {
             Some((Whole::Fn(f), _)) => drop(fn_body(f)),
             Some((Whole::ConstOrStatic(k), _)) => drop(const_body(k)),
@@ -126,13 +119,10 @@ pub fn closure_body(c: u32) -> Arc<mir::Body> {
     })
 }
 
-// ---- What a program brings along ----
-
 fn marked_static(mark: &str) -> Option<u32> {
     let m = sym(mark);
     (0..konsts()).rev().find(|c| konst(*c).is_static && ast::has(konst(*c).attrs, m))
 }
-/// Where memory comes from.
 pub fn allocator() -> u32 {
     static A: OnceLock<u32> = OnceLock::new();
     *A.get_or_init(|| marked_static("global_allocator").or_else(|| marked_static("default_allocator")).unwrap())
@@ -154,43 +144,37 @@ pub fn lang_fn(n: &str) -> u32 {
     }
 }
 
-/// What a function that is made hears of another one.
 #[derive(Clone)]
-pub struct Near {
-    pub once: bool,
+pub struct HeardOfAnother {
+    pub called_only_once: bool,
     pub means: Meaning,
-    /// If it was made before.
-    pub does: Option<EffectOnMemory>,
-    /// The same, but only if what it's made of matters.
-    pub done: Option<Arc<Func>>,
+    pub effect_if_made: Option<EffectOnMemory>,
+    pub code_if_it_matters: Option<Arc<Func>>,
 }
-/// The same as `Means`, for as long as someone has it.
 #[derive(Clone)]
 pub enum Meaning {
     Assume,
     Old,
-    Door(Arc<Func>),
+    OutsideOfContract(Arc<Func>),
     Other,
 }
-/// Whether this is the outside of a function with a contract.
 pub fn is_outside_of_contract(i: Inst) -> bool {
     matches!(i, Inst::Fn(f, _) if func(f).ast.role == ast::Role::OutsideOfContract)
 }
-/// What this is besides its code.
 pub fn means(g: Gid) -> Meaning {
     static KNOWN: OnceLock<[u32; 2]> = OnceLock::new();
     let [assume, old] = *KNOWN.get_or_init(|| ["assume", "old"].map(lang_fn));
     match get(g) {
         Global::Code(Inst::Fn(f, _)) if f == assume => Meaning::Assume,
         Global::Code(Inst::Fn(f, _)) if f == old => Meaning::Old,
-        Global::Code(i) if is_outside_of_contract(i) => Meaning::Door(Arc::new(crate::lower::lowered(i).f())),
+        Global::Code(i) if is_outside_of_contract(i) => Meaning::OutsideOfContract(Arc::new(crate::lower::lowered(i).f())),
         _ => Meaning::Other,
     }
 }
-/// What `fast` has to know of the program around a function: all of it is here, so that `keep` can look whether anything changed.
+// WHY: all that `fast` has to know of the program around a function is in here, so that `keep` can look whether anything changed.
 #[derive(Default)]
 pub struct World<'a> {
-    pub near: Map<Gid, Near>,
+    pub near: Map<Gid, HeardOfAnother>,
     pub facts: Option<&'a dyn crate::opt::Facts>,
 }
 impl crate::opt::World for World<'_> {
@@ -201,7 +185,7 @@ impl crate::opt::World for World<'_> {
         match self.near.get(&g).map(|n| &n.means) {
             Some(Meaning::Assume) => Means::AlwaysTrue,
             Some(Meaning::Old) => Means::ValueBefore,
-            Some(Meaning::Door(f)) => Means::OutsideOfContract(f),
+            Some(Meaning::OutsideOfContract(f)) => Means::OutsideOfContract(f),
             Some(Meaning::Other) | None => Means::Other,
         }
     }
@@ -209,13 +193,13 @@ impl crate::opt::World for World<'_> {
         code(Inst::Fn(lang_fn(match h { MemoryHelper::Move => "mem_move", MemoryHelper::Fill => "mem_fill", MemoryHelper::Compare => "mem_compare" }), &[]))
     }
     fn called_only_once(&self, g: Gid) -> bool {
-        self.near.get(&g).is_some_and(|n| n.once)
+        self.near.get(&g).is_some_and(|n| n.called_only_once)
     }
     fn body_to_inline(&self, g: Gid) -> Option<&Func> {
-        self.near.get(&g).and_then(|n| n.done.as_deref())
+        self.near.get(&g).and_then(|n| n.code_if_it_matters.as_deref())
     }
     fn does(&self, g: Gid) -> Option<EffectOnMemory> {
-        self.near.get(&g).and_then(|n| n.does)
+        self.near.get(&g).and_then(|n| n.effect_if_made)
     }
     fn whole_program_facts(&self) -> Option<&dyn crate::opt::Facts> {
         self.facts

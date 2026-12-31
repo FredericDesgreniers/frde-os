@@ -1,17 +1,7 @@
 frde-lang/layers/code/
-frde-lang/node.mjs
-frde-lang/page.mjs
-frde-lang/src/front.rs
-frde-lang/src/globals.rs
 frde-lang/src/keep.rs
 frde-lang/src/link.rs
 frde-lang/src/lower.rs
 frde-lang/src/main.rs
 frde-lang/src/marks.rs
-frde-lang/src/mono.rs
-frde-lang/src/noted.rs
 frde-lang/src/own_fns.rs
-frde-lang/src/run.rs
-frde-lang/src/said.rs
-frde-lang/src/wasm.rs
-frde-lang/src/whole.rs
