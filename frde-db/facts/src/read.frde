@@ -34,6 +34,13 @@ pub struct WhatHappens {
     pub attribute: u32,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Start<'a> {
+    AtTheFirst,
+    At(&'a [u8], u32),
+    After(&'a [u8], u32),
+}
+
 fn row<'a>(entity: Cow<'a, [u8]>, attribute: u32, f: &Fact<'a>) -> Option<Row<'a>> {
     Some(Row { entity, attribute, number: f.tx, from: f.from, to: f.to, value: Value::decode(f.value)? })
 }
@@ -68,23 +75,28 @@ impl<D: BlockDevice> Db<D> {
         }
     }
 
-    pub fn newest_change_of(&mut self, tenant: u32, entity: &[u8], attribute: u32) -> Result<u64, DbError> {
-        key::of_a_fact(Space::Data, tenant, entity, attribute, &mut self.key);
+    pub fn newest_change_of(&mut self, space: Space, tenant: u32, entity: &[u8], attribute: u32) -> Result<u64, DbError> {
+        key::of_a_fact(space, tenant, entity, attribute, &mut self.key);
         Ok(self.store.newest_tx_of(&self.key)?.unwrap_or(0))
     }
 
-    pub fn scan(&mut self, place: &Place, after: Option<(&[u8], u32)>, at: At, mut each: impl FnMut(&Row) -> bool) -> Result<(), DbError> {
+    pub fn scan(&mut self, place: &Place, start: Start, at: At, mut each: impl FnMut(&Row) -> bool) -> Result<(), DbError> {
         self.is_known(at.known)?;
         let prefix = place.prefix();
-        let mut start = prefix.clone();
-        if let Some((entity, attribute)) = after {
-            key::of_a_fact(place.space, place.tenant, entity, attribute, &mut start);
-            start.push(0);
-            start = start.max(prefix.clone());
-        }
+        let first = match start {
+            Start::AtTheFirst => prefix.clone(),
+            Start::At(entity, attribute) | Start::After(entity, attribute) => {
+                let mut k = vec![];
+                key::of_a_fact(place.space, place.tenant, entity, attribute, &mut k);
+                if matches!(start, Start::After(..)) {
+                    k.push(0);
+                }
+                k.max(prefix.clone())
+            }
+        };
         let pending: Vec<_> = self.pending.iter().filter(|p| (p.place.space, p.place.tenant) == (place.space, place.tenant)).cloned().collect();
         let mut damaged = false;
-        self.store.scan(&start, &prefix, at, |r| {
+        self.store.scan(&first, &prefix, at, |r| {
             let Some(p) = key::parts(r.key) else {
                 damaged = true;
                 return false;
@@ -141,7 +153,7 @@ impl<D: BlockDevice> Db<D> {
 
     fn find_by_looking_at_everything(&mut self, tenant: u32, attribute: u32, values: (Bound<Value>, Bound<Value>), at: At, mut each: impl FnMut(&[u8]) -> bool) -> Result<(), DbError> {
         let mut found: Vec<(Vec<u8>, Vec<u8>)> = vec![];
-        self.scan(&Place::everything(tenant).only(attribute), None, at, |r| {
+        self.scan(&Place::everything(tenant).only(attribute), Start::AtTheFirst, at, |r| {
             let after_the_first = match values.0 { Bound::Included(v) => r.value >= v, Bound::Excluded(v) => r.value > v, Bound::Unbounded => true };
             let before_the_last = match values.1 { Bound::Included(v) => r.value <= v, Bound::Excluded(v) => r.value < v, Bound::Unbounded => true };
             if after_the_first && before_the_last && is_in_an_index(&r.value) {
@@ -171,10 +183,10 @@ impl<D: BlockDevice> Db<D> {
         if damaged { Err(DbError::Damaged) } else { Ok(()) }
     }
 
-    pub fn over_a_time(&mut self, tenant: u32, entity: &[u8], attribute: u32, time: Period, known: u64, mut each: impl FnMut(&Row)) -> Result<(), DbError> {
+    pub fn over_a_time(&mut self, space: Space, tenant: u32, entity: &[u8], attribute: u32, time: Period, known: u64, mut each: impl FnMut(&Row)) -> Result<(), DbError> {
         self.is_known(known)?;
-        key::of_a_fact(Space::Data, tenant, entity, attribute, &mut self.key);
-        let pending: Vec<_> = self.pending.iter().filter(|p| p.place.has(Space::Data, tenant, entity, attribute)).map(|p| p.number).collect();
+        key::of_a_fact(space, tenant, entity, attribute, &mut self.key);
+        let pending: Vec<_> = self.pending.iter().filter(|p| p.place.has(space, tenant, entity, attribute)).map(|p| p.number).collect();
         let mut seen = vec![];
         self.store.over_a_time(&self.key, time, known, |p, f| {
             if !pending.iter().any(|n| f.tx <= *n) {

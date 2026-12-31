@@ -113,14 +113,14 @@ fn check(db: &mut Db<SimDisk>, m: &Model, rng: &mut Rng, what: &str) {
         let at = At { valid: rng.below(1500) as i64, known: if rng.one_in(2) { last } else { rng.below(last + 1) } };
         let expected = m.scan(&p, at);
         let mut got = Answer::new();
-        db.scan(&p, None, at, |r| {
+        db.scan(&p, Start::AtTheFirst, at, |r| {
             got.insert((r.entity.to_vec(), r.attribute), (r.number, r.from, r.to, Own::of(&r.value)));
             true
         }).unwrap();
         assert_eq!(got, expected, "{what}: {p:?} at {at:?}");
         if let Some((first, _)) = expected.iter().nth(expected.len() / 2) {
             let mut got = vec![];
-            db.scan(&p, Some((&first.0, first.1)), at, |r| {
+            db.scan(&p, Start::After(&first.0, first.1), at, |r| {
                 got.push((r.entity.to_vec(), r.attribute));
                 true
             }).unwrap();
@@ -147,7 +147,7 @@ fn check(db: &mut Db<SimDisk>, m: &Model, rng: &mut Rng, what: &str) {
         assert_eq!(got, expected, "{what}: attribute {attribute} with {values:?} at {at:?}");
         let time = Period { from: rng.below(700) as i64, to: 700 + rng.below(700) as i64 };
         let mut parts = vec![];
-        db.over_a_time(p.tenant, &entity, attribute, time, at.known, |r| parts.push((r.from, r.to, Own::of(&r.value)))).unwrap();
+        db.over_a_time(Space::Data, p.tenant, &entity, attribute, time, at.known, |r| parts.push((r.from, r.to, Own::of(&r.value)))).unwrap();
         for valid in (time.from..time.to).step_by(31) {
             let expected = m.scan(&Place::entity(p.tenant, &entity).only(attribute), At { valid, ..at });
             assert_eq!(parts.iter().find(|p| p.0 <= valid && valid < p.1).map(|p| &p.2), expected.values().next().map(|v| &v.3), "{what}");

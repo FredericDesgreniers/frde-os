@@ -1,0 +1,287 @@
+use db_sim::{Rng, SimDisk};
+use frde_db::*;
+use std::{collections::BTreeMap, ops::Bound};
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+const LABELS: [&str; 4] = ["fx", "rates", "secret", "none"];
+
+#[derive(Clone)]
+struct Policy {
+    roles: BTreeMap<Vec<u8>, Vec<Grant>>,
+    users: BTreeMap<Vec<u8>, Vec<Has>>,
+}
+
+fn a_grant(rng: &mut Rng) -> Grant {
+    let mut rights = Rights::SEE;
+    for r in [Rights::SEE_THE_PAST, Rights::CHANGE, Rights::CORRECT_THE_PAST, Rights::FORGET, Rights::SEE_WHO_DID_WHAT] {
+        if rng.one_in(2) {
+            rights = rights.and(r);
+        }
+    }
+    let some = |rng: &mut Rng| (0..4).filter(|_| rng.one_in(2)).collect::<Vec<u32>>();
+    Grant {
+        rights,
+        entities_under: [&b"book/{}"[..], b"book/", b"book/1/", b"client/{}/x", b"client/2", b"", b"\0"][rng.below(7) as usize].to_vec(),
+        is_one_entity: rng.one_in(5),
+        attributes: match rng.below(3) { 0 => Attributes::Only(some(rng)), 1 => Attributes::AllBut(some(rng)), _ => Attributes::All },
+        only_labelled: rng.one_in(2).then(|| LABELS[..2].iter().filter(|_| rng.one_in(2)).map(|l| l.as_bytes().to_vec()).collect()),
+    }
+}
+fn a_policy(rng: &mut Rng) -> Policy {
+    let roles = (0..3).map(|i| (vec![b'r', b'0' + i], (0..1 + rng.below(3)).map(|_| a_grant(rng)).collect())).collect();
+    let user = |rng: &mut Rng| (0..1 + rng.below(2)).map(|_| Has { role: vec![b'r', b'0' + rng.below(4) as u8], is_for: [&b""[..], b"1", b"2/", b"3"][rng.below(4) as usize].to_vec() }).collect();
+    Policy { roles, users: (0..3).map(|i| (vec![b'u', b'0' + i], user(rng))).collect() }
+}
+
+impl Policy {
+    fn may(&self, user: &[u8], right: Rights, entity: &[u8], attribute: u32, label: Option<&str>) -> bool {
+        self.users.get(user).into_iter().flatten().any(|h| self.roles.get(&h.role).into_iter().flatten().any(|g| {
+            let pattern = String::from_utf8(g.entities_under.clone()).unwrap();
+            if pattern.contains("{}") && h.is_for.is_empty() {
+                return false;
+            }
+            let name = pattern.replace("{}", std::str::from_utf8(&h.is_for).unwrap()).into_bytes();
+            let there = if g.is_one_entity { entity == name } else { entity.starts_with(&name) };
+            let labelled = g.only_labelled.as_ref().is_none_or(|l| label.is_some_and(|x| l.iter().any(|l| l == x.as_bytes())));
+            g.rights.has(right) && there && g.attributes.has(attribute) && labelled
+        }))
+    }
+    fn labels_of(&self, user: &[u8]) -> Vec<Vec<u8>> {
+        self.users.get(user).into_iter().flatten().flat_map(|h| self.roles.get(&h.role).into_iter().flatten()).flat_map(|g| g.only_labelled.clone().unwrap_or_default()).collect()
+    }
+}
+
+fn an_entity(rng: &mut Rng) -> Vec<u8> {
+    let n = rng.below(4);
+    match rng.below(5) {
+        0 => vec![0, n as u8],
+        1 => format!("client/{n}/x").into_bytes(),
+        2 => format!("client/{n}").into_bytes(),
+        3 => format!("book/{n}").into_bytes(),
+        _ => format!("book/{n}/{}", rng.below(3)).into_bytes(),
+    }
+}
+
+type World = Guard<SimDisk>;
+
+fn owner_writes(w: &mut World, time: i64, tenant: u32, writes: &[Write]) {
+    let done = w.as_the_owner().commit(time, &[Tx { partition: 1, tenant, by: b"owner", writes, ..Default::default() }]).unwrap();
+    assert!(matches!(done[0], Committed::At { .. }), "{done:?}");
+}
+
+fn rules(p: &Policy) -> Vec<Rule> {
+    p.roles.iter().map(|(n, g)| Rule::role(n, g)).chain(p.users.iter().map(|(n, h)| Rule::user(n, h))).collect()
+}
+fn set(w: &mut World, time: i64, p: &Policy) {
+    let rules = rules(p);
+    let writes: Vec<Write> = rules.iter().map(|r| r.write(time, FOREVER)).collect();
+    owner_writes(w, time, 1, &writes);
+}
+
+fn label_of(w: &mut World, time: i64, entity: &[u8]) -> Option<String> {
+    let now = w.as_the_owner().now(time);
+    w.as_the_owner().get(1, entity, LABEL, now, |r| if let Value::Text(t) = r.value { Some(t.to_string()) } else { None }).unwrap().flatten()
+}
+
+fn data(rng: &mut Rng, w: &mut World, time: i64) {
+    let entities: Vec<Vec<u8>> = (0..3).map(|_| an_entity(rng)).collect();
+    let mut writes: Vec<Write> = vec![];
+    for e in &entities {
+        let attribute = rng.below(4) as u32;
+        let value = if attribute == LABEL { Value::Text(LABELS[rng.below(4) as usize]) } else { Value::Int(rng.below(5) as i64) };
+        let from = if rng.one_in(3) { (time - 20).max(0) } else { time + rng.below(3) as i64 * 7 };
+        if !writes.iter().any(|x| (x.entity, x.attribute) == (&e[..], attribute)) {
+            writes.push(Write { to: if rng.one_in(3) { from + 30 } else { FOREVER }, ..Write::from_now_on(e, attribute, from, value) });
+        }
+    }
+    let tenant = 1 + rng.one_in(6) as u32;
+    owner_writes(w, time, tenant, &writes);
+}
+
+fn everything_a_user_can_ask(w: &mut World, user: &[u8], time: i64, since: At, rng: &mut Rng) -> String {
+    let mut out = String::new();
+    let mut s = w.session(1, user, time).unwrap();
+    let now = s.now();
+    let mut told = |what: std::fmt::Arguments| out.push_str(&format!("{what}\n"));
+    for at in [now, At { valid: now.valid - 15, ..now }, At { known: now.known - now.known.min(20), ..now }] {
+        for place in [Which::Under(b""), Which::Under(b"book/1"), Which::Exactly(b"book/1/1"), Which::Under(b"client/")] {
+            for attribute in [None, Some(1), Some(LABEL)] {
+                s.scan(place, attribute, Start::AtTheFirst, at, |r| { told(format_args!("scan {place:?} {attribute:?} {at:?} {r:?}")); true }).unwrap();
+                s.scan(place, attribute, Start::After(b"book/1/0", 1), at, |r| { told(format_args!("scan on {r:?}")); r.attribute != 2 }).unwrap();
+            }
+        }
+        for v in 0..5 {
+            s.find(1, (Bound::Included(Value::Int(v)), Bound::Included(Value::Int(v))), at, |e| { told(format_args!("find {v} {e:?}")); true }).unwrap();
+        }
+        for _ in 0..12 {
+            let (e, a) = (an_entity(rng), rng.below(4) as u32);
+            told(format_args!("get {e:?} {a} {:?}", s.get(&e, a, at, |r| format!("{r:?}"))));
+        }
+    }
+    for _ in 0..12 {
+        let (e, a) = (an_entity(rng), rng.below(4) as u32);
+        s.history(&e, a, |r| told(format_args!("history {e:?} {a} {r:?}"))).unwrap();
+        s.over_a_time(&e, a, Period { from: 0, to: 500 }, now.known, |r| told(format_args!("over a time {r:?}"))).unwrap();
+    }
+    for place in [Which::Under(b""), Which::Under(b"book/")] {
+        let mut some = vec![];
+        let r = s.changes(place, None, since, |c| some.push(format!("{c:?}")));
+        told(format_args!("changes {r:?} {some:?}"));
+        told(format_args!("next {:?}", s.next_time(&[(place, None)])));
+    }
+    out
+}
+
+fn a_user_writes(w: &mut World, user: &[u8], time: i64, p: &Policy, rng: &mut Rng) -> String {
+    let e = an_entity(rng);
+    let attribute = rng.below(4) as u32;
+    let new = LABELS[rng.below(4) as usize];
+    let value = if attribute == LABEL { Value::Text(new) } else { Value::Int(9) };
+    let from = if rng.one_in(3) { time - 5 } else { time };
+    let label = label_of(w, time, &e);
+    let expected = p.may(user, if from < time { Rights::CHANGE.and(Rights::CORRECT_THE_PAST) } else { Rights::CHANGE }, &e, attribute, None);
+    let mut s = w.session(1, user, time).unwrap();
+    let expects = [Expect { nothing_new_in: Place::entity(1, &e).only(attribute), since: s.now().known - 3 }];
+    let expects = if rng.one_in(3) { &expects[..] } else { &[] };
+    let id = format!("{}", rng.below(40));
+    let answer = s.commit(id.as_bytes(), b"", expects, &[Write::from_now_on(&e, attribute, from, value)]).unwrap();
+    if expected && expects.is_empty() {
+        assert!(!matches!(answer, Answer::MayNot), "{e:?} {attribute} {label:?}");
+    }
+    let could = LABELS.iter().any(|l| p.may(user, Rights::CHANGE, &e, attribute, Some(l)));
+    assert!(could || answer == Answer::MayNot, "{user:?} wrote {e:?} {attribute}");
+    format!("{e:?} {attribute} {answer:?}\n")
+}
+
+#[test]
+fn a_user_sees_exactly_what_the_rules_say() {
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+        let mut w = Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, settings, no_marks).unwrap());
+        for round in 0..12i64 {
+            let time = 100 + round * 10;
+            let p = a_policy(&mut rng);
+            set(&mut w, time, &p);
+            (0..25).for_each(|_| data(&mut rng, &mut w, time));
+            let at = w.as_the_owner().now(time);
+            let mut all = vec![];
+            w.as_the_owner().scan(&Place::everything(1), Start::AtTheFirst, at, |r| { all.push((r.entity.to_vec(), r.attribute, format!("{:?}", r.value))); true }).unwrap();
+            for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
+                let expected: Vec<_> = all.iter().filter(|(e, a, _)| {
+                    let label = label_of(&mut w, time, e);
+                    p.may(user, Rights::SEE, e, *a, label.as_deref())
+                }).cloned().collect();
+                let mut s = w.session(1, user, time).unwrap();
+                let mut got = vec![];
+                s.scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| { got.push((r.entity.to_vec(), r.attribute, format!("{:?}", r.value))); true }).unwrap();
+                assert_eq!(got, expected, "seed {seed} {:?}", p.users.get(user));
+                for (e, a, v) in &all {
+                    let one = s.get(e, *a, at, |r| format!("{:?}", r.value)).unwrap();
+                    assert_eq!(one.is_some(), expected.iter().any(|x| (&x.0, x.1) == (e, *a)), "{e:?} {a} {v}");
+                }
+                assert!(w.session(2, user, time).unwrap().scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| panic!("{r:?}")).is_ok());
+                assert!(w.session(0, user, time).unwrap().scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| panic!("{r:?}")).is_ok());
+            }
+        }
+    }
+}
+
+#[test]
+fn nothing_a_user_may_not_see_changes_any_answer() {
+    let (mut differ, mut said) = (0, 0);
+    for seed in 0..150 {
+        let mut rng = Rng::new(seed);
+        let settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+        let mut worlds = [1, 2].map(|_| Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, settings, no_marks).unwrap()));
+        let p = a_policy(&mut rng);
+        let user = &b"u0"[..];
+        let labels = p.labels_of(user);
+        for (i, w) in worlds.iter_mut().enumerate() {
+            let mut same = Rng::new(seed);
+            owner_writes(w, 0, 0, &[Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()]);
+            set(w, 0, &p);
+            (0..60).for_each(|_| data(&mut same, w, 100));
+            assert!(i < 2);
+        }
+        let since = worlds[0].as_the_owner().now(100);
+        let ids = worlds.each_mut().map(|w| w.session(1, user, 100).unwrap().watch(&[(Which::Under(b"book/"), None), (Which::Under(b"client/"), Some(1))]));
+        worlds.iter_mut().for_each(|w| _ = w.woken(100).unwrap());
+        for round in 0..6 {
+            let time = 105 + round * 5;
+            for _ in 0..10 {
+                let (e, attribute) = (an_entity(&mut rng), rng.below(4) as u32);
+                let label = label_of(&mut worlds[0], time, &e);
+                let mut may_ever_be_one = false;
+                worlds[0].as_the_owner().history(Space::Data, 1, &e, LABEL, |r| may_ever_be_one |= matches!(r.value, Value::Text(t) if labels.iter().any(|l| l == t.as_bytes()))).unwrap();
+                if p.may(user, Rights::SEE, &e, attribute, label.as_deref()) || may_ever_be_one {
+                    continue;
+                }
+                for w in &mut worlds {
+                    let hidden_label = LABELS[2 + rng.below(2) as usize];
+                    let value = if attribute == LABEL { Value::Text(hidden_label) } else { Value::Int(rng.below(100) as i64) };
+                    let from = if attribute == LABEL { time } else { time + rng.below(30) as i64 - 20 };
+                    owner_writes(w, time, 1, &[Write { to: if attribute != LABEL && rng.one_in(2) { from + 9 } else { FOREVER }, ..Write::from_now_on(&e, attribute, from, value) }]);
+                }
+                differ += 1;
+            }
+            let again = rng.next();
+            let mut answers = vec![];
+            for (w, id) in worlds.iter_mut().zip(ids) {
+                let mut same = Rng::new(again);
+                let mut a = everything_a_user_can_ask(w, user, time, since, &mut same);
+                a.push_str(&format!("woken {:?}", w.woken(time).unwrap()));
+                if labels.is_empty() || p.users.is_empty() {
+                    a.push_str(&a_user_writes(w, user, time, &p, &mut same));
+                }
+                let woken = w.woken(time).unwrap();
+                a.push_str(&format!("woken by oneself {} {id:?}", woken.len()));
+                answers.push(a);
+            }
+            if answers[0] != answers[1] {
+                let (a, b) = answers[0].lines().zip(answers[1].lines()).find(|(a, b)| a != b).unwrap();
+                panic!("seed {seed} round {round}, {:?}\n{:?}\n{a}\n{b}", p.users[user], p.roles);
+            }
+            said += answers[0].lines().count();
+        }
+    }
+    assert!(differ > 2000 && said > 50_000, "{differ} {said}");
+}
+
+#[test]
+fn a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told() {
+    let settings = Settings { packs_facts: false, forgets_the_oldest_when_full: false };
+    let mut w = Guard::new(Db::format(SimDisk::new(4000, 1), 1, 1, settings, no_marks).unwrap());
+    let role = Rule::role(b"trader", &[Grant::under(Rights::ALL, b"book/{}/")]);
+    let has = [Has { role: b"trader".to_vec(), is_for: b"fx".to_vec() }];
+    let ann = Rule::user(b"ann", &has);
+    owner_writes(&mut w, 10, 1, &[role.write(10, FOREVER), ann.write(10, 50)]);
+    let mut s = w.session(1, b"ann", 20).unwrap();
+    let e = &b"book/fx/1"[..];
+    assert!(matches!(s.commit(b"", b"", &[], &[Write::from_now_on(e, 1, 20, Value::Int(7))]).unwrap(), Answer::Done(Committed::At { .. })));
+    assert_eq!(s.commit(b"", b"", &[], &[Write::from_now_on(b"book/rates/1", 1, 20, Value::Int(7))]).unwrap(), Answer::MayNot);
+    assert_eq!(s.commit(b"", b"", &[], &[Rule::user(b"ann", &has).write(20, FOREVER)]).unwrap(), Answer::MayNot);
+    let since = s.now();
+    s.remember_what_is_read();
+    assert_eq!(s.get(e, 1, since, |r| r.number).unwrap(), Some(3));
+    let (watch, next) = s.watch_what_was_read().unwrap();
+    assert_eq!(next, Some(50), "that is when the role ends");
+    assert!(w.woken(20).unwrap().is_empty());
+    owner_writes(&mut w, 30, 1, &[Write::from_now_on(b"book/fx/2", 1, 30, Value::Int(1))]);
+    assert!(w.woken(30).unwrap().is_empty());
+    owner_writes(&mut w, 30, 1, &[Write::from_now_on(e, 1, 30, Value::Int(8))]);
+    assert_eq!(w.woken(30).unwrap().into_iter().collect::<Vec<_>>(), [Woken::SomethingChanged(watch)]);
+    assert_eq!(w.session(1, b"ann", 49).unwrap().get(e, 1, At { valid: 49, known: 5 }, |r| r.number).unwrap(), Some(5));
+    let mut late = w.session(1, b"ann", 50).unwrap();
+    let now = late.now();
+    assert_eq!(late.get(e, 1, now, |r| r.number).unwrap(), None);
+    assert_eq!(late.changes(Which::Exactly(e), None, since, |c| panic!("{c:?}")), Err(DbError::StartOver));
+    owner_writes(&mut w, 51, 1, &[ann.write(51, FOREVER)]);
+    assert_eq!(w.woken(51).unwrap().into_iter().collect::<Vec<_>>(), [Woken::RightsChanged(watch)]);
+    let now = w.as_the_owner().now(52);
+    assert_eq!(w.session(1, b"ann", 52).unwrap().get(e, 1, now, |r| r.number).unwrap(), Some(5));
+    owner_writes(&mut w, 53, 1, &[Rule::role(b"trader", &[]).write(53, FOREVER)]);
+    let now = w.as_the_owner().now(53);
+    assert_eq!(w.session(1, b"ann", 53).unwrap().get(e, 1, now, |r| r.number).unwrap(), None);
+    assert_eq!(w.session(1, b"ann", 53).unwrap().get(e, 1, since, |r| r.number).unwrap(), None);
+}

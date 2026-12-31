@@ -1,0 +1,133 @@
+use crate::grant::{decode_grants, decode_roles, name_of_a_role, name_of_a_user, Attributes, Rights};
+use alloc::{vec, vec::Vec};
+use db_facts::{BlockDevice, Db, DbError, Period, Place, Space, Value, Which, FOREVER, SINCE_EVER};
+
+const NO_TENANT_OF_A_USER: u32 = 0;
+
+#[derive(Debug)]
+struct Reach {
+    rights: Rights,
+    name: Vec<u8>,
+    is_exact: bool,
+    attributes: Attributes,
+    labels: Option<Vec<Vec<u8>>>,
+}
+
+impl Reach {
+    fn which(&self) -> Which<'_> {
+        if self.is_exact { Which::Exactly(&self.name) } else { Which::Under(&self.name) }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Access {
+    reaches: Vec<Reach>,
+    pub rules: Vec<Vec<u8>>,
+    pub changed_at: u64,
+    pub holds: (i64, i64),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum May<'a> {
+    Yes,
+    No,
+    IfItIsLabelled(Vec<&'a [u8]>),
+}
+
+fn with_its_word(pattern: &[u8], word: &[u8]) -> Vec<u8> {
+    let Some(at) = pattern.windows(2).position(|w| w == b"{}") else { return pattern.to_vec() };
+    [&pattern[..at], word, &with_its_word(&pattern[at + 2..], word)].concat()
+}
+
+impl Access {
+    // WHY: rights are those of today, also over what was true long ago.
+    pub fn of<D: BlockDevice>(db: &mut Db<D>, tenant: u32, user: &[u8], time: i64) -> Result<Access, DbError> {
+        let mut out = Access { holds: (SINCE_EVER, FOREVER), ..Default::default() };
+        if tenant == NO_TENANT_OF_A_USER {
+            return Ok(out);
+        }
+        let roles = out.rule(db, tenant, name_of_a_user(user), time)?;
+        let roles = roles.map_or(Some(vec![]), |b| decode_roles(&b)).ok_or(DbError::Damaged)?;
+        for has in roles {
+            // WHY: a role for nobody in particular must not turn into one for everybody.
+            let grants = out.rule(db, tenant, name_of_a_role(&has.role), time)?;
+            for g in grants.map_or(Some(vec![]), |b| decode_grants(&b)).ok_or(DbError::Damaged)? {
+                let is_for_nobody = has.is_for.is_empty() && g.entities_under.windows(2).any(|w| w == b"{}");
+                if !is_for_nobody {
+                    let name = with_its_word(&g.entities_under, &has.is_for);
+                    out.reaches.push(Reach { rights: g.rights, name, is_exact: g.is_one_entity, attributes: g.attributes, labels: g.only_labelled });
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    fn rule<D: BlockDevice>(&mut self, db: &mut Db<D>, tenant: u32, name: Vec<u8>, time: i64) -> Result<Option<Vec<u8>>, DbError> {
+        let (mut now, mut holds) = (None, self.holds);
+        db.over_a_time(Space::System, tenant, &name, 0, Period { from: SINCE_EVER, to: FOREVER }, db.last_number(), |r| {
+            for t in [r.from, r.to] {
+                if t <= time { holds.0 = holds.0.max(t) } else { holds.1 = holds.1.min(t) }
+            }
+            if r.from <= time && time < r.to {
+                now = if let Value::Bytes(b) = r.value { Some(b.to_vec()) } else { Some(vec![]) };
+            }
+        })?;
+        self.holds = holds;
+        self.changed_at = self.changed_at.max(db.newest_change_of(Space::System, tenant, &name, 0)?);
+        self.rules.push(name);
+        Ok(now)
+    }
+
+    #[inline]
+    pub fn may(&self, right: Rights, entity: &[u8], attribute: u32) -> May<'_> {
+        let mut labels = vec![];
+        for r in self.reaches.iter().filter(|r| r.rights.has(right) && r.which().has(entity) && r.attributes.has(attribute)) {
+            match &r.labels {
+                None => return May::Yes,
+                Some(l) => labels.extend(l.iter().map(|l| &l[..])),
+            }
+        }
+        if labels.is_empty() { May::No } else { May::IfItIsLabelled(labels) }
+    }
+
+    pub fn may_at_all(&self, right: Rights) -> bool {
+        self.reaches.iter().any(|r| r.rights.has(right))
+    }
+
+    pub fn may_everywhere_in(&self, right: Rights, p: &Place) -> bool {
+        self.reaches.iter().any(|r| {
+            let has_the_attributes = p.attribute.map_or(r.attributes == Attributes::All, |a| r.attributes.has(a));
+            let has_the_entities = match (r.which(), p.entity) {
+                (w, Which::Exactly(e)) => w.has(e),
+                (Which::Under(a), Which::Under(b)) => b.starts_with(a),
+                (Which::Exactly(_), Which::Under(_)) => false,
+            };
+            r.rights.has(right) && r.labels.is_none() && has_the_attributes && has_the_entities
+        })
+    }
+
+    // WHY: what nobody may see isn't even read, so a small part of something large is found as fast as if it were alone.
+    pub fn parts_of<'a>(&'a self, right: Rights, p: &Place<'a>) -> Vec<Place<'a>> {
+        let mut out: Vec<Which<'a>> = vec![];
+        for r in self.reaches.iter().filter(|r| r.rights.has(right) && r.which().overlaps(&p.entity) && p.attribute.is_none_or(|a| r.attributes.has(a))) {
+            out.push(match (r.which(), p.entity) {
+                (_, Which::Exactly(e)) => Which::Exactly(e),
+                (Which::Under(a), Which::Under(b)) => Which::Under(if a.len() > b.len() { a } else { b }),
+                (exact, _) => exact,
+            });
+        }
+        let is_one = |w: &Which| matches!(w, Which::Exactly(_));
+        out.sort_by(|a, b| a.name().cmp(b.name()).then(is_one(a).cmp(&is_one(b))));
+        let mut parts: Vec<Place<'a>> = vec![];
+        for entity in out {
+            if parts.last().is_none_or(|l| !l.entity.has(entity.name())) {
+                parts.push(Place { entity, ..*p });
+            }
+        }
+        parts
+    }
+
+    pub fn labels_it_may_see(&self) -> impl Iterator<Item = &[u8]> + '_ {
+        self.reaches.iter().filter(|r| r.rights.has(Rights::SEE)).filter_map(|r| r.labels.as_ref()).flatten().map(|l| &l[..])
+    }
+}

@@ -1,0 +1,25 @@
+//! Who may see and change what.
+//!
+//! What somebody may do is written down as facts too: a role is a list of grants, and a user has roles. So it has a history,
+//! may be given for a time only, and reaches every copy with the data it guards. Everything a user asks goes through a
+//! `Session`, which knows only what its user may. What somebody may not see isn't there for them: no answer, error or
+//! message tells it from something that doesn't exist.
+//!
+//! Owns: roles, users, what each grant reaches, and that nothing gets past them.
+//! Never: finds out who somebody is, or looks at data to answer whoever owns the whole machine.
+//! Instead: whoever opens a session has made sure of who it is, and the owner uses `Db` itself.
+//! Distrusts: every word that comes from a user, and every right that was worked out before the last change of one.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+mod access;
+mod grant;
+mod guard;
+mod session;
+
+pub use grant::{Attributes, Grant, Has, Rights, Rule, LABEL};
+pub use guard::{Guard, Woken};
+pub use session::{Answer, Session};
+
+pub use db_facts::*;

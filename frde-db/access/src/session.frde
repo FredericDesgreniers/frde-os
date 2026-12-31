@@ -1,0 +1,330 @@
+use crate::{
+    access::{Access, May},
+    grant::{Rights, LABEL},
+    guard::Guard,
+};
+use alloc::{rc::Rc, vec, vec::Vec};
+use core::ops::Bound;
+use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Row, Space, Start, Transaction, Tx, Value, WatchId, Which, Write, FOREVER};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    Done(Committed),
+    MayNot,
+}
+
+type OwnedPlace = (bool, Vec<u8>, Option<u32>);
+
+pub struct Session<'a, D> {
+    guard: &'a mut Guard<D>,
+    tenant: u32,
+    user: Vec<u8>,
+    access: Rc<Access>,
+    now: At,
+    last_label: Option<(Vec<u8>, Option<Vec<u8>>)>,
+    reads: Option<Vec<OwnedPlace>>,
+}
+
+impl<'a, D: BlockDevice> Session<'a, D> {
+    pub(crate) fn new(guard: &'a mut Guard<D>, tenant: u32, user: &[u8], access: Rc<Access>, now: At) -> Session<'a, D> {
+        Session { guard, tenant, user: user.to_vec(), access, now, last_label: None, reads: None }
+    }
+
+    fn db(&mut self) -> &mut Db<D> {
+        self.guard.as_the_owner()
+    }
+    pub fn now(&self) -> At {
+        self.now
+    }
+
+    fn right_for(&self, at: At) -> Rights {
+        if at == self.now { Rights::SEE } else { Rights::SEE.and(Rights::SEE_THE_PAST) }
+    }
+
+    fn label(&mut self, entity: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
+        if let Some((_, l)) = self.last_label.as_ref().filter(|(e, _)| e == entity) {
+            return Ok(l.clone());
+        }
+        let (tenant, now) = (self.tenant, self.now);
+        let label = self.db().get(tenant, entity, LABEL, now, |r| if let Value::Text(t) = r.value { Some(t.as_bytes().to_vec()) } else { None })?.flatten();
+        self.last_label = Some((entity.to_vec(), label.clone()));
+        Ok(label)
+    }
+
+    #[inline]
+    pub(crate) fn can_see(&mut self, right: Rights, entity: &[u8], attribute: u32) -> Result<bool, DbError> {
+        let access = self.access.clone();
+        Ok(match access.may(right, entity, attribute) {
+            May::Yes => true,
+            May::No => false,
+            May::IfItIsLabelled(labels) => self.label(entity)?.is_some_and(|l| labels.contains(&&l[..])),
+        })
+    }
+
+    fn was_read(&mut self, p: &Place) {
+        if let Some(reads) = &mut self.reads {
+            let new = (matches!(p.entity, Which::Exactly(_)), p.entity.name().to_vec(), p.attribute);
+            if !reads.contains(&new) {
+                reads.push(new);
+            }
+        }
+    }
+
+    #[inline]
+    pub fn get<R>(&mut self, entity: &[u8], attribute: u32, at: At, then: impl FnOnce(Row) -> R) -> Result<Option<R>, DbError> {
+        if self.reads.is_some() {
+            self.was_read(&Place::entity(self.tenant, entity).only(attribute));
+        }
+        if !self.can_see(self.right_for(at), entity, attribute)? {
+            return Ok(None);
+        }
+        let tenant = self.tenant;
+        self.db().get(tenant, entity, attribute, at, then)
+    }
+
+    pub fn scan(&mut self, place: Which, attribute: Option<u32>, start: Start, at: At, mut each: impl FnMut(&Row) -> bool) -> Result<(), DbError> {
+        let place = Place { space: Space::Data, tenant: self.tenant, entity: place, attribute };
+        self.was_read(&place);
+        let (right, access, mut goes_on) = (self.right_for(at), self.access.clone(), true);
+        for part in access.parts_of(right, &place) {
+            if !goes_on {
+                break;
+            }
+            if access.may_everywhere_in(right, &part) {
+                self.db().scan(&part, start, at, |r| {
+                    goes_on = each(r);
+                    goes_on
+                })?;
+                continue;
+            }
+            goes_on = self.scan_what_it_may(&access, right, &part, start, at, &mut each)?;
+        }
+        Ok(())
+    }
+
+    // WHY: the label is the first attribute of an entity, so who looks at all of them as they are now comes by it anyway. Any other look stops at each entity to ask for it.
+    fn scan_what_it_may(&mut self, access: &Access, right: Rights, part: &Place, start: Start, at: At, each: &mut dyn FnMut(&Row) -> bool) -> Result<bool, DbError> {
+        let comes_by_labels = at == self.now && part.attribute.is_none() && access.labels_it_may_see().next().is_some();
+        if let Start::At(entity, _) | Start::After(entity, _) = start {
+            self.label(entity)?;
+        }
+        let mut stopped_at: Option<(Vec<u8>, u32)> = None;
+        loop {
+            let (mut goes_on, mut label, mut asks) = (true, self.last_label.take(), false);
+            let from = stopped_at.take();
+            let start = from.as_ref().map_or(start, |(e, a)| Start::At(e, *a));
+            self.db().scan(part, start, at, |r| {
+                if comes_by_labels && label.as_ref().is_none_or(|(e, _)| *e != *r.entity) {
+                    let new = if let (LABEL, Value::Text(t)) = (r.attribute, r.value) { Some(t.as_bytes().to_vec()) } else { None };
+                    label = Some((r.entity.to_vec(), new));
+                }
+                let sees = match access.may(right, &r.entity, r.attribute) {
+                    May::Yes => true,
+                    May::No => false,
+                    May::IfItIsLabelled(labels) => {
+                        if label.as_ref().is_none_or(|(e, _)| *e != *r.entity) {
+                            (asks, stopped_at) = (true, Some((r.entity.to_vec(), r.attribute)));
+                            return false;
+                        }
+                        label.as_ref().and_then(|(_, l)| l.as_ref()).is_some_and(|l| labels.contains(&&l[..]))
+                    }
+                };
+                goes_on = !sees || each(r);
+                goes_on
+            })?;
+            self.last_label = label;
+            match &stopped_at {
+                Some((entity, _)) if asks => _ = self.label(entity)?,
+                _ => return Ok(goes_on),
+            }
+        }
+    }
+
+    pub fn find(&mut self, attribute: u32, values: (Bound<Value>, Bound<Value>), at: At, mut each: impl FnMut(&[u8]) -> bool) -> Result<(), DbError> {
+        let (right, tenant, access) = (self.right_for(at), self.tenant, self.access.clone());
+        let everywhere = Place::everything(tenant).only(attribute);
+        self.was_read(&everywhere);
+        if access.may_everywhere_in(right, &everywhere) {
+            return self.db().find(tenant, attribute, values, at, each);
+        }
+        if access.parts_of(right, &everywhere).is_empty() {
+            return Ok(());
+        }
+        let mut maybe = vec![];
+        self.db().find(tenant, attribute, values, at, |e| {
+            match access.may(right, e, attribute) {
+                May::No => {}
+                may => maybe.push((e.to_vec(), may == May::Yes)),
+            }
+            true
+        })?;
+        for (e, surely) in maybe {
+            if (surely || self.can_see(right, &e, attribute)?) && !each(&e) {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn history(&mut self, entity: &[u8], attribute: u32, each: impl FnMut(&Row)) -> Result<(), DbError> {
+        if self.can_see(Rights::SEE.and(Rights::SEE_THE_PAST), entity, attribute)? {
+            let tenant = self.tenant;
+            self.db().history(Space::Data, tenant, entity, attribute, each)?;
+        }
+        Ok(())
+    }
+
+    pub fn over_a_time(&mut self, entity: &[u8], attribute: u32, time: Period, known: u64, each: impl FnMut(&Row)) -> Result<(), DbError> {
+        if self.can_see(Rights::SEE.and(Rights::SEE_THE_PAST), entity, attribute)? {
+            let tenant = self.tenant;
+            self.db().over_a_time(Space::Data, tenant, entity, attribute, time, known, each)?;
+        }
+        Ok(())
+    }
+
+    pub fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, DbError> {
+        if !self.access.may_at_all(Rights::SEE_WHO_DID_WHAT) {
+            return Ok(None);
+        }
+        let tenant = self.tenant;
+        Ok(self.db().transaction(number)?.filter(|t| t.tenant == tenant))
+    }
+
+    pub fn commit(&mut self, id: &[u8], note: &[u8], expects: &[Expect], writes: &[Write]) -> Result<Answer, DbError> {
+        for w in writes {
+            if !self.may_write(w, writes)? {
+                return Ok(Answer::MayNot);
+            }
+        }
+        for e in expects {
+            let p = &e.nothing_new_in;
+            let sees = match (p.entity, p.attribute) {
+                (Which::Exactly(entity), Some(a)) => self.can_see(Rights::SEE, entity, a)?,
+                _ => self.access.may_everywhere_in(Rights::SEE, p),
+            };
+            if (p.space, p.tenant) != (Space::Data, self.tenant) || !sees {
+                return Ok(Answer::MayNot);
+            }
+        }
+        let (tenant, by, time) = (self.tenant, self.user.clone(), self.now.valid);
+        let db = self.db();
+        let tx = Tx { partition: db.partition(), tenant, by: &by, id, note, number: None, expects, writes };
+        let done = db.commit(time, &[tx])?;
+        let system_changed = writes.iter().any(|w| w.space == Space::System);
+        self.now = self.db().now(time);
+        self.last_label = None;
+        if system_changed {
+            self.access = self.guard.access(tenant, &by, self.now.valid)?;
+        }
+        done.first().map(|d| Answer::Done(*d)).ok_or(DbError::Failed)
+    }
+
+    fn may_write(&mut self, w: &Write, all: &[Write]) -> Result<bool, DbError> {
+        if w.space == Space::System {
+            return Ok(self.may_rule(w));
+        }
+        let right = if w.from < self.now.valid { Rights::CHANGE.and(Rights::CORRECT_THE_PAST) } else { Rights::CHANGE };
+        let access = self.access.clone();
+        let May::IfItIsLabelled(labels) = access.may(right, w.entity, w.attribute) else { return Ok(access.may(right, w.entity, w.attribute) == May::Yes) };
+        let is_one = |l: &[u8]| labels.contains(&l);
+        let new = all.iter().filter(|o| o.space == Space::Data && o.entity == w.entity && o.attribute == LABEL);
+        let mut gets_one = false;
+        for n in new {
+            match n.value {
+                Value::Text(t) if is_one(t.as_bytes()) => gets_one = true,
+                _ => return Ok(false),
+            }
+        }
+        Ok(match self.label(w.entity)? {
+            Some(l) => is_one(&l),
+            None => gets_one,
+        })
+    }
+
+    fn may_rule(&self, w: &Write) -> bool {
+        if w.entity.starts_with(b"forget/") {
+            let Value::Bytes(b) = w.value else { return false };
+            let right = Rights::FORGET;
+            return db_facts::place_to_forget(self.tenant, b).is_some_and(|p| p.space == Space::Data && self.access.may_everywhere_in(right, &p));
+        }
+        let is_a_rule = [&b"role/"[..], b"user/", b"hold/"].iter().any(|n| w.entity.starts_with(n));
+        is_a_rule && self.access.may_everywhere_in(Rights::RULE, &Place::everything(self.tenant))
+    }
+
+    pub fn changes(&mut self, place: Which, attribute: Option<u32>, since: At, mut each: impl FnMut(&Changed)) -> Result<(), DbError> {
+        let (access, now, tenant) = (self.access.clone(), self.now, self.tenant);
+        if since.known < access.changed_at || since.valid < access.holds.0 {
+            return Err(DbError::StartOver);
+        }
+        let place = Place { space: Space::Data, tenant, entity: place, attribute };
+        let labels: Vec<&[u8]> = access.labels_it_may_see().collect();
+        for part in access.parts_of(Rights::SEE, &place) {
+            if !labels.is_empty() {
+                let mut moved = false;
+                let is_one = |v: Option<Value>| matches!(v, Some(Value::Text(t)) if labels.contains(&t.as_bytes()));
+                self.db().changes(&Place { attribute: Some(LABEL), ..part }, since, now, |c| moved |= c.was != c.is && is_one(c.was) != is_one(c.is))?;
+                if moved {
+                    return Err(DbError::StartOver);
+                }
+            }
+            if access.may_everywhere_in(Rights::SEE, &part) {
+                self.db().changes(&part, since, now, &mut each)?;
+                continue;
+            }
+            let mut which = vec![];
+            self.db().changes(&part, since, now, |c| {
+                if access.may(Rights::SEE, c.entity, c.attribute) != May::No {
+                    which.push((c.entity.to_vec(), c.attribute));
+                }
+            })?;
+            for (entity, attribute) in which {
+                if self.can_see(Rights::SEE, &entity, attribute)? {
+                    self.db().change_of(Space::Data, tenant, &entity, attribute, since, now, &mut each)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn watch(&mut self, places: &[(Which, Option<u32>)]) -> WatchId {
+        let (access, tenant, user) = (self.access.clone(), self.tenant, self.user.clone());
+        let parts: Vec<Place> = places.iter().flat_map(|(entity, attribute)| access.parts_of(Rights::SEE, &Place { space: Space::Data, tenant, entity: *entity, attribute: *attribute })).collect();
+        self.guard.wait(tenant, &user, &parts, &access.rules)
+    }
+
+    // WHY: a value may also change because its time comes, with nobody writing anything.
+    pub fn next_time(&mut self, places: &[(Which, Option<u32>)]) -> Result<Option<i64>, DbError> {
+        let (access, now, tenant) = (self.access.clone(), self.now, self.tenant);
+        let mut next = Some(access.holds.1).filter(|t| *t != FOREVER);
+        for (entity, attribute) in places {
+            for part in access.parts_of(Rights::SEE, &Place { space: Space::Data, tenant, entity: *entity, attribute: *attribute }) {
+                let (mut maybe, mut surely) = (vec![], None);
+                self.db().what_happens(&part, now.valid, next.unwrap_or(FOREVER), now.known, |w| {
+                    match access.may(Rights::SEE, &w.entity, w.attribute) {
+                        May::Yes => surely = Some(w.time),
+                        May::No => {}
+                        May::IfItIsLabelled(_) => maybe.push(w),
+                    }
+                    surely.is_none()
+                })?;
+                for w in maybe {
+                    if self.can_see(Rights::SEE, &w.entity, w.attribute)? {
+                        surely = Some(w.time);
+                        break;
+                    }
+                }
+                next = surely.or(next);
+            }
+        }
+        Ok(next)
+    }
+
+    pub fn remember_what_is_read(&mut self) {
+        self.reads = Some(vec![]);
+    }
+    pub fn watch_what_was_read(&mut self) -> Result<(WatchId, Option<i64>), DbError> {
+        let reads = self.reads.take().unwrap_or_default();
+        let places: Vec<(Which, Option<u32>)> = reads.iter().map(|(is_exact, name, a)| (if *is_exact { Which::Exactly(name) } else { Which::Under(name) }, *a)).collect();
+        Ok((self.watch(&places), self.next_time(&places)?))
+    }
+}

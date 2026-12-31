@@ -27,8 +27,8 @@ pub use decimal::Decimal;
 pub use copy::ACopy;
 pub use forget::{Forgetting, Forgotten, OnlyWhatIsPending, Redacts};
 pub use key::{Place, Space, Which};
-pub use read::{Changed, Row, WhatHappens};
-pub use record::{note_in, Expect, Transaction, Tx, Write};
+pub use read::{Changed, Row, Start, WhatHappens};
+pub use record::{decode_place as place_to_forget, note_in, Expect, Transaction, Tx, Write};
 pub use value::Value;
 pub use watch::{Touched, WatchId};
 

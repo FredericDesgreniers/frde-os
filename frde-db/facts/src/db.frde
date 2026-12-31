@@ -1,6 +1,7 @@
 use crate::{
     forget::Pending,
     key::{self, Place, Space},
+    read::Start,
     record::{decode_place, encode_place, Expect, Logged, Record, Tx, Write},
     value::Value,
     watch::{Touched, WatchId, Watches},
@@ -362,7 +363,7 @@ impl<D: BlockDevice> Db<D> {
     fn kept_until(&mut self, place: &Place, time: i64) -> Result<Option<i64>, DbError> {
         let mut until = None;
         let holds = Place::under(place.tenant, HOLD).of_the_system();
-        self.scan(&holds, None, At { valid: time, known: self.last_number() }, |r| {
+        self.scan(&holds, Start::AtTheFirst, At { valid: time, known: self.last_number() }, |r| {
             let name = &r.entity[HOLD.len()..];
             if name.first() == Some(&(place.space as u8)) && place.entity.overlaps(&key::Which::Under(&name[1..])) {
                 until = until.max(Some(r.to));
@@ -393,14 +394,14 @@ impl<D: BlockDevice> Db<D> {
     fn read_what_to_do(&mut self) -> Result<(), DbError> {
         let at = At { valid: self.last_time(), known: self.last_number() };
         let (mut indexes, mut pending, mut tenants) = (BTreeMap::new(), vec![], vec![]);
-        self.scan(&Place::entity(EVERYONE, INDEXES).of_the_system(), None, at, |r| {
+        self.scan(&Place::entity(EVERYONE, INDEXES).of_the_system(), Start::AtTheFirst, at, |r| {
             if r.value == Value::Bool(true) {
                 indexes.insert(r.attribute, r.number);
             }
             true
         })?;
         let mut bad = false;
-        self.scan(&Place::entity(EVERYONE, FORGET).of_the_system(), None, at, |r| {
+        self.scan(&Place::entity(EVERYONE, FORGET).of_the_system(), Start::AtTheFirst, at, |r| {
             if r.value == Value::Bool(true) {
                 tenants.push(r.attribute);
             }
@@ -408,7 +409,7 @@ impl<D: BlockDevice> Db<D> {
         })?;
         for tenant in tenants {
             let mut done = vec![];
-            self.scan(&Place::under(tenant, FORGET).of_the_system(), None, at, |r| {
+            self.scan(&Place::under(tenant, FORGET).of_the_system(), Start::AtTheFirst, at, |r| {
                 match (r.attribute, r.value) {
                     (0, Value::Bytes(b)) => match decode_place(tenant, b) {
                         Some(p) => pending.push(Pending::new(&p, r.entity.to_vec(), r.number)),

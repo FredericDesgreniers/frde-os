@@ -174,10 +174,10 @@ fn what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later() {
         let is_hidden = |db: &mut Db<SimDisk>| {
             assert_eq!(text(db, b"person/1", before), None);
             assert!(text(db, b"other", before).is_some());
-            db.scan(&place, None, before, |r| panic!("{r:?}")).unwrap();
+            db.scan(&place, Start::AtTheFirst, before, |r| panic!("{r:?}")).unwrap();
             db.find(1, 1, (Bound::Unbounded, Bound::Unbounded), before, |e| { assert_eq!(e, b"other"); true }).unwrap();
             db.history(Space::Data, 1, b"person/1", 1, |r| panic!("{r:?}")).unwrap();
-            db.over_a_time(1, b"person/1", 1, Period { from: 0, to: 500 }, before.known, |r| panic!("{r:?}")).unwrap();
+            db.over_a_time(Space::Data, 1, b"person/1", 1, Period { from: 0, to: 500 }, before.known, |r| panic!("{r:?}")).unwrap();
         };
         is_hidden(&mut db);
         if rng.one_in(2) {
@@ -265,7 +265,7 @@ fn indexes_and_ids_survive_a_power_cut_with_what_they_are_about() {
             let (mut by_index, mut by_looking) = (vec![], vec![]);
             let v = Value::Int(value);
             db.find(1, 1, (Bound::Included(v), Bound::Included(v)), now, |e| { by_index.push(e.to_vec()); true }).unwrap();
-            db.scan(&Place::everything(1).only(2), None, now, |r| {
+            db.scan(&Place::everything(1).only(2), Start::AtTheFirst, now, |r| {
                 if r.value == v {
                     by_looking.push(r.entity.to_vec());
                 }

@@ -181,7 +181,7 @@ pub(crate) fn encode_place(p: &Place) -> Vec<u8> {
     p.attribute.iter().for_each(|a| w.number(*a as u64));
     w.0
 }
-pub(crate) fn decode_place(tenant: u32, b: &[u8]) -> Option<Place<'_>> {
+pub fn decode_place(tenant: u32, b: &[u8]) -> Option<Place<'_>> {
     let r = &mut Reader(b);
     let space = if r.byte()? == Space::System as u8 { Space::System } else { Space::Data };
     let is_exact = r.byte()? == 1;
