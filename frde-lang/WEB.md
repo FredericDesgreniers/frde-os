@@ -158,7 +158,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 
 - What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
-  isn't the page, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and gets `another` hand on it to say and hear at once. A `#[server]` function finds the request in `web::request()`.
+  isn't the page, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
   that nobody answers any more.

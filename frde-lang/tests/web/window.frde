@@ -15,6 +15,7 @@ fn App() -> Html {
         <button id="go" on:click={|| window::go_to("m/ä b")}>"go"</button>
         <button id="gone" on:click={|| set_there.set(false)}>"gone"</button>
         <p id="wide">{if is_wide.get() { "wide" } else { "narrow" }} {if is_seen.get() { " and seen" }}</p>
+        <p id="around">{format!("{} {} {}", window::site(), window::path(), window::browser())}</p>
         <p id="time">{window::time_of_day(1_800_000_000.0)}</p>
         <svg id="drawing" viewBox="0 0 400 100" style="display:block;width:200px;height:200px" on:pointermove={|e| set_at.set((e.x(), e.y()))}><rect width="400" height="100" /></svg>
         <div id="box" style="width:200px;height:20px" on:pointermove={|e| set_at.set((e.x(), e.y()))}></div>

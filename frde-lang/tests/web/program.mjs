@@ -9,7 +9,7 @@ import path from "node:path";
 // The second one can have so little memory that it can't answer all who come at once.
 const own = fs.mkdtempSync(path.join(os.tmpdir(), "frde-program-"));
 const [program, file, small_file] = [path.resolve(process.argv[2]), path.join(own, "a"), path.join(own, "b")];
-const server = spawn(program, [file], { stdio: ["ignore", "pipe", "pipe"] });
+const server = spawn(program, [file, "framed"], { stdio: ["ignore", "pipe", "pipe"] });
 const small = spawn("sh", ["-c", 'ulimit -v 1000000; exec "$0" "$1"', program, small_file], { stdio: ["ignore", "pipe", "inherit"] });
 let complained = "";
 server.stderr.on("data", (b) => (complained += b));
@@ -67,6 +67,7 @@ const written_wrong = async () => {
   const junk = await Promise.all(Array.from({ length: 60 }, (_, i) => raw(Array.from({ length: 40 + i * 7 }, (_, k) => String.fromCharCode((i * 131 + k * k * 17 + k) % 256)).join("") + "\r\n\r\n", { ends: true })));
   is("junk", junk.every((a) => statuses(a).every((s) => s === 400)), true);
 };
+const frames = async (port) => (await raw(get("", "/").replace(here, `127.0.0.1:${port}`), { to: { port, host: "127.0.0.1" } })).match(/content-security-policy: .*frame-ancestors ([^;\r]*)/)?.[1];
 const several = async () => {
   const one = (n) => `POST /hello?${n} HTTP/1.1\r\nhost: ${here}\r\ncontent-length: 5\r\n\r\nhello`;
   const all = await raw(one(1) + one(2) + get("", "/hello?3"));
@@ -79,6 +80,7 @@ const several = async () => {
   const h = await raw(get("", "/header"));
   is("a header", h.includes("x-good: c"), true);
   is("one with a line in it", await raw(get("", "/bad")).then((a) => [statuses(a), a.includes("set-cookie")]), [[500], false]);
+  is("who may put it into a frame, if it says so", await frames(port), "'self'");
   is("much", (await raw(get("", "/much"))).length > 40 << 20, true);
 };
 const who = async () => {
@@ -152,6 +154,7 @@ const goes_on = async () => {
   is("what is left behind", left[0] <= 4 && left[1] <= 9 && left[2] <= 60 ? "little" : left, "little");
 };
 const with_little = async () => {
+  is("who may put it into a frame", await frames(small_port), "'none'");
   for (let i = 0; i < 3; i++) {
     const all = await come(400, small_port);
     await sleep(200);
@@ -165,7 +168,8 @@ const with_little = async () => {
 const too_slow = async () => {
   const from = Date.now();
   is("a head that never ends", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\n`), [408]);
-  is("and not much later", Date.now() - from < 13000, true);
+  const took = Date.now() - from;
+  is("when its time is over", took > 9500 && took < 13000 ? "then" : took, "then");
 };
 const in_chrome = async () => {
   const chrome = spawn(process.env.CHROME ?? "google-chrome", ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-gpu", "--disable-background-networking", "--remote-debugging-port=0", `http://${here}/`], { stdio: "ignore" });
@@ -238,6 +242,20 @@ const in_chrome = async () => {
   is("for which site, and that someone is there", [auth, auth2].map((a) => [of(a).subarray(0, 32).toString("hex"), of(a)[32] & 5]), [[site, 5], [site, 5]]);
   is("the same one", by === id, true);
   is("a signature that is right", key !== undefined && verify("sha256", Buffer.concat([of(auth2), createHash("sha256").update(of(client2)).digest()]), createPublicKey({ key: of(key), format: "der", type: "spki" }), of(signature)), true);
+  // Another site puts it into a frame. What says nothing of frames is there to see that this would show it.
+  await send("Page.navigate", { url: `http://${here}/header` });
+  await asks(`(async () => {
+    if (location.pathname !== "/header") return null;
+    await Promise.all(["hello", "inside"].map((at) => new Promise((f) => document.body.appendChild(Object.assign(document.createElement("iframe"), { src: "http://localhost:${port}/" + at, onload: f })))));
+    return true;
+  })()`);
+  const framed = (await (await fetch(`http://127.0.0.1:${its_port}/json/list`)).json()).filter((t) => t.type === "iframe");
+  const is_there = (t) => new Promise((f) => {
+    const to = new WebSocket(t.webSocketDebuggerUrl);
+    to.onopen = () => to.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params: { expression: "location.href" } }));
+    to.onmessage = ({ data }) => { to.close(); f(JSON.parse(data).result.result.value === t.url); };
+  });
+  is("what another site can frame", await Promise.all(["hello", "inside"].map((at) => framed.find((t) => t.url === `http://localhost:${port}/${at}`)).map((t) => t && is_there(t))), [true, false]);
   await send("Page.navigate", { url: `http://${here}/` });
   const said = await asks(looks);
   is("the page", said, [["the same", "someone", "0 came", "6"], ["the same", "someone", "1 came", "6"], "7", "8,true,9", "9 but nobody is there", "Someone's page"]);

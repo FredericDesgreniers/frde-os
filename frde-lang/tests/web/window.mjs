@@ -10,6 +10,7 @@ const shows = (s, wanted) => becomes(s, () => text(s), wanted);
 
 export default async function () {
   await shows("#where", "home");
+  is("what is around it", text("#around"), `${location.hostname} ${location.pathname} ${navigator.userAgent}`);
   one("#to").click();
   await shows("#where", "machine 7");
   is("someone else who looks at it", text("#another"), "m/7");
