@@ -831,6 +831,15 @@ impl World for TableOutside {
     fn body_to_inline(&self, _: Gid) -> Option<&Func> { None }
 }
 
+struct IsOptimisedAgain<'a>(Others<'a>);
+impl World for IsOptimisedAgain<'_> {
+    fn constant_data(&self, g: Gid) -> Option<&'static Blob> { self.0.constant_data(g) }
+    fn means(&self, g: Gid) -> Means<'_> { self.0.means(g) }
+    fn helper(&self, h: MemoryHelper) -> Gid { self.0.helper(h) }
+    fn called_only_once(&self, g: Gid) -> bool { self.0.called_only_once(g) }
+    fn body_to_inline(&self, g: Gid) -> Option<&Func> { self.0.body_to_inline(g) }
+    fn is_optimised_again_with_facts_later(&self) -> bool { true }
+}
 struct KnowsWholeProgram<'a>(Others<'a>, WholeSeenFrom<'a>);
 impl World for KnowsWholeProgram<'_> {
     fn constant_data(&self, g: Gid) -> Option<&'static Blob> { self.0.constant_data(g) }
@@ -857,7 +866,7 @@ fn whole_program(seed: u64) -> WholeOutcome {
             f.inline = Inline::Never;
         }
         sound(&f).unwrap_or_else(|e| panic!("seed {seed}: the test itself made something wrong: {e}\n{f}"));
-        let g = optimise(f.clone(), &Others(&fast, 0));
+        let g = optimise(f.clone(), &IsOptimisedAgain(Others(&fast, 0)));
         raw.push(Box::leak(Box::new(f)));
         fast.push(Box::leak(Box::new(g)));
     }

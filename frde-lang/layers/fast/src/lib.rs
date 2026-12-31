@@ -55,6 +55,9 @@ pub trait World {
     fn whole_program_facts(&self) -> Option<&dyn Facts> {
         None
     }
+    fn is_optimised_again_with_facts_later(&self) -> bool {
+        false
+    }
 }
 
 fn look(instead: &[V], mut v: V) -> V {
@@ -1175,9 +1178,7 @@ pub fn optimise_again_with_facts(f: &Func, w: &dyn World) -> Func {
     if let (true, Some(k)) = (cfg!(feature = "doubt"), w.whole_program_facts()) {
         prove::check_spans_when_it_runs(&mut f, k);
     }
-    let mut f = Watched::new(f);
-    prove::leave_out_what_never_fails(&mut f, w.whole_program_facts());
-    let mut f = work(f, w);
+    let mut f = work(Watched::new(f), w);
     forget_which_facts_they_are_about(&mut f);
     f
 }
@@ -1212,6 +1213,10 @@ fn work(mut f: Watched, w: &dyn World) -> Func {
             break;
         }
         trace("promoted again", &f);
+    }
+    let so_far_only_its_callers_wait_for_it = w.is_optimised_again_with_facts_later() && !f.has_contract_or_proof && !may_be_inlined(&f);
+    if so_far_only_its_callers_wait_for_it {
+        return finished(f);
     }
     for _ in 0..8 {
         if !compare_neighbours_as_one(&mut f) {
@@ -1312,6 +1317,9 @@ fn work(mut f: Watched, w: &dyn World) -> Func {
     if cfg!(feature = "sound") {
         assert!(has_loops || !has_loop(&f), "a new loop");
     }
+    finished(f)
+}
+fn finished(mut f: Watched) -> Func {
     f.to_change().effect = whose::effects(&f);
     mark_cold(f.to_change(), false);
     f.to_change().renumber_without_what_is_gone();
