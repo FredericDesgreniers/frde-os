@@ -548,7 +548,7 @@ rule = "Apps that read a file which goes with an erased one are asked again"
 file = "crates/harness/src/runtime.frde"
 code = "if let Body::EraseStarted { path } = &ev.body { self.state.files_that_may_quote(path) } else { vec![] }"
 without = "Vec::<String>::new()"
-test = "crates/sim/tests/tools.frde what_is_said_of_a_long_answer_leaves_with_the_file"
+test = "crates/sim/tests/tools.frde what_an_app_read_as_it_started_leaves_with_the_file"
 
 [[rule]]
 rule = "What a file was made from is known of its past too"
@@ -562,7 +562,7 @@ rule = "An answer that was edited doesn't need its past"
 file = "crates/harness/src/runtime.frde"
 code = "self.state.files.get(&path).is_none_or(|f| f.of.is_empty())"
 without = "true"
-test = "crates/sim/tests/tools.frde what_is_said_of_a_long_answer_leaves_with_the_file"
+test = "crates/sim/tests/tools.frde an_answer_that_was_changed_is_someones_own_and_stays"
 
 [[rule]]
 rule = "They go from history too"
