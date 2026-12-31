@@ -1918,6 +1918,12 @@ impl<'a> Scope<'a> {
 pub fn sizes_fit(g: &Generics, args: &[Ty]) -> bool {
     args.iter().zip(&g.unsized_).all(|(a, free)| *free || !matches!(**a, Kind::Str | Kind::Slice(_) | Kind::Dyn(_)))
 }
+// WHY: the compiler works out for each type whether it has a marker, until there is an impl for it. Then only what that says counts. And what
+// does something when it's dropped can't be `Copy`.
+pub fn could_take_a_trait_away_from_std(i: u32) -> bool {
+    let is_for_a_type_of_its_own = matches!(*impl_ty(i), Kind::Adt(a, _) if !is_in_std(adt(a).module));
+    !is_for_a_type_of_its_own && (impl_(i).ast.negative || impl_trait(i).is_some_and(|t| is_marker(t.0) || t.0 == t_drop()))
+}
 pub fn is_marker(t: u32) -> bool {
     trait_(t).lang.is_some_and(|l| matches!(l.str(), "send" | "sync" | "unpin" | "sized"))
 }

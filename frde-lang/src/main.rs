@@ -72,21 +72,25 @@ fn check_all_that_has_to_be_right(clock: &mut Clock) {
 type FnsConstsTypesTraits = [u32; 4];
 type HowManyThereWere = (FnsConstsTypesTraits, u32);
 fn declarations(from: HowManyThereWere, to: HowManyThereWere) {
-    // WHY: std comes with the compiler, and `./os check` looks at all of it with `--all`. So only what is new next to it can be wrong.
-    let is_new = |module: u32| !defs::is_in_std(module) || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+    let there_are_new_impls = to.1 > from.1;
+    let outside_of_std: Vec<u32> = (0..to.1).filter(|i| !defs::is_in_std(defs::impl_(*i).module)).collect();
+    // WHY: `./os check` looks at all that std declares, with `--all`. What it declares needs that some types have a trait, so only an impl that
+    // takes one away can make it wrong. But any impl can make two others clash that it doesn't name: if a map is an `Iterator`, std has two
+    // `IntoIterator` for it.
+    let takes_away = there_are_new_impls && outside_of_std.iter().any(|i| defs::could_take_a_trait_away_from_std(*i));
+    let from = if takes_away { ([0; 4], 0) } else { from };
+    let std_too = takes_away || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+    let could_clash = there_are_new_impls && (std_too || !outside_of_std.is_empty());
+    let is_new = |module: u32| std_too || !defs::is_in_std(module);
     let all = |k: usize, module: fn(u32) -> u32| (from.0[k]..to.0[k]).filter(|n| is_new(module(*n))).collect::<Vec<_>>();
     let impls: Vec<u32> = (from.1..to.1).filter(|i| is_new(defs::impl_(*i).module)).collect();
-    // WHY: an impl can be in the way of others for the same trait.
-    let mut traits = all(3, |t| defs::trait_(t).module);
-    traits.extend(impls.iter().filter_map(|i| Some(defs::impl_trait(*i)?.0)));
-    traits.sort_unstable();
-    traits.dedup();
+    let (traits, impls_that_could_clash) = if could_clash { ((0..to.0[3]).collect(), (0..to.1).collect()) } else { (all(3, |t| defs::trait_(t).module), vec![]) };
     let adts = all(2, |a| defs::adt(a).module);
     each(&adts, |a| fits::check_adt(*a));
     each(&all(0, |f| defs::func(f).module), |f| fits::check_sig(*f));
     each(&impls, |i| fits::check_impl(*i));
     each(&traits, |t| fits::check_trait(*t));
-    each(&defs::inherent_names_that_several_impls_have(&impls), |(h, n)| fits::check_inherent(*h, *n));
+    each(&defs::inherent_names_that_several_impls_have(&impls_that_could_clash), |(h, n)| fits::check_inherent(*h, *n));
     each(&all(1, |c| defs::konst(c).module), |c| fits::check_static(*c));
     if !failed() {
         each(&tables::declared(&adts, &impls), tables::check);
@@ -372,7 +376,7 @@ Options:
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory
-  --all            look for mistakes also in what nothing uses in the libraries
+  --all            look for mistakes also in what nothing uses in the libraries, and in what std declares
   --used <file>    write there which functions are used
   --sure           list which functions can never fail
   --proven <file>  refuse the program unless the functions named in this file can never fail

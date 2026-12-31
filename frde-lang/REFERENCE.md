@@ -35,7 +35,8 @@ every change to a program in which a macro declares an impl inside a function. T
 everything, as `./os check` and `./os land` do, and `FRDE_KEEP=<folder>` turns it on for `target/frde` itself.
 
 Only those functions, constants and statics of a library, also of `std`, are looked at that the program uses, and what is in another function isn't
-even parsed, except for its brackets. So a mistake in one only shows once something uses it, or with `--all`, which also checks what `std` declares. A
+even parsed, only looked through for where it ends. So a mistake in one only shows once something uses it, or with `--all`. What `std` declares is only checked with `--all`,
+or if an impl outside of it is a `Drop`, `Send`, `Sync` or `Unpin` for one of its types, but whether two impls clash is always checked. A
 function that is only named, and never called, isn't used, and neither is one that only an element of a
 list needs of which just the length is asked. The program itself is always looked at in full, and so is what a library asserts, and each
 function that others can't do without: one that returns an `impl Trait`, or in which a macro could declare something. A macro could if it has or is

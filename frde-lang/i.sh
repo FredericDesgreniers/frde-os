@@ -142,6 +142,15 @@ unused() {
   lib 'pub fn items() -> u32 { const TWO: u32 = 2; fn three() -> u32 { 3 } struct S(u32); S(TWO + three()).0 }'; main 'lib::items()'; says yes 5
   lib 'pub fn of_each() -> u32 { thread_local! { static N: std::cell::Cell<u32> = std::cell::Cell::new(7) } N.get() }'; main 'lib::of_each()'; says yes 7
   lib 'impl Clone for std::net::Ipv4Addr { fn clone(&self) -> Self { *self } }'; main 'lib::five()'; says no "a second impl for something of std"
+  # An impl can make two of std clash that it doesn't name.
+  main 'lib::five()'; lib 'use std::collections::HashMap; impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } }'; says no "a map that is an iterator"
+  lib 'use std::collections::HashMap; pub fn f() { impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } } }'; says no "a map that is an iterator, in a function"
+  lib 'use std::collections::HashMap; macro_rules! m { () => { impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } } } } pub fn f() { m!() }'; says no "a map that is an iterator, by a macro"
+  lib 'impl std::error::Error for Box<dyn std::error::Error> {}'; says no "a box of errors that is an error"
+  lib 'impl !Sync for u32 {}'; says no "a number that threads can't share"
+  lib 'impl Drop for std::time::Duration { fn drop(&mut self) {} }'; says no "a time that does something when it's dropped, and can be copied"
+  lib 'pub fn f() { impl !Sync for u32 {} }'; says no "a number that threads can't share, in a function"
+  lib 'macro_rules! m { () => { impl !Sync for u32 {} } } pub fn f() { m!() }'; says no "a number that threads can't share, by a macro"
   # The library that is read last has other features than the one whose body is parsed then.
   echo 'pub fn six() -> u32 { 6 }' > other.rs; main 'lib::which() + other::six()'
   lib '#[cfg(feature = "a")] const A: u32 = 1; #[cfg(not(feature = "a"))] const B: u32 = 2; pub fn which() -> u32 { #[cfg(feature = "a")] { return A; } #[cfg(not(feature = "a"))] { return B; } }'
