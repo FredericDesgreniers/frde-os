@@ -70,11 +70,11 @@ unsafe impl<T: Send + Sync + ?Sized> Sync for Arc<T> {}
 fn sleep_for_now_while(at: &AtomicU32, v: u32) { unsafe { crate::arch::x86_syscall(202, at as *const _ as usize as u64, 128, v as u64, 0, 0, 0); } }
 fn wake(at: &AtomicU32, most: u32) { unsafe { crate::arch::x86_syscall(202, at as *const _ as usize as u64, 129, most as u64, 0, 0, 0); } }
 #[cfg(target_arch = "js")]
-use crate::script::{has_locked, has_unlocked};
+use crate::script::{locked, unlocked, nobody_lets_go};
 #[cfg(not(target_arch = "js"))]
-#[inline] fn has_locked(_: &AtomicU32) {}
+#[inline] fn locked(_: &AtomicU32, _: u32) {}
 #[cfg(not(target_arch = "js"))]
-#[inline] fn has_unlocked(_: &AtomicU32) {}
+#[inline] fn unlocked(at: &AtomicU32, n: u32) { if n == 1 { at.fetch_sub(1, SeqCst); } else { at.store(0, SeqCst) } }
 const EVERYONE: u32 = 1 << 30;
 const FREE: u32 = 0;
 const TAKEN: u32 = 1;
@@ -83,15 +83,21 @@ pub(crate) struct Gate(AtomicU32);
 impl Gate {
     pub(crate) const fn new() -> Gate { Gate(AtomicU32::new(FREE)) }
     #[inline] pub(crate) fn enter(&self) { if !self.try_enter() { self.wait() } }
-    #[inline] pub(crate) fn try_enter(&self) -> bool { let is_ours = self.0.compare_exchange(FREE, TAKEN, SeqCst, Relaxed).is_ok(); if is_ours { has_locked(&self.0) } is_ours }
+    #[inline] pub(crate) fn try_enter(&self) -> bool { let is_ours = self.0.compare_exchange(FREE, TAKEN, SeqCst, Relaxed).is_ok(); if is_ours { locked(&self.0, TAKEN) } is_ours }
     // WHY: mostly it's free in a moment. But Linux can put whoever has it aside, and then looking again and again would only take its time.
     #[cold]
     #[inline(never)]
+    #[cfg(not(target_arch = "js"))]
     fn wait(&self) {
         for _ in 0..100 { crate::hint::spin_loop(); if self.0.load(Relaxed) == FREE && self.try_enter() { return } }
         while self.0.swap(TAKEN_AND_WAITED_FOR, SeqCst) != FREE { sleep_for_now_while(&self.0, TAKEN_AND_WAITED_FOR) }
     }
-    #[inline] pub(crate) fn leave(&self) { has_unlocked(&self.0); if self.0.swap(FREE, SeqCst) == TAKEN_AND_WAITED_FOR { wake(&self.0, 1) } }
+    #[cfg(target_arch = "js")]
+    fn wait(&self) { nobody_lets_go() }
+    #[cfg(target_arch = "js")]
+    pub(crate) fn leave(&self) { unlocked(&self.0, TAKEN) }
+    #[cfg(not(target_arch = "js"))]
+    #[inline] pub(crate) fn leave(&self) { if self.0.swap(FREE, SeqCst) == TAKEN_AND_WAITED_FOR { wake(&self.0, 1) } }
 }
 
 pub struct Mutex<T: ?Sized> { gate: Gate, v: UnsafeCell<T> }
@@ -129,10 +135,13 @@ pub struct RwLockReadGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8
 pub struct RwLockWriteGuard<T: ?Sized> { l: &RwLock<T>, of: PhantomData<*const u8> }
 impl<T> RwLock<T> { pub const fn new(v: T) -> Self { RwLock { readers_or_one_who_changes_it: AtomicU32::new(0), asleep: AtomicU32::new(0), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> RwLock<T> {
-    #[inline] fn try_look(&self) -> bool { let n = self.readers_or_one_who_changes_it.load(Relaxed); let is_ours = n < ONE_CHANGES_IT - 1 && self.readers_or_one_who_changes_it.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok(); if is_ours { has_locked(&self.readers_or_one_who_changes_it) } is_ours }
-    #[inline] fn try_change(&self) -> bool { let is_ours = self.readers_or_one_who_changes_it.compare_exchange(0, ONE_CHANGES_IT, SeqCst, Relaxed).is_ok(); if is_ours { has_locked(&self.readers_or_one_who_changes_it) } is_ours }
+    #[inline] fn try_look(&self) -> bool { let n = self.readers_or_one_who_changes_it.load(Relaxed); let is_ours = n < ONE_CHANGES_IT - 1 && self.readers_or_one_who_changes_it.compare_exchange(n, n + 1, SeqCst, Relaxed).is_ok(); if is_ours { locked(&self.readers_or_one_who_changes_it, 1) } is_ours }
+    #[inline] fn try_change(&self) -> bool { let is_ours = self.readers_or_one_who_changes_it.compare_exchange(0, ONE_CHANGES_IT, SeqCst, Relaxed).is_ok(); if is_ours { locked(&self.readers_or_one_who_changes_it, ONE_CHANGES_IT) } is_ours }
+    #[cfg(target_arch = "js")]
+    fn wait(&self, _: fn(&Self) -> bool) { nobody_lets_go() }
     #[cold]
     #[inline(never)]
+    #[cfg(not(target_arch = "js"))]
     fn wait(&self, get: fn(&Self) -> bool) {
         for _ in 0..100 { crate::hint::spin_loop(); if get(self) { return } }
         // WHY: whoever leaves looks at this after it has changed `readers_or_one_who_changes_it`, and we look at `readers_or_one_who_changes_it` after this, so one of us sees the other.
@@ -145,8 +154,8 @@ impl<T: ?Sized> RwLock<T> {
     #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { if !self.try_change() { self.wait(Self::try_change) } Ok(RwLockWriteGuard { l: self, of: PhantomData }) }
 }
 impl<T: Default> Default for RwLock<T> { fn default() -> Self { RwLock::new(T::default()) } }
-impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { if self.l.readers_or_one_who_changes_it.fetch_sub(1, SeqCst) == 1 { has_unlocked(&self.l.readers_or_one_who_changes_it) } self.l.left() } }
-impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { has_unlocked(&self.l.readers_or_one_who_changes_it); self.l.readers_or_one_who_changes_it.store(0, SeqCst); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, 1); self.l.left() } }
+impl<T: ?Sized> Drop for RwLockWriteGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, ONE_CHANGES_IT); self.l.left() } }
 impl<T: ?Sized> Deref for RwLockReadGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
 impl<T: ?Sized> Deref for RwLockWriteGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.l.v.get() } } }
 impl<T: ?Sized> DerefMut for RwLockWriteGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.l.v.get() } } }

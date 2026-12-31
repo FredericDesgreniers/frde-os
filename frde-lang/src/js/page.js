@@ -70,7 +70,7 @@ function set_style(node, name, v) {
   node.style.setProperty(name, v);
 }
 function listen(node, name, f) {
-  node.addEventListener(name, f);
+  node.addEventListener(name, (e) => or_lets_go(f, e));
 }
 function value_of(e) {
   return text(e.target.value);
@@ -88,7 +88,7 @@ function do_to(node, what) {
   node[what]();
 }
 function soon(f) {
-  queueMicrotask(f);
+  queueMicrotask(() => or_lets_go(f));
 }
 function sleep(ms) {
   return new Promise((f) => setTimeout(f, ms));

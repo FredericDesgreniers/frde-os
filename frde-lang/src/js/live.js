@@ -177,11 +177,13 @@ function run(n, r) {
   n.last_read_ = null;
   r.state_ = FRESH;
   let v, x = null;
+  const since = held_so_far;
   try {
     const guesses = n.guesses_ && see(n.guesses_);
     v = n.f_(r.v, r);
     guesses?.forEach((g) => (v = g(v)));
   } catch (e) {
+    let_go(since);
     x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
   }
   running = was_running;
@@ -254,7 +256,7 @@ function on_gone(f) {
 }
 function carefully(f) {
   try {
-    f();
+    or_lets_go(f);
   } catch (e) {
     say_failure(e);
   }
@@ -585,7 +587,7 @@ function take_off(n, f) {
   owner = n;
   owner_now = f;
   try {
-    return n.answer_(f.q_, (v) => tell(v, null))?.then((v) => tell(v, null), (e) => tell(undefined, failure_of(e, n)));
+    return or_lets_go(() => n.answer_(f.q_, (v) => tell(v, null)))?.then((v) => tell(v, null), (e) => tell(undefined, failure_of(e, n)));
   } catch (e) {
     soon(() => tell(undefined, failure_of(e, n)));
   } finally {

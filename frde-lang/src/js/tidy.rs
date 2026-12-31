@@ -1853,7 +1853,7 @@ impl Function {
         }
         out
     }
-    pub fn show(&self, name: &str, taken: &dyn std::ops::Fn(&str) -> bool) -> String {
+    pub fn show(&self, name: &str, taken: &dyn std::ops::Fn(&str) -> bool, knows_what_is_held: bool) -> String {
         let mut count = Count::new(&self.vars);
         count.all(&self.steps);
         let mut used: Set<String> = Set::default();
@@ -1871,7 +1871,7 @@ impl Function {
             }
             names.push(n);
         }
-        let mut p = Print { out: String::new(), names, count, declared: self.vars.iter().map(|v| v.is_param).collect(), around: vec![], deep: 1, inside: THE_FUNCTION_ITSELF };
+        let mut p = Print { out: String::new(), names, count, declared: self.vars.iter().map(|v| v.is_param).collect(), around: vec![], deep: 1, inside: THE_FUNCTION_ITSELF, knows_what_is_held };
         let mut first = vec![];
         p.list(&self.steps, &mut first);
         let first = p.told_first(first).map_or(String::new(), |f| format!("  {f}"));
@@ -1999,6 +1999,7 @@ struct Print {
     around: Vec<Around>,
     deep: usize,
     inside: Owner,
+    knows_what_is_held: bool,
 }
 impl Print {
     fn ex(&mut self, x: &Ex) -> String {
@@ -2019,7 +2020,17 @@ impl Print {
         }
         out
     }
+    // WHY: `$mine` is what `await` tells of when others run, see `leaves` in run.js.
     fn function(&mut self, i: &Inner) -> String {
+        let written = self.function_as_it_is(i);
+        if !i.is_async || !self.knows_what_is_held {
+            return written;
+        }
+        let (params, body) = written.split_once(") => ").unwrap();
+        let body = body.strip_prefix('{').and_then(|b| b.strip_suffix('}')).map_or_else(|| format!("return {body};"), String::from);
+        format!("{params}) => {{ const $mine = {{ since_: held_so_far }}; try {{ {body} }} catch ($why) {{ let_go($mine.since_); throw $why; }} }}")
+    }
+    fn function_as_it_is(&mut self, i: &Inner) -> String {
         let how = if i.is_async { "async " } else { "" };
         let params = i.params.iter().map(|v| self.names[*v as usize].clone()).collect::<Vec<_>>().join(", ");
         if let [St::Return(Some(x)) | St::Do(x)] = &i.steps[..] {

@@ -203,7 +203,6 @@ fn owned_until_it_is_done(pats: impl Iterator<Item = L<Pat>>, w: &mut SourceWith
     pats.enumerate().map(|(i, p)| {
         let own = |name| keep(Pat { kind: PatKind::Bind { by_ref: None, mutable: false, name, sub: None }, ..*p });
         let (name, given) = match p.kind {
-            PatKind::Bind { name, .. } if name.sym == kw::self_ => return p,
             PatKind::Bind { by_ref: None, name, sub: None, .. } => (name, own(name)),
             _ => {
                 let name = Name { sym: sym(&format!("given_{i}")), expansion: ONLY_THE_COMPILER_WROTE_IT, span: p.span };

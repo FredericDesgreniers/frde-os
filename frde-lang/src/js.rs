@@ -78,6 +78,8 @@ struct Program {
     made_now: String,
     waits: Vec<(String, Span)>,
     can_wait: Set<String>,
+    holds_something: bool,
+    knows_what_is_held: bool,
     names: Map<Inst, String>,
     taken: Map<String, u32>,
     todo: Vec<(Inst, String)>,
@@ -1103,7 +1105,8 @@ impl Writer<'_> {
             }
             if let (Some("await"), [(_, x)]) = (shared_instead(f), &args[..]) {
                 self.p.waits.push((self.p.made_now.clone(), self.at));
-                return self.result(Ex::of("await {}", PREFIX, vec![(x.clone(), PREFIX)]).does(Does::Changes), ret);
+                let (how, strength, inner) = if self.p.knows_what_is_held { ("went_on($mine, await leaves($mine, {}))", WHOLE, 0) } else { ("await {}", PREFIX, PREFIX) };
+                return self.result(Ex::of(how, strength, vec![(x.clone(), inner)]).does(Does::Changes), ret);
             }
             if let (Some("literal"), [(_, x)]) = (shared_instead(f), &args[..]) {
                 let Some(t) = self.text_of(x) else { return self.refuse("this has to be written where it's used") };
@@ -1214,6 +1217,7 @@ impl Writer<'_> {
                 if import_from(name).is_none_or(|m| m.str() != "js") {
                     return self.refuse(format!("`{name}` isn't something that JavaScript has"));
                 }
+                self.p.holds_something |= name.str() == "holds";
                 if name.str() == "page_part" {
                     let n = self.p.pages.len();
                     let Some(t) = self.text_of(&args[0].1) else { return self.refuse("a part of the page has to be written where it's used") };
@@ -2093,7 +2097,11 @@ pub fn make(main: u32, name: &str) -> Made {
     if !refuse_functions_of_the_server_for_any_type() {
         return Made::default();
     }
-    let mut p = Program::default();
+    // WHY: only once all is made is it known whether anything is ever held, and what waits is longer if so.
+    made(main, name, false).or_else(|| made(main, name, true)).unwrap()
+}
+fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
+    let mut p = Program { knows_what_is_held, ..Program::default() };
     let start = p.name(Inst::Fn(main, &[]));
     if is_for(For::Server) {
         p.name_calls_from_outside();
@@ -2115,6 +2123,9 @@ pub fn make(main: u32, name: &str) -> Made {
     p.write_tables();
     p.waits.iter().filter(|w| !p.can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
     stop_if_failed();
+    if p.holds_something && !p.can_wait.is_empty() && !knows_what_is_held {
+        return None;
+    }
     if !is_for(For::Page) {
         p.lines.push(format!("const parts_of_the_page = [{}];", p.pages.iter().map(|t| quoted(t)).collect::<Vec<_>>().join(", ")));
         p.lines.push(format!("const name_of_the_page = {};", quoted(name)));
@@ -2155,7 +2166,7 @@ pub fn make(main: u32, name: &str) -> Made {
     let mut all: Lines = split_by_name(shared());
     let shared_count = all.len();
     let mut ours = split_by_name(&p.lines.join("\n"));
-    let mut texts: Lines = order.iter().filter_map(|n| Some((n.clone(), done.get(n)?.show(n, &taken)))).collect();
+    let mut texts: Lines = order.iter().filter_map(|n| Some((n.clone(), done.get(n)?.show(n, &taken, knows_what_is_held)))).collect();
     texts.reverse();
     ours.extend(texts);
     each_only_once(&mut ours, &start);
@@ -2196,7 +2207,7 @@ pub fn make(main: u32, name: &str) -> Made {
     if !std::env::var("FRDE_READABLE").is_ok() {
         script = small::small(&script);
     }
-    Made { script, parts_of_the_page: p.pages }
+    Some(Made { script, parts_of_the_page: p.pages })
 }
 fn start_of_the_page(name: &str) -> String {
     format!("<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>{name}</title>\n<link rel=\"stylesheet\" href=\"{name}.css\">\n<body>\n")

@@ -321,7 +321,7 @@ function page_for(program) {
       close();
     };
     try {
-      under_a_top(top, program);
+      or_lets_go(() => under_a_top(top, program));
     } catch (e) {
       say_failure(e);
       close();

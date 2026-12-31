@@ -23,6 +23,8 @@ export default async function () {
   is("what everything inside can use", text("#tone"), "dark");
   await becomes("the first answer", () => all("#list li"), "a 1,a 2,a 3");
   await becomes("what a function was given, until it is done", () => text("#looks"), "((7, 3), 13, 4)");
+  await becomes("what an object was, that a function took", () => text("#runs"), "1");
+  await becomes("what is held by who waits", () => text("#holds"), "3 8 0 1 1 3 true true");
   is("and what comes from it", text("#twice"), "6");
   is("no longer loading", one("#loading"), null);
 

@@ -22,16 +22,47 @@ function start(main) {
     process.exitCode = e.code;
   }
 }
-let held_locks = null;
-function holds(lock) {
-  (held_locks ??= new Map()).set(lock.o, lock.k);
+let all_held = [];
+let held_so_far = 0;
+function holds(at, n) {
+  all_held.push({ o: at.o, k: at.k, n: n, nth_: ++held_so_far });
 }
-function holds_no_more(lock) {
-  held_locks?.delete(lock.o);
+function holds_no_more(at) {
+  let i = all_held.length - 1;
+  while (i >= 0 && (all_held[i].o !== at.o || all_held[i].k !== at.k)) i--;
+  if (i < 0) return;
+  at.o[at.k] -= all_held[i].n;
+  if (i === all_held.length - 1) all_held.pop();
+  else all_held.splice(i, 1);
+}
+// WHY: nothing is dropped of what ends in the middle, so whoever stops it lets go of the locks and borrows that it took.
+function let_go(since) {
+  if (held_so_far === since) return;
+  all_held = all_held.filter((h) => {
+    if (h.nth_ <= since) return true;
+    h.o[h.k] -= h.n;
+    return false;
+  });
+}
+function or_lets_go(f, v) {
+  const since = held_so_far;
+  try {
+    return f(v);
+  } catch (e) {
+    let_go(since);
+    throw e;
+  }
+}
+// WHY: while something `async` waits, others take what isn't its own.
+function leaves(mine, x) {
+  mine.since_ = Infinity;
+  return x;
+}
+function went_on(mine, x) {
+  mine.since_ = held_so_far;
+  return x;
 }
 function stop(code) {
-  held_locks?.forEach((k, o) => (o[k] = 0));
-  held_locks = null;
   throw new Stop(code);
 }
 function fail(code, at) {

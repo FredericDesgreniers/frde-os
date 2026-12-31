@@ -141,8 +141,9 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
   written out. So a key that only such a function uses never gets there. A `#[server]` on anything that can't be replaced so, as a function without `async`, doesn't compile.
   `serve.mjs` only gives out the script of the browser, and only answers to the names it was told, because another site can give itself the address of this computer.
 - **A panic ends one answer, and the server goes on.** Everything runs in turns there, so nobody could let go of a lock while someone else waits for it. So a lock can't
-  be held over an `.await`, which is said while compiling. A panic lets go of all `Mutex`, `RwLock` and `OnceLock` that are held, with what was written until then, and
-  waiting for one that can't get free is a panic too. What is borrowed from a `RefCell` during a panic stays borrowed.
+  be held over an `.await`, which is said while compiling, and waiting for one that is taken is a panic too.
+- **Whatever ends in the middle lets go of what it took**, on a server and in a browser: a calculation that has to wait, and all that panics. Its locks are free again, and what it
+  borrowed from a `RefCell` is given back, but no other `drop` of it runs. What has waited at an `.await` since keeps what it borrowed before.
 
 ## What the language takes over
 
