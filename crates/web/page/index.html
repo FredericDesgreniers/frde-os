@@ -44,11 +44,18 @@ try {
   /* Most starts are over before this is worth looking at. */
   #wait { width: 160px; height: 4px; margin-top: 12px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); animation: appear 0.4s 0.8s both; }
   #wait::before { content: ""; display: block; width: 40%; height: 100%; border-radius: 2px; background: var(--text); animation: along 1.6s ease-in-out infinite; }
+  .counts#wait::before, #apps i::before { width: 100%; animation: none; transform: scaleX(var(--here, 0)); transform-origin: left; transition: transform 0.3s ease-out; }
+  /* The machine stands still meanwhile, so a press would land on what is no longer there. What is typed still arrives. */
+  #apps { position: absolute; inset: 0; z-index: 1; display: grid; place-content: start center; padding-top: 56px; cursor: progress; }
+  #apps[hidden] { display: none; }
+  #apps p { margin: 0; padding: 10px 18px; display: flex; align-items: center; gap: 14px; border-radius: 999px; background: var(--behind); color: var(--text); box-shadow: 0 8px 32px #0003; font-size: 15px; animation: appear 0.2s 0.3s both; }
+  #apps i { width: 80px; height: 4px; border-radius: 2px; overflow: hidden; background: color-mix(in srgb, var(--text) 14%, transparent); }
+  #apps i::before { content: ""; display: block; height: 100%; border-radius: 2px; background: var(--text); }
   @keyframes appear { from { opacity: 0; } }
   @keyframes along { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
   @media (prefers-reduced-motion: reduce) {
     #off[hidden] #front { transform: none; }
-    #wait::before { width: 100%; animation: breathe 2.4s ease-in-out infinite; }
+    #wait:not(.counts)::before { width: 100%; animation: breathe 2.4s ease-in-out infinite; }
     @keyframes breathe { 50% { opacity: 0.3; } }
   }
   #words { position: absolute; top: 0; left: 0; width: var(--w); height: var(--h); overflow: hidden; opacity: 0; pointer-events: none; }
@@ -85,6 +92,7 @@ try {
       <div id="below"><div id="wait"></div><p role="status">Starting…</p><button hidden>Unlock</button><button hidden>Turn on</button><button hidden>Start over</button></div>
     </div>
   </div>
+  <div id="apps" role="status" hidden><p>Getting apps ready…<i></i></p></div>
   <input id="typed" aria-label="Type what you need" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" tabindex="-1">
   <!-- What the picture shows, for who can't see it. -->
   <div id="words"></div>
@@ -117,7 +125,50 @@ const LARGEST = [5120, 2880], LOWEST = 320;
 
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
 const HOME = "/os/", LINKED = false;
-const code = WebAssembly.compileStreaming(fetch(HOME + "os.bin?v=VERSION"));
+const [PROGRAM, RUNS_APPS] = [{ name: "OS_NAME", bytes: Number("OS_BYTES") }, { name: "APPS_NAME", bytes: Number("APPS_BYTES") }];
+const code = load(PROGRAM, (part) => {
+  const bar = $("#wait");
+  bar.classList.toggle("counts", part < 1);
+  bar.style.setProperty("--here", part);
+});
+let runsApps, appsAreMissing = false;
+/** After the machine's own program, because both would share the way here. */
+async function loadWhatRunsApps() {
+  for (let ms = 500; !runsApps; ms = Math.min(ms * 2, 8000)) {
+    try {
+      runsApps = await load(RUNS_APPS, (part) => $("#apps").style.setProperty("--here", part));
+    } catch (e) {
+      console.warn("What runs the apps didn't arrive", e);
+      if (e.isGone) return updated();
+      await new Promise((r) => setTimeout(r, ms));
+    }
+  }
+  worker?.postMessage({ runsApps });
+  if (appsAreMissing) start();
+}
+code.then(loadWhatRunsApps, () => {});
+
+/** A browser only keeps what it compiled if nobody else reads along, so that only happens the first time. */
+async function load({ name, bytes }, tell) {
+  const got = await fetch(HOME + name);
+  if (!got.ok) throw Object.assign(new Error(`${name} is ${got.status}`), { isGone: got.status === 404 });
+  const had = `had ${name.split(".")[0]}`;
+  let isHereAlready = false;
+  try {
+    isHereAlready = localStorage.getItem(had) === name;
+  } catch {} // Then it counts every time.
+  if (isHereAlready) return WebAssembly.compileStreaming(got);
+  let here = 0;
+  const counts = new TransformStream({ transform(part, to) {
+    tell(Math.min(1, (here += part.length) / bytes));
+    to.enqueue(part);
+  } });
+  const all = await WebAssembly.compileStreaming(new Response(got.body.pipeThrough(counts), { headers: { "Content-Type": "application/wasm" } }));
+  try {
+    localStorage.setItem(had, name);
+  } catch {}
+  return all;
+}
 // The website may show the machine under another name.
 const SITE = document.title;
 let worker, canvas, crashes = [], isOff = false;
@@ -206,6 +257,7 @@ function stop(why, canStart) {
   worker?.terminate();
   worker = undefined;
   disk = false;
+  $("#apps").hidden = true;
   off.hidden = false;
   say(why);
   opens.hidden = true;
@@ -242,7 +294,7 @@ let plain = false;
 
 async function start(why = "") {
   [waits, drawn, trouble] = [false, false, ""];
-  isOff = false;
+  isOff = appsAreMissing = false;
   say(why || "Starting…", !why);
   opens.hidden = on.hidden = over.hidden = true;
   // A canvas can only be handed to one worker, so each start gets a new one.
@@ -314,17 +366,25 @@ async function start(why = "") {
       again();
     }
     else if (data.missing) stop(MISSING, false);
+    else if (data.waitsForApps !== undefined) $("#apps").hidden = !data.waitsForApps;
+    else if (data.appsDidNotArrive) {
+      stop("The rest of the machine can't be loaded right now. It goes on as soon as that works.", false);
+      if (runsApps) return again();
+      appsAreMissing = true;
+    }
     else if (data.crashed) crashed();
   };
   worker.onerror = crashed;
   // It has things to do before the program is here.
   // A page that is loaded again goes on with the screen it had.
   const link = LINKED && new URL(`link?v=${BUILD}`, location.href).href.replace(/^http/, "ws");
+  if (runsApps) worker.postMessage({ runsApps });
   worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, plain, screen: Number(sessionStorage.getItem("screen") ?? -1) }, [drawing]);
   let compiled, canLock;
   try {
     [compiled, canLock] = await Promise.all([code, mayLock]);
-  } catch {
+  } catch (e) {
+    if (e.isGone) updated();
     return stop(MISSING, false);
   }
   mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden, canLock } });
@@ -397,10 +457,13 @@ tabs.onmessage = ({ data }) => {
     google = data.google;
     signIn();
   } else if (data.version && data.version !== BUILD) {
-    // A tab with another version can't join us, so get the version that is online now. Not in circles, if that's still another.
-    setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
+    updated();
   }
 };
+/** Gets the version that is online now, because this one can't go on. Not in circles, if that's still another. */
+function updated() {
+  setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
+}
 // Google may have been connected in a tab from before this one.
 tabs.postMessage({ who: true });
 // One from before an update can't share its machine with us, so it should load the new version before we need it.

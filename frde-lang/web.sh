@@ -1,8 +1,7 @@
 #!/bin/sh
-# Builds what runs in a web page with frde-lang: web.sh [file].
-to=$(realpath -m "${1:-$(dirname "$0")/target/run/web.wasm}"); cd "$(dirname "$0")"; mkdir -p target/run
+# Builds what runs in a web page with frde-lang: web.sh [file [layer]]. The layer is `web`, or `run` for what runs the apps, which pages load later.
+to=$(realpath -m "${1:-$(dirname "$0")/target/run/web.wasm}"); layer=${2:-web}; cd "$(dirname "$0")"; mkdir -p target/run "$(dirname "$to")"
 exec 9> target/lock; flock 9
-# What runs the apps is a program of its own, which goes into this one.
-# The browser itself never lets one have more memory than this.
-./l.sh run --web --room 2048 -o target/run/space.new && { cmp -s target/run/space.new target/run/space.wasm || mv target/run/space.new target/run/space.wasm; } &&
-./l.sh web --web -o "$to.new" && mv "$to.new" "$to"
+# The browser itself never lets an app have more memory than this.
+[ $layer = run ] && room="--room 2048"
+./l.sh $layer --web $room -o "$to.new" && mv "$to.new" "$to"

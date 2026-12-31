@@ -4,7 +4,7 @@ use sha1::{Digest, Sha1};
 use std::{
     fs,
     io::Write,
-    path::Path,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Arc, OnceLock},
     thread,
@@ -23,7 +23,7 @@ fn run(dir: &Path, c: &mut Command) -> Res<()> {
 pub struct Page {
     pub html: Packed,
     pub worker: Packed,
-    pub program: Packed,
+    pub programs: Vec<(String, Packed)>,
     pub version: String,
 }
 
@@ -80,11 +80,41 @@ fn colours_of_the_machine() -> String {
 }
 
 pub fn page_for_this_same_machine() -> Res<Page> {
-    let program = fs::read(lang::page()?).map_err(|e| e.to_string())?;
+    let programs = programs_by_what_is_in_them(&[("os", lang::page()?), ("apps", lang::what_runs_apps()?)])?;
     let (html, worker) = (with_sheets(&page("index.html").replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER).replace("GOOGLE_CLIENT", "")), page("worker.js"));
-    let version = version_of_exactly_these(&[&program, html.as_bytes(), worker.as_bytes()]);
+    let [html, worker] = [html, worker].map(|t| with_programs(t, &programs));
+    let version = version_of_exactly_these(&[html.as_bytes(), worker.as_bytes()]);
     let text = |t: String| Packed::new(t.replace("VERSION", &version).into_bytes());
-    Ok(Page { html: text(html)?, worker: text(worker)?, program: Packed::new(program)?, version })
+    let programs = programs.into_iter().map(|p| Ok((p.name, Packed::new(p.all)?))).collect::<Res<_>>()?;
+    Ok(Page { html: text(html)?, worker: text(worker)?, programs, version })
+}
+
+impl Page {
+    pub fn program(&self, path: &str) -> Option<&Packed> {
+        let name = path.strip_prefix('/')?;
+        self.programs.iter().find(|(n, _)| n == name).map(|(_, p)| p)
+    }
+}
+
+struct Program {
+    stands_for: &'static str,
+    name: String,
+    all: Vec<u8>,
+}
+
+fn programs_by_what_is_in_them(files: &[(&'static str, PathBuf)]) -> Res<Vec<Program>> {
+    files.iter().map(|(stands_for, from)| {
+        let all = fs::read(from).map_err(|e| format!("{}: {e}", from.display()))?;
+        // WHY: what Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
+        Ok(Program { stands_for, name: format!("{stands_for}.{}.bin", version_of_exactly_these(&[&all])), all })
+    }).collect()
+}
+
+fn with_programs(page: String, programs: &[Program]) -> String {
+    programs.iter().fold(page, |page, p| {
+        let word = p.stands_for.to_uppercase();
+        page.replace(&format!("{word}_NAME"), &p.name).replace(&format!("{word}_BYTES"), &p.all.len().to_string())
+    })
 }
 
 fn version_of_exactly_these(files: &[&[u8]]) -> String {
@@ -115,14 +145,12 @@ pub fn build(site: &Path) -> Res<()> {
 
 pub fn write_all_that_browsers_get(public: &Path, program: &Path, public_name_at_google: &str) -> Res<String> {
     fs::create_dir_all(public).unwrap();
-    // WHY: what Cloudflare keeps close to visitors depends on the end of the name, and `.wasm` isn't included.
-    let programs = [("os.bin", program.to_path_buf()), ("vault.bin", lang::vault_that_locks_the_disk_of_the_page()?)];
-    let mut all = vec![public_name_at_google.as_bytes().to_vec()];
-    for (name, from) in &programs {
-        fs::copy(from, public.join(name)).map_err(|e| e.to_string())?;
-        all.push(fs::read(from).unwrap());
+    let programs = programs_by_what_is_in_them(&[("os", program.to_path_buf()), ("apps", lang::what_runs_apps()?), ("vault", lang::vault_that_locks_the_disk_of_the_page()?)])?;
+    for p in &programs {
+        fs::write(public.join(&p.name), &p.all).map_err(|e| e.to_string())?;
     }
-    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, page(name)));
+    let mut all = vec![public_name_at_google.as_bytes().to_vec()];
+    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, with_programs(page(name), &programs)));
     all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
     let version = version_of_exactly_these(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
     for (name, text) in &files {
@@ -214,6 +242,19 @@ fn a_browser_gets_the_smallest_that_it_takes() {
 fn every_change_gets_new_addresses_as_browsers_keep_files_for_good() {
     let all = [&["a", "b"][..], &["a", "c"], &["c", "b"]].map(|files| version_of_exactly_these(&files.iter().map(|f| f.as_bytes()).collect::<Vec<_>>()));
     assert!(all[0] != all[1] && all[0] != all[2] && all[1] != all[2]);
+}
+
+#[cfg(test)]
+#[test]
+fn a_page_only_ever_gets_the_programs_that_it_was_made_with() {
+    let program = |stands_for, all: &str| Program { stands_for, name: format!("{stands_for}.{}.bin", version_of_exactly_these(&[all.as_bytes()])), all: all.into() };
+    let made_with = |machine: &str| ["index.html", "worker.js"].map(|name| with_programs(page(name), &[program("os", machine), program("apps", "runs apps"), program("vault", "locks")]));
+    let [one, other] = ["one", "another"].map(made_with);
+    assert!(one[0] != other[0], "what is online could be another program than the page names");
+    for text in one {
+        assert!(!["_NAME\"", "_BYTES\""].iter().any(|word| text.contains(word)), "a program has no name");
+        assert!(text.contains(&program("apps", "runs apps").name));
+    }
 }
 
 #[cfg(test)]

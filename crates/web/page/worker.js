@@ -33,7 +33,7 @@ function runOrStartAgainFromTheDisk(f) {
     f();
   } catch (e) {
     console.error(e);
-    off({ crashed: true });
+    off(e instanceof AppsDidNotArrive ? { appsDidNotArrive: true } : { crashed: true });
   }
 }
 
@@ -189,7 +189,24 @@ function putAtTheEndAsItWasUsedLast(who, one) {
   spaces.delete(who);
   spaces.set(who, one);
 }
-let runs, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
+const RUNS_APPS = "APPS_NAME";
+class AppsDidNotArrive extends Error {}
+function waitForWhatRunsApps() {
+  if (runs.code) return;
+  postMessage({ waitsForApps: true });
+  try {
+    const onItsWayToThePageAlready = new XMLHttpRequest(), andNothingElseHappensHereMeanwhile = false;
+    onItsWayToThePageAlready.open("GET", RUNS_APPS, andNothingElseHappensHereMeanwhile);
+    onItsWayToThePageAlready.responseType = "arraybuffer";
+    onItsWayToThePageAlready.send();
+    if (onItsWayToThePageAlready.status !== 200) throw new Error(`${RUNS_APPS} is ${onItsWayToThePageAlready.status}`);
+    runs.code = new WebAssembly.Module(onItsWayToThePageAlready.response);
+  } catch (e) {
+    throw new AppsDidNotArrive("what runs the apps didn't arrive", { cause: e });
+  }
+  postMessage({ waitsForApps: false });
+}
+let runs = {}, said, took = 0, memory = { inThePage: 0, onTheSide: 0 };
 const hostOfTheSpaces = {
   get now() {
     return wasm.host_now();
@@ -204,11 +221,12 @@ const hostOfTheSpaces = {
 };
 
 const running = {
-  use_to_run_apps(at, n, longestAnswer, longestName, inThePage, onTheSide) {
-    runs = { code: new WebAssembly.Module(bytes(at, n)), longestAnswer, longestName };
+  limits_of_apps(longestAnswer, longestName, inThePage, onTheSide) {
+    Object.assign(runs, { longestAnswer, longestName });
     memory = { inThePage, onTheSide };
   },
   ask(who, at, n, msItMayTake) {
+    waitForWhatRunsApps();
     const begun = performance.now(), what = bytes(at, n).slice();
     try {
       const one = spaces.get(who) ?? space(runs, hostOfTheSpaces, memory.inThePage);
@@ -229,6 +247,7 @@ const running = {
   ms_that_it_took: () => took,
   close: (who) => void spaces.delete(who),
   begin(job, at, n) {
+    waitForWhatRunsApps();
     const workerOfTheJob = new Worker(self.location.href);
     jobs.set(job, workerOfTheJob);
     const over = (what) => {
@@ -560,7 +579,7 @@ const failUnlessAll = (n, wanted) => {
 };
 
 let vault;
-const loadTheVault = () => vault ??= WebAssembly.instantiateStreaming(fetch("vault.bin?v=VERSION")).then(({ instance: { exports } }) => {
+const loadTheVault = () => vault ??= WebAssembly.instantiateStreaming(fetch("VAULT_NAME")).then(({ instance: { exports } }) => {
   const { memory, seal, open, seal_key, open_key } = exports;
   const secret = new Uint8Array(memory.buffer, exports.key(), KEY), records = new Uint8Array(memory.buffer, exports.records(), RECORDS_AT_ONCE * RECORD);
   return {
@@ -913,6 +932,7 @@ onmessage = async ({ data }) => {
     return postMessage({ over });
   }
   if (data.program) return arrived(data.program);
+  if (data.runsApps) return void (runs.code ??= data.runsApps);
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
   if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });

@@ -29,6 +29,8 @@ async function appsRunAsInThePage() {
   wasm.take(now, 7, 0, 1, 0);
   does({ size: [800, 600] });
   does({ online: true });
+  if (runs.code) throw new Error("the first page needs what runs the apps, so it can't be there before that");
+  waitForWhatRunsApps();
   const theOneThatWallsPlaysTheEnemyOf = new WebAssembly.Instance(runs.code, { space: Object.fromEntries(WebAssembly.Module.imports(runs.code).map((i) => [i.name, () => 0])) }).exports;
   for (const [what, most] of [[theOneThatWallsPlaysTheEnemyOf.memory, 32768], [theOneThatWallsPlaysTheEnemyOf.table, 1 << 20]]) {
     let grew = true;
@@ -158,4 +160,4 @@ async function appsRunAsInThePage() {
   return `apps run, and the machine never waited longer than ${longest.toFixed()} ms`;
 }
 
-inWorker(appsRunAsInThePage, process.argv[2]);
+inWorker(appsRunAsInThePage, ...process.argv.slice(2));

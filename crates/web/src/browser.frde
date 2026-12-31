@@ -39,7 +39,7 @@ extern "C" {
     fn remember_the_screen(n: f64);
     fn say_over_the_picture_unless_empty(text: *const u8, len: usize);
     fn reconnect();
-    fn use_to_run_apps(code: *const u8, len: usize, longest_answer: usize, longest_name_of_a_file: usize, bytes_in_the_page: f64, bytes_on_the_side: f64);
+    fn limits_of_apps(longest_answer: usize, longest_name_of_a_file: usize, bytes_in_the_page: f64, bytes_on_the_side: f64);
     fn ask(who: f64, what: *const u8, len: usize, ms_it_may_take: f64) -> LengthOrNegative;
     fn put_the_answer(to: *mut u8);
     fn ms_that_it_took() -> f64;
@@ -47,8 +47,6 @@ extern "C" {
     fn begin(job_on_the_side: f64, json: *const u8, len: usize);
     fn end(job_on_the_side: f64);
 }
-
-const RUNS_APPS: &[u8] = include_bytes!("../../../frde-lang/target/run/space.wasm");
 
 const IN_THE_PAGE_AND_ON_THE_SIDE: MemoryForApps = MemoryForApps { megabytes_at_once: 256, megabytes_in_background: 2048 };
 
@@ -289,8 +287,8 @@ extern "C" fn inbox(len: usize) -> *mut u8 {
 extern "C" fn start(length_of_the_name_in_the_inbox: usize, screen_before_or_less_than_zero: f64, one_if_the_machine_is_on_another_computer: i32) {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
     let bytes = |megabytes: u64| (megabytes << 20) as f64;
-    // SAFETY: JavaScript only reads the program during the call.
-    unsafe { use_to_run_apps(RUNS_APPS.as_ptr(), RUNS_APPS.len(), MAX_SAID, LONGEST_NAME_OF_A_FILE, bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_at_once), bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_in_background)) };
+    // SAFETY: it only takes numbers.
+    unsafe { limits_of_apps(MAX_SAID, LONGEST_NAME_OF_A_FILE, bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_at_once), bytes(IN_THE_PAGE_AND_ON_THE_SIDE.megabytes_in_background)) };
     let spaces = Spaces::new(Rc::new(SpacesThatThePageMakes));
     SPACES.with_borrow_mut(|s| *s = spaces.clone());
     let name = INBOX.with_borrow(|i| String::from_utf8_lossy(&i[..length_of_the_name_in_the_inbox]).into_owned());

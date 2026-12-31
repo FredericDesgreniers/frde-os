@@ -89,8 +89,16 @@ publishes `main`, and needs the right to push to the website.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
+- **What runs the apps comes later**, as a program of its own (`apps.….bin`, a third of all), because the first screen needs none of it. The page
+  downloads it once the machine's own program is there. If an app is needed before that, the machine stands still until it's there, and the page says
+  "Getting apps ready…". What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
+  and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
+- Each program has a name made from what is in it. So a browser only downloads what changed, and never mixes two versions. A page whose programs
+  are gone loads the new version, at most every 30 seconds.
+- `node crates/web/tests/loads.mjs fast3g:<folder> slow3g:<folder>` measures how long a real Chrome takes to show the sky and the machine, and until apps can run, over a
+  connection of that speed. The folder is `public/os` as `./os site` builds it. A second folder after another `:` is a version that the browser visited before.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
-  Then the rest of the picture comes up while the sky stays. A bar says that it's busy, if that takes a while. Words are only for what is wrong.
+  Then the rest of the picture comes up while the sky stays. A bar says how much is here, if that takes a while. Words are only for what is wrong.
   `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until

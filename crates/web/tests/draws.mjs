@@ -137,4 +137,4 @@ async function theGraphicsProcessorDrawsWhatOurPixelsAre() {
   return `${compared} pictures`;
 }
 
-inWorker(theGraphicsProcessorDrawsWhatOurPixelsAre, process.argv[2]);
+inWorker(theGraphicsProcessorDrawsWhatOurPixelsAre, ...process.argv.slice(2));
