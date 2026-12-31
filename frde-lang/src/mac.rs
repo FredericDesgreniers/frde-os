@@ -962,6 +962,34 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             start_of_impl(&mut w, name.sym, &generics, "::web::Keyed", "::web::Keyed");
             out!("{{ fn key(&self) -> ::web::Js {{ ::web::Value::to_js(&self.{}) }} }}", key.name.sym);
         }
+        "Crosses" if !crate::parse::is_for_scripts() => {
+            start_of_impl(&mut w, name.sym, &generics, "::web::Crosses", "::web::Crosses");
+            out!("{{ const VARIANTS: &'static [&'static [::web::Looks]] = &[");
+            for (_, v) in &variants {
+                out!("&[");
+                for f in v.fields.all() {
+                    let t = w.node(ParsedNode::Ty(f.ty));
+                    out!("<{t} as ::web::Crosses>::LOOKS, ");
+                }
+                out!("], ");
+            }
+            if variants.is_empty() {
+                out!("]; fn send(&self, _: &mut ::alloc::string::String) {{ loop {{}} }} fn receive(_: &mut ::web::Received) -> ::core::option::Option<Self> {{ ::core::option::Option::None }} }}");
+                return w.parser(name.span, rust).items();
+            }
+            out!("]; fn send(&self, to: &mut ::alloc::string::String) {{ match self {{");
+            for (i, (path, v)) in variants.iter().enumerate() {
+                let all = v.fields.all();
+                out!("{path} {{ {} }} => {{ let mut p = ::web::Sending::variant::<Self>(to, {i});", all.iter().enumerate().map(|(n, f)| format!("{}: p{n}", f.name.sym)).collect::<Vec<_>>().join(", "));
+                (0..all.len()).for_each(|n| out!("p.part(p{n});"));
+                out!("p.end() }}");
+            }
+            out!("}} }} fn receive(from: &mut ::web::Received) -> ::core::option::Option<Self> {{ let mut p = ::web::Variant::of::<Self>(from)?; let v = match p.nth {{");
+            for (i, (path, v)) in variants.iter().enumerate() {
+                out!("{i} => {path} {{ {} }},", v.fields.all().iter().map(|f| format!("{}: p.part()?", f.name.sym)).collect::<Vec<_>>().join(", "));
+            }
+            out!("_ => return ::core::option::Option::None }}; p.end()?; ::core::option::Option::Some(v) }} }}");
+        }
         "Crosses" => {
             start_of_impl(&mut w, name.sym, &generics, "::web::Crosses", "::web::Crosses");
             out!("{{ fn all_of_it() {{");

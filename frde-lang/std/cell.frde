@@ -33,7 +33,8 @@ pub(crate) struct Held;
 #[cfg(not(target_arch = "js"))]
 impl Held {
     #[inline] pub(crate) fn of(_: &Cell<isize>, _: isize) -> Held { Held }
-    #[inline] pub(crate) fn of_lock(_: &crate::sync::atomic::AtomicU32, _: u32) -> Held { Held }
+    #[inline] pub(crate) fn of_lock(_: &crate::sync::atomic::AtomicU32, _: u32) -> Held { #[cfg(server)] crate::thread::has_locks(1); Held }
+    #[inline] pub(crate) fn let_go_of_lock(self) { #[cfg(server)] crate::thread::has_locks(-1); }
 }
 #[cfg(not(target_arch = "js"))]
 #[inline] fn given_back(out: &Cell<isize>, _: Held, n: isize) { out.set(out.get() - n) }

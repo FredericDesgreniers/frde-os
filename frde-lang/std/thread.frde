@@ -2,13 +2,13 @@ use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, pool: crate::rt::Pool }
+struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, #[cfg(server)] locks: isize, pool: crate::rt::Pool }
 // WHY: nothing is ever kept at 0, so a key that nobody has asked for yet needs no test of its own.
 const AS_MANY_AS_A_U8_CAN_SAY: usize = 256;
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, pool: crate::rt::Pool::new() } }
+    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, #[cfg(server)] locks: 0, pool: crate::rt::Pool::new() } }
     // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -95,6 +95,20 @@ impl<T> LocalKey<crate::cell::RefCell<T>> {
     pub fn replace(&self, v: T) -> T { self.with(|c| c.replace(v)) }
 }
 
+#[cfg(server)]
+#[inline] pub(crate) fn has_locks(more: isize) { unsafe { (*own()).locks += more; } }
+// WHY: a server goes on with all others when one answer panics. What this thread had is never given back, so with a lock the whole program ends, as
+// any other does: others would wait for it forever, or find what it left half done.
+#[cfg(server)]
+pub(crate) fn end_only_this_one_if_nobody_needs_it() {
+    unsafe {
+        let me = own();
+        if me == &raw mut FIRST || (*me).locks != 0 { return }
+        (*me).pool.end();
+        x86_syscall(60, 0, 0, 0, 0, 0, 0);
+    }
+}
+
 struct Shared<T> { alive: AtomicU32, result: UnsafeCell<Option<T>> }
 unsafe impl<T: Send> Sync for Shared<T> {}
 unsafe impl<T: Send> Send for Shared<T> {}
@@ -149,9 +163,16 @@ impl Running {
 }
 
 pub type Result<T> = crate::result::Result<T, Box<dyn Any + Send>>;
+// SAFETY: its thread has to be over.
+unsafe fn result_of<T>(s: &Shared<T>) -> Result<T> {
+    let v = (*s.result.get()).take();
+    #[cfg(server)]
+    if v.is_none() { return Err(Box::new("it panicked")) }
+    Ok(v.unwrap())
+}
 pub struct JoinHandle<T> { r: Running, s: Arc<Shared<T>> }
 impl<T> JoinHandle<T> {
-    pub fn join(mut self) -> Result<T> { self.r.wait(); Ok(unsafe { (*self.s.result.get()).take().unwrap() }) }
+    pub fn join(mut self) -> Result<T> { self.r.wait(); unsafe { result_of(&*self.s) } }
     pub fn is_finished(&self) -> bool { self.s.alive.load(SeqCst) == 0 }
 }
 // SAFETY: whoever calls this sees to it that what `f` borrows lasts until `wait` is over.
@@ -179,7 +200,7 @@ impl Builder {
 // before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
 pub struct Scope<'scope, 'env: 'scope> { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
 pub struct ScopedJoinHandle<'scope, T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
-impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); Ok((*self.s.result.get()).take().unwrap()) } } }
+impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); result_of(&*self.s) } } }
 impl<'scope, 'env> Scope<'scope, 'env> {
     pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20) }
     fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> ScopedJoinHandle<'scope, T> {

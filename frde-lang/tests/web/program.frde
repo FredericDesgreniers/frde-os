@@ -1,0 +1,80 @@
+//! A page whose server is a program of its own. `program.mjs` asks it things that no browser of ours would.
+use web::Crosses;
+
+#[derive(Clone, PartialEq, Crosses)]
+struct Entry { id: u32, name_: String, state: State, tags: Vec<Option<char>>, much: Much }
+#[derive(Clone, PartialEq, Crosses)]
+enum State { Waits, Runs { k: u32, of: u32 }, Over(Result<(), String>) }
+#[derive(Clone, PartialEq, Crosses)]
+struct Much { big: u64, less: i128, part: f64, pair: (bool, [u8; 2]), next: Option<Box<Much>> }
+
+#[server]
+async fn same(all: Vec<Entry>) -> Result<Vec<Entry>, String> { Ok(all) }
+#[server]
+async fn late(what: String, ms: u32) -> Result<String, String> {
+    web::after(ms).await;
+    if what == "wrong" { Err("it went wrong".into()) } else { Ok(format!("{what} came")) }
+}
+#[server]
+async fn who() -> Result<String, String> { Ok(asked_by()) }
+#[server]
+async fn one_of(i: usize) -> Result<u32, String> { Ok([1, 2, 3][i]) }
+#[server]
+async fn locked(i: usize) -> Result<u32, String> { let _held = LOCK.lock().unwrap(); Ok([1, 2, 3][i]) }
+#[server]
+async fn count(seen: u64) -> Result<(u64, u32), String> { Ok(counted(seen)) }
+#[server]
+async fn count_more() -> Result<(), String> { more(); Ok(()) }
+static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(server)]
+static COUNT: web::Changing<u32> = web::Changing::new(5);
+#[cfg(server)]
+fn counted(seen: u64) -> (u64, u32) { COUNT.after(seen, std::time::Duration::from_millis(400)) }
+#[cfg(server)]
+fn more() { COUNT.change(|n| *n += 1) }
+#[cfg(server)]
+fn asked_by() -> String { web::request().who.clone() }
+#[cfg(not(server))]
+mod page {
+    use super::*;
+    use web::{ask, follow, signal, Html};
+    pub fn Page() -> Html {
+        let much = Much { big: u64::MAX, less: i128::MIN, part: -0.0, pair: (true, [1, 255]), next: None };
+        let more = Much { big: 1, less: 2, part: f64::INFINITY, pair: (false, [0, 0]), next: Some(Box::new(much.clone())) };
+        let sent = vec![
+            Entry { id: 1, name_: "one </script>\u{1}\"é😀".into(), state: State::Waits, tags: vec![Some('é'), None], much },
+            Entry { id: 2, name_: "two".into(), state: State::Runs { k: 3, of: 8 }, tags: vec![], much: more.clone() },
+            Entry { id: 3, name_: "three".into(), state: State::Over(Err("why".into())), tags: vec![], much: more },
+        ];
+        let back = { let sent = sent.clone(); ask(|| (), move |_| same(sent.clone())) };
+        let who = ask(|| (), |_| who());
+        let (n, set_n) = signal(0);
+        let late = ask(|| n.get(), |n| late(format!("{n}"), 20));
+        let counted = follow(|seen| count(seen));
+        <main>
+            <p id="count">{counted.is} {if counted.is_lost.get() { " but nobody is there" }}</p>
+            <p id="same">{if back.with(|b| *b == sent) { "the same" } else { "something else" }}</p>
+            <p id="who">{who}</p>
+            <button on:click={|| set_n.set(n.get() + 1)}>{late}</button>
+        </main>
+    }
+}
+#[cfg(not(server))]
+fn main() { web::start(|| <page::Page />) }
+#[cfg(server)]
+fn main() {
+    let at = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = at.local_addr().unwrap().port();
+    println!("{port}");
+    web::Server::new([format!("127.0.0.1:{port}"), format!("localhost:{port}")])
+        .first(|q| match q.header("authorization") { Some("nobody") => Some(web::Answer::status(401)), who => { q.who = who.unwrap_or("someone").to_string(); None } })
+        .also(|q| match q.path.as_str() {
+            "/hello" => Some(web::Answer::new("text/plain", format!("{} {} {} {}", q.method, q.query, q.who, q.body.len()))),
+            "/panic" => panic!("on purpose"),
+            "/wire" => Some(web::Answer::takes_the_wire(|w| { let _ = w.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nby hand"); })),
+            "/header" => Some(web::Answer::new("text/plain", "x").with("x-bad", "a\r\nset-cookie: b").with("x-good", "c")),
+            _ => None,
+        })
+        .run(at)
+}

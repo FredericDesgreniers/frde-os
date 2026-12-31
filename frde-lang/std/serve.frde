@@ -1,0 +1,537 @@
+// WHY: everything that comes in is an enemy until it's looked at here: how a request is written, who a browser thinks it talks to, where it's from, and each value in a call.
+use std::{cell::RefCell, io::{self, Read, Write}, net::{IpAddr, TcpListener, TcpStream}, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
+
+pub struct Promise<T>(T);
+pub fn promise<T>(f: impl FnOnce() -> T) -> Promise<T> { Promise(f()) }
+pub fn wait_for<T>(p: Promise<T>) -> T { p.0 }
+pub fn after(ms: u32) -> Promise<()> { Promise(thread::sleep(Duration::from_millis(ms as u64))) }
+
+// WHY: a browser leaves out what says nothing, by what its types become in JavaScript. So these are the rules of `shape` in `js.rs`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Looks { Nobody, Nothing, OrNull, Boxed, Thing }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way { Nobody, Nothing(usize), Number, OrNull { full: usize, is_boxed: bool }, Only(usize), Parts(usize), Tagged }
+type Variants = &'static [&'static [Looks]];
+const fn parts_in(v: &[Looks]) -> usize {
+    let (mut n, mut i) = (0, 0);
+    while i < v.len() { if v[i] != Looks::Nothing { n += 1; } i += 1; }
+    n
+}
+const fn only_part_in(v: &[Looks]) -> Looks {
+    let mut i = 0;
+    while v[i] == Looks::Nothing { i += 1; }
+    v[i]
+}
+pub const fn can_be(v: &[Looks]) -> bool {
+    let mut i = 0;
+    while i < v.len() { if v[i] == Looks::Nobody { return false } i += 1; }
+    true
+}
+pub const fn way(all: Variants) -> Way {
+    let (mut can, mut with_parts, mut last, mut full, mut i) = (0, 0, 0, 0, 0);
+    while i < all.len() {
+        if can_be(all[i]) {
+            can += 1;
+            last = i;
+            if parts_in(all[i]) > 0 { with_parts += 1; full = i; }
+        }
+        i += 1;
+    }
+    if can == 0 { return Way::Nobody }
+    if can == 1 { return match parts_in(all[last]) { 0 => Way::Nothing(last), 1 => Way::Only(last), _ => Way::Parts(last) } }
+    if with_parts == 0 { return Way::Number }
+    if can == 2 && with_parts == 1 && parts_in(all[full]) == 1 {
+        let of = only_part_in(all[full]);
+        if of != Looks::OrNull { return Way::OrNull { full, is_boxed: of == Looks::Boxed } }
+    }
+    Way::Tagged
+}
+pub const fn looks(all: Variants) -> Looks {
+    match way(all) {
+        Way::Nobody => Looks::Nobody,
+        Way::Nothing(_) => Looks::Nothing,
+        Way::OrNull { .. } => Looks::OrNull,
+        Way::Only(i) => only_part_in(all[i]),
+        _ => Looks::Thing,
+    }
+}
+
+#[lang = "crosses"]
+pub trait Crosses: Sized + 'static {
+    const VARIANTS: Variants = &[];
+    const LOOKS: Looks = looks(Self::VARIANTS);
+    fn send(&self, to: &mut String);
+    fn receive(from: &mut Received) -> Option<Self>;
+}
+pub struct Sending<'a> { to: &'a mut String, closes: bool, is_first: bool }
+impl<'a> Sending<'a> {
+    pub fn variant<T: Crosses>(to: &'a mut String, nth: usize) -> Self {
+        let way = const { way(T::VARIANTS) };
+        let (mut closes, mut is_first) = (false, true);
+        match way {
+            Way::Nobody | Way::Only(_) => {}
+            Way::Nothing(_) => to.push('0'),
+            Way::Number => to.push_str(&nth.to_string()),
+            Way::OrNull { full, .. } if nth != full => to.push_str("null"),
+            Way::OrNull { is_boxed, .. } => closes = is_boxed,
+            Way::Parts(_) => closes = true,
+            Way::Tagged => { to.push_str(&format!("[{nth}")); (closes, is_first) = (true, false); return Sending { to, closes, is_first } }
+        }
+        if closes { to.push('['); }
+        Sending { to, closes, is_first }
+    }
+    pub fn part<T: Crosses>(&mut self, v: &T) {
+        if T::LOOKS == Looks::Nothing { return }
+        if !self.is_first { self.to.push(','); }
+        self.is_first = false;
+        v.send(self.to);
+    }
+    pub fn end(self) { if self.closes { self.to.push(']'); } }
+}
+const DEEPEST: usize = 1000;
+const ENOUGH_FOR_THE_DEEPEST: usize = 64 << 20;
+pub struct Received<'a> { rest: &'a [u8], deep: usize }
+impl<'a> Received<'a> {
+    fn new(rest: &'a [u8]) -> Self { Received { rest, deep: 0 } }
+    fn next_is(&self, b: u8) -> bool { self.rest.first() == Some(&b) }
+    fn eat(&mut self, b: &[u8]) -> Option<()> { self.rest = self.rest.strip_prefix(b)?; Some(()) }
+    fn while_in(&mut self, f: impl Fn(u8) -> bool) -> &'a str {
+        let n = self.rest.iter().position(|b| !f(*b)).unwrap_or(self.rest.len());
+        let (word, rest) = self.rest.split_at(n);
+        self.rest = rest;
+        std::str::from_utf8(word).unwrap_or("")
+    }
+    fn open(&mut self) -> Option<()> { self.deep += 1; if self.deep > DEEPEST { None } else { self.eat(b"[") } }
+    fn close(&mut self) -> Option<()> { self.deep -= 1; self.eat(b"]") }
+    fn digits(&mut self) -> Option<u128> {
+        let s = self.while_in(|b| b.is_ascii_digit());
+        if s.is_empty() || s.len() > 1 && s.starts_with('0') { None } else { s.parse().ok() }
+    }
+    fn whole(&mut self) -> Option<(bool, u128)> {
+        let in_quotes = self.eat(b"\"").is_some();
+        let is_less = self.eat(b"-").is_some();
+        let n = self.digits()?;
+        if in_quotes { self.eat(b"\"")?; }
+        if in_quotes == (n <= LARGEST_SAFE) || is_less && n == 0 { return None }
+        Some((is_less, n))
+    }
+    fn part(&mut self) -> Option<f64> {
+        if self.eat(b"\"").is_some() {
+            let v = match self.while_in(|b| b != b'"') { "NaN" => f64::NAN, "Infinity" => f64::INFINITY, "-Infinity" => f64::NEG_INFINITY, "-0" => -0.0, _ => return None };
+            self.eat(b"\"")?;
+            return Some(v);
+        }
+        let all = self.rest;
+        self.eat(b"-");
+        self.digits_of_a_part()?;
+        if self.eat(b".").is_some() && self.while_in(|b| b.is_ascii_digit()).is_empty() { return None }
+        if self.next_is(b'e') || self.next_is(b'E') {
+            self.rest = &self.rest[1..];
+            if self.eat(b"-").is_none() { self.eat(b"+"); }
+            if self.while_in(|b| b.is_ascii_digit()).is_empty() { return None }
+        }
+        std::str::from_utf8(&all[..all.len() - self.rest.len()]).ok()?.parse().ok()
+    }
+    fn digits_of_a_part(&mut self) -> Option<()> { let s = self.while_in(|b| b.is_ascii_digit()); if s.is_empty() || s.len() > 1 && s.starts_with('0') { None } else { Some(()) } }
+    fn four(&mut self) -> Option<u32> {
+        let s = self.rest.get(..4)?;
+        if !s.iter().all(|b| b.is_ascii_hexdigit()) { return None }
+        self.rest = &self.rest[4..];
+        u32::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok()
+    }
+    fn text(&mut self) -> Option<String> {
+        self.eat(b"\"")?;
+        let mut out = String::new();
+        loop {
+            let n = self.rest.iter().position(|b| *b < b' ' || *b == b'"' || *b == b'\\')?;
+            out.push_str(std::str::from_utf8(&self.rest[..n]).ok()?);
+            let b = self.rest[n];
+            self.rest = &self.rest[n + 1..];
+            match b {
+                b'"' => return Some(out),
+                b'\\' => {}
+                _ => return None,
+            }
+            let b = *self.rest.first()?;
+            self.rest = &self.rest[1..];
+            out.push(match b {
+                b'"' | b'\\' | b'/' => b as char,
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => self.escaped()?,
+                _ => return None,
+            });
+        }
+    }
+    // WHY: half of a pair is a letter to JavaScript, and to nobody else.
+    fn escaped(&mut self) -> Option<char> {
+        let a = self.four()?;
+        if (0xd800..0xdc00).contains(&a) && self.rest.starts_with(b"\\u") {
+            let before = self.rest;
+            self.rest = &self.rest[2..];
+            let b = self.four()?;
+            if (0xdc00..0xe000).contains(&b) { return char::from_u32(0x10000 + ((a - 0xd800) << 10) + (b - 0xdc00)) }
+            self.rest = before;
+        }
+        Some(char::from_u32(a).unwrap_or('\u{fffd}'))
+    }
+}
+pub struct Variant<'a, 'b> { pub nth: usize, from: &'a mut Received<'b>, closes: bool, is_first: bool }
+impl<'a, 'b> Variant<'a, 'b> {
+    pub fn of<T: Crosses>(from: &'a mut Received<'b>) -> Option<Self> {
+        let known = |n: u128| if n < T::VARIANTS.len() as u128 && can_be(T::VARIANTS[n as usize]) { Some(n as usize) } else { None };
+        let (mut closes, mut is_first) = (false, true);
+        let nth = match const { way(T::VARIANTS) } {
+            Way::Nobody => return None,
+            Way::Only(i) => i,
+            Way::Nothing(i) => { from.eat(b"0")?; i }
+            Way::Number => known(from.digits()?)?,
+            Way::OrNull { full, is_boxed } => if from.eat(b"null").is_some() { (0..T::VARIANTS.len()).find(|i| *i != full && can_be(T::VARIANTS[*i]))? } else { if is_boxed { from.open()?; closes = true; } full },
+            Way::Parts(i) => { from.open()?; closes = true; i }
+            Way::Tagged => { from.open()?; (closes, is_first) = (true, false); known(from.digits()?)? }
+        };
+        Some(Variant { nth, from, closes, is_first })
+    }
+    pub fn part<T: Crosses>(&mut self) -> Option<T> {
+        if T::LOOKS == Looks::Nothing { return T::receive(&mut Received::new(b"0")) }
+        if !self.is_first { self.from.eat(b",")?; }
+        self.is_first = false;
+        T::receive(self.from)
+    }
+    pub fn end(self) -> Option<()> { if self.closes { self.from.close() } else { Some(()) } }
+}
+
+const LARGEST_SAFE: u128 = (1 << 53) - 1;
+macro_rules! whole { ($($t:ident)*) => { $( impl Crosses for $t {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) {
+        #[allow(unused_comparisons)]
+        let size = if *self < 0 { (*self as u128).wrapping_neg() } else { *self as u128 };
+        to.push_str(&if size > LARGEST_SAFE { format!("\"{self}\"") } else { self.to_string() });
+    }
+    fn receive(from: &mut Received) -> Option<Self> {
+        let (is_less, n) = from.whole()?;
+        if !is_less { return n.try_into().ok() }
+        if n > 1 << 127 { return None }
+        (n.wrapping_neg() as i128).try_into().ok()
+    }
+} )* } }
+whole!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
+impl Crosses for f64 {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) {
+        let v = *self;
+        if v.is_nan() { to.push_str("\"NaN\"") } else if v.is_infinite() { to.push_str(if v > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" }) }
+        else if v == 0.0 && v.is_sign_negative() { to.push_str("\"-0\"") } else { to.push_str(&v.to_string()) }
+    }
+    fn receive(from: &mut Received) -> Option<f64> { from.part() }
+}
+impl Crosses for f32 { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as f64).send(to) } fn receive(from: &mut Received) -> Option<f32> { from.part().map(|v| v as f32) } }
+impl Crosses for bool {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) { to.push_str(if *self { "true" } else { "false" }) }
+    fn receive(from: &mut Received) -> Option<bool> { if from.eat(b"true").is_some() { Some(true) } else { from.eat(b"false").map(|_| false) } }
+}
+impl Crosses for char { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as u32).send(to) } fn receive(from: &mut Received) -> Option<char> { char::from_u32(u32::receive(from)?) } }
+impl Crosses for String {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) {
+        to.push('"');
+        for c in self.chars() { match c { '"' => to.push_str("\\\""), '\\' => to.push_str("\\\\"), c if c < ' ' => to.push_str(&format!("\\u{:04x}", c as u32)), c => to.push(c) } }
+        to.push('"');
+    }
+    fn receive(from: &mut Received) -> Option<String> { from.text() }
+}
+impl Crosses for () { const LOOKS: Looks = Looks::Nothing; fn send(&self, to: &mut String) { to.push('0') } fn receive(from: &mut Received) -> Option<()> { from.eat(b"0") } }
+fn send_all<T: Crosses>(all: &[T], to: &mut String) {
+    to.push('[');
+    for (i, v) in all.iter().enumerate() { if i > 0 { to.push(','); } v.send(to); }
+    to.push(']');
+}
+impl<T: Crosses> Crosses for Vec<T> {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) { send_all(self, to) }
+    fn receive(from: &mut Received) -> Option<Vec<T>> {
+        let mut all = vec![];
+        from.open()?;
+        while !from.next_is(b']') { if !all.is_empty() { from.eat(b",")?; } all.push(T::receive(from)?); }
+        from.close()?;
+        Some(all)
+    }
+}
+impl<T: Crosses, const N: usize> Crosses for [T; N] {
+    const LOOKS: Looks = if N == 0 { Looks::Nothing } else { match T::LOOKS { Looks::Nothing => Looks::Nothing, Looks::Nobody => Looks::Nobody, _ => Looks::Thing } };
+    fn send(&self, to: &mut String) { if Self::LOOKS == Looks::Nothing { to.push('0') } else { send_all(self, to) } }
+    fn receive(from: &mut Received) -> Option<[T; N]> {
+        if Self::LOOKS == Looks::Nothing { from.eat(b"0")?; let mut all = vec![]; for _ in 0..N { all.push(T::receive(&mut Received::new(b"0"))?); } return all.try_into().ok() }
+        Vec::<T>::receive(from)?.try_into().ok()
+    }
+}
+impl<T: Crosses> Crosses for Box<T> { const LOOKS: Looks = Looks::Boxed; fn send(&self, to: &mut String) { (**self).send(to) } fn receive(from: &mut Received) -> Option<Box<T>> { from.deep += 1; if from.deep > DEEPEST { return None } let v = T::receive(from)?; from.deep -= 1; Some(Box::new(v)) } }
+impl<T: Crosses> Crosses for Option<T> {
+    const VARIANTS: Variants = &[&[], &[T::LOOKS]];
+    fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, self.is_some() as usize); if let Some(v) = self { p.part(v); } p.end() }
+    fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = if p.nth == 1 { Some(p.part()?) } else { None }; p.end()?; Some(v) }
+}
+impl<T: Crosses, E: Crosses> Crosses for Result<T, E> {
+    const VARIANTS: Variants = &[&[T::LOOKS], &[E::LOOKS]];
+    fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, self.is_err() as usize); match self { Ok(v) => p.part(v), Err(e) => p.part(e) } p.end() }
+    fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = if p.nth == 0 { Ok(p.part()?) } else { Err(p.part()?) }; p.end()?; Some(v) }
+}
+macro_rules! tuples { ($(($($t:ident $i:tt)*))*) => { $( impl<$($t: Crosses),*> Crosses for ($($t,)*) {
+    const VARIANTS: Variants = &[&[$($t::LOOKS),*]];
+    fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, 0); $( p.part(&self.$i); )* p.end() }
+    fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = ($(p.part::<$t>()?,)*); p.end()?; Some(v) }
+} )* } }
+tuples!((A 0) (A 0 B 1) (A 0 B 1 C 2) (A 0 B 1 C 2 D 3));
+// WHY: unlike a value of several parts, a call has something in the list for each of them.
+pub trait AllGiven: Sized { fn take(from: &mut Received) -> Option<Self>; }
+macro_rules! given { ($(($($t:ident)*))*) => { $( impl<$($t: Crosses),*> AllGiven for ($($t,)*) {
+    #[allow(unused_mut, unused_assignments, unused_variables)]
+    fn take(from: &mut Received) -> Option<Self> {
+        from.open()?;
+        let mut is_first = true;
+        let v = ($({ if !is_first { from.eat(b",")?; } is_first = false; $t::receive(from)? },)*);
+        from.close()?;
+        if from.rest.is_empty() { Some(v) } else { None }
+    }
+} )* } }
+given!(() (A) (A B) (A B C) (A B C D) (A B C D E) (A B C D E F) (A B C D E F G) (A B C D E F G H));
+
+pub struct Call { name: &'static str, answer: fn(&[u8]) -> Option<String> }
+extern "frde" { fn the_calls() -> &'static &'static [Call]; }
+// SAFETY: `F` is one function, so there is nothing in it that could be missing.
+#[lang = "answer_a_call"]
+unsafe fn answer_a_call<F: Fn<A, Output = Promise<R>>, A: AllGiven, R: Crosses>(given: &[u8]) -> Option<String> {
+    let given = A::take(&mut Received::new(given))?;
+    let f: F = std::mem::zeroed();
+    let mut to = String::new();
+    f.call(given).0.send(&mut to);
+    Some(to)
+}
+
+#[derive(Default)]
+pub struct Request { pub method: String, pub path: String, pub query: String, pub headers: Vec<(String, String)>, pub body: Vec<u8>, pub from: Option<IpAddr>, pub who: String }
+impl Request { pub fn header(&self, name: &str) -> Option<&str> { self.headers.iter().find(|h| h.0 == name).map(|h| h.1.as_str()) } }
+thread_local! { static ASKED: RefCell<Option<Arc<Request>>> = const { RefCell::new(None) }; }
+// WHY: a `#[server]` function has only what the page gives it, and that can't say who that is.
+pub fn request() -> Arc<Request> { ASKED.with_borrow(|r| r.clone()).expect("only what answers a request has one") }
+
+pub trait Wire: Read + Write + Send { fn wait_at_most(&self, d: Duration) -> io::Result<()>; fn no_more(&mut self); }
+impl Wire for TcpStream { fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) } fn no_more(&mut self) { let _ = self.shutdown(std::net::Shutdown::Write); } }
+impl Wire for std::os::unix::net::UnixStream { fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) } fn no_more(&mut self) { let _ = self.shutdown(std::net::Shutdown::Write); } }
+
+type TakesTheWire = Box<dyn FnOnce(&mut dyn Wire) + Send>;
+enum Body { Bytes(Vec<u8>), Fixed(&'static [u8]), TakesTheWire(TakesTheWire) }
+pub struct Answer { pub status: u16, pub headers: Vec<(&'static str, String)>, body: Body }
+impl Answer {
+    pub fn status(status: u16) -> Answer { Answer { status, headers: vec![], body: Body::Bytes(vec![]) } }
+    pub fn new(kind: &str, body: impl Into<Vec<u8>>) -> Answer { Answer { status: 200, headers: vec![("content-type", kind.to_string())], body: Body::Bytes(body.into()) } }
+    pub fn file(kind: &str, body: &'static [u8]) -> Answer { Answer { status: 200, headers: vec![("content-type", kind.to_string()), ("cache-control", "no-cache".into())], body: Body::Fixed(body) } }
+    // WHY: whoever takes the wire writes the whole answer, and after it nothing else is asked there.
+    pub fn takes_the_wire(f: impl FnOnce(&mut dyn Wire) + Send + 'static) -> Answer { Answer { status: 200, headers: vec![], body: Body::TakesTheWire(Box::new(f)) } }
+    pub fn with(mut self, name: &'static str, v: impl Into<String>) -> Answer { self.headers.push((name, v.into())); self }
+}
+
+type LooksAtTheHead = Box<dyn Fn(&mut Request) -> Option<Answer> + Send + Sync>;
+type Answers = Box<dyn Fn(&Request) -> Option<Answer> + Send + Sync>;
+pub struct Server { names: Vec<String>, first: LooksAtTheHead, also: Answers, largest_body: usize, busy: AtomicUsize }
+const LARGEST_HEAD: usize = 16 << 10;
+const MOST_AT_ONCE: usize = 512;
+const TO_ASK_AGAIN: Duration = Duration::from_secs(60);
+const FOR_A_HEAD: Duration = Duration::from_secs(10);
+const FOR_A_BODY: Duration = Duration::from_secs(60);
+impl Server {
+    // WHY: any site can give its own name this address, and then a browser takes both for the same site. So it only answers to names that it knows, each with its port, as a browser writes it.
+    pub fn new(names: impl IntoIterator<Item = impl Into<String>>) -> Server {
+        Server { names: names.into_iter().map(|n| n.into()).collect(), first: Box::new(|_| None), also: Box::new(|_| None), largest_body: 1 << 20, busy: AtomicUsize::new(0) }
+    }
+    // WHY: it runs before anything of the body is read, so that nobody has to read much for someone who may not be here.
+    pub fn first(self, f: impl Fn(&mut Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { first: Box::new(f), ..self } }
+    pub fn also(self, f: impl Fn(&Request) -> Option<Answer> + Send + Sync + 'static) -> Server { Server { also: Box::new(f), ..self } }
+    pub fn largest_body(self, n: usize) -> Server { Server { largest_body: n, ..self } }
+    pub fn run(self, at: TcpListener) -> ! {
+        let me = Arc::new(self);
+        loop {
+            let Ok((s, from)) = at.accept() else {
+                // WHY: mostly there are too many files open, and that passes.
+                thread::sleep(Duration::from_millis(100));
+                continue;
+            };
+            let _ = s.set_nodelay(true);
+            Server::begin(&me, s, Some(from.ip()), String::new());
+        }
+    }
+    pub fn begin(me: &Arc<Server>, wire: impl Wire + 'static, from: Option<IpAddr>, who: String) {
+        if me.busy.fetch_add(1, SeqCst) >= MOST_AT_ONCE { me.busy.fetch_sub(1, SeqCst); return }
+        let me = me.clone();
+        thread::spawn(move || {
+            let mut wire = wire;
+            me.serve(&mut wire, from, who);
+            me.busy.fetch_sub(1, SeqCst);
+        });
+    }
+    fn serve(&self, wire: &mut dyn Wire, from: Option<IpAddr>, who: String) {
+        let mut have = vec![];
+        while let Some(goes_on) = self.one(wire, &mut have, from, &who) { if !goes_on { break } }
+    }
+    fn one(&self, wire: &mut dyn Wire, have: &mut Vec<u8>, from: Option<IpAddr>, who: &str) -> Option<bool> {
+        let n = match head(wire, have) { Ok(n) => n, Err(Some(status)) => { send(wire, Answer::status(status), false, false); return None } Err(None) => return None };
+        let read = read_head(&have[..n]);
+        have.drain(..n);
+        let Ok((mut q, stays)) = read else { send(wire, Answer::status(400), false, false); return None };
+        let is_head = q.method == "HEAD";
+        (q.from, q.who) = (from, who.to_string());
+        macro_rules! no { ($status:expr) => { { send(wire, Answer::status($status), false, is_head); return None } } }
+        let mut hosts = q.headers.iter().filter(|h| h.0 == "host");
+        if !hosts.next().is_some_and(|h| self.names.iter().any(|n| n.eq_ignore_ascii_case(&h.1))) || hosts.next().is_some() { no!(421) }
+        if q.header("transfer-encoding").is_some() { no!(411) }
+        let mut lengths = q.headers.iter().filter(|h| h.0 == "content-length");
+        let size = match (lengths.next(), lengths.next()) {
+            (None, _) => 0,
+            (Some(l), None) if !l.1.is_empty() && l.1.len() < 16 && l.1.bytes().all(|b| b.is_ascii_digit()) => l.1.parse().unwrap(),
+            _ => no!(400),
+        };
+        let (mut q, said) = match caught(move || { let a = (self.first)(&mut q); (q, a) }) { Some(r) => r, None => no!(500) };
+        if let Some(a) = said { send(wire, a, false, is_head); return None }
+        if size > self.largest_body { no!(413) }
+        if q.header("expect").is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) && have.len() < size { wire.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").ok()?; }
+        let until = Instant::now() + FOR_A_BODY;
+        while have.len() < size { read_more(wire, have, until).ok()?; }
+        let rest = have.split_off(size);
+        q.body = std::mem::replace(have, rest);
+        let q = Arc::new(q);
+        match caught(|| self.answer(q)) {
+            Some(Answer { body: Body::TakesTheWire(f), .. }) => { caught(move || f(wire)); None }
+            Some(a) => if send(wire, a, stays, is_head) { Some(stays) } else { None },
+            None => no!(500),
+        }
+    }
+    fn answer(&self, q: Arc<Request>) -> Answer {
+        ASKED.set(Some(q.clone()));
+        if let Some(name) = q.path.strip_prefix("/_call/") { return answer_call(&q, name) }
+        if let Some(a) = (self.also)(&q) { return a }
+        let Some((_, kind, bytes)) = FILES.iter().find(|f| f.0 == q.path) else { return Answer::status(404) };
+        if q.method != "GET" && q.method != "HEAD" { return Answer::status(405) }
+        Answer::file(kind, bytes).with("content-security-policy", ONLY_FROM_HERE)
+    }
+}
+const FILES: [(&str, &str, &[u8]); 3] = [
+    ("/", "text/html; charset=utf-8", include_bytes!(concat!(env!("FRDE_PAGE"), ".html"))),
+    (concat!("/", env!("FRDE_PAGE_NAME"), ".js"), "text/javascript", include_bytes!(concat!(env!("FRDE_PAGE"), ".js"))),
+    (concat!("/", env!("FRDE_PAGE_NAME"), ".css"), "text/css", include_bytes!(concat!(env!("FRDE_PAGE"), ".css"))),
+];
+const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+
+fn answer_call(q: &Request, name: &str) -> Answer {
+    let all = unsafe { *the_calls() };
+    let Some(call) = all.iter().find(|c| c.name == name) else { return Answer::status(404) };
+    if q.method != "POST" { return Answer::status(405) }
+    // WHY: another site can make a browser send something here, with all that says who someone is. But not as JSON, and not without saying so.
+    let is_from_here = q.header("sec-fetch-site").is_none_or(|s| s == "same-origin");
+    if !is_from_here || !q.header("content-type").is_some_and(|t| t == "application/json" || t.starts_with("application/json;")) { return Answer::status(403) }
+    match (call.answer)(&q.body) { Some(s) => Answer::new("application/json", s).with("cache-control", "no-store"), None => Answer::status(400) }
+}
+// WHY: a panic ends the thread that it's in, so what could have one gets one of its own.
+fn caught<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> { thread::scope(|s| thread::Builder::new().stack_size(ENOUGH_FOR_THE_DEEPEST).spawn_scoped(s, f).ok()?.join().ok()) }
+
+fn read_more(wire: &mut dyn Wire, have: &mut Vec<u8>, until: Instant) -> io::Result<()> {
+    let left = until.duration_since(Instant::now());
+    if left == Duration::ZERO { return Err(io::Error::new(io::ErrorKind::TimedOut, "too slow")) }
+    wire.wait_at_most(left)?;
+    let mut b = [0; 16 << 10];
+    let n = wire.read(&mut b)?;
+    if n == 0 { return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "gone")) }
+    have.extend_from_slice(&b[..n]);
+    Ok(())
+}
+fn head(wire: &mut dyn Wire, have: &mut Vec<u8>) -> Result<usize, Option<u16>> {
+    if have.is_empty() { read_more(wire, have, Instant::now() + TO_ASK_AGAIN).map_err(|_| None)?; }
+    let until = Instant::now() + FOR_A_HEAD;
+    let mut looked_at: usize = 0;
+    loop {
+        if let Some(i) = have[looked_at..].windows(4).position(|w| w == b"\r\n\r\n") { let n = looked_at + i + 4; return if n > LARGEST_HEAD { Err(Some(431)) } else { Ok(n) } }
+        if have.len() > LARGEST_HEAD { return Err(Some(431)) }
+        looked_at = have.len().saturating_sub(3);
+        read_more(wire, have, until).map_err(|e| if e.kind() == io::ErrorKind::UnexpectedEof { None } else { Some(408) })?;
+    }
+}
+struct NotARequest;
+fn is_in_a_name(b: u8) -> bool { b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b) }
+// WHY: whoever stands between a browser and this could read what is written oddly in another way, and take a part of one request for another one. So all that isn't written exactly right is refused.
+fn read_head(all: &[u8]) -> Result<(Request, bool), NotARequest> {
+    let all = std::str::from_utf8(&all[..all.len() - 4]).map_err(|_| NotARequest)?;
+    let mut lines = all.split("\r\n");
+    let mut words = lines.next().ok_or(NotARequest)?.split(' ');
+    let (Some(method), Some(to), Some(version), None) = (words.next(), words.next(), words.next(), words.next()) else { return Err(NotARequest) };
+    if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) || !to.starts_with('/') || !to.bytes().all(|b| b.is_ascii_graphic()) { return Err(NotARequest) }
+    let is_newer = match version { "HTTP/1.1" => true, "HTTP/1.0" => false, _ => return Err(NotARequest) };
+    let (path, query) = to.split_once('?').unwrap_or((to, ""));
+    let mut q = Request { method: method.into(), path: path.into(), query: query.into(), ..Request::default() };
+    for l in lines {
+        let (name, v) = l.split_once(':').ok_or(NotARequest)?;
+        if name.is_empty() || !name.bytes().all(is_in_a_name) || v.bytes().any(|b| b < b' ' && b != b'\t' || b == 127) { return Err(NotARequest) }
+        q.headers.push((name.to_ascii_lowercase(), v.trim_matches([' ', '\t']).into()));
+    }
+    let asks_to_close = q.headers.iter().any(|h| h.0 == "connection" && h.1.split(',').any(|w| w.trim().eq_ignore_ascii_case("close")));
+    Ok((q, is_newer && !asks_to_close))
+}
+fn send(wire: &mut dyn Wire, a: Answer, stays: bool, is_head: bool) -> bool {
+    let body: &[u8] = match &a.body { Body::Bytes(b) => b, Body::Fixed(b) => b, Body::TakesTheWire(_) => { let Body::TakesTheWire(f) = a.body else { return false }; caught(move || f(wire)); return false } };
+    let mut out = format!("HTTP/1.1 {} {}\r\ncontent-length: {}\r\nx-content-type-options: nosniff\r\nreferrer-policy: no-referrer\r\n", a.status, name_of(a.status), body.len());
+    for (name, v) in &a.headers {
+        // WHY: a line break in there would begin another header, or another answer.
+        if v.bytes().any(|b| b < b' ' || b == 127) { continue }
+        out.push_str(&format!("{name}: {v}\r\n"));
+    }
+    if !stays { out.push_str("connection: close\r\n"); }
+    out.push_str("\r\n");
+    let mut out = out.into_bytes();
+    if !is_head { out.extend_from_slice(body); }
+    let is_sent = wire.wait_at_most(FOR_A_BODY).is_ok() && wire.write_all(&out).is_ok();
+    if is_sent && !stays { let_them_read_it(wire); }
+    is_sent
+}
+// WHY: if there is something left that nobody read, Linux tells them that all is over, and they throw away what they had of the answer.
+fn let_them_read_it(wire: &mut dyn Wire) {
+    wire.no_more();
+    let until = Instant::now() + Duration::from_secs(2);
+    for _ in 0..64 { if read_more(wire, &mut vec![], until).is_err() { return } }
+}
+fn name_of(status: u16) -> &'static str {
+    match status {
+        200 => "OK", 204 => "No Content", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed",
+        408 => "Request Timeout", 409 => "Conflict", 411 => "Length Required", 413 => "Content Too Large", 421 => "Misdirected Request", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 502 => "Bad Gateway", 503 => "Service Unavailable",
+        _ => "Other",
+    }
+}
+
+// WHY: whoever has seen what it was asks for the next, and waits here until there is one. So a page knows of a change at once, and asks for nothing while there is none.
+pub struct Changing<T> { now: Mutex<(u64, T)>, changed: Condvar }
+// WHY: after it was started again, a page that is still there may not find the number that it knows on something else.
+fn number_of_now() -> u64 { unsafe { let mut t = [0u64; 2]; std::arch::x86_syscall(228, 0, &raw mut t as usize as u64, 0, 0, 0, 0); t[0] * 1_000_000 + t[1] / 1000 } }
+impl<T: Clone> Changing<T> {
+    pub const fn new(v: T) -> Self { Changing { now: Mutex::new((0, v)), changed: Condvar::new() } }
+    pub fn get(&self) -> T { self.now.lock().unwrap().1.clone() }
+    pub fn change<R>(&self, f: impl FnOnce(&mut T) -> R) -> R {
+        let mut now = self.now.lock().unwrap();
+        let r = f(&mut now.1);
+        now.0 = number_of_now().max(now.0 + 1);
+        self.changed.notify_all();
+        r
+    }
+    pub fn after(&self, seen: u64, most: Duration) -> (u64, T) {
+        let until = Instant::now() + most;
+        let mut now = self.now.lock().unwrap();
+        if now.0 == 0 { now.0 = number_of_now(); }
+        while now.0 == seen {
+            let left = until.duration_since(Instant::now());
+            if left == Duration::ZERO { break }
+            now = self.changed.wait_timeout(now, left).unwrap().0;
+        }
+        now.clone()
+    }
+}

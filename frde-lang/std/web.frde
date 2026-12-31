@@ -191,6 +191,27 @@ pub fn hear<Q: Clone + PartialEq + 'static, T: PartialEq + 'static>(question: im
     live(js::hear(calls(question), lends_and_gives(move |q: &Q, tell: Js| begin(q.clone(), Tell(tell, PhantomData))), same::<Q>(), same::<T>()))
 }
 
+#[derive(Clone, Copy)]
+pub struct Followed<T: 'static> { pub is: Live<T>, pub is_lost: Live<bool> }
+pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl Fn(u64) -> Promise<Result<(u64, T), E>> + 'static) -> Followed<T> {
+    const BEFORE_IT_TRIES_AGAIN: u32 = 1000;
+    let what_comes_after = kept(what_comes_after);
+    let now = hear(|| (), move |_, tell| {
+        let is_over = kept(Cell::new(false));
+        on_gone(|| is_over.set(true));
+        promise(move || {
+            let (mut seen, mut last) = (0, None);
+            while !is_over.get() {
+                match wait_for(what_comes_after(seen)) {
+                    Ok((n, v)) => { seen = n; last = Some(v.clone()); tell.say((v, false)); }
+                    Err(_) => { if let Some(v) = &last { tell.say((v.clone(), true)); } wait_for(after(BEFORE_IT_TRIES_AGAIN)) }
+                }
+            }
+        });
+    });
+    unsafe { Followed { is: now.part(literal("is"), |n| &n.0), is_lost: now.part(literal("is_lost"), |n| &n.1) } }
+}
+
 // WHY: a server and a browser can only give each other what is all there, without anything that's shared or can be called.
 #[lang = "crosses"]
 pub trait Crosses: 'static { fn all_of_it() {} }
