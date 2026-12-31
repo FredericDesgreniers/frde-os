@@ -288,17 +288,34 @@ fn hostile_questions_end_soon() {
 }
 
 #[test]
-fn the_instructions_name_what_there_is() {
+fn the_instructions_name_all_there_is_and_nothing_else() {
     let mut m = Machine::new();
-    let kinds = INSTRUCTIONS.split("- Kinds are ").nth(1).unwrap().split(" and others").next().unwrap();
-    let kinds: Vec<&str> = kinds.split('`').skip(1).step_by(2).filter(|k| *k != "prompt").collect();
-    assert!(kinds.len() > 15);
-    for k in kinds {
-        let said = m.run(&format!("events({{kind: '{k}'}})"));
-        assert!(!said.starts_with("REJECTED"), "{said}");
-    }
-    let parts = INSTRUCTIONS.split("- `system()` is all").nth(1).unwrap().split(" and more").next().unwrap();
-    for part in parts.split('`').skip(1).step_by(2).filter(|p| *p != "variables") {
-        m.says(&format!("print('{part}' in system())"), "true");
+    let named = |from: &str, to: &str, not: &[&str]| {
+        let part = INSTRUCTIONS.split(from).nth(1).unwrap().split(to).next().unwrap();
+        let mut all: Vec<String> = part.split('`').skip(1).step_by(2).filter(|p| !not.contains(p)).map(String::from).collect();
+        all.sort();
+        all
+    };
+    let list = |text: &str| {
+        let mut all: Vec<String> = text.split(',').map(|k| k.trim().trim_end_matches(['.', ')']).to_string()).collect();
+        all.sort();
+        all
+    };
+    let refused = m.run("events({kind: 'none'})");
+    let kinds = refused.split("The kinds of events are ").nth(1).unwrap().lines().next().unwrap();
+    assert_eq!(named("- There are these kinds", "\n- `read(", &["prompt"]), list(kinds));
+    let parts = m.run("print(Object.keys(system()).join(','))");
+    assert_eq!(named("It has:\n", "\n- `events(", &["variables"]), list(&parts));
+}
+
+#[test]
+fn a_script_and_a_request_say_the_same_of_the_same() {
+    let mut m = Machine::new();
+    m.rt.disk(m.now, Disk::LOCKED).unwrap();
+    m.does(json!({"do": "prompt", "text": "am I using a passkey?"}));
+    let asked = m.rt.pump(m.now).unwrap().pop().unwrap().request;
+    assert_eq!(asked["passkeys"]["opens_the_disk"], json!(true));
+    for part in ["disk", "passkeys", "waits_for_approval", "online", "theme"] {
+        m.says(&format!("print(JSON.stringify(system().{part}))"), &asked[part].to_string());
     }
 }

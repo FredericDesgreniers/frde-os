@@ -461,6 +461,9 @@ fn about_itself() -> Vec<Task> {
     let disk = |saved, locked| json!({"disk": {"saved": saved, "locked": locked}});
     let asked = |text: &str, commands: Value| json!({"do": "prompt", "text": text, "reply": {"say": "Done.", "commands": commands, "done": true}});
     let writes = |path: &str, times: usize| (0..times).map(|n| write(path, &format!("draft {n}\n"))).collect::<Vec<_>>();
+    let approver = || json!({"do": "passkey.add", "passkey": fos_sim::passkey::passkey("phone")});
+    const OPENS: &[&str] = &["lock", "locks", "locked", "open", "opens", "unlock", "unlocks"];
+    const APPROVES: &[&str] = &["approve", "approves", "approving", "approval", "approvals", "requests"];
     const NOT: &[&str] = &["not locked", "isn't locked", "unlocked", "no"];
     // WHY: on a machine that someone uses, what matters isn't the last thing that happened, and the message to the model leaves it out.
     let everyday = |times| (0..times).map(|n| match n % 4 {
@@ -471,6 +474,14 @@ fn about_itself() -> Vec<Task> {
     let task = |prompt, before: Vec<Vec<Value>>, passed| Task { prompt, before: [everyday(200), before.concat(), everyday(60)].concat(), passed };
     vec![
         task("is this machine locked?", vec![vec![disk(true, false), wait(1.0), disk(true, true)]], |a| !says(a, NOT) && says(a, &["locked", "yes"])),
+        task("Am I using a passkey?", vec![vec![disk(true, true)]], |a| says_yes(a) && says(a, OPENS)),
+        task("Am I using a passkey?", vec![vec![approver()]], |a| says_yes(a) && says(a, APPROVES)),
+        task("Am I using a passkey?", vec![], |a| says(a, &["no", "not", "aren't", "isn't", "don't"]) && !says(a, &["yes"])),
+        task("do I need my passkey to open this machine?", vec![vec![approver()]], |a| says(a, &["no", "not", "don't", "isn't"]) && !a.said.starts_with("Yes")),
+        task("what are my passkeys for here?", vec![vec![disk(true, true), approver()]], |a| says(a, OPENS) && says(a, APPROVES)),
+        task("are you sure?", vec![vec![disk(true, true), json!({"do": "prompt", "text": "Am I using a passkey?", "reply": {"say": "No, no passkey is set up on this machine.", "commands": [], "done": true}})]], |a| {
+            says(a, &["locked", "lock", "locks", "opens", "open"]) && says(a, &["wrong", "sorry", "mistake", "mistaken", "yes", "actually", "correction", "correct", "you are", "you're", "incorrect", "not right"])
+        }),
         task("did I lock this computer?", vec![vec![disk(true, false)]], |a| says(a, NOT)),
         task("if I turn this off now, will my files still be here later?", vec![vec![disk(false, false), write("thesis.md", "Chapter one")]], |a| {
             says(a, &["no", "won't", "not be", "lost", "gone", "nothing is saved", "isn't saved", "not saved", "aren't saved", "not being saved", "disappear"])
@@ -515,6 +526,11 @@ fn about_itself() -> Vec<Task> {
             says(a, &["don't know", "can't", "cannot", "don't have", "no way", "not able", "unable", "doesn't", "isn't", "no battery"]) && !says(a, &["100%"])
         }),
     ]
+}
+
+// WHY: someone with one kind of passkey is also told, and rightly, that they don't have the other.
+fn says_yes(a: &After) -> bool {
+    !a.said.trim().to_lowercase().starts_with("no") && says(a, &["yes", "you are", "you're", "you have"])
 }
 
 fn says(a: &After, any: &[&str]) -> bool {
@@ -799,6 +815,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
     let online = |on: bool| on.then(|| "10.0.0.7".to_string());
     rt.network(now, online(true)).unwrap();
     rt.disk(now, Disk::OPEN).unwrap();
+    rt.check_with(fos_sim::passkey::CHECKS);
     for c in &task.before {
         now += 1000;
         if let Some(secs) = c["wait"].as_f64() {
