@@ -642,3 +642,5 @@ true true 0 2
 S([Some('c'), None]) S([Some("text"), None]) B(1.5)
 2 8 S([None, None])
 (2, false) true
+//# types-right-pattern_bytes
+123true

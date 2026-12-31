@@ -2484,7 +2484,10 @@ impl<'a> Check<'a> {
                 if let (EK::Bytes(s), Kind::Slice(_) | Kind::Array(..)) = (x.kind, self.behind(t)) {
                     let u8s = Ty::int(Int::U8);
                     let each = s.str().chars().map(|c| Pat { kind: PK::Is(ex(self.nodes, EK::IntCharOrBool(c as i128), u8s, at)), ty: u8s, span: at }).collect::<Vec<_>>();
-                    let Kind::Ref(_, inner) = *t else { return make(PK::Wild, ty) };
+                    let Kind::Ref(_, inner) = *t else {
+                        self.same(at, x.ty, ty);
+                        return make(PK::Wild, ty);
+                    };
                     self.same(at, if matches!(*self.cx.look(inner), Kind::Slice(_)) { u8s.slice() } else { u8s.array(s.str().chars().count() as u64) }, inner);
                     return make(PK::Deref(make(PK::Slice(self.nodes.all(&each), None, &[]), inner)), t);
                 }

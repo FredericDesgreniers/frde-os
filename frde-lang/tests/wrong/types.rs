@@ -492,3 +492,9 @@ enum E { A(u32), B(u32) } impl E { fn f(&self) -> bool { matches!(self, Self::Go
 enum E<T> { A(T), B(T) } type L = E<u8>; fn main() { if let L::Gone(_) = L::A(1) { println!("{}", 1); } }
 //# pattern_enum_without_its_variant
 enum E { A(u32) } fn main() { let E(..) = E::A(1); }
+//# pattern_bytes_for_an_array
+fn main() { match [1u8, 2] { b"ab" => println!("ab"), _ => println!("other") } }
+//# pattern_bytes_for_an_array_in_something
+fn main() { if let (Some(b"ab"), 1) = (Some([1u8, 2]), 1) { println!("ab"); } }
+//# right-pattern_bytes
+fn f(x: &[u8]) -> u8 { match x { b"ab" => 1, b"" => 2, _ => 3 } } fn main() { println!("{}{}{}{}", f(b"ab"), f(&[]), f(b"b"), matches!((&[97u8, 98], 1), (b"ab", 1))); }
