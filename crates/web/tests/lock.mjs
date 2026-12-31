@@ -228,7 +228,7 @@ const changeTheHeadsWithHashesThatFit = (how) => `async (b) => {
 const saltsSoFar = new Set();
 async function hasASaltThatNoOtherDiskHad(tab, n) {
   const salt = await tab.run(`await (async () => new Uint8Array(await (await (await (await navigator.storage.getDirectory()).getFileHandle("frde_os.${n}")).getFile()).slice(104, 136).arrayBuffer()).join())()`);
-  if (saltsSoFar.has(salt)) await fail("two disks have the same salt, so the same passkey has the same secret for both");
+  if (saltsSoFar.has(salt)) await fail("two disks have the same salt, so the same passkey has the same secret for both, and a tab takes the key of one for the other");
   saltsSoFar.add(salt);
 }
 const locked = (n) => ({ [`frde_os.${n}`]: "locked" }), open = (n) => ({ [`frde_os.${n}`]: "open" });
