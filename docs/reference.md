@@ -527,7 +527,7 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
 ```
 
 - **The system knows what each screen is like**: its width, height, whether it's made for fingers, and whether it's in sight. A hidden tab isn't.
-  The page says so, and once nothing changed for half a second, it's the event `screen_changed`. Agents see it in `screens`, and scripts in `system().screens`. Apps don't hear of it, because
+  The page says so. For a new screen that is at once the event `screen_changed`, and later once nothing changed for half a second, so that pulling a window is one event. Agents see it in `screens`, and scripts in `system().screens`. Apps don't hear of it, because
   an app is drawn once for all screens: what depends on the screen is for the layout. The machine's own display always counts as in sight.
 - People, agents and apps use the same command, and it always replaces the whole layout. Each screen has its own. It's in
   the log, so it survives a restart, and `rewind` brings it back.
