@@ -8,6 +8,8 @@ const HELP: &str = "frde-db, a database that never forgets what was true before.
   frde-db put <name> <attribute>=<value>...  say something. A value is JSON, or else a text; null takes it away
   frde-db look [<name>...] [--time=<ms>]     what is true now, or was then
   frde-db history <name> <attribute> [--from=<ms>] [--to=<ms>]
+  frde-db events [<name>...] [--before=<n>] [--most=<n>]
+                                             each write with what it changed, the newest first. The last line says from where to go on
   frde-db follow [<name>...] [--since=<n>] [--until=<attribute>=<value>]
                                              what is true, and then each change, until stopped or until that is so
   frde-db ask <JSON>                         any other question, as db-server takes it
@@ -56,7 +58,7 @@ impl Words {
 }
 
 fn is_the_last(answer: &Json) -> bool {
-    answer.get("entity").is_none() && answer.get("value").is_none()
+    ["entity", "value", "event"].iter().all(|word| answer.get(*word).is_none())
 }
 
 fn prints(question: Json, folder: &Path, out: &mut dyn Write, mut is_enough: impl FnMut(&Json) -> bool) -> Result<(), String> {
@@ -93,6 +95,10 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             let w = Words::read(rest, &["from", "to"])?;
             let [name, attribute] = &w.names[..] else { return Err(HELP.into()) };
             prints(json!({ "history": name, "attribute": attribute, "from": w.number("from")?, "to": w.number("to")? }), folder, out, is_the_last)
+        }
+        "events" => {
+            let w = Words::read(rest, &["before", "most"])?;
+            prints(json!({ "events": w.names_or_everything(), "before": w.number("before")?, "most": w.number("most")? }), folder, out, is_the_last)
         }
         "follow" => {
             let w = Words::read(rest, &["since", "until"])?;
