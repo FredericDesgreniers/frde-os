@@ -279,7 +279,8 @@ What made it smaller and what didn't help:
 
 - Names that can't see each other get the same short one, so functions look alike and compress better. A `format!` with only `{}` in it puts the texts together right there.
   What the browser does itself isn't brought along: reading an `f64`, comparing texts, adding to a list.
-- Where something in `std` stops isn't said in a page, only that it did and why. A mistake in the page itself still says its file and line.
+- What stops inside of `std`, as `v[9]` on a `Vec` that is shorter, no longer says which line of `std` that was. It says why, and the browser shows who called it. Arithmetic and `panic!` in the
+  page itself still say their file and line.
 - Tried and left out, because it gave too little for what it costs: texts of the browser instead of bytes, one listener for all clicks, sharing a text until someone changes it,
   and arithmetic that isn't checked.
 

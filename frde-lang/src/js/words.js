@@ -51,14 +51,17 @@ function write_args(out, a) {
   }
   return 0;
 }
+function can_not_be_shown() {
+  failed("a formatting trait implementation returned an error: Error");
+}
 function told(a) {
   const out = new Told();
-  write_args(new P(out, 0, into_told), a);
+  if (write_args(new P(out, 0, into_told), a)) can_not_be_shown();
   return out.said;
 }
 function shown_by(f, v) {
   const out = new Told();
-  f(v, new P([{ out: new P(out, 0, into_told), how: PLAIN }], 0));
+  if (f(v, new P([{ out: new P(out, 0, into_told), how: PLAIN }], 0))) can_not_be_shown();
   return out.said;
 }
 function string_of(s) {

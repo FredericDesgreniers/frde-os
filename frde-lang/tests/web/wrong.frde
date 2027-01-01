@@ -300,3 +300,5 @@ fn main() {}
 #[server(only, here)]
 async fn f() -> Result<u32, String> { Ok(1) }
 fn main() { start(|| <b>"a"</b>); let _ = f; }
+//# the function behind a `format!`: `joined` is private
+fn main() { let n: u32 = std::fmt::joined("text", ()); start(|| <b>{n}</b>) }

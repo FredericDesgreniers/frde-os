@@ -51,14 +51,15 @@ styled() {
 }
 crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossing 4 $1; }
 names() { node tests/web/names.mjs && node tests/web/sums.mjs && node tests/web/rows.mjs; }
-case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|pages) "$1" $2; exit;; esac
+small() { o=target/js/small; ${FRDE:-./target/frde} build tests/web/small.frde -o $o && node tests/web/small.mjs $o 1000 $1; }
+case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|small|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
 mkdir -p target/js/served; rm -rf target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
 all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
-  echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo styled -
+  echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo small ${SEED:-1}; echo styled -
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done

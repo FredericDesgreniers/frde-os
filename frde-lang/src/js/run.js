@@ -7,6 +7,7 @@ class P {
 }
 const nil = new P(null, 1);
 const nowhere = new P(null, 0);
+const ENOUGH_FOR_ALL = 4503599627370496;
 class Stop extends Error {
   constructor(code) {
     super(`stopped with ${code}`);
@@ -155,7 +156,7 @@ function all_in(v) {
 function push_to(v, x) {
   if (v.len === v.cap) {
     if (v.cap === 0) v.p = new P([], 0);
-    v.cap = 4503599627370496;
+    v.cap = ENOUGH_FOR_ALL;
   }
   v.p.o[v.p.k + v.len++] = x;
 }
@@ -214,7 +215,7 @@ function taken_from(p) {
   return Array.from({ length: p.w }, (_, i) => p.o[p.k + i]).map((v) => (Array.isArray(v) ? v.slice() : v));
 }
 function copied(p) {
-  return { p: new P(taken_from(p), 0), cap: 4503599627370496, len: p.w };
+  return { p: new P(taken_from(p), 0), cap: ENOUGH_FOR_ALL, len: p.w };
 }
 function fill(p, v, n) {
   if (n === 1) p.o[p.k] = v;

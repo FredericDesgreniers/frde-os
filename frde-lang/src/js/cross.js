@@ -64,7 +64,7 @@ function received(x, [kind, a, b]) {
   if (kind === YES_OR_NO) return needs(typeof x === "boolean") ?? x;
   if (kind === CHARACTER) return needs(Number.isInteger(x) && x >= 0 && x < 0x110000 && (x < 0xd800 || x > 0xdfff)) ?? x;
   if (kind === TEXT) return needs(typeof x === "string") ?? string_of(x);
-  if (kind === LIST) return { p: new P(list().map((x) => received(x, a())), 0), cap: 4503599627370496, len: x.length };
+  if (kind === LIST) return { p: new P(list().map((x) => received(x, a())), 0), cap: ENOUGH_FOR_ALL, len: x.length };
   if (kind === ARRAY) return needs(list().length === b) ?? x.map((x) => received(x, a()));
   if (kind === PARTS) return parts(a, list());
   if (kind === ONE_OF) {

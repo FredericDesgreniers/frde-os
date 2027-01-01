@@ -66,7 +66,7 @@ pub fn format(a: Arguments) -> String { if let Some(s) = a.as_str() { return Str
 
 // WHY: `all` has a reference to each value and the function that writes it, one after the other, and a `\0` in `form` is where the next one goes.
 #[js = "joined"]
-pub fn joined<T, R>(form: &'static str, all: T) -> R { loop {} }
+fn joined<T, R>(form: &'static str, all: T) -> R { loop {} }
 
 impl<'a> Formatter<'a> {
     #[inline] pub fn write_str(&mut self, s: &str) -> Result { self.out.write_str(s) }
