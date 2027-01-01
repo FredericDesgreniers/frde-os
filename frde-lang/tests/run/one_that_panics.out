@@ -17,6 +17,10 @@ half: Some(101)
 unasked: Some(0)
 true
 
+another: Some(0)
+another asked: true
+went on
+
 lock: Some(101)
 
 first: Some(101)

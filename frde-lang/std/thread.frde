@@ -132,7 +132,7 @@ unsafe fn enter(s: *mut Start) {
 }
 // WHY: whoever waits for a thread gives back its memory. One that nobody waits for can't do it itself, because it stands on it until the end. So the next that begins does it.
 static LEFT_ALONE: Mutex<Vec<Running>> = Mutex::new(Vec::new());
-struct Running { start: *mut Start }
+struct Running { start: *mut Start, panicked_unasked: bool }
 unsafe impl Send for Running {}
 unsafe impl Sync for Running {}
 impl Running {
@@ -156,29 +156,26 @@ impl Running {
         first.add(1).write(enter as unsafe fn(*mut Start) as usize);
         let word = &raw mut (*s).alive as *mut u32;
         asked(x86_clone(56, how, first as usize as u64, word, word, &raw const (*s).own as usize as u64)).inspect_err(|_| { (*s).run = None; give_back(); })?;
-        Ok(Running { start: s })
+        Ok(Running { start: s, panicked_unasked: false })
     }
     fn is_over(&self) -> bool { self.start.is_null() || unsafe { (*self.start).alive.load(SeqCst) == 0 } }
-    fn wait(&mut self) { self.came_to_its_end(); }
-    // WHY: one that is given back already was asked about then.
-    fn came_to_its_end(&mut self) -> bool {
-        if self.start.is_null() { return true }
-        let did = unsafe {
+    fn wait(&mut self) {
+        if self.start.is_null() { return }
+        unsafe {
             let alive = &raw const (*self.start).alive;
             // WHY: Linux sets it to 0 at the very end, and wakes who waits.
             loop { let v = (*alive).load(SeqCst); if v == 0 { break } x86_syscall(202, alive as usize as u64, 0, v as u64, 0, 0, 0); }
-            let ((at, n), did) = ((*self.start).stack, (*self.start).own.ending);
+            self.panicked_unasked = !(*self.start).own.ending;
+            let (at, n) = (*self.start).stack;
             x86_syscall(11, at as u64, n as u64, 0, 0, 0, 0);
-            did
-        };
+        }
         self.start = 0 as *mut Start;
-        did
     }
 }
 impl Drop for Running {
     fn drop(&mut self) {
         if self.is_over() { return self.wait() }
-        LEFT_ALONE.lock().unwrap().push(Running { start: mem::replace(&mut self.start, 0 as *mut Start) });
+        LEFT_ALONE.lock().unwrap().push(Running { start: mem::replace(&mut self.start, 0 as *mut Start), panicked_unasked: false });
     }
 }
 
@@ -226,7 +223,7 @@ impl Builder {
 // before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
 pub struct Scope<'scope, 'env: 'scope> { all: Mutex<Vec<Arc<Mutex<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
 pub struct ScopedJoinHandle<'scope, T> { r: Arc<Mutex<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
-impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { self.r.lock().unwrap().wait(); unsafe { result_of(&*self.s) } } }
+impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { { let mut r = self.r.lock().unwrap(); r.wait(); r.panicked_unasked = false; } unsafe { result_of(&*self.s) } } }
 impl<'scope, 'env> Scope<'scope, 'env> {
     pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20).expect("failed to spawn thread") }
     fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> io::Result<ScopedJoinHandle<'scope, T>> {
@@ -241,14 +238,16 @@ pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) ->
     // WHY: its threads use what is on this stack, so nobody may give that back as long as they run. Whoever has a lock never ends alone.
     has_locks(1);
     let r = f(&s);
-    let mut all_came_to_their_end = true;
+    let mut over = Vec::new();
     loop {
         // WHY: one that is over can have started others before, and those are in here by then.
         let Some(t) = s.all.lock().unwrap().pop() else { break };
-        all_came_to_their_end &= t.lock().unwrap().came_to_its_end();
+        t.lock().unwrap().wait();
+        over.push(t);
     }
     has_locks(-1);
-    assert!(all_came_to_their_end, "a scoped thread panicked");
+    // WHY: only now, because one of them may have asked about another after we waited for that.
+    assert!(!over.iter().any(|t| t.lock().unwrap().panicked_unasked), "a scoped thread panicked");
     r
 }
 pub fn sleep(d: Duration) { let t = [d.as_secs(), d.subsec_nanos() as u64]; unsafe { x86_syscall(35, &raw const t as usize as u64, 0, 0, 0, 0, 0); } }
