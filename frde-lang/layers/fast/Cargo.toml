@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [lib]
-path = "src/lib.frde"
+path = "../../../target/rust/frde-lang/layers/fast/src/lib.rs"
 
 [dependencies]
 frde-base = { path = "../base" }
