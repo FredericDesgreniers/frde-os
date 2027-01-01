@@ -37,7 +37,8 @@ pub mod rt;
 pub mod io;
 pub mod env;
 pub mod fs;
-pub mod os { pub mod fd { pub type RawFd = i32; pub trait AsRawFd { fn as_raw_fd(&self) -> RawFd; } } pub mod unix { pub mod process { pub trait CommandExt {} impl CommandExt for crate::process::Command {} } pub mod ffi { pub trait OsStrExt {} impl OsStrExt for crate::path::OsStr {} } pub use crate::fs::unix as fs; pub use crate::net::unix as net; } }
+mod fd;
+pub mod os { pub use crate::fd; pub mod unix { pub mod process { pub trait CommandExt {} impl CommandExt for crate::process::Command {} } pub mod ffi { pub trait OsStrExt {} impl OsStrExt for crate::path::OsStr {} } pub use crate::fs::unix as fs; pub use crate::net::unix as net; } }
 pub mod path;
 pub mod process;
 pub mod arch;
