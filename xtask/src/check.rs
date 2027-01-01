@@ -4,7 +4,7 @@ use crate::{
     rules, steps, unused,
     vm::root,
 };
-use fos_json::{json, FromJson, Value};
+use fos_json::{FromJson, Value};
 use fos_sim::rounds::TENTH;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -437,21 +437,7 @@ fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
 }
 
 pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
-    fn value(v: toml::de::DeValue) -> Value {
-        use toml::de::DeValue::*;
-        match v {
-            String(s) => json!(s),
-            Boolean(b) => json!(b),
-            Array(a) => a.into_iter().map(|v| value(v.into_inner())).collect(),
-            Table(t) => Value::Object(t.into_iter().map(|(k, v)| (k.into_inner().into(), value(v.into_inner()))).collect()),
-            Integer(_) | Float(_) | Datetime(_) => {
-                // WHY: a field that we have would be of the wrong kind then, and the error says so.
-                Value::Null
-            }
-        }
-    }
-    let table = toml::de::DeTable::parse(text).map_err(|e| e.to_string())?;
-    fos_json::from_value(value(toml::de::DeValue::Table(table.into_inner()))).map_err(|e| e.to_string())
+    fos_json::from_value(crate::toml::read(text)?).map_err(|e| e.to_string())
 }
 
 fn layers_of_the_system_and_the_compiler() -> Layers {

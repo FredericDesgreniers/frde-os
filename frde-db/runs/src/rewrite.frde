@@ -67,7 +67,7 @@ pub enum Rewritten {
 
 impl<D: BlockDevice> Store<D> {
     pub fn rewrite(&mut self) -> Rewrite {
-        Rewrite { phase: Phase::PutAllInFiles, missed_before: self.writes_missed_by_a_copy(), may_still_be_somewhere: false }
+        Rewrite { phase: Phase::PutAllInFiles, missed_before: self.writes_missed_by_a_copy(), may_still_be_somewhere: self.files.disk.keeps_what_was_given_back_out_of_reach() }
     }
 
     pub fn stop_rewriting(&mut self, r: Rewrite) {
@@ -278,7 +278,7 @@ impl<D: BlockDevice> Store<D> {
                     self.nothing_more_to_rewrite_in(&file);
                     return Ok(Phase::Runs(None));
                 }
-                Err(StoreError::Damaged) if out.is_none() && !index.is_only_known_to_be_lost(at) => return Ok(Phase::Runs(InOneFile::from_its_start(file, Some(RunWriter::default())))),
+                Err(StoreError::Damaged) if out.is_none() && !index.is_only_known_to_be_lost(at) => return Ok(Phase::Runs(InOneFile::from_its_start(file, Some(RunWriter::of_what_was_merged())))),
                 Err(StoreError::Damaged) => None,
                 block => Some(block?),
             };
@@ -298,7 +298,7 @@ impl<D: BlockDevice> Store<D> {
                     bytes += fact.value.len() + 32;
                     let change = by.fact(block.key(k), &fact);
                     if !matches!(change, Change::Keep) && out.is_none() {
-                        return Ok(Phase::Runs(InOneFile::from_its_start(file, Some(RunWriter::default()))));
+                        return Ok(Phase::Runs(InOneFile::from_its_start(file, Some(RunWriter::of_what_was_merged()))));
                     }
                     let Some(o) = &mut out else { continue };
                     let written = match &change {

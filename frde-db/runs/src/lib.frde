@@ -15,6 +15,7 @@ extern crate alloc;
 
 mod block;
 mod bytes;
+mod compact;
 mod files;
 mod journal;
 mod mem;

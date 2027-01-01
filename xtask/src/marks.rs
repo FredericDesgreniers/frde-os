@@ -5,7 +5,7 @@ use crate::{
     vm::root,
 };
 use fos_sim::rounds::TENTH;
-use sha1::{Digest, Sha1};
+use crate::sha1::Sha1;
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -50,7 +50,7 @@ impl Marked {
         for name in names.chunks(8) {
             sum.update(&self.functions_in_the_order_of_their_marks[*self.at.get(name)?].1);
         }
-        Some(sum.finalize().into())
+        Some(sum.finalize())
     }
 }
 

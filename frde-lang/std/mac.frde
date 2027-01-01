@@ -36,6 +36,7 @@ extern "C" {
     fn mprotect(at: u64, n: usize, may: i32) -> i32;
     fn poll(all: *mut u8, n: u32, most: i32) -> i32;
     fn socket(family: i32, kind: i32, how: i32) -> i32;
+    fn socketpair(family: i32, kind: i32, how: i32, two: *mut i32) -> i32;
     fn connect(of: i32, to: *const u8, n: u32) -> i32;
     fn bind(of: i32, to: *const u8, n: u32) -> i32;
     fn listen(of: i32, most: i32) -> i32;
@@ -289,8 +290,8 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         41 => small(own_socket(socket(if a == INET6[0] as u64 { INET6[1] as i32 } else { fd }, b as i32 & 15, c as i32))),
         42 => { let to = address(b, c); small(connect(fd, to.as_ptr(), c as u32)) }
         44 => {
-            const SOCKETS_NEVER_SEND_A_SIGNAL_AND_CAN_REFUSE_TO_WAIT: [(u64, u64); 2] = [(0x4000, 0), (0x40, 0x80)];
-            let Some(how) = each(d, &SOCKETS_NEVER_SEND_A_SIGNAL_AND_CAN_REFUSE_TO_WAIT) else { return IS_NOT_KNOWN };
+            const SOCKETS_NEVER_SEND_A_SIGNAL: [(u64, u64); 1] = [(0x4000, 0)];
+            let Some(how) = each(d, &SOCKETS_NEVER_SEND_A_SIGNAL) else { return IS_NOT_KNOWN };
             let to = address(e, f);
             said(sendto(fd, second, c as usize, how as i32, if e == 0 { 0 as *const u8 } else { to.as_ptr() }, f as u32))
         }
@@ -317,6 +318,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         57 => small(fork()),
         59 => small(execve(at, b as usize as *const u64, c as usize as *const u64)),
         60 => pthread_exit(0),
+        53 => { let two = d as usize as *mut i32; let r = socketpair(fd, b as i32 & 15, c as i32, two); if r == 0 { own_socket(*two); own_socket(*two.add(1)); } small(r) }
         61 => small(wait4(fd, b as usize as *mut i32, c as i32, 0 as *mut u8)),
         62 => small(kill(fd, b as i32)),
         72 => control(fd, b, c),
@@ -346,6 +348,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         231 => _exit(fd),
         288 => { let r = own_socket(accept(fd, second, c as usize as *mut u32)); with_kind_first(r, b) }
         293 => { let two = a as usize as *mut i32; let r = pipe(two); if r == 0 && b & CHILDREN_DONT_GET_IT != 0 { kept_from_children(*two); kept_from_children(*two.add(1)); } small(r) }
+        318 => if getentropy(a as usize as *mut u8, b as usize) == 0 { b as i64 } else { said(-1) },
         _ => { const NOBODY_ANSWERS: i64 = -38; NOBODY_ANSWERS }
     }
 }

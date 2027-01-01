@@ -1,5 +1,4 @@
 // WHY: an answer is unpacked as it arrives, so that a large one never holds everything else up at its end.
-use crate::MAX_BODY;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use miniz_oxide::inflate::{
     core::{decompress, inflate_flags, DecompressorOxide},
@@ -16,6 +15,7 @@ const HAS_COMMENT: u8 = 16;
 
 #[derive(Default)]
 pub struct Content {
+    most: usize,
     bytes: Vec<u8>,
     packed: Option<Packed>,
     pub more_than_fits: bool,
@@ -30,13 +30,13 @@ enum Packed {
 }
 
 impl Content {
-    pub fn new(packed: bool) -> Self {
-        Content { packed: packed.then(|| Packed::UnfinishedHeader(Vec::new())), ..Default::default() }
+    pub fn new(packed: bool, most: usize) -> Self {
+        Content { most, packed: packed.then(|| Packed::UnfinishedHeader(Vec::new())), ..Default::default() }
     }
 
     pub fn add(&mut self, more: &[u8]) -> Result<(), String> {
         let Some(packed) = &mut self.packed else {
-            let fits = more.len().min(MAX_BODY - self.bytes.len());
+            let fits = more.len().min(self.most - self.bytes.len());
             self.bytes.extend_from_slice(&more[..fits]);
             self.more_than_fits |= fits < more.len();
             return Ok(());
@@ -59,11 +59,11 @@ impl Content {
             }
             Packed::Inside { state, filled } => {
                 let mut more = more;
-                let enough_to_see_that_there_is_more = MAX_BODY + 1;
+                let enough_to_see_that_there_is_more = self.most + 1;
                 const FLAGS: u32 = inflate_flags::TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF | inflate_flags::TINFL_FLAG_HAS_MORE_INPUT;
                 while !more.is_empty() && !self.more_than_fits {
                     if *filled == self.bytes.len() {
-                        self.bytes.resize((*filled * 2).clamp(FIRST_ROOM, enough_to_see_that_there_is_more), 0);
+                        self.bytes.resize((*filled * 2).clamp(FIRST_ROOM.min(enough_to_see_that_there_is_more), enough_to_see_that_there_is_more), 0);
                     }
                     let (status, used, new) = decompress(state, more, &mut self.bytes, *filled, FLAGS);
                     more = &more[used..];
@@ -85,7 +85,7 @@ impl Content {
     }
 
     pub fn finish(self) -> (Vec<u8>, bool) {
-        let Content { mut bytes, packed, more_than_fits } = self;
+        let Content { most, mut bytes, packed, more_than_fits } = self;
         let (filled, whole) = match packed {
             None => (bytes.len(), true),
             Some(Packed::UnfinishedHeader(head)) => {
@@ -95,7 +95,7 @@ impl Content {
             Some(Packed::Inside { filled, .. }) => (filled, false),
             Some(Packed::Over { filled }) => (filled, true),
         };
-        bytes.truncate(filled.min(MAX_BODY));
+        bytes.truncate(filled.min(most));
         (bytes, more_than_fits || !whole)
     }
 }

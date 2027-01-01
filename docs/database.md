@@ -97,7 +97,7 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.
 - Whoever follows hears what something is, not each step on the way: two changes close together may come as one, and who reads slowly gets all that is new at once. `history` has every step: writes never share a millisecond, and when the clock goes back, they go on from the last one. An empty line only says that it's still there.
-- The file says that it has 1 TB, and only takes the room of what is in it. Nothing in it is dropped by age. When the disk is full, it says so and starts again with all that it had confirmed.
+- The file says that it has 1 TB, and only takes the room of what is in it, and 16 MB for new writes. Merging needs room for a while, at most about as much as the data again. Nothing in it is dropped by age. When the disk is full, it says so and starts again with all that it had confirmed.
 - Everybody who reaches the socket counts as the owner. Other computers can't reach it yet.
 
 ## Copies
@@ -135,6 +135,13 @@ with 10 million changes of a thousand others next to it, one value of a tenant t
 0.14 ms instead of 0.07 (`bench/tenants.frde`). What the tenants of a partition share is its one writer, the cache, the room and the list of transactions.
 So a very busy one gets a partition of its own. Moving one that is there already isn't built.
 
+**Compact files.** With `Packs::All`, a file says each name only as far as it differs from the one before, and each time only where it isn't that of its transaction, before it's
+compressed. On two hours of the fleet's own data that took 45% of the room it did before. What was merged is in blocks of 64 KB instead of 16, so the first look at a fact that isn't in memory takes about 0.1 ms instead of 0.03.
+Files from before this are read as they are, and become compact when they are merged.
+
+**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. It only happens while all is well: every copy of both roots could be read and is the same, and no write was missed since. Otherwise the room is used again as ever, and goes back after another opening.
+The file system may keep the old bytes where nobody can clear them. So on such a device `forget` hides something, but always says that it may still be somewhere.
+
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.
 
@@ -168,6 +175,7 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - Only values of up to 512 bytes are in an index. One that is made again starts anew, and the next erase clears the old one.
 - After an error while saving, a database saves nothing more until it's opened again, as it may not know all that it saved.
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.
+- A version from before files were compact (January 2027) can't read newer files. Keep a copy of the database if you may want to go back.
 - A copy that is too far behind for the journal starts from a copy of the disk.
 - What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing. Only a search backwards through the transactions passes over a damaged part without a word.
 - A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.

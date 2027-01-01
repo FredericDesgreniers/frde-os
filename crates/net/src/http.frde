@@ -92,7 +92,12 @@ impl Request {
     pub fn repeatable(&self) -> bool {
         matches!(self.method.as_str(), "GET" | "HEAD")
     }
-    pub fn encode(&self, url: &Url, own_headers: bool) -> Vec<u8> {
+    pub fn leads_on(&self, from: &Url, answer: &Response) -> Result<Option<Url>, String> {
+        let to = answer.header("location").filter(|_| !self.no_redirects && self.repeatable() && matches!(answer.status, 301..=303 | 307 | 308));
+        to.map(|to| from.after_redirect(to)).transpose()
+    }
+    pub fn encode(&self, url: &Url) -> Vec<u8> {
+        let own_headers = Url::parse(&self.url).is_ok_and(|asked| asked.origin() == url.origin());
         const DESCRIBE_THE_MESSAGE_ITSELF: [&str; 4] = ["host", "connection", "content-length", "transfer-encoding"];
         let default_port = if url.secure { 443 } else { 80 };
         let port = if url.port == default_port { String::new() } else { format!(":{}", url.port) };
@@ -150,6 +155,7 @@ enum Body {
 }
 
 pub struct Reader {
+    most: usize,
     buf: Vec<u8>,
     body: Body,
     content: Content,
@@ -160,7 +166,10 @@ pub struct Reader {
 
 impl Reader {
     pub fn new(method: &str) -> Self {
-        Reader { buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD", another_can_follow: false }
+        Reader::of_at_most(MAX_BODY, method)
+    }
+    pub fn of_at_most(most: usize, method: &str) -> Self {
+        Reader { most, buf: Vec::new(), body: Body::Head, content: Content::default(), response: Response::default(), no_body: method == "HEAD", another_can_follow: false }
     }
 
     pub fn untouched(&self) -> bool {
@@ -200,7 +209,7 @@ impl Reader {
                     if done || self.content.more_than_fits {
                         return Ok(Some(self.whole()));
                     }
-                    if self.buf.len() > MAX_BODY {
+                    if self.buf.len() > self.most {
                         return Err("the answer was too large".into());
                     }
                     return if nothing_more_comes { Err("the answer was cut off".into()) } else { Ok(None) };
@@ -236,7 +245,7 @@ impl Reader {
             return Ok(());
         }
         let packed = |v: &str| ["gzip", "x-gzip"].iter().any(|x| v.eq_ignore_ascii_case(x));
-        self.content = Content::new(self.response.header("content-encoding").is_some_and(packed));
+        self.content = Content::new(self.response.header("content-encoding").is_some_and(packed), self.most);
         self.body = if self.no_body || status == 204 || status == 304 {
             Body::Length { left: 0 }
         } else if self.response.header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked")) {
@@ -436,6 +445,17 @@ mod tests {
     }
 
     #[test]
+    fn a_small_limit_also_holds_for_what_is_packed() {
+        let n = 1000u16;
+        let packed = [&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 1][..], &n.to_le_bytes(), &(!n).to_le_bytes(), &[b'a'; 1000], &[0; 8]].concat();
+        let whole = [format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", packed.len()).as_bytes(), &packed].concat();
+        for (most, truncated) in [(0, true), (100, true), (999, true), (1000, false)] {
+            let r = Reader::of_at_most(most, "GET").read(&whole, true).unwrap().unwrap();
+            assert_eq!((r.body.len(), r.truncated), (most, truncated));
+        }
+    }
+
+    #[test]
     fn what_is_no_text_is_not_readable() {
         let answer = |kind: &str, body: &[u8]| Response { headers: Vec::from([("Content-Type".into(), kind.into())]), body: body.to_vec(), ..Default::default() };
         assert_eq!(readable(&answer("image/png", &[0xff, 0xd8]), false), None);
@@ -447,7 +467,7 @@ mod tests {
     fn nobody_else_says_how_long_a_message_is_or_where_it_goes() {
         let headers = [("Host", "elsewhere.test"), ("content-length", "0"), ("Transfer-Encoding", "chunked"), ("CONNECTION", "keep-alive"), ("X-Own", "1")];
         let r = Request { method: "POST".into(), url: "http://a.test/".into(), headers: headers.map(|(n, v)| (n.into(), v.into())).to_vec(), body: b"four".to_vec(), no_redirects: false };
-        let sent = String::from_utf8(r.encode(&Url::parse(&r.url).unwrap(), true)).unwrap();
+        let sent = String::from_utf8(r.encode(&Url::parse(&r.url).unwrap())).unwrap();
         assert_eq!(sent, "POST / HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\nUser-Agent: os-agent/0.1\r\nAccept: */*\r\nAccept-Encoding: gzip\r\nX-Own: 1\r\nContent-Length: 4\r\n\r\nfour");
     }
 

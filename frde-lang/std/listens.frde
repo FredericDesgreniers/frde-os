@@ -21,6 +21,7 @@ impl Listener {
     pub fn at(socket: &str) -> Option<Listener> {
         let to = UnixDatagram::unbound().ok()?;
         to.connect(socket).ok()?;
+        to.set_nonblocking(true).ok()?;
         Some(Listener { to, began: Instant::now(), not_heard_yet: String::new(), lost: 0 })
     }
     pub fn hears(&mut self, what: &[&str]) {
@@ -50,7 +51,7 @@ impl Listener {
             let left = &all[heard..];
             let end_of_whole_lines = left[..left.len().min(MOST_THAT_THE_SYSTEM_TAKES_AT_ONCE)].iter().rposition(|b| *b == b'\n').map_or(left.len(), |end| end + 1);
             let some = &left[..end_of_whole_lines];
-            if self.to.send_unless_that_waits(some).is_err() { break; }
+            if self.to.send(some).is_err() { break; }
             heard += some.len();
         }
         self.not_heard_yet.drain(..heard);

@@ -1,9 +1,10 @@
 use crate::{
     block::{Block, BlockWriter},
     bytes::{Reader, Writer},
+    compact::{compact, expand, MOST_BYTES_OF_KEYS_BEFORE_THE_LAST},
     files::{File, FileWriter, Files},
     hash,
-    pack::unpack,
+    pack::{unpack, Packs},
     scan::{At, Period},
     store::StoreError,
     Fact, STILL_SEEN,
@@ -13,6 +14,10 @@ use core::cell::{Cell, RefCell};
 use db_disk::BlockDevice;
 
 const BYTES_OF_A_BLOCK: usize = 16 << 10;
+const BYTES_OF_A_BLOCK_THAT_WAS_MERGED: usize = 64 << 10;
+const _: () = assert!(BYTES_OF_A_BLOCK_THAT_WAS_MERGED <= MOST_BYTES_OF_KEYS_BEFORE_THE_LAST);
+const EACH_KEY_GOES_FROM_NEW_TO_OLD: u8 = 1;
+const BLOCKS_ARE_COMPACT: u8 = 2;
 const BITS_FOR_A_KEY: usize = 12;
 const BITS_SET_FOR_A_KEY: u32 = 5;
 const FEWEST_BYTES_OF_AN_ENTRY: usize = 12;
@@ -38,6 +43,7 @@ pub struct RunIndex {
     words_that_say_which_keys_may_be_here: Vec<u64>,
     // WHY: then the first fact that fits is the newest that does, and the rest needn't be looked at.
     each_key_goes_from_new_to_old: bool,
+    blocks_are_compact: bool,
     in_memory: RefCell<Vec<Option<Rc<Block>>>>,
     was_used: Vec<Cell<bool>>,
     oldest_tx: u64,
@@ -89,7 +95,8 @@ impl RunIndex {
 
     fn decode(file: Rc<File>, sums: Vec<u32>, bytes: &[u8]) -> Option<RunIndex> {
         let r = &mut Reader(bytes);
-        let each_key_goes_from_new_to_old = r.byte()? == 1;
+        let says = Some(r.byte()?).filter(|b| *b <= EACH_KEY_GOES_FROM_NEW_TO_OLD | BLOCKS_ARE_COMPACT)?;
+        let (each_key_goes_from_new_to_old, blocks_are_compact) = (says & EACH_KEY_GOES_FROM_NEW_TO_OLD != 0, says & BLOCKS_ARE_COMPACT != 0);
         let n = r.count(FEWEST_BYTES_OF_AN_ENTRY)?;
         let (mut places, mut keys) = (Vec::with_capacity(n), vec![]);
         let mut at = 0u64;
@@ -111,7 +118,7 @@ impl RunIndex {
         let oldest_tx = places.iter().map(|p: &Place| p.oldest_tx).min().unwrap_or(0);
         Some(RunIndex {
             oldest_tx,
-            file, sums, places, keys, words_that_say_which_keys_may_be_here: words, each_key_goes_from_new_to_old, in_memory: RefCell::new(vec![None; many]),
+            file, sums, places, keys, words_that_say_which_keys_may_be_here: words, each_key_goes_from_new_to_old, blocks_are_compact, in_memory: RefCell::new(vec![None; many]),
             was_used: (0..many).map(|_| Cell::new(false)).collect(),
         })
     }
@@ -128,6 +135,7 @@ impl RunIndex {
         let p = &self.places[n];
         let raw = files.read(&self.file, &self.sums, p.at, p.len as usize)?;
         let raw = if p.unpacked == 0 { Some(raw) } else { unpack(&raw, p.unpacked as usize) };
+        let raw = if self.blocks_are_compact { raw.and_then(|b| expand(&b)).map(|mut w| w.take()) } else { raw };
         raw.and_then(Block::read).ok_or(StoreError::Damaged)
     }
 }
@@ -211,6 +219,7 @@ impl Run {
 
 #[derive(Default)]
 pub struct RunWriter {
+    was_merged: bool,
     file: FileWriter,
     block: BlockWriter,
     index: Writer,
@@ -230,6 +239,13 @@ pub struct RunWriter {
 }
 
 impl RunWriter {
+    // WHY: larger blocks take less room, but whoever wants one fact reads a whole one.
+    pub fn of_what_was_merged() -> RunWriter {
+        RunWriter { was_merged: true, ..Default::default() }
+    }
+    fn bytes_of_a_block<D>(&self, files: &Files<D>) -> usize {
+        if self.was_merged && files.packs == Packs::All { BYTES_OF_A_BLOCK_THAT_WAS_MERGED } else { BYTES_OF_A_BLOCK }
+    }
     pub fn add<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, end: u64) -> Result<(), StoreError> {
         let is_a_new_key = self.facts == 0 || self.key != key;
         if is_a_new_key {
@@ -249,12 +265,13 @@ impl RunWriter {
         self.facts += 1;
         self.seen_before = self.seen_before.max(end);
         self.block.add(is_a_new_key, key, f, end);
-        if self.block.size() >= BYTES_OF_A_BLOCK { self.end_block(files) } else { Ok(()) }
+        if self.block.size() >= self.bytes_of_a_block(files) { self.end_block(files) } else { Ok(()) }
     }
 
     fn end_block<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(), StoreError> {
         let first_key = self.first_key();
-        let raw = self.block.take();
+        let raw = if files.packs == Packs::All { compact(&self.block) } else { self.block.take() };
+        self.block.clear();
         let packed = files.pack_facts(&raw);
         let (stored, unpacked) = packed.as_ref().map_or((&raw, 0), |p| (p, raw.len()));
         self.file.add(files, stored)?;
@@ -307,7 +324,8 @@ impl RunWriter {
             self.end_block(files)?;
         }
         let mut out = Writer::default();
-        out.byte(!self.some_key_does_not_go_from_new_to_old as u8);
+        let order = if self.some_key_does_not_go_from_new_to_old { 0 } else { EACH_KEY_GOES_FROM_NEW_TO_OLD };
+        out.byte(order | if files.packs == Packs::All { BLOCKS_ARE_COMPACT } else { 0 });
         out.number(self.places);
         out.0.extend_from_slice(&self.index.0);
         let mut words = vec![0u64; if self.some_of_it_is_lost { 0 } else { (self.hashes.len() * BITS_FOR_A_KEY).div_ceil(64) }];
@@ -320,7 +338,7 @@ impl RunWriter {
         Ok(Some(Run::new(self.file.finish(files, &out.0)?, self.seen_before)))
     }
 
-    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+    pub fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
         self.file.abandon(files);
     }
 }

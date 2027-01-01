@@ -1,11 +1,7 @@
-use crate::t3::T3;
+use crate::{fetch::{anywhere, fetch_from}, t3::T3};
 use fos_json::Value;
-use fos_net::MAX_BODY;
-use std::{net::{IpAddr, SocketAddr}, time::Duration};
-use ureq::unversioned::{
-    resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver},
-    transport::{DefaultConnector, NextTimeout},
-};
+use fos_net::{Request, Url, MAX_BODY};
+use std::{net::{IpAddr, SocketAddr}, time::{Duration, Instant}};
 
 const LONG: Duration = Duration::from_secs(30);
 
@@ -27,24 +23,19 @@ fn is_on_the_internet(ip: IpAddr) -> bool {
     }
 }
 
-// WHY: it's asked again for each place that a site leads to, and the connection goes to exactly what it answers.
-#[derive(Debug, Default)]
-struct OnlyTheInternet(DefaultResolver);
-
-impl Resolver for OnlyTheInternet {
-    fn resolve(&self, uri: &ureq::http::Uri, config: &ureq::config::Config, timeout: NextTimeout) -> Result<ResolvedSocketAddrs, ureq::Error> {
-        let mut public = self.empty();
-        self.0.resolve(uri, config, timeout)?.iter().filter(|a: &&SocketAddr| is_on_the_internet(a.ip())).for_each(|a| public.push(*a));
-        if public.is_empty() { Err(ureq::Error::HostNotFound) } else { Ok(public) }
+fn only_on_the_internet(url: &Url, until: Instant) -> Result<Vec<SocketAddr>, String> {
+    if !url.secure {
+        return Err("only encrypted addresses work for pictures".into());
     }
+    let public: Vec<SocketAddr> = anywhere(url, until)?.into_iter().filter(|a| is_on_the_internet(a.ip())).collect();
+    if public.is_empty() { Err("that isn't on the internet".into()) } else { Ok(public) }
 }
 
 fn from_the_web(from: &str) -> Result<Vec<u8>, String> {
-    // WHY: a proxy would look up the name itself, and find addresses close by.
-    let config = ureq::Agent::config_builder().https_only(true).proxy(None).timeout_global(Some(LONG)).max_redirects(4).build();
-    let agent = ureq::Agent::with_parts(config, DefaultConnector::default(), OnlyTheInternet::default());
-    let mut r = agent.get(from).header("accept", "image/png, image/jpeg, image/gif").call().map_err(|e| e.to_string())?;
-    r.body_mut().with_config().limit(MAX_BODY as u64).read_to_vec().map_err(|e| e.to_string())
+    let mut ask = Request::get(from);
+    ask.headers.push(("Accept".into(), "image/png, image/jpeg, image/gif".into()));
+    let r = fetch_from(&ask, LONG, MAX_BODY, only_on_the_internet)?;
+    if r.status == 200 { Ok(r.body) } else { Err(format!("that site answered {}", r.status)) }
 }
 
 pub fn answer(t3: &T3, asked: &[u8]) -> (&'static str, Vec<u8>) {

@@ -1,0 +1,109 @@
+use db_disk::BLOCK;
+use db_runs::{Change, Fact, Marks, Packs, Rewrites, Saved, Settings, Store, StoreError, FOREVER};
+use db_sim::{Rng, SimDisk, SECTOR, WHATEVER_IS_THERE_NOW};
+use std::collections::BTreeSet;
+
+const BLOCKS: u64 = 16_000;
+const BLOCKS_OF_A_COPY: u64 = BLOCKS / 2;
+const BLOCKS_BEFORE_THE_FILES: u64 = 1 + 2 * (BLOCKS_OF_A_COPY / 256) + BLOCKS_OF_A_COPY / 8;
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn a_new_one(seed: u64) -> Store<SimDisk> {
+    let settings = Settings { packs: Packs::All, forgets_the_oldest_when_full: false };
+    let mut disk = SimDisk::new(BLOCKS, seed);
+    disk.uses_what_was_given_back = true;
+    Store::format(disk, seed, settings, no_marks).map_err(|_| "no new disk").unwrap()
+}
+
+struct WritesAllAgain;
+impl Rewrites for WritesAllAgain {
+    fn note(&mut self, _: u64, _: &[u8]) -> Change {
+        Change::Keep
+    }
+    fn fact(&mut self, _: &[u8], fact: &Fact) -> Change {
+        Change::To(fact.value.to_vec())
+    }
+}
+
+fn write(s: &mut Store<SimDisk>, rng: &mut Rng, transactions: u64) -> Result<(), StoreError> {
+    for _ in 0..transactions {
+        let tx = s.last_tx() + 1;
+        s.begins_a_record();
+        for _ in 0..8 {
+            let value: Vec<u8> = (0..2000).map(|_| rng.next() as u8).collect();
+            s.put(&[rng.below(50) as u8 + 1], &Fact { tx, from: tx as i64, to: FOREVER, value: &value });
+        }
+        s.note(tx, tx as i64, b"");
+        assert_eq!(s.save(b"a record")?, Saved::Yes);
+    }
+    Ok(())
+}
+
+fn write_and_merge(s: &mut Store<SimDisk>, rng: &mut Rng, transactions: u64) -> Result<(), StoreError> {
+    for n in 1..=transactions {
+        write(s, rng, 1)?;
+        if n % 4 == 0 {
+            s.put_all_in_files()?;
+        }
+        s.step()?;
+    }
+    Ok(())
+}
+
+fn blocks_that_hold_something(disk: &SimDisk) -> u64 {
+    let holds_something = |b: &[u8; SECTOR]| b.iter().any(|x| *x != 0) && b.iter().any(|x| *x != WHATEVER_IS_THERE_NOW);
+    let in_files = |block: u64| block % BLOCKS_OF_A_COPY >= BLOCKS_BEFORE_THE_FILES;
+    disk.written().into_iter().filter(|(_, b)| holds_something(b)).map(|(s, _)| s / (BLOCK / SECTOR) as u64).filter(|b| in_files(*b)).collect::<BTreeSet<u64>>().len() as u64
+}
+
+fn has_only_its_files(s: &mut Store<SimDisk>, what: &str) {
+    let used = s.used();
+    let in_use = 2 * (used.chunks - used.free_chunks) as u64 * used.bytes_of_a_chunk / BLOCK as u64;
+    let held = blocks_that_hold_something(s.device());
+    assert!(held > 0 && held <= in_use, "{what}: {held} blocks hold something, and {in_use} are in use");
+}
+
+#[test]
+fn what_no_file_needs_any_more_goes_back_to_the_disk() {
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut s = a_new_one(seed);
+        write_and_merge(&mut s, &mut rng, 150).unwrap();
+        has_only_its_files(&mut s, &format!("seed {seed}"));
+        s.device().crash_after_operations = Some(rng.below(200));
+        assert!(write_and_merge(&mut s, &mut rng, 150).is_err());
+        let mut disk = s.into_device();
+        disk.power_cycle();
+        let mut opened = Store::open(disk, no_marks).map_err(|(e, _)| e).unwrap();
+        write_and_merge(&mut opened.store, &mut rng, 1).unwrap();
+        opened.store.put_all_in_files().unwrap();
+        let mut opened = Store::open(opened.store.into_device(), no_marks).map_err(|(e, _)| e).unwrap();
+        has_only_its_files(&mut opened.store, &format!("seed {seed}, after a power cut"));
+    }
+}
+
+#[test]
+fn work_that_is_given_up_gives_its_room_back() {
+    let mut given_up_halfway = 0;
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut s = a_new_one(seed);
+        for _ in 0..10 {
+            write(&mut s, &mut rng, 4).unwrap();
+            s.put_all_in_files().unwrap();
+        }
+        let free = s.used().free_chunks;
+        for _ in 0..1 + rng.below(5) {
+            s.step().unwrap();
+        }
+        given_up_halfway += (s.used().free_chunks < free) as u32;
+        let mut all_over = s.rewrite();
+        for _ in 0..1 + rng.below(20) {
+            s.rewrite_step(&mut all_over, &mut WritesAllAgain).unwrap();
+        }
+        s.stop_rewriting(all_over);
+        has_only_its_files(&mut s, &format!("seed {seed}"));
+    }
+    assert!(given_up_halfway > 10, "{given_up_halfway}");
+}

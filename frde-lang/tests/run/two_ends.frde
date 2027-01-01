@@ -1,0 +1,41 @@
+//! Ends that are lent to others, two that belong together, and threads that say which they are.
+use std::{collections::HashSet, io::{self, BufRead, BufReader, ErrorKind, Read, Write}, net::TcpListener, os::unix::net::UnixStream, process::Command, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, OnceLock}, thread, time::{Duration, Instant}};
+fn say(mut to: impl Write, what: &str) { write!(to, "{what}").unwrap(); to.flush().unwrap(); }
+fn hear(from: impl Read, n: u64) -> String { let mut s = String::new(); from.take(n).read_to_string(&mut s).unwrap(); s }
+fn lent(to: &mut dyn Write) { say(to, "lent") }
+fn main() {
+    let mut all = vec![];
+    say(&mut all, "one ");
+    lent(&mut all);
+    println!("{}", String::from_utf8_lossy(&all));
+    println!("{}", hear(io::repeat(b'a'), 5));
+    let (mut a, mut b) = UnixStream::pair().unwrap();
+    say(&mut a, "there");
+    println!("{}", hear(&mut b, 5));
+    say(&mut b, "and\nback\n");
+    drop(b);
+    println!("{:?}", BufReader::new(&mut a).lines().map(|l| l.unwrap()).collect::<Vec<_>>());
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    l.set_nonblocking(true).unwrap();
+    println!("{:?}", l.accept().map(|_| ()).map_err(|e| e.kind() == ErrorKind::WouldBlock));
+    let mut c = Command::new("x");
+    c.env("B", "1").env("A", "2").env_remove("C").env("B", "3").env_remove("A");
+    println!("{:?}", c.get_envs().collect::<Vec<_>>());
+    let full = OnceLock::from(7);
+    println!("{:?} {}", full.get(), full.set(8).is_err());
+    let now = Instant::now();
+    println!("{:?} {}", now - (now - Duration::from_millis(60)), thread::panicking());
+    let (many, until) = (AtomicUsize::new(0), 200);
+    thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| for _ in 0..until / 4 {
+                s.spawn(|| { thread::yield_now(); s.spawn(|| { thread::yield_now(); many.fetch_add(1, SeqCst); }); });
+                s.spawn(|| many.fetch_add(1, SeqCst)).join().unwrap();
+            });
+        }
+    });
+    println!("{}", many.load(SeqCst));
+    let me = thread::current().id();
+    let others: HashSet<_> = (0..4).map(|_| thread::spawn(|| thread::current().id()).join().unwrap()).collect();
+    println!("{} {} {}", me == thread::current().id(), others.len(), others.contains(&me));
+}

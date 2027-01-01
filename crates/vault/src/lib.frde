@@ -33,6 +33,9 @@ extern "C" {
     fn vault_close(conn: usize);
     fn vault_random(to: *mut u8, n: usize) -> bool;
     fn vault_hash(of: Bytes, to: &mut [u8; 32]);
+    fn vault_new_key(to: &mut [u8; 256]) -> usize;
+    fn vault_public_point(key: Bytes, to: &mut [u8; 65]) -> bool;
+    fn vault_sign(key: Bytes, what: Bytes, to: &mut [u8; 64]) -> bool;
     fn vault_is_key(key: Bytes) -> bool;
     fn vault_signed(key: Bytes, what: Bytes, signature: Bytes) -> bool;
 }
@@ -50,6 +53,33 @@ pub fn hash(of: &[u8]) -> [u8; 32] {
         vault_hash(Bytes::of(of), &mut to);
     }
     to
+}
+pub fn new_key() -> Option<Vec<u8>> {
+    let mut to = [0; 256];
+    // SAFETY: as for `hash`, and it says how much of `to` it filled.
+    let n = unsafe {
+        vault_start(&HOST);
+        vault_new_key(&mut to)
+    };
+    (n > 0).then(|| to[..n].to_vec())
+}
+pub fn public_point(key: &[u8]) -> Option<[u8; 65]> {
+    let mut to = [0; 65];
+    // SAFETY: as for `hash`.
+    let is_a_key = unsafe {
+        vault_start(&HOST);
+        vault_public_point(Bytes::of(key), &mut to)
+    };
+    is_a_key.then_some(to)
+}
+pub fn sign(key: &[u8], what: &[u8]) -> Option<[u8; 64]> {
+    let mut to = [0; 64];
+    // SAFETY: as for `hash`.
+    let is_a_key = unsafe {
+        vault_start(&HOST);
+        vault_sign(Bytes::of(key), Bytes::of(what), &mut to)
+    };
+    is_a_key.then_some(to)
 }
 pub fn is_key(from_browser: &[u8]) -> bool {
     // SAFETY: as for `hash`.
