@@ -6,10 +6,6 @@ edition.workspace = true
 [lib]
 path = "../../target/rust/frde-db/server/src/lib.rs"
 
-[features]
-default = ["only_has_the_library_of_rust"]
-only_has_the_library_of_rust = []
-
 [dependencies]
 db-client.workspace = true
 fos-json.workspace = true
