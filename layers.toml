@@ -71,6 +71,11 @@ uses = ["db-disk"]
 uses = ["db-sim", "frde-db"]
 attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
 
+# The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
+[db-server]
+uses = ["db-sim", "fos-json", "frde-db"]
+attacks = ["frde-db/server/tests/service.frde whatever_is_asked_it_goes_on"]
+
 # What the disks of older versions look like. The system repairs one and then reads it, once, to write all of it into the database.
 [fos-log]
 pure = true
