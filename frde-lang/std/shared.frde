@@ -25,10 +25,11 @@ const IN_WHAT_A_PAGE_IS_TOLD: usize = 2;
 const BROKE: &str = "The server couldn't do this";
 const MOST_CHANGES_KNOWN: usize = 1000;
 thread_local! { static IS_IN_A_CHANGE: Cell<bool> = const { Cell::new(false) }; }
+fn in_a_change<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> { caught(move || { IS_IN_A_CHANGE.set(true); f() }) }
 fn tell_everyone() { *NEWS.0.lock().unwrap() += 1; NEWS.1.notify_all(); }
 fn made_again<T: Shared>(v: &mut T, s: &Step<T>) {
     let mut new = v.clone();
-    if let Some(None) = caught(|| with_ids_of(s.change, || (s.f)(&mut new))) { *v = new; }
+    if let Some(None) = in_a_change(|| with_ids_of(s.change, || (s.f)(&mut new))) { *v = new; }
 }
 impl<T: Shared> Here<T> {
     fn with<R>(&self, f: impl FnOnce(&mut Held<T>) -> R) -> R {
@@ -40,15 +41,14 @@ impl<T: Shared> Here<T> {
     }
     // WHY: a change is someone's own code, and a panic with a lock ends the whole program. So whoever wants to know how it is can, while one is made. But only one is made at a time, in the order in which they came: otherwise an undo would never get through between those of someone who sends many.
     fn put(&self, next: impl FnOnce(&mut Held<T>) -> Result<(), String> + Send) -> Result<(), String> {
-        assert!(!IS_IN_A_CHANGE.get(), "a change of {} within another change, which would wait for itself", T::NAME);
+        assert!(!IS_IN_A_CHANGE.get(), "a change of {} within another change, which could wait for itself", T::NAME);
         let (turns, came) = (&T::place().turns, &T::place().turn_is_over);
         let mut all = turns.lock().unwrap();
         let mine = all.given;
         all.given += 1;
         while all.now != mine { all = came.wait(all).unwrap(); }
         drop(all);
-        let made = caught(move || {
-            IS_IN_A_CHANGE.set(true);
+        let made = in_a_change(move || {
             let here = shared::<T>();
             let mut new = here.with(|h| h.clone());
             let n = new.n;

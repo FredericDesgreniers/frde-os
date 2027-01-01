@@ -231,7 +231,7 @@ fn App() -> Html {
   made since stay, but for one that is refused without it, which goes too. While an effect runs, what is changed after it is kept in memory as well, so one that never ends costs more and more. A page has nothing of it. If the server ends in the middle of one, the change stays and the effect isn't run again.
 - `Server::keeps_in(folder)` says where it's kept, as one file of JSON for each `#[shared]`. A change is flushed to the disk before anyone hears of it. A field that is new begins empty. If what is there has something that the program doesn't know, the old file stays
   next to it. If it can't be read, the server doesn't start, and changes nothing.
-- The server reads and writes it with `web::shared::<Groceries>().get()` and `.change(|all| ..)`. One within another is refused, because it would wait for itself.
+- The server reads and writes it with `web::shared::<Groceries>().get()` and `.change(|all| ..)`. One within another is refused, because it could wait for itself.
 - Each page has one WebSocket for all of it, and gets the whole of what changed. If it's lost, the page says so after 3 seconds, tries again each second, and catches up. While nobody sees the page it doesn't try.
 - What one page changes happens in the order in which it was pressed. Whoever waits for one that got lost goes on after 2 seconds.
 - **Whoever may open the page may see and change all of it**, unless `first` refuses: a change asks for `/_call/<file>.<name>-change`, and what is shared for `/_shared` with the names in its question. Another site can do neither. What a change may be made to is up to the change.

@@ -182,7 +182,7 @@ const in_chrome = async () => {
   const not_yet = path.join(folder, "not-yet");
   fs.writeFileSync(not_yet, "");
   let goes_on = true, sent = 0;
-  const busy = (async () => { while (goes_on) { await call("count", of_page(14, ++sent)); } })();
+  const busy = Promise.all([16, 17, 18, 19, 20].map(async (page) => { for (let i = 1; goes_on; i++) { sent++; await call("count", of_page(page, i)); } }));
   const pressed = call("press", of_page(15, 1), false);
   while (sent < 20) await sleep(5);
   fs.rmSync(not_yet);
@@ -195,6 +195,16 @@ const in_chrome = async () => {
   is("one within another is refused, and doesn't hold up the next", await ask("within"), "The server couldn't do this");
   await a.becomes("everyone has all the others", "#lamp", `on ${11 + sent * 10}`);
   const times = 11 + sent * 10;
+
+  // One that is only within another when it's made again, without the one that is undone.
+  const wanted = () => JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).wanted;
+  fs.writeFileSync(not_yet, "");
+  const undone = call("press", of_page(15, 2), false);
+  while (wanted() === null) await sleep(5);
+  is("it's fine at first", await ask("sometimes_within"), null);
+  fs.rmSync(not_yet);
+  is("it doesn't hold up the undo", await undone, "It's broken");
+  await a.becomes("and goes with it", "#lamp", `on ${times}`);
 
   // What can't be undone on the disk stays for everyone.
   fs.writeFileSync(path.join(folder, "how"), "It's broken");
@@ -261,7 +271,7 @@ await on_disk();
 await shakes_hands();
 await in_chrome();
 is("an effect that is given nothing", fs.readFileSync(path.join(folder, "noted"), "utf8"), "/_call/shared.add-change");
-is("the one within another is explained", complained.includes("a change of Lamp within another change, which would wait for itself\n"), true);
+is("the one within another is explained", complained.includes("a change of Lamp within another change, which could wait for itself\n"), true);
 is("what else it complained of", complained.replaceAll(/.*panicked at [^ ]*\/shared.frde:\d+:\d*\n?(on purpose|a change of Lamp within .*)\n/g, "").replaceAll(/thread .*panicked.*\non purpose\n/g, "").replaceAll(/Lamp can't be saved: .*\n/g, ""), "");
 await ends();
 fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });
