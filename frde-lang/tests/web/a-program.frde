@@ -1,4 +1,4 @@
-//! A page whose server is a program of its own. `program.mjs` asks it things that no browser of ours would.
+//! A page whose server is a program of its own. `a-program.mjs` asks it things that no browser of ours would.
 use web::Crosses;
 
 #[derive(Clone, PartialEq, Crosses)]

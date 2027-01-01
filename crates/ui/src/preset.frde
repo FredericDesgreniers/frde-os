@@ -489,15 +489,12 @@ mod tests {
         ].map(|d| d.replace("{wide}", &screens[1]));
         let compared_with_the_theme = [":root { --bg", "@media (prefers-color-scheme: dark) { :root { --bg"];
         let rest: String = css.replace(&want, "").lines().filter(|l| !compared_with_the_theme.iter().any(|t| l.starts_with(t))).collect();
-        let by_hand: Vec<String> = declarations(&rest).into_iter().filter(|(place, d)| !place.starts_with("@font-face") && is_by_hand(d)).map(|(place, d)| format!("{place} {{ {d}")).collect();
+        let by_hand: Vec<String> = declarations(&rest).into_iter().filter(|(place, d)| place[0] != "@font-face" && is_by_hand(d)).map(|(place, d)| format!("{} {{ {d}", place.join(" "))).collect();
         for d in &by_hand {
             assert!(looked_at_and_not_in_the_system.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
         }
         assert_eq!(looked_at_and_not_in_the_system.iter().find(|d| !by_hand.contains(d)), None, "nothing in lib.css is that any more");
-        for (place, _) in declarations(css) {
-            let screen = place.split_once(" .").map_or(&place[..], |p| p.0);
-            assert!(!screen.starts_with("@media") || !screen.contains(|c: char| c.is_ascii_digit()) || screens.iter().any(|s| s == screen), "crates/web-ui/src/lib.css: `{screen}` is a width that `ui` doesn't have");
-        }
+        assert_eq!(widths_that_are_not_in(&screens, css), Vec::<&str>::new(), "crates/web-ui/src/lib.css: `ui` doesn't have these widths");
     }
 
     #[test]
@@ -510,14 +507,28 @@ mod tests {
         }
     }
 
-    fn declarations(css: &str) -> Vec<(String, String)> {
+    #[test]
+    fn a_width_that_the_system_does_not_have_is_noticed_wherever_it_is() {
+        let own = ["@media (min-width: 900px)".to_string()];
+        for w in ["@media (min-width: 700px)", "@container (min-width: 700px)", "@container side (width > 40rem)"] {
+            assert_eq!(widths_that_are_not_in(&own, &format!("{w} {{ .ui-x {{ gap: 0 }} }}")), [w]);
+            assert_eq!(widths_that_are_not_in(&own, &format!("@supports (display: grid) {{ {w} {{ .ui-x {{ gap: 0 }} }} }}")), [w]);
+        }
+        assert!(widths_that_are_not_in(&own, "@media (min-width: 900px) { .ui-x:nth-child(2) { gap: 0 } } @media (hover: hover) { .ui-x { gap: 0 } }").is_empty());
+    }
+
+    fn widths_that_are_not_in<'a>(screens: &[String], css: &'a str) -> Vec<&'a str> {
+        declarations(css).into_iter().flat_map(|(place, _)| place).filter(|p| p.starts_with('@') && p.contains(|c: char| c.is_ascii_digit()) && !screens.iter().any(|s| s == p)).collect()
+    }
+
+    fn declarations(css: &str) -> Vec<(Vec<&str>, &str)> {
         let (mut all, mut inside, mut from) = (vec![], Vec::<&str>::new(), 0);
         for (i, c) in css.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
             let part = css[from..i].trim();
             if c == '{' {
                 inside.push(part);
             } else if !part.is_empty() {
-                all.push((inside.join(" "), part.to_string()));
+                all.push((inside.clone(), part));
             }
             if c == '}' {
                 inside.pop();

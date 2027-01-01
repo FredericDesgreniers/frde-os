@@ -3,9 +3,11 @@ use super::*;
 use std::{collections::{BTreeMap, BTreeSet, VecDeque}, fs, io::Write, marker::PhantomData, path::PathBuf, sync::OnceLock};
 
 type Change<T> = Arc<dyn Fn(&mut T) -> Option<String> + Send + Sync>;
+#[derive(Clone)]
 struct Step<T> { change: u64, f: Change<T>, could_be_undone: bool }
 // WHY: what follows from a change can go wrong after others were made, and only this one may go then. So the later ones are made again without it.
-pub struct Held<T> { is: T, n: u64, changes: VecDeque<(u64, u64)>, before_the_steps: T, steps: Vec<Step<T>> }
+#[derive(Clone)]
+pub struct Held<T> { is: T, n: u64, version: u64, changes: VecDeque<(u64, u64)>, before_the_steps: T, steps: Vec<Step<T>> }
 pub trait Shared: Crosses + Clone + Send + 'static {
     const NAME: &'static str;
     fn held() -> &'static Mutex<Option<Held<Self>>>;
@@ -15,61 +17,73 @@ pub fn shared<T: Shared>() -> Here<T> { Here(PhantomData) }
 
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 static NEWS: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+const IN_WHAT_A_PAGE_IS_TOLD: usize = 2;
 const MOST_CHANGES_KNOWN: usize = 1000;
 fn tell_everyone() { *NEWS.0.lock().unwrap() += 1; NEWS.1.notify_all(); }
-fn made<T>(v: &mut T, change: u64, f: &Change<T>) -> Result<(), String> where T: Clone {
+fn made_again<T: Shared>(v: &mut T, s: &Step<T>) {
     let mut new = v.clone();
-    match with_ids_of(change, || f(&mut new)) { None => { *v = new; Ok(()) } Some(why) => Err(why) }
+    if let Some(None) = caught(|| with_ids_of(s.change, || (s.f)(&mut new))) { *v = new; }
 }
 impl<T: Shared> Here<T> {
     fn with<R>(&self, f: impl FnOnce(&mut Held<T>) -> R) -> R {
         let mut held = T::held().lock().unwrap();
         f(held.get_or_insert_with(|| {
             let is = read::<T>();
-            Held { before_the_steps: is.clone(), is, n: number_of_now(), changes: VecDeque::new(), steps: vec![] }
+            Held { before_the_steps: is.clone(), is, n: number_of_now(), version: 0, changes: VecDeque::new(), steps: vec![] }
         }))
+    }
+    // WHY: a change is someone's own code, and a panic with a lock ends the whole program. So it's made without one, and again if another one came first.
+    fn put(&self, next: impl Fn(&mut Held<T>) -> Result<(), String>) -> Result<(), String> {
+        loop {
+            let had = self.with(|h| h.clone());
+            let mut new = had.clone();
+            next(&mut new)?;
+            let is_news = new.n != had.n;
+            new.version += 1;
+            let is_first = self.with(|h| {
+                if h.version != had.version { return Ok::<bool, String>(false) }
+                if is_news { save(&new.is)?; }
+                *h = new;
+                Ok(true)
+            })?;
+            if !is_first { continue }
+            if is_news { tell_everyone(); }
+            return Ok(())
+        }
     }
     pub fn get(&self) -> T { self.with(|h| h.is.clone()) }
     pub fn change<O: Outcome>(&self, f: impl Fn(&mut T) -> O + Send + Sync + 'static) -> Result<(), String> {
         self.make(number_of_now(), Arc::new(move |v: &mut T| f(v).wrong()), false)
     }
     fn make(&self, change: u64, f: Change<T>, could_be_undone: bool) -> Result<(), String> {
-        self.with(|h| {
-            let mut new = h.is.clone();
-            made(&mut new, change, &f)?;
-            save(&new)?;
+        self.put(|h| {
             if h.steps.is_empty() { h.before_the_steps = h.is.clone(); }
-            if could_be_undone || !h.steps.is_empty() { h.steps.push(Step { change, f, could_be_undone }); }
-            h.is = new;
-            h.changes.push_back((h.n + 1, change));
-            if h.changes.len() > MOST_CHANGES_KNOWN { h.changes.pop_front(); }
+            if let Some(why) = with_ids_of(change, || f(&mut h.is)) { return Err(why) }
+            if could_be_undone || !h.steps.is_empty() { h.steps.push(Step { change, f: f.clone(), could_be_undone }); }
             h.n += 1;
-            Ok::<(), String>(())
-        })?;
-        tell_everyone();
-        Ok(())
+            h.changes.push_back((h.n, change));
+            if h.changes.len() > MOST_CHANGES_KNOWN { h.changes.pop_front(); }
+            Ok(())
+        })
     }
     fn settle(&self, change: u64, went_well: bool) -> Result<(), String> {
-        self.with(|h| {
+        self.put(|h| {
             let Some(at) = h.steps.iter().position(|s| s.change == change) else { return Ok(()) };
             if went_well {
                 h.steps[at].could_be_undone = false;
             } else {
                 h.steps.remove(at);
-                let mut new = h.before_the_steps.clone();
-                for s in &h.steps { let _ = made(&mut new, s.change, &s.f); }
-                h.is = new;
+                h.is = h.before_the_steps.clone();
+                for s in &h.steps { made_again(&mut h.is, s); }
                 h.n += 1;
             }
             let over = h.steps.iter().position(|s| s.could_be_undone).unwrap_or(h.steps.len());
-            for s in h.steps.drain(..over) { let _ = made(&mut h.before_the_steps, s.change, &s.f); }
-            if went_well { Ok(()) } else { save(&h.is) }
-        })?;
-        if !went_well { tell_everyone(); }
-        Ok(())
+            for s in h.steps.drain(..over) { made_again(&mut h.before_the_steps, &s); }
+            Ok(())
+        })
     }
-    pub fn after(&self, seen: u64) -> Option<(u64, T, Vec<u64>)> {
-        self.with(|h| if h.n == seen { None } else { Some((h.n, h.is.clone(), h.changes.iter().filter(|c| c.0 > seen).map(|c| c.1).collect())) })
+    pub fn after(&self, seen: u64, page: u64) -> Option<(u64, T, Vec<u64>)> {
+        self.with(|h| if h.n == seen { None } else { Some((h.n, h.is.clone(), h.changes.iter().filter(|c| c.0 > seen && c.1 / CHANGES_OF_A_PAGE == page).map(|c| c.1).collect())) })
     }
 }
 
@@ -77,6 +91,11 @@ fn file_of<T: Shared>() -> PathBuf { FOLDER.get().expect("what is `#[shared]` is
 fn save<T: Shared>(v: &T) -> Result<(), String> {
     let mut text = String::new();
     v.keep(&mut text);
+    // WHY: what couldn't be read again would keep the server from ever starting, and who sent it can be anyone.
+    let mut sent = String::new();
+    v.send(&mut sent);
+    let can_be_shown = caught(|| T::receive(&mut Received { deep: IN_WHAT_A_PAGE_IS_TOLD, ..Received::new(sent.as_bytes()) }).is_some()) == Some(true);
+    if !can_be_shown || understood::<T>(&text).is_none() { return Err("This is too much in itself to be kept".into()) }
     write(&file_of::<T>(), &text).map_err(|e| { eprintln!("{} can't be saved: {e}", T::NAME); "The server couldn't save this".to_string() })
 }
 // WHY: whenever the power goes, either the old one is there or the new one, and never a part of one.
@@ -88,6 +107,7 @@ fn write(file: &PathBuf, text: &str) -> io::Result<()> {
     fs::rename(&new, file)?;
     fs::File::open(file.parent().unwrap())?.sync_all()
 }
+fn understood<T: Shared>(text: &str) -> Option<T> { caught(|| Kept::read(text).and_then(|k| T::kept(&k))).flatten() }
 fn read<T: Shared>() -> T {
     let file = file_of::<T>();
     let text = match fs::read_to_string(&file) {
@@ -95,7 +115,7 @@ fn read<T: Shared>() -> T {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return T::empty().unwrap_or_else(|| panic!("nobody knows what the first {} is, because something in it can't be empty", T::NAME)),
         Err(e) => panic!("{}: {e}", file.display()),
     };
-    let it = Kept::read(&text).and_then(|k| T::kept(&k)).unwrap_or_else(|| panic!("{} doesn't fit what this program knows of it", file.display()));
+    let it = understood::<T>(&text).unwrap_or_else(|| panic!("{} doesn't fit what this program knows of it", file.display()));
     let mut now = String::new();
     it.keep(&mut now);
     // WHY: a field that this program doesn't know is lost with the next change, and someone may still want it.
@@ -110,16 +130,35 @@ impl Given {
 }
 // WHY: a browser sends several things at once, and they come in any order. But what was changed first is what the next change was made to.
 #[derive(Default)]
-struct OfAPage { last: u64, not_done: BTreeSet<u64> }
+struct OfAPage { last: u64, not_done: BTreeSet<u64>, skipped: BTreeSet<u64>, heard: u64 }
+impl OfAPage {
+    fn is_used(&self, nth: u64) -> bool { nth == 0 || self.not_done.contains(&nth) || nth <= self.last && !self.skipped.contains(&nth) }
+    fn is_done(&mut self, nth: u64) {
+        self.not_done.remove(&nth);
+        self.skipped.remove(&nth);
+        if nth <= self.last { return }
+        self.skipped.extend((self.last + 1).max(nth.saturating_sub(MOST_SKIPPED))..nth);
+        while self.skipped.len() as u64 > MOST_SKIPPED { self.skipped.pop_first(); }
+        self.last = nth;
+    }
+}
 static OF_EACH_PAGE: (Mutex<BTreeMap<u64, OfAPage>>, Condvar) = (Mutex::new(BTreeMap::new()), Condvar::new());
 const MOST_WAITING_FOR_ONE_THAT_IS_LOST: Duration = Duration::from_secs(2);
 const MOST_PAGES_KNOWN: usize = 10_000;
-fn in_its_turn<R>(change: u64, f: impl FnOnce() -> R) -> R {
+const MOST_SKIPPED: u64 = 100;
+struct UsedBefore;
+fn in_its_turn<R: Send>(change: u64, f: impl FnOnce() -> R + Send) -> Result<Option<R>, UsedBefore> {
     let (page, nth) = (change / CHANGES_OF_A_PAGE, change % CHANGES_OF_A_PAGE);
     let until = Instant::now() + MOST_WAITING_FOR_ONE_THAT_IS_LOST;
     let mut all = OF_EACH_PAGE.0.lock().unwrap();
-    if all.len() >= MOST_PAGES_KNOWN { all.retain(|_, p| !p.not_done.is_empty()); }
-    all.entry(page).or_default().not_done.insert(nth);
+    if all.len() >= MOST_PAGES_KNOWN && !all.contains_key(&page) {
+        let oldest = all.iter().filter(|p| p.1.not_done.is_empty()).min_by_key(|p| p.1.heard).map(|p| *p.0);
+        if let Some(p) = oldest { all.remove(&p); }
+    }
+    let of_it = all.entry(page).or_default();
+    if of_it.is_used(nth) { return Err(UsedBefore) }
+    of_it.not_done.insert(nth);
+    of_it.heard = number_of_now();
     loop {
         let Some(of_it) = all.get(&page) else { break };
         let is_first = of_it.not_done.first().is_none_or(|n| *n >= nth);
@@ -128,18 +167,19 @@ fn in_its_turn<R>(change: u64, f: impl FnOnce() -> R) -> R {
         all = OF_EACH_PAGE.1.wait_timeout(all, if is_first { left } else { MOST_WAITING_FOR_ONE_THAT_IS_LOST }).unwrap().0;
     }
     drop(all);
-    let r = f();
-    let mut all = OF_EACH_PAGE.0.lock().unwrap();
-    let of_it = all.entry(page).or_default();
-    of_it.not_done.remove(&nth);
-    of_it.last = nth.max(of_it.last);
+    let r = caught(f);
+    OF_EACH_PAGE.0.lock().unwrap().entry(page).or_default().is_done(nth);
     OF_EACH_PAGE.1.notify_all();
-    r
+    Ok(r)
 }
 pub fn changed_by_a_page<T: Shared>(change: u64, f: impl Fn(&mut T) -> Option<String> + Send + Sync + 'static, effect: &str, mut given: Given) -> Result<(), String> {
-    let all = unsafe { *the_calls() };
-    let effect = all.iter().find(|c| c.name == effect);
-    in_its_turn(change, || shared::<T>().make(change, Arc::new(f), effect.is_some()))?;
+    const BROKE: &str = "The server couldn't do this";
+    let effect = unsafe { *the_calls() }.iter().find(|c| c.is_for == For::Effect && c.name == effect);
+    match in_its_turn(change, || shared::<T>().make(change, Arc::new(f), effect.is_some())) {
+        Ok(Some(made)) => made?,
+        Ok(None) => return Err(BROKE.into()),
+        Err(UsedBefore) => return Err("This was sent before".into()),
+    }
     let Some(effect) = effect else { return Ok(()) };
     given.0.push(']');
     let asked = request();
@@ -148,8 +188,13 @@ pub fn changed_by_a_page<T: Shared>(change: u64, f: impl Fn(&mut T) -> Option<St
         let nothing = b"[]";
         (effect.answer)(given.0.as_bytes()).or_else(|| (effect.answer)(nothing))
     }).flatten();
-    let went = said.and_then(|s| Result::<(), String>::receive(&mut Received::new(s.as_bytes()))).unwrap_or_else(|| Err("The server couldn't do this".into()));
-    shared::<T>().settle(change, went.is_ok())?;
+    let went = said.and_then(|s| Result::<(), String>::receive(&mut Received::new(s.as_bytes()))).unwrap_or_else(|| Err(BROKE.into()));
+    if let Err(why) = &went && shared::<T>().settle(change, false).is_err() {
+        // WHY: what is on the disk counts, so a change that can't be undone there stays.
+        shared::<T>().settle(change, true)?;
+        return Err(format!("{why}, and it couldn't be undone"))
+    }
+    if went.is_ok() { shared::<T>().settle(change, true)?; }
     went
 }
 
@@ -163,11 +208,11 @@ impl Server {
         self
     }
     pub(super) fn looks_at_what_is_shared(&self) {
-        let all: Vec<&Call> = unsafe { *the_calls() }.iter().filter(|c| c.name.ends_with("-shared")).collect();
+        let all: Vec<&Call> = unsafe { *the_calls() }.iter().filter(|c| c.is_for == For::Shared).collect();
         for (i, c) in all.iter().enumerate() {
             let of = |c: &Call| c.name.rsplit('.').next().map(|n| n.to_string());
             assert!(all[..i].iter().all(|o| of(o) != of(c)), "two that are `#[shared]` have the same name, {}", c.name);
-            (c.answer)(b"[0]");
+            (c.answer)(b"[0,0]");
         }
     }
 }
@@ -179,12 +224,15 @@ pub(super) fn tell_of_what_is_shared(q: &Request) -> Answer {
     let is = |name: &str, what: &str| q.header(name).is_some_and(|h| h.split(',').any(|w| w.trim().eq_ignore_ascii_case(what)));
     let Some(key) = q.header("sec-websocket-key").filter(|_| is("upgrade", "websocket") && is("connection", "upgrade") && is("sec-websocket-version", "13")) else { return Answer::status(400) };
     let calls = unsafe { *the_calls() };
-    let asked = q.query.split('&').map(|one| {
-        let (name, seen) = one.split_once('=')?;
-        let call = calls.iter().find(|c| c.name == name && name.ends_with("-shared"))?;
-        Some((call, seen.parse::<u64>().ok()?))
-    });
-    let Some(mut asked) = asked.collect::<Option<Vec<_>>>() else { return Answer::status(404) };
+    let mut asked_for = q.query.split('&').map(|one| one.split_once('=').unwrap_or((one, "")));
+    let Some(page) = asked_for.next().filter(|a| a.0 == "page").and_then(|a| a.1.parse::<u64>().ok()) else { return Answer::status(400) };
+    let mut asked: Vec<(&Call, u64)> = vec![];
+    for (name, seen) in asked_for {
+        let (Some(call), Ok(seen)) = (calls.iter().find(|c| c.is_for == For::Shared && c.name == name), seen.parse()) else { return Answer::status(404) };
+        if asked.iter().any(|a| a.0.name == name) { return Answer::status(400) }
+        asked.push((call, seen));
+    }
+    if asked.is_empty() { return Answer::status(404) }
     let accept = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
     Answer::takes_the_wire(move |w| {
         let mut all = format!("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n").into_bytes();
@@ -192,7 +240,7 @@ pub(super) fn tell_of_what_is_shared(q: &Request) -> Answer {
         loop {
             let news = *NEWS.0.lock().unwrap();
             for (call, seen) in &mut asked {
-                let Some(s) = (call.answer)(format!("[{seen}]").as_bytes()) else { return };
+                let Some(s) = (call.answer)(format!("[{seen},{page}]").as_bytes()) else { return };
                 if s == "null" { continue }
                 *seen = s[1..].split(',').next().and_then(|n| n.parse().ok()).unwrap_or(0);
                 all.extend(frame(1, format!("[\"{}\",{}", call.name, &s[1..]).as_bytes()));

@@ -134,12 +134,12 @@ fn refuse_effects_of_nothing(all: &[(String, u32)]) {
         }
     }
 }
-pub fn calls_from_outside() -> Vec<(String, Inst)> {
+pub fn calls_from_outside() -> Vec<(String, Inst, u8)> {
     refuse_effects_of_nothing(&functions_of_the_server_by_name());
     let answers = lang_fn("answer_a_call");
     functions_of_the_server_by_name().into_iter().map(|(name, f)| {
         let Kind::Adt(_, [ret, ..]) = *sig(f).ret else { unreachable!() };
-        (name, Inst::Fn(answers, list(&[mk(Kind::FnDef(f, &[])), Ty::tuple(sig(f).params), *ret].map(|t| t.without_lives()))))
+        (name, Inst::Fn(answers, list(&[mk(Kind::FnDef(f, &[])), Ty::tuple(sig(f).params), *ret].map(|t| t.without_lives()))), crate::shared::what_it_is_for(func(f).ast))
     }).collect()
 }
 pub static TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

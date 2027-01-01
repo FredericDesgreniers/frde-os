@@ -6,7 +6,6 @@ pub const ATTRIBUTES: [&str; 3] = ["shared", "change", "effect"];
 pub fn is_one_of_two_halves(attrs: Attrs) -> Option<Attr> {
     attrs.iter().copied().find(|a| ATTRIBUTES.contains(&a.name.str()))
 }
-// WHY: what is asked for by a name with a dash in it is part of something bigger, and no function that someone wrote has such a name.
 pub fn part_it_is(server: &Attr) -> Option<(&'static str, &'static str)> {
     let [what, _, of] = server.toks else { return None };
     Some((what.sym.str(), of.sym.str()))
@@ -40,7 +39,7 @@ fn shared(mut i: Item, rust: bool) -> R<Vec<Item>> {
             const NAME: &'static str = \"{name}\";
             fn held() -> &'static ::std::sync::Mutex<::core::option::Option<::web::Held<Self>>> {{ static HELD: ::std::sync::Mutex<::core::option::Option<::web::Held<{name}>>> = ::std::sync::Mutex::new(::core::option::Option::None); &HELD }}
         }}
-        #[server(shared, {name})] async fn {name}_for_a_page(seen: u64) -> ::core::option::Option<(u64, {name}, ::alloc::vec::Vec<u64>)> {{ ::web::shared::<{name}>().after(seen) }}")
+        #[server(shared, {name})] async fn {name}_for_a_page(seen: u64, page: u64) -> ::core::option::Option<(u64, {name}, ::alloc::vec::Vec<u64>)> {{ ::web::shared::<{name}>().after(seen, page) }}")
     };
     let mut all = SourceWithNodes { text, nodes: vec![] }.items(at, rust)?;
     all.push(i);
@@ -117,6 +116,12 @@ fn effect(i: Item, f: L<Fn>, a: Attr, rust: bool) -> R<Vec<Item>> {
     Ok(all)
 }
 fn name_from(at: Span, name: Sym) -> String { crate::tag::name_in_its_file(at, name) }
+// WHY: `std/serve.frde` has the same ones in the same order, and lets a page only ask for the first two.
+pub const WHAT_A_CALL_IS_FOR: [&str; 4] = ["a page", "change", "shared", "effect"];
+pub fn what_it_is_for(f: &Fn) -> u8 {
+    let part = attr(f.attrs, sym("server")).and_then(|a| part_it_is(&a));
+    part.map_or(0, |(what, _)| WHAT_A_CALL_IS_FOR.iter().position(|w| *w == what).unwrap() as u8)
+}
 pub fn name_from_outside(f: &Fn) -> Option<String> {
     let (what, of) = part_it_is(&attr(f.attrs, sym("server"))?)?;
     Some(if of.contains('.') { format!("{of}-{what}") } else { format!("{}-{what}", name_from(f.name.span, sym(of))) })

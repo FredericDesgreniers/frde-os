@@ -40,9 +40,14 @@ const on_disk = async () => {
   const none_before = [3, 4, 2].map((n) => call("add", of_page(7, n), `late${n}`));
   await Promise.all(none_before);
   is("and then they come in their order too", names().slice(-3), ["late2", "late3", "late4"]);
-  is("nobody waits for ever if one is sent twice", await Promise.all([2, 2, 2, 3].map((n) => call("choose", of_page(8, n), [0]))), [null, null, null, null]);
+  const twice = await Promise.all([2, 2, 2, 3].map((n) => call("choose", of_page(8, n), [0])));
+  is("one that is sent twice is made once, and nobody waits for ever", twice.sort(), ["This was sent before", "This was sent before", null, null]);
+  is("also later", await call("add", of_page(1, 1), "again"), "This was sent before");
+  is("a number that no page has", [await call("add", of_page(1, 0), "none"), await call("add", 0, "none"), names().includes("none")], ["This was sent before", "This was sent before", false]);
+  is("one that was skipped can still come", [await call("add", of_page(3, 1), "skipped"), await call("add", of_page(3, 1), "skipped2")], [null, "This was sent before"]);
+  is("one that panics", [await call("breaks", of_page(10, 1)), await call("count", of_page(10, 2)), JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).times], ["The server couldn't do this", null, 10]);
   is("something with parts", await call("choose", of_page(4, 1), [1, "milk"]), null);
-  for (const [what, name] of Object.entries({ "what it's told to a page with": "Groceries-shared", "what follows from a change": "press-effect" })) is(what, (await fetch(`http://127.0.0.1:${port}/_call/shared.${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: "[0]" })).status, 404);
+  for (const [what, name] of Object.entries({ "what it's told to a page with": "Groceries-shared", "what follows from a change": "press-effect" })) is(what, (await fetch(`http://127.0.0.1:${port}/_call/shared.${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: "[0,0]" })).status, 404);
   // Killed in the middle of many changes. What was answered is there, in order, and nothing is half there.
   const before = names().length, answered = [];
   const many = (async () => { for (let i = 1; ; i++) if ((await call("add", of_page(5, i), `n${i}`).catch(() => "gone")) === null) answered.push(`n${i}`); else return; })();
@@ -51,6 +56,19 @@ const on_disk = async () => {
   await many;
   const there = names().slice(before);
   is("all that was answered is still there", [answered.length > 3, there.slice(0, answered.length), there.length - answered.length <= 1], [true, answered, true]);
+  // As deep as it may be, in one go and step by step.
+  await begin();
+  const tree = (deep) => { let t = null; for (let i = 0; i < deep; i++) t = [t]; return t; };
+  const grown = [];
+  for (const [i, deep] of [100, 300, 330, 400, 490, 600, 700, 990].entries()) grown.push(await call("grow", of_page(11, i + 1), tree(deep)));
+  is("something deep, and something too deep", [grown[0], grown.at(-1) === null], [null, false]);
+  let steps = 0;
+  while (steps < 1500 && (await call("deeper", of_page(12, steps + 1))) === null) steps++;
+  is("it ends somewhere", steps > 0 && steps < 1500, true);
+  await ends();
+  await begin();
+  is("and the server begins with the deepest", await call("grow", of_page(13, 1), null), null);
+  await ends();
   const text = fs.readFileSync(kept, "utf8");
   // Another program knew less of it, and something that this one doesn't know.
   fs.writeFileSync(kept, text.replace(',"most":null', "").replace(/"is_done":false,/, "").replace(/^\{/, '{"old":[1,{"x":"\\u00e9"}],'));
@@ -71,7 +89,7 @@ const on_disk = async () => {
   await begin();
 };
 const shakes_hands = async () => {
-  const ask = (more, query = "shared.Lamp-shared=0") => new Promise((f) => {
+  const ask = (more, query = "page=1&shared.Lamp-shared=0") => new Promise((f) => {
     const s = net.connect(port, "127.0.0.1");
     let all = "";
     s.on("data", (b) => { all += b.toString("latin1"); if (all.includes("\r\n\r\n")) { s.destroy(); f(Number(all.split(" ")[1])); } }).on("error", () => f(0));
@@ -85,9 +103,11 @@ const shakes_hands = async () => {
   is("no WebSocket", await ask({ upgrade: null }), 400);
   is("an older one", await ask({ "sec-websocket-version": "8" }), 400);
   is("without a key", await ask({ "sec-websocket-key": null }), 400);
-  is("something that isn't shared", await ask({}, "shared.add-change=0"), 404);
-  is("nothing", await ask({}, ""), 404);
-  is("who may not see it", await ask({}, "shared.Lamp-shared=0&nobody=1"), 401);
+  is("something that isn't shared", await ask({}, "page=1&shared.add-change=0"), 404);
+  is("nothing", [await ask({}, ""), await ask({}, "page=1")], [400, 404]);
+  is("who doesn't say which page", await ask({}, "shared.Lamp-shared=0"), 400);
+  is("the same twice", await ask({}, "page=1&shared.Lamp-shared=0&shared.Lamp-shared=0"), 400);
+  is("who may not see it", await ask({}, "page=1&shared.Lamp-shared=0&nobody=1"), 401);
 };
 const in_chrome = async () => {
   chrome = spawn(process.env.CHROME ?? "google-chrome", ["--headless=new", `--user-data-dir=${path.join(own, "chrome")}`, "--no-first-run", "--disable-gpu", "--disable-background-networking", "--disable-renderer-backgrounding", "--remote-debugging-port=0", "about:blank"], { stdio: "ignore" });
@@ -156,6 +176,18 @@ const in_chrome = async () => {
   await a.becomes("one that breaks", "#on + went-wrong", "The server couldn't do this");
   await a.becomes("is undone as well", "#lamp", "on 11");
 
+  // What can't be undone on the disk stays for everyone.
+  fs.writeFileSync(path.join(folder, "how"), "It's broken");
+  await a.click("#on");
+  await sleep(100);
+  fs.chmodSync(folder, 0o500);
+  await a.becomes("why, and that it stays", "#on + went-wrong", "It's broken, and it couldn't be undone");
+  fs.chmodSync(folder, 0o700);
+  is("as on the disk", JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).times, 12);
+  await b.becomes("and for everyone", "#lamp", "on wants on 12");
+  await b.click("#count");
+  await a.becomes("after the next one too", "#lamp", "on wants on 22");
+
   // Without a connection.
   const ours = (await a.run(`performance.getEntriesByType("resource").length`));
   await ends();
@@ -208,7 +240,7 @@ await on_disk();
 await shakes_hands();
 await in_chrome();
 is("an effect that is given nothing", fs.readFileSync(path.join(folder, "noted"), "utf8"), "/_call/shared.add-change");
-is("what else it complained of", complained.replaceAll(/.*panicked at [^ ]*\/shared.frde:\d+:\d*\n?on purpose\n/g, "").replaceAll(/thread .*panicked.*\non purpose\n/g, ""), "");
+is("what else it complained of", complained.replaceAll(/.*panicked at [^ ]*\/shared.frde:\d+:\d*\n?on purpose\n/g, "").replaceAll(/thread .*panicked.*\non purpose\n/g, "").replaceAll(/Lamp can't be saved: .*\n/g, ""), "");
 await ends();
 fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });
 process.exit(bad ? 1 : 0);

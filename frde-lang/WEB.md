@@ -181,7 +181,7 @@ The system draws each pixel itself, and here the browser does, so the two aren't
 
 ### A server that is a program
 
-`frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/program.frde` is a small one.
+`frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/a-program.frde` is a small one.
 
 - What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both. A library of components begins with `#![cfg(target_arch = "js")]`, and is then only in the page.
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
@@ -193,7 +193,7 @@ The system draws each pixel itself, and here the browser does, so the two aren't
   What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
 - It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
   browser does. No other page can put it into a frame, and one of its own site only with `in_frames_of_its_own_site`. There it can hide that frame with `window::show_own_frame`. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire, as a socket that is a file, and is told `who` is there.
-- There are 512 places for all who come, and whoever says nothing keeps one for a minute. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
+- There are 512 places for all who come, and whoever says nothing keeps one for a minute. A page that shows something that's shared keeps one for as long as it's open. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
 
 ### What everyone shares
 
@@ -223,9 +223,12 @@ fn App() -> Html {
 - **A change shows at once** in the page that made it, then the server makes it too, saves it and tells everyone. If the server says no, it's undone, and why stands next to what was pressed.
   With `#[change(wait)]` it only shows once the server has made it.
 - **Both sides have to come to the same**, so what could differ doesn't compile in a `#[change]`: the time, chance, the order of a `HashMap`, a `static` that changes, signals, and asking a server. `Id::new()` makes the same one on both.
-  What only one of the two has by `#[cfg(server)]` isn't found.
+  What only one of the two has by `#[cfg(server)]` isn't found, and neither are `capacity()` and an address as a number.
+- **A change is made once.** One that is sent a second time is refused. The server knows that of the last 10,000 pages, and until it begins again. One that panics changes nothing and ends nothing.
+  It can be run again on the server if another change came in between, so it does nothing but change what it's given.
+- **What is too deep to be read again is refused**, so what someone sends can't keep the server from beginning.
 - **An `#[effect]` is what follows on the server**, after the change is saved, as for a light that is switched. It's given all that the change was given, or nothing. If it fails or panics, its change is undone, and those that were
-  made since stay. A page has nothing of it. If the server ends in the middle of one, the change stays and the effect isn't run again.
+  made since stay, but for one that is refused without it, which goes too. While an effect runs, what is changed after it is kept in memory as well, so one that never ends costs more and more. A page has nothing of it. If the server ends in the middle of one, the change stays and the effect isn't run again.
 - `Server::keeps_in(folder)` says where it's kept, as one file of JSON for each `#[shared]`. A change is flushed to the disk before anyone hears of it. A field that is new begins empty. If what is there has something that the program doesn't know, the old file stays
   next to it. If it can't be read, the server doesn't start, and changes nothing.
 - The server reads and writes it with `web::shared::<Groceries>().get()` and `.change(|all| ..)`.

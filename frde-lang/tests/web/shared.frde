@@ -8,6 +8,14 @@ struct Item { #[key] id: Id, name: String, is_done: bool, pair: (u8, f64) }
 #[derive(Clone, PartialEq, Crosses)]
 enum Kind { Any, Only { what: String }, These(u32, Option<Option<bool>>) }
 #[shared]
+struct Woods { tree: Tree }
+#[derive(Clone, PartialEq, Crosses)]
+enum Tree { Leaf, Node(Vec<Tree>) }
+#[change]
+pub fn grow(w: &mut Woods, tree: Tree) { w.tree = tree; }
+#[change]
+pub fn deeper(w: &mut Woods) { let old = std::mem::replace(&mut w.tree, Tree::Leaf); w.tree = Tree::Node(vec![old]); }
+#[shared]
 struct Lamp { is_on: bool, wanted: Option<bool>, times: u32 }
 
 #[change]
@@ -27,6 +35,8 @@ fn clear(all: &mut Groceries) { all.items.clear(); }
 fn press(lamp: &mut Lamp, on: bool) { lamp.wanted = Some(on); lamp.times += 1; }
 #[effect(press)]
 async fn send(on: bool) -> Result<(), String> { lamp::send(on) }
+#[change]
+pub fn breaks(lamp: &mut Lamp) { lamp.times += 1000; if lamp.times > 0 { panic!("on purpose") } }
 #[change]
 fn count(lamp: &mut Lamp) { lamp.times += 10; }
 #[effect(add)]

@@ -53,7 +53,7 @@ function open_soon(ms) {
 // WHY: a browser only has a few connections to one place, and a page that waits for an answer on each of them could ask nothing else. Of these it has many.
 function open_wire() {
   const asked = [...all_shared].map(([name, one]) => `${name}=${one.seen_}`).join("&");
-  const now = new WebSocket(`${location.origin.replace("http", "ws")}/_shared?${asked}`), before = wire, nth = ++wires;
+  const now = new WebSocket(`${location.origin.replace("http", "ws")}/_shared?page=${number_of_this_page()}&${asked}`), before = wire, nth = ++wires;
   wire = now;
   before?.close();
   now.onopen = () => {

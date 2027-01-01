@@ -335,7 +335,9 @@ macro_rules! given { ($(($($t:ident)*))*) => { $( impl<$($t: Crosses),*> AllGive
 } )* } }
 given!(() (A) (A B) (A B C) (A B C D) (A B C D E) (A B C D E F) (A B C D E F G) (A B C D E F G H));
 
-pub struct Call { name: &'static str, answer: fn(&[u8]) -> Option<String> }
+#[derive(Clone, Copy, PartialEq)]
+pub enum For { APage, Change, Shared, Effect }
+pub struct Call { name: &'static str, answer: fn(&[u8]) -> Option<String>, is_for: For }
 extern "frde" { fn the_calls() -> &'static &'static [Call]; }
 // SAFETY: `F` is one function, so there is nothing in it that could be missing.
 #[lang = "answer_a_call"]
@@ -489,8 +491,7 @@ const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inlin
 
 fn answer_call(q: &Request, name: &str) -> Answer {
     let all = unsafe { *the_calls() };
-    let is_for_a_page = !name.contains('-') || name.ends_with("-change");
-    let Some(call) = all.iter().find(|c| c.name == name && is_for_a_page) else { return Answer::status(404) };
+    let Some(call) = all.iter().find(|c| c.name == name && matches!(c.is_for, For::APage | For::Change)) else { return Answer::status(404) };
     if q.method != "POST" { return Answer::status(405) }
     // WHY: another site can make a browser send something here, with all that says who someone is. But not as JSON, and not without saying so.
     let is_from_here = q.header("sec-fetch-site").is_none_or(|s| s == "same-origin");
