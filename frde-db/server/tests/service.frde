@@ -129,7 +129,7 @@ fn what_is_expected_since_a_number_to_come_is_refused_also_for_a_new_attribute()
     let write = |attribute: &str, since: u64| s.ask(json!({ "write": [["l", attribute, 2]], "expects": [{ "entity": "l", "attribute": attribute, "since": since }] }));
     for (attribute, since) in [("x", last + 1), ("new", last + 1), ("x", u64::MAX)] {
         let said = write(attribute, since);
-        assert!(said[0]["error"].as_str().is_some_and(|e| e.contains(&format!("nobody can have seen number {since} yet"))), "{said:?}");
+        assert_eq!(said[0]["error"], "that number is still to come");
     }
     let now = s.ask(json!({ "look": "l" }));
     assert_eq!((&now[0]["value"], &now[1]["number"]), (&json!(1), &json!(last)), "and nothing was written, also no new name");
