@@ -496,7 +496,7 @@ mod tests {
         assert_eq!(looked_at_and_not_in_the_system.iter().find(|d| !by_hand.contains(d)), None, "nothing in lib.css is that any more");
         for (place, _) in declarations(css) {
             let screen = place.split_once(" .").map_or(&place[..], |p| p.0);
-            assert!(!screen.contains("px") || screens.iter().any(|s| s == screen), "crates/web-ui/src/lib.css: `{screen}` is a width that `ui` doesn't have");
+            assert!(!screen.starts_with("@media") || !screen.contains(|c: char| c.is_ascii_digit()) || screens.iter().any(|s| s == screen), "crates/web-ui/src/lib.css: `{screen}` is a width that `ui` doesn't have");
         }
     }
 

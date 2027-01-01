@@ -110,7 +110,7 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 - An answer to a question that isn't asked any more is thrown away, and its request is stopped.
 - `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change. `follow` does it with a `#[server]` function that waits for news.
 - An error goes to the nearest `Failed`, which can try again. If there is none, it says why in the place of what is missing, with a button to try again. All else goes on.
-- In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses.
+- In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses. Several can guess about the same at once, and each only takes its own away. A guess changes what is shown in place, so what someone is writing next to it stays.
 
 ### `data`
 
@@ -157,7 +157,7 @@ fn Queue(team: Live<String>) -> Html {
 }
 ```
 
-The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. `tests/web/look.frde` shows every component there is.
+The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. How wide the window is decides whether a list is beside a page, and in the system it's the room that the page gets, so just above 900 pixels the two can differ. `tests/web/look.frde` shows every component there is.
 
 ### `server`
 
@@ -183,7 +183,7 @@ The system draws each pixel itself, and here the browser does, so the two aren't
 
 `frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/program.frde` is a small one.
 
-- What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
+- What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both. A library of components begins with `#![cfg(target_arch = "js")]`, and is then only in the page.
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
   isn't the page, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
@@ -253,8 +253,8 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 
 | | script |
 |---|---|
-| `card.frde`, one value and one button | 5.9 kB |
-| `bench.frde`, a table with a thousand rows | 9.9 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `card.frde`, one value and one button | 6.1 kB |
+| `bench.frde`, a table with a thousand rows | 10.1 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
 | `crate.frde`, the shop, taken over from a server | 20.6 kB |
 | `look.frde`, with every component of the system | 22.7 kB, and 26.3 kB of style, most of it the letters |
 

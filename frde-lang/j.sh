@@ -10,7 +10,7 @@ one() {
   cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
 }
 # The components of the system, where a page is made of them.
-made_of() { grep -q "^use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; }
+made_of() { grep -q "^ *use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; }
 # A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
@@ -40,7 +40,7 @@ programs() { mkdir -p target/js/programs; node tests/web/programs.mjs ${FRDE:-./
 live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 target/js/live.said; exit 1; }; }
 pages() { mkdir -p target/js/pages; node tests/web/pages.mjs ${FRDE:-./target/frde} target/js/pages/$1 8 $1; }
 # A page in a program that serves it, and what goes between the two.
-program() { mkdir -p target/js/program; o=target/js/program/$1; ${FRDE:-./target/frde} build --all --serve tests/web/$1.frde -o $o && node tests/web/$1.mjs $o; }
+program() { mkdir -p target/js/program; o=target/js/program/$1; ${FRDE:-./target/frde} build --all --serve $(made_of tests/web/$1.frde) tests/web/$1.frde -o $o && node tests/web/$1.mjs $o; }
 # A page looks as its libraries say first, and what they name comes along.
 styled() {
   o=target/js/styled; mkdir -p $o/of/pictures; rm -f $o/page.*

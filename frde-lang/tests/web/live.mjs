@@ -16,7 +16,7 @@ const WAITS = Symbol("waits");
 const later = () => new Promise((f) => setImmediate(f));
 
 async function one(first) {
-  const { signal, memo, effect, ask, give, see, settle, newest, is_changing, is_the_one, guess, held, on_gone, in_a_change, SHOWS, ACTS } = fresh_library();
+  const { signal, memo, effect, ask, give, see, settle, newest, is_changing, is_the_one, guess, until, held, on_gone, in_a_change, SHOWS, ACTS } = fresh_library();
   seed = first;
   const signals = [], parts = [], asks = [], ends = [], open = [];
   // What throws in an effect is only written down by the library.
@@ -70,6 +70,14 @@ async function one(first) {
     };
     return (x) => { try { return read(x); } catch (e) { if (e !== WAITS) throw e; return WAITS; } };
   };
+  // What an action waits for, which sees no guesses, and must not take those of others away either.
+  const untils = [], has_untils = random(2) === 0;
+  const pending = () => [...held].filter((h) => !h.sees_no_guesses_).length;
+  const wait_until = (x, k) => {
+    const w = { x, k, is_done: false };
+    untils.push(w);
+    until(() => see(live(x)) % 3 === k).then(() => (w.is_done = true));
+  };
   const tree = [];
   const show = (depth) => {
     const s = { of: pick(), now: WAITS, inside: [], is_gone: false, only_if: null };
@@ -99,7 +107,7 @@ async function one(first) {
     if (given.has(o)) wrong.push("the same is given twice");
     given.add(o);
     if (!is_told_new && acts.at(-1) === o.v) wrong.push(`acted on ${o.v} again though only answers came`);
-    is_told_new = held.size > 0;
+    is_told_new = pending() > 0;
     acts.push(o.v);
   }, ACTS);
   let acted;
@@ -134,7 +142,10 @@ async function one(first) {
     tree.forEach(check);
     if (!is_over) return;
     signals.forEach((s) => see(s.live.written_ ?? s.live) !== s.now && say("a change never landed"));
-    if (held.size) say("something is still held");
+    if (pending()) say("something is still held");
+    const bare = scratch(signals.map((s) => s.now), () => true, () => []);
+    for (const w of untils) if (!w.is_done && bare(w.x) % 3 === w.k) say("waits for what is there");
+    if (held.size !== untils.filter((w) => !w.is_done).length) say("something still looks");
     const all_there = (s) => {
       if (s.now !== newest_(s.of)) say(`ends with ${String(s.now)} and not ${String(newest_(s.of))}`);
       s.inside.forEach(all_there);
@@ -179,6 +190,8 @@ async function one(first) {
       const i = all.indexOf(k);
       guesses.set(n, all.filter((_, j) => j !== i));
     }
+    // Nobody can press anything in a page that isn't there yet.
+    if (has_untils && tree.length && random(5) === 0) wait_until(pick(), random(3));
     if (random(5) === 0) see(is_changing(parts[random(parts.length)].live));
     if (random(5) === 0) newest(signals[random(signals.length)].live);
     look(false);
@@ -189,6 +202,7 @@ async function one(first) {
     await later();
     look(false);
   }
+  await later();
   look(true);
 }
 

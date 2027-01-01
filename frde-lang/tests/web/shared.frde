@@ -61,6 +61,7 @@ fn main() {
 #[cfg(not(server))]
 mod page {
     use super::*;
+    use fos_web_ui::Card;
     use web::{shared, signal, Event, Html};
     pub fn App() -> Html {
         let all = shared::<Groceries>();
@@ -80,11 +81,11 @@ mod page {
     }
     fn Light() -> Html {
         let l = shared::<Lamp>();
-        <section>
+        <Card title="Lamp">
             <p id="lamp">{if l.is_on.get() { "on" } else { "off" }} " " {match l.wanted.get() { Some(true) => "wants on", Some(false) => "wants off", None => "" }} " " {l.times}</p>
             <button id="on" on:click={|| press(true)}>"On"</button>
             <button id="count" on:click={|| count()}>"Count"</button>
-        </section>
+        </Card>
     }
 }
 #[cfg(not(server))]

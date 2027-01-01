@@ -144,7 +144,8 @@ function forget_old_reads(n) {
   }
 }
 function queue(n, c) {
-  if (n.kind_) (n.kind_ === CHOOSES ? c.choosers_ : c.queue_).push(n);
+  if (n.kind_ === CHOOSES) c.choosers_.push(n);
+  else if (n.kind_ && (n.kind_ === WAITS || !c.sees_no_guesses_)) c.queue_.push(n);
 }
 function mark(n, c, state, others = state, came_now = null) {
   for (let l = n.readers_; l; l = l.after_) {
@@ -177,12 +178,12 @@ function fresh(n) {
 }
 function run(n, r) {
   const was_running = running, was_owner = owner, was_now = owner_now;
-  if (r.own_) {
+  if (r.own_ && !n.stays_) {
     const own = r.own_;
     r.own_ = null;
     all_gone(own);
   }
-  if (world && n.own_) world.owners_ran_ = true;
+  if (world && n.own_ && !n.stays_) world.owners_ran_ = true;
   running = owner = n;
   owner_now = r;
   r.run_ = ++n.runs_;
@@ -363,7 +364,7 @@ function will_be_gone(n, c) {
     if (!m.up_) return false;
     if (waits_to_land(m) && is_in(m.born_, c)) continue;
     const r = in_world(m.up_, c);
-    if (r && r !== m.up_ && r.has_ran_ && !m.stays_) return true;
+    if (r && r !== m.up_ && r.has_ran_ && !m.stays_ && !m.up_.stays_) return true;
   }
   return false;
 }
@@ -417,13 +418,17 @@ function newest_world(n) {
 function newest_of(n) {
   return in_world(n, newest_world(n)) ?? n;
 }
+// WHY: where something is guessed, what it was told is somewhere else.
+function written(n) {
+  return n.written_ ?? n;
+}
 function give(n, v) {
   if (running) throw new Failure("A calculation can only read, and this one tried to change something");
-  n = n.written_ ?? n;
+  n = written(n);
   put_in_world(n, v, collect(n));
 }
 function newest_at(n) {
-  return new P([newest_of(n.written_ ?? n).v], 0);
+  return new P([newest_of(written(n)).v], 0);
 }
 function apart(f) {
   const c = new Change();
@@ -487,18 +492,31 @@ function go_on(c) {
   world = null;
   for (const n of c.held_by_) if (will_be_gone(n, c)) c.held_by_.delete(n);
   if (c.held_by_.size) held.add(c);
+  else if (c.sees_no_guesses_) only_looked(c);
   else land(c);
   for (const n of c.touched_) n.extra_?.forEach((f) => f(n));
+}
+// WHY: what is there without guesses isn't what the page has while others still guess.
+function only_looked(c) {
+  held.delete(c);
+  c.landed_ = true;
+  for (const n of c.touched_) {
+    const r = in_world(n, c);
+    if (!r || r === n) continue;
+    leave_world(n, r);
+    if (r.own_) all_gone(r.own_);
+  }
 }
 function land(c) {
   held.delete(c);
   c.landed_ = true;
-  const acts = [], left = [];
+  const acts = [], left = [], stood = new Set();
   for (const n of c.touched_) {
     const r = in_world(n, c);
     if (!r || r === n) continue;
     leave_world(n, r);
     if (n.is_gone_) continue;
+    if (n.f_ && r.state_ === FRESH && (!r.has_ran_ || (n.kind_ === 0 && r.v === n.v && r.x_ === null && n.x_ === null))) stood.add(n);
     const before = n.v;
     n.v = r.v;
     n.x_ = r.x_;
@@ -506,8 +524,10 @@ function land(c) {
     n.flight_ = r.flight_;
     n.run_ = r.run_;
     if (!r.has_ran_) continue;
-    if (n.own_) left.push(n.own_);
-    n.own_ = r.own_;
+    if (!n.stays_) {
+      if (n.own_) left.push(n.own_);
+      n.own_ = r.own_;
+    }
     if (!n.worlds_ && r.run_ === n.runs_) forget_old_reads(n);
     if ((n.kind_ === SHOWS || n.kind_ === ACTS) && r.x_ === null) acts.push([n, r.v, before]);
   }
@@ -516,16 +536,18 @@ function land(c) {
   left.forEach(all_gone);
   for (const h of others) {
     if (!h || h.landed_ || h.became_) continue;
-    const came_now = new Set();
-    for (const n of c.touched_) {
-      const r = n.f_ && in_world(n, h);
-      if (r) old_in(n, h);
-      // WHY: all others see what just landed, and have already worked it out.
-      else mark(n, h, OLD, MAYBE, came_now);
-    }
+    // WHY: what was made in the one that lands didn't see what this one has.
     for (const n of [...h.touched_]) {
       if (in_world(n, h) === n || !in_world(n, h)) continue;
       for (let l = n.readers_; l; l = l.after_) if (is_in(l.by_.born_, c) && !in_world(l.by_, h)) old_in(l.by_, h);
+    }
+    const came_now = new Set();
+    for (const n of c.touched_) {
+      if (stood.has(n)) continue;
+      const was_there = n.f_ && in_world(n, h) && !came_now.has(n);
+      if (was_there) old_in(n, h);
+      // WHY: all others see what just landed, and have already worked it out.
+      else mark(n, h, OLD, MAYBE, came_now);
     }
     if (held.has(h) && (h.queue_.length || h.choosers_.length)) waiting_changes.push(h);
   }
@@ -724,17 +746,16 @@ function guess(n, g) {
     n.guesses_ = signal([]);
     n.guesses_.born_ = n.born_;
     note_read(n.guesses_, n);
-    for (const h of held) if (h.sees_no_guesses_) own_in_world(n.guesses_, h);
   }
   const m = n.guesses_;
   const turn = (f) => {
     const all = f(newest_of(m).v);
+    for (const h of [...held, ...waiting_changes]) if (h.sees_no_guesses_ && !in_world(m, h)) put_in_world(m, [], h);
     apart((c) => {
       for (const h of held) if (!h.sees_no_guesses_ && in_world(m, h)) join(h, c);
       put_in_world(m, all, c);
     });
-    if (all.length) guessed.add(m);
-    else guessed.delete(m);
+    guessed.add(m);
   };
   turn((all) => [...all, g]);
   return () => turn((all) => all.filter((o) => o !== g));
@@ -770,7 +791,11 @@ function until(f) {
       if (r.x_) fails(r.x_);
       else done();
     };
-    for (const m of guessed) put_in_world(m, [], c);
+    for (const m of guessed) {
+      // WHY: an end may still wait to land, and until then the guess is there.
+      if (m.v.length || newest_of(m).v.length) put_in_world(m, [], c);
+      else guessed.delete(m);
+    }
     waiting_changes.push(c);
     if (!is_settling) settle();
   });
@@ -885,7 +910,8 @@ function rows(at, items, key, make, same) {
     let i = 0, end = 0, old = landed;
     const use = (i, o) => {
       now[i] = o;
-      if (key && !same((in_world(o, world) ?? o).v, all_at(i))) put_in_world(o, all_at(i), world);
+      const m = written(o);
+      if (key && !same((in_world(m, world) ?? m).v, all_at(i))) put_in_world(m, all_at(i), world);
     };
     const all_at = (i) => all.o[all.k + i];
     while (i < all.w && i < old.length && quick(old[i], all_at(i))) use(i, old[i++]);
