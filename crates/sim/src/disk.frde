@@ -1,4 +1,3 @@
-use fos_log::history::content_at;
 use frde_db::{settings_on, BlockDevice, Packs, BLOCK};
 use db_sim::SECTOR;
 
@@ -32,8 +31,7 @@ impl HoldsText for SimDisk {
                 _ => parts.push(at..at + SECTOR),
             }
         }
-        let found = parts.into_iter().any(|p| has(&all[p]))
-            || places().filter(|at| at.is_multiple_of(BLOCK)).filter_map(|at| content_at(&all[at..end])).any(|content| has(&content));
+        let found = parts.into_iter().any(|p| has(&all[p]));
         places().for_each(|at| all[at..at + SECTOR].fill(0));
         EMPTY.set(all);
         found

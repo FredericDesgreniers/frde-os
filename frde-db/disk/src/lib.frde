@@ -1,6 +1,6 @@
 //! Two copies of everything on one device, and checksums that say which copy is right.
 //!
-//! Owns: where the second copy is, how damage is found, how one copy is repaired or made from the other, and which block says that a device has a database.
+//! Owns: where the second copy is, how damage is found, how one copy is repaired from the other, and which block says that a device has a database.
 //! Never: knows what else is in a block, or in what order things have to be written.
 //! Instead: the order goes in `wal` and `runs`, drivers in whoever has the device.
 //! Distrusts: every byte it reads from the device, and that a write arrived in both copies.
@@ -8,17 +8,16 @@
 #![forbid(unsafe_code)]
 extern crate alloc;
 
-mod second;
-
-pub use second::InTheSecondCopy;
+mod torn;
 
 use alloc::{vec, vec::Vec};
-use core::cell::RefCell;
+
+pub use torn::EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED;
 
 pub const BLOCK: usize = 4096;
 pub const COPIES: u64 = 2;
+const SECTOR: usize = 512;
 pub const NAME_OF_A_DATABASE_ON_A_DEVICE: &[u8; 8] = b"FRDEDBS1";
-const BLOCKS_COPIED_AT_ONCE: u64 = 64;
 
 pub fn block_that_starts_a_database(mut about_it: Vec<u8>) -> Vec<u8> {
     about_it.splice(0..0, *NAME_OF_A_DATABASE_ON_A_DEVICE);
@@ -32,6 +31,20 @@ pub fn what_a_whole_block_says_about_its_database(block: &[u8]) -> Option<&[u8]>
     let about_it = body.strip_prefix(NAME_OF_A_DATABASE_ON_A_DEVICE)?;
     (block.len() == BLOCK && crc32c(0, body) == u32::from_le_bytes(*sum)).then_some(about_it)
 }
+pub fn is_empty(block: &[u8]) -> bool {
+    block.iter().all(|b| *b == 0)
+}
+pub fn cant_be_decrypted(block: &[u8]) -> bool {
+    block.iter().all(|b| *b == EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED)
+}
+// WHY: a device writes each sector as a whole, but a power cut may leave only some of a block. What is in this one is all in the first and the last.
+pub fn is_what_a_power_cut_leaves_of_a_block_that_starts_a_database(block: &[u8]) -> bool {
+    let (first, rest) = block.split_at(SECTOR);
+    let (between, last) = rest.split_at(BLOCK - 2 * SECTOR);
+    let has_only_a_sum = is_empty(first) && is_empty(&last[..SECTOR - 4]);
+    let has_all_but_the_sum = first.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE) && is_empty(last);
+    cant_be_decrypted(block) || is_empty(between) && (has_only_a_sum || has_all_but_the_sum)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct IoError;
@@ -42,21 +55,6 @@ pub trait BlockDevice {
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError>;
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError>;
     fn flush(&mut self) -> Result<(), IoError>;
-}
-
-impl<D: BlockDevice> BlockDevice for &RefCell<D> {
-    fn blocks(&self) -> u64 {
-        self.borrow().blocks()
-    }
-    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        self.borrow_mut().read(block, buf)
-    }
-    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
-        self.borrow_mut().write(block, buf)
-    }
-    fn flush(&mut self) -> Result<(), IoError> {
-        self.borrow_mut().flush()
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -203,24 +201,6 @@ impl<D: BlockDevice> Mirrors<D> {
         }
         cleared
     }
-}
-
-// WHY: what can't be read or written here is found by its sum later, like any other damage, but nothing that was there before may stay.
-pub fn make_the_first_copy_from_the_second<D: BlockDevice>(dev: &mut D, blocks: core::ops::Range<u64>) -> Result<(), IoError> {
-    let mut buf = vec![0; BLOCKS_COPIED_AT_ONCE as usize * BLOCK];
-    for at in blocks.clone().step_by(BLOCKS_COPIED_AT_ONCE as usize) {
-        let all = &mut buf[..BLOCKS_COPIED_AT_ONCE.min(blocks.end - at) as usize * BLOCK];
-        if dev.read(blocks.end + at, all).is_ok() && dev.write(at, all).is_ok() {
-            continue;
-        }
-        for (i, one) in all.chunks_mut(BLOCK).enumerate() {
-            if dev.read(blocks.end + at + i as u64, one).is_err() {
-                one.fill(0);
-            }
-            let _the_second_still_has_it = dev.write(at + i as u64, one);
-        }
-    }
-    dev.flush()
 }
 
 static TABLES_FOR_EIGHT_BYTES: [[u32; 256]; 8] = {
