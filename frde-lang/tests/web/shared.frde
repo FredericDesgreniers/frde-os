@@ -39,6 +39,8 @@ async fn send(on: bool) -> Result<(), String> { lamp::send(on) }
 pub fn breaks(lamp: &mut Lamp) { lamp.times += 1000; if lamp.times > 0 { panic!("on purpose") } }
 #[change]
 fn count(lamp: &mut Lamp) { lamp.times += 10; }
+#[server]
+pub async fn within() -> Result<(), String> { web::shared::<Lamp>().change(|_| web::shared::<Lamp>().change(|l| l.times += 1)) }
 #[effect(add)]
 async fn note() { lamp::noted() }
 
@@ -46,9 +48,10 @@ async fn note() { lamp::noted() }
 mod lamp {
     use super::*;
     use std::{fs, thread::sleep, time::Duration};
-    /// What is in a file says how it goes: nothing at once, a word is why not, and `panic` breaks it.
+    /// What is in a file says how it goes: nothing is well, a word is why not, and `panic` breaks it.
     pub fn send(on: bool) -> Result<(), String> {
         sleep(Duration::from_millis(300));
+        while fs::metadata(super::folder() + "/not-yet").is_ok() { sleep(Duration::from_millis(5)); }
         match fs::read_to_string(super::folder() + "/how") {
             Ok(how) if how == "panic" => panic!("on purpose"),
             Ok(how) if !how.is_empty() => Err(how),

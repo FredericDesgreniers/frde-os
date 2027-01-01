@@ -1,6 +1,6 @@
 // WHY: what is shared is what the pages see, what is on disk, and what every change was made to. So all of it happens in here, one change after the other, and nobody hears of one before it's on the disk.
 use super::*;
-use std::{collections::{BTreeMap, BTreeSet, VecDeque}, fs, io::Write, marker::PhantomData, path::PathBuf, sync::OnceLock};
+use std::{cell::Cell, collections::{BTreeMap, BTreeSet, VecDeque}, fs, io::Write, marker::PhantomData, path::PathBuf, sync::OnceLock};
 
 type Change<T> = Arc<dyn Fn(&mut T) -> Option<String> + Send + Sync>;
 #[derive(Clone)]
@@ -24,6 +24,7 @@ static NEWS: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 const IN_WHAT_A_PAGE_IS_TOLD: usize = 2;
 const BROKE: &str = "The server couldn't do this";
 const MOST_CHANGES_KNOWN: usize = 1000;
+thread_local! { static IS_IN_A_CHANGE: Cell<bool> = const { Cell::new(false) }; }
 fn tell_everyone() { *NEWS.0.lock().unwrap() += 1; NEWS.1.notify_all(); }
 fn made_again<T: Shared>(v: &mut T, s: &Step<T>) {
     let mut new = v.clone();
@@ -39,6 +40,7 @@ impl<T: Shared> Here<T> {
     }
     // WHY: a change is someone's own code, and a panic with a lock ends the whole program. So whoever wants to know how it is can, while one is made. But only one is made at a time, in the order in which they came: otherwise an undo would never get through between those of someone who sends many.
     fn put(&self, next: impl FnOnce(&mut Held<T>) -> Result<(), String> + Send) -> Result<(), String> {
+        assert!(!IS_IN_A_CHANGE.get(), "a change of {} within another change, which would wait for itself", T::NAME);
         let (turns, came) = (&T::place().turns, &T::place().turn_is_over);
         let mut all = turns.lock().unwrap();
         let mine = all.given;
@@ -46,6 +48,7 @@ impl<T: Shared> Here<T> {
         while all.now != mine { all = came.wait(all).unwrap(); }
         drop(all);
         let made = caught(move || {
+            IS_IN_A_CHANGE.set(true);
             let here = shared::<T>();
             let mut new = here.with(|h| h.clone());
             let n = new.n;

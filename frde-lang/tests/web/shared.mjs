@@ -19,8 +19,9 @@ const begin = async () => {
   port = Number(await new Promise((f) => { mine.stdout.once("data", (b) => f(b)); mine.on("exit", () => f(0)); })) || port;
 };
 const ends = async () => { server.kill("SIGKILL"); await server.ended; };
-const call = async (name, ...given) => {
-  const a = await fetch(`http://127.0.0.1:${port}/_call/shared.${name}-change`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(given) });
+const call = (name, ...given) => ask(`${name}-change`, ...given);
+const ask = async (name, ...given) => {
+  const a = await fetch(`http://127.0.0.1:${port}/_call/shared.${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(given) });
   return a.ok ? await a.json() : a.status;
 };
 const of_page = (page, nth) => page * 2 ** 21 + nth;
@@ -178,13 +179,20 @@ const in_chrome = async () => {
 
   // Someone who sends without a pause doesn't keep what went wrong from being undone.
   fs.writeFileSync(path.join(folder, "how"), "It's broken");
+  const not_yet = path.join(folder, "not-yet");
+  fs.writeFileSync(not_yet, "");
   let goes_on = true, sent = 0;
   const busy = (async () => { while (goes_on) { await call("count", of_page(14, ++sent)); } })();
-  const began = Date.now(), pressed = call("press", of_page(15, 1), false);
-  is("it's undone between all the others", [await pressed, Date.now() - began < 3000], ["It's broken", true]);
+  const pressed = call("press", of_page(15, 1), false);
+  while (sent < 20) await sleep(5);
+  fs.rmSync(not_yet);
+  const before = sent;
+  is("it's undone between all the others", await Promise.race([pressed, (async () => { while (sent < before + 100) await sleep(5); return "not within a hundred others"; })()]), "It's broken");
   goes_on = false;
   await busy;
-  is("and only that", [sent > 20, JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).wanted], [true, null]);
+  await pressed;
+  is("and only that", [JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).wanted], [null]);
+  is("one within another is refused, and doesn't hold up the next", await ask("within"), "The server couldn't do this");
   await a.becomes("everyone has all the others", "#lamp", `on ${11 + sent * 10}`);
   const times = 11 + sent * 10;
 
@@ -253,7 +261,8 @@ await on_disk();
 await shakes_hands();
 await in_chrome();
 is("an effect that is given nothing", fs.readFileSync(path.join(folder, "noted"), "utf8"), "/_call/shared.add-change");
-is("what else it complained of", complained.replaceAll(/.*panicked at [^ ]*\/shared.frde:\d+:\d*\n?on purpose\n/g, "").replaceAll(/thread .*panicked.*\non purpose\n/g, "").replaceAll(/Lamp can't be saved: .*\n/g, ""), "");
+is("the one within another is explained", complained.includes("a change of Lamp within another change, which would wait for itself\n"), true);
+is("what else it complained of", complained.replaceAll(/.*panicked at [^ ]*\/shared.frde:\d+:\d*\n?(on purpose|a change of Lamp within .*)\n/g, "").replaceAll(/thread .*panicked.*\non purpose\n/g, "").replaceAll(/Lamp can't be saved: .*\n/g, ""), "");
 await ends();
 fs.rmSync(own, { recursive: true, force: true, maxRetries: 9 });
 process.exit(bad ? 1 : 0);
