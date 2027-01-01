@@ -83,10 +83,9 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. Only one tab can have it, so the machine runs in that one.
-  In front of it is a map of which parts were ever written (`log/src/sparse.frde`), because
-  the log looks at its whole disk to start, and each read is slow in a browser.
-  A disk from before there was history isn't converted here: it's left alone until
-  the user starts over.
+  In front of it is a map of which parts were ever written (`web/src/sparse.frde`), because
+  looking for a disk of an older version reads in many places, and each read is slow in a browser.
+  A disk of any older version is brought up to date here too, in place.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.

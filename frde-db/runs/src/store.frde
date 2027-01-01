@@ -118,6 +118,7 @@ pub struct Store<D> {
     in_files: (u64, i64, Place),
     frozen_at: (u64, i64),
     last: (u64, i64),
+    memory_is_behind_what_is_saved: bool,
     pub(crate) mark: Mark,
     looks_over: (usize, u64),
     pub(crate) times_the_past_moved: u64,
@@ -130,7 +131,7 @@ impl<D: BlockDevice> Store<D> {
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
-            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, mark, looks_over: (0, 0),
+            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, memory_is_behind_what_is_saved: false, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
     }
@@ -245,7 +246,20 @@ impl<D: BlockDevice> Store<D> {
         ((bytes + bytes / 8) as u64).div_ceil(self.bytes_of_a_chunk()) as u32 + around + CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE
     }
 
+    pub fn has_to_be_opened_again(&self) -> bool {
+        self.memory_is_behind_what_is_saved
+    }
+
     pub fn log(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
+        if self.memory_is_behind_what_is_saved {
+            return Err(StoreError::Failed);
+        }
+        let logged = self.save_record(record, bytes_in_files_at_most)?;
+        self.memory_is_behind_what_is_saved = true;
+        Ok(logged)
+    }
+
+    fn save_record(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
         let in_memory = self.active.bytes + self.frozen.as_ref().map_or(0, |m| m.bytes);
         let needed = self.chunks_for(in_memory + bytes_in_files_at_most);
         self.leave_room_to_merge_all_after(needed)?;
@@ -271,6 +285,13 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub fn all_of_a_record_is_in_memory(&mut self, logged: Logged) -> Result<(), StoreError> {
+        self.memory_is_behind_what_is_saved = false;
+        let done = self.write_what_is_due(logged);
+        self.memory_is_behind_what_is_saved = done.is_err();
+        done
+    }
+
+    fn write_what_is_due(&mut self, logged: Logged) -> Result<(), StoreError> {
         self.active.until = self.wal.next();
         if logged == Logged::OnlyOnceAllIsInFiles {
             // WHY: no record in the ring has it. Should the newest root be lost, the one before must not lead past it without a word.
@@ -281,7 +302,7 @@ impl<D: BlockDevice> Store<D> {
         let of_the_ring = if self.frozen.is_some() { self.layout.wal_blocks * 3 / 4 } else { self.layout.wal_blocks * 3 / 8 };
         if is_large || self.wal.used_blocks() >= of_the_ring {
             self.finish_the_flush()?;
-            self.freeze();
+            self.freeze()?;
             self.do_what_cannot_wait()?;
         }
         Ok(())
@@ -291,19 +312,24 @@ impl<D: BlockDevice> Store<D> {
         self.active.until = until;
     }
 
-    fn freeze(&mut self) {
+    // WHY: half a record in a file would be there twice, as all of it is read from the ring again.
+    fn freeze(&mut self) -> Result<(), StoreError> {
+        if self.memory_is_behind_what_is_saved {
+            return Err(StoreError::Failed);
+        }
         if self.active.is_empty() {
-            return;
+            return Ok(());
         }
         let new = Mem::new(self.active.until);
         self.frozen = Some(core::mem::replace(&mut self.active, new));
         self.frozen_at = self.last;
         self.flush = Some(Flush::default());
+        Ok(())
     }
 
     pub fn put_all_in_files(&mut self) -> Result<(), StoreError> {
         self.finish_the_flush()?;
-        self.freeze();
+        self.freeze()?;
         self.finish_the_flush()?;
         self.do_what_cannot_wait()
     }

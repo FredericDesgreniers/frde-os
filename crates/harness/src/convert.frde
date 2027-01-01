@@ -209,7 +209,6 @@ pub(crate) fn bring_up_to_date<D: BlockDevice>(dev: D, salt: u64) -> Result<D, (
 fn write_it_beside_and_replace_it<D: BlockDevice>(dev: &RefCell<D>, salt: u64) -> Result<(), String> {
     // WHY: reading all of it first repairs what only the second copy still has, and the new disk is made where that one is.
     let whole = all_that_is_there(dev)?;
-    dev.borrow_mut().flush().map_err(|_| "the disk failed")?;
     if all_that_is_there(FirstCopy(dev))? != whole {
         return Err("a part of the disk can't be repaired, so nothing was changed".into());
     }

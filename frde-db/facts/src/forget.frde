@@ -4,7 +4,7 @@ use crate::{
     record::{Head, Write},
     value::Value,
 };
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeMap, vec, vec::Vec};
 use db_disk::BlockDevice;
 use db_runs::{Change, Fact, Rewrite, Rewrites, Rewritten};
 
@@ -84,6 +84,7 @@ impl Forgetting {
 
 struct Both<'a> {
     pending: &'a [Pending],
+    indexes: &'a BTreeMap<u32, u64>,
     by: &'a mut dyn Redacts,
 }
 
@@ -111,7 +112,8 @@ impl Rewrites for Both<'_> {
             Some(&key::NEXT) => key::time_and_parts(k).map_or(Change::Keep, |(_, p)| drop_if(self.is_gone(Space::Data, p.tenant, &p.entity, p.attribute, f.tx))),
             Some(&key::INDEX) => {
                 let Some(i) = key::in_an_index(k) else { return Change::Keep };
-                if self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx) {
+                let nobody_looks_there_any_more = self.indexes.get(&i.attribute) != Some(&i.made_at);
+                if nobody_looks_there_any_more || self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx) {
                     return Change::Drop;
                 }
                 let mut changes = false;
@@ -151,7 +153,7 @@ impl<D: BlockDevice> Db<D> {
     }
 
     pub fn forget_step(&mut self, f: &mut Forgetting, by: &mut dyn Redacts) -> Result<Forgotten, DbError> {
-        match self.store.rewrite_step(&mut f.rewrite, &mut Both { pending: &f.pending, by })? {
+        match self.store.rewrite_step(&mut f.rewrite, &mut Both { pending: &f.pending, indexes: &self.indexes, by })? {
             Rewritten::More => Ok(Forgotten::More),
             Rewritten::MayStillBeSomewhere => Ok(Forgotten::MayStillBeSomewhere),
             Rewritten::Everywhere => {

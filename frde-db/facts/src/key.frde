@@ -145,27 +145,30 @@ pub(crate) fn parts(key: &[u8]) -> Option<Parts<'_>> {
     (*end == END).then(|| Parts { space, tenant, entity: as_it_was(entity), attribute: u32::from_be_bytes(*attribute) })
 }
 
-pub(crate) fn before_values(tenant: u32, attribute: u32, out: &mut Vec<u8>) {
+// WHY: an index that is made again must not find what changed while there was none, so each is a place of its own.
+pub(crate) fn before_values(tenant: u32, attribute: u32, made_at: u64, out: &mut Vec<u8>) {
     start(INDEX, tenant, out);
     out.extend_from_slice(&attribute.to_be_bytes());
+    out.extend_from_slice(&made_at.to_be_bytes());
 }
-pub(crate) fn of_an_index(tenant: u32, attribute: u32, value: &Value, entity: &[u8], out: &mut Vec<u8>) {
-    before_values(tenant, attribute, out);
+pub(crate) fn of_an_index(tenant: u32, attribute: u32, made_at: u64, value: &Value, entity: &[u8], out: &mut Vec<u8>) {
+    before_values(tenant, attribute, made_at, out);
     value.encode_in_order(out);
     with_an_end(entity, out);
 }
 pub(crate) struct InAnIndex<'a> {
     pub tenant: u32,
     pub attribute: u32,
+    pub made_at: u64,
     pub value_in_order: &'a [u8],
     pub entity: Cow<'a, [u8]>,
 }
 pub(crate) fn in_an_index(key: &[u8]) -> Option<InAnIndex<'_>> {
     let four = |i: usize| Some(u32::from_be_bytes(*key.get(i..i + 4)?.first_chunk()?));
-    let rest = key.get(BEFORE_AN_ENTITY + 4..)?;
+    let (made_at, rest) = key.get(BEFORE_AN_ENTITY + 4..)?.split_first_chunk::<8>()?;
     let (value_in_order, entity) = rest.split_at_checked(Value::length_in_order(rest)?)?;
     let (end, entity) = entity.split_last()?;
-    (*end == END).then_some(InAnIndex { tenant: four(1)?, attribute: four(BEFORE_AN_ENTITY)?, value_in_order, entity: as_it_was(entity) })
+    (*end == END).then_some(InAnIndex { tenant: four(1)?, attribute: four(BEFORE_AN_ENTITY)?, made_at: u64::from_be_bytes(*made_at), value_in_order, entity: as_it_was(entity) })
 }
 
 pub(crate) fn before_times(tenant: u32, time: i64, out: &mut Vec<u8>) {

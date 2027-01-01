@@ -521,6 +521,49 @@ fn an_old_disk_survives_any_cut_in_the_moment_when_the_new_one_takes_its_place()
     }
 }
 
+#[test]
+fn an_old_disk_stays_as_it_was_if_its_first_copy_cannot_be_repaired() {
+    for (state, old, used) in [disk_from_before_history(), disk_of_the_last_version_with_a_log()] {
+        let (mut refused, one_copy) = (0, 4096 / 2);
+        for &block in used.iter().filter(|b| **b < one_copy).step_by(5) {
+            let mut disk = old.clone();
+            disk.rot_at(block, 50);
+            disk.read_only = vec![block];
+            disk = match fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS) {
+                Ok((rt, _)) => rt.into_device(),
+                Err((_, disk)) => {
+                    refused += 1;
+                    disk.expect("it's given back")
+                }
+            };
+            disk.read_only.clear();
+            let rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("block {block}: {e:?}")).0;
+            assert_eq!(rt.state().files, state.files, "block {block}");
+        }
+        assert!(refused > 3, "{refused}");
+    }
+}
+
+#[test]
+fn what_reading_an_old_disk_repaired_is_saved() {
+    for (state, old, used) in [disk_from_before_history(), disk_of_the_last_version_with_a_log()] {
+        for luck in 0..20 {
+            let mut disk = old.clone();
+            disk.new_luck(luck);
+            disk.rot_at(used[0], 50);
+            if old::is_this(&mut disk) {
+                old::read(&mut disk).unwrap();
+            } else {
+                disk = Log::open(disk).ok().unwrap().log.into_device();
+            }
+            disk.power_cycle();
+            disk.rot_at(used[0] + 4096 / 2, 50);
+            let rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("luck {luck}: {e:?}")).0;
+            assert_eq!(rt.state().files, state.files, "luck {luck}");
+        }
+    }
+}
+
 struct Loan<'a>(&'a mut SimDisk);
 impl BlockDevice for Loan<'_> {
     fn blocks(&self) -> u64 {

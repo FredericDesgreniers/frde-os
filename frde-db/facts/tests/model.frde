@@ -72,7 +72,6 @@ fn a_value(rng: &mut Rng) -> Own {
 struct Model {
     all: Vec<Known>,
     ids: BTreeMap<(u32, Vec<u8>, Vec<u8>), u64>,
-    indexed: BTreeSet<u32>,
 }
 
 type Answer = BTreeMap<(Vec<u8>, u32), (u64, i64, i64, Own)>;
@@ -220,16 +219,16 @@ fn everything_is_as_in_the_model(seed: u64) {
     let settings = Settings { packs: if seed % 2 == 0 { Packs::All } else { Packs::Notes }, forgets_the_oldest_when_full: false };
     let mut db = Db::format(SimDisk::new(blocks, seed), seed, 5, settings, no_marks).unwrap();
     let mut copy = ACopy::of(Db::format(SimDisk::new(blocks, seed + 1), seed + 1, 5, settings, no_marks).unwrap());
-    let mut m = Model { all: vec![], ids: BTreeMap::new(), indexed: BTreeSet::new() };
+    let mut m = Model { all: vec![], ids: BTreeMap::new() };
     let (mut time, mut waits, mut again, mut changed) = (0, Vec::<Waits>::new(), 0, 0);
     let (mut late, mut woken) = (vec![], BTreeSet::new());
     for round in 0..500 {
         let what = format!("seed {seed} round {round}");
         time += rng.below(4) as i64;
-        if rng.one_in(60) && let Some(a) = INDEXED.into_iter().find(|a| !m.indexed.contains(a)) {
-            let w = [Write::at_all_times(b"index", a, Value::Bool(true)).of_the_system()];
+        if rng.one_in(60) {
+            let (a, is_on) = (INDEXED[rng.below(2) as usize], rng.below(3) > 0);
+            let w = [Write::at_all_times(b"index", a, Value::Bool(is_on)).of_the_system()];
             assert!(matches!(db.commit_and_tell(time, &[Tx { partition: 5, writes: &w, ..Default::default() }], |r| late.push(r.to_vec())).unwrap()[..], [Committed::At { .. }]));
-            m.indexed.insert(a);
         }
         let many = 1 + rng.below(4);
         let raw: Vec<_> = (0..many).map(|_| {

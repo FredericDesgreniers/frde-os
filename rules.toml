@@ -2734,3 +2734,31 @@ file = "frde-db/access/src/session.frde"
 code = "!self.access.may_everywhere_in(Rights::SEE.and(Rights::SEE_WHO_DID_WHAT), &Place::everything(tenant))"
 without = "false"
 test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see"
+
+[[rule]]
+rule = "An old disk whose first copy can't be repaired is left as it was"
+file = "crates/harness/src/convert.frde"
+code = "all_that_is_there(FirstCopy(dev))? != whole"
+without = "false"
+test = "crates/sim/tests/history.frde an_old_disk_stays_as_it_was_if_its_first_copy_cannot_be_repaired"
+
+[[rule]]
+rule = "Half a record never gets into a file"
+file = "frde-db/runs/src/store.frde"
+code = "self.memory_is_behind_what_is_saved = true;"
+without = ""
+test = "frde-db/facts/tests/rules.frde half_a_record_never_gets_into_a_file"
+
+[[rule]]
+rule = "An index that is made again doesn't find what changed while there was none"
+file = "frde-db/facts/src/key.frde"
+code = "out.extend_from_slice(&made_at.to_be_bytes());"
+without = "out.extend_from_slice(&[0; 8]);"
+test = "frde-db/facts/tests/rules.frde an_index_made_again_only_finds_what_is_there"
+
+[[rule]]
+rule = "What was repaired on an old disk is saved before the other copy is written over"
+file = "crates/log/src/old.frde"
+code = "let _one_copy_at_a_time = dev.flush();"
+without = ""
+test = "crates/sim/tests/history.frde what_reading_an_old_disk_repaired_is_saved"

@@ -120,7 +120,7 @@ fn a_copy_never_answers_for_longer_than_it_may_or_with_less_than_it_should_know(
     assert!(copy.db(100).is_err(), "it was cut off for too long");
     let mut other = ACopy::of(Db::format(SimDisk::new(4000, 3), 3, 6, KEEPS_ALL, no_marks).unwrap());
     assert!(other.hears(&heard[0]).is_err());
-    let (mut it_was, stopped) = db.stops_writing();
+    let Ok((mut it_was, stopped)) = db.stops_writing() else { panic!("all it saved is in memory") };
     assert_eq!(it_was.db(50).err(), Some(DbError::NotYet));
     let missed_one = Stopped { last_number: stopped.last_number + 1 };
     let Err((DbError::NotYet, copy)) = copy.becomes_the_one_that_writes(missed_one) else { panic!("what the one before saved is lost") };
@@ -286,6 +286,88 @@ fn an_index_over_damage_is_refused_and_everything_else_stays() {
         assert_eq!(whole(&mut db), before, "seed {seed}");
     }
     assert!(refused > 10 && made > 0, "{refused} refused, {made} made");
+}
+
+#[test]
+fn half_a_record_never_gets_into_a_file() {
+    let mut half = 0;
+    for seed in 0..120 {
+        let mut rng = Rng::new(seed);
+        let mut db = format(4000, seed);
+        db.commit(0, &[Tx { partition: 5, writes: &[Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()], ..Default::default() }]).unwrap();
+        for i in 1..=600 {
+            one(&mut db, i, &[Write::from_now_on(format!("e{}", i % 300).as_bytes(), 1, i, Value::Int(i))]);
+        }
+        db.put_all_in_files().unwrap();
+        db.keep_in_memory_at_most(0);
+        db.device().read_error_permille = 150;
+        for time in 601..800 {
+            let entities: Vec<String> = (0..9).map(|n| format!("e{}", n * 33 + rng.below(33))).collect();
+            let writes: Vec<[Write; 3]> = entities.chunks(3).map(|e| [0, 1, 2].map(|n| Write::from_now_on(e[n].as_bytes(), 1, time, Value::Int(time)))).collect();
+            let all: Vec<Tx> = writes.iter().map(|writes| Tx { partition: 5, tenant: 1, writes, ..Default::default() }).collect();
+            if db.commit(time, &all).is_ok() {
+                continue;
+            }
+            db.device().read_error_permille = 0;
+            let (before, mut f) = (db.last_number(), db.forget());
+            if db.put_all_in_files().is_ok() {
+                db.device().read_error_permille = 150;
+                continue;
+            }
+            assert_eq!(db.forget_step(&mut f, &mut OnlyWhatIsPending), Err(DbError::Failed), "seed {seed}");
+            assert_eq!(db.commit(time, &all), Err(DbError::Failed), "seed {seed}");
+            let Err((DbError::Failed, broken)) = db.stops_writing() else { panic!("seed {seed}: another would go on without what was saved") };
+            db = open(broken.into_device());
+            assert!(db.last_number() > before, "seed {seed}");
+            let now = db.now(time);
+            assert!(entities.iter().all(|e| db.get(1, e.as_bytes(), 1, now, |r| r.value == Value::Int(time)).unwrap() == Some(true)), "seed {seed}");
+            db.put_all_in_files().unwrap();
+            half += 1;
+            break;
+        }
+        db.device().read_error_permille = 0;
+        let mut numbers = vec![];
+        db.transactions(1, |t| { numbers.push(t.number); true }).unwrap();
+        let each_once: Vec<u64> = (1..=db.last_number()).collect();
+        assert_eq!(numbers, each_once, "seed {seed}");
+    }
+    assert!(half > 10, "{half}");
+}
+
+#[test]
+fn an_index_made_again_only_finds_what_is_there() {
+    let mut db = format(4000, 1);
+    let index = |db: &mut Db<SimDisk>, time, w: Write| db.commit(time, &[Tx { partition: 5, writes: &[w.of_the_system()], ..Default::default() }]).unwrap()[0];
+    let on = |is_on| Write::at_all_times(b"index", 1, Value::Bool(is_on));
+    let find = |db: &mut Db<SimDisk>, text: &str| {
+        let (mut found, now) = (0, db.now(100));
+        db.find(1, 1, (Bound::Included(Value::Text(text)), Bound::Included(Value::Text(text))), now, |_| { found += 1; true }).unwrap();
+        found
+    };
+    index(&mut db, 1, on(true));
+    one(&mut db, 2, &[Write::from_now_on(b"e", 1, 2, Value::Text("before"))]);
+    for i in 0..500 {
+        one(&mut db, 2, &[Write::from_now_on(format!("other {i}").as_bytes(), 1, 2, Value::Text(&format!("{i} {}", "x".repeat(200))))]);
+    }
+    index(&mut db, 3, on(false));
+    one(&mut db, 4, &[Write::from_now_on(b"e", 1, 4, Value::Text("after"))]);
+    assert_eq!((find(&mut db, "before"), find(&mut db, "after")), (0, 1));
+    for time in 5..7 {
+        index(&mut db, time, on(true));
+        assert_eq!((find(&mut db, "before"), find(&mut db, "after")), (0, 1));
+    }
+    for bad in [Write::from_now_on(b"index", 1, 7, Value::Bool(true)), Write::at_all_times(b"index", 1, Value::Int(1))] {
+        assert_eq!(index(&mut db, 7, bad), Committed::Refused(Refusal::NotForThis));
+    }
+    let now = db.now(100);
+    db.put_all_in_files().unwrap();
+    while db.step().unwrap() {}
+    let with_old_ones = db.used().live_bytes;
+    forget(&mut db).unwrap();
+    let without = db.used().live_bytes;
+    assert!(without * 5 < with_old_ones * 3, "{without} of {with_old_ones}: an index that nobody looks at any more takes room for ever");
+    assert_eq!(db.get(1, b"e", 1, now, |r| r.value == Value::Text("after")).unwrap(), Some(true));
+    assert_eq!((find(&mut db, "before"), find(&mut db, "after")), (0, 1));
 }
 
 #[test]

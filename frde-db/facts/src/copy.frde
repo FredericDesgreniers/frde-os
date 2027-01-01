@@ -41,8 +41,11 @@ pub struct Stopped {
 }
 
 impl<D: BlockDevice> Db<D> {
-    pub fn stops_writing(self) -> (ACopy<D>, Stopped) {
+    pub fn stops_writing(self) -> Result<(ACopy<D>, Stopped), (DbError, Db<D>)> {
+        if self.store.has_to_be_opened_again() {
+            return Err((DbError::Failed, self));
+        }
         let stopped = Stopped { last_number: self.last_number() };
-        (ACopy::of(self), stopped)
+        Ok((ACopy::of(self), stopped))
     }
 }

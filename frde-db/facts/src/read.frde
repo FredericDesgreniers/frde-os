@@ -123,12 +123,12 @@ impl<D: BlockDevice> Db<D> {
     }
 
     pub fn find(&mut self, tenant: u32, attribute: u32, values: (Bound<Value>, Bound<Value>), at: At, mut each: impl FnMut(&[u8]) -> bool) -> Result<(), DbError> {
-        if self.indexes.get(&attribute).is_none_or(|since| *since > at.known) {
+        let Some(made_at) = self.indexes.get(&attribute).copied().filter(|n| *n <= at.known) else {
             return self.find_by_looking_at_everything(tenant, attribute, values, at, each);
-        }
+        };
         self.is_known(at.known)?;
         let (mut prefix, mut start) = (vec![], vec![]);
-        key::before_values(tenant, attribute, &mut prefix);
+        key::before_values(tenant, attribute, made_at, &mut prefix);
         start.extend_from_slice(&prefix);
         if let Bound::Included(v) | Bound::Excluded(v) = values.0 {
             v.encode_in_order(&mut start);
