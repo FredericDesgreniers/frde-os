@@ -84,14 +84,19 @@ ann.commit(b"order 9", b"", &[], &order)?;  // Done before, nothing changes
 
 | Compared to | frde-db gives you | You give up |
 |---|---|---|
-| **Embedded SQL**, like SQLite | History, corrections and permissions without designing them yourself | SQL, joins, a small footprint, and decades of tools and trust |
-| **A database server**, like Postgres | No server to run, and the past built into every question | Access over a network, many writers at once, and a huge ecosystem |
-| **Key-value stores**, like RocksDB | Time, indexes, permissions and watching for changes | Simplicity, and the disk space that history takes |
-| **Event stores**, like Kafka or EventStoreDB | The state at any moment, without replaying events or building views | Streaming between machines |
-| **Analytics databases**, like ClickHouse or DuckDB | Quick answers about single things, and safe small writes | Fast sums over billions of rows |
-| **Other databases with history**, like Datomic or XTDB | Fine-grained permissions, and real forgetting, in a library inside your program | A rich query language, and years of use in production |
+| **Embedded SQL**, like SQLite | History, corrections and permissions without designing tables for them | SQL and joins: you look things up by name, by range or by index, and combine them in your own code |
+| **A database server**, like Postgres | No server to run, and the past built into every question | Access over a network, many writers at once, and one transaction across all of your data |
+| **Key-value stores**, like RocksDB | Time, indexes, permissions and watching for changes | Several threads writing at once, and disk space: an overwritten value isn't replaced, it's kept |
+| **Event stores**, like Kafka or EventStoreDB | The state at any moment, without replaying events or building views | Sending events to other machines |
+| **Analytics databases**, like ClickHouse or DuckDB | Quick answers about single things, and small writes that are safe one by one | Columns: a sum over one attribute of everything reads far more than it needs |
+| **Other databases with history**, like Datomic or XTDB | Permissions down to one attribute, in a library inside your program | A query language with joins, and access over a network |
 
-**The price of remembering:** it needs much more disk than your data alone. Everything is kept twice, so that one copy can repair the other, and the past takes room until you let it go. Each partition also has a single writer, which keeps its history in one clear order but limits how much it can take in.
+**What it costs, whatever you compare it to:**
+
+- **Disk.** Everything is kept twice, so that one copy can repair the other, and merging needs free room. What is true now can fill about 25 to 40% of a disk, and the past has to fit next to it.
+- **One writer.** Each partition takes its transactions one after another, and no transaction spans two partitions.
+- **Slow forgetting.** Really erasing something rewrites the files that it was in, so it takes longer the more there is.
+- **One language.** You call it from frde-lang. There are no bindings for others yet.
 
 **Choose it** when you have to explain the past: money, audits, undo, or agents that change things on your behalf.
 
