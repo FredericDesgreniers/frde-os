@@ -25,7 +25,13 @@ ended failed 0
 compiles refused.frde here
 did read
 did declarations
-ended refused 0";
+ended refused 0
+compiles page.frde here
+did read
+did declarations
+did check and build
+did checks while compiling
+ended ok 0";
 
 fn run(frde: &str, folder: &Path, listens: &Path, args: &[&str]) -> bool {
     let quiet = || fs::File::create(folder.join("said")).unwrap();
@@ -53,17 +59,17 @@ fn listener_at(at: &Path) -> UnixDatagram {
     listener
 }
 fn whoever_stops_listening_for_a_while_hears_what_comes_after_and_how_much_is_lost(folder: &Path) {
-    const AFTER: &str = "what comes after doesn't fit where a shorter line would still have had room";
+    const AFTER: &str = "after";
     let at = folder.join("stops");
     let listener = listener_at(&at);
     let mut says = Listener::at(at.to_str().unwrap()).unwrap();
-    for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
+    fills_all_there_is(&mut says);
     let mut all = all_that_waits(&listener);
     says.hears(&[AFTER]);
     all += &all_that_waits(&listener);
     assert!(all.ends_with(&format!("\t{AFTER}\n")), "what comes after is heard at once");
     let heard = lines(&all).len() - 1;
-    for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
+    fills_all_there_is(&mut says);
     let (lived, asked) = (Instant::now(), Duration::from_millis(300));
     thread::sleep(asked);
     let ends = Instant::now();
@@ -73,7 +79,7 @@ fn whoever_stops_listening_for_a_while_hears_what_comes_after_and_how_much_is_lo
 
     let listener = listener_at(&at);
     let mut says = Listener::at(at.to_str().unwrap()).unwrap();
-    for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
+    fills_all_there_is(&mut says);
     let mut all = all_that_waits(&listener);
     says.hears_at_last("ok");
     all += &all_that_waits(&listener);
@@ -99,7 +105,7 @@ fn whoever_is_a_moment_late_at_the_end_still_hears_it(folder: &Path) {
         let at = folder.join("late");
         let listener = listener_at(&at);
         let mut says = Listener::at(at.to_str().unwrap()).unwrap();
-        for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
+        fills_all_there_is(&mut says);
         thread::sleep(life);
         let (ends, it_ends) = mpsc::channel();
         let late = thread::spawn(move || {
@@ -123,6 +129,10 @@ fn it_is_found_where_everyone_looks(frde: &str, folder: &Path) {
     let heard = all_that_waits(&listener);
     assert!(!it.success() && ["\tcompiles\tprogram.frde\t", "\ttests\t"].iter().all(|what| heard.contains(what)), "both the compiler and the tests look there: {heard}");
 }
+fn fills_all_there_is(says: &mut Listener) {
+    let (long, shorter_than_any_other) = (["while nobody listens"], [""]);
+    for n in 0..MORE_THAN_IS_KEPT { says.hears(if n < MORE_THAN_IS_KEPT / 2 { &long } else { &shorter_than_any_other }); }
+}
 fn a_word_stays_one_word(folder: &Path) {
     let at = folder.join("words");
     let listener = listener_at(&at);
@@ -138,6 +148,7 @@ fn main() {
     let write = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
     write("program.frde", "#[test] fn is_right() {}\n#[test] fn is_wrong() { panic!(\"on purpose\") }\nfn main() {}\n");
     write("refused.frde", "fn main() { let x: u32 = \"a\"; }\n");
+    write("page.frde", "fn main() {}\n");
     write("many.frde", &(0..MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER).map(|n| format!("#[test] fn t{n}() {{}}\n")).chain(["fn main() {}\n".to_string()]).collect::<String>());
 
     let listens = folder.join("listens");
@@ -146,6 +157,7 @@ fn main() {
     listener.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
     assert!(!run(frde, folder, &listens, &["test", "program.frde", "--one"]));
     assert!(!run(frde, folder, &listens, &["refused.frde"]));
+    assert!(run(frde, folder, &listens, &["--js", "page.frde", "-o", "page.js"]));
     let (mut heard, mut b) = (vec![], [0; 4096]);
     while let Ok(n) = listener.recv(&mut b) {
         heard.extend(std::str::from_utf8(&b[..n]).unwrap().lines().map(|l| without_what_is_different_each_time(l, folder)));
