@@ -445,6 +445,17 @@ mod tests {
     }
 
     #[test]
+    fn a_small_limit_also_holds_for_what_is_packed() {
+        let n = 1000u16;
+        let packed = [&[0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0, 1][..], &n.to_le_bytes(), &(!n).to_le_bytes(), &[b'a'; 1000], &[0; 8]].concat();
+        let whole = [format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n", packed.len()).as_bytes(), &packed].concat();
+        for (most, truncated) in [(0, true), (100, true), (999, true), (1000, false)] {
+            let r = Reader::of_at_most(most, "GET").read(&whole, true).unwrap().unwrap();
+            assert_eq!((r.body.len(), r.truncated), (most, truncated));
+        }
+    }
+
+    #[test]
     fn what_is_no_text_is_not_readable() {
         let answer = |kind: &str, body: &[u8]| Response { headers: Vec::from([("Content-Type".into(), kind.into())]), body: body.to_vec(), ..Default::default() };
         assert_eq!(readable(&answer("image/png", &[0xff, 0xd8]), false), None);

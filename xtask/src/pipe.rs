@@ -59,14 +59,24 @@ impl Pipe {
         let Some(until) = self.until else { return Ok(()) };
         let left = until.saturating_duration_since(Instant::now());
         if left.is_zero() {
-            return Err(Error::new(ErrorKind::TimedOut, "it took too long"));
+            return Err(too_late());
         }
         self.tcp.set_read_timeout(Some(left))?;
         self.tcp.set_write_timeout(Some(left))
     }
 }
 
+fn too_late() -> Error {
+    Error::new(ErrorKind::TimedOut, "it took too long")
+}
+
 impl Pipe {
+    fn read_some(&self, to: &mut [u8]) -> std::io::Result<usize> {
+        self.look_at_the_clock()?;
+        let may_try_again = self.until.is_none();
+        (&self.tcp).read(to).map_err(|e| if e.kind() == ErrorKind::WouldBlock && !may_try_again { too_late() } else { e })
+    }
+
     fn write_some(&self, bytes: &[u8]) -> std::io::Result<usize> {
         self.look_at_the_clock()?;
         // WHY: whoever reads next may try again after a timeout, and part of a message is already on its way.
@@ -99,10 +109,9 @@ impl Pipe {
     }
 
     fn hear(&mut self) -> std::io::Result<bool> {
-        self.look_at_the_clock()?;
         let mut part = [0; 1 << 14];
         let n = loop {
-            match self.tcp.read(&mut part) {
+            match self.read_some(&mut part) {
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 r => break r?,
             }
@@ -115,8 +124,7 @@ impl Pipe {
 impl Read for Pipe {
     fn read(&mut self, to: &mut [u8]) -> std::io::Result<usize> {
         if self.secure.is_none() {
-            self.look_at_the_clock()?;
-            return self.tcp.read(to);
+            return self.read_some(to);
         }
         while self.not_yet_read.is_empty() {
             if self.secure.as_ref().is_some_and(|t| t.said_goodbye) {

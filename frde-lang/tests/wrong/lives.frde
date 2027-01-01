@@ -2399,3 +2399,11 @@ fn main() {
     println!("{} {}", T[0].1("abc"), T[1].1("abc"));
     println!("{}", W("").both().0);
 }
+//# only_the_item_says_gone
+fn main() { let v: Vec<&'static str>; { let s = String::from("gone gone gone gone"); let l = [s.as_str()]; v = l.iter().copied().collect(); } println!("{}", v[0]); }
+//# only_the_item_says_any
+fn main() { static K: std::sync::Mutex<&str> = std::sync::Mutex::new(""); fn keep(s: &'static str) { *K.lock().unwrap() = s; } let l = [keep as fn(&'static str)]; let v: Vec<fn(&str)> = l.iter().copied().collect(); { let s = String::from("gone gone gone gone"); v[0](&s); } println!("{}", K.lock().unwrap()); }
+//# right-only_the_item_says_what_it_is
+fn a(x: &mut u8) { *x += 1 }
+const ALL: &[(&str, fn(&mut u8))] = &[("a", a)];
+fn main() { let w = |n: &str| n.len() > 0; let l: Vec<(&str, fn(&mut u8))> = ALL.iter().filter(|c| w(c.0)).copied().collect(); let mut x = 1; for (_, f) in l { f(&mut x); } println!("{x}"); }

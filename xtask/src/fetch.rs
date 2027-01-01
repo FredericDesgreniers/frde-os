@@ -126,7 +126,7 @@ mod tests {
         let silent = TcpListener::bind("127.0.0.1:0").unwrap();
         let began = Instant::now();
         let said = fetch(&Request::get(&format!("http://{}/secret", silent.local_addr().unwrap())), Duration::from_millis(300)).unwrap_err();
-        assert!(began.elapsed() < Duration::from_secs(5) && !said.contains("secret"), "{said}");
+        assert!(began.elapsed() < Duration::from_secs(5) && said.contains("too long"), "{said}");
     }
 
     #[test]

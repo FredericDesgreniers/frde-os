@@ -1,0 +1,19 @@
+use std::{rc::Rc, sync::Arc};
+struct S(u32);
+trait T { fn by_arc(self: &Arc<Self>) -> usize; }
+impl T for S { fn by_arc(self: &Arc<Self>) -> usize { Arc::strong_count(self) } }
+impl S {
+    fn whole(self: Arc<Self>) -> u32 { self.0 }
+    fn count(self: &Arc<Self>) -> usize { let o = self.clone(); Arc::strong_count(&o) + self.more(1) }
+    fn more(self: &Arc<Self>, n: usize) -> usize { n + self.0 as usize }
+    fn change(self: &mut Rc<Self>) { *self = Rc::new(S(9)); }
+    fn boxed(self: &Box<Self>) -> u32 { self.0 }
+}
+fn main() {
+    let a = Arc::new(S(5));
+    println!("{} {} {}", a.count(), a.more(2), S::more(&a, 3));
+    let r = &a; println!("{} {}", r.count(), r.by_arc());
+    let mut c = Rc::new(S(1)); c.change(); println!("{}", c.0);
+    println!("{}", Box::new(S(7)).boxed());
+    println!("{}", a.whole());
+}

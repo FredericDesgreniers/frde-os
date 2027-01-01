@@ -244,6 +244,8 @@ attacks = [
     "xtask/src/main.rs pictures::tests::nobody_close_by_is_asked",
     "xtask/src/main.rs fetch::tests::what_never_ends_or_was_cut_off_is_an_error",
     "xtask/src/main.rs fetch::tests::nobody_leads_it_around_for_ever_or_where_it_may_not_go",
+    "xtask/src/main.rs pipe::tests::only_a_goodbye_is_the_end",
+    "xtask/src/main.rs pipe::tests::a_certificate_that_nobody_vouches_for_ends_it_at_once",
     "xtask/src/main.rs socket::tests::what_breaks_the_rules_ends_it",
     "xtask/src/main.rs socket::tests::who_does_not_answer_as_it_should_is_refused",
     "xtask/src/main.rs t3::tests::pictures_from_a_thread",

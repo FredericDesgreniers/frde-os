@@ -28,9 +28,9 @@ const TIME_FOR_AN_APP_TO_TAKE_A_FILE: Duration = Duration::from_secs(5);
 // WHY: T3 Code keeps a place for a file for as long.
 const TIME_FOR_A_FILE_ON_ITS_WAY: Duration = Duration::from_secs(10 * 60);
 const TIME_FOR_A_PICTURE: Duration = Duration::from_secs(60);
-// WHY: the first frame of a long thread can have several megabytes.
 const TIME_TO_GET_IN: Duration = Duration::from_secs(30);
 const LARGEST_ANSWER: usize = 16 << 20;
+// WHY: the first frame of a long thread can have several megabytes.
 const LARGEST_FRAME: usize = 128 << 20;
 
 const T3_CODE_ON_THIS_COMPUTER: &str = "http://127.0.0.1:3773";
