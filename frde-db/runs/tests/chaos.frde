@@ -410,6 +410,30 @@ fn a_copy_that_missed_a_write_may_still_have_what_was_erased() {
     }
     assert!(left_in_one_that_is_used > 10, "{left_in_one_that_is_used}");
 }
+
+#[test]
+fn a_copy_that_missed_a_write_while_something_was_erased_may_still_have_it() {
+    const WHERE_THE_RING_IS: std::ops::Range<u64> = 600..684;
+    let mut s = Store::format(SimDisk::new(1200, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+    let mut write = |s: &mut Store<SimDisk>, tx: u64, value: &[u8]| {
+        commit(s, tx, tx as i64, &[Known { key: format!("k{}", tx % 20).into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value: value.to_vec() }]).unwrap();
+        while s.step().unwrap() {}
+    };
+    (1..=200).for_each(|tx| write(&mut s, tx, &[SECRET, &[7; 3000]].concat()));
+    let mut r = s.rewrite();
+    assert_eq!(s.rewrite_step(&mut r, &mut Forgets), Ok(Rewritten::More));
+    s.device().read_only = WHERE_THE_RING_IS.collect();
+    (201..=210).for_each(|tx| write(&mut s, tx, &[8; 3000]));
+    s.device().read_only.clear();
+    let end = loop {
+        match s.rewrite_step(&mut r, &mut Forgets).unwrap() {
+            Rewritten::More => {}
+            end => break end,
+        }
+    };
+    assert!(s.device().holds(SECRET) && end == Rewritten::MayStillBeSomewhere, "{end:?}");
+}
+
 struct KeepsAll;
 impl Rewrites for KeepsAll {
     fn note(&mut self, _: u64, _: &[u8]) -> Change {
@@ -508,7 +532,7 @@ fn a_full_disk_never_forgets_what_someone_still_needs() {
     };
     let needed = 700;
     s.never_forget_after(needed);
-    let full = (1..).find(|tx| write(&mut s, *tx).is_err()).unwrap();
+    let full = (1..5 * needed).find(|tx| write(&mut s, *tx).is_err()).expect("it forgets what is needed");
     assert!(full > needed && s.horizon() <= needed && s.oldest_in_the_journal().unwrap() <= needed + 1, "{full} {}", s.horizon());
     s.never_forget_after(full - 1);
     (full..full * 3).for_each(|tx| {

@@ -61,10 +61,12 @@ async function inABrowser(part, does) {
     };
     const press = async (label) => {
       await until(`shown().includes(${JSON.stringify(label)}) || !!off()`);
-      const [x, y] = await run(`(() => {
-        const { x, y, width, height } = [...document.querySelectorAll("#words > *, #below button")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)}).getBoundingClientRect();
+      const middle = () => run(`(() => {
+        const { x, y, width, height } = [...document.querySelectorAll("#words > *, #below button")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)})?.getBoundingClientRect() ?? {};
         return [x + width / 2, y + height / 2];
       })()`);
+      const standsStill = async (at) => { await pause(150); const now = await middle(); return `${now}` === `${at}` && now[0] ? now : standsStill(now); };
+      const [x, y] = await standsStill(await middle());
       for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
     };
     const askForTheApp = async () => {

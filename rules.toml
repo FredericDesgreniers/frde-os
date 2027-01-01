@@ -136,14 +136,14 @@ rule = "Nothing counts as erased while one mirror may still have an old state"
 file = "frde-db/runs/src/rewrite.frde"
 code = 'r.may_still_be_somewhere |= !right'
 without = '{ let _ = right; }'
-test = "crates/sim/tests/history.frde erased_for_good_a"
+test = "frde-db/runs/tests/chaos.frde a_copy_that_missed_a_write_may_still_have_what_was_erased"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy of anything can't be written, whatever it should have"
 file = "frde-db/runs/src/rewrite.frde"
-code = "r.may_still_be_somewhere |= !right;"
-without = ""
-test = "frde-db/runs/tests/chaos.frde a_copy_that_missed_a_write_may_still_have_what_was_erased"
+code = "self.writes_missed_by_a_copy() != r.missed_before"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde a_copy_that_missed_a_write_while_something_was_erased_may_still_have_it"
 
 [[rule]]
 rule = "A block of the live area is mended, or it still counts as wrong"
@@ -185,7 +185,7 @@ rule = "A state that can't be read is emptied when something is erased, because 
 file = "frde-db/runs/src/rewrite.frde"
 code = 'out.is_none() && !index.is_only_known_to_be_lost(at)'
 without = '{ let _ = &index; false }'
-test = "crates/sim/tests/history.frde erasing_empties_what_nobody_can_read"
+test = "frde-db/runs/tests/chaos.frde what_nobody_can_read_is_erased_too_and_stays_known_to_be_damaged"
 
 [[rule]]
 rule = "A hole in history is never bridged when looking back"
@@ -295,7 +295,7 @@ rule = "An erased file leaves the live log before history is cleared"
 file = "crates/harness/src/kept.frde"
 code = 'state.erasing.values().any(|last| *last > self.saved.after)'
 without = 'false'
-test = "crates/sim/tests/history.frde erasing_takes_what_an_agent_read"
+test = "crates/sim/tests/world_chaos.frde chaos_few"
 
 [[rule]]
 rule = "An erased file leaves what an agent read of it"
@@ -2000,9 +2000,9 @@ test = "crates/sim/tests/extensions.frde nothing_is_left_out_in_silence"
 
 [[rule]]
 rule = "A batch that is too large for the log is still saved"
-file = "crates/log/src/lib.frde"
-code = "blocks_for(size) + self.layout.reserved_for_history_heads() <= self.layout.area"
-without = "true"
+file = "crates/harness/src/kept.frde"
+code = "bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE"
+without = "{ let _ = (bytes, room); false }"
 test = "crates/sim/tests/extensions.frde a_flood_from_an_app_is_saved"
 
 [[rule]]
@@ -2572,7 +2572,7 @@ rule = "The past needs a right of its own"
 file = "frde-db/access/src/session.frde"
 code = "if at == self.now { Rights::SEE } else { Rights::SEE.and(Rights::SEE_THE_PAST) }"
 without = "Rights::SEE"
-test = "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer"
+test = "frde-db/access/tests/enemy.frde a_user_sees_exactly_what_the_rules_say"
 
 [[rule]]
 rule = "Nobody is woken by what they may not see"
@@ -2598,8 +2598,8 @@ test = "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_on
 [[rule]]
 rule = "Only who may rule changes the rules"
 file = "frde-db/access/src/session.frde"
-code = "is_a_rule && self.access"
-without = "is_a_rule || self.access"
+code = "is_a_rule && self.access.may_everywhere_in(Rights::RULE, &Place::everything(self.tenant))"
+without = "is_a_rule"
 test = "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told"
 
 [[rule]]
@@ -2619,8 +2619,8 @@ test = "frde-db/runs/tests/chaos.frde a_full_disk_never_forgets_what_someone_sti
 [[rule]]
 rule = "Room for what is seen to be written once more is kept free"
 file = "frde-db/runs/src/store.frde"
-code = "self.files.space.free() < self.chunks_to_keep_free()"
-without = "self.files.space.free() < self.files.space.chunks() / 6"
+code = "self.files.space.free() < self.live_chunks() + 2 * chunks"
+without = "false"
 test = "frde-db/runs/tests/chaos.frde a_full_disk_works_forever_and_always_keeps_about_as_much_of_the_past"
 
 [[rule]]
@@ -2637,9 +2637,3 @@ code = "b.seen_before <= self.horizon"
 without = "b.seen_before <= self.horizon + 100"
 test = "frde-db/runs/tests/chaos.frde a_full_disk_forgets_the_oldest_and_nothing_else"
 
-[[rule]]
-rule = "Small files become one when nothing else gives room"
-file = "frde-db/runs/src/store.frde"
-code = "!self.merge_as_many_levels_as_fit()?"
-without = "!false"
-test = "frde-db/runs/tests/chaos.frde a_full_disk_that_is_restarted_all_the_time_and_never_gets_to_a_step_takes_new_writes"

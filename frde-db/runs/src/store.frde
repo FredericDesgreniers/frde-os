@@ -16,7 +16,6 @@ use db_wal::{AppendError, Place, RecoverError, Wal};
 const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
 const LEVELS_THAT_ARE_TOO_MANY_TO_WAIT: usize = 32;
-const LEVELS_THAT_ARE_TOO_MANY_WHEN_SHORT: usize = 12;
 const SEGMENTS_THAT_BECOME_ONE: usize = 8;
 const MOST_IN_MEMORY: usize = 4 << 20;
 const CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE: u32 = 8;
@@ -315,7 +314,6 @@ impl<D: BlockDevice> Store<D> {
     fn do_what_cannot_wait(&mut self) -> Result<(), StoreError> {
         while self.soon_has_no_room_to_merge() && self.merge_what_is_there_twice()? {}
         while self.cannot_wait() && self.merge_or_join()? {}
-        while self.is_short() && self.levels.len() >= LEVELS_THAT_ARE_TOO_MANY_WHEN_SHORT && self.merge_as_many_levels_as_fit()? {}
         Ok(())
     }
     fn is_short(&self) -> bool {
@@ -397,7 +395,7 @@ impl<D: BlockDevice> Store<D> {
                 self.save_root()?;
             } else if self.merge.is_some() || self.join.is_some() {
                 self.stop_work_that_can_begin_again();
-            } else if !self.forget_the_oldest()? && !self.merge_as_many_levels_as_fit()? && !self.join_as_many_segments_as_fit()? {
+            } else if !self.forget_the_oldest()? && !self.join_as_many_segments_as_fit()? {
                 return Err(StoreError::Full);
             }
         }
@@ -436,13 +434,6 @@ impl<D: BlockDevice> Store<D> {
             merge => self.merge = Some(merge?),
         }
         Ok(())
-    }
-
-    // WHY: whoever is restarted all the time never gets to a step, and has only small files left that together would fit easily.
-    fn merge_as_many_levels_as_fit(&mut self) -> Result<bool, StoreError> {
-        self.finish_what_began()?;
-        let chunks: Vec<u32> = (0..self.levels.len()).map(|i| if self.levels[i].can_be_merged() { self.chunks_to_merge(&(i..i + 1)) } else { u32::MAX }).collect();
-        largest_that_fits(&chunks, self.room_to_merge()).map_or(Ok(false), |r| self.merge_now(r))
     }
 
     fn join_as_many_segments_as_fit(&mut self) -> Result<bool, StoreError> {

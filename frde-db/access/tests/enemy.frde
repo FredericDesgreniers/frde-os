@@ -167,21 +167,27 @@ fn a_user_sees_exactly_what_the_rules_say() {
             set(&mut w, time, &p);
             (0..25).for_each(|_| data(&mut rng, &mut w, time));
             let at = w.as_the_owner().now(time);
-            let mut all = vec![];
-            w.as_the_owner().scan(&Place::everything(1), Start::AtTheFirst, at, |r| { all.push((r.entity.to_vec(), r.attribute, format!("{:?}", r.value))); true }).unwrap();
-            for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
-                let expected: Vec<_> = all.iter().filter(|(e, a, _)| {
-                    let label = label_of(&mut w, time, e);
-                    p.may(user, Rights::SEE, e, *a, label.as_deref())
-                }).cloned().collect();
-                let mut s = w.session(1, user, time).unwrap();
-                let mut got = vec![];
-                s.scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| { got.push((r.entity.to_vec(), r.attribute, format!("{:?}", r.value))); true }).unwrap();
-                assert_eq!(got, expected, "seed {seed} {:?}", p.users.get(user));
-                for (e, a, v) in &all {
-                    let one = s.get(e, *a, at, |r| format!("{:?}", r.value)).unwrap();
-                    assert_eq!(one.is_some(), expected.iter().any(|x| (&x.0, x.1) == (e, *a)), "{e:?} {a} {v}");
+            let known_before = At { known: at.known - 20, ..at };
+            let true_before = At { valid: at.valid - 15, ..at };
+            for (at, right) in [(at, Rights::SEE), (known_before, Rights::SEE.and(Rights::SEE_THE_PAST)), (true_before, Rights::SEE.and(Rights::SEE_THE_PAST))] {
+                let mut all = vec![];
+                w.as_the_owner().scan(&Place::everything(1), Start::AtTheFirst, at, |r| { all.push((r.entity.to_vec(), r.attribute, format!("{:?}", r.value))); true }).unwrap();
+                for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
+                    let expected: Vec<_> = all.iter().filter(|(e, a, _)| {
+                        let label = label_of(&mut w, time, e);
+                        p.may(user, right, e, *a, label.as_deref())
+                    }).cloned().collect();
+                    let mut s = w.session(1, user, time).unwrap();
+                    let mut got = vec![];
+                    s.scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| { got.push((r.entity.to_vec(), r.attribute, format!("{:?}", r.value))); true }).unwrap();
+                    assert_eq!(got, expected, "seed {seed} {at:?} {:?}", p.users.get(user));
+                    for (e, a, v) in &all {
+                        let one = s.get(e, *a, at, |r| format!("{:?}", r.value)).unwrap();
+                        assert_eq!(one.is_some(), expected.iter().any(|x| (&x.0, x.1) == (e, *a)), "{e:?} {a} {v}");
+                    }
                 }
+            }
+            for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
                 assert!(w.session(2, user, time).unwrap().scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| panic!("{r:?}")).is_ok());
                 assert!(w.session(0, user, time).unwrap().scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| panic!("{r:?}")).is_ok());
             }

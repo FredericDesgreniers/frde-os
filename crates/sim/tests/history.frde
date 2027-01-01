@@ -109,6 +109,10 @@ fn check_each_moment(rt: &mut Runtime<DiskThatNeverFails>, seen: &Seen, what: &s
         let past = rt.past(Moment::Event(*n)).unwrap_or_else(|| panic!("{what}: event {n} is missing, history starts at {first}"));
         assert!(past.events == *n && text(&past) == *was, "{what}: event {n} isn't as it was:\n{}\n{was}", text(&past));
     }
+    for (n, _) in seen.range(..first) {
+        let past = rt.past(Moment::Event(*n));
+        assert!(past.as_ref().is_none_or(|p| p.events == *n), "{what}: {n} was forgotten, and something else is shown");
+    }
     seen.range(first..).count()
 }
 

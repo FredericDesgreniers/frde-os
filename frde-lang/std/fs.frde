@@ -40,6 +40,7 @@ impl File {
         Ok(Metadata::of(&b))
     }
     pub fn sync_all(&self) -> Result<()> { asked(unsafe { x86_syscall(74, self.0 as u64, 0, 0, 0, 0, 0) }).map(|_| ()) }
+    pub fn sync_data(&self) -> Result<()> { asked(unsafe { x86_syscall(75, self.0 as u64, 0, 0, 0, 0, 0) }).map(|_| ()) }
 }
 impl Read for File { fn read(&mut self, to: &mut [u8]) -> Result<usize> { io::read_from(self.0, to) } }
 impl Write for File { fn write(&mut self, b: &[u8]) -> Result<usize> { io::write_to(self.0, b) } fn flush(&mut self) -> Result<()> { Ok(()) } }
