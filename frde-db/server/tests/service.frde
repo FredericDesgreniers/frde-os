@@ -400,7 +400,7 @@ fn whatever_is_asked_it_goes_on() {
     s.put("sa/fe", "x", json!(1));
     let begun = Instant::now();
     let names: Vec<String> = (0..100_000).map(|n| format!("n{n}")).chain(["safe".into(), "sa/".into()]).collect();
-    let many_things: Vec<Json> = (0..3000).map(|n| json!([format!("m/{n}"), "x", n])).collect();
+    let many_things: Vec<Json> = (0..60_000).map(|n| json!([format!("m/{n}"), "x", n])).collect();
     s.ask(json!({ "write": many_things }));
     let found = s.ask(json!({ "events": names }));
     let whose: BTreeSet<&str> = found.iter().filter_map(|l| l["changes"].as_array()).flatten().filter_map(|c| c["entity"].as_str()).collect();
