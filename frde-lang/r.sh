@@ -3,7 +3,7 @@
 # after it's made fast, and then as instructions of this processor, and as WebAssembly, in Node. Those take longer for each, so there are fewer of them.
 # And small programs, with `r.sh lives [how many] [first seed]` only those: none that the compiler accepts may look at something that is gone.
 # With `r.sh rules`, the same for a compiler that forgets a rule, for each of those in `layers/lives/rules.txt`: that has to be noticed.
-cd "$(dirname "$0")"; . ./turn.sh; turn build
+cd "$(dirname "$0")"; . ./mac.sh; . ./turn.sh; turn build
 mkdir -p target/run; k=4
 export FRDE_STD=$PWD/std/lib.frde; frde=$(realpath ${FRDE:-./target/frde})
 fast() {
