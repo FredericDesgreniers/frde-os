@@ -82,13 +82,14 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 - **A `Write` has an id from when it's made, and counts once.** After `NoAnswer` nobody knows whether it was written. Writing the same `Write` again, or a clone of it, is safe then, also much later. A new one with the same words is another write.
 - **A follower goes on by itself** after the last news that came whole. If the database doesn't have the number that it saw last, as it's another one or an older copy, it `starts_over`:
   what it says then is all there is. An older copy that has grown past that number again can't be told from the right one. After `NoAnswer`, `next` can be called again and misses nothing.
-- **When the disk can't save something**, the service starts again to see what was saved. The writer asks again meanwhile, and if it goes on, gets `NoAnswer`. The reason is in `journalctl --user -u frde-db`.
+- **When the disk can't save something**, the service starts again to see what was saved. The writer gets `NoAnswer` with that reason at once, and doesn't ask again by itself.
 - systemd holds the socket (`frde-db.socket`), so whoever connects during a restart waits there. To stop the database, stop both: `systemctl --user stop frde-db.socket frde-db`.
   `frde-db serve` by hand refuses to take it away from systemd. Without systemd it makes the socket itself, and who comes while it's away is turned away and tries again.
 
 | Question | Answer, one line for each, and then the `number` and time that it's right for |
 |---|---|
 | `{"write": [[name, attribute, value], ...]}` | Only the number and time. With an `id` it happens once, however often it's sent: the same again gets the first answer, and anything else with that id is refused. The id is for what is written and its `note`, and not for `expects`. With `expects: [{entity, attribute, since}]` it's refused if that changed after the number `since`, with the place of it in the list as `changed`, and it's an error if that number is still to come |
+| | If the disk couldn't save it, `unsure` says so, and the service starts again. Only the same `id` again tells whether it was written |
 | `{"look": [name, ...]}` | What is true, or was at a `time`, or as it was known at a `number` |
 | `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to`. A `from` after `to` is refused |
 | `{"events": [name, ...]}` | Each write that is about one of them, the newest first: its number as `event`, its time and `note`, and in `changes` what each thing was and became. With `attribute`, only changes of that one. At most 100 at once, or `most`, and it looks through 10,000 writes at once. If the last line has `before`, ask again with that for the older ones, also if none came. `without_a_list` counts the writes it looked through that an older version made, about anything: these didn't say what they were about, and `history` has their values |

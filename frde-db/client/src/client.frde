@@ -78,7 +78,7 @@ pub fn folder_of_this_computer() -> PathBuf {
 }
 
 pub(crate) fn is_the_last(line: &Json) -> bool {
-    ["number", "error", "refused"].iter().any(|word| line.get(*word).is_some())
+    ["number", "error", "refused", "unsure"].iter().any(|word| line.get(*word).is_some())
 }
 
 pub(crate) fn read<T: FromJson>(line: Json) -> Result<T, NotDone> {
@@ -88,7 +88,7 @@ pub(crate) fn read<T: FromJson>(line: Json) -> Result<T, NotDone> {
 pub(crate) fn why_not(line: &Json) -> Option<NotDone> {
     let text = |word: &str| line[word].as_str().map(String::from);
     let refused = text("refused").map(|why| line["changed"].as_u64().map_or(NotDone::Refused(why), |n| NotDone::Changed { expectation: n as usize }));
-    refused.or(text("error").map(NotDone::Wrong))
+    refused.or(text("error").map(NotDone::Wrong)).or(text("unsure").map(NotDone::NoAnswer))
 }
 
 impl Client {

@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+const ENOUGH_TO_SEND_ONE_LINE: Duration = Duration::from_millis(100);
 const TAKES_NOTHING_FOR: Duration = Duration::from_secs(60);
 
 fn now() -> i64 {
@@ -98,6 +99,11 @@ fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
                     out.put(lines);
                 }
                 Err(why) => {
+                    if why == Wrong::TheDatabase(DbError::Failed) {
+                        out.put(vec![json!({ "unsure": "The disk couldn't save something, so it isn't known whether this is written. Is it full?" })]);
+                        // WHY: whoever doesn't hear this asks again, and each time that stops the database for everybody.
+                        thread::sleep(ENOUGH_TO_SEND_ONE_LINE);
+                    }
                     stop_if_it_has_to_be_opened_again(&why);
                     out.put(says_why(&why));
                 }

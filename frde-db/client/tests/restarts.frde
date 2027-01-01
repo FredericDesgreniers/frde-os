@@ -111,6 +111,7 @@ fn a_refusal_is_an_answer_and_is_not_tried_again() {
     for (line, is) in [
         ("{\"refused\":\"Changed { expectation: 1 }\",\"changed\":1}\n", NotDone::Changed { expectation: 1 }),
         ("{\"refused\":\"no\"}\n", NotDone::Refused("no".into())),
+        ("{\"unsure\":\"full\"}\n", NotDone::NoAnswer("full".into())),
         ("{\"error\":\"what?\"}\n", NotDone::Wrong("what?".into())),
     ] {
         let p = Pretends::to_be_a_database(move |_, _| line.as_bytes().to_vec());
@@ -190,6 +191,17 @@ fn a_follower_gives_up_on_a_service_that_never_finishes_what_it_says() {
 }
 
 #[test]
+fn it_gives_up_in_time_on_a_service_that_never_stops_talking() {
+    for line in ["\n", "{\"entity\":\"a\"}\n"] {
+        let p = Pretends::to_be_a_database(move |_, _| line.repeat(3_000_000).into_bytes());
+        let client = p.client().that_waits_at_most(Duration::from_millis(20));
+        let begun = Instant::now();
+        assert!(matches!(client.look(&["a"]), Err(NotDone::NoAnswer(_))));
+        assert!(begun.elapsed() < Duration::from_millis(500), "{:?}", begun.elapsed());
+    }
+}
+
+#[test]
 fn it_can_wait_for_ever() {
     let p = Pretends::to_be_a_database(|n, _| if n == 0 { vec![] } else { ALL.as_bytes().to_vec() });
     let patient = p.client().that_waits_at_most(Duration::MAX);
@@ -204,6 +216,7 @@ fn it_waits_for_a_service_that_comes_later() {
     let comes = thread::spawn(move || {
         thread::sleep(Duration::from_millis(100));
         let (mut to, _): (UnixStream, _) = UnixListener::bind(&at).unwrap().accept().unwrap();
+        Lines::of(to.try_clone().unwrap(), LONGEST_QUESTION).next().unwrap();
         to.write_all(ALL.as_bytes()).unwrap();
     });
     assert_eq!(Client::at(&socket).look(&["a"]).unwrap().facts[1].value, "\u{fc}");

@@ -51,11 +51,10 @@ impl Patience {
         if matches!(why.kind(), ErrorKind::PermissionDenied | ErrorKind::InvalidInput) {
             return Err(NotDone::Wrong(format!("{}: {why}", socket.display())));
         }
-        let left = self.left();
-        if left == Duration::ZERO {
+        thread::sleep(a_part_of(self.pause).min(self.left()));
+        if self.left() == Duration::ZERO {
             return Err(NotDone::NoAnswer(format!("No answer from the database at {} in {:.1} s: {why}. Does `frde-db serve` run?", socket.display(), self.begun.elapsed().as_secs_f64())));
         }
-        thread::sleep(a_part_of(self.pause).min(left));
         self.pause = (self.pause * 2).min(LONGEST_PAUSE);
         Ok(())
     }

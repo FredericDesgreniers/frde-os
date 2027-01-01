@@ -247,6 +247,41 @@ fn nobody_loses_or_doubles_anything_while_it_is_killed_and_its_door_goes_with_it
 }
 
 #[test]
+fn a_writer_hears_that_the_disk_cannot_save_and_does_not_stop_the_database_again() {
+    let mut service = Killed::new(true);
+    let write = |n: i64| Write::new().says("a", "x", n);
+    service.client().write(&write(1)).unwrap();
+    service.is_killed();
+    let on_a_full_disk = "trap '' XFSZ; ulimit -f 1; exec /proc/$IS_KILLED_BY/exe the_service_as_a_program_of_its_own";
+    let listener = UnixListener::bind(service.folder.join("full")).unwrap();
+    let mut full = Command::new("sh");
+    full.args(["-c", on_a_full_disk]).env(WHERE, service.folder.to_str().unwrap()).env("IS_KILLED_BY", std::process::id().to_string()).env("LISTENS", "yes");
+    let mut runs = full.stdin(Stdio::from(OwnedFd::from(listener))).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+    let second = write(2);
+    let said = Client::at(&service.folder.join("full")).write(&second);
+    assert!(matches!(&said, Err(NotDone::NoAnswer(why)) if why.contains("disk")), "{said:?}");
+    runs.wait().unwrap();
+    for file in ["full", "pid"] {
+        fs::remove_file(service.folder.join(file)).unwrap();
+    }
+    service.starts();
+    service.client().write(&second).unwrap();
+    assert_eq!(service.client().look(&["a"]).unwrap().facts[0].value, json!(2));
+}
+
+#[test]
+fn a_service_that_is_given_no_socket_says_so() {
+    let folder = env::temp_dir().join(format!("frde-db-no-socket-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let mut program = Command::new(format!("/proc/{}/exe", std::process::id()));
+    program.arg("the_service_as_a_program_of_its_own").env(WHERE, folder.to_str().unwrap()).env("IS_KILLED_BY", std::process::id().to_string()).env("LISTENS", "yes");
+    let ended = program.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
+    assert!(!ended.success() && !folder.join("database").exists());
+    fs::remove_file(folder.join("pid")).unwrap();
+    let _ = Command::new("rmdir").arg(folder.to_str().unwrap()).status();
+}
+
+#[test]
 fn whoever_comes_while_it_is_away_waits_and_is_not_turned_away() {
     let mut service = Killed::new(true);
     let socket = service.folder.join("socket");

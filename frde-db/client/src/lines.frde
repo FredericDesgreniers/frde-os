@@ -90,6 +90,9 @@ impl Answers {
     }
 
     pub(crate) fn line(&mut self, wait_at_most: Duration) -> io::Result<Line> {
+        if wait_at_most == Duration::ZERO {
+            return Err(io::Error::new(ErrorKind::TimedOut, "it doesn't come to an end"));
+        }
         match self.0.next_within(Some(wait_at_most)) {
             Ok(Some(line)) if line.is_empty() => Ok(Line::IsStillThere),
             Ok(Some(line)) => fos_json::from_str(&line).map(Line::Says).map_err(|_| io::Error::new(ErrorKind::InvalidData, "it says something that is no JSON")),
