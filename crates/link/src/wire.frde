@@ -98,9 +98,13 @@ impl Door {
         self.held_until_less_goes_out.is_empty()
     }
 
+    fn has_room(&self) -> bool {
+        self.out.len() < BUSY
+    }
+
     pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, bytes: &[u8]) -> Result<(), Fatal> {
         self.held_until_less_goes_out.extend(self.lines.read(bytes));
-        while self.out.len() < BUSY {
+        while self.has_room() {
             let Some(line) = self.held_until_less_goes_out.pop_front() else { break };
             match line {
                 Line::Said(who, text) => {
@@ -155,7 +159,7 @@ impl Door {
         self.host.tidy(rt, now, up, self.own_screen, told_once_as_it_never_changes)?;
         self.host.tell(rt);
         self.pass_on(rt);
-        while self.out.len() < BUSY && self.host.answer_one(rt) {
+        while self.has_room() && self.host.answer_one(rt) {
             self.pass_on(rt);
         }
         Ok(())

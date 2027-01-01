@@ -46,16 +46,14 @@ send = (event, body) => {
 };
 
 async function copyOfTheDisk() {
-  const folder = await navigator.storage.getDirectory(), newestFirst = [];
-  for await (const name of folder.keys()) if (/^frde_os\.[1-9]\d{0,9}$/.test(name)) newestFirst.push(Number(name.slice(LOCK_NAME_WITHOUT_ITS_NUMBER.length)));
-  newestFirst.sort((a, b) => b - a);
-  for (const n of newestFirst) {
+  const folder = await navigator.storage.getDirectory(), names = [];
+  for await (const name of folder.keys()) names.push(name);
+  for (const n of numbersOfLocksFromTheNewest(names)) {
     const handle = await folder.getFileHandle(LOCK_NAME_WITHOUT_ITS_NUMBER + n), all = new Uint8Array(await (await handle.getFile()).arrayBuffer());
-    const [first, second] = [0, HEAD].map((at) => all.subarray(at, at + HEAD));
-    if (second.length < HEAD) continue;
-    const head = await headIfItIsWhole(first) ?? await headIfItIsWhole(second);
+    if (all.length < HEADS) continue;
+    const { head, isDamagedAndAnyOlderOneMayBeFromBeforeTheLock } = await readHeads(all);
     if (head) return { n, head, all };
-    if (second.some((b) => b)) throw new Error("Its lock is damaged");
+    if (isDamagedAndAnyOlderOneMayBeFromBeforeTheLock) throw new Error("Its lock is damaged");
   }
 }
 const readOnly = (all) => ({
