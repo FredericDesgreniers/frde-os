@@ -36,6 +36,7 @@ extern "C" {
     fn mprotect(at: u64, n: usize, may: i32) -> i32;
     fn poll(all: *mut u8, n: u32, most: i32) -> i32;
     fn socket(family: i32, kind: i32, how: i32) -> i32;
+    fn socketpair(family: i32, kind: i32, how: i32, two: *mut i32) -> i32;
     fn connect(of: i32, to: *const u8, n: u32) -> i32;
     fn bind(of: i32, to: *const u8, n: u32) -> i32;
     fn listen(of: i32, most: i32) -> i32;
@@ -317,6 +318,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         57 => small(fork()),
         59 => small(execve(at, b as usize as *const u64, c as usize as *const u64)),
         60 => pthread_exit(0),
+        53 => { let two = d as usize as *mut i32; let r = socketpair(fd, b as i32 & 15, c as i32, two); if r == 0 { own_socket(*two); own_socket(*two.add(1)); } small(r) }
         61 => small(wait4(fd, b as usize as *mut i32, c as i32, 0 as *mut u8)),
         62 => small(kill(fd, b as i32)),
         72 => control(fd, b, c),

@@ -89,6 +89,10 @@ impl Command {
     pub fn stdout<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[1] = Some(s.into()); self }
     pub fn stderr<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[2] = Some(s.into()); self }
     pub fn get_program(&self) -> &OsStr { &self.program }
+    pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, Option<&OsStr>)> {
+        let last_wins: crate::collections::BTreeMap<&OsStr, Option<&OsStr>> = self.env.iter().map(|(k, v)| (&**k, v.as_deref())).collect();
+        last_wins.into_iter()
+    }
     pub fn get_args(&self) -> impl Iterator<Item = &OsStr> { self.args.iter().map(|a| &**a) }
     pub fn exec(&mut self) -> Error {
         let become_it = |all: &Command| -> Result<Error> {

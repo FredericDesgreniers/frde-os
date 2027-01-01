@@ -186,6 +186,17 @@ unsafe fn result_of<T>(s: &Shared<T>) -> Result<T> {
     if v.is_none() { return Err(Box::new("it panicked")) }
     Ok(v.unwrap())
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ThreadId(usize);
+pub struct Thread(ThreadId);
+impl Thread { pub fn id(&self) -> ThreadId { self.0 } }
+pub fn current() -> Thread {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    static MINE: LocalKey<ThreadId> = LocalKey::new(|| ThreadId(LAST.fetch_add(1, Relaxed) + 1));
+    Thread(MINE.with(|id| *id))
+}
+// WHY: whoever panics never goes on, so nothing is dropped then that could ask.
+pub fn panicking() -> bool { false }
 pub struct JoinHandle<T> { r: Running, s: Arc<Shared<T>> }
 impl<T> JoinHandle<T> {
     pub fn join(mut self) -> Result<T> { self.r.wait(); unsafe { result_of(&*self.s) } }
@@ -210,20 +221,26 @@ impl Builder {
 }
 // WHY: threads can use what is outside of it, because it only ends after them. What is made inside of it is gone
 // before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
-pub struct Scope<'scope, 'env: 'scope> { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
-pub struct ScopedJoinHandle<'scope, T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
-impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); result_of(&*self.s) } } }
+pub struct Scope<'scope, 'env: 'scope> { all: Mutex<Vec<Arc<Mutex<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
+pub struct ScopedJoinHandle<'scope, T> { r: Arc<Mutex<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
+impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { self.r.lock().unwrap().wait(); unsafe { result_of(&*self.s) } } }
 impl<'scope, 'env> Scope<'scope, 'env> {
     pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20).expect("failed to spawn thread") }
     fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> io::Result<ScopedJoinHandle<'scope, T>> {
-        unsafe { let (r, s) = launch(f, size)?; let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); Ok(ScopedJoinHandle { r, s, scope: PhantomData }) }
+        let (r, s) = unsafe { launch(f, size) }?;
+        let r = Arc::new(Mutex::new(r));
+        self.all.lock().unwrap().push(r.clone());
+        Ok(ScopedJoinHandle { r, s, scope: PhantomData })
     }
 }
 pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {
-    let s = Scope { all: UnsafeCell::new(Vec::new()), scope: PhantomData, env: PhantomData };
+    let s = Scope { all: Mutex::new(Vec::new()), scope: PhantomData, env: PhantomData };
     let r = f(&s);
-    unsafe { for t in (*s.all.get()).iter() { (*t.get()).wait(); } }
-    r
+    loop {
+        // WHY: one that is over can have started others before, and those are in here by then.
+        let Some(t) = s.all.lock().unwrap().pop() else { return r };
+        t.lock().unwrap().wait();
+    }
 }
 pub fn sleep(d: Duration) { let t = [d.as_secs(), d.subsec_nanos() as u64]; unsafe { x86_syscall(35, &raw const t as usize as u64, 0, 0, 0, 0, 0); } }
 pub fn yield_now() { unsafe { x86_syscall(24, 0, 0, 0, 0, 0, 0); } }

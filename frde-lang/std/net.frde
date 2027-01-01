@@ -239,6 +239,7 @@ impl TcpStream {
 }
 pub struct TcpListener(Socket);
 impl TcpListener {
+    pub fn set_nonblocking(&self, yes: bool) -> io::Result<()> { self.0.blocks(!yes) }
     pub fn bind(to: impl ToSocketAddrs) -> io::Result<TcpListener> { first_that_works(to, Self::bind_one) }
     fn bind_one(to: SocketAddr) -> io::Result<TcpListener> {
         const USE_AGAIN: u64 = 2;
@@ -291,6 +292,12 @@ pub mod unix {
     pub struct UCred { pub pid: u32, pub uid: u32, pub gid: u32 }
     impl UnixStream {
         pub fn connect(to: impl AsRef<Path>) -> io::Result<UnixStream> { let s = Socket::new(UNIX, STREAM)?; s.with_address(42, &named(to.as_ref())?)?; Ok(UnixStream(s)) }
+        pub fn pair() -> io::Result<(UnixStream, UnixStream)> {
+            let mut two = [0i32; 2];
+            asked(unsafe { x86_syscall(53, UNIX, STREAM | CHILDREN_DONT_GET_IT, 0, two.as_mut_ptr() as usize as u64, 0, 0) })?;
+            let [a, b] = two.map(|n| UnixStream(Socket(n)));
+            Ok((a, b))
+        }
         // WHY: Linux says who that is, and not they.
         pub fn peer_cred(&self) -> io::Result<UCred> {
             const CREDENTIALS: u64 = 17;
