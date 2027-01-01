@@ -1,14 +1,14 @@
 use crate::{
     convert::bring_up_to_date,
     convert::is_from_an_older_version,
-    kept::{content_of, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
+    kept::{content_of, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
     runtime::{Fatal, Runtime},
     state::{describe, State},
     types::*,
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
 use fos_json::{FromJson, ToJson};
-use frde_db::{At, BlockDevice, Change, DbError, Redacts, Row, Session, Start, Transaction, Value, WatchId, Which, FOREVER, SINCE_EVER};
+use frde_db::{At, BlockDevice, Change, DbError, Redacts, Row, Session, Start, Value, WatchId, Which, FOREVER, SINCE_EVER};
 
 const LETTERS_OF_A_LOOK: usize = 140;
 const MOST_ROWS: u64 = 20_000;
@@ -134,7 +134,6 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Changed {
-    // WHY: one event can say of several times what was true then.
     pub number_and_from: String,
     pub version: Version,
     pub by: Did,
@@ -166,7 +165,7 @@ fn who(by: &Actor) -> String {
     }
 }
 
-fn did(t: &Transaction) -> Did {
+fn did(t: &WithoutWhatIsErased) -> Did {
     let (who, what) = match fos_json::from_slice::<Event>(&t.note) {
         Ok(ev) => (who(&ev.by), describe(&ev.body, None)),
         Err(_) if t.note.is_empty() => (who(&Actor::System), "saved all that was true then".into()),
@@ -250,11 +249,11 @@ impl<D: BlockDevice> Onlooker<'_, D> {
     }
 
     fn transactions(&mut self, until: Option<u64>, most: u64) -> Result<Shown, DbError> {
-        let (mut rows, mut has_more) = (vec![], false);
+        let (mut rows, mut has_more, erasing) = (vec![], false, &self.erasing);
         self.session.transactions_newest_first(until.unwrap_or(u64::MAX).saturating_add(1), |t| {
             has_more = rows.len() as u64 >= most.min(MOST_ROWS);
             if !has_more {
-                rows.push(did(&t));
+                rows.push(did(&WithoutWhatIsErased::of(erasing, t)));
             }
             !has_more
         })?;
@@ -263,12 +262,12 @@ impl<D: BlockDevice> Onlooker<'_, D> {
 
     fn transaction(&mut self, number: u64, most: u64) -> Result<Shown, DbError> {
         let Some(t) = self.session.transaction(number)? else { return Ok(Shown::Not("There is no such event, or it's too long ago.".into())) };
-        let note = match RedactsWhatIsErased(&self.erasing).note(number, &t.note) { Change::To(n) => n, _ => t.note.clone() };
+        let t = WithoutWhatIsErased::of(&self.erasing, t);
         let (changed, changed_more) = match self.differences(number.saturating_sub(1), number, most) {
             Err(DbError::Forgotten) => (vec![], false),
             d => d?,
         };
-        Ok(Shown::Transaction(WhatWasDone { did: did(&t), note: first_part(&easy_to_read(&note), most), changed, changed_more }))
+        Ok(Shown::Transaction(WhatWasDone { did: did(&t), note: first_part(&easy_to_read(&t.note), most), changed, changed_more }))
     }
 
     fn things(&mut self, under: &str, known: Option<u64>, most: u64) -> Result<Shown, DbError> {
@@ -295,7 +294,7 @@ impl<D: BlockDevice> Onlooker<'_, D> {
         all.truncate(most.min(MOST_ROWS) as usize);
         let mut rows = vec![];
         for version in all {
-            let by = self.session.transaction(version.number)?.map_or_else(|| Did { number: version.number, at: 0, who: String::new(), what: String::new() }, |t| did(&t));
+            let by = self.session.transaction(version.number)?.map_or_else(|| Did { number: version.number, at: 0, who: String::new(), what: String::new() }, |t| did(&WithoutWhatIsErased::of(erasing, t)));
             rows.push(Changed { number_and_from: format!("{} {:?}", version.number, version.from), version, by });
         }
         Ok(Shown::History(Rows { rows, has_more }))

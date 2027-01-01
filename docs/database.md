@@ -36,10 +36,10 @@ Whoever owns the machine uses `Db`. Everybody else gets a `Session` from a `Guar
 - A *grant* gives rights (see, change, see the past, correct the past, forget, see who did what, rule) on a tenant, on entities whose name begins with something, on some attributes, and if wanted only on
   entities with a label. A role has grants, and a user has roles.
 - These are facts too, so they have a history, can end by themselves, and reach each copy in order with the data.
-- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist. The two exceptions are names, and when something planned begins or ends, also if it was called off since:
+- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist. The two exceptions are names, and when something planned begins:
   who may make things with their own label under a name learns when it's taken, as they can't label what is there already. And `changes` names all that changed in what they may see, also what is gone already or only
   comes later, as it can't know who saw it before. `expects` and a wake-up tell the same about a name that somebody gives,
-  and `next_time` says when something planned begins or ends, also if it was called off since, so that whoever waits wakes up in time.
+  and `next_time` says when something planned begins, so that whoever waits wakes up in time.
 - Who did what: `who_changed` says who changed one thing that they see, and when. The note of a transaction is about all that it wrote, so `transaction` needs the right to see everything, the past of it, and who did what.
 - The owner can also lend rights to somebody for as long as a `Guard` lives (`Guard::that_lends`). They are written nowhere, and are the only way for a user to see what belongs to the
   machine itself (tenant 0). This is how the page that shows the database of the system looks at it: it may see everything and change nothing.

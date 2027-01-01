@@ -5,7 +5,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Row, Space, Start, Transaction, Tx, Used, Value, WatchId, Which, Write, FOREVER};
+use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Row, Space, Start, Transaction, Tx, Used, Value, WatchId, WhatHappens, Which, Write, FOREVER};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -28,6 +28,8 @@ pub struct HowFull {
 fn see_all_about_it() -> Rights {
     Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT)
 }
+
+const MOST_PLANS_AT_ONCE: usize = 64;
 
 type OwnedPlace = (bool, Vec<u8>, Option<u32>);
 
@@ -369,28 +371,41 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         self.guard.wait(tenant, &user, &parts, &access.rules)
     }
 
+    fn is_still_planned(&mut self, w: &WhatHappens) -> Result<bool, DbError> {
+        let (tenant, known) = (self.tenant, self.now.known);
+        let mut said_by = |valid: i64| self.db().get(tenant, &w.entity, w.attribute, At { valid, known }, |r| r.number);
+        let (before, then) = (said_by(w.time - 1)?, said_by(w.time)?);
+        Ok(before != then)
+    }
+
     // WHY: a value may also change because its time comes, with nobody writing anything.
     pub fn next_time(&mut self, places: &[(Which, Option<u32>)]) -> Result<Option<i64>, DbError> {
         let (access, now, tenant) = (self.access.clone(), self.now, self.tenant);
         let mut next = Some(access.holds.1).filter(|t| *t != FOREVER);
         for (entity, attribute) in places {
             for part in access.parts_of(Rights::SEE, &Place { space: Space::Data, tenant, entity: *entity, attribute: *attribute }) {
-                let (mut maybe, mut surely) = (vec![], None);
-                self.db().what_happens(&part, now.valid, next.unwrap_or(FOREVER), now.known, |w| {
-                    match access.may(Rights::SEE, &w.entity, w.attribute) {
-                        May::Yes => surely = Some(w.time),
-                        May::No => {}
-                        May::IfItIsLabelled(_) => maybe.push(w),
+                let (mut after, until) = (now.valid, next.unwrap_or(FOREVER));
+                'found: loop {
+                    let mut some: Vec<WhatHappens> = vec![];
+                    self.db().what_happens(&part, after, until, now.known, |w| {
+                        let is_enough = some.len() >= MOST_PLANS_AT_ONCE && some.last().is_some_and(|l| l.time != w.time);
+                        if !is_enough && !matches!(access.may(Rights::SEE, &w.entity, w.attribute), May::No) {
+                            some.push(w);
+                        }
+                        !is_enough
+                    })?;
+                    after = some.last().map_or(until, |w| w.time);
+                    let are_all = some.len() < MOST_PLANS_AT_ONCE;
+                    for w in some {
+                        if self.can_see(Rights::SEE, &w.entity, w.attribute)? && self.is_still_planned(&w)? {
+                            next = Some(w.time);
+                            break 'found;
+                        }
                     }
-                    surely.is_none()
-                })?;
-                for w in maybe {
-                    if self.can_see(Rights::SEE, &w.entity, w.attribute)? {
-                        surely = Some(w.time);
+                    if are_all {
                         break;
                     }
                 }
-                next = surely.or(next);
             }
         }
         Ok(next)

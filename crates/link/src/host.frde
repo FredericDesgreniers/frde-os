@@ -21,6 +21,7 @@ struct Waits {
     seen: EventNumber,
     watch: Option<WatchId>,
     erasing: BTreeMap<String, EventNumber>,
+    is_due: bool,
 }
 
 #[derive(Default)]
@@ -104,7 +105,7 @@ impl Host {
                 let has_room = self.waiting.iter().filter(|w| w.tab == tab).count() < MOST_THAT_ONE_TAB_WAITS_FOR;
                 if seen == rt.kept().last_number() && has_room {
                     let watch = if let WaitsFor::AChangeOf(place) = question.waits_for() { rt.watch(place) } else { None };
-                    self.waiting.push(Waits { tab, n, question, seen, watch, erasing: rt.state().erasing.clone() });
+                    self.waiting.push(Waits { tab, n, question, seen, watch, erasing: rt.state().erasing.clone(), is_due: false });
                 } else {
                     self.out.push(Note::Told { tab, n, looked: Box::new(rt.look(&question)) });
                 }
@@ -130,28 +131,36 @@ impl Host {
         }
     }
 
-    fn answer_who_waits<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
+    pub(crate) fn nobody_waits_any_more<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
+        self.forget_what_waits(rt, |_| true);
+    }
+
+    fn find_who_has_an_answer_due<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
         if self.waiting.is_empty() {
             return;
         }
         let (woken, last) = (rt.woken(), rt.kept().last_number());
-        for w in take(&mut self.waiting) {
+        for w in &mut self.waiting {
             let is_news = match w.question.waits_for() {
                 WaitsFor::AnythingNew => last != w.seen,
-                WaitsFor::AChangeOf(_) => w.watch.is_none_or(|id| woken.contains(&Woken::SomethingChanged(id)) || woken.contains(&Woken::RightsChanged(id))),
+                WaitsFor::AChangeOf(_) => w.watch.is_none_or(|id| woken.as_ref().map_or(true, |w| w.contains(&Woken::SomethingChanged(id)) || w.contains(&Woken::RightsChanged(id)))),
                 WaitsFor::WhatIsErased => false,
             };
-            if !is_news && rt.state().erasing == w.erasing {
-                self.waiting.push(w);
-                continue;
-            }
-            w.watch.into_iter().for_each(|id| rt.stop_watching(id));
-            self.out.push(Note::Told { tab: w.tab, n: w.n, looked: Box::new(rt.look(&w.question)) });
+            w.is_due |= is_news || rt.state().erasing != w.erasing;
         }
     }
 
+    // WHY: an answer can have megabytes, so whoever carries them off makes the next one only when there is room for it.
+    pub fn answer_one<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) -> bool {
+        let Some(i) = self.waiting.iter().position(|w| w.is_due) else { return false };
+        let w = self.waiting.remove(i);
+        w.watch.into_iter().for_each(|id| rt.stop_watching(id));
+        self.out.push(Note::Told { tab: w.tab, n: w.n, looked: Box::new(rt.look(&w.question)) });
+        true
+    }
+
     pub fn tell<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
-        self.answer_who_waits(rt);
+        self.find_who_has_an_answer_due(rt);
         let (events, beat) = (rt.take_news(), rt.times_only_a_picture_changed());
         let new = !events.is_empty() || beat != self.beat || rt.saying() != self.said_to_the_others.as_deref();
         if new {

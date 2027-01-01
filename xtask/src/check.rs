@@ -67,7 +67,13 @@ pub fn crates() -> Vec<Crate> {
         let all: Value = fos_json::from_slice(&out.stdout).unwrap();
         read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
     });
-    all.into_iter().flatten().chain(made_of_tags()).collect()
+    let with_pages_of_tags = |mut c: Crate| {
+        if c.folder.starts_with("crates/") {
+            c.uses.extend(layers_named_in_all(&c.folder, &["src", "tests", "examples"]));
+        }
+        c
+    };
+    all.into_iter().flatten().map(with_pages_of_tags).chain(made_of_tags()).collect()
 }
 
 // WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. So what it uses is what it names.
@@ -77,10 +83,19 @@ fn made_of_tags() -> Vec<Crate> {
     only.filter_map(|name| {
         let file = format!("crates/{name}/src/lib.frde");
         let text_that_starts_with_its_contract = fs::read_to_string(root().join(&file)).ok()?;
-        let uses = layers_named_in(&text_that_starts_with_its_contract);
+        let uses = layers_named_in_all(&format!("crates/{name}"), &["tests"]);
         Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses, text_that_starts_with_its_contract, file })
     })
     .collect()
+}
+
+fn layers_named_in_all(folder: &str, but: &[&str]) -> BTreeSet<String> {
+    let inside = fs::read_dir(root().join(folder)).into_iter().flatten().map(|e| e.unwrap().path());
+    inside.filter(|p| !but.iter().any(|b| p.ends_with(b))).flat_map(|p| match p.extension() {
+        Some(e) if e == "frde" => layers_named_in(&fs::read_to_string(&p).unwrap()),
+        None if p.is_dir() => layers_named_in_all(p.to_str().unwrap(), &[]),
+        _ => BTreeSet::new(),
+    }).collect()
 }
 
 fn layers_named_in(text: &str) -> BTreeSet<String> {
@@ -93,6 +108,8 @@ fn layers_named_in(text: &str) -> BTreeSet<String> {
 fn what_a_layer_made_of_tags_uses_is_found() {
     let found = layers_named_in("//! Uses `web-ui`.\nuse fos_web_ui::{icons, Icon};\nfn a() { fos_json::to_string(1); }");
     assert_eq!(found.iter().collect::<Vec<_>>(), ["fos-json", "fos-web-ui"]);
+    let of_the_page_about_the_database = layers_named_in_all("crates/web", &["src", "tests"]);
+    assert_eq!(of_the_page_about_the_database.iter().collect::<Vec<_>>(), ["fos-web-data", "fos-web-ui"]);
 }
 
 fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {

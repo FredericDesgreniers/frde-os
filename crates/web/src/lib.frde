@@ -28,6 +28,7 @@ pub use borrowed::Borrowed;
 pub use sites::SERVICES;
 pub use sparse::Sparse;
 pub use tabs::Tab;
+const ANSWERS_IN_A_STEP: usize = 8;
 const ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS: u64 = 10_000;
 const PUBLIC_EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.frde");
 
@@ -365,6 +366,7 @@ impl<D: BlockDevice> Machine<D> {
         self.borrowed_since.take_if(|since| up >= *since + ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS);
         self.other_tabs.tidy(&mut self.rt, now, up, self.screen, self.surface.size_once_the_page_said_all_of_it().map(|s| s.seen(self.seen)))?;
         self.other_tabs.tell(&mut self.rt);
+        (0..ANSWERS_IN_A_STEP).take_while(|_| self.other_tabs.answer_one(&mut self.rt)).for_each(drop);
         out.give_the_machine_to = self.tab_that_someone_sees_if_nobody_sees_this_one();
         let size_is_known = self.surface.size_once_the_page_said_all_of_it().is_some();
         let (surface, has_proof) = (&mut self.surface, self.fetches.has_proof_of_google_that_counts(up));

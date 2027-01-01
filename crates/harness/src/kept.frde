@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_json::{ObjectOut, ToFields, ToJson};
-use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Tx, Used, Value, Write, FOREVER};
+use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
 
 const OF_THE_REST: &[u8] = b"s/";
 const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
@@ -577,6 +577,21 @@ impl Erasing {
 }
 
 pub(crate) struct RedactsWhatIsErased<'a>(pub &'a Erasing);
+
+pub(crate) struct WithoutWhatIsErased(Transaction);
+
+impl WithoutWhatIsErased {
+    pub fn of(erasing: &Erasing, t: Transaction) -> WithoutWhatIsErased {
+        let redacted = RedactsWhatIsErased(erasing).note(t.number, &t.note);
+        WithoutWhatIsErased(if let Change::To(note) = redacted { Transaction { note, ..t } } else { t })
+    }
+}
+impl core::ops::Deref for WithoutWhatIsErased {
+    type Target = Transaction;
+    fn deref(&self) -> &Transaction {
+        &self.0
+    }
+}
 
 impl Redacts for RedactsWhatIsErased<'_> {
     fn note(&mut self, number: u64, note: &[u8]) -> Change {

@@ -147,6 +147,24 @@ fn nobody_who_looks_sees_what_is_being_erased() {
     assert!(!everything_it_can_ask(&mut rt, "f/diary").contains("dear"));
 }
 
+// WHY: an old event doesn't say which files it may quote, so only its words tell that.
+#[test]
+fn nothing_that_is_said_about_an_event_has_what_is_being_erased() {
+    let mut rt = machine(4000, 1);
+    does(&mut rt, write("diary", "a swordfish"));
+    let (number, now) = (rt.kept().last_number() + 1, rt.state().now as i64);
+    let note = fos_json::json!({"at": now, "by": "system", "event": "turn_feedback", "turn": 1, "text": "diary has \"a swordfish\" on line 1"}).to_string();
+    let mut db = Db::open(rt.into_device(), |_, _| ()).ok().unwrap().db;
+    db.commit(now, &[Tx { partition: 0, tenant: 0, note: note.as_bytes(), number: Some(number), time: Some(now), ..Default::default() }]).unwrap();
+    let mut rt = fos_sim::open(db.into_device(), now as u64, EXTENSIONS).ok().unwrap().0;
+    let said = |rt: &mut Runtime<SimDisk>| [Question::Transactions { until: None, most: ALL }, Question::Transaction { number, most: ALL }, Question::History { name: "s/turns".into(), most: ALL }].map(|q| fos_json::to_string(&rt.look(&q))).concat();
+    assert!(said(&mut rt).matches("swordfish").count() >= 3, "there is nothing to hide");
+    does(&mut rt, Command::FileErase { path: "diary".into() });
+    assert!(rt.state().erasing.contains_key("diary"));
+    let said = said(&mut rt);
+    assert!(!said.contains("swordfish"), "{said}");
+}
+
 #[test]
 fn no_question_changes_anything_or_ends_the_machine() {
     let (mut rng, mut then) = (Rng::new(7), BTreeMap::new());
@@ -306,7 +324,52 @@ fn who_waits_is_told_once_what_they_look_at_changed_and_not_before() {
     w.door.hear(&mut w.rt, NOW, b"5\n").unwrap();
     does(&mut w.rt, write("two", "2"));
     assert!(w.hears().is_empty());
-    assert!(w.rt.woken().is_empty(), "nobody waits any more, but the database still counts for them");
+    assert!(w.rt.woken().unwrap().is_empty(), "nobody waits any more, but the database still counts for them");
+}
+
+#[test]
+fn large_answers_are_made_one_after_another_as_they_go_out() {
+    const LETTERS: usize = 5 << 19;
+    let mut w = Wire { rt: machine(20_000, 1), door: Door::new(0) };
+    w.hears();
+    does(&mut w.rt, write("large", &"a".repeat(LETTERS)));
+    let (seen, now) = (w.rt.kept().last_number(), w.rt.state().now);
+    for who in 0..4 {
+        for n in 0..32 {
+            let question = Question::Value { name: "f/large".into(), known: None, most: u64::MAX };
+            w.says(who, Note::Ask { tab: format!("viewer {who}"), n, seen, question });
+        }
+    }
+    assert_eq!(w.door.send(usize::MAX), b"", "nothing is new");
+    does(&mut w.rt, write("large", &"b".repeat(LETTERS)));
+    let (mut told, mut lines) = (0, Lines::new(64 << 20));
+    for _ in 0..1000 {
+        w.door.step(&mut w.rt, now, 0).unwrap();
+        let at_once = w.door.send(usize::MAX);
+        assert!(at_once.len() < 2 * LETTERS, "{} bytes wait to go out", at_once.len());
+        let all = lines.read(&at_once);
+        assert!(all.iter().all(|l| matches!(l, Line::Said(..))), "the door started again");
+        told += all.len();
+    }
+    assert_eq!(told, 4 * 32);
+}
+
+#[test]
+fn a_door_that_starts_again_lets_go_of_who_waited() {
+    let mut w = Wire { rt: machine(40_000, 1), door: Door::new(0) };
+    w.hears();
+    let (seen, now) = (w.rt.kept().last_number(), w.rt.state().now);
+    w.says(5, asks(1, seen, Question::Value { name: "f/one".into(), known: None, most: 9 }));
+    w.says(6, Note::Hello { tab: "screen".into(), screen: None, seen: true });
+    w.door.send(usize::MAX);
+    for n in 0..80 {
+        does(&mut w.rt, write("large", &["a", "b"][n % 2].repeat(1 << 20)));
+        w.door.step(&mut w.rt, now, 0).unwrap();
+    }
+    assert!(Lines::new(64 << 20).read(&w.door.send(usize::MAX)).contains(&Line::Start), "there was room for all of it");
+    w.rt.woken().unwrap();
+    does(&mut w.rt, write("one", "1"));
+    assert!(w.rt.woken().unwrap().is_empty(), "the database still counts for who is gone");
 }
 
 #[test]

@@ -2927,9 +2927,30 @@ test = "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_p
 [[rule]]
 rule = "What is lent is only for who it was lent to"
 file = "frde-db/access/src/guard.frde"
-code = "l.tenant == tenant && l.user == user"
+code = "l.user == user"
 without = "true"
 test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "What is lent is only for the tenant that it was lent in"
+file = "frde-db/access/src/guard.frde"
+code = "l.tenant == tenant"
+without = "true"
+test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "Who may not see the past never hears of a plan that was called off"
+file = "frde-db/access/src/session.frde"
+code = "before != then"
+without = "true"
+test = "frde-db/access/tests/enemy.frde who_may_not_see_the_past_hears_when_a_plan_begins_but_not_that_it_was_called_off"
+
+[[rule]]
+rule = "What is said about an event has nothing of what is being erased"
+file = "crates/harness/src/kept.frde"
+code = "RedactsWhatIsErased(erasing).note(t.number, &t.note)"
+without = "Change::Keep"
+test = "crates/sim/tests/look.frde nothing_that_is_said_about_an_event_has_what_is_being_erased"
 
 [[rule]]
 rule = "Whoever only looks never sees what is being erased"
@@ -2937,6 +2958,20 @@ file = "crates/harness/src/look.frde"
 code = "RedactsWhatIsErased(erasing).value(THIS_MACHINE, &r.entity, r.attribute, r.number, &r.value)"
 without = "Change::Keep"
 test = "crates/sim/tests/look.frde nobody_who_looks_sees_what_is_being_erased"
+
+[[rule]]
+rule = "An answer is only made once there is room for it"
+file = "crates/link/src/wire.frde"
+code = "self.out.len() < BUSY && self.host.answer_one(rt)"
+without = "self.host.answer_one(rt)"
+test = "crates/sim/tests/look.frde large_answers_are_made_one_after_another_as_they_go_out"
+
+[[rule]]
+rule = "A door that starts again lets go of who waited"
+file = "crates/link/src/wire.frde"
+code = "self.host.nobody_waits_any_more(rt);"
+without = ""
+test = "crates/sim/tests/look.frde a_door_that_starts_again_lets_go_of_who_waited"
 
 [[rule]]
 rule = "What a tab waits for is only so much"

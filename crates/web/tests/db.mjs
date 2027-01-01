@@ -219,6 +219,24 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   if (db.said.length) fail(`the page of the database says ${db.said}`);
 }
 
+function thePageAndTheMachineMeanTheSame() {
+  const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
+  const [machine, page, asksIt] = ["../../harness/src/look.frde", "../db/machine.frde", "../page/db.html"].map(read);
+  const names = (fields) => [...fields.matchAll(/(\w+): /g)].map((m) => m[1]).join();
+  const structs = (text) => Object.fromEntries([...text.matchAll(/pub struct (\w+)(?:<T>)? \{\n([^}]*)\}/g)].map((m) => [m[1], names(m[2].replace(/\/\/.*/g, ""))]));
+  const [ofTheMachine, ofThePage] = [structs(machine), structs(page)];
+  if (Object.keys(ofThePage).length < 9) fail("the page has fewer structs than it needs");
+  for (const [name, fields] of Object.entries(ofThePage)) if (ofTheMachine[name] !== fields) fail(`${name} is ${ofTheMachine[name]} for the machine and ${fields} for the page`);
+  const given = new Function(`return ${asksIt.match(/const GIVEN = (\{.*\});/)[1]}`)();
+  for (const [what, fields] of Object.entries(given)) {
+    const variant = what[0].toUpperCase() + what.slice(1);
+    const [, asked = ""] = machine.match(new RegExp(`\\n    ${variant}(?: \\{([^}]*)\\})?,`));
+    const [, said] = page.match(new RegExp(`fn ${what}\\(place: u32, seen: Seen(.*?)\\) ->`));
+    if (names(asked) !== fields.join() || names(said) !== fields.join()) fail(`${what}: the machine is asked ${names(asked)}, the page says ${names(said)}, and db.html gives ${fields}`);
+  }
+}
+thePageAndTheMachineMeanTheSame();
+
 const parts = { whatIsOnlyTrueForSomeTimeSaysSo, itFollowsTheMachineAndGoesOnWithoutIt, aLockedDiskOnlyOpensWithThePasskey };
 const how = await Promise.allSettled(Object.entries(parts).map(([part, does]) => inABrowser(part, does)));
 const wrong = how.filter((h) => h.status === "rejected");

@@ -59,9 +59,6 @@ pub fn Item(title: Live<String>, detail: Live<Option<String>>, side: Live<Option
     <li><div class="ui-item"><span>{title}{for d in detail { <div class="ui-note">{d}</div> }}</span><span data-tone={name_of(tone)}>{for s in side { <span>{s}</span> }}</span><div class="ui-under">{children}</div></div></li>
 }
 
-pub fn ItemTo(to: Live<String>, is_here: Live<bool>, title: Live<String>, detail: Live<Option<String>>, side: Live<Option<String>>, tone: Live<Option<Tone>>) -> Html {
-    <li><a class="ui-item" href={to} aria-current={if is_here.get() { Some("true") } else { None }}><span>{title}{for d in detail { <div class="ui-note">{d}</div> }}</span><span data-tone={name_of(tone)}>{for s in side { <span>{s}</span> }}</span></a></li>
-}
 pub fn Code(called: &'static str, text: Live<String>) -> Html { <pre class="ui-code" tabindex="0" aria-label={called}>{text}</pre> }
 
 pub fn Button(press: impl Fn() + 'static, tone: Live<Option<Tone>>, is_off: Live<bool>, children: Children) -> Html {

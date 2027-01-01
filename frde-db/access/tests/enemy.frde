@@ -398,12 +398,31 @@ fn who_may_only_forget_their_own_shows_nothing_that_others_forgot() {
 }
 
 #[test]
+fn who_may_not_see_the_past_hears_when_a_plan_begins_but_not_that_it_was_called_off() {
+    let db = Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap();
+    let mut w = Guard::that_lends(db, Lent { tenant: 0, user: b"ann", grants: vec![Grant::under(Rights::SEE, b"")] });
+    let next = |w: &mut Guard<SimDisk>| w.session(0, b"ann", 30).unwrap().next_time(&[(Which::Under(b""), None)]).unwrap();
+    owner_writes(&mut w, 10, 0, &[Write::from_now_on(b"price", 1, 10, Value::Int(1))]);
+    for n in 0..200 {
+        let (name, begins) = (format!("plan {n}"), 100 + n);
+        owner_writes(&mut w, 20, 0, &[Write::from_now_on(name.as_bytes(), 1, begins, Value::Int(2))]);
+    }
+    assert_eq!(next(&mut w), Some(100));
+    for n in 0..199 {
+        owner_writes(&mut w, 25, 0, &[Write::from_now_on(format!("plan {n}").as_bytes(), 1, 25, Value::Gone)]);
+    }
+    assert_eq!(next(&mut w), Some(299), "the only plan that is left");
+    owner_writes(&mut w, 26, 0, &[Write::from_now_on(b"plan 199", 1, 26, Value::Gone)]);
+    assert_eq!(next(&mut w), None);
+}
+
+#[test]
 fn what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do() {
     let db = Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap();
     let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
     let mut w = Guard::that_lends(db, Lent { tenant: 0, user: b"viewer", grants: vec![Grant::under(may_look, b"")] });
     for (time, value) in [(10, 1), (20, 2)] {
-        owner_writes(&mut w, time, 0, &[Write::from_now_on(b"{}", 1, time, Value::Int(value))]);
+        [1, 0].iter().for_each(|tenant| owner_writes(&mut w, time, *tenant, &[Write::from_now_on(b"{}", 1, time, Value::Int(value))]));
     }
     let last = w.db().last_number();
     for who in [(0, &b"ann"[..]), (0, b""), (1, b"viewer")] {
@@ -416,7 +435,7 @@ fn what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do() {
     let mut s = w.session(0, b"viewer", 30).unwrap();
     let now = s.now();
     assert_eq!(s.get(b"{}", 1, now, |r| r.number).unwrap(), Some(last));
-    assert_eq!(s.get(b"{}", 1, At { valid: 10, known: last - 1 }, |r| r.number).unwrap(), Some(last - 1));
+    assert_eq!(s.get(b"{}", 1, At { valid: 10, known: last - 1 }, |r| r.number).unwrap(), Some(last - 2));
     assert_eq!(s.transaction(last).unwrap().unwrap().by, b"owner");
     assert!(s.how_full_it_is().is_some());
     let itself = Rule::user(b"viewer", &[]);

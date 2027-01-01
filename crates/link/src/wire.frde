@@ -107,7 +107,7 @@ impl Door {
                     let Ok(note) = fos_json::from_slice::<Note>(&text) else { continue };
                     if self.may_say(rt, who, &note) {
                         self.host.hear(rt, now, self.own_screen, note)?;
-                        self.pass_on();
+                        self.pass_on(rt);
                     }
                 }
                 Line::Gone(who) => self.leave(rt, who),
@@ -154,11 +154,14 @@ impl Door {
         let told_once_as_it_never_changes = None;
         self.host.tidy(rt, now, up, self.own_screen, told_once_as_it_never_changes)?;
         self.host.tell(rt);
-        self.pass_on();
+        self.pass_on(rt);
+        while self.out.len() < BUSY && self.host.answer_one(rt) {
+            self.pass_on(rt);
+        }
         Ok(())
     }
 
-    fn pass_on(&mut self) {
+    fn pass_on<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
         let _known_by_name = self.host.joined();
         for note in self.host.notes() {
             let text = fos_json::to_string(&note);
@@ -168,6 +171,7 @@ impl Door {
             }
         }
         if self.out.len() > MOST_WAITING {
+            self.host.nobody_waits_any_more(rt);
             *self = Door::new(self.own_screen);
         }
     }

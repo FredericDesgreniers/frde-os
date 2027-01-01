@@ -156,6 +156,7 @@ attacks = [
     "crates/sim/tests/permissions.frde nobody_approves_for_the_person",
     "crates/sim/tests/look.frde no_question_changes_anything_or_ends_the_machine",
     "crates/sim/tests/look.frde nobody_who_looks_sees_what_is_being_erased",
+    "crates/sim/tests/look.frde nothing_that_is_said_about_an_event_has_what_is_being_erased",
     "crates/sim/tests/permissions.frde only_the_person_brings_a_passkey",
     "crates/sim/tests/asking.frde hostile_questions_end_soon",
     "crates/sim/tests/asking.frde hostile_apps_can_not_ask",
@@ -190,6 +191,7 @@ attacks = [
     "crates/sim/tests/link.frde nobody_speaks_for_another",
     "crates/sim/tests/link.frde a_wire_that_nobody_reads",
     "crates/sim/tests/look.frde hostile_viewers",
+    "crates/sim/tests/look.frde large_answers_are_made_one_after_another_as_they_go_out",
 ]
 
 [fos-shell]
@@ -207,7 +209,7 @@ attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "frde-db"]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "fos-web-data", "fos-web-ui", "frde-db"]
 attacks = [
     "crates/sim/tests/browser.frde a_hostile_page_changes_nothing",
     "crates/sim/tests/look.frde a_disk_at_rest_says_the_same_as_its_machine_and_is_never_written",
