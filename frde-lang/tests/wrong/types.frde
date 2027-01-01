@@ -636,3 +636,5 @@ parts!(m0 m1 m2 m3 m4 m5 m6 m7 m8 m9 m10 m11 m12 m13 m14 ); fn f<T: Inc>(n: u32)
 use std::marker::PhantomData; struct O<T>(PhantomData<T>); struct I<T>(PhantomData<T>); struct E; trait Inc { type N: Inc; } impl Inc for E { type N = I<E>; } impl<T: Inc> Inc for O<T> { type N = I<T>; } impl<T: Inc> Inc for I<T> { type N = O<T::N>; }
 macro_rules! structs { ($($s:ident)*) => { $(struct $s<T>(u32, u32, u32, u32, u32, u32, u32, u32, PhantomData<T>);)* fn all<T>(n: u32) -> u32 { 0 $(+ { let s = std::hint::black_box($s::<T>(n, n, n, n, n, n, n, n, PhantomData)); s.0 + s.7 })* } } }
 structs!(S0 S1 S2 S3 S4 S5 S6 S7 S8 S9 S10 S11 S12 S13 S14 S15 S16 S17 S18 S19); fn f<T: Inc>(n: u32) -> u32 { if n == 0 { 0 } else { all::<T>(n) + f::<T::N>(n - 1) } } fn main() { println!("{}", f::<E>(3)); }
+//# receiver_for_two
+use std::{sync::mpsc, thread}; fn main() { let (_s, r) = mpsc::channel::<u8>(); thread::scope(|s| { s.spawn(|| r.recv()); s.spawn(|| r.recv()); }); }

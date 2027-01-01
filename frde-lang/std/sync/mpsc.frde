@@ -2,6 +2,8 @@ use crate::{collections::VecDeque, fmt, sync::{Arc, Condvar, Mutex}, time::{Dura
 struct Between<T> { on_their_way: VecDeque<T>, senders: usize, someone_listens: bool }
 struct Shared<T> { between: Mutex<Between<T>>, something_changed: Condvar }
 pub struct Sender<T> { s: Arc<Shared<T>> }
+// WHY: when the last sender goes, only one who waits is woken.
+impl<T> !Sync for Receiver<T> {}
 pub struct Receiver<T> { s: Arc<Shared<T>> }
 pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
     let s = Arc::new(Shared { between: Mutex::new(Between { on_their_way: VecDeque::new(), senders: 1, someone_listens: true }), something_changed: Condvar::new() });

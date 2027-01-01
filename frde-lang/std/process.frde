@@ -47,11 +47,18 @@ fn with_zero_at_end(parts: &[&[u8]]) -> Result<Vec<u8>> {
 }
 fn owned<S: AsRef<OsStr>>(s: S) -> OsString { s.as_ref().to_os_string() }
 
+// WHY: if this program has no input or output of its own, whatever it opens first gets those numbers.
+fn above_the_first_three(fd: i32) -> i32 {
+    const COPY_THAT_CLOSES_BY_ITSELF: u64 = 1030;
+    if 0 <= fd && fd < 3 { unsafe { x86_syscall(72, fd as u64, COPY_THAT_CLOSES_BY_ITSELF, 3, 0, 0, 0) as i32 } } else { fd }
+}
+
 // WHY: the system is given addresses, so what they lead to is kept with them.
 struct Ready { paths: Vec<Vec<u8>>, args_at: Vec<u64>, env_at: Vec<u64>, _args: Vec<Vec<u8>>, _env: Vec<Vec<u8>>, dir: Option<Vec<u8>> }
 impl Ready {
     fn become_it(&self, fds: [i32; 3]) -> i64 {
         let call = |n: u64, a: u64, b: u64, c: u64| unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
+        let fds = fds.map(above_the_first_three);
         for i in 0..3 { if fds[i] >= 0 { let e = call(33, fds[i] as u64, i as u64, 0); if e < 0 { return e } } }
         if let Some(d) = &self.dir { let e = call(80, d.as_ptr() as usize as u64, 0, 0); if e < 0 { return e } }
         let mut why = -2;
@@ -79,6 +86,7 @@ impl Command {
     pub fn stderr<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[2] = Some(s.into()); self }
     pub fn exec(&mut self) -> Error {
         let become_it = |all: &Command| -> Result<Error> {
+            if all.ends.iter().any(|e| matches!(e, Some(Stdio::Pipe))) { return Err(Error::new(ErrorKind::InvalidInput, "nobody is left to hold the other end of a pipe")) }
             let nothing = File::options().read(true).write(true).open("/dev/null")?;
             let fds = crate::array::from_fn(|i| match &all.ends[i] { Some(Stdio::To(f)) => f.fd(), Some(Stdio::Nothing) => nothing.fd(), _ => -1 });
             Ok(asked(all.ready()?.become_it(fds)).unwrap_err())
@@ -96,7 +104,7 @@ impl Command {
             if let Some(v) = v { env.push((k.clone(), v.clone())); }
         }
         let paths = match env.iter().find(|e| e.0 == "PATH") {
-            _ if self.program.as_bytes().contains(&b'/') => vec![with_zero_at_end(&[self.program.as_bytes()])?],
+            _ if self.program.is_empty() || self.program.as_bytes().contains(&b'/') => vec![with_zero_at_end(&[self.program.as_bytes()])?],
             path => path.map_or(&b"/usr/bin:/bin"[..], |p| p.1.as_bytes()).split(|c| *c == b':').map(|d| with_zero_at_end(&[d, b"/", self.program.as_bytes()])).collect::<Result<Vec<_>>>()?,
         };
         let args = crate::iter::once(&self.program).chain(&self.args).map(|a| with_zero_at_end(&[a.as_bytes()])).collect::<Result<Vec<_>>>()?;
@@ -129,6 +137,7 @@ impl Command {
         let call = |n: u64, a: u64, b: u64, c: u64| unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
         let id = asked(call(57, 0, 0, 0))?;
         if id == 0 {
+            let said_to = above_the_first_three(said_to);
             let why = (-ready.become_it(fds) as i32).to_ne_bytes();
             call(1, said_to as u64, why.as_ptr() as usize as u64, 4);
             loop { call(231, 127, 0, 0); }

@@ -1,5 +1,6 @@
 200000 true
 750
+200000 false
 true true
 200000
 here 2
@@ -15,10 +16,12 @@ Ok(()) false
 <at> <at>/a b
 1 2 <at>
 none 2 none
+Err(NotFound)
 [255, 61, 10]
 [255, 61]
 true true
 true
+Ok("through") Ok("exit status: 0 Err(NotFound)")
 /a/b/c without /a: Ok("b/c")
 /a/b/c without /a/b/c: Ok("")
 /a//b/./c/ without /a/b: Ok("c")

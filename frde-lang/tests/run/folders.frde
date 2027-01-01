@@ -6,7 +6,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::{env, ffi::OsStr, fs, process::Command};
+use std::{env, ffi::OsStr, fs, process::{Command, Stdio}};
 fn copies(at: &Path) {
     let (from, to) = (at.join("from"), at.join("to"));
     let all: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
@@ -15,6 +15,7 @@ fn copies(at: &Path) {
     fs::write(&to, vec![1; 300_000]).unwrap();
     println!("{} {}", fs::copy(&from, &to).unwrap(), fs::read(&to).unwrap() == all);
     println!("{:o}", fs::metadata(&to).unwrap().permissions().mode() & 0o777);
+    println!("{:?} {:?}", fs::copy(&from, "/dev/null").unwrap(), fs::metadata("/dev/null").unwrap().is_file());
     println!("{} {}", fs::copy(at, at.join("x")).is_err(), fs::copy(at.join("none"), &to).is_err());
     println!("{}", fs::read(&to).unwrap().len());
 }
@@ -45,11 +46,24 @@ fn programs(at: &Path) {
     let sh = || { let mut c = Command::new("sh"); c.args(["-c", "echo ${ONE-none} ${TWO-none} ${THREE-none}"]); c };
     print!("{}", said(sh().envs([("ONE", "1"), ("TWO", "2")]).env("THREE", at)));
     print!("{}", said(sh().envs([("ONE", "1"), ("TWO", "2")]).env_remove("ONE")));
+    println!("{:?}", Command::new("").status().map_err(|e| e.kind()));
     let no_text = OsStr::from_bytes(b"\xff=");
     println!("{:?}", Command::new("printenv").arg("ODD").env("ODD", no_text).output().unwrap().stdout);
     println!("{:?}", Command::new("printf").arg("%s").arg(no_text).output().unwrap().stdout);
     println!("{} {}", env::var_os("PATH").is_some(), env::var_os("SURELY_NOT_THERE").is_none());
     println!("{}", env::vars_os().any(|(k, v)| k == "PATH" && Some(v) == env::var_os("PATH")));
+}
+fn without_input_and_output(at: &Path) {
+    let to = fs::File::create(at.join("out")).unwrap();
+    let from = fs::File::open(at.join("in")).unwrap();
+    let went = Command::new("cat").stdin(from).stdout(to).status().unwrap();
+    let missing = Command::new("surely-not-there").stderr(Stdio::null()).status().map_err(|e| e.kind());
+    fs::write(at.join("how"), format!("{went} {missing:?}")).unwrap();
+}
+fn starts_programs_without_input_and_output(at: &Path) {
+    fs::write(at.join("in"), "through").unwrap();
+    Command::new("sh").args(["-c", "exec \"$0\" \"$1\" <&- >&- 2>&-"]).arg(env::current_exe().unwrap()).arg(at).status().unwrap();
+    println!("{:?} {:?}", fs::read_to_string(at.join("out")), fs::read_to_string(at.join("how")));
 }
 fn paths() {
     for (p, of) in [("/a/b/c", "/a"), ("/a/b/c", "/a/b/c"), ("/a//b/./c/", "/a/b"), ("a/b", "a/"), ("/a/b", "a"), ("/ab", "/a"), ("a", ""), ("./a/b", "."), ("/a", "/"), ("a", "a/b")] {
@@ -70,11 +84,13 @@ fn becomes_another() {
     println!("{}", Command::new("sh").args(["-c", "echo $0 $MORE in $(pwd)", "another"]).env("MORE", "one").current_dir("/").exec());
 }
 fn main() {
+    if let Some(at) = env::args().nth(1) { return without_input_and_output(Path::new(&at)) }
     let at = env::temp_dir().join(format!("frde-folders-{}", std::process::id()));
     fs::create_dir_all(&at).unwrap();
     copies(&at);
     removes(&at);
     programs(&at);
+    starts_programs_without_input_and_output(&at);
     fs::remove_dir_all(&at).unwrap();
     paths();
     who_comes();

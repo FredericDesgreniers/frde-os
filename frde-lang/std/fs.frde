@@ -69,7 +69,7 @@ pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<u64> {
     let mut options = File::options();
     options.write(true).create(true).truncate(true).mode = mode;
     let mut to = options.open(to)?;
-    asked(unsafe { x86_syscall(91, to.0 as u64, mode as u64, 0, 0, 0, 0) })?;
+    if to.metadata()?.is_file() { asked(unsafe { x86_syscall(91, to.0 as u64, mode as u64, 0, 0, 0, 0) })?; }
     let (mut piece, mut all) = (vec![0; 1 << 16], 0);
     loop {
         match from.read(&mut piece)? { 0 => return Ok(all), n => { to.write_all(&piece[..n])?; all += n as u64; } }
@@ -82,6 +82,7 @@ impl Metadata {
     fn of(b: &[u64; 18]) -> Metadata { Metadata { mode: b[3] as u32, len: b[6], blocks: b[8], uid: (b[3] >> 32) as u32, dev: b[0], ino: b[1], changed: (b[11] as i64, b[12] as i64) } }
     pub fn is_file(&self) -> bool { self.mode & 0o170000 == 0o100000 }
     pub fn is_dir(&self) -> bool { self.mode & 0o170000 == 0o40000 }
+    pub fn is_symlink(&self) -> bool { self.mode & 0o170000 == 0o120000 }
     pub fn len(&self) -> u64 { self.len }
     pub fn permissions(&self) -> Permissions { Permissions(self.mode) }
     pub fn modified(&self) -> Result<SystemTime> { Ok(SystemTime::since_1970(self.changed.0, self.changed.1 as u32)) }
@@ -138,7 +139,7 @@ pub struct DirEntry { path: PathBuf }
 impl DirEntry {
     pub fn path(&self) -> PathBuf { self.path.clone() }
     pub fn file_name(&self) -> OsString { self.path.file_name().map(OsStr::to_os_string).unwrap_or_default() }
-    pub fn metadata(&self) -> Result<Metadata> { metadata(&self.path) }
+    pub fn metadata(&self) -> Result<Metadata> { symlink_metadata(&self.path) }
 }
 impl Iterator for ReadDir {
     type Item = Result<DirEntry>;
@@ -175,10 +176,11 @@ pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> Result<()> {
         gone_already_is_fine(at(folder, REMOVE, name, IS_A_FOLDER).map(|_| ()))
     }
     fn gone_already_is_fine(r: Result<()>) -> Result<()> { match r { Err(e) if e.kind() == ErrorKind::NotFound => Ok(()), r => r } }
-    let p = p.as_ref();
-    let is_a_file = symlink_metadata(p)?.is_file();
-    if is_a_file { return asked(-20).map(|_| ()) }
-    remove(THIS_FOLDER, p.as_os_str())
+    // WHY: a name with a slash after it is looked for through a link, whatever Linux is asked for.
+    let without_a_slash_at_the_end = match (p.as_ref().parent(), p.as_ref().file_name()) { (Some(up), Some(name)) => up.join(name), _ => p.as_ref().to_path_buf() };
+    let about = symlink_metadata(&without_a_slash_at_the_end)?;
+    if !about.is_dir() && !about.is_symlink() { return asked(-20).map(|_| ()) }
+    remove(THIS_FOLDER, without_a_slash_at_the_end.as_os_str())
 }
 pub mod unix {
     use super::*;

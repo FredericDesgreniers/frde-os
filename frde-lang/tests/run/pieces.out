@@ -5,6 +5,16 @@
 Ok("end") 0
 4 0123 0
 "one"
+Err(WouldBlock) "> first half, "
+"> first half, "
+Ok(12) "> second half\n"
+"> second half\n"
+Err(WouldBlock) "> "
+"> "
+Err(InvalidData) "> "
+"> "
+Ok(0) "> "
+"> "
 Ok("hello") true
 [3, 0, 2] true
 WouldBlock

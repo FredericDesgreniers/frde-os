@@ -81,6 +81,11 @@ impl<R: Read> Read for Take<R> {
         Ok(n)
     }
 }
+fn also_what_came_before_an_error(line: Vec<u8>, r: Result<usize>, to: &mut String) -> Result<usize> {
+    let words = words(line);
+    if let Ok(w) = &words { to.push_str(w); }
+    r.and_then(|n| words.map(|_| n))
+}
 pub trait BufRead: Read {
     fn fill_buf(&mut self) -> Result<&[u8]>;
     fn consume(&mut self, n: usize);
@@ -96,9 +101,8 @@ pub trait BufRead: Read {
     }
     fn read_line(&mut self, to: &mut String) -> Result<usize> {
         let mut line = vec![];
-        let n = self.read_until(b'\n', &mut line)?;
-        to.push_str(&words(line)?);
-        Ok(n)
+        let r = self.read_until(b'\n', &mut line);
+        also_what_came_before_an_error(line, r, to)
     }
     fn lines(self) -> LinesOf<Self> where Self: Sized { LinesOf { from: self } }
 }
@@ -182,6 +186,11 @@ static AHEAD: crate::sync::Mutex<Ahead> = crate::sync::Mutex::new(Ahead { read: 
 impl Stdin {
     pub fn read_line(&self, to: &mut String) -> Result<usize> {
         let mut line = vec![];
+        let r = Self::read_until_its_end(&mut line);
+        let n = line.len();
+        also_what_came_before_an_error(line, r.map(|_| n), to)
+    }
+    fn read_until_its_end(line: &mut Vec<u8>) -> Result<()> {
         let mut ahead = AHEAD.lock().unwrap();
         loop {
             let Ahead { read: b, next_line: at } = &mut *ahead;
@@ -189,16 +198,13 @@ impl Stdin {
             let n = rest.iter().position(|c| *c == b'\n').map_or(rest.len(), |i| i + 1);
             line.extend_from_slice(&rest[..n]);
             *at += n;
-            if line.last() == Some(&b'\n') { break }
+            if line.last() == Some(&b'\n') { return Ok(()) }
             b.resize(1 << 16, 0);
             *at = 0;
             let got = again_after_a_signal(|| read_from(0, b));
             b.truncate(*got.as_ref().unwrap_or(&0));
-            if got? == 0 { break }
+            if got? == 0 { return Ok(()) }
         }
-        let n = line.len();
-        to.push_str(&words(line)?);
-        Ok(n)
     }
     pub fn lines(self) -> Lines { Lines }
 }

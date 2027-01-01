@@ -1,6 +1,6 @@
 //! Reading line by line from what comes in pieces, a limit, packets, and who has the lock of a file.
 use std::fs::{self, File, TryLockError};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Result, Write};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read, Result, Write};
 use std::net::UdpSocket;
 use std::os::unix::net::UnixDatagram;
 use std::time::Duration;
@@ -12,6 +12,16 @@ impl Read for Pieces {
         to[..p.len()].copy_from_slice(p);
         Ok(p.len())
     }
+}
+struct Breaks(Vec<Option<&'static [u8]>>);
+impl Read for Breaks {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        match self.0.remove(0) { Some(p) => { to[..p.len()].copy_from_slice(p); Ok(p.len()) } None => Err(Error::new(ErrorKind::WouldBlock, "later")) }
+    }
+}
+fn an_error_in_a_line() {
+    let mut r = BufReader::new(Breaks(vec![Some(b"first half, "), None, Some(b"second half\n"), Some(b"\xff"), None, Some(b"\xff\n"), Some(b"")]));
+    for _ in 0..5 { let mut l = String::from("> "); println!("{:?} {l:?}", r.read_line(&mut l).map_err(|e| e.kind())); println!("{l:?}"); }
 }
 fn lines() {
     let mut r = BufReader::new(Pieces(vec![b"on", b"e\ntwo\r\n\nthr", b"ee", b"\nrest", b" of it"]));
@@ -71,4 +81,4 @@ fn locks() {
     println!("{}", busy(b.try_lock()));
     fs::remove_file(&at).unwrap();
 }
-fn main() { lines(); packets(); locks(); }
+fn main() { lines(); an_error_in_a_line(); packets(); locks(); }
