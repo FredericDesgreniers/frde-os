@@ -4,9 +4,33 @@ pub struct Error { code: i32, own_words: &static str }
 pub type Result<T> = crate::result::Result<T, Error>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ErrorKind { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, WriteZero, BrokenPipe, Other, WouldBlock, TimedOut, ConnectionRefused, ConnectionReset, AddrInUse, Interrupted, NotADirectory, IsADirectory, DirectoryNotEmpty }
+pub fn copy<R: Read + ?Sized, W: Write + ?Sized>(from: &mut R, to: &mut W) -> Result<u64> {
+    let (mut piece, mut all) = (vec![0; 1 << 16], 0);
+    loop {
+        match from.read(&mut piece) {
+            Ok(0) => return Ok(all),
+            Ok(n) => { to.write_all(&piece[..n])?; all += n as u64; }
+            Err(e) if e.kind() == ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+}
+impl From<ErrorKind> for Error { fn from(kind: ErrorKind) -> Error { Error::new(kind, kind.in_words()) } }
+impl ErrorKind {
+    fn in_words(self) -> &static str {
+        use ErrorKind::*;
+        match self {
+            NotFound => "entity not found", PermissionDenied => "permission denied", AlreadyExists => "entity already exists", InvalidInput => "invalid input parameter", InvalidData => "invalid data",
+            UnexpectedEof => "unexpected end of file", WriteZero => "write zero", BrokenPipe => "broken pipe", Other => "other error", WouldBlock => "operation would block", TimedOut => "timed out",
+            ConnectionRefused => "connection refused", ConnectionReset => "connection reset", AddrInUse => "address in use", Interrupted => "operation interrupted", NotADirectory => "not a directory",
+            IsADirectory => "is a directory", DirectoryNotEmpty => "directory not empty",
+        }
+    }
+}
 impl Error {
     pub fn new(kind: ErrorKind, what: &static str) -> Error { Error { code: -(kind as i32) - 1, own_words: what } }
     pub fn other(what: &static str) -> Error { Error::new(ErrorKind::Other, what) }
+    pub fn from_raw_os_error(code: i32) -> Error { Error { code, own_words: "" } }
     pub fn raw_os_error(&self) -> Option<i32> { if self.code > 0 { Some(self.code) } else { None } }
     pub fn kind(&self) -> ErrorKind {
         use ErrorKind::*;
@@ -104,7 +128,20 @@ pub trait BufRead: Read {
         let r = self.read_until(b'\n', &mut line);
         also_what_came_before_an_error(line, r, to)
     }
+    fn split(self, at: u8) -> Split<Self> where Self: Sized { Split { from: self, at } }
     fn lines(self) -> LinesOf<Self> where Self: Sized { LinesOf { from: self } }
+}
+pub struct Split<R> { from: R, at: u8 }
+impl<R: BufRead> Iterator for Split<R> {
+    type Item = Result<Vec<u8>>;
+    fn next(&mut self) -> Option<Result<Vec<u8>>> {
+        let mut part = vec![];
+        match self.from.read_until(self.at, &mut part) {
+            Ok(0) => None,
+            Ok(_) => { if part.last() == Some(&self.at) { part.pop(); } Some(Ok(part)) }
+            Err(e) => Some(Err(e)),
+        }
+    }
 }
 pub struct LinesOf<R> { from: R }
 impl<R: BufRead> Iterator for LinesOf<R> {
@@ -207,6 +244,8 @@ impl Stdin {
         }
     }
     pub fn lines(self) -> Lines { Lines }
+    // WHY: each line is taken whole already, so there is nothing to hold.
+    pub fn lock(&self) -> Stdin { Stdin }
 }
 pub struct Lines;
 impl Iterator for Lines {

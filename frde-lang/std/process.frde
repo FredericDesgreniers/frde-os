@@ -39,7 +39,7 @@ type WriteEnd = File;
 fn pipe() -> Result<(ReadEnd, WriteEnd)> {
     let mut two = [0i32; 2];
     asked(unsafe { x86_syscall(293, two.as_mut_ptr() as usize as u64, 0o2000000, 0, 0, 0, 0) })?;
-    let above = |f: File| Ok(if f.fd() < 3 { File::of(asked(above_the_first_three(f.fd()))? as i32) } else { f });
+    let above = |f: File| -> Result<File> { Ok(if f.fd() < 3 { File::of(asked(above_the_first_three(f.fd()))? as i32) } else { f }) };
     let [from, to] = two.map(File::of);
     Ok((above(from)?, above(to)?))
 }
@@ -88,6 +88,8 @@ impl Command {
     pub fn stdin<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[0] = Some(s.into()); self }
     pub fn stdout<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[1] = Some(s.into()); self }
     pub fn stderr<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[2] = Some(s.into()); self }
+    pub fn get_program(&self) -> &OsStr { &self.program }
+    pub fn get_args(&self) -> impl Iterator<Item = &OsStr> { self.args.iter().map(|a| &**a) }
     pub fn exec(&mut self) -> Error {
         let become_it = |all: &Command| -> Result<Error> {
             if all.ends.iter().any(|e| matches!(e, Some(Stdio::Pipe))) { return Err(Error::new(ErrorKind::InvalidInput, "nobody is left to hold the other end of a pipe")) }

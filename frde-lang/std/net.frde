@@ -174,6 +174,7 @@ impl Socket {
     fn read(&self, to: &mut [u8]) -> io::Result<usize> { asked(unsafe { x86_syscall(45, self.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, 0, 0) }) }
     // WHY: without this, writing to someone who is gone would end the program.
     fn write(&self, b: &[u8]) -> io::Result<usize> { const NO_SIGNAL: u64 = 0x4000; asked(unsafe { x86_syscall(44, self.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, NO_SIGNAL, 0, 0) }) }
+    fn send_to(&self, b: &[u8], at: &[u8]) -> io::Result<usize> { asked(unsafe { x86_syscall(44, self.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, at.as_ptr() as usize as u64, at.len() as u64) }) }
     fn shutdown(&self, how: Shutdown) -> io::Result<()> { asked(unsafe { x86_syscall(48, self.0 as u64, how as u64, 0, 0, 0, 0) }).map(|_| ()) }
     fn try_clone(&self) -> io::Result<Socket> { asked(unsafe { x86_syscall(72, self.0 as u64, 1030, 0, 0, 0, 0) }).map(|n| Socket(n as i32)) }
     fn wait_at_most(&self, what: u64, d: Option<Duration>) -> io::Result<()> {
@@ -214,6 +215,8 @@ macro_rules! streams { ($($n:ident)*) => { $(
         pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
         pub fn set_write_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(21, d) }
     }
+    impl Read for &$n { fn read(&mut self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) } }
+    impl Write for &$n { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.0.write(b) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
     impl Read for $n { fn read(&mut self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) } }
     impl Write for $n { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.0.write(b) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
 )* } }
@@ -268,7 +271,7 @@ impl UdpSocket {
     pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
     pub fn send_to(&self, b: &[u8], to: impl ToSocketAddrs) -> io::Result<usize> {
         let (at, n) = to.to_socket_addrs()?.next().ok_or(Error::new(ErrorKind::InvalidInput, "no addresses to send data to"))?.to_linux();
-        asked(unsafe { x86_syscall(44, self.0.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, at.as_ptr() as usize as u64, n as u64) })
+        self.0.send_to(b, &at[..n])
     }
     pub fn recv_from(&self, to: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let (mut from, mut room) = ([0u8; 28], 28u32);
@@ -300,6 +303,7 @@ pub mod unix {
     impl UnixListener {
         pub fn bind(at: impl AsRef<Path>) -> io::Result<UnixListener> { let s = Socket::new(UNIX, STREAM)?; s.with_address(49, &named(at.as_ref())?)?; s.listen()?; Ok(UnixListener(s)) }
         pub fn accept(&self) -> io::Result<(UnixStream, ())> { Ok((UnixStream(self.0.accept()?.0), ())) }
+        pub fn incoming(&self) -> impl Iterator<Item = io::Result<UnixStream>> { crate::iter::repeat_with(|| self.accept().map(|a| a.0)) }
     }
     pub struct UnixDatagram(Socket);
     impl UnixDatagram {
@@ -307,6 +311,8 @@ pub mod unix {
         pub fn unbound() -> io::Result<UnixDatagram> { Ok(UnixDatagram(Socket::new(UNIX, PACKETS)?)) }
         pub fn connect(&self, to: impl AsRef<Path>) -> io::Result<()> { self.0.with_address(42, &named(to.as_ref())?) }
         pub fn send(&self, b: &[u8]) -> io::Result<usize> { self.0.write(b) }
+        pub fn send_to(&self, b: &[u8], to: impl AsRef<Path>) -> io::Result<usize> { let at = named(to.as_ref())?; self.0.send_to(b, &at) }
+        pub fn set_nonblocking(&self, yes: bool) -> io::Result<()> { self.0.blocks(!yes) }
         pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
         pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
     }

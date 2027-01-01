@@ -19,6 +19,7 @@ impl Duration {
     pub fn as_secs_f64(&self) -> f64 { self.secs as f64 + self.nanos as f64 / 1e9 }
     pub fn as_secs_f32(&self) -> f32 { self.as_secs_f64() as f32 }
     pub fn checked_add(self, o: Duration) -> Option<Duration> { let n = self.nanos + o.nanos; Some(Duration { secs: self.secs.checked_add(o.secs)?.checked_add((n / 1_000_000_000) as u64)?, nanos: n % 1_000_000_000 }) }
+    pub const fn is_zero(&self) -> bool { self.secs == 0 && self.nanos == 0 }
     pub fn checked_sub(self, o: Duration) -> Option<Duration> { let (s, n) = if self.nanos >= o.nanos { (0, self.nanos - o.nanos) } else { (1, self.nanos + 1_000_000_000 - o.nanos) }; Some(Duration { secs: self.secs.checked_sub(o.secs)?.checked_sub(s)?, nanos: n }) }
     pub fn saturating_sub(self, o: Duration) -> Duration { self.checked_sub(o).unwrap_or(Duration::ZERO) }
 }
