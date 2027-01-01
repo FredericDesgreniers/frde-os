@@ -97,8 +97,15 @@ pub fn gives_one_away(t: Ty) -> bool {
 pub fn can_keep_one(t: Ty) -> bool {
     finds(t, Seen::AsItIs, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
 }
-// WHY: who can tell that a part was copied looks at where it is, or calls someone that can't be followed. So only what does neither shares anything, and whatever
-// else there is costs time and is right.
+pub fn is_a_raw_one(t: Ty) -> bool {
+    match *t {
+        Kind::Ref(_, u) => is_a_raw_one(u),
+        Kind::Ptr(..) => true,
+        Kind::Adt(a, _) => is_from_std(adt(a).module) && matches!(adt(a).name.sym.str(), "NonNull" | "AtomicPtr"),
+        _ => false,
+    }
+}
+// WHY: who can tell that a part was copied looks at where it is, so whoever has anything that says so shares nothing. That costs time and is right.
 pub fn is_plain_code(t: Ty) -> bool {
     static ALL: Memo<Ty, bool> = Memo::new();
     if let Some(b) = ALL.get(&t) {
@@ -111,20 +118,14 @@ pub fn is_plain_code(t: Ty) -> bool {
             continue;
         }
         match *t {
-            Kind::Ptr(..) => return ALL.put(t, false),
-            Kind::Fn(_, given, _) if !given.iter().any(|t| is_what_writes_a_text(*t)) => return ALL.put(t, false),
-            Kind::Dyn(all) if !all.iter().all(|b| is_one_of_texts(b.of)) => return ALL.put(t, false),
+            _ if is_a_raw_one(t) => return ALL.put(t, false),
             Kind::Ref(_, u) => todo.push(u),
-            // WHY: whoever gets one out of its parts has it in a place of its own then.
-            Kind::Adt(_, args) => todo.extend(args),
+            // WHY: nobody outside of the library sees what it has in there.
+            Kind::Adt(a, args) if is_from_std(adt(a).module) => todo.extend(args),
             _ => todo.extend(all_fields(t)),
         }
     }
     ALL.put(t, true)
-}
-fn is_one_of_texts(t: u32) -> bool {
-    let it = trait_(t);
-    is_from_std(it.module) && matches!(it.name.sym.str(), "Debug" | "Display" | "Write")
 }
 // WHY: what is behind an `Rc` is never a part of anything else, and nobody outside of the library can name it.
 fn is_what_counts(t: Ty) -> bool {
@@ -133,9 +134,6 @@ fn is_what_counts(t: Ty) -> bool {
 // WHY: what is looked at in a signal can't be changed there, so only what can be changed behind a `&` is able to keep one.
 pub fn finds_what_can_keep_one(found: Ty) -> bool {
     can_keep_one(if let Kind::Ptr(_, t) = *found { t } else { found })
-}
-fn is_what_writes_a_text(t: Ty) -> bool {
-    matches!(*t, Kind::Ref(true, u) if matches!(*u, Kind::Adt(a, _) if is_from_std(adt(a).module) && adt(a).name.sym.str() == "Formatter"))
 }
 fn is_unknown(t: Ty) -> bool {
     matches!(*t, Kind::Dyn(_))

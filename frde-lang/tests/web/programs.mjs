@@ -234,9 +234,13 @@ const START_OF_CHANGES = START.replace("struct H { c: Cell<P>, n: Cell<u32>,", "
 use web::{land, signal, Live};
 #[derive(Clone, Debug, PartialEq)] struct Plain<T>(T);
 impl<T: Copy> Plain<T> { fn get(&self) -> T { self.0 } fn set(&mut self, v: T) { self.0 = v; } fn replace(&mut self, v: T) -> T { mem::replace(&mut self.0, v) } }
+struct By { by: fn(&mut Vec<H>) }
 struct Old { is: &'static Vec<H>, was: Vec<H> }
 fn old(v: Live<Vec<H>>) -> Old { v.with(|v| Old { is: unsafe { &*(v as *const Vec<H>) }, was: v.clone() }) }
 `;
+// Each way to hand over a change, or what does it in there. Most are closures, as only those share anything.
+const closure = (f) => f, in_a_field = (f) => `|r: &mut Vec<H>| { let all = [By { by: ${f} }]; for u in &all { std::iter::once(&mut *r).for_each(u.by); } }`;
+const given_as = [closure, closure, (f) => `{ let f: fn(&mut Vec<H>) = ${f}; f }`, closure, (f) => `{ let f: Box<dyn Fn(&mut Vec<H>)> = Box::new(${f}); f }`, closure, in_a_field, closure, (f) => `By { by: ${f} }.by`];
 PARTS.H2 = { ...PARTS.H, t: "T" };
 for (let i = Number(from); i < Number(from) + Math.ceil(Number(many) / 2) + 1; i++) {
   seed = i * 104729;
@@ -255,7 +259,7 @@ fn main() {
         assert!(rows.get() == wanted, "c{}: {:?} and not {wanted:?}", $n, rows.get());
         for (i, o) in all.iter().enumerate() { assert!(*o.is == o.was, "c{} changed what was there before c{i}", $n); }
     }} }
-${fns.map((_, k) => `    both!(${k}, |r: &mut Vec<H>| { let (a, b) = r.split_at_mut(${1 + (k % 3)}); c${k}(&mut a[0], &mut b[${k % 2}], ${k * 3}); });`).join("\n")}
+${fns.map((_, k) => `    both!(${k}, ${given_as[k % given_as.length](`|r: &mut Vec<H>| { let (a, b) = r.split_at_mut(${1 + (k % 3)}); c${k}(&mut a[0], &mut b[${k % 2}], ${k * 3}); }`)});`).join("\n")}
 }
 `);
   check_frozen(file);

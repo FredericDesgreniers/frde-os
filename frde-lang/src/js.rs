@@ -525,6 +525,7 @@ struct Writer<'a> {
     is_cell: Vec<bool>,
     is_lent: bool,
     is_ours: bool,
+    is_asked_about_pointers: bool,
     will_change: bool,
     goes_in: Option<mir::Place>,
     copied: Vec<(mir::Place, Ex)>,
@@ -1234,7 +1235,14 @@ impl Writer<'_> {
             self.p.sharing.is_lost_in(&self.p.made_now);
         }
     }
+    // WHY: nobody knows whom it calls, and who was made for others doesn't copy before it writes. What makes a text only gives away the text, and what it was given to show.
+    fn calls_who_knows_whom(&mut self) {
+        if !(in_library(self.at) && self.at.place().0.ends_with("/fmt.frde")) {
+            self.p.sharing.is_lost_in(&self.p.made_now);
+        }
+    }
     fn call_value(&mut self, f: Ex, args: Vec<Arg>, ret: Ty) -> Ex {
+        self.calls_who_knows_whom();
         let mut all = vec![(f, MEMBER)];
         all.extend(args.into_iter().filter(|a| !is_empty(a.0)).map(|a| (a.1, 1)));
         let form = format!("{{}}({})", vec!["{}"; all.len() - 1].join(", "));
@@ -1849,6 +1857,9 @@ impl Writer<'_> {
             Rv::Bin(op, [a, b], x, _) => {
                 let (a, b) = (self.val(a), self.val(b));
                 let x = self.ty(*x);
+                if let (true, Looks::Pointer(t)) = (self.is_asked_about_pointers, looks(x)) {
+                    self.p.sharing.tells_where(&self.p.made_now, t);
+                }
                 self.arith(*op, a, b, x)
             }
             Rv::Neg(v, t) => {
@@ -2152,7 +2163,7 @@ pub fn shared_instead(f: u32) -> Option<&'static str> {
 
 impl Program {
     fn writer(&mut self, args: Tys) -> Writer<'_> {
-        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, is_ours: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], out: vec![], at: Span(0) }
+        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, is_ours: false, is_asked_about_pointers: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], out: vec![], at: Span(0) }
     }
     fn make(&mut self, i: Inst) -> Option<Function> {
         let (params, ret) = sig_of(i);
@@ -2175,6 +2186,7 @@ impl Program {
                 return None;
             };
             w.named_as_in(&body);
+            w.is_asked_about_pointers = params.iter().any(|t| is_a_raw_one(*t));
             w.is_ours = matches!(i, Inst::Fn(f, _) if is_a_clone_part_by_part(f));
             return Some(w.body(&body, params.len()));
         }
@@ -2244,7 +2256,10 @@ impl Writer<'_> {
             return self.run(Ex::call("each", vec![list, n, plain(&f)], Does::Changes));
         }
         match *t {
-            Kind::Dyn(_) => self.run(Ex::of("{}.w.drop?.({})", WHOLE, vec![(p.clone(), MEMBER), (p, 1)]).does(Does::Changes)),
+            Kind::Dyn(_) => {
+                self.calls_who_knows_whom();
+                self.run(Ex::of("{}.w.drop?.({})", WHOLE, vec![(p.clone(), MEMBER), (p, 1)]).does(Does::Changes));
+            }
             Kind::Adt(a, args) if adt(a).lang.is_some_and(|l| l.str() == "box") => self.drop_at(p.behind(false), args[0]),
             Kind::Adt(a, _) => {
                 if let Some(i) = drop_impl(t) {

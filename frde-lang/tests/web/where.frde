@@ -1,4 +1,4 @@
-//! A change that asks where something is, by way of someone that the compiler can't follow, finds it where it was, also after a write. `programs.mjs` makes a program of the start and each part, and puts each way to ask into `key`.
+//! A change that asks where something is, or writes to it, by way of someone that the compiler can't follow, does what it would do to a value of its own, and nobody else's is changed. `programs.mjs` makes a program of the start and each part, and puts each way to ask into `key`.
 use std::{cell::Cell, fmt::{Debug, Display, Formatter}};
 use web::{land, signal};
 #[derive(Clone, PartialEq, Debug)]
@@ -8,7 +8,7 @@ fn both(what: &str, f: impl Fn(&mut Vec<Row>)) {
     let (rows, set) = signal(vec![Row { id: 1 }, Row { id: 2 }]);
     let mut wanted = rows.get();
     f(&mut wanted);
-    set.update(|r| f(r));
+    rows.with(|old| { let was = old.clone(); set.update(|r| f(r)); assert!(*old == was, "{what}: it was {was:?} before and is {old:?} now"); });
     land();
     assert!(wanted.len() == 1 && rows.get() == wanted, "{what}: {:?} and not {wanted:?}", rows.get());
 }
@@ -78,6 +78,67 @@ struct Says<'a>(&'a Row);
 impl Display for Says<'_> { fn fmt(&self, f: &mut Formatter) -> std::fmt::Result { write!(f, "{}", key(self.0)) } }
 fn by(r: &Row) -> String { format!("{}", Says(r)) }
 fn main() { both("a text", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }
+//---
+struct Rule { apply: fn(&mut Row) }
+fn main() {
+    let rules = [Rule { apply: |r| r.id += 7 }];
+    both("one in a struct that the library is given", |r| { for u in &rules { r.iter_mut().for_each(u.apply); } r.pop(); });
+}
+//---
+struct By(fn(&mut Row, &mut Formatter) -> std::fmt::Result, Cell<Option<Box<Row>>>);
+impl Display for By { fn fmt(&self, f: &mut Formatter) -> std::fmt::Result { let mut r = self.1.take().unwrap(); (self.0)(&mut r, f)?; self.1.set(Some(r)); Ok(()) } }
+fn main() {
+    let (row, set) = signal(Box::new(Row { id: 1 }));
+    row.with(|old| {
+        set.update(|r| { let by = By(|r, f| { r.id += 1; write!(f, "{}", r.id) }, Cell::new(Some(std::mem::replace(r, Box::new(Row { id: 0 }))))); assert!(by.to_string() == "2"); *r = by.1.take().unwrap(); });
+        assert!(old.id == 1, "it was changed by what makes a text");
+    });
+    land();
+    assert!(row.get().id == 2);
+}
+//---
+#[derive(Clone, PartialEq, Debug)]
+struct Lines { all: Vec<String> }
+impl std::fmt::Write for Lines { fn write_str(&mut self, s: &str) -> std::fmt::Result { self.all.push(s.to_string()); Ok(()) } }
+fn main() {
+    use std::fmt::Write;
+    let (rows, set) = signal(vec![Lines { all: vec![] }, Lines { all: vec![] }]);
+    rows.with(|old| { set.update(|r| write!(r[0], "{}", 12).unwrap()); assert!(old[0].all.is_empty(), "a text was written to what was there before"); });
+    land();
+    assert!(rows.get()[0].all == ["12"]);
+}
+//---
+use std::ptr::NonNull;
+fn main() { both("a pointer that can't be null", |r| { let was = NonNull::from(&r[0]); r[0].id = 7; r.retain(|r| NonNull::from(r) != was); }); }
+//---
+fn main() {
+    let (rows, set) = signal(vec![Row { id: 1 }, Row { id: 2 }]);
+    rows.with(|old| set.update(|r| if r.iter().map(std::ptr::from_ref).eq(old.iter().map(std::ptr::from_ref)) { r.clear(); }));
+    land();
+    assert!(rows.get().len() == 2, "only the library ever had a pointer");
+}
+//---
+use std::ptr::NonNull;
+fn main() {
+    let (rows, set) = signal(vec![Row { id: 1 }]);
+    let kept = Cell::new(None);
+    set.update(|r| { kept.set(Some(NonNull::from(&r[0]))); r[0].id = 7; });
+    land();
+    assert!(rows.with(|r| kept.get() == Some(NonNull::from(&r[0]))), "one that was kept and can't be null");
+}
+//---
+fn main() {
+    let (rows, _) = signal(vec![Row { id: 1 }]);
+    let guesses = web::action(move |act, id: u32| {
+        let f: Box<dyn Fn(&mut Vec<Row>)> = Box::new(move |r| r[0].id = id);
+        rows.with(|old| { act.guess(rows, f); assert!(old[0].id == 1, "a guess changed what was there before"); });
+        web::promise(|| { web::wait_for(web::after(5)); Ok::<(), String>(()) })
+    });
+    guesses.run(7);
+    land();
+    assert!(rows.get()[0].id == 7);
+    web::promise(move || { web::wait_for(web::after(30)); assert!(rows.get()[0].id == 1, "a guess stayed"); });
+}
 //---
 // Nobody tells anything here, so what makes a text or says why a program stops is no reason to copy.
 #[derive(Clone, PartialEq, Debug)]
