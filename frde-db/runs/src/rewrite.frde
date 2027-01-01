@@ -167,6 +167,7 @@ impl<D: BlockDevice> Store<D> {
         let index = match s.index(&mut self.files) {
             Err(StoreError::Damaged | StoreError::Unreadable) => {
                 s.has_to_be_rewritten = false;
+                out.iter_mut().for_each(|o| o.abandon(&mut self.files));
                 return Ok(Phase::Journal(None));
             }
             index => index?,
@@ -262,6 +263,7 @@ impl<D: BlockDevice> Store<D> {
         let index = match run.index(&mut self.files) {
             Err(StoreError::Damaged | StoreError::Unreadable) => {
                 run.has_to_be_rewritten = false;
+                out.iter_mut().for_each(|o| o.abandon(&mut self.files));
                 return Ok(Phase::Runs(None));
             }
             index => index?,

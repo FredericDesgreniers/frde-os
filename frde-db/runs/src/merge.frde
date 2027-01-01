@@ -37,7 +37,12 @@ impl Out {
         }
     }
     fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Option<Run>), StoreError> {
-        Ok((self.live.finish(files)?, self.buried.finish(files)?))
+        let live = self.live.finish(files)?;
+        let buried = self.buried.finish(files);
+        if buried.is_err() {
+            live.iter().for_each(|r| files.space.give_back_what_no_root_names(&r.file.chunks));
+        }
+        Ok((live, buried?))
     }
     fn abandon<D>(&mut self, files: &mut Files<D>) {
         self.live.abandon(files);
@@ -94,7 +99,11 @@ impl Flush {
 
     pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Segment>, Option<Run>, Option<Run>), StoreError> {
         let journal = self.journal.finish(files)?;
-        let (live, buried) = self.out.finish(files)?;
+        let out = self.out.finish(files);
+        if out.is_err() {
+            journal.iter().for_each(|s| files.space.give_back_what_no_root_names(&s.file.chunks));
+        }
+        let (live, buried) = out?;
         Ok((journal, live, buried))
     }
     pub fn abandon<D>(&mut self, files: &mut Files<D>) {

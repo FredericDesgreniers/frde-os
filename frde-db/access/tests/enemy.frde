@@ -436,6 +436,44 @@ fn what_changed_says_what_was_there_only_to_who_may_see_the_past() {
 }
 
 #[test]
+fn whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it() {
+    let all_but_the_past = [Rights::SEE, Rights::CHANGE, Rights::CORRECT_THE_PAST, Rights::FORGET, Rights::RULE, Rights::SEE_WHO_DID_WHAT].into_iter().fold(Rights::SEE, Rights::and);
+    for (rights, sees_it) in [(all_but_the_past, false), (Rights::ALL, true)] {
+        let mut w = Guard::new(Db::format(SimDisk::new(20_000, 1), 1, 1, Settings::default(), no_marks).unwrap());
+        let (role, user) = (Rule::role(b"r", &[Grant::under(rights, b"")]), Rule::user(b"ann", &[Has { role: b"r".to_vec(), is_for: vec![] }]));
+        owner_writes(&mut w, 1, 1, &[role.write(SINCE_EVER, FOREVER), user.write(SINCE_EVER, FOREVER)]);
+        let index = [Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()];
+        w.as_the_owner().commit(1, &[Tx { partition: 1, writes: &index, ..Default::default() }]).unwrap();
+        for (time, value) in [(10, 7111), (20, 7222), (30, 3)] {
+            let note = format!("the salary is {value} now");
+            w.as_the_owner().commit(time, &[Tx { partition: 1, tenant: 1, by: b"owner", note: note.as_bytes(), writes: &[Write::from_now_on(b"ann", 1, time, Value::Int(value))], ..Default::default() }]).unwrap();
+        }
+        let last = w.as_the_owner().last_number();
+        let mut s = w.session(1, b"ann", 40).unwrap();
+        let mut answers: Vec<(&str, String)> = vec![];
+        for known in 0..=last {
+            for valid in [5, 15, 25, 35, 40] {
+                let at = At { valid, known };
+                answers.push(("get", format!("{:?}", s.get(b"ann", 1, at, |r| format!("{r:?}")))));
+                s.scan(Which::Under(b""), None, Start::AtTheFirst, at, |r| { answers.push(("scan", format!("{r:?}"))); true }).unwrap();
+                s.find(1, (Bound::Included(Value::Int(7000)), Bound::Unbounded), at, |_| { answers.push(("find", "7111".into())); true }).unwrap();
+                _ = s.changes(Which::Under(b""), None, at, |c| answers.push(("changes", format!("{c:?}"))));
+            }
+            s.over_a_time(b"ann", 1, Period { from: 0, to: 50 }, known, |r| answers.push(("over a time", format!("{r:?}")))).unwrap();
+            answers.push(("transaction", s.transaction(known).unwrap().map_or(String::new(), |t| String::from_utf8(t.note).unwrap())));
+            if known < last && s.who_changed(b"ann", 1, known).unwrap().is_some() {
+                answers.push(("who changed", "7111".into()));
+            }
+        }
+        s.history(b"ann", 1, |r| answers.push(("history", format!("{r:?}")))).unwrap();
+        for question in ["get", "scan", "find", "changes", "over a time", "transaction", "who changed", "history"] {
+            let told = answers.iter().filter(|(q, a)| *q == question && ["7111", "7222"].iter().any(|old| a.contains(old))).count();
+            assert_eq!(told > 0, sees_it, "{question}: {told}");
+        }
+    }
+}
+
+#[test]
 fn who_did_what_is_only_told_about_what_they_can_see() {
     let (mut told, mut hidden) = (0, 0);
     for seed in 0..60 {

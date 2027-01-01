@@ -3,8 +3,9 @@
 //! What somebody may do is written down as facts too: a role is a list of grants, and a user has roles. So it has a history,
 //! may be given for a time only, and reaches every copy with the data it guards. Everything a user asks goes through a
 //! `Session`, which knows only what its user may. What somebody may not see isn't there for them: no answer, error or
-//! message tells it from something that doesn't exist. Only a name that is taken can't be taken again, so who may make new
-//! things under a name learns that.
+//! message tells it from something that doesn't exist. There are two exceptions, and both tell only a name: one that is taken
+//! can't be taken again, so who may make new things under a name learns that. And who asks what changed hears of each thing
+//! that they may see by its name, also if it's gone already or only comes later.
 //!
 //! Owns: roles, users, what each grant reaches, and that nothing gets past them.
 //! Never: finds out who somebody is, or looks at data to answer whoever owns the whole machine.

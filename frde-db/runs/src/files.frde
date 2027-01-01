@@ -190,9 +190,18 @@ impl FileWriter {
             let rest = self.not_written.split_off(whole);
             let now = core::mem::replace(&mut self.not_written, rest);
             self.sums.extend(sums_of(&now));
-            self.write(files, &now)?;
+            self.write_or_abandon(files, &now)?;
         }
         Ok(at)
+    }
+
+    // WHY: whoever hears of an error drops this. Its room would stay taken, and nobody would ever clear what is in there.
+    fn write_or_abandon<D: BlockDevice>(&mut self, files: &mut Files<D>, bytes: &[u8]) -> Result<(), StoreError> {
+        let done = self.write(files, bytes);
+        if done.is_err() {
+            self.abandon(files);
+        }
+        done
     }
 
     fn write<D: BlockDevice>(&mut self, files: &mut Files<D>, mut bytes: &[u8]) -> Result<(), StoreError> {
@@ -222,7 +231,7 @@ impl FileWriter {
         self.end_the_block();
         let data = core::mem::take(&mut self.not_written);
         self.sums.extend(sums_of(&data));
-        self.write(files, &data)?;
+        self.write_or_abandon(files, &data)?;
         let mut whole = Writer::default();
         self.sums.iter().for_each(|s| whole.short(*s));
         whole.0.extend_from_slice(index);
@@ -232,13 +241,13 @@ impl FileWriter {
         sums_of(&whole.0).for_each(|s| sums.short(s));
         sums.0.resize(sums.0.len().next_multiple_of(BLOCK), 0);
         let sums_of_the_sums = sums_of(&sums.0).collect();
-        self.write(files, &whole.0)?;
+        self.write_or_abandon(files, &whole.0)?;
         if files.nothing_stays_behind_a_file {
             let blocks = self.blocks_written + (sums.0.len() / BLOCK) as u64;
             let to_the_end_of_the_chunk = blocks.next_multiple_of(files.space.blocks_of_a_chunk) - blocks;
             sums.0.resize(sums.0.len() + to_the_end_of_the_chunk as usize * BLOCK, 0);
         }
-        self.write(files, &sums.0)?;
+        self.write_or_abandon(files, &sums.0)?;
         Ok(Rc::new(File { chunks: core::mem::take(&mut self.chunks), data_blocks: self.sums.len() as u32, index_bytes, sums_of_the_sums }))
     }
 

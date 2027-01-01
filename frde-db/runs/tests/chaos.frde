@@ -1059,6 +1059,29 @@ fn what_is_refused_costs_nothing_of_the_past() {
 }
 
 #[test]
+fn a_flush_without_room_takes_none() {
+    let (mut full, mut done) = (0, 0);
+    for bytes_of_a_value in (1000..40_000).step_by(300) {
+        let mut s = Store::format(SimDisk::new(640, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false }, no_marks).unwrap();
+        s.put_all_in_files().unwrap();
+        let free = s.used().free_chunks;
+        let (chunk, key) = (s.used().bytes_of_a_chunk as usize, b"k");
+        let once = [(1, 0), (2, 0)].map(|(tx, from)| Known { key: key.to_vec(), tx, from, to: FOREVER, value: vec![tx as u8; bytes_of_a_value * free as usize * chunk / 40_000] });
+        for f in once {
+            put(&mut s, &(f.tx, f.tx as i64, vec![f]));
+        }
+        match s.put_all_in_files() {
+            Ok(()) => done += 1,
+            Err(e) => {
+                assert_eq!((e, s.used().free_chunks), (StoreError::Full, free), "{bytes_of_a_value}");
+                full += 1;
+            }
+        }
+    }
+    assert!(full > 20 && done > 20, "{full} {done}");
+}
+
+#[test]
 fn a_record_that_is_too_large_for_the_ring_waits_for_the_others() {
     let mut s = Store::format(SimDisk::new(4000, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
     let one = |tx, len| (tx, tx as i64, vec![Known { key: b"k".to_vec(), tx, from: 0, to: FOREVER, value: vec![7; len] }]);

@@ -131,7 +131,7 @@ impl Wal {
             return Err(AppendError::TooLargeForever);
         }
         let (offset, takes) = self.where_it_goes(blocks);
-        if self.used + takes > self.blocks {
+        if !self.has_room_for(payload.len()) {
             return Err(AppendError::NoRoomNow);
         }
         let mut h = Header { salt: self.salt, index: self.next.index, len: payload.len() as u32, chain: self.next.chain, payload_sum: crc32c(0, payload), sum: 0 };

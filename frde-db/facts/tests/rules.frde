@@ -524,6 +524,58 @@ fn what_is_put_in_the_place_of_a_value_is_in_an_index_that_is_made_again() {
     assert_eq!((how_many_have(&mut db, Value::Text(SECRET)), how_many_have(&mut db, another)), (0, 1));
 }
 
+fn forget_all(db: &mut Db<SimDisk>) -> Result<Forgotten, DbError> {
+    let mut f = db.forget();
+    loop {
+        match db.forget_step(&mut f, &mut OnlyWhatIsPending) {
+            Ok(Forgotten::More) => {}
+            Ok(Forgotten::Everywhere) => {
+                db.everybody_forgot(&f, &[], |_| ()).unwrap();
+                return Ok(Forgotten::Everywhere);
+            }
+            end => {
+                db.stop_forgetting(f);
+                return end;
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_forgotten_after_the_disk_was_full_is_gone_too() {
+    let (mut full, mut gone) = (0, 0);
+    for seed in 0..400 {
+        let mut rng = Rng::new(seed);
+        let settings = Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: seed % 2 == 1 };
+        let mut db = Db::format(SimDisk::new(3000, seed), seed, 5, settings, no_marks).unwrap();
+        let (mut time, free_at_last) = (1, 50 + rng.below(70) as u32);
+        let save = |db: &mut Db<SimDisk>, time, writes: &[Write]| db.commit(time, &[Tx { partition: 5, tenant: 1, writes, ..Default::default() }]).and_then(|_| db.put_all_in_files());
+        while db.used().free_chunks > free_at_last && time < 200 {
+            time += 1;
+            if save(&mut db, time, &[Write::from_now_on(format!("old/{time}").as_bytes(), 1, time, Value::Bytes(&vec![3; 1000 + rng.below(50_000) as usize]))]).is_err() {
+                break;
+            }
+        }
+        let large = vec![1; db.used().free_chunks as usize * 4096 * (50 + rng.below(25) as usize) / 100];
+        if save(&mut db, 300, &[Write::from_now_on(b"ann", 1, 300, Value::Text(SECRET)), Write::from_now_on(b"bob", 1, 300, Value::Bytes(&large)), Write::from_now_on(b"eve", 1, 300, Value::Int(5))]).is_err() {
+            continue;
+        }
+        let asks_to_forget = |db: &mut Db<SimDisk>, place| {
+            let (name, value) = Db::<SimDisk>::forget_this(&place);
+            db.commit(301, &[Tx { partition: 5, tenant: 1, writes: &[Write::from_now_on(&name, 0, 301, Value::Bytes(&value)).of_the_system()], ..Default::default() }]).is_ok()
+        };
+        if !asks_to_forget(&mut db, Place::entity(1, b"eve")) || forget_all(&mut db) != Err(DbError::Full) {
+            continue;
+        }
+        full += 1;
+        if asks_to_forget(&mut db, Place::under(1, b"old/")) && asks_to_forget(&mut db, Place::entity(1, b"ann")) && forget_all(&mut db) == Ok(Forgotten::Everywhere) {
+            assert!(!db.device().holds(SECRET.as_bytes()), "seed {seed}");
+            gone += 1;
+        }
+    }
+    assert!(full > 10 && gone > 5, "{full} {gone}");
+}
+
 #[test]
 fn nothing_gets_past_what_has_to_be_kept_or_gone() {
     let hold_name = Db::<SimDisk>::keep_until(b"a/");

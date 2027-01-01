@@ -67,6 +67,10 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         })
     }
 
+    fn can_see_what_was(&mut self, entity: &[u8], attribute: u32) -> Result<bool, DbError> {
+        self.can_see(Rights::SEE.and(Rights::SEE_THE_PAST), entity, attribute)
+    }
+
     fn was_read(&mut self, p: &Place) {
         if let Some(reads) = &mut self.reads {
             let new = (matches!(p.entity, Which::Exactly(_)), p.entity.name().to_vec(), p.attribute);
@@ -173,7 +177,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
     }
 
     pub fn history(&mut self, entity: &[u8], attribute: u32, each: impl FnMut(&Row)) -> Result<(), DbError> {
-        if self.can_see(Rights::SEE.and(Rights::SEE_THE_PAST), entity, attribute)? {
+        if self.can_see_what_was(entity, attribute)? {
             let tenant = self.tenant;
             self.db().history(Space::Data, tenant, entity, attribute, each)?;
         }
@@ -181,7 +185,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
     }
 
     pub fn over_a_time(&mut self, entity: &[u8], attribute: u32, time: Period, known: u64, each: impl FnMut(&Row)) -> Result<(), DbError> {
-        if self.can_see(Rights::SEE.and(Rights::SEE_THE_PAST), entity, attribute)? {
+        if self.can_see_what_was(entity, attribute)? {
             let tenant = self.tenant;
             self.db().over_a_time(Space::Data, tenant, entity, attribute, time, known, each)?;
         }
@@ -191,7 +195,8 @@ impl<'a, D: BlockDevice> Session<'a, D> {
     // WHY: a note is about all that was written together, and may say what was there before. So only who may see all of that everywhere may read it, and others ask about one change that they can see.
     pub fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, DbError> {
         let tenant = self.tenant;
-        if !self.access.may_everywhere_in(Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT), &Place::everything(tenant)) {
+        let right = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
+        if !self.access.may_everywhere_in(right, &Place::everything(tenant)) {
             return Ok(None);
         }
         Ok(self.db().transaction(number)?.filter(|t| t.tenant == tenant))
@@ -287,7 +292,6 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         }
         let place = Place { space: Space::Data, tenant, entity: place, attribute };
         let labels: Vec<&[u8]> = access.labels_it_may_see().collect();
-        let and_before = Rights::SEE.and(Rights::SEE_THE_PAST);
         for part in access.parts_of(Rights::SEE, &place) {
             if !labels.is_empty() {
                 let mut moved = false;
@@ -297,7 +301,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
                     return Err(DbError::StartOver);
                 }
             }
-            if access.may_everywhere_in(and_before, &part) {
+            if access.may_everywhere_in(Rights::SEE.and(Rights::SEE_THE_PAST), &part) {
                 self.db().changes(&part, since, now, &mut each)?;
                 continue;
             }
@@ -309,7 +313,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
             })?;
             for (entity, attribute) in which {
                 if self.can_see(Rights::SEE, &entity, attribute)? {
-                    let sees_what_was = self.can_see(and_before, &entity, attribute)?;
+                    let sees_what_was = self.can_see_what_was(&entity, attribute)?;
                     self.db().change_of(Space::Data, tenant, &entity, attribute, since, now, &mut |c| each(&Changed { was: c.was.filter(|_| sees_what_was), ..*c }))?;
                 }
             }
