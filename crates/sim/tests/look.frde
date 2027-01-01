@@ -110,7 +110,35 @@ fn each_event_is_there_with_who_did_it_and_what_it_changed() {
     let Shown::History(h) = rt.look(&Question::History { name: "f/diary".into(), most: ALL }).shown else { panic!() };
     assert_eq!(h.rows.iter().map(|c| (c.version.number, c.by.who.as_str(), c.version.look.as_str())).collect::<Vec<_>>(), [(last, "You", "dear diary, again"), (last - 1, "You", "dear diary")]);
     let Shown::Overview(o) = rt.look(&Question::Overview).shown else { panic!() };
-    assert_eq!((o.last, o.files, o.oldest_transaction), (last, rt.state().files.len() as u64, 1));
+    assert_eq!((o.last, o.oldest_transaction), (last, 1));
+    let kinds: Vec<_> = o.kinds.iter().map(|k| (k.begins_with.as_str(), k.called.as_str(), k.how_many, k.only_saved_until.is_some())).collect();
+    assert_eq!(kinds, [("f/", "Files", Some(rt.state().files.len() as u64), false), ("s/", "System", None, true), ("v/", "Apps", Some(rt.state().views.len() as u64), true)]);
+}
+
+#[test]
+fn the_database_itself_says_which_kinds_of_things_it_has() {
+    let kinds = |s: Shown| if let Shown::Overview(o) = s { o.kinds.into_iter().map(|k| (k.begins_with, k.called, k.icon)).collect::<Vec<_>>() } else { panic!() };
+    let without_any_event = Runtime::format(SimDisk::new(4000, 1), 1).unwrap();
+    let mut rest = AtRest::open(without_any_event).ok().unwrap();
+    let of_this_version = kinds(rest.look(&Question::Overview).shown);
+    assert_eq!(rows_of_things(rest.look(&Question::Things { under: "k/".into(), known: None, most: ALL }).shown), []);
+    let mut rt = machine(4000, 1);
+    assert_eq!(kinds(rt.look(&Question::Overview).shown), of_this_version);
+    let written = rows_of_things(rt.look(&Question::Things { under: "k/".into(), known: None, most: ALL }).shown);
+    assert_eq!(written.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["k/f/", "k/s/", "k/v/"]);
+    let (number, now) = (rt.kept().last_number() + 1, rt.state().now as i64);
+    let note = fos_json::json!({"at": now, "by": "user", "event": "file_written", "path": "one", "content": "1"}).to_string();
+    let mut db = Db::open(rt.into_device(), |_, _| ()).ok().unwrap().db;
+    let deals = [Write::at_all_times(b"k/deal/", 0, Value::Bytes(br#"{"called": "Deals", "icon": "banknote"}"#)), Write::at_all_times(b"k/f/", 0, Value::Bytes(br#"{"called": "Papers", "icon": "book"}"#))];
+    db.commit(now, &[Tx { partition: 0, tenant: 0, note: note.as_bytes(), number: Some(number), time: Some(now), writes: &deals, ..Default::default() }]).unwrap();
+    let mut disk = db.into_device();
+    let mut rest = AtRest::open(Borrowed::new(NeverWritten(&mut disk))).ok().unwrap();
+    let Shown::Overview(o) = rest.look(&Question::Overview).shown else { panic!() };
+    assert_eq!(o.kinds.iter().filter(|k| k.only_saved_until.is_some()).map(|k| k.called.as_str()).collect::<Vec<_>>(), ["System", "Apps"], "nobody knows that of the others");
+    assert_eq!(kinds(rest.look(&Question::Overview).shown).iter().map(|(_, called, _)| called.as_str()).collect::<Vec<_>>(), ["Deals", "Papers", "System", "Apps"]);
+    let mut rt = fos_sim::open(disk, now as u64, EXTENSIONS).ok().unwrap().0;
+    does(&mut rt, write("one", "2"));
+    assert_eq!(kinds(rt.look(&Question::Overview).shown).iter().map(|(_, called, _)| called.as_str()).collect::<Vec<_>>(), ["Deals", "Files", "System", "Apps"], "a machine says what its own kinds are");
 }
 
 fn everything_it_can_ask(rt: &mut Runtime<SimDisk>, name: &str) -> String {
