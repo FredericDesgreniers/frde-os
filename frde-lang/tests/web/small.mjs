@@ -9,7 +9,7 @@ const below = (n) => { state ^= state << 13; state >>>= 0; state ^= state >>> 17
 const pick = (l) => l[below(l.length)];
 const NAMES = ["apple", "bread", "cheese", "dates", "eggs", "figs", "grapes", "herbs", "ice", "jam", "kiwis", "leeks", "mint", "nuts", "oats", "a", "e", "t"];
 let next = 0;
-const fresh = (not, n) => { const all = NAMES.filter((x) => !not.includes(x)); return Array.from({ length: n }, () => all.splice(below(all.length), 1)[0]); };
+const fresh = (not, n) => { const all = NAMES.filter((x) => !not.includes(x)); return Array.from({ length: Math.min(n, all.length) }, () => all.splice(below(all.length), 1)[0]); };
 const value = () => String(++next);
 const told = (seen) => `globalThis.tell(${seen.length && below(3) ? (below(2) ? `\`${seen.map((n) => `\${${n}}`).join(" ")}\`` : `[${seen.join(", ")}]`) : value()});`;
 // Every value is there once, so whoever finds the one of somebody else says another one.

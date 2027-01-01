@@ -106,7 +106,7 @@ function decimal(up, n) {
   return string_of((up ? "" : "-") + n);
 }
 function float_of_text(s) {
-  const t = said(s), of = RegExp("^([+-]?)(?:(inf|infinity)|(nan)|(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:e[+-]?[0-9]+)?)$", "i").exec(t);
+  const t = said(s), of = RegExp("^([+-]?)(?:(inf|infinity)|(nan)|(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:e[+-]?[0-9]+)?)$", "i").exec(t);
   return !of ? null : of[3] ? NaN : of[2] ? (of[1] === "-" ? -Infinity : Infinity) : Number(t);
 }
 function float_parts(v, is_32) {

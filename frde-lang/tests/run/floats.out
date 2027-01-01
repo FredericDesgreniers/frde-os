@@ -56,5 +56,11 @@ infinit None None
  None None
 ٣ None None
 00012.50 Some(12.5) Some(12.5)
+1048577 false
+1048577 true
+1048578 false
+1048579 false
+2097154 false
+true
    3.142|2.0     |+1.5|-0001.50
 exit 0
