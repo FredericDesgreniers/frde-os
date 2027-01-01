@@ -707,6 +707,9 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                 13 => {
                     let notes_of_other_tabs = [
                         r#"{"hello":{"tab":"x","screen":18446744073709551615,"seen":true}}"#,
+                        r#"{"hello":{"tab":"x","screen":1,"seen":true,"has":{"run":{"boots":1,"first_joined_at":0},"events":18446744073709551615}}}"#,
+                        r#"{"got":{"tab":"x","n":18446744073709551615}}"#,
+                        r#"{"got":{"tab":"nobody","n":0}}"#,
                         r#"{"do":{"tab":"y","n":0,"wanted":{"user":{"do":"file.write","path":"stolen","content":"x"}}}}"#,
                         r#"{"do":{"tab":"x","n":1,"wanted":{"view":{"name":"\u0000","action":{"do":7}}}}}"#,
                         r#"{"do":{"tab":"x","n":2,"wanted":{"user":{"do":"app.key","name":"gone","key":""}}}}"#,
@@ -715,8 +718,9 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                         r#"{"size":{"tab":"nobody","size":{"width":7,"height":7,"touch":true}}}"#,
                         r#"{"size":{"tab":"x","size":{"width":-2147483648,"height":2147483647,"touch":true}}}"#,
                         r#"{"did":{"tab":"x","n":18446744073709551615,"refused":"\u202e"}}"#,
-                        r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
+                        r#"{"events":{"tab":"b","n":1,"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
+                        r#"{"again":{"tab":"b","n":1,"screen":0,"after":0,"events":[],"beat":0,"saying":null,"then_all_is":[1,2]}}"#,
                         r#"{"do":{"tab":"x","n":3,"wanted":{"user":{"do":"account.skip","account":"google"}}}}"#,
                     ];
                     let note = rng.pick(&notes_of_other_tabs).as_bytes();
@@ -828,18 +832,28 @@ fn hostile_notes_to_a_follower(seed: u64) {
         (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
     }
     assert!(p.agree(), "seed {seed}: it never followed");
-    for kind in ["welcome", "events"] {
+    p.hears(HERE);
+    (0..4).for_each(|_| p.run(1000));
+    for kind in ["welcome", "events", "again"] {
         assert!(p.said_by_the_machine.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
-    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None };
+    let mut again = p.said_by_the_machine.iter().rfind(|n| n.get("again").is_some()).unwrap().clone();
+    let tick = json!({"at": 1, "by": {"view": {"name": "Ring"}}, "event": "app_ran", "name": "Ring", "input": "tick", "changes": [], "times": u64::MAX});
+    assert!(fos_json::from_value::<fos_harness::Event>(tick.clone()).unwrap().count() == u64::MAX);
+    again["again"]["events"] = json!([tick, tick]);
+    p.hears(&again.to_string());
+    (0..4).for_each(|_| p.run(1000));
+    assert!(p.agree(), "seed {seed}: a second answer with more ticks than can be counted");
+    let welcome = Note::Welcome { tab: "b".into(), n: 1, run: fos_link::Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
     p.hears(&fos_json::to_string(&welcome));
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 
     let (mut drawn, mut believed) = (0, 0);
     for _ in 0..80 {
-        let kind = *rng.pick(&["welcome", "events", "events", "did"]);
-        if kind == "welcome" {
-            // WHY: it asks to join, and the false welcome is the first to arrive.
+        let kind = *rng.pick(&["welcome", "events", "events", "did", "again"]);
+        let while_it_asks = kind == "welcome" || kind == "again" && rng.below(2) == 0;
+        if while_it_asks {
+            // WHY: it asks to join, and the false answer is the first to arrive.
             p.hears(HERE);
             p.up += 1000;
             p.follower.step(NOW + p.up, p.up).unwrap();
@@ -849,7 +863,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
             continue;
         }
         let mut note = (*rng.pick(&some)).clone();
-        if kind == "events" {
+        if kind == "events" || kind == "again" {
             note[kind]["after"] = p.follower.state_as_far_as_it_knows().unwrap().events.into();
         }
         let mut count = 0;

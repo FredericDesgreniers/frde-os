@@ -1461,6 +1461,76 @@ code = "!self.joined || self.checking_whether_the_way_still_works"
 without = "!self.joined"
 test = "crates/sim/tests/link.frde who_comes_back_gets_a_new_connection"
 
+[[rule]]
+rule = "Whoever still reads a long note says so, or the relay takes them for gone"
+file = "crates/web/src/tabs.frde"
+code = "something_came && was_silent_for(SAYS_THAT_IT_STILL_LISTENS_EVERY_MS)"
+without = "false"
+test = "crates/sim/tests/link.frde a_long_first_note_is_not_taken_for_silence"
+
+[[rule]]
+rule = "A slow screen doesn't fall further and further behind"
+file = "crates/link/src/way.frde"
+code = "!is_full && !self.lets_it_empty_first"
+without = "true"
+test = "crates/sim/tests/link.frde a_slow_screen_skips_ahead_instead_of_falling_behind"
+
+[[rule]]
+rule = "What one start of a machine says never goes on top of what another said"
+file = "crates/link/src/host.frde"
+code = "h.run == run"
+without = "true"
+test = "crates/sim/tests/link.frde what_a_machine_that_started_again_says_is_never_put_on_top_of_what_another_said"
+
+[[rule]]
+rule = "What is kept for those who come back doesn't fill the memory"
+file = "crates/link/src/lately.frde"
+code = "self.bytes > MOST_BYTES_TO_KEEP"
+without = "false"
+test = "crates/sim/tests/link.frde who_missed_too_much_gets_all_of_it"
+
+[[rule]]
+rule = "What was erased is never sent to who comes back"
+file = "crates/link/src/lately.frde"
+code = "n.event.takes_something_out_of_the_past()"
+without = "false"
+test = "crates/sim/tests/link.frde what_was_erased_is_not_kept_for_who_comes_back"
+
+[[rule]]
+rule = "Who goes on from where they were has exactly what the machine has"
+file = "crates/web/src/tabs.frde"
+code = "fingerprint(state) == then_all_is"
+without = "true"
+test = "crates/sim/tests/link.frde a_copy_that_went_wrong_is_replaced"
+
+[[rule]]
+rule = "A tab that got two answers isn't thought to have both"
+file = "crates/web/src/tabs.frde"
+code = "s.events != the_machine_thinks_we_have"
+without = "false"
+test = "crates/sim/tests/tabs.frde a_tab_that_asked_twice_of_a_busy_machine_misses_nothing"
+
+[[rule]]
+rule = "Ticks of two apps never become one"
+file = "crates/harness/src/types.frde"
+code = "!same_origin || *name != *next_name"
+without = "false"
+test = "crates/sim/tests/link.frde ticks_of_two_apps_stay_apart"
+
+[[rule]]
+rule = "Changes in one event do what they did one by one"
+file = "crates/app/src/keep.frde"
+code = "!only_sets(e) || one_is_inside_the_other(e)"
+without = "e.at == c.at"
+test = "crates/sim/tests/link.frde changes_put_together_do_what_they_did_one_by_one"
+
+[[rule]]
+rule = "Keys for an app that nobody sees aren't played back later"
+file = "crates/web/src/tabs.frde"
+code = "self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppKey { .. }))"
+without = "false"
+test = "crates/sim/tests/link.frde keys_for_an_app_that_nobody_sees_are_not_kept"
+
 # What is on the screen
 
 [[rule]]

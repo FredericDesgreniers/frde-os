@@ -1,4 +1,4 @@
-use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
 use crate::permits::{Passkey, Permission, Proof};
 use fos_app::{Change, Input, MemoryForApps, Press};
 use fos_ui::{Node, Spot};
@@ -596,6 +596,11 @@ pub struct Event {
     pub body: Body,
 }
 
+pub struct News {
+    pub event: Rc<Event>,
+    pub bytes: usize,
+}
+
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(tag = "event", rename_all = "snake_case")]
 pub enum Body {
@@ -786,6 +791,27 @@ fn is_map(name: &str) -> bool {
 impl Event {
     pub fn for_turn(&self) -> Option<u64> {
         if let Actor::Agent { turn } = self.by { Some(turn) } else { self.asker }
+    }
+
+    pub fn takes_something_out_of_the_past(&self) -> bool {
+        matches!(self.body, Body::EraseStarted { .. } | Body::Erased { .. })
+    }
+
+    pub fn is_a_tick(&self) -> bool {
+        matches!(self.body, Body::AppRan { input: Input::Tick, .. })
+    }
+
+    pub fn take_in_the_next_tick(&mut self, next: &Event) -> bool {
+        let same_origin = self.by == next.by && (self.screen, self.cause, self.asker) == (next.screen, next.cause, next.asker);
+        let Body::AppRan { name, input: Input::Tick, changes, heard: None, gave_by_itself: 0, times } = &mut self.body else { return false };
+        let Body::AppRan { name: next_name, input: Input::Tick, changes: later, heard: None, gave_by_itself: 0, times: more } = &next.body else { return false };
+        if !same_origin || *name != *next_name {
+            return false;
+        }
+        fos_app::add_later_ones(changes, later);
+        *times += more;
+        self.at = next.at;
+        true
     }
 
     pub fn count(&self) -> u64 {

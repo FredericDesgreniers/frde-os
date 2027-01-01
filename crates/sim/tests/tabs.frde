@@ -3,7 +3,7 @@ use fos_net::Request;
 use fos_shell::{Outside, Read};
 use fos_ui::Rect;
 use fos_sim::{disk::SimDisk, model::scripted, rounds::{all_rounds, rounds}, Rng};
-use fos_link::{Note, Wanted};
+use fos_link::{Note, Run, Wanted};
 use fos_web::{Sparse, Event, Machine, Tab};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -748,13 +748,63 @@ fn a_tab_joins_once_also_if_it_asks_twice() {
     let mut b = two();
     b.open("c", None);
     b.run(100);
-    let hello = Note::Hello { tab: "c".into(), screen: None, seen: true };
+    let hello = Note::Hello { tab: "c".into(), screen: None, seen: true, has: None };
     let hellos = |b: &Browser, tab: &str| b.all_notes.iter().filter(|n| n.starts_with("{\"hello\"") && n.contains(&format!("\"{tab}\""))).count();
     assert_eq!((hellos(&b, "b"), hellos(&b, "c")), (1, 1));
     b.note_from_nobody_to("a", hello);
     b.run(3);
     assert_eq!(b.machine_hears_when_they_are_closed, ["b", "c"]);
     assert_eq!(b.state("a").screens.len(), 3);
+}
+
+#[test]
+fn a_tab_that_asked_twice_of_a_busy_machine_misses_nothing() {
+    for writes_in_between in 0..25 {
+        let mut b = two();
+        b.open("c", None);
+        b.run(100);
+        b.note_from_nobody_to("c", Note::Here { tab: None });
+        let waits_for_a_busy_machine = |b: &mut Browser, steps: u32| (0..steps).for_each(|_| {
+            b.up += 16;
+            b.step("c");
+        });
+        waits_for_a_busy_machine(&mut b, 1);
+        for n in 0..writes_in_between {
+            b.note_from_nobody_to("a", Note::Do { tab: "b".into(), n: 100 + n, wanted: Wanted::User(Command::FileWrite { path: format!("f{n}"), content: "x".into() }) });
+        }
+        waits_for_a_busy_machine(&mut b, 70);
+        let hellos = b.tabs["a"].1.iter().filter(|n| n.starts_with("{\"hello\"")).count();
+        assert_eq!(hellos, 2);
+        b.run(200);
+        assert_eq!(b.state("a").files.len() as u64, writes_in_between);
+        b.all_agree();
+    }
+}
+
+#[test]
+fn a_second_answer_also_says_what_the_agent_says() {
+    let mut b = two();
+    b.ask("b", "hello");
+    let until_nothing_else_moves = 84;
+    b.run(until_nothing_else_moves);
+    let above_the_light_in_the_pill = |b: &Browser| {
+        let (frame, w) = b.tabs["b"].0.frame();
+        frame[..frame.len() - (90 * w) as usize].to_vec()
+    };
+    let mut before = above_the_light_in_the_pill(&b);
+    b.run(5);
+    assert!(above_the_light_in_the_pill(&b) == before);
+    let (state, screen) = (b.state("b").clone(), b.tabs["b"].0.screen().unwrap());
+    let run = Run { boots: 1, first_joined_at: 1 };
+    let welcome = Note::Welcome { tab: "b".into(), n: 90, run, screen, state: Box::new(state.clone()), saying: Some("These are the first words".into()) };
+    let again = Note::Again { tab: "b".into(), n: 91, screen, after: state.events, events: vec![], beat: 1, saying: Some("Others came after those".into()), then_all_is: fos_link::fingerprint(&state) };
+    for note in [welcome, again] {
+        b.note_from_nobody_to("b", note);
+        b.run(20);
+        let now = above_the_light_in_the_pill(&b);
+        assert!(now != before);
+        before = now;
+    }
 }
 
 #[test]
@@ -1061,13 +1111,14 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     let state = fos_json::to_string(b.state("a"));
     let before = b.state("a").clone();
-    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None };
+    let fake = Note::Welcome { tab: "a".into(), n: 1, run: Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
         fos_json::to_string(&fake),
         fos_json::to_string(&stranger),
-        r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into(),
+        fos_json::to_string(&Note::Events { tab: "a".into(), n: 1, after: 0, events: vec![], beat: 1, saying: None }),
+        fos_json::to_string(&Note::Got { tab: "b".into(), n: u64::MAX }),
         r#"{"seen":{"tab":"x","seen":true}}"#.into(),
         r#"{"did":{"tab":"a","n":1,"refused":"no"}}"#.into(),
         r#"{"do":{"tab":"b","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into(),
@@ -1078,7 +1129,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(5);
     assert_eq!(b.state("a"), &before);
     let made_up_screen = Some(u64::MAX);
-    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false });
+    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false, has: None });
     b.tabs.get_mut("a").unwrap().1.push_back(hello);
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);

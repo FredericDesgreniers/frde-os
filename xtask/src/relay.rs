@@ -17,7 +17,7 @@ use std::{
 const LONGEST_NOTE_FROM_THE_MACHINE: usize = 64 << 20;
 const MOST_BYTES_WAITING_FOR_ONE_BROWSER: usize = 96 << 20;
 // WHY: a slow browser only notices that something comes when a message is whole.
-const MOST_IN_ONE_MESSAGE: usize = 32 << 10;
+const MOST_IN_ONE_MESSAGE: usize = 8 << 10;
 
 struct Browser {
     socket: TcpStream,
@@ -181,7 +181,8 @@ fn packed_notes_only_say_what_is_new() {
     use miniz_oxide::{DataFormat, MZFlush};
     let (mut packer, mut browser) = (web::Packer::new(), InflateState::new_boxed(DataFormat::Raw));
     let long: String = (0..9000).map(|n| format!("{n} \u{20ac}")).collect();
-    let notes = ["{\"at\": 1, \"event\": \"app_ran\"}\n", "{\"at\": 2, \"event\": \"app_ran\"}\n", "", &long, "\n"];
+    let tick = |n: u32| format!("{{\"at\": {n}, \"event\": \"app_ran\"}}\n");
+    let notes = [&*tick(1), &tick(2), "", &long, "\n", &tick(3), &tick(4), &long, &long, &tick(5)];
     let sizes = notes.map(|note| {
         let m = packer.text_message(note);
         let body = &m[match m[1] { 126 => 4, 127 => 10, _ => 2 }..];
@@ -191,6 +192,7 @@ fn packed_notes_only_say_what_is_new() {
         body.len()
     });
     assert!(sizes[1] * 2 < sizes[0] && sizes[3] < long.len() / 2, "{sizes:?}");
+    assert!(sizes[6] < 16 && sizes[6] * 2 < sizes[5], "a short one comes with a table of codes: {sizes:?}");
 }
 
 #[cfg(test)]
@@ -256,7 +258,11 @@ mod made_up {
     impl PretendBrowser {
         pub fn sends(&self, text: &str) {
             const MASK_THAT_CHANGES_NOTHING: [u8; 4] = [0; 4];
-            (&self.0).write_all(&[&[0x81, 0x80 | text.len() as u8][..], &MASK_THAT_CHANGES_NOTHING, text.as_bytes()].concat()).unwrap()
+            let length = match text.len() {
+                n @ 0..=125 => vec![0x80 | n as u8],
+                n => [&[0x80 | 126][..], &(n as u16).to_be_bytes()].concat(),
+            };
+            (&self.0).write_all(&[&[0x81][..], &length, &MASK_THAT_CHANGES_NOTHING, text.as_bytes()].concat()).unwrap()
         }
         pub fn gets(&self) -> Option<String> {
             let (mut s, mut head) = (&self.0, [0; 2]);
@@ -264,7 +270,13 @@ mod made_up {
                 assert!(why.kind() != std::io::ErrorKind::WouldBlock, "it was neither told anything nor sent away");
                 return None;
             }
-            let mut body = vec![0; head[1] as usize];
+            let mut length = head[1] as usize;
+            if length == 126 {
+                let mut more = [0; 2];
+                s.read_exact(&mut more).ok()?;
+                length = u16::from_be_bytes(more) as usize;
+            }
+            let mut body = vec![0; length];
             s.read_exact(&mut body).ok()?;
             Some(String::from_utf8(body).unwrap())
         }
@@ -302,6 +314,44 @@ fn a_machine_that_starts_again_knows_nobody() {
     m.says(&format!("{b_is} half a no\nstart\n"));
     while b.gets().is_some() {}
     assert!(m.relay.there.lock().unwrap().browsers.is_empty());
+}
+
+#[cfg(test)]
+#[test]
+fn whoever_still_reads_a_long_note_is_not_gone() {
+    use fos_web::{Event, Tab};
+    const GONE_AFTER: Duration = Duration::from_millis(1500);
+    let mut m = made_up::MadeUpMachine::with(Silence { asks_every: Duration::from_millis(500), is_gone_after: GONE_AFTER });
+    m.starts();
+    let b = m.browser();
+    let mut tab = Tab::<fos_sim::disk::SimDisk>::of_a_machine_on_another_computer("slow".into(), None, fos_sim::spaces());
+    let (mut up, mut said) = (0, 0);
+    let mut step = |tab: &mut Tab<_>, ms: u64| {
+        up += ms;
+        tab.step(up, up).unwrap();
+        for note in tab.notes_for_other_tabs() {
+            b.sends(&fos_json::to_string(&note));
+            said += 1;
+        }
+        said
+    };
+    step(&mut tab, 1);
+    let hello = m.hears();
+    let who = hello.split(' ').next().unwrap();
+    m.says(&format!("{who} {}\n", "x".repeat(40 * MOST_IN_ONE_MESSAGE)));
+    let (began, mut parts) = (Instant::now(), 0);
+    const A_SECOND_HERE_IS_SO_MANY_IN_THE_PAGE: u32 = 33;
+    while began.elapsed() < GONE_AFTER * 3 {
+        let part = b.gets().expect("it was sent away while it still read");
+        if part.is_empty() {
+            continue;
+        }
+        parts += 1;
+        tab.event(0, Event::PartOfALongNoteCame, b"").unwrap();
+        thread::sleep(Duration::from_millis(150));
+        step(&mut tab, 150 * A_SECOND_HERE_IS_SO_MANY_IN_THE_PAGE as u64);
+    }
+    assert!(parts > 20 && m.hears().contains("\"got\""));
 }
 
 #[cfg(test)]

@@ -1,15 +1,26 @@
-use crate::{Note, Size, Wanted};
-use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
-use fos_harness::{Actor, Display, Fatal, Outcome, Runtime, State};
+use crate::{fingerprint, lately::Lately, way::Way, Has, Note, Run, Size, Wanted};
+use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, vec::Vec};
+use fos_harness::{Actor, Display, Event, Fatal, Outcome, Runtime, State};
 use frde_db::BlockDevice;
 
 const LOADING_A_PAGE_AGAIN_MS: u64 = 10_000;
+const SHORTER_THAN_MOST_STATES: usize = 64 << 10;
+const A_GAP_AFTER_WHICH_IT_ASKS_FOR_ALL: (u64, Vec<Rc<Event>>) = (u64::MAX, Vec::new());
 const UNTIL_A_WINDOW_IS_NO_LONGER_PULLED_MS: u64 = 500;
 
 struct ScreenElsewhere {
     screen: u64,
     someone_sees_it: bool,
     size: Option<Size>,
+    way: Way,
+    told: Told,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Told {
+    events: u64,
+    beat: u64,
+    times_that_the_answer_grew: u64,
 }
 
 #[derive(Default)]
@@ -17,8 +28,11 @@ pub struct Host {
     guests: BTreeMap<String, ScreenElsewhere>,
     empty_since: BTreeMap<u64, u64>,
     changing: BTreeMap<u64, (Display, u64)>,
-    beat: u64,
-    said_to_the_others: Option<String>,
+    run: Option<Run>,
+    lately: Lately,
+    up: u64,
+    newest: Told,
+    saying: Option<String>,
     out: Vec<Note>,
     joined: Vec<String>,
 }
@@ -46,8 +60,8 @@ impl Host {
 
     pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, own_screen: u64, note: Note) -> Result<(), Fatal> {
         match note {
-            Note::Hello { tab, screen, seen } => {
-                let known = self.guests.get(&tab).map(|g| g.screen);
+            Note::Hello { tab, screen, seen, has } => {
+                let known = self.guests.remove(&tab).map(|g| g.screen);
                 let screen = known.unwrap_or_else(|| self.seat(rt.state(), own_screen, screen));
                 if !rt.screen(now, screen, true)? {
                     self.out.push(Note::Full { tab });
@@ -58,9 +72,19 @@ impl Host {
                 if known.is_none() {
                     self.joined.push(tab.clone());
                 }
-                self.guests.insert(tab.clone(), ScreenElsewhere { screen, someone_sees_it: seen, size: None });
-                let state = Box::new(rt.state().clone());
-                self.out.push(Note::Welcome { tab, screen, state, saying: rt.saying().map(String::from) });
+                let run = *self.run.get_or_insert(Run { boots: rt.state().boots, first_joined_at: now });
+                let (mut way, saying) = (Way::default(), self.saying.clone());
+                let n = way.send_the_whole_state(self.up);
+                self.out.push(match self.what_it_missed_unless_all_is_shorter(rt.state(), run, has) {
+                    Some((after, events)) => Note::Again { tab: tab.clone(), n, screen, after, events, beat: self.newest.beat, saying, then_all_is: fingerprint(rt.state()) },
+                    None => Note::Welcome { tab: tab.clone(), n, run, screen, state: Box::new(rt.state().clone()), saying },
+                });
+                self.guests.insert(tab, ScreenElsewhere { screen, someone_sees_it: seen, size: None, way, told: self.newest });
+            }
+            Note::Got { tab, n } => {
+                if let Some(g) = self.guests.get_mut(&tab) {
+                    g.way.got(n, self.up);
+                }
             }
             Note::Seen { tab, seen } => {
                 if let Some(g) = self.guests.get_mut(&tab) {
@@ -83,7 +107,7 @@ impl Host {
                 let refused = carry_out(rt, screen, now, wanted)?;
                 self.out.push(Note::Did { tab, n, refused });
             }
-            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => {}
+            Note::Here { .. } | Note::Welcome { .. } | Note::Again { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => {}
         }
         Ok(())
     }
@@ -92,19 +116,37 @@ impl Host {
         self.guests.remove(tab);
     }
 
+    fn what_it_missed_unless_all_is_shorter(&self, state: &State, run: Run, has: Option<Has>) -> Option<(u64, Vec<Rc<Event>>)> {
+        let has = has.filter(|h| h.run == run)?;
+        let events = self.lately.between(has.events, state.events)?;
+        let is_short = fos_json::to_string(&events).len() <= state.stored_bytes().max(SHORTER_THAN_MOST_STATES);
+        is_short.then_some((has.events, events))
+    }
+
     pub fn tell<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
-        let (events, beat) = (rt.take_news(), rt.times_only_a_picture_changed());
-        let new = !events.is_empty() || beat != self.beat || rt.saying() != self.said_to_the_others.as_deref();
-        if new {
-            (self.beat, self.said_to_the_others) = (beat, rt.saying().map(String::from));
+        self.lately.add(rt.take_news());
+        if rt.saying() != self.saying.as_deref() {
+            self.saying = rt.saying().map(String::from);
+            self.newest.times_that_the_answer_grew += 1;
         }
-        if new && !self.guests.is_empty() {
-            let after = rt.state().events - events.len() as u64;
-            self.out.push(Note::Events { after, events, beat, saying: self.said_to_the_others.clone() });
+        (self.newest.events, self.newest.beat) = (rt.state().events, rt.times_only_a_picture_changed());
+        for (tab, g) in &mut self.guests {
+            if g.told == self.newest || !g.way.has_room(self.up) {
+                continue;
+            }
+            let n = g.way.send(self.up);
+            let (after, events) = match self.lately.between(g.told.events, self.newest.events) {
+                Some(events) => (g.told.events, events),
+                None => A_GAP_AFTER_WHICH_IT_ASKS_FOR_ALL,
+            };
+            g.told = self.newest;
+            self.out.push(Note::Events { tab: tab.clone(), n, after, events, beat: self.newest.beat, saying: self.saying.clone() });
         }
+        self.lately.forget_the_oldest_once_everyone_was_told();
     }
 
     pub fn tidy<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, up: u64, own_screen: u64, own_display: Option<Display>) -> Result<(), Fatal> {
+        self.up = up;
         self.say_what_displays_are_like_once_they_stay_so(rt, now, up, own_display.map(|d| (own_screen, d)))?;
         let screens = rt.state().screens.keys().copied();
         let empty: Vec<u64> = screens.filter(|s| *s != own_screen && self.guests.values().all(|g| g.screen != *s)).collect();
