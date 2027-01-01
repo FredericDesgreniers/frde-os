@@ -23,8 +23,8 @@ char cs[32];sprintf(cs,"%ld",c);put(t,0,time,0,D[k]);put(t,4,time,0,i);put(t,5,t
 static S id_;if(!id_)id_=p("insert into done values(?,?)");sqlite3_bind_text(id_,1,o,-1,SQLITE_TRANSIENT);sqlite3_bind_int64(id_,2,tx);sqlite3_step(id_);sqlite3_reset(id_);x("commit");}
 int main(int c,char**v){int ticks=c>1?atoi(v[1]):10000;char path[300];sprintf(path,"%s/.cache/frde-db-finance.sqlite",getenv("HOME"));unlink(path);sqlite3_open(path,&d);
 x("pragma journal_mode=wal");x("pragma synchronous=off");x("pragma cache_size=-524288");x("pragma mmap_size=1000000000");
-x("create table f(e text,a int,tx int,vf int,vt int,v,primary key(e,a,tx desc)) without rowid");x("create table done(id text primary key,tx int) without rowid");x("create index i on f(a,v,e) where a in(4,5)");
-ins=p("insert into f values(?,?,?,?,9223372036854775807,?)");get=p("select v from f where e=? and a=? and tx<=? and vf<=?4 and vt>?4 order by tx desc limit 1");done=p("select tx from done where id=?");
+x("create table f(e text,a int,tx int,vf int,vt int,v,primary key(e,a,tx desc)) without rowid");x("create table done(id text primary key,tx int) without rowid");x("create index i4 on f(v,e) where a=4");x("create index i5 on f(v,e) where a=5");
+ins=p("insert into f values(?,?,?,?,9223372036854775807,?)");get=p("select v from f where e=? and a=+? and tx<=? and vf<=?4 and vt>?4 order by tx desc limit 1");done=p("select tx from done where id=?");
 const char*P[]={"EURUSD","USDJPY","GBPUSD","AUDUSD","USDCHF","USDCAD","NZDUSD","EURGBP"};int n=0;for(int i=0;i<8;i++)strcpy(N[n++],P[i]);for(int i=0;i<8;i++)for(int k=0;k<2;k++)for(int j=0;j<30;j++)sprintf(N[n++],"%s-%c%02d",P[i],k?'C':'P',j);
 char e[64];long time=1000;tx=5;x("begin");for(int i=0;i<488;i++){sprintf(e,"price/%s",N[i]);put(e,1,0,1.2,0);}for(int i=0;i<200;i++){sprintf(e,"client/%04d",i);put(e,7,0,2e6,0);}x("commit");
 double t=now();long facts=0;for(int k=0;k<ticks;k++){time++;tx++;x("begin");int from=1+rnd(387);for(int i=0;i<99;i++){sprintf(e,"price/%s",N[from+i]);put(e,1,time,1+rnd(500000)/1e6,0);}put("price/EURUSD",1,time,1.1,0);x("commit");facts+=100;}
