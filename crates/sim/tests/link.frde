@@ -620,8 +620,10 @@ fn what_a_machine_that_started_again_says_is_never_put_on_top_of_what_another_sa
     w.power_cut();
     w.run(5);
     w.connect("a");
+    w.heard("b");
     w.connect("b");
     w.run(A_SECOND);
+    assert!(is(&w.heard("b")[0], "welcome"));
     w.everyone_sees_what_the_machine_has();
 
     let mut other = World::new(2);
@@ -637,6 +639,7 @@ fn what_a_machine_that_started_again_says_is_never_put_on_top_of_what_another_sa
     other.screens.insert("b".into(), of_this_run);
     other.connect("b");
     other.run(A_SECOND);
+    assert!(is(&other.heard("b")[0], "welcome"));
     assert!(boots <= w.state().boots);
     other.everyone_sees_what_the_machine_has();
 }

@@ -168,7 +168,7 @@ impl Follower {
     }
 
     fn heard_a_second_answer(&mut self, n: u64, the_machine_thinks_we_have: u64, saying: Option<String>) {
-        (self.last_note, self.saying) = (n, saying);
+        (self.last_note, self.said_that_it_got, self.saying) = (n, 0, saying);
         if self.state.as_ref().is_none_or(|s| s.events != the_machine_thinks_we_have) {
             self.start_from_the_state_again_as_we_missed_something();
         }
