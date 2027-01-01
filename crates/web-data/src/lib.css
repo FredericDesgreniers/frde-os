@@ -54,7 +54,7 @@
 .data-pane-title > h2 { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .data-part { flex: none; min-width: 0; border-bottom: var(--line) solid var(--edge); }
 :not(h3) + .data-part { border-top: var(--between-parts) solid var(--bg); box-shadow: inset 0 var(--line) var(--edge); }
-.data-part > h3 { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 30px; margin-bottom: 8px; padding: 4px var(--beside); background: var(--control); border-bottom: var(--line) solid var(--edge); font: 600 var(--words); }
+.data-part > h3 { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 8px; min-height: 30px; margin-bottom: 8px; padding: 4px var(--beside); background: var(--raised); border-bottom: var(--line) solid var(--edge); font: 600 var(--words); }
 .data-part > h3 > small { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .data-pane .data-part > h3 { top: 36px; }
 .data-part > h3:has(+ .data-table) { margin-bottom: 0; }

@@ -96,6 +96,7 @@ export default async function () {
   }
   const heading = one(".data-part > h3"), colour = (e) => getComputedStyle(e).backgroundColor;
   is("a part begins with a bar of its own colour", colour(heading) !== colour(one(".data-pane")) && heading.offsetWidth === one(".data-part").offsetWidth, true);
+  is("through which nothing shows that scrolls under it", [getComputedStyle(heading).position, colour(heading).startsWith("rgb(")].join(), "sticky,true");
 
   const table = (name) => one(`table[aria-label=${name}]`).parentElement, sign = (name, s) => table(name).querySelector(`tbody > ${s}`);
   const empty = (name) => getComputedStyle(table(name).querySelector(".data-empty")).display;
