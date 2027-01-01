@@ -53,14 +53,15 @@ fn listener_at(at: &Path) -> UnixDatagram {
 }
 fn whoever_stops_listening_for_a_while_hears_what_comes_after_and_how_much_is_lost(folder: &Path) {
     const MORE_THAN_IS_KEPT: usize = 20_000;
+    const AFTER: &str = "what comes after doesn't fit where a shorter line would still have had room";
     let at = folder.join("stops");
     let listener = listener_at(&at);
     let mut says = Listener::at(at.to_str().unwrap()).unwrap();
     for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
     let mut all = all_that_waits(&listener);
-    says.hears(&["after"]);
+    says.hears(&[AFTER]);
     all += &all_that_waits(&listener);
-    assert!(all.ends_with("\tafter\n"), "what comes after is heard at once");
+    assert!(all.ends_with(&format!("\t{AFTER}\n")), "what comes after is heard at once");
     let heard = lines(&all).len() - 1;
     for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
     let (lived, asked) = (Instant::now(), Duration::from_millis(300));
@@ -98,9 +99,8 @@ fn a_word_stays_one_word(folder: &Path) {
     let listener = listener_at(&at);
     let mut says = Listener::at(at.to_str().unwrap()).unwrap();
     says.hears(&["begins", "a\tb\nc"]);
-    let long = "x".repeat(5000);
-    says.hears(&["begins", &long]);
-    assert_eq!(lines(&all_that_waits(&listener)), ["begins\ta b c", &format!("begins\t{long}")]);
+    says.hears(&["begins", &"é".repeat(5000)]);
+    assert_eq!(lines(&all_that_waits(&listener)), ["begins\ta b c", &format!("begins\t{}", "é".repeat(300))]);
 }
 
 fn main() {

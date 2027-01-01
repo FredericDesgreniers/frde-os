@@ -9,6 +9,7 @@ pub struct Listener {
 
 const MOST_TO_HOLD_ON_TO: usize = 64 << 10;
 const MOST_THAT_THE_SYSTEM_TAKES_AT_ONCE: usize = if cfg!(target_os = "macos") { 2000 } else { MOST_TO_HOLD_ON_TO };
+const LONGEST_WORD: usize = 600;
 const MOST_OF_THE_TIME_TO_WAIT_FOR_IT: u32 = 100;
 
 impl Listener {
@@ -47,9 +48,8 @@ impl Listener {
         let mut heard = 0;
         while heard < all.len() {
             let left = &all[heard..];
-            let is_end = |b: &u8| *b == b'\n';
-            let whole_lines = left[..left.len().min(MOST_THAT_THE_SYSTEM_TAKES_AT_ONCE)].iter().rposition(is_end).or_else(|| left.iter().position(is_end));
-            let some = &left[..whole_lines.map_or(left.len(), |end| end + 1)];
+            let end_of_whole_lines = left[..left.len().min(MOST_THAT_THE_SYSTEM_TAKES_AT_ONCE)].iter().rposition(|b| *b == b'\n').expect("a line is shorter than that");
+            let some = &left[..=end_of_whole_lines];
             if self.to.send_unless_that_waits(some).is_err() { break; }
             heard += some.len();
         }
@@ -57,7 +57,8 @@ impl Listener {
     }
 }
 fn a_line_of(words: &[&str]) -> String {
-    let words: Vec<String> = words.iter().map(|w| w.replace(['\t', '\n'], " ")).collect();
+    let as_one_word = |w: &&str| w.char_indices().take_while(|(at, _)| *at < LONGEST_WORD).map(|(_, c)| if matches!(c, '\t' | '\n') { ' ' } else { c }).collect::<String>();
+    let words: Vec<String> = words.iter().map(as_one_word).collect();
     format!("{}\t{}\n", crate::process::id(), words.join("\t"))
 }
 pub fn folder() -> String { crate::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()) }

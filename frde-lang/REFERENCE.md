@@ -45,7 +45,7 @@ given a name that leads there, also if it doesn't call it. `--used <file>` write
 `FRDE_TIMES=1` shows where the time goes.
 
 Whoever wants to follow all of it live binds a datagram socket at `$XDG_RUNTIME_DIR/frde-listens`, or where `FRDE_LISTENS` says. The compiler and each program with tests look
-once whether someone is there, and then send a line for each thing that they do, with tabs between its words. Several lines can come at once. The first is the number of the process:
+once whether someone is there, and then send a line for each thing that they do, with tabs between its words. Several lines can come at once, up to 64 kB, and a word is cut after 600 bytes. The first is the number of the process:
 
 | After that | When |
 |---|---|
