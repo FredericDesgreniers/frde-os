@@ -1,5 +1,12 @@
 // What `signs.mjs` sees in a browser, in an app: node signs_app.mjs <app>
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+// The page brings no letters, and Linux has none of its own for everyone.
+const app = process.argv[2], on_a_mac = path.join(path.dirname(app), "../Resources/page.css");
+const style = fs.existsSync(path.dirname(on_a_mac)) ? on_a_mac : `${app}.css`;
+fs.appendFileSync(style, `\n@font-face { font-family: own; src: url("data:font/ttf;base64,${fs.readFileSync("../assets/fonts/mono.ttf", "base64")}"); }\nbody { font-family: own; }\n`);
 
 const steps = [
   ["press #open", "what isn't yet has a sign", ['<p id="name"><is-coming aria-hidden="true"></is-coming></p>', '<ul><is-coming aria-hidden="true" part=""></is-coming></ul>', "<h1>Here at once</h1>"], ["went-wrong"]],
@@ -17,7 +24,7 @@ const steps = [
   ["wait 100", "and then it's right", ["<p>1</p><ul><li>right</li></ul>"], ["went-wrong", "aria-busy", "is-coming"]],
 ];
 const input = ["size 900 800 1", ...steps.flatMap(([does]) => [does, "html"])].join("\n") + "\n";
-const said = execFileSync(process.argv[2], ["--script"], { input, encoding: "utf8", timeout: 30_000, stdio: ["pipe", "pipe", "ignore"] }).trimEnd().split("\n");
+const said = execFileSync(app, ["--script"], { input, encoding: "utf8", timeout: 30_000, stdio: ["pipe", "pipe", "ignore"] }).trimEnd().split("\n");
 let bad = said.length === steps.length ? 0 : console.error(`${said.length} answers to ${steps.length} steps`) ?? 1;
 steps.forEach(([does, what, has, hasnt], i) => {
   const now = said[i] ?? "";

@@ -11,7 +11,7 @@ fn fonts(sheet: &mut Sheet) -> Fonts {
     let mut plain: Vec<(u32, &'static Font)> = std::mem::take(&mut sheet.fonts).into_iter().filter_map(|f| Some((f.weight, font(f.bytes)?))).collect();
     let instead = of_the_system(&["SFNS.ttf", "Supplemental/Arial Unicode.ttf", "Apple Symbols.ttf"]);
     if plain.is_empty() { plain = instead.first().map(|f| (400, *f)).into_iter().collect(); }
-    let code = of_the_system(&["SFNSMono.ttf"]).first().copied().or(plain.first().map(|f| f.1)).expect("there is no font");
+    let code = of_the_system(&["SFNSMono.ttf"]).first().copied().or(plain.first().map(|f| f.1)).expect("the style of this app brings no font, and this system has none that it knows");
     Fonts { plain, instead, code }
 }
 pub fn is_written_in(n: N) -> bool { n.attribute("disabled").is_none() && (n.tag == "textarea" || n.tag == "input" && !matches!(n.attribute("type"), Some("range" | "checkbox" | "radio" | "button" | "submit"))) }
