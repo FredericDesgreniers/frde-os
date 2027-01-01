@@ -48,6 +48,7 @@ pub fn open(begin: &dyn Fn()) {
         if let (Some(v), "picture" | "where") = (&mut view, does) {
             let t = std::time::Instant::now();
             let new = v.draw();
+            if does == "picture" && rest == "many" { v.canvas.w = 0; let t = std::time::Instant::now(); for _ in 0..20 { v.canvas.w = 0; v.draw(); } let all = t.elapsed() / 20; let t = std::time::Instant::now(); for _ in 0..20 { v.draw(); } let none = t.elapsed() / 20; println!("all of it {all:?}, nothing {none:?}"); }
             if does == "picture" { std::fs::write(what, bytes_of_png(v)).unwrap(); println!("{new:?} after {:?}", t.elapsed()); }
             else { let mut all = vec![]; all_in(tree::body(), &mut all); for s in all.into_iter().filter(|n| n.kind == Kind::Tag).filter_map(|n| v.seen().iter().find(|s| s.node == n && !s.is_text)) { println!("{} {} {} {} {} {}", s.node.tag, s.node.attribute("class").unwrap_or("").replace(' ', "."), s.at.x / v.k, s.at.y / v.k, (s.at.r - s.at.x) / v.k, (s.at.b - s.at.y) / v.k); } }
             continue

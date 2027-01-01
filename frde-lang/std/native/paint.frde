@@ -78,6 +78,14 @@ impl<'a> Scene<'a> {
                 self.put(of.wider(h.blur * k * 1.2 + 1.0), &how, What::Shadow { rect: of, radius: (radius + h.spread * k).max(0.0), blur: h.blur * k, color: c(h.color), of: rect, of_radius: radius, is_inside: false });
             }
             if !is_page && (s.background.a > 0.0 || s.gradient.is_some()) { self.put(rect, &how, What::Box { rect, radius, color: c(s.background), gradient: s.gradient.clone().map(|g| Gradient { angle: g.angle, stops: g.stops.into_iter().map(|(s, at)| (c(s), at)).collect() }) }); }
+            // WHY: one with a size of its own is in the middle of what is behind it.
+            if let (Some(What::Box { .. }), Some(g), true) = (self.list.last().map(|d| &d.what), &s.gradient, s.gradient_size != [Len::Auto; 2]) {
+                let (w, h) = (s.gradient_size[0].of(p.w).unwrap_or(p.w), s.gradient_size[1].of(p.h).unwrap_or(p.h));
+                self.list.pop();
+                if s.background.a > 0.0 { self.put(rect, &how, What::Box { rect, radius, color: c(s.background), gradient: None }); }
+                let part = to(x + (p.w - w) / 2.0, y + (p.h - h) / 2.0, w, h).whole();
+                self.put(part, &how, What::Box { rect: part, radius: radius.min(h * k / 2.0), color: CLEAR, gradient: Some(Gradient { angle: g.angle, stops: g.stops.iter().map(|(s, at)| (c(*s), *at)).collect() }) });
+            }
             for h in s.shadows.iter().rev().filter(|h| h.is_inside && h.color.a > 0.0) {
                 self.put(rect, &how, What::Shadow { rect: rect.moved(h.x * k, h.y * k).wider(-h.spread * k), radius: (radius - h.spread * k).max(0.0), blur: h.blur * k, color: c(h.color), of: rect, of_radius: radius, is_inside: true });
             }

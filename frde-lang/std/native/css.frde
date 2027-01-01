@@ -26,7 +26,7 @@ pub type Names = std::rc::Rc<HashMap<String, String>>;
 pub struct Style {
     pub names: Names, pub display: Display, pub is_absolute: bool, pub is_fixed: bool, pub is_sticky: bool, pub at: [Len; 4], pub width: Len, pub height: Len, pub least: [Len; 2], pub most: [Len; 2], pub is_border_box: bool,
     pub margin: [Len; 4], pub padding: [Len; 4], pub border: [f32; 4], pub edge: [Color; 4], pub radius: f32, pub radius_part: f32,
-    pub color: Color, pub background: Color, pub gradient: Option<Gradient>, pub opacity: f32, pub shadows: Vec<Shadow>, pub outline: (f32, f32, Color), pub scale: f32, pub turn: f32, pub shift: [Len; 2], pub layer: i32, pub is_placed: bool, pub content: Option<String>, pub brightness: f32,
+    pub color: Color, pub background: Color, pub gradient: Option<Gradient>, pub gradient_size: [Len; 2], pub opacity: f32, pub shadows: Vec<Shadow>, pub outline: (f32, f32, Color), pub scale: f32, pub turn: f32, pub shift: [Len; 2], pub layer: i32, pub is_placed: bool, pub content: Option<String>, pub brightness: f32,
     pub size: f32, pub weight: u32, pub is_code: bool, pub line: f32, pub line_is_px: bool, pub closer: f32, pub text_align: Align, pub may_wrap: bool, pub keeps_spaces: bool, pub breaks_anywhere: bool, pub cuts: bool, pub is_italic: bool, pub capitals: bool, pub under: bool,
     pub clips: bool, pub scrolls: [bool; 2], pub is_column: bool, pub wraps: bool, pub gap: [f32; 2], pub align_items: Align, pub justify: Align, pub align_content: Align, pub align_self: Align, pub justify_self: Align, pub justify_items: Align,
     pub grow: f32, pub shrink: f32, pub basis: Len, pub columns: Vec<Track>, pub rows: Vec<Track>, pub column: (i32, i32), pub row: (i32, i32), pub is_hand: bool, pub is_hidden: bool, pub fill: Option<Color>, pub stroke: Option<Color>, pub stroke_width: f32, pub moves: f32,
@@ -45,7 +45,7 @@ const AS_A_BROWSER_HAS_IT: &str = "
 head,style,script,title,template{display:none} html,body,div,section,main,header,footer,nav,aside,article,p,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,form,fieldset,pre,hr,figure,blockquote,details,summary,dialog{display:block}
 body{margin:8px} p,ul,ol,dl,pre{margin:1em 0} ul,ol{padding-left:40px} h1{font-size:2em;margin:.67em 0} h2{font-size:1.5em;margin:.83em 0} h3{font-size:1.17em;margin:1em 0} h1,h2,h3,h4,h5,h6,b,strong,th{font-weight:700}
 i,em{font-style:italic} small{font-size:.833em} code,pre{font-family:monospace} pre{white-space:pre} table{display:table;border-spacing:2px} thead,tbody,tfoot{display:table-row-group} tr{display:table-row} td,th{display:table-cell;padding:1px} th{text-align:center}
-button,input,select,textarea{display:inline-block;font-size:13.333px;border:1px solid #8888;border-radius:4px;padding:1px 6px;background:light-dark(#efefef,#3b3b3b)} button{text-align:center;cursor:pointer} input{background:light-dark(#fff,#1b1b1b);width:170px} svg,img{display:inline-block}
+button,input,select,textarea{display:inline-block;font-size:13.333px;border:1px solid #8888;border-radius:4px;padding:1px 6px;background:light-dark(#efefef,#3b3b3b)} button{text-align:center;cursor:pointer} input{background:light-dark(#fff,#1b1b1b);width:170px} input[type=range]{width:129px;height:16px;border:0;padding:0;border-radius:3px;background:linear-gradient(light-dark(#ddd,#555)) center/100% 6px no-repeat} svg,img{display:inline-block}
 a{color:light-dark(#0000ee,#9e9eff);cursor:pointer;text-decoration:underline} dialog{position:fixed;z-index:1000;inset:0;margin:auto;width:fit-content;height:fit-content;padding:1em;border:1px solid;background:light-dark(#fff,#1b1b1b);color:light-dark(#000,#fff)} dialog:not([open]){display:none} dialog::backdrop{background:#0002} ::-webkit-slider-thumb{width:16px;height:16px;border-radius:50%;background:light-dark(#0075ff,#4e9eff)} [hidden]{display:none} u{text-decoration:underline} input[type=checkbox]{width:13px;height:13px;padding:0} progress{display:inline-block;width:160px;height:16px}
 ";
 
@@ -231,7 +231,7 @@ pub fn first(a: &Around) -> Style {
     let zero = Len::px(0.0);
     Style {
         names: Names::new(HashMap::new()), display: Display::Inline, is_absolute: false, is_fixed: false, is_sticky: false, at: [Len::Auto; 4], width: Len::Auto, height: Len::Auto, least: [Len::Auto; 2], most: [Len::Auto; 2], is_border_box: false,
-        margin: [zero; 4], padding: [zero; 4], border: [0.0; 4], edge: [ink; 4], radius: 0.0, radius_part: 0.0, color: ink, background: CLEAR, gradient: None, opacity: 1.0, shadows: vec![], outline: (0.0, 0.0, CLEAR), scale: 1.0, turn: 0.0, shift: [zero; 2], layer: 0, is_placed: false, content: None, brightness: 1.0,
+        margin: [zero; 4], padding: [zero; 4], border: [0.0; 4], edge: [ink; 4], radius: 0.0, radius_part: 0.0, color: ink, background: CLEAR, gradient: None, gradient_size: [Len::Auto; 2], opacity: 1.0, shadows: vec![], outline: (0.0, 0.0, CLEAR), scale: 1.0, turn: 0.0, shift: [zero; 2], layer: 0, is_placed: false, content: None, brightness: 1.0,
         size: 16.0, weight: 400, is_code: false, line: 1.2, line_is_px: false, closer: 0.0, text_align: Align::Start, may_wrap: true, keeps_spaces: false, breaks_anywhere: false, cuts: false, is_italic: false, capitals: false, under: false,
         clips: false, scrolls: [false; 2], is_column: false, wraps: false, gap: [0.0; 2], align_items: Align::Normal, justify: Align::Normal, align_content: Align::Normal, align_self: Align::Normal, justify_self: Align::Normal, justify_items: Align::Normal,
         grow: 0.0, shrink: 1.0, basis: Len::Auto, columns: vec![], rows: vec![], column: (0, 1), row: (0, 1), is_hand: false, is_hidden: false, fill: None, stroke: None, stroke_width: 1.0, moves: 0.0,
@@ -370,9 +370,12 @@ impl Style {
         match name {
             "color" => set!(self.color, if v == "inherit" { Some(parent.color) } else { color(v, parent.color, a) }),
             "background" | "background-color" | "background-image" => {
-                if let Some(i) = v.find("linear-gradient(") { let end = i + 16 + end_of_round(&v[i + 16..]); self.gradient = self.gradient_of(&v[i + 16..end], a); } else if name == "background" { self.gradient = None; self.background = CLEAR; }
+                if name == "background" { (self.gradient, self.background) = (None, CLEAR); }
+                if let Some(i) = v.find("linear-gradient(") { let end = i + 16 + end_of_round(&v[i + 16..]); self.gradient = self.gradient_of(&v[i + 16..end], a); }
+                if name == "background" { self.say("background-size", &split(v, '/').get(1).map_or(String::new(), |v| v.to_string()), parent, a); }
                 for w in split(v, ' ') { if let Some(c) = color(w, self.color, a) { self.background = c; } }
             }
+            "background-size" => { let p = split(v, ' '); self.gradient_size = [0, 1].map(|i| p.get(i).and_then(|p| self.len(p, a)).unwrap_or(Len::Auto)); }
             "font" => self.font(v, parent, a),
             "font-size" => set!(self.size, match parent.len(v, a) { Some(l) => l.of(parent.size), None => None }),
             "font-weight" => set!(self.weight, match v { "bold" => Some(700), "normal" => Some(400), "inherit" => Some(parent.weight), v => v.parse().ok() }),
