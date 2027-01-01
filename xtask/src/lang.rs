@@ -185,8 +185,8 @@ fn for_browsers(name: &str, layer: &str) -> Res<PathBuf> {
 
 pub fn page_of_the_database() -> Res<PathBuf> {
     let to = root().join("target/db.js");
-    let [components, for_data] = [("fos_web_ui", "web-ui"), ("fos_web_data", "web-data")].map(|(name, layer)| format!("{name}={}", root().join(format!("crates/{layer}/src/lib.frde")).display()));
-    done(compiler()?.env("FRDE_STD", std_of(&root())).args(["build", "--js=asks-a-program", &components, &for_data]).arg(root().join("crates/web/db/db.frde")).arg("-o").arg(&to))?;
+    let layers = [("fos_web_ui", "web-ui"), ("fos_web_data", "web-data"), ("fos_web_db", "web-db")].map(|(name, layer)| format!("{name}={}", root().join(format!("crates/{layer}/src/lib.frde")).display()));
+    done(compiler()?.env("FRDE_STD", std_of(&root())).args(["build", "--js=asks-a-program"]).args(layers).arg(root().join("crates/web/db/db.frde")).arg("-o").arg(&to))?;
     Ok(to)
 }
 
@@ -369,7 +369,7 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "crates/web-data", "assets/fonts"])) {
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "crates/web-data", "crates/web-db", "assets/fonts"])) {
         Ok(list) => list,
         Err(why) => return vec![why],
     };

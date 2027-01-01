@@ -76,9 +76,17 @@ uses = ["db-disk"]
 uses = ["db-sim", "frde-db"]
 attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
 
+# How a program uses that service: it asks, waits while it's away, and asks again. Who only needs this doesn't get the database with it.
+[db-client]
+uses = ["fos-json"]
+attacks = [
+    "frde-db/client/tests/restarts.frde an_answer_that_is_cut_off_anywhere_is_asked_for_again",
+    "frde-db/client/tests/restarts.frde nonsense_is_never_taken_for_an_answer",
+]
+
 # The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
 [db-server]
-uses = ["db-sim", "fos-json", "frde-db"]
+uses = ["db-client", "db-sim", "fos-json", "frde-db"]
 attacks = ["frde-db/server/tests/service.frde whatever_is_asked_it_goes_on"]
 
 # The cryptography, which stays Rust. The tests reach it as the system does, through the piece that rustc makes of it.
@@ -127,6 +135,11 @@ uses = []
 # Narrow tables, a sidebar that folds and what else a page with a lot of data needs, in the colors and letters of `web-ui`. Only frde-lang can compile it too.
 [fos-web-data]
 uses = ["fos-web-ui"]
+
+# What is in a database, for any page to show: that of the system and those of other programs. Whoever has the page answers its questions.
+[fos-web-db]
+uses = ["fos-web-data", "fos-web-ui"]
+attacks = ["frde-lang/j.sh"]
 
 [fos-app]
 pure = true
@@ -210,7 +223,7 @@ attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "fos-web-data", "fos-web-ui", "frde-db"]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "fos-web-data", "fos-web-db", "fos-web-ui", "frde-db"]
 attacks = [
     "crates/sim/tests/browser.frde a_hostile_page_changes_nothing",
     "crates/sim/tests/look.frde a_disk_at_rest_says_the_same_as_its_machine_and_is_never_written",

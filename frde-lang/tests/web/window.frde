@@ -7,6 +7,7 @@ fn App() -> Html {
     let is_wide = window::fits("(min-width: 700px)");
     let is_seen = window::is_seen();
     let (at, set_at) = signal((0.0, 0.0));
+    let (known, set_known) = signal(None::<String>);
     let (is_there, set_there) = signal(true);
     <main>
         <Where address={address} />
@@ -21,6 +22,9 @@ fn App() -> Html {
         <svg id="drawing" viewBox="0 0 400 100" style="display:block;width:200px;height:200px" on:pointermove={|e| set_at.set((e.x(), e.y()))}><rect width="400" height="100" /></svg>
         <div id="box" style="width:200px;height:20px" on:pointermove={|e| set_at.set((e.x(), e.y()))}></div>
         <p id="at">{at.with(|a| format!("{:.0} {:.0}", a.0, a.1))}</p>
+        <div style="position:relative;width:300px;height:20px"><i id="inside" style="position:absolute;left:40px;width:20px;height:20px" on:pointermove={|e| set_at.set((e.left(), e.room()))} /></div>
+        <p id="known">{known.get().unwrap_or("nothing".to_string())}</p>
+        <button id="remember" on:click={|| { window::remember("what", "ä 7"); set_known.set(window::remembered("what")) }}>"remember"</button>
         <button id="down" on:click={|| { window::scroll_to(300.0); set_at.set((window::scrolled(), 0.0)) }}>"down"</button>
         <div style="height:3000px"></div>
     </main>

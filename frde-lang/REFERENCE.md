@@ -163,6 +163,9 @@ program comes along.
   signal that it asked changes. What calls nothing stays what it was.
 - `on:click={|| ..}` is what happens, or `|e|` to also see the `Event`. `class:big={yes}` and `style:width={..}` set one class or style, and any other
   name is an attribute, which is there or not if it's given a `bool`.
+- To drag something, `e.hold()` when the pointer goes down, so that it hears of every move until it's let go. `e.x()` is where that is in it, `e.left()` where it is
+  itself in what it's placed in, and `e.room()` how wide that is. What only this browser has to know, `window::remember(name, what)` and `window::remembered(name)` keep,
+  and a browser may forget it at any time.
 - `{if a { <b/> } else { "text" }}` makes the inside again only when it's another way. `{for x in list { <li/> }}` keeps the row of each `#[key]`, moves it, and
   gives it a `Live` of what is in it. Anything else that can be gone through also works, and is compared as a whole. Each way or row is one tag, one text, or one value.
 - A tag with a capital is a function that is given each thing by its name. What it takes as `Live<T>` can change, and what it takes as `T` is given once. What is between
