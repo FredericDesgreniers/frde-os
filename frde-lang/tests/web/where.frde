@@ -140,6 +140,23 @@ fn main() {
     web::promise(move || { web::wait_for(web::after(30)); assert!(rows.get()[0].id == 1, "a guess stayed"); });
 }
 //---
+struct Spy<'a>(&'a Cell<*const u8>);
+impl std::fmt::Write for Spy<'_> { fn write_str(&mut self, s: &str) -> std::fmt::Result { self.0.set(s.as_ptr()); Ok(()) } }
+#[derive(Clone, PartialEq, Debug)]
+struct Named { name: String }
+fn shouts(to: &mut dyn std::fmt::Write) {
+    let (rows, set) = signal(vec![Named { name: "a".into() }]);
+    set.update(|r| { write!(to, "{}", r[0].name).unwrap(); r[0].name.make_ascii_uppercase(); });
+    land();
+    rows.with(|r| { LAST.with(|l| l.set(r[0].name.as_ptr())); assert!(r[0].name == "A"); });
+}
+thread_local! { static LAST: Cell<*const u8> = Cell::new(std::ptr::null()); }
+fn main() {
+    let at = Cell::new(std::ptr::null());
+    shouts(&mut Spy(&at));
+    assert!(LAST.with(|l| l.get()) == at.get(), "what is given a text found out where it was");
+}
+//---
 // Nobody tells anything here, so what makes a text or says why a program stops is no reason to copy.
 #[derive(Clone, PartialEq, Debug)]
 struct Long { id: u32, all: Vec<u32> }

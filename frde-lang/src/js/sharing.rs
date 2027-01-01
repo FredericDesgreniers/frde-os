@@ -94,8 +94,9 @@ pub fn how_to_own_one(t: Ty) -> Option<&'static str> {
 pub fn gives_one_away(t: Ty) -> bool {
     finds(t, Seen::WhereItCanBeChanged, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
 }
+// WHY: nobody knows what a `dyn` from elsewhere keeps.
 pub fn can_keep_one(t: Ty) -> bool {
-    finds(t, Seen::AsItIs, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
+    finds(t, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
 }
 pub fn is_a_raw_one(t: Ty) -> bool {
     match *t {

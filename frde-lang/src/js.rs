@@ -2455,7 +2455,7 @@ fn made(main: u32, name: &str, known: Known) -> Result<Made, Known> {
     p.write_tables();
     p.waits.iter().filter(|w| !p.can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
     if is_for(For::Page) && !ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) {
-        crate::whole::functions_of_the_server().filter(|f| p.names.contains_key(&(Inst::Fn(*f, &[]), false))).for_each(|f| error(func(f).name.span, "this page has no server that could do this. `--server` and `--serve` make one, and `--js` doesn't"));
+        crate::whole::functions_of_the_server().filter(|f| [false, true].iter().any(|copies| p.names.contains_key(&(Inst::Fn(*f, &[]), *copies)))).for_each(|f| error(func(f).name.span, "this page has no server that could do this. `--server` and `--serve` make one, and `--js` doesn't"));
     }
     stop_if_failed();
     if p.holds_something && !p.can_wait.is_empty() && !knows_what_is_held {
