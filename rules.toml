@@ -682,8 +682,8 @@ test = "crates/sim/tests/net.frde chaos_a"
 [[rule]]
 rule = "A small packed answer can't fill the memory"
 file = "crates/net/src/unpack.frde"
-code = "MAX_BODY + 1"
-without = "MAX_BODY << 3"
+code = "self.most + 1"
+without = "self.most << 3"
 test = "crates/sim/tests/net.frde hostile_packed_answers"
 
 [[rule]]

@@ -1,0 +1,17 @@
+says-nothing: Some(101)
+
+one: Some(0)
+joined: false
+
+several: Some(0)
+panicked: 100
+went on: 100, and had the lock: 200
+
+scope: Some(0)
+in a scope: true
+
+lock: Some(101)
+
+first: Some(101)
+
+exit 0

@@ -104,7 +104,8 @@ What is different:
   first (`let g = id::<&'static str>; g(s)`), a lifetime that a function is given by its name without a call (`map(id::<'static>)`), and one in the
   path of a pattern (`let W::<'static>(x) = w`).
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
-- A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
+- A panic ends the program. Nothing is unwound, so there is no `catch_unwind`. After `std::thread::a_panic_ends_only_its_thread()`, which a server that `--serve` makes calls by itself, it ends only the
+  thread that it happened on, and `join` gives an `Err`. The first thread, or one that holds a lock, still ends all of it. What a thread that panicked had, such as open files, is never given back.
 
 ## In a web page
 

@@ -1,14 +1,14 @@
-use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::UnsafeCell, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
+use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::UnsafeCell, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, #[cfg(server)] locks: isize, pool: crate::rt::Pool }
+struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, locks: isize, pool: crate::rt::Pool }
 // WHY: nothing is ever kept at 0, so a key that nobody has asked for yet needs no test of its own.
 const AS_MANY_AS_A_U8_CAN_SAY: usize = 256;
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, #[cfg(server)] locks: 0, pool: crate::rt::Pool::new() } }
+    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, locks: 0, pool: crate::rt::Pool::new() } }
     // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -98,15 +98,15 @@ impl<T> LocalKey<crate::cell::RefCell<T>> {
     pub fn replace(&self, v: T) -> T { self.with(|c| c.replace(v)) }
 }
 
-#[cfg(server)]
 #[inline] pub(crate) fn has_locks(more: isize) { unsafe { (*own()).locks += more; } }
-// WHY: a server goes on with all others when one answer panics. What this thread had is never given back, so with a lock the whole program ends, as
-// any other does: others would wait for it forever, or find what it left half done.
-#[cfg(server)]
+static OTHERS_GO_ON: AtomicBool = AtomicBool::new(false);
+// WHY: a panic ends the program, but what serves many at once goes on with all others. What a thread had is never given back, so one with a lock
+// still ends all of it: others would wait for it forever, or find what it left half done.
+pub fn a_panic_ends_only_its_thread() { OTHERS_GO_ON.store(true, Relaxed) }
 pub(crate) fn end_only_this_one_if_nobody_needs_it() {
     unsafe {
         let me = own();
-        if me == &raw mut FIRST || (*me).locks != 0 { return }
+        if !OTHERS_GO_ON.load(Relaxed) || me == &raw mut FIRST || (*me).locks != 0 { return }
         (*me).pool.end();
         x86_syscall(60, 0, 0, 0, 0, 0, 0);
     }
@@ -182,7 +182,6 @@ pub type Result<T> = crate::result::Result<T, Box<dyn Any + Send>>;
 // SAFETY: its thread has to be over.
 unsafe fn result_of<T>(s: &Shared<T>) -> Result<T> {
     let v = (*s.result.get()).take();
-    #[cfg(server)]
     if v.is_none() { return Err(Box::new("it panicked")) }
     Ok(v.unwrap())
 }

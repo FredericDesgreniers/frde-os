@@ -1,0 +1,40 @@
+use std::{env, process::{Command, Stdio}, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Mutex}, thread};
+
+static LOCKED: Mutex<u32> = Mutex::new(0);
+static DONE: AtomicUsize = AtomicUsize::new(0);
+
+fn panics_on_a_thread() { println!("joined: {}", thread::spawn(|| -> u32 { panic!("on purpose") }).join().is_ok()); }
+
+fn several_at_once() {
+    let all: Vec<_> = (0..200).map(|i| thread::spawn(move || {
+        *LOCKED.lock().unwrap() += 1;
+        if i % 2 == 0 { panic!("on purpose") }
+        DONE.fetch_add(1, SeqCst);
+    })).collect();
+    println!("panicked: {}", all.into_iter().map(|t| t.join()).filter(|r| r.is_err()).count());
+    println!("went on: {}, and had the lock: {}", DONE.load(SeqCst), *LOCKED.lock().unwrap());
+}
+
+fn in_a_scope() {
+    let n = 7;
+    println!("in a scope: {}", thread::scope(|s| s.spawn(|| -> u32 { if n == 7 { panic!("on purpose") } n }).join().is_err()));
+}
+
+fn with_a_lock() {
+    let _ = thread::spawn(|| { let mut held = LOCKED.lock().unwrap(); *held += 1; if *held > 0 { panic!("on purpose") } }).join();
+    println!("never said, because whoever waits for the lock would wait forever");
+}
+
+fn main() {
+    match env::args().nth(1).as_deref() {
+        Some("says-nothing") => panics_on_a_thread(),
+        Some(what) => {
+            thread::a_panic_ends_only_its_thread();
+            match what { "one" => panics_on_a_thread(), "several" => several_at_once(), "scope" => in_a_scope(), "lock" => with_a_lock(), _ => panic!("on the first thread") }
+        }
+        None => for what in ["says-nothing", "one", "several", "scope", "lock", "first"] {
+            let it = Command::new(env::current_exe().unwrap()).arg(what).stderr(Stdio::null()).output().unwrap();
+            println!("{what}: {:?}\n{}", it.status.code(), String::from_utf8(it.stdout).unwrap());
+        },
+    }
+}
