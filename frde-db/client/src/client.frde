@@ -1,0 +1,173 @@
+use crate::{
+    follow::Follower,
+    lines::{Answers, Line},
+    patience::{NotDone, Patience},
+    write::{an_id_that_nobody_else_has, Write, Written},
+};
+use fos_json::{json, FromJson, Value as Json};
+use std::{
+    env, io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+const WAITS_AT_FIRST: Duration = Duration::from_secs(30);
+
+#[derive(Clone, Debug)]
+pub struct Client {
+    pub(crate) socket: PathBuf,
+    pub(crate) patience: Duration,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, FromJson)]
+pub struct Moment {
+    pub number: u64,
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, FromJson)]
+pub struct Fact {
+    pub entity: String,
+    pub attribute: String,
+    pub value: Json,
+    pub time: i64,
+    pub by: u64,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Known {
+    pub facts: Vec<Fact>,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, FromJson)]
+pub struct Step {
+    pub value: Json,
+    pub time: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, FromJson)]
+pub struct Change {
+    pub entity: String,
+    pub attribute: String,
+    #[json(default)]
+    pub was: Json,
+    pub value: Json,
+}
+
+#[derive(Clone, Debug, PartialEq, FromJson)]
+pub struct Event {
+    #[json(rename = "event")]
+    pub number: u64,
+    pub time: i64,
+    #[json(default)]
+    pub note: Option<String>,
+    pub changes: Vec<Change>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Events {
+    pub newest_first: Vec<Event>,
+    pub older_ones_are_before: Option<u64>,
+    pub at: Moment,
+}
+
+pub fn folder_of_this_computer() -> PathBuf {
+    let in_their_home = |_| PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/share/frde-db");
+    env::var("FRDE_DB").map_or_else(in_their_home, PathBuf::from)
+}
+
+pub(crate) fn is_the_last(line: &Json) -> bool {
+    ["number", "error", "refused", "unsure"].iter().any(|word| line.get(*word).is_some())
+}
+
+pub(crate) fn read<T: FromJson>(line: Json) -> Result<T, NotDone> {
+    fos_json::from_value(line).map_err(|e| NotDone::Wrong(format!("The database says something that isn't known here: {e}")))
+}
+
+pub(crate) fn why_not(line: &Json) -> Option<NotDone> {
+    let text = |word: &str| line[word].as_str().map(String::from);
+    let refused = text("refused").map(|why| line["changed"].as_u64().map_or(NotDone::Refused(why), |n| NotDone::Changed { expectation: n as usize }));
+    refused.or(text("error").map(NotDone::Wrong)).or(text("unsure").map(NotDone::NoAnswer))
+}
+
+impl Client {
+    pub fn of_this_computer() -> Client {
+        Client::in_folder(&folder_of_this_computer())
+    }
+    pub fn in_folder(folder: &Path) -> Client {
+        Client::at(&folder.join("socket"))
+    }
+    pub fn at(socket: &Path) -> Client {
+        Client { socket: socket.into(), patience: WAITS_AT_FIRST }
+    }
+    pub fn that_waits_at_most(self, patience: Duration) -> Client {
+        Client { patience, ..self }
+    }
+
+    pub fn look(&self, names: &[&str]) -> Result<Known, NotDone> {
+        self.looked(json!({ "look": names }))
+    }
+    pub fn look_at(&self, names: &[&str], time: i64) -> Result<Known, NotDone> {
+        self.looked(json!({ "look": names, "time": time }))
+    }
+    fn looked(&self, question: Json) -> Result<Known, NotDone> {
+        let (facts, last) = self.ask_for(question)?;
+        Ok(Known { facts, at: read(last)? })
+    }
+
+    pub fn history(&self, entity: &str, attribute: &str, from: Option<i64>, to: Option<i64>) -> Result<Vec<Step>, NotDone> {
+        Ok(self.ask_for(json!({ "history": entity, "attribute": attribute, "from": from, "to": to }))?.0)
+    }
+
+    pub fn events(&self, names: &[&str], attribute: Option<&str>, before: Option<u64>, most: usize) -> Result<Events, NotDone> {
+        let (newest_first, last) = self.ask_for(json!({ "events": names, "attribute": attribute, "before": before, "most": most }))?;
+        Ok(Events { newest_first, older_ones_are_before: last["before"].as_u64(), at: read(last)? })
+    }
+
+    pub fn write(&self, write: &Write) -> Result<Written, NotDone> {
+        let (_, last) = self.ask_for::<Json>(write.question())?;
+        let Moment { number, time } = read(last)?;
+        Ok(Written { number, time })
+    }
+
+    pub fn follow(&self, names: &[&str], since: Option<u64>) -> Follower {
+        self.follow_as(json!({ "follow": names, "since": since }))
+    }
+    pub fn follow_as(&self, question: Json) -> Follower {
+        Follower::of(self.clone(), question)
+    }
+
+    fn ask_for<T: FromJson>(&self, question: Json) -> Result<(Vec<T>, Json), NotDone> {
+        let mut lines = self.ask(question)?;
+        let last = lines.pop().unwrap_or_default();
+        Ok((lines.into_iter().map(read).collect::<Result<_, _>>()?, last))
+    }
+
+    pub fn ask(&self, mut question: Json) -> Result<Vec<Json>, NotDone> {
+        let counts_twice_if_sent_twice = question.get("write").is_some() && (question["id"].is_null() || question["id"] == json!(""));
+        if counts_twice_if_sent_twice {
+            question["id"] = json!(an_id_that_nobody_else_has());
+        }
+        let mut patience = Patience::of(self.patience);
+        loop {
+            match self.ask_once(&question, &patience) {
+                Ok(lines) => return lines.last().and_then(why_not).map_or(Ok(lines), Err),
+                Err(why) => patience.pauses_after(&why, &self.socket)?,
+            }
+        }
+    }
+
+    fn ask_once(&self, question: &Json, patience: &Patience) -> io::Result<Vec<Json>> {
+        let mut answers = Answers::to(&self.socket, question, patience.left())?;
+        let mut all = vec![];
+        loop {
+            if let Line::Says(line) = answers.line(patience.left())? {
+                all.push(line);
+                if all.last().is_some_and(is_the_last) {
+                    return Ok(all);
+                }
+            }
+        }
+    }
+}

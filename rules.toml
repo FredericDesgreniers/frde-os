@@ -65,6 +65,35 @@ without = ""
 test = "frde-db/server/tests/service.frde it_is_all_there_when_it_is_opened_again_and_only_one_has_it"
 
 [[rule]]
+rule = "A write that is sent again after a cut connection counts once"
+file = "frde-db/server/src/served.frde"
+code = 'id.as_bytes()'
+without = '{ let _ = id; &b""[..] }'
+test = "frde-db/server/tests/restarts.frde nobody_loses_or_doubles_anything_while_it_is_killed_and_its_door_stays_open"
+
+[[rule]]
+rule = "A program that asks again sends a write with the id that it had"
+file = "frde-db/client/src/write.frde"
+code = 'self.id.clone()'
+without = 'an_id_that_nobody_else_has()'
+test = "frde-db/client/tests/restarts.frde a_write_keeps_its_id_however_often_it_is_sent_and_no_two_have_the_same"
+
+[[rule]]
+rule = "An id that was used for one write is refused for another"
+file = "frde-db/server/src/served.frde"
+code = 'r.value == w.value'
+without = '{ let _ = r; true }'
+test = "frde-db/server/tests/service.frde an_id_is_for_one_write_only_and_any_other_with_it_is_refused"
+
+[[rule]]
+rule = "News that is cut off is thrown away, and asked for again"
+file = "frde-db/client/src/follow.frde"
+code = '''self.connection = None;
+                    news.clear();'''
+without = 'self.connection = None;'
+test = "frde-db/client/tests/restarts.frde news_that_is_cut_off_anywhere_is_neither_lost_nor_told_twice"
+
+[[rule]]
 rule = "A hole in history is never bridged when looking back"
 file = "crates/harness/src/past.frde"
 code = 'self.last() + ev.count() == t.number'

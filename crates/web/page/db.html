@@ -47,8 +47,8 @@ worker.postMessage({ look: "look.js?v=VERSION", name: NAME, link: LINKED && new 
 // The page asks as if it came from a server. It gets each answer as that would give it: without the names, in the order of `machine.frde`.
 const GIVEN = { overview: [], transactions: ["until", "most"], transaction: ["number", "most"], things: ["under", "known", "most"], history: ["name", "most"], value: ["name", "known", "most"], differences: ["since", "until", "most"] };
 const inOrder = (v) => Array.isArray(v) ? v.map(inOrder) : v && typeof v === "object" ? Object.values(v).map(inOrder) : v;
-async function askTheMachine(what, [place, seen, ...given]) {
-  const n = ++count, before = lastOfAPlace[place];
+async function askTheMachine(what, [itsPlace, seen, ...given]) {
+  const n = ++count, place = JSON.stringify(itsPlace), before = lastOfAPlace[place];
   if (waiting.delete(before)) worker.postMessage({ enough: before });
   lastOfAPlace[place] = n;
   const fields = Object.fromEntries(GIVEN[what].map((name, i) => [name, given[i]]));

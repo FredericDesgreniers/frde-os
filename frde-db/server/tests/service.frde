@@ -1,8 +1,29 @@
-use db_server::{ask, open, run, serve, Answers, Served, WHOEVER_HAS_THIS_COMPUTER};
+use db_client::Lines;
+use db_server::{open, run, serve, Served, WHOEVER_HAS_THIS_COMPUTER};
 use db_sim::{Rng, SimDisk};
 use fos_json::{json, Value as Json};
 use frde_db::{Db, Settings, Tx, Value};
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::{Duration, Instant}};
+
+struct Answers(Lines);
+
+impl Answers {
+    fn next(&mut self) -> Result<Option<Json>, String> {
+        loop {
+            match self.0.next().map_err(|e| e.to_string())? {
+                None => return Ok(None),
+                Some(still_there) if still_there.is_empty() => {}
+                Some(line) => return fos_json::from_str(&line).map(Some).map_err(|e| e.to_string()),
+            }
+        }
+    }
+}
+
+fn ask(socket: &Path, question: &Json) -> Result<Answers, String> {
+    let mut to = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    to.write_all((fos_json::to_string(question) + "\n").as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Answers(Lines::of(to, usize::MAX)))
+}
 
 struct Service {
     file: PathBuf,
@@ -104,11 +125,74 @@ fn the_same_id_happens_once_and_what_changed_meanwhile_is_not_written_over() {
     let s = Service::new();
     let twice = json!({ "id": "a", "write": [["landing/1", "state", "queued"]] });
     let first = s.ask(twice.clone())[0].clone();
-    assert_eq!(s.ask(twice)[0], json!({ "number": first["number"], "before": true }));
+    assert_eq!(s.ask(twice)[0], json!({ "number": first["number"], "time": first["time"], "before": true }));
     let take = |who: &str| s.ask(json!({ "write": [["landing/1", "runs_on", who]], "expects": [{ "entity": "landing/1", "since": first["number"] }] }));
     assert!(take("a")[0].get("number").is_some());
     assert!(take("b")[0].get("refused").is_some());
+    let second_of_two = s.ask(json!({ "write": [["landing/1", "x", 1]], "expects": [{ "entity": "landing/1", "attribute": "nobody said this", "since": first["number"] }, { "entity": "landing/1", "since": first["number"] }] }));
+    assert_eq!(second_of_two[0]["changed"], json!(1));
     assert_eq!(s.ask(json!({ "look": "landing/1", "attribute": "runs_on" }))[0]["value"], "a");
+}
+
+#[test]
+fn an_id_is_for_one_write_only_and_any_other_with_it_is_refused() {
+    let s = Service::new();
+    s.put("l", "gone", json!(1));
+    let write = |all: Json, note: &str| s.ask(json!({ "id": "a", "note": note, "write": all }))[0].clone();
+    let all = json!([["l", "x", 1], ["l", "gone", null], ["m", "y", 1.5]]);
+    let first = write(all.clone(), "why");
+    s.put("l", "x", json!(2));
+    for (other, note) in [(json!([["l", "x", 2], ["l", "gone", null], ["m", "y", 1.5]]), "why"), (json!([["l", "x", 1], ["l", "gone", 1], ["m", "y", 1.5]]), "why"), (json!([["l", "x", 1]]), "why"), (json!([["l", "new", 1]]), "why"), (json!([]), "why"), (all.clone(), "")] {
+        assert_eq!(write(other, note), json!({ "refused": "This id was used for something else" }));
+    }
+    assert_eq!(write(all, "why")["number"], first["number"], "what came later changes nothing about it");
+    assert_eq!(s.ask(json!({ "look": "l", "attribute": "x" }))[0]["value"], json!(2));
+}
+
+#[test]
+fn one_write_sent_by_many_at_the_same_time_counts_once() {
+    let s = Service::new();
+    let write = json!({ "id": "a", "write": [["l", "x", 1]] });
+    let numbers: BTreeSet<u64> = thread::scope(|all| {
+        let each: Vec<_> = (0..16).map(|_| all.spawn(|| s.ask(write.clone())[0]["number"].as_u64().unwrap())).collect();
+        each.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!((numbers.len(), s.ask(json!({ "events": "l" })).len()), (1, 2));
+}
+
+#[test]
+fn an_id_is_still_known_after_the_database_is_opened_again_also_from_files() {
+    let file = Service::file();
+    let write = json!({ "id": "a", "write": [["l", "x", 1]] });
+    let mut first = Json::Null;
+    for when in ["it was never there", "it is in the ring", "it is in files"] {
+        let mut db = open(&file).unwrap();
+        if when == "it is in files" {
+            db.put_all_in_files().unwrap();
+        }
+        let mut s = Served::new(db).unwrap();
+        let said = s.answer(WHOEVER_HAS_THIS_COMPUTER, 5, &write).unwrap().remove(0);
+        if when == "it was never there" {
+            first = said;
+        } else {
+            assert_eq!((&said["number"], &said["before"]), (&first["number"], &json!(true)), "{when}");
+        }
+    }
+    remove(&file);
+}
+
+#[test]
+fn who_follows_since_a_number_hears_at_once_up_to_where_nothing_is_new_or_that_it_starts_over() {
+    let s = Service::new();
+    s.put("a", "x", json!(1));
+    let last = s.put("b", "x", json!(1));
+    let first = |since: u64| next_answer(&mut ask(&s.socket(), &json!({ "follow": "a", "since": since })).unwrap());
+    let nothing = first(last);
+    assert_eq!((nothing.len(), &nothing[0]["number"]), (1, &json!(last)));
+    for of_another_database in [last + 1, last + 1000, u64::MAX / 4] {
+        let all = first(of_another_database);
+        assert!(all[0].get("starts_over").is_some() && all[1]["value"] == json!(1) && all[2]["number"] == json!(last), "{all:?}");
+    }
 }
 
 #[test]
@@ -314,6 +398,17 @@ fn it_is_all_there_when_it_is_opened_again_and_only_one_has_it() {
 }
 
 #[test]
+fn a_door_that_someone_else_keeps_open_is_not_taken_from_them() {
+    let file = Service::file();
+    let socket = PathBuf::from(format!("{}.socket", file.display()));
+    let theirs = UnixListener::bind(&socket).unwrap();
+    assert!(serve(&file, &socket).unwrap_err().contains("systemd"));
+    theirs.accept().unwrap();
+    UnixStream::connect(&socket).expect("it's still theirs");
+    remove(&file);
+}
+
+#[test]
 fn the_command_says_what_the_service_says() {
     let folder = PathBuf::from(format!("{}-folder", Service::file().display()));
     let serves = folder.clone();
@@ -339,7 +434,7 @@ fn the_command_says_what_the_service_says() {
     assert_eq!(says(&["history", "landing/1", "state"]).unwrap().lines().count(), 3);
     let events = says(&["events", "landing/", "--most=1"]).unwrap();
     assert!(events.lines().count() == 2 && events.contains("\"was\":\"queued\"") && events.contains("\"before\""), "{events}");
-    for wrong in [&["put"][..], &["put", "a", "b"], &["look", "--tiem=3"], &["history", "a"], &["events", "--most=x"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
+    for wrong in [&["put"][..], &["put", "a", "b"], &["serve", "--on-stdni"], &["look", "--tiem=3"], &["history", "a"], &["events", "--most=x"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
         assert!(says(wrong).is_err(), "{wrong:?}");
     }
     for file in ["database", "database.lock", "socket"] {
