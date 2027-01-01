@@ -22,6 +22,7 @@ Err(NotFound)
 true true
 true
 Ok("through") Ok("exit status: 0 Err(NotFound)")
+true
 /a/b/c without /a: Ok("b/c")
 /a/b/c without /a/b/c: Ok("")
 /a//b/./c/ without /a/b: Ok("c")
