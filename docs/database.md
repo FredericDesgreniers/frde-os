@@ -67,7 +67,7 @@ frde-db follow landing/12 --until=state=landed     # what is true now and then e
 |---|---|
 | `{"write": [[name, attribute, value], ...]}` | Only the number. With an `id` it happens once, however often it's sent. With `expects: [{entity, attribute, since}]` it's refused if that changed after the number `since` |
 | `{"look": [name, ...]}` | What is true, or was at a `time`, or as it was known at a `number` |
-| `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to` |
+| `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to`. A `from` after `to` is refused |
 | `{"follow": [name, ...]}` | What is true, and then what is different after each change. With `since`, only what is different after that number, so nothing is missed between two connections |
 
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.

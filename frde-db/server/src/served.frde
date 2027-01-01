@@ -281,6 +281,9 @@ impl<D: BlockDevice> Served<D> {
         let entity = text(question, "history")?;
         let asked_from = whole_number(question, "from")?;
         let period = Period { from: asked_from.unwrap_or(SINCE_EVER), to: whole_number(question, "to")?.unwrap_or(FOREVER) };
+        if period.from > period.to {
+            return Err("`from` is after `to`".into());
+        }
         let attribute = self.attribute_in(question)?;
         let mut session = self.session(user, time)?;
         let (now, mut out) = (session.now(), vec![]);
