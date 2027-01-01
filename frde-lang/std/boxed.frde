@@ -2,6 +2,8 @@ use crate::{alloc::{self, Layout}, fmt, ops::*, hash::{Hash, Hasher}, cmp::Order
 // WHY: there is no `Drop`, because what's in it can be moved out, so the compiler drops it.
 #[lang = "box"]
 pub struct Box<T: ?Sized> { p: crate::ptr::NonNull<T> }
+#[lang = "room_that_stays"]
+unsafe fn room_that_stays(size: usize, align: usize) -> *mut u8 { alloc::alloc_or_stop(Layout::from_size_align_unchecked(size, align)) }
 #[lang = "box_free"]
 #[inline]
 unsafe fn box_free<T: ?Sized>(p: *mut T) { alloc::free(p as *mut u8, Layout::from_size_align_unchecked(crate::intrinsics::size_of_val(p), crate::intrinsics::align_of_val(p))) }

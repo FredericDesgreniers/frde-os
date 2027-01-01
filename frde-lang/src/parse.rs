@@ -54,6 +54,10 @@ const ATTRIBUTES: [&str; 50] = [
     "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
     "shared", "change", "effect",
 ];
+// WHY: what a page is made of runs long after the function that made it, so a variable stays as long as someone can reach it.
+pub fn is_for_a_page() -> bool {
+    is_for_scripts() || is_configured("page")
+}
 pub fn is_for_scripts() -> bool {
     CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
 }

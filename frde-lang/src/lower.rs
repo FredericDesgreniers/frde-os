@@ -1501,8 +1501,33 @@ struct Locals {
     // WHY: something points at it, so it can be reached in other ways.
     taken: Vec<bool>,
     fresh: Vec<bool>,
+    // WHY: a slot only has the address of one of these, and each time that it comes to be it has another.
+    lent_forever: Vec<mir::Loc>,
+}
+impl Locals {
+    fn is_new_again_after(&self, body: &mir::Body, l: mir::Loc, (block, step): (usize, usize)) -> bool {
+        let mut seen = vec![false; body.blocks.len()];
+        let mut todo = vec![(block, step + 1)];
+        while let Some((b, from)) = todo.pop() {
+            if body.blocks[b].steps[from..].iter().any(|(s, _)| matches!(s, Step::Set(p, _) | Step::Call(p, ..) if p.local == l)) {
+                return true;
+            }
+            body.blocks[b].end.each(|t| if !std::mem::replace(&mut seen[t as usize], true) { todo.push((t as usize, 0)) });
+        }
+        false
+    }
 }
 impl Build {
+    fn where_is(&mut self, vars: &Locals, l: mir::Loc) -> V {
+        let at = vars.at[l as usize].0;
+        if vars.lent_forever.contains(&l) { self.load(at, 0, T::I64) } else { at }
+    }
+    fn room_that_stays(&mut self, slot: V, l: La) {
+        let (size, align) = (self.word(l.size), self.word(l.align));
+        if let Vl::One(at) = self.call_inst(Inst::Fn(f_room_that_stays(), list(&[])), &[Vl::One(size), Vl::One(align)], Ty::unit().ptr(true), None) {
+            self.store(slot, 0, at);
+        }
+    }
     fn body(&mut self, body: &mir::Body, vals: Vec<Vl>, to: Option<V>, ret: La) {
         let mut taken = vec![false; body.vars.len()];
         for b in &body.blocks {
@@ -1515,9 +1540,19 @@ impl Build {
             }
         }
         self.at = body.span;
-        let mut vars = Locals { at: vec![], taken, fresh: body.vars.iter().map(|v| v.name.is_none() || !v.mutable).collect() };
+        let mut vars = Locals { at: vec![], taken, fresh: body.vars.iter().map(|v| v.name.is_none() || !v.mutable).collect(), lent_forever: body.lent_forever.clone() };
         for (i, v) in body.vars.iter().enumerate() {
             let t = self.ty(v.ty);
+            if vars.lent_forever.contains(&(i as mir::Loc)) {
+                let (l, slot) = (layout(t), self.room(layout(Ty::unit().ptr(true))));
+                self.room_that_stays(slot, l);
+                vars.at.push((slot, t));
+                if let Some(v) = (i > 0).then(|| vals.get(i - 1)).flatten() {
+                    let at = self.load(slot, 0, T::I64);
+                    self.store_as(at, 0, l, *v);
+                }
+                continue;
+            }
             if i == 0 {
                 if let Some(to) = to {
                     vars.at.push((to, t));
@@ -1550,9 +1585,16 @@ impl Build {
         self.goto(first);
         for (n, b) in body.blocks.iter().enumerate() {
             self.cur = first + n as B;
-            for (s, at) in &b.steps {
+            for (k, (s, at)) in b.steps.iter().enumerate() {
                 self.at = *at;
-                self.step(&vars, s);
+                match s {
+                    Step::Dead(l) if vars.lent_forever.contains(l) => if vars.is_new_again_after(body, *l, (n, k)) {
+                        let (slot, t) = vars.at[*l as usize];
+                        self.room_that_stays(slot, layout(t));
+                    },
+                    Step::Drop(p) if vars.lent_forever.contains(&p.local) && !crate::js::does_something_when_dropped(self.place(&vars, *p).ty) => {}
+                    s => self.step(&vars, s),
+                }
             }
             self.at = b.span;
             match b.end {
@@ -1609,7 +1651,7 @@ impl Build {
         }
     }
     fn place(&mut self, vars: &Locals, p: Place) -> Pl {
-        let (at, ty) = vars.at[p.local as usize];
+        let (at, ty) = (self.where_is(vars, p.local), vars.at[p.local as usize].1);
         let mut pl = Pl { at, off: 0, meta: NONE, ty };
         if !p.path.is_empty() || pointer_carries(ty) != PointerCarries::Nothing {
             if pointer_carries(ty) != PointerCarries::Nothing {
@@ -1652,7 +1694,7 @@ impl Build {
                     }
                 }
                 Pj::CheckedIndex(i) => {
-                    let (x, _) = vars.at[i as usize];
+                    let x = self.where_is(vars, i);
                     let i = self.load(x, 0, T::I64);
                     let s = self.word(layout(ty).size);
                     let o = self.bin(Bin::Mul, i, s);
@@ -1858,7 +1900,8 @@ impl Build {
                 }
             }
             Step::CheckIndex { index: i, list: p } => {
-                let i = self.load(vars.at[*i as usize].0, 0, T::I64);
+                let at = self.where_is(vars, *i);
+                let i = self.load(at, 0, T::I64);
                 let n = self.len(vars, *p);
                 self.put(Op::StopUnlessLess(i, n, self.at), T::No);
             }

@@ -167,13 +167,15 @@ pub enum Whole {
     Fn(u32),
     ConstOrStatic(u32),
 }
-pub fn check(it: Thing, names: &dyn Names, whys: Whys) {
+pub type LentForever = (Option<ClosureId>, Loc);
+pub fn check(it: Thing, names: &dyn Names, whys: Whys) -> Vec<LentForever> {
     match it {
-        Thing::Body(of, b, inner) => body::check(of, b, inner, names, whys),
+        Thing::Body(of, b, inner) => return body::check(of, b, inner, names, whys),
         Thing::Impl(i) => declared::check_impl(i, names, whys),
         Thing::Adt(a) => declared::check_adt(a, names, whys),
         Thing::FnOfImpl(i, f) => declared::check_fn_of_impl(i, f, names, whys),
     }
+    vec![]
 }
 fn prints_what_it_knows() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();

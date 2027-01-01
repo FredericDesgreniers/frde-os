@@ -19,6 +19,7 @@ struct Around<'a, 'b> {
     names: &'a dyn Names,
     whys: Whys<'a>,
     begun: &'b RefCell<Vec<ClosureId>>,
+    lent_forever: &'b RefCell<Vec<LentForever>>,
 }
 enum Of<'a> {
     Whole,
@@ -31,8 +32,10 @@ struct OwnOfClosure {
     held: Option<Ty>,
 }
 
-pub fn check(it: Whole, b: &Body, inner: ClosuresInIt, names: &dyn Names, whys: Whys) {
-    with_no_closures_seen(|| look(b, Of::Whole, Around { it, inner, names, whys, begun: &RefCell::default() }));
+pub fn check(it: Whole, b: &Body, inner: ClosuresInIt, names: &dyn Names, whys: Whys) -> Vec<LentForever> {
+    let lent_forever = RefCell::default();
+    with_no_closures_seen(|| look(b, Of::Whole, Around { it, inner, names, whys, begun: &RefCell::default(), lent_forever: &lent_forever }));
+    lent_forever.into_inner()
 }
 fn look(b: &Body, of: Of, around: Around) {
     let mut look = Look::new(around.names, around.whys, b.span);
@@ -173,6 +176,12 @@ fn look(b: &Body, of: Of, around: Around) {
     let drops = if c.loans.is_empty() { vec![] } else { c.types_with_lives.clone().into_iter().map(|t| lives_looked_at_when_dropped(c.look, t)).collect() };
     if c.all_holds(closure) {
         check_borrows(&mut c, drops);
+    }
+}
+impl Check<'_, '_> {
+    pub fn is_lent_forever(&self, l: Loc) {
+        let closure = self.around.inner.iter().find(|c| std::ptr::eq(&c.1, self.b)).map(|c| c.0);
+        self.around.lent_forever.borrow_mut().push((closure, l));
     }
 }
 fn written_type_with_lives(b: &Body, l: usize) -> Option<Ty> {

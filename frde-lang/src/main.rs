@@ -202,7 +202,7 @@ fn run() {
     let mut proven = String::new();
     let (mut target, mut system) = if cfg!(target_os = "macos") { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
     let mut script = false;
-    let mut is_a_server = false;
+    let (mut is_a_server, mut is_an_app) = (false, false);
     let mut files = wasm::Files::default();
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
@@ -233,6 +233,9 @@ fn run() {
             (target, system) = (link::Target::Efi, "linux");
         } else if a == "--mac" || a == "--linux" {
             (target, system) = if a == "--mac" { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
+        } else if a == "--mac-app" {
+            (is_an_app, target, system) = (true, link::Target::Mac, "macos");
+            sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("web.frde"), features: vec![], may_only_name: Some(vec![]) });
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
@@ -281,7 +284,7 @@ fn run() {
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let web = matches!(target, link::Target::Web(_));
     let mac = target == link::Target::Mac;
-    let unix: &[&str] = if (system == "linux" || mac) && !web { if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
+    let unix: &[&str] = if (system == "linux" || mac) && !web { if is_an_app { &["unix", "page"] } else if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else if mac { "aarch64" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
     frde_code::FOR_ARM.store(mac, std::sync::atomic::Ordering::Relaxed);
@@ -289,7 +292,7 @@ fn run() {
     // WHY: it says which program this is, wherever it's compiled.
     let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
     // WHY: in doubt, when someone wants to see how it goes or all of it, and with marks, which only the instructions have, nothing comes from before.
-    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+    let anew = is_an_app || cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
     // WHY: there is time for it while the sources are read.
     let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
