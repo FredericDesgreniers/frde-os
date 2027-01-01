@@ -250,7 +250,13 @@ another_one() {
   grep -q "isn't the compiler" $o/said && [ -e $o/asked ] && [ ! -e $o/ran ] && [ "$(ls $o/home/.cache/frde-lang)" = "$(basename $kept)" ] || { echo "another compiler ran, or was kept"; cat $o/said; exit 1; }
 }
 
+# What it does can be followed, and nothing depends on whether someone does.
+listened() {
+  o=$PWD/target/run/keep/listened; mkdir -p $o/in
+  $frde tests/listened.frde -o $o/listened && timeout -s KILL 100 $o/listened $frde $o/in > $o/said 2>&1 || { echo "listened:"; tail -40 $o/said; exit 1; }
+}
+
 # None of these needs another one.
-all=; for part in another_one itself all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
+all=; for part in another_one itself listened all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
 bad=0; for p in $all; do wait $p || bad=1; done
 [ $bad = 0 ] && echo "the same with what was kept"
