@@ -2,7 +2,7 @@
 # Makes the compiler, target/frde, if it's older than its source. The released one that is named here makes a new one,
 # and that makes itself. So the source can only use what that release understands: see "A new release" in REFERENCE.md.
 case "$(uname -sm)" in
-  "Darwin arm64") release=compiler-3 file=frde-arm64-mac sum=532d5a333d288c5cce5e8af205acc6667c862382f6d148a669ebaf426f0dbd5c;;
+  "Darwin arm64") release=compiler-3 file=frde-arm64-mac sum=916b12d297256e204a67218176620a041b8442178cdf3901e0e0e97ac46cf4de;;
   *) release=compiler-2 file=frde-x86_64-linux sum=b4a46664dd141c9c16a4c615c68a9de45cf869d41cc6ffa496fa9588da79ac46;;
 esac
 cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
