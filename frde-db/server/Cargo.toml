@@ -1,0 +1,14 @@
+[package]
+name = "db-server"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "../../target/rust/frde-db/server/src/lib.rs"
+
+[dependencies]
+fos-json.workspace = true
+frde-db.workspace = true
+
+[dev-dependencies]
+db-sim.workspace = true

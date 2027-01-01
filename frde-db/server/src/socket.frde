@@ -1,0 +1,258 @@
+use crate::{
+    file::{open, OnDisk},
+    served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER},
+};
+use fos_json::{json, Value as Json};
+use frde_db::DbError;
+use std::{
+    collections::{BTreeMap, VecDeque},
+    fs,
+    io::{self, Read, Write},
+    os::unix::net::{UnixListener, UnixStream},
+    path::Path,
+    process::exit,
+    sync::{Arc, Condvar, Mutex},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+const LONGEST_LINE: usize = 16 << 20;
+// WHY: who hangs up is only noticed when something is sent, so an empty line goes to whoever waits for long.
+const SAYS_SOMETHING_AFTER: Duration = Duration::from_secs(20);
+const TAKES_NOTHING_FOR: Duration = Duration::from_secs(60);
+
+fn now() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+struct Lines {
+    from: UnixStream,
+    read: Vec<u8>,
+}
+
+impl Lines {
+    fn next(&mut self) -> io::Result<Option<String>> {
+        let mut looked_at = 0;
+        loop {
+            if let Some(end) = self.read[looked_at..].iter().position(|b| *b == b'\n') {
+                let rest = self.read.split_off(looked_at + end + 1);
+                let mut line = std::mem::replace(&mut self.read, rest);
+                line.pop();
+                return Ok(Some(String::from_utf8_lossy(&line).to_string()));
+            }
+            looked_at = self.read.len();
+            if looked_at > LONGEST_LINE {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "a line is too long"));
+            }
+            let mut some = [0; 16 << 10];
+            match self.from.read(&mut some)? {
+                0 => return Ok(None),
+                n => self.read.extend_from_slice(&some[..n]),
+            }
+        }
+    }
+}
+
+struct Mailbox<T> {
+    all: Mutex<VecDeque<T>>,
+    something_came: Condvar,
+}
+
+impl<T> Mailbox<T> {
+    fn new() -> Mailbox<T> {
+        Mailbox { all: Mutex::new(VecDeque::new()), something_came: Condvar::new() }
+    }
+    fn put(&self, one: T) {
+        self.all.lock().unwrap().push_back(one);
+        self.something_came.notify_all();
+    }
+    fn is_empty(&self) -> bool {
+        self.all.lock().unwrap().is_empty()
+    }
+    fn take(&self, wait_at_most: Duration) -> Option<T> {
+        let mut all = self.all.lock().unwrap();
+        let begun = Instant::now();
+        loop {
+            let left = wait_at_most.saturating_sub(begun.elapsed());
+            if !all.is_empty() || left == Duration::ZERO {
+                return all.pop_front();
+            }
+            all = self.something_came.wait_timeout(all, left).unwrap().0;
+        }
+    }
+}
+
+type Who = u64;
+type Out = Arc<Mailbox<Vec<Json>>>;
+
+enum Said {
+    Asks(Who, Json, Out),
+    HasSentAllItGot,
+    HungUp(Who),
+}
+
+fn says_why(why: &Wrong) -> Vec<Json> {
+    vec![json!({ "error": why.to_string() })]
+}
+
+// WHY: after an error while saving nobody knows what was saved until the database is opened again, which is what starting again does.
+fn stop_if_it_has_to_be_opened_again(why: &Wrong) {
+    if *why == Wrong::TheDatabase(DbError::Failed) {
+        eprintln!("The disk couldn't save something. Is it full? Starting again shows what was saved.");
+        exit(1);
+    }
+}
+
+// WHY: the database is for one thread only. So that one has it, and each connection has another, which reads and writes.
+fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
+    let user = WHOEVER_HAS_THIS_COMPUTER;
+    let mut follow: BTreeMap<Who, (Waiting, Out)> = BTreeMap::new();
+    let mut has_more_to_do = true;
+    loop {
+        match said.take(if has_more_to_do { Duration::ZERO } else { SAYS_SOMETHING_AFTER }) {
+            Some(Said::Asks(who, question, out)) if question.get("follow").is_some() => match served.begin_to_follow(user, now(), &question) {
+                Ok((first, waiting)) => {
+                    if !first.is_empty() {
+                        out.put(first);
+                    }
+                    follow.insert(who, (waiting, out));
+                }
+                Err(why) => {
+                    out.put(says_why(&why));
+                    stop_if_it_has_to_be_opened_again(&why);
+                }
+            },
+            Some(Said::Asks(_, question, out)) => match served.answer(user, now(), &question) {
+                Ok(lines) => {
+                    has_more_to_do |= question.get("write").is_some();
+                    out.put(lines);
+                }
+                Err(why) => {
+                    stop_if_it_has_to_be_opened_again(&why);
+                    out.put(says_why(&why));
+                }
+            },
+            Some(Said::HasSentAllItGot) => {}
+            Some(Said::HungUp(who)) => {
+                if let Some((waiting, _)) = follow.remove(&who) {
+                    served.stop_following(waiting);
+                }
+            }
+            None => match served.works_in_the_background() {
+                Ok(more) => has_more_to_do = more,
+                Err(why) => {
+                    eprintln!("{why}");
+                    stop_if_it_has_to_be_opened_again(&why);
+                    has_more_to_do = false;
+                }
+            },
+        }
+        // WHY: whoever takes what they hear slowly gets all that is new at once later, and never makes the others wait.
+        for (waiting, out) in follow.values_mut().filter(|(_, out)| out.is_empty()) {
+            match served.news_for(user, now(), waiting) {
+                Ok(news) if news.is_empty() => {}
+                Ok(news) => out.put(news),
+                Err(why) => {
+                    stop_if_it_has_to_be_opened_again(&why);
+                    out.put(says_why(&why));
+                }
+            }
+        }
+    }
+}
+
+fn send(to: &mut UnixStream, lines: Vec<Json>) -> io::Result<()> {
+    let all: String = lines.iter().map(|l| fos_json::to_string(l) + "\n").collect();
+    to.write_all(all.as_bytes())
+}
+
+fn sends_until_they_hang_up(to: &mut UnixStream, out: &Out, said: &Mailbox<Said>) -> io::Result<()> {
+    loop {
+        match out.take(SAYS_SOMETHING_AFTER) {
+            Some(lines) => send(to, lines)?,
+            None => to.write_all(b"\n")?,
+        }
+        said.put(Said::HasSentAllItGot);
+    }
+}
+
+fn talks_with(who: Who, from: UnixStream, said: &Mailbox<Said>) -> io::Result<()> {
+    from.set_write_timeout(Some(TAKES_NOTHING_FOR))?;
+    let mut to = from.try_clone()?;
+    let mut lines = Lines { from, read: vec![] };
+    let out: Out = Arc::new(Mailbox::new());
+    while let Some(line) = lines.next()? {
+        let question: Json = match fos_json::from_str(&line) {
+            Ok(question) => question,
+            Err(why) => {
+                send(&mut to, vec![json!({ "error": why.to_string() })])?;
+                continue;
+            }
+        };
+        let goes_on = question.get("follow").is_some();
+        said.put(Said::Asks(who, question, out.clone()));
+        if goes_on {
+            let ended = sends_until_they_hang_up(&mut to, &out, said);
+            said.put(Said::HungUp(who));
+            return ended;
+        }
+        let answer = loop {
+            if let Some(answer) = out.take(SAYS_SOMETHING_AFTER) {
+                break answer;
+            }
+        };
+        send(&mut to, answer)?;
+    }
+    Ok(())
+}
+
+fn lets_everybody_in(listener: &UnixListener, said: &Arc<Mailbox<Said>>) -> ! {
+    for who in 0.. {
+        match listener.accept() {
+            Ok((from, _)) => {
+                let said = said.clone();
+                let begun = thread::Builder::new().spawn(move || drop(talks_with(who, from, &said)));
+                if let Err(why) = begun {
+                    eprintln!("no thread for a connection: {why}");
+                }
+            }
+            Err(why) => {
+                eprintln!("a connection: {why}");
+                thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    unreachable!("nobody can count that far")
+}
+
+pub fn serve(file: &Path, socket: &Path) -> Result<(), String> {
+    let served = Served::new(open(file)?).map_err(|why| why.to_string())?;
+    // WHY: whoever has the lock of the file is the only one who serves it, so this can only be left from before.
+    let _ = fs::remove_file(socket);
+    let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
+    let said = Arc::new(Mailbox::new());
+    let hears = said.clone();
+    thread::spawn(move || lets_everybody_in(&listener, &hears));
+    answers_all(served, &said)
+}
+
+pub struct Answers(Lines);
+
+impl Answers {
+    pub fn next(&mut self) -> Result<Option<Json>, String> {
+        loop {
+            match self.0.next().map_err(|e| e.to_string())? {
+                None => return Ok(None),
+                Some(still_there) if still_there.is_empty() => {}
+                Some(line) => return fos_json::from_str(&line).map(Some).map_err(|e| e.to_string()),
+            }
+        }
+    }
+}
+
+pub fn ask(socket: &Path, question: &Json) -> Result<Answers, String> {
+    let says = |e: io::Error| format!("{}: {e}", socket.display());
+    let mut to = UnixStream::connect(socket).map_err(says)?;
+    to.write_all((fos_json::to_string(question) + "\n").as_bytes()).map_err(says)?;
+    Ok(Answers(Lines { from: to, read: vec![] }))
+}

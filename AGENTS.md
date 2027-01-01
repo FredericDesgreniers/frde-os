@@ -64,15 +64,21 @@ the limits and the rules that the tests enforce.
 ## Before you call it done
 
 ```sh
-./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated. Run it often.
+frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
+./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
+./os land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
+./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated
 ./os rules     # only its last part, when you work on a rule in rules.toml or its test
 ./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
-./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
-./os land      # merges main, runs all of the above, moves main to your branch, and puts it on frde.me/os
 ```
 
+- **Don't run `check` and `e2e` before you land.** Landing runs both, and would do it again. Run the tests for what
+  you changed, get a review, and land. `./os check` is for when you want to know about all of it earlier.
+- **Landings and checks may wait in a queue**, if this computer has one (`frde-land status`). It works in a folder of its own, so go on
+  working in yours. It also pushes `main` and puts it online, once nothing else waits. `frde-land cancel <n>` takes one out, `frde-land log <n>` names the file with all that was said.
+
 - **Land as you go.** As soon as a piece of work is whole, land it and then run
-  `git push origin main`, so that the other agents build on it. Don't collect
+  `git push origin main`, unless a queue did that, so that the other agents build on it. Don't collect
   finished work in a branch, and merge `main` into yours often.
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If

@@ -58,6 +58,13 @@ without = '{ let _ = &index; false }'
 test = "frde-db/runs/tests/chaos.frde what_nobody_can_read_is_erased_too_and_stays_known_to_be_damaged"
 
 [[rule]]
+rule = "Two programs never write to the same database"
+file = "frde-db/server/src/file.frde"
+code = 'lock.try_lock().map_err(|_| format!("{} is already open in another program", path.display()))?;'
+without = ""
+test = "frde-db/server/tests/service.frde it_is_all_there_when_it_is_opened_again_and_only_one_has_it"
+
+[[rule]]
 rule = "A hole in history is never bridged when looking back"
 file = "crates/harness/src/past.frde"
 code = 'self.last() + ev.count() == t.number'
