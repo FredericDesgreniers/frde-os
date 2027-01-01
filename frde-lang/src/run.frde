@@ -20,6 +20,7 @@ const ROOM_FOR_ONE_STATIC: usize = 1 << 32;
 const ADDRESSES_OF_STATICS: std::ops::Range<usize> = STATICS_SEEM_TO_BE_AT..STATICS_SEEM_TO_BE_AT << 1;
 const STACK: usize = 64 << 20;
 const MOST_STEPS: u64 = 1 << 30;
+const PRIVATE_NEW_AND_ONLY_TAKEN_WHEN_USED: i32 = if cfg!(target_os = "macos") { 0x1042 } else { 0x104022 };
 
 extern "C" {
     fn mmap(at: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8;
@@ -29,7 +30,7 @@ fn take(n: usize, align: usize) -> usize {
     static START: OnceLock<()> = OnceLock::new();
     START.get_or_init(|| {
         // SAFETY: nothing else is at this place, and only what is used takes memory.
-        let p = unsafe { mmap(HEAP as *mut u8, HEAP_SIZE, 3, 0x100022 | 0x4000, -1, 0) };
+        let p = unsafe { mmap(HEAP as *mut u8, HEAP_SIZE, 3, PRIVATE_NEW_AND_ONLY_TAKEN_WHEN_USED, -1, 0) };
         assert_eq!(p as usize, HEAP, "no room to run constants in");
         AT.store(HEAP + 64, SeqCst);
     });

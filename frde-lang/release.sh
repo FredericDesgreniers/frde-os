@@ -1,7 +1,9 @@
 #!/bin/sh
-# Makes the compiler that others start from, target/frde-x86_64-linux, and prints its sum. It's the same to the last
-# byte wherever it's made, because it's told of one folder for its std, and not of the one that it's made in.
+# Makes the compilers that others start from, one file in target for each system, and prints their sums. They are the same to the
+# last byte wherever they are made, because they are told of one folder for their std, and not of the one that they are made in.
 cd "$(dirname "$0")"; ./make.sh || exit 1
 export CARGO_MANIFEST_DIR=/usr/local/lib/frde FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
-./target/frde $(./own.sh) -o target/frde-x86_64-linux && target/frde-x86_64-linux $(./own.sh) -o target/frde.again || exit 1
-cmp target/frde-x86_64-linux target/frde.again && cd target && sha256sum frde-x86_64-linux
+all() { "$1" $(./own.sh) --linux -o "$2frde-x86_64-linux" && "$1" $(./own.sh) --mac -o "$2frde-arm64-mac"; }
+case "$(uname)" in Darwin) here=frde-arm64-mac;; *) here=frde-x86_64-linux;; esac
+mkdir -p target/again; all target/frde target/ && all target/$here target/again/ || exit 1
+cd target; for f in frde-x86_64-linux frde-arm64-mac; do cmp $f again/$f && sha256sum $f || exit 1; done

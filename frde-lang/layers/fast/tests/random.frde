@@ -360,6 +360,8 @@ impl Make<'_> {
             }
             20 | 21 => {
                 let (mut p, o) = self.address_and_offset_for(t);
+                // WHY: nobody can have a reference to an atomic number that isn't aligned, and not every processor can read one.
+                let o = o - o % t.size() as i32;
                 if o != 0 {
                     let o = self.f.int(T::I64, o as i64);
                     p = self.f.add(Op::Bin(Bin::Add, p, o), T::I64);

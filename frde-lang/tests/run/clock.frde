@@ -17,15 +17,16 @@ fn main() {
     let (a, folder) = (std::fs::metadata(format!("{p}/a")).unwrap(), std::fs::metadata(&p).unwrap());
     println!("{} {} {} {:o}", a.uid() == folder.uid(), a.dev() == folder.dev(), a.ino() != folder.ino() && a.ino() != 0, a.mode() & 0o170000);
     println!("{}", a.modified().unwrap() > now - Duration::from_secs(60) && a.modified().unwrap() < now + Duration::from_secs(60));
-    println!("{} {}", std::fs::metadata("/").unwrap().uid(), std::fs::metadata("/proc/version").unwrap().modified().is_ok());
-    println!("{:?}", std::fs::read_link(format!("/proc/{}/cwd", std::process::id())).unwrap() == std::env::current_dir().unwrap());
+    println!("{} {}", std::fs::metadata("/").unwrap().uid(), std::fs::metadata("/").unwrap().modified().is_ok());
+    let link = |to: &str, name: &str| {
+        let at = format!("{p}/{name}");
+        std::process::Command::new("ln").args(["-s", to, &at]).status().unwrap();
+        std::fs::read_link(&at)
+    };
+    let here = std::env::current_dir().unwrap();
+    println!("{:?}", link(&here.to_string_lossy(), "here").unwrap() == here);
     let long = format!("{p}/{}/{}/{}", "b".repeat(200), "c".repeat(200), "d".repeat(200));
-    std::fs::create_dir_all(&long).unwrap();
-    std::fs::write(format!("{long}/e"), "").unwrap();
-    let f = std::fs::File::open(format!("{long}/e")).unwrap();
-    let link = std::fs::read_link(format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&f)));
-    println!("{:?}", link.ok().map(|l| l.to_string_lossy().len() == long.len() + 2));
-    drop(f);
+    println!("{:?}", link(&long, "far").ok().map(|l| l.to_string_lossy() == long));
     println!("{:?} {:?}", std::fs::read_link(format!("{p}/a")).unwrap_err().kind(), std::fs::read_link(format!("{p}/b")).unwrap_err().kind());
     std::process::Command::new("rm").args(["-r", &p]).status().unwrap();
 }

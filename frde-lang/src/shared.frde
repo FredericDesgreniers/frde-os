@@ -55,7 +55,7 @@ fn given(params: &[Param]) -> R<Given> {
             return Err(Fail);
         };
         all.names.push(name.sym);
-        all.types.push(keep(p.ty));
+        all.types.push(keep(p.ty.clone()));
     }
     Ok(all)
 }
@@ -123,6 +123,6 @@ pub fn what_it_is_for(f: &Fn) -> u8 {
     part.map_or(0, |(what, _)| WHAT_A_CALL_IS_FOR.iter().position(|w| *w == what).unwrap() as u8)
 }
 pub fn name_from_outside(f: &Fn) -> Option<String> {
-    let (what, of) = part_it_is(&attr(f.attrs, sym("server"))?)?;
+    let (what, of) = part_it_is(&*attr(f.attrs, sym("server"))?)?;
     Some(if of.contains('.') { format!("{of}-{what}") } else { format!("{}-{what}", name_from(f.name.span, sym(of))) })
 }

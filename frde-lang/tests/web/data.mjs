@@ -29,6 +29,11 @@ export default async function () {
   is("they are narrow", all("tbody tr").every((r) => r.offsetHeight <= (matchMedia("(pointer: coarse)").matches ? 37 : 29)), true);
   is("a long name doesn't make the page wider", document.documentElement.scrollWidth <= innerWidth, true);
   is("the page itself doesn't scroll, its table does", [document.documentElement.scrollHeight <= innerHeight, one(".data-table").scrollHeight > one(".data-table").clientHeight].join(), "true,true");
+  if (!has_room) {
+    const bar = getComputedStyle(one(".data-bar")), its = box(".data-bar");
+    is("an iPhone blurs the top of an installed page unless a solid bar is fixed there", [bar.position, its.top, its.width === innerWidth, bar.backgroundColor === getComputedStyle(one(".data-bench")).backgroundColor].join(), "fixed,0,true,true");
+    is("the bar covers nothing", box(".data-beside").top >= its.bottom, true);
+  }
   one(".data-table").scrollTop = 300;
   is("the names of the columns stay in sight", Math.round(box("thead th").top - box(".data-table").top), 0);
   one(".data-table").scrollTop = 0;
@@ -91,6 +96,7 @@ export default async function () {
   }
   const heading = one(".data-part > h3"), colour = (e) => getComputedStyle(e).backgroundColor;
   is("a part begins with a bar of its own colour", colour(heading) !== colour(one(".data-pane")) && heading.offsetWidth === one(".data-part").offsetWidth, true);
+  is("through which nothing shows that scrolls under it", [getComputedStyle(heading).position, colour(heading).startsWith("rgb(")].join(), "sticky,true");
 
   const table = (name) => one(`table[aria-label=${name}]`).parentElement, sign = (name, s) => table(name).querySelector(`tbody > ${s}`);
   const empty = (name) => { const e = table(name).querySelector(".data-empty"); return e ? getComputedStyle(e).display : "none"; };

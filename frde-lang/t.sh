@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs the compiler, and stops it if it hangs. It takes seconds, but many times that when the computer has much else to do.
-cd "$(dirname "$0")"; mkdir -p target/run
+cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target/run
 timeout -s KILL ${T:-300} ${FRDE:-./target/frde} "$@" > target/run/fe 2>&1 &
 p=$!
 wait $p; r=$?

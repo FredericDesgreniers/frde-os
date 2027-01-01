@@ -51,16 +51,26 @@ pub enum Need {
 pub enum CountedFrom {
     BytesAfterThese(u8),
     Zero,
+    // WHY: on ARM, 26 bits of a jump say how many instructions away it goes, and two instructions together make any address: one the page, the other the place in it.
+    JumpOnArm,
+    PageAndPlaceOnArm,
 }
 impl CountedFrom {
     pub fn to_byte(self) -> u8 {
         match self {
             CountedFrom::BytesAfterThese(n) => n,
             CountedFrom::Zero => u8::MAX,
+            CountedFrom::JumpOnArm => u8::MAX - 1,
+            CountedFrom::PageAndPlaceOnArm => u8::MAX - 2,
         }
     }
     pub fn from_byte(n: u8) -> CountedFrom {
-        if n == u8::MAX { CountedFrom::Zero } else { CountedFrom::BytesAfterThese(n) }
+        match n {
+            u8::MAX => CountedFrom::Zero,
+            254 => CountedFrom::JumpOnArm,
+            253 => CountedFrom::PageAndPlaceOnArm,
+            n => CountedFrom::BytesAfterThese(n),
+        }
     }
 }
 type PlaceOfTheDistance = u32;
