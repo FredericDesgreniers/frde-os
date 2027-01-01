@@ -6,11 +6,12 @@
 #[path = "css.frde"] pub mod css;
 #[path = "font.frde"] pub mod font;
 #[path = "svg.frde"] pub mod svg;
+#[path = "signs.frde"] mod signs;
 #[path = "layout.frde"] pub mod layout;
 #[path = "paint.frde"] pub mod paint;
 #[path = "view.frde"] pub mod view;
 use super::{Event, Html, Js, Node, OfThePage, Promise};
-use live::{kept, All, Key, Same, F, L, NOTHING, V, X};
+use live::{kept, Sign, All, Key, Same, F, L, NOTHING, V, X};
 use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, time::{Duration, Instant}};
 use tree::N;
 
@@ -60,7 +61,7 @@ pub mod js {
     pub fn set<T>(n: Js, v: T) { live::give(l(n), boxed(v)) }
     pub fn shares<T, F>() -> bool { false }
     pub fn memo(f: Js, same: Js) -> Js { js_of(live::memo(gives_value(f), same_of(same))) }
-    pub fn effect(read: Js, act: Js, _: u32) { live::effect(gives_value(read), kept(move |v: V, _: L| { run(act, v, NOTHING); }), live::Kind::Acts, NOTHING) }
+    pub fn effect(read: Js, act: Js, _: u32) { live::effect(gives_value(read), kept(move |v: V, _: L| { run(act, v, NOTHING); }), live::Kind::Acts, Sign::None, NOTHING) }
     pub fn field(n: Js, name: Js, part: Js, same: Js) -> Js { js_of(live::field(l(n), text_of(name), kept(move |v: V| run(part, v, NOTHING)), same_of(same))) }
     pub fn ask(question: Js, answer: Js, same_question: Js, same: Js, _: Js) -> Js {
         js_of(live::ask(gives_value(question), kept(move |q: V, _: &'static dyn Fn(V)| Some(promise_in(run(answer, q, NOTHING)))), same_of(same_question), same_of(same)))
@@ -99,20 +100,20 @@ fn promise_in(p: V) -> &'static live::Promise { unsafe { &*(*(p as *const Js) as
 pub fn promise<T: 'static>(f: impl FnOnce() -> T + 'static) -> Promise<T> {
     let (p, f) = (live::new_promise(), Cell::new(Some(f)));
     let job = kept(move || if let Some(f) = f.take() { p.ends(Ok(boxed(f()))) });
-    ended(p, stack::begin_something_that_can_wait(job));
+    stack::begin_something_that_can_wait(job, p);
     Promise::of(p)
 }
-fn ended(p: &'static live::Promise, how: stack::End) { if let stack::End::Failed(x) = how { p.ends(Err(x)) } }
 fn wait<T>(p: Promise<T>) -> T {
     let (p, me) = (unsafe { &*(p.0 as *const live::Promise) }, stack::who_runs());
-    p.then(move |_| { stack::go_on(me); });
+    p.then(move |_| { stack::go_on(me) });
     live::leave_what_is_around(stack::pause);
     match p.end.get().unwrap() { Ok(v) => unsafe { out_of(v) }, Err(x) => stack::fail(x) }
 }
 
-struct App { once: RefCell<Vec<(&'static str, Js)>>, timers: RefCell<Vec<(Instant, &'static live::Promise)>>, began: Cell<Option<Instant>> }
+type Acting = (Js, Option<N>, Box<dyn Fn()>);
+struct App { acts: RefCell<Vec<Acting>>, once: RefCell<Vec<(&'static str, Js)>>, timers: RefCell<Vec<(Instant, &'static live::Promise)>>, began: Cell<Option<Instant>> }
 unsafe impl Sync for App {}
-static APP: App = App { once: RefCell::new(vec![]), timers: RefCell::new(vec![]), began: Cell::new(None) };
+static APP: App = App { acts: RefCell::new(vec![]), once: RefCell::new(vec![]), timers: RefCell::new(vec![]), began: Cell::new(None) };
 
 pub fn page_part(html: OfThePage) -> Node { node(tree::page_part(html)) }
 pub fn page_parts(html: OfThePage) -> Node { node(tree::page_parts(html)) }
@@ -153,14 +154,14 @@ pub fn set_style(node: Node, name: Js, v: Js) {
 }
 pub fn set_address(node: Node, name: Js, v: Js) { set_to(node, name, v) }
 pub fn set_choice(node: Node, name: Js, v: Js) { set_to(node, name, v) }
-fn show(node: Node, name: Js, read: Js, set: fn(Node, Js, Js)) { live::effect(gives_value(read), kept(move |v: V, _: L| set(node, name, unsafe { out_of(v) })), live::Kind::Shows, node.0) }
+fn show(node: Node, name: Js, read: Js, set: fn(Node, Js, Js)) { live::effect(gives_value(read), kept(move |v: V, _: L| set(node, name, unsafe { out_of(v) })), live::Kind::Shows, Sign::OfAnAttribute, node.0) }
 pub fn show_choice(node: Node, name: Js, read: Js) { show(node, name, read, set_choice) }
 pub fn show_address(node: Node, name: Js, read: Js) { show(node, name, read, set_address) }
 pub fn show_set(node: Node, name: Js, read: Js) { show(node, name, read, set_to) }
 pub fn show_class(node: Node, name: Js, read: Js) { show(node, name, read, set_class) }
 pub fn show_style(node: Node, name: Js, read: Js) { show(node, name, read, set_style) }
-pub fn show_text(at: Node, read: Js) { live::effect(gives_value(read), kept(move |v: V, n: L| n.at.set(put_text(Node(n.at.get()), unsafe { out_of(v) }).0)), live::Kind::Shows, at.0) }
-pub fn show_made<T: 'static>(at: Node, read: Js, put: impl Fn(Node, &T) -> Node + 'static) { live::effect(gives_value(read), kept(move |v: V, n: L| n.at.set(put(Node(n.at.get()), unsafe { &*(v as *const T) }).0)), live::Kind::Shows, at.0) }
+pub fn show_text(at: Node, read: Js) { live::effect(gives_value(read), kept(move |v: V, n: L| n.at.set(put_text(Node(n.at.get()), unsafe { out_of(v) }).0)), live::Kind::Shows, Sign::OfAText, at.0) }
+pub fn show_made<T: 'static>(at: Node, read: Js, put: impl Fn(Node, &T) -> Node + 'static) { live::effect(gives_value(read), kept(move |v: V, n: L| n.at.set(put(Node(n.at.get()), unsafe { &*(v as *const T) }).0)), live::Kind::Shows, Sign::OfAText, at.0) }
 
 pub struct Happened { pub target: N, pub on: Cell<N>, pub key: &'static str, pub x: f64, pub y: f64, pub is_prevented: Cell<bool>, pub stops: Cell<bool> }
 pub fn listen(node: Node, name: Js, f: Js) { n(node).listeners.push((text_of(name), f)) }
@@ -171,11 +172,13 @@ pub fn tell(target: N, name: &str, key: &'static str, (x, y): (f64, f64)) -> boo
     let mut at = Some(target);
     while let Some(n) = at {
         e.on.set(n);
-        for (of, f) in n.listeners.now() { if of == name { live::carefully(&|| { run(f, boxed(Event(e as *const Happened as Js)), NOTHING); }); } }
+        for (of, f) in n.listeners.now() { if of == name { let before = live::G.pressed.replace(presses(target).map_or(NOTHING, |n| n.js())); live::carefully(&|| { run(f, boxed(Event(e as *const Happened as Js)), NOTHING); }); live::G.pressed.set(before); } }
         at = if matches!(name, "focus" | "blur") { None } else { n.parent.get() };
     }
     !e.is_prevented.get()
 }
+fn presses(n: N) -> Option<N> { std::iter::successors(Some(n), |n| n.parent.get()).find(|n| matches!(n.tag, "button" | "a" | "summary") || matches!(n.attribute("role"), Some("button" | "tab"))) }
+fn pressed() -> Option<N> { Some(live::G.pressed.get()).filter(|p| !p.is_null()).map(tree::of) }
 fn happened(e: Event) -> &'static Happened { unsafe { &*(e.0 as *const Happened) } }
 pub fn value_of(e: Event) -> &'static str { happened(e).target.value.get() }
 pub fn is_checked(e: Event) -> bool { happened(e).target.is_checked.get() }
@@ -225,10 +228,19 @@ pub fn until(f: Js) -> Js { js_promise(live::until(kept(move || js::call::<bool>
 pub fn sleep(ms: f64) -> Js { let p = live::new_promise(); APP.timers.borrow_mut().push((Instant::now() + Duration::from_micros((ms * 1000.0) as u64), p)); js_promise(p) }
 fn guesses(all: Js) -> live::Guesses { unsafe { &*(all as *const All<&'static live::Does>) } }
 pub fn guess(_: Js, _: Js) -> Js { NOTHING }
-pub fn new_guesses() -> Js { live::new_guesses() as *const All<&'static live::Does> as Js }
+pub fn new_guesses() -> Js {
+    let (all, from) = (live::new_guesses(), pressed());
+    signs::forget_what_was_refused(from);
+    APP.acts.borrow_mut().push((all as *const All<&'static live::Does> as Js, from, Box::new(signs::runs(from))));
+    all as *const All<&'static live::Does> as Js
+}
 pub fn add_guess(all: Js, n: Js, g: Js) { live::add_guess(guesses(all), l(n), kept(move |a: V, b: V| run(g, a, b))) }
-pub fn end_guesses(all: Js) { live::end_guesses(guesses(all)) }
-pub fn refused(_: Js, why: &str) { eprintln!("{why}") }
+pub fn end_guesses(all: Js) {
+    APP.acts.borrow_mut().retain(|a| { if a.0 == all { (a.2)(); } a.0 != all });
+    live::end_guesses(guesses(all));
+    signs::look()
+}
+pub fn refused(all: Js, why: &str) { let from = APP.acts.borrow().iter().find(|a| a.0 == all).and_then(|a| a.1); signs::refused(from, tree::stays(why)) }
 pub fn number_of_this_page() -> f64 { 1.0 }
 pub fn has_come(n: Js) -> bool { live::has_come(l(n)) }
 pub fn wires_so_far() -> f64 { 0.0 }

@@ -26,6 +26,7 @@ app() {
   n=${1%_*}; o=target/js/app-$1; f=tests/web/$n.frde; rm -rf $o $o.app
   ${FRDE:-./target/frde} build --all --app $(made_of $f) $f -o $o && ${FRDE:-./target/frde} build --js $(made_of $f) $f -o $o.js || exit 1
   [ -f $o ] || o=$o.app/Contents/MacOS/app-$1
+  [ $1 = signs ] && { node tests/web/signs_app.mjs $o; exit; }
   node tests/web/app.mjs $o target/js/app-$1.html $1 || { echo "$1 as an app: isn't right"; exit 1; }
 }
 # What must not compile.
@@ -67,7 +68,7 @@ all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.frde | sed 's/^/one /'
   echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo small ${SEED:-1}; echo styled -
-  for p in look look_dark data data_narrow; do echo app $p; done
+  for p in look look_dark data data_narrow signs; do echo app $p; done
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done

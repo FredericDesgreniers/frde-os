@@ -29,7 +29,7 @@ pub struct Style {
     pub color: Color, pub background: Color, pub gradient: Option<Gradient>, pub gradient_size: [Len; 2], pub opacity: f32, pub shadows: Vec<Shadow>, pub outline: (f32, f32, Color), pub scale: f32, pub turn: f32, pub shift: [Len; 2], pub layer: i32, pub is_placed: bool, pub content: Option<String>, pub brightness: f32,
     pub size: f32, pub weight: u32, pub is_code: bool, pub line: f32, pub line_is_px: bool, pub closer: f32, pub text_align: Align, pub may_wrap: bool, pub keeps_spaces: bool, pub breaks_anywhere: bool, pub cuts: bool, pub is_italic: bool, pub capitals: bool, pub under: bool,
     pub clips: bool, pub scrolls: [bool; 2], pub is_column: bool, pub wraps: bool, pub gap: [f32; 2], pub align_items: Align, pub justify: Align, pub align_content: Align, pub align_self: Align, pub justify_self: Align, pub justify_items: Align,
-    pub grow: f32, pub shrink: f32, pub basis: Len, pub columns: Vec<Track>, pub rows: Vec<Track>, pub column: (i32, i32), pub row: (i32, i32), pub is_hand: bool, pub is_hidden: bool, pub fill: Option<Color>, pub stroke: Option<Color>, pub stroke_width: f32, pub moves: f32,
+    pub grow: f32, pub shrink: f32, pub basis: Len, pub columns: Vec<Track>, pub rows: Vec<Track>, pub column: (i32, i32), pub row: (i32, i32), pub is_hand: bool, pub is_hidden: bool, pub fill: Option<Color>, pub stroke: Option<Color>, pub stroke_width: f32, pub moves: f32, pub waits: f32, pub begins: Option<f32>,
 }
 
 #[derive(Clone, Debug)]
@@ -46,7 +46,8 @@ head,style,script,title,template{display:none} html,body,div,section,main,header
 body{margin:8px} p,ul,ol,dl,pre{margin:1em 0} ul,ol{padding-left:40px} h1{font-size:2em;margin:.67em 0} h2{font-size:1.5em;margin:.83em 0} h3{font-size:1.17em;margin:1em 0} h1,h2,h3,h4,h5,h6,b,strong,th{font-weight:700}
 i,em{font-style:italic} small{font-size:.833em} code,pre{font-family:monospace} pre{white-space:pre} table{display:table;border-spacing:2px} thead,tbody,tfoot{display:table-row-group} tr{display:table-row} td,th{display:table-cell;padding:1px} th{text-align:center}
 button,input,select,textarea{display:inline-block;font-size:13.333px;border:1px solid #8888;border-radius:4px;padding:1px 6px;background:light-dark(#efefef,#3b3b3b)} button{text-align:center;cursor:pointer} input{background:light-dark(#fff,#1b1b1b);width:170px} input[type=range]{width:129px;height:16px;border:0;padding:0;border-radius:3px;background:linear-gradient(light-dark(#ddd,#555)) center/100% 6px no-repeat} svg,img{display:inline-block}
-a{color:light-dark(#0000ee,#9e9eff);cursor:pointer;text-decoration:underline} dialog{position:fixed;z-index:1000;inset:0;margin:auto;width:fit-content;height:fit-content;padding:1em;border:1px solid;background:light-dark(#fff,#1b1b1b);color:light-dark(#000,#fff)} dialog:not([open]){display:none} dialog::backdrop{background:#0002} ::-webkit-slider-thumb{width:16px;height:16px;border-radius:50%;background:light-dark(#0075ff,#4e9eff)} [hidden]{display:none} u{text-decoration:underline} input[type=checkbox]{width:13px;height:13px;padding:0} progress{display:inline-block;width:160px;height:16px}
+a{color:light-dark(#0000ee,#9e9eff);cursor:pointer;text-decoration:underline} is-coming{display:inline-block;width:4em;height:.8em;border-radius:.3em;background:currentColor;opacity:.14;transition:opacity .2s .15s;-frde-begins:0} is-coming[part]{display:block;margin-block:.6em;width:100%;height:2.4em} :is(p,span,b,i,em,strong,small,button,a,label,h1,h2,h3,h4,h5,h6,td,th,dt)>is-coming[part]{display:inline-block;width:4em;height:.8em;margin:0} is-coming[part]~is-coming[part]{display:none} [aria-busy=true]:not(input,textarea,select){opacity:.55;transition:opacity .2s .15s} [aria-busy=true] [aria-busy=true]{opacity:1} went-wrong{display:inline-block}
+dialog{position:fixed;z-index:1000;inset:0;margin:auto;width:fit-content;height:fit-content;padding:1em;border:1px solid;background:light-dark(#fff,#1b1b1b);color:light-dark(#000,#fff)} dialog:not([open]){display:none} dialog::backdrop{background:#0002} ::-webkit-slider-thumb{width:16px;height:16px;border-radius:50%;background:light-dark(#0075ff,#4e9eff)} [hidden]{display:none} u{text-decoration:underline} input[type=checkbox]{width:13px;height:13px;padding:0} progress{display:inline-block;width:160px;height:16px}
 ";
 
 pub fn read(css: &str) -> Sheet {
@@ -180,6 +181,7 @@ fn tag_after(n: N) -> Option<N> { let mut n = n.after.get()?; while n.kind != Ki
 fn nth(n: N) -> i32 { let (mut i, mut n) = (1, n); while let Some(b) = tag_before(n) { i += 1; n = b; } i }
 fn is_in(n: N, mut o: Option<N>) -> bool { while let Some(x) = o { if x == n { return true } o = x.parent.get(); } false }
 fn fits(s: &Selector, n: N, a: &Around) -> bool { s.last().is_some_and(|l| l.1.iter().all(|x| sign_fits(x, n, a))) && before_fits(s, s.len() - 1, n, a) }
+pub fn is_one(says: &str, n: N, a: &Around) -> bool { fits(&selector(says), n, a) }
 fn before_fits(s: &Selector, i: usize, n: N, a: &Around) -> bool {
     if i == 0 { return true }
     let one = |n: N| s[i - 1].1.iter().all(|x| sign_fits(x, n, a)) && before_fits(s, i - 1, n, a);
@@ -236,7 +238,7 @@ pub fn first(a: &Around) -> Style {
         margin: [zero; 4], padding: [zero; 4], border: [0.0; 4], edge: [ink; 4], radius: 0.0, radius_part: 0.0, color: ink, background: CLEAR, gradient: None, gradient_size: [Len::Auto; 2], opacity: 1.0, shadows: vec![], outline: (0.0, 0.0, CLEAR), scale: 1.0, turn: 0.0, shift: [zero; 2], layer: 0, is_placed: false, content: None, brightness: 1.0,
         size: 16.0, weight: 400, is_code: false, line: 1.2, line_is_px: false, closer: 0.0, text_align: Align::Start, may_wrap: true, keeps_spaces: false, breaks_anywhere: false, cuts: false, is_italic: false, capitals: false, under: false,
         clips: false, scrolls: [false; 2], is_column: false, wraps: false, gap: [0.0; 2], align_items: Align::Normal, justify: Align::Normal, align_content: Align::Normal, align_self: Align::Normal, justify_self: Align::Normal, justify_items: Align::Normal,
-        grow: 0.0, shrink: 1.0, basis: Len::Auto, columns: vec![], rows: vec![], column: (0, 1), row: (0, 1), is_hand: false, is_hidden: false, fill: None, stroke: None, stroke_width: 1.0, moves: 0.0,
+        grow: 0.0, shrink: 1.0, basis: Len::Auto, columns: vec![], rows: vec![], column: (0, 1), row: (0, 1), is_hand: false, is_hidden: false, fill: None, stroke: None, stroke_width: 1.0, moves: 0.0, waits: 0.0, begins: None,
     }
 }
 impl Style {
@@ -438,7 +440,8 @@ impl Style {
             "grid-column" => self.column = span(v), "grid-row" => self.row = span(v),
             "cursor" => self.is_hand = v == "pointer",
             "fill" => self.fill = color(v, self.color, a), "stroke" => self.stroke = color(v, self.color, a), "stroke-width" => set!(self.stroke_width, v.parse().ok().or(self.px(v, a))),
-            "transition" => self.moves = split(v, ' ').into_iter().find_map(|w| w.strip_suffix('s')?.parse().ok()).unwrap_or(0.0),
+            "transition" => { let p: Vec<f32> = split(split(v, ',')[0], ' ').into_iter().filter_map(|w| w.strip_suffix('s')?.parse().ok()).collect(); (self.moves, self.waits) = (*p.first().unwrap_or(&0.0), *p.get(1).unwrap_or(&0.0)); }
+            "-frde-begins" => self.begins = v.parse().ok(),
             _ => if let Some((what, n)) = name.split_once('-') && let Some(n) = side(match n { "block-start" => "top", "block-end" => "bottom", "inline-start" => "left", "inline-end" => "right", n => n }) {
                 match what { "margin" => set!(self.margin[n], self.len(v, a)), "padding" => set!(self.padding[n], self.len(v, a)), "border" => self.edge(&[n], v, a), _ => {} }
             },

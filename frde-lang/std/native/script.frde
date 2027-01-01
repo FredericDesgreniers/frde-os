@@ -35,6 +35,7 @@ pub fn open(begin: &dyn Fn()) {
     let mut v = View::new(&super::view::look_of_the_app(), (w, h), k, first.ends_with("dark"));
     v.around.moves = false;
     begin();
+    v.go_on();
     for line in lines {
         let (does, rest) = line.split_once(' ').unwrap_or((&line, ""));
         let n: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
@@ -42,6 +43,10 @@ pub fn open(begin: &dyn Fn()) {
             // WHY: what comes later has come when nothing is left to wait for, but a page with a clock always waits for something.
             ("wait", &[ms]) => { let end = Instant::now() + Duration::from_millis(ms as u64); while let (_, Some(t)) = v.go_on() && Instant::now() + t < end { std::thread::sleep(t); } }
             ("press", &[x, y]) => { v.pointer_moved(x, y); v.pressed(x, y, 1, false); v.go_on(); v.let_go(x, y); }
+            ("press", _) => {
+                let on = v.seen().iter().find(|s| !s.is_text && s.node.kind == Kind::Tag && super::css::is_one(rest, s.node, &v.around)).map(|s| ((s.at.x + s.at.r) / 2.0 / v.k, (s.at.y + s.at.b) / 2.0 / v.k));
+                match on { Some((x, y)) => { v.pointer_moved(x, y); v.pressed(x, y, 1, false); v.go_on(); v.let_go(x, y); } None => println!("there is no {rest} to press") }
+            }
             ("move", &[x, y]) => v.pointer_moved(x, y),
             ("scroll", &[x, y, by]) => v.scrolled(x, y, 0.0, -by),
             ("key", _) => { v.key(tree::stays(rest), false, false, false); }

@@ -466,9 +466,9 @@ impl Moves {
     fn go_on(&mut self, n: N, s: &mut Style, moves: bool) {
         if s.moves <= 0.0 || !moves { return }
         let (now, to) = (Instant::now(), Few::of(s));
-        let m = self.all.entry(n as *const _ as usize).or_insert(Move { from: to, to, began: now, is_used: true });
+        let m = self.all.entry(n as *const _ as usize).or_insert(Move { from: Few { opacity: s.begins.unwrap_or(to.opacity), ..to }, to, began: now, is_used: true });
         m.is_used = true;
-        let part = |m: &Move| { let t = ((now - m.began).as_secs_f32() / s.moves).min(1.0); t * t * (3.0 - 2.0 * t) };
+        let part = |m: &Move| { let t = (((now - m.began).as_secs_f32() - s.waits) / s.moves).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) };
         if m.to != to { (m.from, m.to, m.began) = (m.from.to(m.to, part(m)), to, now); }
         let t = part(m);
         if t >= 1.0 || m.from == m.to { return }

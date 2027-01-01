@@ -26,7 +26,7 @@ pub static PAGE: Page = Page { body: Cell::new(None), changed: Cell::new(true), 
 pub fn body() -> N { PAGE.body.get().unwrap_or_else(|| { let b = new_node(Kind::Tag, "body", ""); b.put_before(new_node(Kind::Tag, "html", ""), None); PAGE.body.set(Some(b)); b }) }
 pub fn stays(s: &str) -> &'static str { kept(s.to_string()).as_str() }
 
-fn new_node(kind: Kind, tag: &'static str, text: &'static str) -> N {
+pub fn new_node(kind: Kind, tag: &'static str, text: &'static str) -> N {
     kept(Node {
         kind, tag, text: Cell::new(text), parent: Cell::new(None), first: Cell::new(None), last: Cell::new(None), before: Cell::new(None), after: Cell::new(None), attributes: RefCell::new(vec![]), styles: RefCell::new(vec![]),
         value: Cell::new(""), is_checked: Cell::new(false), scrolled: Cell::new((0.0, 0.0)), listeners: All::new(), start_of_several: Cell::new(None), now: Cell::new(None),
@@ -156,7 +156,7 @@ pub fn as_one(all: N) -> N {
     last.put_before(all, None);
     last
 }
-fn all_of(n: N) -> Vec<N> {
+pub fn all_of(n: N) -> Vec<N> {
     let mut all = vec![n];
     if let Some(first) = n.start_of_several.get() { let mut n = n; while n != first { n = n.before.get().unwrap(); all.push(n); } }
     all.reverse();
@@ -184,6 +184,10 @@ pub struct InThePage;
 impl Tree for InThePage {
     fn nothing(&self) -> V { new_nothing().js() }
     fn replace(&self, at: V, with: V) -> V { replace(of(at), of(with)).js() }
+    fn comes(&self, n: super::L) { super::signs::comes(n) }
+    fn failed(&self, n: super::L, x: super::X) { super::signs::failed(n, x) }
+    fn go(&self, n: super::L) { super::signs::go(n) }
+    fn look(&self) { super::signs::look() }
     fn place_rows(&self, at: V, now: &[V], had: &[V]) {
         let Some(inside) = of(at).parent.get() else { return };
         for o in had { if !now.contains(o) { take_out(current(of(*o))) } }

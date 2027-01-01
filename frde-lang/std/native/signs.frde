@@ -1,0 +1,80 @@
+// WHY: nobody has to write what is shown while something waits, takes long or fails. A page that says it itself goes first.
+use super::{live::{self, kept, Kind, Sign, All, C, G, L, V, X}, tree::{self, all_of, current, new_node, new_text, of, place, replace, take_out, Kind as Is, N}};
+use std::cell::{Cell, RefCell};
+
+struct Signs { running: All<(u32, N)>, so_far: Cell<u32>, busy: RefCell<Vec<N>>, refused: RefCell<Vec<(Option<N>, N)>> }
+unsafe impl Sync for Signs {}
+static SIGNS: Signs = Signs { running: All::new(), so_far: Cell::new(0), busy: RefCell::new(vec![]), refused: RefCell::new(vec![]) };
+
+fn made(tag: &'static str, inside: &[N]) -> N { let e = new_node(Is::Tag, tag, ""); inside.iter().for_each(|n| place(n, e, None)); e }
+fn put(n: L, e: N) {
+    if n.sign.get() != Sign::OfRows { n.at.set(replace(of(n.at.get()), e).js()); return }
+    go(n);
+    n.aside.set(e.js());
+    let at = of(n.at.get());
+    if let Some(inside) = at.parent.get() { place(e, inside, Some(at)); }
+}
+pub fn go(n: L) { let e = n.aside.replace(tree::NO_NODE); if !e.is_null() { take_out(of(e)); } }
+pub fn comes(n: L) {
+    if n.is_gone.get() || n.state.x.get() != X::Waits || n.is_coming.get() || n.sign.get() == Sign::OfAnAttribute { return }
+    n.is_coming.set(true);
+    let e = made("is-coming", &[]);
+    e.set("aria-hidden", Some("true"));
+    if matches!(n.sign.get(), Sign::OfAPart | Sign::OfRows) { e.set("part", Some("")); }
+    put(n, e);
+}
+pub fn failed(n: L, x: X) {
+    let X::Failed(f) = x else { return };
+    if n.is_gone.get() || n.state.x.get() != x || matches!(n.sign.get(), Sign::None | Sign::OfAnAttribute) { return }
+    n.is_coming.set(false);
+    let is_said = f.asked.and_then(|of| of.said_by.get()).is_some_and(|by| by != n && !by.is_gone.get() && by.state.x.get() == x);
+    if is_said { return put(n, made("went-wrong", &[new_text("–")])) }
+    let why = new_text(f.why);
+    let e = match f.asked {
+        None => made("went-wrong", &[why]),
+        Some(asked) => {
+            asked.said_by.set(Some(n));
+            let again = made("button", &[new_text("Try again")]);
+            again.set("type", Some("button"));
+            super::listen(super::Node(again.js()), super::js::literal("click"), super::function(move |_, _| {
+                let done = runs(Some(again));
+                look();
+                live::ask_again(asked).then(move |_| { done(); look(); });
+                super::boxed(())
+            }));
+            made("went-wrong", &[why, new_text(" "), again])
+        }
+    };
+    e.set("role", Some("alert"));
+    put(n, e);
+}
+pub fn refused(from: Option<N>, why: &'static str) {
+    forget_what_was_refused(from);
+    let e = made("went-wrong", &[new_text(why)]);
+    e.set("role", Some("alert"));
+    match from.and_then(|f| Some((f, f.parent.get()?))) { Some((f, inside)) => place(e, inside, f.after.get()), None => place(e, tree::body(), None) }
+    SIGNS.refused.borrow_mut().push((from, e));
+}
+pub fn forget_what_was_refused(from: Option<N>) { SIGNS.refused.borrow_mut().retain(|r| { if r.0 == from { take_out(r.1); } r.0 != from }); }
+pub fn runs(e: Option<N>) -> impl Fn() + 'static {
+    let nth = SIGNS.so_far.get();
+    SIGNS.so_far.set(nth + 1);
+    if let Some(e) = e { SIGNS.running.push((nth, e)); }
+    move || SIGNS.running.keep(|r| r.0 != nth)
+}
+pub fn look() {
+    let mut now: Vec<N> = SIGNS.running.now().into_iter().map(|r| r.1).collect();
+    for c in G.held.now() {
+        if c.sees_no_guesses.get() { continue }
+        now.extend(c.from.now().into_iter().map(of));
+        for n in c.held_by.now() {
+            if n.sign.get() == Sign::None { continue }
+            let e = current(of(n.at.get()));
+            let Some(tag) = (if e.kind == Is::Tag { Some(e) } else { e.parent.get() }) else { continue };
+            if !(n.sign.get() == Sign::OfAnAttribute && e.first.get().is_some()) { now.push(tag); }
+        }
+    }
+    let mut busy = SIGNS.busy.borrow_mut();
+    busy.retain(|e| { let stays = now.contains(e); if !stays { e.set("aria-busy", None); } stays });
+    for e in now { if !busy.contains(&e) && e.attribute("aria-busy").is_none() { e.set("aria-busy", Some("true")); busy.push(e); } }
+}
