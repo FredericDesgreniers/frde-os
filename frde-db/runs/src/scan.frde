@@ -5,7 +5,7 @@ use crate::{
     store::{Store, StoreError},
     Fact,
 };
-use alloc::{boxed::Box, collections::btree_map::Range, vec, vec::Vec};
+use alloc::{boxed::Box, collections::{btree_map::Range, BTreeSet}, vec, vec::Vec};
 use core::{cmp::Ordering, ops::Bound};
 use db_disk::BlockDevice;
 
@@ -163,7 +163,8 @@ impl<D: BlockDevice> Store<D> {
 
     pub fn versions(&mut self, key: &[u8], each: &mut dyn FnMut(&Fact)) -> Result<(), StoreError> {
         for mem in [Some(&self.active), self.frozen.as_ref()].into_iter().flatten() {
-            mem.keys.get(key).into_iter().flat_map(|v| v.facts.iter().rev()).for_each(|f| each(&f.fact()));
+            let mut told = BTreeSet::new();
+            mem.keys.get(key).into_iter().flat_map(|v| v.facts.iter().rev()).filter(|f| told.insert((f.tx, f.from))).for_each(|f| each(&f.fact()));
         }
         let h = hash(key);
         for level in self.levels.iter_mut().rev() {

@@ -2549,8 +2549,8 @@ test = "frde-db/facts/tests/rules.frde what_is_forgotten_is_hidden_at_once_and_g
 [[rule]]
 rule = "What has to be kept is kept"
 file = "frde-db/facts/src/db.frde"
-code = "self.kept_until(&place, time)?"
-without = "self.kept_until(&place, time)?.filter(|_| false)"
+code = "*space == place.space as u8 && place.entity.overlaps(&key::Which::Under(name))"
+without = "false"
 test = "frde-db/facts/tests/rules.frde what_has_to_be_kept_cannot_be_forgotten"
 
 [[rule]]
@@ -2696,7 +2696,7 @@ test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_every
 [[rule]]
 rule = "What an index needs is read before a transaction is saved"
 file = "frde-db/facts/src/db.frde"
-code = "all.iter().try_for_each(|t| self.can_read_what_it_needs_for(t))?;"
+code = "of_new_indexes += self.reads_what_it_needs_for(t)?;"
 without = ""
 test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_everything_else_stays"
 
@@ -2762,3 +2762,66 @@ file = "crates/log/src/old.frde"
 code = "let _one_copy_at_a_time = dev.flush();"
 without = ""
 test = "crates/sim/tests/history.frde what_reading_an_old_disk_repaired_is_saved"
+
+[[rule]]
+rule = "What is said twice in one transaction is one fact"
+file = "frde-db/runs/src/merge.frde"
+code = "before_it == Some((f.from, f.tx))"
+without = "false"
+test = "frde-db/access/tests/enemy.frde what_a_user_forgets_with_something_else_stays_forgotten"
+
+[[rule]]
+rule = "Nothing is saved after a record that didn't get into the files"
+file = "frde-db/runs/src/store.frde"
+code = "self.memory_is_behind_what_is_saved = done.is_err();"
+without = ""
+test = "frde-db/runs/tests/chaos.frde nothing_follows_a_record_that_did_not_get_into_the_files"
+
+[[rule]]
+rule = "What is half written isn't counted twice when there is little room"
+file = "frde-db/runs/src/store.frde"
+code = "has_room == Err(StoreError::Full)"
+without = "false"
+test = "frde-db/facts/tests/rules.frde an_index_that_has_no_room_is_refused_and_everything_else_goes_on"
+
+[[rule]]
+rule = "An index is only made if there is room for it"
+file = "frde-db/facts/src/db.frde"
+code = "around_all + of_new_indexes"
+without = "around_all"
+test = "frde-db/facts/tests/rules.frde an_index_that_has_no_room_is_refused_and_everything_else_goes_on"
+
+[[rule]]
+rule = "A new index has nothing of what is to be forgotten"
+file = "frde-db/facts/src/db.frde"
+code = "pending.iter().any(|n| f.tx <= *n)"
+without = "false"
+test = "frde-db/facts/tests/rules.frde an_index_made_while_something_is_forgotten_has_nothing_of_it"
+
+[[rule]]
+rule = "What is kept or forgotten counts for the next of a group"
+file = "frde-db/facts/src/db.frde"
+code = "t.writes.iter().any(|w| w.space == Space::System)"
+without = "false"
+test = "frde-db/facts/tests/rules.frde a_group_keeps_and_forgets_as_if_each_came_alone"
+
+[[rule]]
+rule = "Nothing is forgotten in the transaction that keeps it"
+file = "frde-db/facts/src/db.frde"
+code = "w.space == Space::System && holds_it(w.entity)"
+without = "false"
+test = "frde-db/facts/tests/rules.frde a_group_keeps_and_forgets_as_if_each_came_alone"
+
+[[rule]]
+rule = "A copy that failed halfway shows nothing"
+file = "frde-db/facts/src/copy.frde"
+code = "self.db.store.has_to_be_opened_again()"
+without = "false"
+test = "frde-db/facts/tests/rules.frde a_copy_that_failed_halfway_says_nothing_until_it_is_opened_again"
+
+[[rule]]
+rule = "Nothing counts as gone if an index may have taken it meanwhile"
+file = "frde-db/facts/src/forget.frde"
+code = "f.old_values_in_an_index_before != self.old_values_put_in_an_index"
+without = "false"
+test = "frde-db/facts/tests/rules.frde what_an_index_takes_while_values_are_cleared_is_cleared_too"

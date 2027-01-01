@@ -435,3 +435,35 @@ fn who_did_what_is_only_told_about_what_they_can_see() {
     }
     assert!(told > 200 && hidden > 2000, "{told} {hidden}");
 }
+
+#[test]
+fn what_a_user_forgets_with_something_else_stays_forgotten() {
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut w = Guard::new(Db::format(SimDisk::new(4000, seed), seed, 1, Settings::default(), no_marks).unwrap());
+        let is_gone = |w: &mut World| {
+            let now = w.as_the_owner().now(500);
+            (0..2).all(|n| w.session(2, b"ann", 500).unwrap().get(format!("client/{n}").as_bytes(), 1, now, |_| ()).unwrap().is_none())
+        };
+        for tenant in [1, 2] {
+            let rules = [Rule::role(b"all", &[Grant::under(Rights::SEE.and(Rights::FORGET), b"")]), Rule::user(b"ann", &[Has { role: b"all".to_vec(), is_for: vec![] }])];
+            owner_writes(&mut w, 1, tenant, &rules.iter().map(|r| r.write(1, FOREVER)).collect::<Vec<_>>());
+            let private = [0, 1].map(|n| format!("client/{n}"));
+            owner_writes(&mut w, 2, tenant, &private.each_ref().map(|e| Write::from_now_on(e.as_bytes(), 1, 2, Value::Text("private"))));
+            let both = private.each_ref().map(|e| Db::<SimDisk>::forget_this(&Place::entity(tenant, e.as_bytes())));
+            let writes = both.each_ref().map(|(name, value)| Write::from_now_on(name, 0, 3, Value::Bytes(value)).of_the_system());
+            assert!(matches!(w.session(tenant, b"ann", 3).unwrap().commit(b"", b"", &[], &writes).unwrap(), Answer::Done(Committed::At { .. })));
+            w.as_the_owner().put_all_in_files().unwrap();
+        }
+        for time in 4..60 {
+            owner_writes(&mut w, time, 3, &[Write::from_now_on(format!("{}", rng.below(9)).as_bytes(), 1, time, Value::Int(time))]);
+            if rng.one_in(4) {
+                w.as_the_owner().put_all_in_files().unwrap();
+            }
+            (0..rng.below(9)).for_each(|_| _ = w.as_the_owner().step().unwrap());
+        }
+        assert!(is_gone(&mut w), "seed {seed}");
+        let mut w = Guard::new(Db::open(w.into_db().into_device(), no_marks).map_err(|(e, _)| e).unwrap().db);
+        assert!(is_gone(&mut w), "seed {seed}, opened again");
+    }
+}

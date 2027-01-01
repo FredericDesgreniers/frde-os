@@ -68,14 +68,18 @@ impl Flush {
         for (key, v) in mem.keys.range::<[u8], _>((after, Bound::Unbounded)) {
             let mut order: Vec<&_> = v.facts.iter().rev().collect();
             if !order.is_sorted_by(|a, b| (a.from, a.tx) >= (b.from, b.tx)) {
-                order.sort_unstable_by(|a, b| (b.from, b.tx).cmp(&(a.from, a.tx)));
+                order.sort_by(|a, b| (b.from, b.tx).cmp(&(a.from, a.tx)));
             }
-            let mut from = None;
+            let mut before_it: Option<(i64, u64)> = None;
             for f in order {
-                if from != Some(f.from) {
-                    self.out.covers.starts_another();
-                    from = Some(f.from);
+                let is_said_twice_at_once = before_it == Some((f.from, f.tx));
+                if is_said_twice_at_once {
+                    continue;
                 }
+                if before_it.is_none_or(|(from, _)| from != f.from) {
+                    self.out.covers.starts_another();
+                }
+                before_it = Some((f.from, f.tx));
                 self.out.put(files, key, &f.fact(), STILL_SEEN)?;
                 bytes += f.value.len() + 32;
             }

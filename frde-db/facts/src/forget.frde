@@ -67,6 +67,8 @@ pub struct Forgetting {
     rewrite: Rewrite,
     pending: Vec<Pending>,
     since: Gone,
+    changed_a_value: bool,
+    old_values_in_an_index_before: u64,
     is_gone_here: bool,
 }
 
@@ -86,6 +88,7 @@ struct Both<'a> {
     pending: &'a [Pending],
     indexes: &'a BTreeMap<u32, u64>,
     by: &'a mut dyn Redacts,
+    changed_a_value: &'a mut bool,
 }
 
 impl Both<'_> {
@@ -126,7 +129,9 @@ impl Rewrites for Both<'_> {
                     return Change::Drop;
                 }
                 let Some(v) = Value::decode(f.value).filter(|_| *n == Space::Data as u8) else { return Change::Keep };
-                match self.by.value(p.tenant, &p.entity, p.attribute, f.tx, &v) {
+                let change = self.by.value(p.tenant, &p.entity, p.attribute, f.tx, &v);
+                *self.changed_a_value |= !matches!(change, Change::Keep);
+                match change {
                     // WHY: were it dropped, the one before it would be seen again.
                     Change::Drop => Change::To(vec![0]),
                     Change::To(bytes) => {
@@ -146,16 +151,18 @@ impl<D: BlockDevice> Db<D> {
         !self.pending.is_empty()
     }
     pub fn forget(&mut self) -> Forgetting {
-        Forgetting { rewrite: self.store.rewrite(), pending: self.pending.clone(), since: Gone { until: self.last_number() }, is_gone_here: false }
+        Forgetting { rewrite: self.store.rewrite(), pending: self.pending.clone(), since: Gone { until: self.last_number() }, changed_a_value: false, old_values_in_an_index_before: self.old_values_put_in_an_index, is_gone_here: false }
     }
     pub fn stop_forgetting(&mut self, f: Forgetting) {
         self.store.stop_rewriting(f.rewrite);
     }
 
     pub fn forget_step(&mut self, f: &mut Forgetting, by: &mut dyn Redacts) -> Result<Forgotten, DbError> {
-        match self.store.rewrite_step(&mut f.rewrite, &mut Both { pending: &f.pending, indexes: &self.indexes, by })? {
+        match self.store.rewrite_step(&mut f.rewrite, &mut Both { pending: &f.pending, indexes: &self.indexes, by, changed_a_value: &mut f.changed_a_value })? {
             Rewritten::More => Ok(Forgotten::More),
             Rewritten::MayStillBeSomewhere => Ok(Forgotten::MayStillBeSomewhere),
+            // WHY: an index that was written to meanwhile may have taken such a value from a place that wasn't cleared yet.
+            Rewritten::Everywhere if f.changed_a_value && f.old_values_in_an_index_before != self.old_values_put_in_an_index => Ok(Forgotten::MayStillBeSomewhere),
             Rewritten::Everywhere => {
                 f.is_gone_here = true;
                 Ok(Forgotten::Everywhere)

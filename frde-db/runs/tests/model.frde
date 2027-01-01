@@ -48,7 +48,8 @@ fn decode(b: &[u8]) -> (u64, i64, Vec<Known>) {
 }
 
 fn put<D: BlockDevice>(s: &mut Store<D>, (tx, time, facts): &(u64, i64, Vec<Known>)) {
-    facts.iter().for_each(|f| s.put(&f.key, &Fact { tx: f.tx, from: f.from, to: f.to, value: &f.value }));
+    let some_are_said_twice = if tx % 3 == 0 { &facts[..] } else { &[] };
+    facts.iter().chain(some_are_said_twice).for_each(|f| s.put(&f.key, &Fact { tx: f.tx, from: f.from, to: f.to, value: &f.value }));
     s.note(*tx, *time, format!("note of {tx}").as_bytes());
 }
 

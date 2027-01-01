@@ -22,6 +22,9 @@ impl<D: BlockDevice> ACopy<D> {
         }
     }
     pub fn db(&mut self, time: i64) -> Result<&mut Db<D>, DbError> {
+        if self.db.store.has_to_be_opened_again() {
+            return Err(DbError::Failed);
+        }
         if time < self.answers_until { Ok(&mut self.db) } else { Err(DbError::NotYet) }
     }
 

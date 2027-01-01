@@ -110,10 +110,11 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - **The id of a transaction is kept for ever**, about 40 bytes each, so that the same one never happens twice.
 - **Numbers show how busy a partition is** to everyone who may use it. Time that an answer takes isn't hidden either.
 - **Whoever may rule a tenant can give themselves everything in it.**
+- An index needs room for itself. If there is too little, turning it on is refused, and nothing else changes.
 - Only values of up to 512 bytes are in an index. One that is made again starts anew, and the next erase clears the old one.
 - After an error while saving, a database saves nothing more until it's opened again, as it may not know all that it saved.
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.
 - A copy that is too far behind for the journal starts from a copy of the disk.
-- What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing.
+- What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing. Only a search backwards through the transactions passes over a damaged part without a word.
 - A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.
 - Nothing spans two partitions in one transaction, and nothing speaks over a network yet.

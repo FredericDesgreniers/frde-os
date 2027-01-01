@@ -259,11 +259,22 @@ impl<D: BlockDevice> Store<D> {
         Ok(logged)
     }
 
-    fn save_record(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
+    fn make_room_for_this_and_all_in_memory(&mut self, bytes: usize) -> Result<(), StoreError> {
         let in_memory = self.active.bytes + self.frozen.as_ref().map_or(0, |m| m.bytes);
-        let needed = self.chunks_for(in_memory + bytes_in_files_at_most);
+        let needed = self.chunks_for(in_memory + bytes);
         self.leave_room_to_merge_all_after(needed)?;
-        self.make_room(needed)?;
+        self.make_room(needed)
+    }
+
+    fn save_record(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
+        let has_room = self.make_room_for_this_and_all_in_memory(bytes_in_files_at_most);
+        // WHY: what is half written counts twice, in memory and in its file.
+        if has_room == Err(StoreError::Full) && !(self.active.is_empty() && self.frozen.is_none()) {
+            self.put_all_in_files()?;
+            self.make_room_for_this_and_all_in_memory(bytes_in_files_at_most)?;
+        } else {
+            has_room?;
+        }
         for _ in 0..2 {
             match self.wal.append(&mut self.files.disk, record) {
                 Ok(()) => return Ok(Logged::Saved),

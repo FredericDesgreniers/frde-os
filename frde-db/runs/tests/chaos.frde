@@ -973,3 +973,18 @@ fn damage_in_both_copies_never_stops_new_writes() {
     }
     assert!(damaged > 0, "{damaged}");
 }
+
+#[test]
+fn nothing_follows_a_record_that_did_not_get_into_the_files() {
+    let (mut s, one) = (Store::format(SimDisk::new(4000, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false }, no_marks).unwrap(), |tx, len| vec![Known { key: b"k".to_vec(), tx, from: 0, to: FOREVER, value: vec![7; len] }]);
+    commit(&mut s, 1, 1, &one(1, 10)).unwrap();
+    let larger_than_the_disk = (2, 2, one(2, 20_000_000));
+    let logged = s.log(&[2; 2_000_000], 0).unwrap();
+    assert_eq!(logged, Logged::OnlyOnceAllIsInFiles);
+    put(&mut s, &larger_than_the_disk);
+    assert_eq!(s.all_of_a_record_is_in_memory(logged), Err(StoreError::Full));
+    assert_eq!(commit(&mut s, 3, 3, &one(3, 10)), Err(StoreError::Failed));
+    let mut s = open(s.into_device());
+    assert_eq!(s.last_tx(), 1);
+    commit(&mut s, 2, 2, &one(2, 10)).unwrap();
+}
