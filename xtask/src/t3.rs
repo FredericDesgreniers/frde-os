@@ -1,4 +1,4 @@
-use crate::{connect, fetch::{self, fetch_from, ONLY_WHERE_IT_SAYS}, pipe::{Pipe, TIME_TO_CONNECT}, socket::{Message, Nothing, Refused, Socket}};
+use crate::{connect, fetch::{self, fetch_from}, pipe::Pipe, socket::{Message, Nothing, Refused, Socket}};
 use fos_net::{Request, Response};
 use fos_t3::{trust, Ask, Bridge};
 use fos_json::{json, Value};
@@ -6,7 +6,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::ErrorKind,
-    net::{IpAddr, SocketAddr, TcpListener, ToSocketAddrs},
+    net::{IpAddr, SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::exit,
     sync::{
@@ -29,6 +29,8 @@ const TIME_FOR_AN_APP_TO_TAKE_A_FILE: Duration = Duration::from_secs(5);
 const TIME_FOR_A_FILE_ON_ITS_WAY: Duration = Duration::from_secs(10 * 60);
 const TIME_FOR_A_PICTURE: Duration = Duration::from_secs(60);
 // WHY: the first frame of a long thread can have several megabytes.
+const TIME_TO_GET_IN: Duration = Duration::from_secs(30);
+const LARGEST_ANSWER: usize = 16 << 20;
 const LARGEST_FRAME: usize = 128 << 20;
 
 const T3_CODE_ON_THIS_COMPUTER: &str = "http://127.0.0.1:3773";
@@ -79,9 +81,9 @@ impl Site {
     }
 
     // WHY: a name can have been given another meaning since we were paired, so this is asked each time.
-    fn places_where_nobody_reads_along(&self) -> Result<Vec<SocketAddr>, String> {
-        let all = (self.host.as_str(), self.port).to_socket_addrs().map_err(|e| format!("{} can't be found: {e}", self.host))?;
-        let places: Vec<SocketAddr> = all.filter(|a| trust::may_reach(self.secure, a.ip())).collect();
+    fn places_where_nobody_reads_along(&self, until: Instant) -> Result<Vec<SocketAddr>, String> {
+        let all = fetch::addresses(&self.host, self.port, until).map_err(|e| format!("{} can't be found: {e}", self.host))?;
+        let places: Vec<SocketAddr> = all.into_iter().filter(|a| trust::may_reach(self.secure, a.ip())).collect();
         if places.is_empty() { Err(format!("{} leads somewhere that isn't private", self.host)) } else { Ok(places) }
     }
 
@@ -181,8 +183,9 @@ impl Account {
 
     fn fetch(&self, mut request: Request, long: Duration) -> Result<Response, String> {
         request.url = format!("{}{}", self.site.origin(), request.url);
+        request.no_redirects = true;
         // WHY: unencrypted, it goes to a place that was checked, and not to what the name means a moment later.
-        fetch_from(&request, long, ONLY_WHERE_IT_SAYS, |_| self.site.places_where_nobody_reads_along())
+        fetch_from(&request, long, LARGEST_ANSWER, |_, until| self.site.places_where_nobody_reads_along(until))
     }
 
     fn ask(&self, method: &str, path: &str, token: Option<&str>, form: &[(&str, &str)]) -> Result<(u16, TextThatMayHoldASecret), String> {
@@ -255,8 +258,9 @@ impl Account {
         let proof = self.proof_that_we_have_the_key("GET", "/ws", Some(ticket)).map_err(again)?;
         let origin = self.site.origin();
         let host = origin.split_once("://").map_or("", |(_, h)| h);
-        let places = self.site.places_where_nobody_reads_along().map_err(again)?;
-        let pipe = Pipe::open(&places, self.site.secure.then_some(&self.site.host), Instant::now() + TIME_TO_CONNECT).map_err(|e| again(format!("{origin} can't be reached: {e}")))?;
+        let until = Instant::now() + TIME_TO_GET_IN;
+        let places = self.site.places_where_nobody_reads_along(until).map_err(again)?;
+        let pipe = Pipe::open(&places, self.site.secure.then_some(&self.site.host), until).map_err(|e| again(format!("{origin} can't be reached: {e}")))?;
         let path = format!("/ws?orchestrationProtocol=2&wsTicket={}&dpop={proof}", connect::encode(ticket));
         match Socket::connect(pipe, host, &path, LARGEST_FRAME) {
             Ok(mut socket) => {
@@ -734,7 +738,8 @@ mod tests {
     fn a_name_that_leads_to_a_place_that_is_not_private_later_is_not_used() {
         for (host, ok) in [("127.0.0.1", true), ("localhost", true), ("100.64.0.1", true), ("192.0.2.5", false), ("8.8.8.8", false)] {
             let site = |secure| Site { secure, host: host.into(), port: 80 };
-            assert_eq!((site(false).places_where_nobody_reads_along().is_ok(), site(true).places_where_nobody_reads_along().is_ok()), (ok, true), "{host}");
+            let soon = Instant::now() + TIME_TO_GET_IN;
+            assert_eq!((site(false).places_where_nobody_reads_along(soon).is_ok(), site(true).places_where_nobody_reads_along(soon).is_ok()), (ok, true), "{host}");
         }
     }
 
