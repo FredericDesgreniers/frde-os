@@ -2031,10 +2031,15 @@ impl<'a> Check<'a> {
             }
         };
         add(self, target);
-        match *target {
-            Kind::Ref(_, t) => add(self, t),
-            Kind::Adt(_, [t, ..]) => add(self, *t),
-            _ => {}
+        let held_by = match *target {
+            Kind::Ref(_, t) => {
+                add(self, t);
+                self.cx.look(t)
+            }
+            _ => target,
+        };
+        if let Kind::Adt(_, [t, ..]) = *held_by {
+            add(self, *t);
         }
         for h in heads {
             if h == Head::Any {

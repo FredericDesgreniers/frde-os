@@ -17,6 +17,7 @@ impl OsStr {
     pub fn to_str(&self) -> Option<&str> { crate::str::from_utf8(&self.0).ok() }
     pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> { lossy(&self.0) }
     pub fn to_os_string(&self) -> OsString { OsString(self.0.to_vec()) }
+    pub fn display(&self) -> Display { path(&self.0).display() }
     pub fn is_empty(&self) -> bool { self.0.is_empty() }
     pub fn len(&self) -> usize { self.0.len() }
     pub fn from_bytes(b: &[u8]) -> &OsStr { os(b) }
@@ -25,6 +26,8 @@ impl OsStr {
 impl OsString { pub fn from_vec(b: Vec<u8>) -> OsString { OsString(b) } pub fn into_string(self) -> Result<String, OsString> { String::from_utf8(self.0).map_err(|e| OsString(e.into_bytes())) } }
 impl PartialEq for OsStr { fn eq(&self, o: &OsStr) -> bool { self.0 == o.0 } }
 impl Eq for OsStr {}
+impl PartialOrd for OsStr { fn partial_cmp(&self, o: &OsStr) -> Option<Ordering> { Some(self.cmp(o)) } }
+impl Ord for OsStr { fn cmp(&self, o: &OsStr) -> Ordering { self.0.cmp(&o.0) } }
 impl PartialEq<str> for OsStr { fn eq(&self, o: &str) -> bool { &self.0 == o.as_bytes() } }
 impl PartialEq<str> for OsString { fn eq(&self, o: &str) -> bool { self.0 == o.as_bytes() } }
 impl PartialEq<&str> for OsString { fn eq(&self, o: &&str) -> bool { self.0 == o.as_bytes() } }
@@ -43,7 +46,9 @@ impl Path {
     pub fn to_str(&self) -> Option<&str> { self.as_os_str().to_str() }
     pub fn to_string_lossy(&self) -> crate::borrow::Cow<str> { lossy(&self.0) }
     pub fn to_path_buf(&self) -> PathBuf { PathBuf(self.0.to_vec()) }
+    pub fn ancestors(&self) -> impl Iterator<Item = &Path> { crate::iter::successors(Some(self), |p| p.parent()) }
     pub fn display(&self) -> Display { Display(self) }
+    pub fn canonicalize(&self) -> crate::io::Result<PathBuf> { crate::fs::canonicalize(self) }
     pub fn is_absolute(&self) -> bool { self.0.first() == Some(&b'/') }
     pub fn file_name(&self) -> Option<&OsStr> { parts(&self.0).next_back().filter(|p| *p != b"/" && *p != b".." && *p != b".").map(os) }
     pub fn file_stem(&self) -> Option<&OsStr> { self.file_name().map(|n| os(split_at_last_dot(&n.0).0)) }
@@ -104,6 +109,8 @@ impl PathBuf {
     pub fn as_path(&self) -> &Path { self }
     pub fn into_os_string(self) -> OsString { OsString(self.0) }
 }
+impl PartialEq<PathBuf> for Path { fn eq(&self, o: &PathBuf) -> bool { *self == **o } }
+impl PartialEq<PathBuf> for &Path { fn eq(&self, o: &PathBuf) -> bool { **self == **o } }
 impl PartialEq for Path { fn eq(&self, o: &Path) -> bool { parts(&self.0).eq(parts(&o.0)) } }
 impl Eq for Path {}
 impl PartialOrd for Path { fn partial_cmp(&self, o: &Path) -> Option<Ordering> { Some(self.cmp(o)) } }

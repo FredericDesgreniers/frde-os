@@ -2,7 +2,7 @@ use miniz_oxide::{
     deflate::core::{compress_to_output, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush},
     inflate::decompress_to_vec_with_limit,
 };
-use sha1::{Digest, Sha1};
+use crate::sha1::Sha1;
 use std::io::{BufRead, BufReader, Read, Write};
 
 const LARGEST_REQUEST: u64 = 1 << 22;
@@ -74,12 +74,15 @@ pub fn accept_for_a_packer(to: impl Write, key: &str) -> std::io::Result<()> {
 }
 
 fn accept_with(mut to: impl Write, key: &str, more: &str) -> std::io::Result<()> {
-    let hash = Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"));
     write!(
         to,
         "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {}\r\n{more}\r\n",
-        base64(&hash)
+        proof_that_it_was_read(key)
     )
+}
+
+pub fn proof_that_it_was_read(key: &str) -> String {
+    base64(&Sha1::digest(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")))
 }
 
 pub fn base64(bytes: &[u8]) -> String {

@@ -159,6 +159,20 @@ pub unsafe extern "C" fn vault_hash(of: Bytes, to: &mut [u8; 32]) {
     *to = fos_vault::hash(of.get());
 }
 #[no_mangle]
+pub unsafe extern "C" fn vault_new_key(to: &mut [u8; 256]) -> usize {
+    let Some(key) = fos_vault::new_key().filter(|k| k.len() <= to.len()) else { return 0 };
+    to[..key.len()].copy_from_slice(&key);
+    key.len()
+}
+#[no_mangle]
+pub unsafe extern "C" fn vault_public_point(key: Bytes, to: &mut [u8; 65]) -> bool {
+    fos_vault::public_point(key.get()).map(|p| *to = p).is_some()
+}
+#[no_mangle]
+pub unsafe extern "C" fn vault_sign(key: Bytes, what: Bytes, to: &mut [u8; 64]) -> bool {
+    fos_vault::sign(key.get(), what.get()).map(|s| *to = s).is_some()
+}
+#[no_mangle]
 pub unsafe extern "C" fn vault_is_key(key: Bytes) -> bool {
     fos_vault::is_key(key.get())
 }

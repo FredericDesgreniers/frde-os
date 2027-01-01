@@ -19,6 +19,7 @@ impl Duration {
     pub fn as_secs_f64(&self) -> f64 { self.secs as f64 + self.nanos as f64 / 1e9 }
     pub fn as_secs_f32(&self) -> f32 { self.as_secs_f64() as f32 }
     pub fn checked_add(self, o: Duration) -> Option<Duration> { let n = self.nanos + o.nanos; Some(Duration { secs: self.secs.checked_add(o.secs)?.checked_add((n / 1_000_000_000) as u64)?, nanos: n % 1_000_000_000 }) }
+    pub const fn is_zero(&self) -> bool { self.secs == 0 && self.nanos == 0 }
     pub fn checked_sub(self, o: Duration) -> Option<Duration> { let (s, n) = if self.nanos >= o.nanos { (0, self.nanos - o.nanos) } else { (1, self.nanos + 1_000_000_000 - o.nanos) }; Some(Duration { secs: self.secs.checked_sub(o.secs)?.checked_sub(s)?, nanos: n }) }
     pub fn saturating_sub(self, o: Duration) -> Duration { self.checked_sub(o).unwrap_or(Duration::ZERO) }
 }
@@ -40,8 +41,10 @@ impl Instant {
     pub fn now() -> Instant { const ONLY_FORWARD: u64 = 1; let mut t = [0u64; 2]; unsafe { crate::arch::x86_syscall(228, ONLY_FORWARD, &raw mut t as usize as u64, 0, 0, 0, 0); } Instant(Duration::new(t[0], t[1] as u32)) }
     pub fn elapsed(&self) -> Duration { Instant::now().0.saturating_sub(self.0) }
     pub fn duration_since(&self, o: Instant) -> Duration { self.0.saturating_sub(o.0) }
+    pub fn saturating_duration_since(&self, o: Instant) -> Duration { self.duration_since(o) }
 }
 impl Sub for Instant { type Output = Duration; fn sub(self, o: Instant) -> Duration { self.duration_since(o) } }
+impl Sub<Duration> for Instant { type Output = Instant; fn sub(self, d: Duration) -> Instant { Instant(self.0 - d) } }
 impl Add<Duration> for Instant { type Output = Instant; fn add(self, d: Duration) -> Instant { Instant(self.0 + d) } }
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct SystemTime { secs: i64, nanos: u32 }

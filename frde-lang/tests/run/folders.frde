@@ -60,6 +60,16 @@ fn without_input_and_output(at: &Path) {
     let missing = Command::new("surely-not-there").stderr(Stdio::null()).status().map_err(|e| e.kind());
     fs::write(at.join("how"), format!("{went} {missing:?}")).unwrap();
 }
+fn copies_or_says_why_not_when_few_files_can_be_open(at: &Path) {
+    let all_fine = (4..14).all(|most| {
+        let _ = fs::remove_file(at.join("how"));
+        let sh = format!("exec prlimit --nofile={most} \"$0\" \"$1\" <&- >&- 2>&-");
+        Command::new("sh").args(["-c", &sh]).arg(env::current_exe().unwrap()).arg(at).status().unwrap();
+        let says_it_worked = fs::read_to_string(at.join("how")).is_ok_and(|how| how.contains("exit status: 0"));
+        !says_it_worked || fs::read(at.join("out")).unwrap() == b"through"
+    });
+    println!("{all_fine}");
+}
 fn starts_programs_without_input_and_output(at: &Path) {
     fs::write(at.join("in"), "through").unwrap();
     Command::new("sh").args(["-c", "exec \"$0\" \"$1\" <&- >&- 2>&-"]).arg(env::current_exe().unwrap()).arg(at).status().unwrap();
@@ -91,6 +101,7 @@ fn main() {
     removes(&at);
     programs(&at);
     starts_programs_without_input_and_output(&at);
+    copies_or_says_why_not_when_few_files_can_be_open(&at);
     fs::remove_dir_all(&at).unwrap();
     paths();
     who_comes();

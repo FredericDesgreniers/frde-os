@@ -39,7 +39,9 @@ type WriteEnd = File;
 fn pipe() -> Result<(ReadEnd, WriteEnd)> {
     let mut two = [0i32; 2];
     asked(unsafe { x86_syscall(293, two.as_mut_ptr() as usize as u64, 0o2000000, 0, 0, 0, 0) })?;
-    Ok((File::of(two[0]), File::of(two[1])))
+    let above = |f: File| -> Result<File> { Ok(if f.fd() < 3 { File::of(asked(above_the_first_three(f.fd()))? as i32) } else { f }) };
+    let [from, to] = two.map(File::of);
+    Ok((above(from)?, above(to)?))
 }
 fn with_zero_at_end(parts: &[&[u8]]) -> Result<Vec<u8>> {
     if parts.iter().any(|p| p.contains(&0)) { return Err(Error::new(ErrorKind::InvalidInput, "nul byte found in provided data")) }
@@ -48,9 +50,9 @@ fn with_zero_at_end(parts: &[&[u8]]) -> Result<Vec<u8>> {
 fn owned<S: AsRef<OsStr>>(s: S) -> OsString { s.as_ref().to_os_string() }
 
 // WHY: if this program has no input or output of its own, whatever it opens first gets those numbers.
-fn above_the_first_three(fd: i32) -> i32 {
+fn above_the_first_three(fd: i32) -> i64 {
     const COPY_THAT_CLOSES_BY_ITSELF: u64 = 1030;
-    if 0 <= fd && fd < 3 { unsafe { x86_syscall(72, fd as u64, COPY_THAT_CLOSES_BY_ITSELF, 3, 0, 0, 0) as i32 } } else { fd }
+    if 0 <= fd && fd < 3 { unsafe { x86_syscall(72, fd as u64, COPY_THAT_CLOSES_BY_ITSELF, 3, 0, 0, 0) } } else { fd as i64 }
 }
 
 // WHY: the system is given addresses, so what they lead to is kept with them.
@@ -58,7 +60,9 @@ struct Ready { paths: Vec<Vec<u8>>, args_at: Vec<u64>, env_at: Vec<u64>, _args: 
 impl Ready {
     fn become_it(&self, fds: [i32; 3]) -> i64 {
         let call = |n: u64, a: u64, b: u64, c: u64| unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
+        const AS_IT_IS: i64 = -1;
         let fds = fds.map(above_the_first_three);
+        if let Some(no_room) = fds.iter().find(|fd| **fd < AS_IT_IS) { return *no_room }
         for i in 0..3 { if fds[i] >= 0 { let e = call(33, fds[i] as u64, i as u64, 0); if e < 0 { return e } } }
         if let Some(d) = &self.dir { let e = call(80, d.as_ptr() as usize as u64, 0, 0); if e < 0 { return e } }
         let mut why = -2;
@@ -84,6 +88,12 @@ impl Command {
     pub fn stdin<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[0] = Some(s.into()); self }
     pub fn stdout<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[1] = Some(s.into()); self }
     pub fn stderr<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[2] = Some(s.into()); self }
+    pub fn get_program(&self) -> &OsStr { &self.program }
+    pub fn get_envs(&self) -> impl Iterator<Item = (&OsStr, Option<&OsStr>)> {
+        let last_wins: crate::collections::BTreeMap<&OsStr, Option<&OsStr>> = self.env.iter().map(|(k, v)| (&**k, v.as_deref())).collect();
+        last_wins.into_iter()
+    }
+    pub fn get_args(&self) -> impl Iterator<Item = &OsStr> { self.args.iter().map(|a| &**a) }
     pub fn exec(&mut self) -> Error {
         let become_it = |all: &Command| -> Result<Error> {
             if all.ends.iter().any(|e| matches!(e, Some(Stdio::Pipe))) { return Err(Error::new(ErrorKind::InvalidInput, "nobody is left to hold the other end of a pipe")) }
@@ -137,7 +147,6 @@ impl Command {
         let call = |n: u64, a: u64, b: u64, c: u64| unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
         let id = asked(call(57, 0, 0, 0))?;
         if id == 0 {
-            let said_to = above_the_first_three(said_to);
             let why = (-ready.become_it(fds) as i32).to_ne_bytes();
             call(1, said_to as u64, why.as_ptr() as usize as u64, 4);
             loop { call(231, 127, 0, 0); }

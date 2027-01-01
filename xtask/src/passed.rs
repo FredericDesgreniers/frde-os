@@ -1,5 +1,5 @@
 use crate::{land::{git, Res}, marks::apart, steps, vm::root};
-use sha1::{Digest, Sha1};
+use crate::sha1::Sha1;
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},

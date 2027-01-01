@@ -401,6 +401,7 @@ fn links_are_noticed() {
 #[cfg(test)]
 #[test]
 fn links_only_from_where_nobody_reads_along() {
+    use crate::socket::{Message, Socket};
     let file = std::env::temp_dir().join(format!("fos-viewer-link-{}", std::process::id()));
     let memory = std::env::temp_dir().join(format!("fos-viewer-memory-{}", std::process::id()));
     let t3 = Arc::new(T3::default());
@@ -415,35 +416,36 @@ fn links_only_from_where_nobody_reads_along() {
         page: Page::default(),
         relay: Relay::start(std::os::unix::net::UnixStream::pair().unwrap().0).unwrap(),
     });
+    let text = |m| match m { Ok(Message::Text(t)) => Some(t), _ => None };
     for (from, private) in [("192.168.1.5", false), ("8.8.8.8", false), ("100.64.0.1", true), ("127.0.0.1", true)] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let tcp = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         tcp.set_read_timeout(Some(Duration::from_millis(400))).unwrap();
         let (v, s) = (v.clone(), listener.accept().unwrap().0);
         thread::spawn(move || v.serve(s, from.parse().unwrap()));
-        let (mut page, _) = tungstenite::client("ws://localhost/key/pairing", tcp).unwrap();
-        let mut hear = || page.read().ok().map(|m| fos_json::from_str::<Value>(m.to_text().unwrap()).unwrap());
+        let mut page = Socket::connect(tcp, "localhost", "/key/pairing", 1 << 20).unwrap();
+        let mut hear = || text(page.read()).map(|m| fos_json::from_str::<Value>(&m).unwrap());
         assert_eq!(hear(), Some(json!({"private": private})));
         let (status, _) = t3.answer(&json!({"method": "PUT", "url": "t3://pairing", "body": "{}"}));
         assert_eq!(status, if private { 200 } else { 409 });
         assert_eq!(hear(), private.then(|| json!({"ask": true, "computers": []})));
-        page.send(tungstenite::Message::text(json!({"link": "https://CODE"}).to_string())).unwrap();
-        let said = page.read().ok().map(|m| m.to_string());
+        page.send(&Message::Text(json!({"link": "https://CODE"}).to_string())).unwrap();
+        let said = text(page.read());
         assert_eq!(said.is_some(), private);
         assert!(!said.unwrap_or_default().contains("CODE"));
         for file_that_no_app_took in ["{\"file\": {}}", "{\"file\": {\"name\": 5, \"size\": -1}}"] {
-            page.send(tungstenite::Message::text(file_that_no_app_took)).unwrap();
-            assert!(page.read().unwrap().to_string().contains("\"added\":false"), "also a page that others can read may add files");
+            page.send(&Message::Text(file_that_no_app_took.into())).unwrap();
+            assert!(text(page.read()).unwrap().contains("\"added\":false"), "also a page that others can read may add files");
         }
-        page.send(tungstenite::Message::binary("{}")).unwrap();
+        page.send(&Message::Bytes(b"{}".to_vec())).unwrap();
         assert!(page.read().is_err(), "what is left of a file tells nothing, although the same words would");
         for junk in ["{\"file\": 7}", "{", "7", "null", "{\"link\": 5}", "{\"forget\": [1]}", "[{\"keys\": 1}]"] {
-            page.send(tungstenite::Message::text(junk)).unwrap();
+            page.send(&Message::Text(junk.into())).unwrap();
         }
-        page.send(tungstenite::Message::text("{}")).unwrap();
+        page.send(&Message::Text("{}".into())).unwrap();
         let mut last = None;
-        while let Ok(m) = page.read() {
-            last = Some(m.to_string());
+        while let Some(m) = text(page.read()) {
+            last = Some(m);
         }
         assert_eq!(last.is_some(), private, "{last:?}");
     }

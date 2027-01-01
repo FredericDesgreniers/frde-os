@@ -680,16 +680,16 @@ test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
 [[rule]]
 rule = "Headers for one site aren't sent to another"
-file = "crates/net/src/lib.frde"
-code = "Url::parse(&request.url).is_ok_and(|u| u.origin() == url.origin())"
+file = "crates/net/src/http.frde"
+code = "Url::parse(&self.url).is_ok_and(|asked| asked.origin() == url.origin())"
 without = "true"
 test = "crates/sim/tests/net.frde redirects_do_not_leak_headers"
 
 [[rule]]
 rule = "Only what can be repeated follows a site that sends it elsewhere"
-file = "crates/net/src/lib.frde"
-code = "self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308)"
-without = "matches!(r.status, 301..=303 | 307 | 308)"
+file = "crates/net/src/http.frde"
+code = "self.repeatable() && matches!(answer.status, 301..=303 | 307 | 308)"
+without = "matches!(answer.status, 301..=303 | 307 | 308)"
 test = "crates/sim/tests/net.frde what_is_sent_does_not_follow_a_redirect"
 
 [[rule]]
@@ -711,8 +711,8 @@ test = "crates/sim/tests/net.frde chaos_a"
 [[rule]]
 rule = "A small packed answer can't fill the memory"
 file = "crates/net/src/unpack.frde"
-code = "MAX_BODY + 1"
-without = "MAX_BODY << 3"
+code = "self.most + 1"
+without = "self.most << 3"
 test = "crates/sim/tests/net.frde hostile_packed_answers"
 
 [[rule]]

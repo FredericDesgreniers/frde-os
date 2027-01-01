@@ -83,3 +83,5 @@ src/infer.frde | self.found_with_what_is_still_looked_at = true;\n            re
 src/infer.frde | Has::Yes(_) if self.last_yes_is_a_guess => Has::Maybe, | Has::Yes(_) if false => Has::Maybe, | guess_clone_circle | What has something is copied or sent only if all is known to be so that this asks for
 src/infer.frde | Has::Yes(_) if !s.last_yes_is_a_guess => {} | Has::Yes(_) => {} | guess_clone_circle | The same if it's a guess of something further in
 src/build.frde | cx.forget_answers(); | (); | right-guess_copy_holds | What was a guess before it was known what a closure holds is looked at again then
+relate.frde | self.find_what_only_assocs_say(b, &mut all); | if false { self.find_what_only_assocs_say(b, &mut all); } | right-only_the_item_says_what_it_is | What only an associated type of a bound names is read from it, and not guessed
+relate.frde | if is_open { | if is_open || true { | only_the_item_says_gone_from_the_type | What only an associated type says never goes over what was known before, so the two are compared

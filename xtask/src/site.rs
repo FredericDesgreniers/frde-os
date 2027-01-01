@@ -1,6 +1,6 @@
 use crate::{lang, land::{git, is_main_but_for_what_only_people_read, Res}, passed::turn, viewer::with_sheets, vm::root, web};
 use fos_ui::Theme;
-use sha1::{Digest, Sha1};
+use crate::{fetch::fetch, sha1::Sha1};
 use std::{
     fs,
     io::Write,
@@ -194,8 +194,8 @@ pub fn publish() -> Res<()> {
     let ours = fs::read_to_string(copy.join("public/os/index.html")).map_err(|e| e.to_string())?;
     println!("pushed, waiting for {PAGE}");
     for _ in 0..60 {
-        let theirs = ureq::get(PAGE).config().timeout_global(Some(Duration::from_secs(10))).build().call().ok().and_then(|mut r| r.body_mut().read_to_string().ok());
-        if theirs.as_ref() == Some(&ours) {
+        let theirs = fetch(&fos_net::Request::get(PAGE), Duration::from_secs(10));
+        if theirs.is_ok_and(|r| r.status == 200 && r.body == ours.as_bytes()) {
             println!("{PAGE} has this version");
             return Ok(());
         }
