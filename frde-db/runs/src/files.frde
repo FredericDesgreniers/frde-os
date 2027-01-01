@@ -17,6 +17,8 @@ pub struct Files<D> {
     pub packs: Packs,
     // WHY: whatever was in the rest of the last chunk before would stay there for as long as the file does, also what was erased.
     pub nothing_stays_behind_a_file: bool,
+    // WHY: whoever opens a disk may not be able to read its newest root just then. That one counts again later, unless another was saved in its place.
+    pub no_older_root_can_come_back: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,14 +171,14 @@ impl<D: BlockDevice> Files<D> {
     }
     pub fn a_root_was_saved(&mut self) {
         let free_now = self.space.a_root_was_saved();
-        self.nobody_needs(&free_now);
-    }
-    // WHY: what was being written when the power went is in no root, so nobody else would ever give it back.
-    pub fn nobody_needs_what_is_free(&mut self) {
-        let free = self.space.all_that_is_free();
-        self.nobody_needs(&free);
+        let is_the_first = !core::mem::replace(&mut self.no_older_root_can_come_back, true);
+        let also_what_was_half_written_before = if is_the_first { self.space.all_that_is_free() } else { free_now };
+        self.nobody_needs(&also_what_was_half_written_before);
     }
     fn nobody_needs(&mut self, chunks: &[Chunks]) {
+        if !self.no_older_root_can_come_back {
+            return;
+        }
         let (first, size) = (self.space.first_block, self.space.blocks_of_a_chunk);
         chunks.iter().for_each(|c| self.disk.nobody_needs(first + c.first as u64 * size, c.many as u64 * size));
     }

@@ -135,7 +135,7 @@ impl<D: BlockDevice> Store<D> {
         let space = Space::new(layout.heap(), layout.blocks_of_a_chunk, layout.chunks());
         let last = (root.last_tx, root.last_time);
         Store {
-            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
+            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false, no_older_root_can_come_back: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
@@ -188,7 +188,6 @@ impl<D: BlockDevice> Store<D> {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
         before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));
-        store.files.nobody_needs_what_is_free();
         let repaired = written_again + store.files.disk.repaired();
         Ok(Opened { store, not_in_files_yet: wal.records, torn_tail: wal.torn_tail, repaired })
     }
@@ -966,7 +965,7 @@ fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<
         right.push((r.generation, copy));
         if best.as_ref().is_none_or(|(b, _)| r.generation > b.generation) {
             before_it = best.replace((r, b)).map(|(r, _)| r).or(before_it);
-        } else if best.as_ref().is_some_and(|(b, _)| r.generation < b.generation) {
+        } else if best.as_ref().is_some_and(|(b, _)| r.generation < b.generation) && before_it.as_ref().is_none_or(|b| r.generation > b.generation) {
             before_it = Some(r);
         }
     }

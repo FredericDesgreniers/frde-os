@@ -67,7 +67,7 @@ pub enum Rewritten {
 
 impl<D: BlockDevice> Store<D> {
     pub fn rewrite(&mut self) -> Rewrite {
-        Rewrite { phase: Phase::PutAllInFiles, missed_before: self.writes_missed_by_a_copy(), may_still_be_somewhere: false }
+        Rewrite { phase: Phase::PutAllInFiles, missed_before: self.writes_missed_by_a_copy(), may_still_be_somewhere: self.files.disk.keeps_what_was_given_back_out_of_reach() }
     }
 
     pub fn stop_rewriting(&mut self, r: Rewrite) {

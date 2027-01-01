@@ -103,7 +103,6 @@ pub fn expand(b: &[u8]) -> Option<BlockWriter> {
     let mut w = BlockWriter::default();
     let (mut key, mut i, mut first_of_the_last_key): (Vec<u8>, usize, i64) = (Vec::new(), 0, 0);
     for k in 0..keys {
-        // WHY: a few bytes that say that each key is like the one before could ask for more memory than there is.
         if w.keys.len() >= MOST_BYTES_OF_KEYS_BEFORE_THE_LAST || in_common[k] > key.len() as u64 || facts_of[k] == 0 || facts_of[k] > (facts - i) as u64 {
             return None;
         }

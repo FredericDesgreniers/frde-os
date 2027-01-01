@@ -57,6 +57,9 @@ pub trait BlockDevice {
     fn flush(&mut self) -> Result<(), IoError>;
     // WHY: until it's written again, whoever reads there may get anything. A device that can use the room for something else does.
     fn nobody_needs(&mut self, _block: u64, _blocks: u64) {}
+    fn keeps_what_was_given_back_out_of_reach(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -122,6 +125,9 @@ impl<D: BlockDevice> Mirrors<D> {
         if self.failed { Err(IoError) } else { Ok(()) }
     }
 
+    pub fn keeps_what_was_given_back_out_of_reach(&self) -> bool {
+        self.dev.keeps_what_was_given_back_out_of_reach()
+    }
     pub fn nobody_needs(&mut self, block: u64, blocks: u64) {
         if !self.failed {
             (0..COPIES).for_each(|c| self.dev.nobody_needs(c * self.blocks_of_a_copy + block, blocks));

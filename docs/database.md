@@ -115,7 +115,8 @@ So a very busy one gets a partition of its own. Moving one that is there already
 compressed. On two hours of the fleet's own data that took 45% of the room it did before. What was merged is in blocks of 64 KB instead of 16, so the first look at a fact that isn't in memory takes about 0.1 ms instead of 0.03.
 Files from before this are read as they are, and become compact when they are merged.
 
-**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing.
+**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. After a start, this begins with the first root that is saved.
+The file system may keep the old bytes where nobody can clear them. So on such a device `forget` hides something, but always says that it may still be somewhere.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.
@@ -149,6 +150,7 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - Only values of up to 512 bytes are in an index. One that is made again starts anew, and the next erase clears the old one.
 - After an error while saving, a database saves nothing more until it's opened again, as it may not know all that it saved.
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.
+- A version from before files were compact (January 2027) can't read newer files. Keep a copy of the database if you may want to go back.
 - A copy that is too far behind for the journal starts from a copy of the disk.
 - What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing. Only a search backwards through the transactions passes over a damaged part without a word.
 - A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.

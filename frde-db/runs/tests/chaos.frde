@@ -139,6 +139,7 @@ fn work_until_the_disk_fails(s: Store<SimDisk>, all: Vec<Known>, seed: u64, comm
 
 fn work_with_large_ones(mut s: Store<SimDisk>, mut all: Vec<Known>, seed: u64, commits: u64, one_in: u64) -> Run {
     let mut rng = Rng::new(seed ^ 77);
+    s.device().uses_what_was_given_back = true;
     let mut saved = s.last_tx();
     let mut in_flight = saved;
     for tx in saved + 1..=saved + commits {
@@ -434,6 +435,76 @@ fn a_power_cut_while_the_ring_starts_over() {
     }
 }
 #[test] fn a_power_cut_when_the_newest_root_is_lost_too() { a_power_cut_with_large_records(20..32, true) }
+
+const SLOTS_FOR_ROOTS: [u64; 2] = [1, 5];
+const BLOCKS_OF_A_ROOT: u64 = 4;
+
+#[test]
+fn a_newest_root_that_cannot_be_read_just_once_keeps_its_files() {
+    for seed in 0..60 {
+        let run = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 40 + seed);
+        let mut s = open(run.disk);
+        s.put_all_in_files().unwrap();
+        let mut disk = s.into_device();
+        let mut which = disk.clone();
+        lose_the_newest_root(&mut which);
+        let newest = SLOTS_FOR_ROOTS.into_iter().find(|b| disk.block(*b) != which.block(*b)).unwrap();
+        disk.broken = vec![newest, 600 + newest];
+        let mut disk = match Store::open(disk, no_marks) {
+            Ok(o) => o.store.into_device(),
+            Err((_, disk)) => disk,
+        };
+        disk.broken.clear();
+        is_right(&mut open(disk), &run.all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn a_root_that_only_one_copy_got_does_not_hide_the_one_before_it() {
+    let root = |disk: &mut SimDisk, slot: u64| -> Vec<Vec<u8>> { (slot..slot + BLOCKS_OF_A_ROOT).map(|b| disk.block(b)).collect() };
+    for seed in 0..20 {
+        let mut rng = Rng::new(seed);
+        let (mut s, mut two_before): (_, [Vec<Vec<u8>>; 2]) = (format(seed, 1200), Default::default());
+        let mut held_back = 0;
+        for tx in 1..=40 {
+            commit(&mut s, tx, tx as i64, &some_facts(&mut rng, tx, 20)).unwrap();
+            s.put_all_in_files().unwrap();
+            let mut disk = s.into_device();
+            let roots = SLOTS_FOR_ROOTS.map(|slot| root(&mut disk, slot));
+            let free = |disk: SimDisk| Store::open(disk, no_marks).map_err(|(e, _)| e).unwrap().store.used().free_chunks;
+            let as_it_is = free(disk.clone());
+            for (slot, old) in SLOTS_FOR_ROOTS.into_iter().zip(&two_before).filter(|(_, old)| !old.is_empty()) {
+                let mut newest = disk.clone();
+                lose_the_newest_root(&mut newest);
+                if newest.block(slot) == disk.block(slot) {
+                    continue;
+                }
+                let mut torn = disk.clone();
+                old.iter().zip(slot..).for_each(|(b, at)| torn.write(600 + at, b).unwrap());
+                assert_eq!(free(torn), as_it_is, "seed {seed} at {tx}");
+                held_back += 1;
+            }
+            two_before = roots;
+            s = open(disk);
+        }
+        assert!(held_back > 20, "{held_back}");
+    }
+}
+
+#[test]
+fn nothing_counts_as_erased_on_a_device_that_keeps_what_was_given_back() {
+    let mut s = format(1, 1200);
+    s.device().keeps_what_was_given_back = true;
+    commit(&mut s, 1, 1, &[Known { key: b"k".to_vec(), tx: 1, from: SINCE_EVER, to: FOREVER, value: SECRET.to_vec() }]).unwrap();
+    let mut r = s.rewrite();
+    let end = loop {
+        match s.rewrite_step(&mut r, &mut Forgets).unwrap() {
+            Rewritten::More => {}
+            end => break end,
+        }
+    };
+    assert_eq!(end, Rewritten::MayStillBeSomewhere);
+}
 
 #[test]
 fn a_lost_root_loses_nothing() {

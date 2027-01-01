@@ -23,6 +23,8 @@ pub struct SimDisk {
     pub reads: u64,
     maybe_broken_by_a_power_cut: BTreeSet<u64>,
     pub encrypts_whole_blocks: bool,
+    pub keeps_what_was_given_back: bool,
+    pub uses_what_was_given_back: bool,
     pub sectors_are_written_whole_or_not_at_all: bool,
     pub rng: Rng,
 }
@@ -45,6 +47,8 @@ impl SimDisk {
             reads: 0,
             maybe_broken_by_a_power_cut: BTreeSet::new(),
             encrypts_whole_blocks: false,
+            keeps_what_was_given_back: false,
+            uses_what_was_given_back: false,
             sectors_are_written_whole_or_not_at_all: false,
             rng: Rng::new(seed),
         }
@@ -198,8 +202,11 @@ impl BlockDevice for SimDisk {
         }
         result
     }
+    fn keeps_what_was_given_back_out_of_reach(&self) -> bool {
+        self.keeps_what_was_given_back
+    }
     fn nobody_needs(&mut self, block: u64, blocks: u64) {
-        if self.crashed {
+        if self.crashed || !self.uses_what_was_given_back {
             return;
         }
         let sectors = block * SECTORS_IN_A_BLOCK as u64..(block + blocks) * SECTORS_IN_A_BLOCK as u64;

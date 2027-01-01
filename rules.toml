@@ -2239,30 +2239,44 @@ test = "frde-db/runs/tests/chaos.frde a_power_cut_when_the_newest_root_is_lost_t
 
 [[rule]]
 rule = "What was half written when the power went goes back to the disk"
-file = "frde-db/runs/src/store.frde"
-code = "store.files.nobody_needs_what_is_free();"
-without = ""
+file = "frde-db/runs/src/files.frde"
+code = "if is_the_first { self.space.all_that_is_free() } else { free_now }"
+without = "{ let _ = is_the_first; free_now }"
 test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
+
+[[rule]]
+rule = "Work that is given up gives its room back to the disk"
+file = "frde-db/runs/src/files.frde"
+code = "self.nobody_needs(chunks);"
+without = ""
+test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
+
+[[rule]]
+rule = "The root before the newest is the newest of the older ones"
+file = "frde-db/runs/src/store.frde"
+code = "before_it.as_ref().is_none_or(|b| r.generation > b.generation)"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde a_root_that_only_one_copy_got_does_not_hide_the_one_before_it"
+
+[[rule]]
+rule = "Nothing counts as erased on a device that keeps what was given back"
+file = "frde-db/runs/src/rewrite.frde"
+code = "self.files.disk.keeps_what_was_given_back_out_of_reach()"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde nothing_counts_as_erased_on_a_device_that_keeps_what_was_given_back"
 
 [[rule]]
 rule = "What no root names any more goes back to the disk"
 file = "frde-db/runs/src/files.frde"
-code = "self.nobody_needs(&free_now);"
-without = "let _ = free_now;"
+code = "self.nobody_needs(&also_what_was_half_written_before);"
+without = "let _ = also_what_was_half_written_before;"
 test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
-
-[[rule]]
-rule = "A few bytes of a compact block never ask for much memory"
-file = "frde-db/runs/src/compact.frde"
-code = "w.keys.len() >= MOST_BYTES_OF_KEYS_BEFORE_THE_LAST || "
-without = ""
-test = "frde-db/runs/tests/compact.frde a_few_bytes_never_ask_for_much_memory"
 
 [[rule]]
 rule = "A disk from before blocks were compact is still read as it was written"
 file = "frde-db/runs/src/run.frde"
-code = "if self.blocks_are_compact {"
-without = "if self.blocks_are_compact || files.packs == Packs::All {"
+code = "if self.blocks_are_compact { raw.and_then(|b| expand(&b)).map(|mut w| w.take()) } else { raw }"
+without = "raw.and_then(|b| expand(&b)).map(|mut w| w.take())"
 test = "frde-db/runs/tests/compact.frde a_disk_from_before_blocks_were_compact_keeps_all_and_takes_no_more_for_twice_as_much"
 
 [[rule]]
