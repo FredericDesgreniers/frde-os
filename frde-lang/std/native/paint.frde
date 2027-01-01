@@ -1,0 +1,266 @@
+// WHY: draws what was laid out into dots in memory, so a picture of a page is the same in a window, in a test and on any other system.
+use super::{css::*, font::{fill, Font, Mask}, layout::{Fonts, Placed, Run}, svg, tree::N};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Rect { pub x: f32, pub y: f32, pub r: f32, pub b: f32 }
+impl Rect {
+    pub const NONE: Rect = Rect { x: 0.0, y: 0.0, r: 0.0, b: 0.0 };
+    pub fn and(self, o: Rect) -> Rect { Rect { x: self.x.max(o.x), y: self.y.max(o.y), r: self.r.min(o.r), b: self.b.min(o.b) } }
+    pub fn with(self, o: Rect) -> Rect { if self.is_empty() { o } else if o.is_empty() { self } else { Rect { x: self.x.min(o.x), y: self.y.min(o.y), r: self.r.max(o.r), b: self.b.max(o.b) } } }
+    pub fn is_empty(self) -> bool { self.r <= self.x || self.b <= self.y }
+    pub fn has(self, x: f32, y: f32) -> bool { x >= self.x && x < self.r && y >= self.y && y < self.b }
+    fn wider(self, n: f32) -> Rect { Rect { x: self.x - n, y: self.y - n, r: self.r + n, b: self.b + n } }
+    fn moved(self, x: f32, y: f32) -> Rect { Rect { x: self.x + x, y: self.y + y, r: self.r + x, b: self.b + y } }
+    fn whole(self) -> Rect { Rect { x: self.x.round(), y: self.y.round(), r: self.r.round(), b: self.b.round() } }
+    // WHY: how much of the dot at a place is in a box with round corners.
+    fn covers(self, radius: f32, x: f32, y: f32) -> f32 { (0.5 - self.far(radius, x, y)).clamp(0.0, 1.0) }
+    fn far(self, radius: f32, x: f32, y: f32) -> f32 {
+        let (hw, hh) = ((self.r - self.x) / 2.0, (self.b - self.y) / 2.0);
+        let (qx, qy) = ((x - self.x - hw).abs() - hw + radius, (y - self.y - hh).abs() - hh + radius);
+        if qx <= 0.0 || qy <= 0.0 { qx.max(qy) - radius } else { (qx * qx + qy * qy).sqrt() - radius }
+    }
+}
+#[derive(Clone, PartialEq)]
+struct Clip { rect: Rect, round: Option<(Rect, f32)> }
+#[derive(Clone, PartialEq)]
+enum What {
+    Box { rect: Rect, radius: f32, color: Color, gradient: Option<Gradient> },
+    Edge { rect: Rect, radius: f32, widths: [f32; 4], colors: [Color; 4] },
+    Shadow { rect: Rect, radius: f32, blur: f32, color: Color, of: Rect, of_radius: f32, is_inside: bool },
+    Letters { text: String, x: f32, y: f32, size: f32, closer: f32, weight: u32, is_code: bool, color: Color },
+    Lines { picture: N, part: usize, x: f32, y: f32, k: f32, color: Color, stroke: f32 },
+}
+#[derive(Clone, PartialEq)]
+struct Draw { at: Rect, clip: Clip, what: What }
+#[derive(Clone)]
+struct How { k: f32, dx: f32, dy: f32, clip: Clip, fade: f32, bright: f32 }
+pub struct Typing { pub node: N, pub from: usize, pub to: usize, pub shows: bool }
+// WHY: where each thing is on the screen after all that scrolls and grows, in the order in which it's drawn.
+#[derive(Clone)]
+pub struct Seen { pub node: N, pub at: Rect, pub clip: Rect, pub style: Rc<Style>, pub inside: (f32, f32), pub k: f32 }
+pub struct Canvas { pub w: usize, pub h: usize, pub dots: Vec<u32>, drawn: Vec<Draw>, letters: HashMap<(usize, usize, u32, u8), Rc<Mask>>, pictures: HashMap<(usize, usize), Rc<svg::Picture>> }
+pub struct Scene<'a> { pub fonts: &'a Fonts, pub typing: Option<Typing>, pub select: Color, list: Vec<Draw>, pub seen: Vec<Seen>, later: Vec<(Placed, How)>, pictures: HashMap<(usize, usize), Rc<svg::Picture>> }
+
+impl<'a> Scene<'a> {
+    pub fn of(page: &Placed, (w, h): (f32, f32), k: f32, fonts: &'a Fonts, typing: Option<Typing>, select: Color) -> Scene<'a> {
+        let mut s = Scene { fonts, typing, select, list: vec![], seen: vec![], later: vec![], pictures: HashMap::new() };
+        let all = Rect { x: 0.0, y: 0.0, r: (w * k).round(), b: (h * k).round() };
+        let how = How { k, dx: 0.0, dy: 0.0, clip: Clip { rect: all, round: None }, fade: 1.0, bright: 1.0 };
+        let back = if page.style.background.a > 0.0 { page.style.background } else { CLEAR };
+        s.put(all, &how, What::Box { rect: all, radius: 0.0, color: back, gradient: page.style.gradient.clone() });
+        s.add(page, (0.0, 0.0), &how, &how);
+        while !s.later.is_empty() { for (p, how) in std::mem::take(&mut s.later) { s.add(&p, (0.0, 0.0), &how, &how); } }
+        s
+    }
+    fn put(&mut self, at: Rect, how: &How, what: What) { let at = at.and(how.clip.rect); if !at.is_empty() { self.list.push(Draw { at, clip: how.clip.clone(), what }); } }
+    fn add(&mut self, p: &Placed, (x, y): (f32, f32), how: &How, window: &How) {
+        let s = &*p.style;
+        let (x, y) = (x + p.x, y + p.y);
+        let mut how = how.clone();
+        how.fade *= s.opacity;
+        how.bright *= s.brightness;
+        if s.scale != 1.0 { let (cx, cy) = (x + p.w / 2.0, y + p.h / 2.0); how.dx += cx * how.k * (1.0 - s.scale); how.dy += cy * how.k * (1.0 - s.scale); how.k *= s.scale; }
+        if how.fade <= 0.0 { return }
+        let k = how.k;
+        let to = |x: f32, y: f32, w: f32, h: f32| Rect { x: x * k + how.dx, y: y * k + how.dy, r: (x + w) * k + how.dx, b: (y + h) * k + how.dy };
+        let rect = to(x, y, p.w, p.h).whole();
+        let radius = ((s.radius + s.radius_part * p.w.min(p.h)).min(p.w.min(p.h) / 2.0) * k).max(0.0);
+        let is_page = p.node.tag == "body";
+        let c = |c: Color| Color { r: (c.r * how.bright).min(1.0), g: (c.g * how.bright).min(1.0), b: (c.b * how.bright).min(1.0), a: c.a * how.fade };
+        if !s.is_hidden {
+            self.seen.push(Seen { node: p.node, at: rect, clip: how.clip.rect, style: p.style.clone(), inside: p.inside, k });
+            for h in s.shadows.iter().rev().filter(|h| !h.is_inside && h.color.a > 0.0) {
+                let of = rect.moved(h.x * k, h.y * k).wider(h.spread * k);
+                self.put(of.wider(h.blur * k * 1.2 + 1.0), &how, What::Shadow { rect: of, radius: (radius + h.spread * k).max(0.0), blur: h.blur * k, color: c(h.color), of: rect, of_radius: radius, is_inside: false });
+            }
+            if !is_page && (s.background.a > 0.0 || s.gradient.is_some()) { self.put(rect, &how, What::Box { rect, radius, color: c(s.background), gradient: s.gradient.clone().map(|g| Gradient { angle: g.angle, stops: g.stops.into_iter().map(|(s, at)| (c(s), at)).collect() }) }); }
+            for h in s.shadows.iter().rev().filter(|h| h.is_inside && h.color.a > 0.0) {
+                self.put(rect, &how, What::Shadow { rect: rect.moved(h.x * k, h.y * k).wider(-h.spread * k), radius: (radius - h.spread * k).max(0.0), blur: h.blur * k, color: c(h.color), of: rect, of_radius: radius, is_inside: true });
+            }
+            if s.border.iter().zip(&s.edge).any(|(w, c)| *w > 0.0 && c.a > 0.0) { self.put(rect, &how, What::Edge { rect, radius, widths: s.border.map(|w| if w > 0.0 { (w * k).floor().max(1.0) } else { 0.0 }), colors: s.edge.map(c) }); }
+            if s.outline.0 > 0.0 && s.outline.2.a > 0.0 { let (w, away, o) = s.outline; let r = rect.wider((w + away) * k); self.put(r, &how, What::Edge { rect: r, radius: if radius > 0.0 { radius + (w + away) * k } else { 0.0 }, widths: [(w * k).round(); 4], colors: [c(o); 4] }); }
+        }
+        let out = how.clone();
+        if s.clips || s.scrolls[0] || s.scrolls[1] {
+            let b = s.border.map(|b| b * k);
+            let inner = Rect { x: rect.x + b[3], y: rect.y + b[0], r: rect.r - b[1], b: rect.b - b[2] };
+            if radius > 0.0 { how.clip.round = Some((inner, (radius - b[0]).max(0.0))); }
+            how.clip.rect = how.clip.rect.and(inner);
+        }
+        let (sx, sy) = p.node.scrolled.get();
+        let (ix, iy) = (x - sx, y - sy);
+        if let (Some(d), false) = (&p.picture, s.is_hidden) {
+            let (pad, [vx, vy, vw, vh]) = ([0, 1, 2, 3].map(|i| s.padding[i].of(p.w).unwrap_or(0.0) + s.border[i]), d.from);
+            let (w, h) = (p.w - pad[1] - pad[3], p.h - pad[0] - pad[2]);
+            let z = (w / vw).min(h / vh);
+            let at = to(x + pad[3] + (w - vw * z) / 2.0 - vx * z, y + pad[0] + (h - vh * z) / 2.0 - vy * z, 0.0, 0.0);
+            self.pictures.insert((p.node as *const _ as usize, 0), d.clone());
+            for (part, q) in d.parts.iter().enumerate() {
+                let all = rect.wider(k);
+                if let Some(f) = q.fill { self.put(all, &how, What::Lines { picture: p.node, part, x: at.x, y: at.y, k: z * k, color: c(f), stroke: 0.0 }); }
+                if let Some((f, w)) = q.stroke { self.put(all, &how, What::Lines { picture: p.node, part, x: at.x, y: at.y, k: z * k, color: c(f), stroke: w }); }
+            }
+        }
+        for r in p.runs.iter() { self.run(r, p, (ix, iy), &how); }
+        // WHY: what is at a place of its own lies above what is beside it.
+        let is_above = |b: &&Placed| b.style.is_absolute || b.style.is_sticky;
+        for b in p.kids.iter().filter(|b| !is_above(b)).chain(p.kids.iter().filter(is_above)) {
+            if b.style.is_fixed { self.later.push((b.clone(), window.clone())); continue }
+            let mut at = (ix, iy);
+            if b.style.is_sticky && let Some(top) = b.style.at[0].of(p.h) { let seen = (how.clip.rect.y - how.dy) / k + top; at.1 += (seen - (at.1 + b.y)).clamp(0.0, (p.inside.1 - b.y - b.h).max(0.0)); }
+            self.add(b, at, &how, window);
+        }
+        if s.scrolls[1] && p.inside.1 > p.h + 1.0 && !s.is_hidden {
+            let (long, gone) = ((p.h / p.inside.1 * p.h).max(24.0), sy / (p.inside.1 - p.h));
+            let bar = to(x + p.w - 8.0, y + 2.0 + gone * (p.h - long - 4.0), 5.0, long);
+            let c = Color { a: 0.35 * how.fade, r: 0.5, g: 0.5, b: 0.5 };
+            self.put(bar, &out, What::Box { rect: bar, radius: 2.5 * k, color: c, gradient: None });
+        }
+    }
+    fn run(&mut self, r: &Run, p: &Placed, (x, y): (f32, f32), how: &How) {
+        let s = &*r.style;
+        if s.is_hidden { return }
+        let k = how.k;
+        let size = s.size * k;
+        let typing = self.typing.as_ref().filter(|t| std::ptr::eq(t.node, r.node) && r.from <= t.to.max(t.from)).map(|t| (t.from, t.to, t.shows));
+        let wide = |upto: usize| { let empty = r.node.value.get().is_empty(); self.fonts.width(if empty { "" } else { r.text.get(..upto.saturating_sub(r.from)).unwrap_or(&r.text) }, s) };
+        let mut shift = 0.0;
+        if let Some((_, to, _)) = typing && p.node.tag == "input" { let room = p.w - r.x * 2.0; shift = (wide(to) - room).max(0.0); }
+        let (px, py) = ((x + r.x - shift) * k + how.dx, ((y + r.y) * k + how.dy).round());
+        let mut how = how.clone();
+        if p.node.tag == "input" { let e = 2.0 * k; how.clip.rect = how.clip.rect.and(Rect { x: (x + r.x) * k + how.dx - e, r: (x + p.w - r.x) * k + how.dx + e, ..how.clip.rect }); }
+        let c = Color { r: (s.color.r * how.bright).min(1.0), g: (s.color.g * how.bright).min(1.0), b: (s.color.b * how.bright).min(1.0), a: s.color.a * how.fade };
+        let line = |from: f32, to: f32| Rect { x: px + from * k, y: py - size, r: px + to * k, b: py + size * 0.3 };
+        if let Some((a, b, _)) = typing && a != b { let (a, b) = (wide(a.min(b)), wide(a.max(b))); let rect = line(a, b).whole(); self.put(rect, &how, What::Box { rect, radius: 0.0, color: self.select, gradient: None }); }
+        if c.a > 0.0 && !r.text.trim().is_empty() {
+            let at = Rect { x: px - size * 0.3, y: py - size * 1.2, r: px + r.width * k + size * 0.3, b: py + size * 0.5 };
+            self.put(at, &how, What::Letters { text: r.text.clone(), x: px, y: py, size, closer: s.closer * k, weight: s.weight, is_code: s.is_code, color: c });
+        }
+        if s.under { let t = (size / 15.0).round().max(1.0); let u = Rect { x: px, y: py + t * 2.0, r: px + r.width * k, b: py + t * 3.0 }; self.put(u, &how, What::Box { rect: u, radius: 0.0, color: c, gradient: None }); }
+        if let Some((a, b, true)) = typing && a == b && b <= r.from + r.text.len() { let w = wide(b); let l = line(w, w); let rect = Rect { x: l.x.round(), r: l.x.round() + (1.5 * k).round(), ..l.whole() }; self.put(rect, &how, What::Box { rect, radius: 0.0, color: c, gradient: None }); }
+    }
+}
+
+fn dot(c: Color) -> u32 { let p = |v: f32| ((v.clamp(0.0, 1.0) * c.a * 255.0) + 0.5) as u32; ((c.a * 255.0 + 0.5) as u32) << 24 | p(c.r) << 16 | p(c.g) << 8 | p(c.b) }
+fn times(c: u32, by: u32) -> u32 { let (a, b) = ((c & 0xff00ff) * by + 0x800080, (c >> 8 & 0xff00ff) * by + 0x800080); ((a + (a >> 8 & 0xff00ff)) >> 8 & 0xff00ff) | ((b + (b >> 8 & 0xff00ff)) & 0xff00ff00) }
+fn over(under: u32, c: u32) -> u32 { c.wrapping_add(times(under, 255 - (c >> 24))) }
+impl Canvas {
+    pub fn new() -> Canvas { Canvas { w: 0, h: 0, dots: vec![], drawn: vec![], letters: HashMap::new(), pictures: HashMap::new() } }
+    // WHY: only what differs from the last time is drawn again. It says where that was.
+    pub fn show(&mut self, scene: Scene, w: usize, h: usize) -> Rect {
+        let mut anew = Rect { x: 0.0, y: 0.0, r: w as f32, b: h as f32 };
+        if (self.w, self.h) != (w, h) { (self.w, self.h, self.dots) = (w, h, vec![0; w * h]); } else {
+            let (a, b) = (&self.drawn, &scene.list);
+            let same = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+            let same_after = a[same..].iter().rev().zip(b[same..].iter().rev()).take_while(|(a, b)| a == b).count();
+            let all = a[same..a.len() - same_after].iter().chain(&b[same..b.len() - same_after]).fold(Rect::NONE, |r, d| r.with(d.at));
+            anew = anew.and(Rect { x: all.x.floor(), y: all.y.floor(), r: all.r.ceil(), b: all.b.ceil() });
+        }
+        if anew.is_empty() { return anew }
+        for y in anew.y as usize..anew.b as usize { self.dots[y * w + anew.x as usize..y * w + anew.r as usize].fill(0); }
+        self.pictures = scene.pictures;
+        for d in &scene.list { let at = d.at.and(anew); if !at.is_empty() { self.draw(d, at, scene.fonts); } }
+        self.drawn = scene.list;
+        anew
+    }
+    fn each(&mut self, at: Rect, clip: &Clip, mut f: impl FnMut(f32, f32) -> (u32, f32)) {
+        let (x0, y0, x1, y1) = (at.x.floor() as usize, at.y.floor() as usize, at.r.ceil() as usize, at.b.ceil() as usize);
+        for y in y0..y1.min(self.h) { for x in x0..x1.min(self.w) {
+            let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+            let (c, mut much) = f(px, py);
+            if much <= 0.0 { continue }
+            if let Some((r, radius)) = clip.round { much *= r.covers(radius, px, py); }
+            let to = &mut self.dots[y * self.w + x];
+            *to = over(*to, if much >= 1.0 { c } else { times(c, (much * 255.0 + 0.5) as u32) });
+        } }
+    }
+    fn mask(&mut self, m: &Mask, (x, y): (i32, i32), color: u32, at: Rect, clip: &Clip) {
+        let (x, y) = (x + m.x, y + m.y);
+        let (x0, y0, x1, y1) = (x.max(at.x.floor() as i32), y.max(at.y.floor() as i32), (x + m.w as i32).min(at.r.ceil() as i32).min(self.w as i32), (y + m.h as i32).min(at.b.ceil() as i32).min(self.h as i32));
+        for py in y0..y1 { for px in x0..x1 {
+            let mut much = m.dots[(py - y) as usize * m.w + (px - x) as usize] as u32;
+            if much == 0 { continue }
+            if let Some((r, radius)) = clip.round { much = (much as f32 * r.covers(radius, px as f32 + 0.5, py as f32 + 0.5)) as u32; }
+            let to = &mut self.dots[py as usize * self.w + px as usize];
+            *to = over(*to, times(color, much));
+        } }
+    }
+    fn draw(&mut self, d: &Draw, at: Rect, fonts: &Fonts) {
+        match &d.what {
+            What::Box { rect, radius, color, gradient: None } => {
+                let c = dot(*color);
+                let safe = Rect { x: rect.x + radius, r: rect.r - radius, ..*rect };
+                let (x0, x1) = (safe.x.ceil().max(at.x) as usize, safe.r.floor().min(at.r).max(0.0) as usize);
+                if d.clip.round.is_none() && *rect == rect.whole() && x0 < x1 {
+                    for y in at.y as usize..at.b as usize { let w = self.w; for p in &mut self.dots[y * w + x0..y * w + x1] { *p = if c >> 24 == 255 { c } else { over(*p, c) }; } }
+                    for side in [Rect { r: x0 as f32, ..at }, Rect { x: x1 as f32, ..at }] { if !side.is_empty() { self.each(side, &d.clip, |x, y| (c, rect.covers(*radius, x, y))); } }
+                } else { self.each(at, &d.clip, |x, y| (c, rect.covers(*radius, x, y))); }
+            }
+            What::Box { rect, radius, color, gradient: Some(g) } => {
+                let (sin, cos) = g.angle.to_radians().sin_cos();
+                let (w, h) = (rect.r - rect.x, rect.b - rect.y);
+                let long = (w * sin).abs() + (h * cos).abs();
+                let under = dot(*color);
+                self.each(at, &d.clip, |x, y| {
+                    let t = ((x - rect.x - w / 2.0) * sin - (y - rect.y - h / 2.0) * cos) / long + 0.5;
+                    (over(under, dot(at_a_part_of(&g.stops, t))), rect.covers(*radius, x, y))
+                });
+            }
+            What::Edge { rect, radius, widths: e, colors } => {
+                let inner = Rect { x: rect.x + e[3], y: rect.y + e[0], r: rect.r - e[1], b: rect.b - e[2] };
+                let inner_radius = (radius - e.iter().copied().fold(0.0, f32::max)).max(0.0);
+                let dots = colors.map(dot);
+                let middle = Rect { x: inner.x + radius, y: inner.y + radius, r: inner.r - radius, b: inner.b - radius };
+                let mut one = |at: Rect| self.each(at, &d.clip, |x, y| {
+                    let far = [(y - rect.y) / e[0].max(0.01), (rect.r - x) / e[1].max(0.01), (rect.b - y) / e[2].max(0.01), (x - rect.x) / e[3].max(0.01)];
+                    let side = (0..4).filter(|i| e[*i] > 0.0).min_by(|a, b| far[*a].total_cmp(&far[*b])).unwrap_or(0);
+                    (dots[side], rect.covers(*radius, x, y) - if inner.is_empty() { 0.0 } else { inner.covers(inner_radius, x, y) })
+                });
+                if middle.is_empty() { one(at) } else { let m = Rect { x: middle.x.ceil(), y: middle.y.ceil(), r: middle.r.floor(), b: middle.b.floor() }; for part in [Rect { b: m.y, ..at }, Rect { y: m.b, ..at }, Rect { y: m.y, b: m.b, r: m.x, ..at }, Rect { y: m.y, b: m.b, x: m.r, ..at }] { let p = part.and(at); if !p.is_empty() { one(p); } } }
+            }
+            What::Shadow { rect, radius, blur, color, of, of_radius, is_inside } => {
+                let c = dot(*color);
+                let soft = blur / 2.0;
+                let half = ((rect.r - rect.x).min(rect.b - rect.y) / 2.0).max(0.0);
+                let r = radius.max(soft * 1.3).min(half);
+                let much = |x: f32, y: f32| { let f = rect.far(r, x, y); if soft < 0.3 { (0.5 - f).clamp(0.0, 1.0) } else { let t = (0.5 - f / (soft * 4.0)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) } };
+                let hole = of.wider(-of_radius - 1.0);
+                self.each(at, &d.clip, |x, y| if *is_inside { (c, of.covers(*of_radius, x, y) * (1.0 - much(x, y))) } else if hole.has(x, y) { (0, 0.0) } else { (c, (1.0 - of.covers(*of_radius, x, y)) * much(x, y)) });
+            }
+            What::Letters { text, x, y, size, closer, weight, is_code, color } => {
+                let c = dot(*color);
+                let mut x = *x;
+                let s = Style { weight: *weight, is_code: *is_code, ..first(&Around { width: 0.0, height: 0.0, is_dark: false, hover: None, active: None, focus: None, shows_focus: false }) };
+                for ch in text.chars() {
+                    let (f, g) = fonts.of(&s, ch);
+                    if !ch.is_whitespace() && x < at.r && x + size * 2.0 > at.x {
+                        let part = ((x - x.floor()) * 4.0) as u8;
+                        let m = self.letter(f, g, *size, part);
+                        self.mask(&m, (x.floor() as i32, *y as i32), c, at, &d.clip);
+                        if *weight >= 600 && !fonts.has(f, *weight) { let m = self.letter(f, g, *size, (part + 2).min(3)); self.mask(&m, (x.floor() as i32, *y as i32), c, at, &d.clip); }
+                    }
+                    x += f.width(g) * size + closer;
+                }
+            }
+            What::Lines { picture, part, x, y, k, color, stroke } => {
+                let Some(p) = self.pictures.get(&(*picture as *const _ as usize, 0)).cloned() else { return };
+                let shape = &p.parts[*part].shape;
+                let m = if *stroke > 0.0 { fill(&svg::stroke(shape, *stroke), *k, (x.fract(), y.fract())) } else { fill(shape, *k, (x.fract(), y.fract())) };
+                self.mask(&m, (x.trunc() as i32, y.trunc() as i32), dot(*color), at, &d.clip);
+            }
+        }
+    }
+    fn letter(&mut self, f: &'static Font, g: usize, size: f32, part: u8) -> Rc<Mask> {
+        self.letters.entry((f as *const Font as usize, g, size.to_bits(), part)).or_insert_with(|| Rc::new(fill(&f.shape(g), size, (part as f32 / 4.0, 0.0)))).clone()
+    }
+}
+fn at_a_part_of(stops: &[(Color, f32)], t: f32) -> Color {
+    let (Some(a), Some(z)) = (stops.first(), stops.last()) else { return CLEAR };
+    if t <= a.1 { return a.0 }
+    for w in stops.windows(2) {
+        let ((a, from), (b, to)) = (w[0], w[1]);
+        if t <= to { let u = (t - from) / (to - from).max(0.0001); let m = |x: f32, y: f32| x + (y - x) * u; let al = m(a.a, b.a); let p = |x: f32, y: f32| if al > 0.0 { m(x * a.a, y * b.a) / al } else { 0.0 }; return Color { r: p(a.r, b.r), g: p(a.g, b.g), b: p(a.b, b.b), a: al } }
+    }
+    z.0
+}

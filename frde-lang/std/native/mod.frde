@@ -4,6 +4,10 @@
 #[path = "tree.frde"] pub mod tree;
 #[path = "css.frde"] pub mod css;
 #[path = "font.frde"] pub mod font;
+#[path = "svg.frde"] pub mod svg;
+#[path = "layout.frde"] pub mod layout;
+#[path = "paint.frde"] pub mod paint;
+#[path = "view.frde"] pub mod view;
 use super::{Event, Html, Js, Node, OfThePage, Promise};
 use live::{kept, All, Key, Same, F, L, NOTHING, V, X};
 use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, time::{Duration, Instant}};

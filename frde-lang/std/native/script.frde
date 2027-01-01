@@ -1,16 +1,54 @@
 // WHY: a test says what someone does, and sees what is there then, without a window.
-use super::{go_on_until_idle, tell, tree::{self, Kind, N}};
+use super::{go_on_until_idle, tell, tree::{self, Kind, N}, view::{all_in, View}};
 fn find(n: N, what: &str) -> Option<N> {
     let is = n.kind == Kind::Tag && (what.strip_prefix('#').is_some_and(|id| n.attribute("id") == Some(id)) || what.strip_prefix('.').is_some_and(|c| n.has_class(c)) || n.tag == what);
     if is { return Some(n) }
     n.inside().find_map(|n| find(n, what))
 }
+fn bytes_of_png(v: &View) -> Vec<u8> {
+    let (w, h) = (v.canvas.w, v.canvas.h);
+    let mut raw = vec![];
+    for row in v.canvas.dots.chunks(w) { raw.push(0); for d in row { raw.extend([(d >> 16) as u8, (d >> 8) as u8, *d as u8, (d >> 24) as u8]); } }
+    let mut z = vec![0x78, 1];
+    let parts = raw.chunks(65535);
+    let last = parts.len() - 1;
+    for (i, c) in parts.enumerate() { z.push((i == last) as u8); z.extend((c.len() as u16).to_le_bytes()); z.extend((!(c.len() as u16)).to_le_bytes()); z.extend(c); }
+    let (a, b) = raw.iter().fold((1u32, 0u32), |(a, b), v| { let a = (a + *v as u32) % 65521; (a, (b + a) % 65521) });
+    z.extend((b << 16 | a).to_be_bytes());
+    let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut part = |name: &[u8], all: &[u8]| {
+        out.extend((all.len() as u32).to_be_bytes());
+        let from = out.len();
+        out.extend(name);
+        out.extend(all);
+        let sum = !out[from..].iter().fold(!0u32, |c, v| (0..8).fold(c ^ *v as u32, |c, _| if c & 1 == 1 { c >> 1 ^ 0xedb88320 } else { c >> 1 }));
+        out.extend(sum.to_be_bytes());
+    };
+    part(b"IHDR", &[&(w as u32).to_be_bytes()[..], &(h as u32).to_be_bytes()[..], &[8, 6, 0, 0, 0][..]].concat());
+    part(b"IDAT", &z);
+    part(b"IEND", &[]);
+    out
+}
 pub fn open() {
+    let mut view: Option<View> = None;
     for line in std::io::stdin().lines() {
         let line = line.unwrap();
         while let Some(t) = go_on_until_idle() { std::thread::sleep(t); }
         let mut words = line.splitn(3, ' ');
         let (does, what, rest) = (words.next().unwrap_or(""), words.next().unwrap_or("body"), words.next().unwrap_or(""));
+        if does == "size" {
+            let n: Vec<f32> = line.split(' ').skip(1).filter_map(|n| n.parse().ok()).collect();
+            let css = std::env::var("PAGE_CSS").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            view = Some(View::new(&css, (n[0], n[1]), n[2], line.ends_with("dark")));
+            continue
+        }
+        if let (Some(v), "picture" | "where") = (&mut view, does) {
+            let t = std::time::Instant::now();
+            let new = v.draw();
+            if does == "picture" { std::fs::write(what, bytes_of_png(v)).unwrap(); println!("{new:?} after {:?}", t.elapsed()); }
+            else { let mut all = vec![]; all_in(tree::body(), &mut all); for s in all.into_iter().filter(|n| n.kind == Kind::Tag).filter_map(|n| v.seen().iter().find(|s| s.node == n)) { println!("{} {} {} {} {} {}", s.node.tag, s.node.attribute("class").unwrap_or("").replace(' ', "."), s.at.x / v.k, s.at.y / v.k, (s.at.r - s.at.x) / v.k, (s.at.b - s.at.y) / v.k); } }
+            continue
+        }
         let Some(n) = find(tree::body(), what) else { println!("there is no {what}"); continue };
         match does {
             "click" => { tell(n, "click", "", (0.0, 0.0)); }

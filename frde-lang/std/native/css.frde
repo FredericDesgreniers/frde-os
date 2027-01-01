@@ -418,7 +418,9 @@ impl Style {
             "cursor" => self.is_hand = v == "pointer",
             "fill" => self.fill = color(v, self.color, a), "stroke" => self.stroke = color(v, self.color, a), "stroke-width" => set!(self.stroke_width, v.parse().ok().or(self.px(v, a))),
             "transition" => self.moves = split(v, ' ').into_iter().find_map(|w| w.strip_suffix('s')?.parse().ok()).unwrap_or(0.0),
-            _ => {}
+            _ => if let Some((what, n)) = name.split_once('-') && let Some(n) = side(match n { "block-start" => "top", "block-end" => "bottom", "inline-start" => "left", "inline-end" => "right", n => n }) {
+                match what { "margin" => set!(self.margin[n], self.len(v, a)), "padding" => set!(self.padding[n], self.len(v, a)), "border" => self.edge(&[n], v, a), _ => {} }
+            },
         }
     }
     fn tracks(&self, v: &str, parent: &Style, a: &Around) -> Vec<Track> {

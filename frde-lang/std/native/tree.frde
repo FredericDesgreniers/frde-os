@@ -14,6 +14,7 @@ pub struct Node {
     pub styles: RefCell<Vec<(&'static str, &'static str)>>,
     pub value: Cell<&'static str>,
     pub is_checked: Cell<bool>,
+    pub scrolled: Cell<(f32, f32)>,
     pub listeners: All<(&'static str, V)>,
     start_of_several: Cell<Option<N>>,
     now: Cell<Option<N>>,
@@ -28,7 +29,7 @@ pub fn stays(s: &str) -> &'static str { kept(s.to_string()).as_str() }
 fn new_node(kind: Kind, tag: &'static str, text: &'static str) -> N {
     kept(Node {
         kind, tag, text: Cell::new(text), parent: Cell::new(None), first: Cell::new(None), last: Cell::new(None), before: Cell::new(None), after: Cell::new(None), attributes: RefCell::new(vec![]), styles: RefCell::new(vec![]),
-        value: Cell::new(""), is_checked: Cell::new(false), listeners: All::new(), start_of_several: Cell::new(None), now: Cell::new(None),
+        value: Cell::new(""), is_checked: Cell::new(false), scrolled: Cell::new((0.0, 0.0)), listeners: All::new(), start_of_several: Cell::new(None), now: Cell::new(None),
     })
 }
 pub fn new_text(s: &'static str) -> N { new_node(Kind::Text, "", s) }

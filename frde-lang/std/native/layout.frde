@@ -1,0 +1,488 @@
+// WHY: where everything is, worked out the way that a browser does it, as far as our own libraries ask for it. All of it is worked out again when something changed.
+use super::{css::*, font::Font, svg, tree::{Kind, N}};
+use std::{cell::{Cell, RefCell}, rc::Rc};
+
+pub struct Item { pub node: N, pub style: Rc<Style>, pub kids: Vec<Item>, pub text: Option<String>, pub picture: Option<Rc<svg::Picture>>, least: Cell<f32>, most: Cell<f32>, placed: RefCell<Vec<(Asked, Placed)>> }
+#[derive(Clone, Copy, PartialEq)]
+struct Asked { all: (f32, Option<f32>), w: Option<f32>, h: Option<f32> }
+#[derive(Clone)]
+pub struct Run { pub x: f32, pub y: f32, pub text: String, pub style: Rc<Style>, pub node: N, pub width: f32, pub from: usize }
+#[derive(Clone)]
+pub struct Placed { pub node: N, pub style: Rc<Style>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub base: Option<f32>, pub kids: Rc<Vec<Placed>>, pub runs: Rc<Vec<Run>>, pub inside: (f32, f32), pub picture: Option<Rc<svg::Picture>> }
+#[derive(Default)]
+struct Out { kids: Vec<Placed>, runs: Vec<Run> }
+pub struct Fonts { pub plain: Vec<(u32, &'static Font)>, pub instead: Vec<&'static Font>, pub code: &'static Font }
+pub struct Page<'a> { pub sheet: &'a Sheet, pub around: Around, pub fonts: &'a Fonts }
+
+impl Fonts {
+    pub fn of(&self, s: &Style, c: char) -> (&'static Font, usize) {
+        let first = if s.is_code { self.code } else { self.plain.iter().min_by_key(|f| f.0.abs_diff(s.weight)).map_or(self.code, |f| f.1) };
+        let g = first.glyph(c);
+        if g != 0 { return (first, g) }
+        self.instead.iter().map(|f| (*f, f.glyph(c))).find(|f| f.1 != 0).unwrap_or((first, 0))
+    }
+    pub fn width(&self, t: &str, s: &Style) -> f32 { t.chars().map(|c| { let (f, g) = self.of(s, c); f.width(g) * s.size + s.closer }).sum() }
+    pub fn has(&self, f: &'static Font, weight: u32) -> bool { self.plain.iter().any(|p| std::ptr::eq(p.1, f) && p.0.abs_diff(weight) < 150) }
+    // WHY: a browser takes whole dots for these, and a line is then where it has it.
+    fn up_and_down(&self, s: &Style) -> (f32, f32) { let f = self.of(s, 'x').0; ((f.up / f.units * s.size).round(), (f.down / f.units * s.size).round()) }
+}
+const IS_IN_A_LINE: [Display; 4] = [Display::Inline, Display::InlineBlock, Display::InlineFlex, Display::InlineGrid];
+impl Item {
+    fn is_in_a_line(&self) -> bool { self.text.is_some() || IS_IN_A_LINE.contains(&self.style.display) && !self.style.is_absolute }
+    fn is_blank(&self) -> bool { self.text.as_ref().is_some_and(|t| t.trim().is_empty() && !self.style.keeps_spaces) }
+}
+impl Page<'_> {
+    pub fn items(&self, n: N, parent: &Style) -> Vec<Item> {
+        let new = |style: Style, kids: Vec<Item>, text: Option<String>| Item { node: n, style: Rc::new(style), kids, text, picture: None, least: Cell::new(-1.0), most: Cell::new(-1.0), placed: RefCell::new(vec![]) };
+        match n.kind {
+            Kind::Text => { let s = parent.of_a_text_in(&self.around); let t = n.text.get(); let t = if s.capitals { t.to_uppercase() } else { t.to_string() }; if t.is_empty() { vec![] } else { vec![new(s, vec![], Some(t))] } }
+            Kind::Mark => vec![],
+            Kind::Many => n.inside().flat_map(|c| self.items(c, parent)).collect(),
+            Kind::Tag => {
+                let s = self.sheet.style(n, parent, &self.around);
+                if s.display == Display::None { return vec![] }
+                let typed = match n.tag { "input" if !matches!(n.attribute("type"), Some("range" | "checkbox" | "radio")) => Some(n.value.get()), "textarea" => Some(n.value.get()), _ => None };
+                if let Some(v) = typed {
+                    let mut t = s.of_a_text_in(&self.around);
+                    let hint = n.attribute("placeholder").unwrap_or("");
+                    let v = if v.is_empty() { t.color.a *= 0.5; hint.to_string() } else if n.attribute("type") == Some("password") { "•".repeat(v.chars().count()) } else { v.to_string() };
+                    (t.keeps_spaces, t.may_wrap) = (true, n.tag == "textarea");
+                    let kids = vec![new(t, vec![], Some(if v.is_empty() { "\u{200b}".to_string() } else { v }))];
+                    return vec![new(s, kids, None)]
+                }
+                if n.tag == "svg" { let p = svg::read(n, &s, self.sheet, &self.around); let mut i = new(s, vec![], None); i.picture = Some(Rc::new(p)); return vec![i] }
+                if n.tag == "br" { let mut t = s; t.keeps_spaces = true; return vec![new(t, vec![], Some("\n".into()))] }
+                let mut kids: Vec<Item> = n.inside().flat_map(|c| self.items(c, &s)).collect();
+                if s.display == Display::Contents { return kids }
+                let is_line = |i: &Item| i.is_in_a_line();
+                if matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) { kids.retain(|k| !k.is_blank()); kids = kids.into_iter().map(|k| if k.text.is_some() { let mut b = s.of_a_text_in(&self.around); b.display = Display::Block; let node = k.node; Item { node, ..new(b, vec![k], None) } } else { k }).collect(); }
+                else if kids.iter().any(|k| !is_line(k) && !k.style.is_absolute) { kids.retain(|k| !k.is_blank()); }
+                vec![new(s, kids, None)]
+            }
+        }
+    }
+
+    fn sides(&self, s: &Style, all: f32) -> ([f32; 4], [f32; 4]) {
+        let all = if all.is_finite() { all } else { 0.0 };
+        (s.margin.map(|m| m.of(all).unwrap_or(0.0)), [0, 1, 2, 3].map(|i| s.padding[i].of(all).unwrap_or(0.0).max(0.0) + s.border[i]))
+    }
+    fn border_box(&self, s: &Style, l: Len, all: f32, around: f32) -> Option<f32> { l.of(all).map(|v| if s.is_border_box { v.max(around) } else { v + around }) }
+    // WHY: how wide something is by itself: with a new line wherever there can be one, or with none at all.
+    fn wide(&self, i: &Item, least: bool) -> f32 {
+        let kept = if least { &i.least } else { &i.most };
+        if kept.get() >= 0.0 { return kept.get() }
+        let s = &*i.style;
+        let w = if let Some(t) = &i.text {
+            let t = if s.keeps_spaces { t.clone() } else { t.split_whitespace().collect::<Vec<_>>().join(" ") };
+            let wrap = least && s.may_wrap;
+            if wrap && s.breaks_anywhere { t.chars().map(|c| self.fonts.width(c.encode_utf8(&mut [0; 4]), s)).fold(0.0, f32::max) }
+            else { t.split('\n').flat_map(|l| if wrap { l.split(' ').collect::<Vec<_>>() } else { vec![l] }).map(|w| self.fonts.width(w, s)).fold(0.0, f32::max) }
+        } else {
+            let (_, p) = self.sides(s, f32::INFINITY);
+            let own = self.border_box(s, s.width, f32::INFINITY, p[1] + p[3]);
+            let w = own.unwrap_or_else(|| p[1] + p[3] + self.wide_inside(i, least));
+            let w = self.border_box(s, s.most[0], f32::INFINITY, p[1] + p[3]).map_or(w, |m| w.min(m));
+            self.border_box(s, s.least[0], f32::INFINITY, p[1] + p[3]).map_or(w, |m| w.max(m))
+        };
+        kept.set(w);
+        w
+    }
+    fn with_margin(&self, i: &Item, least: bool) -> f32 { let (m, _) = self.sides(&i.style, f32::INFINITY); self.wide(i, least) + if i.text.is_some() { 0.0 } else { m[1] + m[3] } }
+    fn wide_inside(&self, i: &Item, least: bool) -> f32 {
+        let s = &*i.style;
+        if i.node.tag == "svg" || i.node.tag == "img" { return 16.0 }
+        let kids: Vec<&Item> = i.kids.iter().filter(|k| !k.style.is_absolute).collect();
+        let one = |k: &&Item| self.with_margin(k, least);
+        match s.display {
+            Display::Flex | Display::InlineFlex if !s.is_column && !(least && s.wraps) => kids.iter().map(one).sum::<f32>() + s.gap[1] * kids.len().max(1).saturating_sub(1) as f32,
+            Display::Grid | Display::InlineGrid | Display::Table => {
+                let g = self.grid_of(i, f32::INFINITY);
+                let mut w = vec![0.0f32; g.columns.len()];
+                for c in &g.cells { if c.cols == 1 { w[c.col] = w[c.col].max(one(&c.item)); } }
+                for (w, t) in w.iter_mut().zip(&g.columns) { match t { Track::Size(Len::Is { px, .. }) => *w = *px, Track::Size(Len::Fit(m)) => *w = w.min(*m), Track::Between(l, ..) => *w = if least { l.of(0.0).unwrap_or(*w) } else { w.max(l.of(0.0).unwrap_or(0.0)) }, _ => {} } }
+                let all = w.iter().sum::<f32>() + s.gap[1] * w.len().max(1).saturating_sub(1) as f32;
+                g.cells.iter().filter(|c| c.cols > 1).map(|c| one(&c.item)).fold(all, f32::max)
+            }
+            _ => {
+                let (mut most, mut line) = (0.0f32, 0.0f32);
+                for k in kids { let w = self.with_margin(k, least); if k.is_in_a_line() && !least { line += w; most = most.max(line); } else { line = 0.0; most = most.max(w); } }
+                most
+            }
+        }
+    }
+
+    // WHY: `w` and `h` are what it has to be, when who it's in decides that. `all` is what it may take, and a part of something is a part of that.
+    pub fn place(&self, i: &Item, all: (f32, Option<f32>), w: Option<f32>, h: Option<f32>) -> Placed {
+        let asked = Asked { all, w, h };
+        if let Some(p) = i.placed.borrow().iter().find(|p| p.0 == asked) { return p.1.clone() }
+        let p = self.place_anew(i, all, w, h);
+        i.placed.borrow_mut().push((asked, p.clone()));
+        p
+    }
+    fn place_anew(&self, i: &Item, all: (f32, Option<f32>), w: Option<f32>, h: Option<f32>) -> Placed {
+        let s = &i.style;
+        let (m, p) = self.sides(s, all.0);
+        let (px, py) = (p[1] + p[3], p[0] + p[2]);
+        let (least, most) = (|| self.wide(i, true), || self.wide(i, false));
+        let fits = |room: f32| most().min(room.max(least()));
+        let own = match s.width { Len::Least => Some(least()), Len::Most => Some(most()), Len::Fit(x) => Some(fits((all.0 - m[1] - m[3]).min(x))), l => self.border_box(s, l, all.0, px) };
+        let shrinks = matches!(s.display, Display::InlineBlock | Display::InlineFlex | Display::InlineGrid) || s.is_absolute || i.node.tag == "button";
+        let mut width = w.or(own).unwrap_or_else(|| if shrinks || !all.0.is_finite() { fits(all.0 - m[1] - m[3]) } else { (all.0 - m[1] - m[3]).max(px) });
+        if w.is_none() {
+            if let Some(x) = self.border_box(s, s.most[0], all.0, px) { width = width.min(x); }
+            if let Some(x) = self.border_box(s, s.least[0], all.0, px) { width = width.max(x); }
+        }
+        let limit = |l: Len| if matches!(l, Len::Is { part, .. } if part != 0.0) && all.1.is_none() { None } else { self.border_box(s, l, all.1.unwrap_or(0.0), py) };
+        let height = h.or(limit(s.height));
+        let (least_h, most_h) = (limit(s.least[1]).unwrap_or(0.0), limit(s.most[1]).unwrap_or(f32::INFINITY));
+        let height = height.map(|h| h.min(most_h).max(least_h));
+        let mut out = Out::default();
+        let room = (width - px, height.map(|h| (h - py).max(0.0)));
+        let wants = (least_h - py).max(0.0);
+        let inside = match s.display {
+            Display::Flex | Display::InlineFlex => self.flex(i, room, wants, &mut out),
+            Display::Grid | Display::InlineGrid | Display::Table => self.grid(i, room, wants, &mut out),
+            _ if i.node.tag == "svg" => 16.0,
+            _ => self.blocks(i, room, &mut out),
+        };
+        let high = height.unwrap_or((inside + py).min(most_h).max(least_h));
+        let all_of_it = (out.kids.iter().map(|k| k.x + k.w).fold(0.0, f32::max).max(out.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)) + px, inside + py);
+        // WHY: what is in a button or a field stands in the middle of it, however high that is.
+        let extra = if matches!(i.node.tag, "button" | "input") && !matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid) { (high - py - inside) / 2.0 } else { 0.0 };
+        for k in &mut out.kids { k.x += p[3]; k.y += p[0] + extra; }
+        for r in &mut out.runs { r.x += p[3]; r.y += p[0] + extra; }
+        let base = out.runs.iter().map(|r| r.y).chain(out.kids.iter().filter_map(|k| Some(k.y + k.base?))).next();
+        for k in i.kids.iter().filter(|k| k.style.is_absolute) {
+            let all = if k.style.is_fixed { (self.around.width, self.around.height) } else { (width, high) };
+            let t = &k.style;
+            let at = [t.at[0].of(all.1), t.at[1].of(all.0), t.at[2].of(all.1), t.at[3].of(all.0)];
+            let w = if t.width == Len::Auto { at[1].zip(at[3]).map(|(r, l)| all.0 - r - l) } else { None };
+            let h = if t.height == Len::Auto { at[0].zip(at[2]).map(|(a, b)| all.1 - a - b) } else { None };
+            let mut b = self.place(k, (all.0, Some(all.1)), w, h);
+            let (m, _) = self.sides(t, all.0);
+            b.x = at[3].map(|l| l + m[3]).or(at[1].map(|r| all.0 - r - b.w - m[1])).unwrap_or(p[3]);
+            b.y = at[0].map(|l| l + m[0]).or(at[2].map(|r| all.1 - r - b.h - m[2])).unwrap_or(p[0]);
+            out.kids.push(b);
+        }
+        Placed { node: i.node, style: s.clone(), x: 0.0, y: 0.0, w: width, h: high, base, kids: Rc::new(out.kids), runs: Rc::new(out.runs), inside: all_of_it, picture: i.picture.clone() }
+    }
+    fn blocks(&self, i: &Item, (w, h): (f32, Option<f32>), out: &mut Out) -> f32 {
+        let (mut y, mut before, mut line) = (0.0f32, 0.0f32, vec![]);
+        for k in i.kids.iter().filter(|k| !k.style.is_absolute) {
+            if k.is_in_a_line() { line.push(k); continue }
+            if !line.is_empty() { y += before; before = 0.0; y = self.lines(&std::mem::take(&mut line), &i.style, w, y, out); }
+            let (m, _) = self.sides(&k.style, w);
+            let mut b = self.place(k, (w, h), None, None);
+            y += before.max(m[0]);
+            let free = w - b.w - m[1] - m[3];
+            b.x = m[3] + match (k.style.margin[3], k.style.margin[1]) { (Len::Auto, Len::Auto) => free.max(0.0) / 2.0, (Len::Auto, _) => free.max(0.0), _ => 0.0 };
+            b.y = y;
+            y += b.h;
+            before = m[2];
+            out.kids.push(b);
+        }
+        if !line.is_empty() { y += before; before = 0.0; y = self.lines(&line, &i.style, w, y, out); }
+        y + before
+    }
+    fn lines(&self, all: &[&Item], s: &Rc<Style>, w: f32, y: f32, out: &mut Out) -> f32 {
+        let mut l = Lines { page: self, w, y, x: 0.0, runs: vec![], atoms: vec![], of: s.clone(), space: None, done: Out::default() };
+        for i in all { l.add(i); }
+        if !l.runs.is_empty() || !l.atoms.is_empty() { l.flush(); }
+        out.runs.append(&mut l.done.runs);
+        out.kids.append(&mut l.done.kids);
+        l.y
+    }
+    fn cross(&self, parent: Align, own: Align) -> Align { match if own == Align::Normal { parent } else { own } { Align::Normal => Align::Stretch, a => a } }
+    fn flex(&self, i: &Item, (w, h): (f32, Option<f32>), wants: f32, out: &mut Out) -> f32 {
+        let s = &*i.style;
+        let kids: Vec<&Item> = i.kids.iter().filter(|k| !k.style.is_absolute).collect();
+        if s.is_column {
+            let gap = s.gap[0];
+            let mut all: Vec<(&Item, [f32; 4], Placed)> = kids.iter().map(|k| {
+                let (m, _) = self.sides(&k.style, w);
+                let a = self.cross(s.align_items, k.style.align_self);
+                let wide = if a == Align::Stretch && k.style.width == Len::Auto { Some(w - m[1] - m[3]) } else if k.style.width == Len::Auto { Some(self.wide(k, false).min(w - m[1] - m[3])) } else { None };
+                (*k, m, self.place(k, (w, h), wide, None))
+            }).collect();
+            let used: f32 = all.iter().map(|(_, m, b)| b.h + m[0] + m[2]).sum::<f32>() + gap * all.len().max(1).saturating_sub(1) as f32;
+            let free = h.unwrap_or(wants.max(used)) - used;
+            let grows: f32 = kids.iter().map(|k| k.style.grow).sum();
+            if free > 0.0 && grows > 0.0 || free < 0.0 && h.is_some() {
+                let can: f32 = all.iter().map(|(k, _, b)| if k.style.clips { b.h } else { 0.0 }).sum();
+                for (k, _, b) in &mut all { let d = if free > 0.0 { free * k.style.grow / grows } else if k.style.clips && can > 0.0 { free * b.h / can } else { 0.0 }; if d != 0.0 { *b = self.place(k, (w, h), Some(b.w), Some((b.h + d).max(0.0))); } }
+            }
+            let free = if grows > 0.0 { 0.0 } else { free.max(0.0) };
+            let (mut y, between) = along(s.justify, free, all.len());
+            for (k, m, mut b) in all { b.y = y + m[0]; b.x = m[3] + across(self.cross(s.align_items, k.style.align_self), w - b.w - m[1] - m[3]); y += b.h + m[0] + m[2] + gap + between; out.kids.push(b); }
+            return used
+        }
+        let gap = s.gap[1];
+        let base: Vec<(f32, f32, [f32; 4])> = kids.iter().map(|k| {
+            let (m, p) = self.sides(&k.style, w);
+            let t = &k.style;
+            let own = self.border_box(t, if t.basis == Len::Auto { t.width } else { t.basis }, w, p[1] + p[3]);
+            let least = if t.clips { 0.0 } else { own.filter(|_| t.basis == Len::Auto).unwrap_or(f32::INFINITY).min(self.wide(k, true)) };
+            let least = self.border_box(t, t.least[0], w, p[1] + p[3]).unwrap_or(least);
+            (own.unwrap_or_else(|| self.wide(k, false)).max(least).min(self.border_box(t, t.most[0], w, p[1] + p[3]).unwrap_or(f32::INFINITY)), least, m)
+        }).collect();
+        let mut lines: Vec<std::ops::Range<usize>> = vec![];
+        let (mut from, mut x) = (0, 0.0);
+        for (k, (b, _, m)) in base.iter().enumerate() {
+            let one = b + m[1] + m[3];
+            if s.wraps && k > from && x + gap + one > w + 0.01 { lines.push(from..k); from = k; x = one; } else { x += one + if k > from { gap } else { 0.0 }; }
+        }
+        if from < kids.len() { lines.push(from..kids.len()); }
+        let (mut y, count) = (0.0, lines.len());
+        for l in lines {
+            let n = l.len();
+            let mut wide: Vec<f32> = base[l.clone()].iter().map(|b| b.0).collect();
+            let used = |wide: &[f32]| wide.iter().sum::<f32>() + base[l.clone()].iter().map(|b| b.2[1] + b.2[3]).sum::<f32>() + gap * (n - 1) as f32;
+            let free = w - used(&wide);
+            let grows: f32 = kids[l.clone()].iter().map(|k| k.style.grow).sum();
+            if w.is_finite() && free > 0.0 && grows > 0.0 { for (j, k) in l.clone().enumerate() { wide[j] += free * kids[k].style.grow / grows.max(1.0); } }
+            for _ in 0..n {
+                let over = used(&wide) - w;
+                if over < 0.01 { break }
+                let can: Vec<f32> = l.clone().enumerate().map(|(j, k)| if wide[j] > base[k].1 + 0.01 { kids[k].style.shrink * base[k].0 } else { 0.0 }).collect();
+                let all: f32 = can.iter().sum();
+                if all <= 0.0 { break }
+                for (j, k) in l.clone().enumerate() { wide[j] = (wide[j] - over * can[j] / all).max(base[k].1.min(wide[j])); }
+            }
+            let mut boxes: Vec<Placed> = l.clone().enumerate().map(|(j, k)| self.place(kids[k], (w, h), Some(wide[j]), None)).collect();
+            let aligned = |k: usize| self.cross(s.align_items, kids[k].style.align_self);
+            let up = |j: usize, k: usize, b: &Placed| if aligned(k) == Align::Baseline { b.base.unwrap_or(b.h) + base[k].2[0] } else { let _ = j; 0.0 };
+            let top = l.clone().enumerate().map(|(j, k)| up(j, k, &boxes[j])).fold(0.0, f32::max);
+            let mut high = l.clone().enumerate().map(|(j, k)| { let m = base[k].2; boxes[j].h + m[0] + m[2] + if aligned(k) == Align::Baseline { top - up(j, k, &boxes[j]) } else { 0.0 } }).fold(0.0, f32::max);
+            if count == 1 { high = h.unwrap_or(high.max(wants)); }
+            let auto: usize = l.clone().map(|k| [3, 1].iter().filter(|e| kids[k].style.margin[**e] == Len::Auto).count()).sum();
+            let free = (w - used(&wide)).max(0.0);
+            let free = if free.is_finite() { free } else { 0.0 };
+            let (mut x, between) = if auto > 0 { (0.0, 0.0) } else { along(s.justify, free, n) };
+            let each = if auto > 0 { free / auto as f32 } else { 0.0 };
+            for (j, k) in l.clone().enumerate() {
+                let (m, t) = (base[k].2, &kids[k].style);
+                if aligned(k) == Align::Stretch && t.height == Len::Auto && boxes[j].h < high - m[0] - m[2] { boxes[j] = self.place(kids[k], (w, h), Some(wide[j]), Some(high - m[0] - m[2])); }
+                let mut b = boxes[j].clone();
+                if t.margin[3] == Len::Auto { x += each; }
+                b.x = x + m[3];
+                b.y = y + m[0] + if aligned(k) == Align::Baseline { top - up(j, k, &b) } else { across(aligned(k), high - b.h - m[0] - m[2]) };
+                x += b.w + m[1] + m[3] + gap + between + if t.margin[1] == Len::Auto { each } else { 0.0 };
+                out.kids.push(b);
+            }
+            y += high + s.gap[0];
+        }
+        (y - s.gap[0]).max(0.0)
+    }
+
+    fn grid_of<'a>(&self, i: &'a Item, w: f32) -> Grid<'a> {
+        let s = &*i.style;
+        let mut cells: Vec<Cell_<'a>> = vec![];
+        if s.display == Display::Table {
+            let rows: Vec<&Item> = i.kids.iter().flat_map(|k| if k.style.display == Display::Rows { k.kids.iter().collect::<Vec<_>>() } else { vec![k] }).filter(|r| r.style.display == Display::Row).collect();
+            let many = rows.iter().map(|r| r.kids.len()).max().unwrap_or(0);
+            for (y, r) in rows.iter().enumerate() { for (x, c) in r.kids.iter().filter(|c| !c.is_blank()).enumerate() { let n = c.node.attribute("colspan").and_then(|n| n.parse().ok()).unwrap_or(1); cells.push(Cell_ { item: c, col: x, row: y, cols: n, rows: 1 }); } }
+            return Grid { columns: vec![Track::Size(Len::Auto); many], cells, rows: rows.len() }
+        }
+        let kids: Vec<&Item> = i.kids.iter().filter(|k| !k.style.is_absolute).collect();
+        let mut columns: Vec<Track> = vec![];
+        for t in &s.columns {
+            let Track::Fill { least, most, fits } = t else { columns.push(t.clone()); continue };
+            let one = least.of(w).unwrap_or(100.0).max(1.0);
+            let n = if w.is_finite() { ((w + s.gap[1] + 0.01) / (one + s.gap[1])).floor().max(1.0) as usize } else { kids.len().max(1) };
+            let n = if *fits { n.min(kids.len().max(1)) } else { n };
+            (0..n).for_each(|_| columns.push(Track::Between(*least, Len::Auto, *most)));
+        }
+        if columns.is_empty() { columns.push(Track::Size(Len::Auto)); }
+        for k in &kids { let (from, n) = k.style.column; if n < 1000 { while columns.len() < (from.max(1) - 1 + n.max(1)) as usize { columns.push(Track::Size(Len::Auto)); } } }
+        let many = columns.len();
+        let (mut taken, mut at): (Vec<Vec<bool>>, (usize, usize)) = (vec![], (0, 0));
+        for k in kids {
+            let ((col, cols), (row, rows)) = (k.style.column, k.style.row);
+            let (cols, rows) = ((cols.max(1) as usize).min(many), (rows.max(1) as usize).min(1000));
+            let free = |taken: &Vec<Vec<bool>>, y: usize, x: usize| x + cols <= many && (y..y + rows).all(|y| taken.get(y).is_none_or(|r| r[x..x + cols].iter().all(|t| !t)));
+            let (y, x) = match (col, row) {
+                (c, r) if c > 0 && r > 0 => (r as usize - 1, (c as usize - 1).min(many - cols)),
+                (c, _) if c > 0 => { let x = (c as usize - 1).min(many - cols); let mut y = if at.1 > x { at.0 + 1 } else { at.0 }; while !free(&taken, y, x) { y += 1; } at = (y, x + cols); (y, x) }
+                (_, r) if r > 0 => { let y = r as usize - 1; ((0..=many - cols).find(|x| free(&taken, y, *x)).map_or((y, 0), |x| (y, x))) }
+                _ => { let (mut y, mut x) = at; while !free(&taken, y, x) { x += 1; if x + cols > many { x = 0; y += 1; } } at = (y, x + cols); (y, x) }
+            };
+            while taken.len() < y + rows { taken.push(vec![false; many]); }
+            for r in &mut taken[y..y + rows] { r[x..x + cols].fill(true); }
+            cells.push(Cell_ { item: k, col: x, row: y, cols, rows });
+        }
+        Grid { columns, cells, rows: taken.len().max(s.rows.len()) }
+    }
+    fn grid(&self, i: &Item, (w, h): (f32, Option<f32>), wants: f32, out: &mut Out) -> f32 {
+        let s = &*i.style;
+        let g = self.grid_of(i, w);
+        let gaps = s.gap[1] * g.columns.len().max(1).saturating_sub(1) as f32;
+        let content = |c: usize, least: bool| g.cells.iter().filter(|x| x.col == c && x.cols == 1).map(|x| self.with_margin(x.item, least)).fold(0.0, f32::max);
+        let (mut wide, mut may, mut shares) = (vec![], vec![], vec![]);
+        for (c, t) in g.columns.iter().enumerate() {
+            let (a, b, f) = match t {
+                Track::Size(Len::Is { .. }) => { let Track::Size(l) = t else { unreachable!() }; let v = l.of(w).unwrap_or(0.0); (v, v, 0.0) }
+                Track::Size(Len::Least) => { let v = content(c, true); (v, v, 0.0) }
+                Track::Size(Len::Most) => { let v = content(c, false); (v, v, 0.0) }
+                Track::Size(Len::Fit(m)) => { let v = content(c, false).min(*m).max(content(c, true).min(*m)); (content(c, true).min(v), v, 0.0) }
+                Track::Share(f) => { let v = content(c, true); (v, v, *f) }
+                Track::Between(l, m, f) => { let v = l.of(w).unwrap_or_else(|| content(c, true)); (v, m.of(w).unwrap_or(if *f > 0.0 { v } else { content(c, false) }).max(v), *f) }
+                _ => (content(c, true), content(c, false), 0.0),
+            };
+            wide.push(a); may.push(b); shares.push(f);
+        }
+        for c in g.cells.iter().filter(|c| c.cols > 1) {
+            let r = c.col..(c.col + c.cols).min(wide.len());
+            if shares[r.clone()].iter().any(|f| *f > 0.0) { continue }
+            let (least, most, gap) = (self.with_margin(c.item, true), self.with_margin(c.item, false), s.gap[1] * (c.cols - 1) as f32);
+            let d = (least - gap - wide[r.clone()].iter().sum::<f32>()).max(0.0) / r.len() as f32;
+            let e = (most - gap - may[r.clone()].iter().sum::<f32>()).max(0.0) / r.len() as f32;
+            for k in r { wide[k] += d; may[k] = (may[k] + e).max(wide[k]); }
+        }
+        let free = |wide: &[f32]| if w.is_finite() { w - gaps - wide.iter().sum::<f32>() } else { 0.0 };
+        let (mut left, want) = (free(&wide).max(0.0), may.iter().zip(&wide).map(|(m, w)| m - w).sum::<f32>());
+        if want > 0.0 { let part = if w.is_finite() { (left / want).min(1.0) } else { 1.0 }; for (x, m) in wide.iter_mut().zip(&may) { *x += (m - *x) * part; } left = free(&wide).max(0.0); }
+        let sum: f32 = shares.iter().sum();
+        if sum > 0.0 && w.is_finite() {
+            // WHY: one that needs more than its share keeps what it needs, and the others share what is left.
+            let mut fixed = vec![false; wide.len()];
+            loop {
+                let room = w - gaps - wide.iter().zip(&shares).zip(&fixed).filter(|((_, f), x)| **f == 0.0 || **x).map(|((w, _), _)| w).sum::<f32>();
+                let of: f32 = shares.iter().zip(&fixed).filter(|(_, x)| !**x).map(|(f, _)| *f).sum();
+                let one = room.max(0.0) / of.max(1.0).max(if of > 0.0 { 0.0 } else { 1.0 });
+                let over = (0..wide.len()).find(|c| shares[*c] > 0.0 && !fixed[*c] && wide[*c] > one * shares[*c] + 0.01);
+                match over { Some(c) => fixed[c] = true, None => { for c in 0..wide.len() { if shares[c] > 0.0 && !fixed[c] { wide[c] = one * shares[c]; } } break } }
+            }
+            left = 0.0;
+        }
+        let autos = g.columns.iter().filter(|t| matches!(t, Track::Size(Len::Auto))).count();
+        if left > 0.0 && autos > 0 && matches!(s.justify, Align::Normal | Align::Stretch) && !(s.display == Display::Table && s.width == Len::Auto) { for (x, t) in wide.iter_mut().zip(&g.columns) { if matches!(t, Track::Size(Len::Auto)) { *x += left / autos as f32; } } left = 0.0; }
+        let (x0, between) = along(s.justify, left, wide.len());
+        let starts: Vec<f32> = (0..=wide.len()).scan(x0, |x, c| { let v = *x; if c < wide.len() { *x += wide[c] + s.gap[1] + between; } Some(v) }).collect();
+        let width_of = |c: &Cell_| wide[c.col..c.col + c.cols].iter().sum::<f32>() + (s.gap[1] + between) * (c.cols - 1) as f32;
+        let mut high = vec![0.0f32; g.rows];
+        let one = |c: &Cell_, height: Option<f32>| {
+            let t = &c.item.style;
+            let (m, _) = self.sides(t, width_of(c));
+            let a = self.cross(s.justify_items, t.justify_self);
+            let room = width_of(c) - m[1] - m[3];
+            let auto = t.width == Len::Auto;
+            let most = || { let (_, p) = self.sides(t, width_of(c)); self.border_box(t, t.most[0], width_of(c), p[1] + p[3]).unwrap_or(f32::INFINITY) };
+            let is_wide = a == Align::Stretch && !t.margin.iter().skip(1).step_by(2).any(|m| *m == Len::Auto);
+            let w = if auto && c.item.node.tag != "svg" { Some(if is_wide { room.min(most()) } else { self.wide(c.item, false).min(room).min(most()).max(self.wide(c.item, true).min(most())) }) } else { None };
+            (m, self.place(c.item, (width_of(c), h), w, height))
+        };
+        let mut boxes: Vec<([f32; 4], Placed)> = g.cells.iter().map(|c| one(c, None)).collect();
+        for (r, t) in s.rows.iter().enumerate() { if let Track::Size(l) = t && let Some(v) = l.of(h.unwrap_or(f32::INFINITY)) { high[r] = v; } }
+        let is_fixed = |r: usize| matches!(s.rows.get(r), Some(Track::Size(Len::Is { .. })));
+        let bases = |r: usize, boxes: &[([f32; 4], Placed)]| g.cells.iter().zip(boxes).filter(|(c, _)| c.row == r && self.cross(s.align_items, c.item.style.align_self) == Align::Baseline).map(|(_, (m, b))| m[0] + b.base.unwrap_or(b.h)).fold(0.0, f32::max);
+        let tops: Vec<f32> = (0..g.rows).map(|r| bases(r, &boxes)).collect();
+        for (c, (m, b)) in g.cells.iter().zip(&boxes) {
+            let down = if self.cross(s.align_items, c.item.style.align_self) == Align::Baseline { tops[c.row] - m[0] - b.base.unwrap_or(b.h) } else { 0.0 };
+            if c.rows == 1 && !is_fixed(c.row) { high[c.row] = high[c.row].max(b.h + m[0] + m[2] + down); }
+        }
+        for (c, (m, b)) in g.cells.iter().zip(&boxes).filter(|x| x.0.rows > 1) { let r = c.row..c.row + c.rows; let d = (b.h + m[0] + m[2] - high[r.clone()].iter().sum::<f32>() - s.gap[0] * (c.rows - 1) as f32).max(0.0) / c.rows as f32; high[r].iter_mut().for_each(|h| *h += d); }
+        let gaps = s.gap[0] * g.rows.max(1).saturating_sub(1) as f32;
+        let used = high.iter().sum::<f32>() + gaps;
+        let mut left = (h.unwrap_or(wants.max(used)) - used).max(0.0);
+        let sum: f32 = (0..g.rows).map(|r| match s.rows.get(r) { Some(Track::Share(f) | Track::Between(_, _, f)) => *f, _ => 0.0 }).sum();
+        if sum > 0.0 { for (r, h) in high.iter_mut().enumerate() { if let Some(Track::Share(f) | Track::Between(_, _, f)) = s.rows.get(r) { *h += left * f / sum; } } left = 0.0; }
+        else if matches!(s.align_content, Align::Normal | Align::Stretch) && left > 0.0 { let n = (0..g.rows).filter(|r| !is_fixed(*r)).count().max(1); for (r, h) in high.iter_mut().enumerate() { if !is_fixed(r) { *h += left / n as f32; } } left = 0.0; }
+        let (y0, between_rows) = along(s.align_content, left, g.rows);
+        let tops_of: Vec<f32> = (0..g.rows).scan(y0, |y, r| { let v = *y; *y += high[r] + s.gap[0] + between_rows; Some(v) }).collect();
+        for (c, (m, b)) in g.cells.iter().zip(&mut boxes) {
+            let t = &c.item.style;
+            let room = high[c.row..c.row + c.rows].iter().sum::<f32>() + s.gap[0] * (c.rows - 1) as f32 - m[0] - m[2];
+            let a = self.cross(s.align_items, t.align_self);
+            if a == Align::Stretch && t.height == Len::Auto && b.h < room - 0.01 && c.item.node.tag != "svg" { *b = one(c, Some(room)).1; }
+            let free = width_of(c) - b.w - m[1] - m[3];
+            let auto = [t.margin[3] == Len::Auto, t.margin[1] == Len::Auto];
+            b.x = starts[c.col] + m[3] + if auto == [true, true] { free.max(0.0) / 2.0 } else if auto[0] { free } else { across(self.cross(s.justify_items, t.justify_self), free) };
+            b.y = tops_of[c.row] + m[0] + if a == Align::Baseline { tops[c.row] - m[0] - b.base.unwrap_or(b.h) } else { across(a, room - b.h) };
+        }
+        out.kids.extend(boxes.into_iter().map(|b| b.1));
+        high.iter().sum::<f32>() + gaps
+    }
+}
+struct Cell_<'a> { item: &'a Item, col: usize, row: usize, cols: usize, rows: usize }
+struct Grid<'a> { columns: Vec<Track>, cells: Vec<Cell_<'a>>, rows: usize }
+fn across(a: Align, free: f32) -> f32 { match a { Align::Center => free / 2.0, Align::End => free, _ => 0.0 } }
+fn along(a: Align, free: f32, n: usize) -> (f32, f32) { match a { Align::Center => (free / 2.0, 0.0), Align::End => (free, 0.0), Align::Between if n > 1 => (0.0, free / (n - 1) as f32), Align::Around if n > 0 => (free / n as f32 / 2.0, free / n as f32), _ => (0.0, 0.0) } }
+
+struct Lines<'a, 'b> { page: &'a Page<'b>, w: f32, y: f32, x: f32, runs: Vec<Run>, atoms: Vec<(Placed, [f32; 4])>, of: Rc<Style>, space: Option<(f32, Rc<Style>)>, done: Out }
+impl Lines<'_, '_> {
+    fn add(&mut self, i: &Item) {
+        if let Some(t) = &i.text { return self.text(t, &i.style, i.node) }
+        if i.style.display == Display::Inline && i.node.tag != "svg" { for k in &i.kids { self.add(k); } return }
+        let b = self.page.place(i, (self.w, None), None, None);
+        let (m, _) = self.page.sides(&i.style, self.w);
+        let wide = b.w + m[1] + m[3];
+        let gap = self.space.as_ref().map_or(0.0, |s| s.0);
+        if self.of.may_wrap && self.x > 0.0 && self.x + gap + wide > self.w + 0.01 { self.flush(); } else if self.x > 0.0 { self.x += gap; }
+        self.space = None;
+        let mut b = b;
+        b.x = self.x + m[3];
+        self.x += wide;
+        self.atoms.push((b, m));
+    }
+    fn put(&mut self, t: &str, s: &Rc<Style>, n: N, wide: f32, from: usize) {
+        if let Some(r) = self.runs.last_mut() && Rc::ptr_eq(&r.style, s) && (r.x + r.width - self.x).abs() < 0.01 { r.text.push_str(t); r.width += wide; } else { self.runs.push(Run { x: self.x, y: 0.0, text: t.to_string(), style: s.clone(), node: n, width: wide, from }); }
+        self.x += wide;
+    }
+    fn text(&mut self, t: &str, s: &Rc<Style>, n: N) {
+        let f = self.page.fonts;
+        if s.keeps_spaces {
+            let mut from = 0;
+            for (k, l) in t.split('\n').enumerate() {
+                if k > 0 { self.flush(); }
+                let wide = f.width(l, s);
+                if !s.may_wrap || self.x + wide <= self.w { self.put(l, s, n, wide, from); from += l.len() + 1; continue }
+                // WHY: a line goes on after a space, or within a word that has no room in a line of its own.
+                for w in l.split_inclusive(' ') {
+                    let wide = f.width(w.trim_end(), s);
+                    if self.x + wide > self.w && self.x > 0.0 { self.flush(); }
+                    for c in w.chars() { let mut b = [0; 4]; let c = c.encode_utf8(&mut b); let w = f.width(c, s); if self.x + w > self.w + 0.01 && self.x > 0.0 && *c != *" " { self.flush(); } self.put(c, s, n, w, from); from += c.len(); }
+                }
+                from += 1;
+            }
+            return
+        }
+        let begins = t.starts_with(char::is_whitespace);
+        let gap = f.width(" ", s);
+        if begins && self.x > 0.0 { self.space = Some((gap, s.clone())); }
+        let mut first = true;
+        for w in t.split_whitespace() {
+            if !first { self.space = Some((gap, s.clone())); }
+            first = false;
+            let wide = f.width(w, s);
+            let before = self.space.take().map_or(0.0, |s| s.0);
+            if s.may_wrap && self.x > 0.0 && before > 0.0 && self.x + before + wide > self.w + 0.01 { self.flush(); } else if before > 0.0 && self.x > 0.0 { self.put(" ", s, n, before, 0); }
+            if s.breaks_anywhere && s.may_wrap && wide > self.w { for c in w.chars() { let mut b = [0; 4]; let c = c.encode_utf8(&mut b); let w = f.width(c, s); if self.x + w > self.w && self.x > 0.0 { self.flush(); } self.put(c, s, n, w, 0); } } else { self.put(w, s, n, wide, 0); }
+        }
+        if t.ends_with(char::is_whitespace) && self.x > 0.0 { self.space = Some((gap, s.clone())); }
+    }
+    fn flush(&mut self) {
+        let (mut runs, mut atoms) = (std::mem::take(&mut self.runs), std::mem::take(&mut self.atoms));
+        self.settle(&mut runs, &mut atoms);
+        self.done.runs.append(&mut runs);
+        self.done.kids.extend(atoms.into_iter().map(|a| a.0));
+    }
+    fn settle(&mut self, runs: &mut Vec<Run>, atoms: &mut Vec<(Placed, [f32; 4])>) {
+        let f = self.page.fonts;
+        let of = |s: &Style| { let (u, d) = f.up_and_down(s); let extra = s.line_height() - u - d; let above = (extra / 2.0).floor(); (u + above, d + extra - above) };
+        let (mut up, mut down) = of(&self.of);
+        for r in runs.iter() { let (u, d) = of(&r.style); up = up.max(u); down = down.max(d); }
+        for (a, m) in atoms.iter() { let base = a.base.unwrap_or(a.h + m[2]); up = up.max(base + m[0]); down = down.max(a.h + m[2] - base); }
+        if self.of.cuts && self.x > self.w && let Some(r) = runs.last_mut() {
+            let dots = f.width("…", &r.style);
+            while r.x + r.width + dots > self.w && !r.text.is_empty() { let c = r.text.pop().unwrap(); r.width -= f.width(c.encode_utf8(&mut [0; 4]), &r.style); }
+            r.text.push('…');
+            r.width += dots;
+            self.x = r.x + r.width;
+        }
+        let dx = if self.w.is_finite() { across(self.of.text_align, (self.w - self.x).max(0.0)) } else { 0.0 };
+        for r in runs.iter_mut() { r.x += dx; r.y = self.y + up; }
+        for (a, m) in atoms.iter_mut() { a.x += dx; a.y = self.y + up - a.base.unwrap_or(a.h + m[2]); }
+        self.y += up + down;
+        self.x = 0.0;
+    }
+}
