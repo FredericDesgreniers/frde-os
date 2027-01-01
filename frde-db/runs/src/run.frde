@@ -40,6 +40,7 @@ pub struct RunIndex {
     each_key_goes_from_new_to_old: bool,
     in_memory: RefCell<Vec<Option<Rc<Block>>>>,
     was_used: Vec<Cell<bool>>,
+    oldest_tx: u64,
 }
 
 fn word_and_bits(h: u64, words: usize) -> (usize, u64) {
@@ -99,10 +100,16 @@ impl RunIndex {
         let n = r.count(8)?;
         let words = (0..n).map(|_| r.fixed()).collect::<Option<Vec<_>>>()?;
         let many = places.len();
+        let oldest_tx = places.iter().map(|p: &Place| p.oldest_tx).min().unwrap_or(0);
         Some(RunIndex {
+            oldest_tx,
             file, sums, places, keys, words_that_say_which_keys_may_be_here: words, each_key_goes_from_new_to_old, in_memory: RefCell::new(vec![None; many]),
             was_used: (0..many).map(|_| Cell::new(false)).collect(),
         })
+    }
+
+    pub fn is_all_newer_than(&self, known: u64) -> bool {
+        self.oldest_tx > known
     }
 
     pub fn is_only_known_to_be_lost(&self, n: usize) -> bool {
@@ -173,9 +180,9 @@ pub struct Run {
 }
 
 impl Run {
-    // WHY: a large file of what is over stays as it is. Nothing gets smaller or quicker by writing it again.
-    pub fn is_worth_joining(&self, most_bytes_of_one: u64) -> bool {
-        !self.is_damaged && self.file.bytes() < most_bytes_of_one / 2
+    // WHY: a large file of what is over stays as it is. Each is about a time of its own, so a look at the past leaves out those about another.
+    pub fn is_worth_joining(&self, most_bytes_of_what_is_over: u64) -> bool {
+        !self.is_damaged && self.file.bytes() < most_bytes_of_what_is_over / 2
     }
     pub fn may_be_seen_at(&self, known: u64) -> bool {
         known < self.seen_before
@@ -359,20 +366,26 @@ impl Cursor {
     }
 
     #[inline]
-    pub fn next_key<D: BlockDevice>(&mut self, cache: &mut Cache, files: &mut Files<D>) -> Result<bool, StoreError> {
+    pub fn next_key_known_at<D: BlockDevice>(&mut self, cache: &mut Cache, files: &mut Files<D>, known: u64) -> Result<bool, StoreError> {
         if self.k + 1 < self.block.keys() {
             self.k += 1;
             return Ok(true);
         }
+        let is_all_too_new = |p: &Place| p.oldest_tx > known;
         let mut n = self.n + 1;
         if self.goes_on_after_this_block() {
             let last_with_it = self.first_block_without_this_key() - 1;
-            let block = cache.block(files, &self.run, last_with_it)?;
-            if block.keys() > 1 {
-                (self.n, self.block, self.k) = (last_with_it, block, 1);
-                return Ok(true);
+            if !is_all_too_new(&self.run.places[last_with_it]) {
+                let block = cache.block(files, &self.run, last_with_it)?;
+                if block.keys() > 1 {
+                    (self.n, self.block, self.k) = (last_with_it, block, 1);
+                    return Ok(true);
+                }
             }
             n = last_with_it + 1;
+        }
+        while self.run.places.get(n).is_some_and(is_all_too_new) {
+            n += 1;
         }
         if n >= self.run.places.len() {
             return Ok(false);
@@ -386,7 +399,7 @@ impl Cursor {
     pub fn next_key_since<D: BlockDevice>(&mut self, cache: &mut Cache, files: &mut Files<D>, since: u64) -> Result<bool, StoreError> {
         let places = &self.run.places;
         if self.k + 1 < self.block.keys() || self.goes_on_after_this_block() || places.get(self.n + 1).is_none_or(|p| p.newest_tx > since) {
-            return self.next_key(cache, files);
+            return self.next_key_known_at(cache, files, u64::MAX);
         }
         let Some(ahead) = places[self.n + 1..].iter().position(|p| p.newest_tx > since) else { return Ok(false) };
         // WHY: the newest fact of a key may be in a block that only goes on with it.

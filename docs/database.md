@@ -65,7 +65,8 @@ here yet: the test for it is a leader and copies with a line between them that l
 A key in a file has its time and number at its end, the newest first, so one read gives the answer.
 
 **Reading now and reading the past.** Merging puts what still holds in one file, and what was replaced in others. So the present doesn't
-get slower as the past grows. A question about the past also looks at what was replaced, by a filter and an index of each file.
+get slower as the past grows. A question about the past also looks at what was replaced, by a filter and an index of each file. Such a file stays small (4 MB, or 1/512 of a large disk), and is about a time of its own. So a look at the past
+leaves out the files in which everything came later or was replaced before, and doesn't get slower as more is replaced after it.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more.

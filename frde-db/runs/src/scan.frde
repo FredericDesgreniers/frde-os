@@ -77,7 +77,7 @@ impl<D: BlockDevice> Store<D> {
             let mut best: Option<Found> = None;
             for run in level.runs_mut().filter(|r| r.may_be_seen_at(at.known)) {
                 let index = run.index(&mut self.files)?;
-                if !index.may_have(h) {
+                if index.is_all_newer_than(at.known) || !index.may_have(h) {
                     continue;
                 }
                 let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) else { continue };
@@ -148,7 +148,7 @@ impl<D: BlockDevice> Store<D> {
             let mut found: Vec<(u64, Period, Vec<u8>)> = vec![];
             for run in level.runs_mut().filter(|r| known < r.seen_before) {
                 let index = run.index(&mut self.files)?;
-                if !index.may_have(h) {
+                if index.is_all_newer_than(known) || !index.may_have(h) {
                     continue;
                 }
                 if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) {
@@ -193,6 +193,9 @@ impl<D: BlockDevice> Store<D> {
         for (n, level) in levels.iter_mut().rev().enumerate().filter(|(_, l)| l.first_tx <= at.known) {
             for run in level.runs_mut().filter(|r| r.may_be_seen_at(at.known)) {
                 let index = run.index(files)?;
+                if index.is_all_newer_than(at.known) {
+                    continue;
+                }
                 if let Some(c) = Cursor::at_or_after(cache, files, index, start)? {
                     sources.push((Source::Run(c), n as u32 + 2));
                 }
@@ -235,7 +238,7 @@ impl<D: BlockDevice> Store<D> {
             for i in (0..same).rev() {
                 let more = match &mut sources[i].0 {
                     Source::Mem { rest, now } => rest.next().map(|(k, v)| *now = (k, v)).is_some(),
-                    Source::Run(c) => c.next_key(cache, files)?,
+                    Source::Run(c) => c.next_key_known_at(cache, files, at.known)?,
                 };
                 if !more {
                     sources.remove(i);

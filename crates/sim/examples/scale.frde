@@ -128,11 +128,13 @@ fn main() {
     let (oldest, d) = timed(|| rt.oldest());
     println!("  oldest moment: {oldest:?}, found in {:.1} ms", d.as_secs_f64() * 1e3);
     let first = oldest.unwrap().0;
+    let until = n;
     let (mut far, mut near, mut one) = (Times::default(), Times::default(), Times::default());
     for _ in 0..60 {
-        let n = first + rng.below(n - first);
+        let n = first + rng.below(until - first);
         let one_file: Command = fos_json::from_value(fos_json::json!({"do": "history.read", "event": n, "file": format!("notes/{}.md", rng.below(2000))})).unwrap();
         one.add(timed(|| drop(rt.submit(now, Actor::User, one_file).unwrap())).1);
+        let n = first + rng.below(until - first);
         far.add(timed(|| rt.past(Moment::Event(n)).unwrap()).1);
         near.add(timed(|| rt.past(Moment::Event(n + 1)).unwrap()).1);
     }

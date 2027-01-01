@@ -66,11 +66,11 @@ impl Level {
     fn can_be_merged(&self) -> bool {
         self.live.as_ref().is_none_or(|l| !l.is_damaged)
     }
-    pub fn runs_to_join(&self, most_bytes_of_one: u64) -> impl Iterator<Item = &Run> + '_ {
-        self.live.iter().chain(self.buried.iter().filter(move |b| b.is_worth_joining(most_bytes_of_one)))
+    pub fn runs_to_join(&self, most_bytes_of_what_is_over: u64) -> impl Iterator<Item = &Run> + '_ {
+        self.live.iter().chain(self.buried.iter().filter(move |b| b.is_worth_joining(most_bytes_of_what_is_over)))
     }
-    pub fn runs_to_join_mut(&mut self, most_bytes_of_one: u64) -> impl Iterator<Item = &mut Run> + '_ {
-        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| b.is_worth_joining(most_bytes_of_one)))
+    pub fn runs_to_join_mut(&mut self, most_bytes_of_what_is_over: u64) -> impl Iterator<Item = &mut Run> + '_ {
+        self.live.iter_mut().chain(self.buried.iter_mut().filter(move |b| b.is_worth_joining(most_bytes_of_what_is_over)))
     }
 }
 
@@ -428,7 +428,7 @@ impl<D: BlockDevice> Store<D> {
 
     fn begin_to_merge(&mut self, r: core::ops::Range<usize>) -> Result<(), StoreError> {
         let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
-        let most = self.most_bytes_of_one();
+        let most = self.most_bytes_of_what_is_over();
         match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
             Err(StoreError::Damaged | StoreError::Unreadable) => {}
             merge => self.merge = Some(merge?),
@@ -592,7 +592,13 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn chunks_to_merge(&self, levels: &core::ops::Range<usize>) -> u32 {
-        self.levels[levels.clone()].iter().flat_map(|l| l.runs_to_join(self.most_bytes_of_one())).map(|r| r.file.chunk_count()).sum()
+        self.levels[levels.clone()].iter().flat_map(|l| l.runs_to_join(self.most_bytes_of_what_is_over())).map(|r| r.file.chunk_count()).sum()
+    }
+    // WHY: a look at the past reads the files about that time, so small ones are quicker, but the root names each of them.
+    fn most_bytes_of_what_is_over(&self) -> u64 {
+        const ENOUGH: u64 = 4 << 20;
+        const MOST_FILES: u64 = 512;
+        self.most_bytes_of_one().min(ENOUGH.max(self.bytes_for_files() / MOST_FILES))
     }
     fn most_bytes_of_one(&self) -> u64 {
         self.bytes_for_files() / 32

@@ -1,4 +1,4 @@
-use db_disk::BlockDevice;
+use db_disk::{BlockDevice, IoError};
 use db_runs::*;
 use db_sim::{Rng, SimDisk};
 use std::collections::BTreeMap;
@@ -180,3 +180,46 @@ fn answers_are_right(seed: u64, blocks: u64, commits: u64, packs_facts: bool) {
 #[test] fn answers_are_right_a() { (0..6).for_each(|s| answers_are_right(s, 40_000, 3000, false)) }
 #[test] fn answers_are_right_b() { (6..12).for_each(|s| answers_are_right(s, 40_000, 3000, true)) }
 #[test] fn answers_are_right_with_large_chunks() { (12..14).for_each(|s| answers_are_right(s, 400_000, 6000, true)) }
+
+struct Counts {
+    disk: SimDisk,
+    reads: u64,
+}
+impl BlockDevice for Counts {
+    fn blocks(&self) -> u64 { self.disk.blocks() }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.reads += 1;
+        self.disk.read(b, buf)
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.disk.write(b, buf) }
+    fn flush(&mut self) -> Result<(), IoError> { self.disk.flush() }
+}
+
+#[test]
+fn a_look_at_the_past_reads_no_more_when_there_is_more_of_it() {
+    const KEYS: u64 = 40;
+    let settings = Settings { packs: Packs::Notes, forgets_the_oldest_when_full: false };
+    let mut s = Store::format(Counts { disk: SimDisk::new(16_000, 1), reads: 0 }, 1, settings, no_marks).unwrap();
+    s.keep_in_memory_at_most(0);
+    let mut rng = Rng::new(1);
+    let mut most_reads_for_a_look = vec![];
+    for tx in 1..=12_000 {
+        let value: Vec<u8> = (0..1000).map(|_| rng.next() as u8).collect();
+        commit(&mut s, tx, tx as i64, &[Known { key: format!("k{:02}", tx % KEYS).into(), tx, from: SINCE_EVER, to: FOREVER, value }]).unwrap();
+        while s.step().unwrap() {}
+        if tx % 3000 == 0 {
+            let most = (KEYS..tx).step_by(97).map(|known| {
+                let (before, mut seen) = (s.device().reads, 0);
+                s.scan(b"", b"", At { valid: 0, known }, |r| {
+                    assert!(r.fact.tx <= known && r.fact.tx + KEYS > known);
+                    seen += 1;
+                    true
+                }).unwrap();
+                assert_eq!(seen, KEYS);
+                s.device().reads - before
+            }).max();
+            most_reads_for_a_look.push(most.unwrap());
+        }
+    }
+    assert!(most_reads_for_a_look[3] * 2 < most_reads_for_a_look[0] * 3, "{most_reads_for_a_look:?}");
+}
