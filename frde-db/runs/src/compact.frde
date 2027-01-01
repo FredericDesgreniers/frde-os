@@ -1,0 +1,126 @@
+use crate::{
+    block::{from_order, BlockWriter},
+    bytes::{Reader, Writer},
+    Fact,
+};
+use alloc::{collections::BTreeMap, vec::Vec};
+
+pub const MOST_BYTES_OF_KEYS_BEFORE_THE_LAST: usize = 64 << 10;
+const NUMBERS_OF_A_FACT: usize = 5;
+const NUMBERS_OF_A_KEY: usize = 3;
+const NUMBERS_OF_A_TRANSACTION: usize = 2;
+
+// WHY: nearly all facts last for ever, which is the largest number. It changes places with the one that would be 0, so that both can still be told.
+fn swapped(n: u64, with: u64) -> u64 {
+    if n == 0 { with } else if n == with { 0 } else { n }
+}
+fn after(from: u64, n: u64) -> u64 {
+    swapped(n.wrapping_sub(from), u64::MAX.wrapping_sub(from))
+}
+fn from_after(from: u64, n: u64) -> u64 {
+    from.wrapping_add(swapped(n, u64::MAX.wrapping_sub(from)))
+}
+fn difference(a: u64, b: u64) -> i64 {
+    a.wrapping_sub(b) as i64
+}
+
+fn bytes_in_common(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+// WHY: each kind of number stands by itself, because neighbours that are alike are what makes it small.
+pub fn compact(w: &BlockWriter) -> Vec<u8> {
+    let [txs, froms, tos, ends] = &w.columns;
+    let mut when = BTreeMap::new();
+    txs.iter().zip(froms).for_each(|(tx, from)| {
+        when.entry(*tx).or_insert(*from);
+    });
+    let when: Vec<(u64, u64)> = when.into_iter().collect();
+    let place = |tx: u64| when.partition_point(|(t, _)| *t < tx);
+    let mut out = Writer::default();
+    [w.facts(), w.key_end.len(), when.len()].iter().for_each(|n| out.number(*n as u64));
+
+    let before = |i: usize| if i == 0 { (0, 0) } else { when[i - 1] };
+    when.iter().enumerate().for_each(|(i, (tx, _))| out.number(tx - before(i).0));
+    when.iter().enumerate().for_each(|(i, (_, from))| out.signed(difference(*from, before(i).1)));
+
+    let key = |k: usize| &w.keys[if k == 0 { 0 } else { w.key_end[k - 1] as usize }..w.key_end[k] as usize];
+    let keys = || 0..w.key_end.len();
+    let in_common = |k: usize| if k == 0 { 0 } else { bytes_in_common(key(k - 1), key(k)) };
+    let facts_of = |k: usize| w.first_fact[k] as usize..w.first_fact.get(k + 1).map_or(w.facts(), |f| *f as usize);
+    keys().for_each(|k| out.number(in_common(k) as u64));
+    keys().for_each(|k| out.number((key(k).len() - in_common(k)) as u64));
+    keys().for_each(|k| out.number(facts_of(k).len() as u64));
+    keys().for_each(|k| out.0.extend_from_slice(&key(k)[in_common(k)..]));
+
+    let mut first_of_the_last_key = 0;
+    for k in keys() {
+        let mut last = first_of_the_last_key;
+        for i in facts_of(k) {
+            let now = place(txs[i]);
+            out.signed(now as i64 - last as i64);
+            last = now;
+            if i == w.first_fact[k] as usize {
+                first_of_the_last_key = now;
+            }
+        }
+    }
+    txs.iter().zip(froms).for_each(|(tx, from)| out.signed(difference(*from, when[place(*tx)].1)));
+    froms.iter().zip(tos).for_each(|(from, to)| out.number(after(*from, *to)));
+    txs.iter().zip(ends).for_each(|(tx, end)| out.number(after(*tx, *end)));
+    let mut start = 0;
+    for end in &w.value_end {
+        out.number((end - start) as u64);
+        start = *end;
+    }
+    out.0.extend_from_slice(&w.values);
+    out.0
+}
+
+pub fn expand(b: &[u8]) -> Option<BlockWriter> {
+    let r = &mut Reader(b);
+    let facts = r.count(NUMBERS_OF_A_FACT)?;
+    let keys = r.count(NUMBERS_OF_A_KEY)?;
+    let many = r.count(NUMBERS_OF_A_TRANSACTION)?;
+    let numbers = |r: &mut Reader, n: usize| (0..n).map(|_| r.number()).collect::<Option<Vec<u64>>>();
+    let signed = |r: &mut Reader, n: usize| (0..n).map(|_| r.signed()).collect::<Option<Vec<i64>>>();
+
+    let mut when: Vec<(u64, u64)> = Vec::with_capacity(many);
+    for tx in numbers(r, many)? {
+        when.push((when.last().map_or(0, |(t, _)| *t).checked_add(tx)?, 0));
+    }
+    let mut last = 0u64;
+    for (w, from) in when.iter_mut().zip(signed(r, many)?) {
+        last = last.wrapping_add(from as u64);
+        w.1 = last;
+    }
+
+    let (in_common, rest, facts_of) = (numbers(r, keys)?, numbers(r, keys)?, numbers(r, keys)?);
+    let bytes_of_the_rest = rest.iter().try_fold(0usize, |sum, n| sum.checked_add(usize::try_from(*n).ok()?))?;
+    let mut ends_of_keys = Reader(r.take(bytes_of_the_rest)?);
+
+    let (txs, froms, tos, ends, lengths) = (signed(r, facts)?, signed(r, facts)?, numbers(r, facts)?, numbers(r, facts)?, numbers(r, facts)?);
+    let mut w = BlockWriter::default();
+    let (mut key, mut i, mut first_of_the_last_key): (Vec<u8>, usize, i64) = (Vec::new(), 0, 0);
+    for k in 0..keys {
+        // WHY: a few bytes that say that each key is like the one before could ask for more memory than there is.
+        if w.keys.len() >= MOST_BYTES_OF_KEYS_BEFORE_THE_LAST || in_common[k] > key.len() as u64 || facts_of[k] == 0 || facts_of[k] > (facts - i) as u64 {
+            return None;
+        }
+        key.truncate(in_common[k] as usize);
+        key.extend_from_slice(ends_of_keys.take(rest[k] as usize)?);
+        let mut place = first_of_the_last_key;
+        for n in 0..facts_of[k] as usize {
+            place = place.checked_add(txs[i])?;
+            if n == 0 {
+                first_of_the_last_key = place;
+            }
+            let (tx, its_time) = *when.get(usize::try_from(place).ok()?)?;
+            let from = its_time.wrapping_add(froms[i] as u64);
+            let value = r.take(usize::try_from(lengths[i]).ok()?)?;
+            w.add(n == 0, &key, &Fact { tx, from: from_order(from), to: from_order(from_after(from, tos[i])), value }, from_after(tx, ends[i]));
+            i += 1;
+        }
+    }
+    (i == facts && r.is_empty()).then_some(w)
+}

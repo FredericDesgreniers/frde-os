@@ -163,6 +163,24 @@ impl<D: BlockDevice> Files<D> {
         self.pieces(file, file.blocks(), blocks - file.blocks()).into_iter().fold(true, |all, (block, n)| self.disk.clear(block, n as u64) & all)
     }
 
+    pub fn give_back_what_no_root_names(&mut self, chunks: &[Chunks]) {
+        self.space.give_back_what_no_root_names(chunks);
+        self.nobody_needs(chunks);
+    }
+    pub fn a_root_was_saved(&mut self) {
+        let free_now = self.space.a_root_was_saved();
+        self.nobody_needs(&free_now);
+    }
+    // WHY: what was being written when the power went is in no root, so nobody else would ever give it back.
+    pub fn nobody_needs_what_is_free(&mut self) {
+        let free = self.space.all_that_is_free();
+        self.nobody_needs(&free);
+    }
+    fn nobody_needs(&mut self, chunks: &[Chunks]) {
+        let (first, size) = (self.space.first_block, self.space.blocks_of_a_chunk);
+        chunks.iter().for_each(|c| self.disk.nobody_needs(first + c.first as u64 * size, c.many as u64 * size));
+    }
+
     pub fn pack_facts(&mut self, raw: &[u8]) -> Option<Vec<u8>> {
         if self.packs == Packs::All { self.packer.pack(raw) } else { None }
     }
@@ -251,8 +269,8 @@ impl FileWriter {
         Ok(Rc::new(File { chunks: core::mem::take(&mut self.chunks), data_blocks: self.sums.len() as u32, index_bytes, sums_of_the_sums }))
     }
 
-    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
-        files.space.give_back_what_no_root_names(&core::mem::take(&mut self.chunks));
+    pub fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
+        files.give_back_what_no_root_names(&core::mem::take(&mut self.chunks));
         *self = FileWriter::default();
     }
 }

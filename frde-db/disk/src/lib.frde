@@ -55,6 +55,8 @@ pub trait BlockDevice {
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError>;
     fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError>;
     fn flush(&mut self) -> Result<(), IoError>;
+    // WHY: until it's written again, whoever reads there may get anything. A device that can use the room for something else does.
+    fn nobody_needs(&mut self, _block: u64, _blocks: u64) {}
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -118,6 +120,12 @@ impl<D: BlockDevice> Mirrors<D> {
     pub fn flush(&mut self) -> Result<(), IoError> {
         self.failed |= self.dev.flush().is_err();
         if self.failed { Err(IoError) } else { Ok(()) }
+    }
+
+    pub fn nobody_needs(&mut self, block: u64, blocks: u64) {
+        if !self.failed {
+            (0..COPIES).for_each(|c| self.dev.nobody_needs(c * self.blocks_of_a_copy + block, blocks));
+        }
     }
 
     pub fn read_copy(&mut self, copy: u64, block: u64, buf: &mut [u8]) -> Result<(), IoError> {

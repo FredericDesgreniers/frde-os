@@ -2238,6 +2238,34 @@ without = "next"
 test = "frde-db/runs/tests/chaos.frde a_power_cut_when_the_newest_root_is_lost_too"
 
 [[rule]]
+rule = "What was half written when the power went goes back to the disk"
+file = "frde-db/runs/src/store.frde"
+code = "store.files.nobody_needs_what_is_free();"
+without = ""
+test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
+
+[[rule]]
+rule = "What no root names any more goes back to the disk"
+file = "frde-db/runs/src/files.frde"
+code = "self.nobody_needs(&free_now);"
+without = "let _ = free_now;"
+test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
+
+[[rule]]
+rule = "A few bytes of a compact block never ask for much memory"
+file = "frde-db/runs/src/compact.frde"
+code = "w.keys.len() >= MOST_BYTES_OF_KEYS_BEFORE_THE_LAST || "
+without = ""
+test = "frde-db/runs/tests/compact.frde a_few_bytes_never_ask_for_much_memory"
+
+[[rule]]
+rule = "A disk from before blocks were compact is still read as it was written"
+file = "frde-db/runs/src/run.frde"
+code = "if self.blocks_are_compact {"
+without = "if self.blocks_are_compact || files.packs == Packs::All {"
+test = "frde-db/runs/tests/compact.frde a_disk_from_before_blocks_were_compact_keeps_all_and_takes_no_more_for_twice_as_much"
+
+[[rule]]
 rule = "All that the database writes goes to both copies"
 file = "frde-db/disk/src/lib.frde"
 code = "(0..COPIES).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64"

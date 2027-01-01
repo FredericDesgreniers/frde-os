@@ -8,18 +8,18 @@ const SO_THAT_EIGHT_BYTES_CAN_ALWAYS_BE_READ: usize = 8;
 fn in_order(n: i64) -> u64 {
     n as u64 ^ 1 << 63
 }
-fn from_order(n: u64) -> i64 {
+pub fn from_order(n: u64) -> i64 {
     (n ^ 1 << 63) as i64
 }
 
 #[derive(Default)]
 pub struct BlockWriter {
-    first_fact: Vec<u32>,
-    key_end: Vec<u32>,
-    keys: Vec<u8>,
-    columns: [Vec<u64>; NUMBERS],
-    value_end: Vec<u32>,
-    values: Vec<u8>,
+    pub first_fact: Vec<u32>,
+    pub key_end: Vec<u32>,
+    pub keys: Vec<u8>,
+    pub columns: [Vec<u64>; NUMBERS],
+    pub value_end: Vec<u32>,
+    pub values: Vec<u8>,
 }
 
 impl BlockWriter {
@@ -75,13 +75,17 @@ impl BlockWriter {
         out.extend_from_slice(&self.keys);
         out.extend_from_slice(&self.values);
         out.extend_from_slice(&[0; SO_THAT_EIGHT_BYTES_CAN_ALWAYS_BE_READ]);
+        self.clear();
+        out
+    }
+
+    pub fn clear(&mut self) {
         self.first_fact.clear();
         self.key_end.clear();
         self.keys.clear();
         self.columns.iter_mut().for_each(Vec::clear);
         self.value_end.clear();
         self.values.clear();
-        out
     }
 }
 

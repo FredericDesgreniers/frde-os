@@ -74,7 +74,7 @@ frde-db follow landing/12 --until=state=landed     # what is true now and then e
 
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.
 - Whoever follows hears what something is, not each step on the way: two changes close together may come as one, and who reads slowly gets all that is new at once. `history` has every step: writes never share a millisecond, and when the clock goes back, they go on from the last one. An empty line only says that it's still there.
-- The file says that it has 1 TB, and only takes the room of what is in it. Nothing in it is dropped by age. When the disk is full, it says so and starts again with all that it had confirmed.
+- The file says that it has 1 TB, and only takes the room of what is in it, and 16 MB for new writes. Merging needs room for a while, at most about as much as the data again. Nothing in it is dropped by age. When the disk is full, it says so and starts again with all that it had confirmed.
 - Everybody who reaches the socket counts as the owner. Other computers can't reach it yet.
 
 ## Copies
@@ -110,6 +110,12 @@ leaves out the files in which everything came later or was replaced before, and 
 with 10 million changes of a thousand others next to it, one value of a tenant takes 0.4 µs instead of 0.25, and all of its thousand values
 0.14 ms instead of 0.07 (`bench/tenants.frde`). What the tenants of a partition share is its one writer, the cache, the room and the list of transactions.
 So a very busy one gets a partition of its own. Moving one that is there already isn't built.
+
+**Compact files.** With `Packs::All`, a file says each name only as far as it differs from the one before, and each time only where it isn't that of its transaction, before it's
+compressed. On two hours of the fleet's own data that took 45% of the room it did before. What was merged is in blocks of 64 KB instead of 16, so the first look at a fact that isn't in memory takes about 0.1 ms instead of 0.03.
+Files from before this are read as they are, and become compact when they are merged.
+
+**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.

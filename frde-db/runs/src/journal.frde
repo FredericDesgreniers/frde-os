@@ -239,7 +239,7 @@ impl SegmentWriter {
         Ok(Some(Segment::new(self.file.finish(files, &index.0)?, first_tx, self.last.0)))
     }
 
-    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+    pub fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
         self.file.abandon(files);
     }
 }

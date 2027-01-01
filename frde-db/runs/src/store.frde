@@ -188,6 +188,7 @@ impl<D: BlockDevice> Store<D> {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
         before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));
+        store.files.nobody_needs_what_is_free();
         let repaired = written_again + store.files.disk.repaired();
         Ok(Opened { store, not_in_files_yet: wal.records, torn_tail: wal.torn_tail, repaired })
     }
@@ -416,7 +417,7 @@ impl<D: BlockDevice> Store<D> {
         self.files.disk.write(self.layout.slot(generation), &bytes)?;
         self.files.disk.flush()?;
         self.generation = generation;
-        self.files.space.a_root_was_saved();
+        self.files.a_root_was_saved();
         Ok(())
     }
 

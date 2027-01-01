@@ -50,6 +50,11 @@ impl File {
         asked(unsafe { x86_syscall(5, self.0 as u64, b.as_mut_ptr() as usize as u64, 0, 0, 0, 0) })?;
         Ok(Metadata::of(&b))
     }
+    pub fn give_back_the_room_of(&self, at: u64, bytes: u64) -> Result<()> {
+        const KEEP_SIZE: u64 = 1;
+        const PUNCH_HOLE: u64 = 2;
+        asked(unsafe { x86_syscall(285, self.0 as u64, KEEP_SIZE | PUNCH_HOLE, at, bytes, 0, 0) }).map(|_| ())
+    }
     pub fn sync_all(&self) -> Result<()> { asked(unsafe { x86_syscall(74, self.0 as u64, 0, 0, 0, 0, 0) }).map(|_| ()) }
     pub fn sync_data(&self) -> Result<()> { asked(unsafe { x86_syscall(75, self.0 as u64, 0, 0, 0, 0, 0) }).map(|_| ()) }
 }
