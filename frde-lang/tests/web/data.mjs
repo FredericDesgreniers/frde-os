@@ -30,6 +30,30 @@ export default async function () {
   all(".data-fold > button")[0].click();
   await becomes("and what was open folds", () => [all(".data-go").length, all(".data-fold > button").map((b) => b.ariaExpanded).join()].join(), "0,false,true");
 
+  if (has_room) {
+    const wide = () => Math.round(box(".data-sidebar").width), usual = wide(), held = [];
+    const edge = one(".data-edge"), name = "Width of the sidebar";
+    edge.setPointerCapture = (id) => held.push(id);
+    const points = (type, x) => edge.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, clientX: x }));
+    points("pointermove", 500);
+    points("pointerdown", usual + 2);
+    for (const x of [usual + 32, usual + 62, usual + 62]) points("pointermove", x);
+    await becomes("the edge goes where it's dragged, and doesn't jump", wide, usual + 60);
+    is("also when the pointer is elsewhere", held.join(), "7");
+    points("pointermove", 5);
+    await becomes("something always stays of the sidebar", wide, 180);
+    points("pointermove", 5000);
+    await becomes("and of the page", () => Math.round(box(".data-page").width), 320);
+    points("pointermove", usual + 42);
+    points("pointerup", usual + 42);
+    points("pointermove", 300);
+    await becomes("until it's let go", wide, usual + 40);
+    is("which the browser remembers", localStorage.getItem(name), String(usual + 40));
+    edge.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }));
+    await becomes("keys move it too", wide, usual + 56);
+    edge.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    await becomes("and back to the usual width", () => [wide(), localStorage.getItem(name)].join(), `${usual},`);
+  }
   if (!has_room) await becomes("the sidebar is out of the way", () => box(".data-sidebar").right <= 0, true);
   is("no row has to hold what is laid over it, as not every browser lets it", getComputedStyle(one("tbody tr")).position, "static");
   const first = all("tbody tr")[2].getBoundingClientRect();
@@ -38,6 +62,14 @@ export default async function () {
   document.elementFromPoint(first.left + 4, first.top + 10).click();
   await becomes("a row leads somewhere wherever it's pressed", () => one(".data-pane h2")?.textContent, "Trade 3");
   is("and is the one that's here", all("tbody tr[aria-current]").map((r) => r.cells[0].textContent).join(), "3");
+  if (matchMedia("(min-width: 1100px)").matches) {
+    const edge = one(".data-edge.is-right"), x = box(".data-pane").left, usual = Math.round(box(".data-pane").width);
+    edge.setPointerCapture = () => {};
+    for (const [type, at] of [["pointerdown", x], ["pointermove", x - 50], ["pointerup", x - 50]]) edge.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: at }));
+    await becomes("the pane gets wider to the left", () => Math.round(box(".data-pane").width), usual + 50);
+  }
+  const heading = one(".data-part > h3"), colour = (e) => getComputedStyle(e).backgroundColor;
+  is("a part begins with a bar of its own colour", colour(heading) !== colour(one(".data-pane")) && heading.offsetWidth === one(".data-part").offsetWidth, true);
   one("a[aria-label=Close]").click();
   await becomes("the pane is gone again", () => one(".data-pane"), null);
 

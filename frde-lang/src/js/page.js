@@ -169,6 +169,15 @@ function x_of(e) {
 function y_of(e) {
   return place_of(e).y;
 }
+function left_of(e) {
+  return e.currentTarget.offsetLeft;
+}
+function room_of(e) {
+  return e.currentTarget.offsetParent.clientWidth;
+}
+function hold(e) {
+  e.currentTarget.setPointerCapture(e.pointerId);
+}
 function listen_to(what, name, f) {
   const of = what ? globalThis.matchMedia(what) : name === "visibilitychange" ? document : globalThis;
   const g = () => or_lets_go(f);
@@ -245,6 +254,19 @@ function scrolled() {
 }
 function scroll_to(y) {
   globalThis.scrollTo(0, y);
+}
+function remembered(name) {
+  // WHY: a browser that keeps nothing for a site throws instead of saying so.
+  try {
+    return text(globalThis.localStorage.getItem(said(name)) ?? "");
+  } catch {
+    return text("");
+  }
+}
+function remember(name, what) {
+  try {
+    globalThis.localStorage.setItem(said(name), said(what));
+  } catch {}
 }
 function do_to(node, what) {
   node[what]();
