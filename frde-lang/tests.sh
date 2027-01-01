@@ -1,7 +1,7 @@
 #!/bin/sh
 # The layers' own tests, as `./os check` runs them: tests.sh [layer [file, or 1 for those inside it [names]]].
 # With the whole path of another file, its tests, as if they were some of that layer: an edition of your own has them.
-cd "$(dirname "$0")"; . ./turn.sh; mkdir -p target/run
+cd "$(dirname "$0")"; . ./mac.sh; . ./turn.sh; mkdir -p target/run
 # Encryption and other people's internet stay Rust and C, in pieces of their own.
 ./vault.sh --if-older || exit 1
 sh ../xtask/copy.sh

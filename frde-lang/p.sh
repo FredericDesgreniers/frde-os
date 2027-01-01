@@ -1,7 +1,7 @@
 #!/bin/sh
 # Contracts and proofs. `//# name stops what` has to compile, and to stop with these words.
 # `//# name refused what` may not compile, and has to say this, and `//# name web what` not for a web page. What is right has to be proven and to work.
-cd "$(dirname "$0")"; d=target/run/prove; mkdir -p $d; rm -f target/run/prove/*
+cd "$(dirname "$0")"; . ./mac.sh; d=target/run/prove; mkdir -p $d; rm -f target/run/prove/*
 frde=${FRDE:-./target/frde}
 n=0; bad=0
 for f in tests/prove/*.out; do

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Like d.sh, but as JavaScript in Node. Leaves out what needs files, other programs or threads, and also `over`, which looks at the
 # bytes of what isn't a number, and `moved`, which calls itself deeper than JavaScript lets it.
-cd "$(dirname "$0")"; mkdir -p target/js
+cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target/js
 one() {
   n=$(basename ${1%.*}); o=target/js/$n; rm -f $o.mjs $o.js
   timeout -s KILL 60 ${FRDE:-./target/frde} a=$1:told --js -o $o.js > $o.err 2>&1 || { echo "$n: doesn't compile"; head -${N:-6} $o.err; exit 1; }

@@ -1,10 +1,11 @@
-//! Turns `ir` into instructions: those of x86-64, or WebAssembly.
+//! Turns `ir` into instructions: those of x86-64 or ARM, or WebAssembly.
 //!
 //! Owns: which register or place on the stack each value gets, the bytes of each instruction, and what is still open in them until everything has an address. Also
 //! how a function is taken apart into what a list says runs often, and functions for the rest that it calls, which together do what it did.
 //! Never: changes what a function does, puts functions together into a program, or knows what a program is made from.
 //! Instead: `fast` makes it better before, and whoever has all functions puts them together after.
 //! Distrusts: itself: with `sound`, `placed` follows every value through the registers of a function.
+pub mod arm;
 pub mod asm;
 pub mod emit;
 pub mod seldom;
@@ -17,6 +18,10 @@ use std::sync::{atomic::AtomicBool, OnceLock};
 
 pub static EVERY_FUNCTION_MARKS_THAT_IT_WAS_ENTERED: AtomicBool = AtomicBool::new(false);
 pub static ADDRESSES_FIT_IN_31_BITS: AtomicBool = AtomicBool::new(false);
+pub static FOR_ARM: AtomicBool = AtomicBool::new(false);
+fn for_arm() -> bool {
+    FOR_ARM.load(std::sync::atomic::Ordering::Relaxed)
+}
 // WHY: only whoever hands out the numbers can say this of one, and that is no layer that this one knows.
 pub struct Outer {
     pub is_outside_of_the_program: fn(Gid) -> bool,

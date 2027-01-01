@@ -29,6 +29,7 @@ mod noted;
 mod lives;
 mod lower;
 mod mac;
+mod macho;
 mod marks;
 mod mono;
 mod own;
@@ -45,7 +46,7 @@ mod tree;
 mod unused;
 pub mod wasm;
 mod whole;
-use {frde_base as util, frde_code::{asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
+use {frde_base as util, frde_code::{arm, asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{collections::VecDeque, path::PathBuf, time::Instant};
 use noted::Whole;
 use util::*;
@@ -199,8 +200,7 @@ fn run() {
     let mut sure = false;
     let mut list_what_is_used = None;
     let mut proven = String::new();
-    let mut target = link::Target::Linux(0x400000);
-    let mut system = "linux";
+    let (mut target, mut system) = if cfg!(target_os = "macos") { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
     let mut script = false;
     let mut is_a_server = false;
     let mut files = wasm::Files::default();
@@ -228,9 +228,11 @@ fn run() {
             sure = true;
         } else if a == "--at" {
             let Some(at) = rest.next().and_then(|n| u64::from_str_radix(n.trim_start_matches("0x"), 16).ok()) else { return wrong("--at needs an address") };
-            target = link::Target::Linux(at);
+            (target, system) = (link::Target::Linux(at), "linux");
         } else if a == "--efi" {
-            target = link::Target::Efi;
+            (target, system) = (link::Target::Efi, "linux");
+        } else if a == "--mac" || a == "--linux" {
+            (target, system) = if a == "--mac" { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
@@ -278,9 +280,12 @@ fn run() {
     }
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let web = matches!(target, link::Target::Web(_));
-    let unix: &[&str] = if system == "linux" && !web { if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
-    parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
+    let mac = target == link::Target::Mac;
+    if mac && marks::ON.load(std::sync::atomic::Ordering::Relaxed) { return wrong("--marks doesn't work for a Mac yet") }
+    let unix: &[&str] = if (system == "linux" || mac) && !web { if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
+    parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else if mac { "aarch64" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
+    frde_code::FOR_ARM.store(mac, std::sync::atomic::Ordering::Relaxed);
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
     // WHY: it says which program this is, wherever it's compiled.
     let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
@@ -390,6 +395,10 @@ fn run() {
         }
     }
     if let (Some(p), Some(bytes)) = (out, bytes) {
+        // WHY: a Mac remembers the signature of a file, and ends a program that was written over an older one.
+        if mac && std::fs::metadata(&p).is_ok_and(|m| m.is_file()) {
+            let _ = std::fs::remove_file(&p);
+        }
         if let Err(e) = std::fs::write(&p, bytes) {
             return wrong(&format!("{p} can't be written: {e}"));
         }
@@ -495,6 +504,8 @@ Options:
   --first <file>   after --web: only put what ran into the program, by lines with the number of a function
                    and those of its parts, and all else into another file next to it, which ends with .rest
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
+  --mac            make a program for a Mac with Apple's own processor, as it does on one unless it's told otherwise
+  --linux          make a program for Linux on x86-64, as it does there
   --efi            make a program that starts without an operating system
     --at <address>   put a program for Linux there in memory
   --all            look for mistakes also in what nothing uses in the libraries, and in what std declares

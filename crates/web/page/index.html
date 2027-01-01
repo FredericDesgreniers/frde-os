@@ -870,7 +870,11 @@ for (const press of ["click", "touchend", "keydown"]) addEventListener(press, ()
 function openATab(url) {
   if (opensNow(url)) return;
   waitsForATab = url;
-  setTimeout(() => waitsForATab === url && location.assign(url), MS_IN_WHICH_A_PRESS_COUNTS);
+  setTimeout(() => {
+    if (waitsForATab !== url) return;
+    waitsForATab = undefined;
+    location.assign(url);
+  }, MS_IN_WHICH_A_PRESS_COUNTS);
 }
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch;

@@ -104,6 +104,9 @@ pub fn read_link<P: AsRef<Path>>(p: P) -> Result<PathBuf> {
         b = vec![0; b.len() * 2];
     }
 }
+#[cfg(target_os = "macos")]
+pub fn canonicalize<P: AsRef<Path>>(p: P) -> Result<PathBuf> { let mut b = vec![0u8; 1024]; call_with_path(crate::mac::WHERE_IT_IS, p.as_ref(), b.as_mut_ptr() as usize as u64, 0).map(|n| { b.truncate(n); PathBuf::from(OsString::from_vec(b)) }) }
+#[cfg(not(target_os = "macos"))]
 pub fn canonicalize<P: AsRef<Path>>(p: P) -> Result<PathBuf> {
     const ONLY_TO_NAME_IT: u64 = 0o10000000;
     let f = File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | ONLY_TO_NAME_IT, 0)? as i32);

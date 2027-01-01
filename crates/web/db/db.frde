@@ -1,6 +1,6 @@
 use fos_web_data::*;
 use fos_web_ui::{icons, Button, Card, Code, Drawing, Note, Notice, Page, Progress, Row, Slider, Tone};
-use web::{action, follow_each, memo, signal, start, window, Children, Html, Live, Loading};
+use web::{action, follow_each, memo, quietly, signal, start, window, Children, Html, Live, Loading};
 
 mod machine;
 use machine::*;
@@ -13,19 +13,16 @@ const LETTERS_AT_FIRST: u64 = 20_000;
 enum Where {
     Happened,
     Event(u64),
-    Under(&'static str),
+    Under(String),
     Thing(String),
     Between(u64, u64),
 }
 
-type ItsNamesBeginWith = &'static str;
-#[derive(Clone, Copy)]
-struct Kind { begins_with: ItsNamesBeginWith, called: &'static str, icon: Drawing, place: u32 }
-const KINDS: [Kind; 3] = [
-    Kind { begins_with: "f/", called: "Files", icon: icons::FILE_TEXT, place: FILES },
-    Kind { begins_with: "v/", called: "Apps", icon: icons::LAYOUT_DASHBOARD, place: APPS },
-    Kind { begins_with: "s/", called: "System", icon: icons::CPU, place: SYSTEM },
-];
+impl KindOfThing {
+    fn drawing(&self) -> Drawing {
+        match &self.icon[..] { "file-text" => icons::FILE_TEXT, "layout-dashboard" => icons::LAYOUT_DASHBOARD, "cpu" => icons::CPU, _ => icons::DATABASE }
+    }
+}
 const MOST_IN_THE_SIDEBAR: u64 = 50;
 
 fn encoded(name: &str) -> String {
@@ -53,7 +50,7 @@ impl Address {
         let what = match first {
             "event" => rest.parse().ok().map(Where::Event),
             "between" => rest.split_once('/').and_then(|(a, b)| Some(Where::Between(a.parse().ok()?, b.parse().ok()?))),
-            "in" => KINDS.iter().find(|k| k.begins_with == rest).map(|k| Where::Under(k.begins_with)),
+            "in" if !rest.is_empty() => Some(Where::Under(decoded(rest))),
             "thing" => Some(Where::Thing(decoded(rest))),
             _ => None,
         };
@@ -63,7 +60,7 @@ impl Address {
         let path = match what {
             Where::Happened => "all".to_string(),
             Where::Event(n) => format!("event/{n}"),
-            Where::Under(kind) => format!("in/{kind}"),
+            Where::Under(kind) => format!("in/{}", encoded(kind)),
             Where::Thing(name) => format!("thing/{}", encoded(name)),
             Where::Between(a, b) => format!("between/{a}/{b}"),
         };
@@ -87,8 +84,8 @@ fn size(bytes: u64) -> String {
 fn short(name: &str) -> String {
     name.split_once('/').map_or(name, |(_, n)| n).to_string()
 }
-fn kind_of(name: &str) -> Option<&'static Kind> {
-    KINDS.iter().find(|k| name.starts_with(k.begins_with))
+fn kind_of<'a>(name: &str, kinds: &'a [KindOfThing]) -> Option<&'a KindOfThing> {
+    kinds.iter().find(|k| name.starts_with(&k.begins_with[..]))
 }
 
 impl Differs {
@@ -169,13 +166,13 @@ fn Events(chosen: Live<Option<u64>>, then: Live<Option<u64>>, sought: Live<Strin
     </Soon>
 }
 
-fn Entities(kind: Live<&'static str>, chosen: Live<String>, then: Live<Option<u64>>, sought: Live<String>, saved: Live<u64>) -> Html {
+fn Entities(kind: Live<String>, chosen: Live<String>, then: Live<Option<u64>>, sought: Live<String>, only_saved_until: Live<Option<u64>>) -> Html {
     let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (kind.get(), then.get(), most.get()), |(kind, then, most), seen| things(IN_THE_MIDDLE, seen, kind.to_string(), then, most)).is;
+    let all = follow_each(|| (kind.get(), then.get(), most.get()), |(kind, then, most), seen| things(IN_THE_MIDDLE, seen, kind, then, most)).is;
     let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
     let found = that_say(rows, sought, |v| format!("{} {}", v.name, v.look));
     <Soon>
-        {if kind.get() != "f/" { <Strip><small>{format!("Saved now and then, last at event {}. Anything newer is in the events.", saved.get())}</small></Strip> }}
+        {for saved in only_saved_until { <Strip><small>{format!("Saved now and then, last at event {}. Anything newer is in the events.", saved.get())}</small></Strip> }}
         <Wrong why={wrong} />
         <Table called="Entities" empty="Nothing here" columns={vec![(Column::Long, "Name"), (Column::Code, "Value"), (Column::Number, "Size"), (Column::Number, "Since event")]}>{for v in found { <Line is_here={chosen.get() == v.name.get()}>
             <Cell is={Column::Long} text={short(&v.name.get())} to={Address::link(&Where::Thing(v.name.get()), then.get())} />
@@ -187,29 +184,29 @@ fn Entities(kind: Live<&'static str>, chosen: Live<String>, then: Live<Option<u6
     </Soon>
 }
 
-fn Changes(rows: Live<Vec<Differs>>, then: Live<Option<u64>>, empty: Live<String>) -> Html {
+fn Changes(rows: Live<Vec<Differs>>, kinds: Live<Vec<KindOfThing>>, then: Live<Option<u64>>, empty: Live<String>) -> Html {
     <Table called="Changes" empty={empty} columns={vec![(Column::Short, "Change"), (Column::Short, "Kind"), (Column::Long, "Name"), (Column::Code, "Before"), (Column::Code, "After")]}>{for d in rows { <Line>
         <Cell is={Column::Short} text={d.with(|d| d.how().to_string())} tone={d.with(|d| match d.how() { "New" => Some(Tone::Good), "Gone" => Some(Tone::Bad), _ => Some(Tone::Accent) })} />
-        <Cell is={Column::Short} text={d.name.with(|n| kind_of(n).map_or(String::new(), |k| k.called.to_string()))} />
+        <Cell is={Column::Short} text={d.name.with(|n| kinds.with(|all| kind_of(n, all).map_or(String::new(), |k| k.called.clone())))} />
         <Cell is={Column::Long} text={d.name.with(|n| short(n))} to={Address::link(&Where::Thing(d.name.get()), then.get())} />
         <Cell is={Column::Code} text={d.was.with(|v| v.as_ref().map_or(String::new(), |v| v.in_words()))} />
         <Cell is={Column::Code} text={d.is.with(|v| v.as_ref().map_or(String::new(), |v| v.in_words()))} />
     </Line> }}</Table>
 }
 
-fn Between(both: Live<(u64, u64)>, sought: Live<String>) -> Html {
+fn Between(both: Live<(u64, u64)>, kinds: Live<Vec<KindOfThing>>, sought: Live<String>) -> Html {
     let (most, set_most) = signal(AT_FIRST);
     let all = follow_each(|| (both.get(), most.get()), |((since, until), most), seen| differences(IN_THE_MIDDLE, seen, since, until, most)).is;
     let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
     let found = that_say(rows, sought, |d| d.name.clone());
     <Soon>
         <Wrong why={wrong} />
-        <Changes rows={found} then={Some(both.get().1)} empty="Nothing is different" />
+        <Changes rows={found} kinds={kinds} then={Some(both.get().1)} empty="Nothing is different" />
         <HowMany shown={found.with(|f| f.len())} of={rows.with(|r| r.len())} has_more={more} more={|| set_most.update(|m| *m *= TIMES_MORE)} />
     </Soon>
 }
 
-fn Event(number: Live<u64>) -> Html {
+fn Event(number: Live<u64>, kinds: Live<Vec<KindOfThing>>) -> Html {
     let (most, set_most) = signal(LETTERS_AT_FIRST);
     let it = follow_each(|| (number.get(), most.get()), |(number, most), seen| transaction(BESIDE, seen, number, most)).is;
     let (wrong, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
@@ -221,7 +218,7 @@ fn Event(number: Live<u64>) -> Html {
                 <Fact name="Who" is={f.did.who} />
                 <Fact name="Time" is={when(f.did.at.get())} />
             </Facts></Part>
-            <Part title="Changes" side={if f.changed_more.get() { Some("the first of them".to_string()) } else { None }}><Changes rows={f.changed} then={Some(number.get())} empty="Nothing that is kept by itself" /></Part>
+            <Part title="Changes" side={if f.changed_more.get() { Some("the first of them".to_string()) } else { None }}><Changes rows={f.changed} kinds={kinds} then={Some(number.get())} empty="Nothing that is kept by itself" /></Part>
             <Part title="As it was written down"><Code called="The event" text={f.note.text} /><Left of={f.note} more={|| set_most.update(|n| *n *= TIMES_MORE)} /></Part>
         </Group> }}
     </Soon>
@@ -289,13 +286,17 @@ fn Then(then: Live<Option<u64>>, first: Live<u64>, last: Live<u64>, go: impl Fn(
     </Strip>
 }
 
-fn Names(kind: Kind, chosen: Live<String>, then: Live<Option<u64>>) -> Html {
-    let all = follow_each(|| then.get(), |then, seen| things(kind.place, seen, kind.begins_with.to_string(), then, MOST_IN_THE_SIDEBAR)).is;
+fn ItsNames(of: Live<String>, kinds: Live<Vec<KindOfThing>>, chosen: Live<String>, then: Live<Option<u64>>) -> Html {
+    let (number, called) = quietly(|| kinds.with(|all| all.iter().position(|k| k.begins_with == of.get()).map_or((0, String::new()), |n| (n as u32, all[n].called.clone()))));
+    <Fold title={called.clone()} is_open_at_first={number == 0}><Names begins_with={of} place={NAMES_OF_THE_FIRST_KIND + number} chosen={chosen} then={then} /></Fold>
+}
+fn Names(begins_with: Live<String>, place: u32, chosen: Live<String>, then: Live<Option<u64>>) -> Html {
+    let all = follow_each(|| (begins_with.get(), then.get()), |(under, then), seen| things(place, seen, under, then, MOST_IN_THE_SIDEBAR)).is;
     let (names, more) = (rows(all), has_more(all));
     <Soon>
         {for v in names { <Go to={Address::link(&Where::Thing(v.name.get()), then.get())} is_here={chosen.get() == v.name.get()} title={short(&v.name.get())} /> }}
         {if names.with(|n| n.is_empty()) { <Quiet>"Nothing here"</Quiet> }}
-        {if more.get() { <Go to={Address::link(&Where::Under(kind.begins_with), then.get())} title="All of them" /> }}
+        {if more.get() { <Go to={Address::link(&Where::Under(begins_with.get()), then.get())} title="All of them" /> }}
     </Soon>
 }
 
@@ -327,11 +328,12 @@ fn Database(source: Live<String>, told: Live<Result<Overview, String>>, is_lost:
     let name = memo(|| if let Where::Thing(n) = what.get() { n } else { String::new() });
     let number = memo(|| if let Where::Event(n) = what.get() { Some(n) } else { None });
     let both = memo(|| if let Where::Between(a, b) = what.get() { Some((a, b)) } else { None });
-    let kind = memo(|| match what.get() { Where::Under(k) => k, Where::Thing(n) => kind_of(&n).map_or("", |k| k.begins_with), _ => "" });
-    let list = memo(|| if kind.get() == "" { Where::Happened } else { Where::Under(kind.get()) });
+    let kinds = o.kinds;
+    let kind = memo(|| match what.get() { Where::Under(k) => k, Where::Thing(n) => kinds.with(|all| kind_of(&n, all).map_or(String::new(), |k| k.begins_with.clone())), _ => String::new() });
+    let its_kind = memo(|| kinds.with(|all| all.iter().find(|k| k.begins_with == kind.get()).cloned()));
+    let list = memo(|| if kind.get().is_empty() { Where::Happened } else { Where::Under(kind.get()) });
     let percent_used = memo(|| 100.0 * o.used_bytes.get() as f64 / o.room_bytes.get().max(1) as f64);
-    let count_of = |k: Kind| match k.place { FILES => Some(o.files.get().to_string()), APPS => Some(o.views.get().to_string()), _ => None };
-    <Bench title={match both.get() { Some((a, b)) => format!("What changed from event {a} to {b}"), None => KINDS.iter().find(|k| k.begins_with == kind.get()).map_or("Events".to_string(), |k| k.called.to_string()) }}
+    <Bench title={match both.get() { Some((a, b)) => format!("What changed from event {a} to {b}"), None if kind.get().is_empty() => "Events".to_string(), None => its_kind.with(|k| k.as_ref().map_or(kind.get(), |k| k.called.clone())) }}
         tools={<Find called="Filter" value={sought} set={set_sought} />}
         sidebar={<Group>
             <Brand title="Database" icon={icons::DATABASE}>{match &source.get()[..] {
@@ -341,20 +343,20 @@ fn Database(source: Live<String>, told: Live<Result<Overview, String>>, is_lost:
             }}</Brand>
             <Fold title="Browse" is_open_at_first>
                 <Go to={Address::link(&Where::Happened, then.get())} is_here={both.get().is_none() && list.get() == Where::Happened} title="Events" icon={icons::ACTIVITY} side={o.last.get().to_string()} />
-                {for i in 0..KINDS.len() { <Go to={Address::link(&Where::Under(KINDS[i].begins_with), then.get())} is_here={kind.get() == KINDS[i].begins_with} title={KINDS[i].called} icon={KINDS[i].icon} side={count_of(KINDS[i])} /> }}
+                {for k in kinds { <Go to={Address::link(&Where::Under(k.begins_with.get()), then.get())} is_here={kind.get() == k.begins_with.get()} title={k.called} icon={k.with(|k| k.drawing())} side={k.how_many.get().map(|n| n.to_string())} /> }}
             </Fold>
-            {for i in 0..KINDS.len() { <Fold title={KINDS[i].called} is_open_at_first={KINDS[i].place == FILES}><Names kind={KINDS[i]} chosen={name} then={then} /></Fold> }}
+            {for k in kinds { <ItsNames of={k.begins_with} kinds={kinds} chosen={name} then={then} /> }}
             <Foot><span>"Disk"</span><Progress percent={percent_used} /><span>{format!("{:.0}% of {}", percent_used.get(), size(o.room_bytes.get()))}</span></Foot>
         </Group>}>
         {if source.get() == "rest" { <Strip><small>"No tab has your machine open, so this is how it was left. Once one opens, you see it live here."</small></Strip> }}
         {if both.get().is_none() { <Then then={then} first={o.known_since.get().max(1)} last={o.last} go={go} /> }}
         <Beside is_open={number.get().is_some() || !name.get().is_empty()} pane={<Group>
             <PaneTitle title={match number.get() { Some(n) => format!("Event {n}"), None => short(&name.get()) }} close={Address::link(&list.get(), then.get())} />
-            {if number.get().is_some() { <Event number={number.get().unwrap_or(0)} /> } else { <Entity name={name} then={then} /> }}
+            {if number.get().is_some() { <Event number={number.get().unwrap_or(0)} kinds={kinds} /> } else { <Entity name={name} then={then} /> }}
         </Group>}>
             {match what.get() {
-                Where::Between(..) => <Between both={both.get().unwrap_or((0, 0))} sought={sought} />,
-                _ if kind.get() != "" => <Entities kind={kind} chosen={name} then={then} sought={sought} saved={o.state_saved_at} />,
+                Where::Between(..) => <Between both={both.get().unwrap_or((0, 0))} kinds={kinds} sought={sought} />,
+                _ if !kind.get().is_empty() => <Entities kind={kind} chosen={name} then={then} sought={sought} only_saved_until={its_kind.with(|k| k.as_ref().and_then(|k| k.only_saved_until))} />,
                 _ => <Events chosen={number} then={then} sought={sought} />,
             }}
         </Beside>

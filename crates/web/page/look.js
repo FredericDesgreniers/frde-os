@@ -1,4 +1,6 @@
 // WHY: while no tab has the machine, this reads a copy of its disk and never asks for the disk itself, so that it can't write to it.
+const EVERY_MS_WHILE_A_LONG_ANSWER_COMES = 10_000;
+let saidThatWeListenAt = 0;
 const asked = new Map(), UNTIL_A_PAGE_THAT_LOADS_AGAIN_HAS_IT_MS = 1500;
 let from = "looking", ofTheCopy, aMachineIsHere = () => {};
 
@@ -31,6 +33,10 @@ function askAllAgain() {
 const TOLD = '{"told"', HERE = '{"here"';
 send = (event, body) => {
   if (event.rejoin !== undefined) return askAllAgain();
+  if (event.coming !== undefined && Date.now() > saidThatWeListenAt + EVERY_MS_WHILE_A_LONG_ANSWER_COMES) {
+    saidThatWeListenAt = Date.now();
+    tellTheMachine({ got: { tab: name, n: 0 } });
+  }
   if (event !== "note") return;
   const text = new TextDecoder().decode(body);
   if (!text.startsWith(TOLD) && !text.startsWith(HERE)) return;
