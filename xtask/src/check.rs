@@ -1,7 +1,7 @@
 use crate::{
     comments, e2e, lang, marks, names,
     passed::{built, each, hash, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
-    rules, unused,
+    rules, steps, unused,
     vm::root,
 };
 use fos_json::{json, FromJson, Value};
@@ -51,7 +51,7 @@ impl Crate {
 
 pub fn nice(program: &str) -> Command {
     let mut c = Command::new("nice");
-    c.args(["-n10", program]).current_dir(root());
+    c.args(["-n10", program]).current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
     c
 }
 
@@ -338,12 +338,15 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
         if would_run_all_as_it_is_given_no_names {
             run = Command::new("true");
         }
+        let step = format!("tests/{}", p.file);
+        steps::begins(&step);
         let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         let not_built_again_meanwhile = hash(&[p.path.as_ref()]) == *before;
         marked.filter(|_| not_built_again_meanwhile).into_iter().flat_map(marks::Run::remember_what_passed_and_say_which_marks_are_wrong).for_each(|wrong| println!("{wrong}"));
         if !out.status.success() {
             let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).to_string();
             println!("FAILED {}\n{said}", p.file);
+            steps::ends(&step, false, &said);
             let has_a_test_that_failed = |f: &&String| p.its.is_empty() || said.lines().any(|l| l.starts_with(&format!("{}::", lang::module(f))));
             for file in files.iter().filter(has_a_test_that_failed) {
                 let Some(n) = tenth else { break };
@@ -354,11 +357,13 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
         }
         if !not_built_again_meanwhile {
             println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+            steps::ends(&step, false, "it was built again during the checks");
             return Some(false);
         }
         if remember {
             passed.add(if some == all && tenth.is_none() { &name } else { &with_some_tests_or_rounds_left_out }, code);
         }
+        steps::ends(&step, true, &format!("{some} of {all} ran"));
         Some(true)
     };
     let all = [each(&others, PROGRAMS_AT_ONCE, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
@@ -500,7 +505,9 @@ pub fn run(landing: bool) {
             })
         });
         let page = s.spawn(|| {
+            steps::begins("names in the web page");
             let wrong = names::missing_in_what_browsers_run();
+            steps::ends("names in the web page", wrong.is_empty(), &wrong.join("\n"));
             match wrong.is_empty() {
                 true => println!("ok     names in the web page"),
                 false => println!("FAILED names in the web page: these don't exist\n{}", wrong.join("\n")),
@@ -508,7 +515,9 @@ pub fn run(landing: bool) {
             wrong.is_empty()
         });
         let language = s.spawn(|| {
+            steps::begins("the compiler's own tests");
             let wrong = lang::problems(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &|| turn("build", landing));
+            steps::ends("the compiler's own tests", wrong.is_empty(), &wrong.join("\n"));
             match wrong.is_empty() {
                 true => println!("ok     the compiler's own tests"),
                 false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
@@ -518,7 +527,10 @@ pub fn run(landing: bool) {
         let its = part();
         let built = s.spawn(move || {
             let _turn = its;
-            match lang::system(landing) {
+            steps::begins("the kernel and the web page");
+            let built = lang::system(landing);
+            steps::ends("the kernel and the web page", built.is_ok(), built.as_ref().err().map_or("", |why| why));
+            match built {
                 Ok(()) => {
                     println!("ok     the kernel builds, and the web page runs and draws in Chrome");
                     true
@@ -529,7 +541,9 @@ pub fn run(landing: bool) {
                 }
             }
         });
+        steps::begins("building the tests");
         let programs = build_test_programs(landing);
+        steps::ends("building the tests", programs.is_ok(), programs.as_ref().err().map_or("", |why| why));
         drop(turn_to_build);
         let tests = match &programs {
             Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), HowMuch::of(landing), &|| Some(turn("tests", landing))),
@@ -549,10 +563,12 @@ pub fn run(landing: bool) {
 }
 
 pub fn rules_only(landing: bool) {
+    steps::begins("rules");
     stop_if("rules", &rules::problems(&root(), landing));
 }
 
 fn stop_if(what: &str, wrong: &[String]) {
+    steps::ends(what, wrong.is_empty(), &wrong.join("\n\n"));
     if !wrong.is_empty() {
         eprintln!("{}\n\n{} problems with the {what}", wrong.join("\n\n"), wrong.len());
         std::process::exit(1);
@@ -561,11 +577,13 @@ fn stop_if(what: &str, wrong: &[String]) {
 }
 
 fn step(name: &str, args: &[&str]) -> bool {
+    steps::begins(name);
     let out = cargo().args(args).output().expect("run cargo");
+    let text = [out.stdout, out.stderr].concat();
+    steps::ends(name, out.status.success(), &String::from_utf8_lossy(if out.status.success() { &[] } else { &text }));
     if out.status.success() {
         println!("ok     {name}");
     } else {
-        let text = [out.stdout, out.stderr].concat();
         println!("FAILED {name}: cargo {}\n{}", args.join(" "), String::from_utf8_lossy(&text));
     }
     out.status.success()
