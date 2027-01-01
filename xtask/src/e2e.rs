@@ -1,4 +1,4 @@
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, steps, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, image::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, steps, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{
@@ -101,7 +101,7 @@ pub fn run(only: &[String], landing_goes_first: bool) {
     }
 }
 
-// WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/src/emit.rs`), so whatever uses
+// WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/layers/code/src/emit.frde`), so whatever uses
 // more could spoil its own results, or keys. Our own compiler can't, so only what
 // rustc makes is looked at: before that, a table between two functions can look like anything.
 fn no_registers_that_interrupts_do_not_save(efi: &Path) {

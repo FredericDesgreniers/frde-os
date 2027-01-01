@@ -1,5 +1,4 @@
 use crate::{
-    convert::{bring_up_to_date, is_from_an_older_version},
     kept::{apply_and_say_which_files_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
     library::Extension,
     model::{LARGEST_TREE_TO_SHOW, model_request, parse_command, parse_reply, said_so_far},
@@ -33,7 +32,6 @@ use fos_json::Value;
 pub enum Fatal {
     Disk,
     ThisVersionCantRead { event: u64 },
-    OfAnOlderVersion(String),
     Open(OpenError),
 }
 
@@ -217,10 +215,12 @@ impl<D: BlockDevice> Runtime<D> {
         Kept::format(dev, salt, Packs::Nothing).map(Kept::into_device).map_err(|_| Fatal::Disk)
     }
 
-    pub fn open(mut dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
-        if is_from_an_older_version(&mut dev) {
-            dev = bring_up_to_date(dev, now | 1).map_err(|(why, d)| (Fatal::OfAnOlderVersion(why), Some(d)))?;
-        }
+    #[cfg(feature = "simulator")]
+    pub fn format_as_it_was(dev: D, salt: u64, state: &[u8], events: &[&[u8]]) -> Result<D, Fatal> {
+        Kept::format_as_it_was(dev, salt, state, events).map_err(|_| Fatal::Disk)
+    }
+
+    pub fn open(dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
         let Opened { kept, mut state, replayed, torn_tail, repaired } = Kept::open(dev).map_err(|(why, d)| match why {
             CannotOpen::Because(e) => (Fatal::Open(e), Some(d)),
             CannotOpen::ThisVersionCantRead { event } => (Fatal::ThisVersionCantRead { event }, None),
@@ -428,7 +428,7 @@ impl<D: BlockDevice> Runtime<D> {
             return Ok(());
         }
         self.something_may_not_wait = false;
-        self.kept.commit(&self.state, core::mem::take(&mut self.not_durable_yet), None).map_err(|_| Fatal::Disk)
+        self.kept.commit(&self.state, core::mem::take(&mut self.not_durable_yet)).map_err(|_| Fatal::Disk)
     }
 
     fn let_answers_that_nobody_asked_to_keep_make_way(&mut self) {

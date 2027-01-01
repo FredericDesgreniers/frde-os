@@ -4,7 +4,7 @@
 # A change here is a change to the architecture, so ask the owner first. For the split of the compiler into the layers of
 # `ARCHITECTURE.md`, the owner said: "Do whatever you think is needed for layers".
 #
-# It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.rs`, and where all of
+# It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.frde`, and where all of
 # this is going is in `ARCHITECTURE.md`. `own.sh` has the same list for the compiler, which refuses the rest itself.
 
 [frde-base]

@@ -1,4 +1,4 @@
-// The same as `again.rs`, for what macros declare in a body and others can find without its name. As long as any of that is there,
+// The same as `again.frde`, for what macros declare in a body and others can find without its name. As long as any of that is there,
 // nothing is kept of the first half, whatever changes.
 // Bodies are checked at the same time, so one can look for an impl before a macro in another one declares it. What macros declare is
 // checked after all others, so that is where they are looked for here.

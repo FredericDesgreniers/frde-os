@@ -13,12 +13,12 @@ step() {
     if (match($0, /^\/\/[0-9]+ /)) { if (substr($0, 3, RLENGTH - 3) + 0 > n) next; sub(/^\/\/[0-9]+ /, "") }
     if (match($0, /\/\/-[0-9]+$/) && substr($0, RSTART + 3) + 0 <= n) next
     print
-  }' tests/$2.rs
+  }' tests/$2.frde
 }
 # both keep dir [NAME=value]: makes the program in this folder in full and with what was kept.
 both() {
-  (cd $2 && env $3 $frde $1.rs -o full > full.txt 2>&1) &
-  (cd $2 && env $3 FRDE_TIMES=1 FRDE_KEEP=../kept $frde $1.rs -o again > again.txt 2>&1); wait
+  (cd $2 && env $3 $frde $1.frde -o full > full.txt 2>&1) &
+  (cd $2 && env $3 FRDE_TIMES=1 FRDE_KEEP=../kept $frde $1.frde -o again > again.txt 2>&1); wait
 }
 same() { cmp $1/full $1/again || { echo "keep: $1 is another program with what was kept"; tail -3 $1/again.txt; exit 1; }; }
 # The bytes that are so far in what was kept get another last bit, so they're never what they were.
@@ -32,13 +32,13 @@ damage() {
 
 # What was made fast. In each step some functions are made again, but not all.
 fast() {
-  d=$o/$2; mkdir -p $d; step $1 keep > $d/keep.rs; both keep $d; same $d
+  d=$o/$2; mkdir -p $d; step $1 keep > $d/keep.frde; both keep $d; same $d
   set -- $2 $3 $(sed -n 's/.* keep: \([0-9]*\) kept, \([0-9]*\) new$/\1 \2/p' $d/again.txt)
   case $2 in all) ok=$(($3 == 0 && $4 > 0));; none) ok=$(($3 > 0 && $4 == 0));; some) ok=$(($3 > $4 && $4 > 0));; esac
   [ "$ok" = 1 ] || { echo "keep: in step $1 $2 should be new, but $3 were kept and $4 are new"; exit 1; }
 }
 all_fast() {
-  o=target/run/keep/fast; last=$(grep -o '^//[0-9]* ' tests/keep.rs | tr -dc '0-9\n' | sort -n | tail -1)
+  o=target/run/keep/fast; last=$(grep -o '^//[0-9]* ' tests/keep.frde | tr -dc '0-9\n' | sort -n | tail -1)
   fast 0 0 all; fast 0 same none
   # One more line moves everything after it, and that alone changes no function.
   fast 1 1 none
@@ -56,9 +56,9 @@ all_fast() {
 
 # The first half. The program says what has to be kept of it in each step.
 half() {
-  d=$o/$2; mkdir -p $d; step $1 $prog > $d/$prog.rs
+  d=$o/$2; mkdir -p $d; step $1 $prog > $d/$prog.frde
   { echo "some words"; [ $1 -lt 10 ] || echo "and more"; } > $d/words.txt
-  echo 'pub struct Twin(pub u32);' > $d/twin.rs
+  echo 'pub struct Twin(pub u32);' > $d/twin.frde
   was=$(cat $o/kept/*.front 2> /dev/null | cksum); both $prog $d FRDE_WORDS=$(($1 < 11 ? 1 : 11))
   if [ $3 = wrong ]; then
     # Which number a closure has in a mistake is luck.
@@ -72,7 +72,7 @@ half() {
 }
 all_steps() {
   prog=$1; o=target/run/keep/$prog; mkdir -p $o; half 0 0 anew; half 0 same half
-  sed -n 's,^//= \([0-9]* [a-z]*\) .*,\1,p' tests/$prog.rs > $o/steps
+  sed -n 's,^//= \([0-9]* [a-z]*\) .*,\1,p' tests/$prog.frde > $o/steps
   while read -r last how; do half $last $last $how; done < $o/steps
 }
 all_half() {
@@ -86,29 +86,29 @@ all_half() {
 # Which libraries it may name counts too.
 libraries() {
   o=target/run/keep/may; mkdir -p $o; cd $o
-  echo 'pub fn x() -> u32 { 5 }' > lib.rs; echo 'fn b() -> u32 { lib::x() } fn main() { println!("{}", b()) }' > prog.rs
-  FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs -o out && ! FRDE_KEEP=kept $frde lib=lib.rs prog=prog.rs::std -o out 2> /dev/null && return
+  echo 'pub fn x() -> u32 { 5 }' > lib.frde; echo 'fn b() -> u32 { lib::x() } fn main() { println!("{}", b()) }' > prog.frde
+  FRDE_KEEP=kept $frde lib=lib.frde prog=prog.frde -o out && ! FRDE_KEEP=kept $frde lib=lib.frde prog=prog.frde::std -o out 2> /dev/null && return
   echo "keep: a library is named that it may not name"; exit 1
 }
 
 # What a library has wrong only counts for who uses it, or with `--all`. It's the same with what was kept, and what comes before a change.
 says() { # yes or no, whether it's right, and with yes also what the program prints
   for keep in "" kept; do
-    FRDE_KEEP=$keep $frde lib=lib.rs prog=prog.rs -o out > say 2>&1; e=$?
+    FRDE_KEEP=$keep $frde lib=lib.frde prog=prog.frde -o out > say 2>&1; e=$?
     [ $e = $([ $1 = yes ] && echo 0 || echo 1) ] || { echo "unused: ${3:-$2} (kept: ${keep:-nothing}) should be $1"; head -4 say; exit 1; }
-    [ $1 = yes ] || ! $frde --all lib=lib.rs prog=prog.rs -o all > /dev/null 2>&1 || { echo "unused: ${3:-$2} is right with --all"; exit 1; }
+    [ $1 = yes ] || ! $frde --all lib=lib.frde prog=prog.frde -o all > /dev/null 2>&1 || { echo "unused: ${3:-$2} is right with --all"; exit 1; }
     [ $1 = no ] || [ "$(./out)" = "$2" ] || { echo "unused: ${3:-$2} (kept: ${keep:-nothing}) prints something else"; exit 1; }
   done
 }
 unused() {
   o=target/run/keep/unused; mkdir -p $o; cd $o
-  echo 'fn main() { println!("{}", lib::five()) }' > five.rs
-  main() { echo "fn main() { println!(\"{}\", $1) }" > prog.rs; }
-  lib() { printf '%s\n' 'pub fn five() -> u32 { 5 }' "$@" > lib.rs; }
+  echo 'fn main() { println!("{}", lib::five()) }' > five.frde
+  main() { echo "fn main() { println!(\"{}\", $1) }" > prog.frde; }
+  lib() { printf '%s\n' 'pub fn five() -> u32 { 5 }' "$@" > lib.frde; }
   wrong='pub fn wrong() -> u32 { "five" }'; right='pub fn wrong() -> u32 { 6 }'
   lib "$right"; main 'lib::five()'; says yes 5
   lib "$wrong"; says yes 5
-  $frde --all lib=lib.rs prog=prog.rs -o out 2> /dev/null && { echo "unused: --all doesn't find it"; exit 1; }
+  $frde --all lib=lib.frde prog=prog.frde -o out 2> /dev/null && { echo "unused: --all doesn't find it"; exit 1; }
   main 'lib::five() + 0 * lib::wrong()'; says no "a wrong one that is used"
   lib "$right"; says yes 5; main 'lib::wrong()'; says yes 6; lib "$wrong"; says no "one that was right"
   # Who gives something away twice is found later than who has the wrong type.
@@ -146,15 +146,15 @@ unused() {
   lib 'macro_rules! f { () => { fn q() { f!{} } fn r() { f!{} } } } pub fn text() -> u32 { f!{} 5 }'; says no "a macro that makes two functions that call it"
   # Many threads find one of these each.
   lib $(awk 'BEGIN { for (i = 0; i < 40; i++) printf "macro_rules! m%d { () => { fn q%d() { m%d!{} } fn r%d() { m%d!{} } } } fn a%d() { m%d!{} } ", i, i, i, i, i, i, i }') 'pub fn text() -> u32 { 5 }'
-  for n in 1 2 3 4 5 6 7 8; do $frde --all lib=lib.rs prog=prog.rs -o out 2>&1 | grep '^error: a macro makes'; done | sort | uniq -c | grep -q '^ *8 ' || { echo "unused: it's luck which function a macro makes over and over"; exit 1; }
+  for n in 1 2 3 4 5 6 7 8; do $frde --all lib=lib.frde prog=prog.frde -o out 2>&1 | grep '^error: a macro makes'; done | sort | uniq -c | grep -q '^ *8 ' || { echo "unused: it's luck which function a macro makes over and over"; exit 1; }
   lib $(awk 'BEGIN { printf "macro_rules! endless { () => { "; for (i = 0; i < 300; i++) printf "fn q%d() { endless!{} } ", i; print "} } pub fn text() -> u32 { endless!{} 5 }" }')
-  timeout 10 $frde lib=lib.rs prog=prog.rs -o out > /dev/null 2>&1; [ $? = 1 ] || { echo "unused: many functions that a macro makes over and over aren't stopped soon"; exit 1; }
+  timeout 10 $frde lib=lib.frde prog=prog.frde -o out > /dev/null 2>&1; [ $? = 1 ] || { echo "unused: many functions that a macro makes over and over aren't stopped soon"; exit 1; }
   # A macro that a macro makes is only known once a body that calls that is checked.
   ends='macro_rules! ends { () => { fn z() {} } }'
   lib "$ends" $(awk 'BEGIN { printf "macro_rules! endless { () => { macro_rules! again { () => { endless!{} } } fn g() { again!{} } "; for (i = 0; i < 100; i++) printf "fn q%d() { ends!{} } ", i; print "} } pub fn text() -> u32 { endless!{} 5 }" }')
-  timeout 10 $frde lib=lib.rs prog=prog.rs -o out 2>&1 | grep -q 'a macro makes `g`' || { echo "unused: many functions that a macro in a macro makes over and over aren't stopped soon"; exit 1; }
+  timeout 10 $frde lib=lib.frde prog=prog.frde -o out 2>&1 | grep -q 'a macro makes `g`' || { echo "unused: many functions that a macro in a macro makes over and over aren't stopped soon"; exit 1; }
   lib 'macro_rules! endless { () => { macro_rules! again { () => { endless!{} } } fn g() { again!{} } fn h() { again!{} } } } pub fn text() -> u32 { endless!{} 5 }'
-  $frde lib=lib.rs prog=prog.rs -o out 2>&1 | grep -q 'a macro makes `g`' || { echo "unused: a macro in a macro makes two functions over and over, and nobody says which"; exit 1; }
+  $frde lib=lib.frde prog=prog.frde -o out 2>&1 | grep -q 'a macro makes `g`' || { echo "unused: a macro in a macro makes two functions over and over, and nobody says which"; exit 1; }
   main '{ use lib::Is; (&5u32).is() }'; lib "$is" 'macro_rules! f { () => { macro_rules! again { () => { is!(u32); } } fn q() { again!{} } } } pub fn unused() { f!{} }'; says yes 2; main 'lib::text()'
   # Functions that others make while the last ones are checked, after a trait was declared.
   late='macro_rules! e { () => { fn z() {} } } macro_rules! f { () => { fn q() { e!{} } } } macro_rules! t { () => { trait T {} } } pub fn text() -> u32 { f!{} 5 }'
@@ -172,7 +172,7 @@ unused() {
   lib "$dropped" 'pub fn text() -> u32 { d!{} let x = String::from("x"); let _s = S(&x); 3 }'; says yes 3
   # What nobody needs isn't even parsed.
   main 'lib::five()'; lib 'pub fn no_words() -> u32 { 5 5 }'; says yes 5
-  $frde --all lib=lib.rs prog=prog.rs -o out 2> /dev/null && { echo "unused: --all doesn't parse it"; exit 1; }
+  $frde --all lib=lib.frde prog=prog.frde -o out 2> /dev/null && { echo "unused: --all doesn't parse it"; exit 1; }
   main 'lib::no_words()'; says no "one that isn't in our language"
   lib 'pub fn no_end() -> u32 { ('; main 'lib::five()'; says no "a brace without an end"
   lib 'pub fn items() -> u32 { const TWO: u32 = 2; fn three() -> u32 { 3 } struct S(u32); S(TWO + three()).0 }'; main 'lib::items()'; says yes 5
@@ -186,20 +186,20 @@ unused() {
     macro_rules! length { ($t:expr) => { let _ = [0u8; $t]; } } macro_rules! arg { ($t:expr) => { g::<$t>() } } macro_rules! block { ($t:block) => { let _ = [0u8; if true { 3 } else $t]; } }
     macro_rules! call { ($t:path) => { let _: [u8; if true { 3 } else { $t!() }]; } } macro_rules! words { ($($t:tt)*) => { let _ = [0u8; $($t)*]; } } pub struct G<const N: usize>; fn g<const N: usize>() {}'
   all=; for number in "{ $two 3 }" "if true { 3 } else { $two 4 }" "if true { 3 } else { m!() }" "if true { 3 } else { let _x: Option<usize>= None; $two 4 }" "if true { 3 } else { size_of::<<u32 as Tr>::A>(); $two 4 }" \
-      "if true { 3 } else { use m as n; n!() }" "if true { 3 } else { macro_rules! n { (\$a:tt) => { m!\$a } } n!(()) }" "if true { 3 } else { #[path = \"im.rs\"] mod f; 4 }"; do
-   n=$((${n:-0} + 1)); (mkdir -p number$n; cd number$n; echo "use crate::Is; $two" > im.rs; cp ../prog.rs .
+      "if true { 3 } else { use m as n; n!() }" "if true { 3 } else { macro_rules! n { (\$a:tt) => { m!\$a } } n!(()) }" "if true { 3 } else { #[path = \"im.frde\"] mod f; 4 }"; do
+   n=$((${n:-0} + 1)); (mkdir -p number$n; cd number$n; echo "use crate::Is; $two" > im.frde; cp ../prog.frde .
     for in in "enum E { A = $number }" "let _: [u8; $number];" "let _ = g::<{ $number }>();" "fn f(_: [u8; $number]) {}" "let _ = [0u8; $number];" "assert!([0u8; $number].len() == 3);" \
         "ty!([u8; $number]);" "item!(enum E { A = $number });" "path!(G<{ $number }>);" "expr!(g::<{ $number }>());" "length!($number);" "arg!($number);" "block!({ $number });" "words!($number);" "made!();" "call!(m);"; do
       lib "$is macro_rules! m { () => { { $two 4 } } } $with macro_rules! made { () => { let _ = [0u8; $number]; } } pub fn unused() { $in }"
-      ! $frde lib=lib.rs prog=prog.rs -o out 2> say && grep -q "nothing can be declared in a number" say || { echo "unused: an impl in a number is lost: $in"; head -4 say; exit 1; }
+      ! $frde lib=lib.frde prog=prog.frde -o out 2> say && grep -q "nothing can be declared in a number" say || { echo "unused: an impl in a number is lost: $in"; head -4 say; exit 1; }
     done) & all="$all $!"
   done
   for one in $all; do wait $one || exit 1; done
   lib 'pub trait Tr { type A; } impl Tr for u32 { type A = u8; } pub fn w() -> usize { let a: [u8; if true { 3 } else { let _x: Option<usize>= None; size_of::<<u32 as Tr>::A>() }] = [0; 3]; a.len() }'; main 'lib::w()'; says yes 3
-  lib "$is" 'macro_rules! file { () => { #[path = "im.rs"] mod f; } } pub fn unused() { file!(); }'; echo "use crate::Is; $two" > im.rs; says no "a file that a macro in a function brings in"
+  lib "$is" 'macro_rules! file { () => { #[path = "im.frde"] mod f; } } pub fn unused() { file!(); }'; echo "use crate::Is; $two" > im.frde; says no "a file that a macro in a function brings in"
   lib 'pub enum E { A = if true { 3 } else { panic!() } } pub fn w() -> isize { let _: [u8; if true { 3 } else { panic!("no {}", 1) }] = [0; if true { 3 } else { unreachable!() }]; E::A as isize }'; main 'lib::w()'; says yes 3
   for in in 'fn f() {}' 'struct S;' 'enum E { A }' 'trait T {}' 'const C: u8 = 1;' 'static S: u8 = 1;' 'type T = u8;' 'use std::fmt;' 'mod m {}' 'extern "C" { fn g(); }' 'macro_rules! m { () => {} }' 'unsafe fn f() {}' 'const fn f() {}' 'extern "C" fn f() {}' '#[derive(Clone)] struct S;'; do
-    lib "pub fn unused() { $in }"; $frde --all lib=lib.rs prog=five.rs -o out > say 2>&1 || { echo "unused: $in"; head -3 say; exit 1; }
+    lib "pub fn unused() { $in }"; $frde --all lib=lib.frde prog=five.frde -o out > say 2>&1 || { echo "unused: $in"; head -3 say; exit 1; }
   done
   # An impl can make two of std clash that it doesn't name.
   main 'lib::five()'; lib 'use std::collections::HashMap; impl Iterator for HashMap<u64, u64> { type Item = u8; fn next(&mut self) -> Option<u8> { None } }'; says no "a map that is an iterator"
@@ -211,10 +211,10 @@ unused() {
   lib 'pub fn f() { impl !Sync for u32 {} }'; says no "a number that threads can't share, in a function"
   lib 'macro_rules! m { () => { impl !Sync for u32 {} } } pub fn f() { m!() }'; says no "a number that threads can't share, by a macro"
   # The library that is read last has other features than the one whose body is parsed then.
-  echo 'pub fn six() -> u32 { 6 }' > other.rs; main 'lib::which() + other::six()'
+  echo 'pub fn six() -> u32 { 6 }' > other.frde; main 'lib::which() + other::six()'
   lib '#[cfg(feature = "a")] const A: u32 = 1; #[cfg(not(feature = "a"))] const B: u32 = 2; pub fn which() -> u32 { #[cfg(feature = "a")] { return A; } #[cfg(not(feature = "a"))] { return B; } }'
   for f in a:7 b:8; do
-    $frde lib=lib.rs:${f%:*} other=other.rs:c prog=prog.rs -o out && [ "$(./out)" = ${f#*:} ] || { echo "unused: a body is read with the features of another library"; exit 1; }
+    $frde lib=lib.frde:${f%:*} other=other.frde:c prog=prog.frde -o out && [ "$(./out)" = ${f#*:} ] || { echo "unused: a body is read with the features of another library"; exit 1; }
   done
   # A macro can put a call together from pieces.
   main '{ use lib::Is; (&5u32).is() }'
@@ -236,7 +236,7 @@ unused() {
   main '(lib::a(), lib::b(String::new()), lib::c(), lib::d(), lib::e()).0'
   lib 'pub fn a() -> u32 { "x" } pub fn b(s: String) -> u32 { drop(s); drop(s); 1 } const fn w() -> u32 { "no" } const W: u32 = w(); pub fn c() -> u32 { W } const NO: u32 = [1u32, 2][5]; pub fn d() -> u32 { NO } pub trait Bad { fn new() -> Self; } pub fn e() -> usize { size_of::<&dyn Bad>() }'
   for _ in 1 2 3 4 5 6 7 8 9 10; do says no "five mistakes"; tail -1 say; done | sort -u > all; [ "$(cat all)" = "5 errors" ] || { echo "unused: it isn't always the same mistakes"; cat all; exit 1; }
-  main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
+  main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.frde; says no "a wrong one of the program itself"
 }
 
 # The compiler that it's all made from comes from the internet, so another one never runs, and isn't kept: neither

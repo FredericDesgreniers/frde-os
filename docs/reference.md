@@ -75,7 +75,7 @@ among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
-`bun`, `node`, and `cargo install --locked cargo-deny`.
+`bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
 ## In a web page
 
@@ -91,9 +91,7 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. Only one tab can have it, so the machine runs in that one.
-  In front of it is a map of which parts were ever written (`web/src/sparse.frde`), because
-  looking for a disk of an older version reads in many places, and each read is slow in a browser.
-  A disk of any older version is brought up to date here too, in place.
+  In front of it is a map of which parts were ever written (`web/src/sparse.frde`), because each read is slow in a browser.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
@@ -289,7 +287,7 @@ is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If i
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
-other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
+other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.rs` have the details.
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
@@ -920,9 +918,11 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 | One file at any past moment | 0.06 ms | 0.09 ms |
 | Everything at any past moment | 2.4 ms | 10 ms |
 
-`./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from
-before the database is converted at the next start, with its history, and the old one is kept
-next to it as `disk-before-the-database.img`.
+`./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from before the database (2027) is too old to
+be read. The system sets it up as a new one, also in a browser, and what was on it is gone. One that an
+earlier version had already moved into the database still opens, even if that was cut off before its very last step. If the power fails while a disk
+is set up, the next start does it again. A device that leaves rubbish in a sector it was writing at that moment is the exception:
+the system then takes the disk for someone else's and leaves it alone.
 
 ## Your threads in T3 Code
 

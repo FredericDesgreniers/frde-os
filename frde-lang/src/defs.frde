@@ -1526,13 +1526,15 @@ impl<'a> Scope<'a> {
                         return me;
                     };
                     let life = life.map(|_| l.life(life, t.span));
-                    let mut may_hold_borrows_for = life.filter(|l| **l != *crate::lives::fixed()).into_iter().collect::<Vec<_>>();
+                    let mut may_hold_borrows_for = life.into_iter().collect::<Vec<_>>();
                     for p in &out {
                         p.each(&mut |t| if matches!(*t, Kind::Param(i, _) if i >= FIRST_LIFE_PARAM && i != u32::MAX) && !may_hold_borrows_for.contains(&t) { may_hold_borrows_for.push(t) });
                     }
                     if !module(self.module).rust {
                         may_hold_borrows_for.extend(l.written_or_left_out.borrow().iter().filter(|t| !may_hold_borrows_for.contains(t)).copied().collect::<Vec<_>>());
                     }
+                    // WHY: each of these gets another lifetime where it's used, and `'static` may not.
+                    may_hold_borrows_for.retain(|l| **l != *crate::lives::fixed());
                     let full = mk(Kind::Opaque(*f, n as u32, list(&[args, &may_hold_borrows_for[..]].concat())));
                     made.borrow_mut()[n] = out.iter().map(|p| p.fold(&mut |t| (t == me).then_some(full))).collect();
                     if let Some(life) = life {

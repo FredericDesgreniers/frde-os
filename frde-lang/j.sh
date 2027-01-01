@@ -3,11 +3,11 @@
 # bytes of what isn't a number, and `moved`, which calls itself deeper than JavaScript lets it.
 cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target/js
 one() {
-  n=$(basename $1 .rs); o=target/js/$n; rm -f $o.mjs $o.js
+  n=$(basename ${1%.*}); o=target/js/$n; rm -f $o.mjs $o.js
   timeout -s KILL 60 ${FRDE:-./target/frde} a=$1:told --js -o $o.js > $o.err 2>&1 || { echo "$n: doesn't compile"; head -${N:-6} $o.err; exit 1; }
   mv $o.js $o.mjs
   timeout -s KILL 200 node $o.mjs < $1 > $o.said 2> $o.nodeerr; echo "exit $?" >> $o.said
-  cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
+  cmp -s ${1%.*}.out $o.said || { echo "$n: differs"; diff ${1%.*}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
 }
 # The components of the system, where a page is made of them.
 made_of() { grep -q "^ *use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; grep -q "^ *use fos_web_data" $1 && echo fos_web_data=../crates/web-data/src/lib.frde; }
@@ -53,19 +53,19 @@ crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossi
 names() { node tests/web/names.mjs && node tests/web/sums.mjs && node tests/web/rows.mjs; }
 small() { o=target/js/small; ${FRDE:-./target/frde} build tests/web/small.frde -o $o && node tests/web/small.mjs $o 1000 $1; }
 case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|small|pages) "$1" $2; exit;; esac
-[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
+[ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.frde tests/run/*.rs | grep -v "/\(over\|moved\)\.frde")
 mkdir -p target/js/served; rm -rf target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
 all() {
   # WHY: this one takes most of a minute, so it has to begin first.
-  echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
+  echo "$@" | tr ' ' '\n' | grep /decimal.frde | sed 's/^/one /'
   echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo small ${SEED:-1}; echo styled -
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done
   for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/data.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
   for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/data.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde; do echo page $f; done
-  echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
+  echo "$@" | tr ' ' '\n' | grep -v /decimal.frde | sed 's/^/one /'
   for t in Fine 'Any<Fine>' Even Deep Admin Who 'Any<Proof>'; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'
 }

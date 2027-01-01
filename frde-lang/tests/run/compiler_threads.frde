@@ -1,5 +1,5 @@
 //! What the compiler's layer `base` promises about work that its threads share.
-#[path = "../../layers/base/src/lib.rs"]
+#[path = "../../layers/base/src/lib.frde"]
 #[allow(dead_code)]
 mod base;
 use std::{
@@ -62,10 +62,10 @@ fn a_memo_makes_a_value_only_once_however_many_want_it() {
 }
 fn a_program_says_nothing_of_the_folders_of_this_computer() {
     let _ = base::LIBRARY.set("/home/someone/frde/std/lib.frde".into());
-    assert_eq!(base::short("/home/someone/secret/a.rs"), "a.rs");
+    assert_eq!(base::short("/home/someone/secret/a.frde"), "a.frde");
     assert_eq!(base::short("/home/someone/.cargo/registry/src/index-1/libm-1/src/lib.rs"), "libm-1/src/lib.rs");
     assert_eq!(base::short("/home/someone/frde/std/vec.frde"), "std/vec.frde");
-    assert_eq!(base::short("../../src/a.rs"), "src/a.rs");
+    assert_eq!(base::short("../../src/a.frde"), "src/a.frde");
 }
 fn main() {
     results_of_each_are_in_order();

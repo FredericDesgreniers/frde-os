@@ -1,15 +1,15 @@
 #!/bin/sh
-# What is wrong has to be refused. What is in right.rs, or as `//# right-name`, has to be accepted, and to print what tests/wrong/right.out says.
+# What is wrong has to be refused. What is in right.frde, or as `//# right-name`, has to be accepted, and to print what tests/wrong/right.out says.
 # `//# name more` is something that Rust refuses and frde-lang takes on purpose.
 cd "$(dirname "$0")"; . ./mac.sh; d=target/run/wrong; mkdir -p target/run/wrong; rm -f target/run/wrong/*
 n=0
-for f in ${@:-tests/wrong/*.rs}; do
-  k=$(basename $f .rs)
-  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".rs"; next } o { print > o }' $f
+for f in ${@:-tests/wrong/*.frde}; do
+  k=$(basename $f .frde)
+  awk -v d=$d/$k 'sub(/^\/\/# /, "") { o = d "-" $1 ($2 ? "+more" : "") ".frde"; next } o { print > o }' $f
 done
 awk -v d=$d 'sub(/^\/\/# /, "") { o = d "/" $1 ".want"; printf "" > o; next } { print > o }' tests/wrong/right.out
 one() {
-  f=$1; b=${f%.rs}; k=$(basename $b); grep -q 'fn main' $f || echo 'fn main() {}' >> $f
+  f=$1; b=${f%.frde}; k=$(basename $b); grep -q 'fn main' $f || echo 'fn main() {}' >> $f
   # Each takes less than a second. One without an end isn't refused, and nobody should wait long for it.
   timeout -s KILL 60 ${FRDE:-./target/frde} a=$f -o $b.out > $b.err 2>&1; e=$?
   case $k in
@@ -21,5 +21,5 @@ one() {
     *) [ $e = 1 ] || echo "$k: is wrong, and isn't refused ($e)";;
   esac
 }
-for f in $d/*.rs; do one $f > ${f%.rs}.say & n=$((n+1)); [ $((n%16)) = 0 ] && wait; done; wait
+for f in $d/*.frde; do one $f > ${f%.frde}.say & n=$((n+1)); [ $((n%16)) = 0 ] && wait; done; wait
 cat $d/*.say; bad=$(cat $d/*.say | grep -c '^[a-z]*-[a-z_0-9+-]*: '); echo "$n programs, $bad not as they should be"; [ $bad = 0 ]

@@ -139,7 +139,7 @@ pub fn list(order: &[Gid], codes: &Map<Gid, Code>, with: &[MadeByOthers], start:
     with.iter().for_each(|p| drop(all.add(&p.file)));
     let mut look = Look { names: different_names_that_stay_when_others_change(order), with: all.0, without_what_it_leads_to: Map::default() };
     let mut h = sum();
-    h.add(include_bytes!("link.rs")).add(include_bytes!("marks.rs"));
+    h.add(include_bytes!("link.frde")).add(include_bytes!("marks.frde"));
     let mut out = format!("{:032x} the start\n", look.number_of_the_code(&mut h, &start.code, &start.needs, &[]));
     for (g, c) in order.iter().filter_map(|g| Some((g, codes.get(g)?))) {
         out += &format!("{:032x} {}\n", look.number_of_the_code(&mut sum(), &c.bytes, &c.needs, &c.sites), look.names[g]);

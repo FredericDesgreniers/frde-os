@@ -68,10 +68,10 @@ Each only knows the ones above it. `time` tells `signs` what waits, and keeps wh
 | `graph` | values, calculations, who asked what, and who belongs to whom | knows about time, a page or a network | `src/js/live.js` |
 | `time` | changes that wait, guesses, failures, and when something lands | knows what a page is | `src/js/live.js` |
 | `data` | the fields and rows of a value, by key | decides when something lands | `src/js/live.js` |
-| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.rs` |
+| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.frde` |
 | `signs` | what is shown while something waits, takes long or fails, if nobody says otherwise | decides what waits | `src/js/signs.js` |
 | `browser` | the page in a browser, and taking over one that came from a server | calculates | `src/js/page.js`, `src/js/over.js` |
-| `shared` | what everyone sees, the order of its changes, and undoing one | trusts what a browser sends, or tells of what isn't on the disk yet | `src/js/shared.js`, `std/shared.frde`, `src/shared.rs` |
+| `shared` | what everyone sees, the order of its changes, and undoing one | trusts what a browser sends, or tells of what isn't on the disk yet | `src/js/shared.js`, `std/shared.frde`, `src/shared.frde` |
 | `server` | the page as text, sent while it's made, and calls from the browser | trusts what a browser sends | `src/js/server.js`, `src/js/cross.js` |
 
 The first three are plain JavaScript that every page shares, and only what a page uses of it is in its script. `tests/web/live.mjs` makes thousands of random

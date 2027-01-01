@@ -432,7 +432,7 @@ unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall
 // WHY: the file is the memory itself, so that the marks are all there however this ends, also those of other threads.
 fn keep_marks(file: &str) {
     const HERE: u64 = 0x1000_0000;
-    // SAFETY: only the marks are there, which `marks.rs` puts at the same address, and nobody holds on to them.
+    // SAFETY: only the marks are there, which `marks.frde` puts at the same address, and nobody holds on to them.
     unsafe {
         let f = x86_syscall(2, file.as_ptr() as usize as u64, 0x242, 0o644, 0, 0, 0) as u64;
         // WHY: Linux stops where the marks do.
