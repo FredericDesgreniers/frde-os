@@ -21,11 +21,10 @@ mod tcp;
 mod unpack;
 mod wire;
 
-pub use http::{html_to_text, readable, Request, Response, Url, MAX_BODY};
+pub use http::{html_to_text, readable, Reader, Request, Response, Url, MAX_BODY};
 pub use wire::{Ip, Mac};
 
 use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
-use http::Reader;
 use kept::Kept;
 use stack::{Resolved, Stack};
 use fos_vault::{ClientConfig, Clock, Tls};

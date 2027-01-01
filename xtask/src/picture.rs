@@ -69,7 +69,7 @@ impl Encoder {
         }
         std::mem::swap(&mut self.shown_in_the_browser, &mut self.next);
         let mut message = (out.len() as LengthBeforeItIsPacked).to_le_bytes().to_vec();
-        message.extend(lz4_flex::block::compress(&out));
+        message.extend(crate::lz4::pack(&out));
         Some(message)
     }
 
@@ -185,7 +185,8 @@ mod tests {
 
     fn what_the_page_does_with_a_message(picture: &mut Vec<u32>, m: &[u8]) {
         let len = u32::from_le_bytes(m[..4].try_into().unwrap()) as usize;
-        let data = lz4_flex::block::decompress(&m[4..], len).unwrap();
+        let data = crate::lz4::unpack(&m[4..]);
+        assert_eq!(data.len(), len);
         let mut at = 0;
         let mut next = || {
             at += 2;

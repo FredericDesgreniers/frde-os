@@ -1,5 +1,5 @@
 pub use crate::web::base64;
-use crate::web;
+use crate::{fetch, web};
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -33,10 +33,8 @@ fn file() -> PathBuf {
 
 // WHY: no error here quotes Google's answer, because that holds the tokens.
 fn ask_for_tokens(form: &[(&str, &str)]) -> Result<Value, String> {
-    let config = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(20))).http_status_as_error(false).build();
-    let mut r = ureq::Agent::from(config).post(WHERE_TOKENS_ARE_MADE).send_form(form.iter().copied()).map_err(|e| format!("Google can't be reached: {e}"))?;
-    let text = r.body_mut().read_to_string().map_err(|e| format!("Google's answer was cut off: {e}"))?;
-    let v: Value = fos_json::from_str(&text).unwrap_or_default();
+    let r = fetch::fetch(&fetch::form(WHERE_TOKENS_ARE_MADE, form), Duration::from_secs(20)).map_err(|e| format!("Google can't be reached: {e}"))?;
+    let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
     match v["error"].as_str() {
         Some("invalid_grant") => Err("the sign-in to Google has expired or was taken back. Run `./os connect google` again on the computer that runs this one".into()),
         Some(why) => Err(format!("Google refused to sign in: {why}")),

@@ -1,5 +1,6 @@
-use crate::{connect::Google, lang, image::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, steps, viewer, vm::{self, Machine}};
+use crate::{connect::Google, fetch::fetch, lang, image::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, steps, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
+use fos_net::Request;
 use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{
     collections::VecDeque,
@@ -625,9 +626,19 @@ fn knows_where_its_texts_are(m: &mut Machine) {
     assert!(long != closed && inside(&long, 640, 750), "a long prompt takes more room: {long:?}");
 }
 
+const LONGEST_MESSAGE_OF_A_MACHINE: usize = 64 << 20;
+
+fn bytes_of(m: Message) -> Vec<u8> {
+    match m {
+        Message::Text(t) => t.into_bytes(),
+        Message::Bytes(b) => b,
+        Message::Ping | Message::Pong | Message::Close => vec![],
+    }
+}
+
 struct PageOverASocket {
     tab: fos_web::Tab<Image>,
-    socket: tungstenite::WebSocket<std::net::TcpStream>,
+    socket: Socket<std::net::TcpStream>,
     parts: Vec<u8>,
     began: Instant,
 }
@@ -635,8 +646,8 @@ struct PageOverASocket {
 impl PageOverASocket {
     fn new(port: u16, path: &str) -> Self {
         let s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let (socket, _) = tungstenite::client(format!("ws://127.0.0.1:{port}{path}"), s).unwrap();
-        socket.get_ref().set_read_timeout(Some(Duration::from_millis(5))).unwrap();
+        let socket = Socket::connect(s, "127.0.0.1", path, LONGEST_MESSAGE_OF_A_MACHINE).unwrap();
+        socket.pipe.set_read_timeout(Some(Duration::from_millis(5))).unwrap();
         let mut e = Self { tab: fos_web::Tab::of_a_machine_on_another_computer("elsewhere".into(), None, fos_sim::spaces()), socket, parts: vec![], began: Instant::now() };
         e.tab.event(0, fos_web::Event::PageSize(800, 600), b"").unwrap();
         e
@@ -647,30 +658,30 @@ impl PageOverASocket {
             assert!(self.began.elapsed() < vm::STUCK, "never got to: {what}");
             self.tab.step(1_800_000_000_000 + up, up).unwrap();
             for note in self.tab.notes_for_other_tabs() {
-                if self.socket.send(fos_json::to_string(&note).into()).is_err() {
+                if self.socket.send(&Message::Text(fos_json::to_string(&note))).is_err() {
                     return false;
                 }
             }
             match self.socket.read() {
                 Ok(m) => {
-                    self.parts.extend_from_slice(&m.into_data());
+                    self.parts.extend(bytes_of(m));
                     if self.parts.ends_with(b"\n") {
                         self.tab.event(0, fos_web::Event::NoteOfAnotherTab, &std::mem::take(&mut self.parts)).unwrap();
                     }
                 }
-                Err(tungstenite::Error::Io(e)) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
-                Err(_) => return false,
+                Err(Nothing::Yet) => {}
+                Err(Nothing::Ever) => return false,
             }
         }
         true
     }
     fn is_told(&mut self, n: u64, seen: u64) -> (u64, String) {
         let note = fos_json::json!({"ask": {"tab": "looks", "n": n, "seen": seen, "question": {"things": {"under": "f/", "known": null, "most": 99}}}});
-        self.socket.send(fos_json::to_string(&note).into()).unwrap();
-        self.socket.get_ref().set_read_timeout(Some(vm::STUCK)).unwrap();
+        self.socket.send(&Message::Text(fos_json::to_string(&note))).unwrap();
+        self.socket.pipe.set_read_timeout(Some(vm::STUCK)).unwrap();
         let mut all = vec![];
         while !all.ends_with(b"\n") {
-            all.extend_from_slice(&self.socket.read().unwrap().into_data());
+            all.extend(bytes_of(self.socket.read().unwrap()));
         }
         let told = fos_json::from_slice::<fos_json::Value>(&all).unwrap();
         assert_eq!(told["told"]["n"], n, "{told:?}");
@@ -698,10 +709,10 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     let address = viewer::start(m, page, Some(0)).unwrap();
     let (port, key) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
     let (port, path) = (port.parse().unwrap(), format!("/{key}link?v=1"));
-    let get = |path: &str| ureq::get(format!("http://127.0.0.1:{port}{path}")).call().map(|mut r| r.body_mut().read_to_string().unwrap());
+    let get = |path: &str| fetch(&Request::get(&format!("http://127.0.0.1:{port}{path}")), vm::STUCK).ok().filter(|r| r.status == 200).map(|r| String::from_utf8(r.body).unwrap());
     assert_eq!(get(&format!("/{key}")).unwrap(), "the page");
     assert_eq!(get(&format!("/{key}db")).unwrap(), "the page of the database");
-    assert!(["/", "/db", "/link?v=1"].iter().all(|path| get(path).is_err()), "it's open to everyone");
+    assert!(["/", "/db", "/link?v=1"].iter().all(|path| get(path).is_none()), "it's open to everyone");
 
     let mut still_connected_under_the_same_name = PageOverASocket::new(port, &path);
     assert!(still_connected_under_the_same_name.comes_to("everything", |s| s.files.contains_key("10.0.2.100/large")));
@@ -733,15 +744,15 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     for (n, name, key) in [(900, "broken", broken), (901, "whole", key)] {
         let passkey = fos_json::json!({"id": name, "key": fos_app::base64(&key), "site": "localhost", "name": name});
         let note = fos_json::json!({"do": {"tab": "elsewhere", "n": n, "wanted": {"user": {"do": "passkey.add", "passkey": passkey}}}});
-        e.socket.send(fos_json::to_string(&note).into()).unwrap();
+        e.socket.send(&Message::Text(fos_json::to_string(&note))).unwrap();
     }
     assert!(e.comes_to("a passkey", |s| !s.permits.passkeys.is_empty()));
     let names: Vec<_> = e.tab.state_as_far_as_it_knows().unwrap().permits.passkeys.iter().map(|p| &p.name).collect();
     assert_eq!(names, ["whole"]);
 
     let mut old = PageOverASocket::new(port, &path.replace("v=1", "v=0"));
-    old.socket.get_ref().set_read_timeout(Some(vm::STUCK)).unwrap();
-    assert_eq!(old.socket.read().unwrap().into_data(), b"old"[..]);
+    old.socket.pipe.set_read_timeout(Some(vm::STUCK)).unwrap();
+    assert_eq!(bytes_of(old.socket.read().unwrap()), b"old");
     assert!(old.socket.read().is_err(), "a page from another version only hears that it is");
 
     let from = m.said_since_the_last_start.len();

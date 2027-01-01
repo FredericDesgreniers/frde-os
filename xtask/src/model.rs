@@ -1,3 +1,4 @@
+use crate::fetch::{fetch, post};
 use fos_json::{json, Value};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
@@ -11,7 +12,6 @@ pub struct Model {
     pub name_and_effort: String,
     pub instructions: String,
     key: String,
-    agent: ureq::Agent,
 }
 
 #[derive(Debug, Default)]
@@ -46,24 +46,18 @@ impl Model {
     pub fn open(name: &str) -> Result<Model, String> {
         let path = PathBuf::from(std::env::var_os("HOME").unwrap_or_default()).join(".config/frde-os/openrouter-key");
         let key = std::fs::read_to_string(&path).map_err(|e| format!("No OpenRouter key in {}: {e}", path.display()))?;
-        let config = ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).http_status_as_error(false).build();
-        Ok(Model { name_and_effort: name.into(), instructions: fos_harness::INSTRUCTIONS.into(), key: key.trim().into(), agent: config.into() })
+        Ok(Model { name_and_effort: name.into(), instructions: fos_harness::INSTRUCTIONS.into(), key: key.trim().into() })
     }
 
     pub fn ask(&self, request: &Value) -> Result<Answer, String> {
         let (name, effort) = self.name_and_effort.split_once('@').unwrap_or((&self.name_and_effort, ""));
         let body = question(name, effort, &self.instructions, request);
         let start = Instant::now();
-        let sent = self
-            .agent
-            .post("https://openrouter.ai/api/v1/chat/completions")
-            .header("Authorization", &format!("Bearer {}", self.key))
-            .header("Content-Type", "application/json")
-            .send(body.to_string());
-        let mut r = sent.map_err(|e| format!("OpenRouter can't be reached: {e}"))?;
-        let status = r.status().as_u16();
-        let text = r.body_mut().read_to_string().map_err(|e| format!("OpenRouter's answer was cut off: {e}"))?;
-        let v: Value = fos_json::from_str(&text).unwrap_or_default();
+        let mut ask = post("https://openrouter.ai/api/v1/chat/completions", "application/json", body.to_string().into_bytes());
+        ask.headers.push(("Authorization".into(), format!("Bearer {}", self.key)));
+        let r = fetch(&ask, TIMEOUT).map_err(|e| format!("OpenRouter can't be reached: {e}"))?;
+        let status = r.status;
+        let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
         let choice = &v["choices"][0];
         // WHY: OpenRouter also puts a failure inside a successful answer.
         if let Some(why) = [&v["error"], &choice["error"]].iter().find_map(|e| e["message"].as_str()) {
