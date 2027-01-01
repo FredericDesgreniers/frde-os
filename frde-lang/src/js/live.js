@@ -566,10 +566,25 @@ function look_later(n, f) {
   (n.extra_ ??= []).push(f);
   if (waits_to_land(n)) what_became_of(n.born_).touched_.push(n);
 }
-function told_apart(v) {
+// WHY: a value of ours can wait for an answer that depends on it. A newer one next to it would wait as well, and whichever landed last would stay.
+function put_instead(n, v) {
+  apart((c) => {
+    const others = [];
+    for (let o = n.worlds_; o; o = o.next_) if (!o.change_.sees_no_guesses_) others.push(o.change_);
+    others.forEach((h) => join(h, c));
+    put_in_world(n, v, c);
+  });
+}
+function told_apart(v, x = null) {
   const n = signal(v);
+  n.x_ = x;
   n.born_ = null;
-  return [n, (v) => n.is_gone_ || n.v === v || apart((c) => put_in_world(n, v, c))];
+  let told = x ?? v;
+  return [n, (v) => {
+    if (n.is_gone_ || Object.is(told, v)) return;
+    told = v;
+    put_instead(n, v);
+  }];
 }
 function newest(n) {
   if (!n.newest_) {
@@ -581,8 +596,7 @@ function newest(n) {
       return r;
     };
     const { v: v, x_: x } = look();
-    const [m, tell] = told_apart(v);
-    m.x_ = x;
+    const [m, tell] = told_apart(v, x);
     n.newest_ = m;
     look_later(n, () => {
       const r = look();
@@ -756,10 +770,7 @@ function guess(n, g) {
   const turn = (f) => {
     const all = f(newest_of(m).v);
     for (const h of [...held, ...waiting_changes]) if (h.sees_no_guesses_ && !in_world(m, h)) put_in_world(m, [], h);
-    apart((c) => {
-      for (const h of held) if (!h.sees_no_guesses_ && in_world(m, h)) join(h, c);
-      put_in_world(m, all, c);
-    });
+    put_instead(m, all);
     guessed.add(m);
   };
   turn((all) => [...all, g]);
@@ -938,7 +949,10 @@ function rows(at, items, key, make, same) {
       if (found && left.delete(found)) use(i, found);
       else now[i] = row(n, v, key, make);
     }
-    if (world?.rows_gone_.size) for (const o of now) world.rows_gone_.delete(o);
+    if (world?.rows_gone_.size) {
+      // WHY: what is in a row that will be gone isn't worked out any more, and it can come back before that.
+      if (now.filter((o) => world.rows_gone_.delete(o)).length) for (const m of world.touched_) if (in_world(m, world)?.state_) queue(m, world);
+    }
     for (const o of left) {
       if (waits_to_land(o)) gone(o);
       else {
