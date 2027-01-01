@@ -635,7 +635,6 @@ dependencies = [
 name = "fos-far"
 version = "0.1.0"
 dependencies = [
- "fos-json",
  "rcgen",
  "rustls",
  "smoltcp",

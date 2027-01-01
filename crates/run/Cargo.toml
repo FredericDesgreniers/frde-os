@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-path = "../../target/rust/crates/run/src/lib.rs"
+path = "src/lib.frde"
 
 [features]
 # What nobody can reach any more is cleared away at every place where that can happen, for the tests.

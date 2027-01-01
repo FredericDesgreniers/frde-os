@@ -55,17 +55,7 @@ mod web;
 
 const ROOM_FOR_YEARS_OF_HISTORY: u64 = 4 << 30;
 
-// WHY: the cargo that we start would pass it on, and then build `ring`, and all that uses it, again after every `cargo test`.
-fn forget_which_package_cargo_runs() {
-    for (name, _) in std::env::vars_os() {
-        if name.to_str().is_some_and(|n| n.starts_with("CARGO_MANIFEST_") || n.starts_with("CARGO_PKG_")) {
-            std::env::remove_var(name);
-        }
-    }
-}
-
 fn main() {
-    forget_which_package_cargo_runs();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let has = |f: &str| args.iter().any(|a| a == f);
     let edition_with_its_extensions = args.iter().find_map(|a| a.strip_prefix("--edition="));
@@ -102,11 +92,12 @@ fn main() {
         Some("review") => land::print_what_a_reviewer_needs(),
         Some("land") => land::land(has("--owner-said-yes")),
         Some("bridge") if args.len() == 2 => vm::bridge_from_a_child_of_qemu(&args[1]),
+        Some(e2e::ONE_CASE) if args.len() == 3 => e2e::one_case(&args[1], args[2].as_str().into()),
         Some("e2e") => e2e::run(&args[1..], false),
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | rules | review | land | publish");
+            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | rules | review | land | publish");
             std::process::exit(2);
         }
     }
@@ -121,6 +112,7 @@ enum Screen {
 type PortIfItStaysTheSame = Option<u16>;
 
 fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, fresh: bool, screen: Screen) {
+    std::thread::a_panic_ends_only_its_thread();
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
         std::process::exit(2);

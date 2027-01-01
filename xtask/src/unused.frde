@@ -126,7 +126,7 @@ pub fn problems(root: &Path, programs: &[PathBuf], files: &[String]) -> Vec<Stri
         Ok(all) => all.into_keys().map(|(file, ..)| file).collect(),
         Err(why) => return vec![why],
     };
-    let only_rust_has = |f: &&String| f.starts_with("xtask/") || f.starts_with("frde-lang/tests/web/") || !there.contains(*f) && is_ours(f) && (f.ends_with(".rs") || f.contains("/examples/"));
+    let only_rust_has = |f: &&String| f.starts_with("frde-lang/tests/web/") || !there.contains(*f) && is_ours(f) && (f.ends_with(".rs") || f.contains("/examples/"));
     let text: String = files.iter().filter(only_rust_has).map(|f| text_of(f) + "\n").collect();
     wrong_in(&lists, root, &text, &text_of)
 }

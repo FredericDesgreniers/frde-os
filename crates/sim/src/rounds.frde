@@ -3,7 +3,7 @@ use std::ops::Range;
 type Seed = u64;
 pub const TENTH: &str = "TENTH";
 
-// WHY: `xtask/src/marks.rs` finds out by the name of this function which tests to do again with another tenth, so it is always entered.
+// WHY: `xtask/src/marks.frde` finds out by the name of this function which tests to do again with another tenth, so it is always entered.
 #[inline(never)]
 fn tenth() -> Option<u64> {
     let n = std::env::var(TENTH).ok()?;

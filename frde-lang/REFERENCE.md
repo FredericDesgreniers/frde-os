@@ -193,11 +193,11 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 
 - What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
 - `make.sh` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
-  and refuses one that doesn't have the SHA-256 that `make.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
+  and refuses one that doesn't have the SHA-256 that `released.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
 - All of these scripts but `tests.sh` also run on a Mac, and test what it makes for one. `mac.sh` has the few commands that a Mac doesn't.
 - **A new release.** The compiler's own source can only use what the release understands. To use something new in it, first land a compiler that
-  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put both files on GitHub as `compiler-<next number>`,
-  and name that and their sums in `make.sh`. Releases stay online, because old commits need theirs.
+  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put the three files on GitHub as `compiler-<next number>`,
+  and name that and their sums in `released.sh`. One of the files has the `std` of that release, for the system's own tools. Releases stay online, because old commits need theirs.
 - A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
   other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
   compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.

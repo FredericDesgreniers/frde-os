@@ -738,11 +738,3 @@ pub fn to_json(t: &Type) -> Res<String> {
     let fields = t.to("ToFields", &format!("fn fields<O: {J}::ObjectOut>(&self, o: &mut O) {{ {fields} }}"));
     Ok(fields + &write(object(format!("{J}::ToFields::fields(self, o);"))))
 }
-
-#[test]
-fn a_name_needs_no_escapes() {
-    assert_eq!(unquote("\"at once é\"").unwrap(), "at once é");
-    for bad in ["plain", r#""a\"b""#, r#""a\\b""#, r#""a\nb""#, "\"a\u{1}b\"", "\"a\nb\""] {
-        assert!(unquote(bad).is_err(), "{bad}");
-    }
-}

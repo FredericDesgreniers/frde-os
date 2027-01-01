@@ -77,9 +77,9 @@ pub enum Results {
     Boots,
 }
 type NameAndText = (&'static str, &'static str);
-const DECIDE_ABOUT_TESTS: [NameAndText; 4] = [("check", include_str!("check.rs")), ("lang", include_str!("lang.rs")), ("marks", include_str!("marks.rs")), ("passed", include_str!("passed.rs"))];
-const DECIDES_ABOUT_RULES_TOO: NameAndText = ("rules", include_str!("rules.rs"));
-const DECIDE_ABOUT_BOOTS_TOO: [NameAndText; 2] = [("e2e", include_str!("e2e.rs")), ("vm", include_str!("vm.rs"))];
+const DECIDE_ABOUT_TESTS: [NameAndText; 4] = [("check", include_str!("check.frde")), ("lang", include_str!("lang.frde")), ("marks", include_str!("marks.frde")), ("passed", include_str!("passed.frde"))];
+const DECIDES_ABOUT_RULES_TOO: NameAndText = ("rules", include_str!("rules.frde"));
+const DECIDE_ABOUT_BOOTS_TOO: [NameAndText; 2] = [("e2e", include_str!("e2e.frde")), ("vm", include_str!("vm.frde"))];
 impl Results {
     fn decided_by(self) -> Vec<NameAndText> {
         let more: &[NameAndText] = match self {

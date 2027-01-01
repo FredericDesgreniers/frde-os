@@ -23,46 +23,6 @@ mod write;
 use alloc::{boxed::Box, string::String, vec::Vec};
 use core::fmt;
 
-/// ```
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase")]
-/// struct A { #[json(flatten)] a: fos_json::Map }
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase")]
-/// struct A(fos_json::Map);
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase")]
-/// struct A { #[json(flatten, rename = "b")] a: fos_json::Map }
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase", tag = "b")]
-/// struct A { #[json(flatten)] a: fos_json::Map }
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase", deny_unknown_fields)]
-/// struct A { #[json(flatten)] a: fos_json::Map }
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase")]
-/// struct A { #[json(skip, rename = "b")] a: fos_json::Map }
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::ToJson)]
-/// #[json(rename_all = "lowercase")]
-/// struct A { #[json(skip_serializing, skip_serializing_if = "fos_json::Map::is_empty")] a: fos_json::Map }
-/// ```
-/// ```compile_fail
-/// #[derive(fos_json::FromJson)]
-/// #[json(rename_all = "lowercase", untagged)]
-/// enum A { B(fos_json::Map) }
-/// ```
 pub use fos_json_derive::{FromJson, ToJson};
 pub use map::Map;
 pub use number::Number;

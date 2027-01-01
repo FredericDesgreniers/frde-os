@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-proc-macro = true
+path = "src/lib.frde"

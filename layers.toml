@@ -232,7 +232,7 @@ attacks = [
 
 # The other end of the simulated network, which is other people's Rust and C.
 [fos-far]
-uses = ["fos-json", "rcgen", "rustls", "smoltcp"]
+uses = ["rcgen", "rustls", "smoltcp"]
 
 [fos-sim]
 uses = [
@@ -247,20 +247,20 @@ uses = [
     "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "miniz_oxide",
 ]
 attacks = [
-    "xtask/src/main.rs web::junk_from_visitors_is_harmless",
-    "xtask/src/main.rs relay::browsers_only_get_and_say_their_own",
-    "xtask/src/main.rs t3::tests::servers_that_give_it_away",
-    "xtask/src/main.rs t3::tests::a_proxy_hears_nothing",
-    "xtask/src/main.rs t3::tests::a_link_pasted_on_the_page",
-    "xtask/src/main.rs viewer::links_only_from_where_nobody_reads_along",
-    "xtask/src/main.rs viewer::links_are_noticed",
-    "xtask/src/main.rs pictures::tests::nobody_close_by_is_asked",
-    "xtask/src/main.rs fetch::tests::what_never_ends_or_was_cut_off_is_an_error",
-    "xtask/src/main.rs fetch::tests::nobody_leads_it_around_for_ever_or_where_it_may_not_go",
-    "xtask/src/main.rs pipe::tests::only_a_goodbye_is_the_end",
-    "xtask/src/main.rs pipe::tests::a_certificate_that_nobody_vouches_for_ends_it_at_once",
-    "xtask/src/main.rs socket::tests::what_breaks_the_rules_ends_it",
-    "xtask/src/main.rs socket::tests::who_does_not_answer_as_it_should_is_refused",
-    "xtask/src/main.rs t3::tests::pictures_from_a_thread",
-    "xtask/src/main.rs updates::tests::only_asks_for_the_newest",
+    "xtask/src/main.frde web::junk_from_visitors_is_harmless",
+    "xtask/src/main.frde relay::browsers_only_get_and_say_their_own",
+    "xtask/src/main.frde t3::tests::servers_that_give_it_away",
+    "xtask/src/main.frde t3::tests::a_proxy_hears_nothing",
+    "xtask/src/main.frde t3::tests::a_link_pasted_on_the_page",
+    "xtask/src/main.frde viewer::links_only_from_where_nobody_reads_along",
+    "xtask/src/main.frde viewer::links_are_noticed",
+    "xtask/src/main.frde pictures::tests::nobody_close_by_is_asked",
+    "xtask/src/main.frde fetch::tests::what_never_ends_or_was_cut_off_is_an_error",
+    "xtask/src/main.frde fetch::tests::nobody_leads_it_around_for_ever_or_where_it_may_not_go",
+    "xtask/src/main.frde pipe::tests::only_a_goodbye_is_the_end",
+    "xtask/src/main.frde pipe::tests::a_certificate_that_nobody_vouches_for_ends_it_at_once",
+    "xtask/src/main.frde socket::tests::what_breaks_the_rules_ends_it",
+    "xtask/src/main.frde socket::tests::who_does_not_answer_as_it_should_is_refused",
+    "xtask/src/main.frde t3::tests::pictures_from_a_thread",
+    "xtask/src/main.frde updates::tests::only_asks_for_the_newest",
 ]

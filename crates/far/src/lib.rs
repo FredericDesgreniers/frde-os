@@ -11,7 +11,6 @@
 mod common;
 pub mod pipe;
 pub use common::{pattern, Rng, TOKEN};
-use fos_json::json;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::crypto::{aws_lc_rs::{self, kx_group::{X25519, X25519MLKEM768}}, CryptoProvider};
 use rustls::{pki_types::PrivateKeyDer, server::Acceptor, NamedGroup, ServerConfig, ServerConnection};
@@ -386,8 +385,8 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         if is_the_account_that_is_known { plain("200 OK", &pass) } else { plain("403 Forbidden", "nobody signed in to that") }
     } else if path == "/t3" {
         let times = posted.add_and_count_the_same(body);
-        let v: fos_json::Value = fos_json::from_slice(body).ok()?;
-        let nothing_is_new = v["watch"] == true && times < 3;
+        let is_only_watching = std::str::from_utf8(body).ok()?.contains(r#""watch":true"#);
+        let nothing_is_new = is_only_watching && times < 3;
         if nothing_is_new { "HTTP/1.1 204 No Content\r\n\r\n".into() } else { plain("409 Conflict", "open that thread first") }
     } else if method == "POST" {
         posted.add_and_count_the_same(body);
@@ -525,9 +524,9 @@ fn answer_that_breaks_or_gives_orders(rng: &mut Rng) -> Vec<u8> {
 
 fn proof_that_adds_to_the_request_or_goes_elsewhere(rng: &mut Rng) -> String {
     let long = "a".repeat(50_000);
-    let token = *rng.pick(&[TOKEN, TOKEN, "a\r\nX: added", "a\r\n\r\nPOST / HTTP/1.1\r\n\r\n", "", "\u{0}", "é", &long]);
-    let sites = rng.pick(&[json!(["good.test"]), json!(["good.test"]), json!(["GOOD.test"]), json!([]), json!("good.test"), json!(null)]).clone();
-    json!({"token": token, "sites": sites}).to_string()
+    let token = *rng.pick(&[TOKEN, TOKEN, r"a\r\nX: added", r"a\r\n\r\nPOST / HTTP/1.1\r\n\r\n", "", r"\u0000", "é", &long]);
+    let sites = *rng.pick(&[r#"["good.test"]"#, r#"["good.test"]"#, r#"["GOOD.test"]"#, "[]", r#""good.test""#, "null"]);
+    format!(r#"{{"token":"{token}","sites":{sites}}}"#)
 }
 
 fn dhcp_answer(m: &[u8], secs: u32) -> Option<Vec<u8>> {

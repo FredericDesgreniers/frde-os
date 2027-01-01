@@ -108,6 +108,26 @@ pub fn page_for_this_same_machine() -> Res<Page> {
 }
 
 impl Page {
+    fn texts(&self) -> [(&'static str, &Packed); 4] {
+        [("html", &self.html), ("worker", &self.worker), ("database", &self.database), ("looks_for_it", &self.looks_for_it)]
+    }
+    pub fn write_for_another_process(&self, folder: &Path) -> Res<()> {
+        let programs = folder.join("programs");
+        fs::create_dir_all(&programs).map_err(|e| e.to_string())?;
+        let texts = self.texts().into_iter().map(|(name, p)| (folder.join(name), &p.plain[..]));
+        let all = texts.chain(self.programs.iter().map(|(name, p)| (programs.join(name), &p.plain[..]))).chain([(folder.join("version"), self.version.as_bytes())]);
+        all.into_iter().try_for_each(|(file, what)| fs::write(file, what).map_err(|e| e.to_string()))
+    }
+    pub fn read_from_another_process(folder: &Path) -> Res<Page> {
+        let read = |file: PathBuf| fs::read(&file).map_err(|e| format!("{}: {e}", file.display()));
+        let text = |name: &str| Packed::new(read(folder.join(name))?);
+        let programs = fs::read_dir(folder.join("programs")).map_err(|e| e.to_string())?.map(|e| {
+            let file = e.map_err(|e| e.to_string())?;
+            Ok((file.file_name().to_string_lossy().into_owned(), Packed::new(read(file.path())?)?))
+        });
+        let version = fs::read_to_string(folder.join("version")).map_err(|e| e.to_string())?;
+        Ok(Page { html: text("html")?, worker: text("worker")?, database: text("database")?, looks_for_it: text("looks_for_it")?, programs: programs.collect::<Res<_>>()?, version })
+    }
     pub fn program(&self, path: &str) -> Option<&Packed> {
         let name = path.strip_prefix('/')?;
         self.programs.iter().find(|(n, _)| n == name).map(|(_, p)| p)

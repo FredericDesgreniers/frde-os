@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-path = "../../target/rust/frde-db/finance/src/lib.rs"
+path = "src/lib.frde"
 
 [dependencies]
 db-sim.workspace = true

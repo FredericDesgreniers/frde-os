@@ -3,6 +3,10 @@ name = "xtask"
 version.workspace = true
 edition.workspace = true
 
+[[bin]]
+name = "xtask"
+path = "src/main.frde"
+
 [dependencies]
 fos-harness.workspace = true
 fos-link.workspace = true

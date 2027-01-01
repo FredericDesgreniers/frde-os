@@ -158,7 +158,7 @@ fn where_l_sh_keeps_unchanged_functions() -> PathBuf {
 }
 
 pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
-    let ours = ["target/kernel.efi", "target/page.wasm", "target/apps.wasm", "frde-lang/target/frde"].map(|p| root().join(p));
+    let ours = ["target/kernel.efi", "target/page.wasm", "target/apps.wasm", "frde-lang/target/frde", "target/xtask"].map(|p| root().join(p));
     let rust_made_it = |p: &&Program| p.file.ends_with(".rs");
     ours.into_iter().chain(tests.iter().filter(|p| !rust_made_it(p)).map(|p| p.path.clone().into())).collect()
 }
@@ -269,10 +269,10 @@ fn files_with_tests(root: &Path) -> Vec<String> {
     let list = |folder: PathBuf| -> Vec<PathBuf> { fs::read_dir(folder).map(|all| all.map(|e| e.unwrap().path()).collect()).unwrap_or_default() };
     let ours = |f: &PathBuf| f.extension().is_some_and(|e| e == "frde");
     let mut all = vec![];
-    for layer in ["crates", "frde-db"].into_iter().flat_map(|all| list(root.join(all))) {
+    for layer in ["crates", "frde-db"].into_iter().flat_map(|all| list(root.join(all))).chain([root.join("xtask")]) {
         let inside = list(layer.join("src")).iter().any(|f| ours(f) && fs::read_to_string(f).unwrap().contains("#[test]"));
-        let one_program_for_all_in_src = layer.join("src/lib.frde");
-        all.extend(inside.then_some(one_program_for_all_in_src));
+        let one_program_for_all_in_src = ["src/lib.frde", "src/main.frde"].map(|f| layer.join(f)).into_iter().find(|f| f.is_file());
+        all.extend(one_program_for_all_in_src.filter(|_| inside));
         all.extend(list(layer.join("tests")).into_iter().filter(ours));
     }
     all.sort();
