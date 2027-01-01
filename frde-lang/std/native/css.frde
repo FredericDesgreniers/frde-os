@@ -26,27 +26,27 @@ pub type Names = std::rc::Rc<HashMap<String, String>>;
 pub struct Style {
     pub names: Names, pub display: Display, pub is_absolute: bool, pub is_fixed: bool, pub is_sticky: bool, pub at: [Len; 4], pub width: Len, pub height: Len, pub least: [Len; 2], pub most: [Len; 2], pub is_border_box: bool,
     pub margin: [Len; 4], pub padding: [Len; 4], pub border: [f32; 4], pub edge: [Color; 4], pub radius: f32, pub radius_part: f32,
-    pub color: Color, pub background: Color, pub gradient: Option<Gradient>, pub opacity: f32, pub shadows: Vec<Shadow>, pub outline: (f32, f32, Color), pub scale: f32, pub brightness: f32,
+    pub color: Color, pub background: Color, pub gradient: Option<Gradient>, pub opacity: f32, pub shadows: Vec<Shadow>, pub outline: (f32, f32, Color), pub scale: f32, pub turn: f32, pub shift: [Len; 2], pub layer: i32, pub is_placed: bool, pub content: Option<String>, pub brightness: f32,
     pub size: f32, pub weight: u32, pub is_code: bool, pub line: f32, pub line_is_px: bool, pub closer: f32, pub text_align: Align, pub may_wrap: bool, pub keeps_spaces: bool, pub breaks_anywhere: bool, pub cuts: bool, pub is_italic: bool, pub capitals: bool, pub under: bool,
     pub clips: bool, pub scrolls: [bool; 2], pub is_column: bool, pub wraps: bool, pub gap: [f32; 2], pub align_items: Align, pub justify: Align, pub align_content: Align, pub align_self: Align, pub justify_self: Align, pub justify_items: Align,
     pub grow: f32, pub shrink: f32, pub basis: Len, pub columns: Vec<Track>, pub rows: Vec<Track>, pub column: (i32, i32), pub row: (i32, i32), pub is_hand: bool, pub is_hidden: bool, pub fill: Option<Color>, pub stroke: Option<Color>, pub stroke_width: f32, pub moves: f32,
 }
 
 #[derive(Clone, Debug)]
-enum Sign { Tag(String), Id(String), Class(String), Has(String, char, String), Not(Vec<Selector>), Is(Vec<Selector>), Contains(Vec<(char, Selector)>), Nth(i32, i32), Last, Hover, Active, Focus, Off, On, Root, Empty, Never }
+enum Sign { Tag(String), Id(String), Class(String), Has(String, char, String), Not(Vec<Selector>), Is(Vec<Selector>), Contains(Vec<(char, Selector)>), Nth(i32, i32), Last, Hover, Active, Focus, FocusInside, Off, On, Root, Empty, Never }
 type Selector = Vec<(char, Vec<Sign>)>;
-struct Rule { when: Vec<String>, of: Selector, weight: u32, nth: u32, says: std::rc::Rc<Vec<(String, String, bool)>> }
+struct Rule { when: Vec<String>, of: Selector, part: Option<String>, weight: u32, nth: u32, says: std::rc::Rc<Vec<(String, String, bool)>> }
 pub struct Font { pub family: String, pub weight: u32, pub bytes: Vec<u8> }
 pub struct Sheet { rules: Vec<Rule>, pub fonts: Vec<Font> }
 #[derive(Clone, Copy, PartialEq)]
-pub struct Around { pub width: f32, pub height: f32, pub is_dark: bool, pub hover: Option<N>, pub active: Option<N>, pub focus: Option<N>, pub shows_focus: bool }
+pub struct Around { pub width: f32, pub height: f32, pub is_dark: bool, pub hover: Option<N>, pub active: Option<N>, pub focus: Option<N>, pub shows_focus: bool, pub moves: bool }
 
 const AS_A_BROWSER_HAS_IT: &str = "
 head,style,script,title,template{display:none} html,body,div,section,main,header,footer,nav,aside,article,p,h1,h2,h3,h4,h5,h6,ul,ol,li,dl,dt,dd,form,fieldset,pre,hr,figure,blockquote,details,summary,dialog{display:block}
 body{margin:8px} p,ul,ol,dl,pre{margin:1em 0} ul,ol{padding-left:40px} h1{font-size:2em;margin:.67em 0} h2{font-size:1.5em;margin:.83em 0} h3{font-size:1.17em;margin:1em 0} h1,h2,h3,h4,h5,h6,b,strong,th{font-weight:700}
-i,em{font-style:italic} small{font-size:.833em} code,pre{font-family:monospace} pre{white-space:pre} table{display:table} thead,tbody,tfoot{display:table-row-group} tr{display:table-row} td,th{display:table-cell;padding:1px} th{text-align:center}
+i,em{font-style:italic} small{font-size:.833em} code,pre{font-family:monospace} pre{white-space:pre} table{display:table;border-spacing:2px} thead,tbody,tfoot{display:table-row-group} tr{display:table-row} td,th{display:table-cell;padding:1px} th{text-align:center}
 button,input,select,textarea{display:inline-block;font-size:13.333px;border:1px solid #8888;border-radius:4px;padding:1px 6px;background:light-dark(#efefef,#3b3b3b)} button{text-align:center;cursor:pointer} input{background:light-dark(#fff,#1b1b1b);width:170px} svg,img{display:inline-block}
-a{color:light-dark(#0000ee,#9e9eff);cursor:pointer;text-decoration:underline} dialog:not([open]){display:none} [hidden]{display:none} u{text-decoration:underline} input[type=checkbox]{width:13px;height:13px;padding:0} progress{display:inline-block;width:160px;height:16px}
+a{color:light-dark(#0000ee,#9e9eff);cursor:pointer;text-decoration:underline} dialog{position:fixed;z-index:1000;inset:0;margin:auto;width:fit-content;height:fit-content;padding:1em;border:1px solid;background:light-dark(#fff,#1b1b1b);color:light-dark(#000,#fff)} dialog:not([open]){display:none} dialog::backdrop{background:#0002} ::-webkit-slider-thumb{width:16px;height:16px;border-radius:50%;background:light-dark(#0075ff,#4e9eff)} [hidden]{display:none} u{text-decoration:underline} input[type=checkbox]{width:13px;height:13px;padding:0} progress{display:inline-block;width:160px;height:16px}
 ";
 
 pub fn read(css: &str) -> Sheet {
@@ -105,9 +105,10 @@ impl Sheet {
             } else if !head.starts_with('@') {
                 let says = std::rc::Rc::new(declarations(inside));
                 for one in split(head, ',') {
-                    let of = selector(one);
+                    let (one, part) = match one.split_once("::") { Some((one, part)) => (if one.is_empty() || one.ends_with(['>', ' ']) { format!("{one}*") } else { one.to_string() }, Some(part.to_string())), None => (one.to_string(), None) };
+                    let of = selector(&one);
                     let w = weight + weight_of(&of);
-                    self.rules.push(Rule { when: when.to_vec(), of, weight: w, nth: self.rules.len() as u32, says: says.clone() });
+                    self.rules.push(Rule { when: when.to_vec(), of, part, weight: w, nth: self.rules.len() as u32, says: says.clone() });
                 }
             }
         }
@@ -153,7 +154,6 @@ fn selector(s: &str) -> Selector {
                 i = end + 1;
                 now.push(match t.split_once('=') { None => Sign::Has(t, ' ', String::new()), Some((n, v)) => { let how = n.chars().last().filter(|c| matches!(c, '^' | '$' | '*' | '~' | '|')).unwrap_or('='); Sign::Has(n.trim_end_matches(['^', '$', '*', '~', '|']).to_string(), how, v.trim_matches(['"', '\'']).to_string()) } });
             }
-            ':' if c.get(i + 1) == Some(&':') => { now.push(Sign::Never); i = c.len(); }
             ':' => {
                 i += 1;
                 let n = name(&mut i);
@@ -161,7 +161,7 @@ fn selector(s: &str) -> Selector {
                 if c.get(i) == Some(&'(') { let (from, mut depth) = (i + 1, 0); while i < c.len() { depth += (c[i] == '(') as i32 - (c[i] == ')') as i32; i += 1; if depth == 0 { break } } inside = c[from..i - 1].iter().collect(); }
                 let list = || split(&inside, ',').into_iter().map(selector).collect::<Vec<_>>();
                 now.push(match n.as_str() {
-                    "hover" => Sign::Hover, "active" => Sign::Active, "focus-visible" | "focus" => Sign::Focus, "disabled" => Sign::Off, "checked" => Sign::On, "root" => Sign::Root, "empty" => Sign::Empty,
+                    "hover" => Sign::Hover, "active" => Sign::Active, "focus-visible" | "focus" => Sign::Focus, "focus-within" => Sign::FocusInside, "disabled" => Sign::Off, "checked" => Sign::On, "root" => Sign::Root, "empty" => Sign::Empty,
                     "first-child" => Sign::Nth(0, 1), "last-child" => Sign::Last,
                     "not" => Sign::Not(list()), "is" | "where" => Sign::Is(list()),
                     "has" => Sign::Contains(split(&inside, ',').into_iter().map(|s| { let how = s.chars().next().filter(|c| matches!(c, '>' | '+' | '~')); (how.unwrap_or(' '), selector(s.trim_start_matches(['>', '+', '~', ' ']))) }).collect()),
@@ -205,6 +205,7 @@ fn sign_fits(s: &Sign, n: N, a: &Around) -> bool {
         Sign::Hover => is_in(n, a.hover),
         Sign::Active => is_in(n, a.active),
         Sign::Focus => a.shows_focus && a.focus == Some(n),
+        Sign::FocusInside => is_in(n, a.focus),
         Sign::Off => n.attribute("disabled").is_some(),
         Sign::On => n.is_checked.get(),
         Sign::Root => n.parent.get().is_none(),
@@ -213,14 +214,14 @@ fn sign_fits(s: &Sign, n: N, a: &Around) -> bool {
     }
 }
 fn any_inside(n: N, f: &dyn Fn(N) -> bool) -> bool { n.inside().any(|c| c.kind == Kind::Tag && (f(c) || any_inside(c, f))) }
-fn is_so(when: &str, a: &Around) -> bool {
+pub fn is_so(when: &str, a: &Around) -> bool {
     split(when, ',').into_iter().any(|one| {
         let (no, one) = match one.strip_prefix("not ") { Some(r) => (true, r), None => (false, one) };
         no != one.split(" and ").all(|p| {
             let p = p.trim().trim_matches(['(', ')']);
             let Some((n, v)) = p.split_once(':') else { return p != "print" };
             let px = || v.trim().trim_end_matches("px").parse::<f32>().unwrap_or(0.0);
-            match n.trim() { "min-width" => a.width >= px(), "max-width" => a.width <= px(), "min-height" => a.height >= px(), "max-height" => a.height <= px(), "prefers-color-scheme" => (v.trim() == "dark") == a.is_dark, "hover" => v.trim() == "hover", "pointer" => v.trim() == "fine", _ => false }
+            match n.trim() { "min-width" => a.width >= px(), "max-width" => a.width <= px(), "min-height" => a.height >= px(), "max-height" => a.height <= px(), "prefers-color-scheme" => (v.trim() == "dark") == a.is_dark, "prefers-reduced-motion" => (v.trim() == "reduce") != a.moves, "hover" => v.trim() == "hover", "pointer" => v.trim() == "fine", _ => false }
         })
     })
 }
@@ -230,7 +231,7 @@ pub fn first(a: &Around) -> Style {
     let zero = Len::px(0.0);
     Style {
         names: Names::new(HashMap::new()), display: Display::Inline, is_absolute: false, is_fixed: false, is_sticky: false, at: [Len::Auto; 4], width: Len::Auto, height: Len::Auto, least: [Len::Auto; 2], most: [Len::Auto; 2], is_border_box: false,
-        margin: [zero; 4], padding: [zero; 4], border: [0.0; 4], edge: [ink; 4], radius: 0.0, radius_part: 0.0, color: ink, background: CLEAR, gradient: None, opacity: 1.0, shadows: vec![], outline: (0.0, 0.0, CLEAR), scale: 1.0, brightness: 1.0,
+        margin: [zero; 4], padding: [zero; 4], border: [0.0; 4], edge: [ink; 4], radius: 0.0, radius_part: 0.0, color: ink, background: CLEAR, gradient: None, opacity: 1.0, shadows: vec![], outline: (0.0, 0.0, CLEAR), scale: 1.0, turn: 0.0, shift: [zero; 2], layer: 0, is_placed: false, content: None, brightness: 1.0,
         size: 16.0, weight: 400, is_code: false, line: 1.2, line_is_px: false, closer: 0.0, text_align: Align::Start, may_wrap: true, keeps_spaces: false, breaks_anywhere: false, cuts: false, is_italic: false, capitals: false, under: false,
         clips: false, scrolls: [false; 2], is_column: false, wraps: false, gap: [0.0; 2], align_items: Align::Normal, justify: Align::Normal, align_content: Align::Normal, align_self: Align::Normal, justify_self: Align::Normal, justify_items: Align::Normal,
         grow: 0.0, shrink: 1.0, basis: Len::Auto, columns: vec![], rows: vec![], column: (0, 1), row: (0, 1), is_hand: false, is_hidden: false, fill: None, stroke: None, stroke_width: 1.0, moves: 0.0,
@@ -245,12 +246,16 @@ impl Style {
     pub fn line_height(&self) -> f32 { if self.line_is_px { self.line } else { self.line * self.size } }
 }
 impl Sheet {
-    pub fn style(&self, n: N, parent: &Style, a: &Around) -> Style {
+    pub fn style(&self, n: N, parent: &Style, a: &Around) -> Style { self.style_of(n, None, parent, a).unwrap() }
+    // WHY: a part that a page only has in how it looks, such as what is put after a tag, or what one holds of a slider. It's there if anything says so.
+    pub fn part(&self, n: N, part: &str, parent: &Style, a: &Around) -> Option<Style> { self.style_of(n, Some(part), parent, a) }
+    fn style_of(&self, n: N, part: Option<&str>, parent: &Style, a: &Around) -> Option<Style> {
         let mut s = parent.for_what_is_inside(a);
-        let mut all: Vec<&Rule> = self.rules.iter().filter(|r| fits(&r.of, n, a) && r.when.iter().all(|w| is_so(w, a))).collect();
+        let mut all: Vec<&Rule> = self.rules.iter().filter(|r| r.part.as_deref() == part && fits(&r.of, n, a) && r.when.iter().all(|w| is_so(w, a))).collect();
+        if part.is_some() && all.is_empty() { return None }
         all.sort_by_key(|r| (r.weight, r.nth));
-        let own = declarations(n.attribute("style").unwrap_or(""));
-        let set = n.styles.borrow();
+        let own = if part.is_none() { declarations(n.attribute("style").unwrap_or("")) } else { vec![] };
+        let set = if part.is_none() { n.styles.borrow().clone() } else { vec![] };
         let said = || all.iter().flat_map(|r| r.says.iter().map(|d| (d.0.as_str(), d.1.as_str(), d.2))).chain(own.iter().map(|d| (d.0.as_str(), d.1.as_str(), d.2))).chain(set.iter().map(|d| (d.0, d.1, false)));
         if said().any(|d| d.0.starts_with("--")) {
             let mut names = (*s.names).clone();
@@ -264,10 +269,10 @@ impl Sheet {
         for first in [true, false] { for strong in [false, true] { for (n, v, is) in said() {
             if is == strong && (matches!(n, "font" | "font-size") == first) && !n.starts_with("--") && let Some(v) = named(v, &s.names, 0) { s.say(n, &v, parent, a); }
         } } }
-        if n.parent.get().is_some_and(|_| matches!(parent.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid)) || s.is_absolute {
+        if (part.is_some() || n.parent.get().is_some()) && matches!(parent.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) || s.is_absolute {
             s.display = match s.display { Display::Inline | Display::InlineBlock => Display::Block, Display::InlineFlex => Display::Flex, Display::InlineGrid => Display::Grid, d => d };
         }
-        s
+        Some(s)
     }
 }
 fn named(v: &str, names: &HashMap<String, String>, depth: u32) -> Option<String> {
@@ -383,7 +388,7 @@ impl Style {
             "text-overflow" => self.cuts = v == "ellipsis",
             "display" => set!(self.display, Some(match v { "none" => Display::None, "inline" => Display::Inline, "inline-block" => Display::InlineBlock, "block" | "flow-root" | "list-item" => Display::Block, "flex" => Display::Flex, "inline-flex" => Display::InlineFlex, "grid" => Display::Grid, "inline-grid" => Display::InlineGrid, "contents" => Display::Contents, "table" => Display::Table, "table-row" => Display::Row, "table-cell" => Display::Cell, "table-row-group" => Display::Rows, _ => self.display })),
             "visibility" => self.is_hidden = v == "hidden",
-            "position" => { self.is_fixed = v == "fixed"; self.is_absolute = matches!(v, "absolute" | "fixed"); self.is_sticky = v == "sticky"; }
+            "position" => { self.is_fixed = v == "fixed"; self.is_absolute = matches!(v, "absolute" | "fixed"); self.is_sticky = v == "sticky"; self.is_placed = v != "static"; }
             "inset" => set!(self.at, Style::four(v, |v| self.len(v, a))),
             "top" | "right" | "bottom" | "left" => set!(self.at[side(name).unwrap()], self.len(v, a)),
             "box-sizing" => self.is_border_box = v == "border-box",
@@ -401,7 +406,18 @@ impl Style {
             "box-shadow" => self.shadows = split(v, ',').into_iter().filter_map(|s| { let (mut n, mut c, mut inside) = (vec![], self.color, false); for w in split(s, ' ') { if w == "inset" { inside = true } else if let Some(x) = self.px(w, a) { n.push(x) } else { c = color(w, self.color, a)?; } } Some(Shadow { x: *n.first()?, y: *n.get(1)?, blur: n.get(2).copied().unwrap_or(0.0), spread: n.get(3).copied().unwrap_or(0.0), color: c, is_inside: inside }) }).collect(),
             "outline" => { let (mut w, mut c) = (0.0, self.color); for p in split(v, ' ') { if let Some(x) = self.px(p, a) { w = x } else if let Some(x) = color(p, self.color, a) { c = x } } self.outline = (w, self.outline.1, c); }
             "outline-offset" => set!(self.outline.1, self.px(v, a)),
-            "transform" => self.scale = inside_of(v, "scale").and_then(|s| s.parse().ok()).unwrap_or(1.0),
+            "transform" => {
+                (self.scale, self.turn, self.shift) = (1.0, 0.0, [Len::px(0.0); 2]);
+                for w in split(v, ' ') { for (f, to) in [("scale", "scale"), ("rotate", "rotate"), ("translate", "translate"), ("translateX", "translateX"), ("translateY", "translateY")] { if let Some(i) = inside_of(w, f) { self.say(to, &i.replace(',', " "), parent, a); } } }
+            }
+            "scale" => self.scale = v.parse().unwrap_or(1.0),
+            "rotate" => self.turn = v.strip_suffix("deg").and_then(|d| d.parse().ok()).or(v.strip_suffix("turn").and_then(|d| d.parse::<f32>().ok()).map(|t| t * 360.0)).unwrap_or(0.0),
+            "translate" => { let p = split(v, ' '); self.shift = [0, 1].map(|i| p.get(i).and_then(|p| self.len(p, a)).unwrap_or(Len::px(0.0))); }
+            "translateX" => set!(self.shift[0], self.len(v, a)), "translateY" => set!(self.shift[1], self.len(v, a)),
+            "z-index" => self.layer = v.parse().unwrap_or(0),
+            "content" => self.content = v.strip_prefix(['"', '\'']).and_then(|v| v.strip_suffix(['"', '\''])).map(String::from),
+            "border-spacing" => if self.display == Display::Table { let p: Vec<f32> = split(v, ' ').into_iter().filter_map(|p| self.px(p, a)).collect(); if let Some(x) = p.first() { self.gap = [*p.get(1).unwrap_or(x), *x]; } },
+            "border-collapse" => if v == "collapse" && self.display == Display::Table { self.gap = [0.0; 2]; },
             "filter" => self.brightness = inside_of(v, "brightness").and_then(|s| s.parse().ok()).unwrap_or(1.0),
             "overflow" | "overflow-x" | "overflow-y" => { self.clips = v != "visible"; let s = matches!(v, "auto" | "scroll"); if name != "overflow-y" { self.scrolls[0] = s; } if name != "overflow-x" { self.scrolls[1] = s; } }
             "flex-direction" => self.is_column = v.starts_with("column"),

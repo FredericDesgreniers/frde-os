@@ -127,3 +127,6 @@ pub fn stroke(shape: &Shape, wide: f32) -> Shape {
     }
     out
 }
+pub fn moved(shape: &Shape, to: impl Fn(f32, f32) -> (f32, f32)) -> Shape {
+    shape.iter().map(|l| match *l { Line::Move(x, y) => { let p = to(x, y); Line::Move(p.0, p.1) } Line::To(x, y) => { let p = to(x, y); Line::To(p.0, p.1) } Line::Curve(a, b, c, d, x, y) => { let (p, q, r) = (to(a, b), to(c, d), to(x, y)); Line::Curve(p.0, p.1, q.0, q.1, r.0, r.1) } }).collect()
+}

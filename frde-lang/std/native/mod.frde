@@ -181,14 +181,27 @@ pub fn key_of(e: Event) -> &'static str { happened(e).key }
 pub fn prevent(e: Event) { happened(e).is_prevented.set(true) }
 pub fn x_of(e: Event) -> f64 { happened(e).x }
 pub fn y_of(e: Event) -> f64 { happened(e).y }
-pub fn listen_to(_: Js, _: Js, _: Js) {}
-pub fn address_now() -> &'static str { "" }
-pub fn go_to(_: &str) {}
-pub fn is_true_of_the_window(_: &str) -> bool { false }
+
+// WHY: a page can ask for something of its window while the window tells it something else, and the window does it right after.
+pub enum Wish { Do(N, &'static str), Scroll(f64), Open(&'static str) }
+pub struct TheWindow { address: Cell<&'static str>, pub around: Cell<Option<css::Around>>, pub scrolled: Cell<f64>, hear: All<(&'static str, Js)>, asked: RefCell<Vec<Wish>> }
+unsafe impl Sync for TheWindow {}
+pub static WINDOW: TheWindow = TheWindow { address: Cell::new(""), around: Cell::new(None), scrolled: Cell::new(0.0), hear: All::new(), asked: RefCell::new(vec![]) };
+pub fn all_that_the_window_is_asked() -> Vec<Wish> { WINDOW.asked.take() }
+pub fn tell_the_window(name: &str) { for (of, f) in WINDOW.hear.now() { if of == name { live::carefully(&|| { run(f, NOTHING, NOTHING); }); } } }
+pub fn listen_to(_: Js, name: Js, f: Js) { let one = (text_of(name), f); WINDOW.hear.push(one); live::on_gone(kept(move || { WINDOW.hear.remove(one); })) }
+pub fn address_now() -> &'static str { WINDOW.address.get() }
+pub fn go_to(to: &str) { let to = to.trim_start_matches('#'); if WINDOW.address.get() != to { WINDOW.address.set(tree::stays(to)); tell_the_window("hashchange"); } }
+// WHY: a page of an app has parts of its own, and any other address is for who knows it.
+fn go_to_link(to: &'static str) { match to.strip_prefix('#') { Some(to) => go_to(to), None => WINDOW.asked.borrow_mut().push(Wish::Open(to)) } }
+pub fn is_true_of_the_window(what: &str) -> bool { WINDOW.around.get().is_some_and(|a| css::is_so(what, &a)) }
 pub fn is_seen_now() -> bool { true }
 pub fn begin_anew() {}
-pub fn moment(_: f64) -> &'static str { "" }
-pub fn time_of_day(_: f64) -> &'static str { "" }
+// WHY: an hour is where someone is, which the system knows. It fills in nine numbers, from seconds up to years, and a few more.
+extern "C" { fn localtime_r(t: *const i64, to: *mut i32) -> *mut i32; }
+fn there(seconds: f64) -> [i32; 16] { let mut t = [0; 16]; unsafe { localtime_r(&(seconds as i64), t.as_mut_ptr()); } t }
+pub fn moment(seconds: f64) -> &'static str { let [s, m, h, day, month, year, ..] = there(seconds); tree::stays(&format!("{}-{:02}-{day:02} {h:02}:{m:02}:{s:02}", year + 1900, month + 1)) }
+pub fn time_of_day(seconds: f64) -> &'static str { let [_, m, h, ..] = there(seconds); tree::stays(&format!("{h:02}:{m:02}")) }
 pub fn site_now() -> &'static str { "" }
 pub fn path_now() -> &'static str { "" }
 pub fn browser_now() -> &'static str { "frde" }
@@ -197,9 +210,9 @@ pub fn can_have_passkeys() -> bool { false }
 fn cant(why: &'static str) -> Js { let p = live::new_promise(); p.ends(Ok(boxed(why))); p as *const live::Promise as Js }
 pub fn make_a_passkey(_: &str, _: &str, _: &str) -> Js { cant("NotSupportedError") }
 pub fn sign_with_a_passkey(_: &str, _: &str) -> Js { cant("NotSupportedError") }
-pub fn scrolled() -> f64 { 0.0 }
-pub fn scroll_to(_: f64) {}
-pub fn do_to(_: Node, _: Js) {}
+pub fn scrolled() -> f64 { WINDOW.scrolled.get() }
+pub fn scroll_to(y: f64) { WINDOW.asked.borrow_mut().push(Wish::Scroll(y)) }
+pub fn do_to(node: Node, what: Js) { WINDOW.asked.borrow_mut().push(Wish::Do(n(node), text_of(what))) }
 pub fn settle() { live::settle() }
 pub fn is_changing(n: Js) -> Js { js_of(live::is_changing(l(n))) }
 pub fn newest(n: Js) -> Js { js_of(live::newest(l(n))) }
@@ -233,8 +246,8 @@ pub fn throw_failure(why: &str) -> ! { stack::fail(X::wrong(why)) }
 pub fn why_it_failed(x: Js) -> &'static str { match unsafe { *(x as *const X) } { X::Failed(f) => f.why, _ => "Something went wrong here" } }
 pub fn mount(make: Js) {
     live::TREE.0.set(Some(&tree::InThePage));
-    live::carefully(&|| { let at = shown(make); tree::place(tree::current(n(at)), tree::body(), None); });
-    super::window_of_the_system::open()
+    // WHY: a page can ask how large its window is from its first line on.
+    super::window_of_the_system::open(&|| live::carefully(&|| { let at = shown(make); tree::place(tree::current(n(at)), tree::body(), None); }))
 }
 // WHY: what is soon comes before any timer, and a timer before the next thing that someone does.
 pub fn go_on_until_idle() -> Option<Duration> {

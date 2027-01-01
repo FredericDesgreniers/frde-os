@@ -23,7 +23,7 @@ impl PartialEq for Node { fn eq(&self, o: &Node) -> bool { std::ptr::eq(self, o)
 pub struct Page { pub body: Cell<Option<N>>, pub changed: Cell<bool>, read: RefCell<Option<HashMap<usize, N>>> }
 unsafe impl Sync for Page {}
 pub static PAGE: Page = Page { body: Cell::new(None), changed: Cell::new(true), read: RefCell::new(None) };
-pub fn body() -> N { PAGE.body.get().unwrap_or_else(|| { let b = new_node(Kind::Tag, "body", ""); PAGE.body.set(Some(b)); b }) }
+pub fn body() -> N { PAGE.body.get().unwrap_or_else(|| { let b = new_node(Kind::Tag, "body", ""); b.put_before(new_node(Kind::Tag, "html", ""), None); PAGE.body.set(Some(b)); b }) }
 pub fn stays(s: &str) -> &'static str { kept(s.to_string()).as_str() }
 
 fn new_node(kind: Kind, tag: &'static str, text: &'static str) -> N {

@@ -46,7 +46,7 @@ fn text(s: &str) -> Id { unsafe { transmute::<usize, extern "C" fn(Id, Sel, *con
 fn string(s: Id) -> String { if s.is_null() { return String::new() } let p = ask(s, "UTF8String"); if p.is_null() { String::new() } else { let n = (0..).take_while(|i| unsafe { *p.add(*i) } != 0).count(); String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned() } }
 fn numbers<const N: usize>(of: Id, name: &str) -> [f64; N] { let mut to = [0.0; N]; get_value(ask_with(of, "valueForKey:", text(name)), "getValue:size:", to.as_mut_ptr(), N * 8); to }
 
-struct Window { view: RefCell<View>, here: Id, blink: Cell<Instant>, half_written: RefCell<String>, is_over: Cell<bool> }
+struct Window { view: RefCell<View>, here: Id, blink: Cell<Instant>, half_written: RefCell<String> }
 unsafe impl Sync for At {}
 struct At(Cell<Option<&'static Window>>);
 static WINDOW: At = At(Cell::new(None));
@@ -71,16 +71,18 @@ impl Window {
     }
     fn go_on(&self) -> Duration {
         let mut v = self.view.borrow_mut();
-        v.is_dark(string(ask(ask(ask(class("NSApplication"), "sharedApplication"), "effectiveAppearance"), "name")).contains("Dark"));
+        v.is_dark(is_dark());
         let writes = v.around.focus.is_some_and(view::is_written_in);
         if writes && self.blink.get() <= Instant::now() { v.caret_shows = !v.caret_shows; v.anew(); self.blink.set(Instant::now() + BLINK); }
         let (new, wait) = v.go_on();
         self.show(&v, new);
+        v.to_open().into_iter().for_each(open_address);
         let wait = wait.unwrap_or(Duration::from_secs(3600));
         if writes { { let now = Instant::now(); wait.min(if self.blink.get() > now { self.blink.get() - now } else { Duration::ZERO }) } } else { wait }
     }
     fn wrote(&self) { self.blink.set(Instant::now() + BLINK); }
 }
+fn is_dark() -> bool { string(ask(ask(ask(class("NSApplication"), "sharedApplication"), "effectiveAppearance"), "name")).contains("Dark") }
 const BLINK: Duration = Duration::from_millis(530);
 
 fn place(here: Id, e: Id) -> (f32, f32) { let [x, y] = numbers(e, "locationInWindow"); let [_, _, _, h] = numbers::<4>(here, "frame"); (x as f32, (h - y) as f32) }
@@ -141,9 +143,9 @@ extern "C" fn sized(me: Id, _: Sel, w: f64, h: f64) {
 extern "C" fn look_again(me: Id, _: Sel) {
     let Some(w) = window() else { return };
     let ([_, _, wide, high], k) = (numbers::<4>(me, "frame"), ask_float(ask(me, "window"), "backingScaleFactor"));
-    if k > 0.0 && wide > 0.0 && high > 0.0 { with(|v| { v.size(wide as f32, high as f32, k as f32); let (new, _) = v.go_on(); w.show(v, new); }) }
+    if k > 0.0 && wide > 0.0 && high > 0.0 { with(|v| { v.is_dark(is_dark()); v.size(wide as f32, high as f32, k as f32); let (new, _) = v.go_on(); w.show(v, new); }) }
 }
-extern "C" fn closed(_: Id, _: Sel, _: Id) { if let Some(w) = window() { w.is_over.set(true); } }
+extern "C" fn closed(_: Id, _: Sel, _: Id) { set_to(ask(class("NSApplication"), "sharedApplication"), "terminate:", NO) }
 
 fn new_class(name: &str, of: &str, all: &[(&str, usize, &str)]) -> Id {
     unsafe {
@@ -170,8 +172,8 @@ fn menu(app: Id, name: &str) {
 }
 pub fn open_address(to: &str) { let url = ask_with(class("NSURL"), "URLWithString:", text(to)); if !url.is_null() { ask_with(ask(class("NSWorkspace"), "sharedWorkspace"), "openURL:", url); } }
 
-pub fn open() {
-    if std::env::args().nth(1).as_deref() == Some("--script") { return super::script::open() }
+pub fn open(begin: &dyn Fn()) {
+    if std::env::args().nth(1).as_deref() == Some("--script") { return super::script::open(begin) }
     unsafe { NSApplicationLoad(); }
     let pool = unsafe { objc_autoreleasePoolPush() };
     let name = string(ask(ask(class("NSProcessInfo"), "processInfo"), "processName"));
@@ -184,7 +186,7 @@ pub fn open() {
         ("updateLayer", f!(end_of_layer, Id, Sel => ()), "v@:"),
         ("mouseDown:", one(pressed), "v@:@"), ("mouseUp:", one(let_go), "v@:@"), ("mouseDragged:", one(moved), "v@:@"), ("mouseMoved:", one(moved), "v@:@"), ("mouseEntered:", one(moved), "v@:@"), ("mouseExited:", one(left), "v@:@"), ("scrollWheel:", one(scrolled), "v@:@"), ("keyDown:", one(key), "v@:@"),
         ("cut:", one(cut), "v@:@"), ("copy:", one(copy), "v@:@"), ("paste:", one(paste), "v@:@"), ("selectAll:", one(choose_all), "v@:@"),
-        ("setFrameSize:", f!(sized, Id, Sel, f64, f64 => ()), "v@:{CGSize=dd}"), ("viewDidChangeBackingProperties", f!(look_again, Id, Sel => ()), "v@:"),
+        ("setFrameSize:", f!(sized, Id, Sel, f64, f64 => ()), "v@:{CGSize=dd}"), ("viewDidChangeBackingProperties", f!(look_again, Id, Sel => ()), "v@:"), ("viewDidChangeEffectiveAppearance", f!(look_again, Id, Sel => ()), "v@:"),
         ("insertText:replacementRange:", f!(write, Id, Sel, Id, u64, u64 => ()), "v@:@{_NSRange=QQ}"), ("setMarkedText:selectedRange:replacementRange:", f!(write_half, Id, Sel, Id, u64, u64, u64, u64 => ()), "v@:@{_NSRange=QQ}{_NSRange=QQ}"),
         ("hasMarkedText", f!(is_half_written, Id, Sel => i8), "c@:"), ("unmarkText", f!(end_half, Id, Sel => ()), "v@:"), ("validAttributesForMarkedText", f!(no_list, Id, Sel => Id), "@@:"), ("attributedSubstringForProposedRange:actualRange:", f!(no_text, Id, Sel, u64, u64, Id => Id), "@@:{_NSRange=QQ}^{_NSRange=QQ}"),
         ("characterIndexForPoint:", f!(no_letter, Id, Sel, f64, f64 => u64), "Q@:{CGPoint=dd}"), ("doCommandBySelector:", one(nothing), "v@::"),
@@ -202,7 +204,8 @@ pub fn open() {
     ask_with(w, "makeFirstResponder:", here);
     let ([_, _, wide, high], k) = (numbers::<4>(here, "frame"), ask_float(w, "backingScaleFactor"));
     let view = View::new(&view::look_of_the_app(), (wide as f32, high as f32), k as f32, false);
-    let me: &'static Window = Box::leak(Box::new(Window { view: RefCell::new(view), here, blink: Cell::new(Instant::now() + BLINK), half_written: RefCell::new(String::new()), is_over: Cell::new(false) }));
+    let me: &'static Window = Box::leak(Box::new(Window { view: RefCell::new(view), here, blink: Cell::new(Instant::now() + BLINK), half_written: RefCell::new(String::new()) }));
+    begin();
     WINDOW.0.set(Some(me));
     me.go_on();
     set(w, "center");
@@ -211,7 +214,7 @@ pub fn open() {
     set(app, "finishLaunching");
     set_yes(app, "activateIgnoringOtherApps:", 1);
     unsafe { objc_autoreleasePoolPop(pool) };
-    while !me.is_over.get() {
+    loop {
         let pool = unsafe { objc_autoreleasePoolPush() };
         let mut wait = me.go_on().as_secs_f64();
         // WHY: all that came meanwhile is done before the page is drawn again.

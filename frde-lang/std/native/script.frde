@@ -29,10 +29,12 @@ fn bytes_of_png(v: &View) -> Vec<u8> {
     part(b"IEND", &[]);
     out
 }
-pub fn open() {
+pub fn open(begin: &dyn Fn()) {
+    let mut has_begun = false;
     let mut view: Option<View> = None;
     for line in std::io::stdin().lines() {
         let line = line.unwrap();
+        if !has_begun && !line.starts_with("size") { begin(); has_begun = true; }
         while let Some(t) = go_on_until_idle() { std::thread::sleep(t); }
         let mut words = line.splitn(3, ' ');
         let (does, what, rest) = (words.next().unwrap_or(""), words.next().unwrap_or("body"), words.next().unwrap_or(""));
@@ -40,13 +42,14 @@ pub fn open() {
             let n: Vec<f32> = line.split(' ').skip(1).filter_map(|n| n.parse().ok()).collect();
             let css = super::view::look_of_the_app();
             view = Some(View::new(&css, (n[0], n[1]), n[2], line.ends_with("dark")));
+            view.as_mut().unwrap().around.moves = false;
             continue
         }
         if let (Some(v), "picture" | "where") = (&mut view, does) {
             let t = std::time::Instant::now();
             let new = v.draw();
             if does == "picture" { std::fs::write(what, bytes_of_png(v)).unwrap(); println!("{new:?} after {:?}", t.elapsed()); }
-            else { let mut all = vec![]; all_in(tree::body(), &mut all); for s in all.into_iter().filter(|n| n.kind == Kind::Tag).filter_map(|n| v.seen().iter().find(|s| s.node == n)) { println!("{} {} {} {} {} {}", s.node.tag, s.node.attribute("class").unwrap_or("").replace(' ', "."), s.at.x / v.k, s.at.y / v.k, (s.at.r - s.at.x) / v.k, (s.at.b - s.at.y) / v.k); } }
+            else { let mut all = vec![]; all_in(tree::body(), &mut all); for s in all.into_iter().filter(|n| n.kind == Kind::Tag).filter_map(|n| v.seen().iter().find(|s| s.node == n && !s.is_text)) { println!("{} {} {} {} {} {}", s.node.tag, s.node.attribute("class").unwrap_or("").replace(' ', "."), s.at.x / v.k, s.at.y / v.k, (s.at.r - s.at.x) / v.k, (s.at.b - s.at.y) / v.k); } }
             continue
         }
         let Some(n) = find(tree::body(), what) else { println!("there is no {what}"); continue };

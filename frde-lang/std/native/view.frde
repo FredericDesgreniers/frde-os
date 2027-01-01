@@ -1,8 +1,8 @@
 // WHY: all that a window does for a page but for the window itself: a system only says what someone did, and shows the dots.
-use super::{css::{self, Around, Color, Sheet}, font::Font, go_on_until_idle, layout::{Fonts, Page, Placed}, paint::{Canvas, Rect, Scene, Seen, Typing}, tell, tree::{self, Kind, N}};
-use std::time::Duration;
+use super::{all_that_the_window_is_asked, tell_the_window, Wish, WINDOW, css::{self, Around, Color, Sheet}, font::Font, go_on_until_idle, layout::{Fonts, Moves, Page, Placed}, paint::{Canvas, Rect, Scene, Seen, Typing}, tell, tree::{self, Kind, N}};
+use std::{cell::RefCell, time::Duration};
 
-pub struct View { pub canvas: Canvas, sheet: Sheet, fonts: Fonts, pub around: Around, pub k: f32, seen: Vec<Seen>, from: usize, to: usize, pub caret_shows: bool, pressed: Option<N>, is_stale: bool, is_choosing: bool, began: Option<&'static str> }
+pub struct View { pub canvas: Canvas, sheet: Sheet, fonts: Fonts, pub around: Around, pub k: f32, seen: Vec<Seen>, from: usize, to: usize, pub caret_shows: bool, pressed: Option<N>, is_stale: bool, is_choosing: bool, began: Option<&'static str>, moves: RefCell<Moves>, opens: Vec<&'static str> }
 
 fn font(bytes: Vec<u8>) -> Option<&'static Font> { Some(Box::leak(Box::new(Font::read(Box::leak(bytes.into_boxed_slice()))?))) }
 // WHY: letters that a page doesn't bring itself are those of the system. Without any there is nothing to show.
@@ -23,24 +23,35 @@ impl View {
     pub fn new(css: &str, (width, height): (f32, f32), k: f32, is_dark: bool) -> View {
         let mut sheet = css::read(css);
         let fonts = fonts(&mut sheet);
-        let around = Around { width, height, is_dark, hover: None, active: None, focus: None, shows_focus: false };
-        View { canvas: Canvas::new(), sheet, fonts, around, k, seen: vec![], from: 0, to: 0, caret_shows: true, pressed: None, is_stale: true, is_choosing: false, began: None }
+        let around = Around { width, height, is_dark, hover: None, active: None, focus: None, shows_focus: false, moves: true };
+        WINDOW.around.set(Some(around));
+        View { canvas: Canvas::new(), sheet, fonts, around, k, seen: vec![], from: 0, to: 0, caret_shows: true, pressed: None, is_stale: true, is_choosing: false, began: None, moves: RefCell::new(Moves::default()), opens: vec![] }
     }
     pub fn place(&self) -> Placed {
-        let page = Page { sheet: &self.sheet, around: self.around, fonts: &self.fonts };
-        let items = page.items(tree::body(), &css::first(&self.around));
+        let mut moves = self.moves.borrow_mut();
+        moves.begin();
+        let page = Page { sheet: &self.sheet, around: self.around, fonts: &self.fonts, moves: RefCell::new(&mut *moves) };
+        let all_of_it = self.sheet.style(tree::body().parent.get().unwrap(), &css::first(&self.around), &self.around);
+        let items = page.items(tree::body(), &all_of_it);
         let m = items[0].style.margin.map(|m| m.of(self.around.width).unwrap_or(0.0));
         let high = self.around.height - m[0] - m[2];
         let mut all = page.place(&items[0], (self.around.width, Some(self.around.height)), Some(self.around.width - m[1] - m[3]), Some(high));
         (all.x, all.y) = (m[3], m[0]);
+        drop(items);
+        drop(page);
+        moves.end();
         all
     }
     // WHY: it says which part is new, and how long there is nothing to do.
     pub fn go_on(&mut self) -> (Rect, Option<Duration>) {
-        let wait = go_on_until_idle();
+        let mut wait = go_on_until_idle();
+        // WHY: what the page asks of the window can make it ask for more.
+        while self.do_what_is_asked() { wait = go_on_until_idle(); }
         if !tree::PAGE.changed.replace(false) && !self.is_stale { return (Rect::NONE, wait) }
         self.is_stale = false;
-        (self.draw(), wait)
+        let new = self.draw();
+        if self.moves.borrow().still_go_on { self.is_stale = true; return (new, Some(Duration::from_millis(8))) }
+        (new, wait)
     }
     pub fn draw(&mut self) -> Rect {
         let placed = self.place();
@@ -51,13 +62,49 @@ impl View {
         self.seen = std::mem::take(&mut scene.seen);
         self.canvas.show(scene, (size.0 * self.k).round() as usize, (size.1 * self.k).round() as usize)
     }
+    fn do_what_is_asked(&mut self) -> bool {
+        let all = all_that_the_window_is_asked();
+        let any = !all.is_empty();
+        for w in all {
+            match w {
+                Wish::Scroll(y) => { let n = tree::body(); n.scrolled.set((0.0, (y as f32).min(self.room_below(n)).max(0.0))); }
+                Wish::Open(to) => self.opens.push(to),
+                Wish::Do(n, "focus") => self.focus(Some(n)),
+                Wish::Do(n, "blur") => if self.around.focus == Some(n) { self.focus(None) },
+                Wish::Do(n, "select") => { self.focus(Some(n)); self.choose_all(); }
+                Wish::Do(n, "click") => self.click(n, (0.0, 0.0)),
+                Wish::Do(n, "showModal" | "show") => { n.set("open", Some("")); n.is_checked.set(true); let mut all = vec![]; all_in(n, &mut all); let first = all.into_iter().find(|n| can_have_focus(n)); self.focus(first); }
+                Wish::Do(n, "close") => self.close(n),
+                Wish::Do(n, "scrollIntoView") => self.scroll_to(n),
+                Wish::Do(..) => {}
+            }
+            self.anew();
+        }
+        any
+    }
+    fn close(&mut self, n: N) { if n.attribute("open").is_some() { n.set("open", None); n.is_checked.set(false); tell(n, "close", "", (0.0, 0.0)); } }
+    fn room_below(&self, n: N) -> f32 { self.seen.iter().find(|s| s.node == n && !s.is_text).map_or(0.0, |s| (s.inside.1 - (s.at.b - s.at.y) / s.k).max(0.0)) }
+    fn scroll_to(&mut self, n: N) {
+        self.draw();
+        let Some(at) = self.seen.iter().find(|s| s.node == n).map(|s| s.at) else { return };
+        for up in up_from(n).skip(1) {
+            let Some(s) = self.seen.iter().find(|s| s.node == up && !s.is_text && (s.style.scrolls[1] || up.tag == "body")) else { continue };
+            let (x, y) = up.scrolled.get();
+            let by = if at.y < s.at.y { at.y - s.at.y } else if at.b > s.at.b { (at.b - s.at.b).min(at.y - s.at.y) } else { 0.0 } / s.k;
+            up.scrolled.set((x, (y + by).clamp(0.0, self.room_below(up))));
+            return
+        }
+    }
+    pub fn to_open(&mut self) -> Vec<&'static str> { std::mem::take(&mut self.opens) }
     pub fn seen(&self) -> &[Seen] { &self.seen }
     pub fn anew(&mut self) { self.is_stale = true; }
-    pub fn size(&mut self, width: f32, height: f32, k: f32) { if (width, height, k) != (self.around.width, self.around.height, self.k) { (self.around.width, self.around.height, self.k) = (width, height, k); self.anew(); } }
-    pub fn is_dark(&mut self, is: bool) { if self.around.is_dark != is { self.around.is_dark = is; self.anew(); } }
+    pub fn size(&mut self, width: f32, height: f32, k: f32) { if (width, height, k) != (self.around.width, self.around.height, self.k) { (self.around.width, self.around.height, self.k) = (width, height, k); self.around_is_another(); } }
+    pub fn is_dark(&mut self, is: bool) { if self.around.is_dark != is { self.around.is_dark = is; self.around_is_another(); } }
+
+    fn around_is_another(&mut self) { WINDOW.around.set(Some(self.around)); tell_the_window("change"); tell_the_window("resize"); self.anew(); }
 
     fn at(&self, x: f32, y: f32) -> Option<&Seen> { let (x, y) = (x * self.k, y * self.k); self.seen.iter().rev().find(|s| s.at.and(s.clip).has(x, y) && s.node.kind == Kind::Tag) }
-    pub fn is_a_hand(&self) -> Option<bool> { let n = self.around.hover?; if is_written_in(n) { return None } Some(self.seen.iter().rev().find(|s| std::ptr::eq(s.node, n)).is_some_and(|s| s.style.is_hand)) }
+    pub fn is_a_hand(&self) -> Option<bool> { let n = self.around.hover?; if is_written_in(n) { return None } Some(self.seen.iter().rev().find(|s| s.node == n && !s.is_text).is_some_and(|s| s.style.is_hand)) }
     pub fn pointer_moved(&mut self, x: f32, y: f32) {
         let now = self.at(x, y).map(|s| s.node);
         if now != self.around.hover { self.around.hover = now; self.anew(); }
@@ -104,6 +151,7 @@ impl View {
         if !goes_on { return }
         for up in up_from(n) {
             match up.tag {
+                "a" if up.attribute("href").is_some() => { super::go_to_link(up.attribute("href").unwrap()); return }
                 "label" if !matches!(n.tag, "input" | "button" | "textarea") => {
                     let mut all = vec![];
                     all_in(match up.attribute("for") { Some(_) => tree::body(), None => up }, &mut all);
@@ -123,7 +171,7 @@ impl View {
         self.anew();
     }
     fn slide(&mut self, n: N, x: f32, name: &str) {
-        let Some(s) = self.seen.iter().find(|s| std::ptr::eq(s.node, n)) else { return };
+        let Some(s) = self.seen.iter().find(|s| s.node == n && !s.is_text) else { return };
         let of = |name: &str, or: f32| n.attribute(name).and_then(|v| v.parse().ok()).unwrap_or(or);
         let (least, most, step) = (of("min", 0.0), of("max", 100.0), of("step", 1.0).max(0.0001));
         let part = ((x * self.k - s.at.x) / (s.at.r - s.at.x)).clamp(0.0, 1.0);
@@ -131,22 +179,30 @@ impl View {
         let v = tree::stays(&v.to_string());
         if n.value.get() != v { n.value.set(v); tell(n, name, "", (0.0, 0.0)); self.anew(); }
     }
+    fn step(&mut self, n: N, up: bool) {
+        let of = |name: &str, or: f32| n.attribute(name).and_then(|v| v.parse().ok()).unwrap_or(or);
+        let (now, step) = (n.value.get().parse().unwrap_or(0.0), of("step", 1.0));
+        n.value.set(tree::stays(&(now + if up { step } else { -step }).clamp(of("min", 0.0), of("max", 100.0)).to_string()));
+        tell(n, "input", "", (0.0, 0.0));
+        tell(n, "change", "", (0.0, 0.0));
+        self.anew();
+    }
     pub fn scrolled(&mut self, x: f32, y: f32, dx: f32, dy: f32) {
         let Some(over) = self.at(x, y).map(|s| s.node) else { return };
         for n in up_from(over) {
-            let Some(s) = self.seen.iter().find(|s| std::ptr::eq(s.node, n)) else { continue };
+            let Some(s) = self.seen.iter().find(|s| s.node == n && !s.is_text) else { continue };
             let is_page = n.tag == "body";
             let (w, h) = ((s.at.r - s.at.x) / s.k, (s.at.b - s.at.y) / s.k);
             let (mx, my) = (if s.style.scrolls[0] { (s.inside.0 - w).max(0.0) } else { 0.0 }, if s.style.scrolls[1] || is_page { (s.inside.1 - h).max(0.0) } else { 0.0 });
             let (ox, oy) = n.scrolled.get();
             let new = ((ox - dx).clamp(0.0, mx), (oy - dy).clamp(0.0, my));
-            if new != (ox, oy) { n.scrolled.set(new); self.anew(); tell(n, "scroll", "", (0.0, 0.0)); return }
+            if new != (ox, oy) { n.scrolled.set(new); if is_page { WINDOW.scrolled.set(new.1 as f64); tell_the_window("scroll"); } self.anew(); tell(n, "scroll", "", (0.0, 0.0)); return }
         }
     }
 
     fn letter_at(&self, n: N, x: f32, y: f32) -> usize {
         fn find<'a>(p: &'a Placed, n: N) -> Option<&'a Placed> { if std::ptr::eq(p.node, n) { Some(p) } else { p.kids.iter().find_map(|k| find(k, n)) } }
-        let (Some(s), placed) = (self.seen.iter().find(|s| std::ptr::eq(s.node, n)), self.place()) else { return 0 };
+        let (Some(s), placed) = (self.seen.iter().find(|s| s.node == n && !s.is_text), self.place()) else { return 0 };
         let v = n.value.get();
         let Some(p) = find(&placed, n) else { return v.len() };
         let (x, y) = (x - s.at.x / self.k + n.scrolled.get().0, y - s.at.y / self.k + n.scrolled.get().1);
@@ -184,9 +240,14 @@ impl View {
     pub fn key(&mut self, name: &'static str, longer: bool, far: bool, end: bool) -> bool {
         let on = self.around.focus.unwrap_or_else(tree::body);
         if !tell(on, "keydown", name, (0.0, 0.0)) { return false }
+        if name == "Escape" { let mut all = vec![]; all_in(tree::body(), &mut all); if let Some(d) = all.into_iter().rev().find(|d| d.tag == "dialog" && d.is_checked.get()) { if tell(d, "cancel", "", (0.0, 0.0)) { self.close(d); } } return false }
         if name == "Tab" { self.next_one(longer); return false }
         if !is_written_in(on) {
             if matches!(name, "Enter" | " ") && matches!(on.tag, "button" | "a" | "summary" | "input") { self.click(on, (0.0, 0.0)); }
+            if on.tag == "input" && on.attribute("type") == Some("range") && name.starts_with("Arrow") { self.step(on, matches!(name, "ArrowRight" | "ArrowUp")); return false }
+            let page = self.around.height * 0.9;
+            let by = match name { "ArrowDown" => 40.0, "ArrowUp" => -40.0, "PageDown" | " " => page, "PageUp" => -page, "Home" => -1e9, "End" => 1e9, _ => return false };
+            self.scrolled(self.around.width / 2.0, self.around.height / 2.0, 0.0, -by);
             return false
         }
         let v = on.value.get();

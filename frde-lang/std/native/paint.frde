@@ -1,5 +1,5 @@
 // WHY: draws what was laid out into dots in memory, so a picture of a page is the same in a window, in a test and on any other system.
-use super::{css::*, font::{fill, Font, Mask}, layout::{Fonts, Placed, Run}, svg, tree::N};
+use super::{css::*, font::{fill, Font, Mask}, layout::{Fonts, Placed, Run}, svg, tree::{Kind, N}};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -29,16 +29,16 @@ enum What {
     Edge { rect: Rect, radius: f32, widths: [f32; 4], colors: [Color; 4] },
     Shadow { rect: Rect, radius: f32, blur: f32, color: Color, of: Rect, of_radius: f32, is_inside: bool },
     Letters { text: String, x: f32, y: f32, size: f32, closer: f32, weight: u32, is_code: bool, color: Color },
-    Lines { picture: N, part: usize, x: f32, y: f32, k: f32, color: Color, stroke: f32 },
+    Lines { picture: N, part: usize, x: f32, y: f32, k: f32, color: Color, stroke: f32, turn: (f32, f32, f32) },
 }
 #[derive(Clone, PartialEq)]
 struct Draw { at: Rect, clip: Clip, what: What }
 #[derive(Clone)]
-struct How { k: f32, dx: f32, dy: f32, clip: Clip, fade: f32, bright: f32 }
+struct How { k: f32, dx: f32, dy: f32, clip: Clip, fade: f32, bright: f32, turn: (f32, f32, f32) }
 pub struct Typing { pub node: N, pub from: usize, pub to: usize, pub shows: bool }
 // WHY: where each thing is on the screen after all that scrolls and grows, in the order in which it's drawn.
 #[derive(Clone)]
-pub struct Seen { pub node: N, pub at: Rect, pub clip: Rect, pub style: Rc<Style>, pub inside: (f32, f32), pub k: f32 }
+pub struct Seen { pub node: N, pub at: Rect, pub clip: Rect, pub style: Rc<Style>, pub inside: (f32, f32), pub k: f32, pub is_text: bool }
 pub struct Canvas { pub w: usize, pub h: usize, pub dots: Vec<u32>, drawn: Vec<Draw>, letters: HashMap<(usize, usize, u32, u8), Rc<Mask>>, pictures: HashMap<(usize, usize), Rc<svg::Picture>> }
 pub struct Scene<'a> { pub fonts: &'a Fonts, pub typing: Option<Typing>, pub select: Color, list: Vec<Draw>, pub seen: Vec<Seen>, later: Vec<(Placed, How)>, pictures: HashMap<(usize, usize), Rc<svg::Picture>> }
 
@@ -46,11 +46,11 @@ impl<'a> Scene<'a> {
     pub fn of(page: &Placed, (w, h): (f32, f32), k: f32, fonts: &'a Fonts, typing: Option<Typing>, select: Color) -> Scene<'a> {
         let mut s = Scene { fonts, typing, select, list: vec![], seen: vec![], later: vec![], pictures: HashMap::new() };
         let all = Rect { x: 0.0, y: 0.0, r: (w * k).round(), b: (h * k).round() };
-        let how = How { k, dx: 0.0, dy: 0.0, clip: Clip { rect: all, round: None }, fade: 1.0, bright: 1.0 };
+        let how = How { k, dx: 0.0, dy: 0.0, clip: Clip { rect: all, round: None }, fade: 1.0, bright: 1.0, turn: (0.0, 0.0, 0.0) };
         let back = if page.style.background.a > 0.0 { page.style.background } else { CLEAR };
         s.put(all, &how, What::Box { rect: all, radius: 0.0, color: back, gradient: page.style.gradient.clone() });
         s.add(page, (0.0, 0.0), &how, &how);
-        while !s.later.is_empty() { for (p, how) in std::mem::take(&mut s.later) { s.add(&p, (0.0, 0.0), &how, &how); } }
+        while !s.later.is_empty() { let mut all = std::mem::take(&mut s.later); all.sort_by_key(|p| p.0.style.layer); for (p, how) in all { s.add(&p, (0.0, 0.0), &how, &how); } }
         s
     }
     fn put(&mut self, at: Rect, how: &How, what: What) { let at = at.and(how.clip.rect); if !at.is_empty() { self.list.push(Draw { at, clip: how.clip.clone(), what }); } }
@@ -61,6 +61,9 @@ impl<'a> Scene<'a> {
         how.fade *= s.opacity;
         how.bright *= s.brightness;
         if s.scale != 1.0 { let (cx, cy) = (x + p.w / 2.0, y + p.h / 2.0); how.dx += cx * how.k * (1.0 - s.scale); how.dy += cy * how.k * (1.0 - s.scale); how.k *= s.scale; }
+        how.dx += s.shift[0].of(p.w).unwrap_or(0.0) * how.k;
+        how.dy += s.shift[1].of(p.h).unwrap_or(0.0) * how.k;
+        if s.turn != 0.0 { how.turn = (s.turn, (x + p.w / 2.0) * how.k + how.dx, (y + p.h / 2.0) * how.k + how.dy); }
         if how.fade <= 0.0 { return }
         let k = how.k;
         let to = |x: f32, y: f32, w: f32, h: f32| Rect { x: x * k + how.dx, y: y * k + how.dy, r: (x + w) * k + how.dx, b: (y + h) * k + how.dy };
@@ -69,7 +72,7 @@ impl<'a> Scene<'a> {
         let is_page = p.node.tag == "body";
         let c = |c: Color| Color { r: (c.r * how.bright).min(1.0), g: (c.g * how.bright).min(1.0), b: (c.b * how.bright).min(1.0), a: c.a * how.fade };
         if !s.is_hidden {
-            self.seen.push(Seen { node: p.node, at: rect, clip: how.clip.rect, style: p.style.clone(), inside: p.inside, k });
+            self.seen.push(Seen { node: p.node, at: rect, clip: how.clip.rect, style: p.style.clone(), inside: p.inside, k, is_text: false });
             for h in s.shadows.iter().rev().filter(|h| !h.is_inside && h.color.a > 0.0) {
                 let of = rect.moved(h.x * k, h.y * k).wider(h.spread * k);
                 self.put(of.wider(h.blur * k * 1.2 + 1.0), &how, What::Shadow { rect: of, radius: (radius + h.spread * k).max(0.0), blur: h.blur * k, color: c(h.color), of: rect, of_radius: radius, is_inside: false });
@@ -98,14 +101,15 @@ impl<'a> Scene<'a> {
             self.pictures.insert((p.node as *const _ as usize, 0), d.clone());
             for (part, q) in d.parts.iter().enumerate() {
                 let all = rect.wider(k);
-                if let Some(f) = q.fill { self.put(all, &how, What::Lines { picture: p.node, part, x: at.x, y: at.y, k: z * k, color: c(f), stroke: 0.0 }); }
-                if let Some((f, w)) = q.stroke { self.put(all, &how, What::Lines { picture: p.node, part, x: at.x, y: at.y, k: z * k, color: c(f), stroke: w }); }
+                if let Some(f) = q.fill { self.put(all, &how, What::Lines { picture: p.node, part, x: at.x, y: at.y, k: z * k, color: c(f), stroke: 0.0, turn: how.turn }); }
+                if let Some((f, w)) = q.stroke { self.put(all, &how, What::Lines { picture: p.node, part, x: at.x, y: at.y, k: z * k, color: c(f), stroke: w, turn: how.turn }); }
             }
         }
         for r in p.runs.iter() { self.run(r, p, (ix, iy), &how); }
         // WHY: what is at a place of its own lies above what is beside it.
-        let is_above = |b: &&Placed| b.style.is_absolute || b.style.is_sticky;
-        for b in p.kids.iter().filter(|b| !is_above(b)).chain(p.kids.iter().filter(is_above)) {
+        let mut kids: Vec<&Placed> = p.kids.iter().collect();
+        kids.sort_by_key(|b| (b.style.layer, b.style.is_absolute || b.style.is_sticky));
+        for b in kids {
             if b.style.is_fixed { self.later.push((b.clone(), window.clone())); continue }
             let mut at = (ix, iy);
             if b.style.is_sticky && let Some(top) = b.style.at[0].of(p.h) { let seen = (how.clip.rect.y - how.dy) / k + top; at.1 += (seen - (at.1 + b.y)).clamp(0.0, (p.inside.1 - b.y - b.h).max(0.0)); }
@@ -131,6 +135,7 @@ impl<'a> Scene<'a> {
         let mut how = how.clone();
         if p.node.tag == "input" { let e = 2.0 * k; how.clip.rect = how.clip.rect.and(Rect { x: (x + r.x) * k + how.dx - e, r: (x + p.w - r.x) * k + how.dx + e, ..how.clip.rect }); }
         let c = Color { r: (s.color.r * how.bright).min(1.0), g: (s.color.g * how.bright).min(1.0), b: (s.color.b * how.bright).min(1.0), a: s.color.a * how.fade };
+        if let Some(n) = r.node.parent.get().filter(|n| r.node.kind == Kind::Text && n.kind == Kind::Tag) { self.seen.push(Seen { node: n, at: Rect { x: px, y: py - size, r: px + r.width * k, b: py + size * 0.35 }, clip: how.clip.rect, style: r.style.clone(), inside: (0.0, 0.0), k, is_text: true }); }
         let line = |from: f32, to: f32| Rect { x: px + from * k, y: py - size, r: px + to * k, b: py + size * 0.3 };
         if let Some((a, b, _)) = typing && a != b { let (a, b) = (wide(a.min(b)), wide(a.max(b))); let rect = line(a, b).whole(); self.put(rect, &how, What::Box { rect, radius: 0.0, color: self.select, gradient: None }); }
         if c.a > 0.0 && !r.text.trim().is_empty() {
@@ -231,7 +236,7 @@ impl Canvas {
             What::Letters { text, x, y, size, closer, weight, is_code, color } => {
                 let c = dot(*color);
                 let mut x = *x;
-                let s = Style { weight: *weight, is_code: *is_code, ..first(&Around { width: 0.0, height: 0.0, is_dark: false, hover: None, active: None, focus: None, shows_focus: false }) };
+                let s = Style { weight: *weight, is_code: *is_code, ..first(&Around { width: 0.0, height: 0.0, is_dark: false, hover: None, active: None, focus: None, shows_focus: false, moves: false }) };
                 for ch in text.chars() {
                     let (f, g) = fonts.of(&s, ch);
                     if !ch.is_whitespace() && x < at.r && x + size * 2.0 > at.x {
@@ -243,10 +248,14 @@ impl Canvas {
                     x += f.width(g) * size + closer;
                 }
             }
-            What::Lines { picture, part, x, y, k, color, stroke } => {
+            What::Lines { picture, part, x, y, k, color, stroke, turn } => {
                 let Some(p) = self.pictures.get(&(*picture as *const _ as usize, 0)).cloned() else { return };
                 let shape = &p.parts[*part].shape;
-                let m = if *stroke > 0.0 { fill(&svg::stroke(shape, *stroke), *k, (x.fract(), y.fract())) } else { fill(shape, *k, (x.fract(), y.fract())) };
+                let shape = if *stroke > 0.0 { svg::stroke(shape, *stroke) } else { shape.clone() };
+                let (sin, cos) = turn.0.to_radians().sin_cos();
+                let (qx, qy) = (turn.1 - x, turn.2 - y);
+                let turned = if turn.0 == 0.0 { shape } else { svg::moved(&shape, |a, b| { let (a, b) = (a * k - qx, b * k - qy); ((a * cos - b * sin + qx) / k, (a * sin + b * cos + qy) / k) }) };
+                let m = fill(&turned, *k, (x.fract(), y.fract()));
                 self.mask(&m, (x.trunc() as i32, y.trunc() as i32), dot(*color), at, &d.clip);
             }
         }
