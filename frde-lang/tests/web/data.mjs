@@ -35,9 +35,29 @@ export default async function () {
   const first = all("tbody tr")[2].getBoundingClientRect();
   const leads_to = (x) => document.elementFromPoint(x, first.top + 10)?.closest("a")?.getAttribute("href");
   is("the whole row leads to one place", [first.left + 4, (first.left + Math.min(first.right, innerWidth)) / 2, Math.min(first.right, innerWidth) - 30].map(leads_to).join(), "#3,#3,#3");
+  globalThis.may_panic = true;
   document.elementFromPoint(first.left + 4, first.top + 10).click();
   await becomes("a row leads somewhere wherever it's pressed", () => one(".data-pane h2")?.textContent, "Trade 3");
   is("and is the one that's here", all("tbody tr[aria-current]").map((r) => r.cells[0].textContent).join(), "3");
+
+  const table = (name) => one(`table[aria-label=${name}]`).parentElement, sign = (name, s) => table(name).querySelector(`tbody > ${s}`);
+  const empty = (name) => getComputedStyle(table(name).querySelector(".data-empty")).display;
+  const sides = (name, s) => { const [t, e] = [table(name), sign(name, s)].map((e) => e.getBoundingClientRect()); return [e.left - t.left, t.right - e.right].map(Math.round).join(); };
+  const first_column = (name) => Math.round(table(name).querySelector("th").getBoundingClientRect().width);
+  await becomes("what stands for rows that are on their way", () => !!sign("Late", "is-coming") && !!sign("None", "is-coming"), true);
+  is("is as wide as the table, without its sides", sides("Late", "is-coming"), "12,12");
+  is("and as high as three rows", sign("Late", "is-coming").offsetHeight, 3 * (matchMedia("(pointer: coarse)").matches ? 36 : 28));
+  is("nobody says that there is nothing before that's known", empty("Late"), "none");
+  await becomes("what went wrong", () => sign("Fails", "went-wrong")?.textContent, "It broke Try again");
+  globalThis.may_panic = false;
+  is("is as wide as the table too", sides("Fails", "went-wrong"), "12,12");
+  is("and isn't nothing", empty("Fails"), "none");
+  is("neither makes a column wider", [first_column("Late") < 60, first_column("Fails") < 60, table("Late").scrollWidth <= table("Late").clientWidth].join(), "true,true,true");
+  sign("Fails", "went-wrong").querySelector("button").click();
+  await becomes("asked again, it comes", () => [sign("Fails", "went-wrong"), sign("Fails", "tr")?.textContent].join(), ",1came");
+  button("Let it come").click();
+  await becomes("the rows take the place of what stood for them", () => [sign("Late", "is-coming"), sign("Late", "tr")?.textContent, empty("Late")].join(), ",1came,none");
+  await becomes("and nothing is said to be nothing", () => [sign("None", "is-coming"), empty("None")].join(), ",block");
   one("a[aria-label=Close]").click();
   await becomes("the pane is gone again", () => one(".data-pane"), null);
 

@@ -158,7 +158,7 @@ publishes `main`, and needs the right to push to the website.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
 - [frde.me/db](https://frde.me/db) shows the database of the machine in this browser, and `/db` after the address that `./os run` gives shows that of its machine: each event
   and who caused it, files, apps and the rest of the state, all versions of each, how it was after any event, and what changed between two. It follows a tab that has the machine open. Without one it
-  reads a copy of the disk, and only the passkey opens a locked one there too. It can only look: what it says to the machine is a question, and a question has no way to change something.
+  reads a copy of the disk, and only the passkey opens a locked one there too. The page knows nothing of files or apps: the database itself says which kinds of things it has, in `k/`, with the beginning of their names, a label and an icon. It can only look: what it says to the machine is a question, and a question has no way to change something.
 - One answer has at most 20,000 rows and 8 MB of a text, and says when there is more. A tab waits for at most 32 answers. What the state is, apart from files, is only saved every 500 to 5,000 events, and the page says at which one.
   Of a large file that changed, the text is kept with the next state that is saved, so some versions only say that it changed.
 - The display sets the pace: the machine goes around once for each picture it
