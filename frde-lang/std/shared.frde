@@ -7,10 +7,14 @@ type Change<T> = Arc<dyn Fn(&mut T) -> Option<String> + Send + Sync>;
 struct Step<T> { change: u64, f: Change<T>, could_be_undone: bool }
 // WHY: what follows from a change can go wrong after others were made, and only this one may go then. So the later ones are made again without it.
 #[derive(Clone)]
-pub struct Held<T> { is: T, n: u64, version: u64, changes: VecDeque<(u64, u64)>, before_the_steps: T, steps: Vec<Step<T>> }
+pub struct Held<T> { is: T, n: u64, changes: VecDeque<(u64, u64)>, before_the_steps: T, steps: Vec<Step<T>> }
+#[derive(Clone, Copy)]
+struct Turns { given: u64, now: u64 }
+pub struct Place<T> { held: Mutex<Option<Held<T>>>, turns: Mutex<Turns>, turn_is_over: Condvar }
+impl<T> Place<T> { pub const fn new() -> Self { Place { held: Mutex::new(None), turns: Mutex::new(Turns { given: 0, now: 0 }), turn_is_over: Condvar::new() } } }
 pub trait Shared: Crosses + Clone + Send + 'static {
     const NAME: &'static str;
-    fn held() -> &'static Mutex<Option<Held<Self>>>;
+    fn place() -> &'static Place<Self>;
 }
 pub struct Here<T>(PhantomData<fn() -> T>);
 pub fn shared<T: Shared>() -> Here<T> { Here(PhantomData) }
@@ -18,6 +22,7 @@ pub fn shared<T: Shared>() -> Here<T> { Here(PhantomData) }
 static FOLDER: OnceLock<PathBuf> = OnceLock::new();
 static NEWS: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
 const IN_WHAT_A_PAGE_IS_TOLD: usize = 2;
+const BROKE: &str = "The server couldn't do this";
 const MOST_CHANGES_KNOWN: usize = 1000;
 fn tell_everyone() { *NEWS.0.lock().unwrap() += 1; NEWS.1.notify_all(); }
 fn made_again<T: Shared>(v: &mut T, s: &Step<T>) {
@@ -26,30 +31,34 @@ fn made_again<T: Shared>(v: &mut T, s: &Step<T>) {
 }
 impl<T: Shared> Here<T> {
     fn with<R>(&self, f: impl FnOnce(&mut Held<T>) -> R) -> R {
-        let mut held = T::held().lock().unwrap();
+        let mut held = T::place().held.lock().unwrap();
         f(held.get_or_insert_with(|| {
             let is = read::<T>();
-            Held { before_the_steps: is.clone(), is, n: number_of_now(), version: 0, changes: VecDeque::new(), steps: vec![] }
+            Held { before_the_steps: is.clone(), is, n: number_of_now(), changes: VecDeque::new(), steps: vec![] }
         }))
     }
-    // WHY: a change is someone's own code, and a panic with a lock ends the whole program. So it's made without one, and again if another one came first.
-    fn put(&self, next: impl Fn(&mut Held<T>) -> Result<(), String>) -> Result<(), String> {
-        loop {
-            let had = self.with(|h| h.clone());
-            let mut new = had.clone();
+    // WHY: a change is someone's own code, and a panic with a lock ends the whole program. So whoever wants to know how it is can, while one is made. But only one is made at a time, in the order in which they came: otherwise an undo would never get through between those of someone who sends many.
+    fn put(&self, next: impl FnOnce(&mut Held<T>) -> Result<(), String> + Send) -> Result<(), String> {
+        let (turns, came) = (&T::place().turns, &T::place().turn_is_over);
+        let mut all = turns.lock().unwrap();
+        let mine = all.given;
+        all.given += 1;
+        while all.now != mine { all = came.wait(all).unwrap(); }
+        drop(all);
+        let made = caught(move || {
+            let here = shared::<T>();
+            let mut new = here.with(|h| h.clone());
+            let n = new.n;
             next(&mut new)?;
-            let is_news = new.n != had.n;
-            new.version += 1;
-            let is_first = self.with(|h| {
-                if h.version != had.version { return Ok::<bool, String>(false) }
-                if is_news { save(&new.is)?; }
-                *h = new;
-                Ok(true)
-            })?;
-            if !is_first { continue }
+            let is_news = new.n != n;
+            if is_news { save(&new.is)?; }
+            here.with(|h| *h = new);
             if is_news { tell_everyone(); }
-            return Ok(())
-        }
+            Ok(())
+        });
+        turns.lock().unwrap().now += 1;
+        came.notify_all();
+        made.unwrap_or_else(|| Err(BROKE.into()))
     }
     pub fn get(&self) -> T { self.with(|h| h.is.clone()) }
     pub fn change<O: Outcome>(&self, f: impl Fn(&mut T) -> O + Send + Sync + 'static) -> Result<(), String> {
@@ -104,8 +113,9 @@ fn write(file: &PathBuf, text: &str) -> io::Result<()> {
     let mut f = fs::File::create(&new)?;
     f.write_all(text.as_bytes())?;
     f.sync_all()?;
+    let folder = fs::File::open(file.parent().unwrap())?;
     fs::rename(&new, file)?;
-    fs::File::open(file.parent().unwrap())?.sync_all()
+    folder.sync_all()
 }
 fn understood<T: Shared>(text: &str) -> Option<T> { caught(|| Kept::read(text).and_then(|k| T::kept(&k))).flatten() }
 fn read<T: Shared>() -> T {
@@ -147,7 +157,7 @@ const MOST_WAITING_FOR_ONE_THAT_IS_LOST: Duration = Duration::from_secs(2);
 const MOST_PAGES_KNOWN: usize = 10_000;
 const MOST_SKIPPED: u64 = 100;
 struct UsedBefore;
-fn in_its_turn<R: Send>(change: u64, f: impl FnOnce() -> R + Send) -> Result<Option<R>, UsedBefore> {
+fn in_its_turn<R>(change: u64, f: impl FnOnce() -> R) -> Result<R, UsedBefore> {
     let (page, nth) = (change / CHANGES_OF_A_PAGE, change % CHANGES_OF_A_PAGE);
     let until = Instant::now() + MOST_WAITING_FOR_ONE_THAT_IS_LOST;
     let mut all = OF_EACH_PAGE.0.lock().unwrap();
@@ -167,17 +177,15 @@ fn in_its_turn<R: Send>(change: u64, f: impl FnOnce() -> R + Send) -> Result<Opt
         all = OF_EACH_PAGE.1.wait_timeout(all, if is_first { left } else { MOST_WAITING_FOR_ONE_THAT_IS_LOST }).unwrap().0;
     }
     drop(all);
-    let r = caught(f);
+    let r = f();
     OF_EACH_PAGE.0.lock().unwrap().entry(page).or_default().is_done(nth);
     OF_EACH_PAGE.1.notify_all();
     Ok(r)
 }
 pub fn changed_by_a_page<T: Shared>(change: u64, f: impl Fn(&mut T) -> Option<String> + Send + Sync + 'static, effect: &str, mut given: Given) -> Result<(), String> {
-    const BROKE: &str = "The server couldn't do this";
     let effect = unsafe { *the_calls() }.iter().find(|c| c.is_for == For::Effect && c.name == effect);
     match in_its_turn(change, || shared::<T>().make(change, Arc::new(f), effect.is_some())) {
-        Ok(Some(made)) => made?,
-        Ok(None) => return Err(BROKE.into()),
+        Ok(made) => made?,
         Err(UsedBefore) => return Err("This was sent before".into()),
     }
     let Some(effect) = effect else { return Ok(()) };

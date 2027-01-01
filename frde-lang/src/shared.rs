@@ -8,7 +8,7 @@ pub fn is_one_of_two_halves(attrs: Attrs) -> Option<Attr> {
 }
 pub fn part_it_is(server: &Attr) -> Option<(&'static str, &'static str)> {
     let [what, _, of] = server.toks else { return None };
-    Some((what.sym.str(), of.sym.str()))
+    if WHAT_A_CALL_IS_FOR[1..].contains(&what.sym.str()) { Some((what.sym.str(), of.sym.str())) } else { None }
 }
 const TEXT: &str = "::alloc::string::String";
 
@@ -37,7 +37,7 @@ fn shared(mut i: Item, rust: bool) -> R<Vec<Item>> {
     } else {
         format!("impl ::web::Shared for {name} {{
             const NAME: &'static str = \"{name}\";
-            fn held() -> &'static ::std::sync::Mutex<::core::option::Option<::web::Held<Self>>> {{ static HELD: ::std::sync::Mutex<::core::option::Option<::web::Held<{name}>>> = ::std::sync::Mutex::new(::core::option::Option::None); &HELD }}
+            fn place() -> &'static ::web::Place<Self> {{ static PLACE: ::web::Place<{name}> = ::web::Place::new(); &PLACE }}
         }}
         #[server(shared, {name})] async fn {name}_for_a_page(seen: u64, page: u64) -> ::core::option::Option<(u64, {name}, ::alloc::vec::Vec<u64>)> {{ ::web::shared::<{name}>().after(seen, page) }}")
     };

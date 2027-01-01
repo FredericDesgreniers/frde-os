@@ -176,6 +176,18 @@ const in_chrome = async () => {
   await a.becomes("one that breaks", "#on + went-wrong", "The server couldn't do this");
   await a.becomes("is undone as well", "#lamp", "on 11");
 
+  // Someone who sends without a pause doesn't keep what went wrong from being undone.
+  fs.writeFileSync(path.join(folder, "how"), "It's broken");
+  let goes_on = true, sent = 0;
+  const busy = (async () => { while (goes_on) { await call("count", of_page(14, ++sent)); } })();
+  const began = Date.now(), pressed = call("press", of_page(15, 1), false);
+  is("it's undone between all the others", [await pressed, Date.now() - began < 3000], ["It's broken", true]);
+  goes_on = false;
+  await busy;
+  is("and only that", [sent > 20, JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).wanted], [true, null]);
+  await a.becomes("everyone has all the others", "#lamp", `on ${11 + sent * 10}`);
+  const times = 11 + sent * 10;
+
   // What can't be undone on the disk stays for everyone.
   fs.writeFileSync(path.join(folder, "how"), "It's broken");
   await a.click("#on");
@@ -183,10 +195,10 @@ const in_chrome = async () => {
   fs.chmodSync(folder, 0o500);
   await a.becomes("why, and that it stays", "#on + went-wrong", "It's broken, and it couldn't be undone");
   fs.chmodSync(folder, 0o700);
-  is("as on the disk", JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).times, 12);
-  await b.becomes("and for everyone", "#lamp", "on wants on 12");
+  is("as on the disk", JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).times, times + 1);
+  await b.becomes("and for everyone", "#lamp", `on wants on ${times + 1}`);
   await b.click("#count");
-  await a.becomes("after the next one too", "#lamp", "on wants on 22");
+  await a.becomes("after the next one too", "#lamp", `on wants on ${times + 11}`);
 
   // Without a connection.
   const ours = (await a.run(`performance.getEntriesByType("resource").length`));
@@ -209,7 +221,8 @@ const in_chrome = async () => {
   await a.becomes("one that hears nothing", () => a.run("window.is_deaf"), true);
   await a.type("unheard");
   await a.click("#add");
-  for (let i = 0; i < 100 && !names().includes("unheard"); i++) await sleep(20);
+  for (let i = 0; i < 400 && !names().includes("unheard"); i++) await sleep(20);
+  is("it's made, and told to who doesn't hear it", names().includes("unheard"), true);
   await sleep(200);
   await a.run("listens()");
   await ends();

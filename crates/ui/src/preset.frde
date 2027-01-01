@@ -523,6 +523,7 @@ mod tests {
 
     fn declarations(css: &str) -> Vec<(Vec<&str>, &str)> {
         let (mut all, mut inside, mut from) = (vec![], Vec::<&str>::new(), 0);
+        assert!(!css.contains("/*"), "what stands next to a comment would be taken for a part of it");
         for (i, c) in css.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
             let part = css[from..i].trim();
             if c == '{' {

@@ -381,6 +381,7 @@ impl Answer {
     pub fn file(kind: &str, body: &'static [u8]) -> Answer { Answer { status: 200, headers: vec![], body: Body::Fixed(body) }.with("content-type", kind).with("cache-control", "no-cache") }
     // WHY: whoever takes the wire writes the whole answer, and after it nothing else is asked there.
     pub fn takes_the_wire(f: impl FnOnce(&mut dyn Wire) + Send + 'static) -> Answer { Answer { status: 200, headers: vec![], body: Body::TakesTheWire(Box::new(f)) } }
+    pub fn but_with_status(self, status: u16) -> Answer { Answer { status, ..self } }
     pub fn with(mut self, name: &'static str, v: impl Into<String>) -> Answer {
         let v = v.into();
         assert!(v.bytes().all(|b| b == b'\t' || b >= b' ' && b != 127), "a line break in `{name}` would begin another header, or another answer");

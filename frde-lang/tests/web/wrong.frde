@@ -296,3 +296,7 @@ fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
 #[shared]
 struct Any<T> { n: T }
 fn main() {}
+//# a function of the server that is given something: `#[server]` is given nothing
+#[server(only, here)]
+async fn f() -> Result<u32, String> { Ok(1) }
+fn main() { start(|| <b>"a"</b>); let _ = f; }

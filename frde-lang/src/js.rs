@@ -2051,8 +2051,8 @@ pub struct Made {
     pub script: String,
     pub parts_of_the_page: Vec<String>,
 }
-// WHY: the name of a part of an object isn't a use of what has the same name.
 fn is_ours(m: u32) -> bool { is_from_std(m) || crate_named(sym("web")) == Some(module(m).root) }
+// WHY: the name of a part of an object isn't a use of what has the same name.
 fn each_name(s: &str, f: &mut dyn FnMut(&str)) {
     each_place_of_a_name(s, &mut |from, to| f(&s[from..to]));
 }

@@ -243,7 +243,10 @@ impl<'t> Parser<'t> {
             self.attr(inside, &mut out, &mut there)?;
         }
         let out = keep_all(out);
-        if attr(out, sym("server")).is_some() {
+        if let Some(a) = attr(out, sym("server")) {
+            if !a.toks.is_empty() && crate::shared::part_it_is(&a).is_none() {
+                error(self.span(), "`#[server]` is given nothing");
+            }
             self.what_runs_on_a_server_is_written_right();
         }
         Ok((out, there))

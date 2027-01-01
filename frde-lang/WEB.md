@@ -185,7 +185,7 @@ The system draws each pixel itself, and here the browser does, so the two aren't
 
 - What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both. A library of components begins with `#![cfg(target_arch = "js")]`, and is then only in the page.
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
-  isn't the page, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
+  isn't the page, where `but_with_status` is for one that isn't a 200, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
   that nobody answers any more.
@@ -225,7 +225,7 @@ fn App() -> Html {
 - **Both sides have to come to the same**, so what could differ doesn't compile in a `#[change]`: the time, chance, the order of a `HashMap`, a `static` that changes, signals, and asking a server. `Id::new()` makes the same one on both.
   What only one of the two has by `#[cfg(server)]` isn't found, and neither are `capacity()` and an address as a number.
 - **A change is made once.** One that is sent a second time is refused. The server knows that of the last 10,000 pages, and until it begins again. One that panics changes nothing and ends nothing.
-  It can be run again on the server if another change came in between, so it does nothing but change what it's given.
+  The server makes one at a time, in the order in which they come, and makes some again when one before them is undone. So a change does nothing but change what it's given. After the server began again, the first change of a page that was open takes two seconds longer, because nobody knows which ones of it came before.
 - **What is too deep to be read again is refused**, so what someone sends can't keep the server from beginning.
 - **An `#[effect]` is what follows on the server**, after the change is saved, as for a light that is switched. It's given all that the change was given, or nothing. If it fails or panics, its change is undone, and those that were
   made since stay, but for one that is refused without it, which goes too. While an effect runs, what is changed after it is kept in memory as well, so one that never ends costs more and more. A page has nothing of it. If the server ends in the middle of one, the change stays and the effect isn't run again.

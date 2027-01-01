@@ -63,6 +63,8 @@ const written_wrong = async () => {
   is("a long head", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\nx: ${"a".repeat(40000)}\r\n\r\n`), [431]);
   is("a head without an end", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\nx: ${"a".repeat(40000)}`), [431]);
   is("a long body", await only_status(`POST /hello HTTP/1.1\r\nhost: ${here}\r\ncontent-length: 2097153\r\n\r\n`), [413]);
+  const taken = await raw(get("", "/taken"));
+  is("another status with why", [statuses(taken), taken.endsWith("someone else has it")], [[409], true]);
   is("one that is as long as it may be", await only_status(post("/hello", "a".repeat(2 << 20))), [200]);
   const junk = await Promise.all(Array.from({ length: 60 }, (_, i) => raw(Array.from({ length: 40 + i * 7 }, (_, k) => String.fromCharCode((i * 131 + k * k * 17 + k) % 256)).join("") + "\r\n\r\n", { ends: true })));
   is("junk", junk.every((a) => statuses(a).every((s) => s === 400)), true);
