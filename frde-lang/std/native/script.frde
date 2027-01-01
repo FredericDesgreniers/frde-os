@@ -38,7 +38,7 @@ pub fn open() {
         let (does, what, rest) = (words.next().unwrap_or(""), words.next().unwrap_or("body"), words.next().unwrap_or(""));
         if does == "size" {
             let n: Vec<f32> = line.split(' ').skip(1).filter_map(|n| n.parse().ok()).collect();
-            let css = std::env::var("PAGE_CSS").ok().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
+            let css = super::view::look_of_the_app();
             view = Some(View::new(&css, (n[0], n[1]), n[2], line.ends_with("dark")));
             continue
         }

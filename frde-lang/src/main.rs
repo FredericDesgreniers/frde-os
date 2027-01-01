@@ -396,6 +396,10 @@ fn run() {
             return wrong(&format!("{to} can't be written: {e}"));
         }
     }
+    let out = match out {
+        Some(p) if is_an_app => match folder_of_an_app(&p, &sources) { Ok(p) => Some(p), Err(why) => return wrong(&why) },
+        out => out,
+    };
     if let (Some(p), Some(bytes)) = (out, bytes) {
         // WHY: a Mac remembers the signature of a file, and ends a program that was written over an older one.
         if mac && std::fs::metadata(&p).is_ok_and(|m| m.is_file()) {
@@ -420,6 +424,24 @@ fn run() {
         // WHY: a program that was stopped has no number of its own.
         std::process::exit(end.map_or(1, |e| e.code().unwrap_or(101)));
     }
+}
+
+// WHY: an app is a folder there, with the program, how its page looks and what the system wants to know of it. It says where the program goes.
+fn folder_of_an_app(to: &str, sources: &[defs::Source]) -> Result<String, String> {
+    let to = to.trim_end_matches(".app");
+    let name = to.rsplit('/').next().unwrap_or(to);
+    let inside = format!("{to}.app/Contents");
+    let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let of_the_system = name.replace('&', "&amp;").replace('<', "&lt;");
+    let about = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{of_the_system}</string>\n<key>CFBundleExecutable</key><string>{of_the_system}</string>\n<key>CFBundleIdentifier</key><string>app.frde.{id}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleShortVersionString</key><string>1.0</string>\n<key>CFBundleVersion</key><string>1</string>\n<key>LSMinimumSystemVersion</key><string>14.4</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n");
+    let css = style::of_all(sources)?;
+    let write = || {
+        for f in ["MacOS", "Resources"] { std::fs::create_dir_all(format!("{inside}/{f}"))?; }
+        std::fs::write(format!("{inside}/Info.plist"), about)?;
+        std::fs::write(format!("{inside}/Resources/page.css"), css)
+    };
+    write().map_err(|e| format!("{to}.app can't be written: {e}"))?;
+    Ok(format!("{inside}/MacOS/{name}"))
 }
 
 // WHY: they differ from the first line on, by what `cfg!(server)` says, so they are two programs.

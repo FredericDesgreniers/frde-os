@@ -10,7 +10,7 @@ pub struct Node(Js);
 type OfThePage = &'static str;
 
 #[cfg(page)] #[path = "native/mod.frde"] pub mod native;
-#[cfg(page)] #[path = "native/script.frde"] mod window_of_the_system;
+#[cfg(all(page, target_os = "macos"))] #[path = "native/window_on_a_mac.frde"] mod window_of_the_system;
 #[cfg(page)] use native::*;
 #[cfg(page)] pub use native::{page_part, page_parts, drawn_part, drawn_parts, as_one};
 #[cfg(not(page))]

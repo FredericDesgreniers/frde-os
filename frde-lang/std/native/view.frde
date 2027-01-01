@@ -180,33 +180,36 @@ impl View {
         (self.from, self.to) = (self.from.min(most), self.to.min(most));
     }
     // WHY: the names of keys are those of a browser. `far` goes by words, and `end` as far as it can.
-    pub fn key(&mut self, name: &'static str, longer: bool, far: bool, end: bool) {
+    // WHY: it says whether the key may still write something.
+    pub fn key(&mut self, name: &'static str, longer: bool, far: bool, end: bool) -> bool {
         let on = self.around.focus.unwrap_or_else(tree::body);
-        if !tell(on, "keydown", name, (0.0, 0.0)) { return }
-        if name == "Tab" { return self.next_one(longer) }
+        if !tell(on, "keydown", name, (0.0, 0.0)) { return false }
+        if name == "Tab" { self.next_one(longer); return false }
         if !is_written_in(on) {
             if matches!(name, "Enter" | " ") && matches!(on.tag, "button" | "a" | "summary" | "input") { self.click(on, (0.0, 0.0)); }
-            return
+            return false
         }
         let v = on.value.get();
         let back = |i: usize| if end { v[..i].rfind('\n').map_or(0, |n| n + 1) } else if far { let t = v[..i].trim_end(); t.rfind(char::is_whitespace).map_or(0, |n| n + 1) } else { v[..i].char_indices().last().map_or(0, |c| c.0) };
         let on_ = |i: usize| if end { v[i..].find('\n').map_or(v.len(), |n| i + n) } else if far { let s = i + (v[i..].len() - v[i..].trim_start().len()); v[s..].find(char::is_whitespace).map_or(v.len(), |n| s + n) } else { v[i..].chars().next().map_or(i, |c| i + c.len_utf8()) };
         let (a, b) = self.chosen();
         let to = match name {
-            "Backspace" | "Delete" => { if a == b { self.from = if name == "Delete" { on_(a) } else { back(a) }; self.to = a; } return self.write("") }
-            "Enter" if on.tag == "textarea" => return self.write("\n"),
-            "Enter" => { tell(on, "change", "", (0.0, 0.0)); self.began = Some(on.value.get()); if let Some(f) = up_from(on).find(|f| f.tag == "form") { tell(f, "submit", "", (0.0, 0.0)); } return }
+            "Backspace" | "Delete" => { if a == b { self.from = if name == "Delete" { on_(a) } else { back(a) }; self.to = a; } self.write(""); return false }
+            "Enter" if on.tag == "textarea" => { self.write("\n"); return false }
+            "Enter" => { tell(on, "change", "", (0.0, 0.0)); self.began = Some(on.value.get()); if let Some(f) = up_from(on).find(|f| f.tag == "form") { tell(f, "submit", "", (0.0, 0.0)); } return false }
             "ArrowLeft" => if a != b && !longer { a } else { back(self.to) },
             "ArrowRight" => if a != b && !longer { b } else { on_(self.to) },
             "ArrowUp" | "Home" => if on.tag == "input" || end { 0 } else { let l = v[..self.to].rfind('\n'); l.map_or(0, |l| { let col = self.to - l - 1; let s = v[..l].rfind('\n').map_or(0, |n| n + 1); whole_letter(v, (s + col).min(l)) }) },
             "ArrowDown" | "End" => if on.tag == "input" || end { v.len() } else { let s = v[..self.to].rfind('\n').map_or(0, |n| n + 1); v[self.to..].find('\n').map_or(v.len(), |n| { let next = self.to + n + 1; let e = v[next..].find('\n').map_or(v.len(), |e| next + e); whole_letter(v, (next + self.to - s).min(e)) }) },
-            _ => return,
+            _ => return !end,
         };
         self.to = to;
         if !longer { self.from = to; }
         self.caret_shows = true;
         self.anew();
+        false
     }
+    pub fn take_back(&mut self, n: usize) { if n > 0 { self.from = self.to.saturating_sub(n); } }
     pub fn choose_all(&mut self) { if let Some(n) = self.around.focus { (self.from, self.to) = (0, n.value.get().len()); self.anew(); } }
     fn next_one(&mut self, back: bool) {
         let all: Vec<N> = self.seen.iter().map(|s| s.node).filter(|n| can_have_focus(n)).collect();
@@ -219,3 +222,8 @@ impl View {
     }
 }
 fn whole_letter(v: &str, mut i: usize) -> usize { while !v.is_char_boundary(i) { i -= 1; } i }
+// WHY: how a page looks is in files next to the program, as those of a page in a browser are next to its script.
+pub fn look_of_the_app() -> String {
+    let there = std::env::var("PAGE_CSS").map(std::path::PathBuf::from).ok().or_else(|| Some(std::env::current_exe().ok()?.parent()?.parent()?.join("Resources/page.css")));
+    there.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
+}
