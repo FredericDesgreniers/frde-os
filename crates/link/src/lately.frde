@@ -1,0 +1,46 @@
+use alloc::{collections::VecDeque, rc::Rc, vec::Vec};
+use fos_harness::{Event, News};
+
+const MOST_BYTES_TO_KEEP: usize = 1 << 20;
+
+#[derive(Default)]
+pub struct Lately {
+    news: VecDeque<News>,
+    bytes: usize,
+}
+
+impl Lately {
+    pub fn add(&mut self, news: Vec<News>) {
+        for n in news {
+            if n.event.takes_something_out_of_the_past() {
+                (self.news, self.bytes) = (VecDeque::new(), 0);
+            }
+            self.bytes += n.bytes;
+            self.news.push_back(n);
+        }
+    }
+
+    pub fn forget_the_oldest_once_everyone_was_told(&mut self) {
+        while self.bytes > MOST_BYTES_TO_KEEP {
+            let Some(oldest) = self.news.pop_front() else { break };
+            self.bytes -= oldest.bytes;
+        }
+    }
+
+    pub fn between(&self, after: u64, until: u64) -> Option<Vec<Rc<Event>>> {
+        let mut missing = until.checked_sub(after)?;
+        let mut from = self.news.len();
+        while missing > 0 {
+            from = from.checked_sub(1)?;
+            missing = missing.checked_sub(self.news[from].event.count())?;
+        }
+        let mut out: Vec<Rc<Event>> = Vec::new();
+        for n in self.news.iter().skip(from) {
+            let is_one_with_the_last = out.last_mut().is_some_and(|last| n.event.is_a_tick() && last.is_a_tick() && Rc::make_mut(last).take_in_the_next_tick(&n.event));
+            if !is_one_with_the_last {
+                out.push(n.event.clone());
+            }
+        }
+        Some(out)
+    }
+}

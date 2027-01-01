@@ -360,10 +360,16 @@ fn a_door_that_starts_again_lets_go_of_who_waited() {
     w.hears();
     let (seen, now) = (w.rt.kept().last_number(), w.rt.state().now);
     w.says(5, asks(1, seen, Question::Value { name: "f/one".into(), known: None, most: 9 }));
-    w.says(6, Note::Hello { tab: "screen".into(), screen: None, seen: true });
+    let screens = 6..21;
+    for who in screens.clone() {
+        w.says(who, Note::Hello { tab: format!("screen {who}"), screen: None, seen: true, has: None });
+    }
+    for who in screens {
+        w.says(who, Note::Got { tab: format!("screen {who}"), n: u64::MAX });
+    }
     w.door.send(usize::MAX);
-    for n in 0..80 {
-        does(&mut w.rt, write("large", &["a", "b"][n % 2].repeat(1 << 20)));
+    for n in 0..4 {
+        does(&mut w.rt, write("large", &["a", "b"][n % 2].repeat(2 << 20)));
         w.door.step(&mut w.rt, now, 0).unwrap();
     }
     assert!(Lines::new(64 << 20).read(&w.door.send(usize::MAX)).contains(&Line::Start), "there was room for all of it");

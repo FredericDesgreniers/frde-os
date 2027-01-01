@@ -147,21 +147,51 @@ fn merge_main_and_name_the_commit_to_check(dir: &Path, owner_said_yes: bool) -> 
     commit_with_all_work_in_it(dir)
 }
 
-fn move_main_if_nothing_changed_since(dir: &Path, checked: &str) -> Res<()> {
+fn names_of_documents_built_into_code(dir: &Path) -> Res<Vec<String>> {
+    let files = git(dir, &["ls-files", "-z"])?;
+    let code = files.split_terminator('\0').filter(|f| [".rs", ".frde"].iter().any(|e| f.ends_with(e))).filter_map(|f| fs::read_to_string(dir.join(f)).ok());
+    let statements = |text: String| ["include_str!", "include_bytes!"].iter().flat_map(|i| text.split(i).skip(1).filter_map(|t| t.split(';').next().map(String::from)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let paths = |statement: String| statement.split(['"', '\\']).filter(|t| t.ends_with(".md")).map(|t| t.rsplit('/').next().unwrap_or(t).to_string()).collect::<Vec<_>>();
+    Ok(code.flat_map(statements).flat_map(paths).collect())
+}
+
+fn changed_between_and_not_only_for_people(dir: &Path, checked: &str, now: &str) -> Res<Vec<String>> {
+    let built_in = names_of_documents_built_into_code(dir)?;
+    let only_for_people = |f: &str| f.ends_with(".md") && !built_in.iter().any(|name| f.rsplit('/').next() == Some(name));
+    Ok(git(dir, &["diff", "--name-only", "--no-renames", checked, now])?.lines().filter(|f| !only_for_people(f)).map(String::from).collect())
+}
+
+pub fn is_main_but_for_what_only_people_read(dir: &Path, commit: &str) -> Res<bool> {
+    Ok(git(dir, &["merge-base", "--is-ancestor", commit, "main"]).is_ok() && changed_between_and_not_only_for_people(dir, commit, "main")?.is_empty())
+}
+
+enum Moved {
+    To(String),
+    NotYetAsThisCameFromMain(String),
+}
+
+fn move_main_to_what_was_checked(dir: &Path, checked: &str, owner_said_yes: bool) -> Res<Moved> {
     if commit_with_all_work_in_it(dir)? != checked {
         return Err("The branch changed during the checks. Try again.".into());
     }
-    let old = git(dir, &["rev-parse", "main"])?;
-    if git(dir, &["merge-base", "--is-ancestor", &old, checked]).is_err() {
-        return Err("Main moved during the checks. Try again.".into());
-    }
+    let mut lands = checked.to_string();
+    let old = loop {
+        let main = git(dir, &["rev-parse", "main"])?;
+        if git(dir, &["merge-base", "--is-ancestor", &main, &lands]).is_ok() {
+            break main;
+        }
+        lands = merge_main_and_name_the_commit_to_check(dir, owner_said_yes)?;
+        if let Some(file) = changed_between_and_not_only_for_people(dir, checked, &lands)?.first() {
+            return Ok(Moved::NotYetAsThisCameFromMain(file.clone()));
+        }
+    };
     let trees = git(dir, &["worktree", "list", "--porcelain"])?;
     let where_main_is_checked_out = trees.split("\n\n").find(|t| t.lines().any(|l| l == "branch refs/heads/main"));
     match where_main_is_checked_out.and_then(|t| t.lines().next()?.strip_prefix("worktree ")) {
-        Some(its_files_move_along) => git(Path::new(its_files_move_along), &["merge", "--ff-only", checked])?,
-        None => git(dir, &["update-ref", "refs/heads/main", checked, &old])?,
+        Some(its_files_move_along) => git(Path::new(its_files_move_along), &["merge", "--ff-only", &lands])?,
+        None => git(dir, &["update-ref", "refs/heads/main", &lands, &old])?,
     };
-    Ok(())
+    Ok(Moved::To(lands))
 }
 
 pub fn or_stop<T>(r: Res<T>) -> T {
@@ -216,24 +246,34 @@ pub fn land(owner_said_yes: bool) {
     let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.
     merge_or_say_what_is_missing();
-    // WHY: one after another, or main moves during the checks and they were for nothing.
+    // WHY: one after another, or each has to check again what the others changed meanwhile.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
     let again = std::env::var_os(HAS_TURN);
     let turn_until_main_has_moved = again.is_none().then(|| turn("landing", true));
     let commit = merge_or_say_what_is_missing();
     let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, WHO_STARTED_THIS_ALSO_PUBLISHES).status().expect("run ./os");
-    if commit != before {
-        println!("merged main, starting again with its checks");
+    let start_again_in_the_same_turn = || {
         let status = os(&std::env::args().skip(1).collect::<Vec<_>>());
         if !status.success() {
             exit(status.code().unwrap_or(1));
         }
+    };
+    if commit != before {
+        println!("merged main, starting again with its checks");
+        start_again_in_the_same_turn();
     } else {
         check::run(true);
         e2e::run(&[], true);
-        or_stop(move_main_if_nothing_changed_since(&dir, &commit));
-        println!("main is now at {commit}");
-        what_the_last_night_found(&folder_of_all_checkouts()).inspect(|found| println!("{found}"));
+        match or_stop(move_main_to_what_was_checked(&dir, &commit, owner_said_yes)) {
+            Moved::To(commit) => {
+                println!("main is now at {commit}");
+                what_the_last_night_found(&folder_of_all_checkouts()).inspect(|found| println!("{found}"));
+            }
+            Moved::NotYetAsThisCameFromMain(file) => {
+                println!("main moved during the checks, and {file} changed there. Merged it, and checking what that could have changed");
+                start_again_in_the_same_turn();
+            }
+        }
     }
     if !publishes(again.as_deref()) {
         return;
@@ -352,11 +392,19 @@ mod tests {
             assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
         }
         fn moves_main(&self, checked: &str) {
-            move_main_if_nothing_changed_since(&self.0, checked).unwrap();
+            assert!(matches!(move_main_to_what_was_checked(&self.0, checked, false), Ok(Moved::To(_))));
         }
         fn refuses_to_move_main(&self, checked: &str, why: &str) {
-            let r = move_main_if_nothing_changed_since(&self.0, checked);
-            assert!(r.as_ref().is_err_and(|e| e.contains(why)), "{why}: {r:?}");
+            let said = move_main_to_what_was_checked(&self.0, checked, false).err();
+            assert!(said.as_ref().is_some_and(|e| e.contains(why)), "{why}: {said:?}");
+        }
+        fn merges_but_checks_again_because_of(&self, checked: &str, file: &str) -> String {
+            let main = self.g(&["rev-parse", "main"]);
+            let r = move_main_to_what_was_checked(&self.0, checked, false);
+            assert!(matches!(r, Ok(Moved::NotYetAsThisCameFromMain(f)) if f == file), "{file}");
+            assert_eq!(self.g(&["rev-parse", "main"]), main);
+            self.g(&["merge-base", "--is-ancestor", "main", "HEAD"]);
+            self.g(&["rev-parse", "HEAD"])
         }
     }
 
@@ -427,11 +475,85 @@ mod tests {
         r.passes();
         let checked = r.prepares();
         let other = r.commit_on("main", "a", "2\n");
-        r.refuses_to_move_main(&checked, "Main moved");
-        let checked = r.prepares();
+        let checked = r.merges_but_checks_again_because_of(&checked, "a");
+        assert_eq!(r.prepares(), checked, "the next round would merge instead of check");
         assert_ne!(checked, other);
         r.moves_main(&checked);
         assert_eq!(r.g(&["rev-parse", "main"]), checked);
+    }
+
+    #[test]
+    fn what_only_people_read_moves_on_during_the_checks_and_lands_along() {
+        let r = Repo::with_a_topic("people");
+        r.commit("b", "1");
+        r.passes();
+        let checked = r.prepares();
+        r.commit_on("main", "README.md", "one\n");
+        let theirs = r.commit_on("main", "more.md", "two\n");
+        r.moves_main(&checked);
+        assert_eq!(r.g(&["rev-parse", "main"]), r.g(&["rev-parse", "HEAD"]));
+        r.g(&["merge-base", "--is-ancestor", &theirs, "main"]);
+        assert_eq!(r.g(&["diff", "--name-only", &checked, "main"]), "README.md\nmore.md");
+    }
+
+    #[test]
+    fn a_review_that_finds_something_during_the_checks_counts_although_only_a_document_came() {
+        let r = Repo::with_a_topic("found-late");
+        r.commit("b", "1");
+        r.passes();
+        let checked = r.prepares();
+        r.review_says("FAIL\nwrong layer");
+        let theirs = r.commit_on("main", "README.md", "one\n");
+        r.refuses_to_move_main(&checked, "wrong layer");
+        assert_eq!(r.g(&["rev-parse", "main"]), theirs);
+    }
+
+    #[test]
+    fn a_document_that_has_not_landed_is_not_main() {
+        let r = Repo::with_a_topic("not-landed");
+        let landed = r.g(&["rev-parse", "main"]);
+        let only_here = r.commit("README.md", "one\n");
+        assert_eq!([&landed, &only_here].map(|c| is_main_but_for_what_only_people_read(&r.0, c).unwrap()), [true, false]);
+    }
+
+    #[test]
+    fn code_and_what_is_built_into_it_is_checked_before_it_lands() {
+        let built_in = "fn a() { include_str!(\n    \"../docs/told.md\"\n); }";
+        for (name, file) in [("built-in", "told.md"), ("code", "c.rs")] {
+            let r = Repo::with_a_topic(name);
+            r.commit("b.rs", built_in);
+            r.passes();
+            let checked = r.prepares();
+            r.commit_on("main", "only_for_people.md", "1\n");
+            r.commit_on("main", file, "2\n");
+            let checked = r.merges_but_checks_again_because_of(&checked, file);
+            r.moves_main(&checked);
+        }
+    }
+
+    #[test]
+    fn a_document_that_git_cannot_merge_stops_a_landing() {
+        let r = Repo::with_a_topic("document-conflict");
+        r.commit("README.md", "ours\n");
+        r.passes();
+        let checked = r.prepares();
+        let theirs = r.commit_on("main", "README.md", "theirs\n");
+        r.refuses_to_move_main(&checked, "conflicts");
+        assert_eq!(r.g(&["rev-parse", "main"]), theirs);
+    }
+
+    #[test]
+    fn code_that_became_a_document_is_checked_before_it_lands() {
+        let r = Repo::with_a_topic("became");
+        r.commit_on("main", "c.rs", "fn c() {}\n");
+        r.commit("b", "1");
+        r.passes();
+        let checked = r.prepares();
+        r.g(&["checkout", "-q", "main"]);
+        r.g(&["mv", "c.rs", "c.md"]);
+        r.g(&["commit", "-qm", "x"]);
+        r.g(&["checkout", "-q", "topic"]);
+        r.merges_but_checks_again_because_of(&checked, "c.rs");
     }
 
     fn reviewed_and_merged_with_another_part_of_the_same_file(name: &str) -> (Repo, String) {
