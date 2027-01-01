@@ -831,7 +831,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
     for kind in ["welcome", "events"] {
         assert!(p.said_by_the_machine.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
-    let welcome = Note::Welcome { tab: "b".into(), screen: 7, state: Box::default(), saying: None };
+    let welcome = Note::Welcome { tab: "b".into(), n: 1, run: fos_link::Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
     p.hears(&fos_json::to_string(&welcome));
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 

@@ -1,6 +1,6 @@
 use crate::{sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, Spaces, State};
-use fos_link::{Note, Size, Wanted};
+use fos_link::{Has, Note, Run, Size, Wanted, GOT_EVERY_MS};
 use frde_db::BlockDevice;
 use fos_shell::{Intent, Status};
 use fos_ui::gpu::Gpu;
@@ -11,6 +11,7 @@ const WITHOUT_AN_ANSWER_UNTIL_THE_PERSON_KNOWS_MS: u64 = 3000;
 const SILENCE_UNTIL_THE_CONNECTION_IS_DEAD_MS: u64 = 10_000;
 // WHY: phones often end a connection while they sleep, and don't say so.
 const SILENCE_AFTER_COMING_BACK_MS: u64 = 2000;
+const SAYS_THAT_IT_STILL_LISTENS_EVERY_MS: u64 = 10_000;
 const UNTIL_IT_MAY_BE_THE_COMPUTER_MS: u64 = 15_000;
 
 pub fn wanted(i: Intent) -> Wanted {
@@ -32,6 +33,11 @@ struct Follower {
     surface: Surface,
     screen: Option<u64>,
     state: Option<State>,
+    run: Option<Run>,
+    last_note: u64,
+    said_that_it_got: u64,
+    said_so_at: Option<u64>,
+    nobody_sees_the_apps: bool,
     beat: u64,
     saying: Option<String>,
     joined: bool,
@@ -54,7 +60,7 @@ struct Follower {
 impl Follower {
     fn new(screen: Option<u64>, linked: bool, spaces: Spaces) -> Self {
         Follower {
-            surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, beat: 0, saying: None, joined: false, size_it_told: None,
+            surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, run: None, last_note: 0, said_that_it_got: 0, said_so_at: None, nobody_sees_the_apps: false, beat: 0, saying: None, joined: false, size_it_told: None,
             asked_to_join_at: None, without_an_answer_since: None, full: false, spaces_that_only_show: spaces, refused_since_we_asked: false, checking_whether_the_way_still_works: false,
             something_came_since_the_last_step: false, without_a_word_since: None, without_a_word_on_this_connection_since: None, not_confirmed_in_words: BTreeMap::new(), done_while_there_was_no_machine_to_tell: vec![], count: 0,
         }
@@ -91,6 +97,10 @@ impl Follower {
     fn want(&mut self, wanted: Wanted, me: &str, out: &mut Vec<Note>) {
         let nobody_could_say_whether_it_was_done = !self.joined || self.checking_whether_the_way_still_works;
         if nobody_could_say_whether_it_was_done {
+            let was_pressed_blindly = self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppKey { .. }));
+            if was_pressed_blindly {
+                return;
+            }
             return self.done_while_there_was_no_machine_to_tell.push(wanted);
         }
         self.count += 1;
@@ -101,22 +111,32 @@ impl Follower {
     fn hear(&mut self, note: Note, me: &str, out: &mut Vec<Note>) {
         match note {
             Note::Here { tab } if tab.as_deref().is_none_or(|t| t == me) => self.lose_the_machine_and_say_what_is_uncertain(),
-            Note::Welcome { tab, screen, mut state, saying } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
+            Note::Welcome { tab, n, run, screen, mut state, saying } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
                 state.bring_up_to_date_and_check();
                 state.spaces = self.spaces_that_only_show.clone();
-                self.saying = saying;
+                (self.saying, self.run) = (saying, Some(run));
                 if self.state.is_none() {
                     self.surface.begin_with_a_screen_that_nobody_saw_here(screen, &state);
                 } else {
                     self.surface.go_on_with_a_screen_of_a_machine_that_may_be_another(screen);
                 }
                 (self.screen, self.state) = (Some(screen), Some(*state));
-                (self.joined, self.full, self.size_it_told) = (true, false, None);
-                self.tell_what_had_to_wait(me, out);
+                self.joined_again_from_this_note(n, me, out);
+            }
+            Note::Again { tab, n, screen, after, events, beat, saying } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
+                let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
+                    self.run = None;
+                    return self.start_from_the_state_again_as_we_missed_something();
+                };
+                events.iter().for_each(|e| state.apply(e));
+                self.surface.go_on_with_a_screen_of_a_machine_that_may_be_another(screen);
+                (self.screen, self.beat, self.saying) = (Some(screen), beat, saying);
+                self.joined_again_from_this_note(n, me, out);
             }
             Note::Heard { tab } if tab == me && self.joined => self.tell_what_had_to_wait(me, out),
             Note::Full { tab } if tab == me => (self.full, self.refused_since_we_asked) = (true, true),
-            Note::Events { after, events, beat, saying } if self.joined => {
+            Note::Events { tab, n, after, events, beat, saying } if tab == me && self.joined => {
+                self.last_note = n;
                 let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
                     return self.start_from_the_state_again_as_we_missed_something();
                 };
@@ -132,6 +152,12 @@ impl Follower {
         }
     }
 
+    fn joined_again_from_this_note(&mut self, n: u64, me: &str, out: &mut Vec<Note>) {
+        (self.joined, self.full, self.size_it_told, self.last_note) = (true, false, None, n);
+        self.said_that_it_got = 0;
+        self.tell_what_had_to_wait(me, out);
+    }
+
     fn start_from_the_state_again_as_we_missed_something(&mut self) {
         (self.joined, self.asked_to_join_at) = (false, None);
     }
@@ -141,9 +167,17 @@ impl Follower {
         let asking_again_would_only_get_the_whole_state_twice = self.machine_is_on_another_computer && !self.refused_since_we_asked;
         if !self.joined && self.asked_to_join_at.is_none_or(|at| !asking_again_would_only_get_the_whole_state_twice && up >= at + UNTIL_IT_ASKS_AGAIN_MS) {
             (self.asked_to_join_at, self.refused_since_we_asked) = (Some(up), false);
-            out.push(Note::Hello { tab: me.into(), screen: self.screen, seen });
+            let has = self.state.as_ref().zip(self.run).map(|(s, run)| Has { run, events: s.events });
+            out.push(Note::Hello { tab: me.into(), screen: self.screen, seen, has });
         }
-        if std::mem::take(&mut self.something_came_since_the_last_step) {
+        let something_came = std::mem::take(&mut self.something_came_since_the_last_step);
+        let was_silent_for = |ms| self.said_so_at.is_none_or(|at| up >= at + ms);
+        let is_still_listening = something_came && was_silent_for(SAYS_THAT_IT_STILL_LISTENS_EVERY_MS);
+        if is_still_listening || self.last_note != self.said_that_it_got && was_silent_for(GOT_EVERY_MS) {
+            (self.said_that_it_got, self.said_so_at) = (self.last_note, Some(up));
+            out.push(Note::Got { tab: me.into(), n: self.last_note });
+        }
+        if something_came {
             (self.without_a_word_since, self.without_a_word_on_this_connection_since) = (None, None);
         }
         let answered = self.joined && !self.checking_whether_the_way_still_works && self.not_confirmed_in_words.is_empty();
@@ -167,6 +201,7 @@ impl Follower {
                 "The machine runs in another tab, and that one doesn't answer. Your browser may have put it to sleep. Open it or close it to go on here."
             });
         }
+        self.nobody_sees_the_apps = step.why_this_tab_cannot_be_used.is_some();
         let size = self.surface.size_once_the_page_said_all_of_it();
         if let Some(size) = size.filter(|_| self.joined && size != self.size_it_told) {
             self.size_it_told = Some(size);

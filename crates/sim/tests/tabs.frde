@@ -3,7 +3,7 @@ use fos_net::Request;
 use fos_shell::{Outside, Read};
 use fos_ui::Rect;
 use fos_sim::{disk::SimDisk, model::scripted, rounds::{all_rounds, rounds}, Rng};
-use fos_link::{Note, Wanted};
+use fos_link::{Note, Run, Wanted};
 use fos_web::{Sparse, Event, Machine, Tab};
 use std::collections::{BTreeMap, VecDeque};
 
@@ -748,7 +748,7 @@ fn a_tab_joins_once_also_if_it_asks_twice() {
     let mut b = two();
     b.open("c", None);
     b.run(100);
-    let hello = Note::Hello { tab: "c".into(), screen: None, seen: true };
+    let hello = Note::Hello { tab: "c".into(), screen: None, seen: true, has: None };
     let hellos = |b: &Browser, tab: &str| b.all_notes.iter().filter(|n| n.starts_with("{\"hello\"") && n.contains(&format!("\"{tab}\""))).count();
     assert_eq!((hellos(&b, "b"), hellos(&b, "c")), (1, 1));
     b.note_from_nobody_to("a", hello);
@@ -1061,7 +1061,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(3);
     let state = fos_json::to_string(b.state("a"));
     let before = b.state("a").clone();
-    let fake = Note::Welcome { tab: "a".into(), screen: 7, state: Box::default(), saying: None };
+    let fake = Note::Welcome { tab: "a".into(), n: 1, run: Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
@@ -1078,7 +1078,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(5);
     assert_eq!(b.state("a"), &before);
     let made_up_screen = Some(u64::MAX);
-    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false });
+    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false, has: None });
     b.tabs.get_mut("a").unwrap().1.push_back(hello);
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);

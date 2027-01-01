@@ -1,5 +1,5 @@
 use fos_harness::{Actor, Command, EffectResult, Outcome, Runtime, State};
-use fos_link::{close, is_one_line, say, Door, Host, Line, Lines, Note, Size, Wanted, LONGEST_NOTE, START};
+use fos_link::{close, is_one_line, say, Door, Host, Line, Lines, Note, Run, Size, Wanted, LONGEST_NOTE, START};
 use fos_shell::{Outside, Read};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
 use fos_net::Request;
@@ -11,13 +11,47 @@ const NOW: u64 = 1_800_000_000_000;
 struct Screen {
     tab: Tab<SimDisk>,
     number_on_the_wire: Option<u32>,
-    inbox: VecDeque<String>,
+    line: Speed,
+    on_its_way_here: VecDeque<(u64, String)>,
+    on_its_way_there: VecDeque<(u64, Vec<u8>)>,
+    bytes_that_came_of_the_next: usize,
+    heard: Vec<String>,
     asked_of_the_page: Vec<Request>,
     outside: Vec<Outside>,
     words: Vec<Read>,
     trouble: Option<&'static str>,
     died_in_silence: bool,
     connections_it_gave_up: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Speed {
+    bytes_a_second: usize,
+    ms_one_way: u64,
+}
+const INSTANT: Speed = Speed { bytes_a_second: 1 << 40, ms_one_way: 0 };
+const STEP_MS: u64 = 16;
+
+impl Screen {
+    fn lose_what_is_on_its_way(&mut self) {
+        self.on_its_way_here.clear();
+        self.on_its_way_there.clear();
+        self.bytes_that_came_of_the_next = 0;
+    }
+    fn what_comes_in_a_step(&mut self, up: u64) -> Vec<String> {
+        let (mut room, mut out) = ((self.line.bytes_a_second * STEP_MS as usize).div_ceil(1000), vec![]);
+        while let Some((_, note)) = self.on_its_way_here.front().filter(|(at, _)| *at <= up) {
+            let missing = note.len() - self.bytes_that_came_of_the_next;
+            if missing > room {
+                self.bytes_that_came_of_the_next += room;
+                break;
+            }
+            room -= missing;
+            self.bytes_that_came_of_the_next = 0;
+            out.extend(self.on_its_way_here.pop_front().map(|(_, note)| note));
+        }
+        out
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -57,13 +91,14 @@ impl World {
         let mut tab = Tab::of_a_machine_on_another_computer(name.into(), screen, fos_sim::spaces());
         tab.event(NOW, Event::PageSize(0, 0), b"").unwrap();
         tab.event(NOW, Event::IsMadeForFingers(false), b"").unwrap();
-        self.screens.insert(name.into(), Screen { tab, number_on_the_wire: None, inbox: VecDeque::new(), asked_of_the_page: vec![], outside: vec![], words: vec![], trouble: None, died_in_silence: false, connections_it_gave_up: 0 });
+        self.screens.insert(name.into(), Screen { tab, number_on_the_wire: None, line: INSTANT, on_its_way_here: VecDeque::new(), on_its_way_there: VecDeque::new(), bytes_that_came_of_the_next: 0, heard: vec![], asked_of_the_page: vec![], outside: vec![], words: vec![], trouble: None, died_in_silence: false, connections_it_gave_up: 0 });
         self.connect(name);
     }
     fn connect(&mut self, name: &str) {
         self.last_number += 1;
         let s = self.screens.get_mut(name).unwrap();
-        (s.number_on_the_wire, s.inbox, s.died_in_silence) = (Some(self.last_number), VecDeque::new(), false);
+        (s.number_on_the_wire, s.died_in_silence) = (Some(self.last_number), false);
+        s.lose_what_is_on_its_way();
         s.tab.event(NOW + self.up, Event::ConnectionIsNewOrBroke, b"").unwrap();
     }
     fn cut(&mut self, name: &str, the_machine: Hears) {
@@ -107,7 +142,7 @@ impl World {
                 }
                 Line::Said(who, note) => {
                     if let Some(s) = self.screens.values_mut().find(|s| s.number_on_the_wire == Some(who) && !s.died_in_silence) {
-                        s.inbox.push_back(String::from_utf8(note).unwrap());
+                        s.on_its_way_here.push_back((self.up + s.line.ms_one_way, String::from_utf8(note).unwrap()));
                     }
                 }
                 Line::Gone(who) => {
@@ -123,8 +158,12 @@ impl World {
     fn step(&mut self, name: &str) {
         let (now, up) = (NOW + self.up, self.up);
         let s = self.screens.get_mut(name).unwrap();
-        while let Some(note) = s.inbox.pop_front() {
+        for note in s.what_comes_in_a_step(up) {
             s.tab.event(now, Event::NoteOfAnotherTab, note.as_bytes()).unwrap();
+            s.heard.push(note);
+        }
+        if s.bytes_that_came_of_the_next > 0 {
+            s.tab.event(now, Event::PartOfALongNoteCame, b"").unwrap();
         }
         let out = s.tab.step(now, up).unwrap();
         s.asked_of_the_page.extend(out.requests.into_iter().map(|(_, r)| r));
@@ -135,8 +174,11 @@ impl World {
             let note = fos_json::to_string(&note);
             assert!(is_one_line(note.as_bytes()));
             if let (Some(who), false) = (s.number_on_the_wire, s.died_in_silence) {
-                self.on_the_way_to_the_machine.extend(say(who, note.as_bytes()));
+                s.on_its_way_there.push_back((up + s.line.ms_one_way, say(who, note.as_bytes())));
             }
+        }
+        while s.on_its_way_there.front().is_some_and(|(at, _)| *at <= up) {
+            self.on_the_way_to_the_machine.extend(s.on_its_way_there.pop_front().unwrap().1);
         }
         if out.reconnect {
             s.connections_it_gave_up += 1;
@@ -146,14 +188,14 @@ impl World {
     fn die_in_silence(&mut self, name: &str) {
         let s = self.screens.get_mut(name).unwrap();
         s.died_in_silence = true;
-        s.inbox.clear();
+        s.lose_what_is_on_its_way();
     }
     fn event(&mut self, name: &str, event: Event) {
         self.screens.get_mut(name).unwrap().tab.event(NOW + self.up, event, b"").unwrap();
     }
     fn run(&mut self, steps: u32) {
         for _ in 0..steps {
-            self.up += 16;
+            self.up += STEP_MS;
             self.machine();
             for name in self.screens.keys().cloned().collect::<Vec<_>>() {
                 self.step(&name);
@@ -396,25 +438,25 @@ fn the_state_is_asked_for_once() {
         w.up += 16;
         w.event("a", Event::PartOfALongNoteCame);
         w.step("a");
-        hellos += Lines::new(LONGEST_NOTE).read(&w.on_the_way_to_the_machine.drain(..).collect::<Vec<_>>()).len();
+        hellos += w.hellos();
     }
     assert_eq!((hellos, w.screens["a"].trouble), (1, Some("Connecting…")));
     for _it_hears_that_there_is_no_room in 0..3 {
-        w.screens.get_mut("a").unwrap().inbox.push_back(fos_json::to_string(&Note::Full { tab: "a".into() }));
+        w.screens.get_mut("a").unwrap().on_its_way_here.push_back((0, fos_json::to_string(&Note::Full { tab: "a".into() })));
         for _ in 0..200 {
             w.up += 16;
             w.step("a");
         }
         assert!(w.screens["a"].trouble.unwrap().contains("too many places"));
     }
-    assert_eq!(Lines::new(LONGEST_NOTE).read(&w.on_the_way_to_the_machine.drain(..).collect::<Vec<_>>()).len(), 3, "once more for each time that there was no room");
+    assert_eq!(w.hellos(), 3, "once more for each time that there was no room");
     w.connect("a");
     for _ in 0..1000 {
         w.up += 16;
         w.event("a", Event::PartOfALongNoteCame);
         w.step("a");
     }
-    assert_eq!(Lines::new(LONGEST_NOTE).read(&w.on_the_way_to_the_machine.drain(..).collect::<Vec<_>>()).len(), 1, "on a new connection it asks once");
+    assert_eq!(w.hellos(), 1, "on a new connection it asks once");
 }
 
 #[test]
@@ -436,11 +478,330 @@ fn a_full_house_with_much_data_gets_in() {
     assert!(got.iter().all(|(who, files)| who.is_some() && *files == Some(w.state().files.len())), "someone was sent away: {got:?}");
 }
 
+const BALL: &str = "let state = {x: 0, trail: []}; let every = 32; function tick() { state.x++; state.trail.push(state.x); if (state.trail.length > 5) state.trail.shift() } function key(k) { if (k === \" \") state.hits = (state.hits || 0) + 1 } function view() { return <text>{state.x}</text> }";
+
+fn with_a_ball_in_b() -> World {
+    let mut w = two();
+    let screen = w.screens["b"].tab.screen();
+    w.play("Ball", screen.unwrap());
+    w.run(20);
+    assert_eq!(w.screens["b"].tab.state_as_far_as_it_knows().unwrap().open_on(screen.unwrap()), Some("Ball"));
+    w
+}
+fn ball(s: &State) -> i64 {
+    s.views["Ball"].vars["state"]["x"].as_i64().unwrap()
+}
+impl World {
+    fn at_the_machine(&mut self, command: fos_json::Value) {
+        let done = self.rt.as_mut().unwrap().submit(NOW + self.up, Actor::User, fos_json::from_value(command).unwrap()).unwrap();
+        assert!(matches!(done, Outcome::Done(_)), "{done:?}");
+    }
+    fn play(&mut self, name: &str, screen: u64) {
+        self.at_the_machine(fos_json::json!({"do": "view.save", "name": name, "code": BALL}));
+        self.at_the_machine(fos_json::json!({"do": "view.open", "name": name, "screen": screen}));
+    }
+    fn speed(&mut self, name: &str, speed: Speed) {
+        let (s, up) = (self.screens.get_mut(name).unwrap(), self.up);
+        s.line = speed;
+        s.on_its_way_here.iter_mut().for_each(|(at, _)| *at = up.min(*at));
+        s.on_its_way_there.iter_mut().for_each(|(at, _)| *at = up.min(*at));
+    }
+    fn ticks_behind(&self, name: &str) -> i64 {
+        ball(self.state()) - ball(self.screens[name].tab.state_as_far_as_it_knows().unwrap())
+    }
+    fn heard(&mut self, name: &str) -> Vec<String> {
+        std::mem::take(&mut self.screens.get_mut(name).unwrap().heard)
+    }
+}
+fn is(note: &str, kind: &str) -> bool {
+    note.starts_with(&format!("{{\"{kind}\""))
+}
+const A_SECOND: u32 = 1000 / STEP_MS as u32;
+
+#[test]
+fn changes_put_together_do_what_they_did_one_by_one() {
+    let shapes: Vec<_> = [
+        r#"{}"#, r#"{"a":1}"#, r#"{"a":2}"#, r#"{"b":1,"a":1}"#, r#"{"a":1,"b":1}"#, r#"{"a":[]}"#, r#"{"a":[1]}"#, r#"{"a":[1,2,3]}"#, r#"{"a":[3,2,1,0]}"#,
+        r#"{"a":[[1,2],{"c":1}]}"#, r#"{"a":[[1,3],{"c":2,"d":[]}]}"#, r#"{"a":{"b":{"c":1}}}"#, r#"{"a":{"b":{"c":2,"d":1}},"e":0}"#,
+        r#"{"t":"0123456789012345678901234567890123456789012345678901234567890123"}"#, r#"{"t":"0123456789012345678901234567890123456789012345678901234567890123and more"}"#,
+    ].into_iter().map(|s| fos_json::from_str::<fos_json::Value>(s).unwrap()).collect();
+    let (mut shorter, mut tried) = (0, 0);
+    for a in &shapes {
+        for b in &shapes {
+            for c in &shapes {
+                for d in &shapes {
+                    let steps = [(a, b), (b, c), (c, d)].map(|(old, new)| fos_app::diff(old, new));
+                    let (mut all, mut state) = (vec![], a.clone());
+                    steps.iter().for_each(|s| fos_app::add_later_ones(&mut all, s));
+                    fos_app::apply(&mut state, &all);
+                    assert_eq!(fos_json::to_string(&state), fos_json::to_string(d), "{a} {b} {c} {all:?}");
+                    shorter += (all.len() < steps.iter().map(Vec::len).sum()) as u32;
+                    tried += 1;
+                }
+            }
+        }
+    }
+    assert!(shorter > tried / 4, "only {shorter} of {tried} got shorter");
+}
+
+impl World {
+    fn hellos(&mut self) -> usize {
+        let said: Vec<u8> = self.on_the_way_to_the_machine.drain(..).collect();
+        Lines::new(LONGEST_NOTE).read(&said).iter().filter(|l| matches!(l, Line::Said(_, n) if n.starts_with(b"{\"hello\""))).count()
+    }
+}
+
+#[test]
+fn a_slow_screen_skips_ahead_instead_of_falling_behind() {
+    let mut w = with_a_ball_in_b();
+    w.heard("b");
+    w.speed("b", Speed { bytes_a_second: 1500, ms_one_way: 50 });
+    let (mut until_it_noticed, mut most) = (0, 0);
+    for step in 0..60 * A_SECOND {
+        w.run(1);
+        let most = if step < 10 * A_SECOND { &mut until_it_noticed } else { &mut most };
+        *most = w.ticks_behind("b").max(*most);
+    }
+    assert!(ball(w.state()) > 1500, "the game stood still");
+    assert!(until_it_noticed < 100 && most < 60, "{until_it_noticed} and then {most} ticks behind, and a second has 30");
+    let heard = w.heard("b");
+    let all_of_it_would_take: usize = 60 * 30 * 200;
+    assert!(heard.iter().map(String::len).sum::<usize>() < all_of_it_would_take / 3);
+    assert!(heard.iter().all(|n| is(n, "events")), "it had to start over: {heard:?}");
+    assert!(w.ticks_behind("a") <= 1, "whoever is fast waits for who is slow");
+    w.speed("b", INSTANT);
+    w.run(2 * A_SECOND);
+    assert!(w.ticks_behind("b") <= 1);
+}
+
+#[test]
+fn a_far_away_screen_still_sees_every_tick() {
+    for ms_one_way in [0, 20, 150, 300, 700] {
+        let mut w = with_a_ball_in_b();
+        w.speed("b", Speed { bytes_a_second: 100_000, ms_one_way });
+        w.run(20 * A_SECOND);
+        w.heard("b");
+        let before = ball(w.state());
+        w.run(20 * A_SECOND);
+        let (ticks, heard) = (ball(w.state()) - before, w.heard("b").len() as i64);
+        assert!(heard > ticks * 95 / 100, "{ms_one_way} ms: {heard} notes for {ticks} ticks");
+    }
+}
+
+#[test]
+fn who_comes_back_only_hears_what_it_missed() {
+    let mut w = with_a_ball_in_b();
+    w.at_the_machine(fos_json::json!({"do": "file.write", "path": "big", "content": "x".repeat(50_000)}));
+    w.run(5);
+    let screen = w.screens["b"].tab.screen();
+    w.heard("b");
+    w.cut("b", Hears::OfIt);
+    w.ask("a", "/write missed 1");
+    w.run(5 * A_SECOND);
+    w.connect("b");
+    w.run(5);
+    let heard = w.heard("b");
+    assert!(is(&heard[0], "again") && heard[0].len() < 3000, "{} bytes: {}", heard[0].len(), &heard[0][..200]);
+    assert!(heard.iter().all(|n| !is(n, "welcome")));
+    assert_eq!(w.screens["b"].tab.screen(), screen);
+    w.run(A_SECOND);
+    w.everyone_sees_what_the_machine_has();
+}
+
+#[test]
+fn what_a_machine_that_started_again_says_is_never_put_on_top_of_what_another_said() {
+    let mut w = two();
+    w.ask("a", "/write one 1");
+    w.run(5);
+    w.cut("b", Hears::OfIt);
+    w.power_cut();
+    w.run(5);
+    w.connect("a");
+    w.connect("b");
+    w.run(A_SECOND);
+    w.everyone_sees_what_the_machine_has();
+
+    let mut other = World::new(2);
+    other.open("x", None);
+    other.up = w.up + 1;
+    other.run(5);
+    while other.state().events < w.state().events + 5 {
+        other.ask("x", "/write other 2");
+        other.run(3);
+    }
+    let boots = other.state().boots;
+    let of_this_run = w.screens.remove("b").unwrap();
+    other.screens.insert("b".into(), of_this_run);
+    other.connect("b");
+    other.run(A_SECOND);
+    assert!(boots <= w.state().boots);
+    other.everyone_sees_what_the_machine_has();
+}
+
+#[test]
+fn who_missed_too_much_gets_all_of_it() {
+    for it_was in ["gone", "too slow"] {
+        let mut w = two();
+        if it_was == "gone" {
+            w.cut("b", Hears::OfIt);
+        } else {
+            w.speed("b", Speed { bytes_a_second: 1, ms_one_way: 0 });
+        }
+        for n in 0..60 {
+            w.at_the_machine(fos_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(30_000)}));
+            w.run(1);
+        }
+        w.heard("b");
+        if it_was == "gone" {
+            w.connect("b");
+        } else {
+            w.speed("b", INSTANT);
+        }
+        w.run(2 * A_SECOND);
+        assert!(w.heard("b").iter().any(|n| is(n, "welcome")), "{it_was}");
+        w.everyone_sees_what_the_machine_has();
+    }
+}
+
+#[test]
+fn ticks_of_two_apps_stay_apart() {
+    let mut w = with_a_ball_in_b();
+    w.play("Second", w.screens["a"].tab.screen().unwrap());
+    w.run(A_SECOND);
+    w.cut("b", Hears::OfIt);
+    w.run(A_SECOND);
+    w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Ball"}));
+    w.run(A_SECOND);
+    w.connect("b");
+    w.run(5);
+    assert!(is(&w.heard("b").pop().unwrap(), "events") && w.state().views["Second"].vars["state"]["x"].as_i64() > Some(50));
+    w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Second"}));
+    w.run(A_SECOND);
+    w.everyone_sees_what_the_machine_has();
+}
+
+#[test]
+fn a_cut_at_any_moment_loses_nothing() {
+    let mut went_on = 0;
+    for also_the_power in [false, true] {
+        for moment in 0..2 * A_SECOND {
+            let mut w = with_a_ball_in_b();
+            w.speed("b", Speed { bytes_a_second: 4000, ms_one_way: 50 });
+            w.ask("b", "/write first x");
+            w.at_the_machine(fos_json::json!({"do": "file.write", "path": "second", "content": "y".repeat(2000)}));
+            w.run(moment);
+            if also_the_power {
+                w.power_cut();
+                w.run(1);
+                w.connect("a");
+            } else {
+                w.cut("b", if moment % 2 == 0 { Hears::OfIt } else { Hears::Nothing });
+            }
+            w.run(moment % 7);
+            w.connect("b");
+            w.run(moment % 5);
+            w.cut("b", Hears::Nothing);
+            w.heard("b");
+            w.connect("b");
+            w.speed("b", INSTANT);
+            w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Ball"}));
+            w.run(A_SECOND);
+            w.everyone_sees_what_the_machine_has();
+            assert!(w.screens["b"].trouble.is_none() && w.state().files.contains_key("second"), "{moment}");
+            went_on += is(&w.heard("b")[0], "again") as u32;
+        }
+    }
+    assert!(went_on > 60, "only {went_on} went on from where they were");
+}
+
+#[test]
+fn all_of_it_is_sent_if_that_is_shorter_than_what_was_missed() {
+    let mut w = two();
+    w.cut("b", Hears::OfIt);
+    for n in 0..30 {
+        w.ask("a", &format!("/write same {}", n.to_string().repeat(5_000)));
+        w.run(2);
+    }
+    w.connect("b");
+    w.run(5);
+    assert!(w.heard("b").iter().any(|n| is(n, "welcome") && n.len() < 64 << 10));
+    w.everyone_sees_what_the_machine_has();
+}
+
+#[test]
+fn a_screen_that_never_says_what_arrived_gets_no_more() {
+    let mut w = with_a_ball_in_b();
+    w.screens.get_mut("b").unwrap().died_in_silence = true;
+    w.run(A_SECOND);
+    w.screens.get_mut("b").unwrap().died_in_silence = false;
+    let (number, before) = (w.screens["b"].number_on_the_wire, w.screens["b"].on_its_way_here.len());
+    assert!(number.is_some());
+    w.send(77, &hello("quiet"));
+    w.screens.get_mut("b").unwrap().number_on_the_wire = None;
+    let mut said = 0;
+    for _ in 0..20 * A_SECOND {
+        w.up += STEP_MS;
+        let (now, rt) = (NOW + w.up, w.rt.as_mut().unwrap());
+        let came: Vec<u8> = w.on_the_way_to_the_machine.drain(..).collect();
+        w.door.hear(rt, now, &came).unwrap();
+        rt.pump(now).unwrap();
+        w.door.step(rt, now, w.up).unwrap();
+        said += Lines::new(64 << 20).read(&w.door.send(usize::MAX)).iter().filter(|l| matches!(l, Line::Said(77, _))).count();
+    }
+    assert!(before < 100 && said <= 4, "{said} notes went to someone who never answered");
+}
+
+#[test]
+fn a_long_first_note_is_not_taken_for_silence() {
+    let mut w = two();
+    w.at_the_machine(fos_json::json!({"do": "file.write", "path": "big", "content": "x".repeat(60_000)}));
+    w.run(5);
+    w.open("slow", None);
+    w.speed("slow", Speed { bytes_a_second: 1000, ms_one_way: 50 });
+    let (mut last_said, mut longest_silence) = (w.up, 0);
+    while w.screens["slow"].tab.state_as_far_as_it_knows().is_none() {
+        w.run(1);
+        let s = &w.screens["slow"];
+        if !s.on_its_way_there.is_empty() {
+            longest_silence = longest_silence.max(w.up - last_said);
+            last_said = w.up;
+        }
+        assert!(w.up < 300_000, "it never got in");
+    }
+    assert!(w.up > 45_000, "it wasn't slow: {}", w.up);
+    assert!(longest_silence < 15_000, "{longest_silence} ms without a word, and the relay takes 50 seconds for the end");
+    assert_eq!(w.screens["slow"].connections_it_gave_up, 0);
+}
+
+#[test]
+fn keys_for_an_app_that_nobody_sees_are_not_kept() {
+    let mut w = with_a_ball_in_b();
+    let hits = |w: &World| w.state().views["Ball"].vars["state"]["hits"].as_i64().unwrap_or(0);
+    let press = |w: &mut World| w.event("b", Event::KeyOrEdit("ArrowLeft".into()));
+    let app_keys = |w: &World| w.state().recent.iter().filter(|l| l.contains("Ball:")).count();
+    let before = app_keys(&w);
+    w.cut("b", Hears::OfIt);
+    w.run(A_SECOND);
+    press(&mut w);
+    w.run(4 * A_SECOND);
+    assert_eq!(w.screens["b"].trouble, Some("Connecting…"));
+    for _ in 0..9 {
+        press(&mut w);
+    }
+    w.event("b", Event::KeyOrEdit("Agent".into()));
+    w.ask("b", "/write kept x");
+    w.connect("b");
+    w.run(A_SECOND);
+    assert_eq!((app_keys(&w) - before, hits(&w)), (1, 0), "{:?}", w.state().recent);
+    assert!(w.state().files.contains_key("kept"), "only keys for the app go");
+}
+
 fn chaos(seeds: std::ops::Range<u64>) {
-    let (mut cuts, mut cuts_halfway_through_something, mut again) = (0, 0, 0);
+    let (mut cuts, mut cuts_halfway_through_something, mut again, mut resumed) = (0, 0, 0, 0);
     for seed in rounds(seeds) {
         let mut w = World::new(seed);
         w.open("s0", None);
+        w.play("Ball", 0);
         w.run(5);
         let mut confirmed = vec![];
         for n in 1..60 {
@@ -448,7 +809,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
             w.most_bytes_at_once = *w.rng.pick(&[so_few_that_a_note_takes_many_turns, 3000, 1 << 20]);
             let names: Vec<String> = w.screens.keys().cloned().collect();
             let name = w.rng.pick(&names).clone();
-            match w.rng.below(9) {
+            match w.rng.below(11) {
                 0 if names.len() < 5 => {
                     let screen = (w.rng.below(2) == 0).then(|| w.rng.below(5));
                     w.open(&format!("s{n}"), screen);
@@ -471,7 +832,14 @@ fn chaos(seeds: std::ops::Range<u64>) {
                     cuts += 1;
                 }
                 4 => w.ask(&name, &format!("/write maybe{n} x")),
+                9 | 10 => {
+                    let speed = Speed { bytes_a_second: *w.rng.pick(&[300, 5000, 1 << 40]), ms_one_way: *w.rng.pick(&[0, 40, 600]) };
+                    w.speed(&name, speed);
+                    let some = w.rng.below(200) as u32;
+                    w.run(some);
+                }
                 5 => {
+                    w.speed(&name, INSTANT);
                     w.die_in_silence(&name);
                     w.event(&name, Event::Seen(true));
                     w.most_bytes_at_once = 1 << 20;
@@ -480,6 +848,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
                 }
                 _ => {
                     w.most_bytes_at_once = 1 << 20;
+                    w.speed(&name, INSTANT);
                     w.run(20);
                     if w.screens[&name].number_on_the_wire.is_none() || w.screens[&name].died_in_silence {
                         w.connect(&name);
@@ -501,9 +870,12 @@ fn chaos(seeds: std::ops::Range<u64>) {
         w.most_bytes_at_once = 1 << 20;
         w.run(40);
         for name in w.screens.keys().cloned().collect::<Vec<_>>() {
+            resumed += w.heard(&name).iter().filter(|n| is(n, "again")).count();
+            w.speed(&name, INSTANT);
             w.connect(&name);
         }
-        w.run(40);
+        w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Ball"}));
+        w.run(2 * A_SECOND);
         w.everyone_sees_what_the_machine_has();
         let mut labels: Vec<_> = w.state().timers.values().map(|t| t.label.clone()).collect();
         labels.sort();
@@ -511,6 +883,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
         assert_eq!(labels, confirmed, "seed {seed}");
         assert!(w.screens.values().all(|s| s.trouble.is_none()), "seed {seed}");
     }
+    assert!(!all_rounds() || resumed > 10, "only {resumed} went on from where they were");
     assert!(!all_rounds() || again > 10, "only {again} connections died in silence");
     assert!(!all_rounds() || cuts > 30 && cuts_halfway_through_something > 5, "only {cuts} power cuts, {cuts_halfway_through_something} of them halfway through something");
 }
@@ -524,7 +897,7 @@ fn chaos_b() {
 }
 
 fn hello(name: &str) -> String {
-    fos_json::to_string(&Note::Hello { tab: name.into(), screen: None, seen: true })
+    fos_json::to_string(&Note::Hello { tab: name.into(), screen: None, seen: true, has: None })
 }
 fn delete(name: &str) -> String {
     fos_json::to_string(&Note::Do { tab: name.into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) })
@@ -540,7 +913,7 @@ fn hostile_screens() {
     w.run(5);
     let before = w.state().clone();
     let deep = "[".repeat(100_000);
-    let state = fos_json::to_string(&Note::Welcome { tab: "a".into(), screen: 1, state: Box::default(), saying: None });
+    let state = fos_json::to_string(&Note::Welcome { tab: "a".into(), n: 1, run: Run { boots: 1, first_joined_at: 1 }, screen: 1, state: Box::default(), saying: None });
     let events = r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into();
     let bad = [String::new(), "{}".into(), "\u{0}".into(), deep, state, events, delete("x"), delete("a"), size("x", 1, 1), size("a", i32::MIN, i32::MAX), hello(&"n".repeat(65)), r#"{"do":{"tab":"c","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into()];
     for (i, note) in bad.iter().enumerate() {
@@ -643,18 +1016,23 @@ fn who_is_back_ends_the_connection_that_it_lost() {
 
 #[test]
 fn a_wire_that_nobody_reads() {
-    let mut w = two();
-    let rt = w.rt.as_mut().unwrap();
-    // WHY: only what changed is told, so it's something else each time.
-    let write = |n: u64| fos_json::from_value(fos_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(30_000 / n.to_string().len())})).unwrap();
-    for n in 0..1500 {
-        let done = rt.submit(NOW, Actor::User, write(n)).unwrap();
+    let mut w = World::with_blocks(1 << 16, 1);
+    for n in 0..15 {
+        w.open(&format!("s{n}"), None);
+    }
+    w.run(A_SECOND);
+    let (now, rt) = (NOW + w.up, w.rt.as_mut().unwrap());
+    for n in 0..8 {
+        // WHY: only what changed is told, so it's something else each time.
+        let write = fos_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(1_500_000)});
+        let done = rt.submit(now, Actor::User, fos_json::from_value(write).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
-        w.door.step(rt, NOW, 0).unwrap();
+        w.door.step(rt, now, w.up).unwrap();
     }
     let waiting = w.door.send(usize::MAX);
     assert!(waiting.len() < 65 << 20, "{} bytes", waiting.len());
     assert!(waiting.starts_with(START), "whoever reads on has to hear that everything starts again");
+    rt.submit(now, Actor::User, Command::FileDelete { path: "big".into() }).unwrap();
     w.door.hear(w.rt.as_mut().unwrap(), NOW, b"").unwrap();
     let crowd: Vec<u8> = (100..300).flat_map(|n| say(n, hello(&format!("c{n}")).as_bytes())).collect();
     w.door.hear(w.rt.as_mut().unwrap(), NOW, &crowd).unwrap();

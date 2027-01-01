@@ -26,11 +26,18 @@ don't wait for the network. What changes something does: it's done once the mach
 - The page and its program go out packed with zstd, or gzip for browsers that don't know it and in the first seconds, while
   the other is still being made. Without the `zstd` program it's always gzip. Browsers only take zstd over HTTPS or from this computer.
   The notes are packed too, if the browser can (`permessage-deflate`), and each only says what is new compared to those before.
+  A short one goes without a table of codes, which halves it: a tick of a small game takes about 16 bytes.
+- **A slow browser skips ahead.** Each browser says what arrived, at most 5 times a second. The machine lets only so much be on its way:
+  more while it arrives in time, half as much once it's late (`link/src/way.frde`). What happens meanwhile waits in the machine, where ticks of
+  one app become one event, so the browser sees fewer of them and isn't further behind each second. A connection that is only far away gets every tick.
+- **Who comes back only gets what it missed.** The machine keeps the last 1 MB of events for that (`link/src/lately.frde`). It sends the whole state
+  if more happened, if the state is shorter, if the machine started again, or if the page was loaded again.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
-  kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
+  kept and then sent, but for keys that an app would get while the page says that it isn't connected: nobody saw what they were for. Something that was on its way may have been done or not, and it tells you to check.
 - A browser that is silent for 50 seconds, because its computer sleeps or lost its network, is gone. It answers by itself when it's asked, every 20 seconds.
+  While a long note comes, which can take minutes, it says every 10 seconds that it still listens.
 - A machine that comes back as another version makes the page load itself again.
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
   the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.

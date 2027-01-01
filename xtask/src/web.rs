@@ -6,7 +6,10 @@ use sha1::{Digest, Sha1};
 use std::io::{BufRead, BufReader, Read, Write};
 
 const LARGEST_REQUEST: u64 = 1 << 22;
-const QUICK_LEVEL: i32 = 3;
+const LEVEL: i32 = 6;
+const FIXED_CODES: i32 = 4;
+// WHY: a table of codes that fit takes about 12 bytes, and that only pays off for more than a few hundred.
+const SHORTEST_WITH_CODES_OF_ITS_OWN: usize = 2048;
 
 pub struct Request {
     pub path: String,
@@ -103,16 +106,35 @@ const PING: u8 = 0x89;
 const PONG: u8 = 0x8a;
 const END_OF_A_FLUSH: [u8; 4] = [0, 0, 0xff, 0xff];
 
-pub struct Packer(Box<CompressorOxide>);
+#[derive(Clone, Copy, PartialEq)]
+enum Codes {
+    Fixed,
+    OfItsOwn,
+}
+
+pub struct Packer {
+    codes: Codes,
+    remembers_what_it_packed: Box<CompressorOxide>,
+}
 
 impl Packer {
     pub fn new() -> Packer {
-        Packer(Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(QUICK_LEVEL, -15, 0))))
+        Packer::with(Codes::Fixed)
+    }
+
+    fn with(codes: Codes) -> Packer {
+        let strategy = if codes == Codes::Fixed { FIXED_CODES } else { 0 };
+        Packer { codes, remembers_what_it_packed: Box::new(CompressorOxide::new(create_comp_flags_from_zip_params(LEVEL, -15, strategy))) }
     }
 
     pub fn text_message(&mut self, body: &str) -> Vec<u8> {
+        let codes = if body.len() < SHORTEST_WITH_CODES_OF_ITS_OWN { Codes::Fixed } else { Codes::OfItsOwn };
+        let only_knows_how_far_back_its_own_bytes_are = codes != self.codes;
+        if only_knows_how_far_back_its_own_bytes_are {
+            *self = Packer::with(codes);
+        }
         let mut packed = vec![];
-        compress_to_output(&mut self.0, body.as_bytes(), TDEFLFlush::Sync, |b| {
+        compress_to_output(&mut self.remembers_what_it_packed, body.as_bytes(), TDEFLFlush::Sync, |b| {
             packed.extend(b);
             true
         });
