@@ -82,30 +82,33 @@ ann.commit(b"order 9", b"", &[], &order)?;  // Done before, nothing changes
 
 ## How it compares
 
-| Compared to | frde-db gives you | You give up |
-|---|---|---|
-| **Embedded SQL**, like SQLite | History, corrections and permissions without designing tables for them | SQL and joins: you look things up by name, by range or by index, and combine them in your own code |
-| **A database server**, like Postgres | No server to run, and the past built into every question | Access over a network, many writers at once, and one transaction across all of your data |
-| **Key-value stores**, like RocksDB | Time, indexes, permissions and watching for changes | Several threads writing at once, and disk space: an overwritten value isn't replaced, it's kept |
-| **Event stores**, like Kafka or EventStoreDB | The state at any moment, without replaying events or building views | Sending events to other machines |
-| **Analytics databases**, like ClickHouse or DuckDB | Quick answers about single things, and small writes that are safe one by one | Columns: a sum over one attribute of everything reads far more than it needs |
-| **Other databases with history**, like Datomic or XTDB | Permissions down to one attribute, in a library inside your program | A query language with joins, and access over a network |
+These databases care about the past too. Each is built around a different choice, and no later version can have both sides of it.
 
-**What it costs, whatever you compare it to:**
+| | Built around | Which is better for | frde-db chose instead | Which is better for |
+|---|---|---|---|---|
+| **XTDB** | Both times, in columns on shared storage | Questions over a whole table | Both times, with everything about one thing side by side | Questions about one thing |
+| **Datomic** | One time: when it was recorded. Everything is sorted in several ways | Following relations in any direction | Two times, sorted one way, with an index only where you ask for one | Corrections, and less to write for each change |
+| **Spanner** | Many writers around the world, put in one order by synchronized clocks | One transaction over all of your data, from anywhere | One writer for each partition, which just counts | Writes that wait for nobody, and a history with a simple order |
+| **SQL with temporal tables**, like MariaDB | Tables of rows, and history for those that you choose | Data of which only some needs a past | Facts, and history for all of them | Never finding out too late that you needed it |
+| **Dolt** | Versions of the whole database, with branches, like Git | Trying changes apart, and merging them | One line of history, with a time for each fact | Asking what was true on a day, not only what was in a version |
+| **KurrentDB** (EventStoreDB) | What happened | Keeping the intent, and working out new views from it later | What is true | Asking for the state at any moment directly |
+| **immudb** | Proof that nobody changed the past | Those who don't trust whoever runs it | A past that can be erased when it has to be | Personal data, if you trust whoever runs it |
 
-- **Disk.** Everything is kept twice, so that one copy can repair the other, and merging needs free room. What is true now can fill about 25 to 40% of a disk, and the past has to fit next to it.
-- **One writer.** Each partition takes its transactions one after another, and no transaction spans two partitions.
-- **Slow forgetting.** Really erasing something rewrites the files that it was in, so it takes longer the more there is.
-- **One language.** You call it from frde-lang. There are no bindings for others yet.
+So these are the tradeoffs at its core:
+
+- **Remembering costs room.** Changing a value a thousand times keeps a thousand values, until you let the past go.
+- **One writer, one order.** That makes history simple and copies exact. But a partition is only as fast as its one writer, and no transaction spans two of them.
+- **Close together by thing, not by column.** All about one trade is one short read. The sum of one column over everything reads past all the others.
+- **Erasing is the expensive part.** Files never change, which keeps them simple and safe, so really removing something means writing them again.
 
 **Choose it** when you have to explain the past: money, audits, undo, or agents that change things on your behalf.
 
-**Choose something else** when only the present matters, when you need SQL, or when many machines have to share it.
+**Choose something else** when you mostly add up whole tables, when the same data is written from many places at once, or when you need branches.
 
 ## Where it is today
 
 frde-db is what [frde_os](../README.md) runs on: every file, app and undo is in it. It's written from scratch in our own language, [frde-lang](../frde-lang/README.md).
 
-It's young. It runs inside your program, and doesn't speak over a network yet.
+It's young. It's a library that runs inside a program in frde-lang, with no query language. Sessions, safe retries and live updates are made with a network in mind, but a server isn't built yet.
 
 [How it works, what it promises, and what it doesn't do →](../docs/database.md)
