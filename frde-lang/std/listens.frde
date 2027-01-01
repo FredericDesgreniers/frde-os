@@ -48,8 +48,8 @@ impl Listener {
         let mut heard = 0;
         while heard < all.len() {
             let left = &all[heard..];
-            let end_of_whole_lines = left[..left.len().min(MOST_THAT_THE_SYSTEM_TAKES_AT_ONCE)].iter().rposition(|b| *b == b'\n').expect("a line is shorter than that");
-            let some = &left[..=end_of_whole_lines];
+            let end_of_whole_lines = left[..left.len().min(MOST_THAT_THE_SYSTEM_TAKES_AT_ONCE)].iter().rposition(|b| *b == b'\n').map_or(left.len(), |end| end + 1);
+            let some = &left[..end_of_whole_lines];
             if self.to.send_unless_that_waits(some).is_err() { break; }
             heard += some.len();
         }
@@ -57,7 +57,7 @@ impl Listener {
     }
 }
 fn a_line_of(words: &[&str]) -> String {
-    let as_one_word = |w: &&str| w.char_indices().take_while(|(at, _)| *at < LONGEST_WORD).map(|(_, c)| if matches!(c, '\t' | '\n') { ' ' } else { c }).collect::<String>();
+    let as_one_word = |w: &&str| w.char_indices().take_while(|(at, c)| at + c.len_utf8() <= LONGEST_WORD).map(|(_, c)| if matches!(c, '\t' | '\n') { ' ' } else { c }).collect::<String>();
     let words: Vec<String> = words.iter().map(as_one_word).collect();
     format!("{}\t{}\n", crate::process::id(), words.join("\t"))
 }

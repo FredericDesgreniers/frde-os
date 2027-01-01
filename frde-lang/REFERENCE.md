@@ -197,7 +197,7 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
 | `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
 | `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
-| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
+| `i.sh` | the compiler makes itself again, the same to the last byte, whoever listens hears what it and its tests do, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
 | `tests.sh` | some of the system's tests, by hand |
 | `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
 | `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |

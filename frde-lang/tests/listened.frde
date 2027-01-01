@@ -1,5 +1,6 @@
-use std::{fs, listens::Listener, os::unix::net::UnixDatagram, path::Path, process::Command, thread, time::{Duration, Instant}};
+use std::{fs, sync::mpsc, listens::Listener, os::unix::net::UnixDatagram, path::Path, process::{Command, Stdio}, thread, time::{Duration, Instant}};
 
+const MORE_THAN_IS_KEPT: usize = 20_000;
 const MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER: usize = 2000;
 const ALL_OF_IT: &str = "compiles program.frde here
 did read
@@ -52,7 +53,6 @@ fn listener_at(at: &Path) -> UnixDatagram {
     listener
 }
 fn whoever_stops_listening_for_a_while_hears_what_comes_after_and_how_much_is_lost(folder: &Path) {
-    const MORE_THAN_IS_KEPT: usize = 20_000;
     const AFTER: &str = "what comes after doesn't fit where a shorter line would still have had room";
     let at = folder.join("stops");
     let listener = listener_at(&at);
@@ -94,13 +94,42 @@ fn whoever_is_slow_hears_all_of_it(folder: &Path) {
     let expected: Vec<String> = (0..MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER).map(|n| format!("begins\t{n}")).chain(["ended\tok\t0".to_string()]).collect();
     assert_eq!(lines(&all), expected);
 }
+fn whoever_is_a_moment_late_at_the_end_still_hears_it(folder: &Path) {
+    let heard_all_of_it_after = |life: Duration| {
+        let at = folder.join("late");
+        let listener = listener_at(&at);
+        let mut says = Listener::at(at.to_str().unwrap()).unwrap();
+        for _ in 0..MORE_THAN_IS_KEPT { says.hears(&["while nobody listens"]); }
+        thread::sleep(life);
+        let (ends, it_ends) = mpsc::channel();
+        let late = thread::spawn(move || {
+            it_ends.recv().unwrap();
+            thread::sleep(Duration::from_millis(2));
+            all_that_waits(&listener)
+        });
+        ends.send(()).unwrap();
+        says.hears_at_last("ok");
+        let all = late.join().unwrap();
+        let said = lines(&all);
+        let lost = said.last().and_then(|l| l.strip_prefix("ended\tok\t")).map(|n| n.parse::<usize>().unwrap());
+        lost.is_some_and(|lost| said.len() - 1 + lost == MORE_THAN_IS_KEPT)
+    };
+    let longer_each_time_as_a_busy_computer_can_be_late_itself = [1, 2, 4, 8];
+    assert!(longer_each_time_as_a_busy_computer_can_be_late_itself.iter().any(|s| heard_all_of_it_after(Duration::from_secs(*s))), "it never waits at the end");
+}
+fn it_is_found_where_everyone_looks(frde: &str, folder: &Path) {
+    let listener = listener_at(&folder.join("frde-listens"));
+    let it = Command::new(frde).args(["test", "program.frde", "--one"]).current_dir(folder).env_remove("FRDE_LISTENS").env("XDG_RUNTIME_DIR", folder).stdout(Stdio::null()).stderr(fs::File::create(folder.join("said")).unwrap()).status().unwrap();
+    let heard = all_that_waits(&listener);
+    assert!(!it.success() && ["\tcompiles\tprogram.frde\t", "\ttests\t"].iter().all(|what| heard.contains(what)), "both the compiler and the tests look there: {heard}");
+}
 fn a_word_stays_one_word(folder: &Path) {
     let at = folder.join("words");
     let listener = listener_at(&at);
     let mut says = Listener::at(at.to_str().unwrap()).unwrap();
     says.hears(&["begins", "a\tb\nc"]);
-    says.hears(&["begins", &"é".repeat(5000)]);
-    assert_eq!(lines(&all_that_waits(&listener)), ["begins\ta b c", &format!("begins\t{}", "é".repeat(300))]);
+    says.hears(&["begins", &format!("a{}", "é".repeat(5000))]);
+    assert_eq!(lines(&all_that_waits(&listener)), ["begins\ta b c", &format!("begins\ta{}", "é".repeat(299))]);
 }
 
 fn main() {
@@ -126,6 +155,8 @@ fn main() {
     whoever_is_slow_hears_all_of_it(folder);
     whoever_stops_listening_for_a_while_hears_what_comes_after_and_how_much_is_lost(folder);
     a_word_stays_one_word(folder);
+    whoever_is_a_moment_late_at_the_end_still_hears_it(folder);
+    it_is_found_where_everyone_looks(frde, folder);
 
     let began = Instant::now();
     assert!(run(frde, folder, &listens, &["test", "many.frde"]), "nobody has to hear it");
