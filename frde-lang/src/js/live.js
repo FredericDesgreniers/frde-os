@@ -394,6 +394,10 @@ function join(h, c) {
     queue(n, c);
   }
   for (const n of h.touched_) if (n.f_ && in_world(n, c)?.state_ === OLD) mark(n, c, MAYBE);
+  // WHY: what was made in the one didn't hear of what had changed in the other before both became one.
+  for (const n of [...c.touched_]) {
+    for (let l = n.readers_; l; l = l.after_) if (is_in(l.by_.born_, c)) old_in(l.by_, c);
+  }
   for (const n of h.held_by_) {
     own_in_world(n, c).state_ = OLD;
     c.queue_.push(n);
@@ -694,7 +698,8 @@ function is_the_one(n, key_of_value, key) {
 }
 function chooser(n, key_of_value) {
   const s = new Live((had, r) => {
-    const tell = (m) => m && old_in(m, world);
+    // WHY: outside of a change, as in what someone clicks on, nobody is to be shown anything because of it.
+    const tell = (m) => m && (world ? old_in(m, world) : (m.state_ = OLD));
     const tell_all = () => s.by_key_.forEach(tell);
     const had_none = r.x_ !== null || s.x_ !== null;
     try {

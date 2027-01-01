@@ -9,7 +9,7 @@ const functions = new Map();
 // As the compiler does, the last file with a function is the one that counts.
 for (const s of source) for (const m of s.matchAll(/^(?:async )?(?:function|class|const|let) (\w+)/gm)) functions.set(m[1], s);
 const parts = source.map((s) => s.split(/\n(?=(?:async )?(?:function|class|const|let) )/).filter((p) => { const n = /^(?:async )?(?:function|class|const|let) (\w+)/m.exec(p)?.[1]; return n && functions.get(n) === s; }).join("\n"));
-const { signal, rows, memo, ask, in_a_change, give, settle, see, PageNode, P } = vm.runInThisContext(`(() => { ${parts.join("\n")}\nreturn { signal, rows, memo, ask, in_a_change, give, settle, see, PageNode, P }; })()`);
+const { effect, field, is_the_one, waits_to_land, on_gone, held, SHOWS, signal, rows, memo, ask, in_a_change, give, settle, see, PageNode, P } = vm.runInThisContext(`(() => { ${parts.join("\n")}\nreturn { effect, field, is_the_one, waits_to_land, on_gone, held, SHOWS, signal, rows, memo, ask, in_a_change, give, settle, see, PageNode, P }; })()`);
 
 let state = Number(process.argv[3] ?? 1);
 const below = (n) => { state = (Math.imul(state, 1103515245) + 12345) >>> 0; return (state >>> 8) % n; };
@@ -119,3 +119,96 @@ for (let i = 0; i < 1500; i++) {
   if (found(p) !== wanted(list, false)) say(`after all answers: ${found(p)}, not ${wanted(list, false)}`, i);
 }
 if (waited < 1500) say("nothing waited");
+const tick_often = async () => { settle(); for (let n = 0; n < 3; n++) await tick(); settle(); };
+{
+  // Two changes that wait become one: a row that was made in the first has to hear of what the second had changed by then.
+  const turn = signal(0), asked = signal(0), list = signal([]), open = [], said = [], at = tag("end");
+  tag("ul").append(at);
+  in_a_change(() => {
+    const a = ask(() => see(asked), (v) => new Promise((f) => open.push(() => f(v))));
+    effect(() => see(a), () => {}, SHOWS);
+    rows(at, () => { see(asked); return new P(see(list), 0, see(list).length); }, (v) => v, () => { effect(() => see(turn), (v) => said.push(v), SHOWS); return tag("li"); });
+  });
+  const answer_all = async () => { settle(); while (open.length) { open.pop()(); await tick_often(); } };
+  await answer_all();
+  give(asked, 1);
+  give(list, [1]);
+  settle();
+  give(turn, 1);
+  give(asked, 2);
+  await answer_all();
+  if (said.at(-1) !== 1) say(`a row that was made in a change that waited says ${said}`);
+}
+{
+  // Whoever asks from outside which one is chosen gets an answer, also while a change waits in which nobody had asked that before.
+  const chosen = signal(1), shown = signal(0), wait = signal(0), open = [], is = () => is_the_one(chosen, (v) => v, 1), said = [];
+  in_a_change(() => { const a = ask(() => see(shown), (v) => new Promise((f) => open.push(() => f(v)))); effect(() => see(a), () => {}, SHOWS); });
+  effect(() => (see(shown) ? see(is()) : null), (v) => said.push(v), SHOWS);
+  settle();
+  open.pop()();
+  await tick_often();
+  give(shown, 1);
+  settle();
+  if (see(is()) !== true) say("who asks from outside");
+  open.pop()();
+  await tick_often();
+  give(chosen, 2);
+  settle();
+  if (said.join() !== ",true,false" || see(is()) !== false) say(`who asked inside: ${said}`);
+}
+// What is in a row says what there is now, also if it was made in a change that waits while something else changed, and whoever asks from outside gets an answer.
+const had = { held: 0, asked: 0, seen: 0 };
+for (let i = 0; i < 2000; i++) {
+  let next = 1;
+  const fresh = () => next++, open = [], answers = [Array.from({ length: below(5) }, fresh)], living = new Set();
+  const question = signal(0), slow = signal(0), turn = signal(0), chosen = signal(1), here = signal([]), all_of_it = signal({ unit: 0 }), is = (v) => is_the_one(chosen, (v) => v, v);
+  in_a_change(() => {
+    // What is between a signal and who reads it is there already, if someone outside of the rows looks at it as well.
+    const unit = field(all_of_it, "unit", (p) => new P(p.o[p.k], "unit"), null), twice = memo(() => see(turn) * 2);
+    effect(() => [see(unit), see(twice)], () => {}, SHOWS);
+    const later = (of, give) => ask(() => see(of), (q) => new Promise((f) => open.push(() => f(give(q)))));
+    const answer = later(question, (q) => answers[q]), other = later(slow, (q) => q), all = memo(() => [...see(answer), ...see(here)]), at = tag("end");
+    tag("ul").append(at);
+    effect(() => see(other), () => {}, SHOWS);
+    rows(at, () => { const l = see(all); return new P(l, 0, l.length); }, (v) => v, (o) => {
+      const s = { key: o.key_, in_: signal(0) };
+      living.add(s);
+      on_gone(() => living.delete(s));
+      effect(() => see(turn), (v) => { s.turn = v; }, SHOWS);
+      effect(() => see(unit), (v) => { s.unit = v; }, SHOWS);
+      effect(() => see(twice), (v) => { s.twice = v; }, SHOWS);
+      effect(() => (see(turn) % 2 ? see(is(s.key)) : null), (v) => { s.is = v; }, SHOWS);
+      return tag("li");
+    });
+  });
+  const look = () => {
+    settle();
+    for (const s of living) {
+      if (waits_to_land(s.in_)) continue;
+      had.seen++;
+      const is = turn.v % 2 ? chosen.v === s.key : null;
+      const said = [s.turn, s.twice, s.unit, s.is].join(), wanted = [turn.v, turn.v * 2, all_of_it.v.unit, is].join();
+      if (said !== wanted) say(`row ${s.key} says ${said} and not ${wanted}`, i);
+    }
+  };
+  const answer_one = async () => { open.splice(below(open.length), 1)[0](); for (let n = 0; n < 3; n++) await tick(); };
+  for (let k = 1; k < 12; k++) {
+    for (let n = below(3); n >= 0; n--) {
+      const how = below(8);
+      if (how === 0) { answers.push(changed(answers.at(-1), fresh)); give(question, answers.length - 1); }
+      else if (how === 1) give(here, changed(here.v, fresh));
+      else if (how === 2) give(chosen, 1 + below(next));
+      else if (how === 3) give(turn, k);
+      else if (how === 4) give(slow, k);
+      else if (how === 7) give(all_of_it, { unit: k });
+      else if (how === 5) { const v = 1 + below(next); had.asked++; if (see(is(v)) !== (chosen.v === v)) say(`from outside, ${v} isn't what it was`, i); }
+      else if (open.length) await answer_one();
+    }
+    if (below(3)) look();
+    had.held += open.length > 0;
+  }
+  settle();
+  while (open.length) { await answer_one(); look(); }
+  if (held.size) say("something still waits", i);
+}
+if (had.held < 2000 || had.asked < 2000 || had.seen < 5000) say(`too little happened: ${JSON.stringify(had)}`);
