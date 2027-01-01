@@ -5,7 +5,7 @@
 //! Instead: colors, sizes and icons are those of `ui`, whose tests fail if they differ, and what a page is about is in the page.
 //! Distrusts: nothing. What a browser or a server says is shown as text, and an address is looked over by what frde-lang makes of a tag.
 #![forbid(unsafe_code)]
-#![cfg(target_arch = "js")]
+#![cfg(any(page, target_arch = "js"))]
 
 pub mod icons;
 

@@ -2,6 +2,7 @@
 #[path = "live.frde"] pub mod live;
 #[path = "stack.frde"] mod stack;
 #[path = "tree.frde"] pub mod tree;
+#[path = "css.frde"] pub mod css;
 use super::{Event, Html, Js, Node, OfThePage, Promise};
 use live::{kept, All, Key, Same, F, L, NOTHING, V, X};
 use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, time::{Duration, Instant}};
