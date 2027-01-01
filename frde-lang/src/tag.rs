@@ -354,12 +354,12 @@ impl Parser<'_> {
             }
         }
     }
-    fn value_in_braces(&mut self) -> R<(Expr, bool)> {
+    fn value_in_braces(&mut self, is_for_a_component: bool) -> R<(Expr, bool)> {
         self.expect(P::LBrace)?;
         let toks = self.rest();
         let e = self.free(|p| p.expr())?;
         let is_live = calls_something(&toks[..toks.len() - self.rest().len()]);
-        let e = self.as_told(e)?;
+        let e = if is_for_a_component { e } else { self.as_told(e)? };
         self.expect(P::RBrace)?;
         Ok((e, is_live))
     }
@@ -452,7 +452,7 @@ impl Parser<'_> {
                 let t = self.bump();
                 (Expr { kind: ExprKind::Lit(Lit::Str(t.sym)), span: t.span }, false)
             } else {
-                self.value_in_braces()?
+                self.value_in_braces(is_component)?
             };
             let value = keep(value);
             if is_component { fields.push((field, value)) } else {
@@ -507,7 +507,7 @@ impl Parser<'_> {
                 }
                 T::P(P::LBrace) => {
                     let before = self.tags_so_far;
-                    let (e, is_live) = self.value_in_braces()?;
+                    let (e, is_live) = self.value_in_braces(false)?;
                     let makes_tags = self.tags_so_far > before;
                     all.push(match e.kind {
                         ExprKind::For(p, of, b, None) => Inside::Each(p, of, b),

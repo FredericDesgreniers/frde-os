@@ -24,6 +24,7 @@ pub enum For {
     PageFromAServer,
     Server,
 }
+pub static ITS_SERVER_IS_A_PROGRAM: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub static FOR: std::sync::OnceLock<For> = std::sync::OnceLock::new();
 pub fn is_for(what: For) -> bool {
     *FOR.get_or_init(|| For::Page) == what
@@ -32,10 +33,11 @@ pub fn is_for(what: For) -> bool {
 fn shared() -> &'static str {
     static ALL: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     ALL.get_or_init(|| {
-        let mut files = vec![include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"), include_str!("js/cross.js")];
+        let mut files = vec![include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"), include_str!("js/signs.js"), include_str!("js/cross.js")];
         match FOR.get_or_init(|| For::Page) {
+            For::Page if ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) => files.push(include_str!("js/asks.js")),
             For::Page => {}
-            For::PageFromAServer => files.extend([include_str!("js/names.js"), include_str!("js/over.js")]),
+            For::PageFromAServer => files.extend([include_str!("js/asks.js"), include_str!("js/names.js"), include_str!("js/over.js")]),
             For::Server => files.extend([include_str!("js/names.js"), include_str!("js/server.js")]),
         }
         let mut all: Lines = vec![];
@@ -319,11 +321,7 @@ impl Program {
         if layout(t).impossible {
             return self.once("shape of nobody".into(), "shape_nobody", |_, n| format!("const {n} = [NOBODY];"));
         }
-        let lang_of = |t: Ty| if let Kind::Adt(a, _) = *t { adt(a).lang.map_or("", |l| l.str()) } else { "" };
-        let mut t = t;
-        while let (false, Some((_, _, part))) = (matches!(lang_of(t), "string" | "box"), only_part(t)) {
-            t = part;
-        }
+        let t = without_what_is_only_around_it(t);
         self.once(format!("shape {}", t.id()), &format!("shape_{}", word(&head_name(t))), |me, n| {
             let parts = |me: &mut Program, v: u32| {
                 let all: Vec<String> = parts_with_room(t, v).into_iter().map(|(i, u)| format!("{}: () => {}", part_name(t, v, i), me.shape(u))).collect();
@@ -346,7 +344,7 @@ impl Program {
                 Looks::List(e, many) => format!("[ARRAY, () => {}, {many}]", me.shape(e)),
                 Looks::Object => format!("[PARTS, {}]", parts(me, variants_that_can_be(t)[0])),
                 Looks::VariantNumber => format!("[NUMBER_OF_ONE, [{}]]", variants_that_can_be(t).iter().map(|v| v.to_string()).collect::<Vec<_>>().join(", ")),
-                Looks::PartOrNull { part, .. } => format!("[OR_NULL, () => {}]", me.shape(part)),
+                Looks::PartOrNull { part, .. } => format!("[OR_NULL, () => {}, {}]", me.shape(part), is_a_box(part)),
                 Looks::Tagged => format!("[ONE_OF, {{ {} }}]", variants_that_can_be(t).into_iter().map(|v| format!("{v}: {}", parts(me, v))).collect::<Vec<_>>().join(", ")),
                 Looks::Pointer(_) | Looks::Function | Looks::Unsized => {
                     error(Span(0), format!("`{t}` can't go from a server to a browser"));
@@ -386,19 +384,28 @@ impl Program {
 impl Program {
     fn name_calls_from_outside(&mut self) {
         let mut all: Vec<String> = vec![];
-        for f in functions_of_the_server() {
+        for (name, f) in crate::whole::functions_of_the_server_by_name() {
             let s = sig(f);
             let Kind::Adt(_, [ret, ..]) = *s.ret else { unreachable!() };
-            let name = crate::tag::name_from_outside(func(f).ast);
-            if all.iter().any(|a| a.starts_with(&format!("{name:?}:"))) {
-                error(func(f).name.span, "there is another `#[server]` with this name, in a file with the same name");
-            }
             let shapes: Vec<String> = s.params.iter().map(|t| self.shape(*t)).collect();
             all.push(format!("{name:?}: [{}, [{}], {}]", self.name(Inst::Fn(f, &[])), shapes.join(", "), self.shape(*ret)));
         }
         self.lines.push(format!("const calls_from_outside = {{ {} }};", all.join(", ")));
         self.lines.push(format!("const have_no_inside = new Set({:?});", crate::tag::HAVE_NO_INSIDE));
     }
+}
+fn lang_of(t: Ty) -> &'static str {
+    if let Kind::Adt(a, _) = *t { adt(a).lang.map_or("", |l| l.str()) } else { "" }
+}
+fn without_what_is_only_around_it(mut t: Ty) -> Ty {
+    while let (false, Some((_, _, part))) = (matches!(lang_of(t), "string" | "box"), only_part(t)) {
+        t = part;
+    }
+    t
+}
+// WHY: what is in a box is sent as if there was no box, and that can be `null` too.
+fn is_a_box(t: Ty) -> bool {
+    lang_of(without_what_is_only_around_it(t)) == "box"
 }
 fn is_shared(n: &str) -> bool {
     static ALL: std::sync::OnceLock<Set<&'static str>> = std::sync::OnceLock::new();
@@ -857,15 +864,19 @@ impl Writer<'_> {
     }
     fn variant(&mut self, p: &Pl, t: Ty) -> Ex {
         let t = core_with_variants(t);
+        // WHY: one that can only be this way looks like what is in it, which can have ways of its own.
+        if let [v] = variants_that_can_be(t)[..] {
+            return whole(v as i128);
+        }
         match looks(t) {
-            Looks::VariantNumber if variants_that_can_be(t).len() > 1 => self.read(p),
+            Looks::VariantNumber => self.read(p),
             Looks::Tagged => self.read(p).member("is"),
             Looks::PartOrNull { of, .. } => {
                 let none = variants_that_can_be(t).into_iter().find(|v| *v != of).unwrap();
                 let x = self.read(p);
                 Ex::of(&format!("{{}} === null ? {none} : {of}"), 2, vec![(x, EQUAL)])
             }
-            _ => whole(variants_that_can_be(t).first().copied().unwrap_or(0) as i128),
+            _ => whole(0),
         }
     }
     fn number_of_variant(&mut self, t: Ty, p: &Pl) -> Ex {
@@ -2100,9 +2111,6 @@ fn split_by_name(all: &str) -> Lines {
     }
     out
 }
-fn functions_of_the_server() -> impl Iterator<Item = u32> {
-    (0..funcs()).filter(|f| ast::attr(func(*f).ast.attrs, sym("server")).is_some())
-}
 fn has_a_lock(t: Ty) -> bool {
     fn look(t: Ty, seen: &mut Set<Ty>) -> bool {
         if !seen.insert(t) {
@@ -2118,13 +2126,8 @@ fn has_a_lock(t: Ty) -> bool {
     }
     look(t, &mut Set::default())
 }
-fn refuse_functions_of_the_server_for_any_type() -> bool {
-    let all: Vec<u32> = functions_of_the_server().filter(|f| !sig(*f).generics.names.is_empty()).collect();
-    all.iter().for_each(|f| error(func(*f).name.span, "a `#[server]` can't be for any type, because a browser can only ask for one that's there"));
-    all.is_empty()
-}
 pub fn make(main: u32, name: &str) -> Made {
-    if !refuse_functions_of_the_server_for_any_type() {
+    if !crate::whole::refuse_functions_of_the_server_for_any_type() {
         return Made::default();
     }
     // WHY: only once all is made is it known whether anything is ever held, and what waits is longer if so.
@@ -2152,8 +2155,8 @@ fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
     }
     p.write_tables();
     p.waits.iter().filter(|w| !p.can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
-    if is_for(For::Page) {
-        functions_of_the_server().filter(|f| p.names.contains_key(&Inst::Fn(*f, &[]))).for_each(|f| error(func(f).name.span, "this page has no server that could do this. `--server` makes one, and `--js` doesn't"));
+    if is_for(For::Page) && !ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) {
+        crate::whole::functions_of_the_server().filter(|f| p.names.contains_key(&Inst::Fn(*f, &[]))).for_each(|f| error(func(f).name.span, "this page has no server that could do this. `--server` and `--serve` make one, and `--js` doesn't"));
     }
     stop_if_failed();
     if p.holds_something && !p.can_wait.is_empty() && !knows_what_is_held {

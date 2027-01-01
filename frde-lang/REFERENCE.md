@@ -71,6 +71,8 @@ What is different:
   `impl`, `trait`, `derive`, `mod`, `use` or `macro_rules` in it, nor a macro that could make an `impl`. This also goes for what `cfg` leaves out of it.
 - A macro that is called in a function can make an `impl`, but not bring in a file with `mod x;`. If two functions both make one that way, or make a function
   that does, and one of them can't do without the other's, the other has to come first.
+  A function that a macro makes can call a macro that makes another, up to 500 in each other. Rust stops at 128.
+- What is behind an `impl Trait` that a function returns is only `Send` or `Sync` for others if it says so: `impl Display + Send`. Rust looks at the type behind it.
 - Where a trait's function returns an `impl Trait`, its caller only knows what the trait says of it, also if the impl names the type. Rust shows
   that type to whoever calls it for a type that is known.
 - A type is refused if it takes more than 2000 steps, from each type to one that is in it or behind its `impl Trait`, until nothing is left. Rust stops much earlier.
@@ -146,6 +148,8 @@ program comes along.
 `--server` makes a page that begins on a server: `<name>.server.js` for the server, and `<name>.js` and `.css` for the browser. `node serve.mjs <name>.server.js 8000` serves
 it at this computer only, and only as `127.0.0.1` or `localhost`. A `#[server] async fn` runs there, and is a request where the browser calls it. It gives a `Result` whose mistake can be made from a `String`, and
 what it takes and gives derives `Crosses`. Anyone can send it anything of those types, so it has to decide itself what is allowed.
+
+`--serve` makes a program for Linux that has the page in it, answers its `#[server]` functions itself and needs no Node. [WEB.md](WEB.md) has how that is written.
 
 `j.sh` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
 

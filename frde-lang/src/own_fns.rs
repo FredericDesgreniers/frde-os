@@ -309,6 +309,20 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             let list = b.global(list);
             Vl::One(b.put(Op::HideWhatIsKnown(list), T::I64))
         }
+        "the_calls" => {
+            let all = crate::whole::calls_from_outside();
+            let mut blob = Blob { bytes: vec![0; all.len() * 24], links: vec![], align: 8 };
+            for (i, (name, answers)) in all.iter().enumerate() {
+                let at = i * 24;
+                blob.links.push((at as u32, text(name.as_bytes()), 0));
+                blob.bytes[at + 8..at + 16].copy_from_slice(&(name.len() as u64).to_le_bytes());
+                blob.links.push((at as u32 + 16, code(*answers), 0));
+            }
+            let mut list = Blob { bytes: vec![0; 16], links: vec![(0, data(blob), 0)], align: 8 };
+            list.bytes[8..].copy_from_slice(&(all.len() as u64).to_le_bytes());
+            let list = b.global(data(list));
+            Vl::One(b.put(Op::HideWhatIsKnown(list), T::I64))
+        }
         "the_panic" => {
             let f = panic_fn();
             b.call_inst(Inst::Fn(f, &[]), vals, Ty::never(), None)

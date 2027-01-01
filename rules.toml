@@ -2637,3 +2637,9 @@ code = "b.seen_before <= self.horizon"
 without = "b.seen_before <= self.horizon + 100"
 test = "frde-db/runs/tests/chaos.frde a_full_disk_forgets_the_oldest_and_nothing_else"
 
+[[rule]]
+rule = "What takes the system down each time it's drawn isn't drawn at every start"
+file = "crates/harness/src/runtime.frde"
+code = "s.takes_the_system_down_each_time_it_is_drawn()"
+without = "false"
+test = "crates/sim/tests/long.frde an_app_that_takes_the_system_down_when_it_is_drawn_is_stopped_and_can_be_started_again"

@@ -8,6 +8,10 @@ class Failure {
 }
 const FRESH = 0, MAYBE = 1, OLD = 2;
 const SHOWS = 1, ACTS = 2, ASKS = 3, CHOOSES = 4, WAITS = 5;
+// WHY: only a page that asks something needs them.
+let signs = null;
+const NO_SIGN = 0, OF_AN_ATTRIBUTE = 1, OF_A_TEXT = 2, OF_A_PART = 3, OF_ROWS = 4;
+let pressed = null;
 const guessed = new Set();
 class Change {
   constructor() {
@@ -21,6 +25,7 @@ class Change {
     this.became_ = null;
     this.landed_ = false;
     this.owners_ran_ = false;
+    this.from_ = null;
   }
 }
 let made_so_far = 0;
@@ -40,6 +45,9 @@ class Live {
     this.own_ = null;
     this.kind_ = 0;
     this.act_ = null;
+    this.sign_ = NO_SIGN;
+    this.at_ = null;
+    this.has_shown_ = false;
     this.same_ = null;
     this.has_ran_ = false;
     this.waits_to_act_ = false;
@@ -282,9 +290,11 @@ function memo(f, same) {
   n.same_ = same;
   return n;
 }
-function effect(f, act, kind) {
+function effect(f, act, kind, sign, at) {
   const n = belongs_here(new Live(f));
   n.kind_ = kind;
+  n.sign_ = sign ?? NO_SIGN;
+  n.at_ = at ?? null;
   n.act_ = act;
   first_run(n);
 }
@@ -309,13 +319,24 @@ function settled(n, r, c) {
   if (l && !l.is_shown_) {
     c.boundaries_.add(l);
     if (waits) l.waits_.add(n);
-  } else if (waits && n.kind_ === SHOWS) c.held_by_.add(n);
+  } else if (waits && n.kind_ === SHOWS) {
+    if (signs && n.sign_ && !n.has_shown_) c.after_.push(() => signs.comes_(n));
+    else c.held_by_.add(n);
+  }
   if (waits) return;
   if (r.x_) {
     if (f) f.fails_(r.x_, c);
-    else c.after_.push(() => say_failure(r.x_));
+    else {
+      c.after_.push(() => {
+        say_failure(r.x_);
+        signs?.failed_(n, r.x_);
+      });
+    }
   } else if (r === n) {
-    if (n.kind_ === SHOWS) quietly(() => n.act_(n.v));
+    if (n.kind_ === SHOWS) {
+      n.has_shown_ = true;
+      quietly(() => n.act_(n.v, undefined, n));
+    }
     else {
       n.waits_to_act_ = true;
       c.after_.push(() => n.waits_to_act_ && act(n, n.v));
@@ -330,8 +351,9 @@ function is_news(n, before) {
 }
 function act(n, v, before) {
   n.waits_to_act_ = false;
+  n.has_shown_ = true;
   if (n.kind_ === ACTS) for (let l = n.reads_; l; l = l.next_) l.acted_on_ = l.of_.v;
-  if (!n.is_gone_) carefully(() => n.act_(v, before));
+  if (!n.is_gone_) carefully(() => n.act_(v, before, n));
 }
 function will_be_gone(n, c) {
   if (n.is_gone_) return true;
@@ -347,6 +369,7 @@ function will_be_gone(n, c) {
 }
 function collect(n) {
   const c = (collecting ??= (soon(settle), new Change()));
+  if (pressed) (c.from_ ??= new Set()).add(pressed);
   for (const h of held) if (!h.sees_no_guesses_ && in_world(n, h)) join(h, c);
   return c;
 }
@@ -380,6 +403,7 @@ function join(h, c) {
   h.boundaries_.forEach((b) => c.boundaries_.add(b));
   h.rows_gone_.forEach((b) => c.rows_gone_.add(b));
   c.owners_ran_ ||= h.owners_ran_;
+  h.from_?.forEach((e) => (c.from_ ??= new Set()).add(e));
 }
 function put_in_world(n, v, c) {
   const r = own_in_world(n, c);
@@ -436,6 +460,7 @@ function settle() {
   } finally {
     is_settling = false;
   }
+  signs?.look_();
 }
 // WHY: whoever asked "is it this one?" only hears of a change from the one that chooses, so nothing may run before that one has.
 function choose_first(c) {
@@ -468,7 +493,7 @@ function go_on(c) {
 function land(c) {
   held.delete(c);
   c.landed_ = true;
-  const acts = [];
+  const acts = [], left = [];
   for (const n of c.touched_) {
     const r = in_world(n, c);
     if (!r || r === n) continue;
@@ -481,12 +506,15 @@ function land(c) {
     n.flight_ = r.flight_;
     n.run_ = r.run_;
     if (!r.has_ran_) continue;
-    if (n.own_) all_gone(n.own_);
+    if (n.own_) left.push(n.own_);
     n.own_ = r.own_;
     if (!n.worlds_ && r.run_ === n.runs_) forget_old_reads(n);
     if ((n.kind_ === SHOWS || n.kind_ === ACTS) && r.x_ === null) acts.push([n, r.v, before]);
   }
-  for (const h of new Set([...held, ...waiting_changes, collecting])) {
+  const others = new Set([...held, ...waiting_changes, collecting]);
+  // WHY: what goes can change something, and that is a change of its own, after all of this.
+  left.forEach(all_gone);
+  for (const h of others) {
     if (!h || h.landed_ || h.became_) continue;
     const came_now = new Set();
     for (const n of c.touched_) {
@@ -560,6 +588,7 @@ function ask(question, answer, same_question, same, shape) {
     if (f.x_) throw f.x_;
     return f.v;
   }));
+  signs ??= new_signs();
   n.flights_ = [];
   n.answer_ = answer;
   n.shape_ = shape;
@@ -711,12 +740,16 @@ function guess(n, g) {
   return () => turn((all) => all.filter((o) => o !== g));
 }
 function new_guesses() {
-  return [];
+  const all = [];
+  signs ??= new_signs();
+  all.done_ = signs?.runs_(pressed);
+  return all;
 }
 function add_guess(all, n, g) {
   all.push(guess(n, g));
 }
 function end_guesses(all) {
+  all.done_?.();
   all.splice(0).forEach((f) => f());
 }
 function until(f) {
@@ -756,8 +789,9 @@ function shown(make, more, at, choose) {
     return quietly(() => make(v));
   }));
   n.kind_ = SHOWS;
-  let now = at;
-  n.act_ = (node) => (now = replace(now, node));
+  n.sign_ = OF_A_PART;
+  n.at_ = at;
+  n.act_ = (node) => (n.at_ = replace(n.at_, node));
   if (more) n.around_ = { ...n.around_, ...more };
   first_run(n);
   return at;
@@ -879,7 +913,10 @@ function rows(at, items, key, make, same) {
   }, []));
   n.kind_ = SHOWS;
   let placed = [];
+  n.sign_ = OF_ROWS;
+  n.at_ = at;
   n.act_ = (now) => {
+    signs?.go_(n);
     place_rows(at, now, placed);
     placed = now;
   };

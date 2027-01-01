@@ -373,7 +373,7 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive"])) {
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "assets/fonts"])) {
         Ok(list) => list,
         Err(why) => return vec![why],
     };

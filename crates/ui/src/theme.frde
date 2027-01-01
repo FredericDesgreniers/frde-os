@@ -4,6 +4,7 @@ use fos_map::{Area, Way};
 
 const WCAG_CONTRAST_OF_TEXT: f32 = 4.5;
 const SOFT_BLACK: u32 = 0x10110f;
+pub(crate) const SHADE: u32 = 0x0c2a34;
 
 // WHY: components take every colour from here, because one of their own would stay the same in the other theme.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,8 +101,8 @@ impl Theme {
         bad: 0x9f2019,
         fills: Fills { accent: 0xf5a524, good: 0x2fbd6b, warn: 0xf28a2e, bad: 0xee5a4c },
         card: see_through(0xffffff, 12),
-        edge: see_through(0x0c2a34, 88),
-        control: see_through(0x0c2a34, 90),
+        edge: see_through(SHADE, 88),
+        control: see_through(SHADE, 90),
         behind_typing: see_through(0xffffff, 30),
         glass: see_through(0xffffff, 50),
         glass_rim: see_through(0xffffff, 15),
@@ -194,6 +195,10 @@ impl Theme {
             return end;
         }
         (1..8).map(|i| mix(color, end, i * 32)).find(|c| contrast(*c, bg) >= WCAG_CONTRAST_OF_TEXT).unwrap_or(end)
+    }
+
+    pub(crate) const fn edge_of_a_field(&self) -> u32 {
+        if self.light { see_through(SHADE, 74) } else { self.edge }
     }
 
     pub const fn working_glow(&self) -> u32 {
@@ -403,6 +408,25 @@ mod tests {
             }
             assert!(contrast(t.on_accent, t.fills.accent) >= 4.5);
         }
+    }
+
+    #[test]
+    fn a_page_in_a_browser_has_the_same_colors() {
+        use crate::layout::REACH_AND_DROP_OF_CARD_SHADOWS;
+        let css = |color: u32| match 255 - (color >> 24) {
+            255 => format!("#{color:06x}"),
+            solid => format!("#{:06x}{solid:02x}", color & 0xffffff),
+        };
+        let all = |t: &Theme| {
+            let f = &t.fills;
+            let named = [("bg", t.bg), ("surface", t.surface), ("raised", t.raised), ("border", t.border), ("text", t.text), ("muted", t.muted), ("accent", t.accent), ("on-accent", t.on_accent), ("good", t.good), ("warn", t.warn), ("bad", t.bad),
+                ("fill-accent", f.accent), ("fill-good", f.good), ("fill-warn", f.warn), ("fill-bad", f.bad), ("card", t.card), ("edge", t.edge), ("control", t.control), ("behind-typing", t.behind_typing), ("edge-of-a-field", t.edge_of_a_field())];
+            let shadows = REACH_AND_DROP_OF_CARD_SHADOWS.map(|(reach, drop)| format!("0 {drop}px {reach}px {}", css(SHADE | (255 - t.card_shadow) << 24))).join(", ");
+            let shadows = if t.card_shadow == 0 { "none" } else { &shadows };
+            format!(":root {{{} --card-shadow: {shadows}; }}", named.map(|(name, color)| format!(" --{name}: {};", css(color))).concat())
+        };
+        let want = format!("{}\n@media (prefers-color-scheme: dark) {{ {} }}\n", all(&Theme::LIGHT), all(&Theme::DARK));
+        assert!(include_str!("../../web-ui/src/lib.css").contains(&want), "crates/web-ui/src/lib.css needs these colors:\n{want}");
     }
 
     #[test]

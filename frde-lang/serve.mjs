@@ -11,6 +11,8 @@ const file_of = (script, name) => {
   if (path.basename(name) !== name || name === path.basename(script) || name.startsWith(".") || (name.endsWith(".js") && name !== path.basename(script).replace(/server\.js$/, "js"))) return null;
   return fs.existsSync(file) ? file : null;
 };
+// WHY: a browser asks for a path. What has a site of its own in front would be put behind the name that was checked, and be another one then.
+export const address_of = (host, path) => (path.startsWith("/") ? new URL(`http://${host}${path}`) : null);
 // WHY: `names` are the ones that a browser may know it by. `also` can answer a request before the page does.
 export async function serve(script, port, { host = "127.0.0.1", names = ["127.0.0.1", "localhost"], also = () => null } = {}) {
   const { default: page } = await import(pathToFileURL(path.resolve(script)));
@@ -18,7 +20,8 @@ export async function serve(script, port, { host = "127.0.0.1", names = ["127.0.
     // WHY: any site can give its own name this address, and then a browser takes both for the same site.
     const { port: here } = server.address();
     if (!names.some((n) => q.headers.host === `${n}:${here}` || (here === 80 && q.headers.host === n))) return a.writeHead(421).end();
-    const url = new URL(q.url, "http://here");
+    const url = address_of(q.headers.host, q.url);
+    if (!url) return a.writeHead(400).end();
     const own = also(q, a);
     if (own) return own;
     const name = decodeURIComponent(url.pathname.slice(1));

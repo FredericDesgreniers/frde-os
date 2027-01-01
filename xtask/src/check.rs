@@ -67,7 +67,19 @@ pub fn crates() -> Vec<Crate> {
         let all: Value = fos_json::from_slice(&out.stdout).unwrap();
         read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
     });
-    all.into_iter().flatten().collect()
+    all.into_iter().flatten().chain(made_of_tags()).collect()
+}
+
+// WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. It's given no other layer when it's compiled, so it uses none.
+fn made_of_tags() -> Vec<Crate> {
+    let all = fs::read_dir(root().join("crates")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
+    let only = all.filter(|name| !root().join(format!("crates/{name}/Cargo.toml")).exists());
+    only.filter_map(|name| {
+        let file = format!("crates/{name}/src/lib.frde");
+        let text_that_starts_with_its_contract = fs::read_to_string(root().join(&file)).ok()?;
+        Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses: BTreeSet::new(), text_that_starts_with_its_contract, file })
+    })
+    .collect()
 }
 
 fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {

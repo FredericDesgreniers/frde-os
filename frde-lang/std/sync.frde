@@ -74,7 +74,7 @@ use crate::script::nobody_lets_go;
 #[cfg(target_arch = "js")]
 fn unlocked(_: &AtomicU32, held: Held, _: u32) { held.give_back() }
 #[cfg(not(target_arch = "js"))]
-#[inline] fn unlocked(at: &AtomicU32, _: Held, n: u32) { if n == 1 { at.fetch_sub(1, SeqCst); } else { at.store(0, SeqCst) } }
+#[inline] fn unlocked(at: &AtomicU32, held: Held, n: u32) { held.let_go_of_lock(); if n == 1 { at.fetch_sub(1, SeqCst); } else { at.store(0, SeqCst) } }
 const EVERYONE: u32 = 1 << 30;
 const FREE: u32 = 0;
 const TAKEN: u32 = 1;
@@ -98,7 +98,7 @@ impl Gate {
     #[cfg(target_arch = "js")]
     pub(crate) fn leave(&self, held: Held) { held.give_back() }
     #[cfg(not(target_arch = "js"))]
-    #[inline] pub(crate) fn leave(&self, _: Held) { if self.0.swap(FREE, SeqCst) == TAKEN_AND_WAITED_FOR { wake(&self.0, 1) } }
+    #[inline] pub(crate) fn leave(&self, held: Held) { held.let_go_of_lock(); if self.0.swap(FREE, SeqCst) == TAKEN_AND_WAITED_FOR { wake(&self.0, 1) } }
 }
 
 pub struct Mutex<T: ?Sized> { gate: Gate, v: UnsafeCell<T> }
@@ -119,10 +119,21 @@ impl<T: ?Sized> Mutex<T> {
 impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.gate.leave(self.held) } }
 impl<T: ?Sized> Deref for MutexGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.m.v.get() } } }
 impl<T: ?Sized> DerefMut for MutexGuard<T> { fn deref_mut(&mut self) -> &mut T { unsafe { &mut *self.m.v.get() } } }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct WaitTimeoutResult(bool);
+impl WaitTimeoutResult { pub fn timed_out(&self) -> bool { self.0 } }
 pub struct Condvar(AtomicU32);
 impl Condvar {
     pub const fn new() -> Self { Condvar(AtomicU32::new(0)) }
     pub fn wait<'a, T>(&self, g: MutexGuard<'a, T>) -> Result<MutexGuard<'a, T>, PoisonError<MutexGuard<'a, T>>> { let (m, v) = (g.m, self.0.load(SeqCst)); drop(g); sleep_for_now_while(&self.0, v); m.lock() }
+    pub fn wait_timeout<'a, T>(&self, g: MutexGuard<'a, T>, d: crate::time::Duration) -> Result<(MutexGuard<'a, T>, WaitTimeoutResult), PoisonError<(MutexGuard<'a, T>, WaitTimeoutResult)>> {
+        let (m, v) = (g.m, self.0.load(SeqCst));
+        drop(g);
+        let t = [d.as_secs().min(i64::MAX as u64), d.subsec_nanos() as u64];
+        const TIMED_OUT: i64 = -110;
+        let r = unsafe { crate::arch::x86_syscall(202, &self.0 as *const _ as usize as u64, 128, v as u64, &raw const t as usize as u64, 0, 0) };
+        Ok((m.lock().unwrap(), WaitTimeoutResult(r == TIMED_OUT)))
+    }
     pub fn notify_one(&self) { self.0.fetch_add(1, SeqCst); wake(&self.0, 1) }
     pub fn notify_all(&self) { self.0.fetch_add(1, SeqCst); wake(&self.0, EVERYONE) }
 }

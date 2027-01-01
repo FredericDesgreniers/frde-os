@@ -1,8 +1,8 @@
 use crate::{
     arrange::{Item, Kind},
-    layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
+    layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP, RADIUS},
     markdown::{blocks, make_stand_out, Block, Change, Mark, DONE_ALREADY, NOT_DONE_YET},
-    prim::{Align, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
+    prim::{Align, AsLargeAsFits, AS_LARGE_AS_FITS, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
@@ -13,6 +13,26 @@ const PRESSABLE_WITHOUT_A_COMMAND: Value = Value::Bool(false);
 const BETWEEN_CARDS: i32 = 16;
 const ABOVE_A_HEADING: i32 = 32;
 const ABOVE_THE_WORDS_OF_A_BUTTON: i32 = 9;
+const INSIDE_A_BUTTON: [i32; 4] = [ABOVE_THE_WORDS_OF_A_BUTTON, 16, CONTROL - ABOVE_THE_WORDS_OF_A_BUTTON - Style::BODY.line_height(), 16];
+const INSIDE_A_BADGE: [i32; 4] = [3, 9, 3, 9];
+const RADIUS_OF_A_BADGE: i32 = 12;
+const TINT_OF_A_BADGE: i32 = 18;
+const AROUND_A_TITLE: [i32; 4] = [8, 0, 4, 0];
+const ROOMY_FROM: i32 = 560;
+const LEAST_WIDTH_IN_A_ROW: i32 = 120;
+const BETWEEN_ROWS: i32 = 10;
+const BETWEEN_THE_LINES_OF_A_NUMBER: i32 = 2;
+const LINE: i32 = 1;
+const BAR: i32 = 6;
+const BAR_OF_A_CHART: i32 = 8;
+const BETWEEN_BARS: i32 = 8;
+const WIDEST_NAME_IN_A_CHART: i32 = 140;
+const SMALL: i32 = Style::CAPTION.size as i32;
+const TITLE_OF_A_CARD: i32 = 18;
+const HEADING: i32 = 20;
+const TITLE_ON_A_PHONE: i32 = 28;
+const NUMBER: i32 = 28;
+const TITLE: i32 = Style::TITLE.size as i32;
 
 // WHY: all of these are written only in what a model can write itself, so that it can take any of them apart and change it.
 fn frame<'a>(f: Frame, kids: Vec<Item<'a>>) -> Item<'a> {
@@ -27,11 +47,11 @@ fn words<'a>(text: impl Into<String>, size: i32, tone: Tone) -> Item<'a> {
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn strong<'a>(text: impl Into<String>) -> Item<'a> {
-    let t = Text { text: text.into(), size: 18, bold: Some(true), ..Default::default() };
+    let t = Text { text: text.into(), size: TITLE_OF_A_CARD, bold: Some(true), ..Default::default() };
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn one_line<'a>(text: impl Into<String>, tone: Tone) -> Item<'a> {
-    let t = Text { text: text.into(), size: 13, tone, lines: 1, ..Default::default() };
+    let t = Text { text: text.into(), size: SMALL, tone, lines: 1, ..Default::default() };
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn wide(mut i: Item<'_>) -> Item<'_> {
@@ -39,10 +59,13 @@ fn wide(mut i: Item<'_>) -> Item<'_> {
     i
 }
 pub fn roomy(width: i32) -> bool {
-    width >= 560
+    width >= ROOMY_FROM
+}
+fn inside_a_card(roomy: bool) -> i32 {
+    if roomy { 20 } else { 16 }
 }
 pub fn card(roomy: bool) -> Frame {
-    Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), ..Default::default() }
+    Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: RADIUS, pad: Pad([inside_a_card(roomy); 4]), ..Default::default() }
 }
 pub fn to_end_button(size: i32) -> Node {
     let icon = Node::Icon(crate::Icon { name: "arrow-down".into(), color: "text".into(), size: 18, ..Default::default() });
@@ -53,7 +76,7 @@ fn panel(kids: Vec<Item<'_>>, gap: i32, roomy: bool) -> Item<'_> {
     Item { card: true, ..frame(Frame { gap: Gap::same(gap), ..card(roomy) }, kids) }
 }
 fn line<'a>() -> Item<'a> {
-    let place = Place { height: Some(Size::Px(1)), width: Some(Size::Share(1)), ..Default::default() };
+    let place = Place { height: Some(Size::Px(LINE)), width: Some(Size::Share(1)), ..Default::default() };
     frame(Frame { fill: Fill(vec!["edge".into()]), place, ..Default::default() }, vec![])
 }
 
@@ -87,7 +110,7 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
         }
         let mut left = vec![words(title, 0, Tone::Normal)];
         if !detail.is_empty() {
-            left.push(words(detail, 13, Tone::Muted));
+            left.push(words(detail, SMALL, Tone::Muted));
         }
         let mut both = vec![wide(stack(0, left))];
         if !side.is_empty() {
@@ -95,7 +118,7 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
         }
         kids.push(row(Align::Baseline, both));
     }
-    stack(10, kids)
+    stack(BETWEEN_ROWS, kids)
 }
 
 fn spans<'a>(spans: Vec<Span>, look: Text) -> Item<'a> {
@@ -261,7 +284,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn page(&self, n: &'a Node) -> Item<'a> {
         let Node::Column { children } = n else { return self.item(n) };
         let [Node::Heading { text: title }, rest @ ..] = &children[..] else { return self.item(n) };
-        let mut top = vec![words(title, if self.roomy { 34 } else { 28 }, Tone::Normal)];
+        let mut top = vec![words(title, if self.roomy { TITLE } else { TITLE_ON_A_PHONE }, Tone::Normal)];
         let rest = match rest {
             [Node::Text(about_it), rest @ ..] if about_it.size == AS_LARGE_AS_USUAL => {
                 top.push(self.item(&children[1]));
@@ -269,7 +292,7 @@ impl<'a> Ctx<'a> {
             }
             _ => rest,
         };
-        let mut parts = vec![frame(Frame { pad: Pad([8, 0, 4, 0]), gap: Gap::same(4), ..Default::default() }, top)];
+        let mut parts = vec![frame(Frame { pad: Pad(AROUND_A_TITLE), gap: Gap::same(4), ..Default::default() }, top)];
         let mut rest = rest.iter().peekable();
         while let Some(c) = rest.next() {
             let stands_close = if matches!(c, Node::Heading { .. }) { rest.next_if(|n| !matches!(n, Node::Heading { .. })) } else { None };
@@ -285,6 +308,10 @@ impl<'a> Ctx<'a> {
         let all = |children: &'a [Node]| -> Vec<Item<'a>> { children.iter().map(|c| self.item(c)).collect() };
         match n {
             Node::Frame(f) => Item { card: n.is_card(), ..Item::new(Kind::Frame(Cow::Borrowed(f), all(&f.children)), f.place.clone()) },
+            Node::Text(t) if t.size == AS_LARGE_AS_FITS => {
+                let place = Place { width: t.place.width.or(Some(Size::Share(1))), height: t.place.height.or(Some(Size::Share(1))), ..t.place.clone() };
+                Item::new(Kind::Text(Cow::Owned(Text { align: t.align.or(Some(Align::Center)), ..(**t).clone() })), place)
+            }
             Node::Text(t) => Item::new(Kind::Text(Cow::Borrowed(t)), t.place.clone()),
             Node::Markdown { text, mark: words } => {
                 let mut all = blocks(text);
@@ -293,6 +320,7 @@ impl<'a> Ctx<'a> {
             }
             Node::Icon(i) => Item::new(Kind::Icon(Cow::Borrowed(i)), i.place.clone()),
             Node::Input { place, .. } => Item::new(Kind::Input(n), (**place).clone()),
+            Node::Canvas { size: Some(AsLargeAsFits), .. } => Item::new(Kind::Canvas(n), Place { width: Some(Size::Share(1)), height: Some(Size::Share(1)), ..Place::default() }),
             Node::Canvas { .. } => Item::new(Kind::Canvas(n), Place::default()),
             Node::Map(m) => Item::new(Kind::Map(m), m.place.clone()),
             Node::Picture(p) => {
@@ -308,7 +336,7 @@ impl<'a> Ctx<'a> {
                     let equal_heights = c.is_card();
                     i.place.y = Some(if equal_heights { Pos::Stretch } else { Pos::Start });
                     if !matches!(c, Node::Button { .. } | Node::Badge { .. }) && i.place.width.is_none() {
-                        (i.place.width, i.place.min_width) = (Some(Size::Share(1)), Some(Size::Px(120)));
+                        (i.place.width, i.place.min_width) = (Some(Size::Share(1)), Some(Size::Px(LEAST_WIDTH_IN_A_ROW)));
                     }
                     i
                 });
@@ -320,38 +348,38 @@ impl<'a> Ctx<'a> {
             }
             Node::Heading { text } => {
                 let title = Frame { pad: Pad([ABOVE_A_HEADING - BETWEEN_CARDS, 0, 0, 0]), ..Default::default() };
-                frame(title, vec![words(text, 20, Tone::Normal)])
+                frame(title, vec![words(text, HEADING, Tone::Normal)])
             }
             Node::Stat { label, value, detail, tone } => {
-                let mut kids = vec![words(label, 13, Tone::Muted), words(value, 28, *tone)];
+                let mut kids = vec![words(label, SMALL, Tone::Muted), words(value, NUMBER, *tone)];
                 if !detail.is_empty() {
-                    kids.push(words(detail, 13, Tone::Muted));
+                    kids.push(words(detail, SMALL, Tone::Muted));
                 }
-                panel(kids, 2, self.roomy)
+                panel(kids, BETWEEN_THE_LINES_OF_A_NUMBER, self.roomy)
             }
             Node::Badge { text, tone } => {
                 let place = Place { width: Some(Size::Fit), ..Default::default() };
                 let fill = match tone {
                     Tone::Normal | Tone::Muted => "control".into(),
-                    tone => format!("{}/18", color_name(*tone)),
+                    tone => format!("{}/{TINT_OF_A_BADGE}", color_name(*tone)),
                 };
-                let look = Frame { fill: Fill(vec![fill]), radius: 12, pad: Pad([3, 9, 3, 9]), place, ..Default::default() };
+                let look = Frame { fill: Fill(vec![fill]), radius: RADIUS_OF_A_BADGE, pad: Pad(INSIDE_A_BADGE), place, ..Default::default() };
                 frame(look, vec![one_line(text, *tone)])
             }
             Node::Progress { label, value } => {
                 let value = (*value).clamp(0, 100);
                 let top = row(Align::Baseline, vec![wide(words(label, 0, Tone::Normal)), one_line(format!("{value}%"), Tone::Muted)]);
-                stack(6, vec![top, bar(value, 100, 6)])
+                stack(6, vec![top, bar(value, 100, BAR)])
             }
             Node::Chart { label, points } => {
                 let most = points.iter().map(|p| p.value).max().unwrap_or(0);
                 let cells = points.iter().flat_map(|p| {
                     let mut name = one_line(&p.label, Tone::Muted);
-                    name.place.max_width = Some(Size::Px(140));
-                    [name, bar(p.value, most, 8), one_line(p.value.to_string(), Tone::Normal)]
+                    name.place.max_width = Some(Size::Px(WIDEST_NAME_IN_A_CHART));
+                    [name, bar(p.value, most, BAR_OF_A_CHART), one_line(p.value.to_string(), Tone::Normal)]
                 });
                 let columns = Some(Tracks::Each(vec![Size::Fit, Size::Share(1), Size::Fit]));
-                let grid = Frame { columns, gap: Gap { between_rows: 8, between_columns: GAP }, align: Some(Align::Center), ..Default::default() };
+                let grid = Frame { columns, gap: Gap { between_rows: BETWEEN_BARS, between_columns: GAP }, align: Some(Align::Center), ..Default::default() };
                 panel(vec![strong(label), frame(grid, cells.collect())], GAP, self.roomy)
             }
             Node::List { items } => rows(items.iter().map(|i| (i.title.clone(), i.detail.clone(), i.badge.clone(), i.tone)).collect(), "Nothing here yet."),
@@ -361,7 +389,7 @@ impl<'a> Ctx<'a> {
                 let look = Frame {
                     fill: Fill(vec![if *primary { "accent" } else { "control" }.into()]),
                     radius: CONTROL_RADIUS,
-                    pad: Pad([ABOVE_THE_WORDS_OF_A_BUTTON, 16, CONTROL - ABOVE_THE_WORDS_OF_A_BUTTON - Style::BODY.line_height(), 16]),
+                    pad: Pad(INSIDE_A_BUTTON),
                     action: if action.is_null() { PRESSABLE_WITHOUT_A_COMMAND } else { action.clone() },
                     place: Place { width: Some(Size::Fit), min_width: so_that_letters_line_up_as_on_a_board, ..Default::default() },
                     ..Default::default()
@@ -388,5 +416,124 @@ impl<'a> Ctx<'a> {
                 },
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{canvas::{Font, THICKNESS_OF_A_RING}, arrange::{is_bold_by_itself, USUAL_SIZE_OF_AN_ICON}, draw::{LINES_IN_A_SMALL_ICON, LUCIDE_GRID}, layout::{BESIDE_THE_WORDS_OF_A_FIELD, BETWEEN_A_FIELD_AND_ITS_NAME, RING_STANDS_OUT, SIDE_GAP, SIDE_WIDTH}, node::{LEAST_WIDTH_WITH_A_SIDE, PAGE_WIDTH}};
+
+    #[test]
+    fn a_page_in_a_browser_has_the_same_sizes() {
+        let px = |all: &[i32]| all.iter().map(|n| if *n == 0 { "0".to_string() } else { format!("{n}px") }).collect::<Vec<_>>().join(" ");
+        let sizes: [(&str, &[i32]); 29] = [
+            ("gap", &[GAP]), ("between-cards", &[BETWEEN_CARDS]), ("above-a-heading", &[ABOVE_A_HEADING - BETWEEN_CARDS]), ("around-a-title", &AROUND_A_TITLE),
+            ("radius", &[RADIUS]), ("in-a-card", &[inside_a_card(false)]), ("in-a-roomy-card", &[inside_a_card(true)]), ("lines-of-a-number", &[BETWEEN_THE_LINES_OF_A_NUMBER]), ("least-in-a-row", &[LEAST_WIDTH_IN_A_ROW]),
+            ("control-height", &[CONTROL]), ("control-radius", &[CONTROL_RADIUS]), ("least-of-a-button", &[LEAST_WIDTH_OF_A_BUTTON]), ("in-a-button", &INSIDE_A_BUTTON), ("in-a-field", &[0, BESIDE_THE_WORDS_OF_A_FIELD]), ("under-a-name", &[BETWEEN_A_FIELD_AND_ITS_NAME]), ("ring-stands-out", &[RING_STANDS_OUT]),
+            ("in-a-badge", &INSIDE_A_BADGE), ("badge-radius", &[RADIUS_OF_A_BADGE]), ("between-rows", &[BETWEEN_ROWS]),
+            ("bar", &[BAR]), ("chart-bar", &[BAR_OF_A_CHART]), ("between-bars", &[BETWEEN_BARS, GAP]), ("chart-name", &[WIDEST_NAME_IN_A_CHART]),
+            ("page", &[PAGE_WIDTH]), ("side", &[SIDE_WIDTH]), ("side-gap", &[SIDE_GAP]), ("ring", &[THICKNESS_OF_A_RING]), ("line", &[LINE]), ("icon", &[USUAL_SIZE_OF_AN_ICON]),
+        ];
+        let words = [("small", SMALL), ("body", Style::BODY.size as i32), ("card-title", TITLE_OF_A_CARD), ("heading", HEADING), ("number", NUMBER), ("title-on-a-phone", TITLE_ON_A_PHONE), ("title", TITLE)].map(|(name, size)| {
+            let s = Style { font: Font::Regular, size: size as u8, even_digits: false };
+            let weight = if name == "card-title" || is_bold_by_itself(s.size) { "600 " } else { "" };
+            format!(" --{name}: {weight}{size}px/{}px var(--letters); --{name}-closer: -.{:03}em;", s.line_height(), s.thousandths_closer())
+        });
+        let want = format!(":root {{{}{} --tint: {TINT_OF_A_BADGE}%; --icon-line: {}; }}\n", sizes.map(|(name, all)| format!(" --{name}: {};", px(all))).concat(), words.concat(), LUCIDE_GRID / LINES_IN_A_SMALL_ICON);
+        let css = include_str!("../../web-ui/src/lib.css");
+        assert!(css.contains(&want), "crates/web-ui/src/lib.css needs these sizes:\n{want}");
+        let screens = [format!("@media (min-width: {ROOMY_FROM}px)"), format!("@media (min-width: {LEAST_WIDTH_WITH_A_SIDE}px)"), format!("@media not all and (min-width: {LEAST_WIDTH_WITH_A_SIDE}px)")];
+        for s in &screens {
+            assert!(css.contains(s), "crates/web-ui/src/lib.css needs `{s}`");
+        }
+        assert_eq!(css.matches(":root").count(), 4, "crates/web-ui/src/lib.css: the colors by day and by night, the sizes, and the letters");
+        let looked_at_and_not_in_the_system = [
+            ":root { color-scheme: light dark",
+            "html { -webkit-text-size-adjust: 100%",
+            "button:disabled { opacity: .5",
+            ":focus-visible { border-radius: 6px",
+            ".ui-page { padding: 24px 16px 56px",
+            "{wide} .ui-sides { padding: 0 24px",
+            "{wide} .ui-sides > aside { height: 100vh",
+            "{wide} .ui-sides > aside { margin: 0 calc(var(--side-gap) / -2)",
+            "{wide} .ui-sides > aside { padding: 0 calc(var(--side-gap) / 2)",
+            "{wide} .ui-page { padding: 24px 24px 64px",
+            "{wide} .ui-sides .ui-page { padding: 24px 0 64px",
+            ".ui-section > h2 { gap: 8px",
+            ".ui-stat > .ui-bar { margin-top: 6px",
+            ".ui-bar > i { height: 100%",
+            ".ui-bar > i { transition: width .3s",
+            ".ui-badge { gap: 6px",
+            ".ui-item > .ui-under { grid-column: 1 / -1",
+            ".ui-button, .ui-choices > button { font-weight: 600",
+            ".ui-button { gap: 8px",
+            ".ui-button, .ui-choices > button { transition: transform .1s, filter .1s",
+            ".ui-button:active, .ui-choices > button:active { transform: scale(.98)",
+            "@media (hover: hover) .ui-button:not(:disabled):hover, .ui-choices > button:not(:disabled):hover { filter: brightness(1.06)",
+            ".ui-choices > button { font-weight: 400",
+            ".ui-choices > button[aria-pressed=true] { font-weight: 600",
+            ".ui-field { flex: 1",
+            ".ui-field > input { width: 100%",
+            "@media (pointer: coarse) .ui-field > input { font-size: 16px",
+            ".ui-slider { width: 100%",
+            ".ui-slider { background: linear-gradient(90deg, var(--fill-accent) var(--at), var(--control) 0) center/100% var(--bar) no-repeat",
+            ".ui-slider::-webkit-slider-thumb { width: 24px",
+            ".ui-slider::-webkit-slider-thumb { height: 24px",
+            ".ui-slider::-webkit-slider-thumb { border-radius: 12px",
+            ".ui-slider::-moz-range-thumb { width: 24px",
+            ".ui-slider::-moz-range-thumb { height: 24px",
+            ".ui-slider::-moz-range-thumb { border-radius: 12px",
+            "is-coming { border-radius: 6px",
+            ".ui-list > is-coming[part], .ui-chart > is-coming[part] { grid-column: 1 / -1",
+        ].map(|d| d.replace("{wide}", &screens[1]));
+        let compared_with_the_theme = [":root { --bg", "@media (prefers-color-scheme: dark) { :root { --bg"];
+        let rest: String = css.replace(&want, "").lines().filter(|l| !compared_with_the_theme.iter().any(|t| l.starts_with(t))).collect();
+        let by_hand: Vec<String> = declarations(&rest).into_iter().filter(|(place, d)| !place.starts_with("@font-face") && is_by_hand(d)).map(|(place, d)| format!("{place} {{ {d}")).collect();
+        for d in &by_hand {
+            assert!(looked_at_and_not_in_the_system.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
+        }
+        assert_eq!(looked_at_and_not_in_the_system.iter().find(|d| !by_hand.contains(d)), None, "nothing in lib.css is that any more");
+        for (place, _) in declarations(css) {
+            let screen = place.split_once(" .").map_or(&place[..], |p| p.0);
+            assert!(!screen.contains("px") || screens.iter().any(|s| s == screen), "crates/web-ui/src/lib.css: `{screen}` is a width that `ui` doesn't have");
+        }
+    }
+
+    #[test]
+    fn what_is_written_by_hand_for_a_page_is_noticed() {
+        for d in ["gap: 8px", "stroke-width: 16", "gap: .8rem", "margin: -2px", "color: white", "background: #fff", "border: thin solid var(--edge)", "padding: 0 12px"] {
+            assert!(is_by_hand(d), "{d}");
+        }
+        for d in ["gap: var(--gap)", "margin: 0 auto", "color: inherit", "border: var(--line) solid var(--edge)", "grid-template-columns: var(--side) minmax(0, 1fr)", "display: grid"] {
+            assert!(!is_by_hand(d), "{d}");
+        }
+    }
+
+    fn declarations(css: &str) -> Vec<(String, String)> {
+        let (mut all, mut inside, mut from) = (vec![], Vec::<&str>::new(), 0);
+        for (i, c) in css.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
+            let part = css[from..i].trim();
+            if c == '{' {
+                inside.push(part);
+            } else if !part.is_empty() {
+                all.push((inside.join(" "), part.to_string()));
+            }
+            if c == '}' {
+                inside.pop();
+            }
+            from = i + 1;
+        }
+        all
+    }
+
+    fn is_by_hand(declaration: &str) -> bool {
+        let (name, value) = declaration.split_once(':').unwrap();
+        let may_have_a_color = ["color", "background", "fill", "stroke", "border", "outline", "shadow"].iter().any(|n| name.contains(n));
+        value.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '%' | '#' | '-'))).filter(|w| w.contains(|c: char| c.is_ascii_alphanumeric()) && !w.starts_with("--")).any(|w| {
+            let is_a_number = w.trim_start_matches(['-', '.']).starts_with(|c: char| c.is_ascii_digit()) || w.starts_with('#');
+            let is_no_color = ["var", "calc", "solid", "none", "inherit", "currentColor", "transparent", "round", "color-mix", "in", "srgb"].contains(&w);
+            if is_a_number { !["0", "1fr"].contains(&w) } else { may_have_a_color && !is_no_color }
+        })
     }
 }

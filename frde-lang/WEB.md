@@ -61,14 +61,15 @@ there. A dropped row is gone at once, and comes back if the server refuses. The 
 
 ## The parts
 
-Each only knows the ones above it.
+Each only knows the ones above it. `time` tells `signs` what waits, and keeps what was pressed for it, without looking at either.
 
 | | owns | never | where |
 |---|---|---|---|
 | `graph` | values, calculations, who asked what, and who belongs to whom | knows about time, a page or a network | `src/js/live.js` |
 | `time` | changes that wait, guesses, failures, and when something lands | knows what a page is | `src/js/live.js` |
 | `data` | the fields and rows of a value, by key | decides when something lands | `src/js/live.js` |
-| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the two below | `std/web.frde`, `src/tag.rs` |
+| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.rs` |
+| `signs` | what is shown while something waits, takes long or fails, if nobody says otherwise | decides what waits | `src/js/signs.js` |
 | `browser` | the page in a browser, and taking over one that came from a server | calculates | `src/js/page.js`, `src/js/over.js` |
 | `server` | the page as text, sent while it's made, and calls from the browser | trusts what a browser sends | `src/js/server.js`, `src/js/cross.js` |
 
@@ -98,13 +99,16 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 
 - What is written in one go lands together. Until then `get` says what the page shows. `land()` lands it now.
 - **`ask(question, answer)`** is a value from elsewhere. The first part is a calculation, and the second is `async` and gets what the first came to.
-- A change that makes something on the page wait is held back as a whole, until the answer is there. Other changes go ahead. If two change the same thing, they become one.
-- What waits for the first time shows the nearest `Loading` instead, and the change doesn't wait for it.
+- A change that makes something wait that is already on the page is held back as a whole, until the answer is there. Other changes go ahead. If two change the same thing, they become one.
+- **What waits for the first time never holds anything up.** All else is shown at once, with a quiet sign where the value will be. Nobody has to write anything for that, and `Loading` is for showing something
+  of your own instead. A server that begins the page waits for what has no `Loading` around it, so it's there from the start.
+- **What was pressed, and what is about to change, says so** if it takes longer than a moment, with `aria-busy`. That goes for a change that is held back and for an `action`.
+- The signs are only tags, `<is-coming>`, `<went-wrong>` and `[aria-busy=true]`, and any rule of a page's own style wins over how they look, if it isn't in a `@layer`.
 - Asking the same question again is quiet. `is_changing()` is only true when the question is another one, or when an action says so.
 - `x.newest()` reads ahead of what is held back, as for a tab that has to look pressed at once.
 - An answer to a question that isn't asked any more is thrown away, and its request is stopped.
-- `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change.
-- An error goes to the nearest `Failed`, which can try again. All else goes on.
+- `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change. `follow` does it with a `#[server]` function that waits for news.
+- An error goes to the nearest `Failed`, which can try again. If there is none, it says why in the place of what is missing, with a button to try again. All else goes on.
 - In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses.
 
 ### `data`
@@ -113,14 +117,15 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 - A field of a `Live<Entry>` is a `Live` of its own: `entry.done` is a `Live<u32>`. The compiler knows all fields, so this needs no proxies.
 - `set_entries.update(|all| ..)` and a new list from a server can change anything, so what is being read is compared.
-- Rows stay by their `#[key]`: they move, and what is typed in them stays.
+- Rows stay by their `#[key]`: they move, and what is typed in them stays. A `for` over a `Live<Option<Entry>>` is for one that may not be there: what is made of it stays until it's gone.
 - `chosen.is(id)` in a thousand rows runs in two of them when another one is chosen.
 
 ### `page`
 
 `if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
-needs the tag itself. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
+needs the tag itself. `window` has what's around the page as something live: its `address` after the `#`, whether it `fits`, and if anyone sees it. Its `site`, `path` and `browser` never change, and a server that begins the page knows them too. `passkeys` makes one and signs with it: what comes back is as the browser gave it, and
+only a server can say if it's right. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
 
 A variable of a component **is still there after its function returned**, for whatever the page keeps of it, because JavaScript never takes back what someone can reach.
 So a handler needs no `move`. All else of the rules for lifetimes stays, and is checked. What is lent to something that the page keeps is lent forever:
@@ -130,6 +135,28 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
 - What a signal had before is never dropped, because nobody knows who still looks at it. So a `drop` is no way to notice a change: that's what `on_gone` is for.
 - What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
+
+**What a component can do without need not be given.** Its type says so: an `Option`, a `bool` or `Children`, also as a `Live`. `<Card />` has no title then, and `<Button is_off />` can't be pressed. Where an `Option` is
+wanted, the plain value does: `title="Rows"`.
+
+**A page looks as its libraries say, and then as it says itself.** The `lib.css` next to a library's `lib.frde` goes in front of the page's own style, and fonts and pictures that it names with `url("./..")` are put into it.
+
+### The components of the system
+
+`crates/web-ui` has the components, colors, icons and letters of the system for a page in a browser, light and dark. Give it to the compiler in front of the page, as `fos_web_ui=crates/web-ui/src/lib.frde`:
+
+```rust
+use fos_web_ui::{icons, *};
+
+fn Queue(team: Live<String>) -> Html {
+    let entries = ask(|| team.get(), queue_of);
+    <Page title={team} beside={<Badge text="Running" tone={Tone::Good} icon={icons::CHECK} />}>
+        <Card title="Waiting"><List empty="Nothing waits.">{for e in entries { <Item title={e.branch} side={format!("{} of {}", e.done.get(), e.total.get())} /> }}</List></Card>
+    </Page>
+}
+```
+
+The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. `tests/web/look.frde` shows every component there is.
 
 ### `server`
 
@@ -151,6 +178,22 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
   borrowed from a `RefCell` is given back, also if it had put the guard away somewhere or given it to something that it began, but no other `drop` of it runs. What it began goes on with what that took
   itself: something `async`, and each part of the page.
 
+### A server that is a program
+
+`frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/program.frde` is a small one.
+
+- What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
+- `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
+  isn't the page, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
+- Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
+- `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
+  that nobody answers any more.
+- **A panic ends one answer** there too, with the thread that it's in. If that thread has a lock, the whole program ends, because what the lock guards may be half done. So whatever starts it should start it again.
+  What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
+- It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
+  browser does. No other page can put it into a frame, and one of its own site only with `in_frames_of_its_own_site`. There it can hide that frame with `window::show_own_frame`. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire, as a socket that is a file, and is told `who` is there.
+- There are 512 places for all who come, and whoever says nothing keeps one for a minute. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
+
 ## What the language takes over
 
 | Solid | here |
@@ -171,9 +214,10 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 
 | | script |
 |---|---|
-| `card.frde`, one value and one button | 5.5 kB |
-| `bench.frde`, a table with a thousand rows | 9.6 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
-| `crate.frde`, the shop, taken over from a server | 19.1 kB |
+| `card.frde`, one value and one button | 5.9 kB |
+| `bench.frde`, a table with a thousand rows | 9.9 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `crate.frde`, the shop, taken over from a server | 20.6 kB |
+| `look.frde`, with every component of the system | 22.7 kB, and 26.3 kB of style, most of it the letters |
 
 In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
 
@@ -192,8 +236,8 @@ It's written differently there: each label is a signal of its own. Here it's a p
 ## What isn't built
 
 - **A component that never changes still has code in the browser**, which only finds its tags.
-- **A native server.** `#[server]` runs as JavaScript, in Node or wherever there is `fetch`. A native one needs three more things of the compiler: variables that live as
-  long as their component, `async`, and a way out of a calculation that waits.
+- **A page that begins on a server that is a program.** `--server` needs JavaScript there. A program would need variables that live as long as their component, and a way out of a
+  calculation that waits. `--serve` makes one that gives out the page and does what it asks, and the page itself begins in the browser.
 - `status`, `header` and `cookie` for how a page is answered, its title, `later` for a component whose code is loaded when it's needed, `..rest` to hand attributes on, and
   a write to one field of one row.
 - What someone clicks before the script is there is lost. What they write is kept.
@@ -202,6 +246,6 @@ It's written differently there: each label is a signal of its own. Here it's a p
 - An `<a>`, `<title>`, `<style>` or `<script>` that an `if` or a component puts into an `<svg>` is one of the page, unless another tag of a drawing is in it. Formulas in `<math>` have to be
   written in one piece.
 
-Not part of it: finding the page for an address, forms, and keeping answers for later. Solid has those in packages of its own too.
+Not part of it: forms, and keeping answers for later. Solid has those in packages of its own too.
 
 **What surprises everyone once:** `get` right after `set` gives the old value, because a change lands as a whole.

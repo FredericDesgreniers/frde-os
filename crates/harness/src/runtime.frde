@@ -8,7 +8,7 @@ use crate::{
     system::{system_app, HOME, SYSTEM_APPS},
     state::{
         may_quote, clip, cut, date, file_size, filed, forget_answer, gone, printable_start, map_size, part, printable, timer_size, view_size, whole_or_start_that_says_so, size_in_json, Changed, Code, Effect, EffectState,
-        File, Live, State, ANY, COMMANDS_AN_APP_GIVES_IN_A_ROW, REGAINS_A_COMMAND_IN_MS, SLOW_ENOUGH_TO_TICK_UNSEEN_MS, LONGEST_ERROR, STOPPED_BY_AGENT, STOPPED_BY_YOU, LONGEST_REASON_IT_STOPPED, WENT_DOWN, SAYS_THAT_IT_WORKS_AFTER_MS, MAY_FIT_AFTER_MS,
+        File, Live, State, ANY, COMMANDS_AN_APP_GIVES_IN_A_ROW, REGAINS_A_COMMAND_IN_MS, SLOW_ENOUGH_TO_TICK_UNSEEN_MS, LONGEST_ERROR, STOPPED_BY_AGENT, STOPPED_BY_YOU, LONGEST_REASON_IT_STOPPED, WENT_DOWN, WENT_DOWN_DRAWING_IT, SAYS_THAT_IT_WORKS_AFTER_MS, MAY_FIT_AFTER_MS,
     },
     quoted::Quoted,
     query::Asking,
@@ -68,6 +68,13 @@ pub type HasRoomForIt = bool;
 type NameThen = String;
 type NameNow = String;
 
+#[derive(Clone, Copy, PartialEq)]
+enum FirstPicture {
+    NotYet,
+    BegunOn(u64),
+    Drawn,
+}
+
 pub struct Runtime<D> {
     kept: Kept<D>,
     state: State,
@@ -107,6 +114,7 @@ pub struct Runtime<D> {
     heard_of_versions_since_the_start: bool,
     jobs: BTreeMap<EffectId, Job>,
     waits_that_can_be_seen: usize,
+    first_picture: FirstPicture,
     checks: Option<Checks>,
 }
 
@@ -229,7 +237,7 @@ impl<D: BlockDevice> Runtime<D> {
             inputs_of_apps_in_a_row: 0, something_may_not_wait: false, oldest_not_durable_at: 0, gone_from_history_but_not_yet_said: Vec::new(),
             loaded: None, times_unpacked: 0, last_looked_back_at: 0, oldest_kept: None, unfinished_answer: None, library,
             account_that_the_person_can_be_asked_for: None, heard_of_versions_since_the_start: false, checks: None, jobs: BTreeMap::new(),
-            waits_that_can_be_seen: 0,
+            waits_that_can_be_seen: 0, first_picture: FirstPicture::NotYet,
         };
         rt.tick(now);
         let new = rt.state.events == 0;
@@ -2102,6 +2110,54 @@ impl<D: BlockDevice> Runtime<D> {
         self.emit_on(Some(screen), &Actor::System, if there { Body::ScreenOpened } else { Body::ScreenClosed });
         self.commit()?;
         Ok(true)
+    }
+
+    pub fn display(&mut self, now: u64, screen: u64, display: Display) -> Result<(), Fatal> {
+        let to = display.as_far_as_one_can_be();
+        if self.state.screens.get(&screen).is_some_and(|s| s.display != Some(to)) {
+            self.tick(now);
+            self.emit_on(Some(screen), &Actor::System, Body::ScreenChanged { to });
+            self.commit()?;
+        }
+        Ok(())
+    }
+
+    pub fn draw_and_note_the_first_time<T>(&mut self, now: u64, screen: u64, has_its_real_size: bool, draw: impl FnOnce(&Self) -> T) -> Result<T, Fatal> {
+        self.begin_the_first_picture(now, screen)?;
+        let drawn = draw(self);
+        if has_its_real_size {
+            self.finish_the_first_picture(now)?;
+        }
+        Ok(drawn)
+    }
+
+    fn begin_the_first_picture(&mut self, now: u64, screen: u64) -> Result<(), Fatal> {
+        if self.first_picture != FirstPicture::NotYet {
+            return Ok(());
+        }
+        self.first_picture = FirstPicture::Drawn;
+        let Some(s) = self.state.screens.get(&screen).filter(|s| !s.views().is_empty()) else { return Ok(()) };
+        let gone_too_often = if s.takes_the_system_down_each_time_it_is_drawn() { s.views() } else { vec![] };
+        self.tick(now);
+        let (apps, only_drawn): (Vec<String>, Vec<String>) = gone_too_often.into_iter().partition(|name| self.state.views.get(name).is_some_and(|v| v.is_app()));
+        for name in apps {
+            self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN_DRAWING_IT.into() });
+        }
+        if !only_drawn.is_empty() {
+            self.emit_on(Some(screen), &Actor::System, Body::LaidOut { layout: Layout::one(None), open: None });
+            self.emit(&Actor::System, Body::Noticed { text: format!("{} was closed: {WENT_DOWN_DRAWING_IT}", only_drawn.join(", ")) });
+        }
+        self.emit_on(Some(screen), &Actor::System, Body::FirstPicture { done: false });
+        self.first_picture = FirstPicture::BegunOn(screen);
+        self.commit()
+    }
+
+    fn finish_the_first_picture(&mut self, now: u64) -> Result<(), Fatal> {
+        let FirstPicture::BegunOn(screen) = self.first_picture else { return Ok(()) };
+        self.first_picture = FirstPicture::Drawn;
+        self.tick(now);
+        self.emit_on(Some(screen), &Actor::System, Body::FirstPicture { done: true });
+        self.commit()
     }
 
     pub fn an_app_works_on_something_long(&self) -> bool {

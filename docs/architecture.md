@@ -101,6 +101,8 @@ of its own that no layer can use. The kernel and `web` only carry it, and start 
 One more, `t3`, runs next to the machine and not in it: it speaks with
 [T3 Code](reference.md#your-threads-in-t3-code), whose sign-in has to stay outside.
 
+And `web-ui` isn't in the machine either: it has the components of `ui` for [pages in a browser](../frde-lang/WEB.md#the-components-of-the-system), which puts them in place itself.
+
 Each one starts with a contract, where an agent will read it before editing. This
 is the one of `net`:
 

@@ -61,12 +61,10 @@ async function inABrowser(part, does) {
     };
     const press = async (label) => {
       await until(`shown().includes(${JSON.stringify(label)}) || !!off()`);
-      const middle = () => run(`(() => {
-        const { x, y, width, height } = [...document.querySelectorAll("#words > *, #below button")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)})?.getBoundingClientRect() ?? {};
+      const [x, y] = await run(`(() => {
+        const { x, y, width, height } = [...document.querySelectorAll("#words > *, #below button")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)}).getBoundingClientRect();
         return [x + width / 2, y + height / 2];
       })()`);
-      const onceItStandsStill = async (was) => { await pause(150); const at = await middle(); return at[0] && `${at}` === `${was}` ? at : onceItStandsStill(at); };
-      const [x, y] = await onceItStandsStill(await middle());
       for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await cdp("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
     };
     const askForTheApp = async () => {
@@ -127,10 +125,11 @@ async function onlyAnAppIsWaitedFor({ run, until, picture, press, askForTheApp, 
   theyArrive();
   await until(`!waits() && shown().includes("Pressed 0")`);
   await picture("app-runs");
-  const thePromptGivesUpItsRoomToAnAppWithKeysUntilItIsPressed = "Type what you need";
-  await press(thePromptGivesUpItsRoomToAnAppWithKeysUntilItIsPressed);
-  await press("Open the conversation");
-  await until(`shown().includes("typed meanwhile")`);
+  const ctrlK = `document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }))`;
+  const [takesTheKeysBackFromTheApp, opensTheConversation] = [ctrlK, ctrlK];
+  await run(takesTheKeysBackFromTheApp);
+  await run(opensTheConversation);
+  await until(`shown().includes("You: typed meanwhile")`);
 }
 
 async function theMachineStopsWithoutBlamingTheAppAndGoesOn({ site, run, until, picture, askForTheApp, theyArrive, cdp, here }) {

@@ -9,6 +9,16 @@ async function becomes(what, look, wanted) {
 const shows = (s, wanted) => becomes(s, () => text(s), wanted);
 
 export default async function () {
+  is("what a component is given", [...document.querySelectorAll(".titled")].map((p) => p.innerHTML.replace(/<!--.*?-->| h=".*?"/g, "")).join(), "fixed,12,words,<i>in</i>,0 times,x,<b>0</b>,");
+  const only = one("#only s");
+  one("#first").click();
+  await shows("#only", "last");
+  is("the one that is there stays", one("#only s"), only);
+  one("#first").click();
+  await shows("#only", "nobody");
+  one("#first").click();
+  await shows("#only", "new");
+  is("another one after nobody", one("#only s") === only, false);
   is("who is around", text("#tones"), "none(a(b)a)");
   is("the same children twice", text("#twice"), "0|0");
   is("children that can be left out", text("#maybe"), "head 0/rest");
@@ -61,6 +71,8 @@ export default async function () {
   is("what is typed", input.value, "");
   await shows("#said", "sent hello,cleared");
   is("nothing", text("#count"), "0 nothing");
+  is("what is left out", text("#spare"), "afalse None false-[] btrue None falsesaid[] cfalse Some(3) false0[in] ");
+  is("a calculation of any kind, which can only read", text("#kinds"), "7A calculation can only read, and this one tried to change something");
   one("#seen").click();
   await shows("#said", "sent hello,cleared,seen 10");
 }

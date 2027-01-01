@@ -8,7 +8,7 @@ enum Word<'a> {
 }
 const KEYWORDS: &str = "async await break case export catch class const continue default delete do else extends finally for function get if in instanceof let new null of return set static super switch this throw true try typeof undefined void while false constructor var with enum eval yield";
 // WHY: what a script asks for that isn't here, and that nothing in it declares, would get another name and not be found.
-pub const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array Boolean DataView Date Error Event EventSource Infinity JSON Map Math MutationObserver NaN Number Object Promise Proxy RegExp Set String Symbol ReadableStream Request Response TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process decodeURIComponent queueMicrotask requestAnimationFrame setTimeout";
+pub const OF_THE_BROWSER: &str = "AbortController Array ArrayBuffer BigInt BigUint64Array Boolean CSSStyleSheet DataView DOMPoint Date Error Event EventSource Infinity JSON Map Math MutationObserver NaN Number Object Promise Proxy RegExp Set String Symbol ReadableStream Request Response TextDecoder TextEncoder URL Uint8Array WeakMap clearTimeout console crypto document fetch globalThis location performance process decodeURIComponent queueMicrotask requestAnimationFrame setTimeout navigator atob btoa";
 // WHY: we put parts of ours on tags, and one with the name of what a tag already has would change that, or be taken for ours.
 pub const SHORT_ONES_OF_TAGS: &str = "URL add all alt as ch csp cx cy dir dx dy fr fx fy id in1 in2 k1 k2 k3 k4 low max min r rel rev rx ry src x x1 x2 y y1 y2 z";
 

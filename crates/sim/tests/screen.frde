@@ -34,7 +34,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
         let area = Rect { w: *rng.pick(&[1, 60, 272, 333, 900]), ..area };
         let focus = Some((rng.below(4) as usize, Selection { anchor: rng.below(9) as usize, caret: rng.below(99) as usize }));
         let mut scrolled = BTreeMap::from([(0, (rng.below(300) as i32, rng.below(300) as i32))]);
-        let scene = layout_scrolled(&node, (area.w, area.h), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+        let scene = layout_scrolled(&node, (area.w, area.h).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
         let plain = |s: &str| s.split_whitespace().collect::<String>();
         let says = plain(&scene.says.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join(" "));
         let mut said = node.clone();
@@ -80,7 +80,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
         for (i, h) in scene.hits.iter().enumerate() {
             if let Some((n, r)) = h.inside.filter(|_| h.rect.is_empty()) {
                 scrolled.insert(n, (r.x, r.y));
-                let scrolled_to_it = layout_scrolled(&node, (area.w, area.h), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
+                let scrolled_to_it = layout_scrolled(&node, (area.w, area.h).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), focus, &scrolled);
                 assert!(!scrolled_to_it.hits[i].rect.is_empty(), "seed {seed}: can't be scrolled into sight: {:?}", scrolled_to_it.hits[i]);
                 hidden += 1;
                 continue;
@@ -676,7 +676,11 @@ fn instructions_name_all_there_is_and_their_examples_work() {
     }
     let parts_of_apps = INSTRUCTIONS.split("```").skip(1).step_by(2);
     for app in parts_of_apps {
-        let shown = if app.contains("function view()") { "" } else { "function view() { return <Chip on>Today</Chip> }" };
+        let shown = match app.trim_start() {
+            a if a.starts_with("const Chip") => "function view() { return <Chip on>Today</Chip> }",
+            a if a.starts_with("const Board") => "function view() { return <Board squares={['a', 'b']} chosen={1} press={() => {}}/> }",
+            _ => "",
+        };
         fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     let reference = include_str!("../../../docs/reference.md");
@@ -1764,6 +1768,12 @@ fn what_has_no_screen_goes_where_the_person_was_last() {
     rt.submit(1000, Actor::User, Command::Prompt { text: "hello".into() }).unwrap();
     let turn = *rt.state().turns.keys().next().unwrap();
     assert!(model_request(rt.state(), &[], turn, None, fos_json::Value::Null).get("screens").is_none(), "one screen needs no list");
+    let like = |rt: &mut Runtime<SimDisk>, width: i32| rt.display(1000, 0, fos_harness::Display { width, height: 900, touch: false, visible: true }).unwrap();
+    like(&mut rt, i32::MAX);
+    assert_eq!(rt.state().screens[&0].display.unwrap().width, 16_384, "nobody has a screen like that");
+    like(&mut rt, 1400);
+    let shown = model_request(rt.state(), &[], turn, None, fos_json::Value::Null)["screens"][0].clone();
+    assert_eq!((shown["width"].clone(), shown["height"].clone(), shown["touch"].clone(), shown["visible"].clone()), (1400.into(), 900.into(), false.into(), true.into()));
     for screen in 1..4 {
         assert!(rt.screen(1000, screen, true).unwrap());
     }
@@ -3989,6 +3999,71 @@ fn what_is_said_can_be_swiped_away() {
 }
 
 #[test]
+fn a_mouse_closes_all_that_is_said_with_a_button_and_a_finger_swipes() {
+    let look = |d: &mut Desk, saying: Option<&str>, asks: bool| {
+        for _ in 0..3 {
+            d.shell.draw(d.rt.state(), 1000, Status { saying, asks, ..STATUS }, &mut Canvas::new(&mut d.px, W, H, W as usize), &mut d.fonts);
+            (0..40).for_each(|_| { d.shell.glide(16); });
+        }
+        let all = d.shell.read();
+        let says = all.iter().any(|r| matches!(r.role, Role::Said | Role::Saying));
+        (says, all.iter().find(|r| r.role == Role::Button && r.text == "Dismiss").map(|r| (r.rect.x + r.rect.w / 2, r.rect.y + r.rect.h / 2)))
+    };
+    for touch in [false, true] {
+        let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
+        d.rt.display(d.now, 0, fos_harness::Display { width: W, height: H, touch, visible: true }).unwrap();
+        d.guided();
+        d.key(Key::Char('h'));
+        let (says, of_the_tour) = look(&mut d, None, false);
+        assert_eq!((says, of_the_tour.is_some()), (true, !touch), "a hint of the tour");
+        if let Some((x, y)) = of_the_tour {
+            d.shell.down(x, y, d.rt.state());
+            d.shell.up(x, y, d.rt.state());
+            assert_eq!(look(&mut d, None, false), (false, None));
+        }
+        d.key(Key::Backspace);
+        d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
+
+        d.rt.submit(d.now, Actor::User, Command::Prompt { text: "x".into() }).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        let (says, of_an_answer) = look(&mut d, Some("All"), false);
+        assert_eq!((says, of_an_answer.is_some()), (true, !touch), "an answer");
+        if let Some((x, y)) = of_an_answer {
+            d.shell.down(x, y, d.rt.state());
+            look(&mut d, Some("All is"), false);
+            d.shell.up(x, y, d.rt.state());
+            assert_eq!(look(&mut d, Some("All is well"), false), (false, None), "it grew during the press");
+        }
+        d.rt.effect_done(d.now, id, EffectResult::Ok(r#"{"say": "All is well.", "commands": [], "done": true}"#.into())).unwrap();
+        if let (_, Some((x, y))) = look(&mut d, None, false) {
+            d.shell.down(x, y, d.rt.state());
+            let (_, moved) = look(&mut d, None, true);
+            let (x, y) = moved.unwrap();
+            d.shell.up(x, y, d.rt.state());
+            assert_eq!(d.shell.left(d.rt.state()), None, "nobody has read the question that came during the press");
+            assert!(look(&mut d, None, true).0);
+        }
+        d.key(Key::Esc);
+        d.rt.submit(d.now, Actor::User, Command::Web(Web { method: "GET".into(), url: "https://one.test/".into(), ..Default::default() })).unwrap();
+        let id = d.rt.pump(d.now).unwrap()[0].id;
+        d.rt.effect_done(d.now, id, EffectResult::Answer { status: 500, body: String::new(), truncated: false }).unwrap();
+        let (_, of_a_problem) = look(&mut d, None, false);
+        let (x, y) = of_a_problem.expect("a problem always has it");
+        d.shell.down(x, y, d.rt.state());
+        d.shell.up(x, y, d.rt.state());
+        assert_eq!(look(&mut d, None, false), (false, None));
+
+        let (says, of_a_question) = look(&mut d, None, true);
+        assert_eq!((says, of_a_question.is_some()), (true, !touch), "a question");
+        if let Some((x, y)) = of_a_question {
+            d.shell.down(x, y, d.rt.state());
+            d.shell.up(x, y, d.rt.state());
+            assert_eq!(d.shell.left(d.rt.state()), Some(Intent::User(Command::AccountSkip { account: "google".into() })), "it means not now");
+        }
+    }
+}
+
+#[test]
 fn a_finger_pushes_the_conversation_back_into_the_pill() {
     let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
     let settle = |d: &mut Desk| for _ in 0..3 {
@@ -5104,6 +5179,13 @@ fn what_turns_takes_little_work_and_stands_still_without_motion() {
         d.draw();
     }
     assert!((0..200).filter(|_| d.shell.glide(10)).count() <= 4, "but for the caret");
+}
+
+#[test]
+fn what_fills_the_page_ends_above_the_pill() {
+    let mut d = Desk::new("Trip", "function view() { return {type: 'map', center: [30, -40], zoom: 3, height: 'fill'} }");
+    let (map, highest_place_of_the_pill) = (d.map(), H - 74);
+    assert!((H - 130..highest_place_of_the_pill).contains(&(map.y + map.h)), "{map:?}");
 }
 
 #[test]

@@ -36,6 +36,11 @@ fn main() {
     let m = other.metadata().unwrap();
     println!("{} {}", m.len(), m.blocks() > 0 && m.blocks() < 1000);
     std::fs::remove_file(&p).unwrap();
+    // Only for its owner from the start, and not only after it's there.
+    use std::os::unix::fs::OpenOptionsExt;
+    let f = std::fs::OpenOptions::new().write(true).create(true).mode(0o600).open(&p).unwrap();
+    println!("{}", f.metadata().unwrap().permissions().mode() & 0o777 == 0o600);
+    std::fs::remove_file(&p).unwrap();
     let e = std::fs::read(&p).unwrap_err();
     println!("{e} {:?} {:?}", e.kind(), e.raw_os_error());
     println!("{:?}", std::fs::read("a\0b").unwrap_err().kind());

@@ -30,6 +30,7 @@ don't wait for the network. What changes something does: it's done once the mach
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
   kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
+- A browser that is silent for 50 seconds, because its computer sleeps or lost its network, is gone. It answers by itself when it's asked, every 20 seconds.
 - A machine that comes back as another version makes the page load itself again.
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
   the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
@@ -144,7 +145,7 @@ publishes `main`, and needs the right to push to the website.
   busy, from a tab that nobody sees to one that you see, because browsers slow down
   or stop hidden tabs. A tab that hears that it will be stopped lets go of the disk, and starts again when it goes on. What was
   half typed there is lost, and a new tab may have its screen by then. If one was stopped without hearing it, the others say so.
-- A screen that nobody looks at is closed after 10 seconds, so a page that is loaded again
+- The screen of a tab that is gone is closed after 10 seconds, so a page that is loaded again
   shows what it did. There can be 16 at once.
 - Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
@@ -214,7 +215,7 @@ publishes `main`, and needs the right to push to the website.
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 xtask/night.sh on          # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 111 requests, three times each (--about-itself only asks how the system is and was, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
+./os eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
 frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
 CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
 CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
@@ -432,7 +433,7 @@ The page fills the screen, and the agent is a layer on top of it.
   amber ring and the room lights up while it works. Your request stays above the pill until it
   answers. The button at the end of the pill stops it. What it says shows there for a moment,
   or as long as you point at it, and problems stay until you press Esc or their ×.
-  On a touch screen, swipe it down to put it away, also an answer that is still coming. What
+  Its × puts it away, also an answer that is still coming. On a touch screen a swipe down does that, and only problems have a ×. What
   the agent said is still in the conversation. A step of the tour is gone until the next one,
   and for a question it means "Not now".
 - The way back is at the top left: to Home, or to Files from a file. Esc puts away
@@ -498,8 +499,8 @@ The page fills the screen, and the agent is a layer on top of it.
 - A new machine starts with the light theme. The sun at the top left switches to the dark one and
   turns into a moon, and back, while the whole screen fades from one to the other. A machine from when dark was the first theme keeps what it had.
 - What Home and the tour suggest goes to the prompt first, and Enter sends it.
-- During a game the pill shrinks to its f. Ctrl+K brings it back, and Esc goes Home.
-- A view with a picture in it, such as a game, sits in the middle.
+- While an app has the keys, the pill shrinks to its f. Ctrl+K brings it back, and Esc goes Home.
+- A view with a picture in it sits in the middle.
 - Only the agent is made of glass. It limits how bright or dark it gets, so that
   text on it stays readable over any picture, and the tests check that.
 
@@ -525,6 +526,9 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
 {"do": "layout.set", "layout": {"row": ["Maps", {"column": ["Threads", "Home"]}], "sizes": [2, 1]}, "focus": "Maps"}
 ```
 
+- **The system knows what each screen is like**: its width, height, whether it's made for fingers, and whether it's in sight. A hidden tab isn't.
+  The page says so. For a new screen that is at once the event `screen_changed`, and later once nothing changed for half a second, so that pulling a window is one event. Agents see it in `screens`, and scripts in `system().screens`. Apps don't hear of it, because
+  an app is drawn once for all screens: what depends on the screen is for the layout. The machine's own display counts as in sight, unless it started without one.
 - People, agents and apps use the same command, and it always replaces the whole layout. Each screen has its own. It's in
   the log, so it survives a restart, and `rewind` brings it back.
 - `sizes` are shares and not pixels, kept in thousandths. Without them, all are as large. A view can be there only once,
@@ -596,6 +600,12 @@ will be familiar.
   a row that doesn't fit breaks, on any screen. A button is as wide as its words, or can shrink to its `min`. Where that makes no sense, as in a week, a box has a
   `scroll`: the least width it keeps inside. It then moves with a wheel, a finger, a drag or Tab.
   With a fixed `height` it scrolls down too. One can't be inside another.
+- **`height="fill"` on a page is what is left of the screen**, above the pill, worked out on each screen by itself. If all else on the page
+  takes more than there is, a map keeps 240 pixels, a box with a `scroll` 160 and anything else what is in it, and the page scrolls. Columns and cards pass it on by themselves,
+  while a row or a grid needs it too.
+- **What has a shape can get as large as fits, in both directions**: a `canvas` with `"size": "fill"`, a box with a `ratio` and `height="fill"`, and a grid
+  with `height="fill"`, equal columns and the same `ratio` on every cell. It's in the middle of what is left, and not lower than 160 pixels: then the page scrolls.
+- **A `text` with `"size": "fill"` is as large as its box allows**, in the largest of the 11 sizes in which all of it fits. It never makes its box larger.
 - **A word that has no room is cut**, and ends in an ellipsis.
 - **Charts keep their height.** A canvas that is `wide` only grows across, and leaves out labels that would touch.
 - An `input` can have several `lines`. Enter then starts a new one. With `send`, Enter presses the
@@ -731,6 +741,9 @@ it like you do (`app.press`, `app.key`), and change any part of it (`app.set`).
   but not once the system went down 3 times during it, for whatever reason, also when the web page is closed. Then the app shows that, and waits for someone to start it.
   An agent that asked for it goes on without it after 60 seconds, also if it has yet to begin, hears what it waits for, and has `app.stop` for that. Only what can't go on
   later has to be done in about 400 ms: `view()`, a script, and the trial of new code.
+- An app that can't be drawn doesn't keep the system from starting. The log has when the first picture since the start began and when it was done, as the event
+  `first_picture`, if anything is open. Once the system went down twice in a row in between, an app that was open is stopped, with buttons to fix it or try again.
+  A page without code, or one of the system, is closed instead, and the conversation says so. If something else on the screen was the reason, that doesn't help.
 - An app can use whatever memory is free: on a computer with 512 MB that is around 170 MB, and with more, nearly all of the rest. In a web page, which can't know
   what is free, it's 256 MB, and what needs more goes on in the background, where it can have 2 GB if the browser has that much. A script finds how much it is in `system().memory_for_apps`. One that needs more than there is shows an error
   and the machine keeps running. JSON is counted while it's read, and so is the app's own code, which is counted as about 70 times its length.

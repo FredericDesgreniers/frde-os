@@ -63,6 +63,8 @@ pub enum Event {
     Zoom(X, Y, PercentOfTwiceAsClose),
     #[json(rename = "size")]
     PageSize(i32, i32),
+    #[json(rename = "touch_first")]
+    IsMadeForFingers(bool),
     #[json(rename = "sharp")]
     PixelsToAUnit(i32),
     #[json(rename = "graphics")]
@@ -357,13 +359,15 @@ impl<D: BlockDevice> Machine<D> {
         out.requests = self.fetches.whose_turn_it_is(up);
         out.show_that_a_person_is_here_with = self.fetches.take_what_to_show_a_person_with();
         self.borrowed_since.take_if(|since| up >= *since + ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS);
-        self.other_tabs.tidy(&mut self.rt, now, up, self.screen)?;
+        self.other_tabs.tidy(&mut self.rt, now, up, self.screen, self.surface.size_once_the_page_said_all_of_it().map(|s| s.seen(self.seen)))?;
         self.other_tabs.tell(&mut self.rt);
         out.give_the_machine_to = self.tab_that_someone_sees_if_nobody_sees_this_one();
-        out.parts_of_the_picture_that_changed = {
-            let status = Status { saying: self.rt.saying(), asks: self.surface.asks_for_google(self.rt.state(), self.fetches.has_proof_of_google_that_counts(up)) };
-            self.surface.draw(self.rt.state(), now, up, self.rt.times_only_a_picture_changed(), status)
-        };
+        let size_is_known = self.surface.size_once_the_page_said_all_of_it().is_some();
+        let (surface, has_proof) = (&mut self.surface, self.fetches.has_proof_of_google_that_counts(up));
+        out.parts_of_the_picture_that_changed = self.rt.draw_and_note_the_first_time(now, self.screen, size_is_known, |rt| {
+            let status = Status { saying: rt.saying(), asks: surface.asks_for_google(rt.state(), has_proof) };
+            surface.draw(rt.state(), now, up, rt.times_only_a_picture_changed(), status)
+        })?;
         (out.texts_to_type_in, out.caret, out.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
         (out.words, out.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
         out.maps = self.surface.take_maps_if_they_changed();

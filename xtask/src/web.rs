@@ -120,6 +120,10 @@ impl Packer {
     }
 }
 
+pub fn ping() -> Vec<u8> {
+    wrap(PING, &[])
+}
+
 fn unpack(mut packed: Vec<u8>, most: usize) -> Option<Vec<u8>> {
     packed.extend(END_OF_A_FLUSH);
     const EMPTY_LAST_BLOCK: [u8; 5] = [1, 0, 0, 0xff, 0xff];

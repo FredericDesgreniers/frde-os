@@ -9,6 +9,7 @@ true
 [0, 0, 102, 97, 114, 32, 97, 119, 97, 121, 0]
 failed to fill whole buffer
 1048576 true
+true
 No such file or directory (os error 2) NotFound Some(2)
 InvalidInput
 true "// What a program reads and writes, and what goes wrong there.\n"
@@ -48,6 +49,11 @@ true "// What a program reads and writes, and what goes wrong there.\n"
 76
 38
 68
+38
+72
+42
+95
+80
 38
 43
 58

@@ -2,6 +2,7 @@ use crate::{
     arrange::Kind,
     canvas::{see_through, NO_FILL},
     glass::Halo,
+    theme::SHADE,
     draw::{arc_from_the_top, curve, stroke, SUBPIXELS},
     prim::SIZES,
     maps::{draw_ground, draw_names},
@@ -18,10 +19,12 @@ use core::ops::Range;
 use fos_json::Value;
 
 pub const GAP: i32 = 12;
-const RADIUS: i32 = 16;
+pub(crate) const RADIUS: i32 = 16;
 pub(crate) const RING_STANDS_OUT: i32 = 4;
 pub(crate) const CONTROL_RADIUS: i32 = 12;
 pub(crate) const CONTROL: i32 = 40;
+pub(crate) const BESIDE_THE_WORDS_OF_A_FIELD: i32 = 12;
+pub(crate) const BETWEEN_A_FIELD_AND_ITS_NAME: i32 = 4;
 const ABOVE_THE_WORDS_OF_A_FIELD: i32 = 9;
 pub(crate) const BELOW_THE_BASELINE_OF_A_FIELD: i32 = CONTROL - ABOVE_THE_WORDS_OF_A_FIELD - Style::BODY.baseline();
 const MOST_LINES: i32 = 20;
@@ -193,6 +196,7 @@ type WhereItEnds = i32;
 
 // WHY: cards are 16 apart, and shouldn't all darken what is between them.
 const CARD_SHADOW_REACH: i32 = 20;
+pub(crate) const REACH_AND_DROP_OF_CARD_SHADOWS: [(i32, i32); 2] = [(CARD_SHADOW_REACH, 4), (4, 1)];
 
 impl Scene {
     pub fn cards(&self) -> impl Iterator<Item = Rect> + '_ {
@@ -329,12 +333,12 @@ impl Scene {
                 continue;
             }
             let known = halos.iter().position(|h| h.0 == *radius).unwrap_or_else(|| {
-                halos.push((*radius, [(CARD_SHADOW_REACH, t.card_shadow), (4, t.card_shadow)].map(|(reach, strength)| Halo::new(*radius, reach, strength, c))));
+                halos.push((*radius, REACH_AND_DROP_OF_CARD_SHADOWS.map(|(reach, _)| Halo::new(*radius, reach, t.card_shadow, c))));
                 halos.len() - 1
             });
-            let [from_the_light_above, where_it_touches] = &halos[known].1;
-            c.halo(r, from_the_light_above, 4, 0x0c2a34);
-            c.halo(r, where_it_touches, 1, 0x0c2a34);
+            for (halo, (_, drop)) in halos[known].1.iter().zip(REACH_AND_DROP_OF_CARD_SHADOWS) {
+                c.halo(r, halo, drop, SHADE);
+            }
         }
     }
 
@@ -639,15 +643,27 @@ pub fn layout(
     fields: &BTreeMap<String, String>,
     focus: Option<(usize, Selection)>,
 ) -> Scene {
-    layout_scrolled(node, (width, 0), fonts, theme, data, fields, focus, &BTreeMap::new())
+    layout_scrolled(node, (width, 0).into(), fonts, theme, data, fields, focus, &BTreeMap::new())
 }
 
-const SIDE_WIDTH: i32 = 280;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InSight {
+    pub width: i32,
+    pub height: i32,
+    pub height_that_nothing_covers: i32,
+}
+impl From<(i32, i32)> for InSight {
+    fn from((width, height): (i32, i32)) -> InSight {
+        InSight { width, height, height_that_nothing_covers: height }
+    }
+}
+
+pub(crate) const SIDE_WIDTH: i32 = 280;
 pub(crate) const SIDE_GAP: i32 = 32;
 
 pub fn layout_scrolled(
     node: &Node,
-    (width, seen_height): (i32, i32),
+    in_sight: InSight,
     fonts: &mut Fonts,
     theme: &Theme,
     data: &dyn Data,
@@ -655,6 +671,7 @@ pub fn layout_scrolled(
     focus: Option<(usize, Selection)>,
     scrolled: &BTreeMap<usize, (i32, i32)>,
 ) -> Scene {
+    let InSight { width, height: seen_height, height_that_nothing_covers } = in_sight;
     fonts.maps().begin_a_page();
     let mut cx = Ctx { fonts, theme, data, fields, focus, scene: Scene::default(), clip: None, within: None, inside_hit: None, scrolled, roomy: crate::roomy(width), live_bytes_left: crate::MAX_TEXT.into() };
     let mut item = cx.page(node);
@@ -665,11 +682,11 @@ pub fn layout_scrolled(
     let main = if across.is_some() { (width - from).min(node.page()) } else { width };
     cx.roomy = crate::roomy(main);
     let mut page = cx.solve(item, main.max(1));
-    let h = page.height();
+    let h = page.height_on_a_screen_that_shows(height_that_nothing_covers);
     cx.settle(&mut page, h);
     match (side, across) {
         (Some(side), Some(w)) => {
-            let high = if seen_height > 0 { seen_height } else { h };
+            let high = if seen_height > 0 { seen_height } else { h.px() };
             let mut part = cx.solve(side.scrolling_in_a_height_of(high), w);
             cx.settle(&mut part, high);
             cx.emit(&part, 0, 0, theme.bg, None);
@@ -679,7 +696,7 @@ pub fn layout_scrolled(
         _ => {}
     }
     cx.emit(&page, from + (width - from - main) / 2, 0, theme.bg, None);
-    (cx.scene.height, cx.scene.foot, cx.scene.show_first) = (h, page.foot(), page.top_of_what_is_sought());
+    (cx.scene.height, cx.scene.foot, cx.scene.show_first) = (h.px(), page.foot(), page.top_of_what_is_sought());
     // WHY: every test that shows a page looks for it here.
     debug_assert!(width < NARROWEST_THAT_EVERYTHING_FITS || cx.scene.sticks_out(width).is_none(), "off the side of {width}: {:?}", cx.scene.sticks_out(width));
     cx.scene
@@ -795,7 +812,7 @@ impl Ctx<'_> {
     pub(crate) fn input_height(&mut self, n: &Node, w: i32) -> i32 {
         match n {
             Node::Input { label, .. } if !label.is_empty() => {
-                field_height(self.input_lines(n, w)) + 4 + line_ranges(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
+                field_height(self.input_lines(n, w)) + BETWEEN_A_FIELD_AND_ITS_NAME + line_ranges(self.fonts, Style::CAPTION, label, w).len() as i32 * Style::CAPTION.line_height()
             }
             Node::Input { .. } => field_height(self.input_lines(n, w)),
             _ => CONTROL,
@@ -809,12 +826,12 @@ impl Ctx<'_> {
         }
         let least = if let Some(crate::prim::Size::Px(h)) = place.height { 1 + (h - CONTROL).max(0) / Style::BODY.line_height() } else { 1 };
         let typed = self.fields.get(name).unwrap_or(value).clone();
-        (self.rows_with_caret_or_end(&typed, w - 24, *lines, None).len() as i32).max(least).min(*lines)
+        (self.rows_with_caret_or_end(&typed, w - 2 * BESIDE_THE_WORDS_OF_A_FIELD, *lines, None).len() as i32).max(least).min(*lines)
     }
 
     pub(crate) fn input(&mut self, n: &Node, x: i32, y: i32, w: i32) {
         let Node::Input { name, label, placeholder, value, lines, .. } = n else { return };
-        let too_narrow_to_type_in = w < 24;
+        let too_narrow_to_type_in = w < 2 * BESIDE_THE_WORDS_OF_A_FIELD;
         if too_narrow_to_type_in {
             self.unseen(&Kind::Input(n), Rect::new(x, y, w, 0));
             return;
@@ -822,22 +839,21 @@ impl Ctx<'_> {
         let t = *self.theme;
         let mut h = 0;
         if !label.is_empty() {
-            h += self.wrapped_with_height(x, y, w, Style::CAPTION, t.muted, label) + 4;
+            h += self.wrapped_with_height(x, y, w, Style::CAPTION, t.muted, label) + BETWEEN_A_FIELD_AND_ITS_NAME;
         }
         let rect = Rect::new(x, y + h, w, field_height(self.input_lines(n, w)));
         let typed = self.fields.get(name).unwrap_or(value).clone();
         let marked = self.focus.filter(|(i, _)| *i == self.scene.hits.len()).map(|(_, s)| s.between_characters_of(&typed));
-        let room = w - 24;
+        let room = w - 2 * BESIDE_THE_WORDS_OF_A_FIELD;
         let shown = if *lines > 1 { self.rows_with_caret_or_end(&typed, room, *lines, marked) } else { vec![self.one_row_with_caret_or_end(&typed, room, marked)] };
         let shown: Vec<InputLine> = shown.into_iter().zip(0..).map(|(mut stops, i)| {
-            stops.iter_mut().for_each(|s| s.x += 12);
+            stops.iter_mut().for_each(|s| s.x += BESIDE_THE_WORDS_OF_A_FIELD);
             InputLine { y_in_input: ABOVE_THE_WORDS_OF_A_FIELD + i * Style::BODY.line_height(), stops }
         }).collect();
         let called = name_of_input(n);
         let focused = self.hit(rect, CONTROL_RADIUS, Target::Input { name: name.clone(), called: called.to_string(), value: typed.clone(), lines: shown.clone() }, Called::Name(called));
         self.say_typed_or_placeholder(n, rect);
-        let edge = if t.light { see_through(0x0c2a34, 74) } else { t.edge };
-        let border = if focused { t.accent } else { edge };
+        let border = if focused { t.accent } else { t.edge_of_a_field() };
         if focused {
             let seen_without_telling_colours_apart = Op::Ring { rect, radius: CONTROL_RADIUS, stands_out: 1, color: border };
             self.scene.ops.push(seen_without_telling_colours_apart);
@@ -845,7 +861,7 @@ impl Ctx<'_> {
         self.scene.ops.push(Op::Panel { rect, radius: CONTROL_RADIUS, border, fill: t.behind_typing });
         if typed.is_empty() {
             let hint = self.fitted(placeholder, Style::BODY, room);
-            self.draw_line_without_saying_it(x + 12 + 2 * focused as i32, rect.y + ABOVE_THE_WORDS_OF_A_FIELD, Style::BODY, t.muted, &hint);
+            self.draw_line_without_saying_it(x + BESIDE_THE_WORDS_OF_A_FIELD + 2 * focused as i32, rect.y + ABOVE_THE_WORDS_OF_A_FIELD, Style::BODY, t.muted, &hint);
         }
         let mut caret = None;
         for l in &shown {
@@ -855,7 +871,7 @@ impl Ctx<'_> {
                 self.scene.ops.push(Op::Fill { rect, color: t.behind_selection() });
             }
             let part = l.stops[0].byte..l.stops[l.stops.len() - 1].byte;
-            self.draw_line_without_saying_it(x + 12, ty, Style::BODY, t.text, &typed[part]);
+            self.draw_line_without_saying_it(x + BESIDE_THE_WORDS_OF_A_FIELD, ty, Style::BODY, t.text, &typed[part]);
             let on_this_line = marked.and_then(|m| l.stops.iter().find(|s| s.byte == m.caret));
             caret = on_this_line.map(|s| Rect::new(x + s.x, ty + 1, 2, 19)).or(caret);
         }
@@ -890,7 +906,8 @@ impl Ctx<'_> {
     }
 
     pub(crate) fn draw_canvas(&mut self, n: &Node, x: i32, y: i32, w: i32) {
-        let Node::Canvas { width, height, background, shapes, action, stretch, wide } = n else { return };
+        let Node::Canvas { width, height, background, shapes, action, stretch, wide, size } = n else { return };
+        let stretch = &(*stretch || size.is_some());
         let t = *self.theme;
         let across = if *width > w || *stretch || *wide { (w, *width) } else { (1, 1) };
         let down = if *wide { (1, 1) } else { across };

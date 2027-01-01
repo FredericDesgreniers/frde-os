@@ -247,6 +247,10 @@ function set_to(node, name, v) {
   else node.setAttribute(name, v === true ? "" : v);
 }
 function listen() {}
+// WHY: nobody presses anything here, and what waits without a place of its own is there before the page is sent.
+function new_signs() {
+  return null;
+}
 function is_drawn_at(node) {
   for (let n = node.parentNode; n; n = n.parentNode) if (n.localName === "svg" || n.localName === "foreignobject") return n.localName === "svg";
   return false;
@@ -274,9 +278,9 @@ function to_find_again(node) {
   all.append(now);
   return as_one(all);
 }
-function effect(f, act, kind) {
+function effect(f, act, kind, sign, at) {
   if (kind === ACTS) belongs_here(new Live(f));
-  else effect$base(f, act, kind);
+  else effect$base(f, act, kind, sign, at);
 }
 function never() {}
 function hear(question, _, same_question, same, shape) {
@@ -356,10 +360,10 @@ function send_page(p) {
   p.send_(s);
   if (is_all) p.end_();
 }
-function page_for(program) {
+function page_for(program, asked) {
   return new Promise((answer) => {
     const as_bytes = new TextEncoder();
-    const p = { body_: new PageNode(1, "body"), asks_: 0, answers_: [], instead_: [], first_: null, has_landed_: false, is_sent_: false, is_too_late_: false, is_over_: false, begin_: null, send_: null, end_: null };
+    const p = { asked_: asked, body_: new PageNode(1, "body"), asks_: 0, answers_: [], instead_: [], first_: null, has_landed_: false, is_sent_: false, is_too_late_: false, is_over_: false, begin_: null, send_: null, end_: null };
     const top = new Live(null, null);
     top.around_ = { ...nothing_around, page_: p };
     p.body_.page_ = p;
@@ -428,7 +432,30 @@ function start(main) {
   return {
     fetch: (request) => {
       const { pathname: path } = new URL(request.url);
-      return path.startsWith("/_call/") ? answer_call(request, decodeURIComponent(path.slice(7))) : page_for(main);
+      return path.startsWith("/_call/") ? answer_call(request, decodeURIComponent(path.slice(7))) : page_for(main, request);
     },
   };
+}
+function what_was_asked() {
+  return owner.around_.page_.asked_;
+}
+function site_now() {
+  return text(new URL(what_was_asked().url).hostname);
+}
+function path_now() {
+  return text(new URL(what_was_asked().url).pathname);
+}
+function browser_now() {
+  return text(what_was_asked().headers.get("user-agent") ?? "");
+}
+// WHY: only the browser knows these, and it finds out when it takes the page over.
+function listen_to() {}
+function address_now() {
+  return text("");
+}
+function is_true_of_the_window() {
+  return false;
+}
+function is_seen_now() {
+  return true;
 }

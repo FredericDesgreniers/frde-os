@@ -24,7 +24,7 @@ const NUMBER_OF_ONE = 10;
 const OR_NULL = 11;
 const BOX = 12;
 const NOBODY = 13;
-function to_send(v, [kind, a]) {
+function to_send(v, [kind, a, b]) {
   if (kind === NOTHING) return 0;
   if (kind === WHOLE) return typeof v === "bigint" ? String(v) : v;
   if (kind === PART) return Number.isFinite(v) && !Object.is(v, -0) ? v : Object.is(v, -0) ? "-0" : String(v);
@@ -34,8 +34,8 @@ function to_send(v, [kind, a]) {
   if (kind === ARRAY) return v.map((v) => to_send(v, a()));
   if (kind === PARTS) return Object.keys(a).map((n) => to_send(v[n], a[n]()));
   if (kind === ONE_OF) return [v.is, ...Object.keys(a[v.is]).map((n) => to_send(v[n], a[v.is][n]()))];
-  if (kind === OR_NULL) return v === null ? null : to_send(v, a());
-  if (kind === BOX) return to_send(at(v), a());
+  if (kind === OR_NULL) return v === null ? null : b ? [to_send(v, a())] : to_send(v, a());
+  if (kind === BOX) return to_send(v.o === null ? undefined : at(v), a());
   return v;
 }
 // WHY: what comes from outside can be anything, so nothing is taken that the type doesn't allow.
@@ -73,6 +73,7 @@ function received(x, [kind, a, b]) {
     return { is: is, ...parts(a[is], given) };
   }
   if (kind === NUMBER_OF_ONE) return needs(a.includes(x)) ?? x;
-  if (kind === OR_NULL) return x === null ? null : received(x, a());
-  return new P([received(x, a())], 0);
+  if (kind === OR_NULL) return x === null ? null : received(b ? (needs(list().length === 1) ?? x[0]) : x, a());
+  const inside = received(x, a());
+  return a()[0] === NOTHING ? nil : new P([inside], 0);
 }
