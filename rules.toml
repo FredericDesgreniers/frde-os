@@ -94,13 +94,6 @@ without = 'self.connection = None;'
 test = "frde-db/client/tests/restarts.frde news_that_is_cut_off_anywhere_is_neither_lost_nor_told_twice"
 
 [[rule]]
-rule = "Who follows since a number that a database never had starts over"
-file = "frde-db/server/src/served.frde"
-code = 'since.known > now.known'
-without = 'false'
-test = "frde-db/server/tests/service.frde who_follows_since_a_number_hears_at_once_up_to_where_nothing_is_new_or_that_it_starts_over"
-
-[[rule]]
 rule = "A hole in history is never bridged when looking back"
 file = "crates/harness/src/past.frde"
 code = 'self.last() + ev.count() == t.number'

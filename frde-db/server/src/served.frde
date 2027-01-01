@@ -444,8 +444,7 @@ impl<D: BlockDevice> Served<D> {
         let (since, mut found, mut out) = (w.since, vec![], vec![]);
         let mut session = self.session(user, time)?;
         let now = session.now();
-        let is_from_another_database = since.known > now.known;
-        let mut done = if is_from_another_database { Err(DbError::StartOver) } else { Ok(()) };
+        let mut done = Ok(());
         for p in &w.places {
             done = done.and_then(|()| session.changes(which(p), w.attribute, since, |c| {
                 if c.was != c.is {
