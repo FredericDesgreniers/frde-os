@@ -1,7 +1,6 @@
-use crate::{Event, Machine, Tab};
+use crate::{Event, Machine, Sparse, Tab};
 use fos_harness::{names_of_files_for_a_space, Fatal, Gone, Host, MemoryForApps, Space, Spaces, LONGEST_NAME_OF_A_FILE, MAX_SAID, STEPS_PER_MS};
 use fos_shell::{Outside, Read, Role};
-use fos_log::Sparse;
 use frde_db::{BlockDevice, IoError, OpenError, BLOCK};
 use fos_ui::quad::Programs;
 use std::{cell::{Cell, RefCell}, rc::Rc};
@@ -303,11 +302,7 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
     let mut notice = "This browser doesn't let the page keep a disk, or an older version of it is open in another tab. Nothing will be saved.";
     let mut opened = None;
     if blocks > 0 {
-        let disk = Sparse::open(File { blocks }, one_if_it_was_never_used == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(match e {
-            fos_log::OpenError::Io => OpenError::Io,
-            fos_log::OpenError::TooSmall => OpenError::TooSmall,
-            _ => OpenError::Foreign,
-        }));
+        let disk = Sparse::open(File { blocks }, one_if_it_was_never_used == 1).map(|s| Disk::File(Box::new(s))).map_err(|(e, _)| Fatal::Open(e));
         match disk.and_then(|d| Machine::open(d, now as u64, salt as u64, if one_if_it_is_locked == 1 { fos_harness::Disk::LOCKED } else { fos_harness::Disk::OPEN }, SPACES.with_borrow(Clone::clone))) {
             Ok(m) => opened = Some(m),
             Err(it_may_work_the_next_time @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => start_again_to_find_out_what_is_on_the_disk(it_may_work_the_next_time),

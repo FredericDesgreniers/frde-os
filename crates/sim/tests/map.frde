@@ -1,0 +1,198 @@
+use fos_log::Log;
+use fos_sim::{disk::SimDisk, rounds::{least, rounds}, Rng};
+use fos_web::Sparse;
+use frde_db::{BlockDevice, Db, OpenError, Settings, Tx, Value, Write, BLOCK};
+
+const BLOCKS: u64 = 1200;
+const PARTITION: u64 = 1;
+
+fn a_database_that_keeps_something(seed: u64) -> SimDisk {
+    let mut db = Db::format(Sparse::open(SimDisk::new(BLOCKS + 2, seed), true).ok().unwrap(), seed, PARTITION, Settings::default(), |_, _| ()).unwrap();
+    db.commit(1, &[Tx { partition: PARTITION, tenant: 1, writes: &[Write::from_now_on(b"kept", 1, 1, Value::Int(7))], ..Default::default() }]).unwrap();
+    db.into_device().into_device()
+}
+fn what_it_kept(disk: Sparse<SimDisk>) -> Result<Option<i64>, OpenError> {
+    let mut db = Db::open(disk, |_, _| ()).map_err(|(e, _)| e)?.db;
+    let now = db.now(2);
+    Ok(db.get(1, b"kept", 1, now, |r| if let Value::Int(n) = r.value { n } else { 0 }).unwrap())
+}
+
+#[test]
+fn a_damaged_map_never_hides_that_something_was_saved() {
+    for seed in 0..2000u64 {
+        let mut disk = a_database_that_keeps_something(seed);
+        for _ in 0..1 + disk.rng.below(40) {
+            let b = disk.rng.below(BLOCKS + 2);
+            disk.rot(b);
+        }
+        let new = disk.rng.below(2) == 0;
+        if let Ok(disk) = Sparse::open(disk, new) {
+            assert!(what_it_kept(disk) != Err(OpenError::Blank), "seed {seed}: something was saved here");
+        }
+    }
+}
+
+#[test]
+fn a_map_goes_by_what_is_on_the_disk() {
+    let said_to_be_new = true;
+    let disk = a_database_that_keeps_something(1);
+    assert_eq!(what_it_kept(Sparse::open(disk.clone(), said_to_be_new).ok().unwrap()), Ok(Some(7)));
+    // WHY: a disk can say that it wrote both copies of the map when one of them stayed as it was.
+    for stale in 0..2 {
+        let mut empty = Sparse::open(SimDisk::new(BLOCKS + 2, 1), false).ok().unwrap().into_device();
+        let mut map = [0; BLOCK];
+        empty.read(stale, &mut map).unwrap();
+        let mut d = disk.clone();
+        d.write(stale, &map).unwrap();
+        let mut other = d.clone();
+        other.write(1 - stale, &[7; BLOCK]).unwrap();
+        assert_eq!(what_it_kept(reopen_until_it_works(other, false)), Ok(Some(7)), "only copy {stale} is left");
+        for seed in 0..50 {
+            let mut other = d.clone();
+            other.new_luck(seed);
+            other.read_error_permille = 500;
+            let mut other = reopen_until_it_works(other, false).into_device();
+            other.read_error_permille = 0;
+            assert_eq!(what_it_kept(reopen_until_it_works(other, false)), Ok(Some(7)), "copy {stale}, seed {seed}");
+        }
+        let mut stuck = d.clone();
+        stuck.crash_after_operations = Some(0);
+        assert!(matches!(Sparse::open(stuck, false), Err((OpenError::Io, _))), "copy {stale} wasn't repaired");
+        assert_eq!(what_it_kept(Sparse::open(d, false).ok().unwrap()), Ok(Some(7)), "copy {stale}");
+    }
+}
+
+#[test]
+fn a_log_without_a_map_is_not_taken_for_one() {
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, b"").unwrap();
+    log.append(&[b"kept"]).unwrap();
+    for new in [false, true] {
+        let Err((e, disk)) = Sparse::open(log.into_device(), new) else { panic!("took a log for a map") };
+        assert_eq!(e, OpenError::Foreign);
+        log = Log::open(disk).unwrap().log;
+        assert_eq!(log.next_seq(), 2);
+    }
+}
+
+#[test]
+fn a_log_from_before_there_was_history_is_not_taken_for_a_map() {
+    let mut old = SimDisk::new(BLOCKS, 1);
+    let mut first = [0; BLOCK];
+    first[..8].copy_from_slice(b"FRDELOG1");
+    old.write(0, &first).unwrap();
+    for new in [false, true] {
+        let Err((e, mut disk)) = Sparse::open(old, new) else { panic!("took an old log for a map") };
+        assert_eq!(e, OpenError::Foreign);
+        assert!(disk.block(0) == first, "it was changed");
+        old = disk;
+    }
+}
+
+fn reopen_until_it_works(mut disk: SimDisk, new: bool) -> Sparse<SimDisk> {
+    loop {
+        match Sparse::open(disk, new) {
+            Ok(d) => return d,
+            Err((e, d)) => {
+                assert_eq!(e, OpenError::Io);
+                disk = d;
+            }
+        }
+    }
+}
+
+#[test]
+fn a_map_never_hides_what_was_saved() {
+    hides_nothing(false);
+}
+
+#[test]
+fn a_map_of_a_locked_disk_never_does_either() {
+    hides_nothing(true);
+}
+
+fn hides_nothing(sealed: bool) {
+    let (mut cuts, mut rotten, mut kept) = (0, 0, 0);
+    for seed in rounds(0..400) {
+        let mut rng = Rng::new(seed);
+        const PARTS_AND_A_BIT: u64 = 64 * 5 + 7;
+        let mut inner = SimDisk::new(2 + PARTS_AND_A_BIT, seed);
+        inner.encrypts_whole_blocks = sealed;
+        inner.write_or_flush_error_permille = rng.below(2) * 30;
+        inner.read_error_permille = rng.below(2) * 100;
+        let mut disk = reopen_until_it_works(inner, true);
+        let blocks = disk.blocks();
+        let mut may_hold: Vec<Vec<u8>> = vec![vec![0]; blocks as usize];
+        for _ in 0..6 {
+            for _ in 0..rng.below(12) {
+                let at = rng.below(blocks);
+                let n = 1 + rng.below((blocks - at).min(100));
+                let fill = rng.below(4) as u8 * 50;
+                // WHY: a write that failed may still land, in part.
+                let went = disk.write(at, &vec![fill; n as usize * BLOCK]);
+                let flushed = rng.below(2) == 0 && disk.flush().is_ok();
+                for m in &mut may_hold[at as usize..(at + n) as usize] {
+                    m.push(fill);
+                    if went.is_ok() && flushed {
+                        *m = vec![fill];
+                    }
+                }
+            }
+            let mut inner = disk.into_device();
+            let cut_while_it_opens_or_writes = rng.below(2) == 0;
+            if cut_while_it_opens_or_writes {
+                inner.crash_after_operations = Some(rng.below(4));
+                inner = match Sparse::open(inner, false) {
+                    Ok(mut d) => {
+                        let at = rng.below(blocks);
+                        if d.write(at, &[99; BLOCK]).and_then(|()| d.flush()).is_ok() {
+                            may_hold[at as usize] = vec![99];
+                        } else {
+                            may_hold[at as usize].push(99);
+                        }
+                        d.into_device()
+                    }
+                    Err((e, d)) => {
+                        assert_eq!(e, OpenError::Io);
+                        d
+                    }
+                };
+            }
+            inner.crash_after_operations = None;
+            inner.power_cycle();
+            cuts += 1;
+            if rng.below(4) == 0 {
+                inner.rot(rng.below(2));
+                if rng.below(2) == 0 {
+                    let _may_say_that_it_failed = inner.write(0, &[7; 2 * BLOCK]);
+                }
+                rotten += 1;
+            }
+            disk = reopen_until_it_works(inner, false);
+            let mut b = vec![0; blocks as usize * BLOCK];
+            while disk.read(0, &mut b).is_err() {}
+            for (i, b) in b.chunks(BLOCK).enumerate() {
+                if let [saved] = may_hold[i][..] {
+                    assert!(b.iter().all(|x| *x == saved), "seed {seed}: block {i} lost {saved}");
+                    kept += (saved != 0) as u32;
+                } else {
+                    let not_known = vec![1, 2];
+                    may_hold[i] = if b.iter().all(|x| *x == b[0]) { vec![b[0]] } else { not_known };
+                }
+            }
+        }
+    }
+    assert!(cuts > least(1000) && rotten > least(300) && kept > least(10_000), "{cuts} {rotten} {kept}");
+}
+
+#[test]
+fn a_map_on_a_disk_says_what_it_always_did() {
+    let mut disk = Sparse::open(SimDisk::new(2 + 64 * 20, 1), true).ok().unwrap();
+    for block in [63, 64 * 2, 64 * 9 + 5] {
+        disk.write(block, &[1; BLOCK]).unwrap();
+    }
+    let mut disk = disk.into_device();
+    let mut map = vec![0; BLOCK];
+    map[..10].copy_from_slice(b"FRDEMAP1\x05\x02");
+    map[508..512].copy_from_slice(&[32, 175, 241, 145]);
+    assert!([0, 1].iter().all(|copy| disk.block(*copy) == map));
+}

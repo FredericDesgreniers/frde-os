@@ -25,9 +25,24 @@ impl<D: BlockDevice> ACopy<D> {
         if time < self.answers_until { Ok(&mut self.db) } else { Err(DbError::NotYet) }
     }
 
-    // WHY: only one may write at a time. Whoever calls this has made sure that the one before no longer does.
-    pub fn becomes_the_one_that_writes(mut self) -> Db<D> {
+    pub fn becomes_the_one_that_writes(mut self, the_one_before: Stopped) -> Result<Db<D>, (DbError, ACopy<D>)> {
+        if self.db.last_number() < the_one_before.last_number {
+            return Err((DbError::NotYet, self));
+        }
         self.db.follows = false;
-        self.db
+        Ok(self.db)
+    }
+}
+
+// WHY: if two wrote at a time, what one of them saved would be lost. So who takes over has to show where the one before ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stopped {
+    pub last_number: u64,
+}
+
+impl<D: BlockDevice> Db<D> {
+    pub fn stops_writing(self) -> (ACopy<D>, Stopped) {
+        let stopped = Stopped { last_number: self.last_number() };
+        (ACopy::of(self), stopped)
     }
 }

@@ -89,6 +89,7 @@ pub struct Db<D> {
     pub(crate) key: Vec<u8>,
     system_changed_at: u64,
     pub(crate) follows: bool,
+    has_to_be_opened_again: bool,
 }
 
 pub(crate) fn hold_name(space: Space, entities: &[u8]) -> Vec<u8> {
@@ -97,7 +98,7 @@ pub(crate) fn hold_name(space: Space, entities: &[u8]) -> Vec<u8> {
 
 impl<D: BlockDevice> Db<D> {
     fn with(store: Store<D>) -> Db<D> {
-        Db { store, partition: 0, indexes: BTreeMap::new(), pending: vec![], watches: Watches::default(), key: vec![], system_changed_at: 0, follows: false }
+        Db { store, partition: 0, indexes: BTreeMap::new(), pending: vec![], watches: Watches::default(), key: vec![], system_changed_at: 0, follows: false, has_to_be_opened_again: false }
     }
 
     pub fn format(dev: D, salt: u64, partition: u64, settings: Settings, mark: Mark) -> Result<Db<D>, OpenError> {
@@ -250,9 +251,30 @@ impl<D: BlockDevice> Db<D> {
         let is_there_more_than_once = |w: &Write| self.indexes.contains_key(&w.attribute) || w.from != SINCE_EVER || w.to != FOREVER;
         let around = |w: &Write| AROUND_EACH + if is_there_more_than_once(w) { crate::LONGEST_VALUE_IN_AN_INDEX + 3 * (w.entity.len() + AROUND_EACH) } else { 0 };
         let around_all: usize = all.iter().map(|t| 2 * AROUND_EACH + t.writes.iter().map(around).sum::<usize>()).sum();
+        if self.has_to_be_opened_again {
+            return Err(DbError::Failed);
+        }
+        all.iter().try_for_each(|t| self.can_read_what_it_needs_for(t))?;
         let logged = self.store.log(record, record.len() + around_all)?;
-        all.iter().try_for_each(|t| self.absorb(t))?;
-        Ok(self.store.all_of_a_record_is_in_memory(logged)?)
+        let in_memory = all.iter().try_for_each(|t| self.absorb(t)).and_then(|()| Ok(self.store.all_of_a_record_is_in_memory(logged)?));
+        self.has_to_be_opened_again |= in_memory.is_err();
+        in_memory
+    }
+
+    // WHY: a record that is saved is read again at every start. Should what an index needs be damaged, nothing would open any more.
+    fn can_read_what_it_needs_for(&mut self, t: &Logged) -> Result<(), DbError> {
+        for w in t.writes.iter().filter(|w| w.space == Space::Data && self.indexes.contains_key(&w.attribute)).copied().collect::<Vec<_>>() {
+            self.what_it_replaces(t.tenant, &w)?;
+        }
+        for attribute in self.new_indexes(t) {
+            self.each_to_index(attribute, |_, _| ())?;
+        }
+        Ok(())
+    }
+
+    fn new_indexes(&self, t: &Logged) -> Vec<u32> {
+        let makes_one = |w: &&Write| w.space == Space::System && w.entity == INDEXES && t.tenant == EVERYONE && w.value == Value::Bool(true);
+        t.writes.iter().filter(makes_one).map(|w| w.attribute).filter(|a| !self.indexes.contains_key(a)).collect()
     }
 
     pub(crate) fn write_as_the_system(&mut self, tenant: u32, writes: &[Write], tell_copies: &mut dyn FnMut(&[u8])) -> Result<(), DbError> {
@@ -321,11 +343,6 @@ impl<D: BlockDevice> Db<D> {
                     return Ok(Some(why));
                 }
             }
-            if w.space == Space::Data && self.indexes.contains_key(&w.attribute) {
-                // WHY: should what is there now be damaged, that has to be known before this is saved, and not when it's read again.
-                key::of_a_fact(w.space, t.tenant, w.entity, w.attribute, &mut self.key);
-                self.store.over_a_time(&self.key, Period { from: w.from, to: w.to }, self.store.last_tx(), |_, _| ())?;
-            }
         }
         if t.writes.len() > 16 {
             let mut order: Vec<&Write> = t.writes.iter().collect();
@@ -376,6 +393,11 @@ impl<D: BlockDevice> Db<D> {
         if w.entity.starts_with(FORGET) {
             let Value::Bytes(b) = w.value else { return Ok(Some(Refusal::NotForThis)) };
             let Some(place) = decode_place(tenant, b) else { return Ok(Some(Refusal::NotForThis)) };
+            // WHY: under the name of another place it would take the place of what hides that one.
+            let hides_it_from_now_on = (w.attribute, w.to) == (0, FOREVER) && w.from <= time && w.entity == Self::forget_this(&place).0;
+            if !hides_it_from_now_on {
+                return Ok(Some(Refusal::NotForThis));
+            }
             return Ok(self.kept_until(&place, time)?.map(|until| Refusal::HasToBeKept { until }));
         }
         Ok(None)
@@ -482,10 +504,10 @@ impl<D: BlockDevice> Db<D> {
             key::of_what_was_done(t.tenant, t.by, t.id, &mut self.key);
             self.store.put(&self.key, &always(n, HERE));
         }
-        for w in t.writes.iter().filter(|w| w.space == Space::System && w.entity == INDEXES && t.tenant == EVERYONE && w.value == Value::Bool(true)) {
-            if !self.indexes.contains_key(&w.attribute) {
-                self.index_what_is_there(w.attribute, n)?;
-            }
+        for attribute in self.new_indexes(t) {
+            let mut new = vec![];
+            self.each_to_index(attribute, |k, time| new.push((k.to_vec(), time)))?;
+            new.iter().for_each(|(k, time)| self.store.put(k, &Fact { tx: n, from: time.from, to: time.to, value: HERE }));
         }
         self.store.note(n, t.time, &t.head());
         if system {
@@ -499,12 +521,15 @@ impl<D: BlockDevice> Db<D> {
         Ok(())
     }
 
-    fn write_in_the_index(&mut self, tenant: u32, number: u64, w: &Write) -> Result<(), DbError> {
-        let time = Period { from: w.from, to: w.to };
+    fn what_it_replaces(&mut self, tenant: u32, w: &Write) -> Result<Vec<(Period, Vec<u8>)>, DbError> {
         key::of_a_fact(w.space, tenant, w.entity, w.attribute, &mut self.key);
         let mut over: Vec<(Period, Vec<u8>)> = vec![];
-        self.store.over_a_time(&self.key, time, self.store.last_tx(), |p, f| over.push((p, f.value.to_vec())))?;
-        for (p, old) in &over {
+        self.store.over_a_time(&self.key, Period { from: w.from, to: w.to }, self.store.last_tx(), |p, f| over.push((p, f.value.to_vec())))?;
+        if over.iter().all(|(_, v)| Value::decode(v).is_some()) { Ok(over) } else { Err(DbError::Damaged) }
+    }
+
+    fn write_in_the_index(&mut self, tenant: u32, number: u64, w: &Write) -> Result<(), DbError> {
+        for (p, old) in &self.what_it_replaces(tenant, w)? {
             let old = Value::decode(old).ok_or(DbError::Damaged)?;
             if old != w.value && is_in_an_index(&old) {
                 key::of_an_index(tenant, w.attribute, &old, w.entity, &mut self.key);
@@ -518,7 +543,7 @@ impl<D: BlockDevice> Db<D> {
         Ok(())
     }
 
-    fn index_what_is_there(&mut self, attribute: u32, number: u64) -> Result<(), DbError> {
+    fn each_to_index(&mut self, attribute: u32, mut each: impl FnMut(&[u8], Period)) -> Result<(), DbError> {
         let mut keys = vec![];
         self.store.keys(&[Space::Data as u8], 0, &mut |k| {
             if k.ends_with(&attribute.to_be_bytes()) {
@@ -533,7 +558,7 @@ impl<D: BlockDevice> Db<D> {
                 let value = Value::decode(value).ok_or(DbError::Damaged)?;
                 if is_in_an_index(&value) {
                     key::of_an_index(p.tenant, attribute, &value, &p.entity, &mut self.key);
-                    self.store.put(&self.key, &Fact { tx: number, from: time.from, to: time.to, value: HERE });
+                    each(&self.key, *time);
                 }
             }
         }

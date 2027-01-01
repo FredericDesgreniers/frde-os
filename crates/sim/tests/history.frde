@@ -1,7 +1,7 @@
 use fos_harness::*;
 use fos_log::{old, Log};
 use frde_db::{BlockDevice, IoError, BLOCK};
-use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, Rng};
+use fos_sim::{disk::{HoldsText, SimDisk}, rounds::{all_rounds, least, rounds}, Rng};
 use std::collections::BTreeMap;
 
 struct DiskThatNeverFails {
@@ -447,36 +447,78 @@ fn copying_an_old_disk_survives_anything() {
     assert_eq!(old.ops, before, "the old disk was written to, which is still needed when only a part was copied");
 }
 
-#[test]
-fn an_old_disk_is_brought_up_to_date_where_it_is_and_survives_anything() {
-    let (state, old, used) = disk_from_before_history();
-    let mut cuts = 0;
-    for at in 0.. {
-        let mut disk = old.clone();
-        disk.rng = Rng::new(at);
-        let only_one_copy_has_it = *disk.rng.pick(&used);
-        disk.rot(only_one_copy_has_it);
-        disk.crash_after_operations = Some(at);
-        let opened = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS);
-        let (done, disk) = match opened {
-            Ok((rt, _)) => (true, Some(rt.into_device())),
-            Err((_, disk)) => (false, disk),
+fn disk_of_the_last_version_with_a_log() -> (State, SimDisk, BlocksInUse) {
+    let (state, ..) = disk_from_before_history();
+    let mut then = State::default();
+    (1..=300).for_each(|n| then.apply(&old_event(n)));
+    let mut log = Log::format_at(SimDisk::new(4096, 1), 7, &fos_json::to_vec(&then), 301).unwrap();
+    for n in (301..=900).step_by(3) {
+        log.append(&[n, n + 1, n + 2].map(|n| fos_json::to_vec(&old_event(n)))).unwrap();
+    }
+    let mut disk = log.into_device();
+    let used = (0..4096).filter(|b| disk.block(*b).iter().any(|x| *x != 0)).collect();
+    (state, disk, used)
+}
+
+type StepsUntilItIsDone = u64;
+
+fn brought_up_to_date_with_a_cut((state, old, used): &(State, SimDisk, BlocksInUse), at: u64, luck: u64) -> Option<StepsUntilItIsDone> {
+    let what = format!("cut {at}, luck {luck}");
+    let mut disk = old.clone();
+    disk.new_luck(at << 32 | luck);
+    disk.encrypts_whole_blocks = luck % 4 == 3;
+    let only_one_copy_has_it = used[disk.rng.below(used.len() as u64) as usize];
+    disk.rot_at(only_one_copy_has_it, luck as usize * 7 % 100);
+    let (mut next_cut, steps_before) = (at, disk.ops);
+    let mut was_done_at_once = None;
+    for start in 0..3 {
+        disk.crash_after_operations = Some(next_cut);
+        disk = match fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS) {
+            Ok((rt, _)) => {
+                let d = rt.into_device();
+                was_done_at_once = was_done_at_once.or((start == 0).then_some(d.ops - steps_before));
+                d
+            }
+            Err((_, disk)) => disk.expect("it's given back"),
         };
-        let mut disk = disk.expect("it's given back");
         disk.power_cycle();
-        let mut rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("cut {at}: {e:?}")).0;
-        let one_start_more = rt.state().events - 901;
-        assert!(one_start_more <= 1, "cut {at}");
-        if one_start_more == 0 {
-            is_as_it_was_and_has_its_past(&mut rt, &state, &format!("cut {at}"));
-        }
-        assert_eq!(rt.state().files, state.files, "cut {at}");
-        cuts += !done as u32;
-        if done {
-            break;
+        next_cut = disk.rng.below(at + 2);
+    }
+    let mut rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("{what}: {e:?}")).0;
+    let more_starts = rt.state().events - 901;
+    assert!(more_starts <= 3, "{what}");
+    if more_starts == 0 {
+        is_as_it_was_and_has_its_past(&mut rt, state, &what);
+    }
+    assert_eq!(rt.state().files, state.files, "{what}");
+    was_done_at_once
+}
+
+fn brought_up_to_date_whatever_happens(old: &(State, SimDisk, BlocksInUse), luck: std::ops::Range<u64>) {
+    let mut cuts = 0;
+    for luck in luck {
+        for at in 0.. {
+            if brought_up_to_date_with_a_cut(old, at, luck).is_some() {
+                break;
+            }
+            cuts += 1;
         }
     }
-    assert!(cuts > 30, "{cuts}");
+    assert!(cuts > 100, "{cuts}");
+}
+#[test] fn an_old_disk_is_brought_up_to_date_with_a_cut_at_any_step_a() { brought_up_to_date_whatever_happens(&disk_from_before_history(), 0..4) }
+#[test] fn an_old_disk_is_brought_up_to_date_with_a_cut_at_any_step_b() { brought_up_to_date_whatever_happens(&disk_of_the_last_version_with_a_log(), 4..8) }
+
+#[test]
+fn an_old_disk_survives_any_cut_in_the_moment_when_the_new_one_takes_its_place() {
+    for old in [disk_from_before_history(), disk_of_the_last_version_with_a_log()] {
+        let whole = (0..).find_map(|luck| brought_up_to_date_with_a_cut(&old, 1_000_000, luck)).unwrap();
+        for at in whole.saturating_sub(80)..whole {
+            for luck in rounds(100..112) {
+                brought_up_to_date_with_a_cut(&old, at, luck);
+            }
+        }
+    }
 }
 
 struct Loan<'a>(&'a mut SimDisk);
@@ -659,7 +701,7 @@ fn what_is_said_to_be_erased_is_in_no_block(seeds: std::ops::Range<u64>) {
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
         let mut disk = disk.clone();
-        disk.rng = Rng::new(seed);
+        disk.new_luck(seed);
         let one_copy = 4096 * rng.below(2);
         for _ in 0..1 + rng.below(3) {
             for _ in 0..rng.below(3) {

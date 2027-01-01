@@ -6,13 +6,11 @@ use crate::{
 use alloc::{collections::BTreeSet, format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 use core::cell::RefCell;
 use fos_json::FromJson;
-use fos_log::{history::{Kind, TIERS}, old, Log, Piece};
-use frde_db::{BlockDevice, IoError, Packs, BLOCK};
+use fos_log::{history::{Kind, TIERS}, old, FirstCopy, Log, Piece};
+use frde_db::{takes_the_place_of_what_was_there, BlockDevice, InTheSecondCopy, Packs, NAME_OF_A_DATABASE_ON_A_DEVICE};
 
 const BYTES_SAVED_AT_ONCE: u64 = 256 << 10;
 const EVENTS_SAVED_AT_ONCE: usize = 500;
-const BLOCKS_COPIED_AT_ONCE: u64 = 64;
-const COPIES: u64 = 2;
 
 #[derive(FromJson)]
 enum LineAfterTheFirst {
@@ -171,74 +169,21 @@ pub fn is_from_an_older_version<D: BlockDevice>(dev: &mut D) -> bool {
     fos_log::is_there(dev)
 }
 
+pub fn starts_a_disk_of_any_version(block: &[u8]) -> bool {
+    fos_log::starts_an_old_disk(block) || block.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)
+}
+
 pub fn copy_from_an_older_version<O: BlockDevice, N: BlockDevice>(from: O, blank: N, salt: u64) -> Result<N, String> {
     let kept = Kept::format(blank, salt, Packs::All).map_err(|e| format!("the new disk can't be written: {e:?}"))?;
     let mut w = Writes { kept, state: None, begins_there: false, may_differ_from_what_led_to_it: None, not_saved_yet: vec![], bytes: 0 };
     let state = tell_all(from, &mut |told| w.take(told))?;
     w.save()?;
-    let again = Kept::open(w.kept.into_device()).map_err(|_| "the new disk can't be read")?;
+    let mut again = Kept::open(w.kept.into_device()).map_err(|_| "the new disk can't be read")?;
     if again.state != state {
         return Err("the new disk isn't the same as the old one".into());
     }
+    while again.kept.db().look_over_some().map_err(|e| format!("the new disk can't be read: {e:?}"))? {}
     Ok(again.kept.into_device())
-}
-
-struct Half<D> {
-    dev: Rc<RefCell<D>>,
-    blocks_of_a_half: u64,
-    second: bool,
-    block_that_says_what_this_is: Vec<u8>,
-}
-
-impl<D: BlockDevice> Half<D> {
-    fn of(dev: &Rc<RefCell<D>>, second: bool) -> Half<D> {
-        let blocks_of_a_half = dev.borrow().blocks() / COPIES;
-        Half { dev: dev.clone(), blocks_of_a_half, second, block_that_says_what_this_is: vec![0; BLOCK] }
-    }
-}
-
-// WHY: every disk has two copies. While the new version is written over the second one, all of the old one is still in the first.
-impl<D: BlockDevice> BlockDevice for Half<D> {
-    fn blocks(&self) -> u64 {
-        self.blocks_of_a_half * COPIES
-    }
-    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        let block = block % self.blocks_of_a_half;
-        self.dev.borrow_mut().read(block + self.second as u64 * self.blocks_of_a_half, buf)?;
-        if self.second && block == 0 {
-            buf[..BLOCK].copy_from_slice(&self.block_that_says_what_this_is);
-        }
-        Ok(())
-    }
-    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
-        if !self.second || block >= self.blocks_of_a_half {
-            return Ok(());
-        }
-        if block > 0 {
-            return self.dev.borrow_mut().write(block + self.blocks_of_a_half, buf);
-        }
-        self.block_that_says_what_this_is.copy_from_slice(&buf[..BLOCK]);
-        if buf.len() > BLOCK { self.write(1, &buf[BLOCK..]) } else { Ok(()) }
-    }
-    fn flush(&mut self) -> Result<(), IoError> {
-        self.dev.borrow_mut().flush()
-    }
-}
-
-struct Shared<D>(Rc<RefCell<D>>);
-impl<D: BlockDevice> BlockDevice for Shared<D> {
-    fn blocks(&self) -> u64 {
-        self.0.borrow().blocks()
-    }
-    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        self.0.borrow_mut().read(block, buf)
-    }
-    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
-        self.0.borrow_mut().write(block, buf)
-    }
-    fn flush(&mut self) -> Result<(), IoError> {
-        self.0.borrow_mut().flush()
-    }
 }
 
 fn all_that_is_there<D: BlockDevice>(from: D) -> Result<(u64, u64, u32, State), String> {
@@ -254,34 +199,20 @@ fn all_that_is_there<D: BlockDevice>(from: D) -> Result<(u64, u64, u32, State), 
     Ok((events, states, sum, state))
 }
 
-pub(crate) fn bring_up_to_date<D: BlockDevice>(dev: D, salt: u64) -> Result<D, (String, Option<D>)> {
-    let dev = Rc::new(RefCell::new(dev));
-    let done = bring_the_second_half_up_to_date(&dev, salt);
-    match (done, Rc::try_unwrap(dev)) {
-        (Ok(()), Ok(dev)) => Ok(dev.into_inner()),
-        (done, dev) => Err((done.err().unwrap_or_default(), dev.ok().map(RefCell::into_inner))),
-    }
+pub(crate) fn bring_up_to_date<D: BlockDevice>(dev: D, salt: u64) -> Result<D, (String, D)> {
+    let dev = RefCell::new(dev);
+    let done = write_it_beside_and_replace_it(&dev, salt);
+    let dev = dev.into_inner();
+    if let Err(why) = done { Err((why, dev)) } else { Ok(dev) }
 }
 
-fn bring_the_second_half_up_to_date<D: BlockDevice>(dev: &Rc<RefCell<D>>, salt: u64) -> Result<(), String> {
-    let failed = |_: IoError| "the disk failed".to_string();
-    // WHY: reading all of it first repairs what only the second copy still has.
-    let whole = all_that_is_there(Shared(dev.clone()))?;
-    dev.borrow_mut().flush().map_err(failed)?;
-    if all_that_is_there(Half::of(dev, false))? != whole {
+fn write_it_beside_and_replace_it<D: BlockDevice>(dev: &RefCell<D>, salt: u64) -> Result<(), String> {
+    // WHY: reading all of it first repairs what only the second copy still has, and the new disk is made where that one is.
+    let whole = all_that_is_there(dev)?;
+    dev.borrow_mut().flush().map_err(|_| "the disk failed")?;
+    if all_that_is_there(FirstCopy(dev))? != whole {
         return Err("a part of the disk can't be repaired, so nothing was changed".into());
     }
-    let new = copy_from_an_older_version(Half::of(dev, false), Half::of(dev, true), salt)?;
-    let half = new.blocks_of_a_half;
-    let mut dev = dev.borrow_mut();
-    dev.flush().map_err(failed)?;
-    dev.write(half, &new.block_that_says_what_this_is).map_err(failed)?;
-    dev.flush().map_err(failed)?;
-    let mut buf = vec![0; BLOCKS_COPIED_AT_ONCE as usize * BLOCK];
-    for at in (0..half).step_by(BLOCKS_COPIED_AT_ONCE as usize) {
-        let buf = &mut buf[..BLOCKS_COPIED_AT_ONCE.min(half - at) as usize * BLOCK];
-        dev.read(half + at, buf).map_err(failed)?;
-        dev.write(at, buf).map_err(failed)?;
-    }
-    dev.flush().map_err(failed)
+    let new = copy_from_an_older_version(FirstCopy(dev), InTheSecondCopy::of(dev), salt)?;
+    takes_the_place_of_what_was_there(new).map(drop).map_err(|(e, _)| format!("the new disk can't be written: {e:?}"))
 }

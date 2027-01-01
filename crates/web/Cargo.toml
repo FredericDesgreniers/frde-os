@@ -10,7 +10,6 @@ path = "../../target/rust/crates/web/src/lib.rs"
 fos-effects.workspace = true
 fos-harness.workspace = true
 fos-link.workspace = true
-fos-log.workspace = true
 frde-db.workspace = true
 fos-net.workspace = true
 fos-shell.workspace = true

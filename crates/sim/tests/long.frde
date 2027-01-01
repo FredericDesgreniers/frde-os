@@ -1,6 +1,6 @@
 use fos_harness::*;
 use fos_json::{json, Value};
-use fos_sim::disk::SimDisk;
+use fos_sim::disk::{HoldsText, SimDisk};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
 #[derive(Default)]

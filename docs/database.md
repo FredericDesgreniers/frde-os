@@ -35,7 +35,9 @@ Whoever owns the machine uses `Db`. Everybody else gets a `Session` from a `Guar
 - A *grant* gives rights (see, change, see the past, correct the past, forget, see who did what, rule) on a tenant, on entities whose name begins with something, on some attributes, and if wanted only on
   entities with a label. A role has grants, and a user has roles.
 - These are facts too, so they have a history, can end by themselves, and reach each copy in order with the data.
-- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist.
+- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist. The one exception is a name:
+  who may make things with their own label under a name learns when it's taken, as they can't label what is there already.
+- Who did what: `who_changed` says who changed one thing that they see, and when. The note of a transaction is about all that it wrote, so `transaction` needs the right to see everything.
 - A right that is taken away is gone for the next question, also in sessions that are open.
 
 ## Waiting for changes
@@ -48,6 +50,15 @@ number that somebody saw last is all that they need to catch up. So a page that 
 `ACopy` applies the records of a leader one after another, refuses to skip one, and says how far it is with each answer. One that has heard nothing
 for the length of its lease stops answering, because a right could have been taken away meanwhile. There is no network in
 here yet: the test for it is a leader and copies with a line between them that loses, repeats and delays.
+
+Who takes over the writing has to name the last number of the one before (`Stopped`), and is refused if it doesn't know all up to there. Something
+counts as forgotten once each copy has said that it's gone there, and one that hasn't answered counts as one that still has it.
+
+## In the place of something else
+
+A database can be made on a device that holds something else, which stays whole until the database counts (`InTheSecondCopy`). It's made in the second copy only.
+Then one block says so, and the first copy is made from the second. A power cut before that block leaves what was there, and one after it
+a database that finishes its first copy at the next start. That is how the system brings its older disks up to date.
 
 ## The layers
 
@@ -102,5 +113,6 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - Only values of up to 512 bytes are in an index.
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.
 - A copy that is too far behind for the journal starts from a copy of the disk.
-- What is true now and damaged in both copies stops it from opening. It says so, and guesses nothing.
+- What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing.
+- A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.
 - Nothing spans two partitions in one transaction, and nothing speaks over a network yet.

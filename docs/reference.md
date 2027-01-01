@@ -1100,8 +1100,8 @@ place, the check shows what it said.
   PC needs NVMe, USB and its own network card driver.
 - **Network limits.** IPv4 only, and only outgoing connections. At most 8 MB of
   an answer is kept, counted after unpacking.
-- **Large storage.** All files and apps are in memory and in each snapshot, so together
-  they can take 8 MB on a disk of 4 GB, and 2 MB in a browser.
+- **Large storage.** All files and apps are in memory, so together they can take a twelfth
+  of the room for files on the disk, and at most 32 MB. In a browser that is about 2 MB.
 - **Isolation.** The system itself runs in one address space on one core. Only apps are apart from it.
 - **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
   in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.

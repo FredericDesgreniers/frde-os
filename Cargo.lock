@@ -803,6 +803,7 @@ dependencies = [
 name = "fos-sim"
 version = "0.1.0"
 dependencies = [
+ "db-sim",
  "fos-app",
  "fos-effects",
  "fos-far",
@@ -858,7 +859,6 @@ dependencies = [
  "fos-harness",
  "fos-json",
  "fos-link",
- "fos-log",
  "fos-net",
  "fos-shell",
  "fos-ui",

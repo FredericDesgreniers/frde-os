@@ -1,6 +1,5 @@
-use crate::OpenError;
-use db_disk::{crc32c, BlockDevice, IoError, BLOCK, STARTS_A_DATABASE};
-use alloc::vec;
+use fos_harness::starts_a_disk_of_any_version;
+use frde_db::{crc32c, BlockDevice, IoError, OpenError, BLOCK};
 
 const BLOCKS_IN_PART: u64 = 64;
 const WRITTEN_WHOLE_OR_NOT_AT_ALL: usize = 512;
@@ -24,7 +23,7 @@ impl<D: BlockDevice> Sparse<D> {
                 return Err((OpenError::Io, dev));
             }
         }
-        if [crate::LAYOUT_MAGIC, crate::old::MAGIC, STARTS_A_DATABASE].iter().any(|m| copies[0].starts_with(*m)) {
+        if starts_a_disk_of_any_version(&copies[0]) {
             return Err((OpenError::Foreign, dev));
         }
         let mut s = Sparse { dev, written: [0; MAP] };

@@ -27,6 +27,7 @@ enum Phase {
     Runs(Option<InOneFile<RunWriter>>),
     LookOver { files: Vec<Rc<File>>, block: u64 },
     ClearChunks { chunk: u32 },
+    ClearWhatIsTooSmallForAChunk { from: u64 },
     ClearRing { block: u64 },
     Done,
 }
@@ -49,6 +50,12 @@ pub struct Rewrite {
     phase: Phase,
     missed_before: u64,
     may_still_be_somewhere: bool,
+}
+
+impl Rewrite {
+    fn end(&self) -> Rewritten {
+        if self.may_still_be_somewhere { Rewritten::MayStillBeSomewhere } else { Rewritten::Everywhere }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +83,13 @@ impl<D: BlockDevice> Store<D> {
         if !matches!(r.phase, Phase::PutAllInFiles) && self.has_to_merge_before_anything_else() && self.merge_or_join()? {
             return Ok(Rewritten::More);
         }
+        let done = self.next_step_of_a_rewrite(r, by);
+        // WHY: what was being done is lost with an error, so whoever goes on regardless must not hear that it's gone.
+        r.may_still_be_somewhere |= done.is_err();
+        done
+    }
+
+    fn next_step_of_a_rewrite(&mut self, r: &mut Rewrite, by: &mut dyn Rewrites) -> Result<Rewritten, StoreError> {
         r.phase = match core::mem::replace(&mut r.phase, Phase::Done) {
             Phase::PutAllInFiles => {
                 self.begin_to_rewrite()?;
@@ -93,7 +107,12 @@ impl<D: BlockDevice> Store<D> {
                 for c in (chunk..end).filter(|c| self.files.space.is_free(*c)).collect::<Vec<_>>() {
                     r.may_still_be_somewhere |= !self.files.disk.clear(self.files.space.first_block + c as u64 * size, size);
                 }
-                if end == self.files.space.chunks() { Phase::ClearRing { block: 0 } } else { Phase::ClearChunks { chunk: end } }
+                if end == self.files.space.chunks() { Phase::ClearWhatIsTooSmallForAChunk { from: self.files.space.end() } } else { Phase::ClearChunks { chunk: end } }
+            }
+            Phase::ClearWhatIsTooSmallForAChunk { from } => {
+                let blocks = self.files.disk.blocks().saturating_sub(from).min(BLOCKS_CLEARED_AT_ONCE);
+                r.may_still_be_somewhere |= !self.files.disk.clear(from, blocks);
+                if blocks == 0 { Phase::ClearRing { block: 0 } } else { Phase::ClearWhatIsTooSmallForAChunk { from: from + blocks } }
             }
             Phase::ClearRing { mut block } => match self.wal.clear_unused(&mut self.files.disk, &mut block) {
                 Some(cleared) => {
@@ -104,10 +123,10 @@ impl<D: BlockDevice> Store<D> {
                     self.files.disk.flush()?;
                     self.files.nothing_stays_behind_a_file = false;
                     r.may_still_be_somewhere |= self.writes_missed_by_a_copy() != r.missed_before;
-                    return Ok(if r.may_still_be_somewhere { Rewritten::MayStillBeSomewhere } else { Rewritten::Everywhere });
+                    return Ok(r.end());
                 }
             },
-            Phase::Done => return Ok(Rewritten::Everywhere),
+            Phase::Done => return Ok(r.end()),
         };
         Ok(Rewritten::More)
     }

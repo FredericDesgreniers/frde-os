@@ -142,6 +142,14 @@ fn read_from_either_mirror<D: BlockDevice>(
     Ok(found)
 }
 
+// WHY: what comes next is written over the second copy, so the first one has to be whole before.
+fn mend<D: BlockDevice>(dev: &mut D, geo: &Geometry, area: u64, offset: u64, rec: &Record) {
+    for mirror in (0..2).filter(|m| !rec.good[*m as usize]) {
+        let _it_stays_readable_in_the_other = dev.write(geo.at(mirror, area, offset), &rec.raw);
+        let _one_copy_at_a_time = dev.flush();
+    }
+}
+
 fn find_header<D: BlockDevice>(
     dev: &mut D,
     geo: &Geometry,
@@ -187,6 +195,7 @@ pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
         return Err(classify(dev, &geo)?);
     };
     let (salt, gen) = (snap.header.salt, snap.header.gen);
+    mend(dev, &geo, area, 0, &snap);
 
     let proves_its_snapshot_counted = |h: &Header| h.kind == KIND_BATCH && h.salt == salt;
     if let Some(h) = find_header(dev, &geo, 1 - area, 0, |h| proves_its_snapshot_counted(h) && h.gen > gen)? {
@@ -207,6 +216,7 @@ pub fn read<D: BlockDevice>(dev: &mut D) -> Result<Opened, OpenError> {
                 && h.chain == want_chain
         })?;
         let Some(rec) = rec else { break };
+        mend(dev, &geo, area, tail, &rec);
         let mut body = &rec.raw[HEADER..HEADER + rec.header.len as usize];
         for _ in 0..rec.header.count {
             let Some((len, rest)) = body.split_first_chunk::<4>() else {

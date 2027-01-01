@@ -2,7 +2,7 @@
 mod cost;
 use fos_harness::*;
 use fos_json::{json, Value};
-use fos_sim::disk::SimDisk;
+use fos_sim::disk::{HoldsText, SimDisk};
 use std::{cell::RefCell, rc::Rc};
 
 const START: u64 = 1_798_365_600_000;

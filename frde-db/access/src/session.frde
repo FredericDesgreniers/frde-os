@@ -13,6 +13,12 @@ pub enum Answer {
     MayNot,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Who {
+    pub by: Vec<u8>,
+    pub time: i64,
+}
+
 type OwnedPlace = (bool, Vec<u8>, Option<u32>);
 
 pub struct Session<'a, D> {
@@ -182,12 +188,28 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         Ok(())
     }
 
+    // WHY: a note is about all that was written together. So only who may see who did what everywhere may read it, and others ask about one change that they can see.
     pub fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, DbError> {
-        if !self.access.may_at_all(Rights::SEE_WHO_DID_WHAT) {
+        let tenant = self.tenant;
+        if !self.access.may_everywhere_in(Rights::SEE.and(Rights::SEE_WHO_DID_WHAT), &Place::everything(tenant)) {
             return Ok(None);
         }
-        let tenant = self.tenant;
         Ok(self.db().transaction(number)?.filter(|t| t.tenant == tenant))
+    }
+
+    pub fn who_changed(&mut self, entity: &[u8], attribute: u32, number: u64) -> Result<Option<Who>, DbError> {
+        let now = self.now;
+        let is_what_it_is_now = self.get(entity, attribute, now, |r| r.number)? == Some(number);
+        let right = Rights::SEE.and(Rights::SEE_WHO_DID_WHAT);
+        if !self.can_see(if is_what_it_is_now { right } else { right.and(Rights::SEE_THE_PAST) }, entity, attribute)? {
+            return Ok(None);
+        }
+        let (tenant, mut is_one_of_it) = (self.tenant, false);
+        self.db().history(Space::Data, tenant, entity, attribute, |r| is_one_of_it |= r.number == number)?;
+        if !is_one_of_it {
+            return Ok(None);
+        }
+        Ok(self.db().transaction(number)?.map(|t| Who { by: t.by, time: t.time }))
     }
 
     pub fn done(&mut self, id: &[u8]) -> Result<Option<u64>, DbError> {
@@ -240,9 +262,11 @@ impl<'a, D: BlockDevice> Session<'a, D> {
                 _ => return Ok(false),
             }
         }
+        let tenant = self.tenant;
         Ok(match self.label(w.entity)? {
             Some(l) => is_one(&l),
-            None => gets_one,
+            // WHY: whoever could label what is there already could read it then.
+            None => gets_one && !self.db().was_anything_ever_said_about(tenant, w.entity)?,
         })
     }
 

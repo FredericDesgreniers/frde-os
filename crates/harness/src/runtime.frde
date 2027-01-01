@@ -219,7 +219,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     pub fn open(mut dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
         if is_from_an_older_version(&mut dev) {
-            dev = bring_up_to_date(dev, now | 1).map_err(|(why, d)| (Fatal::OfAnOlderVersion(why), d))?;
+            dev = bring_up_to_date(dev, now | 1).map_err(|(why, d)| (Fatal::OfAnOlderVersion(why), Some(d)))?;
         }
         let Opened { kept, mut state, replayed, torn_tail, repaired } = Kept::open(dev).map_err(|(why, d)| match why {
             CannotOpen::Because(e) => (Fatal::Open(e), Some(d)),

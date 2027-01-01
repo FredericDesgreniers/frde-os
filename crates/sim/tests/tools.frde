@@ -2,7 +2,7 @@
 mod cost;
 use cost::{most_megabytes, worked};
 use fos_harness::*;
-use fos_sim::disk::SimDisk;
+use fos_sim::disk::{HoldsText, SimDisk};
 use fos_json::{json, Value};
 
 const A_LARGE_FILE: usize = 256 * 1024;

@@ -120,7 +120,11 @@ fn a_copy_never_answers_for_longer_than_it_may_or_with_less_than_it_should_know(
     assert!(copy.db(100).is_err(), "it was cut off for too long");
     let mut other = ACopy::of(Db::format(SimDisk::new(4000, 3), 3, 6, KEEPS_ALL, no_marks).unwrap());
     assert!(other.hears(&heard[0]).is_err());
-    let mut now_it_writes = copy.becomes_the_one_that_writes();
+    let (mut it_was, stopped) = db.stops_writing();
+    assert_eq!(it_was.db(50).err(), Some(DbError::NotYet));
+    let missed_one = Stopped { last_number: stopped.last_number + 1 };
+    let Err((DbError::NotYet, copy)) = copy.becomes_the_one_that_writes(missed_one) else { panic!("what the one before saved is lost") };
+    let Ok(mut now_it_writes) = copy.becomes_the_one_that_writes(stopped) else { panic!("it knows all") };
     assert!(matches!(one(&mut now_it_writes, 60, &[Write::from_now_on(b"e", 1, 60, Value::Int(9))]), Committed::At { number: 7, .. }));
 }
 
@@ -141,7 +145,7 @@ fn forget(db: &mut Db<SimDisk>) -> Result<(), DbError> {
     loop {
         match db.forget_step(&mut f, &mut FromNotes)? {
             Forgotten::More => {}
-            Forgotten::Everywhere => return db.everybody_forgot(f, |_| ()),
+            Forgotten::Everywhere => return db.everybody_forgot(&f, &[], |_| ()),
             Forgotten::MayStillBeSomewhere => panic!("nothing failed"),
         }
     }
@@ -165,9 +169,10 @@ fn what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later() {
             db.commit(i, &[Tx { partition: 5, tenant: 1, note: secret.as_bytes(), writes: &w, ..Default::default() }]).unwrap();
             (0..rng.below(3)).for_each(|_| _ = db.step().unwrap());
         }
-        let before = db.now(150);
+        let (before, mut something_was_to_come) = (db.now(150), false);
         assert!(text(&mut db, b"person/1", before).is_some());
         let place = Place::under(1, b"person/");
+        db.what_happens(&place, 0, 9999, before.known, |_| { something_was_to_come = true; true }).unwrap();
         let (name, value) = Db::<SimDisk>::forget_this(&place);
         let done = one(&mut db, 151, &[Write::from_now_on(&name, 0, 151, Value::Bytes(&value)).of_the_system()]);
         assert!(matches!(done, Committed::At { .. }), "{done:?}");
@@ -178,8 +183,10 @@ fn what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later() {
             db.find(1, 1, (Bound::Unbounded, Bound::Unbounded), before, |e| { assert_eq!(e, b"other"); true }).unwrap();
             db.history(Space::Data, 1, b"person/1", 1, |r| panic!("{r:?}")).unwrap();
             db.over_a_time(Space::Data, 1, b"person/1", 1, Period { from: 0, to: 500 }, before.known, |r| panic!("{r:?}")).unwrap();
+            db.what_happens(&place, 0, 9999, before.known, |w| panic!("{w:?}")).unwrap();
         };
         is_hidden(&mut db);
+        assert!(something_was_to_come);
         if rng.one_in(2) {
             db = open(db.into_device());
             is_hidden(&mut db);
@@ -201,12 +208,84 @@ fn what_is_forgotten_is_hidden_at_once_and_gone_from_everywhere_later() {
         let mut db = open(db.into_device());
         assert!(!db.has_something_to_forget());
         is_hidden(&mut db);
-        assert_eq!(db.what_happens(&place, 0, 9999, before.known, |w| panic!("{w:?}")), Ok(()));
         one(&mut db, 160, &[Write::from_now_on(b"person/1", 1, 160, Value::Text("new"))]);
         let now = db.now(161);
         assert_eq!(text(&mut db, b"person/1", now).as_deref(), Some("new"));
         assert_eq!(text(&mut db, b"person/1", before), None);
     }
+}
+
+#[test]
+fn nobody_undoes_the_forgetting_of_others() {
+    let mut db = format(1200, 1);
+    one(&mut db, 1, &[Write::from_now_on(b"client/1", 1, 1, Value::Text("private"))]);
+    let (name, value) = Db::<SimDisk>::forget_this(&Place::under(1, b"client/"));
+    let (_, of_another_place) = Db::<SimDisk>::forget_this(&Place::under(1, b"scratch/"));
+    let hides = Write::from_now_on(&name, 0, 2, Value::Bytes(&value)).of_the_system();
+    for never_hides in [Write { to: 50, ..hides }, Write { from: 50, ..hides }, Write { attribute: 7, ..hides }] {
+        assert_eq!(one(&mut db, 2, &[never_hides]), Committed::Refused(Refusal::NotForThis), "{never_hides:?}");
+    }
+    assert!(matches!(one(&mut db, 2, &[hides]), Committed::At { .. }));
+    let all_at_once = Write::at_all_times(&name, 1, Value::Int(99)).of_the_system();
+    for shows in [Write { value: Value::Bytes(&of_another_place), ..hides }, Write { value: Value::Gone, ..hides }, all_at_once] {
+        assert_eq!(one(&mut db, 3, &[shows]), Committed::Refused(Refusal::NotForThis), "{shows:?}");
+        let now = db.now(3);
+        assert_eq!(text(&mut db, b"client/1", now), None);
+    }
+}
+
+#[test]
+fn what_one_copy_may_still_have_is_not_said_to_be_forgotten() {
+    let mut db = format(1200, 1);
+    let (name, value) = Db::<SimDisk>::forget_this(&Place::under(1, b"client/"));
+    one(&mut db, 2, &[Write::from_now_on(&name, 0, 2, Value::Bytes(&value)).of_the_system()]);
+    let mut f = db.forget();
+    assert_eq!((f.is_gone(), db.everybody_forgot(&f, &[], |_| ())), (None, Err(DbError::NotYet)), "it hasn't begun");
+    while db.forget_step(&mut f, &mut FromNotes).unwrap() == Forgotten::More {}
+    let here = f.is_gone().unwrap();
+    for others in [&[Some(here), None][..], &[Some(Gone { until: here.until - 1 }), Some(here)]] {
+        assert_eq!(db.everybody_forgot(&f, others, |_| ()), Err(DbError::NotYet), "{others:?}");
+        assert!(db.has_something_to_forget());
+    }
+    db.everybody_forgot(&f, &[Some(here), Some(here)], |_| ()).unwrap();
+    assert!(!db.has_something_to_forget());
+}
+
+#[test]
+fn an_index_over_damage_is_refused_and_everything_else_stays() {
+    let (mut refused, mut made) = (0, 0);
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut db = format(1200, seed);
+        for i in 1..=300 {
+            one(&mut db, i, &[Write::from_now_on(format!("e{}", i % 250).as_bytes(), 1 + i as u32 % 2, i, Value::Text(&format!("value {i} {}", "x".repeat(300))))]);
+        }
+        db.put_all_in_files().unwrap();
+        let mut disk = db.into_device();
+        let with_values: Vec<u64> = (80..600).filter(|b| disk.block(*b).windows(6).any(|w| w == b"value ")).collect();
+        let block = with_values[rng.below(with_values.len() as u64) as usize];
+        disk.rot(block);
+        disk.rot(600 + block);
+        let has_what_the_system_needs_too = Db::open(disk.clone(), no_marks).is_err();
+        if has_what_the_system_needs_too {
+            continue;
+        }
+        let mut db = open(disk);
+        let whole = |db: &mut Db<SimDisk>| (0..250).filter(|i| db.get(1, format!("e{i}").as_bytes(), 1 + i % 2, At { valid: 400, known: 301 }, |_| ()).is_ok()).count();
+        let before = whole(&mut db);
+        let index = [Write::at_all_times(b"index", 1, Value::Bool(true)).of_the_system()];
+        match db.commit(400, &[Tx { partition: 5, writes: &index, ..Default::default() }]) {
+            Ok(_) => made += 1,
+            Err(e) => {
+                assert_eq!((e, db.last_number()), (DbError::Damaged, 301), "seed {seed}");
+                refused += 1;
+            }
+        }
+        assert!(matches!(one(&mut db, 401, &[Write::from_now_on(b"new", 3, 401, Value::Int(1))]), Committed::At { .. }));
+        let mut db = Db::open(db.into_device(), no_marks).unwrap_or_else(|(e, _)| panic!("seed {seed}: {e:?}, {refused} refused, {made} made")).db;
+        assert_eq!(whole(&mut db), before, "seed {seed}");
+    }
+    assert!(refused > 10 && made > 0, "{refused} refused, {made} made");
 }
 
 #[test]

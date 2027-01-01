@@ -66,6 +66,20 @@ pub enum Forgotten {
 pub struct Forgetting {
     rewrite: Rewrite,
     pending: Vec<Pending>,
+    since: Gone,
+    is_gone_here: bool,
+}
+
+// WHY: a copy has it for as long as it hasn't erased it itself. So each says up to which number all that was to be forgotten is gone from it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Gone {
+    pub until: u64,
+}
+
+impl Forgetting {
+    pub fn is_gone(&self) -> Option<Gone> {
+        self.is_gone_here.then_some(self.since)
+    }
 }
 
 struct Both<'a> {
@@ -130,7 +144,7 @@ impl<D: BlockDevice> Db<D> {
         !self.pending.is_empty()
     }
     pub fn forget(&mut self) -> Forgetting {
-        Forgetting { rewrite: self.store.rewrite(), pending: self.pending.clone() }
+        Forgetting { rewrite: self.store.rewrite(), pending: self.pending.clone(), since: Gone { until: self.last_number() }, is_gone_here: false }
     }
     pub fn stop_forgetting(&mut self, f: Forgetting) {
         self.store.stop_rewriting(f.rewrite);
@@ -140,13 +154,20 @@ impl<D: BlockDevice> Db<D> {
         match self.store.rewrite_step(&mut f.rewrite, &mut Both { pending: &f.pending, by })? {
             Rewritten::More => Ok(Forgotten::More),
             Rewritten::MayStillBeSomewhere => Ok(Forgotten::MayStillBeSomewhere),
-            Rewritten::Everywhere => Ok(Forgotten::Everywhere),
+            Rewritten::Everywhere => {
+                f.is_gone_here = true;
+                Ok(Forgotten::Everywhere)
+            }
         }
     }
 
-    // WHY: a copy has it for as long as it hasn't erased it itself. So whoever writes says this once all of them have.
-    pub fn everybody_forgot(&mut self, f: Forgetting, mut tell_copies: impl FnMut(&[u8])) -> Result<(), DbError> {
-        for p in f.pending {
+    pub fn everybody_forgot(&mut self, f: &Forgetting, each_copy_says: &[Option<Gone>], mut tell_copies: impl FnMut(&[u8])) -> Result<(), DbError> {
+        for p in &f.pending {
+            if ![f.is_gone()].iter().chain(each_copy_says).all(|g| g.is_some_and(|g| p.number <= g.until)) {
+                return Err(DbError::NotYet);
+            }
+        }
+        for p in &f.pending {
             let done = Write::at_all_times(&p.name, IS_DONE, Value::Int(p.number as i64)).of_the_system();
             self.write_as_the_system(p.place.tenant, &[done], &mut tell_copies)?;
         }

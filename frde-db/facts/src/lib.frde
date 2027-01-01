@@ -24,16 +24,16 @@ mod watch;
 
 pub use db::{Committed, Db, DbError, Opened, Refusal};
 pub use decimal::Decimal;
-pub use copy::ACopy;
-pub use forget::{Forgetting, Forgotten, OnlyWhatIsPending, Redacts};
+pub use copy::{ACopy, Stopped};
+pub use forget::{Forgetting, Forgotten, Gone, OnlyWhatIsPending, Redacts};
 pub use key::{Place, Space, Which};
 pub use read::{Changed, Row, Start, WhatHappens};
 pub use record::{decode_place as place_to_forget, note_in, Expect, Transaction, Tx, Write};
 pub use value::Value;
 pub use watch::{Touched, WatchId};
 
-pub use db_disk::{crc32c, BlockDevice, IoError, BLOCK};
-pub use db_runs::{mark, may_have, At, Change, Entry, Look, Mark, Marks, OpenError, Packs, Period, Reader, Settings, Used, Writer, FOREVER, SINCE_EVER};
+pub use db_disk::{crc32c, BlockDevice, InTheSecondCopy, IoError, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
+pub use db_runs::{mark, may_have, settings_on, takes_the_place_of_what_was_there, At, Change, Entry, Look, Mark, Marks, OpenError, Packs, Period, Reader, Settings, Used, Writer, FOREVER, SINCE_EVER};
 
 // WHY: an index holds the value inside its keys, and nobody looks for a whole file by what is in it.
 pub const LONGEST_VALUE_IN_AN_INDEX: usize = 512;

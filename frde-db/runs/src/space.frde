@@ -43,6 +43,9 @@ impl Space {
     pub fn chunks(&self) -> u32 {
         self.used.len() as u32
     }
+    pub fn end(&self) -> u64 {
+        self.first_block + self.chunks() as u64 * self.blocks_of_a_chunk
+    }
     pub fn free(&self) -> u32 {
         self.free
     }

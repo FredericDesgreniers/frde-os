@@ -80,6 +80,13 @@ impl<D: BlockDevice> Db<D> {
         Ok(self.store.newest_tx_of(&self.key)?.unwrap_or(0))
     }
 
+    // WHY: also what is over, was taken back, or is yet to come.
+    pub fn was_anything_ever_said_about(&mut self, tenant: u32, entity: &[u8]) -> Result<bool, DbError> {
+        let mut was = false;
+        self.store.keys(&Place::entity(tenant, entity).prefix(), 0, &mut |_| was = true)?;
+        Ok(was)
+    }
+
     pub fn scan(&mut self, place: &Place, start: Start, at: At, mut each: impl FnMut(&Row) -> bool) -> Result<(), DbError> {
         self.is_known(at.known)?;
         let prefix = place.prefix();
@@ -256,6 +263,7 @@ impl<D: BlockDevice> Db<D> {
         let (mut start, mut prefix) = (vec![], vec![]);
         key::before_times(place.tenant, first, &mut start);
         key::start(key::NEXT, place.tenant, &mut prefix);
+        let pending = self.pending.clone();
         let mut damaged = false;
         self.store.scan(&start, &prefix, At { valid: 0, known }, |r| {
             let Some((time, p)) = key::time_and_parts(r.key) else {
@@ -265,7 +273,8 @@ impl<D: BlockDevice> Db<D> {
             if time > until {
                 return false;
             }
-            !place.has(Space::Data, p.tenant, &p.entity, p.attribute) || each(WhatHappens { time, entity: p.entity.to_vec(), attribute: p.attribute })
+            let is_hidden = pending.iter().any(|x| r.fact.tx <= x.number && x.place.has(Space::Data, p.tenant, &p.entity, p.attribute));
+            is_hidden || !place.has(Space::Data, p.tenant, &p.entity, p.attribute) || each(WhatHappens { time, entity: p.entity.to_vec(), attribute: p.attribute })
         })?;
         if damaged { Err(DbError::Damaged) } else { Ok(()) }
     }

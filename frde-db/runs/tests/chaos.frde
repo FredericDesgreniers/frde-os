@@ -1,4 +1,4 @@
-use db_disk::{BlockDevice, BLOCK};
+use db_disk::{BlockDevice, InTheSecondCopy, BLOCK};
 use db_runs::*;
 use db_sim::{Rng, SimDisk};
 use std::collections::BTreeMap;
@@ -685,6 +685,159 @@ fn nothing_erased_is_left_behind_a_file() {
         }
         assert!(!s.device().holds(SECRET), "writes meanwhile: {writes_meanwhile}");
     }
+}
+
+#[test]
+fn after_an_error_nobody_hears_that_it_is_gone() {
+    let mut failed = 0;
+    for seed in 0..40 {
+        let mut s = Store::format(SimDisk::new(1200, seed), seed, Settings { packs: Packs::Nothing, ..Default::default() }, no_marks).unwrap();
+        for tx in 1..=100 {
+            commit(&mut s, tx, tx as i64, &[Known { key: b"secret".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: SECRET.repeat(20) }]).unwrap();
+        }
+        let mut r = s.rewrite();
+        s.device().crash_after_operations = Some(10 * seed);
+        let end = loop {
+            match s.rewrite_step(&mut r, &mut Forgets) {
+                Ok(Rewritten::More) => {}
+                end => break end,
+            }
+        };
+        s.device().crash_after_operations = None;
+        s.device().crashed = false;
+        if end.is_err() {
+            failed += 1;
+            assert!(s.device().holds(SECRET));
+            for _ in 0..3 {
+                assert_eq!(s.rewrite_step(&mut r, &mut Forgets), Ok(Rewritten::MayStillBeSomewhere), "seed {seed}");
+            }
+        }
+    }
+    assert!(failed > 5, "{failed}");
+}
+
+const OF_BEFORE: &[u8] = b"what this device held before";
+
+fn full_of_something_else(blocks: u64, seed: u64) -> SimDisk {
+    let mut disk = SimDisk::new(blocks, seed);
+    let mut block = OF_BEFORE.repeat(BLOCK / OF_BEFORE.len() + 1);
+    block.truncate(BLOCK);
+    (0..blocks).for_each(|b| disk.write(b, &block).unwrap());
+    disk.flush().unwrap();
+    disk
+}
+
+fn a_database_beside_it(disk: SimDisk, seed: u64) -> (InTheSecondCopy<SimDisk>, Vec<Known>) {
+    let mut s = Store::format(InTheSecondCopy::of(disk), seed, Settings { packs: Packs::Nothing, ..Default::default() }, no_marks).unwrap();
+    let (mut rng, mut all) = (Rng::new(seed), vec![]);
+    for tx in 1..=120 {
+        let facts = some_facts(&mut rng, tx, 20);
+        commit(&mut s, tx, tx as i64, &facts).unwrap();
+        all.extend(facts);
+        s.step().unwrap();
+    }
+    (s.into_device(), all)
+}
+
+fn has_all_of_it(s: &mut Store<SimDisk>, all: &[Known], what: &str) {
+    assert!(everything(s, 120).unwrap() == by_looking_at_everything(all, b"", b"", At { valid: 500, known: 120 }), "{what}");
+}
+
+fn takes_its_place(seeds: std::ops::Range<u64>, encrypts_whole_blocks: bool) {
+    const BLOCKS: u64 = 1201;
+    let (made, all) = a_database_beside_it(full_of_something_else(BLOCKS, 1), 1);
+    let (mut made, first_block) = made.into_device_and_first_block();
+    let before = full_of_something_else(BLOCKS, 1);
+    let is_whole_in_the_first_copy = |d: &mut SimDisk| (0..BLOCKS / 2).all(|b| d.block(b) == before.clone().block(b));
+    assert!(is_whole_in_the_first_copy(&mut made), "the first copy was written to");
+    assert!(Store::open(made.clone(), no_marks).is_err(), "nobody said that it counts");
+    let (mut not_yet, mut replaced) = (0, 0);
+    for seed in seeds {
+        for cut in 0.. {
+            let mut disk = made.clone();
+            (disk.rng, disk.encrypts_whole_blocks) = (Rng::new(seed << 32 | cut), encrypts_whole_blocks);
+            disk.crash_after_operations = Some(cut);
+            let mut beside = InTheSecondCopy::of(disk);
+            beside.write(BLOCKS / 2, &first_block).unwrap();
+            let mut disk = match takes_the_place_of_what_was_there(beside) {
+                Ok(d) | Err((_, d)) => d,
+            };
+            let was_cut = disk.crashed;
+            disk.power_cycle();
+            disk.crash_after_operations = Some(disk.rng.below(40)).filter(|_| was_cut && cut % 2 == 1);
+            let what = format!("seed {seed} cut {cut}");
+            let mut s = match Store::open(disk, no_marks) {
+                Ok(o) => o.store,
+                Err((_, mut disk)) => {
+                    disk.crashed = false;
+                    let counts = db_disk::what_a_whole_block_says_about_its_database(&disk.block(BLOCKS / 2)).is_some();
+                    disk.power_cycle();
+                    if !counts {
+                        assert!(is_whole_in_the_first_copy(&mut disk), "{what}: neither is whole");
+                        not_yet += 1;
+                        continue;
+                    }
+                    open(disk)
+                }
+            };
+            replaced += 1;
+            s.device().crash_after_operations = None;
+            let lives_without = |disk: &SimDisk, copy: u64| {
+                let mut only_one_left = disk.clone();
+                (0..BLOCKS / 2).for_each(|b| only_one_left.rot(b + copy * (BLOCKS / 2)));
+                has_all_of_it(&mut open(only_one_left), &all, &what);
+            };
+            lives_without(s.device(), 1);
+            has_all_of_it(&mut s, &all, &what);
+            let mut r = s.rewrite();
+            while s.rewrite_step(&mut r, &mut Forgets).unwrap() == Rewritten::More {}
+            assert_eq!(s.rewrite_step(&mut r, &mut Forgets), Ok(Rewritten::Everywhere), "{what}");
+            let mut disk = s.into_device();
+            let left: Vec<u64> = (0..BLOCKS / 2 * 2).filter(|b| disk.block(*b).windows(OF_BEFORE.len()).any(|w| w == OF_BEFORE)).collect();
+            assert_eq!(left, [], "{what}: still there");
+            [0, 1].iter().for_each(|copy| lives_without(&disk, *copy));
+            if !was_cut {
+                break;
+            }
+        }
+    }
+    assert!(not_yet > 0 && replaced > 50, "{not_yet} {replaced}");
+}
+#[test] fn a_database_takes_the_place_of_what_was_there_a() { takes_its_place(0..8, false) }
+#[test] fn a_database_takes_the_place_of_what_was_there_b() { takes_its_place(8..16, false) }
+#[test] fn a_database_takes_the_place_of_what_was_there_on_an_encrypted_disk() { takes_its_place(16..24, true) }
+
+#[test]
+fn nothing_of_before_is_left_where_no_chunk_fits() {
+    const BLOCKS: u64 = 49_152;
+    let mut disk = SimDisk::new(BLOCKS, 1);
+    let mut block = OF_BEFORE.to_vec();
+    block.resize(BLOCK, 1);
+    for b in (BLOCKS / 2 - 20..BLOCKS / 2).chain(BLOCKS - 20..BLOCKS).chain(1..40) {
+        disk.write(b, &block).unwrap();
+    }
+    let (made, all) = a_database_beside_it(disk, 1);
+    let Ok(disk) = takes_the_place_of_what_was_there(made) else { panic!("nothing failed") };
+    let mut s = open(disk);
+    assert!(s.device().holds(OF_BEFORE));
+    let mut r = s.rewrite();
+    while s.rewrite_step(&mut r, &mut Forgets).unwrap() == Rewritten::More {}
+    assert!(!s.device().holds(OF_BEFORE));
+    has_all_of_it(&mut s, &all, "after erasing");
+}
+
+#[test]
+fn what_could_not_be_cleared_before_a_root_is_cleared_with_the_first_erase() {
+    const BLOCKS: u64 = 1200;
+    let mut disk = full_of_something_else(BLOCKS, 1);
+    let of_both_roots_but_the_first = || (2..5).chain(6..9);
+    disk.read_only = of_both_roots_but_the_first().chain(of_both_roots_but_the_first().map(|b| b + BLOCKS / 2)).collect();
+    let mut s = Store::format(disk, 1, Settings { packs: Packs::Nothing, ..Default::default() }, no_marks).unwrap();
+    commit(&mut s, 1, 1, &[Known { key: b"k".to_vec(), tx: 1, from: SINCE_EVER, to: FOREVER, value: vec![1] }]).unwrap();
+    s.device().read_only.clear();
+    let mut r = s.rewrite();
+    while s.rewrite_step(&mut r, &mut Forgets).unwrap() == Rewritten::More {}
+    assert!(!s.device().holds(OF_BEFORE));
 }
 
 #[test] fn erased_for_good_whatever_goes_wrong_a() { erased_for_good(40..140, 1200, true) }

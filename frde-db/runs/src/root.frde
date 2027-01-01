@@ -8,7 +8,7 @@ use crate::{
     STILL_SEEN,
 };
 use alloc::{rc::Rc, vec, vec::Vec};
-use db_disk::{crc32c, BLOCK, STARTS_A_DATABASE};
+use db_disk::{block_that_starts_a_database, crc32c, what_a_whole_block_says_about_its_database, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
 use db_wal::Place;
 
 const ROOT_MAGIC: &[u8; 8] = b"FRDEDBR1";
@@ -40,6 +40,7 @@ pub struct Layout {
     pub blocks_of_a_chunk: u64,
     pub salt: u64,
     pub settings: Settings,
+    pub is_only_in_the_second_copy: bool,
 }
 
 impl Layout {
@@ -52,6 +53,7 @@ impl Layout {
             blocks_of_a_chunk: (copy / 8192).clamp(1, 4096),
             salt,
             settings,
+            is_only_in_the_second_copy: false,
         };
         l.is_sound(blocks).then_some(l)
     }
@@ -74,32 +76,31 @@ impl Layout {
     }
 
     pub fn encode(&self) -> Vec<u8> {
-        let mut w = Writer(STARTS_A_DATABASE.to_vec());
+        let mut w = Writer::default();
         [self.salt, self.blocks_of_a_copy, self.root_blocks, self.wal_blocks, self.blocks_of_a_chunk].iter().for_each(|n| w.fixed(*n));
         w.byte(self.settings.packs as u8);
         w.byte(self.settings.forgets_the_oldest_when_full as u8);
-        w.0.resize(BLOCK - 4, 0);
-        let sum = crc32c(0, &w.0);
-        w.short(sum);
-        w.0
+        w.byte(self.is_only_in_the_second_copy as u8);
+        block_that_starts_a_database(w.0)
     }
 
     pub fn decode(b: &[u8], blocks: u64) -> Option<Layout> {
-        let (body, sum) = b.split_last_chunk::<4>()?;
-        if !body.starts_with(STARTS_A_DATABASE) || crc32c(0, body) != u32::from_le_bytes(*sum) {
-            return None;
-        }
-        let r = &mut Reader(&body[8..]);
+        let r = &mut Reader(what_a_whole_block_says_about_its_database(b)?);
         let l = Layout {
             salt: r.fixed()?, blocks_of_a_copy: r.fixed()?, root_blocks: r.fixed()?, wal_blocks: r.fixed()?, blocks_of_a_chunk: r.fixed()?,
             settings: Settings { packs: Packs::from(r.byte()?)?, forgets_the_oldest_when_full: r.byte()? == 1 },
+            is_only_in_the_second_copy: r.byte()? == 1,
         };
         l.is_sound(blocks).then_some(l)
     }
 
     pub fn is_ours(b: &[u8]) -> bool {
-        b.starts_with(STARTS_A_DATABASE)
+        b.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)
     }
+}
+
+pub fn settings_on(first_block: &[u8], blocks: u64) -> Option<Settings> {
+    Layout::decode(first_block, blocks).map(|l| l.settings)
 }
 
 pub struct Root {

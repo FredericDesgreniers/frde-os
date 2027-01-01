@@ -279,7 +279,7 @@ pub fn far() -> PathBuf {
 
 // WHY: these tests share almost everything, so compiling each file by itself takes many times longer.
 const TOGETHER_WITH_THE_SLOWEST_FIRST: [(&str, &[&str]); 2] = [
-    (SAME, &["history", "world_chaos", "screen", "drawing", "t3", "browser", "log_chaos", "tabs", "link", "extensions", "panes"]),
+    (SAME, &["history", "world_chaos", "screen", "drawing", "t3", "browser", "log_chaos", "tabs", "link", "extensions", "panes", "map"]),
     (NEW_KEYS, &["effects", "net"]),
 ];
 pub const SAME: &str = "crates/sim/tests/together";

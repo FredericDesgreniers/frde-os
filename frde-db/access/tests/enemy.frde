@@ -293,3 +293,145 @@ fn a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told() {
     assert_eq!(w.session(1, b"ann", 53).unwrap().get(e, 1, now, |r| r.number).unwrap(), None);
     assert_eq!(w.session(1, b"ann", 53).unwrap().get(e, 1, since, |r| r.number).unwrap(), None);
 }
+
+type HiddenRow = (Vec<u8>, u32, u64);
+
+fn hidden_from(w: &mut World, user: &[u8], time: i64) -> Vec<HiddenRow> {
+    let now = w.as_the_owner().now(time);
+    let (mut all, mut seen) = (vec![], vec![]);
+    w.as_the_owner().scan(&Place::everything(1), Start::AtTheFirst, now, |r| { all.push((r.entity.to_vec(), r.attribute, r.number)); true }).unwrap();
+    w.session(1, user, time).unwrap().scan(Which::Under(b""), None, Start::AtTheFirst, now, |r| { seen.push((r.entity.to_vec(), r.attribute, r.number)); true }).unwrap();
+    all.retain(|r| !seen.contains(r));
+    all
+}
+
+#[test]
+fn nobody_writes_their_way_to_what_they_may_not_see() {
+    let (mut done, mut refused, mut labelled) = (0, 0, 0);
+    for seed in 0..500 {
+        let mut rng = Rng::new(seed);
+        let settings = Settings { packs: Packs::Notes, forgets_the_oldest_when_full: false };
+        let mut w = Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, settings, no_marks).unwrap());
+        let p = a_policy(&mut rng);
+        set(&mut w, 0, &p);
+        (0..seed % 12).for_each(|_| data(&mut rng, &mut w, 100));
+        for round in 0..40 {
+            let (time, user) = (200 + round, [&b"u0"[..], b"u1", b"u2"][rng.below(3) as usize]);
+            let entities = [an_entity(&mut rng), an_entity(&mut rng)];
+            let many = 1 + rng.below(3);
+            let mut writes: Vec<Write> = vec![];
+            for _ in 0..many {
+                let (e, attribute) = (&entities[rng.below(2) as usize], rng.below(4) as u32);
+                let value = match attribute { LABEL if rng.one_in(6) => Value::Gone, LABEL => Value::Text(LABELS[rng.below(4) as usize]), _ => Value::Int(rng.below(9) as i64) };
+                if !writes.iter().any(|x| (x.entity, x.attribute) == (&e[..], attribute)) {
+                    writes.push(Write::from_now_on(e, attribute, time - if rng.one_in(4) { 9 } else { 0 }, value));
+                }
+            }
+            let hidden = hidden_from(&mut w, user, time);
+            let may = writes.iter().all(|x| {
+                let right = if x.from < time { Rights::CHANGE.and(Rights::CORRECT_THE_PAST) } else { Rights::CHANGE };
+                if p.may(user, right, x.entity, x.attribute, None) {
+                    return true;
+                }
+                let new: Vec<&Write> = writes.iter().filter(|o| (o.entity, o.attribute) == (x.entity, LABEL)).collect();
+                let stays_theirs = new.iter().all(|n| matches!(n.value, Value::Text(t) if p.may(user, right, x.entity, x.attribute, Some(t))));
+                let was_never_there = !w.as_the_owner().was_anything_ever_said_about(1, x.entity).unwrap();
+                let is_theirs = match label_of(&mut w, time, x.entity) {
+                    Some(l) => p.may(user, right, x.entity, x.attribute, Some(&l)),
+                    None => was_never_there && !new.is_empty(),
+                };
+                is_theirs && stays_theirs
+            });
+            let may_label = |w: &mut World, e: &[u8]| {
+                let label = label_of(w, time, e);
+                p.may(user, Rights::CHANGE, e, LABEL, label.as_deref())
+            };
+            let theirs_to_label: Vec<bool> = hidden.iter().map(|(e, ..)| may_label(&mut w, e)).collect();
+            let answer = w.session(1, user, time).unwrap().commit(b"", b"", &[], &writes).unwrap();
+            assert_eq!(answer != Answer::MayNot, may, "seed {seed} round {round}: {answer:?} {writes:?}");
+            if answer == Answer::MayNot {
+                refused += 1;
+                continue;
+            }
+            done += 1;
+            labelled += !p.may(user, Rights::CHANGE, writes[0].entity, writes[0].attribute, None) as u32;
+            let still = hidden_from(&mut w, user, time);
+            let now = w.as_the_owner().now(time);
+            for (row, _) in hidden.iter().zip(&theirs_to_label).filter(|(_, may)| !**may) {
+                let is_what_it_was = w.as_the_owner().get(1, &row.0, row.1, now, |r| r.number).unwrap() == Some(row.2);
+                assert!(!is_what_it_was || still.contains(row), "seed {seed} round {round}: {user:?} got to see {row:?} by {writes:?}");
+            }
+        }
+    }
+    assert!(done > 300 && refused > 1000 && labelled > 50, "{done} {refused} {labelled}");
+}
+
+#[test]
+fn who_may_only_forget_their_own_shows_nothing_that_others_forgot() {
+    let mut w = Guard::new(Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap());
+    let role = |name: &[u8], under: &[u8]| Rule::role(name, &[Grant::under(Rights::SEE.and(Rights::FORGET), under)]);
+    let is = |name: &[u8], role: &[u8]| Rule::user(name, &[Has { role: role.to_vec(), is_for: vec![] }]);
+    let rules = [role(b"own", b"scratch/"), role(b"all", b""), is(b"eve", b"own"), is(b"ann", b"all")];
+    owner_writes(&mut w, 1, 1, &rules.iter().map(|r| r.write(1, FOREVER)).collect::<Vec<_>>());
+    owner_writes(&mut w, 2, 1, &[Write::from_now_on(b"client/1", 1, 2, Value::Text("private")), Write::from_now_on(b"scratch/1", 1, 2, Value::Int(1))]);
+    let (name, value) = Db::<SimDisk>::forget_this(&Place::under(1, b"client/"));
+    let (own_name, own) = Db::<SimDisk>::forget_this(&Place::under(1, b"scratch/"));
+    let forget = |name, value| Write::from_now_on(name, 0, 3, Value::Bytes(value)).of_the_system();
+    assert!(matches!(w.session(1, b"ann", 3).unwrap().commit(b"", b"", &[], &[forget(&name, &value)]).unwrap(), Answer::Done(Committed::At { .. })));
+    let sees = |w: &mut World| {
+        let now = w.as_the_owner().now(3);
+        w.session(1, b"ann", 3).unwrap().get(b"client/1", 1, now, |_| ()).unwrap().is_some()
+    };
+    assert!(!sees(&mut w));
+    for (name, value) in [(&name, &own), (&name, &vec![]), (&b"forget/".to_vec(), &own), (&own_name, &value), (&name, &value)] {
+        for attribute in [0, 1, 2] {
+            let writes = [Write { attribute, ..forget(name, value) }];
+            let answer = w.session(1, b"eve", 3).unwrap().commit(b"", b"", &[], &writes).unwrap();
+            assert!(matches!(answer, Answer::MayNot | Answer::Done(Committed::Refused(_))), "{answer:?} {writes:?}");
+            assert!(!sees(&mut w), "{writes:?}");
+        }
+    }
+    assert!(matches!(w.session(1, b"eve", 3).unwrap().commit(b"", b"", &[], &[forget(&own_name, &own)]).unwrap(), Answer::Done(Committed::At { .. })));
+    assert!(!sees(&mut w));
+}
+
+#[test]
+fn who_did_what_is_only_told_about_what_they_can_see() {
+    let (mut told, mut hidden) = (0, 0);
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut w = Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, Settings::default(), no_marks).unwrap());
+        let p = a_policy(&mut rng);
+        set(&mut w, 0, &p);
+        for _ in 0..40 {
+            data(&mut rng, &mut w, 100);
+        }
+        let now = w.as_the_owner().now(100);
+        for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
+            let who = Rights::SEE.and(Rights::SEE_WHO_DID_WHAT);
+            let everything_there_could_be = p.users.get(user).into_iter().flatten().any(|h| p.roles.get(&h.role).into_iter().flatten().any(|g| {
+                g.rights.has(who) && g.entities_under.is_empty() && !g.is_one_entity && g.only_labelled.is_none() && g.attributes == Attributes::All
+            }));
+            for number in 0..=now.known + 1 {
+                let of_this_tenant = w.as_the_owner().transaction(number).unwrap().filter(|t| t.tenant == 1);
+                let got = w.session(1, user, 100).unwrap().transaction(number).unwrap();
+                assert_eq!(got, of_this_tenant.filter(|_| everything_there_could_be), "seed {seed} {user:?} {number}");
+            }
+            for _ in 0..60 {
+                let (e, a) = (an_entity(&mut rng), rng.below(4) as u32);
+                let label = label_of(&mut w, 100, &e);
+                let newest = w.as_the_owner().get(1, &e, a, now, |r| r.number).unwrap();
+                let mut all = vec![];
+                w.as_the_owner().history(Space::Data, 1, &e, a, |r| all.push(r.number)).unwrap();
+                for n in all.iter().copied().chain([1, now.known]) {
+                    let right = if newest == Some(n) { who } else { who.and(Rights::SEE_THE_PAST) };
+                    let expected = (all.contains(&n) && p.may(user, right, &e, a, label.as_deref())).then(|| Who { by: b"owner".to_vec(), time: 100 });
+                    let got = w.session(1, user, 100).unwrap().who_changed(&e, a, n).unwrap();
+                    assert_eq!(got, expected, "seed {seed} {user:?} {e:?} {a} {n}");
+                    if got.is_some() { told += 1 } else { hidden += 1 }
+                }
+            }
+        }
+    }
+    assert!(told > 200 && hidden > 2000, "{told} {hidden}");
+}

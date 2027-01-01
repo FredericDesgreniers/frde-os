@@ -80,7 +80,7 @@ impl<D: BlockDevice> Store<D> {
                 if index.is_all_newer_than(at.known) || !index.may_have(h) {
                     continue;
                 }
-                let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) else { continue };
+                let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key, key)?.filter(|c| c.key() == key) else { continue };
                 let found = c.newest_at(&mut self.cache, &mut self.files, at)?;
                 let tx = |f: &Found| f.block.tx(f.fact);
                 best = match (best, found) {
@@ -109,7 +109,7 @@ impl<D: BlockDevice> Store<D> {
             if !index.may_have(h) {
                 continue;
             }
-            if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) {
+            if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key, key)?.filter(|c| c.key() == key) {
                 return Ok(Some(c.newest_tx_of_this_key(&mut self.files)?));
             }
         }
@@ -146,12 +146,12 @@ impl<D: BlockDevice> Store<D> {
                 break;
             }
             let mut found: Vec<(u64, Period, Vec<u8>)> = vec![];
-            for run in level.runs_mut().filter(|r| known < r.seen_before) {
+            for run in level.runs_mut().filter(|r| r.may_be_seen_at(known)) {
                 let index = run.index(&mut self.files)?;
                 if index.is_all_newer_than(known) || !index.may_have(h) {
                     continue;
                 }
-                if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) {
+                if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key, key)?.filter(|c| c.key() == key) {
                     c.over_a_time(&mut self.cache, &mut self.files, time, known, &mut |f| found.push((f.tx, Period { from: f.from, to: f.to }, f.value.to_vec())))?;
                 }
             }
@@ -172,7 +172,7 @@ impl<D: BlockDevice> Store<D> {
                 if !index.may_have(h) {
                     continue;
                 }
-                if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key)?.filter(|c| c.key() == key) {
+                if let Some(c) = Cursor::at_or_after(&mut self.cache, &mut self.files, index, key, key)?.filter(|c| c.key() == key) {
                     c.all_of_this_key(&mut self.files, each)?;
                 }
             }
@@ -196,7 +196,7 @@ impl<D: BlockDevice> Store<D> {
                 if index.is_all_newer_than(at.known) {
                     continue;
                 }
-                if let Some(c) = Cursor::at_or_after(cache, files, index, start)? {
+                if let Some(c) = Cursor::at_or_after(cache, files, index, start, prefix)? {
                     sources.push((Source::Run(c), n as u32 + 2));
                 }
             }
@@ -238,7 +238,7 @@ impl<D: BlockDevice> Store<D> {
             for i in (0..same).rev() {
                 let more = match &mut sources[i].0 {
                     Source::Mem { rest, now } => rest.next().map(|(k, v)| *now = (k, v)).is_some(),
-                    Source::Run(c) => c.next_key_known_at(cache, files, at.known)?,
+                    Source::Run(c) => c.next_key_known_at(cache, files, at.known, prefix)?,
                 };
                 if !more {
                     sources.remove(i);

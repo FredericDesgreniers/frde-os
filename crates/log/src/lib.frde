@@ -24,14 +24,13 @@
 //! other mirror, and refuses to open when both copies are bad. Damaged history
 //! never stops the log from opening: only that part of the past is gone.
 //!
-//! Owns: what is on disk: the layout, checksums, mirrors, repair, and when something counts as saved.
-//! Never: writes the disk of a machine that runs. That it can write at all is for the simulator, which makes old disks to bring up to date.
+//! Owns: what is on the disk of an older version: the layout, checksums, mirrors, repair, and when something counts as saved.
+//! Never: writes anything new on the disk of a machine. Opening one repairs it, which has to come before it's copied. All other writing is for the simulator, which makes old disks to bring up to date.
 //! Instead: `frde-db` keeps what happens now. Meaning goes in `harness`.
 //! Distrusts: every byte it reads from the disk.
 #![no_std]
 #![forbid(unsafe_code)]
 extern crate alloc;
-mod sparse;
 
 mod ahead;
 pub mod history;
@@ -43,9 +42,8 @@ use alloc::{vec, vec::Vec};
 pub use pack::{Packed, Packer};
 use history::{Heads, History, TIERS};
 
-pub use sparse::Sparse;
 pub use db_disk::crc32c;
-use db_disk::{BlockDevice, IoError, BLOCK, STARTS_A_DATABASE};
+use db_disk::{what_a_whole_block_says_about_its_database, BlockDevice, IoError, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
 
 const HEADER: usize = 64;
 const MAGIC: &[u8; 8] = b"FRDELOG2";
@@ -892,12 +890,35 @@ fn make_mirrors_same<D: BlockDevice>(dev: &mut D, layout: &Layout, area: u64, of
     same
 }
 
+pub fn starts_an_old_disk(block: &[u8]) -> bool {
+    block.starts_with(LAYOUT_MAGIC) || block.starts_with(old::MAGIC)
+}
+
+// WHY: the database is made in the second copy, and only once its first block is whole does it count. The first copy gets its first block last of all.
 pub fn is_there<D: BlockDevice>(dev: &mut D) -> bool {
-    let mut b = vec![0; BLOCK];
-    let half = dev.blocks() / 2;
-    let mut starts_with = |at: u64, what: &[u8; 8]| dev.read(at, &mut b).is_ok() && b.starts_with(what);
-    let is_replaced_already = starts_with(half, STARTS_A_DATABASE);
-    !is_replaced_already && (starts_with(0, LAYOUT_MAGIC) || starts_with(half, LAYOUT_MAGIC) || old::is_this(dev))
+    let (mut first, mut second) = (vec![0; BLOCK], vec![0; BLOCK]);
+    let could_be_read = [dev.read(0, &mut first).is_ok(), dev.read(dev.blocks() / 2, &mut second).is_ok()];
+    let is_replaced = first.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE) || what_a_whole_block_says_about_its_database(&second).is_some();
+    let has_a_layout = could_be_read[0] && first.starts_with(LAYOUT_MAGIC) || could_be_read[1] && second.starts_with(LAYOUT_MAGIC);
+    !is_replaced && (has_a_layout || old::is_this(dev))
+}
+
+pub struct FirstCopy<D>(pub D);
+
+impl<D: BlockDevice> BlockDevice for FirstCopy<D> {
+    fn blocks(&self) -> u64 {
+        self.0.blocks() / 2 * 2
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let blocks_of_a_copy = self.0.blocks() / 2;
+        self.0.read(block % blocks_of_a_copy, buf)
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), IoError> {
+        Err(IoError)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        Ok(())
+    }
 }
 
 #[cfg(test)]

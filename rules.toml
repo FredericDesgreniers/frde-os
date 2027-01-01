@@ -68,17 +68,17 @@ test = "crates/sim/tests/log_chaos.frde nothing_old_stays_behind_a_record"
 
 [[rule]]
 rule = "The map of a disk says that a part is used before it is"
-file = "crates/log/src/sparse.frde"
+file = "crates/web/src/sparse.frde"
 code = "self.save(written)?;"
 without = "self.written = written;"
-test = "crates/sim/tests/log_chaos.frde a_map_never_hides_what_was_saved"
+test = "crates/sim/tests/map.frde a_map_never_hides_what_was_saved"
 
 [[rule]]
 rule = "A log without a map isn't taken for an empty disk"
-file = "crates/log/src/sparse.frde"
-code = "[crate::LAYOUT_MAGIC, crate::old::MAGIC, STARTS_A_DATABASE].iter().any(|m| copies[0].starts_with(*m))"
+file = "crates/web/src/sparse.frde"
+code = "starts_a_disk_of_any_version(&copies[0])"
 without = "false"
-test = "crates/sim/tests/log_chaos.frde a_log_without_a_map_is_not_taken_for_one"
+test = "crates/sim/tests/map.frde a_log_without_a_map_is_not_taken_for_one"
 
 # The past
 
@@ -1999,7 +1999,7 @@ without = "clip(&old.text)"
 test = "crates/sim/tests/extensions.frde nothing_is_left_out_in_silence"
 
 [[rule]]
-rule = "A batch that is too large for the log is still saved"
+rule = "So much at once that the database has no room for it is still saved"
 file = "crates/harness/src/kept.frde"
 code = "bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE"
 without = "{ let _ = (bytes, room); false }"
@@ -2643,3 +2643,94 @@ file = "crates/harness/src/runtime.frde"
 code = "s.takes_the_system_down_each_time_it_is_drawn()"
 without = "false"
 test = "crates/sim/tests/long.frde an_app_that_takes_the_system_down_when_it_is_drawn_is_stopped_and_can_be_started_again"
+
+[[rule]]
+rule = "An old disk only counts as replaced once all of the block that says so is there"
+file = "crates/log/src/lib.frde"
+code = "what_a_whole_block_says_about_its_database(&second).is_some()"
+without = "second.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)"
+test = "crates/sim/tests/history.frde an_old_disk_survives_any_cut_in_the_moment_when_the_new_one_takes_its_place"
+
+[[rule]]
+rule = "What only the second copy of the oldest disks still has is repaired before anything is written there"
+file = "crates/log/src/old.frde"
+code = "!rec.good[*m as usize]"
+without = "false"
+test = "crates/sim/tests/history.frde an_old_disk_is_brought_up_to_date_with_a_cut_at_any_step_a"
+
+[[rule]]
+rule = "A first copy that isn't finished yet is made again at the next start"
+file = "frde-db/runs/src/store.frde"
+code = "of_second.filter(|l| found.is_none() && l.is_only_in_the_second_copy)"
+without = "None::<Layout>"
+test = "frde-db/runs/tests/chaos.frde a_database_takes_the_place_of_what_was_there_a"
+
+[[rule]]
+rule = "What is too small for a chunk is cleared too when something is erased"
+file = "frde-db/runs/src/rewrite.frde"
+code = "self.files.disk.blocks().saturating_sub(from).min(BLOCKS_CLEARED_AT_ONCE)"
+without = "0"
+test = "frde-db/runs/tests/chaos.frde nothing_of_before_is_left_where_no_chunk_fits"
+
+[[rule]]
+rule = "The rest of the room for a root is cleared too when something is erased"
+file = "frde-db/runs/src/store.frde"
+code = "bytes.resize(self.layout.root_blocks as usize * BLOCK, 0);"
+without = ""
+test = "frde-db/runs/tests/chaos.frde what_could_not_be_cleared_before_a_root_is_cleared_with_the_first_erase"
+
+[[rule]]
+rule = "After an error nobody hears that everything was erased"
+file = "frde-db/runs/src/rewrite.frde"
+code = "r.may_still_be_somewhere |= done.is_err();"
+without = ""
+test = "frde-db/runs/tests/chaos.frde after_an_error_nobody_hears_that_it_is_gone"
+
+[[rule]]
+rule = "Damage stops only who asks for what it has"
+file = "frde-db/runs/src/run.frde"
+code = "first > prefix && !first.starts_with(prefix)"
+without = "false"
+test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_everything_else_stays"
+
+[[rule]]
+rule = "What an index needs is read before a transaction is saved"
+file = "frde-db/facts/src/db.frde"
+code = "all.iter().try_for_each(|t| self.can_read_what_it_needs_for(t))?;"
+without = ""
+test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_everything_else_stays"
+
+[[rule]]
+rule = "Nobody hides one place under the name of another"
+file = "frde-db/facts/src/db.frde"
+code = "w.entity == Self::forget_this(&place).0"
+without = "true"
+test = "frde-db/facts/tests/rules.frde nobody_undoes_the_forgetting_of_others"
+
+[[rule]]
+rule = "Nothing counts as forgotten until every copy has said so"
+file = "frde-db/facts/src/forget.frde"
+code = "g.is_some_and(|g| p.number <= g.until)"
+without = "g.is_none_or(|g| p.number <= g.until)"
+test = "frde-db/facts/tests/rules.frde what_one_copy_may_still_have_is_not_said_to_be_forgotten"
+
+[[rule]]
+rule = "Who writes next knows all that the one before saved"
+file = "frde-db/facts/src/copy.frde"
+code = "self.db.last_number() < the_one_before.last_number"
+without = "false"
+test = "frde-db/facts/tests/rules.frde a_copy_never_answers_for_longer_than_it_may_or_with_less_than_it_should_know"
+
+[[rule]]
+rule = "Nobody labels what is there already to get to see it"
+file = "frde-db/access/src/session.frde"
+code = "gets_one && !self.db().was_anything_ever_said_about(tenant, w.entity)?"
+without = "gets_one"
+test = "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may_not_see"
+
+[[rule]]
+rule = "Only who may see everything reads what was written down about a transaction"
+file = "frde-db/access/src/session.frde"
+code = "!self.access.may_everywhere_in(Rights::SEE.and(Rights::SEE_WHO_DID_WHAT), &Place::everything(tenant))"
+without = "false"
+test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see"

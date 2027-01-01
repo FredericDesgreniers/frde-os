@@ -54,7 +54,10 @@ pure = true
 uses = ["db-disk", "db-facts", "db-sim"]
 attacks = [
     "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told",
+    "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may_not_see",
     "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer",
+    "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see",
+    "frde-db/access/tests/enemy.frde who_may_only_forget_their_own_shows_nothing_that_others_forgot",
 ]
 
 # Only for tests: a disk that breaks, and a made-up trading firm that pushes the database.
@@ -65,7 +68,7 @@ uses = ["db-disk"]
 uses = ["db-sim", "frde-db"]
 attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
 
-# What the disks of older versions look like. The system only reads them, once, to write all of it into the database.
+# What the disks of older versions look like. The system repairs one and then reads it, once, to write all of it into the database.
 [fos-log]
 pure = true
 uses = ["db-disk", "miniz_oxide"]
@@ -194,7 +197,7 @@ attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-shell", "fos-ui", "frde-db"]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "frde-db"]
 attacks = ["crates/sim/tests/browser.frde a_hostile_page_changes_nothing", "crates/web/tests/walls.mjs"]
 
 # The other end of the simulated network, which is other people's Rust and C.
@@ -203,7 +206,7 @@ uses = ["fos-json", "rcgen", "rustls", "smoltcp"]
 
 [fos-sim]
 uses = [
-    "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-run", "fos-shell",
+    "db-sim", "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-run", "fos-shell",
     "fos-t3", "fos-ui", "fos-web", "frde-db",
 ]
 

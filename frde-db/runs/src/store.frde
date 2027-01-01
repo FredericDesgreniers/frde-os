@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_disk::{BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
+use db_disk::{make_the_first_copy_from_the_second, BlockDevice, InTheSecondCopy, IoError, Mirrors, Unreadable, BLOCK, COPIES};
 use db_wal::{AppendError, Place, RecoverError, Wal};
 
 const LEVELS_THAT_BECOME_ONE: usize = 4;
@@ -135,24 +135,21 @@ impl<D: BlockDevice> Store<D> {
         }
     }
 
-    // WHY: what says that this device is ours comes last, so a power cut before that leaves one that nobody was told is ready.
     pub fn format(dev: D, salt: u64, settings: Settings, mark: Mark) -> Result<Store<D>, OpenError> {
         let layout = Layout::for_new_device(dev.blocks(), salt, settings).ok_or(OpenError::TooSmall)?;
         let io = |_: IoError| OpenError::Io;
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
         disk.clear(0, 1);
         disk.flush().map_err(io)?;
-        let mut at = 1;
-        while at < layout.heap() {
-            let n = (layout.heap() - at).min(BLOCKS_LOOKED_OVER_AT_ONCE);
-            disk.clear(at, n);
-            at += n;
+        for at in (1..layout.heap()).step_by(BLOCKS_LOOKED_OVER_AT_ONCE as usize) {
+            disk.clear(at, (layout.heap() - at).min(BLOCKS_LOOKED_OVER_AT_ONCE));
         }
         let wal = Wal::new(layout.wal(), layout.wal_blocks, salt);
         let root = Root { generation: 0, last_tx: 0, last_time: i64::MIN, horizon: 0, next_level: 0, wal: wal.next(), levels: vec![], journal: vec![] };
         let mut store = Store::with(disk, layout, root, wal, mark);
         store.save_root().map_err(|_| OpenError::Io)?;
-        store.files.disk.write(0, &layout.encode()).map_err(io)?;
+        let says_that_all_before_it_is_there = layout.encode();
+        store.files.disk.write(0, &says_that_all_before_it_is_there).map_err(io)?;
         store.files.disk.flush().map_err(io)?;
         Ok(store)
     }
@@ -366,7 +363,10 @@ impl<D: BlockDevice> Store<D> {
         let root = Root { generation, last_tx, last_time, horizon: self.horizon, next_level: self.next_level, wal, levels, journal };
         let bytes = root.encode(self.layout.salt, self.layout.root_blocks);
         (self.levels, self.journal) = (root.levels, root.journal);
-        let bytes = bytes.ok_or(StoreError::Full)?;
+        let mut bytes = bytes.ok_or(StoreError::Full)?;
+        if self.files.nothing_stays_behind_a_file {
+            bytes.resize(self.layout.root_blocks as usize * BLOCK, 0);
+        }
         self.files.disk.flush()?;
         self.files.disk.write(self.layout.slot(generation), &bytes)?;
         self.files.disk.flush()?;
@@ -725,12 +725,12 @@ impl<D: BlockDevice> Store<D> {
         }
         for run in levels.iter_mut().filter(|l| l.last_tx > since).filter_map(|l| l.live.as_mut()) {
             let index = run.index(files)?;
-            let mut at = Cursor::at_or_after(cache, files, index, prefix)?;
+            let mut at = Cursor::at_or_after(cache, files, index, prefix, prefix)?;
             while let Some(c) = at.as_mut().filter(|c| c.key().starts_with(prefix)) {
                 if c.newest_tx_of_this_key(files)? > since {
                     each(c.key());
                 }
-                if !c.next_key_since(cache, files, since)? {
+                if !c.next_key_since(cache, files, since, prefix)? {
                     break;
                 }
             }
@@ -839,6 +839,29 @@ fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize
 
 type CopiesOfItWrittenAgain = u64;
 
+// WHY: until the first copy is whole and says what it is, only the second one is the database. A power cut in between means doing it again.
+fn make_the_first_copy<D: BlockDevice>(dev: &mut D, l: Layout) -> Result<Layout, IoError> {
+    let l = Layout { is_only_in_the_second_copy: false, ..l };
+    make_the_first_copy_from_the_second(dev, 1..l.blocks_of_a_copy)?;
+    let _the_second_copy_says_it_too = dev.write(0, &l.encode());
+    dev.flush()?;
+    dev.write(l.blocks_of_a_copy, &l.encode())?;
+    dev.flush()?;
+    Ok(l)
+}
+
+pub fn takes_the_place_of_what_was_there<D: BlockDevice>(made: InTheSecondCopy<D>) -> Result<D, (OpenError, D)> {
+    let (mut dev, first_block) = made.into_device_and_first_block();
+    let Some(l) = Layout::decode(&first_block, dev.blocks()) else { return Err((OpenError::Blank, dev)) };
+    let mut counts = || {
+        dev.flush()?;
+        dev.write(l.blocks_of_a_copy, &Layout { is_only_in_the_second_copy: true, ..l }.encode())?;
+        dev.flush()?;
+        make_the_first_copy(&mut dev, l)
+    };
+    if counts().is_ok() { Ok(dev) } else { Err((OpenError::Io, dev)) }
+}
+
 fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWrittenAgain), OpenError> {
     let blocks = dev.blocks();
     let expected = Layout::for_new_device(blocks, 0, Settings::default()).ok_or(OpenError::TooSmall)?;
@@ -848,6 +871,9 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     let copy = found.map_or(expected.blocks_of_a_copy, |l| l.blocks_of_a_copy);
     let second_read = dev.read(copy, &mut second);
     let of_second = Layout::decode(&second, blocks);
+    if let Some(l) = of_second.filter(|l| found.is_none() && l.is_only_in_the_second_copy) {
+        return make_the_first_copy(dev, l).map(|l| (l, 0)).map_err(|_| OpenError::Io);
+    }
     if let Some(l) = found.or(of_second) {
         let mut written_again = 0;
         for (is_there, copy) in [(found.is_some(), 0), (of_second == Some(l), 1)] {

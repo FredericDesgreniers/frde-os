@@ -90,10 +90,6 @@ impl Access {
         if labels.is_empty() { May::No } else { May::IfItIsLabelled(labels) }
     }
 
-    pub fn may_at_all(&self, right: Rights) -> bool {
-        self.reaches.iter().any(|r| r.rights.has(right))
-    }
-
     pub fn may_everywhere_in(&self, right: Rights, p: &Place) -> bool {
         self.reaches.iter().any(|r| {
             let has_the_attributes = p.attribute.map_or(r.attributes == Attributes::All, |a| r.attributes.has(a));
