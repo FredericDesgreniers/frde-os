@@ -1527,8 +1527,8 @@ test = "crates/sim/tests/link.frde changes_put_together_do_what_they_did_one_by_
 [[rule]]
 rule = "Keys for an app that nobody sees aren't played back later"
 file = "crates/web/src/tabs.frde"
-code = "let was_pressed_blindly = self.nobody_sees_the_apps &&"
-without = "let was_pressed_blindly = false &&"
+code = "self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppKey { .. }))"
+without = "false"
 test = "crates/sim/tests/link.frde keys_for_an_app_that_nobody_sees_are_not_kept"
 
 # What is on the screen
