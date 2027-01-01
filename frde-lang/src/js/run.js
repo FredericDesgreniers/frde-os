@@ -88,7 +88,7 @@ function fail(code, at) {
   failed(`attempt to ${why}`, at);
 }
 function failed(why, at) {
-  const line = `panicked at ${at}:\n${why}\n`;
+  const line = `panicked at ${at ?? "std"}:\n${why}\n`;
   if (files) files.writeSync(2, line);
   else console.error(line);
   stop(101);
@@ -148,6 +148,22 @@ function list_at(p, n) {
   if (typeof p.k === "number") return new P(p.o, p.k, n);
   const { o: o, k: k } = p;
   return new P({ get 0() { return o[k]; }, set 0(v) { o[k] = v; } }, 0, n);
+}
+function all_in(v) {
+  return list_at(v.p, v.len);
+}
+function push_to(v, x) {
+  if (v.len === v.cap) {
+    if (v.cap === 0) v.p = new P([], 0);
+    v.cap = 4503599627370496;
+  }
+  v.p.o[v.p.k + v.len++] = x;
+}
+function order(a, b) {
+  return a < b ? 0 : a > b ? 2 : 1;
+}
+function is_same_text(a, b) {
+  return a.w === b.w && compare(a, b, a.w) === 0;
 }
 function view(o, k, n) {
   return new Proxy(new Array(n).fill(0), {
@@ -214,6 +230,7 @@ function filled(b, size, signed) {
   return near(signed ? BigInt.asIntN(size * 8, all) : all);
 }
 function compare(a, b, n) {
+  if (a.o === b.o && a.k === b.k) return 0;
   for (let i = 0; i < n; i++) {
     const d = a.o[a.k + i] - b.o[b.k + i];
     if (d !== 0) return d;

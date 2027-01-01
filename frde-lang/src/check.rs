@@ -1771,6 +1771,14 @@ impl<'a> Check<'a> {
                     if matches!(*t, Kind::FnDef(f, _) if needs_unsafe_to_be_called(f)) || matches!(*t, Kind::Fn(h, ..) if h.risky) {
                         self.risky(at, "an unsafe function");
                     }
+                    if let (Kind::FnDef(f, _), [one], true) = (*t, args, crate::parse::is_for_scripts()) {
+                        let instead = if as_ctor(f).is_none() { crate::js::shared_instead(f) } else { None };
+                        if let (Some("format" | "told"), ExprKind::Format(pieces, all)) = (instead, &one.kind) {
+                            if let Some(made) = self.joined(pieces, all, ret, at) {
+                                return made;
+                            }
+                        }
+                    }
                     let xs = self.arguments(params, ret, args, want, at);
                     let made = ex(self.nodes, EK::Call(x, self.nodes.all(&xs)), ret, at);
                     return match (x.kind, *t) {
@@ -2384,6 +2392,44 @@ impl<'a> Check<'a> {
         let it = &mut self.closures[n - 1];
         (it.params, it.ret, it.body) = (pats, ret, body);
         ex(self.nodes, EK::Closure(n as u32 - 1), mk(Kind::Closure(id, self.args)), at)
+    }
+    // WHY: a script can put texts together by itself, so one that says nothing of how each value is written needs no form that is read while it runs.
+    fn joined(&mut self, pieces: ast::Ls<ast::FormatPiece>, args: ast::Ls<Expr>, ret: Ty, at: Span) -> Option<E<'a>> {
+        let mut form = String::new();
+        let mut which = vec![];
+        for p in pieces {
+            match *p {
+                ast::FormatPiece::Text(t) if !t.str().contains('\0') => form.push_str(t.str()),
+                ast::FormatPiece::Arg { arg, how, flags: 0, fill: ' ', align: 0, width: ast::Count::None, precision: ast::Count::None } if how.str() == "Display" => {
+                    form.push('\0');
+                    which.push(arg);
+                }
+                _ => return None,
+            }
+        }
+        // WHY: each is asked for once and in the order in which it's written, so it can only go there in that order too.
+        if !which.iter().copied().eq(0..args.len()) {
+            return None;
+        }
+        let std = crate_named(kw::std).unwrap();
+        let Some((Def::Mod(fmt), _)) = find_in(std, sym("fmt"), Space::Types) else { panic!("no fmt") };
+        let Some((Def::Fn(join), _)) = find_in(fmt, sym("joined"), Space::Values) else { panic!("no fmt::joined") };
+        let Some((Def::Trait(display), _)) = find_in(fmt, sym("Display"), Space::Types) else { panic!("no fmt::Display") };
+        let mut all: Vec<E<'a>> = vec![];
+        for a in args {
+            let mut x = self.expr(a, Nothing);
+            if matches!(*self.known(x.ty), Kind::Str | Kind::Slice(_) | Kind::Dyn(_)) {
+                x = ex(self.nodes, EK::Ref(false, x), x.ty.refer(false), at);
+            }
+            all.push(ex(self.nodes, EK::Ref(false, x), x.ty.refer(false), x.span));
+            let write = self.fn_item(trait_(display).fns[0].1, list(&[x.ty]), x.span);
+            all.push(write);
+        }
+        let tys: Vec<Ty> = all.iter().map(|x| x.ty).collect();
+        let all = ex(self.nodes, EK::Tuple(self.nodes.all(&all)), Ty::tuple(&tys), at);
+        let form = ex(self.nodes, EK::Str(sym(&form)), Ty::str().refer(false), at);
+        let item = self.fn_item(join, list(&[all.ty, ret]), at);
+        Some(ex(self.nodes, EK::Call(item, self.nodes.all(&vec![form, all])), ret, at))
     }
     fn format(&mut self, pieces: ast::Ls<ast::FormatPiece>, args: ast::Ls<Expr>, at: Span) -> E<'a> {
         let std = crate_named(kw::std).unwrap();

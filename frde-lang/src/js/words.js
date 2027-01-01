@@ -56,6 +56,11 @@ function told(a) {
   write_args(new P(out, 0, into_told), a);
   return out.said;
 }
+function shown_by(f, v) {
+  const out = new Told();
+  f(v, new P([{ out: new P(out, 0, into_told), how: PLAIN }], 0));
+  return out.said;
+}
 function string_of(s) {
   const p = text(s);
   return { p: p, cap: p.w, len: p.w };
@@ -96,6 +101,10 @@ function pad_bits(f, v, base, is_upper, prefix) {
 }
 function decimal(up, n) {
   return string_of((up ? "" : "-") + n);
+}
+function float_of_text(s) {
+  const t = said(s), of = RegExp("^([+-]?)(?:(inf|infinity)|(nan)|(?:[0-9]+[.]?[0-9]*|[.][0-9]+)(?:e[+-]?[0-9]+)?)$", "i").exec(t);
+  return !of ? null : of[3] ? NaN : of[2] ? (of[1] === "-" ? -Infinity : Infinity) : Number(t);
 }
 function float_parts(v, is_32) {
   v = Math.abs(v);

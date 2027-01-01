@@ -62,6 +62,7 @@ macro_rules! floats {
         impl FromStr for $t {
             type Err = ParseFloatError;
             fn from_str(s: &str) -> Result<$t, ParseFloatError> {
+                if cfg!(target_arch = "js") && $mant == 52 { return match float_of_text(s) { Some(v) => Ok(v as $t), None => Err(ParseFloatError { empty: s.is_empty() }) } }
                 let (minus, read) = read(s)?;
                 let v = match read { Read::Nan => $t::NAN, Read::Inf => $t::INFINITY, Read::Number(d, e) => $t::from_bits(nearest(&d, e, $mant, $exp) as $u) };
                 Ok(if minus { -v } else { v })
@@ -202,6 +203,13 @@ fn fewest_digits(v: f64, m: u64, e: i32, edge: bool, single: bool) -> (u64, i32)
     }
 }
 
+// WHY: every browser has this one, and it finds the nearest `f64` too. From there to an `f32` would round twice.
+#[js = "float_of_text"]
+fn float_of_text(s: &str) -> Option<f64> {
+    let (minus, read) = read(s).ok()?;
+    let v = match read { Read::Nan => f64::NAN, Read::Inf => f64::INFINITY, Read::Number(d, e) => f64::from_bits(nearest(&d, e, 52, 11)) };
+    Some(if minus { -v } else { v })
+}
 type DigitsWithoutPoint = Vec<u8>;
 type TimesTenToThe = i64;
 enum Read { Nan, Inf, Number(DigitsWithoutPoint, TimesTenToThe) }

@@ -302,7 +302,7 @@ impl str {
     pub fn into_string(self: Box<str>) -> String { let n = self.len(); let p = Box::into_raw(self) as *mut u8; unsafe { String::from_utf8_unchecked(Vec::from_raw_parts(p, n, n)) } }
     pub fn escape_debug(&self) -> String { let mut s = String::new(); for c in self.chars() { fmt::escape(c, '\0', &mut s).ok(); } s }
 }
-impl PartialEq for str { #[inline] fn eq(&self, o: &str) -> bool { let n = self.len(); n == o.len() && unsafe { crate::intrinsics::compare_bytes(self.as_ptr(), o.as_ptr(), n) } == 0 } }
+impl PartialEq for str { #[inline] #[js = "is_same_text"] fn eq(&self, o: &str) -> bool { let n = self.len(); n == o.len() && unsafe { crate::intrinsics::compare_bytes(self.as_ptr(), o.as_ptr(), n) } == 0 } }
 impl Eq for str {}
 impl PartialOrd for str { #[inline] fn partial_cmp(&self, o: &str) -> Option<Ordering> { Some(self.cmp(o)) } }
 impl Ord for str { #[inline] fn cmp(&self, o: &str) -> Ordering { let r = unsafe { crate::intrinsics::compare_bytes(self.as_ptr(), o.as_ptr(), self.len().min(o.len())) }; if r != 0 { r.cmp(&0) } else { self.len().cmp(&o.len()) } } }

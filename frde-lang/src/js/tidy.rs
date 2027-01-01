@@ -236,6 +236,15 @@ impl Ex {
             }
         }
     }
+    fn each_use(&self, f: &mut dyn FnMut(Var, Use)) {
+        for b in &self.bits {
+            match b {
+                Bit::Var(v, u) => f(*v, *u),
+                Bit::Function(i) => see_each_ex(&i.steps, &mut |x| x.each_use(f)),
+                Bit::Text(_) => {}
+            }
+        }
+    }
     fn has(&self, v: Var) -> bool {
         let mut has = false;
         self.each_var(&mut |w| has |= w == v);
@@ -977,12 +986,16 @@ fn mapped(x: &Ex, f: &dyn std::ops::Fn(Var, Use) -> Option<Ex>, inside: &dyn std
             Bit::Text(_) => None,
             Bit::Function(i) => Some(Ex::bit(Bit::Function(Box::new(Inner { steps: inside(i.steps.clone()), params: i.params.clone(), ..**i })), Does::Nothing)),
         };
-        let new = new.unwrap_or_else(|| Ex::bit(b.clone(), Does::Nothing));
+        let mut new = new.unwrap_or_else(|| Ex::bit(b.clone(), Does::Nothing));
         if let (false, Some(Bit::Text(before)), Some(Bit::Text(after))) = (matches!(new.is, Is::Other), e.bits.last_mut(), x.bits.get(i + 1)) {
             let copier = before.strip_suffix('(').map_or(before.len(), |b| b.trim_end_matches(|c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$').len());
             if before[copier..].starts_with(COPIER) && after.starts_with(')') {
                 before.truncate(copier);
                 without_copying = true;
+            } else if &before[copier..] == "at(" && !before[..copier].ends_with('.') && after.starts_with(')') && new.part(sym("o")).is_some() && new.part(sym("k")).is_some() {
+                before.truncate(copier);
+                without_copying = true;
+                new = new.behind(false);
             }
         }
         e.add(new);
@@ -1061,7 +1074,7 @@ fn what_calls_did(before: &[(&Bit, bool)]) -> Does {
     let of_a_call = |name: &str| {
         match name {
             "" | "P" | "low" | "as_i64" | "as_u64" => Does::Nothing,
-            "at" | "first" | "offset" => Does::Reads,
+            "at" | "first" | "offset" | "all_in" | "said" | "string_of" | "char_text" | "is_same_text" | "order" => Does::Reads,
             n if n.starts_with(COPIER) || made_for_numbers(n).is_some() => Does::MayStop,
             _ => Does::Changes,
         }
@@ -1319,6 +1332,24 @@ fn is_there(x: &Ex) -> Option<Ex> {
     Some(out)
 }
 impl Ex {
+    fn seen_at_once(&self, nth: usize, from: usize) -> Option<Ex> {
+        let (mut deep, mut is_in_text) = (0, false);
+        for (i, b) in self.bits.iter().enumerate().skip(nth) {
+            let Bit::Text(t) = b else { continue };
+            for (k, c) in t.char_indices().skip_while(|c| i == nth && c.0 < from + "at(get_at".len()) {
+                is_in_text ^= c == '"';
+                if is_in_text { continue; }
+                deep += (c == '(') as i32 - (c == ')') as i32;
+                if deep > 0 || c != ')' { continue; }
+                if !t[k + 1..].starts_with(')') { return None; }
+                let mut x = Ex { is: Is::Other, ..self.clone() };
+                if let Bit::Text(t) = &mut x.bits[i] { t.remove(k); }
+                if let Bit::Text(t) = &mut x.bits[nth] { t.replace_range(from..from + "at(get_at(".len(), "see("); }
+                return Some(x);
+            }
+        }
+        None
+    }
     fn is_one_call(&self) -> bool {
         let mut depth = 0;
         let all = self.bits.iter().filter_map(|b| if let Bit::Text(t) = b { Some(t.as_str()) } else { None }).collect::<String>();
@@ -1341,7 +1372,49 @@ fn part_at_once(x: &Ex) -> Option<Ex> {
     t.insert_str(0, if is_seen { "at(at_part(" } else { "at_part(" });
     Some(out)
 }
+// WHY: a pointer to what is live right now is only there for whoever keeps it.
+fn seen_without_a_pointer(mut l: Vec<St>, vars: &[Called]) -> Vec<St> {
+    const POINTS: &str = "get_at(";
+    let mut only_seen: Set<Var> = Set::default();
+    each_set(&l, &mut |v, x| if matches!(x.bits.first(), Some(Bit::Text(t)) if t.starts_with(POINTS)) && x.is_one_call() { only_seen.insert(v); });
+    only_seen.retain(|v| !vars[*v as usize].is_param);
+    let mut times: Map<Var, u32> = Map::default();
+    each_set(&l, &mut |v, _| *times.entry(v).or_default() += 1);
+    only_seen.retain(|v| times[v] == 1);
+    see_each_ex(&l, &mut |x| x.each_use(&mut |v, u| if u != Use::Behind { only_seen.remove(&v); }));
+    if !only_seen.is_empty() {
+        l = each_ex(l, &|x| without_a_pointer(&x, &only_seen));
+        l = each_set_changed(l, &|v, x| if only_seen.contains(&v) {
+            let mut x = Ex { is: Is::Other, ..x };
+            let Some(Bit::Text(t)) = x.bits.first_mut() else { unreachable!() };
+            t.replace_range(..POINTS.len(), "see(");
+            x
+        } else { x });
+    }
+    l
+}
+fn without_a_pointer(x: &Ex, those: &Set<Var>) -> Ex {
+    mapped(x, &|v, _| those.contains(&v).then(|| Ex::var(v)), &|l| each_ex(l, &|x| without_a_pointer(&x, those)))
+}
+fn each_set_changed(l: Vec<St>, f: &dyn std::ops::Fn(Var, Ex) -> Ex) -> Vec<St> {
+    also_inside(l, &|l| l.into_iter().map(|s| set_changed(s, f)).collect())
+}
+fn set_changed(s: St, f: &dyn std::ops::Fn(Var, Ex) -> Ex) -> St {
+    let all = |l: Vec<St>| l.into_iter().map(|s| set_changed(s, f)).collect::<Vec<St>>();
+    match s {
+        St::Set(v, x) => St::Set(v, f(v, x)),
+        St::If(x, a, b) => St::If(x, all(a), all(b)),
+        St::Choose(n, x, l, d) => St::Choose(n, x, l.into_iter().map(|(n, l)| (n, all(l))).collect(), all(d)),
+        St::Loop(n, l) => St::Loop(n, all(l)),
+        St::Block(n, l) => St::Block(n, all(l)),
+        s => s,
+    }
+}
 fn known(mut x: Ex) -> Ex {
+    while let Some((i, from)) = x.bits.iter().enumerate().find_map(|(i, b)| if let Bit::Text(t) = b { Some((i, t.match_indices("at(get_at(").map(|m| m.0).find(|n| !t[..*n].ends_with(is_of_a_name))?)) } else { None }) {
+        let Some(y) = x.seen_at_once(i, from) else { break };
+        x = y;
+    }
     if let Some(x) = part_at_once(&x) {
         return x;
     }
@@ -1403,7 +1476,7 @@ fn known(mut x: Ex) -> Ex {
         return if is_fixed(a) && is_fixed(b) { yes(a == b) } else { x };
     }
     let inside = |f: &str| t.strip_prefix(f)?.strip_suffix(')');
-    if let Some((Some(i), Some((Some(n), _)))) = inside("index(").and_then(|t| t.split_once(", ")).map(|(i, r)| (literal(i), r.split_once(", ").map(|(n, at)| (literal(n), at)))) {
+    if let Some((Some(i), Some((Some(n), _)))) = inside("index(").and_then(|t| t.split_once(", ")).map(|(i, r)| (literal(i), Some(r.split_once(", ").map_or((literal(r), ""), |(n, at)| (literal(n), at))))) {
         if i < n {
             return Ex::text("undefined", WHOLE);
         }
@@ -1738,7 +1811,7 @@ impl Function {
                 count = Count::new(&self.vars);
                 count.all(&l);
             }
-            l = short(also_inside(put_together(l, &count, &stays), &|l| each_ex(l, &known)));
+            l = short(also_inside(put_together(seen_without_a_pointer(l, &self.vars), &count, &stays), &|l| each_ex(l, &known)));
             if before == l.iter().map(size).sum::<usize>() && same.is_empty() && !is_apart {
                 break;
             }
