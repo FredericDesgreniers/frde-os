@@ -21,20 +21,19 @@ const LEAST: f64 = 180.0;
 const ROOM_FOR_THE_REST: f64 = 320.0;
 const BY_A_KEY: f64 = 16.0;
 const HALF_OF_AN_EDGE: f64 = 4.0;
-/// How wide the part at this side is, if someone chose that, and the edge with which they do. This browser remembers it.
-fn width_of(called: &'static str, side: Side) -> (Live<Option<String>>, Html) {
+fn width_and_the_edge_to_drag(remembered_as: &'static str, side: Side) -> (Live<Option<String>>, Html) {
     let (width, set_width) = signal(None::<f64>);
     let (held_at, hold) = signal(None::<f64>);
-    effect(|| (), move |_| if let Some(w) = window::remembered(called).and_then(|w| w.parse::<f64>().ok()).filter(|w| w.is_finite()) { set_width.set(Some(w.max(LEAST))) });
+    effect(|| (), move |_| if let Some(w) = window::remembered(remembered_as).and_then(|w| w.parse::<f64>().ok()).filter(|w| w.is_finite()) { set_width.set(Some(w.max(LEAST))) });
     let goes_to = move |middle: f64, room: f64| {
         let w = if side == Side::Left { middle } else { room - middle };
         let w = Some(w.min(room - ROOM_FOR_THE_REST).max(LEAST).round());
         set_width.set(w);
         w
     };
-    let keeps = move |w: Option<f64>| window::remember(called, &w.map_or(String::new(), |w| w.to_string()));
+    let keeps = move |w: Option<f64>| window::remember(remembered_as, &w.map_or(String::new(), |w| w.to_string()));
     let as_usual = move || { set_width.set(None); keeps(None) };
-    let edge = <div class="data-edge" class:is-right={side == Side::Right} class:is-held={held_at.get().is_some()} role="separator" tabindex="0" aria-orientation="vertical" aria-label={called} aria-valuenow={width.get().map(|w| w.to_string())} title="Drag to resize, double-click for the usual width"
+    let edge = <div class="data-edge" class:is-right={side == Side::Right} class:is-held={held_at.get().is_some()} role="separator" tabindex="0" aria-orientation="vertical" aria-label={remembered_as} aria-valuenow={width.get().map(|w| w.to_string())} title="Drag to resize, double-click for the usual width"
         on:pointerdown={move |e: Event| { e.hold(); hold.set(Some(e.x())) }}
         on:pointermove={move |e: Event| if let Some(x) = held_at.get() { goes_to(e.left() + HALF_OF_AN_EDGE + e.x() - x, e.room()); }}
         on:pointerup={move || { hold.set(None); keeps(width.get()) }} on:pointercancel={move || hold.set(None)} on:dblclick={as_usual}
@@ -49,7 +48,7 @@ pub fn Bench(sidebar: Children, title: Live<String>, tools: Children, children: 
     let address = window::address();
     let only_where_it_covers_the_page = || if !has_room.get() { choose.set(None) };
     effect(|| address.get(), |_| only_where_it_covers_the_page());
-    let (width, edge) = width_of("Width of the sidebar", Side::Left);
+    let (width, edge) = width_and_the_edge_to_drag("Width of the sidebar", Side::Left);
     <div class="data-bench" class:is-open={is_open} style:--sidebar={width}>
         <aside class="data-sidebar" inert={!is_open.get()}>{sidebar}</aside>
         <div class="data-behind" on:click={only_where_it_covers_the_page}></div>
@@ -83,7 +82,7 @@ pub fn Find(called: &'static str, value: Live<String>, set: Set<String>) -> Html
 }
 
 pub fn Beside(is_open: Live<bool>, pane: Children, children: Children) -> Html {
-    let (width, edge) = width_of("Width of the pane", Side::Right);
+    let (width, edge) = width_and_the_edge_to_drag("Width of the pane", Side::Right);
     <div class="data-beside" class:is-open={is_open} style:--pane={width}><main>{children}</main>{if is_open.get() { <aside class="data-pane">{pane}</aside> }}{edge}</div>
 }
 pub fn PaneTitle(title: Live<String>, close: Live<String>) -> Html { <header class="data-pane-title"><h2>{title}</h2><a class="data-tool" href={close} aria-label="Close" title="Close"><Icon of={icons::X} /></a></header> }

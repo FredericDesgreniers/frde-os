@@ -468,10 +468,8 @@ impl Event {
     pub fn prevent(self) { unsafe { prevent(self) } }
     pub fn x(self) -> f64 { unsafe { x_of(self) } }
     pub fn y(self) -> f64 { unsafe { y_of(self) } }
-    /// Where what listens is in what it's placed in, and how wide that is.
     pub fn left(self) -> f64 { unsafe { left_of(self) } }
     pub fn room(self) -> f64 { unsafe { room_of(self) } }
-    /// Until the pointer is let go, what listens hears of it wherever it goes.
     pub fn hold(self) { unsafe { hold(self) } }
 }
 
@@ -495,7 +493,6 @@ pub mod window {
     pub fn show_own_frame(on: bool) { unsafe { super::show_own_frame(on) } }
     pub fn scrolled() -> f64 { unsafe { super::scrolled() } }
     pub fn scroll_to(y: f64) { unsafe { super::scroll_to(y) } }
-    /// What this browser was told to remember for this site, unless it forgot, as it may at any time.
     pub fn remembered(name: &str) -> Option<String> { Some(unsafe { super::remembered(name) }.to_string()).filter(|s| !s.is_empty()) }
     pub fn remember(name: &str, what: &str) { unsafe { super::remember(name, what) } }
 }

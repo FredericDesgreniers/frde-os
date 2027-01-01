@@ -9,15 +9,15 @@ const BESIDE: u32 = 4;
 const BESIDE_AND_BELOW: u32 = 5;
 const NAMES_OF_A_KIND: u32 = 6;
 
-/// Who answers the questions of the page. Each gets its place in the page and what was seen before, and may wait until there is something new.
+type PlaceInThePage = u32;
 #[derive(Clone, Copy)]
 pub struct Answers {
-    pub transactions: &'static dyn Fn(u32, Seen, Option<u64>, u64) -> Promise<Told<Rows<Did>>>,
-    pub transaction: &'static dyn Fn(u32, Seen, u64, u64) -> Promise<Told<WhatWasDone>>,
-    pub things: &'static dyn Fn(u32, Seen, String, Option<u64>, u64) -> Promise<Told<Rows<Version>>>,
-    pub history: &'static dyn Fn(u32, Seen, String, u64) -> Promise<Told<Rows<Changed>>>,
-    pub value: &'static dyn Fn(u32, Seen, String, Option<u64>, u64) -> Promise<Told<WhatIsThere>>,
-    pub differences: &'static dyn Fn(u32, Seen, u64, u64, u64) -> Promise<Told<Rows<Differs>>>,
+    pub transactions: &'static dyn Fn(PlaceInThePage, Seen, Option<u64>, u64) -> Promise<Told<Rows<Did>>>,
+    pub transaction: &'static dyn Fn(PlaceInThePage, Seen, u64, u64) -> Promise<Told<WhatWasDone>>,
+    pub things: &'static dyn Fn(PlaceInThePage, Seen, String, Option<u64>, u64) -> Promise<Told<Rows<Version>>>,
+    pub history: &'static dyn Fn(PlaceInThePage, Seen, String, u64) -> Promise<Told<Rows<Changed>>>,
+    pub value: &'static dyn Fn(PlaceInThePage, Seen, String, Option<u64>, u64) -> Promise<Told<WhatIsThere>>,
+    pub differences: &'static dyn Fn(PlaceInThePage, Seen, u64, u64, u64) -> Promise<Told<Rows<Differs>>>,
 }
 
 const AT_FIRST: u64 = 100;
@@ -102,7 +102,6 @@ pub fn size(bytes: u64) -> String {
 fn short(name: &str) -> String {
     name.split_once('/').map_or(name, |(_, n)| n).to_string()
 }
-/// Each kind has a place of its own, also when others come before it.
 fn place_of_its_names(kind: &str) -> u32 {
     const PLACES: u32 = 1 << 30;
     NAMES_OF_A_KIND + kind.bytes().fold(0u32, |all, b| (all * 31 + b as u32) % (PLACES / 32))
@@ -124,7 +123,7 @@ impl Version {
             "being_erased" => "being erased for good".to_string(),
             "kept_later" => "changed here, and its text was kept with a later event because it's long".to_string(),
             _ if self.bytes == 0 => "empty".to_string(),
-            _ => (words.reads)(self).1,
+            _ => (words.name_and_text)(self).1,
         }
     }
     fn is_only_for_some_time(&self) -> bool { self.from.is_some() || self.to.is_some() }
@@ -133,39 +132,32 @@ impl Version {
     }
 }
 
-/// What a page says of the things in its database that the database doesn't know.
 #[derive(Clone, Copy)]
 pub struct Words {
-    /// What people call it, and then what it says.
-    pub reads: &'static dyn Fn(&Version) -> (String, String),
-    /// Where else it can be seen.
-    pub elsewhere: &'static dyn Fn(&str) -> Option<String>,
+    pub name_and_text: &'static dyn Fn(&Version) -> (String, String),
+    pub address_in_the_app: &'static dyn Fn(&str) -> Option<String>,
 }
-pub const AS_IT_IS: Words = Words { reads: &|v| (short(&v.name), v.look.clone()), elsewhere: &|_| None };
+pub const AS_IT_IS: Words = Words { name_and_text: &|v| (short(&v.name), v.look.clone()), address_in_the_app: &|_| None };
 
-/// Where someone is in the database, and who answers for it. Each page has one, and gives it to all that is in it with `Looks`.
 #[derive(Clone, Copy)]
 pub struct Look {
     pub what: Live<Where>,
-    /// The event after which everything is shown, if that isn't now.
     pub then: Live<Option<u64>>,
     pub kinds: Live<Vec<KindOfThing>>,
     pub last: Live<u64>,
-    /// What every address in it begins with.
-    under: &'static str,
+    every_address_begins_with: &'static str,
     ask: Answers,
     words: Words,
 }
 impl Look {
-    pub fn at(address: Live<String>, under: &'static str, of: Live<Overview>, ask: Answers, words: Words) -> Look {
-        let it = memo(move || address.with(|a| Address::read(a.strip_prefix(under).unwrap_or(""))));
-        Look { what: it.what, then: it.then, kinds: of.kinds, last: of.last, under, ask, words }
+    pub fn at(address: Live<String>, every_address_begins_with: &'static str, of: Live<Overview>, ask: Answers, words: Words) -> Look {
+        let it = memo(move || address.with(|a| Address::read(a.strip_prefix(every_address_begins_with).unwrap_or(""))));
+        Look { what: it.what, then: it.then, kinds: of.kinds, last: of.last, every_address_begins_with, ask, words }
     }
-    pub fn link(self, what: &Where, then: Option<u64>) -> String { format!("#{}{}", self.under, Address::text(what, then)) }
+    pub fn link(self, what: &Where, then: Option<u64>) -> String { format!("#{}{}", self.every_address_begins_with, Address::text(what, then)) }
     fn goes_to(self, what: &Where, then: Option<u64>) { window::go_to(self.link(what, then).trim_start_matches('#')) }
     fn name(self) -> Live<Option<String>> { memo(move || if let Where::Thing(n) = self.what.get() { Some(n) } else { None }) }
     fn number(self) -> Live<Option<u64>> { memo(move || if let Where::Event(n) = self.what.get() { Some(n) } else { None }) }
-    /// Which kind is open, also if it's one thing of it.
     pub fn kind(self) -> Live<Option<String>> {
         memo(move || match self.what.get() {
             Where::Under(k) => Some(k),
@@ -246,7 +238,7 @@ fn Entities(kind: String, chosen: Live<Option<String>>, sought: Live<String>) ->
         {for saved in only_saved_until { <Strip><small>{format!("Saved now and then, last at event {}. Anything newer is in the events.", saved.get())}</small></Strip> }}
         <Wrong why={wrong} />
         <Table called="Entities" empty="Nothing here" columns={vec![(Column::Long, "Name"), (Column::Code, "Value"), (Column::Number, "Size"), (Column::Number, "Since event")]}>{for v in found { <Line is_here={chosen.get() == Some(v.name.get())}>
-            <Cell is={Column::Long} text={v.with(|v| (look.words.reads)(v).0)} to={look.link(&Where::Thing(v.name.get()), look.then.get())} />
+            <Cell is={Column::Long} text={v.with(|v| (look.words.name_and_text)(v).0)} to={look.link(&Where::Thing(v.name.get()), look.then.get())} />
             <Cell is={Column::Code} text={v.with(|v| v.in_words(look.words))} />
             <Cell is={Column::Number} text={v.with(|v| v.size()).unwrap_or_default()} />
             <Cell is={Column::Number} text={v.number.get().to_string()} />
@@ -260,7 +252,7 @@ fn Changes(rows: Live<Vec<Differs>>, then: Live<Option<u64>>, empty: Live<String
     <Table called="Changes" empty={empty} columns={vec![(Column::Short, "Change"), (Column::Short, "Kind"), (Column::Long, "Name"), (Column::Code, "Before"), (Column::Code, "After")]}>{for d in rows { <Line>
         <Cell is={Column::Short} text={d.with(|d| d.how().to_string())} tone={d.with(|d| match d.how() { "New" => Some(Tone::Good), "Gone" => Some(Tone::Bad), _ => Some(Tone::Accent) })} />
         <Cell is={Column::Short} text={d.name.with(|n| look.kinds.with(|all| kind_of(n, all).map_or(String::new(), |k| k.called.clone())))} />
-        <Cell is={Column::Long} text={d.with(|d| d.is.as_ref().or(d.was.as_ref()).map_or_else(|| short(&d.name), |v| (look.words.reads)(v).0))} to={look.link(&Where::Thing(d.name.get()), then.get())} />
+        <Cell is={Column::Long} text={d.with(|d| d.is.as_ref().or(d.was.as_ref()).map_or_else(|| short(&d.name), |v| (look.words.name_and_text)(v).0))} to={look.link(&Where::Thing(d.name.get()), then.get())} />
         <Cell is={Column::Code} text={d.was.with(|v| v.as_ref().map_or(String::new(), |v| v.in_words(look.words)))} />
         <Cell is={Column::Code} text={d.is.with(|v| v.as_ref().map_or(String::new(), |v| v.in_words(look.words)))} />
     </Line> }}</Table>
@@ -301,7 +293,7 @@ fn Event(number: u64) -> Html {
 fn Entity(name: String) -> Html {
     let look = the_look();
     let name: &'static str = name.leak();
-    let elsewhere = memo(|| (look.words.elsewhere)(name));
+    let elsewhere = memo(|| (look.words.address_in_the_app)(name));
     let (letters, set_letters) = signal(LETTERS_AT_FIRST);
     let (most, set_most) = signal(AT_FIRST);
     let it = follow_each(|| (look.then.get(), letters.get()), |(then, most), seen| (look.ask.value)(BESIDE, seen, name.to_string(), then, most)).is;
@@ -321,7 +313,7 @@ fn Entity(name: String) -> Html {
             <Wrong why={no_value} />
             {for f in found { <Group>
                 <Part title="Entity"><Facts>
-                    <Fact name="Name" is={f.version.with(|v| (look.words.reads)(v).0)} />
+                    <Fact name="Name" is={f.version.with(|v| (look.words.name_and_text)(v).0)} />
                     <Fact name="Since event" is={f.version.number.get().to_string()} />
                     {if f.version.with(|v| v.is_only_for_some_time()) { <Fact name="True from" is={when_if_ever(f.version.from.get(), "always")} /> }}
                     {if f.version.with(|v| v.is_only_for_some_time()) { <Fact name="Until" is={when_if_ever(f.version.to.get(), "further notice")} /> }}
@@ -352,13 +344,12 @@ fn Names(of: Live<KindOfThing>, is_the_first: bool) -> Html {
     let all = follow_each(|| (begins_with.get(), look.then.get()), |(under, then), seen| (look.ask.things)(place_of_its_names(&under), seen, under, then, MOST_IN_THE_SIDEBAR)).is;
     let (names, more) = (rows(all), has_more(all));
     <Fold title={of.called} is_open_at_first={is_the_first}><Soon>
-        {for v in names { <Go to={look.link(&Where::Thing(v.name.get()), look.then.get())} is_here={chosen.get() == Some(v.name.get())} title={v.with(|v| (look.words.reads)(v).0)} /> }}
+        {for v in names { <Go to={look.link(&Where::Thing(v.name.get()), look.then.get())} is_here={chosen.get() == Some(v.name.get())} title={v.with(|v| (look.words.name_and_text)(v).0)} /> }}
         {if names.with(|n| n.is_empty()) { <Quiet>"Nothing here"</Quiet> }}
         {if more.get() { <Go to={look.link(&Where::Under(begins_with.get()), look.then.get())} title="All of them" /> }}
     </Soon></Fold>
 }
 
-/// In a sidebar: what kinds of things there are.
 pub fn Browse(title: &'static str) -> Html {
     let look = the_look();
     let kind = look.kind();
@@ -368,12 +359,10 @@ pub fn Browse(title: &'static str) -> Html {
         {for k in look.kinds { <Go to={look.link(&Where::Under(k.begins_with.get()), look.then.get())} is_here={kind.get() == Some(k.begins_with.get())} title={k.called} icon={k.with(|k| k.drawing())} side={k.how_many.get().map(|n| n.to_string())} /> }}
     </Fold>
 }
-/// In a sidebar: each kind with the first of its things.
 pub fn NamesOfEach() -> Html {
     let look = the_look();
     <Group>{for k in look.kinds { <Names of={k} is_the_first={web::quietly(|| look.kinds.with(|all| all.first().is_some_and(|f| f.begins_with == k.begins_with.get())))} /> }}</Group>
 }
-/// Only there while it shows what was true after an earlier event.
 fn AsItWas() -> Html {
     let look = the_look();
     <Group>{for n in look.then { <Strip>
@@ -382,7 +371,6 @@ fn AsItWas() -> Html {
         <Press press={|| look.goes_to(&Where::Between(n.get(), look.last.get()), None)}>"What changed since"</Press>
     </Strip> }}</Group>
 }
-/// What is open: a list, and beside it one of the things in it.
 pub fn Inside(sought: Live<String>) -> Html {
     let look = the_look();
     let (name, number, kind) = (look.name(), look.number(), look.kind());

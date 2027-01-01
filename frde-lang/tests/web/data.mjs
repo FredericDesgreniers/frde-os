@@ -71,6 +71,12 @@ export default async function () {
     edge.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }));
     await becomes("keys move it too, and that is remembered as well", () => [wide(), kept()].join(), `${usual + 56},${usual + 56}`);
     await becomes_later("whoever comes back finds it as it was", usual + 56);
+    await points(edge, "pointerdown", usual + 54);
+    await points(edge, "pointercancel", usual + 54);
+    await points(edge, "pointermove", usual + 90);
+    await becomes("a drag that the browser ends is over", () => [wide(), kept()].join(), `${usual + 56},${usual + 56}`);
+    edge.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Home" }));
+    await becomes("a key goes back to the usual width", () => [wide(), kept()].join(), `${usual},`);
     edge.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     await becomes("and back to the usual width", () => [wide(), kept()].join(), `${usual},`);
     for (const nonsense of ["NaN", "1e999", "wide"]) {
