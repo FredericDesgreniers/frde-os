@@ -1,7 +1,7 @@
 #!/bin/sh
 # Makes the compiler, target/frde, if it's older than its source. The released one that is named here makes a new one,
 # and that makes itself. So the source can only use what that release understands: see "A new release" in REFERENCE.md.
-release=compiler-1 sum=7a06e5fecdaea4f6326a117a0859ce3e28572b28b1b1004b663511f2fc6d592d
+release=compiler-2 sum=b4a46664dd141c9c16a4c615c68a9de45cf869d41cc6ffa496fa9588da79ac46
 cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
 exec 9> target/making; flock 9
 # It knows where its std is, so one in another folder is another one.

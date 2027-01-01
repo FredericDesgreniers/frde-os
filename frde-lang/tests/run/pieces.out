@@ -1,0 +1,26 @@
+4 "> one\n"
+["two\r\n", "\n", "three\n", "rest of it"] []
+[Err(InvalidData), Ok("b")]
+20001 20001
+Ok("end") 0
+4 0123 0
+"one"
+Err(WouldBlock) "> first half, "
+"> first half, "
+Ok(12) "> second half\n"
+"> second half\n"
+Err(WouldBlock) "> "
+"> "
+Err(InvalidData) "> "
+"> "
+Ok(0) "> "
+"> "
+Ok("hello") true
+[3, 0, 2] true
+WouldBlock
+5
+true
+true true
+false true
+false
+exit 0
