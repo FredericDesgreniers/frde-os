@@ -17,7 +17,7 @@ const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
 const LEVELS_THAT_ARE_TOO_MANY_TO_WAIT: usize = 32;
 const SEGMENTS_THAT_BECOME_ONE: usize = 8;
-const MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ: u64 = SLOTS << 32;
+const MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ: u64 = SLOTS << 23;
 const MOST_IN_MEMORY: usize = 4 << 20;
 const CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE: u32 = 8;
 const BLOCKS_AROUND_A_FILE: u64 = 3;
@@ -112,6 +112,7 @@ pub struct Store<D> {
     pub(crate) wal: Wal,
     layout: Layout,
     generation: u64,
+    files_may_be_gone: bool,
     pub(crate) levels: Vec<Level>,
     pub(crate) journal: Vec<(Segment, u8)>,
     pub(crate) active: Mem,
@@ -137,7 +138,7 @@ impl<D: BlockDevice> Store<D> {
         let last = (root.last_tx, root.last_time);
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
-            active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
+            active: Mem::new(wal.next()), wal, layout, generation: root.generation, files_may_be_gone: false, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
@@ -170,7 +171,7 @@ impl<D: BlockDevice> Store<D> {
             Err(e) => return Err((e, dev)),
         };
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
-        let (Roots { newest: root, before_it, is_there_twice }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
+        let (Roots { newest: root, before_it, is_there_twice, files_may_be_gone }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
             let root = &roots.newest;
             let wal = Wal::recover(&mut disk, layout.wal(), layout.wal_blocks, layout.salt, root.wal);
             let wal = wal.map_err(|e| match e {
@@ -186,6 +187,7 @@ impl<D: BlockDevice> Store<D> {
         let tx = root.last_tx;
         let mut store = Store::with(disk, layout, root, wal.wal, mark);
         store.active.until = store.in_files.2;
+        store.files_may_be_gone = files_may_be_gone;
         if !used.iter().all(|f| store.files.space.belong_to_a_file(&f.chunks)) {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
@@ -308,18 +310,17 @@ impl<D: BlockDevice> Store<D> {
         }
         if goes_in_the_ring {
             self.wal.append(&mut self.files.disk, record).map_err(|_| StoreError::Failed)?;
-        } else {
-            self.wal.leaves_one_out();
         }
+        let left_out = (!goes_in_the_ring).then(|| self.wal.leaves_one_out());
         self.not_saved_yet = None;
         self.active.until = self.wal.next();
-        let _it_is_saved_and_the_next_one_hears_of_it = if goes_in_the_ring {
-            self.write_what_is_due()
-        } else {
+        let _it_is_saved_and_the_next_one_hears_of_it = if let Some(left_out) = left_out {
             // WHY: no record in the ring has it, so both roots have to. And nothing may follow it in the ring if it didn't get there.
-            let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root());
+            let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root()).and_then(|()| Ok(left_out.is_saved_elsewhere(&mut self.files.disk)?));
             done.inspect_err(|_| self.files.disk.gives_up())?;
             self.do_what_cannot_wait()
+        } else {
+            self.write_what_is_due()
         };
         Ok(Saved::Yes)
     }
@@ -417,10 +418,28 @@ impl<D: BlockDevice> Store<D> {
         if !self.files.disk.is_only_read() {
             return Ok(());
         }
+        if self.files_may_be_gone {
+            self.all_files_can_be_read()?;
+        }
         self.files.disk.only_reads(false);
-        self.generation += MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ;
+        let of_an_earlier_time_like_this = self.last.0.saturating_mul(MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ).min(1 << 62);
+        self.generation = self.generation % SLOTS + of_an_earlier_time_like_this.max(self.generation / SLOTS * SLOTS + MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ);
         self.save_one_root()?;
-        self.save_one_root()
+        self.save_one_root()?;
+        self.wal.repair(&mut self.files.disk).map_err(|_| {
+            self.files.disk.gives_up();
+            StoreError::Failed
+        })
+    }
+
+    // WHY: a root that only one copy has may be far behind, with other things in its files by now. Then the one that couldn't be read is the right one, and nothing may be written over it.
+    fn all_files_can_be_read(&mut self) -> Result<(), StoreError> {
+        let all: Vec<Rc<File>> = self.levels.iter().flat_map(Level::runs).map(|r| &r.file).chain(self.journal.iter().map(|(s, _)| &s.file)).cloned().collect();
+        for file in all {
+            let mut block = 0;
+            while self.files.both_copies_are_right(&file, &mut block, BLOCKS_LOOKED_OVER_AT_ONCE).map_err(|_| StoreError::Unreadable)?.is_some() {}
+        }
+        Ok(())
     }
 
     pub(crate) fn save_root(&mut self) -> Result<(), StoreError> {
@@ -991,6 +1010,7 @@ struct Roots {
     newest: Root,
     before_it: Option<Root>,
     is_there_twice: bool,
+    files_may_be_gone: bool,
 }
 
 // WHY: after a power cut the older root may not lead to all that the newest does, or be torn. Then one more is saved, so that either can be lost.
@@ -1015,5 +1035,5 @@ fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<
     }
     let leads_to_as_much = |(_, r, _): &(u64, Root, Vec<u8>)| r.generation + 1 == generation && r.last_tx == newest.last_tx;
     let is_there_twice = older.iter().filter(|o| leads_to_as_much(o)).count() as u64 == COPIES;
-    Ok(Roots { newest, before_it: older.into_iter().next().map(|(_, r, _)| r), is_there_twice })
+    Ok(Roots { newest, before_it: older.into_iter().next().map(|(_, r, _)| r), is_there_twice, files_may_be_gone: copies_that_have_it.len() < COPIES as usize })
 }

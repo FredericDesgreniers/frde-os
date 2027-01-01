@@ -95,3 +95,20 @@ fn sums_are_those_everybody_uses() {
         assert_eq!(crc32c(crc32c(0, &long[..cut]), &long[cut..]), crc32c(0, &long));
     }
 }
+
+#[test]
+fn who_only_reads_changes_nothing() {
+    let mut m = Mirrors::new(SimDisk::new(BLOCKS * COPIES, 1));
+    m.device().uses_what_was_given_back = true;
+    let (right, other) = (vec![7; BLOCK], vec![8; BLOCK]);
+    m.write(3, &right).unwrap();
+    m.write_copy(1, 3, &other).unwrap();
+    m.only_reads(true);
+    assert!(m.write(3, &other).is_err() && m.write_copy(1, 3, &right).is_err() && !m.clear(3, 1) && !m.has_failed());
+    m.nobody_needs(3, 1);
+    assert_eq!(m.read(3, &[crc32c(0, &right)]).unwrap(), right);
+    assert_eq!((m.device().block(3), m.device().block(BLOCKS + 3)), (right.clone(), other));
+    m.only_reads(false);
+    assert!(m.both_copies_are_right(3, &[crc32c(0, &right)]).unwrap());
+    assert_eq!(m.device().block(BLOCKS + 3), right);
+}

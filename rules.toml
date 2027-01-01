@@ -2283,8 +2283,8 @@ test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
 [[rule]]
 rule = "No room is given back while a root that can't be read may come back"
 file = "frde-db/disk/src/lib.frde"
-code = "if !self.failed && !self.only_reads {"
-without = "if !self.failed {"
+code = "!self.failed && !self.only_reads"
+without = "!self.failed"
 test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
 
 [[rule]]
@@ -2311,30 +2311,58 @@ test = "frde-db/runs/tests/chaos.frde who_cannot_read_all_roots_and_only_looks_w
 [[rule]]
 rule = "What replaces a root that couldn't be read counts as newer"
 file = "frde-db/runs/src/store.frde"
-code = "self.generation += MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ;"
-without = "let _ = MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ;"
+code = "self.generation = self.generation % SLOTS + of_an_earlier_time_like_this.max(self.generation / SLOTS * SLOTS + MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ);"
+without = "let _ = of_an_earlier_time_like_this;"
 test = "frde-db/runs/tests/chaos.frde a_root_far_ahead_that_was_hidden_does_not_win_over_what_came_after"
 
 [[rule]]
 rule = "Both roots are replaced when one couldn't be read"
 file = "frde-db/runs/src/store.frde"
-code = "self.save_one_root()?;\n        self.save_one_root()"
-without = "self.save_one_root()"
+code = "self.save_one_root()?;\n        self.save_one_root()?;"
+without = "self.save_one_root()?;"
 test = "frde-db/runs/tests/chaos.frde a_cut_while_hidden_roots_are_replaced_loses_nothing"
 
 [[rule]]
 rule = "After an opening either root can be lost"
 file = "frde-db/runs/src/store.frde"
-code = "if !is_there_twice && !store.files.disk.is_only_read() {"
-without = "if false && !is_there_twice {"
+code = "!is_there_twice && !store.files.disk.is_only_read()"
+without = "false && !is_there_twice"
 test = "frde-db/runs/tests/chaos.frde what_was_too_large_for_the_ring_outlives_the_newest_root_a"
 
 [[rule]]
 rule = "An older root tells that a record is missing which the ring never had"
-file = "frde-db/runs/src/store.frde"
-code = "self.wal.leaves_one_out();"
-without = ""
+file = "frde-db/wal/src/lib.frde"
+code = "h.index == self.next.index && h.len == IS_ONLY_IN_FILES"
+without = "false"
 test = "frde-db/runs/tests/chaos.frde a_root_from_before_a_record_that_the_ring_never_had_says_that_it_is_missing"
+
+[[rule]]
+rule = "A root isn't made the newest before all its files were read"
+file = "frde-db/runs/src/store.frde"
+code = "if self.files_may_be_gone {\n            self.all_files_can_be_read()?;\n        }"
+without = ""
+test = "frde-db/runs/tests/chaos.frde a_root_whose_files_were_used_for_something_else_is_never_made_the_newest"
+
+[[rule]]
+rule = "Roots that replace hidden ones count as newer than others that did so earlier"
+file = "frde-db/runs/src/store.frde"
+code = "self.last.0.saturating_mul(MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ).min(1 << 62)"
+without = "0"
+test = "frde-db/runs/tests/chaos.frde what_was_written_last_wins_also_after_each_copy_hid_its_roots_once"
+
+[[rule]]
+rule = "The ring is repaired once hidden roots are replaced"
+file = "frde-db/runs/src/store.frde"
+code = "self.wal.repair(&mut self.files.disk)"
+without = "Ok::<(), RecoverError>(())"
+test = "frde-db/runs/tests/chaos.frde a_dead_block_of_a_root_does_not_leave_the_ring_in_one_copy"
+
+[[rule]]
+rule = "Who only reads clears nothing"
+file = "frde-db/disk/src/lib.frde"
+code = "if self.only_reads {\n            return false;\n        }"
+without = ""
+test = "frde-db/disk/tests/mirrors.frde who_only_reads_changes_nothing"
 
 [[rule]]
 rule = "No room is given back once a copy missed a write"
