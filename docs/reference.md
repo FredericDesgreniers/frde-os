@@ -538,6 +538,7 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
 - Home, Files, Help and About come with the system. They have names like any other view, for `view.open`, `view.close`
   and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
   names, or delete them. A view that had one before is called "Files 2" since. There was a History page, and what still showed it on an old disk shows Home.
+- In a browser, "OS Database" on Home opens the page of the database in a new tab.
 - About (`shell/src/about.frde`) says what the system is and who made it. In a browser its links open in a new tab, and on a
   screen of the machine itself they show their address. An old disk may still have `fred.md`, a file that the website brought before.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press

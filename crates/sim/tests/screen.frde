@@ -5884,6 +5884,25 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
 }
 
 #[test]
+fn home_leads_to_the_database_only_where_a_browser_can_open_it() {
+    let mut d = Desk::new("A", "function view() { return [\"x\"] }");
+    d.skip_tour();
+    d.rt.submit(d.now, Actor::User, Command::ViewOpen { name: "Home".into(), screen: None }).unwrap();
+    for in_a_browser in [false, true] {
+        if in_a_browser {
+            d.shell = std::mem::replace(&mut d.shell, Shell::on(0, d.rt.state())).approving();
+        }
+        (0..40).for_each(|_| {
+            d.draw();
+            d.shell.glide(16);
+        });
+        let read = d.shell.read();
+        assert!(read.iter().any(|r| r.text.starts_with("Files")), "{read:?}");
+        assert_eq!(read.iter().any(|r| r.text.starts_with("OS Database")), in_a_browser, "{read:?}");
+    }
+}
+
+#[test]
 fn about_shows_addresses_where_no_browser_can_open_them() {
     let mut d = Desk::new("A", "function view() { return [\"x\"] }");
     let now = Release { name: "one".into(), news_latest_first: vec![], more_news_than_these: 0 };

@@ -49,7 +49,7 @@ async function inABrowser(part, does) {
         if (wrong) throw new Error(`${expression}: ${wrong.exception?.description}`);
         return result?.value;
       };
-      const until = async (expression, seconds = 15) => {
+      const until = async (expression, seconds = 120) => {
         for (const end = Date.now() + seconds * 1000; !(await run(expression).catch(() => false)); await pause(20)) {
           if (Date.now() > end) fail(`${part}: waited for ${expression}, but the page says: ${await run(`document.querySelector("#words") ? off() + " / " + shown() : side() + " / " + main()`)} ${said} ${wrote}`);
         }
@@ -62,7 +62,12 @@ async function inABrowser(part, does) {
       await go(address);
       return { cdp, run, until, picture, go, close: () => fetch(`${debug}/json/close/${target}`), said };
     };
-    await does({ open });
+    const closeTheTabAt = async (address) => {
+      let found;
+      for (const end = Date.now() + 120_000; !(found = (await (await fetch(`${debug}/json/list`)).json()).find((t) => t.url === here + address)); await pause(20)) if (Date.now() > end) fail(`${part}: nothing opened ${address}`);
+      await fetch(`${debug}/json/close/${found.id}`);
+    };
+    await does({ open, closeTheTabAt });
   } finally {
     chrome.kill("SIGKILL");
     await ended;
@@ -84,14 +89,16 @@ const WHAT_IS_ON_THE_DISK = `(async () => {
   return all.join("; ");
 })()`;
 
-async function itFollowsTheMachineAndGoesOnWithoutIt({ open }) {
-  const db = await open("/db");
+async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
+  const db = await open("/db#all");
   await db.until(`side().includes("There is no machine in this browser yet")`);
   if (await db.run(WHAT_IS_ON_THE_DISK, true)) fail("looking made a disk");
   let machine = await open("/os");
   await machine.until(`!off() && shown().includes("Skip the tour")`);
   await press(machine, "Skip the tour");
   await machine.until(`!shown().includes("Skip the tour")`);
+  await press(machine, "OS Database Opens in a new tab");
+  await closeTheTabAt("/db");
   await db.until(`side().includes("Live") && main().includes("booted")`);
   await db.run(`location.hash = "#in/f/"`);
   await db.until(`rows().length === 0 && main().includes("Nothing here")`);

@@ -242,6 +242,20 @@ fn about_says_who_made_the_system_and_leads_to_them() {
 }
 
 #[test]
+fn home_leads_to_the_page_of_the_database() {
+    for size in [(1280, 1700), (390, 1700)] {
+        let mut p = Page::new(5);
+        p.event(Event::PageSize(size.0, size.1), b"").unwrap();
+        p.run(200);
+        p.press("Skip the tour");
+        p.run(80);
+        p.press("OS Database Opens in a new tab");
+        p.run(1);
+        assert_eq!(p.outside, [Outside::Open("db".into())], "{size:?}");
+    }
+}
+
+#[test]
 fn only_our_own_page_reaches_out_of_the_machine() {
     let mut p = Page::new(6);
     p.run(2);

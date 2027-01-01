@@ -1,0 +1,588 @@
+//! What a change leaves alone is there only once, and still nobody sees a value change that they already had. `programs.mjs` runs it in Node, from another `SEED` each time.
+use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, fmt::{Debug, Write}, ops::Deref, rc::Rc, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
+use web::{action, after, effect, land, promise, signal, wait_for, Live, Set};
+
+const SEED: u32 = 1;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Place { x: u32, y: u32 }
+#[derive(Clone, PartialEq, Debug)]
+enum Kind { Empty, Named(String), Both { all: Vec<u32>, at: Place } }
+#[derive(Clone, PartialEq, Debug)]
+struct Only(Vec<u32>);
+#[derive(Clone, PartialEq, Debug)]
+struct Row { id: u32, name: String, at: Place, tags: Vec<String>, more: Option<Box<Row>>, kind: Kind, pair: (String, u32), three: [String; 3], grid: [[u32; 2]; 2] }
+#[derive(Clone, PartialEq, Debug)]
+struct State { rows: Vec<Row>, by_name: BTreeMap<String, Row>, ids: BTreeSet<u32>, queue: VecDeque<Row>, names: HashMap<u32, String>, text: String, only: Only, list: Box<[u32]>, letters: Box<str>, one: Result<Row, String>, place: Place }
+
+struct Chance(u32);
+impl Chance {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13; self.0 ^= self.0 >> 17; self.0 ^= self.0 << 5;
+        self.0 as usize % n.max(1)
+    }
+    fn number(&mut self) -> u32 { self.below(50) as u32 }
+    fn word(&mut self) -> String { ["a", "bc", "", "dé", "efg"][self.below(5)].repeat(1 + self.below(3)) }
+}
+fn a_row(c: &mut Chance, deep: u32) -> Row {
+    let more = if deep < 2 && c.below(2) == 0 { Some(Box::new(a_row(c, deep + 1))) } else { None };
+    let kind = a_kind(c);
+    Row { id: c.number(), name: c.word(), at: Place { x: c.number(), y: 2 }, tags: (0..c.below(4)).map(|_| c.word()).collect(), more, kind, pair: (c.word(), 1), three: [c.word(), c.word(), c.word()], grid: [[1, 2], [3, c.number()]] }
+}
+fn a_kind(c: &mut Chance) -> Kind {
+    match c.below(3) { 0 => Kind::Empty, 1 => Kind::Named(c.word()), _ => Kind::Both { all: vec![c.number(); c.below(4)], at: Place { x: 1, y: c.number() } } }
+}
+fn a_state(c: &mut Chance) -> State {
+    let mut rows = |n: usize| (0..n).map(|_| a_row(c, 0)).collect::<Vec<_>>();
+    let (some, others, queue, one) = (rows(6), rows(4), rows(3), rows(1).remove(0));
+    State {
+        rows: some, by_name: others.into_iter().enumerate().map(|(i, r)| (format!("n{i}"), r)).collect(), ids: (0..40).collect(), queue: queue.into(),
+        names: (0..5).map(|n| (n, format!("name {n}"))).collect(), text: "text".into(), only: Only(vec![1, 2, 3]), list: vec![4, 5, 6].into_boxed_slice(), letters: "letters".into(), one: Ok(one), place: Place { x: 0, y: 0 },
+    }
+}
+// Whoever only looks, in any way that leads into a list or a box, writes nothing.
+fn looked_at<T: Deref>(v: &T, f: impl Fn(&T::Target) -> usize) -> usize { f(Deref::deref(v)) }
+fn look_at_row(r: &Row) -> usize {
+    let mut n = r.name.as_bytes().len() + r.tags.iter().map(|t| t.as_str().len()).sum::<usize>() + r.tags.first().map_or(0, |t| t.len());
+    let mut one = r;
+    while let Some(m) = one.more.as_deref() { n += m.tags.len() + looked_at(&m.tags, |t| t.len()); one = m; }
+    if let Some(m) = &r.more { n += looked_at(m, |m| m.tags.len()) + m.as_ref().three.iter().map(String::len).sum::<usize>(); }
+    n + match &r.kind { Kind::Empty => 0, Kind::Named(n) => looked_at(n, str::len), Kind::Both { all, .. } => looked_at(all, |a| a.len()) + all.as_slice().len() }
+}
+fn look_at_all(s: &State) -> usize {
+    let rows: usize = s.rows.iter().chain(&s.queue).chain(s.by_name.values()).chain(&s.one).map(look_at_row).sum();
+    rows + looked_at(&s.list, |l| l.len()) + looked_at(&s.letters, str::len) + looked_at(&s.only.0, |l| l.len()) + s.names.values().map(|n| n.as_str().len()).sum::<usize>()
+}
+fn change_row(r: &mut Row, c: &mut Chance) {
+    if c.below(2) == 0 { look_at_row(r); }
+    match c.below(28) {
+        0 => r.name.push('!'),
+        1 => r.name = c.word(),
+        2 => r.at.x += 1,
+        3 => r.tags.push(c.word()),
+        4 => if let Some(t) = r.tags.last_mut() { t.insert(0, '<') },
+        5 => if let Some(m) = &mut r.more { change_row(m, c) },
+        6 => r.more = Some(Box::new(a_row(c, 2))),
+        7 => if let Some(m) = r.more.take() { *r = *m },
+        8 => r.kind = a_kind(c),
+        9 => match &mut r.kind { Kind::Empty => r.kind = Kind::Named("was empty".into()), Kind::Named(n) => n.push_str(" again"), Kind::Both { all, at } => { all.push(at.x); at.y += 1; } },
+        10 => { r.pair.0 += "?"; r.pair.1 += 1; }
+        11 => { let [a, b, _] = &mut r.three; std::mem::swap(a, b); a.push('.'); }
+        12 => r.three[c.below(3)].clear(),
+        13 => r.grid[c.below(2)][1] += 7,
+        14 => r.grid.swap(0, 1),
+        15 => { let [first, rest @ ..] = &mut r.three; rest[0].push_str(first); rest.reverse(); }
+        16 => r.tags.iter_mut().for_each(|t| t.push('+')),
+        17 => r.tags.sort(),
+        18 => { let all = std::mem::take(&mut r.tags); r.tags = all.into_iter().rev().filter(|t| !t.is_empty()).collect(); }
+        19 => { let mut b = std::mem::take(&mut r.name).into_bytes(); b.push(b'z'); r.name = String::from_utf8(b).unwrap(); }
+        20 => { let [_, rest @ ..] = &mut r.three; rest[0].push('r'); }
+        21 => { let mut i = c.below(2); r.grid[i][0] += 1; i = 1 - i; r.grid[i][0] += 2; }
+        22 => { r.three.iter_mut().skip(1).for_each(|t| t.push('u')); r.grid.iter_mut().rev().for_each(|g| g.swap(0, 1)); }
+        23 => { let mut other = a_row(c, 1); r.at.x += 1; std::mem::swap(r, &mut other); r.at.x += 1; r.more = Some(Box::new(other)); }
+        24 => { let p = &mut *r; p.at.x += 1; let was = std::mem::replace(p, a_row(c, 2)); p.at.x += 1; r.tags.extend(was.tags); r.at.y = was.at.y; }
+        25 => { let other = a_row(c, 2); r.at.x += 1; *r = other; r.at.x += 1; }
+        26 => { for g in &mut r.grid { for n in g { *n += 1; } } }
+        _ => { r.tags.retain_mut(|t| { t.push('-'); t.len() > 2 }); r.name.truncate(0); }
+    }
+}
+fn change(s: &mut State, c: &mut Chance) {
+    if c.below(2) == 0 { look_at_all(s); }
+    let i = c.below(s.rows.len());
+    match c.below(40) {
+        0 | 1 | 2 | 3 | 4 => if let Some(r) = s.rows.get_mut(i) { change_row(r, c) },
+        5 => s.rows.push(a_row(c, 0)),
+        6 => if !s.rows.is_empty() { s.rows.remove(i); },
+        7 => { let n = s.rows.len(); if n > 1 { s.rows.swap(i, n - 1); } }
+        8 => s.rows.reverse(),
+        9 => s.rows.sort_by_key(|r| r.id),
+        10 => s.rows.retain(|r| r.id % 5 != 0),
+        11 => for r in s.rows.iter_mut().step_by(2) { change_row(r, c) },
+        12 => { let r = s.rows.get(i).cloned(); s.rows.extend(r); }
+        13 => { let rest = s.rows.split_off(i); s.queue.extend(rest); }
+        14 => { let some: Vec<Row> = s.rows.drain(..i).collect(); for mut r in some { change_row(&mut r, c); s.rows.push(r); } }
+        15 => if let Some(mut r) = s.queue.pop_front() { change_row(&mut r, c); s.rows.insert(0, r) },
+        16 => if let Some(r) = s.rows.pop() { s.queue.push_back(r) },
+        17 => if let Some(r) = s.queue.iter_mut().next() { change_row(r, c) },
+        18 => if let Some(r) = s.by_name.get_mut("n1") { change_row(r, c) },
+        19 => { let r = a_row(c, 1); change_row(s.by_name.entry(c.word()).or_insert(r), c) }
+        20 => if let Some((k, r)) = s.by_name.pop_first() { s.by_name.insert(k + "'", r); },
+        21 => s.by_name.values_mut().for_each(|r| change_row(r, c)),
+        22 => { let n = c.number(); if !s.ids.remove(&n) { s.ids.insert(n); } }
+        23 => s.names.entry(c.number()).or_default().push_str("more"),
+        24 => { s.names.remove(&c.number()); }
+        25 => s.names.values_mut().for_each(|n| n.push('~')),
+        26 => s.text.push_str("more"),
+        27 => { s.text = s.text.replace("more", "-"); s.text.insert_str(1, "in"); }
+        28 => s.only.0.push(9),
+        29 => { let Only(all) = &mut s.only; all.iter_mut().for_each(|n| *n *= 2); all.truncate(5); all.iter_mut().for_each(|n| *n %= 1000); }
+        30 => s.list[1] += 1,
+        31 => { let mut all = std::mem::take(&mut s.list).into_vec(); all.push(7); s.list = all.into_boxed_slice(); }
+        32 => s.letters.make_ascii_uppercase(),
+        33 => match &mut s.one { Ok(r) => if c.below(4) == 0 { s.one = Err("none".into()) } else { change_row(r, c) }, Err(e) => if c.below(3) == 0 { s.one = Ok(a_row(c, 1)) } else { e.push('!') } },
+        34 => s.place.y += 1,
+        35 => { let p = s.place; s.place = Place { x: p.y, ..p }; if let Some(r) = s.rows.first_mut() { r.at = p; r.at.x += 3; } }
+        36 => { let mut other = s.rows.clone(); for r in &mut other { change_row(r, c) } if other.len() > 3 { s.rows = other } }
+        37 => s.rows.dedup_by(|a, b| { a.name.push('d'); b.id += 1; a.id % 3 == b.id % 3 }),
+        38 => { if s.rows.len() > 12 { s.rows.truncate(6) } if s.queue.len() > 12 { s.queue.truncate(3) } if s.by_name.len() > 9 { s.by_name.clear() } }
+        _ => if let [a, .., b] = &mut s.rows[..] { std::mem::swap(&mut a.name, &mut b.name); b.name.push('<'); a.tags.append(&mut b.tags); },
+    }
+}
+
+struct Before<T: 'static> { is: &'static T, was: T }
+fn as_it_is<T: Clone>(v: Live<T>) -> Before<T> { v.with(|v| Before { is: unsafe { &*(v as *const T) }, was: v.clone() }) }
+fn is_still<T: PartialEq + Debug>(what: &str, before: &Before<T>) { assert!(*before.is == before.was, "{what} changed what was there before: {:?} and not {:?}", before.is, before.was); }
+
+// Does it twice, as a change that may share and as one of a value of its own, and both have to come to the same.
+fn both<T: Clone + PartialEq + Debug + 'static>(what: &str, v: Live<T>, set: Set<T>, f: impl Fn(&mut T)) {
+    let before = as_it_is(v);
+    let mut wanted = before.was.clone();
+    f(&mut wanted);
+    set.update(|v| f(v));
+    is_still(what, &before);
+    land();
+    is_still(what, &before);
+    let now = v.get();
+    assert!(now == wanted, "{what}: {now:?} and not {wanted:?}");
+}
+fn any_change() {
+    let mut c = Chance(SEED * 7919);
+    let (state, set_state) = signal(a_state(&mut c));
+    let (mut all, mut stayed) = (vec![], 0);
+    for n in 0..1500 {
+        let where_is = || state.with(|s| s.list.as_ptr());
+        let list = where_is();
+        let seed = c.0;
+        c.below(2);
+        all.push(as_it_is(state));
+        both(&format!("change {n}"), state, set_state, |s| change(s, &mut Chance(seed)));
+        stayed += (where_is() == list) as u32;
+        if all.len() > 40 { all.remove(n % 40); }
+        if n % 10 == 0 { all.iter().for_each(|b| is_still(&format!("change {n}, later,"), b)); }
+    }
+    assert!(stayed > 1300, "changes that leave a list alone copied it: it stayed {stayed} times");
+}
+
+fn two() -> (Live<Vec<Row>>, Set<Vec<Row>>) { let mut c = Chance(5); signal(vec![a_row(&mut c, 0), a_row(&mut c, 1), a_row(&mut c, 1)]) }
+fn adds(r: &mut Row) { r.name.push('p'); r.tags.push("p".into()); r.at.x += 1; }
+static KEPT: Mutex<Vec<Row>> = Mutex::new(vec![]);
+static mut ALSO_KEPT: Vec<Row> = vec![];
+trait Changes { fn change(&mut self, r: &mut Row); }
+impl Changes for u32 { fn change(&mut self, r: &mut Row) { *self += 1; adds(r); } }
+
+// Whoever takes a part out of a change has it for themselves.
+fn taken_out() {
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    let mut out = None;
+    set_rows.update(|r| out = r.pop());
+    adds(out.as_mut().unwrap());
+    is_still("a row in a variable", &was);
+
+    let (names, set_names) = signal(vec!["a".to_string(), "b".to_string()]);
+    let had = as_it_is(names);
+    let bytes: RefCell<Vec<Vec<u8>>> = RefCell::new(vec![]);
+    set_names.update(|n| bytes.borrow_mut().push(n.remove(0).into_bytes()));
+    bytes.borrow_mut()[0][0] = b'z';
+    is_still("a text as bytes", &had);
+
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    let kept = Cell::new(None);
+    set_rows.update(|r| kept.set(Some(std::mem::take(&mut r[0].tags))));
+    let mut tags = kept.take().unwrap();
+    tags.iter_mut().for_each(|t| t.push('k'));
+    tags.push("k".into());
+    is_still("a list in a cell", &was);
+
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    set_rows.update(|r| if let Ok(mut k) = KEPT.lock() { k.push(r.remove(1)) });
+    adds(&mut KEPT.lock().unwrap()[0]);
+    is_still("a row in a static", &was);
+
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    set_rows.update(|r| unsafe { (*(&raw mut ALSO_KEPT)).push(r.remove(1)) });
+    unsafe { adds(&mut (*(&raw mut ALSO_KEPT))[0]); }
+    is_still("a row in a static that changes", &was);
+
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    let (cell, set_cell) = signal(None);
+    set_rows.update(|r| set_cell.set(r.pop().map(RefCell::new)));
+    land();
+    cell.with(|c| adds(&mut c.as_ref().unwrap().borrow_mut()));
+    is_still("a row in a cell in a signal", &was);
+
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    let later: RefCell<Option<Box<dyn FnMut() -> usize>>> = RefCell::new(None);
+    set_rows.update(|r| { let mut mine = r.remove(0); *later.borrow_mut() = Some(Box::new(move || { adds(&mut mine); mine.tags.len() })); });
+    later.borrow_mut().as_mut().unwrap()();
+    is_still("a row in a closure", &was);
+}
+type Bag = RefCell<Vec<Row>>;
+thread_local!(static BAG: Bag = RefCell::new(vec![]); static SHARED: Rc<Bag> = Rc::new(RefCell::new(vec![])));
+fn shared() -> Rc<Bag> { SHARED.with(|s| s.clone()) }
+fn kept_by(what: &str, keep: impl Fn(Row), get: impl Fn() -> Option<Row>) {
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    set_rows.update(|r| keep(r.remove(0)));
+    adds(&mut get().unwrap());
+    is_still(what, &was);
+}
+const GIVE: fn() -> Rc<Bag> = shared;
+const ONE_OF: [Option<fn() -> Rc<Bag>>; 2] = [None, Some(shared)];
+const TO_KEEP: &Mutex<Vec<Row>> = &KEPT;
+trait Gives { const ALSO: fn() -> Rc<Bag> = shared; }
+struct ByItself;
+impl Gives for ByItself {}
+trait GivesToo { fn bag(&self) -> Rc<Bag>; }
+impl GivesToo for ByItself { fn bag(&self) -> Rc<Bag> { shared() } }
+// A part can also be kept by what a change finds, and not only by what it was given.
+fn kept_by_what_it_finds() {
+    let (bag, _) = signal(Rc::new(Bag::default()));
+    kept_by("a shared cell in a signal", |r| bag.get().borrow_mut().push(r), || bag.get().borrow_mut().pop());
+    let (bag, _) = signal(Bag::default());
+    kept_by("a cell in a signal", |r| bag.with(|b| b.borrow_mut().push(r)), || bag.with(|b| b.borrow_mut().pop()));
+    let (one, _) = signal(Cell::new(None));
+    kept_by("one cell in a signal", |r| one.with(|o| o.set(Some(r))), || one.with(|o| o.take()));
+    let leaked: &'static Bag = Box::leak(Box::default());
+    let (bag, _) = signal(leaked);
+    kept_by("a borrowed cell in a signal", |r| bag.get().borrow_mut().push(r), || leaked.borrow_mut().pop());
+    kept_by("a variable of a thread", |r| BAG.with(|b| b.borrow_mut().push(r)), || BAG.with(|b| b.borrow_mut().pop()));
+    kept_by("a function that gives a cell", |r| shared().borrow_mut().push(r), || shared().borrow_mut().pop());
+    let give: fn() -> Rc<Bag> = shared;
+    kept_by("a pointer to a function that gives a cell", |r| give().borrow_mut().push(r), || shared().borrow_mut().pop());
+    kept_by("such a pointer from within", |r| { let give: fn() -> Rc<Bag> = || shared(); give().borrow_mut().push(r) }, || shared().borrow_mut().pop());
+    let give: Box<dyn Fn() -> Rc<Bag>> = Box::new(shared);
+    kept_by("a `dyn` that gives a cell", |r| give().borrow_mut().push(r), || shared().borrow_mut().pop());
+    kept_by("a constant that leads to a cell", |r| GIVE().borrow_mut().push(r), || shared().borrow_mut().pop());
+    kept_by("a list of constants that lead to a cell", |r| if let Some(give) = ONE_OF[1] { give().borrow_mut().push(r) }, || shared().borrow_mut().pop());
+    kept_by("a constant of a trait", |r| <ByItself as Gives>::ALSO().borrow_mut().push(r), || shared().borrow_mut().pop());
+    kept_by("a constant that is a static", |r| if let Ok(mut k) = TO_KEEP.lock() { k.push(r) }, || if let Ok(mut k) = KEPT.lock() { k.pop() } else { None });
+    kept_by("a `dyn` from within", |r| { let by: &dyn GivesToo = &ByItself; by.bag().borrow_mut().push(r) }, || ByItself.bag().borrow_mut().pop());
+    let any: Rc<dyn Any> = Rc::new(Bag::default());
+    let as_bag = || any.downcast_ref::<Bag>().unwrap();
+    kept_by("a `dyn Any`", |r| as_bag().borrow_mut().push(r), || as_bag().borrow_mut().pop());
+    let (any, _) = signal::<Rc<dyn Any>>(Rc::new(Bag::default()));
+    kept_by("a `dyn Any` in a signal", |r| any.with(|a| a.downcast_ref::<Bag>().unwrap().borrow_mut().push(r)), || any.with(|a| a.downcast_ref::<Bag>().unwrap().borrow_mut().pop()));
+}
+// Nobody knows what is behind a pointer to a function or a `dyn`.
+fn by_others() {
+    let (rows, set_rows) = two();
+    both("a pointer to a function", rows, set_rows, |r| { let f: fn(&mut Row) = adds; f(&mut r[0]); [adds as fn(&mut Row), |r| r.name.clear()].iter().for_each(|f| f(&mut r[1])); });
+    both("a `dyn`", rows, set_rows, |r| { let mut n = 1; let by: &mut dyn Changes = &mut n; by.change(&mut r[0]); });
+    both("a boxed closure", rows, set_rows, |r| { let f: Box<dyn Fn(&mut Row)> = Box::new(|r| adds(r)); f(&mut r[2]); });
+    both("a `dyn Iterator`", rows, set_rows, |r| { let all: Box<dyn Iterator<Item = Row>> = Box::new(std::mem::take(r).into_iter().map(|mut r| { adds(&mut r); r })); *r = all.collect(); });
+    both("`write!`", rows, set_rows, |r| write!(r[0].name, "{}-{:?}", 1, "two").unwrap());
+    both("a sort that counts", rows, set_rows, |r| { let (a, b) = r.split_at_mut(1); a[0].tags.sort_by(|x, y| { b[0].name.push('s'); y.cmp(x) }); });
+    both("a closure that is called later", rows, set_rows, |r| { let mut all: Vec<&mut Row> = r.iter_mut().collect(); let mut f = || adds(&mut *all[1]); f(); f(); });
+    both("what the page calls at once", rows, set_rows, |r| web::quietly(|| adds(&mut r[0])));
+    let how: &dyn Fn(&mut Row) = &adds;
+    both("a `dyn` from outside", rows, set_rows, |r| how(&mut r[0]));
+}
+// Each kind of part can be given away as a whole, also one that is copied as it's read.
+fn by_others_of_each_kind() {
+    fn each<T: 'static>(what: &str, part: fn(&mut Row) -> &mut T, change: fn(&mut T)) {
+        let (rows, set_rows) = two();
+        both(&format!("a pointer to a function for {what}"), rows, set_rows, |r| { let f: fn(&mut T) = change; f(part(&mut r[0])); });
+        both(&format!("a `dyn` for {what}"), rows, set_rows, |r| { let f: &dyn Fn(&mut T) = &change; f(part(&mut r[0])); });
+    }
+    each("a struct", |r| r, adds);
+    each("a list", |r| &mut r.tags, |t| t.push("t".into()));
+    each("a text", |r| &mut r.name, |n| n.push('n'));
+    each("a struct that is copied", |r| &mut r.at, |p| p.x += 50);
+    each("an array", |r| &mut r.three, |t| t[1].push('3'));
+    each("an array that is copied", |r| &mut r.grid, |g| g[1][0] += 50);
+    each("a tuple", |r| &mut r.pair, |p| p.1 += 50);
+    each("an enum", |r| &mut r.kind, |k| if let Kind::Both { at, all } = k { at.y += 50; all.push(1); } else { *k = Kind::Both { all: vec![], at: Place { x: 1, y: 1 } } });
+    each("what may not be there", |r| &mut r.more, |m| match m { Some(m) => adds(m), None => { let mut c = Chance(3); *m = Some(Box::new(a_row(&mut c, 2))); } });
+    let (rows, set_rows) = two();
+    both("a pointer straight to a part", rows, set_rows, |r| { let f: fn(&mut Place) = |p| p.x += 50; f(&mut r[0].at); let g: &dyn Fn(&mut [u32; 2]) = &|g| g[0] += 50; g(&mut r[0].grid[1]); });
+}
+// What is given up for good is somebody's as long as the page is there.
+fn leaked() {
+    let (boxes, set_boxes) = signal(vec![Box::new(Place { x: 1, y: 1 }), Box::new(Place { x: 2, y: 2 })]);
+    let was = as_it_is(boxes);
+    let mut out: Option<&'static mut Place> = None;
+    set_boxes.update(|b| out = Some(Box::leak(b.remove(0))));
+    out.unwrap().x = 99;
+    is_still("a box in a variable", &was);
+    let out: Cell<Option<&'static mut Place>> = Cell::new(None);
+    set_boxes.update(|b| out.set(Some(Box::leak(b.remove(0)))));
+    out.take().unwrap().x = 99;
+    is_still("a box in a cell", &was);
+    let (lists, set_lists) = signal(vec![vec![Place { x: 1, y: 1 }], vec![]]);
+    let was = as_it_is(lists);
+    let mut out: Option<&'static mut [Place]> = None;
+    set_lists.update(|l| out = Some(l.remove(0).leak()));
+    out.unwrap()[0].x = 99;
+    is_still("a list in a variable", &was);
+    let (numbers, set_numbers) = signal(vec![vec![1u32, 2], vec![3]]);
+    let was = as_it_is(numbers);
+    let mut out: Option<&'static mut [u32]> = None;
+    set_numbers.update(|l| out = Some(l.remove(0).leak()));
+    out.unwrap()[0] = 99;
+    is_still("numbers in a variable", &was);
+    let (number, set_number) = signal(Box::new(5u32));
+    let was = as_it_is(number);
+    let mut out: Option<&'static mut u32> = None;
+    set_number.update(|n| out = Some(Box::leak(std::mem::replace(n, Box::new(1)))));
+    *out.unwrap() = 99;
+    is_still("a number in a variable", &was);
+    let (numbers, set_numbers) = signal(vec![vec![1u32, 2], vec![3]]);
+    both("numbers that are given up within", numbers, set_numbers, |l| { let n = l.remove(0).leak(); n[0] = 99; let m = Box::leak(l.remove(0).into_boxed_slice()); m[0] = 98; l.push(vec![n[0], m[0]]); });
+}
+// A value can have a cell in it that others have too.
+#[derive(Clone)]
+struct Keeps { rows: Vec<Row>, bag: &'static Bag, count: &'static Cell<u32> }
+fn kept_within() {
+    let (bag, count): (&'static Bag, &'static Cell<u32>) = (Box::leak(Box::default()), Box::leak(Box::default()));
+    let (all, set_all) = signal(Keeps { rows: two().0.get(), bag, count });
+    let told: &'static Cell<u32> = Box::leak(Box::default());
+    effect(move || all.with(|a| a.count.get()), move |n: u32| told.set(n));
+    all.with(|old| {
+        let was = old.rows.clone();
+        set_all.update(|a| { let one = a.rows.remove(0); a.bag.borrow_mut().push(one); a.count.set(7); });
+        adds(&mut bag.borrow_mut()[0]);
+        assert!(old.rows == was, "a cell in the value itself changed what was there before");
+    });
+    set_all.update(|a| a.count.set(8));
+    land();
+    assert_eq!(told.get(), 8);
+}
+#[derive(Clone, PartialEq, Debug)]
+struct Empties(Vec<u32>);
+impl Drop for Empties { fn drop(&mut self) { self.0.clear(); } }
+#[derive(Clone, PartialEq, Debug)]
+struct Nothing;
+fn gone() {
+    let (all, set_all) = signal(vec![(Box::new(Empties(vec![1, 2])), 1), (Box::new(Empties(vec![3])), 2)]);
+    both("one that changes itself as it goes", all, set_all, |a| drop(a.remove(0)));
+    both("another in the place of one that changes itself as it goes", all, set_all, |a| *a[0].0 = Empties(vec![4]));
+    let (all, set_all) = signal((0..9).map(|n| (n, Empties(vec![n]))).collect::<BTreeMap<u32, Empties>>());
+    both("some of a map that change themselves as they go", all, set_all, |a| a.retain(|k, _| k % 2 == 0));
+}
+fn without_any_room() {
+    let (all, set_all) = signal(vec![Nothing; 3]);
+    both("a list of what takes no room", all, set_all, |a| { a.push(Nothing); a.swap(0, 1); });
+    assert_eq!(all.with(|a| a.len()), 4);
+    both("less of what takes no room", all, set_all, |a| { a.pop(); a.truncate(2); });
+    let (none, set_none) = signal((Vec::<u32>::new(), Box::new(()), Vec::<()>::new()));
+    both("what was empty", none, set_none, |n| { n.0.push(1); *n.1 = (); n.2.push(()); });
+}
+static COUNT: AtomicU32 = AtomicU32::new(0);
+fn count() -> u32 { COUNT.fetch_add(1, Ordering::Relaxed) }
+fn with_statics() {
+    let (rows, set_rows) = two();
+    count();
+    both("a static", rows, set_rows, |r| { count(); adds(&mut r[0]); });
+    assert_eq!(count(), 3);
+}
+fn between_signals() {
+    let ((a, set_a), (b, set_b)) = (two(), two());
+    let (one, set_one) = signal(None);
+    let before = (as_it_is(a), as_it_is(b));
+    set_a.update(|a| {
+        adds(&mut a[0]);
+        set_b.update(|b| { adds(&mut b[1]); b.push(a.remove(0)); adds(&mut a[0]); adds(&mut b[3]); });
+        adds(&mut a[1]);
+        set_one.set(a.pop());
+    });
+    land();
+    let middle = (as_it_is(a), as_it_is(b), as_it_is(one));
+    set_b.update(|b| b.iter_mut().for_each(adds));
+    set_one.update(|o| if let Some(r) = o { adds(r) });
+    set_a.update(|a| a.iter_mut().for_each(adds));
+    set_a.update(|a| a.iter_mut().for_each(adds));
+    land();
+    is_still("the first of two signals", &before.0); is_still("the second of two signals", &before.1);
+    is_still("what one gave to another", &middle.0); is_still("what it was given", &middle.1); is_still("what it was given alone", &middle.2);
+    let names = |r: &Row| r.name.matches('p').count();
+    assert_eq!((a.with(|a| a.iter().map(names).collect::<Vec<_>>()), b.with(|b| b.iter().map(names).collect::<Vec<_>>()), one.with(|o| o.as_ref().map(names))), (vec![3], vec![1, 2, 1, 3], Some(2)));
+}
+
+// What a change has copied stays its own, whatever else begins and ends in the middle of it.
+fn within_another() {
+    let (rows, set_rows) = two();
+    let (log, set_log) = signal(vec![]);
+    let tell = move |r: &Row| { let id = r.id; set_log.update(|l| l.push(id)); };
+    both("a `drain` with changes in it", rows, set_rows, |r| for one in r.drain(..1) { tell(&one) });
+    both("a `retain` with changes in it", rows, set_rows, |r| r.retain_mut(|r| { tell(r); adds(r); tell(r); r.id % 2 == 0 || r.name.len() > 3 }));
+    both("a `sort_by` with changes in it", rows, set_rows, |r| r.sort_by(|a, b| { tell(a); b.name.cmp(&a.name) }));
+    let (map, set_map) = signal((0..30).map(|n| (n, n.to_string())).collect::<BTreeMap<u32, String>>());
+    both("a map's `retain` with changes in it", map, set_map, |m| m.retain(|k, v| { set_log.update(|l| l.push(*k)); v.push('r'); k % 3 == 0 }));
+    let (map, set_map) = signal((0..30).map(|n| (n, n.to_string())).collect::<HashMap<u32, String>>());
+    both("a hash map's `retain` with changes in it", map, set_map, |m| m.retain(|k, v| { set_log.update(|l| l.push(*k)); v.push('r'); k % 3 == 0 }));
+    assert!(log.with(|l| l.len()) > 120);
+}
+struct EndsLate<'a>(&'a mut Vec<String>, usize);
+impl Drop for EndsLate<'_> { fn drop(&mut self) { unsafe { self.0.set_len(self.1) } } }
+// What one change began, another can end, and it can also be begun where there is no change at all.
+fn ended_by_another() {
+    let texts = || (0..6).map(|n| n.to_string()).collect::<Vec<_>>();
+    let (list, set_list) = signal(texts());
+    let (sizes, set_sizes) = signal(Vec::<usize>::new());
+    let take = |l: &mut Vec<String>| { let some = l.drain(..2); set_sizes.update(|t| for s in some { t.push(s.len()) }); };
+    let end = |l: &mut Vec<String>| { let n = l.len(); unsafe { l.set_len(1) } let late = EndsLate(l, n); set_sizes.update(|t| { t.push(late.1); drop(late) }); };
+    both("a `drain` that another change ends", list, set_list, take);
+    both("a length that another change gives back", list, set_list, end);
+    let mut mine = texts();
+    take(&mut mine);
+    end(&mut mine);
+    assert_eq!(mine, ["2", "3", "4", "5"]);
+    land();
+    sizes.with(|s| assert_eq!(s, &[1, 1, 1, 1, 4, 4, 1, 1, 4]));
+}
+// What was copied already counts no more once there is another one in its place.
+fn another_in_its_place() {
+    let (rows, set_rows) = two();
+    both("another row by name", rows, set_rows, |r| { let other = r[1].clone(); let one = &mut r[0]; one.at.x = 20; *one = other; one.at.x += 1; one.tags.push("o".into()); });
+    both("another row behind a `&mut`", rows, set_rows, |r| { let one = &mut r[0]; one.at.x = 20; let mut other = Row { id: 9, ..one.clone() }; std::mem::swap(one, &mut other); one.at.x += 1; other.at.y += 1; r.push(other); });
+    both("a list made of what is there", rows, set_rows, |r| { let mut all: Vec<[u32; 2]> = r[0].grid.into(); all[0][0] = 70; r[1].grid = [all[1], all[0]]; });
+    both("another part", rows, set_rows, |r| { let one = &mut r[0]; one.at.x = 20; one.at = Place { x: 5, y: 6 }; one.at.y += 1; one.grid[0][0] = 3; one.grid[0] = [8, 8]; one.grid[0][1] += 1; });
+}
+#[derive(Clone, PartialEq, Debug)]
+struct Around { at: [Place; 1], inside: (Only, u32) }
+fn by_where_they_are() {
+    let (v, set) = two();
+    both("leaving out the one that was found", v, set, |r| { let most: *const Row = r.iter().max_by_key(|r| r.id).unwrap(); r.retain(|r| !std::ptr::eq(r, most)); });
+    both("the same place after a write", v, set, |r| { let p: *const Row = &r[0]; r[0].id += 1; if std::ptr::eq(p, &r[0]) { r[0].name.push('='); } });
+    both("the number of a place after a write", v, set, |r| { let p = &r[0] as *const Row as usize; r[0].id += 1; if p == &r[0] as *const Row as usize { r[0].name.push('#'); } });
+    both("which comes first", v, set, |r| { let p: *const Row = &r[0]; r[0].id += 1; if p >= &r[0] as *const Row { r[0].name.push('>'); } });
+}
+fn kept_where_it_is() {
+    let (v, set) = two();
+    let (number, nobody): (Cell<*const u32>, Cell<*const std::ffi::c_void>) = (Cell::new(std::ptr::null()), Cell::new(std::ptr::null()));
+    set.update(|r| { number.set(&r[0].id); adds(&mut r[0]); });
+    land();
+    assert!(v.with(|r| std::ptr::eq(number.get(), &r[0].id)), "a pointer to a number in a row that was written to");
+    set.update(|r| { nobody.set(&r[1] as *const Row as *const std::ffi::c_void); adds(&mut r[1]); });
+    land();
+    assert!(v.with(|r| std::ptr::eq(nobody.get(), &r[1] as *const Row as *const std::ffi::c_void)), "a pointer to a row that was written to");
+}
+fn by_two_pointers() {
+    let (one, set_one) = signal(Around { at: [Place { x: 1, y: 1 }], inside: (Only(vec![1]), 0) });
+    both("two raw pointers to one place", one, set_one, |a| unsafe {
+        let p: *mut Around = a; let q = p;
+        (*p).at[0].x = 2; (*p).inside.1 = 1;
+        q.write(Around { at: [Place { x: 7, y: 7 }], inside: (Only(vec![]), 5) });
+        (*p).at[0].y = 3; (*p).inside.1 += 1; (*p).inside.0.0.push(4);
+        (*q).inside = (Only(vec![9]), 9);
+        (*p).inside.1 += 1;
+    });
+    both("a raw pointer and a name for one place", one, set_one, |a| {
+        let mut mine = a.clone();
+        std::mem::swap(a, &mut mine);
+        let p = &raw mut mine;
+        mine.at[0].x = 2;
+        unsafe { (*p).at = [Place { x: 7, y: 7 }] };
+        mine.at[0].y = 3;
+        *a = mine;
+    });
+}
+fn with_guesses() {
+    let (prices, set_prices) = signal(vec![10u32]);
+    let (numbers, set_numbers) = signal((0..6).collect::<Vec<u32>>());
+    let (rows, _) = two();
+    let (bag, _) = signal(Bag::default());
+    let was = rows.get();
+    let go = action(move |act, _: ()| promise(move || {
+        act.guess(prices, |p| p[0] += 1);
+        act.guess(rows, move |r| bag.with(|b| b.borrow_mut().push(r.remove(0))));
+        set_prices.set(vec![20]);
+        set_numbers.update(|n| for _ in n.drain(..2) { prices.with(|p| assert_eq!(p.len(), 1)) });
+        land();
+        assert_eq!(numbers.get(), [2, 3, 4, 5]);
+        assert_eq!(rows.with(|r| r.len()), 2);
+        bag.with(|b| b.borrow_mut().iter_mut().for_each(adds));
+        wait_for(after(1));
+        Err::<(), String>("no".into())
+    }));
+    go.run(());
+    promise(move || {
+        wait_for(after(30));
+        assert!(rows.get() == was, "a guess changed what was there before");
+        println!("all of it is right");
+    });
+}
+
+// What was given to a signal within a change is out of its hands, also for the next one within it.
+fn given_and_changed_again() {
+    let ((_, set_a), (b, set_b)) = (two(), two());
+    set_a.update(|a| {
+        a.iter_mut().for_each(adds);
+        let mine = a.remove(0);
+        set_b.update(|b| b.push(mine));
+        let was = as_it_is(b.newest());
+        assert_eq!(was.was.len(), 4);
+        set_b.update(|b| b.iter_mut().for_each(adds));
+        is_still("what a change gave to a signal", &was);
+    });
+}
+
+struct Counted(&'static Cell<u32>, String);
+impl Clone for Counted { fn clone(&self) -> Self { self.0.set(self.0.get() + 1); Counted(self.0, self.1.clone()) } }
+impl PartialEq for Counted { fn eq(&self, o: &Self) -> bool { self.1 == o.1 } }
+impl Debug for Counted { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { self.1.fmt(f) } }
+// What does something of its own when it's cloned, or can be changed behind a `&`, is there twice as ever.
+fn not_shared() {
+    let clones: &'static Cell<u32> = Box::leak(Box::new(Cell::new(0)));
+    let (all, set_all) = signal(vec![Counted(clones, "a".into()), Counted(clones, "b".into())]);
+    both("a `Clone` of its own", all, set_all, |a| a[0].1.push('c'));
+    clones.set(0);
+    set_all.update(|a| a[0].1.push('c'));
+    assert_eq!(clones.get(), 2);
+
+    let (shared, set_shared) = signal(vec![Rc::new(RefCell::new(vec![1]))]);
+    set_shared.update(|s| { let one = s[0].clone(); s.push(one); });
+    land();
+    shared.with(|s| assert_eq!(Rc::strong_count(&s[0]), 3));
+
+    let (cells, set_cells) = signal(vec![RefCell::new(vec![1])]);
+    cells.with(|old| { set_cells.update(|c| c[0].borrow_mut().push(2)); assert_eq!(*old[0].borrow(), [1]); });
+}
+fn is_there_once() {
+    let (rows, set_rows) = two();
+    let parts = || rows.with(|r| r.iter().map(|r| (r.name.as_ptr(), r.tags.as_ptr())).collect::<Vec<_>>());
+    let was = parts();
+    set_rows.update(|r| { r.swap(0, 2); adds(&mut r[1]); });
+    land();
+    let now = parts();
+    assert!(now[0] == was[2] && now[2] == was[0], "what a change left alone was copied");
+    assert!(now[1].0 != was[1].0 && now[1].1 != was[1].1);
+}
+fn nothing_is_no_news() {
+    let (rows, set_rows) = two();
+    let told: &'static Cell<u32> = Box::leak(Box::new(Cell::new(0)));
+    effect(|| rows.get(), move |_| told.set(told.get() + 1));
+    for (what, wanted) in [("", 1), ("!", 2)] {
+        set_rows.update(|r| if what != "" { r[0].name.push_str(what) });
+        land();
+        assert_eq!(told.get(), wanted);
+    }
+}
+fn main() {
+    any_change();
+    taken_out();
+    kept_by_what_it_finds();
+    by_others();
+    by_others_of_each_kind();
+    leaked();
+    kept_within();
+    gone();
+    without_any_room();
+    within_another();
+    given_and_changed_again();
+    ended_by_another();
+    another_in_its_place();
+    by_two_pointers(); by_where_they_are(); kept_where_it_is();
+    with_statics();
+    between_signals();
+    not_shared();
+    is_there_once();
+    nothing_is_no_news();
+    with_guesses();
+}

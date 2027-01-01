@@ -1,9 +1,9 @@
 use super::*;
 
 // WHY: a page does a change before its server has, and both have to come to the same. Nothing would say so if they didn't, so what could differ has to be found before.
-pub fn refuse_changes_that_could_differ(names: &Map<Inst, String>, statics: &Map<String, u32>, calls: &Map<String, Vec<String>>) {
-    let inst_of: Map<&str, Inst> = names.iter().map(|(i, n)| (n.as_str(), *i)).collect();
-    for (i, name) in names {
+pub fn refuse_changes_that_could_differ(names: &Map<(Inst, bool), String>, statics: &Map<String, u32>, calls: &Map<String, Vec<String>>) {
+    let inst_of: Map<&str, Inst> = names.iter().map(|((i, _), n)| (n.as_str(), *i)).collect();
+    for ((i, _), name) in names {
         let Inst::Fn(f, _) = *i else { continue };
         if ast::attr(func(f).ast.attrs, sym("change")).is_none() {
             continue;
