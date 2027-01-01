@@ -196,7 +196,7 @@ function run(n, r) {
     const guesses = n.guesses_ && see(n.guesses_);
     v = n.f_(r.v, r);
     guesses?.forEach((g) => (v = g(v)));
-    is_same = r.x_ === null && (n.same_ ? n.same_(r.v, v) : v === r.v);
+    is_same = r.x_ === null && (v === r.v || Boolean(n.same_?.(r.v, v)));
   } catch (e) {
     let_go(me);
     x = e === is_waiting || e instanceof Failure ? e : new Failure(e);
@@ -901,17 +901,17 @@ function from_around(key) {
 }
 
 function rows(at, items, key, make, same) {
-  same ??= (a, b) => a === b;
+  const is_same = (a, b) => a === b || Boolean(same?.(a, b));
   const n = belongs_here(new Live((had, r) => {
     const all = items();
-    const quick = (o, v) => (key ? o.key_ === key(v) : same(o.v, v));
+    const quick = (o, v) => (key ? o.key_ === key(v) : is_same(o.v, v));
     const landed = r === n ? had : n.v;
     const now = new Array(all.w);
     let i = 0, end = all.w, old = landed, old_end = old.length;
     const use = (i, o) => {
       now[i] = o;
       const m = written(o);
-      if (key && !same((in_world(m, world) ?? m).v, all_at(i))) put_in_world(m, all_at(i), world);
+      if (key && !is_same((in_world(m, world) ?? m).v, all_at(i))) put_in_world(m, all_at(i), world);
     };
     const all_at = (i) => all.o[all.k + i];
     for (;;) {

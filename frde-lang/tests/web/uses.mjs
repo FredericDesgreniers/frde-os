@@ -20,6 +20,7 @@ export default async function () {
   await shows("#only", "new");
   is("another one after nobody", one("#only s") === only, false);
   is("who is around", text("#tones"), "none(a(b)a)");
+  is("what a change left with who is around", text("#left"), "was was!");
   is("the same children twice", text("#twice"), "0|0");
   is("children that can be left out", text("#maybe"), "head 0/rest");
   is("what a value shows", text("#then"), "even00");
