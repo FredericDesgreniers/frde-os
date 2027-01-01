@@ -1,4 +1,4 @@
-use crate::{check, e2e, passed::{folder_of_all_checkouts, turn}, rules, vm::root};
+use crate::{check, e2e, passed::{folder_of_all_checkouts, turn}, rules, steps, vm::root};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -41,12 +41,17 @@ fn name_of_exactly_this_change(dir: &Path, commit: &str) -> Res<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().into())
 }
 
+// WHY: a queue lands in a folder of its own, and the reviews are where the work was done.
+fn folder_of_reviews(dir: &Path) -> PathBuf {
+    std::env::var_os("FRDE_REVIEWS").map_or_else(|| dir.join("run/review"), PathBuf::from)
+}
+
 fn commits_and_changes_given_to_reviewers(dir: &Path) -> PathBuf {
-    dir.join("run/review/asked")
+    folder_of_reviews(dir).join("asked")
 }
 
 fn review_of_only_this_commit(dir: &Path, commit: &str, change: &str) -> PathBuf {
-    dir.join("run/review").join(format!("{change}-{commit}.md"))
+    folder_of_reviews(dir).join(format!("{change}-{commit}.md"))
 }
 
 fn ask_for_a_review(dir: &Path) -> Res<PathBuf> {
@@ -61,7 +66,7 @@ fn ask_for_a_review(dir: &Path) -> Res<PathBuf> {
         let where_it_no_longer_counts = file.with_extension("earlier.md");
         fs::rename(&file, where_it_no_longer_counts).map_err(|e| e.to_string())?;
     }
-    fs::create_dir_all(dir.join("run/review")).map_err(|e| e.to_string())?;
+    fs::create_dir_all(folder_of_reviews(dir)).map_err(|e| e.to_string())?;
     fs::write(commits_and_changes_given_to_reviewers(dir), format!("{before}{line}\n")).map_err(|e| e.to_string())?;
     Ok(file)
 }
@@ -94,7 +99,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
         return Ok(Some(found_later_in_the_same_files.unwrap_or(&reviews[of_exactly_this]).2.clone()));
     }
     let Some((commit, reviewed, file)) = reviews.first() else {
-        let from_before_reviews_named_a_commit = dir.join("run/review").join(format!("{here}.md"));
+        let from_before_reviews_named_a_commit = folder_of_reviews(dir).join(format!("{here}.md"));
         return Ok(Some(from_before_reviews_named_a_commit).filter(|f| f.exists()));
     };
     let nobody_had_a_hand_in_it = || -> Res<bool> {
@@ -246,6 +251,8 @@ pub fn land(owner_said_yes: bool) {
     let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.
     merge_or_say_what_is_missing();
+    let words = ["add", "--owner-said-yes"];
+    steps::let_the_queue_do_it_if_this_computer_has_one(if owner_said_yes { &words } else { &words[..1] });
     // WHY: one after another, or each has to check again what the others changed meanwhile.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
     let again = std::env::var_os(HAS_TURN);
@@ -275,7 +282,8 @@ pub fn land(owner_said_yes: bool) {
             }
         }
     }
-    if !publishes(again.as_deref()) {
+    let a_queue_publishes_once_nobody_waits = steps::a_queue_started_this();
+    if a_queue_publishes_once_nobody_waits || !publishes(again.as_deref()) {
         return;
     }
     drop(turn_until_main_has_moved);
