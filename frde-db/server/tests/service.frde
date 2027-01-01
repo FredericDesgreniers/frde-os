@@ -1,7 +1,8 @@
 use db_server::{ask, open, run, serve, Answers, Served, WHOEVER_HAS_THIS_COMPUTER};
-use db_sim::Rng;
+use db_sim::{Rng, SimDisk};
 use fos_json::{json, Value as Json};
-use std::{collections::BTreeMap, fs, io::{Read, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::Duration};
+use frde_db::{Db, Settings, Tx, Value};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::{Duration, Instant}};
 
 struct Service {
     file: PathBuf,
@@ -170,6 +171,73 @@ fn history_says_when_something_was_taken_away() {
     assert_eq!(values(json!({ "history": "l", "attribute": "x", "from": 5, "to": 6 })), [json!(null)], "nothing was there yet");
 }
 
+fn with_what_they_changed(said: &[Json]) -> Vec<String> {
+    let change = |c: &Json| format!("{}.{} {} {}", c["entity"].as_str().unwrap(), c["attribute"].as_str().unwrap(), c["was"], c["value"]);
+    said.iter().filter_map(|l| Some(format!("{}: {}", l.get("event")?, l["changes"].as_array()?.iter().map(change).collect::<Vec<_>>().join(", ")))).collect()
+}
+
+#[test]
+fn every_event_says_what_it_changed_and_the_newest_comes_first() {
+    let s = Service::new();
+    let first = s.ask(json!({ "write": [["a/1", "x", 1], ["a/1", "y", "b"], ["b", "x", true]], "note": "why" }))[0]["number"].as_u64().unwrap();
+    let second = s.put("a/1", "x", json!(2));
+    let third = s.put("a/1", "x", Json::Null);
+    s.put("a/1", "x", json!(5));
+    let all = s.ask(json!({ "events": "", "before": third + 1 }));
+    assert_eq!(with_what_they_changed(&all), [format!("{third}: a/1.x 2 null"), format!("{second}: a/1.x 1 2"), format!("{first}: a/1.x null 1, a/1.y null \"b\", b.x null true")]);
+    assert_eq!((&all[2]["note"], &all[1]["note"]), (&json!("why"), &Json::Null));
+    assert!(all[3].get("before").is_none(), "there is nothing before the first");
+    assert_eq!(with_what_they_changed(&s.ask(json!({ "events": "b" }))), [format!("{first}: b.x null true")]);
+    assert_eq!(with_what_they_changed(&s.ask(json!({ "events": "a/", "attribute": "y" }))), [format!("{first}: a/1.y null \"b\"")]);
+    assert_eq!(s.ask(json!({ "events": "", "attribute": "nobody said this" })).len(), 1);
+}
+
+#[test]
+fn what_was_written_before_there_were_lists_is_counted_and_not_hidden() {
+    let file = Service::file();
+    let mut db = open(&file).unwrap();
+    for (by, note) in [(&b"this computer"[..], &b""[..]), (b"this computer", b"an older note"), (b"", b"")] {
+        let writes = [frde_db::Write::from_now_on(b"a", 9, 5, Value::Int(1))];
+        let partition = db.partition();
+        db.commit(5, &[Tx { partition, tenant: 1, by, note, writes: &writes, ..Default::default() }]).unwrap();
+    }
+    let mut s = Served::new(db).unwrap();
+    let last = s.answer(WHOEVER_HAS_THIS_COMPUTER, 6, &json!({ "events": "" })).unwrap().pop().unwrap();
+    assert_eq!(last["without_a_list"], json!(2), "{last}");
+    assert!(s.answer(WHOEVER_HAS_THIS_COMPUTER, 6, &json!({ "events": "", "most": 0 })).is_err());
+    drop(s);
+    remove(&file);
+}
+
+#[test]
+fn the_events_go_on_after_the_most_that_is_looked_through_at_once() {
+    let mut s = Served::new(Db::format(SimDisk::new(100_000, 1), 1, 1, Settings::default(), |_, _| ()).unwrap()).unwrap();
+    let write = |s: &mut Served<SimDisk>, time: i64, name: &str| s.answer(WHOEVER_HAS_THIS_COMPUTER, time, &json!({ "write": [[name, "x", time]] })).unwrap();
+    write(&mut s, 1, "first");
+    for time in 2..10_500 {
+        write(&mut s, time, "other");
+    }
+    let some = s.answer(WHOEVER_HAS_THIS_COMPUTER, 20_000, &json!({ "events": "first" })).unwrap();
+    let [none_yet] = &some[..] else { panic!("{some:?}") };
+    let rest = s.answer(WHOEVER_HAS_THIS_COMPUTER, 20_000, &json!({ "events": "first", "before": none_yet["before"] })).unwrap();
+    assert_eq!(rest.len(), 2, "{rest:?}");
+}
+
+#[test]
+fn the_events_come_in_parts_and_none_is_missing() {
+    let s = Service::new();
+    let all: Vec<u64> = (0..25).map(|n| s.put(["a", "b"][n % 2], "x", json!(n))).collect();
+    let (mut found, mut question) = (vec![], json!({ "events": "a", "most": 4 }));
+    loop {
+        let said = s.ask(question.clone());
+        found.extend(said.iter().filter_map(|l| l.get("event")?.as_u64()));
+        let Some(before) = said.last().unwrap().get("before") else { break };
+        question["before"] = before.clone();
+    }
+    found.reverse();
+    assert_eq!(found, all.into_iter().step_by(2).collect::<Vec<_>>());
+}
+
 #[test]
 fn history_refuses_a_period_that_ends_before_it_begins() {
     let s = Service::new();
@@ -269,7 +337,9 @@ fn the_command_says_what_the_service_says() {
         assert!(waits.join().unwrap().ends_with("}\n"));
     });
     assert_eq!(says(&["history", "landing/1", "state"]).unwrap().lines().count(), 3);
-    for wrong in [&["put"][..], &["put", "a", "b"], &["look", "--tiem=3"], &["history", "a"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
+    let events = says(&["events", "landing/", "--most=1"]).unwrap();
+    assert!(events.lines().count() == 2 && events.contains("\"was\":\"queued\"") && events.contains("\"before\""), "{events}");
+    for wrong in [&["put"][..], &["put", "a", "b"], &["look", "--tiem=3"], &["history", "a"], &["events", "--most=x"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
         assert!(says(wrong).is_err(), "{wrong:?}");
     }
     for file in ["database", "database.lock", "socket"] {
@@ -292,7 +362,7 @@ fn something(rng: &mut Rng, deep: u64) -> Json {
     }
 }
 fn a_question(rng: &mut Rng, deep: u64) -> Json {
-    const WORDS: [&str; 15] = ["write", "look", "history", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
+    const WORDS: [&str; 18] = ["write", "look", "history", "events", "before", "most", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
     let mut q = json!({});
     for _ in 0..1 + rng.below(4) {
         let word = WORDS[rng.below(WORDS.len() as u64) as usize];
@@ -327,6 +397,15 @@ fn whatever_is_asked_it_goes_on() {
         let mut c = UnixStream::connect(s.socket()).unwrap();
         c.write_all(garbage).unwrap();
     }
+    s.put("sa/fe", "x", json!(1));
+    let begun = Instant::now();
+    let names: Vec<String> = (0..100_000).map(|n| format!("n{n}")).chain(["safe".into(), "sa/".into()]).collect();
+    let many_things: Vec<Json> = (0..60_000).map(|n| json!([format!("m/{n}"), "x", n])).collect();
+    s.ask(json!({ "write": many_things }));
+    let found = s.ask(json!({ "events": names }));
+    let whose: BTreeSet<&str> = found.iter().filter_map(|l| l["changes"].as_array()).flatten().filter_map(|c| c["entity"].as_str()).collect();
+    assert_eq!(whose.into_iter().collect::<Vec<_>>(), ["sa/fe", "safe"]);
+    assert!(begun.elapsed() < Duration::from_secs(5), "many names for many things took {:?}", begun.elapsed());
     for word in ["look", "follow"] {
         let all_again_and_again: Vec<&str> = ["", "sa", "safe", "s/"].into_iter().cycle().take(100_000).collect();
         let found = next_answer(&mut ask(&s.socket(), &json!({ word: all_again_and_again })).unwrap());
