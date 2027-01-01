@@ -1,0 +1,2 @@
+// WHY: a device that encrypts can't decrypt a block that a power cut left half written, and gives this instead.
+pub const EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED: u8 = 0xa5;

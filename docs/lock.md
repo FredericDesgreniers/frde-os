@@ -88,9 +88,9 @@ It's the same before the disk is open and after. Nobody gets in with any of it. 
   and a salt of ours, is the same every time, and needs the person. It wraps the key of the disk.
 - **Any page on the same name can ask for that secret too**, on any port, and it gets no address of who asked. So this needs a name that only the machine
   has. On one that it shares with other services, they have to be trusted as much as the machine.
-- **In a web page, each block is encrypted by itself**, below `log`: a file in a browser has room for a nonce and a tag next to each block. It is from the
+- **In a web page, each block is encrypted by itself**, below `frde-db`: a file in a browser has room for a nonce and a tag next to each block. It is from the
   first start, and a lock then only needs a new key. A disk that only has whole blocks has no such room, so there it's different:
-- **It's encrypted inside `log`, a record at a time**, and not a block at a time. A record is written once and never changed, so
+- **It's encrypted inside `frde-db`, a record at a time**, and not a block at a time. A record is written once and never changed, so
   there is room for a tag, which takes the place of today's checksum. Each record has a random nonce of 24 bytes, and
   its place and generation are part of what the tag covers. So a record that was changed or moved is noticed.
 - **Two things can't be noticed from the disk alone:** an older copy of all of it, and that the last records were cut off, because that
@@ -99,10 +99,10 @@ It's the same before the disk is open and after. Nobody gets in with any of it. 
   passkey its number, the name it belongs to and the salt, next to the wrapped keys. The names of the devices stay inside.
 - **It holds against a quantum computer** as far as it's ours: the records and the keys that wrap are symmetric, with 256 bits. What the chip seals is only as strong as the chip. On the way from the browser
   to the computer, it needs a connection that holds too, and a page that isn't encrypted never asks for the secret.
-- `log` has no cryptography. It gets two functions, as the harness does for signatures, and `vault` has them, from
+- `frde-db` has no cryptography. It gets two functions, as the harness does for signatures, and `vault` has them, from
   RustCrypto (XChaCha20-Poly1305 and HKDF). The simulator plays them, and changes bytes, moves records and cuts the power.
 
-**A machine from before** is copied to a new encrypted disk, by the computer that runs it, as `./os run` does now for an older layout. The old
+**A machine from before** is copied to a new encrypted disk, by the computer that runs it. The old
 disk stays until the new one has started once and the owner says that it can go. What an SSD kept of
 the old one can't be erased for certain, so only a machine that was encrypted from the start has never been readable.
 

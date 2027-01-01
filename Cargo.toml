@@ -1,9 +1,9 @@
 [workspace]
 resolver = "2"
 exclude = ["frde-lang"]
-members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "frde-db/server", "crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "xtask"]
+members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "frde-db/server", "crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "xtask"]
 # The kernel is only built by frde-lang.
-default-members = ["crates/json", "crates/json-derive", "crates/log", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "xtask"]
+default-members = ["crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -18,7 +18,6 @@ db-wal = { path = "frde-db/wal" }
 db-runs = { path = "frde-db/runs" }
 db-facts = { path = "frde-db/facts" }
 frde-db = { path = "frde-db/access" }
-fos-log = { path = "crates/log" }
 fos-layout = { path = "crates/layout" }
 fos-harness = { path = "crates/harness" }
 fos-net = { path = "crates/net" }

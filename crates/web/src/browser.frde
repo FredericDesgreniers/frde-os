@@ -309,10 +309,7 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
             Err(it_may_work_the_next_time @ (Fatal::Disk | Fatal::Open(OpenError::Io))) => start_again_to_find_out_what_is_on_the_disk(it_may_work_the_next_time),
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
-                notice = match e {
-                    Fatal::OfAnOlderVersion(_) => "Your disk is from an older version and couldn't be brought up to date, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
-                    _ => "The disk can't be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
-                };
+                notice = "The disk can't be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".";
             }
         }
     }
@@ -332,10 +329,10 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
 }
 
 #[no_mangle]
-extern "C" fn look_at_the_disk(now: f64, bytes: f64) -> OneIfItWorked {
+extern "C" fn look_at_the_disk(bytes: f64) -> OneIfItWorked {
     std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
     let file = Borrowed::new(File { blocks: bytes as u64 / BLOCK as u64 });
-    let opened = Sparse::open(file, false).map_err(|(e, _)| Fatal::Open(e)).and_then(|disk| AtRest::open(disk, now as u64));
+    let opened = Sparse::open(file, false).map_err(|(e, _)| Fatal::Open(e)).and_then(|disk| AtRest::open(disk));
     match opened {
         Ok(d) => {
             DISK_THAT_IS_ONLY_LOOKED_AT.set(Some(d));
