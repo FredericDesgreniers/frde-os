@@ -3,7 +3,7 @@ use std::{
     cell::Cell,
     sync::{
         atomic::{AtomicUsize, Ordering::*},
-        Mutex,
+        Mutex, OnceLock,
     },
 };
 
@@ -48,6 +48,7 @@ pub fn mistakes_of_this_thread() -> usize {
 pub fn failed() -> bool {
     ERROR_COUNT.load(Relaxed) > 0
 }
+pub static BEFORE_IT_IS_REFUSED: OnceLock<fn()> = OnceLock::new();
 pub fn stop_if_failed() {
     if !failed() {
         return;
@@ -66,5 +67,8 @@ pub fn stop_if_failed() {
         }
     }
     eprintln!("{} errors", all.len());
+    if let Some(f) = BEFORE_IT_IS_REFUSED.get() {
+        f();
+    }
     std::process::exit(1);
 }

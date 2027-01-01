@@ -120,6 +120,8 @@ const STREAM: u64 = 1;
 const PACKETS: u64 = 2;
 const CHILDREN_DONT_GET_IT: u64 = 0o2000000;
 const SOCKET: u64 = 1;
+const NO_SIGNAL: u64 = 0x4000;
+const DONT_WAIT: u64 = 0x40;
 const TCP: u64 = 6;
 const IPV6: u64 = 41;
 const EINPROGRESS: i32 = 115;
@@ -154,7 +156,8 @@ impl Socket {
     }
     fn read(&self, to: &mut [u8]) -> io::Result<usize> { asked(unsafe { x86_syscall(45, self.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, 0, 0) }) }
     // WHY: without this, writing to someone who is gone would end the program.
-    fn write(&self, b: &[u8]) -> io::Result<usize> { const NO_SIGNAL: u64 = 0x4000; asked(unsafe { x86_syscall(44, self.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, NO_SIGNAL, 0, 0) }) }
+    fn write(&self, b: &[u8]) -> io::Result<usize> { self.write_as(b, NO_SIGNAL) }
+    fn write_as(&self, b: &[u8], how: u64) -> io::Result<usize> { asked(unsafe { x86_syscall(44, self.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, how, 0, 0) }) }
     fn shutdown(&self, how: Shutdown) -> io::Result<()> { asked(unsafe { x86_syscall(48, self.0 as u64, how as u64, 0, 0, 0, 0) }).map(|_| ()) }
     fn try_clone(&self) -> io::Result<Socket> { asked(unsafe { x86_syscall(72, self.0 as u64, 1030, 0, 0, 0, 0) }).map(|n| Socket(n as i32)) }
     fn wait_at_most(&self, what: u64, d: Option<Duration>) -> io::Result<()> {
@@ -285,6 +288,7 @@ pub mod unix {
         pub fn unbound() -> io::Result<UnixDatagram> { Ok(UnixDatagram(Socket::new(UNIX, PACKETS)?)) }
         pub fn connect(&self, to: impl AsRef<Path>) -> io::Result<()> { self.0.with_address(42, &named(to.as_ref())?) }
         pub fn send(&self, b: &[u8]) -> io::Result<usize> { self.0.write(b) }
+        pub fn send_unless_that_waits(&self, b: &[u8]) -> io::Result<usize> { self.0.write_as(b, NO_SIGNAL | DONT_WAIT) }
         pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
         pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
     }

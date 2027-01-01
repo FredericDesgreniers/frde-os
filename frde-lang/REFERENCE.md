@@ -44,6 +44,19 @@ given a name that leads there, also if it doesn't call it. `--used <file>` write
 
 `FRDE_TIMES=1` shows where the time goes.
 
+Whoever wants to follow all of it live binds a datagram socket at `$XDG_RUNTIME_DIR/frde-listens`, or where `FRDE_LISTENS` says. The compiler and each program with tests look
+once whether someone is there, and then send a line for each thing that they do, with tabs between its words. Several lines can come at once. The first is the number of the process:
+
+| After that | When |
+|---|---|
+| `compiles <file> <folder>` | the compiler begins, in that folder |
+| `did <what> <µs>` | a part is done: `read`, `declarations`, `check and build`, `lower`, `optimise`, `narrow`, `link`, ... |
+| `tests <program> <folder> <how many>` | a program with tests begins |
+| `begins <test>`, `passed <test> <µs>`, `failed <test> <µs>` | each test, of which up to 16 run at once |
+| `ended ok <lost>`, `ended failed <lost>`, `ended refused <lost>` | the tests are over, or the program is made or refused, and how many lines were lost. Whatever is stopped or ends in another way says nothing |
+
+Nothing depends on a listener. What it has no room for is kept, up to 64 kB, and comes with the next line. Only at the end does a program wait for it, for at most a hundredth of the time that it ran. A compile isn't measurably slower for it, and a test takes about 5 µs more.
+
 ### For a Mac
 
 `frde` makes a program for the system that it runs on. `--mac` and `--linux` choose the other one, and either system makes both, the same to the last byte.

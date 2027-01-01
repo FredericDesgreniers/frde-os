@@ -1,0 +1,87 @@
+use std::{fs, os::unix::net::UnixDatagram, path::Path, process::Command, thread, time::{Duration, Instant}};
+
+const MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER: usize = 2000;
+const ALL_OF_IT: &str = "compiles program.frde here
+did read
+did declarations
+did check and build
+did checks while compiling
+did lower
+did said
+did names
+did optimise
+did narrow
+did link
+did keep
+did write
+ended ok 0
+tests made here 2
+begins is_right
+passed is_right
+begins is_wrong
+failed is_wrong
+ended failed 0
+compiles refused.frde here
+did read
+did declarations
+ended refused 0";
+
+fn run(frde: &str, folder: &Path, listens: &Path, args: &[&str]) -> bool {
+    let quiet = || fs::File::create(folder.join("said")).unwrap();
+    Command::new(frde).args(args).current_dir(folder).env("FRDE_LISTENS", listens).stdout(quiet()).stderr(quiet()).status().unwrap().success()
+}
+fn without_what_is_different_each_time(line: &str, folder: &Path) -> String {
+    let mut words: Vec<&str> = line.split('\t').skip(1).collect();
+    if matches!(words[0], "did" | "passed" | "failed") {
+        assert!(words.pop().unwrap().parse::<u64>().is_ok(), "{line}");
+    }
+    let here = folder.to_str().unwrap();
+    words.iter().map(|w| if *w == here { "here" } else if w.starts_with("/tmp/frde-") { "made" } else { *w }).collect::<Vec<_>>().join(" ")
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let (frde, folder) = (&args[1], Path::new(&args[2]));
+    let write = |name: &str, text: &str| fs::write(folder.join(name), text).unwrap();
+    write("program.frde", "#[test] fn is_right() {}\n#[test] fn is_wrong() { panic!(\"on purpose\") }\nfn main() {}\n");
+    write("refused.frde", "fn main() { let x: u32 = \"a\"; }\n");
+    write("many.frde", &(0..MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER).map(|n| format!("#[test] fn t{n}() {{}}\n")).chain(["fn main() {}\n".to_string()]).collect::<String>());
+
+    let listens = folder.join("listens");
+    let _ = fs::remove_file(&listens);
+    let listener = UnixDatagram::bind(&listens).unwrap();
+    listener.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    assert!(!run(frde, folder, &listens, &["test", "program.frde", "--one"]));
+    assert!(!run(frde, folder, &listens, &["refused.frde"]));
+    let (mut heard, mut b) = (vec![], [0; 4096]);
+    while let Ok(n) = listener.recv(&mut b) {
+        heard.extend(std::str::from_utf8(&b[..n]).unwrap().lines().map(|l| without_what_is_different_each_time(l, folder)));
+    }
+    assert_eq!(heard.join("\n"), ALL_OF_IT);
+
+    let lines_of_all_tests = thread::scope(|s| {
+        let slow_one = s.spawn(|| {
+            let (mut all, mut b) = (String::new(), vec![0; 1 << 17]);
+            while !all.contains("\ttests\t") || !all.contains("\tended\tok\t0\n") || all.matches("\tended\t").count() < 2 {
+                let n = listener.recv(&mut b).expect("it ends, and nothing is lost");
+                all.push_str(std::str::from_utf8(&b[..n]).unwrap());
+                thread::sleep(Duration::from_micros(200));
+            }
+            all.lines().filter(|l| l.contains("\tbegins\t") || l.contains("\tpassed\t")).count()
+        });
+        listener.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        assert!(run(frde, folder, &listens, &["test", "many.frde"]));
+        slow_one.join().unwrap()
+    });
+    assert_eq!(lines_of_all_tests, 2 * MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER);
+
+    let began = Instant::now();
+    assert!(run(frde, folder, &listens, &["test", "many.frde"]), "nobody has to hear it");
+    assert!(began.elapsed() < Duration::from_secs(60), "it waited for a listener that is stuck");
+    drop(listener);
+    for nobody in [listens.as_path(), &folder.join("nothing"), Path::new("")] {
+        assert!(!run(frde, folder, nobody, &["refused.frde"]));
+        assert!(run(frde, folder, nobody, &["program.frde", "-o", "made"]), "it works without a listener at {}", nobody.display());
+    }
+    println!("whoever listens hears all of it, and nobody waits for them");
+}

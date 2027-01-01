@@ -1,0 +1,42 @@
+use crate::{format, os::unix::net::UnixDatagram, string::String, thread, time::{Duration, Instant}};
+
+pub struct Listener {
+    to: UnixDatagram,
+    began: Instant,
+    not_heard_yet: String,
+    lost: usize,
+}
+
+const MOST_TO_HOLD_ON_TO: usize = 64 << 10;
+const MOST_OF_THE_TIME_TO_WAIT_FOR_IT: u32 = 100;
+
+impl Listener {
+    pub fn if_there_is_one() -> Option<Listener> {
+        let in_the_folder_of_whoever_is_here = |_| crate::env::var("XDG_RUNTIME_DIR").map(|folder| format!("{folder}/frde-listens"));
+        let at = crate::env::var("FRDE_LISTENS").or_else(in_the_folder_of_whoever_is_here).ok()?;
+        let to = UnixDatagram::unbound().ok()?;
+        to.connect(&at).ok()?;
+        Some(Listener { to, began: Instant::now(), not_heard_yet: String::new(), lost: 0 })
+    }
+    pub fn hears(&mut self, what: &[&str]) {
+        let line = format!("{}\t{}\n", crate::process::id(), what.join("\t"));
+        if self.not_heard_yet.len() + line.len() > MOST_TO_HOLD_ON_TO {
+            self.lost += 1;
+            return;
+        }
+        self.not_heard_yet.push_str(&line);
+        self.says_what_was_not_heard_yet();
+    }
+    pub fn hears_at_last(&mut self, how_it_ended: &str) {
+        self.hears(&["ended", how_it_ended, &format!("{}", self.lost)]);
+        let until = self.began.elapsed() / MOST_OF_THE_TIME_TO_WAIT_FOR_IT + self.began.elapsed();
+        while !self.not_heard_yet.is_empty() && self.began.elapsed() < until {
+            thread::sleep(Duration::from_micros(100));
+            self.says_what_was_not_heard_yet();
+        }
+    }
+    fn says_what_was_not_heard_yet(&mut self) {
+        if self.to.send_unless_that_waits(self.not_heard_yet.as_bytes()).is_ok() { self.not_heard_yet.clear(); }
+    }
+}
+pub fn folder() -> String { crate::env::current_dir().map_or(String::new(), |d| d.to_string_lossy().into_owned()) }
