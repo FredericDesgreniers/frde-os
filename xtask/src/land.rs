@@ -251,11 +251,14 @@ pub fn land(owner_said_yes: bool) {
     let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.
     merge_or_say_what_is_missing();
-    let words = ["add", "--owner-said-yes"];
-    steps::let_the_queue_do_it_if_this_computer_has_one(if owner_said_yes { &words } else { &words[..1] });
-    // WHY: one after another, or each has to check again what the others changed meanwhile.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
     let again = std::env::var_os(HAS_TURN);
+    // WHY: the queue needs the turn too, so whoever has it already would wait for the queue, and the queue for them.
+    if again.is_none() {
+        let words = ["add", "--owner-said-yes"];
+        steps::let_the_queue_do_it_if_this_computer_has_one(if owner_said_yes { &words } else { &words[..1] });
+    }
+    // WHY: one after another, or each has to check again what the others changed meanwhile.
     let turn_until_main_has_moved = again.is_none().then(|| turn("landing", true));
     let commit = merge_or_say_what_is_missing();
     let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, WHO_STARTED_THIS_ALSO_PUBLISHES).status().expect("run ./os");
