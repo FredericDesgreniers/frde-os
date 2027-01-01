@@ -1,11 +1,11 @@
 use crate::{
-    access::{Access, May},
+    access::{Access, May, NO_TENANT_OF_A_USER},
     grant::{Rights, LABEL},
     guard::Guard,
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Row, Space, Start, Transaction, Tx, Value, WatchId, Which, Write, FOREVER};
+use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Row, Space, Start, Transaction, Tx, Used, Value, WatchId, Which, Write, FOREVER};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -18,6 +18,14 @@ pub struct Who {
     pub by: Vec<u8>,
     pub time: i64,
 }
+
+pub struct HowFull {
+    pub used: Used,
+    pub oldest_known: u64,
+    pub oldest_transaction: Option<u64>,
+}
+
+const SEE_ALL_ABOUT_IT: Rights = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
 
 type OwnedPlace = (bool, Vec<u8>, Option<u32>);
 
@@ -38,6 +46,14 @@ impl<'a, D: BlockDevice> Session<'a, D> {
 
     fn db(&mut self) -> &mut Db<D> {
         self.guard.as_the_owner()
+    }
+    fn can_see_all_about_all(&self) -> bool {
+        self.access.may_everywhere_in(SEE_ALL_ABOUT_IT, &Place::everything(self.tenant))
+    }
+    // WHY: how full it is tells of what others have, so only whoever sees all of the machine itself hears it.
+    pub fn how_full_it_is(&self) -> Option<HowFull> {
+        let db = self.guard.db();
+        (self.tenant == NO_TENANT_OF_A_USER && self.can_see_all_about_all()).then(|| HowFull { used: db.used(), oldest_known: db.oldest_known(), oldest_transaction: db.oldest_transaction() })
     }
     pub fn now(&self) -> At {
         self.now
@@ -195,11 +211,18 @@ impl<'a, D: BlockDevice> Session<'a, D> {
     // WHY: a note is about all that was written together, and may say what was there before. So only who may see all of that everywhere may read it, and others ask about one change that they can see.
     pub fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, DbError> {
         let tenant = self.tenant;
-        let right = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
-        if !self.access.may_everywhere_in(right, &Place::everything(tenant)) {
+        if !self.can_see_all_about_all() {
             return Ok(None);
         }
         Ok(self.db().transaction(number)?.filter(|t| t.tenant == tenant))
+    }
+
+    pub fn transactions_newest_first(&mut self, before: u64, mut each: impl FnMut(Transaction) -> bool) -> Result<(), DbError> {
+        let tenant = self.tenant;
+        if !self.can_see_all_about_all() {
+            return Ok(());
+        }
+        self.db().transactions_newest_first(before, |t| t.tenant != tenant || each(t))
     }
 
     pub fn who_changed(&mut self, entity: &[u8], attribute: u32, number: u64) -> Result<Option<Who>, DbError> {
@@ -315,6 +338,23 @@ impl<'a, D: BlockDevice> Session<'a, D> {
                 if self.can_see(Rights::SEE, &entity, attribute)? {
                     let sees_what_was = self.can_see_what_was(&entity, attribute)?;
                     self.db().change_of(Space::Data, tenant, &entity, attribute, since, now, &mut |c| each(&Changed { was: c.was.filter(|_| sees_what_was), ..*c }))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // WHY: of what was true at one and the same time, as it was known after `since` and after `until`. Something may have been written as it was before.
+    pub fn what_was_written_between(&mut self, place: Which, attribute: Option<u32>, since: u64, until: u64, mut each: impl FnMut(&[u8], u32)) -> Result<(), DbError> {
+        let (access, valid, tenant) = (self.access.clone(), self.now.valid, self.tenant);
+        let place = Place { space: Space::Data, tenant, entity: place, attribute };
+        for part in access.parts_of(Rights::SEE.and(Rights::SEE_THE_PAST), &place) {
+            for (entity, attribute) in self.db().written_since(&part, since)? {
+                if self.can_see_what_was(&entity, attribute)? {
+                    let mut number = |known| self.db().get(tenant, &entity, attribute, At { valid, known }, |r| r.number);
+                    if number(since)? != number(until)? {
+                        each(&entity, attribute);
+                    }
                 }
             }
         }
