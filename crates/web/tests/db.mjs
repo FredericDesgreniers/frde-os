@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -17,11 +18,36 @@ const IN_THE_PAGE = `
   const type = (line) => [...line, "Enter"].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));`;
 
 async function inABrowser(part, does) {
+  const aPageThatIsNotThere = new Set();
   const server = http.createServer((q, a) => {
-    const { pathname } = new URL(q.url, "http://localhost"), pages = { "/os": "index.html", "/db": "db.html" }, name = pages[pathname] ?? path.basename(pathname), file = path.join(folderOfTheWebsite, name);
+    const { pathname } = new URL(q.url, "http://localhost"), pages = { "/os": "index.html", "/db": "db.html", "/linked/db": "db.html" }, name = pages[pathname] ?? path.basename(pathname), file = path.join(folderOfTheWebsite, name);
+    if (aPageThatIsNotThere.has(pathname)) return (a.statusCode = 204), a.end();
     if (q.method !== "GET" || pathname === "/" || !fs.existsSync(file)) return (a.statusCode = 404), a.end();
     a.writeHead(200, { "Content-Type": TYPES[path.extname(name).slice(1)], "Cache-Control": "no-cache" });
-    a.end(fs.readFileSync(file));
+    const isOnAnotherComputer = pathname === "/linked/db";
+    a.end(isOnAnotherComputer ? fs.readFileSync(file, "utf8").replace("LINKED = false", "LINKED = true") : fs.readFileSync(file));
+  });
+  const anotherComputer = { heard: [], say: undefined };
+  server.on("upgrade", ({ headers }, socket) => {
+    const accepts = crypto.createHash("sha1").update(headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accepts}\r\n\r\n`);
+    anotherComputer.say = (part) => {
+      const text = Buffer.from(part), length = Buffer.alloc(2);
+      length.writeUInt16BE(text.length);
+      socket.write(Buffer.concat(text.length < 126 ? [Buffer.from([0x81, text.length]), text] : [Buffer.from([0x81, 126]), length, text]));
+    };
+    let bytes = Buffer.alloc(0);
+    socket.on("error", () => {});
+    socket.on("data", (d) => {
+      bytes = Buffer.concat([bytes, d]);
+      for (;;) {
+        const isLong = (bytes[1] & 127) === 126, mask = isLong ? 4 : 2, length = isLong ? bytes.length >= 4 && bytes.readUInt16BE(2) : bytes[1] & 127, end = mask + 4 + length;
+        if (bytes.length < mask + 4 || bytes.length < end) return;
+        const text = bytes.subarray(mask + 4, end).map((b, i) => b ^ bytes[mask + (i & 3)]);
+        if ((bytes[0] & 15) === 1) anotherComputer.heard.push(JSON.parse(Buffer.from(text).toString()));
+        bytes = bytes.subarray(end);
+      }
+    });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-db-")), here = `http://localhost:${server.address().port}`;
@@ -67,7 +93,7 @@ async function inABrowser(part, does) {
       for (const end = Date.now() + 120_000; !(found = (await (await fetch(`${debug}/json/list`)).json()).find((t) => t.url === here + address)); await pause(20)) if (Date.now() > end) fail(`${part}: nothing opened ${address}`);
       await fetch(`${debug}/json/close/${found.id}`);
     };
-    await does({ open, closeTheTabAt });
+    await does({ open, closeTheTabAt, aPageThatIsNotThere, anotherComputer });
   } finally {
     chrome.kill("SIGKILL");
     await ended;
@@ -102,9 +128,9 @@ const ONLY_OPEN_A_TAB_AS_SAFARI_DOES = `void (() => {
     const isOfAPress = !isInATimerOfAPress && mayOpen() && ms <= A_SECOND;
     return waits(() => { isInATimerOfAPress = isOfAPress; try { does(...to); } finally { isInATimerOfAPress = false; } }, ms);
   };
-  window.open = (...to) => (mayOpen() ? opens(...to) : (window.refused = (window.refused ?? 0) + 1, null));
+  window.open = (...to) => (mayOpen() ? (window.opened = opens(...to)) : (window.refused = (window.refused ?? 0) + 1, null));
 })()`;
-async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
+async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt, aPageThatIsNotThere }) {
   const db = await open("/db#all");
   await db.until(`side().includes("There is no machine in this browser yet")`);
   if (await db.run(WHAT_IS_ON_THE_DISK, true)) fail("looking made a disk");
@@ -115,6 +141,9 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await machine.run(ONLY_OPEN_A_TAB_AS_SAFARI_DOES);
   for (const withAFinger of [false, true]) {
     await press(machine, "OS Database Opens in a new tab", withAFinger);
+    await machine.until(`!!window.opened`, 20);
+    if (await machine.run(`window.opened.opener !== null`)) fail("the page that opened can reach into the machine");
+    await machine.run(`void (window.opened = undefined)`);
     await closeTheTabAt("/db");
   }
   if (!(await machine.run(`window.refused`))) fail("it never had to wait for a timer, so this shows nothing");
@@ -179,7 +208,16 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await next.run(`type("/write zero 0")`);
   await db.run(`location.hash = "#in/f/"`);
   await db.until(`side().includes("Live") && rows().join() === "one,three,two,zero"`);
-  await next.run(`void (window.open = () => null)`);
+  await next.run(`void (window.open = () => { window.refused = (window.refused ?? 0) + 1; return null; })`);
+  aPageThatIsNotThere.add("/db");
+  await press(next, "OS Database Opens in a new tab");
+  await next.until(`window.refused > 1`);
+  await pause(1100);
+  const refused = await next.run(`window.refused`);
+  await press(next, "Use the dark theme");
+  await pause(1000);
+  if ((await next.run(`window.refused`)) !== refused) fail("a press on something else still opens the link");
+  aPageThatIsNotThere.clear();
   await press(next, "OS Database Opens in a new tab");
   await next.until(`location.pathname === "/db"`);
   if (db.said.length) fail(`the page of the database says ${db.said}`);
@@ -213,7 +251,7 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   const version = (number, from, to, look) => ({ name: "deal/7", number, from, to, bytes: look.length, look, is: "kept" });
   const today = version(8, month(0), month(1), "premium 35"), planned = version(8, month(1), null, "premium 40"), before = version(7, month(0), month(1), "premium 31");
   const shown = {
-    overview: { last: 8, at: month(0), oldest_transaction: 1, known_since: 1, state_saved_at: 1, files: 0, views: 0, used_bytes: 1, room_bytes: 4 },
+    overview: { last: 8, at: month(0), oldest_transaction: 1, known_since: 1, used_bytes: 1, room_bytes: 4, kinds: [{ begins_with: "deal/", called: "Deals", icon: "banknote", how_many: 1, only_saved_until: null }] },
     transactions: { rows: [did(8)], has_more: false },
     value: { version: today, about: "", content: { text: "premium 35", bytes_left_out: 0 } },
     history: { rows: [today, planned, before].map((v) => ({ number_and_from: v.number + " " + v.from, version: v, by: did(v.number) })), has_more: false },
@@ -231,6 +269,7 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   const db = await open("/db#thing/deal/7");
   await db.until(`versions().join() === "premium 35,premium 40,premium 31"`);
   const times = await db.run(`all("[aria-label=History] tbody tr").map((r) => [...r.cells].slice(-2).map((c) => c.textContent.split(" ")[0]).join(" to "))`);
+  if (!(await db.run(`side()`)).includes("Deals") || (await db.run(`side()`)).includes("Files")) fail("the kinds aren't those of the database");
   if (times.join("; ") !== "2030-01-15 to 2030-02-15; 2030-02-15 to ; 2030-01-15 to 2030-02-15") fail(`the times are ${times.join("; ")}`);
   await db.picture("planned");
   await db.cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
@@ -250,9 +289,30 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   if (db.said.length) fail(`the page of the database says ${db.said}`);
 }
 
+async function whileALongAnswerComesItSaysThatItListens({ open, anotherComputer }) {
+  const { heard } = anotherComputer;
+  const db = await open("/linked/db#all"), heardSoon = async (is) => {
+    for (const end = Date.now() + 120_000; !heard.some(is); await pause(20)) if (Date.now() > end) fail(`the other computer only heard ${JSON.stringify(heard)}`);
+    return heard.find(is);
+  };
+  const { ask } = await heardSoon((note) => note.ask?.question === "overview");
+  const overview = { last: 8, at: 1, oldest_transaction: 1, known_since: 1, used_bytes: 1, room_bytes: 4, kinds: [{ begins_with: "deal/", called: "Deals", icon: "banknote", how_many: 7, only_saved_until: null }] };
+  const answer = JSON.stringify({ told: { tab: ask.tab, n: ask.n, looked: { upto: 8, shown: { overview } } } }), a = Math.floor(answer.length / 4);
+  for (const part of [0, 1, 2]) anotherComputer.say(answer.slice(part * a, (part + 1) * a));
+  const { got } = await heardSoon((note) => note.got);
+  if (got.tab !== ask.tab) fail("it doesn't say who listens");
+  await pause(300);
+  if (heard.filter((note) => note.got).length !== 1) fail("it says that it listens for each part");
+  if ((await db.run(`side()`)).includes("Deals")) fail("it shows an answer that hasn't come yet");
+  anotherComputer.say(answer.slice(3 * a) + "\n");
+  await db.until(`side().includes("Live") && side().includes("Deals")`);
+}
+
 function thePageAndTheMachineMeanTheSame() {
   const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
   const [machine, page, asksIt] = ["../../harness/src/look.frde", "../db/machine.frde", "../page/db.html"].map(read);
+  const [ofAScreen, ofAViewer] = [["../src/tabs.frde", /SAYS_THAT_IT_STILL_LISTENS_EVERY_MS: u64 = ([\d_]+)/], ["../page/look.js", /EVERY_MS_WHILE_A_LONG_ANSWER_COMES = ([\d_]+)/]].map(([file, says]) => read(file).match(says)[1]);
+  if (ofAScreen !== ofAViewer) fail(`a screen says that it listens every ${ofAScreen} ms, and this page every ${ofAViewer}`);
   const names = (fields) => [...fields.matchAll(/(\w+): /g)].map((m) => m[1]).join();
   const structs = (text) => Object.fromEntries([...text.matchAll(/pub struct (\w+)(?:<T>)? \{\n([^}]*)\}/g)].map((m) => [m[1], names(m[2].replace(/\/\/.*/g, ""))]));
   const [ofTheMachine, ofThePage] = [structs(machine), structs(page)];
@@ -268,7 +328,7 @@ function thePageAndTheMachineMeanTheSame() {
 }
 thePageAndTheMachineMeanTheSame();
 
-const parts = { whatIsOnlyTrueForSomeTimeSaysSo, itFollowsTheMachineAndGoesOnWithoutIt, aLockedDiskOnlyOpensWithThePasskey };
+const parts = { whileALongAnswerComesItSaysThatItListens, whatIsOnlyTrueForSomeTimeSaysSo, itFollowsTheMachineAndGoesOnWithoutIt, aLockedDiskOnlyOpensWithThePasskey };
 const how = await Promise.allSettled(Object.entries(parts).map(([part, does]) => inABrowser(part, does)));
 const wrong = how.filter((h) => h.status === "rejected");
 wrong.forEach((h) => console.error(h.reason));
