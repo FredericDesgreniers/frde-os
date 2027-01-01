@@ -40,6 +40,7 @@ impl Instant {
     pub fn now() -> Instant { const ONLY_FORWARD: u64 = 1; let mut t = [0u64; 2]; unsafe { crate::arch::x86_syscall(228, ONLY_FORWARD, &raw mut t as usize as u64, 0, 0, 0, 0); } Instant(Duration::new(t[0], t[1] as u32)) }
     pub fn elapsed(&self) -> Duration { Instant::now().0.saturating_sub(self.0) }
     pub fn duration_since(&self, o: Instant) -> Duration { self.0.saturating_sub(o.0) }
+    pub fn saturating_duration_since(&self, o: Instant) -> Duration { self.duration_since(o) }
 }
 impl Sub for Instant { type Output = Duration; fn sub(self, o: Instant) -> Duration { self.duration_since(o) } }
 impl Add<Duration> for Instant { type Output = Instant; fn add(self, d: Duration) -> Instant { Instant(self.0 + d) } }
