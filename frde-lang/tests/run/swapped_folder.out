@@ -1,0 +1,11 @@
+nothing: Ok(()) true true
+true
+a slash: Ok(()) true true
+true
+slashes: Ok(()) true true
+true
+a dot: Ok(()) true true
+true
+more: Ok(()) true true
+true
+exit 0

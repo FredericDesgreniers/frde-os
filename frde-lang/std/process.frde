@@ -1,10 +1,10 @@
-use crate::{arch::x86_syscall, fs::File, io::{asked, Error, ErrorKind, Read, Result, Write}};
+use crate::{arch::x86_syscall, fs::File, io::{asked, Error, ErrorKind, Read, Result, Write}, path::{OsStr, OsString, Path, PathBuf}};
 pub fn exit(code: i32) -> ! { crate::rt::exit(code) }
 pub fn abort() -> ! { crate::rt::exit(134) }
 pub fn id() -> u32 { unsafe { crate::arch::x86_syscall(39, 0, 0, 0, 0, 0, 0) as u32 } }
 
 #[derive(Debug)]
-pub struct Command { program: String, args: Vec<String>, env: Vec<(String, Option<String>)>, fresh: bool, dir: Option<String>, ends: [Option<Stdio>; 3] }
+pub struct Command { program: OsString, args: Vec<OsString>, env: Vec<(OsString, Option<OsString>)>, fresh: bool, dir: Option<PathBuf>, ends: [Option<Stdio>; 3] }
 #[derive(Debug)]
 pub enum Stdio { Same, Nothing, Pipe, To(File) }
 impl Stdio {
@@ -41,44 +41,81 @@ fn pipe() -> Result<(ReadEnd, WriteEnd)> {
     asked(unsafe { x86_syscall(293, two.as_mut_ptr() as usize as u64, 0o2000000, 0, 0, 0, 0) })?;
     Ok((File::of(two[0]), File::of(two[1])))
 }
-fn with_zero_at_end(s: &str) -> Result<Vec<u8>> {
-    if s.as_bytes().contains(&0) { return Err(Error::new(ErrorKind::InvalidInput, "nul byte found in provided data")) }
-    Ok([s.as_bytes(), &[0]].concat())
+fn with_zero_at_end(parts: &[&[u8]]) -> Result<Vec<u8>> {
+    if parts.iter().any(|p| p.contains(&0)) { return Err(Error::new(ErrorKind::InvalidInput, "nul byte found in provided data")) }
+    Ok([&parts.concat()[..], &[0]].concat())
+}
+fn owned<S: AsRef<OsStr>>(s: S) -> OsString { s.as_ref().to_os_string() }
+
+// WHY: if this program has no input or output of its own, whatever it opens first gets those numbers.
+fn above_the_first_three(fd: i32) -> i32 {
+    const COPY_THAT_CLOSES_BY_ITSELF: u64 = 1030;
+    if 0 <= fd && fd < 3 { unsafe { x86_syscall(72, fd as u64, COPY_THAT_CLOSES_BY_ITSELF, 3, 0, 0, 0) as i32 } } else { fd }
 }
 
+// WHY: the system is given addresses, so what they lead to is kept with them.
+struct Ready { paths: Vec<Vec<u8>>, args_at: Vec<u64>, env_at: Vec<u64>, _args: Vec<Vec<u8>>, _env: Vec<Vec<u8>>, dir: Option<Vec<u8>> }
+impl Ready {
+    fn become_it(&self, fds: [i32; 3]) -> i64 {
+        let call = |n: u64, a: u64, b: u64, c: u64| unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
+        let fds = fds.map(above_the_first_three);
+        for i in 0..3 { if fds[i] >= 0 { let e = call(33, fds[i] as u64, i as u64, 0); if e < 0 { return e } } }
+        if let Some(d) = &self.dir { let e = call(80, d.as_ptr() as usize as u64, 0, 0); if e < 0 { return e } }
+        let mut why = -2;
+        for p in &self.paths {
+            let e = call(59, p.as_ptr() as usize as u64, self.args_at.as_ptr() as usize as u64, self.env_at.as_ptr() as usize as u64);
+            // WHY: one that may not be started says more than one that isn't there.
+            if e != -2 && e != -20 { why = e; }
+        }
+        why
+    }
+}
 #[derive(Clone, Copy)]
 enum IfNotSaid { Same, Nothing, Pipe }
 impl Command {
-    pub fn new<S: AsRef<str>>(program: S) -> Command { Command { program: program.as_ref().into(), args: vec![], env: vec![], fresh: false, dir: None, ends: [None, None, None] } }
-    pub fn arg<S: AsRef<str>>(&mut self, a: S) -> &mut Self { self.args.push(a.as_ref().into()); self }
-    pub fn args<I: IntoIterator<Item = S>, S: AsRef<str>>(&mut self, all: I) -> &mut Self { for a in all { self.args.push(a.as_ref().into()); } self }
-    pub fn env<K: AsRef<str>, V: AsRef<str>>(&mut self, k: K, v: V) -> &mut Self { self.env.push((k.as_ref().into(), Some(v.as_ref().into()))); self }
-    pub fn env_remove<K: AsRef<str>>(&mut self, k: K) -> &mut Self { self.env.push((k.as_ref().into(), None)); self }
+    pub fn new<S: AsRef<OsStr>>(program: S) -> Command { Command { program: owned(program), args: vec![], env: vec![], fresh: false, dir: None, ends: [None, None, None] } }
+    pub fn arg<S: AsRef<OsStr>>(&mut self, a: S) -> &mut Self { self.args.push(owned(a)); self }
+    pub fn args<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(&mut self, all: I) -> &mut Self { self.args.extend(all.into_iter().map(owned)); self }
+    pub fn env<K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, k: K, v: V) -> &mut Self { self.env.push((owned(k), Some(owned(v)))); self }
+    pub fn envs<I: IntoIterator<Item = (K, V)>, K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, all: I) -> &mut Self { self.env.extend(all.into_iter().map(|(k, v)| (owned(k), Some(owned(v))))); self }
+    pub fn env_remove<K: AsRef<OsStr>>(&mut self, k: K) -> &mut Self { self.env.push((owned(k), None)); self }
     pub fn env_clear(&mut self) -> &mut Self { self.env.clear(); self.fresh = true; self }
-    pub fn current_dir<P: AsRef<str>>(&mut self, p: P) -> &mut Self { self.dir = Some(p.as_ref().into()); self }
+    pub fn current_dir<P: AsRef<Path>>(&mut self, p: P) -> &mut Self { self.dir = Some(p.as_ref().to_path_buf()); self }
     pub fn stdin<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[0] = Some(s.into()); self }
     pub fn stdout<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[1] = Some(s.into()); self }
     pub fn stderr<S: Into<Stdio>>(&mut self, s: S) -> &mut Self { self.ends[2] = Some(s.into()); self }
+    pub fn exec(&mut self) -> Error {
+        let become_it = |all: &Command| -> Result<Error> {
+            if all.ends.iter().any(|e| matches!(e, Some(Stdio::Pipe))) { return Err(Error::new(ErrorKind::InvalidInput, "nobody is left to hold the other end of a pipe")) }
+            let nothing = File::options().read(true).write(true).open("/dev/null")?;
+            let fds = crate::array::from_fn(|i| match &all.ends[i] { Some(Stdio::To(f)) => f.fd(), Some(Stdio::Nothing) => nothing.fd(), _ => -1 });
+            Ok(asked(all.ready()?.become_it(fds)).unwrap_err())
+        };
+        become_it(self).unwrap_or_else(|e| e)
+    }
     pub fn spawn(&mut self) -> Result<Child> { self.start([IfNotSaid::Same, IfNotSaid::Same, IfNotSaid::Same]) }
     pub fn status(&mut self) -> Result<ExitStatus> { self.spawn()?.wait() }
     pub fn output(&mut self) -> Result<Output> { self.start([IfNotSaid::Nothing, IfNotSaid::Pipe, IfNotSaid::Pipe])?.wait_with_output() }
 
-    fn start(&mut self, if_not_said: [IfNotSaid; 3]) -> Result<Child> {
-        let mut env: Vec<(String, String)> = if self.fresh { vec![] } else { crate::env::vars().collect() };
+    fn ready(&self) -> Result<Ready> {
+        let mut env: Vec<(OsString, OsString)> = if self.fresh { vec![] } else { crate::env::vars_os().collect() };
         for (k, v) in &self.env {
             env.retain(|e| e.0 != *k);
             if let Some(v) = v { env.push((k.clone(), v.clone())); }
         }
-        // WHY: everything that takes memory comes first, because what is between the two calls can only ask the system.
         let paths = match env.iter().find(|e| e.0 == "PATH") {
-            _ if self.program.contains('/') => vec![with_zero_at_end(&self.program)?],
-            path => path.map_or("/usr/bin:/bin", |p| &p.1).split(':').map(|d| with_zero_at_end(&format!("{d}/{}", self.program))).collect::<Result<Vec<_>>>()?,
+            _ if self.program.is_empty() || self.program.as_bytes().contains(&b'/') => vec![with_zero_at_end(&[self.program.as_bytes()])?],
+            path => path.map_or(&b"/usr/bin:/bin"[..], |p| p.1.as_bytes()).split(|c| *c == b':').map(|d| with_zero_at_end(&[d, b"/", self.program.as_bytes()])).collect::<Result<Vec<_>>>()?,
         };
-        let args = crate::iter::once(&self.program).chain(&self.args).map(|a| with_zero_at_end(a)).collect::<Result<Vec<_>>>()?;
-        let env = env.iter().map(|(k, v)| with_zero_at_end(&format!("{k}={v}"))).collect::<Result<Vec<_>>>()?;
-        let dir = match &self.dir { Some(d) => Some(with_zero_at_end(d)?), None => None };
+        let args = crate::iter::once(&self.program).chain(&self.args).map(|a| with_zero_at_end(&[a.as_bytes()])).collect::<Result<Vec<_>>>()?;
+        let env = env.iter().map(|(k, v)| with_zero_at_end(&[k.as_bytes(), b"=", v.as_bytes()])).collect::<Result<Vec<_>>>()?;
+        let dir = match &self.dir { Some(d) => Some(with_zero_at_end(&[d.as_os_str().as_bytes()])?), None => None };
         let list = |of: &[Vec<u8>]| of.iter().map(|a| a.as_ptr() as usize as u64).chain([0]).collect::<Vec<u64>>();
-        let (args_at, env_at) = (list(&args), list(&env));
+        Ok(Ready { paths, args_at: list(&args), env_at: list(&env), _args: args, _env: env, dir })
+    }
+    fn start(&mut self, if_not_said: [IfNotSaid; 3]) -> Result<Child> {
+        // WHY: everything that takes memory comes first, because what is between the two calls can only ask the system.
+        let ready = self.ready()?;
         let (mut ours, mut theirs) = ([None, None, None], [None, None, None]);
         let mut fds = [-1i32; 3];
         for i in 0..3 {
@@ -100,18 +137,8 @@ impl Command {
         let call = |n: u64, a: u64, b: u64, c: u64| unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
         let id = asked(call(57, 0, 0, 0))?;
         if id == 0 {
-            let mut why = 0;
-            for i in 0..3 { if why == 0 && fds[i] >= 0 { why = call(33, fds[i] as u64, i as u64, 0).min(0); } }
-            if let (0, Some(d)) = (why, &dir) { why = call(80, d.as_ptr() as usize as u64, 0, 0); }
-            if why == 0 {
-                why = -2;
-                for p in &paths {
-                    let e = call(59, p.as_ptr() as usize as u64, args_at.as_ptr() as usize as u64, env_at.as_ptr() as usize as u64);
-                    // WHY: one that may not be started says more than one that isn't there.
-                    if e != -2 && e != -20 { why = e; }
-                }
-            }
-            let why = (-why as i32).to_ne_bytes();
+            let said_to = above_the_first_three(said_to);
+            let why = (-ready.become_it(fds) as i32).to_ne_bytes();
             call(1, said_to as u64, why.as_ptr() as usize as u64, 4);
             loop { call(231, 127, 0, 0); }
         }

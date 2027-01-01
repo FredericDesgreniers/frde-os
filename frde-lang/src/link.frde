@@ -184,10 +184,9 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
     let mut a = Asm::default();
     let check = code(Inst::Fn(lang_fn("check_failed"), &[]));
     let own = if target == Target::Mac {
-        let one = |name| code(Inst::Fn(lang_fn(name), &[]));
-        let made = arm::start_and_end_of_failed_checks(one("begin"), whole::main_fn().map(|m| code(Inst::Fn(m, &[]))), one("end"), check);
-        (a.code, a.needs) = (made.bytes, made.needs);
-        Own { start: made.start, fail: made.fail, fail_index: made.fail_index }
+        let own;
+        (a.code, a.needs, own) = start_and_end_of_failed_checks_on_arm(check);
+        own
     } else {
         start_and_end_of_failed_checks(&mut a, target, check)
     };
@@ -221,9 +220,9 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
             next = next.next_multiple_of(4);
             ways_out = next;
             for (i, (g, _)) in from_libraries.iter().enumerate() {
-                at[*g as usize] = ways_out + i as u64 * arm::SIZE_OF_A_WAY_OUT;
+                at[*g as usize] = ways_out + i as u64 * SIZE_OF_A_WAY_OUT;
             }
-            next += from_libraries.len() as u64 * arm::SIZE_OF_A_WAY_OUT;
+            next += from_libraries.len() as u64 * SIZE_OF_A_WAY_OUT;
             in_the_file_until = next;
         }
         if k == 1 {
@@ -288,7 +287,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
             near(&mut image, page + *p as u64, to, *after as u64);
         }
         if let Need::Near(g, off, how @ (CountedFrom::JumpOnArm | CountedFrom::PageAndPlaceOnArm)) = n {
-            let to = if *g == arm::NUMBER_FOR_THE_TABLE_OF_CHECKS { base_of(*off, table, files) } else { at[*g as usize] + *off as u64 };
+            let to = if *g == NUMBER_FOR_THE_TABLE_OF_CHECKS { base_of(*off, table, files) } else { at[*g as usize] + *off as u64 };
             put_on_arm(&mut image, *how, page + *p as u64, to);
         }
     }
@@ -321,8 +320,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
         image[end..to].fill(if target == Target::Mac { 0 } else { 0xcc });
     }
     for i in 0..from_libraries.len() as u64 {
-        let at = ways_out + i * arm::SIZE_OF_A_WAY_OUT;
-        image[at as usize..(at + arm::SIZE_OF_A_WAY_OUT) as usize].copy_from_slice(&arm::way_out(at, table_of_libraries + i * 8));
+        let at = ways_out + i * SIZE_OF_A_WAY_OUT;
+        image[at as usize..(at + SIZE_OF_A_WAY_OUT) as usize].copy_from_slice(&way_out(at, table_of_libraries + i * 8));
     }
     for (at, b) in [(table, &checks), (files, &file_names)] {
         image[at as usize..at as usize + b.len()].copy_from_slice(b);
@@ -385,6 +384,51 @@ fn put_on_arm(image: &mut [u8], how: CountedFrom, at: u64, to: u64) {
 }
 fn base_of(n: i32, table: u64, files: u64) -> u64 {
     if n == 0 { table } else { files }
+}
+const NUMBER_FOR_THE_TABLE_OF_CHECKS: Gid = u32::MAX;
+// WHY: the system calls the start as C does, with how many words there are and where they are. Our own code expects the number right before them, where the system has it too.
+fn start_and_end_of_failed_checks_on_arm(check: Gid) -> (Vec<u8>, Vec<(u32, Need)>, Own) {
+    use arm::{Kind::Int, A, B, FIRST_ADDRESS, M::At, SP};
+    const CHECKS: i32 = 0;
+    const NAMES_OF_FILES: i32 = 1;
+    let mut a = arm::Asm::default();
+    a.add_int(8, false, SP, SP, -16);
+    a.memory(false, Int, 8, 0, At(1, -8));
+    a.add_int(8, false, 0, 1, -8);
+    for f in [Some(lang_fn("begin")), whole::main_fn(), Some(lang_fn("end"))].into_iter().flatten() {
+        a.to_near(true, code(Inst::Fn(f, &[])));
+    }
+    a.ends_here();
+    let [fail, fail_index] = [false, true].map(|with_two_numbers| {
+        let start = a.here();
+        let [number, names] = FIRST_ADDRESS;
+        // WHY: these are what it was, a, b, the name of the file, how long that is, and the line.
+        a.page_and_place(names, NUMBER_FOR_THE_TABLE_OF_CHECKS, CHECKS);
+        a.add_moved_up(8, number, names, number, 4);
+        a.page_and_place(names, NUMBER_FOR_THE_TABLE_OF_CHECKS, NAMES_OF_FILES);
+        for (r, off) in [(0, 0), (3, 4), (4, 8), (5, 12)] {
+            a.memory(true, Int, 4, r, At(number, off));
+        }
+        a.add(8, false, 3, 3, names);
+        for (r, n) in [(1, A), (2, B)] {
+            if with_two_numbers { a.mov(8, r, n) } else { a.set(r, 0) }
+        }
+        a.to_near(true, check);
+        a.ends_here();
+        start
+    });
+    let (bytes, needs) = a.finish();
+    (bytes, needs, Own { start: 0, fail, fail_index })
+}
+const SIZE_OF_A_WAY_OUT: u64 = 12;
+// WHY: what the libraries of the system have can be anywhere, so the system writes into a table where, and this jumps there.
+fn way_out(at: u64, its_place_in_the_table: u64) -> Vec<u8> {
+    use arm::C;
+    let mut a = arm::Asm::default();
+    a.i(0x90000000 | arm::pages_between(at, its_place_in_the_table) | C);
+    a.two(0xf9400000 | (its_place_in_the_table as u32 & 4095) / 8 * 1024, C, C);
+    a.i(0xd61f0000 | C << 5);
+    a.finish().0
 }
 fn start_and_end_of_failed_checks(a: &mut Asm, target: Target, check: Gid) -> Own {
     let start = a.code.len() as u32;

@@ -160,7 +160,7 @@ const goes_on = async () => {
   // They are gone before the server gets to them. It has to stand still for that, or it would be luck.
   server.kill("SIGSTOP");
   // A Mac lets no more than 128 wait.
-  (await come(100, port)).forEach((s) => s.resetAndDestroy());
+  (await come(process.platform === "darwin" ? 100 : 200, port)).forEach((s) => s.resetAndDestroy());
   await sleep(100);
   server.kill("SIGCONT");
   const then = Date.now();

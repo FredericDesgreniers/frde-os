@@ -6,7 +6,9 @@ for f in $all; do
   n=$(basename ${f%.*}); o=target/run/$n
   rm -f $o.f
   timeout -s KILL 300 ${FRDE:-./target/frde} a=$f:told -o $o.f > $o.err 2>&1 || { echo "$n: doesn't compile"; [ $bad = 0 ] && head -${N:-12} $o.err; bad=$((bad+1)); continue; }
-  timeout -s KILL 300 $o.f < $f > $o.frde 2>$o.frdeerr; echo "exit $?" >> $o.frde
+  # It can be made here for a computer that isn't this one. What it says there, only that one can tell.
+  timeout -s KILL 300 ${FRDE:-./target/frde} --mac a=$f:told -o $o.mac > $o.err 2>&1 || { echo "$n: doesn't compile for a Mac"; [ $bad = 0 ] && head -${N:-12} $o.err; bad=$((bad+1)); continue; }
+  rm -f $o.mac; timeout -s KILL 300 $o.f < $f > $o.frde 2>$o.frdeerr; echo "exit $?" >> $o.frde
   if cmp -s ${f%.*}.out $o.frde; then good=$((good+1)); else bad=$((bad+1)); echo "$n: differs"; diff ${f%.*}.out $o.frde | head -${N:-12}; head -3 $o.frdeerr; fi
 done
 # What is installed has to work with its own `std`, and the examples with it.

@@ -3,22 +3,22 @@ use frde_base::*;
 use frde_ir::*;
 
 // WHY: what the processor itself calls a register. `R` is what the plan calls it.
-type G = u32;
+pub type G = u32;
 type Condition = u32;
 type Label = u32;
-type Bits = u32;
-type BytesOfIt = u64;
+pub type Bits = u32;
+pub type BytesOfIt = u64;
 const ZERO: G = 31;
 // WHY: instructions call both of them 31, and mean the one or the other. This keeps them apart until they are written.
-const SP: G = 32 | 31;
+pub const SP: G = 32 | 31;
 const WHERE_IT_GOES_BACK_TO: G = 30;
 // WHY: the plan gives none of these away. Values come into the first two, addresses are made in the next four, and one is for a place that is too far for an instruction.
-const A: G = 9;
-const B: G = 10;
-const FIRST_ADDRESS: [G; 2] = [11, 12];
+pub const A: G = 9;
+pub const B: G = 10;
+pub const FIRST_ADDRESS: [G; 2] = [11, 12];
 const SECOND_ADDRESS: [G; 2] = [13, 14];
 const FAR: G = 15;
-const C: G = 16;
+pub const C: G = 16;
 const CALLED: G = 17;
 const FA: G = 28;
 const FB: G = 29;
@@ -106,7 +106,7 @@ fn bits_an_instruction_can_name(n: u64, size: BytesOfIt) -> Option<u32> {
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum M {
+pub enum M {
     At(G, i64),
     With(G, G, u32),
 }
@@ -118,7 +118,7 @@ enum Logic {
     AndAndTell = 3,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Kind {
+pub enum Kind {
     Int,
     Fraction,
 }
@@ -130,7 +130,7 @@ enum Reach {
 }
 
 #[derive(Default)]
-struct Asm {
+pub struct Asm {
     code: Vec<u32>,
     labels: Vec<u32>,
     jumps: Vec<(u32, Label, Reach)>,
@@ -144,21 +144,21 @@ fn double(size: BytesOfIt) -> Bits {
     ((size == 8) as u32) << 22
 }
 impl Asm {
-    fn i(&mut self, n: u32) {
+    pub fn i(&mut self, n: u32) {
         self.code.push(n)
     }
     fn three(&mut self, op: u32, d: G, n: G, m: G) {
         self.i(op | (m & 31) << 16 | (n & 31) << 5 | d & 31)
     }
-    fn two(&mut self, op: u32, d: G, n: G) {
+    pub fn two(&mut self, op: u32, d: G, n: G) {
         self.i(op | (n & 31) << 5 | d & 31)
     }
-    fn mov(&mut self, size: BytesOfIt, d: G, n: G) {
+    pub fn mov(&mut self, size: BytesOfIt, d: G, n: G) {
         if d != n || size < 8 {
             self.three(0x2a0003e0 | wide(size), d, 0, n);
         }
     }
-    fn set(&mut self, d: G, n: i64) {
+    pub fn set(&mut self, d: G, n: i64) {
         let n = n as u64;
         if let Some(b) = bits_an_instruction_can_name(n, 8).filter(|_| n > 0xffff && !n > 0xffff) {
             return self.two(0xb2000000 | b, d, ZERO);
@@ -174,20 +174,20 @@ impl Asm {
             }
         }
     }
-    fn add(&mut self, size: BytesOfIt, tell: bool, d: G, n: G, m: G) {
+    pub fn add(&mut self, size: BytesOfIt, tell: bool, d: G, n: G, m: G) {
         self.three(0x0b000000 | wide(size) | (tell as u32) << 29, d, n, m)
     }
     fn sub(&mut self, size: BytesOfIt, tell: bool, d: G, n: G, m: G) {
         self.three(0x4b000000 | wide(size) | (tell as u32) << 29, d, n, m)
     }
-    fn add_moved_up(&mut self, size: BytesOfIt, d: G, n: G, m: G, by: u32) {
+    pub fn add_moved_up(&mut self, size: BytesOfIt, d: G, n: G, m: G, by: u32) {
         if n == SP {
             return self.three(0x8b206000 | by << 10, d, n, m);
         }
         self.three(0x0b000000 | wide(size) | by << 10, d, n, m)
     }
     // WHY: `FAR` is only asked for if an instruction can't name the number.
-    fn add_int(&mut self, size: BytesOfIt, tell: bool, d: G, n: G, by: i64) {
+    pub fn add_int(&mut self, size: BytesOfIt, tell: bool, d: G, n: G, by: i64) {
         let (by, less) = (by.unsigned_abs(), by < 0);
         let op = 0x11000000 | wide(size) | (less as u32) << 30 | (tell as u32) << 29;
         if by < 4096 && n != ZERO {
@@ -248,12 +248,12 @@ impl Asm {
     fn one_if(&mut self, c: Condition, d: G) {
         self.three(0x1a800400 | other_way(c) << 12, d, ZERO, ZERO)
     }
-    fn page_and_place(&mut self, d: G, thing: Gid, off: i32) {
+    pub fn page_and_place(&mut self, d: G, thing: Gid, off: i32) {
         self.needs.push((self.code.len() as u32 * 4, Need::Near(thing, off, CountedFrom::PageAndPlaceOnArm)));
         self.i(0x90000000 | d);
         self.two(0x91000000, d, d);
     }
-    fn to_near(&mut self, to_call: bool, thing: Gid) {
+    pub fn to_near(&mut self, to_call: bool, thing: Gid) {
         self.needs.push((self.code.len() as u32 * 4, Need::Near(thing, 0, CountedFrom::JumpOnArm)));
         self.i(if to_call { 0x94000000 } else { 0x14000000 });
     }
@@ -279,10 +279,10 @@ impl Asm {
         self.jump(l);
         self.label(over);
     }
-    fn ends_here(&mut self) {
+    pub fn ends_here(&mut self) {
         self.i(0xd4200020)
     }
-    fn memory(&mut self, load: bool, kind: Kind, size: BytesOfIt, r: G, m: M) {
+    pub fn memory(&mut self, load: bool, kind: Kind, size: BytesOfIt, r: G, m: M) {
         let (size_of_it, how) = if size == 16 { (0, 2 | load as u32) } else { (size.trailing_zeros(), load as u32) };
         let op = size_of_it << 30 | (kind == Kind::Fraction) as u32 * (1 << 26) | how << 22;
         match m {
@@ -300,7 +300,10 @@ impl Asm {
             }
         }
     }
-    fn finish(mut self) -> (Vec<u8>, Vec<(u32, Need)>) {
+    pub fn here(&self) -> u32 {
+        self.code.len() as u32 * 4
+    }
+    pub fn finish(mut self) -> (Vec<u8>, Vec<(u32, Need)>) {
         for (at, to) in std::mem::take(&mut self.tables) {
             let start = self.code.len() as u32;
             let l = self.new_label();
@@ -356,8 +359,10 @@ struct Emit<'a> {
     goes_on_there: bool,
 }
 
-pub fn emit(mut f: Func) -> Code {
+pub fn emit(mut f: Func, me: Gid) -> Code {
     let mut p = plan(&mut f);
+    #[cfg(feature = "sound")]
+    crate::placed::check_or_stop(&f, &p, me);
     go_past_empty_blocks(&mut f, &mut p);
     loops_end_where_they_may_be_left(&f, &mut p);
     let last_calls: Vec<Option<V>> = f.blocks.iter().map(|x| match &x.end {
@@ -1582,57 +1587,7 @@ fn kind(t: T) -> Kind {
     if t.is_float() { Kind::Fraction } else { Kind::Int }
 }
 
-pub struct Ends {
-    pub bytes: Vec<u8>,
-    pub needs: Vec<(u32, Need)>,
-    pub start: u32,
-    pub fail: u32,
-    pub fail_index: u32,
-}
-pub const NUMBER_FOR_THE_TABLE_OF_CHECKS: Gid = u32::MAX;
-const CHECKS: i32 = 0;
-const NAMES_OF_FILES: i32 = 1;
-// WHY: the system calls the start as C does, with how many words there are and where they are. Our own code expects the number right before them, where the system has it too.
-pub fn start_and_end_of_failed_checks(begin: Gid, main: Option<Gid>, end: Gid, check: Gid) -> Ends {
-    let mut a = Asm::default();
-    a.add_int(8, false, SP, SP, -16);
-    a.memory(false, Kind::Int, 8, 0, M::At(1, -8));
-    a.add_int(8, false, 0, 1, -8);
-    [Some(begin), main, Some(end)].into_iter().flatten().for_each(|f| a.to_near(true, f));
-    a.ends_here();
-    let mut ends = [0; 2];
-    for (with_two_numbers, at) in [false, true].into_iter().zip(&mut ends) {
-        *at = a.code.len() as u32 * 4;
-        let [number, names] = FIRST_ADDRESS;
-        // WHY: these are what it was, a, b, the name of the file, how long that is, and the line.
-        a.page_and_place(names, NUMBER_FOR_THE_TABLE_OF_CHECKS, CHECKS);
-        a.add_moved_up(8, number, names, number, 4);
-        a.page_and_place(names, NUMBER_FOR_THE_TABLE_OF_CHECKS, NAMES_OF_FILES);
-        for (r, off) in [(0, 0), (3, 4), (4, 8), (5, 12)] {
-            a.memory(true, Kind::Int, 4, r, M::At(number, off));
-        }
-        a.add(8, false, 3, 3, names);
-        for (r, n) in [(1, A), (2, B)] {
-            if with_two_numbers { a.mov(8, r, n) } else { a.set(r, 0) }
-        }
-        a.to_near(true, check);
-        a.ends_here();
-    }
-    let (bytes, needs) = a.finish();
-    Ends { bytes, needs, start: 0, fail: ends[0], fail_index: ends[1] }
-}
-pub const SIZE_OF_A_WAY_OUT: u64 = 12;
-// WHY: what the libraries of the system have can be anywhere, so the system writes into a table where, and this jumps there.
-pub fn way_out(at: u64, its_place_in_the_table: u64) -> Vec<u8> {
-    let mut a = Asm::default();
-    a.i(0x90000000 | C);
-    a.two(0xf9400000, C, C);
-    a.i(0xd61f0000 | C << 5);
-    a.code[0] |= pages_between(at, its_place_in_the_table);
-    a.code[1] |= (its_place_in_the_table as u32 & 4095) / 8 * 1024;
-    a.finish().0
-}
-fn pages_between(from: u64, to: u64) -> Bits {
+pub fn pages_between(from: u64, to: u64) -> Bits {
     let by = (to >> 12) as i64 - (from >> 12) as i64;
     assert!((-(1 << 20)..1 << 20).contains(&by), "the program is too large to reach all of it");
     (by as u32 & 3) << 29 | (by >> 2) as u32 % (1 << 19) << 5

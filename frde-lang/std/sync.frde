@@ -1,4 +1,5 @@
 use crate::{cell::{Held, UnsafeCell}, ops::*, fmt};
+pub mod mpsc;
 pub mod atomic {
     use crate::{intrinsics as i, cell::UnsafeCell, fmt};
     // WHY: all of them are as strong as `SeqCst` here. On x86 that costs a store something, and a load nothing.
