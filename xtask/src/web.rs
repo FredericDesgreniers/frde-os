@@ -8,7 +8,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 const LARGEST_REQUEST: u64 = 1 << 22;
 const LEVEL: i32 = 6;
 const FIXED_CODES: i32 = 4;
-// WHY: a table of codes that fit takes about 12 bytes, and that only pays off for more than a few hundred.
+// WHY: a table of codes that fit takes about 12 bytes, and that is more than a better one saves in a short message.
 const SHORTEST_WITH_CODES_OF_ITS_OWN: usize = 2048;
 
 pub struct Request {

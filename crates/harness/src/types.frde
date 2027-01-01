@@ -793,6 +793,10 @@ impl Event {
         if let Actor::Agent { turn } = self.by { Some(turn) } else { self.asker }
     }
 
+    pub fn takes_something_out_of_the_past(&self) -> bool {
+        matches!(self.body, Body::EraseStarted { .. } | Body::Erased { .. })
+    }
+
     pub fn is_a_tick(&self) -> bool {
         matches!(self.body, Body::AppRan { input: Input::Tick, .. })
     }

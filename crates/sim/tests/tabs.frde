@@ -758,6 +758,30 @@ fn a_tab_joins_once_also_if_it_asks_twice() {
 }
 
 #[test]
+fn a_tab_that_asked_twice_of_a_busy_machine_misses_nothing() {
+    for writes_in_between in 0..25 {
+        let mut b = two();
+        b.open("c", None);
+        b.run(100);
+        b.note_from_nobody_to("c", Note::Here { tab: None });
+        let waits_for_a_busy_machine = |b: &mut Browser, steps: u32| (0..steps).for_each(|_| {
+            b.up += 16;
+            b.step("c");
+        });
+        waits_for_a_busy_machine(&mut b, 1);
+        for n in 0..writes_in_between {
+            b.note_from_nobody_to("a", Note::Do { tab: "b".into(), n: 100 + n, wanted: Wanted::User(Command::FileWrite { path: format!("f{n}"), content: "x".into() }) });
+        }
+        waits_for_a_busy_machine(&mut b, 70);
+        let hellos = b.tabs["a"].1.iter().filter(|n| n.starts_with("{\"hello\"")).count();
+        assert_eq!(hellos, 2);
+        b.run(200);
+        assert_eq!(b.state("a").files.len() as u64, writes_in_between);
+        b.all_agree();
+    }
+}
+
+#[test]
 fn a_clock_moves_in_every_tab() {
     let mut b = two();
     let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";
@@ -1067,7 +1091,8 @@ fn a_hostile_tab_changes_nothing() {
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
         fos_json::to_string(&fake),
         fos_json::to_string(&stranger),
-        r#"{"events":{"after":0,"events":[],"beat":1,"saying":null}}"#.into(),
+        fos_json::to_string(&Note::Events { tab: "a".into(), n: 1, after: 0, events: vec![], beat: 1, saying: None }),
+        fos_json::to_string(&Note::Got { tab: "b".into(), n: u64::MAX }),
         r#"{"seen":{"tab":"x","seen":true}}"#.into(),
         r#"{"did":{"tab":"a","n":1,"refused":"no"}}"#.into(),
         r#"{"do":{"tab":"b","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into(),

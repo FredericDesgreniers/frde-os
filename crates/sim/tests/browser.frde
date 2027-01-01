@@ -707,6 +707,9 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                 13 => {
                     let notes_of_other_tabs = [
                         r#"{"hello":{"tab":"x","screen":18446744073709551615,"seen":true}}"#,
+                        r#"{"hello":{"tab":"x","screen":1,"seen":true,"has":{"run":{"boots":1,"first_joined_at":0},"events":18446744073709551615}}}"#,
+                        r#"{"got":{"tab":"x","n":18446744073709551615}}"#,
+                        r#"{"got":{"tab":"nobody","n":0}}"#,
                         r#"{"do":{"tab":"y","n":0,"wanted":{"user":{"do":"file.write","path":"stolen","content":"x"}}}}"#,
                         r#"{"do":{"tab":"x","n":1,"wanted":{"view":{"name":"\u0000","action":{"do":7}}}}}"#,
                         r#"{"do":{"tab":"x","n":2,"wanted":{"user":{"do":"app.key","name":"gone","key":""}}}}"#,
@@ -715,8 +718,9 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                         r#"{"size":{"tab":"nobody","size":{"width":7,"height":7,"touch":true}}}"#,
                         r#"{"size":{"tab":"x","size":{"width":-2147483648,"height":2147483647,"touch":true}}}"#,
                         r#"{"did":{"tab":"x","n":18446744073709551615,"refused":"\u202e"}}"#,
-                        r#"{"events":{"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
+                        r#"{"events":{"tab":"b","n":1,"after":0,"events":[{"at":1,"by":"user","event":"file_written","path":"stolen","content":"x"}],"beat":0,"saying":null}}"#,
                         r#"{"here":{"tab":null}}"#,
+                        r#"{"again":{"tab":"b","n":1,"screen":0,"after":0,"events":[],"beat":0,"saying":null,"then_all_is":[1,2]}}"#,
                         r#"{"do":{"tab":"x","n":3,"wanted":{"user":{"do":"account.skip","account":"google"}}}}"#,
                     ];
                     let note = rng.pick(&notes_of_other_tabs).as_bytes();

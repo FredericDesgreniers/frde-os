@@ -1,4 +1,4 @@
-use crate::{lately::Lately, way::Way, Has, Note, Run, Size, Wanted};
+use crate::{fingerprint, lately::Lately, way::Way, Has, Note, Run, Size, Wanted};
 use alloc::{boxed::Box, collections::BTreeMap, rc::Rc, string::String, vec::Vec};
 use fos_harness::{Actor, Display, Event, Fatal, Outcome, Runtime, State};
 use frde_db::BlockDevice;
@@ -76,7 +76,7 @@ impl Host {
                 let (mut way, saying) = (Way::default(), self.saying.clone());
                 let n = way.send_the_whole_state(self.up);
                 self.out.push(match self.what_it_missed_unless_all_is_shorter(rt.state(), run, has) {
-                    Some((after, events)) => Note::Again { tab: tab.clone(), n, screen, after, events, beat: self.newest.beat, saying },
+                    Some((after, events)) => Note::Again { tab: tab.clone(), n, screen, after, events, beat: self.newest.beat, saying, then_all_is: fingerprint(rt.state()) },
                     None => Note::Welcome { tab: tab.clone(), n, run, screen, state: Box::new(rt.state().clone()), saying },
                 });
                 self.guests.insert(tab, ScreenElsewhere { screen, someone_sees_it: seen, size: None, way, told: self.newest });

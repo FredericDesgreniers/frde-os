@@ -30,8 +30,9 @@ don't wait for the network. What changes something does: it's done once the mach
 - **A slow browser skips ahead.** Each browser says what arrived, at most 5 times a second. The machine lets only so much be on its way:
   more while it arrives in time, half as much once it's late (`link/src/way.frde`). What happens meanwhile waits in the machine, where ticks of
   one app become one event, so the browser sees fewer of them and isn't further behind each second. A connection that is only far away gets every tick.
-- **Who comes back only gets what it missed.** The machine keeps the last 1 MB of events for that (`link/src/lately.frde`). It sends the whole state
-  if more happened, if the state is shorter, if the machine started again, or if the page was loaded again.
+- **Who comes back only gets what it missed.** The machine keeps the last 1 MB of events for that, counted as JSON (`link/src/lately.frde`). It sends the whole state
+  if more happened, if the state is shorter, if the machine started again, or if the page was loaded again. What was erased goes from there at once.
+  With what was missed comes a fingerprint of the whole state, and a browser whose copy isn't the same then asks for all of it.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is

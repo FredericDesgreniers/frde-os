@@ -11,8 +11,13 @@ pub struct Lately {
 
 impl Lately {
     pub fn add(&mut self, news: Vec<News>) {
-        self.bytes += news.iter().map(|n| n.bytes).sum::<usize>();
-        self.news.extend(news);
+        for n in news {
+            if n.event.takes_something_out_of_the_past() {
+                (self.news, self.bytes) = (VecDeque::new(), 0);
+            }
+            self.bytes += n.bytes;
+            self.news.push_back(n);
+        }
     }
 
     pub fn forget_the_oldest_once_everyone_was_told(&mut self) {
@@ -31,7 +36,7 @@ impl Lately {
         }
         let mut out: Vec<Rc<Event>> = Vec::new();
         for n in self.news.iter().skip(from) {
-            let is_one_with_the_last = out.last_mut().is_some_and(|last| n.event.is_a_tick() && Rc::make_mut(last).take_in_the_next_tick(&n.event));
+            let is_one_with_the_last = out.last_mut().is_some_and(|last| n.event.is_a_tick() && last.is_a_tick() && Rc::make_mut(last).take_in_the_next_tick(&n.event));
             if !is_one_with_the_last {
                 out.push(n.event.clone());
             }

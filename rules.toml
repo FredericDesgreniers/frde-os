@@ -1490,10 +1490,31 @@ without = "false"
 test = "crates/sim/tests/link.frde who_missed_too_much_gets_all_of_it"
 
 [[rule]]
+rule = "What was erased is never sent to who comes back"
+file = "crates/link/src/lately.frde"
+code = "n.event.takes_something_out_of_the_past()"
+without = "false"
+test = "crates/sim/tests/link.frde what_was_erased_is_not_kept_for_who_comes_back"
+
+[[rule]]
+rule = "Who goes on from where they were has exactly what the machine has"
+file = "crates/web/src/tabs.frde"
+code = "fingerprint(state) == then_all_is"
+without = "true"
+test = "crates/sim/tests/link.frde a_copy_that_went_wrong_is_replaced"
+
+[[rule]]
+rule = "A tab that got two answers isn't thought to have both"
+file = "crates/web/src/tabs.frde"
+code = "s.events != the_machine_thinks_we_have"
+without = "false"
+test = "crates/sim/tests/tabs.frde a_tab_that_asked_twice_of_a_busy_machine_misses_nothing"
+
+[[rule]]
 rule = "Ticks of two apps never become one"
 file = "crates/harness/src/types.frde"
 code = "!same_origin || *name != *next_name"
-without = "false"
+without = "!same_origin"
 test = "crates/sim/tests/link.frde ticks_of_two_apps_stay_apart"
 
 [[rule]]

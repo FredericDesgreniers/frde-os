@@ -1,6 +1,6 @@
 use crate::{sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, Spaces, State};
-use fos_link::{Has, Note, Run, Size, Wanted, GOT_EVERY_MS};
+use fos_link::{fingerprint, Has, Note, Run, Size, Wanted, GOT_EVERY_MS};
 use frde_db::BlockDevice;
 use fos_shell::{Intent, Status};
 use fos_ui::gpu::Gpu;
@@ -68,6 +68,7 @@ impl Follower {
 
     fn lose_the_machine_and_say_what_is_uncertain(&mut self) {
         (self.joined, self.asked_to_join_at, self.full) = (false, None, false);
+        (self.last_note, self.said_that_it_got) = (0, 0);
         (self.checking_whether_the_way_still_works, self.without_a_word_on_this_connection_since) = (false, None);
         let lost: Vec<String> = std::mem::take(&mut self.not_confirmed_in_words).into_values().flatten().collect();
         if !lost.is_empty() {
@@ -123,16 +124,23 @@ impl Follower {
                 (self.screen, self.state) = (Some(screen), Some(*state));
                 self.joined_again_from_this_note(n, me, out);
             }
-            Note::Again { tab, n, screen, after, events, beat, saying } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
-                let Some(state) = self.state.as_mut().filter(|s| s.events == after) else {
+            Note::Again { tab, n, screen, after, events, beat, saying, then_all_is } if tab == me && !self.joined && self.asked_to_join_at.is_some() => {
+                let is_the_same_now = self.state.as_mut().filter(|s| s.events == after).is_some_and(|state| {
+                    events.iter().for_each(|e| state.apply(e));
+                    fingerprint(state) == then_all_is
+                });
+                if !is_the_same_now {
                     self.run = None;
                     return self.start_from_the_state_again_as_we_missed_something();
-                };
-                events.iter().for_each(|e| state.apply(e));
+                }
                 self.surface.go_on_with_a_screen_of_a_machine_that_may_be_another(screen);
                 (self.screen, self.beat, self.saying) = (Some(screen), beat, saying);
                 self.joined_again_from_this_note(n, me, out);
             }
+            Note::Again { tab, n, after, events, .. } if tab == me && self.joined => {
+                self.heard_a_second_answer(n, after.saturating_add(events.iter().map(|e| e.count()).sum()));
+            }
+            Note::Welcome { tab, n, state, .. } if tab == me && self.joined => self.heard_a_second_answer(n, state.events),
             Note::Heard { tab } if tab == me && self.joined => self.tell_what_had_to_wait(me, out),
             Note::Full { tab } if tab == me => (self.full, self.refused_since_we_asked) = (true, true),
             Note::Events { tab, n, after, events, beat, saying } if tab == me && self.joined => {
@@ -156,6 +164,13 @@ impl Follower {
         (self.joined, self.full, self.size_it_told, self.last_note) = (true, false, None, n);
         self.said_that_it_got = 0;
         self.tell_what_had_to_wait(me, out);
+    }
+
+    fn heard_a_second_answer(&mut self, n: u64, the_machine_thinks_we_have: u64) {
+        self.last_note = n;
+        if self.state.as_ref().is_none_or(|s| s.events != the_machine_thinks_we_have) {
+            self.start_from_the_state_again_as_we_missed_something();
+        }
     }
 
     fn start_from_the_state_again_as_we_missed_something(&mut self) {
