@@ -1035,7 +1035,7 @@ impl Shell {
                         self.asks_to_lock(state);
                         return None;
                     }
-                    ref page if page.is(ABOUT) => {
+                    ref page if page.is(ABOUT) || (*page == Page::Home && action["open"].is_string()) => {
                         self.outside = Outside::from(action);
                         return None;
                     }
