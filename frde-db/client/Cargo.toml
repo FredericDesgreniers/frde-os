@@ -1,0 +1,10 @@
+[package]
+name = "db-client"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "../../target/rust/frde-db/client/src/lib.rs"
+
+[dependencies]
+fos-json.workspace = true

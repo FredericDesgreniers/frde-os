@@ -7,6 +7,7 @@ edition.workspace = true
 path = "../../target/rust/frde-db/server/src/lib.rs"
 
 [dependencies]
+db-client.workspace = true
 fos-json.workspace = true
 frde-db.workspace = true
 

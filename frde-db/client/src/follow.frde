@@ -1,0 +1,78 @@
+use crate::{
+    client::{is_the_last, read, why_not, Change, Client, Moment},
+    lines::{Answers, Line, SAYS_SOMETHING_AT_LEAST_EVERY},
+    patience::{NotDone, Patience},
+};
+use fos_json::{json, Value as Json};
+use std::{io, time::Duration};
+
+const IS_GONE_AFTER_SAYING_NOTHING_FOR: Duration = Duration::from_secs(3 * SAYS_SOMETHING_AT_LEAST_EVERY.as_secs());
+
+pub struct Follower {
+    client: Client,
+    question: Json,
+    connection: Option<Answers>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct News {
+    pub starts_over: bool,
+    pub changes: Vec<Change>,
+    pub at: Moment,
+}
+
+impl Follower {
+    pub(crate) fn of(client: Client, question: Json) -> Follower {
+        Follower { client, question, connection: None }
+    }
+
+    pub fn next(&mut self) -> Result<News, NotDone> {
+        let is_all_there_is = self.question["since"].is_null();
+        let mut lines = self.next_lines()?;
+        let at = read(lines.pop().unwrap_or_default())?;
+        let starts_over = is_all_there_is || lines.iter().any(|l| l.get("starts_over").is_some());
+        let changes = lines.into_iter().filter(|l| l.get("entity").is_some()).map(read).collect::<Result<_, _>>()?;
+        Ok(News { starts_over, changes, at })
+    }
+
+    pub fn next_lines(&mut self) -> Result<Vec<Json>, NotDone> {
+        let is_all_there_is = self.question["since"].is_null();
+        let mut away = self.connection.is_none().then(|| Patience::of(self.client.patience));
+        let mut news = vec![];
+        loop {
+            let wait_at_most = away.as_ref().map_or(IS_GONE_AFTER_SAYING_NOTHING_FOR, Patience::left);
+            let line = match self.next_line(wait_at_most) {
+                Ok(Line::Says(line)) => line,
+                Ok(Line::IsStillThere) => continue,
+                Err(why) => {
+                    self.connection = None;
+                    news.clear();
+                    away.get_or_insert_with(|| Patience::of(self.client.patience)).pauses_after(&why, &self.client.socket)?;
+                    continue;
+                }
+            };
+            if let Some(why) = why_not(&line) {
+                self.connection = None;
+                return Err(why);
+            }
+            let is_whole = is_the_last(&line);
+            news.push(line);
+            if is_whole {
+                away = None;
+                self.question["since"] = news.last().map_or(json!(null), |last| last["number"].clone());
+                if news.len() > 1 || is_all_there_is {
+                    return Ok(news);
+                }
+                news.clear();
+            }
+        }
+    }
+
+    fn next_line(&mut self, wait_at_most: Duration) -> io::Result<Line> {
+        let connection = match &mut self.connection {
+            Some(c) => c,
+            none => none.insert(Answers::to(&self.client.socket, &self.question, wait_at_most)?),
+        };
+        connection.line(wait_at_most)
+    }
+}
