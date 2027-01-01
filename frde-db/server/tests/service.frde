@@ -171,6 +171,17 @@ fn history_says_when_something_was_taken_away() {
 }
 
 #[test]
+fn history_refuses_a_period_that_ends_before_it_begins() {
+    let s = Service::new();
+    s.put("l", "x", json!(1));
+    let between = |from: i64, to: i64| s.ask(json!({ "history": "l", "attribute": "x", "from": from, "to": to }));
+    assert_eq!(between(6, 5), [json!({ "error": "`from` is after `to`" })]);
+    for (from, to) in [(5, 5), (5, 6)] {
+        assert!(between(from, to).iter().all(|l| l.get("error").is_none()), "from {from} to {to}");
+    }
+}
+
+#[test]
 fn whoever_follows_ends_up_knowing_what_is_there() {
     let s = Service::new();
     let (mut rng, mut really) = (Rng::new(7), State::new());
