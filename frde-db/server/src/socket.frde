@@ -2,7 +2,7 @@ use crate::{
     file::{open, OnDisk},
     served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER},
 };
-use db_client::{Lines, LONGEST_QUESTION};
+use db_client::{Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
 use fos_json::{json, Value as Json};
 use frde_db::DbError;
 use std::{
@@ -17,8 +17,6 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-// WHY: who hangs up is only noticed when something is sent, so an empty line goes to whoever waits for long.
-const SAYS_SOMETHING_AFTER: Duration = Duration::from_secs(20);
 const TAKES_NOTHING_FOR: Duration = Duration::from_secs(60);
 
 fn now() -> i64 {
@@ -81,7 +79,7 @@ fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
     let mut follow: BTreeMap<Who, (Waiting, Out)> = BTreeMap::new();
     let mut has_more_to_do = true;
     loop {
-        match said.take(if has_more_to_do { Duration::ZERO } else { SAYS_SOMETHING_AFTER }) {
+        match said.take(if has_more_to_do { Duration::ZERO } else { SAYS_SOMETHING_AT_LEAST_EVERY }) {
             Some(Said::Asks(who, question, out)) if question.get("follow").is_some() => match served.begin_to_follow(user, now(), &question) {
                 Ok((first, waiting)) => {
                     if !first.is_empty() {
@@ -140,8 +138,9 @@ fn send(to: &mut UnixStream, lines: Vec<Json>) -> io::Result<()> {
 
 fn sends_until_they_hang_up(to: &mut UnixStream, out: &Out, said: &Mailbox<Said>) -> io::Result<()> {
     loop {
-        match out.take(SAYS_SOMETHING_AFTER) {
+        match out.take(SAYS_SOMETHING_AT_LEAST_EVERY) {
             Some(lines) => send(to, lines)?,
+            // WHY: who hangs up is only noticed when something is sent, so an empty line goes to whoever waits for long.
             None => to.write_all(b"\n")?,
         }
         said.put(Said::HasSentAllItGot);
@@ -169,7 +168,7 @@ fn talks_with(who: Who, from: UnixStream, said: &Mailbox<Said>) -> io::Result<()
             return ended;
         }
         let answer = loop {
-            if let Some(answer) = out.take(SAYS_SOMETHING_AFTER) {
+            if let Some(answer) = out.take(SAYS_SOMETHING_AT_LEAST_EVERY) {
                 break answer;
             }
         };
@@ -199,7 +198,10 @@ fn lets_everybody_in(listener: &UnixListener, said: &Arc<Mailbox<Said>>) -> ! {
 
 pub fn serve(file: &Path, socket: &Path) -> Result<(), String> {
     let served = opened(file)?;
-    // WHY: whoever has the lock of the file is the only one who serves it, so this can only be left from before.
+    if UnixStream::connect(socket).is_ok() {
+        return Err(format!("Something else has {} open, probably systemd. Start the database there, or stop its frde-db.socket first", socket.display()));
+    }
+    // WHY: nobody has it open, so it was left by one that ended.
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
     lets_in_and_answers(listener, served)

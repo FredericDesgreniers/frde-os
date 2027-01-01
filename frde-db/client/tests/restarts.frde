@@ -101,6 +101,8 @@ fn a_write_keeps_its_id_however_often_it_is_sent_and_no_two_have_the_same() {
     let asked = p.asked();
     assert_eq!(asked.len(), 9);
     assert!(asked[..6].iter().all(|q| *q == asked[0]) && asked[6..].iter().all(|q| *q == asked[6]), "{asked:?}");
+    p.client().ask(json!({ "write": [["a", "x", 1]], "id": 5 })).unwrap();
+    assert_eq!(p.asked()[9]["id"], json!(5), "it's for the service to refuse that");
     assert!(asked[6]["id"].as_str().is_some_and(|id| id.len() > 30 && asked[0]["id"] != *id));
 }
 
@@ -155,6 +157,44 @@ fn it_gives_up_when_it_was_told_to_and_says_why() {
     gives_up(&nobody, "says nothing");
     drop(never_lets_anyone_in);
     fs::remove_file(&nobody).unwrap();
+}
+
+#[test]
+fn it_gives_up_in_time_also_when_too_many_wait_already_or_nobody_takes_all_of_a_long_question() {
+    const AS_MANY_AS_LINUX_LETS_WAIT: usize = 4096;
+    let socket = a_socket();
+    let _never_lets_anyone_in = UnixListener::bind(&socket).unwrap();
+    let client = Client::at(&socket).that_waits_at_most(Duration::from_millis(500));
+    let gives_up = |why: &str, write: &Write| {
+        let begun = Instant::now();
+        let said = client.write(write);
+        assert!(matches!(&said, Err(NotDone::NoAnswer(w)) if w.contains(why)), "{said:?}");
+        assert!(begun.elapsed() < Duration::from_millis(900), "{:?}", begun.elapsed());
+    };
+    gives_up("", &Write::new().says("a", "x", "x".repeat(5 << 20)));
+    for _ in 0..AS_MANY_AS_LINUX_LETS_WAIT {
+        drop(UnixStream::connect(&socket).unwrap());
+    }
+    gives_up("too many", &Write::new().says("a", "x", 1));
+    fs::remove_file(&socket).unwrap();
+}
+
+#[test]
+fn a_follower_gives_up_on_a_service_that_never_finishes_what_it_says() {
+    for begins in ["\n", "{\"entity\":\"a\",\"attribute\":\"x\",\"value\":1}\n"] {
+        let p = Pretends::to_be_a_database(move |_, _| begins.as_bytes().to_vec());
+        let mut follower = p.client().that_waits_at_most(Duration::from_millis(300)).follow(&["a"], None);
+        assert!(matches!(follower.next(), Err(NotDone::NoAnswer(_))));
+        assert!(p.asked().len() < 30, "it pauses longer and longer");
+    }
+}
+
+#[test]
+fn it_can_wait_for_ever() {
+    let p = Pretends::to_be_a_database(|n, _| if n == 0 { vec![] } else { ALL.as_bytes().to_vec() });
+    let patient = p.client().that_waits_at_most(Duration::MAX);
+    assert_eq!(patient.look(&["a"]).unwrap().facts.len(), 2);
+    assert_eq!(patient.follow(&["a"], None).next().unwrap().changes.len(), 2);
 }
 
 #[test]

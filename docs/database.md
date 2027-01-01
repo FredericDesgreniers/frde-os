@@ -82,8 +82,9 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 - **A `Write` has an id from when it's made, and counts once.** After `NoAnswer` nobody knows whether it was written. Writing the same `Write` again, or a clone of it, is safe then, also much later. A new one with the same words is another write.
 - **A follower goes on by itself** after the last news that came whole. If the database doesn't have the number that it saw last, as it's another one or an older copy, it `starts_over`:
   what it says then is all there is. An older copy that has grown past that number again can't be told from the right one. After `NoAnswer`, `next` can be called again and misses nothing.
+- **When the disk can't save something**, the service starts again to see what was saved. The writer asks again meanwhile, and if it goes on, gets `NoAnswer`. The reason is in `journalctl --user -u frde-db`.
 - systemd holds the socket (`frde-db.socket`), so whoever connects during a restart waits there. To stop the database, stop both: `systemctl --user stop frde-db.socket frde-db`.
-  Without systemd, `frde-db serve` makes the socket itself, and who comes while it's away is turned away and tries again.
+  `frde-db serve` by hand refuses to take it away from systemd. Without systemd it makes the socket itself, and who comes while it's away is turned away and tries again.
 
 | Question | Answer, one line for each, and then the `number` and time that it's right for |
 |---|---|

@@ -15,8 +15,8 @@ mod lines;
 mod patience;
 mod write;
 
-pub use client::{folder_of_this_computer, is_the_last, Change, Client, Event, Events, Fact, Known, Moment, Step};
+pub use client::{folder_of_this_computer, Change, Client, Event, Events, Fact, Known, Moment, Step};
 pub use follow::{Follower, News};
-pub use lines::{ask, Answers, Lines, LONGEST_QUESTION};
+pub use lines::{Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
 pub use patience::NotDone;
 pub use write::{Write, Written};

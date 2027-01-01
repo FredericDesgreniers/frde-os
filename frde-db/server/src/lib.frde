@@ -18,5 +18,4 @@ mod socket;
 pub use command::run;
 pub use file::{open, OnDisk};
 pub use served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER};
-pub use db_client::{ask, Answers};
 pub use socket::{serve, serve_whoever_waits_at};

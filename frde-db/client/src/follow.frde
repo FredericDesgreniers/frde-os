@@ -1,13 +1,12 @@
 use crate::{
     client::{is_the_last, read, why_not, Change, Client, Moment},
-    lines::{Answers, Line},
+    lines::{Answers, Line, SAYS_SOMETHING_AT_LEAST_EVERY},
     patience::{NotDone, Patience},
 };
 use fos_json::{json, Value as Json};
 use std::{io, time::Duration};
 
-// WHY: the service says something at least every 20 seconds, also if nothing changes.
-const IS_GONE_AFTER_SAYING_NOTHING_FOR: Duration = Duration::from_secs(60);
+const IS_GONE_AFTER_SAYING_NOTHING_FOR: Duration = Duration::from_secs(3 * SAYS_SOMETHING_AT_LEAST_EVERY.as_secs());
 
 pub struct Follower {
     client: Client,
@@ -44,10 +43,7 @@ impl Follower {
             let wait_at_most = away.as_ref().map_or(IS_GONE_AFTER_SAYING_NOTHING_FOR, Patience::left);
             let line = match self.next_line(wait_at_most) {
                 Ok(Line::Says(line)) => line,
-                Ok(Line::IsStillThere) => {
-                    away = None;
-                    continue;
-                }
+                Ok(Line::IsStillThere) => continue,
                 Err(why) => {
                     self.connection = None;
                     news.clear();
@@ -55,7 +51,6 @@ impl Follower {
                     continue;
                 }
             };
-            away = None;
             if let Some(why) = why_not(&line) {
                 self.connection = None;
                 return Err(why);
@@ -63,6 +58,7 @@ impl Follower {
             let is_whole = is_the_last(&line);
             news.push(line);
             if is_whole {
+                away = None;
                 self.question["since"] = news.last().map_or(json!(null), |last| last["number"].clone());
                 if news.len() > 1 || is_all_there_is {
                     return Ok(news);

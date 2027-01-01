@@ -246,21 +246,21 @@ impl<D: BlockDevice> Served<D> {
             all.push((entity, attribute, from_json(value)?));
         }
         let mut expected = vec![];
-        for e in expected_in(question)? {
+        for (place_in_the_list, e) in expected_in(question)?.iter().enumerate() {
             let since = e["since"].as_u64().ok_or("what is expected needs `since`, the number that it was seen with")?;
             let entity = e["entity"].as_str().ok_or("what is expected needs the name of an `entity`")?;
             let mut session = self.session(user, time)?;
             let when_it_was_seen = At { known: since, ..session.now() };
             session.get(entity.as_bytes(), LABEL, when_it_was_seen, |_| ())?;
             if let Some(attribute) = self.attribute_in(e)? {
-                expected.push((entity, attribute, since));
+                expected.push((entity, attribute, since, place_in_the_list));
             }
         }
         let mut numbers = vec![];
         for (_, attribute, _) in &all {
             numbers.push(self.number_of(attribute, time)?);
         }
-        let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
+        let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since, _)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
         let (id, note) = (text(question, "id")?, note_of(text(question, "note")?, &all, &numbers));
         let time = self.a_moment_of_its_own(time);
         let mut session = self.session(user, time)?;
@@ -275,7 +275,10 @@ impl<D: BlockDevice> Served<D> {
             Answer::MayNot => return Err("this may not be written by you".into()),
             Answer::Done(Committed::At { number, time }) => json!({ "number": number, "time": time }),
             Answer::Done(Committed::Before { number }) => return self.said_before(user, number, &note, &writes),
-            Answer::Done(Committed::Refused(why @ Refusal::Changed { expectation })) => json!({ "refused": format!("{why:?}"), "changed": expectation }),
+            Answer::Done(Committed::Refused(Refusal::Changed { expectation })) => {
+                let expectation = expected[expectation].3;
+                json!({ "refused": format!("{:?}", Refusal::Changed { expectation }), "changed": expectation })
+            }
             Answer::Done(Committed::Refused(why)) => json!({ "refused": format!("{why:?}") }),
         })
     }

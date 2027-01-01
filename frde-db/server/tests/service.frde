@@ -1,8 +1,29 @@
-use db_server::{ask, open, run, serve, Answers, Served, WHOEVER_HAS_THIS_COMPUTER};
+use db_client::Lines;
+use db_server::{open, run, serve, Served, WHOEVER_HAS_THIS_COMPUTER};
 use db_sim::{Rng, SimDisk};
 use fos_json::{json, Value as Json};
 use frde_db::{Db, Settings, Tx, Value};
-use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::{Duration, Instant}};
+use std::{collections::{BTreeMap, BTreeSet}, fs, io::{Read, Write}, os::unix::net::{UnixListener, UnixStream}, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::{Duration, Instant}};
+
+struct Answers(Lines);
+
+impl Answers {
+    fn next(&mut self) -> Result<Option<Json>, String> {
+        loop {
+            match self.0.next().map_err(|e| e.to_string())? {
+                None => return Ok(None),
+                Some(still_there) if still_there.is_empty() => {}
+                Some(line) => return fos_json::from_str(&line).map(Some).map_err(|e| e.to_string()),
+            }
+        }
+    }
+}
+
+fn ask(socket: &Path, question: &Json) -> Result<Answers, String> {
+    let mut to = UnixStream::connect(socket).map_err(|e| e.to_string())?;
+    to.write_all((fos_json::to_string(question) + "\n").as_bytes()).map_err(|e| e.to_string())?;
+    Ok(Answers(Lines::of(to, usize::MAX)))
+}
 
 struct Service {
     file: PathBuf,
@@ -108,6 +129,8 @@ fn the_same_id_happens_once_and_what_changed_meanwhile_is_not_written_over() {
     let take = |who: &str| s.ask(json!({ "write": [["landing/1", "runs_on", who]], "expects": [{ "entity": "landing/1", "since": first["number"] }] }));
     assert!(take("a")[0].get("number").is_some());
     assert!(take("b")[0].get("refused").is_some());
+    let second_of_two = s.ask(json!({ "write": [["landing/1", "x", 1]], "expects": [{ "entity": "landing/1", "attribute": "nobody said this", "since": first["number"] }, { "entity": "landing/1", "since": first["number"] }] }));
+    assert_eq!(second_of_two[0]["changed"], json!(1));
     assert_eq!(s.ask(json!({ "look": "landing/1", "attribute": "runs_on" }))[0]["value"], "a");
 }
 
@@ -371,6 +394,17 @@ fn it_is_all_there_when_it_is_opened_again_and_only_one_has_it() {
     let all = again.answer(db_server::WHOEVER_HAS_THIS_COMPUTER, 7, &json!({ "look": "a" })).unwrap();
     let said: Vec<String> = all.iter().filter_map(|l| Some(format!("{}{}", l["attribute"].as_str()?, l["value"]))).collect();
     assert_eq!(said, ["b1", "c2", "d3"], "a new name never gets the number of an older one");
+    remove(&file);
+}
+
+#[test]
+fn a_door_that_someone_else_keeps_open_is_not_taken_from_them() {
+    let file = Service::file();
+    let socket = PathBuf::from(format!("{}.socket", file.display()));
+    let theirs = UnixListener::bind(&socket).unwrap();
+    assert!(serve(&file, &socket).unwrap_err().contains("systemd"));
+    theirs.accept().unwrap();
+    UnixStream::connect(&socket).expect("it's still theirs");
     remove(&file);
 }
 
