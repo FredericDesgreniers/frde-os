@@ -96,7 +96,7 @@ A single short file takes both about 0.1 s to compile.
 
 ## Install
 
-On x86-64 Linux, with [Rust](https://rustup.rs) to make the first compiler:
+On x86-64 Linux. It downloads a released compiler, which makes this one from its source:
 
 ```sh
 git clone https://github.com/FredericDesgreniers/frde-os

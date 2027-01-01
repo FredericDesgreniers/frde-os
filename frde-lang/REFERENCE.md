@@ -19,6 +19,7 @@ What it takes and refuses, what its proofs mean, how it's tested and how it's bu
 ```sh
 ./install.sh [folder]   # frde and its std, in ~/.local or a folder of your choice
 ./make.sh               # the compiler makes itself, to target/frde
+./release.sh            # the compiler that others start from
 ./bench.py [names]      # the table of the README, for this computer
 ./k.sh                  # the whole kernel of frde_os, to target/run/kernel.efi
 ./web.sh                # what runs in a web page, to target/run/web.wasm
@@ -176,8 +177,11 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
 
 - What makes functions fast counts with the same functions of `simple.rs` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
-- `make.sh` has the last compiler that `./os check` approved make the new one, and that one makes itself. rustc only makes one if there is none
-  yet on this computer, or if the approved one doesn't understand the new source. `make.sh` says so then.
+- `make.sh` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
+  and refuses one that doesn't have the SHA-256 that `make.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
+- **A new release.** The compiler's own source can only use what the release understands. To use something new in it, first land a compiler that
+  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put the file on GitHub as `compiler-<next number>`,
+  and name that and its sum in `make.sh`. Releases stay online, because old commits need theirs.
 - A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
   other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
   compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.
@@ -246,7 +250,7 @@ The standard library in `std/` is written in frde-lang.
 
 ## What isn't frde-lang
 
-The compiler's source stays something that rustc understands too, because it makes the first one on a computer. What isn't compiled by it is the cryptography
+What isn't compiled by it is the cryptography
 (`crates/vault`: rustls and RustCrypto). That was made and tested to take the same time whatever the secret is, by people
 who know how, and that depends on the compiler.
 It's linked into the kernel as finished machine code, in the versions that the project's `Cargo.lock` names, which
