@@ -33,7 +33,7 @@ function askAllAgain() {
 const TOLD = '{"told"', HERE = '{"here"';
 send = (event, body) => {
   if (event.rejoin !== undefined) return askAllAgain();
-  if (event === "coming" && Date.now() > saidThatWeListenAt + EVERY_MS_WHILE_A_LONG_ANSWER_COMES) {
+  if (event.coming !== undefined && Date.now() > saidThatWeListenAt + EVERY_MS_WHILE_A_LONG_ANSWER_COMES) {
     saidThatWeListenAt = Date.now();
     tellTheMachine({ got: { tab: name, n: 0 } });
   }

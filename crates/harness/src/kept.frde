@@ -13,7 +13,7 @@ use fos_json::{FromJson, ObjectOut, ToFields, ToJson};
 use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Row, Settings, Start, Transaction, Tx, Used, Value, Which, Write, FOREVER};
 
 pub const FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD: [&[u8; 8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
-const OF_THE_REST: &[u8] = b"s/";
+pub(crate) const OF_THE_REST: &[u8] = b"s/";
 const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
 const WHEN_THAT_WAS: &[u8] = b"s/now";
 pub(crate) const OF_FILES: &[u8] = b"f/";
@@ -31,7 +31,6 @@ fn kinds_of_this_version() -> Vec<(BeginningOfItsNames, AboutAKind)> {
     let all = [(OF_FILES, "Files", "file-text"), (OF_THE_REST, "System", "cpu"), (OF_VIEWS, "Apps", "layout-dashboard")];
     all.iter().map(|(names, called, icon)| (String::from_utf8_lossy(names).into(), AboutAKind { called: (*called).into(), icon: (*icon).into() })).collect()
 }
-// WHY: a disk that an earlier version left says nothing about its kinds until something happens on it.
 pub(crate) fn kinds_on_the_disk_or_of_this_version(written: Vec<(BeginningOfItsNames, AboutAKind)>) -> Vec<(BeginningOfItsNames, AboutAKind)> {
     if written.is_empty() { kinds_of_this_version() } else { written }
 }

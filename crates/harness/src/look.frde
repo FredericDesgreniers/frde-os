@@ -1,5 +1,5 @@
 use crate::{
-    kept::{content_of, kinds_on_the_disk_or_of_this_version, place_of_kinds, read_kind, OF_FILES, OF_VIEWS, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
+    kept::{content_of, kinds_on_the_disk_or_of_this_version, place_of_kinds, read_kind, OF_FILES, OF_THE_REST, OF_VIEWS, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
     runtime::{Fatal, Runtime},
     state::{describe, State},
     types::*,
@@ -258,12 +258,13 @@ impl<D: BlockDevice> Onlooker<'_, D> {
             true
         })?;
         Ok(kinds_on_the_disk_or_of_this_version(written).into_iter().map(|(begins_with, about)| {
-            let (how_many, is_saved_with_each_event) = match begins_with.as_bytes() {
-                OF_FILES => (Some(self.state.files.len() as u64), true),
-                OF_VIEWS => (Some(self.state.views.len() as u64), false),
+            let (how_many, is_only_saved_now_and_then) = match begins_with.as_bytes() {
+                OF_FILES => (Some(self.state.files.len() as u64), false),
+                OF_VIEWS => (Some(self.state.views.len() as u64), true),
+                OF_THE_REST => (None, true),
                 _ => (None, false),
             };
-            KindOfThing { begins_with, called: about.called, icon: about.icon, how_many, only_saved_until: (!is_saved_with_each_event).then_some(self.saved) }
+            KindOfThing { begins_with, called: about.called, icon: about.icon, how_many, only_saved_until: is_only_saved_now_and_then.then_some(self.saved) }
         }).collect())
     }
 

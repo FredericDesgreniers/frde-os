@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -19,11 +20,34 @@ const IN_THE_PAGE = `
 async function inABrowser(part, does) {
   const aPageThatIsNotThere = new Set();
   const server = http.createServer((q, a) => {
-    const { pathname } = new URL(q.url, "http://localhost"), pages = { "/os": "index.html", "/db": "db.html" }, name = pages[pathname] ?? path.basename(pathname), file = path.join(folderOfTheWebsite, name);
+    const { pathname } = new URL(q.url, "http://localhost"), pages = { "/os": "index.html", "/db": "db.html", "/linked/db": "db.html" }, name = pages[pathname] ?? path.basename(pathname), file = path.join(folderOfTheWebsite, name);
     if (aPageThatIsNotThere.has(pathname)) return (a.statusCode = 204), a.end();
     if (q.method !== "GET" || pathname === "/" || !fs.existsSync(file)) return (a.statusCode = 404), a.end();
     a.writeHead(200, { "Content-Type": TYPES[path.extname(name).slice(1)], "Cache-Control": "no-cache" });
-    a.end(fs.readFileSync(file));
+    const isOnAnotherComputer = pathname === "/linked/db";
+    a.end(isOnAnotherComputer ? fs.readFileSync(file, "utf8").replace("LINKED = false", "LINKED = true") : fs.readFileSync(file));
+  });
+  const anotherComputer = { heard: [], say: undefined };
+  server.on("upgrade", ({ headers }, socket) => {
+    const accepts = crypto.createHash("sha1").update(headers["sec-websocket-key"] + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").digest("base64");
+    socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accepts}\r\n\r\n`);
+    anotherComputer.say = (part) => {
+      const text = Buffer.from(part), length = Buffer.alloc(2);
+      length.writeUInt16BE(text.length);
+      socket.write(Buffer.concat(text.length < 126 ? [Buffer.from([0x81, text.length]), text] : [Buffer.from([0x81, 126]), length, text]));
+    };
+    let bytes = Buffer.alloc(0);
+    socket.on("error", () => {});
+    socket.on("data", (d) => {
+      bytes = Buffer.concat([bytes, d]);
+      for (;;) {
+        const isLong = (bytes[1] & 127) === 126, mask = isLong ? 4 : 2, length = isLong ? bytes.length >= 4 && bytes.readUInt16BE(2) : bytes[1] & 127, end = mask + 4 + length;
+        if (bytes.length < mask + 4 || bytes.length < end) return;
+        const text = bytes.subarray(mask + 4, end).map((b, i) => b ^ bytes[mask + (i & 3)]);
+        if ((bytes[0] & 15) === 1) anotherComputer.heard.push(JSON.parse(Buffer.from(text).toString()));
+        bytes = bytes.subarray(end);
+      }
+    });
   });
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-db-")), here = `http://localhost:${server.address().port}`;
@@ -69,7 +93,7 @@ async function inABrowser(part, does) {
       for (const end = Date.now() + 120_000; !(found = (await (await fetch(`${debug}/json/list`)).json()).find((t) => t.url === here + address)); await pause(20)) if (Date.now() > end) fail(`${part}: nothing opened ${address}`);
       await fetch(`${debug}/json/close/${found.id}`);
     };
-    await does({ open, closeTheTabAt, aPageThatIsNotThere });
+    await does({ open, closeTheTabAt, aPageThatIsNotThere, anotherComputer });
   } finally {
     chrome.kill("SIGKILL");
     await ended;
@@ -265,9 +289,30 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   if (db.said.length) fail(`the page of the database says ${db.said}`);
 }
 
+async function whileALongAnswerComesItSaysThatItListens({ open, anotherComputer }) {
+  const { heard } = anotherComputer;
+  const db = await open("/linked/db#all"), heardSoon = async (is) => {
+    for (const end = Date.now() + 120_000; !heard.some(is); await pause(20)) if (Date.now() > end) fail(`the other computer only heard ${JSON.stringify(heard)}`);
+    return heard.find(is);
+  };
+  const { ask } = await heardSoon((note) => note.ask?.question === "overview");
+  const overview = { last: 8, at: 1, oldest_transaction: 1, known_since: 1, used_bytes: 1, room_bytes: 4, kinds: [{ begins_with: "deal/", called: "Deals", icon: "banknote", how_many: 7, only_saved_until: null }] };
+  const answer = JSON.stringify({ told: { tab: ask.tab, n: ask.n, looked: { upto: 8, shown: { overview } } } }), a = Math.floor(answer.length / 4);
+  for (const part of [0, 1, 2]) anotherComputer.say(answer.slice(part * a, (part + 1) * a));
+  const { got } = await heardSoon((note) => note.got);
+  if (got.tab !== ask.tab) fail("it doesn't say who listens");
+  await pause(300);
+  if (heard.filter((note) => note.got).length !== 1) fail("it says that it listens for each part");
+  if ((await db.run(`side()`)).includes("Deals")) fail("it shows an answer that hasn't come yet");
+  anotherComputer.say(answer.slice(3 * a) + "\n");
+  await db.until(`side().includes("Live") && side().includes("Deals")`);
+}
+
 function thePageAndTheMachineMeanTheSame() {
   const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
   const [machine, page, asksIt] = ["../../harness/src/look.frde", "../db/machine.frde", "../page/db.html"].map(read);
+  const [ofAScreen, ofAViewer] = [["../src/tabs.frde", /SAYS_THAT_IT_STILL_LISTENS_EVERY_MS: u64 = ([\d_]+)/], ["../page/look.js", /EVERY_MS_WHILE_A_LONG_ANSWER_COMES = ([\d_]+)/]].map(([file, says]) => read(file).match(says)[1]);
+  if (ofAScreen !== ofAViewer) fail(`a screen says that it listens every ${ofAScreen} ms, and this page every ${ofAViewer}`);
   const names = (fields) => [...fields.matchAll(/(\w+): /g)].map((m) => m[1]).join();
   const structs = (text) => Object.fromEntries([...text.matchAll(/pub struct (\w+)(?:<T>)? \{\n([^}]*)\}/g)].map((m) => [m[1], names(m[2].replace(/\/\/.*/g, ""))]));
   const [ofTheMachine, ofThePage] = [structs(machine), structs(page)];
@@ -283,7 +328,7 @@ function thePageAndTheMachineMeanTheSame() {
 }
 thePageAndTheMachineMeanTheSame();
 
-const parts = { whatIsOnlyTrueForSomeTimeSaysSo, itFollowsTheMachineAndGoesOnWithoutIt, aLockedDiskOnlyOpensWithThePasskey };
+const parts = { whileALongAnswerComesItSaysThatItListens, whatIsOnlyTrueForSomeTimeSaysSo, itFollowsTheMachineAndGoesOnWithoutIt, aLockedDiskOnlyOpensWithThePasskey };
 const how = await Promise.allSettled(Object.entries(parts).map(([part, does]) => inABrowser(part, does)));
 const wrong = how.filter((h) => h.status === "rejected");
 wrong.forEach((h) => console.error(h.reason));
