@@ -2,15 +2,15 @@
 use super::{css::*, font::Font, svg, tree::{Kind, N}};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
-pub struct Item { pub node: N, pub style: Rc<Style>, pub kids: Vec<Item>, pub text: Option<String>, pub picture: Option<Rc<svg::Picture>>, least: Cell<f32>, most: Cell<f32>, placed: RefCell<Vec<(Asked, Placed)>> }
+pub struct Item { pub node: N, pub style: Rc<Style>, pub kids: Vec<Item>, pub text: Option<String>, pub picture: Option<Rc<svg::Picture>>, is_apart: bool, least: Cell<f32>, most: Cell<f32>, placed: RefCell<Vec<(Asked, Placed)>> }
 #[derive(Clone, Copy, PartialEq)]
 struct Asked { all: (f32, Option<f32>), w: Option<f32>, h: Option<f32> }
 #[derive(Clone)]
 pub struct Run { pub x: f32, pub y: f32, pub text: String, pub style: Rc<Style>, pub node: N, pub width: f32, pub from: usize }
 #[derive(Clone)]
-pub struct Placed { pub node: N, pub style: Rc<Style>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub base: Option<f32>, pub kids: Rc<Vec<Placed>>, pub runs: Rc<Vec<Run>>, pub inside: (f32, f32), pub picture: Option<Rc<svg::Picture>> }
+pub struct Placed { pub node: N, pub style: Rc<Style>, pub x: f32, pub y: f32, pub w: f32, pub h: f32, pub base: Option<f32>, pub kids: Rc<Vec<Placed>>, pub runs: Rc<Vec<Run>>, pub inside: (f32, f32), pub picture: Option<Rc<svg::Picture>>, above: f32, below: f32 }
 #[derive(Default)]
-struct Out { kids: Vec<Placed>, runs: Vec<Run> }
+struct Out { kids: Vec<Placed>, runs: Vec<Run>, above: f32, below: f32 }
 pub struct Fonts { pub plain: Vec<(u32, &'static Font)>, pub instead: Vec<&'static Font>, pub code: &'static Font }
 pub struct Page<'a> { pub sheet: &'a Sheet, pub around: Around, pub fonts: &'a Fonts }
 
@@ -33,7 +33,7 @@ impl Item {
 }
 impl Page<'_> {
     pub fn items(&self, n: N, parent: &Style) -> Vec<Item> {
-        let new = |style: Style, kids: Vec<Item>, text: Option<String>| Item { node: n, style: Rc::new(style), kids, text, picture: None, least: Cell::new(-1.0), most: Cell::new(-1.0), placed: RefCell::new(vec![]) };
+        let new = |style: Style, kids: Vec<Item>, text: Option<String>| Item { node: n, style: Rc::new(style), kids, text, picture: None, is_apart: false, least: Cell::new(-1.0), most: Cell::new(-1.0), placed: RefCell::new(vec![]) };
         match n.kind {
             Kind::Text => { let s = parent.of_a_text_in(&self.around); let t = n.text.get(); let t = if s.capitals { t.to_uppercase() } else { t.to_string() }; if t.is_empty() { vec![] } else { vec![new(s, vec![], Some(t))] } }
             Kind::Mark => vec![],
@@ -55,7 +55,7 @@ impl Page<'_> {
                 let mut kids: Vec<Item> = n.inside().flat_map(|c| self.items(c, &s)).collect();
                 if s.display == Display::Contents { return kids }
                 let is_line = |i: &Item| i.is_in_a_line();
-                if matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) { kids.retain(|k| !k.is_blank()); kids = kids.into_iter().map(|k| if k.text.is_some() { let mut b = s.of_a_text_in(&self.around); b.display = Display::Block; let node = k.node; Item { node, ..new(b, vec![k], None) } } else { k }).collect(); }
+                if matches!(s.display, Display::Flex | Display::InlineFlex | Display::Grid | Display::InlineGrid) { kids.retain(|k| !k.is_blank()); kids = kids.into_iter().map(|k| if k.text.is_some() { let mut b = s.of_a_text_in(&self.around); b.display = Display::Block; let node = k.node; Item { node, ..new(b, vec![k], None) } } else { k }).collect(); kids.iter_mut().for_each(|k| k.is_apart = true); }
                 else if kids.iter().any(|k| !is_line(k) && !k.style.is_absolute) { kids.retain(|k| !k.is_blank()); }
                 vec![new(s, kids, None)]
             }
@@ -143,7 +143,10 @@ impl Page<'_> {
             Display::Flex | Display::InlineFlex => self.flex(i, room, wants, &mut out),
             Display::Grid | Display::InlineGrid | Display::Table => self.grid(i, room, wants, &mut out),
             _ if i.node.tag == "svg" => 16.0,
-            _ => self.blocks(i, room, &mut out),
+            _ => {
+                let is_open = s.display == Display::Block && !i.is_apart && !s.is_absolute && !s.clips && !matches!(i.node.tag, "body" | "button");
+                self.blocks(i, room, &mut out, [is_open && p[0] == 0.0, is_open && p[2] == 0.0 && height.is_none()])
+            }
         };
         let high = height.unwrap_or((inside + py).min(most_h).max(least_h));
         let all_of_it = (out.kids.iter().map(|k| k.x + k.w).fold(0.0, f32::max).max(out.runs.iter().map(|r| r.x + r.width).fold(0.0, f32::max)) + px, inside + py);
@@ -164,25 +167,27 @@ impl Page<'_> {
             b.y = at[0].map(|l| l + m[0]).or(at[2].map(|r| all.1 - r - b.h - m[2])).unwrap_or(p[0]);
             out.kids.push(b);
         }
-        Placed { node: i.node, style: s.clone(), x: 0.0, y: 0.0, w: width, h: high, base, kids: Rc::new(out.kids), runs: Rc::new(out.runs), inside: all_of_it, picture: i.picture.clone() }
+        Placed { node: i.node, style: s.clone(), x: 0.0, y: 0.0, w: width, h: high, base, kids: Rc::new(out.kids), runs: Rc::new(out.runs), inside: all_of_it, picture: i.picture.clone(), above: m[0].max(out.above), below: m[2].max(out.below) }
     }
-    fn blocks(&self, i: &Item, (w, h): (f32, Option<f32>), out: &mut Out) -> f32 {
-        let (mut y, mut before, mut line) = (0.0f32, 0.0f32, vec![]);
+    // WHY: the space above the first one and below the last is that of what they are in, if nothing is between the two, and of two spaces that meet only the larger counts.
+    fn blocks(&self, i: &Item, (w, h): (f32, Option<f32>), out: &mut Out, open: [bool; 2]) -> f32 {
+        let (mut y, mut before, mut line, mut is_first) = (0.0f32, 0.0f32, vec![], open[0]);
         for k in i.kids.iter().filter(|k| !k.style.is_absolute) {
             if k.is_in_a_line() { line.push(k); continue }
-            if !line.is_empty() { y += before; before = 0.0; y = self.lines(&std::mem::take(&mut line), &i.style, w, y, out); }
+            if !line.is_empty() { y += before; (before, is_first) = (0.0, false); y = self.lines(&std::mem::take(&mut line), &i.style, w, y, out); }
             let (m, _) = self.sides(&k.style, w);
             let mut b = self.place(k, (w, h), None, None);
-            y += before.max(m[0]);
+            before = before.max(b.above);
+            if is_first { out.above = out.above.max(before); } else { y += before; }
             let free = w - b.w - m[1] - m[3];
             b.x = m[3] + match (k.style.margin[3], k.style.margin[1]) { (Len::Auto, Len::Auto) => free.max(0.0) / 2.0, (Len::Auto, _) => free.max(0.0), _ => 0.0 };
             b.y = y;
-            y += b.h;
-            before = m[2];
+            if b.h == 0.0 && !k.is_apart { if !is_first { y -= before; } before = before.max(b.below); } else { y += b.h; (before, is_first) = (b.below, false); }
             out.kids.push(b);
         }
         if !line.is_empty() { y += before; before = 0.0; y = self.lines(&line, &i.style, w, y, out); }
-        y + before
+        if is_first { out.above = out.above.max(before); return y }
+        if open[1] { out.below = before; y } else { y + before }
     }
     fn lines(&self, all: &[&Item], s: &Rc<Style>, w: f32, y: f32, out: &mut Out) -> f32 {
         let mut l = Lines { page: self, w, y, x: 0.0, runs: vec![], atoms: vec![], of: s.clone(), space: None, done: Out::default() };

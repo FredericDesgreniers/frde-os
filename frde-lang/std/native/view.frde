@@ -29,7 +29,11 @@ impl View {
     pub fn place(&self) -> Placed {
         let page = Page { sheet: &self.sheet, around: self.around, fonts: &self.fonts };
         let items = page.items(tree::body(), &css::first(&self.around));
-        page.place(&items[0], (self.around.width, Some(self.around.height)), None, Some(self.around.height))
+        let m = items[0].style.margin.map(|m| m.of(self.around.width).unwrap_or(0.0));
+        let high = self.around.height - m[0] - m[2];
+        let mut all = page.place(&items[0], (self.around.width, Some(self.around.height)), Some(self.around.width - m[1] - m[3]), Some(high));
+        (all.x, all.y) = (m[3], m[0]);
+        all
     }
     // WHY: it says which part is new, and how long there is nothing to do.
     pub fn go_on(&mut self) -> (Rect, Option<Duration>) {
