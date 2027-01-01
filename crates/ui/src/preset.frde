@@ -22,6 +22,7 @@ const ROOMY_FROM: i32 = 560;
 const LEAST_WIDTH_IN_A_ROW: i32 = 120;
 const BETWEEN_ROWS: i32 = 10;
 const BETWEEN_THE_LINES_OF_A_NUMBER: i32 = 2;
+const LINE: i32 = 1;
 const BAR: i32 = 6;
 const BAR_OF_A_CHART: i32 = 8;
 const BETWEEN_BARS: i32 = 8;
@@ -75,7 +76,7 @@ fn panel(kids: Vec<Item<'_>>, gap: i32, roomy: bool) -> Item<'_> {
     Item { card: true, ..frame(Frame { gap: Gap::same(gap), ..card(roomy) }, kids) }
 }
 fn line<'a>() -> Item<'a> {
-    let place = Place { height: Some(Size::Px(1)), width: Some(Size::Share(1)), ..Default::default() };
+    let place = Place { height: Some(Size::Px(LINE)), width: Some(Size::Share(1)), ..Default::default() };
     frame(Frame { fill: Fill(vec!["edge".into()]), place, ..Default::default() }, vec![])
 }
 
@@ -421,17 +422,18 @@ impl<'a> Ctx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{canvas::Font, arrange::is_bold_by_itself, draw::{LINES_IN_A_SMALL_ICON, LUCIDE_GRID}, layout::{BESIDE_THE_WORDS_OF_A_FIELD, BETWEEN_A_FIELD_AND_ITS_NAME, RING_STANDS_OUT}};
+    use crate::{canvas::{Font, THICKNESS_OF_A_RING}, arrange::{is_bold_by_itself, USUAL_SIZE_OF_AN_ICON}, draw::{LINES_IN_A_SMALL_ICON, LUCIDE_GRID}, layout::{BESIDE_THE_WORDS_OF_A_FIELD, BETWEEN_A_FIELD_AND_ITS_NAME, RING_STANDS_OUT, SIDE_GAP, SIDE_WIDTH}, node::{LEAST_WIDTH_WITH_A_SIDE, PAGE_WIDTH}};
 
     #[test]
     fn a_page_in_a_browser_has_the_same_sizes() {
         let px = |all: &[i32]| all.iter().map(|n| if *n == 0 { "0".to_string() } else { format!("{n}px") }).collect::<Vec<_>>().join(" ");
-        let sizes: [(&str, &[i32]); 23] = [
+        let sizes: [(&str, &[i32]); 29] = [
             ("gap", &[GAP]), ("between-cards", &[BETWEEN_CARDS]), ("above-a-heading", &[ABOVE_A_HEADING - BETWEEN_CARDS]), ("around-a-title", &AROUND_A_TITLE),
             ("radius", &[RADIUS]), ("in-a-card", &[inside_a_card(false)]), ("in-a-roomy-card", &[inside_a_card(true)]), ("lines-of-a-number", &[BETWEEN_THE_LINES_OF_A_NUMBER]), ("least-in-a-row", &[LEAST_WIDTH_IN_A_ROW]),
             ("control-height", &[CONTROL]), ("control-radius", &[CONTROL_RADIUS]), ("least-of-a-button", &[LEAST_WIDTH_OF_A_BUTTON]), ("in-a-button", &INSIDE_A_BUTTON), ("in-a-field", &[0, BESIDE_THE_WORDS_OF_A_FIELD]), ("under-a-name", &[BETWEEN_A_FIELD_AND_ITS_NAME]), ("ring-stands-out", &[RING_STANDS_OUT]),
             ("in-a-badge", &INSIDE_A_BADGE), ("badge-radius", &[RADIUS_OF_A_BADGE]), ("between-rows", &[BETWEEN_ROWS]),
             ("bar", &[BAR]), ("chart-bar", &[BAR_OF_A_CHART]), ("between-bars", &[BETWEEN_BARS, GAP]), ("chart-name", &[WIDEST_NAME_IN_A_CHART]),
+            ("page", &[PAGE_WIDTH]), ("side", &[SIDE_WIDTH]), ("side-gap", &[SIDE_GAP]), ("ring", &[THICKNESS_OF_A_RING]), ("line", &[LINE]), ("icon", &[USUAL_SIZE_OF_AN_ICON]),
         ];
         let words = [("small", SMALL), ("body", Style::BODY.size as i32), ("card-title", TITLE_OF_A_CARD), ("heading", HEADING), ("number", NUMBER), ("title-on-a-phone", TITLE_ON_A_PHONE), ("title", TITLE)].map(|(name, size)| {
             let s = Style { font: Font::Regular, size: size as u8, even_digits: false };
@@ -441,21 +443,97 @@ mod tests {
         let want = format!(":root {{{}{} --tint: {TINT_OF_A_BADGE}%; --icon-line: {}; }}\n", sizes.map(|(name, all)| format!(" --{name}: {};", px(all))).concat(), words.concat(), LUCIDE_GRID / LINES_IN_A_SMALL_ICON);
         let css = include_str!("../../web-ui/src/lib.css");
         assert!(css.contains(&want), "crates/web-ui/src/lib.css needs these sizes:\n{want}");
-        let roomy = format!("@media (min-width: {ROOMY_FROM}px)");
-        assert!(css.contains(&roomy), "a page is roomy from {ROOMY_FROM}");
-        let sizes_the_system_has_nothing_for = [
-            "-webkit-text-size-adjust: 100%", "outline: 2px solid var(--accent)", "outline-offset: calc(var(--ring-stands-out) - 2px)", "border-radius: 6px",
-            "max-width: 1100px", "padding: 24px 16px 56px", "padding: 24px 32px 64px", "padding: 24px 8px 32px 24px", "grid-template-columns: 340px minmax(0, 1fr)", "max-width: 1440px", "@media (max-width: 899px)", "@media (min-width: 900px)",
-            "gap: 6px", "gap: 8px", "gap: 10px", "margin-top: 6px", "width: 16px", "height: 16px", "width: 24px", "height: 24px", "border-radius: 12px",
-            "border: 1px solid var(--edge)", "border: 1px solid var(--edge-of-a-field)", "border-top: 1px solid var(--edge)", "width: 100%", "height: 100%", "font-size: 16px", "min-height: 32px", "padding: 0 12px",
-            "background: linear-gradient(90deg, var(--fill-accent) var(--at), var(--control) 0) center/100% var(--bar) no-repeat",
-        ];
-        let by_hand = css.lines().filter(|l| !l.contains(":root { --")).flat_map(|l| l.split(['{', '}', ';'])).map(str::trim);
-        let is_after_a_digit = |d: &str, unit: &str| d.match_indices(unit).any(|(i, _)| d[..i].ends_with(|c: char| c.is_ascii_digit()));
-        let sizes_by_hand: Vec<&str> = by_hand.filter(|d| (d.contains('#') || ["px", "%", "em"].iter().any(|u| is_after_a_digit(d, u))) && *d != roomy).collect();
-        for d in &sizes_by_hand {
-            assert!(sizes_the_system_has_nothing_for.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
+        let screens = [format!("@media (min-width: {ROOMY_FROM}px)"), format!("@media (min-width: {LEAST_WIDTH_WITH_A_SIDE}px)"), format!("@media not all and (min-width: {LEAST_WIDTH_WITH_A_SIDE}px)")];
+        for s in &screens {
+            assert!(css.contains(s), "crates/web-ui/src/lib.css needs `{s}`");
         }
-        assert_eq!(sizes_the_system_has_nothing_for.iter().find(|d| !sizes_by_hand.contains(d)), None, "nothing in lib.css is that any more");
+        assert_eq!(css.matches(":root").count(), 4, "crates/web-ui/src/lib.css: the colors by day and by night, the sizes, and the letters");
+        let looked_at_and_not_in_the_system = [
+            ":root { color-scheme: light dark",
+            "html { -webkit-text-size-adjust: 100%",
+            "button:disabled { opacity: .5",
+            ":focus-visible { border-radius: 6px",
+            ".ui-page { padding: 24px 16px 56px",
+            "{wide} .ui-sides { padding: 0 24px",
+            "{wide} .ui-sides > aside { height: 100vh",
+            "{wide} .ui-sides > aside { margin: 0 calc(var(--side-gap) / -2)",
+            "{wide} .ui-sides > aside { padding: 0 calc(var(--side-gap) / 2)",
+            "{wide} .ui-page { padding: 24px 24px 64px",
+            "{wide} .ui-sides .ui-page { padding: 24px 0 64px",
+            ".ui-section > h2 { gap: 8px",
+            ".ui-stat > .ui-bar { margin-top: 6px",
+            ".ui-bar > i { height: 100%",
+            ".ui-bar > i { transition: width .3s",
+            ".ui-badge { gap: 6px",
+            ".ui-item > .ui-under { grid-column: 1 / -1",
+            ".ui-button, .ui-choices > button { font-weight: 600",
+            ".ui-button { gap: 8px",
+            ".ui-button, .ui-choices > button { transition: transform .1s, filter .1s",
+            ".ui-button:active, .ui-choices > button:active { transform: scale(.98)",
+            "@media (hover: hover) .ui-button:not(:disabled):hover, .ui-choices > button:not(:disabled):hover { filter: brightness(1.06)",
+            ".ui-choices > button { font-weight: 400",
+            ".ui-choices > button[aria-pressed=true] { font-weight: 600",
+            ".ui-field { flex: 1",
+            ".ui-field > input { width: 100%",
+            "@media (pointer: coarse) .ui-field > input { font-size: 16px",
+            ".ui-slider { width: 100%",
+            ".ui-slider { background: linear-gradient(90deg, var(--fill-accent) var(--at), var(--control) 0) center/100% var(--bar) no-repeat",
+            ".ui-slider::-webkit-slider-thumb { width: 24px",
+            ".ui-slider::-webkit-slider-thumb { height: 24px",
+            ".ui-slider::-webkit-slider-thumb { border-radius: 12px",
+            ".ui-slider::-moz-range-thumb { width: 24px",
+            ".ui-slider::-moz-range-thumb { height: 24px",
+            ".ui-slider::-moz-range-thumb { border-radius: 12px",
+            "is-coming { border-radius: 6px",
+            ".ui-list > is-coming[part], .ui-chart > is-coming[part] { grid-column: 1 / -1",
+        ].map(|d| d.replace("{wide}", &screens[1]));
+        let compared_with_the_theme = [":root { --bg", "@media (prefers-color-scheme: dark) { :root { --bg"];
+        let rest: String = css.replace(&want, "").lines().filter(|l| !compared_with_the_theme.iter().any(|t| l.starts_with(t))).collect();
+        let by_hand: Vec<String> = declarations(&rest).into_iter().filter(|(place, d)| !place.starts_with("@font-face") && is_by_hand(d)).map(|(place, d)| format!("{place} {{ {d}")).collect();
+        for d in &by_hand {
+            assert!(looked_at_and_not_in_the_system.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
+        }
+        assert_eq!(looked_at_and_not_in_the_system.iter().find(|d| !by_hand.contains(d)), None, "nothing in lib.css is that any more");
+        for (place, _) in declarations(css) {
+            let screen = place.split_once(" .").map_or(&place[..], |p| p.0);
+            assert!(!screen.contains("px") || screens.iter().any(|s| s == screen), "crates/web-ui/src/lib.css: `{screen}` is a width that `ui` doesn't have");
+        }
+    }
+
+    #[test]
+    fn what_is_written_by_hand_for_a_page_is_noticed() {
+        for d in ["gap: 8px", "stroke-width: 16", "gap: .8rem", "margin: -2px", "color: white", "background: #fff", "border: thin solid var(--edge)", "padding: 0 12px"] {
+            assert!(is_by_hand(d), "{d}");
+        }
+        for d in ["gap: var(--gap)", "margin: 0 auto", "color: inherit", "border: var(--line) solid var(--edge)", "grid-template-columns: var(--side) minmax(0, 1fr)", "display: grid"] {
+            assert!(!is_by_hand(d), "{d}");
+        }
+    }
+
+    fn declarations(css: &str) -> Vec<(String, String)> {
+        let (mut all, mut inside, mut from) = (vec![], Vec::<&str>::new(), 0);
+        for (i, c) in css.char_indices().filter(|(_, c)| matches!(c, '{' | '}' | ';')) {
+            let part = css[from..i].trim();
+            if c == '{' {
+                inside.push(part);
+            } else if !part.is_empty() {
+                all.push((inside.join(" "), part.to_string()));
+            }
+            if c == '}' {
+                inside.pop();
+            }
+            from = i + 1;
+        }
+        all
+    }
+
+    fn is_by_hand(declaration: &str) -> bool {
+        let (name, value) = declaration.split_once(':').unwrap();
+        let may_have_a_color = ["color", "background", "fill", "stroke", "border", "outline", "shadow"].iter().any(|n| name.contains(n));
+        value.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '%' | '#' | '-'))).filter(|w| w.contains(|c: char| c.is_ascii_alphanumeric()) && !w.starts_with("--")).any(|w| {
+            let is_a_number = w.trim_start_matches(['-', '.']).starts_with(|c: char| c.is_ascii_digit()) || w.starts_with('#');
+            let is_no_color = ["var", "calc", "solid", "none", "inherit", "currentColor", "transparent", "round", "color-mix", "in", "srgb"].contains(&w);
+            if is_a_number { !["0", "1fr"].contains(&w) } else { may_have_a_color && !is_no_color }
+        })
     }
 }

@@ -325,6 +325,7 @@ struct Run {
 type Runs = Vec<Run>;
 const AIR_BESIDE_CODE: i32 = 4;
 const LARGEST_ICON_IN_TEXT: i32 = 64;
+pub(crate) const USUAL_SIZE_OF_AN_ICON: i32 = 18;
 
 fn style_of(t: &Text) -> Style {
     let wanted = match t.size {
@@ -1267,7 +1268,7 @@ impl<'a> Ctx<'a> {
 }
 
 fn icon_size(i: &Icon) -> i32 {
-    let wanted = if i.size == AS_LARGE_AS_USUAL { 18 } else { i.size.clamp(1, 999) };
+    let wanted = if i.size == AS_LARGE_AS_USUAL { USUAL_SIZE_OF_AN_ICON } else { i.size.clamp(1, 999) };
     ICON_SIZES.into_iter().min_by_key(|s| (s - wanted).abs()).unwrap_or(18)
 }
 

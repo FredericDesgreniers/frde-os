@@ -12,9 +12,9 @@ pub const MAX_POINTS: usize = 20_000;
 const MAX_LOOK: usize = 40;
 const MAX_LARGE_PICTURES_OF_MAPS: usize = 4;
 const MAX_CANVAS_SIDE: i32 = 4000;
-const PAGE_WIDTH: i32 = 1080;
+pub(crate) const PAGE_WIDTH: i32 = 1080;
 const WIDEST_PAGE: i32 = 2000;
-const LEAST_WIDTH_WITH_A_SIDE: i32 = 900;
+pub(crate) const LEAST_WIDTH_WITH_A_SIDE: i32 = 900;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 #[json(rename_all = "lowercase")]
