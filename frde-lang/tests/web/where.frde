@@ -157,6 +157,22 @@ fn main() {
     assert!(LAST.with(|l| l.get()) == at.get(), "what is given a text found out where it was");
 }
 //---
+fn main() { both("how much room there is", |r| { r.pop(); if r.capacity() > 99 { r.clear(); } }); }
+//---
+#[derive(Copy, PartialEq, Debug)]
+struct Counts { clones: u32 }
+#[derive(Clone, PartialEq, Debug)]
+struct Named { name: String, counts: Counts }
+impl Clone for Counts { fn clone(&self) -> Counts { Counts { clones: self.clones + 1 } } }
+fn main() {
+    let (one, set) = signal(Named { name: String::new(), counts: Counts { clones: 0 } });
+    let mut wanted = one.get();
+    wanted.name.push('a');
+    set.update(|o| o.name.push('a'));
+    land();
+    one.with(|o| assert!(*o == wanted, "a `Copy` type with a `Clone` of its own: {o:?} and not {wanted:?}"));
+}
+//---
 // Nobody tells anything here, so what makes a text or says why a program stops is no reason to copy.
 #[derive(Clone, PartialEq, Debug)]
 struct Long { id: u32, all: Vec<u32> }

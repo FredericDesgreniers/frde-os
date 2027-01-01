@@ -17,6 +17,13 @@ fn is_cloned_part_by_part(a: u32) -> bool {
     }
     it.attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym == kw::Clone))
 }
+fn is_cloned_in_its_own_way(t: Ty) -> bool {
+    matches!(*t, Kind::Adt(a, _) if !is_ours(adt(a).module) && !is_cloned_part_by_part(a))
+}
+// WHY: a clone has no more room than it needs.
+pub fn tells_how_much_room(f: u32) -> bool {
+    is_from_std(func(f).module) && matches!(func(f).name.sym.str(), "capacity" | "spare_capacity_mut")
+}
 pub fn is_a_clone_part_by_part(f: u32) -> bool {
     let Owner::Impl(i) = func(f).owner else { return false };
     impl_trait(i).is_some_and(|t| t.0 == t_clone()) && matches!(*impl_ty(i), Kind::Adt(a, _) if is_cloned_part_by_part(a))
@@ -33,7 +40,7 @@ fn parts_of(t: Ty) -> Option<Set<Ty>> {
             continue;
         }
         match *t {
-            _ if is_copy(t) && finds(t, Seen::AsItIs, &|t, how| how == Seen::WhereItCanBeChanged || is_unknown(t)) => return None,
+            _ if is_copy(t) && finds(t, Seen::AsItIs, &|t, how| how == Seen::WhereItCanBeChanged || is_unknown(t) || is_cloned_in_its_own_way(t)) => return None,
             _ if is_copy(t) => todo.extend(if has_to_be_copied(t) { all_fields(t) } else { vec![] }),
             Kind::Str => {}
             Kind::Tuple(l) => todo.extend(l),

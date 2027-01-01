@@ -2186,6 +2186,9 @@ impl Program {
                 return None;
             };
             w.named_as_in(&body);
+            if matches!(i, Inst::Fn(f, _) if tells_how_much_room(f)) {
+                w.p.sharing.is_lost_in(&w.p.made_now);
+            }
             w.is_asked_about_pointers = params.iter().any(|t| is_a_raw_one(*t));
             w.is_ours = matches!(i, Inst::Fn(f, _) if is_a_clone_part_by_part(f));
             return Some(w.body(&body, params.len()));
