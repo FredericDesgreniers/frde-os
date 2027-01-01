@@ -437,6 +437,8 @@ fn hostile_network(m: &mut Machine) {
         m.expect_after(from, it_still_works);
     }
     assert!(changed > 1000 && junk > 1000, "only {changed} changed packets and {junk} of junk arrived");
+    let how_it_is_after_the_junk = m.said_since_the_last_start.iter().rposition(|l| l.contains("network up") || l.contains("network down")).unwrap();
+    m.expect_after(how_it_is_after_the_junk, "network up");
     let from = m.said_since_the_last_start.len();
     m.plug_the_network_cable(false);
     m.expect_after(from, "network down");
