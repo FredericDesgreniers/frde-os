@@ -66,7 +66,7 @@
 .data-facts dd { margin: 0; overflow-wrap: anywhere; }
 
 .data-table, .data-pane, .data-sidebar { scrollbar-width: thin; }
-.data-table { min-width: 0; overflow: auto; }
+.data-table { min-width: 0; overflow: auto; container-type: inline-size; }
 .data-beside > main .data-table { flex: 1; }
 .data-table > table { overflow: clip; width: 100%; border-collapse: separate; border-spacing: 0; }
 .data-table th { position: sticky; top: 0; z-index: 1; height: var(--row); background: var(--surface); font: 600 var(--few-words); color: var(--muted); text-align: left; white-space: nowrap; }
@@ -88,7 +88,10 @@
 .data-table td.is-code { font: var(--code); }
 .data-table tr[aria-current] > td { background: color-mix(in srgb, var(--fill-accent) var(--tint), transparent); }
 .data-empty { padding: 20px var(--beside); color: var(--muted); }
-.data-table:has(tbody > tr) > .data-empty { display: none; }
+.data-table:has(tbody > *) > .data-empty { display: none; }
+.data-table tbody > :is(is-coming, went-wrong) { --wide: calc(100cqw - 2 * var(--beside)); width: var(--wide); margin: 0 calc(-1 * var(--beside) - var(--wide)) 0 var(--beside); }
+.data-table tbody > is-coming { --first: calc((var(--row) - .8em) / 2); height: calc(3 * var(--row)); background-position: 0 var(--first), 0 calc(var(--first) + var(--row)), 0 calc(var(--first) + 2 * var(--row)); }
+.data-table tbody > went-wrong { display: block; padding: 10px 0; }
 .data-foot { display: flex; align-items: center; gap: 8px; flex: none; min-height: 32px; padding: 0 var(--beside); border-top: var(--line) solid var(--edge); background: var(--bg); color: var(--muted); font: var(--few-words); }
 .data-foot > .ui-bar { flex: 1; height: 4px; }
 
