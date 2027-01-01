@@ -28,7 +28,7 @@ pub(crate) struct AboutAKind {
 pub(crate) type BeginningOfItsNames = String;
 
 fn kinds_of_this_version() -> Vec<(BeginningOfItsNames, AboutAKind)> {
-    let all = [(OF_FILES, "Files", "file-text"), (OF_VIEWS, "Apps", "layout-dashboard"), (OF_THE_REST, "System", "cpu")];
+    let all = [(OF_FILES, "Files", "file-text"), (OF_THE_REST, "System", "cpu"), (OF_VIEWS, "Apps", "layout-dashboard")];
     all.iter().map(|(names, called, icon)| (String::from_utf8_lossy(names).into(), AboutAKind { called: (*called).into(), icon: (*icon).into() })).collect()
 }
 // WHY: a disk that an earlier version left says nothing about its kinds until something happens on it.

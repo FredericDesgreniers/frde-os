@@ -17,8 +17,10 @@ const IN_THE_PAGE = `
   const type = (line) => [...line, "Enter"].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));`;
 
 async function inABrowser(part, does) {
+  const aPageThatIsNotThere = new Set();
   const server = http.createServer((q, a) => {
     const { pathname } = new URL(q.url, "http://localhost"), pages = { "/os": "index.html", "/db": "db.html" }, name = pages[pathname] ?? path.basename(pathname), file = path.join(folderOfTheWebsite, name);
+    if (aPageThatIsNotThere.has(pathname)) return (a.statusCode = 204), a.end();
     if (q.method !== "GET" || pathname === "/" || !fs.existsSync(file)) return (a.statusCode = 404), a.end();
     a.writeHead(200, { "Content-Type": TYPES[path.extname(name).slice(1)], "Cache-Control": "no-cache" });
     a.end(fs.readFileSync(file));
@@ -67,7 +69,7 @@ async function inABrowser(part, does) {
       for (const end = Date.now() + 120_000; !(found = (await (await fetch(`${debug}/json/list`)).json()).find((t) => t.url === here + address)); await pause(20)) if (Date.now() > end) fail(`${part}: nothing opened ${address}`);
       await fetch(`${debug}/json/close/${found.id}`);
     };
-    await does({ open, closeTheTabAt });
+    await does({ open, closeTheTabAt, aPageThatIsNotThere });
   } finally {
     chrome.kill("SIGKILL");
     await ended;
@@ -102,9 +104,9 @@ const ONLY_OPEN_A_TAB_AS_SAFARI_DOES = `void (() => {
     const isOfAPress = !isInATimerOfAPress && mayOpen() && ms <= A_SECOND;
     return waits(() => { isInATimerOfAPress = isOfAPress; try { does(...to); } finally { isInATimerOfAPress = false; } }, ms);
   };
-  window.open = (...to) => (mayOpen() ? opens(...to) : (window.refused = (window.refused ?? 0) + 1, null));
+  window.open = (...to) => (mayOpen() ? (window.opened = opens(...to)) : (window.refused = (window.refused ?? 0) + 1, null));
 })()`;
-async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
+async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt, aPageThatIsNotThere }) {
   const db = await open("/db#all");
   await db.until(`side().includes("There is no machine in this browser yet")`);
   if (await db.run(WHAT_IS_ON_THE_DISK, true)) fail("looking made a disk");
@@ -115,6 +117,9 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await machine.run(ONLY_OPEN_A_TAB_AS_SAFARI_DOES);
   for (const withAFinger of [false, true]) {
     await press(machine, "OS Database Opens in a new tab", withAFinger);
+    await machine.until(`!!window.opened`, 20);
+    if (await machine.run(`window.opened.opener !== null`)) fail("the page that opened can reach into the machine");
+    await machine.run(`void (window.opened = undefined)`);
     await closeTheTabAt("/db");
   }
   if (!(await machine.run(`window.refused`))) fail("it never had to wait for a timer, so this shows nothing");
@@ -179,7 +184,16 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await next.run(`type("/write zero 0")`);
   await db.run(`location.hash = "#in/f/"`);
   await db.until(`side().includes("Live") && rows().join() === "one,three,two,zero"`);
-  await next.run(`void (window.open = () => null)`);
+  await next.run(`void (window.open = () => { window.refused = (window.refused ?? 0) + 1; return null; })`);
+  aPageThatIsNotThere.add("/db");
+  await press(next, "OS Database Opens in a new tab");
+  await next.until(`window.refused > 1`);
+  await pause(1100);
+  const refused = await next.run(`window.refused`);
+  await press(next, "Use the dark theme");
+  await pause(1000);
+  if ((await next.run(`window.refused`)) !== refused) fail("a press on something else still opens the link");
+  aPageThatIsNotThere.clear();
   await press(next, "OS Database Opens in a new tab");
   await next.until(`location.pathname === "/db"`);
   if (db.said.length) fail(`the page of the database says ${db.said}`);
