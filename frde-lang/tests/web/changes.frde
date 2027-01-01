@@ -1,6 +1,6 @@
 //! What a change leaves alone is there only once, and still nobody sees a value change that they already had. `programs.mjs` runs it in Node, from another `SEED` each time.
-use std::{cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, fmt::{Debug, Write}, rc::Rc, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
-use web::{effect, land, signal, Live, Set};
+use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, fmt::{Debug, Write}, rc::Rc, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
+use web::{action, after, effect, land, promise, signal, wait_for, Live, Set};
 
 const SEED: u32 = 1;
 
@@ -203,6 +203,40 @@ fn taken_out() {
     later.borrow_mut().as_mut().unwrap()();
     is_still("a row in a closure", &was);
 }
+type Bag = RefCell<Vec<Row>>;
+thread_local!(static BAG: Bag = RefCell::new(vec![]); static SHARED: Rc<Bag> = Rc::new(RefCell::new(vec![])));
+fn shared() -> Rc<Bag> { SHARED.with(|s| s.clone()) }
+fn kept_by(what: &str, keep: impl Fn(Row), get: impl Fn() -> Option<Row>) {
+    let (rows, set_rows) = two();
+    let was = as_it_is(rows);
+    set_rows.update(|r| keep(r.remove(0)));
+    adds(&mut get().unwrap());
+    is_still(what, &was);
+}
+// A part can also be kept by what a change finds, and not only by what it was given.
+fn kept_by_what_it_finds() {
+    let (bag, _) = signal(Rc::new(Bag::default()));
+    kept_by("a shared cell in a signal", |r| bag.get().borrow_mut().push(r), || bag.get().borrow_mut().pop());
+    let (bag, _) = signal(Bag::default());
+    kept_by("a cell in a signal", |r| bag.with(|b| b.borrow_mut().push(r)), || bag.with(|b| b.borrow_mut().pop()));
+    let (one, _) = signal(Cell::new(None));
+    kept_by("one cell in a signal", |r| one.with(|o| o.set(Some(r))), || one.with(|o| o.take()));
+    let leaked: &'static Bag = Box::leak(Box::default());
+    let (bag, _) = signal(leaked);
+    kept_by("a borrowed cell in a signal", |r| bag.get().borrow_mut().push(r), || leaked.borrow_mut().pop());
+    kept_by("a variable of a thread", |r| BAG.with(|b| b.borrow_mut().push(r)), || BAG.with(|b| b.borrow_mut().pop()));
+    kept_by("a function that gives a cell", |r| shared().borrow_mut().push(r), || shared().borrow_mut().pop());
+    let give: fn() -> Rc<Bag> = shared;
+    kept_by("a pointer to a function that gives a cell", |r| give().borrow_mut().push(r), || shared().borrow_mut().pop());
+    kept_by("such a pointer from within", |r| { let give: fn() -> Rc<Bag> = || shared(); give().borrow_mut().push(r) }, || shared().borrow_mut().pop());
+    let give: Box<dyn Fn() -> Rc<Bag>> = Box::new(shared);
+    kept_by("a `dyn` that gives a cell", |r| give().borrow_mut().push(r), || shared().borrow_mut().pop());
+    let any: Rc<dyn Any> = Rc::new(Bag::default());
+    let as_bag = || any.downcast_ref::<Bag>().unwrap();
+    kept_by("a `dyn Any`", |r| as_bag().borrow_mut().push(r), || as_bag().borrow_mut().pop());
+    let (any, _) = signal::<Rc<dyn Any>>(Rc::new(Bag::default()));
+    kept_by("a `dyn Any` in a signal", |r| any.with(|a| a.downcast_ref::<Bag>().unwrap().borrow_mut().push(r)), || any.with(|a| a.downcast_ref::<Bag>().unwrap().borrow_mut().pop()));
+}
 // Nobody knows what is behind a pointer to a function or a `dyn`.
 fn by_others() {
     let (rows, set_rows) = two();
@@ -213,6 +247,7 @@ fn by_others() {
     both("`write!`", rows, set_rows, |r| write!(r[0].name, "{}-{:?}", 1, "two").unwrap());
     both("a sort that counts", rows, set_rows, |r| { let (a, b) = r.split_at_mut(1); a[0].tags.sort_by(|x, y| { b[0].name.push('s'); y.cmp(x) }); });
     both("a closure that is called later", rows, set_rows, |r| { let mut all: Vec<&mut Row> = r.iter_mut().collect(); let mut f = || adds(&mut *all[1]); f(); f(); });
+    both("what the page calls at once", rows, set_rows, |r| web::quietly(|| adds(&mut r[0])));
     let how: &dyn Fn(&mut Row) = &adds;
     both("a `dyn` from outside", rows, set_rows, |r| how(&mut r[0]));
 }
@@ -245,6 +280,60 @@ fn between_signals() {
     is_still("what one gave to another", &middle.0); is_still("what it was given", &middle.1); is_still("what it was given alone", &middle.2);
     let names = |r: &Row| r.name.matches('p').count();
     assert_eq!((a.with(|a| a.iter().map(names).collect::<Vec<_>>()), b.with(|b| b.iter().map(names).collect::<Vec<_>>()), one.with(|o| o.as_ref().map(names))), (vec![3], vec![1, 2, 1, 3], Some(2)));
+}
+
+// What a change has copied stays its own, whatever else begins and ends in the middle of it.
+fn within_another() {
+    let (rows, set_rows) = two();
+    let (log, set_log) = signal(vec![]);
+    let tell = move |r: &Row| { let id = r.id; set_log.update(|l| l.push(id)); };
+    both("a `drain` with changes in it", rows, set_rows, |r| for one in r.drain(..1) { tell(&one) });
+    both("a `retain` with changes in it", rows, set_rows, |r| r.retain_mut(|r| { tell(r); adds(r); tell(r); r.id % 2 == 0 || r.name.len() > 3 }));
+    both("a `sort_by` with changes in it", rows, set_rows, |r| r.sort_by(|a, b| { tell(a); b.name.cmp(&a.name) }));
+    let (map, set_map) = signal((0..30).map(|n| (n, n.to_string())).collect::<BTreeMap<u32, String>>());
+    both("a map's `retain` with changes in it", map, set_map, |m| m.retain(|k, v| { set_log.update(|l| l.push(*k)); v.push('r'); k % 3 == 0 }));
+    let (map, set_map) = signal((0..30).map(|n| (n, n.to_string())).collect::<HashMap<u32, String>>());
+    both("a hash map's `retain` with changes in it", map, set_map, |m| m.retain(|k, v| { set_log.update(|l| l.push(*k)); v.push('r'); k % 3 == 0 }));
+    assert!(log.with(|l| l.len()) > 120);
+}
+fn with_guesses() {
+    let (prices, set_prices) = signal(vec![10u32]);
+    let (numbers, set_numbers) = signal((0..6).collect::<Vec<u32>>());
+    let (rows, _) = two();
+    let (bag, _) = signal(Bag::default());
+    let was = rows.get();
+    let go = action(move |act, _: ()| promise(move || {
+        act.guess(prices, |p| p[0] += 1);
+        act.guess(rows, move |r| bag.with(|b| b.borrow_mut().push(r.remove(0))));
+        set_prices.set(vec![20]);
+        set_numbers.update(|n| for _ in n.drain(..2) { prices.with(|p| assert_eq!(p.len(), 1)) });
+        land();
+        assert_eq!(numbers.get(), [2, 3, 4, 5]);
+        assert_eq!(rows.with(|r| r.len()), 2);
+        bag.with(|b| b.borrow_mut().iter_mut().for_each(adds));
+        wait_for(after(1));
+        Err::<(), String>("no".into())
+    }));
+    go.run(());
+    promise(move || {
+        wait_for(after(30));
+        assert!(rows.get() == was, "a guess changed what was there before");
+        println!("all of it is right");
+    });
+}
+
+// What was given to a signal within a change is out of its hands, also for the next one within it.
+fn given_and_changed_again() {
+    let ((_, set_a), (b, set_b)) = (two(), two());
+    set_a.update(|a| {
+        a.iter_mut().for_each(adds);
+        let mine = a.remove(0);
+        set_b.update(|b| b.push(mine));
+        let was = as_it_is(b.newest());
+        assert_eq!(was.was.len(), 4);
+        set_b.update(|b| b.iter_mut().for_each(adds));
+        is_still("what a change gave to a signal", &was);
+    });
 }
 
 struct Counted(&'static Cell<u32>, String);
@@ -291,11 +380,14 @@ fn nothing_is_no_news() {
 fn main() {
     any_change();
     taken_out();
+    kept_by_what_it_finds();
     by_others();
+    within_another();
+    given_and_changed_again();
     with_statics();
     between_signals();
     not_shared();
     is_there_once();
     nothing_is_no_news();
-    println!("all of it is right");
+    with_guesses();
 }

@@ -122,8 +122,14 @@ function made(p) {
 }
 // WHY: a change shares all that it leaves alone with what was there before, so it only writes to what it made or copied itself.
 let owned = null;
-function owns_nothing_yet() {
+function owning(change, ...given) {
+  const before = owned;
   owned = new Set();
+  try {
+    return change(...given);
+  } finally {
+    owned = before;
+  }
 }
 function is_its_own(v) {
   return !owned || !v || owned.has(v);

@@ -120,7 +120,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 - `set_entries.update(|all| ..)` starts with the very value that was there, and only what it writes to is copied, with what that is in. `all[7].name.push('!')` copies the list, one entry and
   its name, and every other entry stays the same object, so nobody has to compare it. The compiler makes a second version of whatever such a change can reach, which looks whose a part is
   before it writes to it. What has a `Clone` of its own, as an `Rc`, can't be shared, and neither can anything if a part of it could get to where nobody knows that it's shared: a variable or
-  a `RefCell` outside, a `static`, a `dyn` or a pointer to a function. Then all of it is cloned first, as it says.
+  a `RefCell` outside or in another signal, a `static`, a `dyn` or a pointer to a function. Then all of it is cloned first, as it says.
 - An `update` that writes nothing is no news, so no `effect` runs again.
 - A new list from a server can change anything, so what is being read is compared.
 - Rows stay by their `#[key]`: they move, and what is typed in them stays. A `for` over a `Live<Option<Entry>>` is for one that may not be there: what is made of it stays until it's gone.
@@ -275,18 +275,20 @@ In Chrome, in milliseconds with drawing it. The best of 4 runs of each, taken in
 | make 10,000 rows | 178 | 189 | 188 |
 | clear 10,000 rows | 20.8 | 17.9 | 18.9 |
 
-What the scripts alone take for small changes, without drawing, which is the same for both and takes longer. The middle one of 40 (of 12 with 10,000 rows), in the best of 3 runs:
+A small change is mostly drawing. Here is what it takes with that, and what the script alone takes: the middle one of 40 (of 12 with 10,000 rows), in the best of 2 runs taken in turn
+on a busy computer. Solid 2.0 wasn't measured again for these, and was within 0.3 ms of 1.9 before.
 
-| | here | when all was cloned | Solid 1.9 |
-|---|---|---|---|
-| change every 10th of 1,000 | 0.4 | 0.6 | 0.2 |
-| swap two | 0.1 | 0.4 | 0.2 |
-| remove one | 0.2 | 0.4 | 0.2 |
-| change every 10th of 10,000 | 2.3 | 3.7 | 1.2 |
-| swap two of 10,000 | 0.5 | 2.1 | 0.5 |
-| remove one of 10,000 | 0.7 | 2.2 | 0.4 |
+| | here | Solid 1.9 | the script, here | when all was cloned | Solid 1.9 |
+|---|---|---|---|---|---|
+| change every 10th of 1,000 | 5.6 | 5.1 | 0.5 | 0.8 | 0.2 |
+| swap two | 2.1 | 1.9 | 0.2 | 0.5 | 0.2 |
+| remove one | 2.1 | 1.8 | 0.2 | 0.5 | 0.2 |
+| change every 10th of 10,000 | 63 | 60 | 2.7 | 4.2 | 1.1 |
+| swap two of 10,000 | 17.9 | 15.7 | 0.6 | 2.2 | 0.7 |
+| remove one of 10,000 | 16.0 | 17.7 | 0.9 | 2.5 | 0.7 |
 
-It's written differently there: each label is a signal of its own. Here it's a plain list, where each key is looked at. What is left of the difference is mostly text, which is bytes here.
+It's written differently there: each label is a signal of its own. Here it's a plain list, where each key is looked at. What is left of the difference is that each row makes signals, effects
+and listeners for its parts as it runs. That texts are bytes is only a small part of it.
 
 What made it smaller and what didn't help:
 

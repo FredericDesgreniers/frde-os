@@ -60,7 +60,6 @@ extern "C" {
     fn scroll_to(y: f64);
     fn do_to(node: Node, what: Js);
     fn settle();
-    fn owns_nothing_yet();
     fn is_changing(n: Js) -> Js;
     fn newest(n: Js) -> Js;
     fn is_the_one(n: Js, key_of_value: Js, key: Js) -> Js;
@@ -189,7 +188,7 @@ impl<T> Set<T> {
 #[js = "changed"]
 fn changed<T: Clone, F: FnOnce(&mut T) -> R, R>(was: &T, change: F) -> (T, R) {
     let shares = js::shares::<T, F>();
-    let mut v = if shares { unsafe { owns_nothing_yet(); (was as *const T).read() } } else { was.clone() };
+    let mut v = if shares { unsafe { (was as *const T).read() } } else { was.clone() };
     let r = change(&mut v);
     (v, r)
 }

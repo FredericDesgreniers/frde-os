@@ -52,15 +52,14 @@ enum Seen {
     AsItIs,
     WhereItCanBeChanged,
 }
-// WHY: whoever makes a `dyn` of one gives it away, so what is behind a `dyn` has none.
-fn finds(t: Ty, from: Seen, is_one: &dyn std::ops::Fn(Ty) -> bool) -> bool {
+fn finds(t: Ty, from: Seen, is_one: &dyn std::ops::Fn(Ty, Seen) -> bool) -> bool {
     let mut seen: Set<(Ty, Seen)> = Set::default();
     let mut todo = vec![(t, from)];
     while let Some((t, how)) = todo.pop() {
         if !seen.insert((t, how)) {
             continue;
         }
-        if how == Seen::WhereItCanBeChanged && is_one(t) {
+        if is_one(t, how) {
             return true;
         }
         match *t {
@@ -68,6 +67,7 @@ fn finds(t: Ty, from: Seen, is_one: &dyn std::ops::Fn(Ty) -> bool) -> bool {
             Kind::Ref(true, u) | Kind::Ptr(_, u) => todo.push((u, Seen::WhereItCanBeChanged)),
             Kind::Adt(_, args) if lang_of(t) == "unsafe_cell" => todo.push((args[0], Seen::WhereItCanBeChanged)),
             Kind::Adt(..) if lang_of(t) == "phantom" => {}
+            Kind::Fn(_, _, gives) => todo.push((gives, Seen::AsItIs)),
             Kind::Adt(_, args) if matches!(lang_of(t), "vec" | "box") => todo.push((args[0], how)),
             _ => todo.extend(all_fields(t).into_iter().map(|u| (u, how))),
         }
@@ -79,15 +79,22 @@ fn is_an_object_of_one(t: Ty) -> bool {
 }
 // WHY: whoever is given one of them, and isn't made to copy it first, would change it for all.
 pub fn gives_one_away(t: Ty) -> bool {
-    finds(t, Seen::WhereItCanBeChanged, &is_an_object_of_one)
+    finds(t, Seen::WhereItCanBeChanged, &|t, how| how == Seen::WhereItCanBeChanged && is_an_object_of_one(t))
 }
 pub fn can_keep_one(t: Ty) -> bool {
-    finds(t, Seen::AsItIs, &is_an_object_of_one)
+    finds(t, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && is_an_object_of_one(t))
+}
+// WHY: what is looked at in a signal can't be changed there, so only what can be changed behind a `&` is able to keep one.
+pub fn finds_what_can_keep_one(found: Ty) -> bool {
+    can_keep_one(if let Kind::Ptr(_, t) = *found { t } else { found })
+}
+fn is_unknown(t: Ty) -> bool {
+    matches!(*t, Kind::Dyn(_))
 }
 fn can_share(t: Ty, change: Ty) -> bool {
     let Some(parts) = parts_of(t) else { return false };
     let parts: Set<Ty> = parts.into_iter().filter(|t| has_to_be_copied(*t) || lang_of(*t) == "box").collect();
-    !is_copy(t) && !finds(change, Seen::AsItIs, &|t| parts.contains(&t))
+    !is_copy(t) && !finds(change, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && parts.contains(&t))
 }
 
 #[derive(Default)]

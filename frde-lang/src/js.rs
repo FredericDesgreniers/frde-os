@@ -1228,13 +1228,14 @@ impl Writer<'_> {
         }
         self.set("r", x)
     }
-    fn call_inst(&mut self, i: Inst, args: Vec<Arg>, ret: Ty) -> Ex {
+    fn call_inst(&mut self, i: Inst, mut args: Vec<Arg>, ret: Ty) -> Ex {
         if let Inst::Fn(f, types) = i {
             if let (Some("changed"), [t, by, ..]) = (shared_instead(f), types) {
                 let f = if self.p.sharing.may_share(*t, *by) {
                     let n = self.p.name_of_the_one(i, true);
                     self.p.sharing.begins(n.clone(), (*t, *by));
-                    n
+                    args.insert(0, (t.ptr(false), plain(&n)));
+                    "owning".to_string()
                 } else {
                     self.p.name(i)
                 };
@@ -1245,8 +1246,13 @@ impl Writer<'_> {
             }
             // WHY: what is in a signal is only changed by a change, but for what can be behind a `&`.
             let is_for_a_signal = matches!(shared_instead(f), Some("give" | "signal")) && !args.iter().any(|a| can_keep_one(a.0));
-            if shared_instead(f).is_some() && !is_for_a_signal && !is_from_std(func(f).module) {
-                self.gives(&args);
+            if shared_instead(f).is_some() && !is_from_std(func(f).module) {
+                if finds_what_can_keep_one(ret) {
+                    self.p.sharing.is_lost_in(&self.p.made_now);
+                }
+                if !is_for_a_signal {
+                    self.gives(&args);
+                }
             }
             if let (Some("boxed"), [(t, _)]) = (shared_instead(f), &args[..]) {
                 let v = args[0].1.clone();
