@@ -309,7 +309,7 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
                 notice = match e {
-                    Fatal::OfAnOlderVersion(_) => "Your disk is from an older version and couldn't be brought up to date, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
+                    Fatal::OfAnOlderVersion => "Your disk is from a version that is too old to be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
                     _ => "The disk can't be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
                 };
             }

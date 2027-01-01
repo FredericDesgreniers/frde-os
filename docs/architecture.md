@@ -91,7 +91,6 @@ app         what goes into an app and comes out
 ui          components                  layout     what is beside what
 map         where things are        picture    reading picture files
 frde-db     what is and was true    net        the network
-log         disks of older versions
 json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 

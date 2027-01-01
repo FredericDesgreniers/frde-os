@@ -1,5 +1,4 @@
 use fos_harness::*;
-use fos_log::{old, Log};
 use frde_db::{BlockDevice, IoError, BLOCK};
 use fos_sim::{disk::{HoldsText, SimDisk}, rounds::{all_rounds, least, rounds}, Rng};
 use std::collections::BTreeMap;
@@ -383,203 +382,6 @@ fn search_goes_through_all_of_history() {
 // WHY: the rule that this guards needs some of these to lose the beginning of a chapter.
 #[test] fn damaged_history_c() { both_copies_of_some_blocks_rot(104..107) }
 
-fn old_event(n: u64) -> Event {
-    Event { at: 1000 * n, by: Actor::User, cause: None, asker: None, screen: 0, body: Body::FileWritten { path: format!("f{}", n % 7), content: format!("content {n}"), is_an_answer_that_nobody_asked_to_keep: false, of: vec![] } }
-}
-
-type BlocksInUse = Vec<u64>;
-
-fn disk_from_before_history() -> (State, SimDisk, BlocksInUse) {
-    let mut state = State::default();
-    (1..=300).for_each(|n| state.apply(&old_event(n)));
-    let snapshot = fos_json::to_vec(&state);
-    let raw: Vec<_> = (301..=900).map(|n| fos_json::to_vec(&old_event(n))).collect();
-    (301..=900).for_each(|n| state.apply(&old_event(n)));
-    let (mut old, mut used) = (SimDisk::new(4096, 1), vec![]);
-    for (at, block) in old::write(4096, &snapshot, 301, &raw) {
-        old.write(at, &block).unwrap();
-        used.extend(at..at + (block.len() / BLOCK) as u64);
-    }
-    old.flush().unwrap();
-    (state, old, used)
-}
-
-fn is_as_it_was_and_has_its_past(rt: &mut Runtime<SimDisk>, state: &State, what: &str) {
-    assert_eq!((rt.state().events, &rt.state().files), (901, &state.files), "{what}");
-    for n in [1, 299, 300, 301, 400, 900] {
-        let past = rt.past(Moment::Event(n));
-        if n < 300 {
-            assert!(past.is_none(), "{what}: nobody knows what was there at {n}");
-            continue;
-        }
-        let mut then = State::default();
-        (1..=n).for_each(|n| then.apply(&old_event(n)));
-        assert!(past.is_some_and(|p| p.events == n && p.files == then.files), "{what}: event {n}");
-    }
-}
-
-#[test]
-fn copying_an_old_disk_survives_anything() {
-    let (state, mut old, _) = disk_from_before_history();
-    let before = old.ops;
-    let (mut cut, mut half, mut whole) = (0, 0, false);
-    for at in 0.. {
-        let mut new = SimDisk::new(4096, at);
-        new.crash_after_operations = Some(at);
-        let done = copy_from_an_older_version(Loan(&mut old), Loan(&mut new), 5).is_ok();
-        let crashed = new.crashed;
-        assert!(!(done && crashed), "cut {at}: said yes without power");
-        new.power_cycle();
-        match fos_sim::open(new, 2_000_000, fos_sim::EXTENSIONS) {
-            Ok((mut rt, _)) if done => {
-                is_as_it_was_and_has_its_past(&mut rt, &state, "copied");
-                whole = true;
-            }
-            Ok((rt, _)) => half += (rt.state().files != state.files) as u32,
-            Err(_) => assert!(!done, "cut {at}: done, but it doesn't open"),
-        }
-        cut += crashed as u32;
-        if !crashed {
-            break;
-        }
-    }
-    assert!(whole && cut > 5 && half > 0, "{cut} cuts, {half} left a part, whole: {whole}");
-    assert_eq!(old.ops, before, "the old disk was written to, which is still needed when only a part was copied");
-}
-
-fn disk_of_the_last_version_with_a_log() -> (State, SimDisk, BlocksInUse) {
-    let (state, ..) = disk_from_before_history();
-    let mut then = State::default();
-    (1..=300).for_each(|n| then.apply(&old_event(n)));
-    let mut log = Log::format_at(SimDisk::new(4096, 1), 7, &fos_json::to_vec(&then), 301).unwrap();
-    for n in (301..=900).step_by(3) {
-        log.append(&[n, n + 1, n + 2].map(|n| fos_json::to_vec(&old_event(n)))).unwrap();
-    }
-    let mut disk = log.into_device();
-    let used = (0..4096).filter(|b| disk.block(*b).iter().any(|x| *x != 0)).collect();
-    (state, disk, used)
-}
-
-type StepsUntilItIsDone = u64;
-
-fn brought_up_to_date_with_a_cut((state, old, used): &(State, SimDisk, BlocksInUse), at: u64, luck: u64) -> Option<StepsUntilItIsDone> {
-    let what = format!("cut {at}, luck {luck}");
-    let mut disk = old.clone();
-    disk.new_luck(at << 32 | luck);
-    disk.encrypts_whole_blocks = luck % 4 == 3;
-    let only_one_copy_has_it = used[disk.rng.below(used.len() as u64) as usize];
-    disk.rot_at(only_one_copy_has_it, luck as usize * 7 % 100);
-    let (mut next_cut, steps_before) = (at, disk.ops);
-    let mut was_done_at_once = None;
-    for start in 0..3 {
-        disk.crash_after_operations = Some(next_cut);
-        disk = match fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS) {
-            Ok((rt, _)) => {
-                let d = rt.into_device();
-                was_done_at_once = was_done_at_once.or((start == 0).then_some(d.ops - steps_before));
-                d
-            }
-            Err((_, disk)) => disk.expect("it's given back"),
-        };
-        disk.power_cycle();
-        next_cut = disk.rng.below(at + 2);
-    }
-    let mut rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("{what}: {e:?}")).0;
-    let more_starts = rt.state().events - 901;
-    assert!(more_starts <= 3, "{what}");
-    if more_starts == 0 {
-        is_as_it_was_and_has_its_past(&mut rt, state, &what);
-    }
-    assert_eq!(rt.state().files, state.files, "{what}");
-    was_done_at_once
-}
-
-fn brought_up_to_date_whatever_happens(old: &(State, SimDisk, BlocksInUse), luck: std::ops::Range<u64>) {
-    let mut cuts = 0;
-    for luck in luck {
-        for at in 0.. {
-            if brought_up_to_date_with_a_cut(old, at, luck).is_some() {
-                break;
-            }
-            cuts += 1;
-        }
-    }
-    assert!(cuts > 100, "{cuts}");
-}
-#[test] fn an_old_disk_is_brought_up_to_date_with_a_cut_at_any_step_a() { brought_up_to_date_whatever_happens(&disk_from_before_history(), 0..4) }
-#[test] fn an_old_disk_is_brought_up_to_date_with_a_cut_at_any_step_b() { brought_up_to_date_whatever_happens(&disk_of_the_last_version_with_a_log(), 4..8) }
-
-#[test]
-fn an_old_disk_survives_any_cut_in_the_moment_when_the_new_one_takes_its_place() {
-    for old in [disk_from_before_history(), disk_of_the_last_version_with_a_log()] {
-        let whole = (0..).find_map(|luck| brought_up_to_date_with_a_cut(&old, 1_000_000, luck)).unwrap();
-        for at in whole.saturating_sub(80)..whole {
-            for luck in rounds(100..112) {
-                brought_up_to_date_with_a_cut(&old, at, luck);
-            }
-        }
-    }
-}
-
-#[test]
-fn an_old_disk_stays_as_it_was_if_its_first_copy_cannot_be_repaired() {
-    for (state, old, used) in [disk_from_before_history(), disk_of_the_last_version_with_a_log()] {
-        let (mut refused, one_copy) = (0, 4096 / 2);
-        for &block in used.iter().filter(|b| **b < one_copy).step_by(5) {
-            let mut disk = old.clone();
-            disk.rot_at(block, 50);
-            disk.read_only = vec![block];
-            disk = match fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS) {
-                Ok((rt, _)) => rt.into_device(),
-                Err((_, disk)) => {
-                    refused += 1;
-                    disk.expect("it's given back")
-                }
-            };
-            disk.read_only.clear();
-            let rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("block {block}: {e:?}")).0;
-            assert_eq!(rt.state().files, state.files, "block {block}");
-        }
-        assert!(refused > 3, "{refused}");
-    }
-}
-
-#[test]
-fn what_reading_an_old_disk_repaired_is_saved() {
-    for (state, old, used) in [disk_from_before_history(), disk_of_the_last_version_with_a_log()] {
-        for luck in 0..20 {
-            let mut disk = old.clone();
-            disk.new_luck(luck);
-            disk.rot_at(used[0], 50);
-            if old::is_this(&mut disk) {
-                old::read(&mut disk).unwrap();
-            } else {
-                disk = Log::open(disk).ok().unwrap().log.into_device();
-            }
-            disk.power_cycle();
-            disk.rot_at(used[0] + 4096 / 2, 50);
-            let rt = fos_sim::open(disk, 2_000_000, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("luck {luck}: {e:?}")).0;
-            assert_eq!(rt.state().files, state.files, "luck {luck}");
-        }
-    }
-}
-
-struct Loan<'a>(&'a mut SimDisk);
-impl BlockDevice for Loan<'_> {
-    fn blocks(&self) -> u64 {
-        self.0.blocks()
-    }
-    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
-        self.0.read(b, buf)
-    }
-    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
-        self.0.write(b, buf)
-    }
-    fn flush(&mut self) -> Result<(), IoError> {
-        self.0.flush()
-    }
-}
-
 fn text_that_hardly_packs(rng: &mut Rng, n: usize) -> String {
     (0..n).map(|_| char::from(b'!' + 2 + rng.below(80) as u8)).collect::<String>().replace('\\', "/")
 }
@@ -849,35 +651,21 @@ fn erasing_takes_what_an_agent_read() {
     }
 }
 
-// WHY: it gives everything that it held, or is refused. Only its very last event can be missing, since that looks like a torn
-// write.
+fn that_held(state: &State, events: &[impl AsRef<[u8]>]) -> DiskThatNeverFails {
+    let events: Vec<&[u8]> = events.iter().map(|e| e.as_ref()).collect();
+    Runtime::format_as_it_was(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(state), &events).unwrap()
+}
+
 #[test]
-fn a_damaged_old_disk_is_never_trusted() {
-    let (_, old, used) = disk_from_before_history();
-    let (mut whole, mut refused) = (0, 0);
-    for seed in 0..150 {
-        let mut rng = Rng::new(seed);
-        let mut old = old.clone();
-        for _ in 0..1 + rng.below(100) {
-            const BYTES_OF_AN_EVENT: u64 = 150;
-            old.rot_at(*rng.pick(&used), rng.below(BYTES_OF_AN_EVENT) as usize);
-        }
-        match copy_from_an_older_version(old, SimDisk::new(4096, seed), 5) {
-            Ok(new) => {
-                let (rt, _) = fos_sim::open(new, 2_000_000, fos_sim::EXTENSIONS).ok().unwrap();
-                let this_start = 1;
-                let n = rt.state().events - this_start;
-                assert!(n >= 899, "seed {seed}: only {n} events");
-                let mut state = State::default();
-                (1..=n).for_each(|n| state.apply(&old_event(n)));
-                assert!(rt.state().files == state.files, "seed {seed}: the files aren't as they were");
-                whole += 1;
-            }
-            Err(_) => refused += 1,
-        }
+fn a_disk_that_is_too_old_is_left_alone() {
+    for its_first_word in [b"FRDEDISK", b"FRDELOG1"] {
+        let mut disk = DiskThatNeverFails::new(1024);
+        disk.bytes[..8].copy_from_slice(its_first_word);
+        let before = disk.bytes.clone();
+        let Err((why, Some(disk))) = fos_sim::open(disk, 1000, &[]) else { panic!("it was opened") };
+        assert_eq!(why, Fatal::OfAnOlderVersion);
+        assert!(disk.bytes == before && disk.writes == 0, "it was written to");
     }
-    println!("{whole} whole, {refused} refused");
-    assert!(whole > 20 && refused > 20);
 }
 
 // WHY: before the system's apps had names, anyone could take those.
@@ -892,12 +680,7 @@ fn a_view_makes_room_for_the_systems() {
         if kept == "snapshot" {
             events.iter().for_each(|ev| old.apply(&fos_json::from_str(ev).unwrap()));
         }
-        let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap();
-        let mut log = Log::open(disk).ok().unwrap().log;
-        if kept == "events" {
-            log.append(&events).unwrap();
-        }
-        let mut disk = log.into_device();
+        let mut disk = that_held(&old, if kept == "events" { &events } else { &[] });
         for _ in 0..2 {
             let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
             let ours = |rt: &Runtime<DiskThatNeverFails>| {
@@ -938,11 +721,10 @@ fn a_page_that_is_gone_makes_room_for_home() {
             if kept == "snapshot" {
                 old.apply(&fos_json::from_str(was).unwrap());
             }
-            let mut log = Log::open(Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&old)).map(Log::into_device).ok().unwrap()).ok().unwrap().log;
-            if kept == "events" {
-                log.append(&[was]).unwrap();
-            }
-            let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+            let all = [was];
+            let events: &[&str] = if kept == "events" { &all } else { &[] };
+            let disk = that_held(&old, events);
+            let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
             assert_eq!((rt.state().open_on(0), rt.state().layout_on(0)), (open, layout(is)), "{kept}");
             let point = When { event: Some(1), ..Default::default() };
             assert_eq!(rt.past(Moment::Event(1)).unwrap().open_on(0), Some("History"), "{kept}");
@@ -957,10 +739,8 @@ fn a_page_that_is_gone_makes_room_for_home() {
 #[test]
 fn going_back_by_an_old_name_never_writes_over_another_view() {
     let saved = |name: &str, text: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_saved", "name": "{name}", "tree": {{"type": "text", "text": "{text}"}}}}"#);
-    let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
-    let mut log = Log::open(disk).ok().unwrap().log;
-    log.append(&[saved("Files", "old"), saved("Files 2", "other"), saved("Files", "new")]).unwrap();
-    let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let disk = that_held(&State::default(), &[saved("Files", "old"), saved("Files 2", "other"), saved("Files", "new")]);
+    let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     let point = When { event: Some(1), ..Default::default() };
     let done = rt.submit(2000, Actor::User, Command::Rewind { point, file: None, view: Some("Files".into()) }).unwrap();
     assert!(matches!(&done, Outcome::Done(s) if s.starts_with("Files 3 ")), "{done:?}");
@@ -975,10 +755,8 @@ fn what_a_view_was_called_belongs_to_it_and_not_to_its_name() {
     let gone = |name: &str| format!(r#"{{"at": 1000, "by": "user", "event": "view_deleted", "name": "{name}"}}"#);
     let events = [save("Files", "old"), gone("Files"), save("Files 2", "other"), gone("Files 2"), save("Files", "new")];
     let start = || {
-        let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
-        let mut log = Log::open(disk).ok().unwrap().log;
-        log.append(&events).unwrap();
-        fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0
+        let disk = that_held(&State::default(), &events);
+        fos_sim::open(disk, 2000, &[]).ok().unwrap().0
     };
     let back = |rt: &mut Runtime<DiskThatNeverFails>, event: u64, view: Option<&str>| {
         let done = rt.submit(2000, Actor::User, Command::Rewind { point: When { event: Some(event), ..Default::default() }, file: None, view: view.map(String::from) }).unwrap();
@@ -1040,10 +818,8 @@ fn going_back_mixes_up_no_names() {
             }
         }
         let update = events.len() as u64;
-        let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
-        let mut log = Log::open(disk).ok().unwrap().log;
-        log.append(&events).unwrap();
-        let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+        let disk = that_held(&State::default(), &events);
+        let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
         assert_eq!(sorted(&content(&rt)), sorted(&now), "seed {seed}: the update");
         for step in 0..14u64 {
             let before = content(&rt);
@@ -1126,7 +902,7 @@ fn a_renamed_app_goes_on_waiting() {
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     }
     let called_like_that_all_along = String::from_utf8(fos_json::to_vec(rt.state())).unwrap().replace("Fylez", "Files");
-    let disk = Log::format(DiskThatNeverFails::new(1024), 1, called_like_that_all_along.as_bytes()).map(Log::into_device).ok().unwrap();
+    let disk = Runtime::format_as_it_was(DiskThatNeverFails::new(1024), 1, called_like_that_all_along.as_bytes(), &[]).unwrap();
     let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     rt.network(2000, Some("10.0.0.7".into())).unwrap();
     assert!(rt.state().chat.iter().any(|c| c.app.as_deref() == Some("Files 2")), "{:?}", rt.state().chat);
@@ -1144,10 +920,8 @@ fn undo_leaves_the_names_of_the_system_alone() {
     let deletes = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_deleted", "name": "Files"}}"#);
     let saves = |turn: u32| format!(r#"{{"at": 1000, "by": {{"agent": {{"turn": {turn}}}}}, "event": "view_saved", "name": "Files", "tree": {{"type": "divider"}}}}"#);
     let events = [starts(1), saves(1), file(1, "a"), ends(1), starts(2), deletes(2), file(2, "b"), ends(2), starts(3), saves(3), ends(3), starts(4), deletes(4), ends(4)];
-    let disk = Log::format(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(&State::default())).map(Log::into_device).ok().unwrap();
-    let mut log = Log::open(disk).ok().unwrap().log;
-    log.append(&events).unwrap();
-    let mut rt = fos_sim::open(log.into_device(), 2000, &[]).ok().unwrap().0;
+    let disk = that_held(&State::default(), &events);
+    let mut rt = fos_sim::open(disk, 2000, &[]).ok().unwrap().0;
     let undo = |rt: &mut Runtime<DiskThatNeverFails>| rt.submit(2000, Actor::User, Command::Undo { turn: None }).unwrap();
     for (says, left) in [("Undid request 2. As before: b. Left alone, because it changed since: Files.", 1), ("Undid request 1. As before: a. Left alone", 0)] {
         let done = undo(&mut rt);

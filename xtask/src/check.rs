@@ -187,7 +187,7 @@ fn encrypts_with_new_keys_in_every_run(program: &[u8]) -> bool {
     IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS.iter().any(|name| names(program, name))
 }
 const IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS: [&str; 2] = ["/rustls-0", "/rustls-rustcrypto-0"];
-const SURELY_DO_NOT_ENCRYPT: [&str; 2] = ["crates/log/src/lib.frde", lang::SAME];
+const SURELY_DO_NOT_ENCRYPT: [&str; 2] = ["crates/harness/src/lib.frde", lang::SAME];
 
 pub fn names(program: &[u8], name: &str) -> bool {
     program.windows(name.len()).any(|w| w[0] == name.as_bytes()[0] && w == name.as_bytes())

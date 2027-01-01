@@ -1,4 +1,4 @@
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, image::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{

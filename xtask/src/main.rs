@@ -31,7 +31,7 @@ mod gallery;
 mod hostile;
 mod land;
 mod marks;
-mod migrate;
+mod image;
 mod model;
 mod names;
 mod passed;
@@ -121,10 +121,6 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         let _ = std::fs::remove_file(dir.join("disk.img"));
     }
     let display = ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
-    if let Err(why) = migrate::bring_up_to_date_if_old(&dir.join("disk.img"), ROOM_FOR_YEARS_OF_HISTORY) {
-        eprintln!("{why}. Nothing was changed.");
-        std::process::exit(1);
-    }
     let mut m = vm::Machine::create(dir, &efi, ROOM_FOR_YEARS_OF_HISTORY);
     let (window, port) = match screen {
         Screen::WindowOrBrowser if display => (true, None),

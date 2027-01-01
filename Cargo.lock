@@ -696,7 +696,6 @@ dependencies = [
  "fos-app",
  "fos-json",
  "fos-layout",
- "fos-log",
  "fos-ui",
  "frde-db",
 ]
@@ -740,14 +739,6 @@ dependencies = [
  "fos-harness",
  "fos-json",
  "frde-db",
-]
-
-[[package]]
-name = "fos-log"
-version = "0.1.0"
-dependencies = [
- "db-disk",
- "miniz_oxide",
 ]
 
 [[package]]
@@ -810,7 +801,6 @@ dependencies = [
  "fos-harness",
  "fos-json",
  "fos-link",
- "fos-log",
  "fos-net",
  "fos-run",
  "fos-shell",
@@ -2080,7 +2070,6 @@ dependencies = [
  "fos-harness",
  "fos-json",
  "fos-link",
- "fos-log",
  "fos-net",
  "fos-picture",
  "fos-sim",

@@ -83,9 +83,7 @@ publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
   for the page. Only one tab can have it, so the machine runs in that one.
-  In front of it is a map of which parts were ever written (`web/src/sparse.frde`), because
-  looking for a disk of an older version reads in many places, and each read is slow in a browser.
-  A disk of any older version is brought up to date here too, in place.
+  In front of it is a map of which parts were ever written (`web/src/sparse.frde`), because each read is slow in a browser.
 - The page starts the worker, which opens the disk, while the program still
   downloads. The website compresses that, and `.bin` in its name is what makes
   Cloudflare keep it close to visitors. `little_is_read_to_start` limits what the disk costs.
@@ -896,9 +894,8 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 | One file at any past moment | 0.06 ms | 0.09 ms |
 | Everything at any past moment | 2.4 ms | 10 ms |
 
-`./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from
-before the database is converted at the next start, with its history, and the old one is kept
-next to it as `disk-before-the-database.img`.
+`./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from before the database (2027) is too old to
+be read. The system says so and leaves it alone. `./os run --fresh`, or "Start over" in a browser, makes a new one.
 
 ## Your threads in T3 Code
 

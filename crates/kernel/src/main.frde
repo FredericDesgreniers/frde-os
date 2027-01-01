@@ -116,7 +116,7 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
                         Fatal::Open(OpenError::Foreign) => {
                             "The disk belongs to another system, so I left it alone. Nothing will be saved.".to_string()
                         }
-                        Fatal::OfAnOlderVersion(why) => format!("The disk is from an older version, and couldn't be brought up to date. Nothing will be saved. ({why})"),
+                        Fatal::OfAnOlderVersion => "The disk is from a version that is too old to be read, so I left it alone. Nothing will be saved.".to_string(),
                         e => format!("The disk's data is damaged, so I left it alone. Nothing will be saved. ({e:?})"),
                     });
                     break;

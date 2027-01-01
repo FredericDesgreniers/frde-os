@@ -69,15 +69,6 @@ uses = ["db-disk"]
 uses = ["db-sim", "frde-db"]
 attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
 
-# What the disks of older versions look like. The system repairs one and then reads it, once, to write all of it into the database.
-[fos-log]
-pure = true
-uses = ["db-disk", "miniz_oxide"]
-attacks = [
-    "crates/sim/tests/history.frde a_damaged_old_disk_is_never_trusted",
-    "crates/sim/tests/log_chaos.frde fuzz_open_garbage",
-]
-
 # The cryptography, which stays Rust. The tests reach it as the system does, through the piece that rustc makes of it.
 # What `pure` says is about the Rust: `lib.frde` is the border to that piece, and calls it with `unsafe`.
 [fos-vault]
@@ -142,7 +133,7 @@ attacks = ["crates/layout/tests/language.frde hostile_layouts"]
 
 [fos-harness]
 pure = true
-uses = ["fos-app", "fos-json", "fos-layout", "fos-log", "fos-ui", "frde-db"]
+uses = ["fos-app", "fos-json", "fos-layout", "fos-ui", "frde-db"]
 attacks = [
     "crates/sim/tests/screen.frde fuzz_replies",
     "crates/sim/tests/effects.frde hostile_versions",
@@ -207,7 +198,7 @@ uses = ["fos-json", "rcgen", "rustls", "smoltcp"]
 
 [fos-sim]
 uses = [
-    "db-sim", "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-log", "fos-net", "fos-run", "fos-shell",
+    "db-sim", "fos-app", "fos-effects", "fos-far", "fos-harness", "fos-harness/simulator", "fos-json", "fos-link", "fos-net", "fos-run", "fos-shell",
     "fos-t3", "fos-ui", "fos-web", "frde-db",
 ]
 
@@ -215,7 +206,7 @@ uses = [
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-log", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "frde-db", "lz4_flex", "miniz_oxide", "ring", "rustls",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-web", "frde-db", "lz4_flex", "miniz_oxide", "ring", "rustls",
     "sha1", "toml", "tungstenite", "ureq", "webpki-roots",
 ]
 attacks = [

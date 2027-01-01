@@ -56,12 +56,6 @@ here yet: the test for it is a leader and copies with a line between them that l
 Who takes over the writing has to name the last number of the one before (`Stopped`), and is refused if it doesn't know all up to there. Something
 counts as forgotten once each copy has said that it's gone there, and one that hasn't answered counts as one that still has it.
 
-## In the place of something else
-
-A database can be made on a device that holds something else, which stays whole until the database counts (`InTheSecondCopy`). It's made in the second copy only.
-Then one block says so, and the first copy is made from the second. A power cut before that block leaves what was there, and one after it
-a database that finishes its first copy at the next start. That is how the system brings its older disks up to date.
-
 ## The layers
 
 | Layer | What it owns |

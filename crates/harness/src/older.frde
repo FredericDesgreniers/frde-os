@@ -1,0 +1,17 @@
+use alloc::vec;
+use frde_db::{BlockDevice, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
+
+const STARTS_OF_OLDER_DISKS: [&[u8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
+
+fn starts_an_older_disk(block: &[u8]) -> bool {
+    STARTS_OF_OLDER_DISKS.iter().any(|s| block.starts_with(s))
+}
+
+pub fn is_from_an_older_version<D: BlockDevice>(dev: &mut D) -> bool {
+    let mut first = vec![0; BLOCK];
+    dev.read(0, &mut first).is_ok() && starts_an_older_disk(&first)
+}
+
+pub fn starts_a_disk_of_any_version(block: &[u8]) -> bool {
+    starts_an_older_disk(block) || block.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)
+}

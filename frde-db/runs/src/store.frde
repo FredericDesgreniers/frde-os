@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_disk::{make_the_first_copy_from_the_second, BlockDevice, InTheSecondCopy, IoError, Mirrors, Unreadable, BLOCK, COPIES};
+use db_disk::{BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
 use db_wal::{Place, RecoverError, Wal};
 
 const LEVELS_THAT_BECOME_ONE: usize = 4;
@@ -897,29 +897,6 @@ fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize
 
 type CopiesOfItWrittenAgain = u64;
 
-// WHY: until the first copy is whole and says what it is, only the second one is the database. A power cut in between means doing it again.
-fn make_the_first_copy<D: BlockDevice>(dev: &mut D, l: Layout) -> Result<Layout, IoError> {
-    let l = Layout { is_only_in_the_second_copy: false, ..l };
-    make_the_first_copy_from_the_second(dev, 1..l.blocks_of_a_copy)?;
-    let _the_second_copy_says_it_too = dev.write(0, &l.encode());
-    dev.flush()?;
-    dev.write(l.blocks_of_a_copy, &l.encode())?;
-    dev.flush()?;
-    Ok(l)
-}
-
-pub fn takes_the_place_of_what_was_there<D: BlockDevice>(made: InTheSecondCopy<D>) -> Result<D, (OpenError, D)> {
-    let (mut dev, first_block) = made.into_device_and_first_block();
-    let Some(l) = Layout::decode(&first_block, dev.blocks()) else { return Err((OpenError::Blank, dev)) };
-    let mut counts = || {
-        dev.flush()?;
-        dev.write(l.blocks_of_a_copy, &Layout { is_only_in_the_second_copy: true, ..l }.encode())?;
-        dev.flush()?;
-        make_the_first_copy(&mut dev, l)
-    };
-    if counts().is_ok() { Ok(dev) } else { Err((OpenError::Io, dev)) }
-}
-
 fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWrittenAgain), OpenError> {
     let blocks = dev.blocks();
     let expected = Layout::for_new_device(blocks, 0, Settings::default()).ok_or(OpenError::TooSmall)?;
@@ -929,9 +906,6 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     let copy = found.map_or(expected.blocks_of_a_copy, |l| l.blocks_of_a_copy);
     let second_read = dev.read(copy, &mut second);
     let of_second = Layout::decode(&second, blocks);
-    if let Some(l) = of_second.filter(|l| found.is_none() && l.is_only_in_the_second_copy) {
-        return make_the_first_copy(dev, l).map(|l| (l, 0)).map_err(|_| OpenError::Io);
-    }
     if let Some(l) = found.or(of_second) {
         let mut written_again = 0;
         for (is_there, copy) in [(found.is_some(), 0), (of_second == Some(l), 1)] {

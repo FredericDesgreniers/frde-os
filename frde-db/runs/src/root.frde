@@ -40,7 +40,6 @@ pub struct Layout {
     pub blocks_of_a_chunk: u64,
     pub salt: u64,
     pub settings: Settings,
-    pub is_only_in_the_second_copy: bool,
 }
 
 impl Layout {
@@ -53,7 +52,6 @@ impl Layout {
             blocks_of_a_chunk: (copy / 8192).clamp(1, 4096),
             salt,
             settings,
-            is_only_in_the_second_copy: false,
         };
         l.is_sound(blocks).then_some(l)
     }
@@ -80,7 +78,6 @@ impl Layout {
         [self.salt, self.blocks_of_a_copy, self.root_blocks, self.wal_blocks, self.blocks_of_a_chunk].iter().for_each(|n| w.fixed(*n));
         w.byte(self.settings.packs as u8);
         w.byte(self.settings.forgets_the_oldest_when_full as u8);
-        w.byte(self.is_only_in_the_second_copy as u8);
         block_that_starts_a_database(w.0)
     }
 
@@ -89,7 +86,6 @@ impl Layout {
         let l = Layout {
             salt: r.fixed()?, blocks_of_a_copy: r.fixed()?, root_blocks: r.fixed()?, wal_blocks: r.fixed()?, blocks_of_a_chunk: r.fixed()?,
             settings: Settings { packs: Packs::from(r.byte()?)?, forgets_the_oldest_when_full: r.byte()? == 1 },
-            is_only_in_the_second_copy: r.byte()? == 1,
         };
         l.is_sound(blocks).then_some(l)
     }
