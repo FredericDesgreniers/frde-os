@@ -246,7 +246,7 @@ pub fn land(owner_said_yes: bool) {
     let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.
     merge_or_say_what_is_missing();
-    // WHY: one after another, or main moves during the checks and they were for nothing.
+    // WHY: one after another, or each has to check again what the others changed meanwhile.
     const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
     let again = std::env::var_os(HAS_TURN);
     let turn_until_main_has_moved = again.is_none().then(|| turn("landing", true));
@@ -494,6 +494,26 @@ mod tests {
         assert_eq!(r.g(&["rev-parse", "main"]), r.g(&["rev-parse", "HEAD"]));
         r.g(&["merge-base", "--is-ancestor", &theirs, "main"]);
         assert_eq!(r.g(&["diff", "--name-only", &checked, "main"]), "README.md\nmore.md");
+    }
+
+    #[test]
+    fn a_review_that_finds_something_during_the_checks_counts_although_only_a_document_came() {
+        let r = Repo::with_a_topic("found-late");
+        r.commit("b", "1");
+        r.passes();
+        let checked = r.prepares();
+        r.review_says("FAIL\nwrong layer");
+        let theirs = r.commit_on("main", "README.md", "one\n");
+        r.refuses_to_move_main(&checked, "wrong layer");
+        assert_eq!(r.g(&["rev-parse", "main"]), theirs);
+    }
+
+    #[test]
+    fn a_document_that_has_not_landed_is_not_main() {
+        let r = Repo::with_a_topic("not-landed");
+        let landed = r.g(&["rev-parse", "main"]);
+        let only_here = r.commit("README.md", "one\n");
+        assert_eq!([&landed, &only_here].map(|c| is_main_but_for_what_only_people_read(&r.0, c).unwrap()), [true, false]);
     }
 
     #[test]
