@@ -20,7 +20,7 @@ function declared(names) {
 function block(deep, seen, not = []) {
   const own = fresh(not, below(3));
   const all = [...new Set([...seen, ...own])];
-  let s = `${declared(own)}${below(2) ? told(all) : ""} ${declared(fresh([...all, ...not], below(2)))}`;
+  let s = `${declared(own)}${below(2) ? told(all) : ""} ${declared(fresh([...all, ...not], below(3)))}`;
   for (let n = below(deep > 3 ? 1 : 4); n > 0; n--) s += ` ${inside(deep + 1, all)}`;
   return below(3) ? `${s} ${told(all)}` : s;
 }
