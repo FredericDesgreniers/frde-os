@@ -107,7 +107,7 @@ const MAY_BE_DIRTY: u64 = 0x4000000;
 unsafe fn map(n: usize) -> *mut u8 { map_as(n, ONLY_FOR_US) }
 unsafe fn map_as(n: usize, how: u64) -> *mut u8 { let r = x86_syscall(9, 0, n as u64, 3, how, !0, 0); if r < 0 { 0 as *mut u8 } else { r as usize as *mut u8 } }
 // WHY: one of a few sizes, so that what is given back fits the next one.
-fn asked_of_linux(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(12); n.wrapping_add(step - 1) & step.wrapping_neg() }
+fn asked_of_linux(n: usize) -> usize { let step = 1usize << (60 - n.leading_zeros() as usize).max(PAGE.trailing_zeros() as usize); n.wrapping_add(step - 1) & step.wrapping_neg() }
 // WHY: getting them from Linux again would take longer than using them.
 const KEPT_SIZES: usize = 80;
 static mut KEPT: [*mut Free; KEPT_SIZES] = [0 as *mut Free; KEPT_SIZES];
@@ -132,7 +132,10 @@ unsafe fn take_large(l: Layout) -> *mut u8 {
     let p = kept(l.size());
     if p.is_null() { map_as(asked_of_linux(l.size()), ONLY_FOR_US | MAY_BE_DIRTY) } else { p }
 }
+#[cfg(not(target_os = "macos"))]
 const PAGE: usize = 4096;
+#[cfg(target_os = "macos")]
+use crate::mac::PAGE;
 // WHY: what is given back is kept for others, in lists that begin with the smallest size that isn't small.
 fn at_least_its_alignment(l: Layout) -> usize { l.size().max(l.align()) }
 unsafe fn take_large_aligned(n: usize, align: usize) -> *mut u8 {
@@ -394,10 +397,20 @@ fn end() -> ! { exit(0) }
 pub fn arg(n: usize) -> Option<&static str> {
     unsafe {
         if ARGS.is_null() || n >= *ARGS { return None }
-        let p = *ARGS.add(n + 1) as *const u8;
-        let mut len = 0;
-        while *p.add(len) != 0 { len += 1; }
-        Some(crate::str::from_utf8(crate::slice::from_raw_parts(p, len)).expect("what the program was started with isn't text"))
+        Some(crate::str::from_utf8(until_a_zero(*ARGS.add(n + 1) as *const u8)).expect("what the program was started with isn't text"))
+    }
+}
+unsafe fn until_a_zero(p: *const u8) -> &static [u8] {
+    let mut len = 0;
+    while *p.add(len) != 0 { len += 1; }
+    crate::slice::from_raw_parts(p, len)
+}
+// WHY: the system puts it right behind what the program was started with, and a zero after each of the two.
+pub(crate) fn told_by_the_environment(n: usize) -> Option<&static [u8]> {
+    unsafe {
+        if ARGS.is_null() { return None }
+        let p = *ARGS.add(*ARGS + 2 + n) as *const u8;
+        if p.is_null() { None } else { Some(until_a_zero(p)) }
     }
 }
 
@@ -409,8 +422,10 @@ pub fn assume<F: FnOnce() -> bool>(f: F) -> bool { f() }
 #[inline]
 pub fn old<T: Copy, F: FnOnce() -> T>(f: F) -> T { f() }
 
+#[cfg(not(target_os = "macos"))]
 #[no_mangle]
 unsafe extern "C" fn mmap(at: *mut u8, n: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut u8 { let r = x86_syscall(9, at as usize as u64, n as u64, prot as u64, flags as u64, fd as i64 as u64, off as u64); if r < 0 { !0usize as *mut u8 } else { r as usize as *mut u8 } }
+#[cfg(not(target_os = "macos"))]
 #[no_mangle]
 unsafe extern "C" fn clock_gettime(clock: i32, to: *mut u8) -> i32 { x86_syscall(228, clock as i64 as u64, to as usize as u64, 0, 0, 0, 0) as i32 }
 

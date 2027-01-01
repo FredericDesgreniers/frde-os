@@ -85,7 +85,7 @@ fn becomes_another() {
 }
 fn main() {
     if let Some(at) = env::args().nth(1) { return without_input_and_output(Path::new(&at)) }
-    let at = env::temp_dir().join(format!("frde-folders-{}", std::process::id()));
+    let at = fs::canonicalize(env::temp_dir()).unwrap().join(format!("frde-folders-{}", std::process::id()));
     fs::create_dir_all(&at).unwrap();
     copies(&at);
     removes(&at);
