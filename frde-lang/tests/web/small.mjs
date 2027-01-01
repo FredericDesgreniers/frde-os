@@ -22,7 +22,7 @@ function block(deep, seen, not = []) {
   const all = [...new Set([...seen, ...own])];
   let s = `${declared(own)}${below(2) ? told(all) : ""} ${declared(fresh([...all, ...not], below(2)))}`;
   for (let n = below(deep > 3 ? 1 : 4); n > 0; n--) s += ` ${inside(deep + 1, all)}`;
-  return `${s} ${told(all)}`;
+  return below(3) ? `${s} ${told(all)}` : s;
 }
 function inside(deep, seen) {
   const given = fresh([], 2), [a, b] = given, all = [...new Set([...seen, a, b])], one = [...new Set([...seen, a])];
