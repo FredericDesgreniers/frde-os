@@ -6,6 +6,10 @@ pub use crate::page::{cycles, x86_clone, x86_first_word_of_this_thread, x86_sysc
 pub(crate) use crate::script::two_random_words;
 #[cfg(target_arch = "js")]
 pub use crate::script::{cycles, x86_clone, x86_first_word_of_this_thread, x86_syscall};
+#[cfg(target_os = "macos")]
+pub(crate) use crate::mac::two_random_words;
+#[cfg(target_os = "macos")]
+pub use crate::mac::{x86_clone, first_word_of_this_thread as x86_first_word_of_this_thread, x86_syscall};
 extern "frde" {
     fn x86_pause();
     fn x86_rdtsc() -> u64;
@@ -50,9 +54,12 @@ extern "frde" {
     pub fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64;
 }
 #[inline] pub fn pause() { unsafe { x86_pause() } }
-#[cfg(target_arch = "x86_64")]
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
 #[inline] pub fn cycles() -> u64 { unsafe { x86_rdtsc() } }
 pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] { let mut r = [0; 4]; unsafe { x86_cpuid(leaf, sub, r.as_mut_ptr()) } r }
+#[cfg(target_os = "macos")]
+pub fn random() -> Option<u64> { Some(two_random_words()[0]) }
+#[cfg(not(target_os = "macos"))]
 pub fn random() -> Option<u64> {
     const HAS_RDRAND: u32 = 1 << 30;
     let mut v = 0;

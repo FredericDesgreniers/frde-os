@@ -1,6 +1,13 @@
 // A thread that nobody waits for gives back all that it had too, and one that can't begin says so.
 use std::sync::{atomic::{AtomicU32, Ordering::SeqCst}, Arc};
 use std::thread;
+#[cfg(target_os = "macos")]
+fn pieces_of_memory() -> usize {
+    let said = std::process::Command::new("ps").args(["-o", "vsz=", "-p", &std::process::id().to_string()]).output().unwrap();
+    const KILOBYTES_IN_ONE: usize = 256;
+    String::from_utf8(said.stdout).unwrap().trim().parse::<usize>().unwrap() / KILOBYTES_IN_ONE
+}
+#[cfg(not(target_os = "macos"))]
 fn pieces_of_memory() -> usize { std::fs::read_to_string("/proc/self/maps").unwrap().lines().count() }
 struct Dropped(Arc<AtomicU32>);
 impl Drop for Dropped { fn drop(&mut self) { self.0.fetch_add(1, SeqCst); } }

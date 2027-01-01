@@ -27,6 +27,9 @@ static mut FIRST: Own = Own::new();
 pub(crate) fn only() -> u64 { unsafe { &raw const FIRST as usize as u64 } }
 pub(crate) unsafe fn first() {
     FIRST.me = &raw const FIRST;
+    #[cfg(target_os = "macos")]
+    crate::mac::first_thread(&raw const FIRST as usize as u64);
+    #[cfg(not(target_os = "macos"))]
     x86_syscall(158, 0x1002, &raw const FIRST as usize as u64, 0, 0, 0, 0);
 }
 #[inline]
@@ -137,7 +140,9 @@ impl Running {
     unsafe fn start(run: Box<dyn FnOnce()>, size: usize) -> io::Result<Running> {
         let over = LEFT_ALONE.lock().unwrap().extract_if(.., |r| r.is_over()).collect::<Vec<_>>();
         for mut r in over { r.wait(); }
-        let n = size.next_multiple_of(4096) + 8192;
+        // WHY: on a Mac only what the thread is given is here, and its stack is made by the system.
+        let (here, how) = if cfg!(target_os = "macos") { (24576, size as u64) } else { (size, 0x3d0f00) };
+        let n = here.next_multiple_of(4096) + 8192;
         let stack = asked(x86_syscall(9, 0, n as u64, 3, 0x20022, !0, 0))?;
         let give_back = || x86_syscall(11, stack as u64, n as u64, 0, 0, 0, 0);
         // WHY: whoever goes on below its end stops there.
@@ -150,7 +155,7 @@ impl Running {
         first.write(s as usize);
         first.add(1).write(enter as unsafe fn(*mut Start) as usize);
         let word = &raw mut (*s).alive as *mut u32;
-        asked(x86_clone(56, 0x3d0f00, first as usize as u64, word, word, &raw const (*s).own as usize as u64)).inspect_err(|_| { (*s).run = None; give_back(); })?;
+        asked(x86_clone(56, how, first as usize as u64, word, word, &raw const (*s).own as usize as u64)).inspect_err(|_| { (*s).run = None; give_back(); })?;
         Ok(Running { start: s })
     }
     fn is_over(&self) -> bool { self.start.is_null() || unsafe { (*self.start).alive.load(SeqCst) == 0 } }

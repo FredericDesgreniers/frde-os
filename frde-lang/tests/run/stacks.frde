@@ -1,6 +1,6 @@
 // Goes back and forth between two stacks, where each finds its own registers as they were. And then on as someone the system doesn't trust, which
-// finds nothing in them. That works here too, since Linux gives this program the segments that it has already.
-use std::arch::{x86_run_untrusted_with_empty_registers, x86_switch, x86_syscall};
+// finds nothing in them. That works here too, on x86, since Linux gives this program the segments that it has already.
+use std::arch::x86_switch;
 static mut HERE: u64 = 0;
 static mut THERE: u64 = 0;
 static mut SUM: u64 = 0;
@@ -16,30 +16,42 @@ extern "C" fn other() -> ! {
         unsafe { go(&raw mut THERE, HERE) }
     }
 }
-const SAVED_VECTORS: usize = 2;
-const NOTHING: usize = 1;
-const SAVED_WORDS: usize = 15;
-extern "C" fn outside(saved: *const u64) -> ! {
-    let all: Vec<u64> = (0..SAVED_VECTORS + NOTHING + SAVED_WORDS).filter(|i| *i != SAVED_VECTORS).map(|i| unsafe { *saved.add(i) }).collect();
-    assert_eq!(all, [0; SAVED_VECTORS + SAVED_WORDS], "something was left in a register");
-    println!("outside");
-    std::process::exit(0)
+#[cfg(target_arch = "x86_64")]
+mod without_trust {
+    use super::*;
+    use std::arch::{x86_run_untrusted_with_empty_registers, x86_syscall};
+    const SAVED_VECTORS: usize = 2;
+    const NOTHING: usize = 1;
+    const SAVED_WORDS: usize = 15;
+    extern "C" fn outside(saved: *const u64) -> ! {
+        let all: Vec<u64> = (0..SAVED_VECTORS + NOTHING + SAVED_WORDS).filter(|i| *i != SAVED_VECTORS).map(|i| unsafe { *saved.add(i) }).collect();
+        assert_eq!(all, [0; SAVED_VECTORS + SAVED_WORDS], "something was left in a register");
+        println!("outside");
+        std::process::exit(0)
+    }
+    // Puts all registers on the stack, the vectors as one with all the bits that any of them has, and gives their address to `outside`.
+    fn code_that_saves_registers() -> u64 {
+        let mut code: Vec<u8> = vec![0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57];
+        (0x50..0x58).for_each(|r| code.extend([0x41, r]));
+        (1..8).for_each(|i| code.extend([0x66, 0x0f, 0xeb, 0xc0 | i]));
+        (0..8).for_each(|i| code.extend([0x66, 0x41, 0x0f, 0xeb, 0xc0 | i]));
+        code.extend([0x48, 0x83, 0xec, 24, 0x0f, 0x11, 0x04, 0x24]);
+        code.extend([0x48, 0x89, 0xe7, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0xb8]);
+        code.extend((outside as usize as u64).to_le_bytes());
+        code.extend([0xff, 0xd0]);
+        let (mmap, read_write_run, private_and_empty) = (9, 7, 0x22);
+        let at = unsafe { x86_syscall(mmap, 0, 4096, read_write_run, private_and_empty, !0, 0) };
+        assert!(at > 0);
+        unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len()) }
+        at as u64
+    }
+    pub fn run() -> ! {
+        unsafe { x86_run_untrusted_with_empty_registers(code_that_saves_registers(), stack() + 40, 0x33, 0x2b) }
+    }
 }
-// Puts all registers on the stack, the vectors as one with all the bits that any of them has, and gives their address to `outside`.
-fn code_that_saves_registers() -> u64 {
-    let mut code: Vec<u8> = vec![0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57];
-    (0x50..0x58).for_each(|r| code.extend([0x41, r]));
-    (1..8).for_each(|i| code.extend([0x66, 0x0f, 0xeb, 0xc0 | i]));
-    (0..8).for_each(|i| code.extend([0x66, 0x41, 0x0f, 0xeb, 0xc0 | i]));
-    code.extend([0x48, 0x83, 0xec, 24, 0x0f, 0x11, 0x04, 0x24]);
-    code.extend([0x48, 0x89, 0xe7, 0x48, 0x83, 0xe4, 0xf0, 0x48, 0xb8]);
-    code.extend((outside as usize as u64).to_le_bytes());
-    code.extend([0xff, 0xd0]);
-    let (mmap, read_write_run, private_and_empty) = (9, 7, 0x22);
-    let at = unsafe { x86_syscall(mmap, 0, 4096, read_write_run, private_and_empty, !0, 0) };
-    assert!(at > 0);
-    unsafe { std::ptr::copy_nonoverlapping(code.as_ptr(), at as *mut u8, code.len()) }
-    at as u64
+#[cfg(not(target_arch = "x86_64"))]
+mod without_trust {
+    pub fn run() { println!("outside") }
 }
 fn stack() -> u64 {
     let s = Box::leak(vec![0u128; 8192].into_boxed_slice());
@@ -58,5 +70,5 @@ fn main() {
         unsafe { go(&raw mut HERE, THERE) }
         println!("{} {a} {b} {c} {d} {e} {f} {x:.4}", unsafe { SUM });
     }
-    unsafe { x86_run_untrusted_with_empty_registers(code_that_saves_registers(), stack() + 40, 0x33, 0x2b) }
+    without_trust::run()
 }

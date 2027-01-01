@@ -1,4 +1,4 @@
-use crate::asm::*;
+use crate::{asm::*, for_arm};
 use frde_base::*;
 use frde_ir::*;
 
@@ -16,6 +16,15 @@ pub const F2: R = X + 14;
 pub const MAY_BE_CHANGED_BY_A_CALL: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << RSI | 1 << RDI | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0xffff << 16;
 pub const MAY_BE_CHANGED_BY_AN_EFI_CALL: u32 = 1 << RAX | 1 << RCX | 1 << RDX | 1 << 8 | 1 << 9 | 1 << 10 | 1 << 11 | 0x3f << 16;
 const INTS: [R; 13] = [RAX, RCX, RDX, RSI, RDI, 8, 9, RBX, RBP, 14, 15, 12, 13];
+// WHY: on ARM these are only numbers, and `arm.rs` says which register each of them is. The first eight are what a call is given and may change.
+const INTS_OF_ARM: [R; 14] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 15];
+const MAY_BE_CHANGED_BY_A_CALL_ON_ARM: u32 = 0xff | 0xffff << 16;
+fn ints() -> &'static [R] {
+    if for_arm() { &INTS_OF_ARM } else { &INTS }
+}
+pub fn may_be_changed_by_a_call() -> u32 {
+    if for_arm() { MAY_BE_CHANGED_BY_A_CALL_ON_ARM } else { MAY_BE_CHANGED_BY_A_CALL }
+}
 
 pub struct Plan {
     pub order: Vec<B>,
@@ -74,7 +83,18 @@ pub struct Rule {
 const fn m(r: R) -> u32 {
     1 << r
 }
+// WHY: there every step writes its result last, or has registers of its own for what comes before.
+fn rule_on_arm(f: &Func, v: V) -> Rule {
+    match f.op(v) {
+        Op::Call(_) => Rule { also_writes: may_be_changed_by_a_call(), read_after_the_first_write: 0, result_only_at_the_end: true },
+        Op::Special(X86::Switch, _) => Rule { also_writes: may_be_changed_by_a_call(), read_after_the_first_write: !0, result_only_at_the_end: true },
+        _ => Rule::default(),
+    }
+}
 pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
+    if for_arm() {
+        return rule_on_arm(f, v);
+    }
     let t = f.t(v);
     if let Op::Bin(_, _, y) | Op::CheckedBin(_, _, _, y, _) = f.op(v) {
         if fold[y as usize] && carry(f, v).is_some() {
@@ -143,9 +163,9 @@ pub fn args(abi: Abi, types: impl Iterator<Item = T>) -> Vec<Loc> {
             x += 1;
             return Loc::R(X + x - 1);
         }
-        if !t.is_float() && i < 6 {
+        if !t.is_float() && i < if for_arm() { 8 } else { 6 } {
             i += 1;
-            return Loc::R([RDI, RSI, RDX, RCX, 8, 9][i - 1]);
+            return Loc::R(if for_arm() { i as R - 1 } else { [RDI, RSI, RDX, RCX, 8, 9][i - 1] });
         }
         s += 1;
         Loc::S(s - 1)
@@ -154,6 +174,7 @@ pub fn args(abi: Abi, types: impl Iterator<Item = T>) -> Vec<Loc> {
 pub fn rets(r: (T, T)) -> [R; 2] {
     let a = if r.0.is_float() { X } else { RAX };
     let b = match (r.0.is_float(), r.1.is_float()) {
+        (false, false) if for_arm() => 1,
         (false, false) => RDX,
         (true, false) => RAX,
         (false, true) => X,
@@ -702,7 +723,7 @@ fn needs_a_frame(f: &Func, b: B, calls_last: bool) -> bool {
     })
 }
 fn needs_more_than_the_free_registers(f: &Func, order: &[B], first: &[bool]) -> Vec<bool> {
-    let free = INTS.iter().fold(0, |all, r| all | m(*r)) & MAY_BE_CHANGED_BY_A_CALL;
+    let free = ints().iter().fold(0, |all, r| all | m(*r)) & may_be_changed_by_a_call();
     let none_are_folded = &vec![false; f.all.len()];
     let mut home = vec![NONE; f.all.len()];
     for b in order {
@@ -1177,6 +1198,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
                         last = r[1] as V;
                     }
                     Op::SecondResult(_) => ask(&mut shares_with, *i, Loc::R(last as R)),
+                    Op::Bin(..) if for_arm() => {}
                     Op::Bin(Bin::DivS | Bin::DivU, ..) if !f.t(*i).is_float() => ask(&mut shares_with, *i, Loc::R(RAX)),
                     Op::Bin(Bin::RemS | Bin::RemU | Bin::HighS | Bin::HighU, ..) => ask(&mut shares_with, *i, Loc::R(RDX)),
                     Op::Bin(Bin::Shl | Bin::ShrS | Bin::ShrU | Bin::Rol, _, n) => ask(&mut shares_with, n, Loc::R(RCX)),
@@ -1203,7 +1225,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     }).collect();
     if !starts.is_empty() {
         let early: Ranges = order.iter().filter(|b| before_the_frame[**b as usize]).map(|b| (start[*b as usize], end[*b as usize] + 2)).collect();
-        INTS.iter().filter(|r| MAY_BE_CHANGED_BY_A_CALL >> **r & 1 == 0).for_each(|r| taken[*r as usize].put(&early));
+        ints().iter().filter(|r| may_be_changed_by_a_call() >> **r & 1 == 0).for_each(|r| taken[*r as usize].put(&early));
     }
     let frames = if starts.is_empty() { 1.0 } else { starts.iter().map(|b| often[*b as usize]).sum() };
     // WHY: the more a value is used for how long it's needed, the more a register is worth to it.
@@ -1229,11 +1251,11 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     let find = |v: V, mine: &Ranges, weight: f32, taken: &[Taken], used: u32| {
         let float = f.t(v).is_float();
         let wishes: &[R] = wish.get(&v).map_or(&[], |w| w);
-        let usual: &[R] = if float { &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } else { &INTS };
+        let usual: &[R] = if float { &[16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29] } else { ints() };
         let put_aside = 2.0 * calls_within(mine);
         let mut best: Option<(f32, R)> = None;
         for r in wishes.iter().filter(|r| (**r >= X) == float && usual.contains(r)).chain(usual) {
-            let costs = if MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1 { put_aside } else if used >> r & 1 == 0 { frames } else { 0.0 };
+            let costs = if may_be_changed_by_a_call() >> r & 1 == 1 { put_aside } else if used >> r & 1 == 0 { frames } else { 0.0 };
             if best.is_none_or(|b| costs < b.0) && !taken[*r as usize].hit(mine) {
                 best = Some((costs, *r));
                 if costs == 0.0 {
@@ -1338,7 +1360,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
     let (rare, calls): (Vec<_>, Vec<_>) = calls.into_iter().partition(|c| c.1 <= RARELY);
     put_aside_for(&calls, &mut p, &taken);
     for (at, ..) in &calls {
-        for r in (0..32).filter(|r| MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1) {
+        for r in (0..32).filter(|r| may_be_changed_by_a_call() >> r & 1 == 1) {
             if !taken[r].hit(&[(*at, *at + 1)]) {
                 taken[r].put(&[(*at, *at + 1)]);
             }
@@ -1354,7 +1376,7 @@ fn place(f: &mut Func, starts: &[B]) -> Plan {
 }
 fn put_aside_for(calls: &[(u32, f32, V)], p: &mut Plan, taken: &[Taken]) {
     for (at, _, i) in calls {
-        let l: Vec<R> = (0..32).filter(|r| MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 1 && taken[*r as usize].hit(&[(*at, *at + 1)])).collect();
+        let l: Vec<R> = (0..32).filter(|r| may_be_changed_by_a_call() >> r & 1 == 1 && taken[*r as usize].hit(&[(*at, *at + 1)])).collect();
         if !l.is_empty() {
             p.spare = p.spare.max(l.len() as u32);
             p.saves.insert(*i, l);
@@ -1430,7 +1452,7 @@ fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map
             let from = l[i].at;
             let (mut best, mut until) = (NONE as R, 0);
             let range = if float { X..X + 14 } else { 0..16 };
-            for r in range.filter(|r| float || INTS.contains(r)) {
+            for r in range.filter(|r| float || ints().contains(r)) {
                 let t = &taken[r as usize];
                 let mut c = u32::MAX;
                 for (a, z) in &live[live.partition_point(|x| x.1 <= from)..] {
@@ -1440,7 +1462,7 @@ fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map
                     }
                 }
                 // WHY: one that doesn't have to be saved for it is better.
-                let costs = p.used >> r & 1 == 0 && MAY_BE_CHANGED_BY_A_CALL >> r & 1 == 0;
+                let costs = p.used >> r & 1 == 0 && may_be_changed_by_a_call() >> r & 1 == 0;
                 if c > until || c == until && !costs {
                     (best, until) = (r, c);
                 }
@@ -1465,7 +1487,7 @@ fn lend_registers(f: &Func, p: &mut Plan, end: &[u32], often: &[f32], away: &Map
                 continue;
             };
             let gain: f32 = l[i + 1..=j].iter().map(|u| u.cost).sum();
-            let costs = if p.used >> best & 1 == 0 && MAY_BE_CHANGED_BY_A_CALL >> best & 1 == 0 { 2.0 } else { 0.0 };
+            let costs = if p.used >> best & 1 == 0 && may_be_changed_by_a_call() >> best & 1 == 0 { 2.0 } else { 0.0 };
             if gain <= costs {
                 i += 1;
                 continue;

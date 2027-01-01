@@ -310,12 +310,12 @@ struct W { a: usize, b: usize }
 fn main() { let mut w = W { a: 0, b: 0 }; let f: fn(&mut W) = unsafe { std::mem::transmute(fill as fn(&mut [usize; 2])) }; f(&mut w); println!("{}", get(&[1, 2, 3, 4], &w)); }
 //# field_at_a_fixed_place stops index out of bounds
 struct W { a: usize, b: usize }
-#[inline(never)] fn put(x: usize) { let l = 0x10000000 as *mut [usize; 2]; unsafe { *l = [x, x] } }
+#[inline(never)] fn put(x: usize) { let l = (1usize << 39) as *mut [usize; 2]; unsafe { *l = [x, x] } }
 #[inline(never)] fn get(v: &[u8; 4], s: &W) -> u8 { v[s.a] ^ v[s.b] }
 fn main() {
-    let r = unsafe { std::arch::x86_syscall(9, 0x10000000, 4096, 3, 0x32, u64::MAX, 0) };
-    assert!(r as usize == 0x10000000); put(std::env::args().count() * 200);
-    println!("{}", get(&[1, 2, 3, 4], unsafe { &*(0x10000000 as *const W) }));
+    let r = unsafe { std::arch::x86_syscall(9, 1 << 39, 4096, 3, 0x32, u64::MAX, 0) };
+    assert!(r as usize == 1 << 39); put(std::env::args().count() * 200);
+    println!("{}", get(&[1, 2, 3, 4], unsafe { &*((1usize << 39) as *const W) }));
 }
 //# field_through_a_number stops index out of bounds
 struct W { a: usize, b: usize }
@@ -372,6 +372,10 @@ fn main() { let mut s = A { n: 1, t: P { a: 1 } }; zap(&mut s, std::env::args().
 #[repr(align(65536))] struct W { a: usize, b: usize }
 #[inline(never)] fn put(x: usize) { let l = 0x10000 as *mut [usize; 2]; unsafe { *l = [x, x] } }
 #[inline(never)] fn get(v: &[u8; 4], s: &W) -> u8 { v[s.a] ^ v[s.b] }
+// A Mac lets nobody have the first 4 GB.
+#[cfg(target_os = "macos")]
+fn main() { println!("{}", get(&[1, 2, 3, 4], &W { a: std::env::args().count() * 200, b: 0 })); }
+#[cfg(not(target_os = "macos"))]
 fn main() {
     let r = unsafe { std::arch::x86_syscall(9, 0x10000, 65536, 3, 0x32, u64::MAX, 0) };
     println!("{r}"); put(std::env::args().count() * 200);
