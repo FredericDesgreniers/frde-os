@@ -1,0 +1,20 @@
+use crate::util::BEFORE_IT_IS_REFUSED;
+use std::{listens::{folder, Listener}, sync::Mutex};
+
+static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
+
+pub fn hears_of_this_program(its_name: &str) {
+    *LISTENER.lock().unwrap() = Listener::if_there_is_one();
+    hears(&["compiles", its_name, &folder()]);
+    let _ = BEFORE_IT_IS_REFUSED.set(|| hears_at_last("refused"));
+}
+pub fn hears(what: &[&str]) {
+    if let Some(l) = &mut *LISTENER.lock().unwrap() {
+        l.hears(what);
+    }
+}
+pub fn hears_at_last(how_it_ended: &str) {
+    if let Some(l) = &mut *LISTENER.lock().unwrap() {
+        l.hears_at_last(how_it_ended);
+    }
+}

@@ -460,7 +460,7 @@ fn run_tests() {
         match a { "--one" => together = 1, "--list" => list = true, "--exact" => exact = true, "--ignored" => names.push("\0"), a if a.starts_with("--marks=") => folder = Some(&a[8..]), a if a.starts_with("--at-once=") => together = a[10..].parse().expect("--at-once=<how many>"), a if a.starts_with("--") => {} _ => names.push(a) }
         n += 1;
     }
-    let mut running: crate::vec::Vec<(i64, &Test)> = crate::vec::Vec::new();
+    let mut running: crate::vec::Vec<(i64, &Test, crate::time::Instant)> = crate::vec::Vec::new();
     let (mut good, mut bad) = (0, 0);
     let mut rest = all.iter().filter(|t| names.is_empty() || names.iter().any(|n| if exact { t.name == *n } else { t.name.contains(n) }));
     if list {
@@ -469,13 +469,19 @@ fn run_tests() {
     }
     let marks = |name: &str| if let Some(m) = folder { keep_marks(&crate::format!("{m}/{name}\0")) };
     marks("the runner");
+    #[cfg(unix)]
+    let mut listener = crate::listens::Listener::if_there_is_one();
+    #[cfg(unix)]
+    if let Some(l) = &mut listener { l.hears(&["tests", arg(0).unwrap_or(""), &crate::listens::folder(), &crate::format!("{}", rest.clone().count())]); }
     loop {
         if running.len() < together {
             if let Some(t) = rest.next() {
                 let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
                 // WHY: it ends with whoever started it, and after five minutes, so that none is left behind.
                 if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } marks(t.name); (t.f)(); exit(0) }
-                running.push((p, t));
+                running.push((p, t, crate::time::Instant::now()));
+                #[cfg(unix)]
+                if let Some(l) = &mut listener { l.hears(&["begins", t.name]); }
                 continue;
             }
         }
@@ -483,8 +489,11 @@ fn run_tests() {
         let mut state = 0u32;
         let p = unsafe { x86_syscall(61, !0, &raw mut state as usize as u64, 0, 0, 0, 0) };
         let Some(i) = running.iter().position(|r| r.0 == p) else { continue };
-        let t = running.swap_remove(i).1;
-        if (state != 0) == t.fails {
+        let (_, t, began) = running.swap_remove(i);
+        let is_right = (state != 0) == t.fails;
+        #[cfg(unix)]
+        if let Some(l) = &mut listener { l.hears(&[if is_right { "passed" } else { "failed" }, t.name, &crate::format!("{}", began.elapsed().as_micros())]); }
+        if is_right {
             good += 1;
             // WHY: only what is over and was right has this name. A panic that is wanted could come from anywhere.
             if let (Some(m), false) = (folder, t.fails) { let _ = crate::fs::rename(crate::format!("{m}/{}", t.name), crate::format!("{m}/{}.ok", t.name)); }
@@ -493,6 +502,8 @@ fn run_tests() {
             crate::println!("{} {}", t.name, if state & 127 != 0 { crate::format!("was ended by signal {}", state & 127) } else { "failed".into() });
         }
     }
+    #[cfg(unix)]
+    if let Some(l) = &mut listener { l.hears_at_last(if bad == 0 { "ok" } else { "failed" }); }
     crate::println!("test result: {}. {good} passed; {bad} failed", if bad == 0 { "ok" } else { "FAILED" });
     if bad > 0 { exit(1) }
 }
