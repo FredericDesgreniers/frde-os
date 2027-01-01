@@ -224,7 +224,7 @@ fn a_disk_at_rest_says_the_same_as_its_machine_and_is_never_written() {
         let mut disk = rt.into_device().into_device();
         disk.power_cycle();
         let borrowed = Sparse::open(Borrowed::new(NeverWritten(&mut disk)), false).ok().unwrap();
-        let mut rest = AtRest::open(borrowed, NOW).ok().unwrap();
+        let mut rest = AtRest::open(borrowed).ok().unwrap();
         let looked = rest.look(&Question::Things { under: "f/".into(), known: None, most: ALL });
         assert_eq!((looked.upto, rows_of_things(looked.shown).iter().map(|v| v.name.clone()).collect::<Vec<_>>()), (last, now.keys().cloned().collect()), "seed {seed}");
         for (name, content) in &now {
@@ -246,7 +246,7 @@ fn what_is_only_true_for_some_time_says_from_when_until_when() {
         let writes: Vec<_> = all.iter().map(|((from, to), v)| Write { from: *from, to: *to, ..Write::at_all_times(b"deal/7", 0, Value::Bytes(v.as_bytes())) }).collect();
         db.commit(now, &[Tx { partition: 0, tenant: 0, note: note.as_bytes(), number: Some(number), time: Some(now), writes: &writes, ..Default::default() }]).unwrap();
     }
-    let mut rest = AtRest::open(db.into_device(), now as u64).ok().unwrap();
+    let mut rest = AtRest::open(db.into_device()).ok().unwrap();
     let Shown::History(h) = rest.look(&Question::History { name: "deal/7".into(), most: ALL }).shown else { panic!() };
     let all: Vec<_> = h.rows.iter().map(|c| (c.version.number, c.version.from, c.version.to, c.version.look.as_str())).collect();
     assert_eq!(all, [(first + 1, Some(now - 100), Some(now + 100), "premium 35"), (first + 1, Some(now + 100), None, "premium 40"), (first, Some(now - 100), Some(now + 100), "premium 31")]);

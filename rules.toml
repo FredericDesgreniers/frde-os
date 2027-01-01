@@ -14,59 +14,6 @@
 # What is saved
 
 [[rule]]
-rule = "Events are on the disk before they count as saved"
-file = "crates/log/src/lib.frde"
-code = '''
-self.flush()?;
-        self.used_blocks += blocks;'''
-without = "self.used_blocks += blocks;"
-test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
-
-[[rule]]
-rule = "A snapshot is on the disk before it counts"
-file = "crates/log/src/lib.frde"
-code = '''
-self.flush()?;
-        self.make_checkpoint_count(area, &head, &w.first_block)?;'''
-without = "self.make_checkpoint_count(area, &head, &w.first_block)?;"
-test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
-
-[[rule]]
-rule = "What is written goes to both mirrors"
-file = "crates/log/src/lib.frde"
-code = "(0..2).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count()"
-without = "(0..1).filter(|m| self.dev.write(block + m * mirror, raw).is_ok()).count()"
-test = "crates/sim/tests/log_chaos.frde single_mirror_rot_is_always_repaired"
-
-[[rule]]
-rule = "A record with a wrong checksum isn't used"
-file = "crates/log/src/lib.frde"
-code = "crc32c(0, &raw[HEADER..HEADER + header.len as usize]) != header.payload_crc"
-without = "false"
-test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
-
-[[rule]]
-rule = "A lost snapshot is reported, instead of going on from the one before"
-file = "crates/log/src/lib.frde"
-code = "find_header(dev, &layout, 1 - area, 0, |h| proves_its_snapshot_counted(h) && h.gen > gen)?"
-without = "None::<Header>"
-test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
-
-[[rule]]
-rule = "A hole in the log is reported, instead of ending there"
-file = "crates/log/src/lib.frde"
-code = "written_after_the_gap.is_some()"
-without = "false"
-test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
-
-[[rule]]
-rule = "Nothing old stays behind a record that was cut off"
-file = "crates/log/src/lib.frde"
-code = "raw[zeros_to..].iter().all(|x| *x == 0)"
-without = "true"
-test = "crates/sim/tests/log_chaos.frde nothing_old_stays_behind_a_record"
-
-[[rule]]
 rule = "The map of a disk says that a part is used before it is"
 file = "crates/web/src/sparse.frde"
 code = "self.save(written)?;"
@@ -74,55 +21,13 @@ without = "self.written = written;"
 test = "crates/sim/tests/map.frde a_map_never_hides_what_was_saved"
 
 [[rule]]
-rule = "A log without a map isn't taken for an empty disk"
+rule = "A disk without a map isn't taken for an empty one"
 file = "crates/web/src/sparse.frde"
-code = "starts_a_disk_of_any_version(&copies[0])"
+code = "copies[0].starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)"
 without = "false"
-test = "crates/sim/tests/map.frde a_log_without_a_map_is_not_taken_for_one"
+test = "crates/sim/tests/map.frde a_disk_without_a_map_is_not_taken_for_an_empty_one"
 
 # The past
-
-[[rule]]
-rule = "History is rewritten one mirror at a time"
-file = "crates/log/src/history.frde"
-code = '''
-for (e, content) in records {
-                written &= self.write_again(m, &Entry { rewrite, ..*e }, content).is_ok();
-            }
-            self.flush()?;'''
-without = '''
-for (e, content) in records {
-                written &= self.write_again(m, &Entry { rewrite, ..*e }, content).is_ok();
-            }'''
-test = "crates/sim/tests/log_chaos.frde rewriting_history_survives_anything"
-
-[[rule]]
-rule = "The parts of a state that was rewritten are all old or all new, or it can't be read"
-file = "crates/log/src/history.frde"
-code = "copies.iter().flatten().find(|c| c.entry.rewrite == r).cloned()"
-without = "{ let _ = r; copies.iter().flatten().next().cloned() }"
-test = "crates/sim/tests/log_chaos.frde rewriting_a_state_survives_anything"
-
-[[rule]]
-rule = "A state that has lost a part can't be read, or it could look like one that never was"
-file = "crates/log/src/history.frde"
-code = "next.index != last.index + 1"
-without = "false"
-test = "crates/sim/tests/log_chaos.frde a_state_is_whole_or_nothing"
-
-[[rule]]
-rule = "Repetition is found however far back, or what is left when a file is erased doesn't fit"
-file = "crates/log/src/pack.frde"
-code = "without_far(&raw)"
-without = "{ let _ = without_far; None::<Vec<u8>> }"
-test = "crates/sim/tests/log_chaos.frde repetition_is_found_however_far_back"
-
-[[rule]]
-rule = "A copy that can't be read now is written again, or it could come back with what was erased"
-file = "crates/log/src/history.frde"
-code = "alike && copy.as_ref().is_some_and(|c| c.nothing_behind_it)"
-without = "copy.as_ref().is_none_or(|c| alike && c.nothing_behind_it)"
-test = "crates/sim/tests/log_chaos.frde rewriting_history_survives_anything"
 
 [[rule]]
 rule = "Nothing counts as erased while a copy can be neither read nor written"
@@ -144,41 +49,6 @@ file = "frde-db/runs/src/rewrite.frde"
 code = "self.writes_missed_by_a_copy() != r.missed_before"
 without = "false"
 test = "frde-db/runs/tests/chaos.frde a_copy_that_missed_a_write_while_something_was_erased_may_still_have_it"
-
-[[rule]]
-rule = "A block of the live area is mended, or it still counts as wrong"
-file = "crates/log/src/lib.frde"
-code = "!make_mirrors_same(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default())"
-without = "false"
-test = "crates/sim/tests/log_chaos.frde a_mirror_that_cannot_be_written_still_counts_as_wrong"
-
-[[rule]]
-rule = "A new record that reaches only one mirror is noted, because the other can have an older one"
-file = "crates/log/src/lib.frde"
-code = "self.history.writes_missed_by_a_mirror += (written == 1) as u64"
-without = "()"
-test = "crates/sim/tests/log_chaos.frde the_start_of_a_gap_is_the_same_in_both_mirrors"
-
-[[rule]]
-rule = "A block of the live area that can't be repaired isn't forgotten when the machine starts"
-file = "crates/log/src/lib.frde"
-code = "a == area && !same"
-without = "{ let _ = (a, area, same); false }"
-test = "crates/sim/tests/log_chaos.frde mending_a_mirror_survives_a_cut_at_every_point"
-
-[[rule]]
-rule = "Both mirrors have the start of a gap in history when something is erased"
-file = "crates/log/src/history.frde"
-code = "self.dev.read(block, &mut b).is_err() || b != clean"
-without = "self.dev.read(block, &mut b).is_err() || b[BLOCK..] != clean[BLOCK..]"
-test = "crates/sim/tests/log_chaos.frde the_start_of_a_gap_is_the_same_in_both_mirrors"
-
-[[rule]]
-rule = "What is left of a record that nobody can find is cleared when something is erased"
-file = "crates/log/src/history.frde"
-code = "self.clear_if_needed(self.place(tier, pos) + m * self.layout.mirror, 1)"
-without = "false"
-test = "crates/sim/tests/log_chaos.frde a_record_that_nobody_can_find_is_cleared_too"
 
 [[rule]]
 rule = "A state that can't be read is emptied when something is erased, because that may be in it"
@@ -288,13 +158,6 @@ code = "self.belongs_again_to_whoever_made_it(ev.for_turn(), *view, name, *is_ag
 without = "let _ = (view, name, is_again_as_after_event);"
 test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 
-[[rule]]
-rule = "Dropped history isn't overwritten before the drop is saved"
-file = "crates/log/src/history.frde"
-code = "self.history.saved.rings[tier].tail + len"
-without = "self.history.now.rings[tier].tail + len"
-test = "crates/sim/tests/log_chaos.frde dropped_history_stays_until_that_is_saved"
-
 # Erasing
 
 [[rule]]
@@ -317,13 +180,6 @@ file = "crates/harness/src/model.frde"
 code = "fos_json::from_str(without_what_is_around_it).map_err(wrong)"
 without = "fos_json::from_str(without_what_is_around_it).map_err(|e| { let _ = wrong; alloc::format!(\"the reply {e}\") })"
 test = "crates/sim/tests/tools.frde a_wrong_reply_is_not_quoted"
-
-[[rule]]
-rule = "What is left in a gap of history is cleared too"
-file = "crates/log/src/history.frde"
-code = "vec![0u8; to_end as usize * BLOCK]"
-without = "vec![0u8; BLOCK]"
-test = "crates/sim/tests/log_chaos.frde gaps_in_history_are_cleared_too"
 
 [[rule]]
 rule = "Whatever writes a command down notes the files that it names"
@@ -692,80 +548,6 @@ file = "crates/harness/src/kept.frde"
 code = "old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found)"
 without = "{ let _ = (old, did, of); false }"
 test = "crates/sim/tests/tools.frde erasing_a_file_takes_every_quote_along"
-
-[[rule]]
-rule = "A record of history has room to be packed again, or all in it would be lost"
-file = "crates/log/src/history.frde"
-code = "room_to_pack_again(len)"
-without = "0"
-test = "crates/sim/tests/log_chaos.frde a_record_has_room_to_be_packed_again"
-
-[[rule]]
-rule = "A disk that was made larger still finds its log"
-file = "crates/log/src/lib.frde"
-code = "layout.or(found)"
-without = "layout.or(found).and(None)"
-test = "crates/sim/tests/log_chaos.frde a_disk_that_grew_keeps_the_layout_that_it_was_set_up_with"
-
-[[rule]]
-rule = "A power cut while a disk is set up isn't called damage"
-file = "crates/log/src/lib.frde"
-code = "h.kind == KIND_BATCH || h.gen > FIRST_GEN"
-without = "h.kind == KIND_BATCH || h.gen >= FIRST_GEN"
-test = "crates/sim/tests/log_chaos.frde a_power_cut_while_a_disk_is_set_up_is_never_called_damage"
-
-[[rule]]
-rule = "A block that can't be read ahead hides none of the others"
-file = "crates/log/src/ahead.frde"
-code = "n > 0 && self.dev.read(block, &mut data).is_ok()"
-without = "n > 0 && self.dev.read(block, &mut data).map(|_| true)?"
-test = "crates/sim/tests/log_chaos.frde a_block_that_cannot_be_read_ahead_hides_none_of_the_others"
-
-[[rule]]
-rule = "What was read ahead is forgotten once someone may have changed the disk"
-file = "crates/log/src/ahead.frde"
-code = "self.forget_what_was_read_ahead();"
-without = ""
-test = "crates/sim/tests/log_chaos.frde what_was_read_ahead_does_not_hide_what_was_changed_since"
-
-[[rule]]
-rule = "Where history moved to isn't noted while a checkpoint is written that says where it was"
-file = "crates/log/src/history.frde"
-code = '''
-if next_snapshot_already_says_where_history_was {
-            return Err(AppendError::Full);
-        }'''
-without = ""
-test = "crates/sim/tests/log_chaos.frde moved_history_waits_for_the_checkpoint_that_is_being_written"
-
-[[rule]]
-rule = "No two rewrites of a state are taken for the same one"
-file = "crates/log/src/history.frde"
-code = "records.iter().fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.unpacked_len.to_le_bytes()), &p.bytes))"
-without = "records.iter().take(1).fold(0, |sum, (e, p)| crc32c(crc32c(crc32c(sum, &e.pos.to_le_bytes()), &p.unpacked_len.to_le_bytes()), &p.bytes))"
-test = "crates/sim/tests/log_chaos.frde two_rewrites_that_share_a_part_are_never_mixed"
-
-[[rule]]
-rule = "Clearing starts over when records have moved the unused space"
-file = "crates/log/src/history.frde"
-code = "around != wipe.around"
-without = "around.gen != wipe.around.gen"
-test = "crates/sim/tests/log_chaos.frde clearing_starts_over_when_a_new_record_has_moved_the_unused_space"
-
-[[rule]]
-rule = "Clearing old data isn't called done while some of it has to wait"
-file = "crates/log/src/history.frde"
-code = '''
-match self.commit_history() {
-            Err(AppendError::Full) => return Ok(crate::MORE_TO_DO),
-            r => r?,
-        }'''
-without = '''
-match self.commit_history() {
-            Err(AppendError::Full) => return Ok(crate::NOTHING_LEFT_TO_TRY),
-            r => r?,
-        }'''
-test = "crates/sim/tests/log_chaos.frde dropped_history_is_cleared_too"
 
 [[rule]]
 rule = "What is being erased can't be brought back"
@@ -2083,34 +1865,6 @@ without = "{ let _ = (bytes, room); false }"
 test = "crates/sim/tests/tools.frde no_step_writes_too_much"
 
 [[rule]]
-rule = "Events that only a snapshot knows of keep their numbers"
-file = "crates/log/src/lib.frde"
-code = "w.seq_after += only_in_state"
-without = "w.seq_after += 0"
-test = "crates/sim/tests/log_chaos.frde crash_at_every_op_a"
-
-[[rule]]
-rule = "Events that only a snapshot holds are still in the live area, so erasing them waits"
-file = "crates/log/src/lib.frde"
-code = "self.seq_after_snapshot - self.only_in_snapshot.len() as u64"
-without = "self.seq_after_snapshot"
-test = "crates/sim/tests/log_chaos.frde events_that_are_only_in_the_snapshot_are_still_live"
-
-[[rule]]
-rule = "An old disk that lost its newer snapshot is damaged, not older"
-file = "crates/log/src/old.frde"
-code = "proves_its_snapshot_counted(h) && h.gen > gen"
-without = "proves_its_snapshot_counted(h) && h.gen > gen && false"
-test = "crates/sim/tests/log_chaos.frde an_old_log_that_lost_its_newer_snapshot_is_damaged"
-
-[[rule]]
-rule = "Losing what arrived during a snapshot is damage, not a torn write"
-file = "crates/log/src/lib.frde"
-code = "snap.header.count > 0 && at.index == 1"
-without = "false"
-test = "crates/sim/tests/log_chaos.frde double_rot_is_never_silent"
-
-[[rule]]
 rule = "An app that always asks for more doesn't keep a request going forever"
 file = "crates/harness/src/runtime.frde"
 code = "t.asked_by_apps_in_this_step < REQUESTS_OF_APPS_IN_A_STEP_THAT_THE_TURN_WAITS_FOR"
@@ -2722,27 +2476,6 @@ without = "false"
 test = "crates/sim/tests/long.frde an_app_that_takes_the_system_down_when_it_is_drawn_is_stopped_and_can_be_started_again"
 
 [[rule]]
-rule = "An old disk only counts as replaced once all of the block that says so is there"
-file = "crates/log/src/lib.frde"
-code = "what_a_whole_block_says_about_its_database(&second).is_some()"
-without = "second.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)"
-test = "crates/sim/tests/history.frde an_old_disk_survives_any_cut_in_the_moment_when_the_new_one_takes_its_place"
-
-[[rule]]
-rule = "What only the second copy of the oldest disks still has is repaired before anything is written there"
-file = "crates/log/src/old.frde"
-code = "!rec.good[*m as usize]"
-without = "false"
-test = "crates/sim/tests/history.frde an_old_disk_is_brought_up_to_date_with_a_cut_at_any_step_a"
-
-[[rule]]
-rule = "A first copy that isn't finished yet is made again at the next start"
-file = "frde-db/runs/src/store.frde"
-code = "of_second.filter(|l| found.is_none() && l.is_only_in_the_second_copy)"
-without = "None::<Layout>"
-test = "frde-db/runs/tests/chaos.frde a_database_takes_the_place_of_what_was_there_a"
-
-[[rule]]
 rule = "What is too small for a chunk is cleared too when something is erased"
 file = "frde-db/runs/src/rewrite.frde"
 code = "self.files.disk.blocks().saturating_sub(from).min(BLOCKS_CLEARED_AT_ONCE)"
@@ -2813,11 +2546,60 @@ without = "true"
 test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see"
 
 [[rule]]
-rule = "An old disk whose first copy can't be repaired is left as it was"
-file = "crates/harness/src/convert.frde"
-code = "all_that_is_there(FirstCopy(dev))? != whole"
+rule = "A disk whose setting up was cut off is blank, and not someone else's or damaged"
+file = "frde-db/runs/src/store.frde"
+code = "is_what_a_power_cut_leaves_of_a_block_that_starts_a_database(&second)"
+without = "is_empty(&second)"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready"
+
+[[rule]]
+rule = "Only a disk whose first block is empty is a new one"
+file = "frde-db/runs/src/store.frde"
+code = "is_empty(&first)"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_a_damaged_start_never_makes_it_a_new_one"
+
+[[rule]]
+rule = "A disk only says that it has a database once the other copy does"
+file = "frde-db/runs/src/store.frde"
+code = "[layout.blocks_of_a_copy, 0]"
+without = "[0, layout.blocks_of_a_copy]"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready"
+
+[[rule]]
+rule = "An old word in the middle of a disk says nothing while its start is someone's"
+file = "frde-db/runs/src/store.frde"
+code = "is_empty(&at_the_start) || cant_be_decrypted(&at_the_start)"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied"
+
+[[rule]]
+rule = "A whole database is never emptied, whatever the start of its disk says"
+file = "frde-db/runs/src/store.frde"
+code = "[&at_the_start, &in_the_middle].iter().any(|b| Layout::decode(b, dev.blocks()).is_some())"
 without = "false"
-test = "crates/sim/tests/history.frde an_old_disk_stays_as_it_was_if_its_first_copy_cannot_be_repaired"
+test = "frde-db/runs/tests/chaos.frde a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything"
+
+[[rule]]
+rule = "A disk that can't be read right now is never emptied"
+file = "frde-db/runs/src/store.frde"
+code = "reads.into_iter().collect::<Result<(), IoError>>()?;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied"
+
+[[rule]]
+rule = "A disk that is too old says so until its start is empty"
+file = "frde-db/runs/src/store.frde"
+code = "[(middle, &only_the_word), (0, &only_the_word), (0, &nothing), (middle, &nothing)]"
+without = "[(middle, &nothing), (0, &nothing), (0, &nothing), (middle, &nothing)]"
+test = "crates/sim/tests/history.frde a_disk_that_is_too_old_becomes_a_new_one_on_a_computer"
+
+[[rule]]
+rule = "An old disk in a browser is empty before its map says so"
+file = "crates/web/src/sparse.frde"
+code = "        self.dev.flush()?;\n        self.save([0; MAP])"
+without = "        self.save([0; MAP])"
+test = "crates/sim/tests/history.frde a_disk_that_is_too_old_becomes_a_new_one_in_a_browser"
 
 [[rule]]
 rule = "Nothing stays of a record that couldn't be saved"
@@ -2832,13 +2614,6 @@ file = "frde-db/facts/src/key.frde"
 code = "out.extend_from_slice(&made_at.to_be_bytes());"
 without = "out.extend_from_slice(&[0; 8]);"
 test = "frde-db/facts/tests/rules.frde an_index_made_again_only_finds_what_is_there"
-
-[[rule]]
-rule = "What was repaired on an old disk is saved before the other copy is written over"
-file = "crates/log/src/old.frde"
-code = "let _one_copy_at_a_time = dev.flush();"
-without = ""
-test = "crates/sim/tests/history.frde what_reading_an_old_disk_repaired_is_saved"
 
 [[rule]]
 rule = "What is said twice in one transaction is one fact"

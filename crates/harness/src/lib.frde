@@ -29,7 +29,6 @@
 extern crate alloc;
 
 mod apps;
-mod convert;
 mod kept;
 mod library;
 mod look;
@@ -45,7 +44,7 @@ mod tools;
 mod tour;
 mod types;
 
-pub use convert::{copy_from_an_older_version, is_from_an_older_version, starts_a_disk_of_any_version};
+pub use kept::FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD;
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use kept::Kept;
