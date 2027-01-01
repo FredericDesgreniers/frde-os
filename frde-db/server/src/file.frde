@@ -33,6 +33,7 @@ impl BlockDevice for OnDisk {
     fn keeps_what_was_given_back_out_of_reach(&self) -> bool {
         true
     }
+    #[cfg(not(feature = "only_has_the_library_of_rust"))]
     fn nobody_needs(&mut self, block: u64, blocks: u64) {
         let _some_file_systems_cannot = self.file.give_back_the_room_of(block * BLOCK as u64, blocks * BLOCK as u64);
     }
