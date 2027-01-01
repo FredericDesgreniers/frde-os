@@ -443,8 +443,7 @@ mod tests {
         assert!(css.contains(&want), "crates/web-ui/src/lib.css needs these sizes:\n{want}");
         let roomy = format!("@media (min-width: {ROOMY_FROM}px)");
         assert!(css.contains(&roomy), "a page is roomy from {ROOMY_FROM}");
-        // What only a page in a browser has. A size that the system has too is a variable above, and not in this list.
-        let only_there = [
+        let sizes_the_system_has_nothing_for = [
             "-webkit-text-size-adjust: 100%", "outline: 2px solid var(--accent)", "outline-offset: calc(var(--ring-stands-out) - 2px)", "border-radius: 6px",
             "max-width: 1100px", "padding: 24px 16px 56px", "padding: 24px 32px 64px", "padding: 24px 8px 32px 24px", "grid-template-columns: 340px minmax(0, 1fr)", "max-width: 1440px", "@media (max-width: 899px)", "@media (min-width: 900px)",
             "gap: 6px", "gap: 8px", "gap: 10px", "margin-top: 6px", "width: 16px", "height: 16px", "width: 24px", "height: 24px", "border-radius: 12px",
@@ -455,8 +454,8 @@ mod tests {
         let is_after_a_digit = |d: &str, unit: &str| d.match_indices(unit).any(|(i, _)| d[..i].ends_with(|c: char| c.is_ascii_digit()));
         let sizes_by_hand: Vec<&str> = by_hand.filter(|d| (d.contains('#') || ["px", "%", "em"].iter().any(|u| is_after_a_digit(d, u))) && *d != roomy).collect();
         for d in &sizes_by_hand {
-            assert!(only_there.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
+            assert!(sizes_the_system_has_nothing_for.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
         }
-        assert_eq!(only_there.iter().find(|d| !sizes_by_hand.contains(d)), None, "nothing in lib.css is that any more");
+        assert_eq!(sizes_the_system_has_nothing_for.iter().find(|d| !sizes_by_hand.contains(d)), None, "nothing in lib.css is that any more");
     }
 }
