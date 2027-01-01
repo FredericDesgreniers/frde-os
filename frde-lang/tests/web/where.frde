@@ -1,0 +1,53 @@
+//! A change that asks where something is, by way of someone that the compiler can't follow, finds it where it was, also after a write. `programs.mjs` makes a program of the start and each part.
+use std::{cell::Cell, fmt::{Debug, Display, Formatter}};
+use web::{land, signal};
+#[derive(Clone, PartialEq, Debug)]
+struct Row { id: u32 }
+// As `update` does it, and as one does it to a value of its own.
+fn both(what: &str, f: impl Fn(&mut Vec<Row>)) {
+    let (rows, set) = signal(vec![Row { id: 1 }, Row { id: 2 }]);
+    let mut wanted = rows.get();
+    f(&mut wanted);
+    set.update(|r| f(r));
+    land();
+    assert!(wanted.len() == 1 && rows.get() == wanted, "{what}: {:?} and not {wanted:?}", rows.get());
+}
+fn key(r: &Row) -> usize { r as *const Row as usize }
+//---
+fn main() {
+    let by: fn(&Row) -> usize = key;
+    both("a pointer to a function", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); });
+}
+//---
+fn main() {
+    let by: fn(&Row) -> usize = |r| key(r);
+    both("a pointer to a closure", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); });
+}
+//---
+static BY: [fn(&Row) -> usize; 1] = [key];
+fn main() { both("a static", |r| { let k = BY[0](&r[0]); r[0].id = 7; r.retain(|r| BY[0](r) != k); }); }
+//---
+trait Key { fn key(&self) -> usize; }
+impl Key for Row { fn key(&self) -> usize { key(self) } }
+fn by(r: &dyn Key) -> usize { r.key() }
+fn main() { both("a `dyn`", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }
+//---
+fn main() {
+    let by: Box<dyn Fn(&Row) -> usize> = Box::new(key);
+    both("a closure in a box", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); });
+}
+//---
+trait Any {}
+struct Tells<'a>(&'a Row, &'a Cell<usize>);
+impl Drop for Tells<'_> { fn drop(&mut self) { self.1.set(key(self.0)) } }
+impl Any for Tells<'_> {}
+fn by(r: &Row) -> usize { let out = Cell::new(0); { let _one: Box<dyn Any + '_> = Box::new(Tells(r, &out)); } out.get() }
+fn main() { both("whoever goes", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }
+//---
+fn by(r: &Row) -> usize { web::quietly(|| key(r)) }
+fn main() { both("the page", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }
+//---
+struct Says<'a>(&'a Row);
+impl Display for Says<'_> { fn fmt(&self, f: &mut Formatter) -> std::fmt::Result { write!(f, "{}", key(self.0)) } }
+fn by(r: &Row) -> String { format!("{}", Says(r)) }
+fn main() { both("a text", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }

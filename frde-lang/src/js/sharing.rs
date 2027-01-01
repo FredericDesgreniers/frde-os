@@ -115,6 +115,9 @@ pub struct Sharing {
     begins: Map<String, (Ty, Ty)>,
     calls: Map<String, Vec<String>>,
     loses_one: Set<String>,
+    tells_where: Set<String>,
+    calls_an_unknown_one: Set<String>,
+    given_away: Set<String>,
     pub can_not: Set<(Ty, Ty)>,
 }
 impl Sharing {
@@ -135,18 +138,32 @@ impl Sharing {
             self.loses_one.insert(n.to_string());
         }
     }
+    // WHY: what is copied before a write is somewhere else after it, and whoever asks where it is would find out.
+    pub fn tells_where(&mut self, n: &str, t: Ty) {
+        if may_be_there_twice(t) || is_unknown(t) {
+            self.tells_where.insert(n.to_string());
+        }
+    }
+    pub fn calls_an_unknown_one(&mut self, n: &str) {
+        self.calls_an_unknown_one.insert(n.to_string());
+    }
+    pub fn is_given_away(&mut self, n: &str) {
+        self.given_away.insert(n.to_string());
+    }
     pub fn what_can_not_after_all(&self) -> Option<Set<(Ty, Ty)>> {
-        let more: Vec<(Ty, Ty)> = self.begins.iter().filter(|(n, _)| self.reaches_one_that_loses(n)).map(|(_, c)| *c).collect();
+        let an_unknown_one_tells = self.given_away.iter().any(|n| self.reaches(n, &|n| self.tells_where.contains(n)));
+        let can_not = |n: &str| self.loses_one.contains(n) || self.tells_where.contains(n) || an_unknown_one_tells && self.calls_an_unknown_one.contains(n);
+        let more: Vec<(Ty, Ty)> = self.begins.iter().filter(|(n, _)| self.reaches(n, &can_not)).map(|(_, c)| *c).collect();
         (!more.is_empty()).then(|| self.can_not.iter().copied().chain(more).collect())
     }
-    fn reaches_one_that_loses(&self, from: &str) -> bool {
+    fn reaches(&self, from: &str, is_one: &dyn std::ops::Fn(&str) -> bool) -> bool {
         let mut seen: Set<&str> = Set::default();
         let mut todo = vec![from];
         while let Some(n) = todo.pop() {
             if !seen.insert(n) {
                 continue;
             }
-            if self.loses_one.contains(n) {
+            if is_one(n) {
                 return true;
             }
             todo.extend(self.calls.get(n).into_iter().flatten().map(|n| n.as_str()).filter(|n| !self.begins.contains_key(*n)));

@@ -218,4 +218,13 @@ if (!made.code) {
 }
 const said = made.code ? made : run("node", [`${changes}.mjs`]);
 if (said.code || !said.said.includes("all of it is right")) { console.log(`${changes}.frde: ${said.why.slice(0, 2000)}`); bad++; }
+const [start, ...ways] = fs.readFileSync(new URL("where.frde", import.meta.url), "utf8").split("//---\n");
+ways.forEach((way, i) => {
+  const where = path.join(folder, `where-${from}-${i}`);
+  fs.writeFileSync(`${where}.frde`, start + way);
+  const made = run(frde, ["build", "--js", `${where}.frde`, "-o", `${where}.js`]);
+  if (!made.code) fs.renameSync(`${where}.js`, `${where}.mjs`);
+  const said = made.code ? made : run("node", [`${where}.mjs`]);
+  if (said.code) { console.log(`${where}.frde: ${(said.why || said.said).slice(0, 1000)}`); bad++; }
+});
 process.exit(bad ? 1 : 0);
