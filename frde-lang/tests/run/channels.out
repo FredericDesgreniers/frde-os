@@ -1,0 +1,11 @@
+40000
+Err(RecvError) Err(Disconnected) Err(Disconnected)
+true
+Err(Timeout) true
+Ok("first") ["second"]
+Ok("late")
+true
+[1]
+7
+1
+exit 0

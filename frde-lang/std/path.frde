@@ -64,12 +64,24 @@ impl Path {
         if !s.as_ref().is_empty() { name.push(b'.'); name.extend_from_slice(&s.as_ref().0); }
         PathBuf(name)
     }
+    pub fn strip_prefix<P: AsRef<Path>>(&self, p: P) -> Result<&Path, StripPrefixError> {
+        let mut mine = parts(&self.0);
+        if !parts(&p.as_ref().0).all(|a| mine.next() == Some(a)) { return Err(StripPrefixError(())) }
+        let Some(first) = mine.next() else { return Ok(path(&[])) };
+        let last = mine.next_back().unwrap_or(first);
+        let at = |p: &[u8]| p.as_ptr() as usize - self.0.as_ptr() as usize;
+        Ok(path(&self.0[at(first)..at(last) + last.len()]))
+    }
     pub fn starts_with<P: AsRef<Path>>(&self, p: P) -> bool { let mut mine = parts(&self.0); parts(&p.as_ref().0).all(|a| mine.next() == Some(a)) }
     pub fn ends_with<P: AsRef<Path>>(&self, p: P) -> bool { let mut mine = parts(&self.0).rev(); parts(&p.as_ref().0).rev().all(|a| mine.next() == Some(a)) }
     pub fn exists(&self) -> bool { crate::fs::metadata(self).is_ok() }
     pub fn is_file(&self) -> bool { crate::fs::metadata(self).is_ok_and(|m| m.is_file()) }
     pub fn is_dir(&self) -> bool { crate::fs::metadata(self).is_ok_and(|m| m.is_dir()) }
 }
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct StripPrefixError(());
+impl fmt::Display for StripPrefixError { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("prefix not found") } }
+impl crate::error::Error for StripPrefixError {}
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Component { RootDir, CurDir, ParentDir, Normal(&OsStr) }
 impl Component {

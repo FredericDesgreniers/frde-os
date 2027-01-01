@@ -116,7 +116,9 @@ impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T { fn to_socket_addr(&self) 
 const UNIX: u64 = 1;
 const INET: u64 = 2;
 const INET6: u64 = 10;
-const STREAM_THAT_CHILDREN_DONT_GET: u64 = 0o2000001;
+const STREAM: u64 = 1;
+const PACKETS: u64 = 2;
+const CHILDREN_DONT_GET_IT: u64 = 0o2000000;
 const SOCKET: u64 = 1;
 const TCP: u64 = 6;
 const IPV6: u64 = 41;
@@ -127,7 +129,7 @@ pub enum Shutdown { Read, Write, Both }
 pub(crate) struct Socket(pub(crate) i32);
 impl Drop for Socket { fn drop(&mut self) { unsafe { x86_syscall(3, self.0 as u64, 0, 0, 0, 0, 0); } } }
 impl Socket {
-    fn new(family: u64) -> io::Result<Socket> { asked(unsafe { x86_syscall(41, family, STREAM_THAT_CHILDREN_DONT_GET, 0, 0, 0, 0) }).map(|n| Socket(n as i32)) }
+    fn new(family: u64, kind: u64) -> io::Result<Socket> { asked(unsafe { x86_syscall(41, family, kind | CHILDREN_DONT_GET_IT, 0, 0, 0, 0) }).map(|n| Socket(n as i32)) }
     fn with_address(&self, call: u64, a: &[u8]) -> io::Result<()> { asked(unsafe { x86_syscall(call, self.0 as u64, a.as_ptr() as usize as u64, a.len() as u64, 0, 0, 0) }).map(|_| ()) }
     fn set(&self, of: u64, what: u64, v: &[u8]) -> io::Result<()> { asked(unsafe { x86_syscall(54, self.0 as u64, of, what, v.as_ptr() as usize as u64, v.len() as u64, 0) }).map(|_| ()) }
     fn ask<const N: usize>(&self, of: u64, what: u64) -> io::Result<[u8; N]> {
@@ -143,7 +145,6 @@ impl Socket {
     fn listen(&self) -> io::Result<()> { asked(unsafe { x86_syscall(50, self.0 as u64, 4096, 0, 0, 0, 0) }).map(|_| ()) }
     // WHY: whoever is gone again already can't be asked for an address any more, so it comes together with them.
     fn accept(&self) -> io::Result<(Socket, [u8; 28])> {
-        const CHILDREN_DONT_GET_IT: u64 = 0o2000000;
         let mut from = [0u8; 28];
         let s = again_after_a_signal(|| {
             let mut n = 28u32;
@@ -203,7 +204,7 @@ impl TcpStream {
     pub fn connect(to: impl ToSocketAddrs) -> io::Result<TcpStream> { Self::connect_timeout(&to.to_socket_addr()?, Duration::from_secs(130)) }
     pub fn connect_timeout(to: &SocketAddr, d: Duration) -> io::Result<TcpStream> {
         let (b, n) = to.to_linux();
-        let s = Socket::new(b[0] as u64)?;
+        let s = Socket::new(b[0] as u64, STREAM)?;
         s.blocks(false)?;
         match s.with_address(42, &b[..n]) { Err(e) if e.raw_os_error() == Some(EINPROGRESS) => s.is_connected_within(d)?, r => r? }
         s.blocks(true)?;
@@ -219,15 +220,42 @@ impl TcpListener {
         const USE_AGAIN: u64 = 2;
         const ONLY_SIX: u64 = 26;
         let (b, n) = to.to_socket_addr()?.to_linux();
-        let s = Socket::new(b[0] as u64)?;
+        let s = Socket::new(b[0] as u64, STREAM)?;
         s.set(SOCKET, USE_AGAIN, &1u32.to_le_bytes())?;
         if b[0] as u64 == INET6 { s.set(IPV6, ONLY_SIX, &0u32.to_le_bytes())?; }
         s.with_address(49, &b[..n])?;
         s.listen()?;
         Ok(TcpListener(s))
     }
+    pub fn incoming(&self) -> Incoming { Incoming(self) }
     pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { let (s, from) = self.0.accept()?; Ok((TcpStream(s), SocketAddr::from_linux(&from))) }
     pub fn local_addr(&self) -> io::Result<SocketAddr> { self.0.address(51) }
+}
+pub struct Incoming(&TcpListener);
+impl Iterator for Incoming { type Item = io::Result<TcpStream>; fn next(&mut self) -> Option<io::Result<TcpStream>> { Some(self.0.accept().map(|a| a.0)) } }
+pub struct UdpSocket(Socket);
+impl UdpSocket {
+    pub fn bind(to: impl ToSocketAddrs) -> io::Result<UdpSocket> {
+        let (b, n) = to.to_socket_addr()?.to_linux();
+        let s = Socket::new(b[0] as u64, PACKETS)?;
+        s.with_address(49, &b[..n])?;
+        Ok(UdpSocket(s))
+    }
+    pub fn connect(&self, to: impl ToSocketAddrs) -> io::Result<()> { let (b, n) = to.to_socket_addr()?.to_linux(); self.0.with_address(42, &b[..n]) }
+    pub fn send(&self, b: &[u8]) -> io::Result<usize> { self.0.write(b) }
+    pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
+    pub fn send_to(&self, b: &[u8], to: impl ToSocketAddrs) -> io::Result<usize> {
+        let (at, n) = to.to_socket_addr()?.to_linux();
+        asked(unsafe { x86_syscall(44, self.0.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, at.as_ptr() as usize as u64, n as u64) })
+    }
+    pub fn recv_from(&self, to: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+        let (mut from, mut room) = ([0u8; 28], 28u32);
+        let n = asked(unsafe { x86_syscall(45, self.0.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, from.as_mut_ptr() as usize as u64, &raw mut room as usize as u64) })?;
+        Ok((n, SocketAddr::from_linux(&from)))
+    }
+    pub fn local_addr(&self) -> io::Result<SocketAddr> { self.0.address(51) }
+    pub fn peer_addr(&self) -> io::Result<SocketAddr> { self.0.address(52) }
+    pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
 }
 pub mod unix {
     use super::*;
@@ -237,7 +265,7 @@ pub mod unix {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct UCred { pub pid: u32, pub uid: u32, pub gid: u32 }
     impl UnixStream {
-        pub fn connect(to: impl AsRef<Path>) -> io::Result<UnixStream> { let s = Socket::new(UNIX)?; s.with_address(42, &named(to.as_ref())?)?; Ok(UnixStream(s)) }
+        pub fn connect(to: impl AsRef<Path>) -> io::Result<UnixStream> { let s = Socket::new(UNIX, STREAM)?; s.with_address(42, &named(to.as_ref())?)?; Ok(UnixStream(s)) }
         // WHY: Linux says who that is, and not they.
         pub fn peer_cred(&self) -> io::Result<UCred> {
             const CREDENTIALS: u64 = 17;
@@ -248,8 +276,17 @@ pub mod unix {
     }
     pub struct UnixListener(pub(crate) Socket);
     impl UnixListener {
-        pub fn bind(at: impl AsRef<Path>) -> io::Result<UnixListener> { let s = Socket::new(UNIX)?; s.with_address(49, &named(at.as_ref())?)?; s.listen()?; Ok(UnixListener(s)) }
+        pub fn bind(at: impl AsRef<Path>) -> io::Result<UnixListener> { let s = Socket::new(UNIX, STREAM)?; s.with_address(49, &named(at.as_ref())?)?; s.listen()?; Ok(UnixListener(s)) }
         pub fn accept(&self) -> io::Result<(UnixStream, ())> { Ok((UnixStream(self.0.accept()?.0), ())) }
+    }
+    pub struct UnixDatagram(Socket);
+    impl UnixDatagram {
+        pub fn bind(at: impl AsRef<Path>) -> io::Result<UnixDatagram> { let s = Self::unbound()?; s.0.with_address(49, &named(at.as_ref())?)?; Ok(s) }
+        pub fn unbound() -> io::Result<UnixDatagram> { Ok(UnixDatagram(Socket::new(UNIX, PACKETS)?)) }
+        pub fn connect(&self, to: impl AsRef<Path>) -> io::Result<()> { self.0.with_address(42, &named(to.as_ref())?) }
+        pub fn send(&self, b: &[u8]) -> io::Result<usize> { self.0.write(b) }
+        pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
+        pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
     }
     fn named(p: &Path) -> io::Result<Vec<u8>> {
         let name = p.as_os_str().as_bytes();
