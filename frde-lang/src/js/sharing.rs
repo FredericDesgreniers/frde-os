@@ -25,6 +25,7 @@ fn parts_of(t: Ty) -> Option<Set<Ty>> {
             continue;
         }
         match *t {
+            _ if is_copy(t) && finds(t, Seen::AsItIs, &|t, how| how == Seen::WhereItCanBeChanged || is_unknown(t)) => return None,
             _ if is_copy(t) => todo.extend(if has_to_be_copied(t) { all_fields(t) } else { vec![] }),
             Kind::Str => {}
             Kind::Tuple(l) => todo.extend(l),
@@ -73,19 +74,28 @@ fn finds(t: Ty, from: Seen, is_one: &dyn std::ops::Fn(Ty, Seen) -> bool) -> bool
     }
     false
 }
-fn is_an_object_of_one(t: Ty) -> bool {
-    matches!(lang_of(t), "vec" | "box") || !is_copy(t) && matches!(looks(t), Looks::Object | Looks::Tagged | Looks::List(..)) && may_be_there_twice(t)
+pub fn how_to_own_one(t: Ty) -> Option<&'static str> {
+    match lang_of(t) {
+        _ if !may_be_there_twice(t) => None,
+        "vec" => Some("own_list"),
+        "box" => Some("own_box"),
+        _ => has_to_be_copied(t).then_some("own_object"),
+    }
 }
 // WHY: whoever is given one of them, and isn't made to copy it first, would change it for all.
 pub fn gives_one_away(t: Ty) -> bool {
-    finds(t, Seen::WhereItCanBeChanged, &|t, how| how == Seen::WhereItCanBeChanged && is_an_object_of_one(t))
+    !is_what_writes_a_text(t) && finds(t, Seen::WhereItCanBeChanged, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
 }
 pub fn can_keep_one(t: Ty) -> bool {
-    finds(t, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && is_an_object_of_one(t))
+    finds(t, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
 }
 // WHY: what is looked at in a signal can't be changed there, so only what can be changed behind a `&` is able to keep one.
 pub fn finds_what_can_keep_one(found: Ty) -> bool {
     can_keep_one(if let Kind::Ptr(_, t) = *found { t } else { found })
+}
+// WHY: nothing in it comes from a change but the `dyn` that it writes to, and whoever made that gave it away.
+fn is_what_writes_a_text(t: Ty) -> bool {
+    matches!(*t, Kind::Ref(true, u) if matches!(*u, Kind::Adt(a, _) if is_from_std(adt(a).module) && adt(a).name.sym.str() == "Formatter"))
 }
 fn is_unknown(t: Ty) -> bool {
     matches!(*t, Kind::Dyn(_))

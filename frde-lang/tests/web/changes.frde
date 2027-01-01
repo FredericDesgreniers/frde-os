@@ -264,6 +264,62 @@ fn by_others() {
     let how: &dyn Fn(&mut Row) = &adds;
     both("a `dyn` from outside", rows, set_rows, |r| how(&mut r[0]));
 }
+// Each kind of part can be given away as a whole, also one that is copied as it's read.
+fn by_others_of_each_kind() {
+    fn each<T: 'static>(what: &str, part: fn(&mut Row) -> &mut T, change: fn(&mut T)) {
+        let (rows, set_rows) = two();
+        both(&format!("a pointer to a function for {what}"), rows, set_rows, |r| { let f: fn(&mut T) = change; f(part(&mut r[0])); });
+        both(&format!("a `dyn` for {what}"), rows, set_rows, |r| { let f: &dyn Fn(&mut T) = &change; f(part(&mut r[0])); });
+    }
+    each("a struct", |r| r, adds);
+    each("a list", |r| &mut r.tags, |t| t.push("t".into()));
+    each("a text", |r| &mut r.name, |n| n.push('n'));
+    each("a struct that is copied", |r| &mut r.at, |p| p.x += 50);
+    each("an array", |r| &mut r.three, |t| t[1].push('3'));
+    each("an array that is copied", |r| &mut r.grid, |g| g[1][0] += 50);
+    each("a tuple", |r| &mut r.pair, |p| p.1 += 50);
+    each("an enum", |r| &mut r.kind, |k| if let Kind::Both { at, all } = k { at.y += 50; all.push(1); } else { *k = Kind::Both { all: vec![], at: Place { x: 1, y: 1 } } });
+    each("what may not be there", |r| &mut r.more, |m| match m { Some(m) => adds(m), None => { let mut c = Chance(3); *m = Some(Box::new(a_row(&mut c, 2))); } });
+    let (rows, set_rows) = two();
+    both("a pointer straight to a part", rows, set_rows, |r| { let f: fn(&mut Place) = |p| p.x += 50; f(&mut r[0].at); let g: &dyn Fn(&mut [u32; 2]) = &|g| g[0] += 50; g(&mut r[0].grid[1]); });
+}
+// What is given up for good is somebody's as long as the page is there.
+fn leaked() {
+    let (boxes, set_boxes) = signal(vec![Box::new(Place { x: 1, y: 1 }), Box::new(Place { x: 2, y: 2 })]);
+    let was = as_it_is(boxes);
+    let mut out: Option<&'static mut Place> = None;
+    set_boxes.update(|b| out = Some(Box::leak(b.remove(0))));
+    out.unwrap().x = 99;
+    is_still("a box in a variable", &was);
+    let out: Cell<Option<&'static mut Place>> = Cell::new(None);
+    set_boxes.update(|b| out.set(Some(Box::leak(b.remove(0)))));
+    out.take().unwrap().x = 99;
+    is_still("a box in a cell", &was);
+    let (lists, set_lists) = signal(vec![vec![Place { x: 1, y: 1 }], vec![]]);
+    let was = as_it_is(lists);
+    let mut out: Option<&'static mut [Place]> = None;
+    set_lists.update(|l| out = Some(l.remove(0).leak()));
+    out.unwrap()[0].x = 99;
+    is_still("a list in a variable", &was);
+}
+// A value can have a cell in it that others have too.
+#[derive(Clone)]
+struct Keeps { rows: Vec<Row>, bag: &'static Bag, count: &'static Cell<u32> }
+fn kept_within() {
+    let (bag, count): (&'static Bag, &'static Cell<u32>) = (Box::leak(Box::default()), Box::leak(Box::default()));
+    let (all, set_all) = signal(Keeps { rows: two().0.get(), bag, count });
+    let told: &'static Cell<u32> = Box::leak(Box::default());
+    effect(move || all.with(|a| a.count.get()), move |n: u32| told.set(n));
+    all.with(|old| {
+        let was = old.rows.clone();
+        set_all.update(|a| { let one = a.rows.remove(0); a.bag.borrow_mut().push(one); a.count.set(7); });
+        adds(&mut bag.borrow_mut()[0]);
+        assert!(old.rows == was, "a cell in the value itself changed what was there before");
+    });
+    set_all.update(|a| a.count.set(8));
+    land();
+    assert_eq!(told.get(), 8);
+}
 static COUNT: AtomicU32 = AtomicU32::new(0);
 fn count() -> u32 { COUNT.fetch_add(1, Ordering::Relaxed) }
 fn with_statics() {
@@ -327,6 +383,13 @@ fn ended_by_another() {
     land();
     sizes.with(|s| assert_eq!(s, &[1, 1, 1, 1, 4, 4, 1, 1, 4]));
 }
+// What was copied already counts no more once there is another one in its place.
+fn another_in_its_place() {
+    let (rows, set_rows) = two();
+    both("another row by name", rows, set_rows, |r| { let other = r[1].clone(); let one = &mut r[0]; one.at.x = 20; *one = other; one.at.x += 1; one.tags.push("o".into()); });
+    both("another row behind a `&mut`", rows, set_rows, |r| { let one = &mut r[0]; one.at.x = 20; let mut other = Row { id: 9, ..one.clone() }; std::mem::swap(one, &mut other); one.at.x += 1; other.at.y += 1; r.push(other); });
+    both("another part", rows, set_rows, |r| { let one = &mut r[0]; one.at.x = 20; one.at = Place { x: 5, y: 6 }; one.at.y += 1; one.grid[0][0] = 3; one.grid[0] = [8, 8]; one.grid[0][1] += 1; });
+}
 #[derive(Clone, PartialEq, Debug)]
 struct Around { at: [Place; 1], inside: (Only, u32) }
 fn by_two_pointers() {
@@ -338,6 +401,15 @@ fn by_two_pointers() {
         (*p).at[0].y = 3; (*p).inside.1 += 1; (*p).inside.0.0.push(4);
         (*q).inside = (Only(vec![9]), 9);
         (*p).inside.1 += 1;
+    });
+    both("a raw pointer and a name for one place", one, set_one, |a| {
+        let mut mine = a.clone();
+        std::mem::swap(a, &mut mine);
+        let p = &raw mut mine;
+        mine.at[0].x = 2;
+        unsafe { (*p).at = [Place { x: 7, y: 7 }] };
+        mine.at[0].y = 3;
+        *a = mine;
     });
 }
 fn with_guesses() {
@@ -410,6 +482,11 @@ fn is_there_once() {
     let now = parts();
     assert!(now[0] == was[2] && now[2] == was[0], "what a change left alone was copied");
     assert!(now[1].0 != was[1].0 && now[1].1 != was[1].1);
+    set_rows.update(|r| r[1].id = "12".parse::<u32>().unwrap());
+    land();
+    set_rows.update(|r| r[1].id = format!("{:?}", Some(Place { x: 1, y: 2 })).len() as u32);
+    land();
+    assert!(parts() == now, "what makes a text or says why a program stops made a change copy everything");
 }
 fn nothing_is_no_news() {
     let (rows, set_rows) = two();
@@ -426,9 +503,13 @@ fn main() {
     taken_out();
     kept_by_what_it_finds();
     by_others();
+    by_others_of_each_kind();
+    leaked();
+    kept_within();
     within_another();
     given_and_changed_again();
     ended_by_another();
+    another_in_its_place();
     by_two_pointers();
     with_statics();
     between_signals();

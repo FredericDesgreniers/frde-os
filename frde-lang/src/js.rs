@@ -518,6 +518,7 @@ struct Writer<'a> {
     goes_in: Option<mir::Place>,
     copied: Vec<(mir::Place, Ex)>,
     is_set_twice: Vec<bool>,
+    has_a_raw_one: Vec<bool>,
     out: Vec<St>,
     at: Span,
 }
@@ -646,15 +647,10 @@ impl Writer<'_> {
         }
     }
     fn copied_first(&mut self, x: Ex, t: Ty) -> Option<Ex> {
-        if !self.p.sharing.copies_what_it_changes || !may_be_there_twice(t) {
+        if !self.p.sharing.copies_what_it_changes {
             return None;
         }
-        let how = match lang_of(t) {
-            "vec" => "own_list",
-            "box" => "own_box",
-            _ if has_to_be_copied(t) => "own_object",
-            _ => return None,
-        };
+        let how = how_to_own_one(t)?;
         Some(self.set("own", Ex::call(how, vec![x], Does::Changes)))
     }
     fn behind_to_go_in(&mut self, p: Ex, pointer: Ty) -> Ex {
@@ -742,7 +738,7 @@ impl Writer<'_> {
         };
         let mut variant = 0;
         // WHY: two raw pointers can lead to one place, and then what one of them puts there is news for the other.
-        let mut is_behind_a_raw_one = false;
+        let mut is_behind_a_raw_one = self.has_a_raw_one[p.local as usize];
         for (n, (j, t)) in p.path.iter().enumerate() {
             let t = self.ty(*t);
             self.will_change = to_change.contains(&n);
@@ -1329,7 +1325,9 @@ impl Writer<'_> {
                 return plain("true");
             }
         }
-        let f = self.p.name(i);
+        // WHY: what only says why a program stops, and is given nothing that it could change, has nothing to do with a change.
+        let only_stops = ret.is_never() && !args.iter().any(|a| gives_one_away(a.0));
+        let f = if only_stops { self.p.name_of_the_one(i, false) } else { self.p.name(i) };
         self.call_named(f, args, ret)
     }
     fn joined(&mut self, form: &str, all: Arg, ret: Ty) -> Ex {
@@ -1993,6 +1991,9 @@ impl Writer<'_> {
         let mut flow = Flow { steps: vec![], goes: vec![], returns: None };
         let mut is_set: Vec<bool> = (0..self.tys.len()).map(|l| (1..=params).contains(&l)).collect();
         for (s, _) in body.blocks.iter().flat_map(|b| &b.steps) {
+            if let Step::Set(_, Rv::Raw(_, p)) = s {
+                self.has_a_raw_one[p.local as usize] = true;
+            }
             if let Step::Set(p, _) | Step::Call(p, ..) = s {
                 if p.path.is_empty() && std::mem::replace(&mut is_set[p.local as usize], true) {
                     self.is_set_twice[p.local as usize] = true;
@@ -2140,7 +2141,7 @@ pub fn shared_instead(f: u32) -> Option<&'static str> {
 
 impl Program {
     fn writer(&mut self, args: Tys) -> Writer<'_> {
-        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], out: vec![], at: Span(0) }
+        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], has_a_raw_one: vec![], out: vec![], at: Span(0) }
     }
     fn make(&mut self, i: Inst) -> Option<Function> {
         let (params, ret) = sig_of(i);
@@ -2173,6 +2174,7 @@ impl Program {
         }
         w.is_cell = vec![false; w.tys.len()];
         w.is_set_twice = w.is_cell.clone();
+        w.has_a_raw_one = w.is_cell.clone();
         let given: Vec<Arg> = params.iter().enumerate().map(|(i, t)| (*t, if is_empty(*t) { plain("undefined") } else { Ex::var(i as Var + 1) })).collect();
         let x = match i {
             Inst::DropInPlace(t) => {
@@ -2216,6 +2218,7 @@ impl Writer<'_> {
         }
         self.is_cell = vec![false; self.tys.len()];
         self.is_set_twice = self.is_cell.clone();
+        self.has_a_raw_one = self.is_cell.clone();
     }
     fn drop_all(&mut self, t: Ty, p: Ex) {
         if let Some(e) = match *t { Kind::Slice(e) | Kind::Array(e, _) => Some(e), _ => None } {
