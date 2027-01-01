@@ -832,18 +832,28 @@ fn hostile_notes_to_a_follower(seed: u64) {
         (0..8).for_each(|_| p.run(1000 * (i as u64 % 2)));
     }
     assert!(p.agree(), "seed {seed}: it never followed");
-    for kind in ["welcome", "events"] {
+    p.hears(HERE);
+    (0..4).for_each(|_| p.run(1000));
+    for kind in ["welcome", "events", "again"] {
         assert!(p.said_by_the_machine.iter().any(|n| n.get(kind).is_some()), "seed {seed}: the machine never said {kind}");
     }
+    let mut again = p.said_by_the_machine.iter().rfind(|n| n.get("again").is_some()).unwrap().clone();
+    let tick = json!({"at": 1, "by": {"view": {"name": "Ring"}}, "event": "app_ran", "name": "Ring", "input": "tick", "changes": [], "times": u64::MAX});
+    assert!(fos_json::from_value::<fos_harness::Event>(tick.clone()).unwrap().count() == u64::MAX);
+    again["again"]["events"] = json!([tick, tick]);
+    p.hears(&again.to_string());
+    (0..4).for_each(|_| p.run(1000));
+    assert!(p.agree(), "seed {seed}: a second answer with more ticks than can be counted");
     let welcome = Note::Welcome { tab: "b".into(), n: 1, run: fos_link::Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
     p.hears(&fos_json::to_string(&welcome));
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 
     let (mut drawn, mut believed) = (0, 0);
     for _ in 0..80 {
-        let kind = *rng.pick(&["welcome", "events", "events", "did"]);
-        if kind == "welcome" {
-            // WHY: it asks to join, and the false welcome is the first to arrive.
+        let kind = *rng.pick(&["welcome", "events", "events", "did", "again"]);
+        let while_it_asks = kind == "welcome" || kind == "again" && rng.below(2) == 0;
+        if while_it_asks {
+            // WHY: it asks to join, and the false answer is the first to arrive.
             p.hears(HERE);
             p.up += 1000;
             p.follower.step(NOW + p.up, p.up).unwrap();
@@ -853,7 +863,7 @@ fn hostile_notes_to_a_follower(seed: u64) {
             continue;
         }
         let mut note = (*rng.pick(&some)).clone();
-        if kind == "events" {
+        if kind == "events" || kind == "again" {
             note[kind]["after"] = p.follower.state_as_far_as_it_knows().unwrap().events.into();
         }
         let mut count = 0;

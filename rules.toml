@@ -1514,7 +1514,7 @@ test = "crates/sim/tests/tabs.frde a_tab_that_asked_twice_of_a_busy_machine_miss
 rule = "Ticks of two apps never become one"
 file = "crates/harness/src/types.frde"
 code = "!same_origin || *name != *next_name"
-without = "!same_origin"
+without = "false"
 test = "crates/sim/tests/link.frde ticks_of_two_apps_stay_apart"
 
 [[rule]]

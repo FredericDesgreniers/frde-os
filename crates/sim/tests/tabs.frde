@@ -782,6 +782,32 @@ fn a_tab_that_asked_twice_of_a_busy_machine_misses_nothing() {
 }
 
 #[test]
+fn a_second_answer_also_says_what_the_agent_says() {
+    let mut b = two();
+    b.ask("b", "hello");
+    let until_nothing_else_moves = 84;
+    b.run(until_nothing_else_moves);
+    let above_the_light_in_the_pill = |b: &Browser| {
+        let (frame, w) = b.tabs["b"].0.frame();
+        frame[..frame.len() - (90 * w) as usize].to_vec()
+    };
+    let mut before = above_the_light_in_the_pill(&b);
+    b.run(5);
+    assert!(above_the_light_in_the_pill(&b) == before);
+    let (state, screen) = (b.state("b").clone(), b.tabs["b"].0.screen().unwrap());
+    let run = Run { boots: 1, first_joined_at: 1 };
+    let welcome = Note::Welcome { tab: "b".into(), n: 90, run, screen, state: Box::new(state.clone()), saying: Some("These are the first words".into()) };
+    let again = Note::Again { tab: "b".into(), n: 91, screen, after: state.events, events: vec![], beat: 1, saying: Some("Others came after those".into()), then_all_is: fos_link::fingerprint(&state) };
+    for note in [welcome, again] {
+        b.note_from_nobody_to("b", note);
+        b.run(20);
+        let now = above_the_light_in_the_pill(&b);
+        assert!(now != before);
+        before = now;
+    }
+}
+
+#[test]
 fn a_clock_moves_in_every_tab() {
     let mut b = two();
     let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";

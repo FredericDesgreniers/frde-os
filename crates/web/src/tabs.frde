@@ -137,10 +137,11 @@ impl Follower {
                 (self.screen, self.beat, self.saying) = (Some(screen), beat, saying);
                 self.joined_again_from_this_note(n, me, out);
             }
-            Note::Again { tab, n, after, events, .. } if tab == me && self.joined => {
-                self.heard_a_second_answer(n, after.saturating_add(events.iter().map(|e| e.count()).sum()));
+            Note::Again { tab, n, after, events, beat, saying, .. } if tab == me && self.joined => {
+                self.beat = beat;
+                self.heard_a_second_answer(n, events.iter().fold(after, |all, e| all.saturating_add(e.count())), saying);
             }
-            Note::Welcome { tab, n, state, .. } if tab == me && self.joined => self.heard_a_second_answer(n, state.events),
+            Note::Welcome { tab, n, state, saying, .. } if tab == me && self.joined => self.heard_a_second_answer(n, state.events, saying),
             Note::Heard { tab } if tab == me && self.joined => self.tell_what_had_to_wait(me, out),
             Note::Full { tab } if tab == me => (self.full, self.refused_since_we_asked) = (true, true),
             Note::Events { tab, n, after, events, beat, saying } if tab == me && self.joined => {
@@ -166,8 +167,8 @@ impl Follower {
         self.tell_what_had_to_wait(me, out);
     }
 
-    fn heard_a_second_answer(&mut self, n: u64, the_machine_thinks_we_have: u64) {
-        self.last_note = n;
+    fn heard_a_second_answer(&mut self, n: u64, the_machine_thinks_we_have: u64, saying: Option<String>) {
+        (self.last_note, self.saying) = (n, saying);
         if self.state.as_ref().is_none_or(|s| s.events != the_machine_thinks_we_have) {
             self.start_from_the_state_again_as_we_missed_something();
         }
