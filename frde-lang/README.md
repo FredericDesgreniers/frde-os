@@ -114,6 +114,7 @@ frde build --web examples/web/circle.frde -o examples/web/circle.wasm
 - **WebAssembly built in.** No other tools.
 - **Pages too.** `--js` makes a page of a program with tags in it, and `--server` one that begins on a server, as the shop in `examples/web/crate.frde`. It learned from
   [Solid](https://github.com/solidjs/solid). `WEB.md` has all of it.
+- **Apps too.** `--app` makes a Mac app of that same page, with a window of its own and no browser in it, as `examples/app/Tasks.frde`. Apps for a phone aren't there yet.
 
 ## Not there yet
 

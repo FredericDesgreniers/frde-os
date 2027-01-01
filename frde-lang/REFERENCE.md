@@ -54,6 +54,21 @@ given a name that leads there, also if it doesn't call it. `--used <file>` write
   a function that takes as many things as it's given, such as `open`, those come on the stack there, so fill the eight registers first.
 - Loops run once around at a time, since there are no vectors of ARM yet.
 
+### An app
+
+`frde build --app Tasks.frde` makes `Tasks.app`, a Mac app with a window of its own, of a program that is also a page with `--js`. There is no browser in it and no
+JavaScript: the tags, what follows from a signal, the styles, the letters and the drawing are all in the program, in `std/native`. `examples/app/Tasks.frde` is one.
+
+- `css.frde` reads the styles, of the program and of each library that it names, `layout.frde` works out where everything is as a browser does, and `paint.frde`
+  draws it into dots, with the letters that `font.frde` reads from the fonts of the styles and then from those of the system. Only what differs from before is drawn again.
+- All that is a Mac's is in `window_on_a_mac.frde`: the window, mouse and keys, the clipboard and the menu.
+- It knows the part of CSS that our own libraries use: blocks, lines, flex, grid and tables, layers, what scrolls or sticks, rounded corners, shadows,
+  straight gradients, transitions, `::before`, `::after` and media queries. What it doesn't know changes nothing. There are no pictures but `svg` with lines and shapes, no letters in color and no text from right to left.
+- There is no server behind it, so what is `#[server]` fails, and there are no passkeys.
+- What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses.
+- With `--linux` it has no window, and each app can be told what to do with `--script`, line by line: `size 800 600 2 dark` first, then `press x y`, `write`, `key`, `scroll x y by`,
+  `wait ms`, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot.
+
 ## The language
 
 It's Rust's language: ownership, borrowing, traits, generics, closures, pattern matching, `macro_rules!`,

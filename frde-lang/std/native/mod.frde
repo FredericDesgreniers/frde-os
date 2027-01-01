@@ -165,6 +165,8 @@ pub fn show_made<T: 'static>(at: Node, read: Js, put: impl Fn(Node, &T) -> Node 
 pub struct Happened { pub target: N, pub on: Cell<N>, pub key: &'static str, pub x: f64, pub y: f64, pub is_prevented: Cell<bool>, pub stops: Cell<bool> }
 pub fn listen(node: Node, name: Js, f: Js) { n(node).listeners.push((text_of(name), f)) }
 pub fn tell(target: N, name: &str, key: &'static str, (x, y): (f64, f64)) -> bool {
+    // WHY: most of what happens, such as each move of a mouse, is of interest to nobody.
+    if !std::iter::successors(Some(target), |n| n.parent.get()).any(|n| n.listeners.now().iter().any(|l| l.0 == name)) { return true }
     let e: &'static Happened = kept(Happened { target, on: Cell::new(target), key, x, y, is_prevented: Cell::new(false), stops: Cell::new(false) });
     let mut at = Some(target);
     while let Some(n) = at {

@@ -33,7 +33,7 @@ pub struct Style {
 }
 
 #[derive(Clone, Debug)]
-enum Sign { Tag(String), Id(String), Class(String), Has(String, char, String), Not(Vec<Selector>), Is(Vec<Selector>), Contains(Vec<(char, Selector)>), Nth(i32, i32), Last, Hover, Active, Focus, FocusInside, Off, On, Root, Empty, Never }
+enum Sign { Tag(String), Id(String), Class(String), Has(String, char, String), Not(Vec<Selector>), Is(Vec<Selector>), Contains(Vec<(char, Selector)>), Nth(i32, i32), Last, Hover, Active, Focus, FocusSeen, FocusInside, Off, On, Root, Empty, Never }
 type Selector = Vec<(char, Vec<Sign>)>;
 struct Rule { when: Vec<String>, of: Selector, part: Option<String>, weight: u32, nth: u32, says: std::rc::Rc<Vec<(String, String, bool)>> }
 pub struct Font { pub family: String, pub weight: u32, pub bytes: Vec<u8> }
@@ -161,7 +161,7 @@ fn selector(s: &str) -> Selector {
                 if c.get(i) == Some(&'(') { let (from, mut depth) = (i + 1, 0); while i < c.len() { depth += (c[i] == '(') as i32 - (c[i] == ')') as i32; i += 1; if depth == 0 { break } } inside = c[from..i - 1].iter().collect(); }
                 let list = || split(&inside, ',').into_iter().map(selector).collect::<Vec<_>>();
                 now.push(match n.as_str() {
-                    "hover" => Sign::Hover, "active" => Sign::Active, "focus-visible" | "focus" => Sign::Focus, "focus-within" => Sign::FocusInside, "disabled" => Sign::Off, "checked" => Sign::On, "root" => Sign::Root, "empty" => Sign::Empty,
+                    "hover" => Sign::Hover, "active" => Sign::Active, "focus" => Sign::Focus, "focus-visible" => Sign::FocusSeen, "focus-within" => Sign::FocusInside, "disabled" => Sign::Off, "checked" => Sign::On, "root" => Sign::Root, "empty" => Sign::Empty,
                     "first-child" => Sign::Nth(0, 1), "last-child" => Sign::Last,
                     "not" => Sign::Not(list()), "is" | "where" => Sign::Is(list()),
                     "has" => Sign::Contains(split(&inside, ',').into_iter().map(|s| { let how = s.chars().next().filter(|c| matches!(c, '>' | '+' | '~')); (how.unwrap_or(' '), selector(s.trim_start_matches(['>', '+', '~', ' ']))) }).collect()),
@@ -204,7 +204,9 @@ fn sign_fits(s: &Sign, n: N, a: &Around) -> bool {
         Sign::Last => tag_after(n).is_none(),
         Sign::Hover => is_in(n, a.hover),
         Sign::Active => is_in(n, a.active),
-        Sign::Focus => a.shows_focus && a.focus == Some(n),
+        Sign::Focus => a.focus == Some(n),
+        // WHY: someone who pressed a button knows where they are, but not where what they type will go.
+        Sign::FocusSeen => a.focus == Some(n) && (a.shows_focus || super::view::is_written_in(n)),
         Sign::FocusInside => is_in(n, a.focus),
         Sign::Off => n.attribute("disabled").is_some(),
         Sign::On => n.is_checked.get(),

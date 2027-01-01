@@ -10,7 +10,7 @@ pub enum Line { Move(f32, f32), To(f32, f32), Curve(f32, f32, f32, f32, f32, f32
 pub type Shape = Vec<Line>;
 fn bend(out: &mut Shape, (x0, y0): (f32, f32), (cx, cy): (f32, f32), (x, y): (f32, f32)) { let t = 2.0 / 3.0; out.push(Line::Curve(x0 + (cx - x0) * t, y0 + (cy - y0) * t, x + (cx - x) * t, y + (cy - y) * t, x, y)) }
 
-// A list of CFF: how many, and where each begins. The last one is where all of it ends.
+// WHY: a list of CFF says how many there are, and where each begins. The last one is where all of it ends.
 fn part_of_list(b: &[u8], at: usize, n: usize) -> Option<(usize, usize)> {
     let (count, size) = (u16_at(b, at), u8_at(b, at + 2));
     if n >= count || size == 0 || size > 4 { return None }
