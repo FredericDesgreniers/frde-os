@@ -54,9 +54,10 @@ impl<T> Vec<T> {
     #[inline] pub unsafe fn set_len(&mut self, n: usize) { self.len = n; }
     #[inline] pub fn as_ptr(&self) -> *const T { self.p.as_ptr() as *const T }
     #[inline] pub fn as_mut_ptr(&mut self) -> *mut T { self.p.as_ptr() }
-    #[inline] pub fn as_slice(&self) -> &[T] { unsafe { slice::from_raw_parts(self.p.as_ptr() as *const T, self.len) } }
-    #[inline] pub fn as_mut_slice(&mut self) -> &mut [T] { unsafe { slice::from_raw_parts_mut(self.p.as_ptr(), self.len) } }
+    #[inline] #[js = "all_in"] pub fn as_slice(&self) -> &[T] { unsafe { slice::from_raw_parts(self.p.as_ptr() as *const T, self.len) } }
+    #[inline] #[js = "all_in"] pub fn as_mut_slice(&mut self) -> &mut [T] { unsafe { slice::from_raw_parts_mut(self.p.as_ptr(), self.len) } }
     #[inline]
+    #[js = "push"]
     pub fn push(&mut self, v: T) { if self.len == self.cap { self.grow(1) } unsafe { self.p.as_ptr().add(self.len).write(v); self.len = crate::intrinsics::add_wrap(self.len, 1); } }
     #[inline] pub fn push_mut(&mut self, v: T) -> &mut T { self.push(v); let n = self.len - 1; &mut self.as_mut_slice()[n] }
     #[inline] pub fn pop(&mut self) -> Option<T> { if self.len == 0 { return None } unsafe { self.len = crate::intrinsics::sub_wrap(self.len, 1); Some(self.p.as_ptr().add(self.len).read()) } }
@@ -199,6 +200,7 @@ impl<T: Clone> From<Cow<[T]>> for Vec<T> { fn from(c: Cow<[T]>) -> Self { c.into
 impl<T> From<crate::collections::VecDeque<T>> for Vec<T> { fn from(d: crate::collections::VecDeque<T>) -> Self { d.into_iter().collect() } }
 impl<T> Extend<T> for Vec<T> { fn extend<I: IntoIterator<Item = T>>(&mut self, i: I) { 
     let mut i = i.into_iter();
+    if cfg!(target_arch = "js") { for v in i { self.push(v); } return }
     self.reserve(i.size_hint().0);
     // WHY: counted here, so that it doesn't go through memory each time.
     let (mut p, mut n, mut cap) = (self.p.as_ptr(), self.len, self.cap);

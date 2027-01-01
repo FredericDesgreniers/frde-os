@@ -907,20 +907,25 @@ function rows(at, items, key, make, same) {
     const quick = (o, v) => (key ? o.key_ === key(v) : same(o.v, v));
     const landed = r === n ? had : n.v;
     const now = new Array(all.w);
-    let i = 0, end = 0, old = landed;
+    let i = 0, end = all.w, old = landed, old_end = old.length;
     const use = (i, o) => {
       now[i] = o;
       const m = written(o);
       if (key && !same((in_world(m, world) ?? m).v, all_at(i))) put_in_world(m, all_at(i), world);
     };
     const all_at = (i) => all.o[all.k + i];
-    while (i < all.w && i < old.length && quick(old[i], all_at(i))) use(i, old[i++]);
-    while (end < all.w - i && end < old.length - i && quick(old[old.length - 1 - end], all_at(all.w - 1 - end))) use(all.w - 1 - end, old[old.length - 1 - end++]);
-    old = old.slice(i, old.length - end);
+    for (;;) {
+      while (i < end && i < old_end && quick(old[i], all_at(i))) use(i, old[i++]);
+      while (i < end && i < old_end && quick(old[old_end - 1], all_at(end - 1))) use(--end, old[--old_end]);
+      if (Math.min(end, old_end) - i < 2 || !quick(old[i], all_at(end - 1)) || !quick(old[old_end - 1], all_at(i))) break;
+      use(--end, old[i]);
+      use(i++, old[--old_end]);
+    }
+    old = old.slice(i, old_end);
     if (had !== landed) old.push(...had.filter((o) => waits_to_land(o) && !o.is_gone_));
     const by_key = key && new Map(old.toReversed().map((o) => [o.key_, o]));
     const left = new Set(old);
-    for (; i < all.w - end; i++) {
+    for (; i < end; i++) {
       const v = all_at(i);
       let found;
       if (key) found = by_key.get(key(v));
@@ -928,7 +933,7 @@ function rows(at, items, key, make, same) {
       if (found && left.delete(found)) use(i, found);
       else now[i] = row(n, v, key, make);
     }
-    if (world) for (const o of now) world.rows_gone_.delete(o);
+    if (world?.rows_gone_.size) for (const o of now) world.rows_gone_.delete(o);
     for (const o of left) {
       if (waits_to_land(o)) gone(o);
       else {
@@ -971,10 +976,35 @@ function row(n, v, key, make) {
   }
   return o;
 }
+function begin_of_row(o) {
+  const node = current(o.node_);
+  return node.first_ ?? node;
+}
+function place_row(o, inside, next) {
+  const node = current(o.node_);
+  if (node.nextSibling !== next) place(node, inside, next);
+}
+// WHY: most changes leave nearly all rows where they are, and two that change places are seen from both ends.
 function place_rows(at, now, had) {
+  const inside = at.parentNode;
+  let i = 0, end = now.length, old_end = had.length;
+  const next_of_all = () => (end < now.length ? begin_of_row(now[end]) : at);
+  for (;;) {
+    while (i < end && i < old_end && now[i] === had[i]) i++;
+    while (i < end && i < old_end && now[end - 1] === had[old_end - 1]) end--, old_end--;
+    if (Math.min(end, old_end) - i < 2 || now[end - 1] !== had[i] || now[i] !== had[old_end - 1]) break;
+    const next = next_of_all();
+    place_row(now[i], inside, begin_of_row(had[i]));
+    place_row(had[i++], inside, next);
+    end--;
+    old_end--;
+  }
+  if (i < end || i < old_end) place_other_rows(next_of_all(), inside, now.slice(i, end), had.slice(i, old_end));
+}
+function place_other_rows(at, inside, now, had) {
   const stay = new Set(had.length ? now : []);
   const nth = new Map();
-  if (now.length === 0 && had.length > 0 && at.parentNode.childNodes.length === had.length + 1) at.parentNode.replaceChildren(at);
+  if (now.length === 0 && had.length > 0 && inside.childNodes.length === had.length + 1) inside.replaceChildren(at);
   for (const o of had) {
     if (stay.has(o)) nth.set(o, nth.size);
     else {
@@ -983,7 +1013,6 @@ function place_rows(at, now, had) {
     }
   }
   const keep = longest_in_order(nth.size ? now.map((o) => nth.get(o) ?? -1) : []);
-  const inside = at.parentNode;
   // WHY: a `<select>` chooses what is put in it first, so that has to be the first one.
   if (!nth.size && now.length && current(now[0].node_).parentNode !== inside) {
     const all = new_many();

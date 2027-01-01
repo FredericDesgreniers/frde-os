@@ -68,10 +68,12 @@ macro_rules! ints {
             #[inline] fn ge(&self, o: &$t) -> bool { *self >= *o }
         }
         // WHY: the compiler knows this form.
-        impl Ord for $t { #[inline] fn cmp(&self, o: &$t) -> Ordering { unsafe { crate::intrinsics::transmute(crate::intrinsics::sub_wrap((*self > *o) as i8, (*self < *o) as i8)) } } }
+        impl Ord for $t { #[inline] fn cmp(&self, o: &$t) -> Ordering { if cfg!(target_arch = "js") { return order(*self, *o) } unsafe { crate::intrinsics::transmute(crate::intrinsics::sub_wrap((*self > *o) as i8, (*self < *o) as i8)) } } }
     )* };
 }
 ints!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize bool char);
+#[js = "order"]
+fn order<T: PartialOrd>(a: T, b: T) -> Ordering { if a < b { Less } else if a > b { Greater } else { Equal } }
 macro_rules! floats {
     ($($t:ty)*) => { $(
         impl PartialEq for $t { #[inline] fn eq(&self, o: &$t) -> bool { *self == *o } #[inline] fn ne(&self, o: &$t) -> bool { *self != *o } }

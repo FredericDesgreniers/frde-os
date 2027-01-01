@@ -19,8 +19,15 @@ fn main() {
         println!("{a} {a:?} {a:.2} {:?} {:e}", a as f32, a);
     }
     println!("{h:x}");
-    for s in ["1", "0.1", "1e10", "-3.25e-7", "nan", "inf", "x", "", ".5", "5.", "179769313486231570000000000000000000000000000000000000000000000000000000", "2.2250738585072011e-308", "9007199254740993"] {
+    for s in ["1", "0.1", "1e10", "-3.25e-7", "nan", "inf", "x", "", ".5", "5.", "179769313486231570000000000000000000000000000000000000000000000000000000", "2.2250738585072011e-308", "9007199254740993", "+1", "-", "+", ".", "e5", "1e", "1e+", "1e+2", "1E5", "1.e2", " 1", "1 ", "1_0", "0x10", "Infinity", "-INF", "+iNf", "infinit", "-NaN", "1e999", "-1e-999", "1\n", "٣", "00012.50"] {
         println!("{s} {:?} {:?}", s.parse::<f64>().ok(), s.parse::<f32>().ok());
     }
+    // Whoever sends a long one to a server doesn't keep it from answering others.
+    let long = "1".repeat(1 << 20);
+    let began = std::time::Instant::now();
+    for s in [format!("{long}x"), format!("{long}."), format!(".{long}e"), format!("1e{long}x"), format!("{long}.{long}x")] {
+        println!("{} {:?}", s.len(), s.parse::<f64>().is_ok());
+    }
+    println!("{}", began.elapsed().as_secs() < 10);
     println!("{:8.3}|{:<8.1}|{:+}|{:08.2}", 3.14159, 2.0, 1.5, -1.5);
 }

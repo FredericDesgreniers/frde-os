@@ -550,9 +550,13 @@ impl Writer<'_> {
         error(self.at, why);
         plain("undefined")
     }
-    fn place_in_source(&mut self) -> Ex {
+    // WHY: where it is in the library tells nobody how to mend a page, and there are so many of these that they make it larger.
+    fn and_its_place(&mut self, mut all: Vec<Ex>) -> Vec<Ex> {
         let (file, line, _) = self.at.place();
-        plain(&quoted(&format!("{}:{line}", short(file))))
+        if is_for(For::Server) || !short(file).starts_with("std/") {
+            all.push(plain(&quoted(&format!("{}:{line}", short(file)))));
+        }
+        all
     }
 
     fn read(&mut self, p: &Pl) -> Ex {
@@ -901,6 +905,9 @@ impl Writer<'_> {
         if nums.iter().enumerate().all(|(i, n)| *n == i as i128) {
             return v;
         }
+        if let Some(least) = first_if_in_a_row(&nums) {
+            return Ex::two("+", PLUS, v, whole(least));
+        }
         let all = nums.iter().map(|n| whole(*n).is_text().unwrap().to_string()).collect::<Vec<_>>().join(", ");
         Ex::of(&format!("[{all}][{{}}]"), WHOLE, vec![(v, 0)])
     }
@@ -935,7 +942,6 @@ impl Writer<'_> {
             }
             Looks::Whole(i) => {
                 let name = |w: &str| format!("{w}_{}", int_name(i));
-                let at = self.place_in_source();
                 let f = match op {
                     Add => "add", Sub => "sub", Mul => "mul", Div => "div", Rem => "rem", Shl => "shl", Shr => "shr",
                     And | Or | Xor => {
@@ -948,7 +954,8 @@ impl Writer<'_> {
                     }
                     _ => unreachable!(),
                 };
-                Ex::call(&name(f), vec![x, y, at], Does::MayStop)
+                let all = self.and_its_place(vec![x, y]);
+                Ex::call(&name(f), all, Does::MayStop)
             }
             s => unreachable!("{op:?} of {a}: {s:?}"),
         }
@@ -1147,15 +1154,30 @@ impl Writer<'_> {
                 return plain(&if crate::mono::has(crosses, *t) { self.p.shape(*t) } else { "null".into() });
             }
             match (shared_instead(f), &args[..]) {
+                (Some("all_in"), [(_, v)]) => {
+                    let all = Ex::call("all_in", vec![v.clone().behind(false)], Does::Reads);
+                    return self.set("r", all);
+                }
+                (Some("joined"), [(_, form), all]) => {
+                    let Some(form) = self.text_of(form) else { unreachable!() };
+                    return self.joined(&form, all.clone(), ret);
+                }
                 (Some("as_it_is"), [(_, x)]) => return x.clone(),
                 (Some("nothing"), _) => return plain("null"),
-                (Some("string"), [(_, x)]) => return self.result(Ex::call("said", vec![x.clone()], Does::Changes), ret),
+                (Some("string"), [(_, x)]) => return self.result(Ex::call("said", vec![x.clone()], Does::Reads), ret),
                 _ => {}
             }
-            if let Some(name) = shared_instead(f) {
+            if let (Some("push"), [(_, v), (t, x)]) = (shared_instead(f), &args[..]) {
+                if !is_empty(*t) {
+                    self.run(Ex::call("push_to", vec![v.clone().behind(false), x.clone()], Does::Changes));
+                    return plain("undefined");
+                }
+            }
+            if let Some(name) = shared_instead(f).filter(|n| *n != "push") {
                 let given = args.iter().rposition(|a| !is_empty(a.0)).map_or(0, |i| i + 1);
                 let args = args.into_iter().take(given).map(|(t, x)| if is_empty(t) { plain("undefined") } else { x }).collect();
-                return self.result(Ex::call(name, args, Does::Changes), ret);
+                let does = if ["is_same_text", "order", "float_of_text"].contains(&name) { Does::Reads } else { Does::Changes };
+                return self.result(Ex::call(name, args, does), ret);
             }
             if f == lang_fn("assume") {
                 return plain("true");
@@ -1163,6 +1185,47 @@ impl Writer<'_> {
         }
         let f = self.p.name(i);
         self.call_named(f, args, ret)
+    }
+    fn joined(&mut self, form: &str, all: Arg, ret: Ty) -> Ex {
+        let all = if is_empty(all.0) { vec![] } else { self.spread(all) };
+        let mut texts: Vec<Ex> = vec![];
+        let mut next = all.chunks(2);
+        for (i, text) in form.split('\0').enumerate() {
+            if i > 0 {
+                let [(t, x), (by, _)] = next.next().unwrap() else { unreachable!() };
+                let (x, is_a_text) = self.as_text(*t, x.clone(), *by);
+                if texts.is_empty() && !is_a_text {
+                    texts.push(plain("\"\""));
+                }
+                texts.push(x);
+            }
+            if !text.is_empty() {
+                texts.push(plain(&quoted(text)));
+            }
+        }
+        let all = texts.into_iter().reduce(|a, b| Ex::two("+", PLUS, a, b)).unwrap_or_else(|| plain("\"\""));
+        let is_a_string = matches!(*ret, Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "string"));
+        self.set("r", if is_a_string { Ex::call("string_of", vec![all], Does::Nothing) } else { all })
+    }
+    // WHY: what a type says of itself can change something, so each text is there before the next one is asked for.
+    fn as_text(&mut self, mut t: Ty, mut x: Ex, by: Ty) -> (Ex, bool) {
+        let (given, Kind::Ref(_, u)) = (x.clone(), *t) else { unreachable!() };
+        t = u;
+        while let Kind::Ref(_, u) = *t {
+            x = x.behind(false);
+            t = u;
+        }
+        let (text, is_a_text) = match *t {
+            Kind::Str => (Ex::call("said", vec![x], Does::Reads), true),
+            Kind::Adt(..) if lang_of(t) == "string" => (Ex::call("said", vec![Ex::call("all_in", vec![x.behind(false)], Does::Reads)], Does::Reads), true),
+            Kind::Int(_) | Kind::Bool => (x.behind(false), false),
+            Kind::Char => (Ex::call("char_text", vec![x.behind(false)], Does::Reads), true),
+            _ => {
+                let by = self.fn_pointer(by);
+                (Ex::call("shown_by", vec![by, given], Does::Changes), true)
+            }
+        };
+        (self.set("said", text), is_a_text)
     }
     fn from_table(&mut self, me: Ex, d: Ty, n: usize, mut args: Vec<Arg>, ret: Ty) -> Ex {
         self.p.asked_of_tables.insert(methods(d)[n].0);
@@ -1492,6 +1555,9 @@ impl Writer<'_> {
                 if all.iter().enumerate().all(|(i, n)| *n == i as i128) {
                     return v;
                 }
+                if let Some(least) = first_if_in_a_row(&all) {
+                    return Ex::two("-", PLUS, v, whole(least));
+                }
                 let all = all.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", ");
                 Ex::of(&format!("[{all}].indexOf({{}})"), WHOLE, vec![(v, 1)])
             }
@@ -1548,8 +1614,8 @@ impl Writer<'_> {
             Step::CheckIndex { index, list } => {
                 let i = self.local(*index);
                 let n = self.len(*list);
-                let at = self.place_in_source();
-                self.run(Ex::call("index", vec![i, n, at], Does::MayStop));
+                let all = self.and_its_place(vec![i, n]);
+                self.run(Ex::call("index", all, Does::MayStop));
             }
             Step::FreeEmptiedBox(_) | Step::Dead(_) | Step::KeepFixed { .. } => {}
         }
@@ -1616,8 +1682,8 @@ impl Writer<'_> {
                 let v = self.val(v);
                 match looks(t) {
                     Looks::Whole(i) => {
-                        let at = self.place_in_source();
-                        Ex::call(&format!("neg_{}", int_name(i)), vec![v, at], Does::MayStop)
+                        let all = self.and_its_place(vec![v]);
+                        Ex::call(&format!("neg_{}", int_name(i)), all, Does::MayStop)
                     }
                     _ => Ex::of("-{}", PREFIX, vec![(v, WHOLE)]),
                 }
@@ -1891,7 +1957,11 @@ fn key_of(p: Ex) -> Ex {
 fn with_of(p: Ex) -> Ex {
     p.of_pointer("w")
 }
-fn shared_instead(f: u32) -> Option<&'static str> {
+fn first_if_in_a_row(all: &[i128]) -> Option<i128> {
+    let is_small = |n: &i128| n.unsigned_abs() < 1 << 31;
+    all.iter().enumerate().all(|(i, n)| *n == all[0] + i as i128 && is_small(n)).then_some(all[0])
+}
+pub fn shared_instead(f: u32) -> Option<&'static str> {
     ast::attr(func(f).ast.attrs, sym("js")).and_then(|a| a.toks.iter().find(|t| t.t == crate::lex::T::Str)).map(|t| t.sym.str())
 }
 

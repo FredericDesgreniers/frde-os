@@ -64,6 +64,10 @@ pub fn write(out: &mut dyn Write, a: Arguments) -> Result {
 #[js = "format"]
 pub fn format(a: Arguments) -> String { if let Some(s) = a.as_str() { return String::from(s) } let mut s = String::with_capacity(a.template.len()); write(&mut s, a).expect("a formatting trait implementation returned an error"); s }
 
+// WHY: `all` has a reference to each value and the function that writes it, one after the other, and a `\0` in `form` is where the next one goes.
+#[js = "joined"]
+fn joined<T, R>(form: &'static str, all: T) -> R { loop {} }
+
 impl<'a> Formatter<'a> {
     #[inline] pub fn write_str(&mut self, s: &str) -> Result { self.out.write_str(s) }
     #[inline] pub fn write_char(&mut self, c: char) -> Result { self.out.write_char(c) }

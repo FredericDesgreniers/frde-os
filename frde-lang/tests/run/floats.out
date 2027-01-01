@@ -31,5 +31,36 @@ x None None
 179769313486231570000000000000000000000000000000000000000000000000000000 Some(1.7976931348623156e71) Some(inf)
 2.2250738585072011e-308 Some(2.225073858507201e-308) Some(0.0)
 9007199254740993 Some(9007199254740992.0) Some(9007199000000000.0)
++1 Some(1.0) Some(1.0)
+- None None
++ None None
+. None None
+e5 None None
+1e None None
+1e+ None None
+1e+2 Some(100.0) Some(100.0)
+1E5 Some(100000.0) Some(100000.0)
+1.e2 Some(100.0) Some(100.0)
+ 1 None None
+1  None None
+1_0 None None
+0x10 None None
+Infinity Some(inf) Some(inf)
+-INF Some(-inf) Some(-inf)
++iNf Some(inf) Some(inf)
+infinit None None
+-NaN Some(NaN) Some(NaN)
+1e999 Some(inf) Some(inf)
+-1e-999 Some(-0.0) Some(-0.0)
+1
+ None None
+٣ None None
+00012.50 Some(12.5) Some(12.5)
+1048577 false
+1048577 true
+1048578 false
+1048579 false
+2097154 false
+true
    3.142|2.0     |+1.5|-0001.50
 exit 0

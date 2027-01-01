@@ -51,9 +51,17 @@ function write_args(out, a) {
   }
   return 0;
 }
+function can_not_be_shown() {
+  failed("a formatting trait implementation returned an error: Error");
+}
 function told(a) {
   const out = new Told();
-  write_args(new P(out, 0, into_told), a);
+  if (write_args(new P(out, 0, into_told), a)) can_not_be_shown();
+  return out.said;
+}
+function shown_by(f, v) {
+  const out = new Told();
+  if (f(v, new P([{ out: new P(out, 0, into_told), how: PLAIN }], 0))) can_not_be_shown();
   return out.said;
 }
 function string_of(s) {
@@ -96,6 +104,10 @@ function pad_bits(f, v, base, is_upper, prefix) {
 }
 function decimal(up, n) {
   return string_of((up ? "" : "-") + n);
+}
+function float_of_text(s) {
+  const t = said(s), of = RegExp("^([+-]?)(?:(inf|infinity)|(nan)|(?:[0-9]+(?:[.][0-9]*)?|[.][0-9]+)(?:e[+-]?[0-9]+)?)$", "i").exec(t);
+  return !of ? null : of[3] ? NaN : of[2] ? (of[1] === "-" ? -Infinity : Infinity) : Number(t);
 }
 function float_parts(v, is_32) {
   v = Math.abs(v);

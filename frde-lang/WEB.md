@@ -256,24 +256,33 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 
 | | script |
 |---|---|
-| `card.frde`, one value and one button | 6.1 kB |
-| `bench.frde`, a table with a thousand rows | 10.1 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
-| `crate.frde`, the shop, taken over from a server | 20.6 kB |
-| `look.frde`, with every component of the system | 22.7 kB, and 26.3 kB of style, most of it the letters |
+| `card.frde`, one value and one button | 6.0 kB |
+| `bench.frde`, a table with a thousand rows | 9.5 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `crate.frde`, the shop, taken over from a server | 19.2 kB |
+| `look.frde`, with every component of the system | 15.9 kB, and 26.3 kB of style, most of it the letters |
 
-In Chrome, in milliseconds with drawing it. The best of 8 runs of each, taken in turn on a busy computer:
+In Chrome, in milliseconds with drawing it. The best of 4 runs of each, taken in turn on a busy computer:
 
 | | here | Solid 1.9 | Solid 2.0 |
 |---|---|---|---|
-| make 1,000 rows | 19.4 | 17.2 | 17.1 |
-| change every 10th | 5.9 | 4.9 | 4.9 |
-| choose one | 0.1 | 0.1 | 0.1 |
-| swap two | 2.0 | 1.6 | 1.5 |
+| make 1,000 rows | 17.9 | 16.8 | 16.9 |
+| change every 10th | 5.3 | 4.4 | 4.7 |
+| choose one | 0.1 | 0.1 | 0.2 |
+| swap two | 1.9 | 1.6 | 1.5 |
 | remove one | 2.0 | 1.5 | 1.6 |
-| make 10,000 rows | 187 | 175 | 174 |
-| clear 10,000 rows | 21.1 | 18.6 | 19.5 |
+| make 10,000 rows | 178 | 189 | 188 |
+| clear 10,000 rows | 20.8 | 17.9 | 18.9 |
 
 It's written differently there: each label is a signal of its own. Here it's a plain list, and what changed in it is found by comparing. That is where the difference is from.
+
+What made it smaller and what didn't help:
+
+- Names that can't see each other get the same short one, so functions look alike and compress better. A `format!` with only `{}` in it puts the texts together right there.
+  What the browser does itself isn't brought along: reading an `f64`, comparing texts, adding to a list.
+- What stops inside of `std`, as `v[9]` on a `Vec` that is shorter, no longer says which line of `std` that was. It says why, and the browser shows who called it. Arithmetic and `panic!` in the
+  page itself still say their file and line.
+- Tried and left out, because it gave too little for what it costs: texts of the browser instead of bytes, one listener for all clicks, sharing a text until someone changes it,
+  and arithmetic that isn't checked.
 
 ## What isn't built
 

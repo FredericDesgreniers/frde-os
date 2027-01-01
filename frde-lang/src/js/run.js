@@ -7,6 +7,7 @@ class P {
 }
 const nil = new P(null, 1);
 const nowhere = new P(null, 0);
+const ENOUGH_FOR_ALL = 4503599627370496;
 class Stop extends Error {
   constructor(code) {
     super(`stopped with ${code}`);
@@ -88,7 +89,7 @@ function fail(code, at) {
   failed(`attempt to ${why}`, at);
 }
 function failed(why, at) {
-  const line = `panicked at ${at}:\n${why}\n`;
+  const line = `panicked at ${at ?? "std"}:\n${why}\n`;
   if (files) files.writeSync(2, line);
   else console.error(line);
   stop(101);
@@ -149,6 +150,22 @@ function list_at(p, n) {
   const { o: o, k: k } = p;
   return new P({ get 0() { return o[k]; }, set 0(v) { o[k] = v; } }, 0, n);
 }
+function all_in(v) {
+  return list_at(v.p, v.len);
+}
+function push_to(v, x) {
+  if (v.len === v.cap) {
+    if (v.cap === 0) v.p = new P([], 0);
+    v.cap = ENOUGH_FOR_ALL;
+  }
+  v.p.o[v.p.k + v.len++] = x;
+}
+function order(a, b) {
+  return a < b ? 0 : a > b ? 2 : 1;
+}
+function is_same_text(a, b) {
+  return a.w === b.w && compare(a, b, a.w) === 0;
+}
 function view(o, k, n) {
   return new Proxy(new Array(n).fill(0), {
     get: (all, i) => {
@@ -198,7 +215,7 @@ function taken_from(p) {
   return Array.from({ length: p.w }, (_, i) => p.o[p.k + i]).map((v) => (Array.isArray(v) ? v.slice() : v));
 }
 function copied(p) {
-  return { p: new P(taken_from(p), 0), cap: 4503599627370496, len: p.w };
+  return { p: new P(taken_from(p), 0), cap: ENOUGH_FOR_ALL, len: p.w };
 }
 function fill(p, v, n) {
   if (n === 1) p.o[p.k] = v;
@@ -214,6 +231,7 @@ function filled(b, size, signed) {
   return near(signed ? BigInt.asIntN(size * 8, all) : all);
 }
 function compare(a, b, n) {
+  if (a.o === b.o && a.k === b.k) return 0;
   for (let i = 0; i < n; i++) {
     const d = a.o[a.k + i] - b.o[b.k + i];
     if (d !== 0) return d;

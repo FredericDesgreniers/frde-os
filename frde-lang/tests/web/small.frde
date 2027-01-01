@@ -1,0 +1,11 @@
+// What `small.rs` makes of a script.
+mod util {
+    pub type Map<K, V> = std::collections::HashMap<K, V>;
+    pub type Set<K> = std::collections::HashSet<K>;
+}
+#[path = "../../src/js/small.rs"]
+mod small;
+fn main() {
+    let scripts = std::io::read_to_string(std::io::stdin()).unwrap();
+    for s in scripts.split('\0') { print!("{}\0", small::small(s)); }
+}
