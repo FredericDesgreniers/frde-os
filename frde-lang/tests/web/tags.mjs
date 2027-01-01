@@ -14,22 +14,22 @@ async function click(s) {
   await settled();
 }
 
-// `small.rs` gives short names to what we put on tags, and there are tags that have some of those already.
+// `small.frde` gives short names to what we put on tags, and there are tags that have some of those already.
 async function no_tag_has_our_names() {
-  const known = /SHORT_ONES_OF_TAGS[^"]*"([^"]*)"/.exec(await (await fetch("/small.rs")).text())[1].split(" ");
+  const known = /SHORT_ONES_OF_TAGS[^"]*"([^"]*)"/.exec(await (await fetch("/small.frde")).text())[1].split(" ");
   const kinds = Object.getOwnPropertyNames(window).filter((n) => /^(HTML|SVG|MathML).*Element$/.test(n)).map((n) => window[n].prototype);
   for (let kind of [document.createComment(""), document.createTextNode(""), document.createDocumentFragment(), ...kinds]) {
-    for (; kind; kind = Object.getPrototypeOf(kind)) for (const n of Object.getOwnPropertyNames(kind)) if (n.length < 4) is(`${n} is in the list of small.rs`, known.includes(n), true);
+    for (; kind; kind = Object.getPrototypeOf(kind)) for (const n of Object.getOwnPropertyNames(kind)) if (n.length < 4) is(`${n} is in the list of small.frde`, known.includes(n), true);
   }
 }
 
 // `names.mjs` looks at the same, but in Node, which doesn't have all that a page has.
 async function what_a_page_has_is_known() {
-  const known = /OF_THE_BROWSER[^"]*"([^"]*)"/.exec(await (await fetch("/small.rs")).text())[1].split(" ");
+  const known = /OF_THE_BROWSER[^"]*"([^"]*)"/.exec(await (await fetch("/small.frde")).text())[1].split(" ");
   for (const f of ["run", "words", "live", "page", "cross", "names", "over"]) {
     const code = (await (await fetch(`/${f}.js`)).text()).replace(/^\s*\/\/.*$/gm, "").replace(/"(\\.|[^"\\])*"/g, "");
     is(`${f} is one of ours`, code.includes("function "), true);
-    for (const [name] of code.matchAll(/(?<![\w$.])[A-Z]\w+/g)) if (name in window) is(`${name} is in the list of small.rs`, known.includes(name), true);
+    for (const [name] of code.matchAll(/(?<![\w$.])[A-Z]\w+/g)) if (name in window) is(`${name} is in the list of small.frde`, known.includes(name), true);
   }
 }
 

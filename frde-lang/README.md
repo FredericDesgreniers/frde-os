@@ -81,22 +81,22 @@ Running:
 
 | | frde | `rustc -O` |
 |---|---|---|
-| [small allocations](bench/tree.rs) | **0.58 s** | 1.66 s |
-| [quicksort](bench/sort.rs) | 0.68 s | **0.61 s** |
-| [SHA-256](bench/sha256.rs) | 0.65 s | **0.59 s** |
-| [counting words](bench/words.rs) | 0.36 s | **0.30 s** |
-| [floating point](bench/nbody.rs) | 0.95 s | **0.73 s** |
-| [blending pixels](bench/pixels.rs) | **0.51 s** | 0.82 s |
+| [small allocations](bench/tree.frde) | **0.58 s** | 1.66 s |
+| [quicksort](bench/sort.frde) | 0.68 s | **0.61 s** |
+| [SHA-256](bench/sha256.frde) | 0.65 s | **0.59 s** |
+| [counting words](bench/words.frde) | 0.36 s | **0.30 s** |
+| [floating point](bench/nbody.frde) | 0.95 s | **0.73 s** |
+| [blending pixels](bench/pixels.frde) | **0.51 s** | 0.82 s |
 
 **The trade-off:** rustc uses LLVM, which takes long to compile and mostly makes faster code.
 frde-lang has its own small optimiser. It also checks for overflow, which rustc leaves out of a release.
 A single short file takes both about 0.1 s to compile.
 
-<sub>rustc 1.101 with its defaults, i7-12700K, best of 5 runs (3 for the compiler). Try yours: `./bench.py`</sub>
+<sub>rustc 1.101 with its defaults, i7-12700K, best of 5 runs (3 for the compiler).</sub>
 
 ## Install
 
-On x86-64 Linux. It downloads a released compiler, which makes this one from its source:
+On x86-64 Linux, with `curl`. It downloads a released compiler, which makes this one from its source:
 
 ```sh
 git clone https://github.com/FredericDesgreniers/frde-os

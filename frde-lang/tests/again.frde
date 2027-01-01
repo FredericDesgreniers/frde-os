@@ -187,9 +187,9 @@ fn bares(n: u8) -> usize {
     end(1)
 }
 // The same file twice, so its type is at the same place in both.
-#[path = "twin.rs"]
+#[path = "twin.frde"]
 mod one;
-#[path = "twin.rs"]
+#[path = "twin.frde"]
 mod two;
 #[inline(never)]
 fn twins(n: u32) -> bool {

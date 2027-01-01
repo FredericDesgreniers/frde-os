@@ -75,7 +75,7 @@ among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
-`bun`, `node`, and `cargo install --locked cargo-deny`.
+`bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
 ## In a web page
 
@@ -289,7 +289,7 @@ is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If i
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
-other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
+other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.rs` have the details.
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it

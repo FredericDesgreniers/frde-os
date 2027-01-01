@@ -1,4 +1,4 @@
-// Runs what random.rs made, and compares what it does with what it has to do: random.mjs file
+// Runs what random.frde made, and compares what it does with what it has to do: random.mjs file
 import { readFileSync } from "node:fs";
 const f = process.argv[2], module = new WebAssembly.Module(readFileSync(f + ".wasm"));
 const ROOM = 32, APART = 64;
