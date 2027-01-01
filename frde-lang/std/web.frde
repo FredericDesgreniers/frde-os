@@ -9,6 +9,11 @@ pub type Js = *const ();
 pub struct Node(Js);
 type OfThePage = &'static str;
 
+#[cfg(page)] #[path = "native/mod.frde"] pub mod native;
+#[cfg(page)] #[path = "native/script.frde"] mod window_of_the_system;
+#[cfg(page)] use native::*;
+#[cfg(page)] pub use native::{page_part, page_parts, drawn_part, drawn_parts, as_one};
+#[cfg(not(page))]
 #[link(wasm_import_module = "js")]
 extern "C" {
     pub fn page_part(html: OfThePage) -> Node;
@@ -84,6 +89,7 @@ extern "C" {
     fn why_it_failed(x: Js) -> &'static str;
     fn mount(make: Js);
 }
+#[cfg(not(page))]
 mod js {
     use super::{Js, Node};
     macro_rules! of_js { ($($name:literal $f:ident [$($g:ident)*] ($($a:ident: $t:ty),*) -> $r:ty;)*) => { $( #[js = $name] pub fn $f<$($g),*>($($a: $t),*) -> $r { loop {} } )* } }
@@ -128,21 +134,27 @@ mod js {
 // WHY: what a page is made of runs long after the function that made it returned. A variable may be lent to it for so long, because in JavaScript
 // it's there as long as someone can reach it. But then nobody can change it, give it away or drop it any more.
 // The page can also call all of it again while it still runs, as when a handler moves the focus, so nothing here takes an `FnMut`.
-fn calls<R>(f: impl Fn() -> R + 'static) -> Js { js::function(f) }
-fn gives<A, R>(f: impl Fn(A) -> R + 'static) -> Js { js::function(f) }
-// WHY: the page still has what it lends, so nobody may drop that.
-fn lends<A, R>(f: impl Fn(&A) -> R + 'static) -> Js { js::function(move |a: ManuallyDrop<A>| f(&a)) }
-fn lends_and_gives<A, B, R>(f: impl Fn(&A, B) -> R + 'static) -> Js { js::function(move |a: ManuallyDrop<A>, b: B| f(&a, b)) }
+#[cfg(not(page))]
+mod given_to_js {
+    use super::{js, Js, ManuallyDrop, is_plain};
+    pub fn calls<R>(f: impl Fn() -> R + 'static) -> Js { js::function(f) }
+    pub fn gives<A, R>(f: impl Fn(A) -> R + 'static) -> Js { js::function(f) }
+    // WHY: the page still has what it lends, so nobody may drop that.
+    pub fn lends<A, R>(f: impl Fn(&A) -> R + 'static) -> Js { js::function(move |a: ManuallyDrop<A>| f(&a)) }
+    pub fn lends_and_gives<A, B, R>(f: impl Fn(&A, B) -> R + 'static) -> Js { js::function(move |a: ManuallyDrop<A>, b: B| f(&a, b)) }
+    pub fn same<T: PartialEq + 'static>() -> Js {
+        if is_plain::<T>() { js::nothing() } else { js::function(|a: ManuallyDrop<T>, b: ManuallyDrop<T>| *a == *b) }
+    }
+    pub fn finds<A, B>(f: impl Fn(&A) -> &B + 'static) -> Js { js::function(f) }
+    pub fn promise<T: 'static>(f: impl FnOnce() -> T + 'static) -> super::Promise<T> { js::call(js::async_function(f)) }
+}
+#[cfg(not(page))] use given_to_js::*;
 fn calls_once(f: impl FnOnce() + 'static) -> Js {
     let f = Cell::new(Some(f));
     calls(move || if let Some(f) = f.take() { f() })
 }
 fn kept<T: 'static>(v: T) -> &'static T { Box::leak(Box::new(v)) }
 fn is_plain<T>() -> bool { unsafe { std::intrinsics::is_int_char_or_bool::<T>() } }
-fn same<T: PartialEq + 'static>() -> Js {
-    if is_plain::<T>() { js::nothing() } else { js::function(|a: ManuallyDrop<T>, b: ManuallyDrop<T>| *a == *b) }
-}
-
 #[lang = "live"]
 pub struct Live<T>(Js, PhantomData<T>);
 impl<T> Clone for Live<T> { fn clone(&self) -> Self { *self } }
@@ -165,10 +177,12 @@ pub fn effect<T: 'static>(read: impl Fn() -> T + Calculates + 'static, act: impl
     // WHY: the page may act on the same value twice, and `act` has it for itself.
     js::effect(calls(move || Cell::new(Some(read()))), lends(move |v: &Cell<Option<T>>| if let Some(v) = v.take() { act(v) }), EFFECT)
 }
-fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, is_a_part: bool) { unsafe { show_made(at, calls(read), js::function(move |at: Node, v: ManuallyDrop<T>| put(at, &v)), is_a_part) } }
+#[cfg(page)] fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, _: bool) { show_made(at, calls(read), put) }
+#[cfg(not(page))] fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, is_a_part: bool) { unsafe { show_made(at, calls(read), js::function(move |at: Node, v: ManuallyDrop<T>| put(at, &v)), is_a_part) } }
 pub fn on_gone(f: impl FnOnce() + 'static) { js::on_gone(calls_once(f)) }
 pub fn land() { unsafe { settle() } }
-pub fn quietly<T>(f: impl FnOnce() -> T) -> T { js::quietly(js::function(f)) }
+#[cfg(page)] pub use native::live::quietly;
+#[cfg(not(page))] pub fn quietly<T>(f: impl FnOnce() -> T) -> T { js::quietly(js::function(f)) }
 
 impl<T> Live<T> {
     pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R { f(unsafe { &*js::get_at::<T>(self.0) }) }
@@ -176,7 +190,7 @@ impl<T> Live<T> {
     pub fn is(self, v: T) -> Live<bool> where T: Value + 'static { live(unsafe { is_the_one(self.0, lends(|v: &T| v.to_js()), v.to_js()) }) }
     pub fn is_changing(self) -> bool { live::<bool>(unsafe { is_changing(self.0) }).get() }
     // SAFETY: `name` has to be the one of what `part` gives, because it's only looked up by that the next time.
-    pub unsafe fn part<F: PartialEq + 'static>(self, name: Js, part: impl Fn(&T) -> &F + 'static) -> Live<F> { live(js::field(self.0, name, js::function(part), same::<F>())) }
+    pub unsafe fn part<F: PartialEq + 'static>(self, name: Js, part: impl Fn(&T) -> &F + 'static) -> Live<F> { live(js::field(self.0, name, finds(part), same::<F>())) }
     pub fn newest(self) -> Live<T> { live(unsafe { newest(self.0) }) }
 }
 impl<T> Set<T> {
@@ -195,7 +209,8 @@ fn changed<T: Clone, F: FnOnce(&mut T) -> R, R>(was: &T, change: F) -> (T, R) {
 }
 
 pub struct Promise<T>(Js, PhantomData<T>);
-pub fn promise<T: 'static>(f: impl FnOnce() -> T + 'static) -> Promise<T> { js::call(js::async_function(f)) }
+#[cfg(page)] pub use native::promise;
+#[cfg(not(page))] pub use given_to_js::promise;
 pub fn after(ms: u32) -> Promise<()> { Promise(unsafe { sleep(ms as f64) }, PhantomData) }
 
 #[derive(Clone)]
@@ -569,7 +584,9 @@ unsafe impl<T: PartialEq + 'static> Rows for Live<Option<T>> {
 }
 pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
     let key = if R::HAVE_KEYS { lends(|v: &R::One| R::key(v)) } else { js::nothing() };
-    js::rows(at, calls(move || R::all(items())), key, gives(move |row: Js| make(unsafe { R::give(row) })), same::<R::One>());
+    #[cfg(page)] let all = native::live::kept(move || unsafe { &*R::all(items()) }.iter().map(|v| v as *const R::One as Js).collect::<Vec<Js>>());
+    #[cfg(not(page))] let all = calls(move || R::all(items()));
+    js::rows(at, all, key, gives(move |row: Js| make(unsafe { R::give(row) })), same::<R::One>());
 }
 
 macro_rules! attributes { ($($f:ident $set:ident $live:ident $show:ident;)*) => { $(
@@ -606,7 +623,7 @@ pub fn component(f: impl FnOnce() -> Html) -> Html { quietly(f) }
 pub fn Loading(instead: impl Show, children: Children) -> Html { Html(unsafe { loading(instead.html().0, children.0) }) }
 pub fn Failed(instead: impl Fn(Wrong) -> Html + 'static, children: Children) -> Html {
     let show = move |x: Js, again: Js| instead(Wrong { text: unsafe { why_it_failed(x) }.to_string(), again: Some(again) });
-    Html(unsafe { with_failures(js::function(show), children.0) })
+    Html(unsafe { #[cfg(page)] { with_failures(show, children.0) } #[cfg(not(page))] { with_failures(js::function(show), children.0) } })
 }
 pub fn Together(in_order: bool, children: Children) -> Html { Html(unsafe { together(in_order, children.0) }) }
 pub fn Elsewhere(children: Children) -> Html { Html(unsafe { elsewhere(children.0) }) }

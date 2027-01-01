@@ -1,0 +1,849 @@
+// WHY: the same as live.js, step by step, so what a page does is also what a program does. What one of them gets right, the other has to get right too.
+use super::stack::{attempt, fail};
+use std::{cell::{Cell, RefCell}, collections::HashMap};
+
+pub type V = *const ();
+pub type F = &'static dyn Fn(V, V) -> V;
+pub type Same = Option<&'static dyn Fn(V, V) -> bool>;
+pub type L = &'static Live;
+pub type R = &'static State;
+pub type C = &'static Change;
+pub fn kept<T: 'static>(v: T) -> &'static T { unsafe { &*Box::into_raw(Box::new(v)) } }
+pub const NOTHING: V = 0 as V;
+
+pub struct All<T>(RefCell<Vec<T>>);
+impl<T: Copy + PartialEq> All<T> {
+    pub const fn new() -> All<T> { All(RefCell::new(Vec::new())) }
+    pub fn push(&self, v: T) { self.0.borrow_mut().push(v) }
+    pub fn pop(&self) -> Option<T> { self.0.borrow_mut().pop() }
+    pub fn has(&self, v: T) -> bool { self.0.borrow().contains(&v) }
+    pub fn add(&self, v: T) { if !self.has(v) { self.push(v) } }
+    pub fn remove(&self, v: T) -> bool { let n = self.0.borrow().len(); self.0.borrow_mut().retain(|o| *o != v); self.0.borrow().len() < n }
+    pub fn take(&self) -> Vec<T> { self.0.replace(Vec::new()) }
+    pub fn now(&self) -> Vec<T> { self.0.borrow().clone() }
+    pub fn len(&self) -> usize { self.0.borrow().len() }
+    pub fn is_empty(&self) -> bool { self.len() == 0 }
+    pub fn first(&self) -> Option<T> { let all = self.0.borrow(); if all.is_empty() { None } else { Some(all[0]) } }
+    pub fn take_first(&self) -> Option<T> { if self.is_empty() { None } else { Some(self.0.borrow_mut().remove(0)) } }
+    pub fn keep(&self, f: impl Fn(T) -> bool) { let all: Vec<T> = self.now().into_iter().filter(|v| f(*v)).collect(); self.0.replace(all); }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum X { Fine, Waits, Failed(&'static Failure) }
+pub struct Failure { pub why: &'static str, pub asked: Option<L> }
+impl X { pub fn wrong(why: &str) -> X { X::Failed(kept(Failure { why: kept(why.to_string()).as_str(), asked: None })) } }
+
+const FRESH: u8 = 0;
+const MAYBE: u8 = 1;
+const OLD: u8 = 2;
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+pub enum Kind { Plain, Shows, Acts, Asks, Chooses, Waits }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Own { Live(L), Does(&'static Does) }
+pub struct Does(pub &'static dyn Fn());
+pub struct Acts(&'static dyn Fn(R, L));
+pub struct State { change: Cell<Option<C>>, pub v: Cell<V>, pub x: Cell<X>, state: Cell<u8>, run: Cell<u32>, own: Cell<Option<&'static All<Own>>>, has_ran: Cell<bool>, flight: Cell<Option<&'static Flight>>, next: Cell<Option<R>> }
+pub struct Read { of: L, by: L, run: Cell<u32>, next: Cell<Option<&'static Read>>, before: Cell<Option<&'static Read>>, after: Cell<Option<&'static Read>>, acted_on: Cell<Option<V>> }
+#[derive(Clone, Copy)]
+pub struct Around { pub loading: Option<&'static Loading>, pub failed: Option<&'static Fails>, pub together: Option<&'static Together>, pub has: Option<&'static Has> }
+pub struct Has { key: u64, v: V, next: Option<&'static Has> }
+pub struct Loading { waits: All<L>, is_shown: Cell<bool>, show: Cell<Option<&'static dyn Fn(bool)>>, is_gone: Cell<bool>, together: Option<&'static Together> }
+pub struct Together { all: All<&'static Loading>, in_order: bool }
+pub struct Fails { why: L }
+pub struct Flight { q: V, v: Cell<V>, x: Cell<X>, nth: Cell<u32>, own: State }
+pub struct Asks { flights: All<&'static Flight>, answer: &'static dyn Fn(V, &'static dyn Fn(V)) -> Option<&'static Promise> }
+pub struct Chooser { by_key: RefCell<HashMap<Key, L>> }
+#[derive(Clone, PartialEq, Eq, Hash)]
+pub enum Key { Nothing, Whole(i128), Text(String) }
+
+pub struct Live {
+    pub f: Cell<Option<&'static dyn Fn(V, R) -> V>>,
+    pub state: State,
+    nth: u32,
+    readers: Cell<Option<&'static Read>>,
+    reads: Cell<Option<&'static Read>>,
+    last_read: Cell<Option<&'static Read>>,
+    runs: Cell<u32>,
+    worlds: Cell<Option<R>>,
+    pub kind: Cell<Kind>,
+    act: Cell<Option<&'static Acts>>,
+    pub at: Cell<V>,
+    has_shown: Cell<bool>,
+    same: Cell<Same>,
+    waits_to_act: Cell<bool>,
+    pub is_gone: Cell<bool>,
+    stays: Cell<bool>,
+    born: Cell<Option<C>>,
+    up: Cell<Option<L>>,
+    pub around: Cell<Around>,
+    extra: All<&'static Does>,
+    when_gone: Cell<Option<&'static dyn Fn()>>,
+    when_unread: Cell<Option<&'static dyn Fn()>>,
+    newest: Cell<Option<L>>,
+    is_changing: Cell<Option<L>>,
+    guesses: Cell<Option<L>>,
+    written: Cell<Option<L>>,
+    chooser_of: Cell<Option<(L, &'static Chooser)>>,
+    fields: RefCell<Vec<(&'static str, L)>>,
+    asks: Cell<Option<&'static Asks>>,
+    key: Cell<V>,
+}
+#[derive(Default)]
+pub struct Empty;
+pub struct Change {
+    queue: All<L>, choosers: All<L>, touched: All<L>, after: All<&'static Does>, held_by: All<L>, boundaries: All<&'static Loading>, rows_gone: All<L>,
+    became: Cell<Option<C>>, landed: Cell<bool>, owners_ran: Cell<bool>, sees_no_guesses: Cell<bool>,
+}
+macro_rules! same_if_it_is_the_one { ($($t:ident)*) => { $( impl PartialEq for $t { fn eq(&self, o: &$t) -> bool { std::ptr::eq(self, o) } } )* } }
+same_if_it_is_the_one! { Live State Change Failure Does Loading Flight Together }
+
+pub struct Globals { world: Cell<Option<C>>, running: Cell<Option<L>>, owner: Cell<Option<L>>, owner_now: Cell<Option<R>>, collecting: Cell<Option<C>>, is_settling: Cell<bool>, held: All<C>, waiting_changes: All<C>, made_so_far: Cell<u32>, guessed: All<L>, soon: All<&'static Does> }
+unsafe impl Sync for Globals {}
+pub static G: Globals = Globals { world: Cell::new(None), running: Cell::new(None), owner: Cell::new(None), owner_now: Cell::new(None), collecting: Cell::new(None), is_settling: Cell::new(false), held: All::new(), waiting_changes: All::new(), made_so_far: Cell::new(0), guessed: All::new(), soon: All::new() };
+type Where = (Option<L>, Option<L>, Option<R>, Option<C>);
+impl Globals {
+    fn now(&self) -> Where { (self.running.get(), self.owner.get(), self.owner_now.get(), self.world.get()) }
+    fn back_to(&self, (running, owner, owner_now, world): Where) { self.running.set(running); self.owner.set(owner); self.owner_now.set(owner_now); self.world.set(world); }
+}
+const NOTHING_AROUND: Around = Around { loading: None, failed: None, together: None, has: None };
+fn state(v: V, x: X, state: u8) -> State { State { change: Cell::new(None), v: Cell::new(v), x: Cell::new(x), state: Cell::new(state), run: Cell::new(0), own: Cell::new(None), has_ran: Cell::new(false), flight: Cell::new(None), next: Cell::new(None) } }
+fn new_live(f: Option<&'static dyn Fn(V, R) -> V>, v: V) -> L {
+    G.made_so_far.set(G.made_so_far.get() + 1);
+    let owner = G.owner.get();
+    kept(Live {
+        f: Cell::new(f), state: if f.is_some() { state(v, X::Waits, OLD) } else { state(v, X::Fine, FRESH) }, nth: G.made_so_far.get(),
+        readers: Cell::new(None), reads: Cell::new(None), last_read: Cell::new(None), runs: Cell::new(0), worlds: Cell::new(None), kind: Cell::new(Kind::Plain), act: Cell::new(None),
+        at: Cell::new(NOTHING), has_shown: Cell::new(false), same: Cell::new(None), waits_to_act: Cell::new(false), is_gone: Cell::new(false), stays: Cell::new(false),
+        born: Cell::new(G.world.get()), up: Cell::new(owner), around: Cell::new(owner.map_or(NOTHING_AROUND, |o| o.around.get())), extra: All::new(),
+        when_gone: Cell::new(None), when_unread: Cell::new(None), newest: Cell::new(None), is_changing: Cell::new(None), guesses: Cell::new(None), written: Cell::new(None), chooser_of: Cell::new(None),
+        fields: RefCell::new(Vec::new()), asks: Cell::new(None), key: Cell::new(NOTHING),
+    })
+}
+fn new_change() -> C { kept(Change { queue: All::new(), choosers: All::new(), touched: All::new(), after: All::new(), held_by: All::new(), boundaries: All::new(), rows_gone: All::new(), became: Cell::new(None), landed: Cell::new(false), owners_ran: Cell::new(false), sees_no_guesses: Cell::new(false) }) }
+impl Live {
+    fn reads(&self) -> Reads { Reads(self.reads.get(), false) }
+    fn readers(&self) -> Reads { Reads(self.readers.get(), true) }
+    fn worlds(&self) -> Worlds { Worlds(self.worlds.get()) }
+}
+// WHY: the next one is only looked up once it's asked for, as whoever goes along them can change them.
+struct Reads(Option<&'static Read>, bool);
+impl Iterator for Reads { type Item = &'static Read; fn next(&mut self) -> Option<&'static Read> { let l = self.0?; self.0 = if self.1 { l.after.get() } else { l.next.get() }; Some(l) } }
+struct Worlds(Option<R>);
+impl Iterator for Worlds { type Item = R; fn next(&mut self) -> Option<R> { let r = self.0?; self.0 = r.next.get(); Some(r) } }
+
+fn what_became_of(mut c: C) -> C { while let Some(n) = c.became.get() { c = n; } c }
+fn is_in(change: Option<C>, c: C) -> bool { change.is_some_and(|o| what_became_of(o) == c) }
+fn waits_to_land(n: L) -> bool { n.born.get().is_some_and(|b| !what_became_of(b).landed.get()) }
+fn in_world(n: L, c: Option<C>) -> Option<R> {
+    let Some(c) = c else { return Some(&n.state) };
+    n.worlds().find(|o| o.change.get() == Some(c)).or_else(|| if waits_to_land(n) && is_in(n.born.get(), c) { Some(&n.state) } else { None })
+}
+fn own_in_world(n: L, c: Option<C>) -> R {
+    if let Some(there) = in_world(n, c) { return there }
+    c.unwrap().touched.push(n);
+    let r = state(n.state.v.get(), n.state.x.get(), n.state.state.get());
+    r.change.set(c);
+    r.run.set(n.state.run.get());
+    r.flight.set(n.state.flight.get());
+    r.next.set(n.worlds.get());
+    let r = kept(r);
+    n.worlds.set(Some(r));
+    r
+}
+fn leave_world(n: L, r: R) {
+    if n.worlds.get() == Some(r) { return n.worlds.set(r.next.get()) }
+    if let Some(o) = n.worlds().find(|o| o.next.get() == Some(r)) { o.next.set(r.next.get()); }
+}
+fn is_seen_in(n: L, c: Option<C>) -> bool { !n.is_gone.get() && (!waits_to_land(n) || c.is_some_and(|c| is_in(n.born.get(), c))) }
+
+fn note_read(n: L, by: L) {
+    let last = by.last_read.get();
+    if last.is_some_and(|l| l.of == n) { return }
+    let next = match last { Some(l) => l.next.get(), None => by.reads.get() };
+    if let Some(l) = next && l.of == n { l.run.set(by.runs.get()); return by.last_read.set(Some(l)) }
+    let l: &'static Read = kept(Read { of: n, by, run: Cell::new(by.runs.get()), next: Cell::new(next), before: Cell::new(None), after: Cell::new(n.readers.get()), acted_on: Cell::new(None) });
+    if let Some(r) = n.readers.get() { r.before.set(Some(l)); }
+    n.readers.set(Some(l));
+    match last { Some(o) => o.next.set(Some(l)), None => by.reads.set(Some(l)) }
+    by.last_read.set(Some(l));
+    if n.worlds.get().is_none() || by.reads().any(|o| !std::ptr::eq(o, l) && o.of == n) { return }
+    for o in n.worlds() {
+        let Some(c) = o.change.get() else { continue };
+        if is_in(G.world.get(), c) || !is_seen_in(by, Some(c)) { continue }
+        old_in(by, c);
+        if G.held.has(c) { G.waiting_changes.push(c); }
+    }
+}
+fn forget_read(l: &'static Read) {
+    match l.before.get() { Some(b) => b.after.set(l.after.get()), None => l.of.readers.set(l.after.get()) }
+    if let Some(a) = l.after.get() { a.before.set(l.before.get()); }
+    if l.of.readers.get().is_none() && let Some(f) = l.of.when_unread.get() { f() }
+}
+fn forget_reads(n: L) { n.reads().for_each(forget_read); n.reads.set(None); }
+fn forget_old_reads(n: L) {
+    let mut before: Option<&'static Read> = None;
+    for l in n.reads() {
+        if l.run.get() == n.runs.get() { before = Some(l); continue }
+        forget_read(l);
+        match before { Some(b) => b.next.set(l.next.get()), None => n.reads.set(l.next.get()) }
+    }
+}
+fn queue(n: L, c: C) {
+    match n.kind.get() {
+        Kind::Chooses => c.choosers.push(n),
+        Kind::Plain => {}
+        k => if k == Kind::Waits || !c.sees_no_guesses.get() { c.queue.push(n) },
+    }
+}
+fn mark(n: L, c: C, state: u8, others: u8, came_now: Option<&All<L>>) {
+    for l in n.readers() {
+        let m = l.by;
+        if !is_seen_in(m, Some(c)) { continue }
+        let there = in_world(m, Some(c));
+        if there.is_none() && let Some(came) = came_now { came.add(m); }
+        let had = there.is_some() && !came_now.is_some_and(|came| came.has(m));
+        let r = there.unwrap_or_else(|| own_in_world(m, Some(c)));
+        let was = r.state.get();
+        r.state.set(was.max(if had { state } else { others }));
+        if there.is_some() && was != FRESH { continue }
+        queue(m, c);
+        if matches!(m.kind.get(), Kind::Plain | Kind::Asks) { mark(m, c, MAYBE, MAYBE, came_now); }
+    }
+}
+fn fresh(n: L) -> R {
+    let world = G.world.get();
+    let r = match in_world(n, world) { Some(r) => r, None if n.state.state.get() == FRESH => return &n.state, None => own_in_world(n, world) };
+    if r.state.get() == MAYBE {
+        for l in n.reads() {
+            if r.state.get() != MAYBE { break }
+            if l.of.f.get().is_some() && l.run.get() >= r.run.get() { fresh(l.of); }
+        }
+        if r.state.get() == MAYBE { r.state.set(FRESH); }
+    }
+    if r.state.get() == OLD { run(n, r); }
+    // WHY: something that it read just now may have told it of a change. One that shows or acts is in the queue then.
+    if r.state.get() == FRESH || !matches!(n.kind.get(), Kind::Plain | Kind::Asks) { r } else { fresh(n) }
+}
+fn run(n: L, r: R) {
+    let before = G.now();
+    if !n.stays.get() && let Some(own) = r.own.take() { all_gone(own); }
+    if let Some(w) = before.3 && n.state.own.get().is_some() && !n.stays.get() { w.owners_ran.set(true); }
+    G.running.set(Some(n)); G.owner.set(Some(n)); G.owner_now.set(Some(r));
+    n.runs.set(n.runs.get() + 1);
+    r.run.set(n.runs.get());
+    n.last_read.set(None);
+    r.state.set(FRESH);
+    let made = attempt(|| {
+        let guesses = n.guesses.get().map(see);
+        let mut v = (n.f.get().unwrap())(r.v.get(), r);
+        if let Some(all) = guesses { for g in unsafe { &*(all as *const Vec<Guess>) } { v = (g.0)(v, NOTHING); } }
+        let is_same = r.x.get() == X::Fine && (v == r.v.get() || n.same.get().is_some_and(|s| s(r.v.get(), v)));
+        (v, is_same)
+    });
+    G.back_to(before);
+    r.has_ran.set(true);
+    if *r == n.state && n.worlds.get().is_none() { forget_old_reads(n); }
+    let kind = n.kind.get();
+    match made {
+        Ok((_, true)) if kind == Kind::Plain => return,
+        Ok((v, is_same)) => { if !(is_same && kind == Kind::Asks) { r.v.set(v); } r.x.set(X::Fine) }
+        Err(x) => r.x.set(x),
+    }
+    if kind == Kind::Chooses { return }
+    for l in n.readers() {
+        let m = l.by;
+        if is_seen_in(m, before.3) && in_world(m, before.3).unwrap_or(&m.state).state.get() == MAYBE { own_in_world(m, before.3).state.set(OLD); }
+    }
+}
+fn read(n: L) -> R {
+    if let Some(r) = G.running.get() { note_read(n, r); }
+    let r = if n.f.get().is_some() { fresh(n) } else { in_world(n, G.world.get()).unwrap_or(&n.state) };
+    if r.x.get() != X::Fine {
+        if G.running.get().is_none() && let Some(o) = G.owner.get() && o.f.get().is_some() { note_read(n, o); }
+        fail(r.x.get())
+    }
+    r
+}
+pub fn see(n: L) -> V { read(n).v.get() }
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    let before = G.running.replace(None);
+    let v = f();
+    G.running.set(before);
+    v
+}
+fn belongs_here(o: Own) { if let Some(r) = G.owner_now.get() { if r.own.get().is_none() { r.own.set(Some(kept(All::new()))); } r.own.get().unwrap().push(o); } }
+fn here(n: L) -> L { belongs_here(Own::Live(n)); n }
+fn all_gone(all: &'static All<Own>) { for o in all.now() { match o { Own::Live(n) => gone(n), Own::Does(f) => carefully(f.0) } } }
+fn gone(n: L) {
+    if n.is_gone.replace(true) { return }
+    forget_reads(n);
+    if let Some(own) = n.state.own.get() { all_gone(own); }
+    for o in n.worlds() { if let Some(own) = o.own.get() { all_gone(own); } }
+    if let Some(f) = n.when_gone.get() { f() }
+}
+pub fn on_gone(f: &'static dyn Fn()) { belongs_here(Own::Does(kept(Does(f)))) }
+pub fn carefully(f: &dyn Fn()) { let before = G.now(); if let Err(x) = attempt(|| f()) { G.back_to(before); say_failure(x); } }
+fn say_failure(x: X) { if let X::Failed(f) = x { eprintln!("{}", f.why); } }
+
+pub fn signal(v: V) -> L { new_live(None, v) }
+pub fn memo(f: &'static dyn Fn() -> V, same: Same) -> L {
+    let n = here(new_live(Some(kept(move |_: V, _: R| f())), NOTHING));
+    n.same.set(same);
+    n
+}
+pub fn effect(f: &'static dyn Fn() -> V, act: &'static dyn Fn(V, L), kind: Kind, at: V) {
+    let n = here(new_live(Some(kept(move |_: V, _: R| f())), NOTHING));
+    n.kind.set(kind);
+    n.at.set(at);
+    n.act.set(Some(kept(Acts(kept(move |r: R, n: L| act(r.v.get(), n))))));
+    first_run(n);
+}
+pub fn in_a_change<T>(f: impl FnOnce() -> T) -> T {
+    if G.world.get().is_some() { return f() }
+    let (c, before) = (new_change(), G.now());
+    G.world.set(Some(c));
+    let r = attempt(f);
+    G.back_to(before);
+    G.waiting_changes.push(c);
+    settle();
+    match r { Ok(v) => v, Err(x) => fail(x) }
+}
+fn later(c: C, f: impl Fn() + 'static) { c.after.push(kept(Does(kept(f)))) }
+fn settled(n: L, r: R, c: C) {
+    let Around { loading, failed, .. } = n.around.get();
+    let (x, kind) = (r.x.get(), n.kind.get());
+    let waits = x == X::Waits;
+    c.held_by.remove(n);
+    if kind == Kind::Waits { (n.act.get().unwrap().0)(r, n); }
+    if !matches!(kind, Kind::Plain | Kind::Shows | Kind::Acts) { return }
+    if let Some(l) = loading && !l.is_shown.get() {
+        c.boundaries.add(l);
+        if waits { l.waits.add(n); }
+    } else if waits && kind == Kind::Shows { c.held_by.add(n); }
+    if waits { return }
+    if let X::Failed(_) = x {
+        match failed {
+            Some(f) => if in_world(f.why, Some(c)).unwrap_or(&f.why.state).v.get().is_null() { put_in_world(f.why, kept(x) as *const X as V, c) },
+            None => later(c, move || say_failure(x)),
+        }
+    } else if *r == n.state {
+        if kind == Kind::Shows { n.has_shown.set(true); quietly(|| (n.act.get().unwrap().0)(r, n)) }
+        else { n.waits_to_act.set(true); later(c, move || if n.waits_to_act.get() { act(n, &n.state) }) }
+    }
+}
+fn is_news(n: L, before: V) -> bool {
+    if n.state.v.get() == before && !before.is_null() { return false }
+    if n.state.own.get().is_some() || n.reads.get().is_none() { return true }
+    n.reads().any(|l| l.run.get() >= n.state.run.get() && Some(l.of.state.v.get()) != l.acted_on.get())
+}
+fn act(n: L, r: R) {
+    n.waits_to_act.set(false);
+    n.has_shown.set(true);
+    if n.kind.get() == Kind::Acts { n.reads().for_each(|l| l.acted_on.set(Some(l.of.state.v.get()))); }
+    if !n.is_gone.get() { carefully(&|| (n.act.get().unwrap().0)(r, n)); }
+}
+fn will_be_gone(n: L, c: C) -> bool {
+    if n.is_gone.get() { return true }
+    if !c.owners_ran.get() { return false }
+    let mut m = n;
+    loop {
+        if c.rows_gone.has(m) { return true }
+        let Some(up) = m.up.get() else { return false };
+        if !(waits_to_land(m) && is_in(m.born.get(), c)) && let Some(r) = in_world(up, Some(c)) && *r != up.state && r.has_ran.get() && !m.stays.get() && !up.stays.get() { return true }
+        m = up;
+    }
+}
+fn collect(n: L) -> C {
+    let c = G.collecting.get().unwrap_or_else(|| { soon(kept(settle)); let c = new_change(); G.collecting.set(Some(c)); c });
+    for h in G.held.now() { if !h.sees_no_guesses.get() && in_world(n, Some(h)).is_some() { join(h, c); } }
+    c
+}
+fn join(h: C, c: C) {
+    G.held.remove(h);
+    h.became.set(Some(c));
+    for n in h.touched.now() {
+        let old = in_world_named(n, h);
+        if old.is_none() && in_world(n, Some(c)) == Some(&n.state) { c.touched.push(n); }
+        let Some(old) = old else { continue };
+        if let Some(there) = in_world(n, Some(c)) {
+            if let Some(own) = old.own.get() { all_gone(own); }
+            leave_world(n, old);
+            if n.f.get().is_some() { there.state.set(OLD); }
+        } else {
+            old.change.set(Some(c));
+            c.touched.push(n);
+            if n.f.get().is_some() { old.state.set(OLD); }
+        }
+        queue(n, c);
+    }
+    for n in h.touched.now() { if n.f.get().is_some() && in_world(n, Some(c)).is_some_and(|r| r.state.get() == OLD) { mark(n, c, MAYBE, MAYBE, None); } }
+    // WHY: what was made in the one didn't hear of what had changed in the other before both became one.
+    for n in c.touched.now() { for l in n.readers() { if is_in(l.by.born.get(), c) { old_in(l.by, c); } } }
+    for n in h.held_by.now() { own_in_world(n, Some(c)).state.set(OLD); c.queue.push(n); }
+    h.queue.now().into_iter().for_each(|n| c.queue.push(n));
+    h.choosers.now().into_iter().for_each(|n| c.choosers.push(n));
+    h.after.now().into_iter().for_each(|f| c.after.push(f));
+    h.boundaries.now().into_iter().for_each(|b| c.boundaries.add(b));
+    h.rows_gone.now().into_iter().for_each(|b| c.rows_gone.add(b));
+    if h.owners_ran.get() { c.owners_ran.set(true); }
+}
+// WHY: the one that it's in became another already, so what was made in it is no longer found by its name.
+fn in_world_named(n: L, h: C) -> Option<R> { n.worlds().find(|o| o.change.get() == Some(h)) }
+fn put_in_world(n: L, v: V, c: C) { let r = own_in_world(n, Some(c)); r.v.set(v); r.x.set(X::Fine); mark(n, c, OLD, OLD, None); }
+fn newest_world(n: L) -> Option<C> { G.collecting.get().into_iter().chain(G.held.now()).find(|c| !c.sees_no_guesses.get() && in_world(n, Some(*c)).is_some()) }
+fn newest_of(n: L) -> R { in_world(n, newest_world(n)).unwrap_or(&n.state) }
+// WHY: where something is guessed, what it was told is somewhere else.
+fn written(n: L) -> L { n.written.get().unwrap_or(n) }
+pub fn give(n: L, v: V) {
+    if G.running.get().is_some() { fail(X::wrong("A calculation can only read, and this one tried to change something")) }
+    let n = written(n);
+    put_in_world(n, v, collect(n));
+}
+pub fn newest_value(n: L) -> V { newest_of(written(n)).v.get() }
+pub fn has_come(n: L) -> bool { newest_of(n).x.get() == X::Fine }
+fn apart(f: impl FnOnce(C)) { let c = new_change(); f(c); G.waiting_changes.push(c); settle(); }
+fn old_in(n: L, c: C) { own_in_world(n, Some(c)).state.set(OLD); queue(n, c); mark(n, c, OLD, OLD, None); }
+fn again(n: L) {
+    if n.is_gone.get() { return }
+    for h in G.held.now() { if in_world(n, Some(h)).is_some() { old_in(n, h); G.waiting_changes.push(h); } }
+    apart(|c| if is_seen_in(n, Some(c)) { old_in(n, c) });
+}
+
+pub fn settle() {
+    if G.is_settling.replace(true) { return }
+    let mut rounds = 0;
+    while G.collecting.get().is_some() || !G.waiting_changes.is_empty() {
+        rounds += 1;
+        if rounds > 100_000 { panic!("effects change what they ask for, without an end") }
+        let c = G.waiting_changes.take_first().unwrap_or_else(|| G.collecting.get().unwrap());
+        if G.collecting.get() == Some(c) { G.collecting.set(None); }
+        if !c.landed.get() && c.became.get().is_none() { go_on(c); }
+    }
+    G.is_settling.set(false);
+}
+// WHY: whoever asked "is it this one?" only hears of a change from the one that chooses, so nothing may run before that one has.
+fn choose_first(c: C) { let mut i = 0; while i < c.choosers.len() { fresh(c.choosers.now()[i]); i += 1; } c.choosers.take(); }
+fn go_on(c: C) {
+    let before = G.now();
+    G.world.set(Some(c));
+    loop {
+        choose_first(c);
+        let mut all = c.queue.take();
+        if all.is_empty() { break }
+        all.sort_by_key(|n| n.nth);
+        for n in all {
+            choose_first(c);
+            if will_be_gone(n, c) { continue }
+            let r = own_in_world(n, Some(c));
+            if r.state.get() == FRESH && r.x.get() != X::Waits { continue }
+            let had_ran = r.has_ran.replace(false);
+            fresh(n);
+            if r.has_ran.get() { settled(n, r, c); }
+            if had_ran { r.has_ran.set(true); }
+        }
+    }
+    G.back_to(before);
+    G.world.set(None);
+    c.held_by.keep(|n| !will_be_gone(n, c));
+    if !c.held_by.is_empty() { G.held.add(c) } else if c.sees_no_guesses.get() { only_looked(c) } else { land(c) }
+    for n in c.touched.now() { n.extra.now().into_iter().for_each(|f| (f.0)()); }
+}
+// WHY: what is there without guesses isn't what the page has while others still guess.
+fn only_looked(c: C) {
+    G.held.remove(c);
+    c.landed.set(true);
+    for n in c.touched.now() { if let Some(r) = in_world_named(n, c) { leave_world(n, r); if let Some(own) = r.own.get() { all_gone(own); } } }
+}
+fn land(c: C) {
+    G.held.remove(c);
+    c.landed.set(true);
+    let (mut acts, mut left, stood) = (vec![], vec![], All::new());
+    for n in c.touched.now() {
+        let Some(r) = in_world_named(n, c) else { continue };
+        leave_world(n, r);
+        if n.is_gone.get() { continue }
+        let s = &n.state;
+        if n.f.get().is_some() && r.state.get() == FRESH && (!r.has_ran.get() || n.kind.get() == Kind::Plain && r.v.get() == s.v.get() && r.x.get() == X::Fine && s.x.get() == X::Fine) { stood.push(n); }
+        let before = s.v.get();
+        s.v.set(r.v.get());
+        s.x.set(r.x.get());
+        s.state.set(if r.state.get() == FRESH { FRESH } else { OLD });
+        s.flight.set(r.flight.get());
+        s.run.set(r.run.get());
+        if !r.has_ran.get() { continue }
+        if !n.stays.get() { if let Some(own) = s.own.get() { left.push(own); } s.own.set(r.own.get()); }
+        if n.worlds.get().is_none() && r.run.get() == n.runs.get() { forget_old_reads(n); }
+        if matches!(n.kind.get(), Kind::Shows | Kind::Acts) && r.x.get() == X::Fine { acts.push((n, r, before)); }
+    }
+    let others: Vec<C> = G.held.now().into_iter().chain(G.waiting_changes.now()).chain(G.collecting.get()).collect();
+    // WHY: what goes can change something, and that is a change of its own, after all of this.
+    left.into_iter().for_each(all_gone);
+    for (i, h) in others.iter().enumerate() {
+        if others[..i].contains(h) || h.landed.get() || h.became.get().is_some() { continue }
+        // WHY: what was made in the one that lands didn't see what this one has.
+        for n in h.touched.now() {
+            if in_world(n, Some(*h)).is_none_or(|r| *r == n.state) { continue }
+            for l in n.readers() { if is_in(l.by.born.get(), c) && in_world(l.by, Some(*h)).is_none() { old_in(l.by, h); } }
+        }
+        let came_now = All::new();
+        for n in c.touched.now() {
+            if stood.has(n) { continue }
+            if n.f.get().is_some() && in_world(n, Some(*h)).is_some() && !came_now.has(n) { old_in(n, h) }
+            // WHY: all others see what just landed, and have already worked it out.
+            else { mark(n, h, OLD, MAYBE, Some(&came_now)) }
+        }
+        if G.held.has(h) && !(h.queue.is_empty() && h.choosers.is_empty()) { G.waiting_changes.push(h); }
+    }
+    acts.sort_by_key(|(n, ..)| (n.kind.get() == Kind::Acts, n.nth));
+    // WHY: what it looked at can land after it.
+    acts.retain(|(n, _, before)| n.kind.get() == Kind::Shows || is_news(n, *before));
+    for (n, r, _) in acts { act(n, r); }
+    c.boundaries.now().into_iter().for_each(look);
+    c.after.now().into_iter().for_each(|f| carefully(f.0));
+}
+
+fn look_later(n: L, f: &'static dyn Fn()) { n.extra.push(kept(Does(f))); if waits_to_land(n) { what_became_of(n.born.get().unwrap()).touched.push(n); } }
+// WHY: a value of ours can wait for an answer that depends on it. A newer one next to it would wait as well, and whichever landed last would stay.
+fn put_instead(n: L, v: V) {
+    apart(|c| {
+        let others: Vec<C> = n.worlds().filter_map(|o| o.change.get()).filter(|o| !o.sees_no_guesses.get()).collect();
+        others.into_iter().for_each(|h| join(h, c));
+        put_in_world(n, v, c);
+    });
+}
+fn told_apart(v: V, x: X) -> L { let n = signal(v); n.state.x.set(x); n.born.set(None); n }
+fn tell_if_new(n: L, told: &Cell<Option<V>>, v: V) { if !n.is_gone.get() && told.get() != Some(v) { told.set(Some(v)); put_instead(n, v); } }
+pub fn newest(n: L) -> L {
+    if let Some(m) = n.newest.get() { return m }
+    let look = move || { let before = G.world.replace(newest_world(n)); let r = fresh(n); G.world.set(before); r };
+    let r = look();
+    let (v, x) = (r.v.get(), r.x.get());
+    let (m, told) = (told_apart(v, x), kept(Cell::new(if x == X::Fine { Some(v) } else { None })));
+    n.newest.set(Some(m));
+    look_later(n, kept(move || { let r = look(); if r.x.get() == X::Fine { tell_if_new(m, told, r.v.get()) } }));
+    m
+}
+static YES_AND_NO: [bool; 2] = [false, true];
+pub fn truth(b: bool) -> V { &YES_AND_NO[b as usize] as *const bool as V }
+pub fn is_changing(n: L) -> L {
+    if let Some(m) = n.is_changing.get() { return m }
+    let look = move || truth(G.held.now().into_iter().any(|h| !h.sees_no_guesses.get() && in_world(n, Some(h)).is_some_and(|r| r.x.get() == X::Waits)));
+    let v = look();
+    let (m, told) = (told_apart(v, X::Fine), kept(Cell::new(Some(v))));
+    n.is_changing.set(Some(m));
+    look_later(n, kept(move || tell_if_new(m, told, look())));
+    m
+}
+
+pub fn soon(f: &'static dyn Fn()) { G.soon.push(kept(Does(f))) }
+pub fn do_all_that_is_soon() -> bool {
+    let mut did = false;
+    while let Some(f) = G.soon.take_first() { did = true; carefully(f.0); }
+    did
+}
+pub struct Promise { pub end: Cell<Option<Result<V, X>>>, then: All<&'static Does> }
+pub fn new_promise() -> &'static Promise { kept(Promise { end: Cell::new(None), then: All::new() }) }
+impl Promise {
+    pub fn ends(&'static self, how: Result<V, X>) { if self.end.get().is_none() { self.end.set(Some(how)); self.then.take().into_iter().for_each(|f| G.soon.push(f)); } }
+    pub fn then(&'static self, f: impl Fn(Result<V, X>) + 'static) { let f: &'static Does = kept(Does(kept(move || f(self.end.get().unwrap())))); if self.end.get().is_some() { G.soon.push(f) } else { self.then.push(f) } }
+}
+
+pub fn ask(question: &'static dyn Fn() -> V, answer: &'static dyn Fn(V, &'static dyn Fn(V)) -> Option<&'static Promise>, same_question: Same, same: Same) -> L {
+    let q = memo(question, same_question);
+    let asks: &'static Asks = kept(Asks { flights: All::new(), answer });
+    let me: &'static Cell<Option<L>> = kept(Cell::new(None));
+    let n = here(new_live(Some(kept(move |_: V, r: R| {
+        let v = see(q);
+        let f = asks.flights.now().into_iter().find(|f| f.q == v || same_question.is_some_and(|s| s(f.q, v))).unwrap_or_else(|| {
+            let f: &'static Flight = kept(Flight { q: v, v: Cell::new(NOTHING), x: Cell::new(X::Waits), nth: Cell::new(0), own: state(NOTHING, X::Fine, FRESH) });
+            asks.flights.push(f);
+            take_off(me.get().unwrap(), f);
+            f
+        });
+        r.flight.set(Some(f));
+        if f.x.get() != X::Fine { fail(f.x.get()) }
+        f.v.get()
+    })), NOTHING));
+    me.set(Some(n));
+    n.asks.set(Some(asks));
+    n.same.set(same);
+    n.kind.set(Kind::Asks);
+    n.when_gone.set(Some(kept(move || asks.flights.now().into_iter().for_each(stop_flight))));
+    look_later(n, kept(move || asks.flights.keep(|f| {
+        let is_asked = n.state.flight.get() == Some(f) || n.worlds().any(|o| o.flight.get() == Some(f));
+        if !is_asked { stop_flight(f); }
+        is_asked
+    })));
+    in_a_change(|| run(n, &n.state));
+    n
+}
+fn stop_flight(f: &'static Flight) { f.nth.set(f.nth.get() + 1); if let Some(own) = f.own.own.take() { all_gone(own); } }
+fn take_off(n: L, f: &'static Flight) -> Option<&'static Promise> {
+    stop_flight(f);
+    let nth = f.nth.get();
+    let tell = move |v: V, x: X| if f.nth.get() == nth { f.v.set(v); f.x.set(x); again(n); };
+    let before = G.now();
+    G.back_to((None, Some(n), Some(&f.own), None));
+    let asked = attempt(|| (n.asks.get().unwrap().answer)(f.q, kept(move |v: V| tell(v, X::Fine))));
+    G.back_to(before);
+    match asked {
+        Ok(p) => p.map(|p| { let after = new_promise(); p.then(move |r| { match r { Ok(v) => tell(v, X::Fine), Err(x) => tell(NOTHING, failure_of(x, n)) } after.ends(Ok(NOTHING)) }); after }),
+        Err(x) => { soon(kept(move || tell(NOTHING, failure_of(x, n)))); None }
+    }
+}
+fn failure_of(x: X, n: L) -> X { X::Failed(kept(Failure { why: if let X::Failed(f) = x { f.why } else { "Something went wrong here" }, asked: Some(n) })) }
+pub fn ask_again(n: L) -> &'static Promise {
+    let f = if n.is_gone.get() { None } else { newest_of(n).flight.get() };
+    f.and_then(|f| take_off(n, f)).unwrap_or_else(|| { let p = new_promise(); p.ends(Ok(NOTHING)); p })
+}
+
+pub fn is_the_one(n: L, key_of_value: &'static dyn Fn(V) -> Key, key: Key) -> L {
+    let (s, all) = n.chooser_of.get().unwrap_or_else(|| { let s = chooser(n, key_of_value); n.chooser_of.set(Some(s)); s });
+    if let Some(m) = all.by_key.borrow().get(&key) { return m }
+    let me: &'static Cell<Option<L>> = kept(Cell::new(None));
+    let key: &'static Key = kept(key);
+    let m = new_live(Some(kept(move |_: V, _: R| {
+        // WHY: were there two for one key, two changes that wait could make each other's anew without an end.
+        let (m, there) = (me.get().unwrap(), all.by_key.borrow().get(key).copied());
+        if let Some(first) = there && first != m { return see(first) }
+        all.by_key.borrow_mut().insert(key.clone(), m);
+        truth(unsafe { &*(see(s) as *const Key) } == key)
+    })), NOTHING);
+    me.set(Some(m));
+    m.born.set(None);
+    m.up.set(None);
+    m.when_unread.set(Some(kept(move || {
+        if m.worlds.get().is_some() { return }
+        if all.by_key.borrow().get(key).copied() == Some(m) { all.by_key.borrow_mut().remove(key); }
+        forget_reads(m);
+        m.state.state.set(OLD);
+    })));
+    m
+}
+fn chooser(n: L, key_of_value: &'static dyn Fn(V) -> Key) -> (L, &'static Chooser) {
+    let all: &'static Chooser = kept(Chooser { by_key: RefCell::new(HashMap::new()) });
+    let me: &'static Cell<Option<L>> = kept(Cell::new(None));
+    let s = new_live(Some(kept(move |had: V, r: R| {
+        let s = me.get().unwrap();
+        // WHY: outside of a change, as in what someone clicks on, nobody is to be shown anything because of it.
+        let tell = |m: L| match G.world.get() { Some(w) => old_in(m, w), None => m.state.state.set(OLD) };
+        let those = || all.by_key.borrow().values().copied().collect::<Vec<L>>();
+        let had_none = r.x.get() != X::Fine || s.state.x.get() != X::Fine;
+        let before = G.now();
+        let now = match attempt(|| key_of_value(see(n))) { Ok(k) => k, Err(x) => { G.back_to(before); those().into_iter().for_each(tell); fail(x) } };
+        if had_none { those().into_iter().for_each(tell); } else {
+            let (a, b) = unsafe { (&*(had as *const Key), &*(s.state.v.get() as *const Key)) };
+            if *a == now && *b == now { return had }
+            let mut keys = vec![a, &now, b];
+            keys.dedup();
+            for k in keys { let m = all.by_key.borrow().get(k).copied(); if let Some(m) = m { tell(m); } }
+        }
+        kept(now) as *const Key as V
+    })), NOTHING);
+    me.set(Some(s));
+    s.born.set(None);
+    s.up.set(None);
+    s.kind.set(Kind::Chooses);
+    (s, all)
+}
+pub fn field(n: L, name: &'static str, part: &'static dyn Fn(V) -> V, same: Same) -> L {
+    if let Some(f) = n.fields.borrow().iter().find(|f| f.0 == name) { return f.1 }
+    let m = new_live(Some(kept(move |_: V, _: R| part(see(n)))), NOTHING);
+    m.born.set(None);
+    m.up.set(None);
+    m.same.set(same);
+    n.fields.borrow_mut().push((name, m));
+    m
+}
+
+#[derive(Clone, Copy)]
+pub struct Guess(F, u32);
+fn guess(n: L, g: F) -> impl Fn() + 'static {
+    if n.guesses.get().is_none() {
+        if n.f.get().is_none() {
+            let m = signal(n.state.v.get());
+            n.written.set(Some(m));
+            m.born.set(n.born.get());
+            for o in n.worlds() { own_in_world(m, o.change.get()).v.set(o.v.get()); o.state.set(OLD); }
+            n.f.set(Some(kept(move |_: V, _: R| see(m))));
+            note_read(m, n);
+        }
+        let m = signal(kept(Vec::<Guess>::new()) as *const Vec<Guess> as V);
+        m.born.set(n.born.get());
+        n.guesses.set(Some(m));
+        note_read(m, n);
+    }
+    let m = n.guesses.get().unwrap();
+    G.made_so_far.set(G.made_so_far.get() + 1);
+    let g = Guess(g, G.made_so_far.get());
+    let turn = move |f: &dyn Fn(&mut Vec<Guess>)| {
+        let mut all = unsafe { &*(newest_of(m).v.get() as *const Vec<Guess>) }.clone();
+        f(&mut all);
+        for h in G.held.now().into_iter().chain(G.waiting_changes.now()) { if h.sees_no_guesses.get() && in_world(m, Some(h)).is_none() { put_in_world(m, no_guesses(), h); } }
+        put_instead(m, kept(all) as *const Vec<Guess> as V);
+        G.guessed.add(m);
+    };
+    turn(&|all| all.push(g));
+    move || turn(&|all| all.retain(|o| o.1 != g.1))
+}
+fn no_guesses() -> V { kept(Vec::<Guess>::new()) as *const Vec<Guess> as V }
+pub type Guesses = &'static All<&'static Does>;
+pub fn new_guesses() -> Guesses { kept(All::new()) }
+pub fn add_guess(all: Guesses, n: L, g: F) { all.push(kept(Does(kept(guess(n, g))))) }
+pub fn end_guesses(all: Guesses) { all.take().into_iter().for_each(|f| (f.0)()) }
+pub fn until(f: &'static dyn Fn() -> bool) -> &'static Promise {
+    let (p, c) = (new_promise(), new_change());
+    c.sees_no_guesses.set(true);
+    let before = G.world.replace(Some(c));
+    let n = new_live(Some(kept(move |_: V, _: R| truth(f()))), NOTHING);
+    G.world.set(before);
+    n.kind.set(Kind::Waits);
+    n.up.set(None);
+    c.held_by.add(n);
+    c.queue.push(n);
+    n.act.set(Some(kept(Acts(kept(move |r: R, n: L| {
+        let x = r.x.get();
+        if x == X::Waits || x == X::Fine && r.v.get() == truth(false) { return what_became_of(c).held_by.add(n) }
+        gone(n);
+        p.ends(if x == X::Fine { Ok(NOTHING) } else { Err(x) })
+    })))));
+    let none = |v: V| unsafe { &*(v as *const Vec<Guess>) }.is_empty();
+    // WHY: an end may still wait to land, and until then the guess is there.
+    for m in G.guessed.now() { if none(m.state.v.get()) && none(newest_of(m).v.get()) { G.guessed.remove(m); } else { put_in_world(m, no_guesses(), c); } }
+    G.waiting_changes.push(c);
+    settle();
+    p
+}
+
+fn first_run(n: L) { in_a_change(|| { run(n, &n.state); settled(n, &n.state, G.world.get().unwrap()) }) }
+// WHY: what a tree is made of isn't ours to know, only that something can take the place of something else.
+pub trait Tree { fn nothing(&self) -> V; fn replace(&self, at: V, with: V) -> V; fn place_rows(&self, at: V, now: &[V], had: &[V]); }
+pub struct TheTree(pub Cell<Option<&'static dyn Tree>>);
+unsafe impl Sync for TheTree {}
+pub static TREE: TheTree = TheTree(Cell::new(None));
+fn tree() -> &'static dyn Tree { TREE.0.get().unwrap() }
+pub fn shown(make: &'static dyn Fn(V) -> V, around: Option<Around>, at: Option<V>, choose: Option<&'static dyn Fn() -> V>) -> V {
+    let at = at.unwrap_or_else(|| tree().nothing());
+    let n = here(new_live(Some(kept(move |_: V, _: R| { let v = choose.map_or(NOTHING, |f| f()); quietly(|| make(v)) })), NOTHING));
+    n.kind.set(Kind::Shows);
+    n.at.set(at);
+    n.act.set(Some(kept(Acts(kept(move |r: R, n: L| n.at.set(tree().replace(n.at.get(), r.v.get())))))));
+    if let Some(a) = around { n.around.set(a); }
+    first_run(n);
+    at
+}
+pub fn around_here() -> Around { G.owner.get().map_or(NOTHING_AROUND, |o| o.around.get()) }
+pub fn one_of(at: V, which: &'static dyn Fn() -> V, same: Same, make: &'static dyn Fn(V) -> V) { let m = memo(which, same); shown(make, None, Some(at), Some(kept(move || see(m)))); }
+
+fn is_ready(l: &'static Loading) -> bool { l.waits.keep(|n| !n.is_gone.get() && n.state.x.get() == X::Waits); l.waits.is_empty() }
+fn look(l: &'static Loading) {
+    if l.is_gone.get() { return }
+    match l.together { Some(t) => look_together(t), None => (l.show.get().unwrap())(is_ready(l)) }
+}
+fn look_together(t: &'static Together) {
+    let all = t.all.now();
+    let mut before = t.in_order || all.iter().all(|l| l.is_shown.get() || is_ready(l));
+    for l in all { if !l.is_shown.get() { before = before && is_ready(l); (l.show.get().unwrap())(before); } }
+}
+pub fn loading(instead: V, make: &'static dyn Fn(V) -> V) -> V {
+    let here = around_here();
+    let (first, content, is_first) = (tree().nothing(), kept(Cell::new(NOTHING)), kept(Cell::new(true)));
+    let l: &'static Loading = kept(Loading { waits: All::new(), is_shown: Cell::new(false), show: Cell::new(None), is_gone: Cell::new(false), together: here.together });
+    let now = kept(Cell::new(first));
+    l.show.set(Some(kept(move |is_ready: bool| {
+        if is_ready { l.is_shown.set(true); }
+        let next = if is_ready { content.get() } else { instead };
+        if is_first.replace(false) || now.get() != next { now.set(tree().replace(now.get(), next)); }
+    })));
+    if let Some(t) = l.together { t.all.add(l); }
+    on_gone(kept(move || { l.is_gone.set(true); if let Some(t) = l.together { t.all.remove(l); look_together(t); } }));
+    in_a_change(|| { G.world.get().unwrap().boundaries.add(l); content.set(shown(make, Some(Around { loading: Some(l), together: None, ..here }), None, None)); });
+    first
+}
+pub fn together(in_order: bool, make: &'static dyn Fn(V) -> V) -> V { shown(make, Some(Around { together: Some(kept(Together { all: All::new(), in_order })), ..around_here() }), None, None) }
+pub fn with_failures(instead: &'static dyn Fn(X, &'static dyn Fn()) -> V, make: &'static dyn Fn(V) -> V) -> V {
+    let why = signal(NOTHING);
+    let outer = around_here();
+    let ours = Around { failed: Some(kept(Fails { why })), ..outer };
+    shown(kept(move |x: V| {
+        let me = G.owner.get().unwrap();
+        // WHY: what is shown instead can fail too, and that is for the next one around.
+        me.around.set(if x.is_null() { ours } else { outer });
+        if x.is_null() { return make(NOTHING) }
+        let x = unsafe { *(x as *const X) };
+        instead(x, kept(move || { if let X::Failed(f) = x && let Some(n) = f.asked { ask_again(n); } give(why, NOTHING); }))
+    }), Some(ours), None, Some(kept(move || see(why))))
+}
+pub fn around(key: u64, v: V, make: &'static dyn Fn(V) -> V) -> V { let a = around_here(); shown(make, Some(Around { has: Some(kept(Has { key, v, next: a.has })), ..a }), None, None) }
+pub fn from_around(key: u64) -> V { let mut h = around_here().has; while let Some(o) = h { if o.key == key { return o.v } h = o.next; } NOTHING }
+
+fn rows_of(v: V) -> &'static [L] { if v.is_null() { &[] } else { unsafe { &**(v as *const Vec<L>) } } }
+pub fn rows(at: V, items: &'static dyn Fn() -> Vec<V>, key: Option<&'static dyn Fn(V) -> Key>, make: &'static dyn Fn(L) -> V, same: &'static dyn Fn(V, V) -> bool) {
+    let me: &'static Cell<Option<L>> = kept(Cell::new(None));
+    let n = here(new_live(Some(kept(move |had: V, r: R| {
+        let (n, all, world) = (me.get().unwrap(), items(), G.world.get());
+        let is_same = |a: V, b: V| a == b || same(a, b);
+        let key_of = |o: L| unsafe { &*(o.key.get() as *const Key) };
+        let quick = |o: L, v: V| match key { Some(k) => *key_of(o) == k(v), None => is_same(o.state.v.get(), v) };
+        let had = rows_of(had);
+        let landed = if *r == n.state { had } else { rows_of(n.state.v.get()) };
+        let mut now: Vec<Option<L>> = vec![None; all.len()];
+        let (mut i, mut end, mut old_end) = (0, all.len(), landed.len());
+        let put = |now: &mut Vec<Option<L>>, i: usize, o: L| {
+            now[i] = Some(o);
+            let m = written(o);
+            if key.is_some() && !is_same(in_world(m, world).unwrap_or(&m.state).v.get(), all[i]) { put_in_world(m, all[i], world.unwrap()); }
+        };
+        loop {
+            while i < end && i < old_end && quick(landed[i], all[i]) { put(&mut now, i, landed[i]); i += 1; }
+            while i < end && i < old_end && quick(landed[old_end - 1], all[end - 1]) { end -= 1; old_end -= 1; put(&mut now, end, landed[old_end]); }
+            if end.min(old_end) < i + 2 || !quick(landed[i], all[end - 1]) || !quick(landed[old_end - 1], all[i]) { break }
+            end -= 1; old_end -= 1;
+            put(&mut now, end, landed[i]);
+            put(&mut now, i, landed[old_end]);
+            i += 1;
+        }
+        let mut old = landed[i.min(old_end)..old_end].to_vec();
+        if *r != n.state { old.extend(had.iter().filter(|o| waits_to_land(o) && !o.is_gone.get() && !landed.contains(o))); }
+        let mut by_key: HashMap<Key, L> = HashMap::new();
+        if key.is_some() { for o in old.iter().rev() { by_key.insert(key_of(o).clone(), o); } }
+        for i in i..end {
+            let v = all[i];
+            let found = match key { Some(k) => by_key.remove(&k(v)), None => old.iter().copied().find(|o| is_same(o.state.v.get(), v)) };
+            match found { Some(o) => { old.retain(|x| *x != o); put(&mut now, i, o) } None => now[i] = Some(row(n, v, key, make)) }
+        }
+        let now: Vec<L> = now.into_iter().flatten().collect();
+        if let Some(w) = world {
+            // WHY: what is in a row that will be gone isn't worked out any more, and it can come back before that.
+            if !w.rows_gone.is_empty() && now.iter().filter(|o| w.rows_gone.remove(o)).count() > 0 { for m in w.touched.now() { if in_world(m, world).is_some_and(|r| r.state.get() != FRESH) { queue(m, w); } } }
+        }
+        for o in old { if waits_to_land(o) { gone(o) } else { let w = world.unwrap(); w.rows_gone.add(o); w.owners_ran.set(true) } }
+        kept(now) as *const Vec<L> as V
+    })), NOTHING));
+    me.set(Some(n));
+    n.kind.set(Kind::Shows);
+    n.at.set(at);
+    let placed: &'static Cell<V> = kept(Cell::new(NOTHING));
+    n.act.set(Some(kept(Acts(kept(move |r: R, _: L| {
+        let (now, had) = (rows_of(r.v.get()), rows_of(placed.replace(r.v.get())));
+        let nodes = |all: &[L]| all.iter().map(|o| o.at.get()).collect::<Vec<V>>();
+        tree().place_rows(at, &nodes(now), &nodes(had));
+        had.iter().filter(|o| !now.contains(o)).for_each(|o| gone(o));
+    })))));
+    n.when_gone.set(Some(kept(move || { rows_of(n.state.v.get()).iter().for_each(|o| gone(o)); for o in n.worlds() { rows_of(o.v.get()).iter().for_each(|o| gone(o)); } })));
+    first_run(n);
+}
+fn row(n: L, v: V, key: Option<&'static dyn Fn(V) -> Key>, make: &'static dyn Fn(L) -> V) -> L {
+    let (o, before) = (new_live(None, v), G.now());
+    o.up.set(Some(n));
+    o.stays.set(true);
+    if let Some(k) = key { o.key.set(kept(k(v)) as *const Key as V); }
+    G.back_to((None, Some(o), Some(&o.state), before.3));
+    o.at.set(make(o));
+    G.back_to(before);
+    o
+}
+pub fn apart_from_all<T>(f: impl FnOnce() -> T) -> T { let before = G.now(); G.back_to((None, None, None, None)); let v = f(); G.back_to(before); v }
+// WHY: whoever waits gives all of this back to who called it, and goes on later without any of it.
+pub fn leave_what_is_around(f: impl FnOnce()) { f(); G.back_to((None, None, None, None)); }

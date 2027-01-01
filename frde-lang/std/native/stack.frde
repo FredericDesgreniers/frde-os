@@ -1,0 +1,66 @@
+// WHY: whoever waits for an answer or meets a failure leaves all that it was in the middle of. So it runs on a stack of its own, which then
+// stays as it is until the answer comes, or is used for something else. Nothing in there is dropped, as in a page in a browser.
+use super::live::X;
+use std::{arch::x86_switch, cell::Cell};
+
+const SIZE: usize = 1 << 20;
+#[derive(Clone, Copy, PartialEq)]
+pub enum End { Done, Failed(X), Paused }
+pub struct Stack { start: usize, stopped_at: Cell<u64>, goes_back_to: Cell<u64>, job: Cell<Option<&'static dyn Fn()>>, end: Cell<End>, below: Cell<Option<&'static Stack>> }
+struct All { now: Cell<Option<&'static Stack>>, free: super::live::All<&'static Stack>, paused: super::live::All<&'static Stack> }
+unsafe impl Sync for All {}
+static ALL: All = All { now: Cell::new(None), free: super::live::All::new(), paused: super::live::All::new() };
+impl PartialEq for Stack { fn eq(&self, o: &Stack) -> bool { std::ptr::eq(self, o) } }
+
+extern "C" fn begin() -> ! {
+    let s = ALL.now.get().unwrap();
+    (s.job.get().unwrap())();
+    leave(s, End::Done);
+    unreachable!()
+}
+fn leave(s: &'static Stack, how: End) {
+    s.end.set(how);
+    unsafe { x86_switch(s.stopped_at.as_ptr(), s.goes_back_to.get()) }
+}
+fn enter(s: &'static Stack) -> End {
+    s.below.set(ALL.now.get());
+    ALL.now.set(Some(s));
+    unsafe { x86_switch(s.goes_back_to.as_ptr(), s.stopped_at.get()) }
+    ALL.now.set(s.below.get());
+    let end = s.end.get();
+    if end == End::Paused { ALL.paused.add(s) } else { ALL.free.push(s) }
+    end
+}
+fn fresh() -> &'static Stack {
+    if let Some(s) = ALL.free.pop() { return s }
+    let room = unsafe { std::alloc::alloc(std::alloc::Layout::from_size_align_unchecked(SIZE, 16)) };
+    Box::leak(Box::new(Stack { start: room as usize, stopped_at: Cell::new(0), goes_back_to: Cell::new(0), job: Cell::new(None), end: Cell::new(End::Done), below: Cell::new(None) }))
+}
+// WHY: `f` is only called before this returns, unless it pauses, and then it has to stay.
+fn start(f: &'static dyn Fn()) -> (&'static Stack, End) {
+    let s = fresh();
+    s.job.set(Some(f));
+    let top = s.start + SIZE - 64;
+    unsafe { super::prepare(top as *mut u64, begin as extern "C" fn() -> ! as usize as u64) }
+    s.stopped_at.set(top as u64);
+    (s, enter(s))
+}
+pub fn attempt<T>(f: impl FnOnce() -> T) -> Result<T, X> {
+    let (f, out) = (Cell::new(Some(f)), Cell::new(None));
+    let job = || if let Some(f) = f.take() { out.set(Some(f())) };
+    let job: &dyn Fn() = &job;
+    match start(unsafe { std::mem::transmute::<&dyn Fn(), &'static dyn Fn()>(job) }).1 {
+        End::Done => Ok(out.take().unwrap()),
+        End::Failed(x) => Err(x),
+        End::Paused => panic!("only what is `async` can wait"),
+    }
+}
+pub fn fail(x: X) -> ! {
+    let Some(s) = ALL.now.get() else { panic!("{}", if let X::Failed(f) = x { f.why } else { "nothing here can wait for an answer" }) };
+    leave(s, End::Failed(x));
+    unreachable!()
+}
+pub fn begin_something_that_can_wait(f: &'static dyn Fn()) -> End { start(f).1 }
+pub fn who_runs() -> &'static Stack { ALL.now.get().expect("only what is `async` can wait") }
+pub fn pause() { leave(who_runs(), End::Paused) }
+pub fn go_on(s: &'static Stack) -> End { ALL.paused.remove(s); enter(s) }
