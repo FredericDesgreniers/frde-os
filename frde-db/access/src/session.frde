@@ -188,10 +188,10 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         Ok(())
     }
 
-    // WHY: a note is about all that was written together. So only who may see who did what everywhere may read it, and others ask about one change that they can see.
+    // WHY: a note is about all that was written together, and may say what was there before. So only who may see all of that everywhere may read it, and others ask about one change that they can see.
     pub fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, DbError> {
         let tenant = self.tenant;
-        if !self.access.may_everywhere_in(Rights::SEE.and(Rights::SEE_WHO_DID_WHAT), &Place::everything(tenant)) {
+        if !self.access.may_everywhere_in(Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT), &Place::everything(tenant)) {
             return Ok(None);
         }
         Ok(self.db().transaction(number)?.filter(|t| t.tenant == tenant))
@@ -287,6 +287,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         }
         let place = Place { space: Space::Data, tenant, entity: place, attribute };
         let labels: Vec<&[u8]> = access.labels_it_may_see().collect();
+        let and_before = Rights::SEE.and(Rights::SEE_THE_PAST);
         for part in access.parts_of(Rights::SEE, &place) {
             if !labels.is_empty() {
                 let mut moved = false;
@@ -296,7 +297,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
                     return Err(DbError::StartOver);
                 }
             }
-            if access.may_everywhere_in(Rights::SEE, &part) {
+            if access.may_everywhere_in(and_before, &part) {
                 self.db().changes(&part, since, now, &mut each)?;
                 continue;
             }
@@ -308,7 +309,8 @@ impl<'a, D: BlockDevice> Session<'a, D> {
             })?;
             for (entity, attribute) in which {
                 if self.can_see(Rights::SEE, &entity, attribute)? {
-                    self.db().change_of(Space::Data, tenant, &entity, attribute, since, now, &mut each)?;
+                    let sees_what_was = self.can_see(and_before, &entity, attribute)?;
+                    self.db().change_of(Space::Data, tenant, &entity, attribute, since, now, &mut |c| each(&Changed { was: c.was.filter(|_| sees_what_was), ..*c }))?;
                 }
             }
         }

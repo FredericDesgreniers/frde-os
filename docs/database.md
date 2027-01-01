@@ -43,7 +43,7 @@ Whoever owns the machine uses `Db`. Everybody else gets a `Session` from a `Guar
 
 ## Waiting for changes
 
-`watch` takes a place and hears when something in it changes, by a write or because time went on. It goes through the same rights. `changes` since the
+`watch` takes a place and hears when something in it changes, by a write or because time went on. It goes through the same rights, and what a value was before is only told to who may see the past. `changes` since the
 number that somebody saw last is all that they need to catch up. So a page that follows a query needs only a connection on top of this.
 
 ## Copies

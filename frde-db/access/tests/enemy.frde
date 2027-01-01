@@ -396,6 +396,46 @@ fn who_may_only_forget_their_own_shows_nothing_that_others_forgot() {
 }
 
 #[test]
+fn what_changed_says_what_was_there_only_to_who_may_see_the_past() {
+    let (mut told, mut hidden) = (0, 0);
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut w = Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, Settings::default(), no_marks).unwrap());
+        let p = a_policy(&mut rng);
+        set(&mut w, 0, &p);
+        (0..30).for_each(|_| data(&mut rng, &mut w, 100));
+        let since = w.as_the_owner().now(100);
+        (0..10).for_each(|_| data(&mut rng, &mut w, 105));
+        let now = w.as_the_owner().now(110);
+        let mut all = vec![];
+        w.as_the_owner().changes(&Place::everything(1), since, now, |c| all.push((c.entity.to_vec(), c.attribute, format!("{:?}", c.was), format!("{:?}", c.is)))).unwrap();
+        for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
+            let mut got = vec![];
+            let mut s = w.session(1, user, 110).unwrap();
+            match s.changes(Which::Under(b""), None, since, |c| got.push((c.entity.to_vec(), c.attribute, format!("{:?}", c.was), format!("{:?}", c.is)))) {
+                Err(DbError::StartOver) => continue,
+                r => r.unwrap(),
+            }
+            got.sort();
+            got.dedup();
+            let mut expected = vec![];
+            for (e, a, was, is) in &all {
+                let label = label_of(&mut w, 110, e);
+                let sees = |right| p.may(user, right, e, *a, label.as_deref());
+                if sees(Rights::SEE) {
+                    let sees_the_past = sees(Rights::SEE.and(Rights::SEE_THE_PAST));
+                    if sees_the_past { told += 1 } else { hidden += (was != "None") as u32 }
+                    expected.push((e.clone(), *a, if sees_the_past { was.clone() } else { "None".into() }, is.clone()));
+                }
+            }
+            expected.sort();
+            assert_eq!(got, expected, "seed {seed} {user:?}");
+        }
+    }
+    assert!(told > 100 && hidden > 100, "{told} {hidden}");
+}
+
+#[test]
 fn who_did_what_is_only_told_about_what_they_can_see() {
     let (mut told, mut hidden) = (0, 0);
     for seed in 0..60 {
@@ -410,7 +450,7 @@ fn who_did_what_is_only_told_about_what_they_can_see() {
         for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
             let who = Rights::SEE.and(Rights::SEE_WHO_DID_WHAT);
             let everything_there_could_be = p.users.get(user).into_iter().flatten().any(|h| p.roles.get(&h.role).into_iter().flatten().any(|g| {
-                g.rights.has(who) && g.entities_under.is_empty() && !g.is_one_entity && g.only_labelled.is_none() && g.attributes == Attributes::All
+                g.rights.has(who.and(Rights::SEE_THE_PAST)) && g.entities_under.is_empty() && !g.is_one_entity && g.only_labelled.is_none() && g.attributes == Attributes::All
             }));
             for number in 0..=now.known + 1 {
                 let of_this_tenant = w.as_the_owner().transaction(number).unwrap().filter(|t| t.tenant == 1);

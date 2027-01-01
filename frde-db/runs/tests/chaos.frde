@@ -1006,7 +1006,7 @@ fn nothing_stays_of_a_record_that_has_no_room() {
 
 #[test]
 fn what_is_refused_costs_nothing_of_the_past() {
-    let (mut refused, mut forgot) = (0, 0);
+    let (mut refused, mut forgot, mut waited) = (0, 0, 0);
     for seed in 0..120 {
         let mut rng = Rng::new(seed);
         let mut s = Store::format(SimDisk::new(1000 + rng.below(4000), seed), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
@@ -1023,20 +1023,50 @@ fn what_is_refused_costs_nothing_of_the_past() {
         s.never_forget_after(if rng.one_in(3) { rng.below(200) } else { u64::MAX });
         for _ in 0..8 {
             s.put_all_in_files().unwrap();
-            let (tx, oldest) = (s.last_tx() + 1, s.horizon().max(1));
-            let before = (s.horizon(), s.times_the_past_moved(), everything(&mut s, oldest).unwrap());
-            let large = Known { key: b"large".to_vec(), tx, from: 0, to: FOREVER, value: vec![2; rng.below(room) as usize] };
-            match commit(&mut s, tx, tx as i64, &[large]) {
-                Ok(()) => forgot += (s.horizon() > before.0) as u32,
-                Err(e) => {
-                    assert_eq!((e, s.horizon(), s.times_the_past_moved()), (StoreError::Full, before.0, before.1), "seed {seed}");
-                    assert!(everything(&mut s, oldest).unwrap() == before.2, "seed {seed}");
-                    refused += 1;
+            if rng.one_in(2) {
+                let tx = s.last_tx() + 1;
+                let small = vec![Known { key: b"small".to_vec(), tx, from: 0, to: FOREVER, value: vec![3] }];
+                match commit(&mut s, tx, tx as i64, &small) {
+                    Ok(()) => {}
+                    Err(e) => assert_eq!(e, StoreError::Full, "seed {seed}"),
                 }
+            }
+            let tx = s.last_tx() + 1;
+            let large = (tx, tx as i64, vec![Known { key: b"large".to_vec(), tx, from: 0, to: FOREVER, value: vec![2; rng.below(room) as usize] }]);
+            let record = encode(tx, tx as i64, &large.2);
+            for the_others_are_in_files in [false, true] {
+                let oldest = s.horizon().max(1);
+                let before = (s.horizon(), s.times_the_past_moved(), everything(&mut s, oldest).unwrap());
+                let saved = try_to_save(&mut s, &large, &record);
+                if saved == Ok(Saved::Yes) {
+                    forgot += (s.horizon() > before.0) as u32;
+                    break;
+                }
+                assert!((s.horizon(), s.times_the_past_moved(), everything(&mut s, oldest).unwrap()) == before, "seed {seed}: {saved:?}");
+                if saved == Ok(Saved::OnlyAfterTheOthersAreInFiles) {
+                    assert!(!the_others_are_in_files, "seed {seed}");
+                    waited += 1;
+                    s.put_all_in_files().unwrap();
+                    continue;
+                }
+                assert_eq!(saved, Err(StoreError::Full), "seed {seed}");
+                refused += 1;
+                break;
             }
         }
     }
-    assert!(refused > 100 && forgot > 20, "{refused} refused, {forgot} forgot");
+    assert!(refused > 100 && forgot > 20 && waited > 50, "{refused} refused, {forgot} forgot, {waited} waited");
+}
+
+#[test]
+fn a_record_that_is_too_large_for_the_ring_waits_for_the_others() {
+    let mut s = Store::format(SimDisk::new(4000, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+    let one = |tx, len| (tx, tx as i64, vec![Known { key: b"k".to_vec(), tx, from: 0, to: FOREVER, value: vec![7; len] }]);
+    assert_eq!(try_to_save(&mut s, &one(1, 10), b"short"), Ok(Saved::Yes));
+    let larger_than_the_ring = vec![0; 2_000_000];
+    assert_eq!(try_to_save(&mut s, &one(2, 1000), &larger_than_the_ring), Ok(Saved::OnlyAfterTheOthersAreInFiles));
+    s.put_all_in_files().unwrap();
+    assert_eq!(try_to_save(&mut s, &one(2, 1000), &larger_than_the_ring), Ok(Saved::Yes));
 }
 
 #[test]

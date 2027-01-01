@@ -11,7 +11,7 @@ use crate::{
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
 use db_disk::{make_the_first_copy_from_the_second, BlockDevice, InTheSecondCopy, IoError, Mirrors, Unreadable, BLOCK, COPIES};
-use db_wal::{AppendError, Place, RecoverError, Wal};
+use db_wal::{Place, RecoverError, Wal};
 
 const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
@@ -288,30 +288,29 @@ impl<D: BlockDevice> Store<D> {
 
     pub fn save(&mut self, record: &[u8]) -> Result<Saved, StoreError> {
         let has_others_in_memory = self.frozen.is_some() || self.not_saved_yet.as_ref().is_some_and(|n| n.bytes_before > 0);
+        let goes_in_the_ring = self.wal.has_room_for(record.len());
+        if has_others_in_memory && !goes_in_the_ring {
+            return Ok(Saved::OnlyAfterTheOthersAreInFiles);
+        }
         match self.make_room_for_all_in_memory() {
             // WHY: what is half written counts twice, in memory and in its file.
             Err(StoreError::Full) if has_others_in_memory => return Ok(Saved::OnlyAfterTheOthersAreInFiles),
             room => room?,
         }
-        match self.wal.append(&mut self.files.disk, record) {
-            Ok(()) => {
-                self.not_saved_yet = None;
-                self.active.until = self.wal.next();
-                let _it_is_saved_and_the_next_one_hears_of_it = self.write_what_is_due();
-                Ok(Saved::Yes)
-            }
-            Err(AppendError::NoRoomNow | AppendError::TooLargeForever) if has_others_in_memory => Ok(Saved::OnlyAfterTheOthersAreInFiles),
-            Err(AppendError::NoRoomNow | AppendError::TooLargeForever) => {
-                self.not_saved_yet = None;
-                self.active.until = self.wal.next();
-                // WHY: no record in the ring has it. Should the newest root be lost, the one before must not lead past it without a word. And nothing may follow it in the ring if it didn't get there.
-                let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root());
-                done.inspect_err(|_| self.files.disk.gives_up())?;
-                let _it_is_saved_and_the_next_one_hears_of_it = self.do_what_cannot_wait();
-                Ok(Saved::Yes)
-            }
-            Err(AppendError::Failed) => Err(StoreError::Failed),
+        if goes_in_the_ring {
+            self.wal.append(&mut self.files.disk, record).map_err(|_| StoreError::Failed)?;
         }
+        self.not_saved_yet = None;
+        self.active.until = self.wal.next();
+        let _it_is_saved_and_the_next_one_hears_of_it = if goes_in_the_ring {
+            self.write_what_is_due()
+        } else {
+            // WHY: no record in the ring has it. Should the newest root be lost, the one before must not lead past it without a word. And nothing may follow it in the ring if it didn't get there.
+            let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root());
+            done.inspect_err(|_| self.files.disk.gives_up())?;
+            self.do_what_cannot_wait()
+        };
+        Ok(Saved::Yes)
     }
 
     fn write_what_is_due(&mut self) -> Result<(), StoreError> {
@@ -507,7 +506,6 @@ impl<D: BlockDevice> Store<D> {
         self.in_files.0.min(self.needed_after)
     }
 
-    // WHY: the past never comes back. So none of it goes for something that is refused anyway.
     fn has_room_once_the_past_is_gone(&self, chunks: u32) -> bool {
         if !self.layout.settings.forgets_the_oldest_when_full {
             return false;

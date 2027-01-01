@@ -120,6 +120,11 @@ impl Wal {
         if blocks <= left { (self.next.offset, blocks) } else { (0, left + blocks) }
     }
 
+    pub fn has_room_for(&self, bytes: usize) -> bool {
+        let blocks = blocks_for(bytes);
+        blocks <= self.most_blocks_of_a_record() && self.used + self.where_it_goes(blocks).1 <= self.blocks
+    }
+
     pub fn append<D: BlockDevice>(&mut self, disk: &mut Mirrors<D>, payload: &[u8]) -> Result<(), AppendError> {
         let blocks = blocks_for(payload.len());
         if blocks > self.most_blocks_of_a_record() {
