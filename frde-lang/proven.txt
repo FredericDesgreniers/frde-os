@@ -15,8 +15,8 @@ Decoder::travel
 Decoder::keyboard
 
 # What is read from a disk that may be broken.
-Header::blocks
-split
-SnapshotPayload::decode
-Heads::decode
-History::decode
+crc32c
+Layout::decode
+Head::decode
+decode_place
+Grant::decode

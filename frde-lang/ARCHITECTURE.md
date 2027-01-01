@@ -25,7 +25,7 @@ Each takes data in and gives data out, and keeps nothing for itself.
 | `js` | steps, for one set of types | JavaScript, and the page that starts it | uses the bytes of what isn't a number, or knows what a page means |
 
 `js` starts from the steps and not from `ir`, because a script is only short if it still has the objects and names that `ir` takes apart.
-Tags become calls of `web` while they're read, in `src/tag.rs`, so nothing after that knows of them.
+Tags become calls of `web` while they're read, in `src/tag.frde`, so nothing after that knows of them.
 How pages work is in `WEB.md`.
 
 ## What went wrong until now, and what makes it impossible
@@ -86,5 +86,5 @@ Everything works and lands after each step. One layer at a time, from the back, 
    when it's needed first. It isn't a library of its own yet.
 4. `x64`, `web` and `link`, tested against the interpreter. `r.sh` does that already for what is going to be `x64` and `web`.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
-6. ✓ Results are kept between runs, at two places: what `lower` made of a body, as long as nothing outside of bodies changed (`front.rs`), and
-   what `fast` and `x64` made of a function, as long as all that they could hear is the same (`keep.rs`). A full run gives the same, to the last byte.
+6. ✓ Results are kept between runs, at two places: what `lower` made of a body, as long as nothing outside of bodies changed (`front.frde`), and
+   what `fast` and `x64` made of a function, as long as all that they could hear is the same (`keep.frde`). A full run gives the same, to the last byte.

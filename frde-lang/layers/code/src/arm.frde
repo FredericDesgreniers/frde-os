@@ -712,7 +712,7 @@ impl Emit<'_> {
         self.ends_of_failed_checks.push((l, self.sites.len() as u32 - 1, more, self.at));
         self.a.jump_if(c, l);
     }
-    // WHY: `start_and_end_of_failed_checks_on_arm` in `link.rs` finds the two numbers in `A` and `B`, and the number of the check in the next one.
+    // WHY: `start_and_end_of_failed_checks_on_arm` in `link.frde` finds the two numbers in `A` and `B`, and the number of the check in the next one.
     fn fails(&mut self) {
         for (l, site, more, at) in std::mem::take(&mut self.ends_of_failed_checks) {
             self.at = at;

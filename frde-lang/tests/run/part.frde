@@ -1,4 +1,4 @@
-// Found by fuzz.py: a part of something that has no value yet doesn't change the parts next to it.
+// A random program found this: a part of something that has no value yet doesn't change the parts next to it.
 use std::{cell::Cell, fmt::Debug};
 thread_local!(static LEFT: Cell<u32> = Cell::new(400));
 fn note<T: Debug>(x: &T) { LEFT.with(|l| if l.get() > 0 { println!("{x:?}")})}#[derive(Clone, Debug,)] struct Loud(u8);

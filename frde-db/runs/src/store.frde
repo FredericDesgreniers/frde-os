@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_disk::{make_the_first_copy_from_the_second, BlockDevice, InTheSecondCopy, IoError, Mirrors, Unreadable, BLOCK, COPIES};
+use db_disk::{cant_be_decrypted, is_empty, is_what_a_power_cut_leaves_of_a_block_that_starts_a_database, BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
 use db_wal::{Place, RecoverError, Wal};
 
 const LEVELS_THAT_BECOME_ONE: usize = 4;
@@ -156,8 +156,10 @@ impl<D: BlockDevice> Store<D> {
         let mut store = Store::with(disk, layout, root, wal, mark);
         store.save_root().map_err(|_| OpenError::Io)?;
         let says_that_all_before_it_is_there = layout.encode();
-        store.files.disk.write(0, &says_that_all_before_it_is_there).map_err(io)?;
-        store.files.disk.flush().map_err(io)?;
+        for start_of_a_copy in [layout.blocks_of_a_copy, 0] {
+            store.device().write(start_of_a_copy, &says_that_all_before_it_is_there).map_err(io)?;
+            store.device().flush().map_err(io)?;
+        }
         Ok(store)
     }
 
@@ -895,30 +897,30 @@ fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize
     (0..chunks.len()).map(from).filter(|r| r.len() > 1).max_by_key(|r| chunks[r.clone()].iter().sum::<u32>())
 }
 
+// WHY: a power cut may come between any two of these writes. What it leaves is either still of the old disk for whoever looks again, or blank.
+pub fn empty_the_start_if_it_is_of_an_old_disk<D: BlockDevice>(dev: &mut D, first_words_of_old_ones: &[&[u8; 8]]) -> Result<(), IoError> {
+    let middle = dev.blocks() / COPIES;
+    let (mut at_the_start, mut in_the_middle) = (vec![0; BLOCK], vec![0; BLOCK]);
+    let reads = [dev.read(0, &mut at_the_start), dev.read(middle, &mut in_the_middle)];
+    let has_a_whole_database = [&at_the_start, &in_the_middle].iter().any(|b| Layout::decode(b, dev.blocks()).is_some());
+    if has_a_whole_database {
+        return Ok(());
+    }
+    reads.into_iter().collect::<Result<(), IoError>>()?;
+    let may_be_cut_off = is_empty(&at_the_start) || cant_be_decrypted(&at_the_start);
+    let says_it = if may_be_cut_off { &in_the_middle } else { &at_the_start };
+    let Some(word) = first_words_of_old_ones.iter().find(|w| says_it.starts_with(**w)) else { return Ok(()) };
+    let nothing = vec![0; BLOCK];
+    let mut only_the_word = nothing.clone();
+    only_the_word[..word.len()].copy_from_slice(*word);
+    for (block, becomes) in [(middle, &only_the_word), (0, &only_the_word), (0, &nothing), (middle, &nothing)] {
+        dev.write(block, becomes)?;
+        dev.flush()?;
+    }
+    Ok(())
+}
+
 type CopiesOfItWrittenAgain = u64;
-
-// WHY: until the first copy is whole and says what it is, only the second one is the database. A power cut in between means doing it again.
-fn make_the_first_copy<D: BlockDevice>(dev: &mut D, l: Layout) -> Result<Layout, IoError> {
-    let l = Layout { is_only_in_the_second_copy: false, ..l };
-    make_the_first_copy_from_the_second(dev, 1..l.blocks_of_a_copy)?;
-    let _the_second_copy_says_it_too = dev.write(0, &l.encode());
-    dev.flush()?;
-    dev.write(l.blocks_of_a_copy, &l.encode())?;
-    dev.flush()?;
-    Ok(l)
-}
-
-pub fn takes_the_place_of_what_was_there<D: BlockDevice>(made: InTheSecondCopy<D>) -> Result<D, (OpenError, D)> {
-    let (mut dev, first_block) = made.into_device_and_first_block();
-    let Some(l) = Layout::decode(&first_block, dev.blocks()) else { return Err((OpenError::Blank, dev)) };
-    let mut counts = || {
-        dev.flush()?;
-        dev.write(l.blocks_of_a_copy, &Layout { is_only_in_the_second_copy: true, ..l }.encode())?;
-        dev.flush()?;
-        make_the_first_copy(&mut dev, l)
-    };
-    if counts().is_ok() { Ok(dev) } else { Err((OpenError::Io, dev)) }
-}
 
 fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWrittenAgain), OpenError> {
     let blocks = dev.blocks();
@@ -929,9 +931,6 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     let copy = found.map_or(expected.blocks_of_a_copy, |l| l.blocks_of_a_copy);
     let second_read = dev.read(copy, &mut second);
     let of_second = Layout::decode(&second, blocks);
-    if let Some(l) = of_second.filter(|l| found.is_none() && l.is_only_in_the_second_copy) {
-        return make_the_first_copy(dev, l).map(|l| (l, 0)).map_err(|_| OpenError::Io);
-    }
     if let Some(l) = found.or(of_second) {
         let mut written_again = 0;
         for (is_there, copy) in [(found.is_some(), 0), (of_second == Some(l), 1)] {
@@ -945,11 +944,13 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     if first_read.is_err() || second_read.is_err() {
         return Err(OpenError::Io);
     }
-    if Layout::is_ours(&first) || Layout::is_ours(&second) {
-        return Err(OpenError::Corrupt { tx: 0 });
-    }
-    let is_empty = |b: &[u8]| b.iter().all(|x| *x == 0);
-    Err(if is_empty(&first) && is_empty(&second) { OpenError::Blank } else { OpenError::Foreign })
+    Err(if is_empty(&first) && is_what_a_power_cut_leaves_of_a_block_that_starts_a_database(&second) {
+        OpenError::Blank
+    } else if Layout::is_ours(&first) || Layout::is_ours(&second) {
+        OpenError::Corrupt { tx: 0 }
+    } else {
+        OpenError::Foreign
+    })
 }
 
 fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<(Root, Option<Root>), OpenError> {

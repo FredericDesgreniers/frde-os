@@ -1293,7 +1293,7 @@ fn chaos_while_the_account_is_asked_for() {
                 disk.crash_after_operations = Some(1 + rng.below(12));
                 p.waiting.clear();
                 let Ok(m) = Machine::open(Sparse::open(disk, false).ok().unwrap(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()) else {
-                    break; // WHY: it was cut while starting, which `log_chaos` is for.
+                    break; // WHY: it was cut while starting, which the chaos tests of `frde-db` are for.
                 };
                 cuts += 1;
                 p.m = Some(m);
@@ -1354,7 +1354,7 @@ fn chaos_never_loses_what_was_asked() {
         let mut disk = SimDisk::new(2050, seed);
         disk.crash_after_operations = Some(4 + rng.below(40));
         let Ok(m) = Machine::open(Sparse::open(disk, true).ok().unwrap(), NOW, seed, Disk::OPEN, fos_sim::spaces()) else {
-            continue; // WHY: it was cut during setup, which `log_chaos` is for.
+            continue; // WHY: it was cut during setup, which the chaos tests of `frde-db` are for.
         };
         let mut p = Page { m: Some(m), up: 0, waiting: vec![], outside: vec![], steps_back: 0, graphics: None };
         const QUICK_TO_DRAW: Event = Event::PageSize(0, 0);

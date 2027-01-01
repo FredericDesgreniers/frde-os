@@ -1,6 +1,4 @@
 use crate::{
-    convert::bring_up_to_date,
-    convert::is_from_an_older_version,
     kept::{content_of, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
     runtime::{Fatal, Runtime},
     state::{describe, State},
@@ -371,10 +369,7 @@ pub struct AtRest<D> {
 }
 
 impl<D: BlockDevice> AtRest<D> {
-    pub fn open(mut dev: D, now: u64) -> Result<AtRest<D>, Fatal> {
-        if is_from_an_older_version(&mut dev) {
-            dev = bring_up_to_date(dev, now | 1).map_err(|(why, _)| Fatal::OfAnOlderVersion(why))?;
-        }
+    pub fn open(dev: D) -> Result<AtRest<D>, Fatal> {
         let Opened { kept, state, .. } = Kept::open(dev).map_err(|(why, _)| match why {
             CannotOpen::Because(e) => Fatal::Open(e),
             CannotOpen::ThisVersionCantRead { event } => Fatal::ThisVersionCantRead { event },

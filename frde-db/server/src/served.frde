@@ -26,6 +26,9 @@ pub struct Waiting {
 
 type Lines = Vec<Json>;
 
+const EVENTS_AT_FIRST: usize = 100;
+const EVENTS_LOOKED_THROUGH_AT_ONCE: usize = 10_000;
+
 #[derive(Debug, PartialEq)]
 pub enum Wrong {
     TheQuestion(String),
@@ -131,6 +134,27 @@ fn text<'a>(question: &'a Json, word: &str) -> Result<&'a str, String> {
     }
 }
 
+// WHY: what was written is found by its name and not by its number, so each transaction says in its note which names those were.
+fn note_of(said: &str, all: &[(&str, &str, Value)], numbers: &[u32]) -> String {
+    let mut wrote: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    for ((entity, _, _), n) in all.iter().zip(numbers) {
+        wrote.entry(entity).or_default().push(*n);
+    }
+    let wrote: Vec<Json> = wrote.into_iter().map(|(entity, attributes)| json!([entity, attributes])).collect();
+    fos_json::to_string(&if said.is_empty() { json!({ "wrote": wrote }) } else { json!({ "wrote": wrote, "note": said }) })
+}
+
+fn wrote_in(note: &Json) -> Vec<(String, u32)> {
+    let one = |w: &Json| Some((w[0].as_str()?.to_string(), w[1].as_array()?.iter().filter_map(|a| u32::try_from(a.as_u64()?).ok()).collect::<Vec<u32>>()));
+    let all = note["wrote"].as_array().map_or(&[][..], |all| &all[..]);
+    all.iter().filter_map(one).flat_map(|(entity, attributes)| attributes.into_iter().map(move |a| (entity.clone(), a))).collect()
+}
+
+fn is_in(places_apart_in_order: &[String], name: &str) -> bool {
+    let after = places_apart_in_order.partition_point(|p| p.as_str() <= name);
+    places_apart_in_order[..after].last().is_some_and(|p| which(p).has(name.as_bytes()))
+}
+
 fn up_to(at: At) -> Json {
     json!({ "number": at.known, "time": at.valid })
 }
@@ -203,8 +227,10 @@ impl<D: BlockDevice> Served<D> {
             self.look(user, time, question)
         } else if has("history") {
             self.history(user, time, question)
+        } else if has("events") {
+            self.events(user, time, question)
         } else {
-            Err("ask with `write`, `look`, `history` or `follow`".into())
+            Err("ask with `write`, `look`, `history`, `events` or `follow`".into())
         }
     }
 
@@ -235,7 +261,7 @@ impl<D: BlockDevice> Served<D> {
             numbers.push(self.number_of(attribute, time)?);
         }
         let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
-        let (id, note) = (text(question, "id")?, text(question, "note")?);
+        let (id, note) = (text(question, "id")?, note_of(text(question, "note")?, &all, &numbers));
         let time = self.a_moment_of_its_own(time);
         let mut session = self.session(user, time)?;
         let now = session.now().valid;
@@ -303,6 +329,60 @@ impl<D: BlockDevice> Served<D> {
         }
         out.extend(until.filter(|until| *until < period.to).map(is_gone));
         out.push(up_to(now));
+        Ok(out)
+    }
+
+    fn events(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
+        let places = places_in(question, "events")?;
+        let before = whole_number(question, "before")?.map_or(u64::MAX, |n| n.max(0) as u64);
+        let most = whole_number(question, "most")?.map_or(EVENTS_AT_FIRST, |n| n.max(0) as usize);
+        if most == 0 {
+            return Err("`most` is 1 or more".into());
+        }
+        let attribute = match self.attribute_in(question)? {
+            Some(attribute) => attribute,
+            None => return Ok(vec![up_to(self.session(user, time)?.now())]),
+        };
+        let mut session = self.session(user, time)?;
+        let (mut found, mut looked_through, mut without_a_list, mut last_seen, mut has_more) = (vec![], 0, 0, before, false);
+        session.transactions_newest_first(before, |t| {
+            if found.len() >= most || looked_through >= EVENTS_LOOKED_THROUGH_AT_ONCE {
+                has_more = true;
+                return false;
+            }
+            (looked_through, last_seen) = (looked_through + 1, t.number);
+            let note: Json = std::str::from_utf8(&t.note).ok().and_then(|n| fos_json::from_str(n).ok()).unwrap_or_default();
+            let only_gives_a_name = t.by.is_empty();
+            if note.get("wrote").is_none() && !only_gives_a_name {
+                without_a_list += 1;
+            }
+            let wrote: Vec<_> = wrote_in(&note).into_iter().filter(|(entity, a)| is_in(&places, entity) && attribute.is_none_or(|only| only == *a)).collect();
+            if !wrote.is_empty() {
+                found.push((t.number, t.time, note["note"].clone(), wrote));
+            }
+            true
+        })?;
+        let mut told = vec![];
+        for (number, at, note, wrote) in found {
+            let mut changes = vec![];
+            for (entity, a) in wrote {
+                let was = session.get(entity.as_bytes(), a, At { valid: at - 1, known: number - 1 }, |r| to_json(r.value))?.unwrap_or_default();
+                let is = session.get(entity.as_bytes(), a, At { valid: at, known: number }, |r| to_json(r.value))?.unwrap_or_default();
+                changes.push((entity, a, was, is));
+            }
+            told.push((number, at, note, changes));
+        }
+        let now = session.now();
+        let in_words = |(entity, a, was, is): (String, u32, Json, Json)| json!({ "entity": entity, "attribute": self.names.get(&a), "was": was, "value": is });
+        let mut out: Lines = told.into_iter().map(|(number, at, note, changes)| json!({ "event": number, "time": at, "note": note, "changes": changes.into_iter().map(in_words).collect::<Vec<Json>>() })).collect();
+        let mut last = up_to(now);
+        if has_more {
+            last["before"] = json!(last_seen);
+        }
+        if without_a_list > 0 {
+            last["without_a_list"] = json!(without_a_list);
+        }
+        out.push(last);
         Ok(out)
     }
 

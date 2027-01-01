@@ -55,7 +55,10 @@ fn files_that_can_be_in_a_program_with(folder: &Path, files: &[String], its: &[S
                 let both = [format!("{m}.frde"), format!("{m}.rs")];
                 named_as_a_module_or_in_a_path.extend(both.iter().filter(|name| left.contains(*name)).map(|name| (name.clone(), both.to_vec(), by.to_string())));
             }
-            last_folder_and_name_of_what_could_be_paths.extend(code.split('"').filter(|t| t.ends_with(".frde") || t.ends_with(".rs")).map(|t| (folder_and_name(&folder_and_name(t).0).1, folder_and_name(t).1)));
+            let only_the_compiler_is_told_of_it = by.starts_with("frde-lang/tests/");
+            if !only_the_compiler_is_told_of_it {
+                last_folder_and_name_of_what_could_be_paths.extend(code.split('"').filter(|t| t.ends_with(".frde") || t.ends_with(".rs")).map(|t| (folder_and_name(&folder_and_name(t).0).1, folder_and_name(t).1)));
+            }
             text += &code;
         }
         all.append(&mut new);
@@ -286,7 +289,7 @@ pub fn far() -> PathBuf {
 
 // WHY: these tests share almost everything, so compiling each file by itself takes many times longer.
 const TOGETHER_WITH_THE_SLOWEST_FIRST: [(&str, &[&str]); 2] = [
-    (SAME, &["history", "world_chaos", "screen", "drawing", "t3", "browser", "log_chaos", "tabs", "link", "extensions", "panes", "map"]),
+    (SAME, &["history", "world_chaos", "screen", "drawing", "t3", "browser", "tabs", "link", "extensions", "panes", "map"]),
     (NEW_KEYS, &["effects", "net"]),
 ];
 pub const SAME: &str = "crates/sim/tests/together";

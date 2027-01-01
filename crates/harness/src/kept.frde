@@ -10,8 +10,9 @@ use alloc::{
     vec::Vec,
 };
 use fos_json::{ObjectOut, ToFields, ToJson};
-use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
+use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
 
+pub const FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD: [&[u8; 8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
 const OF_THE_REST: &[u8] = b"s/";
 const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
 const WHEN_THAT_WAS: &[u8] = b"s/now";
@@ -395,7 +396,42 @@ impl<D: BlockDevice> Kept<D> {
         Ok(Self::with(Db::format(dev, salt, THE_ONLY_PARTITION, settings, mark_the_words_of_an_event)?, SavedState::default()))
     }
 
-    pub(crate) fn open(dev: D) -> Result<Opened<D>, (CannotOpen, D)> {
+    #[cfg(feature = "simulator")]
+    pub(crate) fn format_as_it_was(dev: D, salt: u64, state: &[u8], events: &[&[u8]]) -> Result<D, OpenError> {
+        let damaged = OpenError::Corrupt { tx: 0 };
+        let state: fos_json::Value = fos_json::from_slice(state).map_err(|_| damaged)?;
+        let number = state["events"].as_u64().unwrap_or(0);
+        let mut facts = Facts::new();
+        for (field, v) in state.as_object().into_iter().flatten() {
+            match (field.as_str(), v.as_object()) {
+                ("files", Some(files)) => for (path, f) in files {
+                    facts.insert(name(OF_FILES, path), Fact::Is(write_file(&fos_json::from_slice(&fos_json::to_vec(f)).map_err(|_| damaged)?)));
+                },
+                ("views", Some(views)) => facts.extend(views.iter().map(|(n, v)| (name(OF_VIEWS, n), Fact::Is(fos_json::to_vec(v))))),
+                _ => drop(facts.insert(name(OF_THE_REST, field), Fact::Is(fos_json::to_vec(v)))),
+            }
+        }
+        let mut kept = Self::format(dev, salt, Packs::All)?;
+        if number > 0 {
+            kept.write(&[(number, state["now"].as_u64().unwrap_or(0), vec![], facts)]).map_err(|_| OpenError::Io)?;
+        }
+        let Ok(Opened { mut kept, mut state, .. }) = Self::open(kept.into_device()) else { return Err(damaged) };
+        let mut batch = vec![];
+        for raw in events {
+            let ev: Event = fos_json::from_slice(raw).map_err(|_| damaged)?;
+            let files = apply_and_say_which_files_changed(&mut state, &ev);
+            batch.push(Happened { number: state.events, ev, raw: raw.to_vec(), files });
+        }
+        if !batch.is_empty() {
+            kept.commit(&state, batch).map_err(|_| OpenError::Io)?;
+        }
+        Ok(kept.into_device())
+    }
+
+    pub(crate) fn open(mut dev: D) -> Result<Opened<D>, (CannotOpen, D)> {
+        if empty_the_start_if_it_is_of_an_old_disk(&mut dev, &FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD).is_err() {
+            return Err((CannotOpen::Because(OpenError::Io), dev));
+        }
         let mut o = Db::open(dev, mark_the_words_of_an_event).map_err(|(e, d)| (CannotOpen::Because(e), d))?;
         match read_what_is_true_now(&mut o.db) {
             Ok((state, saved, replayed)) => Ok(Opened { kept: Self::with(o.db, saved), state, replayed, torn_tail: o.torn_tail, repaired: o.repaired }),
@@ -432,7 +468,7 @@ impl<D: BlockDevice> Kept<D> {
         self.saved.after
     }
 
-    pub(crate) fn commit(&mut self, state: &State, batch: Vec<Happened>, all_files_if_it_is_not_only_what_they_led_to: Option<BTreeSet<String>>) -> Result<(), DbError> {
+    pub(crate) fn commit(&mut self, state: &State, batch: Vec<Happened>) -> Result<(), DbError> {
         let (room, bytes) = (self.guard.db().bytes_for_files(), batch.iter().map(|h| h.raw.len() as u64).sum::<u64>());
         let is_so_much_that_only_the_state_is_kept = bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE;
         if is_so_much_that_only_the_state_is_kept {
@@ -445,9 +481,7 @@ impl<D: BlockDevice> Kept<D> {
             (h.number, h.ev.at, h.raw, facts)
         }).collect();
         let events_that_get_emptied_would_be_read_again = state.erasing.values().any(|last| *last > self.saved.after);
-        let has_to_be_saved = events_that_get_emptied_would_be_read_again || all_files_if_it_is_not_only_what_they_led_to.is_some();
-        self.saved.files_to_save.extend(all_files_if_it_is_not_only_what_they_led_to.into_iter().flatten());
-        if let Some((.., facts)) = all.last_mut().filter(|_| has_to_be_saved || self.saved.is_due(room)) {
+        if let Some((.., facts)) = all.last_mut().filter(|_| events_that_get_emptied_would_be_read_again || self.saved.is_due(room)) {
             facts.extend(self.saved.save(state));
         }
         self.write(&all)
@@ -462,12 +496,6 @@ impl<D: BlockDevice> Kept<D> {
         let is_saved = self.guard.as_the_owner().commit(last, &txs)?.iter().all(|c| matches!(c, Committed::At { .. }));
         self.guard.as_the_owner().never_forget_after(self.saved.after);
         if is_saved { Ok(()) } else { Err(DbError::Failed) }
-    }
-
-    pub(crate) fn begin_with(&mut self, state: &State) -> Result<(), DbError> {
-        self.saved = SavedState::with_all_to_save(state);
-        let facts = self.saved.save(state);
-        self.write(&[(state.events, state.now, vec![], facts)])
     }
 
     // WHY: the screen and all who ask wait for a step, so each has at most a few milliseconds of work.
