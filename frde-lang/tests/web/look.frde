@@ -23,7 +23,7 @@ fn App() -> Html {
                 <Choices called="Day" of={vec![(1, "One".into()), (2, "Two".into()), (3, "Three".into())]} chosen={Some(day.get())} choose={|d| set_day.set(d)} />
                 <Card title="Rows"><List empty="Nothing here yet.">{for e in told { <Item title={e.name} side={e.much} /> }}</List></Card>
                 <Card title="Chart"><Chart points={vec![("Mon".into(), 5.0), ("Tue".into(), 10.0)]} /></Card>
-                <Card title="To"><Code called="What is in it" text="fn main() {}" /></Card>
+                <Card title="Code"><Code called="What is in it" text="fn main() {}" /></Card>
                 <Card><List empty="Nothing here yet.">{for _ in 0..0 { <Item title="never" /> }}</List></Card>
             </Section>
             <Section title="Change">
