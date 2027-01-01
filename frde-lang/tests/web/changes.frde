@@ -1,5 +1,5 @@
 //! What a change leaves alone is there only once, and still nobody sees a value change that they already had. `programs.mjs` runs it in Node, from another `SEED` each time.
-use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, fmt::{Debug, Write}, rc::Rc, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
+use std::{any::Any, cell::{Cell, RefCell}, collections::{BTreeMap, BTreeSet, HashMap, VecDeque}, fmt::{Debug, Write}, ops::Deref, rc::Rc, sync::{atomic::{AtomicU32, Ordering}, Mutex}};
 use web::{action, after, effect, land, promise, signal, wait_for, Live, Set};
 
 const SEED: u32 = 1;
@@ -40,7 +40,21 @@ fn a_state(c: &mut Chance) -> State {
         names: (0..5).map(|n| (n, format!("name {n}"))).collect(), text: "text".into(), only: Only(vec![1, 2, 3]), list: vec![4, 5, 6].into_boxed_slice(), letters: "letters".into(), one: Ok(one), place: Place { x: 0, y: 0 },
     }
 }
+// Whoever only looks, in any way that leads into a list or a box, writes nothing.
+fn looked_at<T: Deref>(v: &T, f: impl Fn(&T::Target) -> usize) -> usize { f(Deref::deref(v)) }
+fn look_at_row(r: &Row) -> usize {
+    let mut n = r.name.as_bytes().len() + r.tags.iter().map(|t| t.as_str().len()).sum::<usize>() + r.tags.first().map_or(0, |t| t.len());
+    let mut one = r;
+    while let Some(m) = one.more.as_deref() { n += m.tags.len() + looked_at(&m.tags, |t| t.len()); one = m; }
+    if let Some(m) = &r.more { n += looked_at(m, |m| m.tags.len()) + m.as_ref().three.iter().map(String::len).sum::<usize>(); }
+    n + !r.tags.as_ptr().is_null() as usize + match &r.kind { Kind::Empty => 0, Kind::Named(n) => looked_at(n, str::len), Kind::Both { all, .. } => looked_at(all, |a| a.len()) + all.as_slice().len() }
+}
+fn look_at_all(s: &State) -> usize {
+    let rows: usize = s.rows.iter().chain(&s.queue).chain(s.by_name.values()).chain(&s.one).map(look_at_row).sum();
+    rows + looked_at(&s.list, |l| l.len()) + looked_at(&s.letters, str::len) + looked_at(&s.only.0, |l| l.len()) + !s.only.0.as_ptr().is_null() as usize + s.names.values().map(|n| n.as_str().len()).sum::<usize>()
+}
 fn change_row(r: &mut Row, c: &mut Chance) {
+    if c.below(2) == 0 { look_at_row(r); }
     match c.below(28) {
         0 => r.name.push('!'),
         1 => r.name = c.word(),
@@ -73,6 +87,7 @@ fn change_row(r: &mut Row, c: &mut Chance) {
     }
 }
 fn change(s: &mut State, c: &mut Chance) {
+    if c.below(2) == 0 { look_at_all(s); }
     let i = c.below(s.rows.len());
     match c.below(40) {
         0 | 1 | 2 | 3 | 4 => if let Some(r) = s.rows.get_mut(i) { change_row(r, c) },
@@ -301,6 +316,20 @@ fn leaked() {
     set_lists.update(|l| out = Some(l.remove(0).leak()));
     out.unwrap()[0].x = 99;
     is_still("a list in a variable", &was);
+    let (numbers, set_numbers) = signal(vec![vec![1u32, 2], vec![3]]);
+    let was = as_it_is(numbers);
+    let mut out: Option<&'static mut [u32]> = None;
+    set_numbers.update(|l| out = Some(l.remove(0).leak()));
+    out.unwrap()[0] = 99;
+    is_still("numbers in a variable", &was);
+    let (number, set_number) = signal(Box::new(5u32));
+    let was = as_it_is(number);
+    let mut out: Option<&'static mut u32> = None;
+    set_number.update(|n| out = Some(Box::leak(std::mem::replace(n, Box::new(1)))));
+    *out.unwrap() = 99;
+    is_still("a number in a variable", &was);
+    let (numbers, set_numbers) = signal(vec![vec![1u32, 2], vec![3]]);
+    both("numbers that are given up within", numbers, set_numbers, |l| { let n = l.remove(0).leak(); n[0] = 99; let m = Box::leak(l.remove(0).into_boxed_slice()); m[0] = 98; l.push(vec![n[0], m[0]]); });
 }
 // A value can have a cell in it that others have too.
 #[derive(Clone)]
@@ -413,6 +442,13 @@ fn another_in_its_place() {
 }
 #[derive(Clone, PartialEq, Debug)]
 struct Around { at: [Place; 1], inside: (Only, u32) }
+fn by_where_they_are() {
+    let (v, set) = two();
+    both("leaving out the one that was found", v, set, |r| { let most: *const Row = r.iter().max_by_key(|r| r.id).unwrap(); r.retain(|r| !std::ptr::eq(r, most)); });
+    both("the same place after a write", v, set, |r| { let p: *const Row = &r[0]; r[0].id += 1; if std::ptr::eq(p, &r[0]) { r[0].name.push('='); } });
+    both("the number of a place after a write", v, set, |r| { let p = &r[0] as *const Row as usize; r[0].id += 1; if p == &r[0] as *const Row as usize { r[0].name.push('#'); } });
+    both("which comes first", v, set, |r| { let p: *const Row = &r[0]; r[0].id += 1; if p >= &r[0] as *const Row { r[0].name.push('>'); } });
+}
 fn by_two_pointers() {
     let (one, set_one) = signal(Around { at: [Place { x: 1, y: 1 }], inside: (Only(vec![1]), 0) });
     both("two raw pointers to one place", one, set_one, |a| unsafe {
@@ -533,7 +569,7 @@ fn main() {
     given_and_changed_again();
     ended_by_another();
     another_in_its_place();
-    by_two_pointers();
+    by_two_pointers(); by_where_they_are();
     with_statics();
     between_signals();
     not_shared();

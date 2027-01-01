@@ -120,7 +120,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 - `set_entries.update(|all| ..)` starts with the very value that was there, and only what it writes to is copied, with what that is in. `all[7].name.push('!')` copies the list, one entry and
   its name, and every other entry stays the same object, so nobody has to compare it. The compiler makes a second version of whatever such a change can reach, which looks whose a part is
   before it writes to it. What has a `Clone` of its own, as an `Rc`, a `Drop` of its own, or a cell behind a `&`, can't be shared, and neither can anything if the change could write to something else as well, where nobody knows what is shared: to a list
-  or a struct outside, a `RefCell`, a `static`, or what is behind a `dyn`, as with `to_string()`. `format!` is fine, and so is a number outside. Then all of it is cloned first, as it says.
+  or a struct outside, a `RefCell`, a `static`, or what is behind a `dyn`, as with `to_string()`, or if it asks whether two pointers are the same. `format!` is fine, and so is a number outside. Then all of it is cloned first, as it says.
 - An `update` that writes nothing is no news, so no `effect` runs again.
 - A new list from a server can change anything, so what is being read is compared.
 - Rows stay by their `#[key]`: they move, and what is typed in them stays. A `for` over a `Live<Option<Entry>>` is for one that may not be there: what is made of it stays until it's gone.

@@ -186,7 +186,7 @@ function with_names_of_others(program) {
   const renamed = program.replace(/(?<=[\w)\]}]\.|[{,] )[ab](?=: |\b(?!:))/g, (n, i) => (/[{,] $/.test(program.slice(i - 2, i)) && !program.startsWith(": ", i + 1) ? n : n === "a" ? a : b));
   return renamed.replace(/(?<!\w|[\w)]\.)([a-z_]+)(?=\()/g, (n) => (Object.hasOwn(to, n) ? to[n] : n));
 }
-const run = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 27 }); return { said: r.stdout, code: r.status, why: r.stderr }; };
+const run = (cmd, args, env) => { const r = spawnSync(cmd, args, { env: { ...process.env, ...env }, encoding: "utf8", timeout: 60000, maxBuffer: 1 << 27 }); return { said: r.stdout, code: r.status, why: r.stderr }; };
 fs.mkdirSync(folder, { recursive: true });
 let bad = 0;
 for (let i = Number(from); i < Number(from) + Number(many); i++) {
@@ -208,8 +208,14 @@ for (let i = Number(from); i < Number(from) + Number(many); i++) {
 // What a change leaves alone is shared, and nobody may ever see that.
 const changes = path.join(folder, `changes-${from}`);
 fs.writeFileSync(`${changes}.frde`, fs.readFileSync(new URL("changes.frde", import.meta.url), "utf8").replace("const SEED: u32 = 1;", `const SEED: u32 = ${Number(from) + 1};`));
-const made = run(frde, ["build", "--js", `${changes}.frde`, "-o", `${changes}.js`]);
-if (!made.code) fs.renameSync(`${changes}.js`, `${changes}.mjs`);
+const made = run(frde, ["build", "--js", `${changes}.frde`, "-o", `${changes}.js`], { FRDE_READABLE: "1" });
+if (!made.code) {
+  // What was there before can't be written to at all, so whoever still does is found at once, and not only when someone looks.
+  const begins = "function owning(change, ...given) {", js = fs.readFileSync(`${changes}.js`, "utf8");
+  if (!js.includes(begins)) throw new Error("no change shares what it leaves alone");
+  const freeze = "function freeze(v) { if (v && typeof v === 'object' && !ArrayBuffer.isView(v) && !Object.isFrozen(v)) Object.values(Object.freeze(v)).forEach(freeze); }\n";
+  fs.writeFileSync(`${changes}.mjs`, freeze + js.replace(begins, `${begins}\n  freeze(given[0]);`));
+}
 const said = made.code ? made : run("node", [`${changes}.mjs`]);
 if (said.code || !said.said.includes("all of it is right")) { console.log(`${changes}.frde: ${said.why.slice(0, 2000)}`); bad++; }
 process.exit(bad ? 1 : 0);

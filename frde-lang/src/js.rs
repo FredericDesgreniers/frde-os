@@ -707,11 +707,11 @@ impl Writer<'_> {
         let (mut from, mut to) = (0, 0);
         for (n, (j, u)) in p.path.iter().enumerate() {
             let u = self.ty(*u);
-            // WHY: whoever takes the address of what a list or a box has may write there later.
+            // WHY: whoever takes the address of what a list or a box has may write there later, but not if it was only lent to look at.
             let is_an_address = matches!(j, Pj::Field(_)) && matches!(lang_of(t), "vec" | "box") && matches!(looks(u), Looks::Pointer(_));
             match (j, &*t) {
                 (Pj::Deref, Kind::Ref(false, _) | Kind::Ptr(false, _)) => from = n + 1,
-                _ if changes || is_an_address => to = n + 1,
+                _ if changes || is_an_address && from == 0 => to = n + 1,
                 _ => {}
             }
             t = u;
@@ -1016,6 +1016,7 @@ impl Writer<'_> {
             return plain(if matches!(op, Eq | Le | Ge) { "true" } else { "false" });
         }
         if let (Looks::Pointer(_), false) = (s, sign.is_empty()) {
+            self.tells_where_one_is();
             return match op {
                 Eq => Ex::call("is_same", vec![x, y], Does::Nothing),
                 Ne => Ex::of("!is_same({}, {})", PREFIX, vec![(x, 1), (y, 1)]),
@@ -1085,6 +1086,7 @@ impl Writer<'_> {
                 self.look_as(x, a, b)
             }
             (Looks::Pointer(u), Looks::Whole(i)) => {
+                self.tells_where_one_is();
                 let size = match *u { Kind::Slice(e) => layout(e).size, _ if pointer_carries(u) == PointerCarries::Nothing => layout(u).size, _ => 1 };
                 whole_to_whole(Ex::call("address", vec![x, whole(size as i128)], Does::Nothing), Int::Usize, i)
             }
@@ -1211,6 +1213,10 @@ impl Writer<'_> {
             self.p.sharing.is_lost_in(&self.p.made_now);
         }
     }
+    // WHY: what is copied before a write is somewhere else after it, and here it has to have stayed where it was.
+    fn tells_where_one_is(&mut self) {
+        self.p.sharing.is_lost_in(&self.p.made_now);
+    }
     fn finds(&mut self, t: Ty) {
         if finds_what_can_keep_one(t) {
             self.p.sharing.is_lost_in(&self.p.made_now);
@@ -1325,9 +1331,7 @@ impl Writer<'_> {
                 return plain("true");
             }
         }
-        // WHY: what only says why a program stops, and is given nothing that it could change, has nothing to do with a change.
-        let only_stops = ret.is_never() && !args.iter().any(|a| gives_one_away(a.0));
-        let f = if only_stops { self.p.name_of_the_one(i, false) } else { self.p.name(i) };
+        let f = self.p.name(i);
         self.call_named(f, args, ret)
     }
     fn joined(&mut self, form: &str, all: Arg, ret: Ty) -> Ex {
