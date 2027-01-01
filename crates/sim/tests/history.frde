@@ -169,6 +169,33 @@ fn a_full_storage_goes_on_whatever_happens() {
     }
 }
 
+#[test]
+fn what_was_forgotten_since_someone_looked_is_not_shown_from_memory() {
+    let (mut rng, mut now, mut times) = (Rng::new(1), 1_800_000_000_000, 0);
+    let mut rt = start(640, now);
+    let mut in_memory = None;
+    for _ in 0..4000 {
+        now += 1;
+        let content = text_that_hardly_packs(&mut rng, 1500);
+        rt.submit(now, Actor::User, Command::FileWrite { path: format!("note {}", rng.below(12)), content }).unwrap();
+        rt.pump(now).unwrap();
+        let (oldest, last) = (rt.oldest().map_or(0, |o| o.0), rt.kept().number_of_the_last_saved_state());
+        match in_memory {
+            None if rt.state().events > last + 2 => {
+                assert_eq!(rt.past(Moment::Event(last + 1)).unwrap().events, last + 1);
+                in_memory = Some(last);
+            }
+            Some(start) if oldest > start + 1 => {
+                let past = rt.past(Moment::Event(oldest - 1));
+                assert!(past.as_ref().is_none_or(|p| p.events == oldest - 1), "asked for {}, got {:?}", oldest - 1, past.map(|p| p.events));
+                (in_memory, times) = (None, times + 1);
+            }
+            _ => {}
+        }
+    }
+    assert!(times > 3, "{times}");
+}
+
 fn rot_both_copies_of_some(disk: &mut DiskThatNeverFails, rng: &mut Rng, many: u64) {
     const FIRST_BLOCK_OF_THE_FILES: u64 = 90;
     let half = disk.blocks() / 2;

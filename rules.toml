@@ -115,7 +115,7 @@ rule = "Repetition is found however far back, or what is left when a file is era
 file = "crates/log/src/pack.frde"
 code = "without_far(&raw)"
 without = "{ let _ = without_far; None::<Vec<u8>> }"
-test = "crates/sim/tests/history.frde erasing_leaves_the_past_of_others"
+test = "crates/sim/tests/log_chaos.frde repetition_is_found_however_far_back"
 
 [[rule]]
 rule = "A copy that can't be read now is written again, or it could come back with what was erased"
@@ -150,21 +150,21 @@ rule = "A block of the live area is mended, or it still counts as wrong"
 file = "crates/log/src/lib.frde"
 code = "!make_mirrors_same(&mut self.dev, &self.layout, self.area, start, &rec, &mut Report::default())"
 without = "false"
-test = "crates/sim/tests/history.frde erased_for_good_live_few"
+test = "crates/sim/tests/log_chaos.frde a_mirror_that_cannot_be_written_still_counts_as_wrong"
 
 [[rule]]
 rule = "A new record that reaches only one mirror is noted, because the other can have an older one"
 file = "crates/log/src/lib.frde"
 code = "self.history.writes_missed_by_a_mirror += (written == 1) as u64"
 without = "()"
-test = "crates/sim/tests/history.frde erasing_notes_what_is_written_meanwhile"
+test = "crates/sim/tests/log_chaos.frde the_start_of_a_gap_is_the_same_in_both_mirrors"
 
 [[rule]]
 rule = "A block of the live area that can't be repaired isn't forgotten when the machine starts"
 file = "crates/log/src/lib.frde"
 code = "a == area && !same"
 without = "{ let _ = (a, area, same); false }"
-test = "crates/sim/tests/history.frde erased_for_good_live_few"
+test = "crates/sim/tests/log_chaos.frde mending_a_mirror_survives_a_cut_at_every_point"
 
 [[rule]]
 rule = "Both mirrors have the start of a gap in history when something is erased"
@@ -178,7 +178,7 @@ rule = "What is left of a record that nobody can find is cleared when something 
 file = "crates/log/src/history.frde"
 code = "self.clear_if_needed(self.place(tier, pos) + m * self.layout.mirror, 1)"
 without = "false"
-test = "crates/sim/tests/history.frde erasing_clears_what_nobody_can_find"
+test = "crates/sim/tests/log_chaos.frde a_record_that_nobody_can_find_is_cleared_too"
 
 [[rule]]
 rule = "A state that can't be read is emptied when something is erased, because that may be in it"
@@ -192,7 +192,7 @@ rule = "A hole in history is never bridged when looking back"
 file = "crates/harness/src/past.frde"
 code = 'self.last() + ev.count() == t.number'
 without = '{ let _ = &ev; true }'
-test = "crates/sim/tests/history.frde damaged_history_c"
+test = "crates/sim/tests/history.frde what_was_forgotten_since_someone_looked_is_not_shown_from_memory"
 
 [[rule]]
 rule = "Where the past is damaged, the closest moment before it is shown"

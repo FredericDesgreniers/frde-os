@@ -907,6 +907,45 @@ fn mending_a_mirror_survives_a_cut_at_every_point() {
 }
 
 #[test]
+fn a_mirror_that_cannot_be_written_still_counts_as_wrong() {
+    let mut log = Log::format(SimDisk::new(2048, 1), 1, b"state").unwrap();
+    const ONE_MIRROR: std::ops::Range<u64> = 1025..2048;
+    log.device().read_only = ONE_MIRROR.collect();
+    log.append(&[b"event"]).unwrap();
+    while !log.mend().unwrap() {}
+    assert!(log.one_sided());
+    log.device().read_only.clear();
+    while !log.mend().unwrap() {}
+    assert!(!log.one_sided());
+}
+
+#[test]
+fn repetition_is_found_however_far_back() {
+    let far = that_packs_no_smaller(&mut Rng::new(1), 40_000);
+    let twice = [&far[..], &far].concat();
+    let mut log = Log::format(SimDisk::new(2048, 1), 1, &[]).unwrap();
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    log.put_history(0, note, &Packed::of(&twice).tighter()).unwrap().unwrap();
+    let e = log.history_from(0, 0).unwrap();
+    assert!(e.bytes() < 50_000 && log.content(&e).unwrap() == twice, "{}", e.bytes());
+}
+
+#[test]
+fn a_record_that_nobody_can_find_is_cleared_too() {
+    let mut log = Log::format(SimDisk::new(BLOCKS, 1), 1, &[]).unwrap();
+    let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
+    let as_it_is = [&that_packs_no_smaller(&mut Rng::new(1), 2000)[..], b"secret"].concat();
+    let pos = log.put_history(0, note, &Packed::of(&as_it_is)).unwrap().unwrap();
+    log.put_history(0, note, &Packed::of(b"another")).unwrap().unwrap();
+    log.commit_history().unwrap();
+    let start = blocks(BLOCKS).unwrap().start;
+    (0..2).for_each(|m| log.device().rot_at(start + pos + m * BLOCKS / 2, 0));
+    assert!(log.device().holds_even_packed("secret"));
+    while log.clear_history_to(0, pos).unwrap().is_some_and(|e| e.pos == pos) {}
+    assert!(!log.device().holds_even_packed("secret"));
+}
+
+#[test]
 fn the_start_of_a_gap_is_the_same_in_both_mirrors() {
     let ring = blocks(BLOCKS).unwrap().start;
     let note = Note { kind: Kind::Events, first: 1, last: 5, from: 1, to: 5, chapter: None, ends: true, marks: [0; MARKS] };
