@@ -3,7 +3,7 @@
 # and that makes itself. So the source can only use what that release understands: see "A new release" in REFERENCE.md.
 case "$(uname -sm)" in
   "Darwin arm64") release=compiler-3 file=frde-arm64-mac sum=532d5a333d288c5cce5e8af205acc6667c862382f6d148a669ebaf426f0dbd5c;;
-  *) release=compiler-1 file=frde-x86_64-linux sum=7a06e5fecdaea4f6326a117a0859ce3e28572b28b1b1004b663511f2fc6d592d;;
+  *) release=compiler-2 file=frde-x86_64-linux sum=b4a46664dd141c9c16a4c615c68a9de45cf869d41cc6ffa496fa9588da79ac46;;
 esac
 cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
 exec 9> target/making; flock 9

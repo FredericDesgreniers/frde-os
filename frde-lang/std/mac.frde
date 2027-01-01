@@ -8,6 +8,11 @@ extern "C" {
     fn pwrite(to: i32, from: *const u8, n: usize, at: i64) -> i64;
     // WHY: what can be left out is given on the stack there, so the registers before it have to be full.
     fn open(path: *const u8, how: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, mode: u64) -> i32;
+    fn openat(folder: i32, path: *const u8, how: u64, _: u64, _: u64, _: u64, _: u64, _: u64, mode: u64) -> i32;
+    fn unlinkat(folder: i32, path: *const u8, how: i32) -> i32;
+    fn fstatat(folder: i32, path: *const u8, to: *mut u32, how: i32) -> i32;
+    fn realpath(path: *const u8, to: *mut u8) -> *mut u8;
+    fn fchmod(of: i32, mode: u32) -> i32;
     fn fcntl(of: i32, what: u64, _: u64, _: u64, _: u64, _: u64, _: u64, _: u64, with: u64) -> i32;
     fn close(of: i32) -> i32;
     fn stat(path: *const u8, to: *mut u32) -> i32;
@@ -131,10 +136,17 @@ const ERRORS: [(i32, i32); 26] = [
 const MORE_ERRORS: [(i32, i32); 6] = [(64, 112), (65, 113), (66, 39), (69, 122), (78, 38), (89, 125)];
 fn as_linux_says(e: i32) -> i32 { ERRORS.iter().chain(&MORE_ERRORS).find(|p| p.0 == e).map_or(e, |p| p.1) }
 fn said(r: i64) -> i64 { if r >= 0 { r } else { -(as_linux_says(unsafe { *__error() }) as i64) } }
-fn each(of: u64, all: &[(u64, u64)]) -> u64 { all.iter().filter(|p| of & p.0 == p.0).fold(0, |a, p| a | p.1) }
+const IS_NOT_KNOWN: i64 = -22;
+// WHY: one that is left out without a word could be what keeps someone safe.
+fn each(of: u64, all: &[(u64, u64)]) -> Option<u64> {
+    let known = all.iter().filter(|p| of & p.0 == p.0);
+    if known.clone().fold(0, |a, p| a | p.0) == of { Some(known.fold(0, |a, p| a | p.1)) } else { None }
+}
 
-const HOW_TO_OPEN: [(u64, u64); 9] = [(1, 1), (2, 2), (0o100, 0x200), (0o200, 0x800), (0o1000, 0x400), (0o2000, 8), (0o4000, 4), (0o200000, 0x100000), (0o2000000, 0x1000000)];
-const HOW_TO_MAP: [(u64, u64); 5] = [(1, 1), (2, 2), (0x10, 0x10), (0x20, 0x1000), (0x4000, 0x40)];
+const HOW_TO_OPEN: [(u64, u64); 10] = [(1, 1), (2, 2), (0o100, 0x200), (0o200, 0x800), (0o1000, 0x400), (0o2000, 8), (0o4000, 4), (0o200000, 0x100000), (0o400000, 0x100), (0o2000000, 0x1000000)];
+const IT_IS_A_STACK: (u64, u64) = (0x20000, 0);
+const NEED_NOT_BE_ZERO: (u64, u64) = (0x4000000, 0);
+const HOW_TO_MAP: [(u64, u64); 7] = [IT_IS_A_STACK, NEED_NOT_BE_ZERO, (1, 1), (2, 2), (0x10, 0x10), (0x20, 0x1000), (0x4000, 0x40)];
 const CHILDREN_DONT_GET_IT: u64 = 0o2000000;
 const INET6: [u8; 2] = [10, 30];
 const WHO_IS_THERE: (u64, u64) = (1, 17);
@@ -179,10 +191,16 @@ unsafe fn kept_from_children(of: i32) -> i64 {
     if of >= 0 { fcntl(of, SET_ABOUT_IT, 0, 0, 0, 0, 0, 0, 1); }
     of as i64
 }
+unsafe fn own_socket(of: i32) -> i32 {
+    const NO_SIGNAL: (i32, i32) = (0xffff, 0x1022);
+    let yes = 1i32;
+    if of >= 0 { setsockopt(of, NO_SIGNAL.0, NO_SIGNAL.1, &raw const yes as *const u8, 4); }
+    kept_from_children(of) as i32
+}
 unsafe fn control(of: i32, what: u64, with: u64) -> i64 {
     let as_mac = match what { 1030 => 67, w => w };
-    let (with, r) = if what == 4 { (each(with, &HOW_TO_OPEN), 0) } else { (with, 0) };
-    let r = r + fcntl(of, as_mac, 0, 0, 0, 0, 0, 0, with);
+    let with = if what != 4 { with } else { let Some(w) = each(with, &HOW_TO_OPEN) else { return IS_NOT_KNOWN }; w };
+    let r = fcntl(of, as_mac, 0, 0, 0, 0, 0, 0, with);
     if what == 3 && r >= 0 { return HOW_TO_OPEN.iter().filter(|p| r as u64 & p.1 != 0).fold(0, |a, p| a | p.0 as i64) }
     said(r as i64)
 }
@@ -234,6 +252,16 @@ unsafe fn sleep_or_wake(at: u64, what: u64, v: u64, most: *const u64) -> i64 {
     };
     said(r as i64)
 }
+fn folder(of: u64) -> i32 { const THIS_ONE: (i32, i32) = (-100, -2); if of as i32 == THIS_ONE.0 { THIS_ONE.1 } else { of as i32 } }
+unsafe fn remove_in(of: i32, name: *const u8, how: u64) -> i64 {
+    const IS_A_FOLDER: (u64, i32) = (0x200, 0x80);
+    const NOT_THROUGH_A_LINK: i32 = 0x20;
+    let why = said(unlinkat(of, name, if how & IS_A_FOLDER.0 != 0 { IS_A_FOLDER.1 } else { 0 }) as i64);
+    let mut about = [0u32; 36];
+    // WHY: here it isn't said that it's a folder, only that it may not be.
+    if why == -1 && how & IS_A_FOLDER.0 == 0 && fstatat(of, name, about.as_mut_ptr(), NOT_THROUGH_A_LINK) == 0 && about[1] & 0o170000 == 0o040000 { -21 } else { why }
+}
+pub(crate) const WHERE_IT_IS: u64 = 1 << 32;
 pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64) -> i64 {
     let (fd, at, second) = (a as i32, a as usize as *const u8, b as usize as *mut u8);
     let mut about = [0u32; 36];
@@ -241,13 +269,13 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
     match n {
         0 => said(read(fd, second, c as usize)),
         1 => said(write(fd, second, c as usize)),
-        2 => small(open(at, each(b, &HOW_TO_OPEN), 0, 0, 0, 0, 0, 0, c)),
+        2 => match each(b, &HOW_TO_OPEN) { Some(how) => small(open(at, how, 0, 0, 0, 0, 0, 0, c)), None => IS_NOT_KNOWN },
         3 => small(close(fd)),
         4 => { let r = stat(at, about.as_mut_ptr()); about_a_file(r, &about, second as *mut u64) }
         5 => { let r = fstat(fd, about.as_mut_ptr()); about_a_file(r, &about, second as *mut u64) }
         6 => { let r = lstat(at, about.as_mut_ptr()); about_a_file(r, &about, second as *mut u64) }
         7 => small(poll(a as usize as *mut u8, b as u32, c as i32)),
-        9 => said(mmap(a, b as usize, c as i32, each(d, &HOW_TO_MAP) as i32, e as i32, f as i64)),
+        9 => match each(d, &HOW_TO_MAP) { Some(how) => said(mmap(a, b as usize, c as i32, how as i32, e as i32, f as i64)), None => IS_NOT_KNOWN },
         10 => small(mprotect(a, b as usize, c as i32)),
         11 => small(munmap(a, b as usize)),
         17 => said(pread(fd, second, c as usize, d as i64)),
@@ -258,10 +286,15 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         35 => small(nanosleep(a as usize as *const u64, b as usize as *mut u64)),
         37 => alarm(a as u32) as i64,
         39 => getpid() as i64,
-        41 => small(kept_from_children(socket(if a == INET6[0] as u64 { INET6[1] as i32 } else { fd }, b as i32 & 15, c as i32)) as i32),
+        41 => small(own_socket(socket(if a == INET6[0] as u64 { INET6[1] as i32 } else { fd }, b as i32 & 15, c as i32))),
         42 => { let to = address(b, c); small(connect(fd, to.as_ptr(), c as u32)) }
-        44 => { const NO_SIGNAL: i32 = 0x80000; said(sendto(fd, second, c as usize, if d & 0x4000 != 0 { NO_SIGNAL } else { 0 }, 0 as *const u8, 0)) }
-        45 => said(recvfrom(fd, second, c as usize, d as i32, 0 as *mut u8, 0 as *mut u32)),
+        44 => {
+            const SOCKETS_NEVER_SEND_A_SIGNAL: [(u64, u64); 1] = [(0x4000, 0)];
+            let Some(how) = each(d, &SOCKETS_NEVER_SEND_A_SIGNAL) else { return IS_NOT_KNOWN };
+            let to = address(e, f);
+            said(sendto(fd, second, c as usize, how as i32, if e == 0 { 0 as *const u8 } else { to.as_ptr() }, f as u32))
+        }
+        45 => { let n = said(recvfrom(fd, second, c as usize, d as i32, e as usize as *mut u8, f as usize as *mut u32)); if n >= 0 { with_kind_first(0, e); } n }
         48 => small(shutdown(fd, b as i32)),
         49 => { let to = address(b, c); small(bind(fd, to.as_ptr(), c as u32)) }
         50 => small(listen(fd, b as i32)),
@@ -300,6 +333,10 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         88 => small(symlink(at, second)),
         89 => said(readlink(at, second, c as usize)),
         90 => small(chmod(at, b as u32)),
+        91 => small(fchmod(fd, b as u32)),
+        257 => match each(c, &HOW_TO_OPEN) { Some(how) => small(openat(folder(a), second, how, 0, 0, 0, 0, 0, d)), None => IS_NOT_KNOWN },
+        263 => remove_in(folder(a), second, c),
+        WHERE_IT_IS => { if realpath(at, second).is_null() { return said(-1) } let mut n = 0; while *second.add(n) != 0 { n += 1; } n as i64 }
         // WHY: nobody here can ask to end with whoever started it.
         157 => 0,
         202 => sleep_or_wake(a, b, c, d as usize as *const u64),
@@ -307,7 +344,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         217 => names_in(fd, b, c),
         228 => small(clock_gettime(if a == 0 { 0 } else { 6 }, second as *mut u64)),
         231 => _exit(fd),
-        288 => { let r = kept_from_children(accept(fd, second, c as usize as *mut u32)) as i32; with_kind_first(r, b) }
+        288 => { let r = own_socket(accept(fd, second, c as usize as *mut u32)); with_kind_first(r, b) }
         293 => { let two = a as usize as *mut i32; let r = pipe(two); if r == 0 && b & CHILDREN_DONT_GET_IT != 0 { kept_from_children(*two); kept_from_children(*two.add(1)); } small(r) }
         _ => { const NOBODY_ANSWERS: i64 = -38; NOBODY_ANSWERS }
     }

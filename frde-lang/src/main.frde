@@ -281,6 +281,7 @@ fn run() {
     let mut clock = Clock(Instant::now(), std::env::var("FRDE_TIMES").is_ok());
     let web = matches!(target, link::Target::Web(_));
     let mac = target == link::Target::Mac;
+    if mac && marks::ON.load(std::sync::atomic::Ordering::Relaxed) { return wrong("--marks doesn't work for a Mac yet") }
     let unix: &[&str] = if (system == "linux" || mac) && !web { if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else if mac { "aarch64" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
