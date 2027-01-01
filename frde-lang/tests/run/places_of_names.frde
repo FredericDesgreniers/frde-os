@@ -19,9 +19,11 @@ fn main() {
     (&mut { t }).read_exact(&mut b).unwrap();
     println!("{}", String::from_utf8_lossy(&b));
 
-    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (server, by_tcp) = loop {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        if let Ok(by_tcp) = TcpListener::bind(server.local_addr().unwrap()) { break (server, by_tcp) }
+    };
     let at = server.local_addr().unwrap();
-    let by_tcp = TcpListener::bind(at).unwrap();
     thread::spawn(move || {
         let (mut q, mut lost) = ([0; 512], false);
         loop {

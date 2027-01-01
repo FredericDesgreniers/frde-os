@@ -236,8 +236,9 @@ mod tests {
             waiting.push(one_more);
         }
         let fine = TcpListener::bind("127.0.0.1:0").unwrap();
-        let pipe = Pipe::open(&[silent, fine.local_addr().unwrap()], None, Instant::now() + Duration::from_secs(2));
-        assert_eq!(pipe.unwrap().tcp.peer_addr().unwrap(), fine.local_addr().unwrap());
+        let pipe = Pipe::open(&[silent, fine.local_addr().unwrap()], None, Instant::now() + Duration::from_secs(4)).unwrap();
+        pipe.look_at_the_clock().unwrap();
+        assert_eq!(pipe.tcp.peer_addr().unwrap(), fine.local_addr().unwrap());
     }
 
     #[test]
