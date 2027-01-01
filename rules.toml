@@ -1531,6 +1531,13 @@ code = "self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppK
 without = "false"
 test = "crates/sim/tests/link.frde keys_for_an_app_that_nobody_sees_are_not_kept"
 
+[[rule]]
+rule = "Only the system's own pages lead out of the machine"
+file = "crates/shell/src/demo.frde"
+code = "*page == Page::Home || page.is(ABOUT)"
+without = "true"
+test = "crates/sim/tests/browser.frde only_our_own_page_reaches_out_of_the_machine"
+
 # What is on the screen
 
 [[rule]]

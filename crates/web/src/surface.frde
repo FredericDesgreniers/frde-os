@@ -50,6 +50,7 @@ pub struct Surface {
     carrier_of_this_tab: Carrier,
     fetches_of_this_tab: Fetches,
     maps_that_the_page_knows: Vec<Rect>,
+    pub links_that_the_page_knows: Vec<(Rect, String)>,
 }
 
 fn shell(screen: u64, state: &State, demo: bool) -> Shell {
@@ -64,7 +65,7 @@ impl Surface {
     pub fn new(screen: u64, state: &State, is_the_demo_on_the_website: bool) -> Self {
         let shell = shell(screen, state, is_the_demo_on_the_website);
         let services = if is_the_demo_on_the_website { sites::SERVICES } else { sites::SERVICES_NEXT_TO_A_PAGE_WHOSE_ADDRESS_IS_A_KEY };
-        Surface { shell, is_the_demo_on_the_website, texts_that_the_page_knows: vec![], caret: Rect::default(), ends: Ends::default(), words_that_the_page_heard: vec![], it_heard_them_at: 0, they_may_have_changed_since: false, steps_back_that_the_page_knows: 0, theme: String::new(), can_connect_google: false, asked: false, carrier_of_this_tab: Carrier::new(services), fetches_of_this_tab: Fetches::default(), maps_that_the_page_knows: vec![], fonts: Fonts::new(), size: (1280, 800), the_page_said_its_size: false, is_made_for_fingers: None, pixels_to_a_unit_of_the_display: 1, covered_by_a_keyboard: 0, frame_unless_a_graphics_processor_draws_it: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
+        Surface { shell, is_the_demo_on_the_website, texts_that_the_page_knows: vec![], caret: Rect::default(), ends: Ends::default(), words_that_the_page_heard: vec![], it_heard_them_at: 0, they_may_have_changed_since: false, steps_back_that_the_page_knows: 0, theme: String::new(), can_connect_google: false, asked: false, carrier_of_this_tab: Carrier::new(services), fetches_of_this_tab: Fetches::default(), maps_that_the_page_knows: vec![], links_that_the_page_knows: vec![], fonts: Fonts::new(), size: (1280, 800), the_page_said_its_size: false, is_made_for_fingers: None, pixels_to_a_unit_of_the_display: 1, covered_by_a_keyboard: 0, frame_unless_a_graphics_processor_draws_it: vec![], gpu: None, dirty: true, seen: (0, 0), said: None, glided: 0, drawn_second: 0 }
     }
 
     pub fn begin_with_a_screen_that_nobody_saw_here(&mut self, screen: u64, state: &State) {
@@ -127,6 +128,11 @@ impl Surface {
     pub fn take_maps_if_they_changed(&mut self) -> Option<Vec<Rect>> {
         let maps = self.shell.maps();
         (maps != self.maps_that_the_page_knows).then(|| self.maps_that_the_page_knows.clone_from(&maps)).map(|_| maps)
+    }
+
+    pub fn take_links_if_they_changed(&mut self) -> Option<Vec<(Rect, String)>> {
+        let links = self.shell.links();
+        (links != self.links_that_the_page_knows).then(|| self.links_that_the_page_knows.clone_from(&links)).map(|_| links)
     }
 
     pub fn requests_for_maps_and_pictures(&mut self, up: u64) -> Vec<(u64, Request)> {

@@ -77,9 +77,14 @@ async function inABrowser(part, does) {
   }
 }
 
-async function press(tab, label) {
+async function press(tab, label, withAFinger = false) {
   await tab.until(`shown().includes(${JSON.stringify(label)})`);
   const [x, y] = await tab.run(`(() => { const r = [...document.querySelectorAll("#words > *")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  if (withAFinger) {
+    await tab.cdp("Page.bringToFront");
+    await tab.cdp("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    return void tab.cdp("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
   for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await tab.cdp("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
 }
 
@@ -89,6 +94,7 @@ const WHAT_IS_ON_THE_DISK = `(async () => {
   return all.join("; ");
 })()`;
 
+const ONLY_OPEN_A_TAB_IN_A_CLICK_AS_SAFARI_DOES = `void (() => { const opens = window.open; window.open = (...to) => event?.type === "click" ? opens(...to) : null; })()`;
 async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   const db = await open("/db#all");
   await db.until(`side().includes("There is no machine in this browser yet")`);
@@ -97,8 +103,11 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await machine.until(`!off() && shown().includes("Skip the tour")`);
   await press(machine, "Skip the tour");
   await machine.until(`!shown().includes("Skip the tour")`);
-  await press(machine, "OS Database Opens in a new tab");
-  await closeTheTabAt("/db");
+  await machine.run(ONLY_OPEN_A_TAB_IN_A_CLICK_AS_SAFARI_DOES);
+  for (const withAFinger of [false, true]) {
+    await press(machine, "OS Database Opens in a new tab", withAFinger);
+    await closeTheTabAt("/db");
+  }
   await db.until(`side().includes("Live") && main().includes("booted")`);
   await db.run(`location.hash = "#in/f/"`);
   await db.until(`rows().length === 0 && main().includes("Nothing here")`);
