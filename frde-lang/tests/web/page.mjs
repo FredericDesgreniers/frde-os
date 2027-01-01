@@ -1,4 +1,4 @@
-// Opens a page that frde made in Chrome, runs a test in it, and says what came of it: node page.mjs <page.html or page.server.js> <test.mjs>
+// Opens a page that frde made in Chrome, runs a test in it, and says what came of it: node page.mjs <page.html or page.server.js> <test.mjs> [<width>,<height>]
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { serve } from "../../serve.mjs";
 
-const [page, test] = process.argv.slice(2);
+const [page, test, size = "780,580"] = process.argv.slice(2);
 const folder = path.dirname(page);
 fs.accessSync(page);
 const kinds = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
@@ -44,7 +44,7 @@ const own_files = (q, a) => {
   return true;
 };
 const open = (server) => {
-  const args = ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-background-networking", "--disable-gpu", "--remote-debugging-port=0"];
+  const args = ["--headless=new", `--user-data-dir=${own}`, "--no-first-run", "--disable-background-networking", "--disable-gpu", "--remote-debugging-port=0", `--window-size=${size}`];
   chrome = spawn(process.env.CHROME ?? "google-chrome", [...args, `http://127.0.0.1:${server.address().port}/${page.endsWith(".html") ? path.basename(page) : ""}`], { stdio: "ignore", detached: true });
   chrome.on("error", (e) => over(`Chrome has to be there, as google-chrome or what CHROME says: ${e.message}`));
   setTimeout(() => over("Chrome said nothing in 60 seconds"), 60_000).unref();

@@ -25,18 +25,20 @@ const HALF_OF_AN_EDGE: f64 = 4.0;
 fn width_of(called: &'static str, side: Side) -> (Live<Option<String>>, Html) {
     let (width, set_width) = signal(None::<f64>);
     let (held_at, hold) = signal(None::<f64>);
-    effect(|| (), move |_| if let Some(w) = window::remembered(called).and_then(|w| w.parse().ok()) { set_width.set(Some(w)) });
+    effect(|| (), move |_| if let Some(w) = window::remembered(called).and_then(|w| w.parse::<f64>().ok()).filter(|w| w.is_finite()) { set_width.set(Some(w)) });
     let goes_to = move |middle: f64, room: f64| {
         let w = if side == Side::Left { middle } else { room - middle };
-        set_width.set(Some(w.min(room - ROOM_FOR_THE_REST).max(LEAST).round()));
+        let w = Some(w.min(room - ROOM_FOR_THE_REST).max(LEAST).round());
+        set_width.set(w);
+        w
     };
-    let keeps = move || window::remember(called, &width.get().map_or(String::new(), |w| w.to_string()));
-    let as_usual = move || { set_width.set(None); keeps() };
+    let keeps = move |w: Option<f64>| window::remember(called, &w.map_or(String::new(), |w| w.to_string()));
+    let as_usual = move || { set_width.set(None); keeps(None) };
     let edge = <div class="data-edge" class:is-right={side == Side::Right} class:is-held={held_at.get().is_some()} role="separator" tabindex="0" aria-orientation="vertical" aria-label={called} aria-valuenow={width.get().map(|w| w.to_string())} title="Drag to resize, double-click for the usual width"
         on:pointerdown={move |e: Event| { e.hold(); hold.set(Some(e.x())) }}
-        on:pointermove={move |e: Event| if let Some(x) = held_at.get() { goes_to(e.left() + HALF_OF_AN_EDGE + e.x() - x, e.room()) }}
-        on:pointerup={move || { hold.set(None); keeps() }} on:pointercancel={move || hold.set(None)} on:dblclick={as_usual}
-        on:keydown={move |e: Event| { let by = match &*e.key() { "ArrowLeft" => -BY_A_KEY, "ArrowRight" => BY_A_KEY, "Home" => return as_usual(), _ => return }; e.prevent(); goes_to(e.left() + HALF_OF_AN_EDGE + by, e.room()); keeps() }} />;
+        on:pointermove={move |e: Event| if let Some(x) = held_at.get() { goes_to(e.left() + HALF_OF_AN_EDGE + e.x() - x, e.room()); }}
+        on:pointerup={move || { hold.set(None); keeps(width.get()) }} on:pointercancel={move || hold.set(None)} on:dblclick={as_usual}
+        on:keydown={move |e: Event| { let by = match &*e.key() { "ArrowLeft" => -BY_A_KEY, "ArrowRight" => BY_A_KEY, "Home" => return as_usual(), _ => return }; e.prevent(); keeps(goes_to(e.left() + HALF_OF_AN_EDGE + by, e.room())) }} />;
     (memo(|| width.get().map(|w| format!("{w}px"))), edge)
 }
 

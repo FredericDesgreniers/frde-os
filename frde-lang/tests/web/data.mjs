@@ -9,7 +9,22 @@ const button = (name) => all("button").find((b) => (b.ariaLabel ?? b.textContent
 const rows = () => all("tbody tr").length, foot = () => one("main .data-foot").textContent;
 const has_room = matchMedia("(min-width: 900px)").matches;
 
+const settles = () => new Promise((f) => setTimeout(f, 20));
+const points = (edge, type, x) => { edge.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, clientX: x })); return settles(); };
+async function becomes_later(what, width) {
+  const again = document.createElement("iframe");
+  again.style = "position:fixed;inset:0;width:100%;height:100%;border:0";
+  again.src = location.pathname;
+  document.body.append(again);
+  const sidebar = () => again.contentDocument?.querySelector(".data-sidebar");
+  await becomes(`${what}: it opens`, () => again.contentDocument?.querySelectorAll("tbody tr").length, 40);
+  await settles();
+  await becomes(what, () => Math.round(sidebar().getBoundingClientRect().width), width);
+  again.remove();
+}
+
 export default async function () {
+  if (parent !== window) return new Promise(() => {});
   await becomes("the rows", rows, 40);
   is("they are narrow", all("tbody tr").every((r) => r.offsetHeight <= (matchMedia("(pointer: coarse)").matches ? 37 : 29)), true);
   is("a long name doesn't make the page wider", document.documentElement.scrollWidth <= innerWidth, true);
@@ -31,28 +46,33 @@ export default async function () {
   await becomes("and what was open folds", () => [all(".data-go").length, all(".data-fold > button").map((b) => b.ariaExpanded).join()].join(), "0,false,true");
 
   if (has_room) {
-    const wide = () => Math.round(box(".data-sidebar").width), usual = wide(), held = [];
-    const edge = one(".data-edge"), name = "Width of the sidebar";
+    const wide = () => Math.round(box(".data-sidebar").width), kept = () => localStorage.getItem("Width of the sidebar"), usual = wide(), held = [];
+    const edge = one(".data-edge");
     edge.setPointerCapture = (id) => held.push(id);
-    const points = (type, x) => edge.dispatchEvent(new PointerEvent(type, { bubbles: true, pointerId: 7, clientX: x }));
-    points("pointermove", 500);
-    points("pointerdown", usual + 2);
-    for (const x of [usual + 32, usual + 62, usual + 62]) points("pointermove", x);
+    await points(edge, "pointermove", 500);
+    await points(edge, "pointerdown", usual + 2);
+    for (const x of [usual + 32, usual + 62, usual + 62]) await points(edge, "pointermove", x);
     await becomes("the edge goes where it's dragged, and doesn't jump", wide, usual + 60);
     is("also when the pointer is elsewhere", held.join(), "7");
-    points("pointermove", 5);
+    await points(edge, "pointermove", 5);
     await becomes("something always stays of the sidebar", wide, 180);
-    points("pointermove", 5000);
+    await points(edge, "pointermove", 5000);
     await becomes("and of the page", () => Math.round(box(".data-page").width), 320);
-    points("pointermove", usual + 42);
-    points("pointerup", usual + 42);
-    points("pointermove", 300);
+    await points(edge, "pointermove", usual + 42);
+    await points(edge, "pointerup", usual + 42);
+    await points(edge, "pointermove", 300);
     await becomes("until it's let go", wide, usual + 40);
-    is("which the browser remembers", localStorage.getItem(name), String(usual + 40));
+    is("which the browser remembers", kept(), String(usual + 40));
     edge.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "ArrowRight" }));
-    await becomes("keys move it too", wide, usual + 56);
+    await becomes("keys move it too, and that is remembered as well", () => [wide(), kept()].join(), `${usual + 56},${usual + 56}`);
+    await becomes_later("whoever comes back finds it as it was", usual + 56);
     edge.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
-    await becomes("and back to the usual width", () => [wide(), localStorage.getItem(name)].join(), `${usual},`);
+    await becomes("and back to the usual width", () => [wide(), kept()].join(), `${usual},`);
+    for (const nonsense of ["NaN", "1e999", "wide"]) {
+      localStorage.setItem("Width of the sidebar", nonsense);
+      await becomes_later(`${nonsense} is no width`, usual);
+    }
+    localStorage.clear();
   }
   if (!has_room) await becomes("the sidebar is out of the way", () => box(".data-sidebar").right <= 0, true);
   is("no row has to hold what is laid over it, as not every browser lets it", getComputedStyle(one("tbody tr")).position, "static");
@@ -65,7 +85,7 @@ export default async function () {
   if (matchMedia("(min-width: 1100px)").matches) {
     const edge = one(".data-edge.is-right"), x = box(".data-pane").left, usual = Math.round(box(".data-pane").width);
     edge.setPointerCapture = () => {};
-    for (const [type, at] of [["pointerdown", x], ["pointermove", x - 50], ["pointerup", x - 50]]) edge.dispatchEvent(new PointerEvent(type, { bubbles: true, clientX: at }));
+    for (const [type, at] of [["pointerdown", x], ["pointermove", x - 50], ["pointerup", x - 50]]) await points(edge, type, at);
     await becomes("the pane gets wider to the left", () => Math.round(box(".data-pane").width), usual + 50);
   }
   const heading = one(".data-part > h3"), colour = (e) => getComputedStyle(e).backgroundColor;

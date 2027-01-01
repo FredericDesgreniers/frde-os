@@ -256,7 +256,6 @@ function scroll_to(y) {
   globalThis.scrollTo(0, y);
 }
 function remembered(name) {
-  // WHY: a browser that keeps nothing for a site throws instead of saying so.
   try {
     return text(globalThis.localStorage.getItem(said(name)) ?? "");
   } catch {
