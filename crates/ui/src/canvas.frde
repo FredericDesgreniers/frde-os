@@ -409,6 +409,7 @@ pub struct Canvas<'a> {
 pub const fn see_through(color: u32, percent: u32) -> u32 {
     color | (percent * 255 / 100) << 24
 }
+pub(crate) const THICKNESS_OF_A_RING: i32 = 2;
 pub(crate) const NO_FILL: u32 = 0xff000000;
 const TOO_LITTLE_TO_SEE: u32 = 1;
 const HALF_AS_BRIGHT_FURTHER_DOWN: u32 = 128;
@@ -722,7 +723,7 @@ impl<'a> Canvas<'a> {
     }
 
     pub fn ring(&mut self, r: Rect, radius: i32, out: i32, color: u32) {
-        for by in out - 1..=out {
+        for by in out + 1 - THICKNESS_OF_A_RING..=out {
             self.outline(r.inset(-by), (radius + by).max(0), color);
         }
     }

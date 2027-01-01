@@ -658,7 +658,7 @@ impl From<(i32, i32)> for InSight {
     }
 }
 
-const SIDE_WIDTH: i32 = 280;
+pub(crate) const SIDE_WIDTH: i32 = 280;
 pub(crate) const SIDE_GAP: i32 = 32;
 
 pub fn layout_scrolled(
