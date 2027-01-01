@@ -14,6 +14,7 @@ extern "C" {
     fn lstat(path: *const u8, to: *mut u32) -> i32;
     fn fstat(of: i32, to: *mut u32) -> i32;
     fn ftruncate(of: i32, n: i64) -> i32;
+    fn flock(of: i32, how: i32) -> i32;
     fn __getdirentries64(of: i32, to: *mut u8, n: usize, at: *mut i64) -> i64;
     fn getcwd(to: *mut u8, n: usize) -> *mut u8;
     fn chdir(path: *const u8) -> i32;
@@ -286,6 +287,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         61 => small(wait4(fd, b as usize as *mut i32, c as i32, 0 as *mut u8)),
         62 => small(kill(fd, b as i32)),
         72 => control(fd, b, c),
+        73 => small(flock(fd, b as i32)),
         74 | 75 => { const ALSO_WHAT_THE_DISK_HOLDS_BACK: u64 = 51; small(fcntl(fd, ALSO_WHAT_THE_DISK_HOLDS_BACK, 0, 0, 0, 0, 0, 0, 0)) }
         77 => small(ftruncate(fd, b as i64)),
         79 => { let to = a as usize as *mut u8; if getcwd(to, b as usize).is_null() { return said(-1) } let mut n = 0; while *to.add(n) != 0 { n += 1; } n as i64 + 1 }

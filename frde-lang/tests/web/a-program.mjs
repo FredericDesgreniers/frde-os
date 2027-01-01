@@ -159,7 +159,8 @@ const goes_on = async () => {
   is("then there is room", await only_status(get()), [200]);
   // They are gone before the server gets to them. It has to stand still for that, or it would be luck.
   server.kill("SIGSTOP");
-  (await come(200, port)).forEach((s) => s.resetAndDestroy());
+  // A Mac lets no more than 128 wait.
+  (await come(100, port)).forEach((s) => s.resetAndDestroy());
   await sleep(100);
   server.kill("SIGCONT");
   const then = Date.now();
@@ -167,6 +168,8 @@ const goes_on = async () => {
   is("holds nobody up", Date.now() - then < 5000, true);
   // They ask for much, and don't wait for the answer.
   for (let i = 0; i < 100; i++) await new Promise((f) => { const s = net.connect(port, "127.0.0.1", () => { s.write(get("", "/a-program.js").repeat(20), () => { s.resetAndDestroy(); f(); }); }); s.on("error", () => {}); });
+  // Only Linux tells others what a program has.
+  if (process.platform === "darwin") return;
   let left;
   for (let i = 0; i < 100 && (left = things(), left[0] > 4 || left[1] > 9 || left[2] > 60); i++) { await only_status(get()); await sleep(50); }
   is("what is left behind", left[0] <= 4 && left[1] <= 9 && left[2] <= 60 ? "little" : left, "little");
