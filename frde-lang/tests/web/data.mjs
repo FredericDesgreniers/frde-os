@@ -31,7 +31,10 @@ export default async function () {
   await becomes("and what was open folds", () => [all(".data-go").length, all(".data-fold > button").map((b) => b.ariaExpanded).join()].join(), "0,false,true");
 
   if (!has_room) await becomes("the sidebar is out of the way", () => box(".data-sidebar").right <= 0, true);
+  is("no row has to hold what is laid over it, as not every browser lets it", getComputedStyle(one("tbody tr")).position, "static");
   const first = all("tbody tr")[2].getBoundingClientRect();
+  const leads_to = (x) => document.elementFromPoint(x, first.top + 10)?.closest("a")?.getAttribute("href");
+  is("the whole row leads to one place", [first.left + 4, (first.left + Math.min(first.right, innerWidth)) / 2, Math.min(first.right, innerWidth) - 30].map(leads_to).join(), "#3,#3,#3");
   document.elementFromPoint(first.left + 4, first.top + 10).click();
   await becomes("a row leads somewhere wherever it's pressed", () => one(".data-pane h2")?.textContent, "Trade 3");
   is("and is the one that's here", all("tbody tr[aria-current]").map((r) => r.cells[0].textContent).join(), "3");
