@@ -124,7 +124,7 @@ fn back(b: &[u8], by: &NameIsTwiceTheNumber) -> Option<Func> {
     let out = Outside::read_before_the_function(&mut from, by)?;
     read_after_outside(from, &out)
 }
-// WHY: a new sort of anything doesn't compile in `bytes.rs` until it has a place there, but nothing says that it's missing here.
+// WHY: a new sort of anything doesn't compile in `bytes.frde` until it has a place there, but nothing says that it's missing here.
 fn every_function_comes_back_as_it_was_written() {
     let bins = [Bin::Add, Bin::Sub, Bin::Mul, Bin::DivS, Bin::DivU, Bin::RemS, Bin::RemU, Bin::And, Bin::Or, Bin::Xor, Bin::Shl, Bin::ShrS, Bin::ShrU, Bin::Rol, Bin::HighU, Bin::HighS, Bin::MinOrSecond, Bin::MaxOrSecond, Bin::LeastU, Bin::MostU, Bin::LeastS, Bin::MostS, Bin::MulHalvesU, Bin::MulHalvesS, Bin::AllOnesIfSame, Bin::AllOnesIfMoreS];
     let mut ops = vec![

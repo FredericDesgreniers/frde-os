@@ -10,7 +10,7 @@ pub fn promise<T>(f: impl FnOnce() -> T) -> Promise<T> { Promise(f()) }
 pub fn wait_for<T>(p: Promise<T>) -> T { p.0 }
 pub fn after(ms: u32) -> Promise<()> { Promise(thread::sleep(Duration::from_millis(ms as u64))) }
 
-// WHY: a browser leaves out what says nothing, by what its types become in JavaScript. So these are the rules of `shape` in `js.rs`.
+// WHY: a browser leaves out what says nothing, by what its types become in JavaScript. So these are the rules of `shape` in `js.frde`.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Looks { Nobody, Nothing, OrNull, Boxed, Thing }
 #[derive(Clone, Copy, PartialEq)]

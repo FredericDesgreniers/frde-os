@@ -1,9 +1,9 @@
-// What `small.rs` makes of a script.
+// What `small.frde` makes of a script.
 mod util {
     pub type Map<K, V> = std::collections::HashMap<K, V>;
     pub type Set<K> = std::collections::HashSet<K>;
 }
-#[path = "../../src/js/small.rs"]
+#[path = "../../src/js/small.frde"]
 mod small;
 fn main() {
     let scripts = std::io::read_to_string(std::io::stdin()).unwrap();

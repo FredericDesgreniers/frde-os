@@ -5,7 +5,7 @@ edition = "2021"
 
 [[bin]]
 name = "frde"
-path = "src/main.rs"
+path = "src/main.frde"
 
 [dependencies]
 frde-base = { path = "layers/base" }

@@ -16,7 +16,7 @@ struct Known<'a> {
     bit_of_step: Vec<u128>,
 }
 impl Known<'_> {
-    // WHY: for an address that a loop makes anew, the reason at `Places::forgotten_after` in `recall.rs` holds here too.
+    // WHY: for an address that a loop makes anew, the reason at `Places::forgotten_after` in `recall.frde` holds here too.
     fn forgotten_after(&self, i: V, among: u128) -> u128 {
         let f = self.f;
         let mut gone = 0;

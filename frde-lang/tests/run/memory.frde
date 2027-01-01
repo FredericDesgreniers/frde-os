@@ -1,6 +1,6 @@
 //! The compiler's own memory: what the threads of one step gave back is used again by those of the next.
 //! `base` starts them with `thread::scope`, which a web page doesn't have.
-#[path = "../../layers/base/src/lib.rs"]
+#[path = "../../layers/base/src/lib.frde"]
 #[allow(dead_code)]
 mod base;
 use std::{collections::BTreeSet, sync::{Condvar, Mutex}};
