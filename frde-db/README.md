@@ -82,28 +82,36 @@ ann.commit(b"order 9", b"", &[], &order)?;  // Done before, nothing changes
 
 ## How it compares
 
-These databases care about the past too. Each is built around a different choice, and no later version can have both sides of it.
+### SQLite
 
-| | Built around | Which is better for | frde-db chose instead | Which is better for |
-|---|---|---|---|---|
-| **XTDB** | Both times, in columns on shared storage | Questions over a whole table | Both times, with everything about one thing side by side | Questions about one thing |
-| **Datomic** | One time: when it was recorded. Everything is sorted in several ways | Following relations in any direction | Two times, sorted one way, with an index only where you ask for one | Corrections, and less to write for each change |
-| **Spanner** | Many writers around the world, put in one order by synchronized clocks | One transaction over all of your data, from anywhere | One writer for each partition, which just counts | Writes that wait for nobody, and a history with a simple order |
-| **SQL with temporal tables**, like MariaDB | Tables of rows, and history for those that you choose | Data of which only some needs a past | Facts, and history for all of them | Never finding out too late that you needed it |
-| **Dolt** | Versions of the whole database, with branches, like Git | Trying changes apart, and merging them | One line of history, with a time for each fact | Asking what was true on a day, not only what was in a version |
-| **KurrentDB** (EventStoreDB) | What happened | Keeping the intent, and working out new views from it later | What is true | Asking for the state at any moment directly |
-| **immudb** | Proof that nobody changed the past | Those who don't trust whoever runs it | A past that can be erased when it has to be | Personal data, if you trust whoever runs it |
+| SQLite | frde-db |
+|---|---|
+| Keeps what's true now. A change replaces what was there. | Keeps all that was ever true. A change is added next to what was there. |
+| Takes about as much room as your data. | Grows with every change, until you let the past go. |
+| A table has columns, and a row has one value in each. | A thing has facts, and each fact has its own time. |
 
-So these are the tradeoffs at its core:
+**Use SQLite** if only the present matters. **Use frde-db** if you'd end up building history tables on top of it.
 
-- **Remembering costs room.** Changing a value a thousand times keeps a thousand values, until you let the past go.
-- **One writer, one order.** That makes history simple and copies exact. But a partition is only as fast as its one writer, and no transaction spans two of them.
-- **Close together by thing, not by column.** All about one trade is one short read. The sum of one column over everything reads past all the others.
-- **Erasing is the expensive part.** Files never change, which keeps them simple and safe, so really removing something means writing them again.
+### Postgres
 
-**Choose it** when you have to explain the past: money, audits, undo, or agents that change things on your behalf.
+| Postgres | frde-db |
+|---|---|
+| Many write at once, and it sorts out who was first. | One writes at a time in each partition, so there's nothing to sort out, but also no more speed than one writer has. |
+| One transaction can change anything in the database. | One transaction stays within one partition. |
+| Cleans up old versions, as they're only in the way. | Old versions are the point, and have a place of their own. |
 
-**Choose something else** when you mostly add up whole tables, when the same data is written from many places at once, or when you need branches.
+**Use Postgres** if many write to the same data at the same time. **Use frde-db** if you need one clear order of what happened, and when it was known.
+
+### Spanner
+
+| Spanner | frde-db |
+|---|---|
+| Spreads one database over many machines, even around the world. | Keeps each partition's writer in one place. |
+| A write waits until most of the copies have it. | A write waits for its own disk only. |
+| Puts everything in one order with synchronized clocks. | Puts each partition in order by counting. |
+| Lets you look back a week at most. | Lets you look back as far as you keep. |
+
+**Use Spanner** if one transaction has to span data all over the world. **Use frde-db** if your data splits up well, such as by customer.
 
 ## Where it is today
 
