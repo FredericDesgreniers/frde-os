@@ -30,6 +30,9 @@ struct Rule {
 }
 
 impl Rule {
+    fn name_of_its_step(&self) -> String {
+        format!("rules/{}", self.rule.trim_end_matches('/'))
+    }
     fn number_that_stays_when_others_come_and_go(&self) -> usize {
         let all = [&self.rule, &self.file, &self.code, &self.without, &self.test].map(|t| format!("{} {t}", t.len())).concat();
         usize::from_str_radix(&hash_with(&[], &all)[..15], 16).expect("a hash")
@@ -250,10 +253,10 @@ fn what_no_test_guards(root: &Path, own: &Path, build: &Build, passed: &Passed, 
         let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
         let marks = rules.iter().any(|(_, r)| r.test == *which && marked(r).is_some()).then(|| folder_of(which, *off));
         marks.iter().for_each(|m| fs::create_dir(m).unwrap());
-        let step = off.and_then(|n| rules.iter().find(|(its, _)| *its == n)).map(|(_, r)| format!("rules/{}", r.rule.trim_end_matches('/')));
+        let step = off.and_then(|n| rules.iter().find(|(its, _)| *its == n)).map(|(_, r)| r.name_of_its_step());
         step.iter().for_each(|s| steps::begins(s));
         let ran = programs.get(file).map_or((Ran::MissingOrSkipped, String::new()), |p| test(p, &folder, file, name, *off, secs, marks.as_deref()));
-        step.iter().for_each(|s| steps::ends(s, ran.0 == Ran::Failed, if ran.0 == Ran::Failed { "" } else { "its test doesn't notice when this rule is gone" }));
+        step.iter().for_each(|s| steps::was_tried(s));
         ran
     };
     let half_as_some_use_several_threads = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
@@ -279,6 +282,7 @@ fn what_no_test_guards(root: &Path, own: &Path, build: &Build, passed: &Passed, 
                  Make it fail without the rule. Don't remove the rule."
             )),
         };
+        steps::ends(&r.name_of_its_step(), problem.is_none(), problem.as_deref().unwrap_or(""));
         if problem.is_some() {
             fine.remove(&program(r));
             if would_skip.contains(n) && !both.contains(&Ran::TooSlow) {

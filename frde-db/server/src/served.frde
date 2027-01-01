@@ -94,7 +94,27 @@ fn places_in(question: &Json, word: &str) -> Result<Vec<String>, String> {
         Json::Array(all) => all.iter().map(|n| n.as_str().map(String::from)).collect(),
         _ => None,
     };
-    all.ok_or(format!("`{word}` is a name, or a list of names"))
+    Ok(each_thing_once(all.ok_or(format!("`{word}` is a name, or a list of names"))?))
+}
+
+fn each_thing_once(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names.dedup();
+    let mut apart: Vec<String> = vec![];
+    for name in names {
+        let is_in_the_one_before = apart.last().is_some_and(|p| matches!(which(p), Which::Under(_)) && name.starts_with(p.as_str()));
+        if !is_in_the_one_before {
+            apart.push(name);
+        }
+    }
+    apart
+}
+
+fn expected_in(question: &Json) -> Result<&[Json], String> {
+    match &question["expects"] {
+        Json::Null => Ok(&[]),
+        e => e.as_array().map(|all| &all[..]).ok_or("`expects` is a list of {entity, attribute, since}".into()),
+    }
 }
 
 fn whole_number(question: &Json, word: &str) -> Result<Option<i64>, String> {
@@ -160,6 +180,12 @@ impl<D: BlockDevice> Served<D> {
         Ok(next)
     }
 
+    // WHY: of two values that begin in the same millisecond, only the later one was ever true, and the history wouldn't have the other.
+    fn a_moment_of_its_own(&mut self, time: i64) -> i64 {
+        let last = self.guard.as_the_owner().now(SINCE_EVER).valid;
+        if time > last { time } else { last + 1 }
+    }
+
     fn session(&mut self, user: &[u8], time: i64) -> Result<Session<'_, D>, Wrong> {
         Ok(self.guard.session(THE_ONLY_TENANT, user, time)?)
     }
@@ -198,7 +224,7 @@ impl<D: BlockDevice> Served<D> {
             numbers.push(self.number_of(attribute, time)?);
         }
         let mut expected = vec![];
-        for e in question["expects"].as_array().into_iter().flatten() {
+        for e in expected_in(question)? {
             let since = e["since"].as_u64().ok_or("what is expected needs `since`, the number that it was seen with")?;
             let entity = e["entity"].as_str().ok_or("what is expected needs the name of an `entity`")?;
             if let Some(attribute) = self.attribute_in(e)? {
@@ -207,6 +233,7 @@ impl<D: BlockDevice> Served<D> {
         }
         let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
         let (id, note) = (text(question, "id")?, text(question, "note")?);
+        let time = self.a_moment_of_its_own(time);
         let mut session = self.session(user, time)?;
         let now = session.now().valid;
         let writes: Vec<Write> = all.iter().zip(&numbers).map(|((entity, _, value), n)| Write::from_now_on(entity.as_bytes(), *n, now, *value)).collect();
@@ -318,10 +345,10 @@ impl<D: BlockDevice> Served<D> {
                 }
             }));
         }
-        w.since = now;
         match done {
-            Ok(()) => {}
+            Ok(()) => w.since = now,
             Err(DbError::StartOver) => {
+                w.since = now;
                 let places = w.places.clone();
                 let (all, at) = self.all_in(user, time, &places, w.attribute, |now| now)?;
                 return Ok([json!({ "starts_over": true })].into_iter().chain(all).chain([up_to(at)]).collect());

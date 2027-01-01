@@ -1,6 +1,6 @@
 #!/bin/sh
 # Makes the database of this computer, or updates it, and starts it as a service of yours: install.sh [--only-make <full path>].
-set -e
+set -e; unset FRDE_DB
 cd "$(dirname "$0")"; here=$PWD; L=$here/../frde-lang; to=$here/target/frde-db; mkdir -p target
 [ "${1:-}" != --only-make ] || to=$2
 "$L/make.sh"
@@ -12,5 +12,5 @@ bin=$HOME/.local/bin units=$HOME/.config/systemd/user; mkdir -p "$bin" "$units"
 cp "$to" "$bin/frde-db.new"; mv "$bin/frde-db.new" "$bin/frde-db"
 printf '[Unit]\nDescription=The database of this computer\n\n[Service]\nExecStart=%%h/.local/bin/frde-db serve\nRestart=always\nRestartSec=2\n\n[Install]\nWantedBy=default.target\n' > "$units/frde-db.service"
 systemctl --user daemon-reload; systemctl --user enable --quiet frde-db; systemctl --user restart frde-db
-for _ in $(seq 50); do "$bin/frde-db" look nothing > /dev/null 2>&1 && { echo "the database is at work, in ${FRDE_DB:-~/.local/share/frde-db}"; exit; }; sleep 0.1; done
+for _ in $(seq 50); do "$bin/frde-db" look nothing > /dev/null 2>&1 && { echo "the database is at work, in ~/.local/share/frde-db"; exit; }; sleep 0.1; done
 echo "the database doesn't answer: journalctl --user -u frde-db" >&2; exit 1

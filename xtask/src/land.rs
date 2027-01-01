@@ -114,7 +114,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/night.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/review.md",
+        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/night.sh", "xtask/src/marks.rs", "frde-lang/src/marks.rs", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/steps.rs", "xtask/src/review.md",
     ];
     let is_a_script_next_to_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
@@ -251,17 +251,13 @@ pub fn land(owner_said_yes: bool) {
     let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.
     merge_or_say_what_is_missing();
-    const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
-    let again = std::env::var_os(HAS_TURN);
-    // WHY: the queue needs the turn too, so whoever has it already would wait for the queue, and the queue for them.
-    if again.is_none() {
-        let words = ["add", "--owner-said-yes"];
-        steps::let_the_queue_do_it_if_this_computer_has_one(if owner_said_yes { &words } else { &words[..1] });
-    }
+    let words = ["add", "--owner-said-yes"];
+    steps::let_the_queue_do_it_if_this_computer_has_one(if owner_said_yes { &words } else { &words[..1] });
+    let again = std::env::var_os(steps::HAS_TURN);
     // WHY: one after another, or each has to check again what the others changed meanwhile.
     let turn_until_main_has_moved = again.is_none().then(|| turn("landing", true));
     let commit = merge_or_say_what_is_missing();
-    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(HAS_TURN, WHO_STARTED_THIS_ALSO_PUBLISHES).status().expect("run ./os");
+    let os = |args: &[String]| Command::new(dir.join("os")).args(args).env(steps::HAS_TURN, WHO_STARTED_THIS_ALSO_PUBLISHES).status().expect("run ./os");
     let start_again_in_the_same_turn = || {
         let status = os(&std::env::args().skip(1).collect::<Vec<_>>());
         if !status.success() {

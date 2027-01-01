@@ -13,6 +13,8 @@ use std::{
 // WHY: whoever started this from a queue reads each step there, so nothing that is checked has to know a database.
 pub const WHERE_A_QUEUE_READS_THEM: &str = "FRDE_STEPS";
 
+pub const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
+
 pub fn a_queue_started_this() -> bool {
     env::var_os(WHERE_A_QUEUE_READS_THEM).is_some()
 }
@@ -34,19 +36,37 @@ pub fn begins(step: &str) {
     tell(|| line(step, "runs", ""));
 }
 
+pub fn was_tried(step: &str) {
+    tell(|| line(step, "tried", ""));
+}
+
 pub fn ends(step: &str, ok: bool, said: &str) {
     tell(|| line(step, if ok { "ok" } else { "failed" }, said));
 }
 
-fn queue_that_answers(program: &Path, started_this: bool) -> Option<Command> {
-    let answers = || Command::new(program).arg("status").output().is_ok_and(|o| o.status.success());
-    (!started_this && answers()).then(|| Command::new(program))
+#[derive(Clone, Copy, PartialEq)]
+enum ComesFrom {
+    Someone,
+    TheQueue,
+    // WHY: the queue needs the turn too. So whoever has it would wait for the queue, and the queue for them.
+    ALandingThatHasTheTurn,
+}
+
+fn queue_that_answers(program: &Path, this: ComesFrom) -> Option<Command> {
+    const SECONDS: &str = "10";
+    let answers = || Command::new("timeout").arg(SECONDS).arg(program).arg("status").output().is_ok_and(|o| o.status.success());
+    (this == ComesFrom::Someone && answers()).then(|| Command::new(program))
 }
 
 // WHY: one worker that does all of them keeps what it built, and lets who waits see why.
 pub fn let_the_queue_do_it_if_this_computer_has_one(words: &[&str]) {
+    let this = match () {
+        () if a_queue_started_this() => ComesFrom::TheQueue,
+        () if env::var_os(HAS_TURN).is_some() => ComesFrom::ALandingThatHasTheTurn,
+        () => ComesFrom::Someone,
+    };
     let program = PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".local/bin/frde-land");
-    if let Some(mut queue) = queue_that_answers(&program, a_queue_started_this()) {
+    if let Some(mut queue) = queue_that_answers(&program, this) {
         let why = queue.args(words).current_dir(root()).exec();
         eprintln!("{}: {why}", program.display());
         exit(1);
@@ -67,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_queue_that_answers_and_did_not_start_this_gets_it() {
+    fn only_a_queue_that_answers_gets_it_and_never_what_it_would_wait_for() {
         let dir = env::temp_dir().join(format!("fos-queue-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let program = |name: &str, code: u8| {
@@ -77,10 +97,11 @@ mod tests {
             file
         };
         let (answers, its_database_is_gone) = (program("answers", 0), program("fails", 1));
-        assert!(queue_that_answers(&answers, false).is_some());
-        assert!(queue_that_answers(&answers, true).is_none(), "it would wait for itself");
-        assert!(queue_that_answers(&its_database_is_gone, false).is_none());
-        assert!(queue_that_answers(&dir.join("missing"), false).is_none());
+        assert!(queue_that_answers(&answers, ComesFrom::Someone).is_some());
+        assert!(queue_that_answers(&answers, ComesFrom::TheQueue).is_none());
+        assert!(queue_that_answers(&answers, ComesFrom::ALandingThatHasTheTurn).is_none());
+        assert!(queue_that_answers(&its_database_is_gone, ComesFrom::Someone).is_none());
+        assert!(queue_that_answers(&dir.join("missing"), ComesFrom::Someone).is_none());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

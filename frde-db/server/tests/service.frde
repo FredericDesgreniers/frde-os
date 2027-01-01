@@ -1,4 +1,4 @@
-use db_server::{ask, open, run, serve, Answers};
+use db_server::{ask, open, run, serve, Answers, Served, WHOEVER_HAS_THIS_COMPUTER};
 use db_sim::Rng;
 use fos_json::{json, Value as Json};
 use std::{collections::BTreeMap, fs, io::{Read, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::Duration};
@@ -108,6 +108,32 @@ fn the_same_id_happens_once_and_what_changed_meanwhile_is_not_written_over() {
     assert!(take("a")[0].get("number").is_some());
     assert!(take("b")[0].get("refused").is_some());
     assert_eq!(s.ask(json!({ "look": "landing/1", "attribute": "runs_on" }))[0]["value"], "a");
+}
+
+#[test]
+fn what_is_expected_in_a_wrong_form_is_refused_and_not_forgotten() {
+    let s = Service::new();
+    let seen = s.put("l", "x", json!(1));
+    s.put("l", "x", json!(2));
+    for expects in [json!({ "entity": "l", "since": seen }), json!("l"), json!(5), json!([5]), json!([{ "entity": "l" }])] {
+        let said = s.ask(json!({ "write": [["l", "x", 3]], "expects": expects }));
+        assert!(said[0].get("error").is_some(), "{said:?}");
+    }
+    assert_eq!(s.ask(json!({ "look": "l" }))[0]["value"], json!(2));
+}
+
+#[test]
+fn history_has_every_step_also_of_one_moment_and_when_the_clock_goes_back() {
+    let file = Service::file();
+    let mut s = Served::new(open(&file).unwrap()).unwrap();
+    for (i, time) in [50, 50, 50, 20, 51].into_iter().enumerate() {
+        s.answer(WHOEVER_HAS_THIS_COMPUTER, time, &json!({ "write": [["a", "x", i]] })).unwrap();
+    }
+    let all = s.answer(WHOEVER_HAS_THIS_COMPUTER, 60, &json!({ "history": "a", "attribute": "x" })).unwrap();
+    let steps: Vec<_> = all.iter().filter_map(|l| l["value"].as_i64()).collect();
+    assert_eq!(steps, [0, 1, 2, 3, 4]);
+    drop(s);
+    remove(&file);
 }
 
 #[test]
@@ -255,6 +281,11 @@ fn whatever_is_asked_it_goes_on() {
     for garbage in [&b"\n"[..], b"{", b"\xff\xfe\n", b"[[[[\n", b"{\"look\":"] {
         let mut c = UnixStream::connect(s.socket()).unwrap();
         c.write_all(garbage).unwrap();
+    }
+    for word in ["look", "follow"] {
+        let all_again_and_again: Vec<&str> = ["", "sa", "safe", "s/"].into_iter().cycle().take(100_000).collect();
+        let found = next_answer(&mut ask(&s.socket(), &json!({ word: all_again_and_again })).unwrap());
+        assert!(found.iter().filter(|l| l["entity"] == json!("safe") && l["attribute"] == json!("x")).count() == 1, "each is only said once");
     }
     let mut endless = UnixStream::connect(s.socket()).unwrap();
     let some = vec![b'x'; 1 << 20];
