@@ -60,6 +60,7 @@ with lines of JSON on the socket `socket` in that folder:
 frde-db put landing/12 state=queued branch=topic   # each of these is an event: one transaction, saved before it answers
 frde-db look landing/12                            # or landing/ for all that begins with it, and --time=<ms> for what was true then
 frde-db history landing/12 state
+frde-db events landing/ --most=20                  # what was written there, the newest first, with what each write changed
 frde-db follow landing/12 --until=state=landed     # what is true now and then each change, until that is so
 ```
 
@@ -68,6 +69,7 @@ frde-db follow landing/12 --until=state=landed     # what is true now and then e
 | `{"write": [[name, attribute, value], ...]}` | Only the number. With an `id` it happens once, however often it's sent. With `expects: [{entity, attribute, since}]` it's refused if that changed after the number `since`, and it's an error if that number is still to come |
 | `{"look": [name, ...]}` | What is true, or was at a `time`, or as it was known at a `number` |
 | `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to`. A `from` after `to` is refused |
+| `{"events": [name, ...]}` | Each write that is about one of them, the newest first: its number as `event`, its time and `note`, and in `changes` what each thing was and became. At most 100 at once, or `most`. If the last line has `before`, ask again with that for the older ones, also if none came. `without_a_list` counts those among them that an older version wrote, which didn't say what they were about: `history` has their values |
 | `{"follow": [name, ...]}` | What is true, and then what is different after each change. With `since`, only what is different after that number, so nothing is missed between two connections |
 
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.

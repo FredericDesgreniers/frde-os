@@ -145,16 +145,14 @@ fn note_of(said: &str, all: &[(&str, &str, Value)], numbers: &[u32]) -> String {
 }
 
 fn wrote_in(note: &Json) -> Vec<(String, u32)> {
-    let one = |w: &Json| Some((w[0].as_str()?.to_string(), w[1].as_array()?.iter().filter_map(|a| a.as_u64().map(|a| a as u32)).collect::<Vec<u32>>()));
+    let one = |w: &Json| Some((w[0].as_str()?.to_string(), w[1].as_array()?.iter().filter_map(|a| u32::try_from(a.as_u64()?).ok()).collect::<Vec<u32>>()));
     let all = note["wrote"].as_array().map_or(&[][..], |all| &all[..]);
     all.iter().filter_map(one).flat_map(|(entity, attributes)| attributes.into_iter().map(move |a| (entity.clone(), a))).collect()
 }
 
-fn is_in(places: &[String], name: &str) -> bool {
-    places.iter().any(|p| match which(p) {
-        Which::Under(under) => name.as_bytes().starts_with(under),
-        Which::Exactly(one) => name.as_bytes() == one,
-    })
+fn is_in(places_apart_in_order: &[String], name: &str) -> bool {
+    let after = places_apart_in_order.partition_point(|p| p.as_str() <= name);
+    places_apart_in_order[..after].last().is_some_and(|p| which(p).has(name.as_bytes()))
 }
 
 fn up_to(at: At) -> Json {
@@ -338,12 +336,15 @@ impl<D: BlockDevice> Served<D> {
         let places = places_in(question, "events")?;
         let before = whole_number(question, "before")?.map_or(u64::MAX, |n| n.max(0) as u64);
         let most = whole_number(question, "most")?.map_or(EVENTS_AT_FIRST, |n| n.max(0) as usize);
+        if most == 0 {
+            return Err("`most` is 1 or more".into());
+        }
         let attribute = match self.attribute_in(question)? {
             Some(attribute) => attribute,
             None => return Ok(vec![up_to(self.session(user, time)?.now())]),
         };
         let mut session = self.session(user, time)?;
-        let (mut found, mut looked_through, mut last_seen, mut has_more) = (vec![], 0, before, false);
+        let (mut found, mut looked_through, mut without_a_list, mut last_seen, mut has_more) = (vec![], 0, 0, before, false);
         session.transactions_newest_first(before, |t| {
             if found.len() >= most || looked_through >= EVENTS_LOOKED_THROUGH_AT_ONCE {
                 has_more = true;
@@ -351,6 +352,10 @@ impl<D: BlockDevice> Served<D> {
             }
             (looked_through, last_seen) = (looked_through + 1, t.number);
             let note: Json = std::str::from_utf8(&t.note).ok().and_then(|n| fos_json::from_str(n).ok()).unwrap_or_default();
+            let only_gives_a_name = t.by.is_empty();
+            if note.get("wrote").is_none() && !only_gives_a_name {
+                without_a_list += 1;
+            }
             let wrote: Vec<_> = wrote_in(&note).into_iter().filter(|(entity, a)| is_in(&places, entity) && attribute.is_none_or(|only| only == *a)).collect();
             if !wrote.is_empty() {
                 found.push((t.number, t.time, note["note"].clone(), wrote));
@@ -373,6 +378,9 @@ impl<D: BlockDevice> Served<D> {
         let mut last = up_to(now);
         if has_more {
             last["before"] = json!(last_seen);
+        }
+        if without_a_list > 0 {
+            last["without_a_list"] = json!(without_a_list);
         }
         out.push(last);
         Ok(out)
