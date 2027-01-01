@@ -167,6 +167,9 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await next.run(`type("/write zero 0")`);
   await db.run(`location.hash = "#in/f/"`);
   await db.until(`side().includes("Live") && rows().join() === "one,three,two,zero"`);
+  await next.run(`void (window.open = () => null)`);
+  await press(next, "OS Database Opens in a new tab");
+  await next.until(`location.pathname === "/db"`);
   if (db.said.length) fail(`the page of the database says ${db.said}`);
 }
 

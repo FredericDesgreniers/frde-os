@@ -683,7 +683,6 @@ function copy() {
 addEventListener("keydown", (e) => {
   // What is typed in the warning isn't for the machine.
   if (covers() || e.isComposing || e.target.closest("#off button")) return;
-  openedByTheTap = undefined;
   // A screen reader is on something to press, and the browser presses it.
   const on = e.target.closest("#words button"), types = on?.ariaRoleDescription;
   if (on && !types && (e.key === "Enter" || e.key === " ")) return;
@@ -861,24 +860,26 @@ const isText = (x, y) => among(texts)(x, y);
 let maps = [];
 const isMap = (x, y) => among(maps)(x, y);
 // WHY: Safari only opens a tab during the tap, so we have to know before where the machine has links.
-let links = [], linkUnderThePress, openedByTheTap;
+let links = [], linkUnderThePress;
+const openedByTaps = [];
 const linkAt = ([x, y]) => links.find((one) => among([one])(x, y))?.[4];
 function openTab(url) {
   const tab = open(url, "_blank");
   if (tab) tab.opener = null;
   return !!tab;
 }
+function theTapDid(url) {
+  const at = openedByTaps.indexOf(url);
+  if (at >= 0) openedByTaps.splice(at, 1);
+  return at >= 0;
+}
 async function openUnlessTheTapDid(url) {
   const MS_UNTIL_THE_CLICK_OF_A_TAP = 400;
-  if (openedByTheTap !== url && !openTab(url)) {
-    await new Promise((r) => setTimeout(r, MS_UNTIL_THE_CLICK_OF_A_TAP));
-    if (openedByTheTap !== url) location.assign(url);
-  }
-  openedByTheTap = undefined;
+  if (theTapDid(url) || openTab(url)) return;
+  await new Promise((r) => setTimeout(r, MS_UNTIL_THE_CLICK_OF_A_TAP));
+  if (!theTapDid(url)) location.assign(url);
 }
-function openInTheTap(url) {
-  if (url && openTab(url)) openedByTheTap = url;
-}
+const openInTheTap = (url) => url && openTab(url) && openedByTaps.push(url);
 screen.addEventListener("click", (e) => off.hidden && !touch?.moved && linkUnderThePress === linkAt(place(e)) && openInTheTap(linkUnderThePress));
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch;
@@ -909,7 +910,7 @@ for (const end of ["pointerup", "pointercancel"]) screen.addEventListener(end, (
 screen.addEventListener("pointerdown", (e) => {
   // The first finger is the one that counts.
   if (e.pointerType === "touch" && !e.isPrimary) return;
-  touch = openedByTheTap = undefined;
+  touch = undefined;
   if (!off.hidden) return;
   linkUnderThePress = linkAt(place(e));
   if (e.pointerType === "touch") {
