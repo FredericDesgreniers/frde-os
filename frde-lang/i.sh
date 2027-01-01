@@ -239,7 +239,18 @@ unused() {
   main 'five()'; echo 'fn five() -> u32 { 5 } fn unused() -> u32 { "five" }' >> prog.rs; says no "a wrong one of the program itself"
 }
 
+# The compiler that it's all made from comes from the internet, so another one never runs, and isn't kept: neither
+# one that is sent, nor one that is already where it's kept.
+another_one() {
+  o=$PWD/target/run/keep/another; mkdir -p $o/lang/src $o/lang/layers $o/lang/std $o/crates/json-derive/src $o/bin $o/home/.cache/frde-lang
+  cp make.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(sed -n 's/^release=.* sum=//p' make.sh)
+  printf '#!/bin/sh\ntouch %s/ran\n' $o > $o/evil; chmod +x $o/evil; cp $o/evil $kept
+  printf '#!/bin/sh\ntouch %s/asked\nwhile [ "$1" != -o ]; do shift; done; cp %s/evil "$2"\n' $o $o > $o/bin/curl; chmod +x $o/bin/curl
+  HOME=$o/home PATH=$o/bin:$PATH sh $o/lang/make.sh 2> $o/said && { echo "another compiler was taken for the released one"; exit 1; }
+  grep -q "isn't the compiler" $o/said && [ -e $o/asked ] && [ ! -e $o/ran ] && [ "$(ls $o/home/.cache/frde-lang)" = "$(basename $kept)" ] || { echo "another compiler ran, or was kept"; cat $o/said; exit 1; }
+}
+
 # None of these needs another one.
-all=; for part in itself all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
+all=; for part in another_one itself all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
 bad=0; for p in $all; do wait $p || bad=1; done
 [ $bad = 0 ] && echo "the same with what was kept"

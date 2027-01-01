@@ -350,20 +350,6 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
 
 pub const TESTS_OF_THE_COMPILER: [&str; 9] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/s.sh", "frde-lang/j.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
 
-fn let_it_make_the_next_ones_in_all_checkouts(made: &Path, tried: &str) -> Res<()> {
-    let folder = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".cache/frde-lang");
-    let new = folder.join(tried);
-    let bad = |e| format!("{}: {e}", folder.display());
-    fs::create_dir_all(&folder).and_then(|()| fs::copy(made, &new)).map_err(bad)?;
-    let someone_made_another_one_meanwhile = hash(&[&new]) != tried;
-    if someone_made_another_one_meanwhile {
-        fs::remove_file(&new).map_err(bad)?;
-        return Err("the compiler changed while it was tested. Try again.".into());
-    }
-    // WHY: renamed, because someone could be using the one before.
-    fs::rename(&new, folder.join("frde")).map_err(bad)
-}
-
 // WHY: also the compiler as it was made, because another one can have made it from the same source.
 fn hash_of_all_that_decides_whether_they_pass(source: &[PathBuf], made: &Path) -> String {
     hash_with(&source.iter().map(|f| f.as_path()).chain([made]).collect::<Vec<_>>(), "")
@@ -381,13 +367,12 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     let made = root().join("frde-lang/target/frde");
     let tried = hash(&[&made]);
     let all = hash_of_all_that_decides_whether_they_pass(&files, &made);
-    let (mut wrong, mut new) = (vec![], false);
+    let mut wrong = vec![];
     for name in TESTS_OF_THE_COMPILER.map(|script| script.trim_start_matches("frde-lang/")) {
         if passed.has(name, &all) {
             continue;
         }
         let _turn_that_others_can_have_before_the_next_one = turn();
-        new = true;
         passed.forget_as_it_runs_again(name, &all);
         let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
         if [refuses_everything, takes_everything_and_makes_nothing].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
@@ -399,9 +384,6 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
             Ok(()) => passed.add(name, &all),
             Err(why) => wrong.push(why),
         }
-    }
-    if new && wrong.is_empty() {
-        wrong.extend(let_it_make_the_next_ones_in_all_checkouts(&made, &tried).err());
     }
     wrong
 }
