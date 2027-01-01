@@ -18,6 +18,7 @@ pub struct SimDisk {
     pub read_error_permille: u64,
     pub broken: Vec<u64>,
     pub read_only: Vec<u64>,
+    pub unreadable: Vec<u64>,
     pub refused_writes: u64,
     pub ops: u64,
     pub reads: u64,
@@ -42,6 +43,7 @@ impl SimDisk {
             read_error_permille: 0,
             broken: Vec::new(),
             read_only: Vec::new(),
+            unreadable: Vec::new(),
             refused_writes: 0,
             ops: 0,
             reads: 0,
@@ -166,7 +168,7 @@ impl BlockDevice for SimDisk {
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
         self.reads += 1;
-        if self.crashed || Self::has_any(&self.broken, block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
+        if self.crashed || Self::has_any(&self.broken, block, buf) || Self::has_any(&self.unreadable, block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
             return Err(IoError);
         }
         assert!(buf.len().is_multiple_of(BLOCK) && block + (buf.len() / BLOCK) as u64 <= self.blocks, "read out of range");

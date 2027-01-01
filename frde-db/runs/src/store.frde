@@ -135,7 +135,7 @@ impl<D: BlockDevice> Store<D> {
         let space = Space::new(layout.heap(), layout.blocks_of_a_chunk, layout.chunks());
         let last = (root.last_tx, root.last_time);
         Store {
-            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false, no_older_root_can_come_back: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
+            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
@@ -169,13 +169,14 @@ impl<D: BlockDevice> Store<D> {
             Err(e) => return Err((e, dev)),
         };
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
-        let (root, before_it, wal) = match read_roots(&mut disk, &layout).and_then(|(root, before_it)| {
+        let (Roots { newest: root, before_it, one_may_come_back }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
+            let root = &roots.newest;
             let wal = Wal::recover(&mut disk, layout.wal(), layout.wal_blocks, layout.salt, root.wal);
             let wal = wal.map_err(|e| match e {
                 RecoverError::Lost { .. } => OpenError::Corrupt { tx: root.last_tx + 1 },
                 RecoverError::Io => OpenError::Io,
             })?;
-            Ok((root, before_it, wal))
+            Ok((roots, wal))
         }) {
             Ok(all) => all,
             Err(e) => return Err((e, disk.into_device())),
@@ -188,6 +189,10 @@ impl<D: BlockDevice> Store<D> {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
         before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));
+        if one_may_come_back {
+            let _without_it_nothing_more_is_written_or_given_back = store.save_root();
+        }
+        store.files.nobody_needs_what_is_free();
         let repaired = written_again + store.files.disk.repaired();
         Ok(Opened { store, not_in_files_yet: wal.records, torn_tail: wal.torn_tail, repaired })
     }
@@ -953,7 +958,14 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     })
 }
 
-fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<(Root, Option<Root>), OpenError> {
+struct Roots {
+    newest: Root,
+    before_it: Option<Root>,
+    // WHY: one that can't be read just now may be newer than all others. It must never count again once its files are used for something else.
+    one_may_come_back: bool,
+}
+
+fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<Roots, OpenError> {
     let mut before_it: Option<Root> = None;
     let mut best: Option<(Root, Vec<u8>)> = None;
     let mut right = vec![];
@@ -969,10 +981,13 @@ fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<
             before_it = Some(r);
         }
     }
-    let Some((root, bytes)) = best else { return Err(if could_not_be_read { OpenError::Io } else { OpenError::Corrupt { tx: 0 } }) };
+    let Some((mut root, bytes)) = best else { return Err(if could_not_be_read { OpenError::Io } else { OpenError::Corrupt { tx: 0 } }) };
     for copy in (0..COPIES).filter(|c| !right.contains(&(root.generation, *c))) {
         let _the_other_copy_has_it = disk.write_copy(copy, layout.slot(root.generation), &bytes);
         let _one_copy_at_a_time = disk.flush();
     }
-    Ok((root, before_it))
+    if could_not_be_read {
+        root.generation += SLOTS;
+    }
+    Ok(Roots { newest: root, before_it, one_may_come_back: could_not_be_read })
 }

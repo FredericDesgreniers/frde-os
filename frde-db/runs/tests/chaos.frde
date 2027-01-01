@@ -440,8 +440,9 @@ const SLOTS_FOR_ROOTS: [u64; 2] = [1, 5];
 const BLOCKS_OF_A_ROOT: u64 = 4;
 
 #[test]
-fn a_newest_root_that_cannot_be_read_just_once_keeps_its_files() {
-    for seed in 0..60 {
+fn a_newest_root_that_cannot_be_read_just_once_never_comes_back_without_its_files() {
+    let (mut with_a_missed_write, mut all_there) = (0, 0);
+    for seed in 0..120 {
         let run = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 40 + seed);
         let mut s = open(run.disk);
         s.put_all_in_files().unwrap();
@@ -449,14 +450,31 @@ fn a_newest_root_that_cannot_be_read_just_once_keeps_its_files() {
         let mut which = disk.clone();
         lose_the_newest_root(&mut which);
         let newest = SLOTS_FOR_ROOTS.into_iter().find(|b| disk.block(*b) != which.block(*b)).unwrap();
-        disk.broken = vec![newest, 600 + newest];
-        let mut disk = match Store::open(disk, no_marks) {
-            Ok(o) => o.store.into_device(),
-            Err((_, disk)) => disk,
+        disk.unreadable = vec![newest, 600 + newest];
+        if seed % 3 > 0 {
+            disk.read_only = vec![newest + seed % 3 * 600 - 600];
+            with_a_missed_write += 1;
+        }
+        let Ok(mut opened) = Store::open(disk, no_marks) else { continue };
+        let there_then = opened.store.last_tx().max(opened.not_in_files_yet.iter().map(|(r, _)| decode(r).0).max().unwrap_or(0));
+        for (record, until) in &opened.not_in_files_yet {
+            put(&mut opened.store, &decode(record));
+            opened.store.a_record_was_read_again(*until);
+        }
+        let run = if seed % 2 == 0 { Run { disk: opened.store.into_device(), ..run } } else {
+            let known: Vec<Known> = run.all.iter().filter(|f| f.tx <= there_then).cloned().collect();
+            work_until_the_disk_fails(opened.store, known, seed + 1, 1 + seed % 30)
         };
-        disk.broken.clear();
-        is_right(&mut open(disk), &run.all, &mut Rng::new(seed), &format!("seed {seed}"));
+        let mut disk = run.disk;
+        disk.unreadable.clear();
+        disk.read_only.clear();
+        let mut s = open(disk);
+        let last = s.last_tx();
+        let known: Vec<Known> = run.all.into_iter().filter(|f| f.tx <= last).collect();
+        is_right(&mut s, &known, &mut Rng::new(seed), &format!("seed {seed}"));
+        all_there += 1;
     }
+    assert!(with_a_missed_write > 40 && all_there > 100, "{with_a_missed_write} {all_there}");
 }
 
 #[test]

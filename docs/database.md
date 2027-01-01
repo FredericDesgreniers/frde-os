@@ -115,7 +115,7 @@ So a very busy one gets a partition of its own. Moving one that is there already
 compressed. On two hours of the fleet's own data that took 45% of the room it did before. What was merged is in blocks of 64 KB instead of 16, so the first look at a fact that isn't in memory takes about 0.1 ms instead of 0.03.
 Files from before this are read as they are, and become compact when they are merged.
 
-**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. After a start, this begins with the first root that is saved.
+**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing.
 The file system may keep the old bytes where nobody can clear them. So on such a device `forget` hides something, but always says that it may still be somewhere.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full

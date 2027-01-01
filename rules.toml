@@ -2239,9 +2239,9 @@ test = "frde-db/runs/tests/chaos.frde a_power_cut_when_the_newest_root_is_lost_t
 
 [[rule]]
 rule = "What was half written when the power went goes back to the disk"
-file = "frde-db/runs/src/files.frde"
-code = "if is_the_first { self.space.all_that_is_free() } else { free_now }"
-without = "{ let _ = is_the_first; free_now }"
+file = "frde-db/runs/src/store.frde"
+code = "store.files.nobody_needs_what_is_free();"
+without = ""
 test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
 
 [[rule]]
@@ -2250,6 +2250,20 @@ file = "frde-db/runs/src/files.frde"
 code = "self.nobody_needs(chunks);"
 without = ""
 test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
+
+[[rule]]
+rule = "A root that couldn't be read is replaced before its files are used for something else"
+file = "frde-db/runs/src/store.frde"
+code = "one_may_come_back: could_not_be_read"
+without = "one_may_come_back: false"
+test = "frde-db/runs/tests/chaos.frde a_newest_root_that_cannot_be_read_just_once_never_comes_back_without_its_files"
+
+[[rule]]
+rule = "A root that couldn't be read is older than the one that replaces it"
+file = "frde-db/runs/src/store.frde"
+code = "root.generation += SLOTS;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde a_newest_root_that_cannot_be_read_just_once_never_comes_back_without_its_files"
 
 [[rule]]
 rule = "The root before the newest is the newest of the older ones"
@@ -2268,8 +2282,8 @@ test = "frde-db/runs/tests/chaos.frde nothing_counts_as_erased_on_a_device_that_
 [[rule]]
 rule = "What no root names any more goes back to the disk"
 file = "frde-db/runs/src/files.frde"
-code = "self.nobody_needs(&also_what_was_half_written_before);"
-without = "let _ = also_what_was_half_written_before;"
+code = "self.nobody_needs(&free_now);"
+without = "let _ = free_now;"
 test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
 
 [[rule]]
