@@ -3,6 +3,7 @@ use crate::{
     lang,
     marks::{FolderUntilDropped, Marked, Test},
     passed::{built, each, hash, hash_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
+    steps,
 };
 use fos_json::FromJson;
 use fos_sim::rounds::TENTH;
@@ -29,6 +30,9 @@ struct Rule {
 }
 
 impl Rule {
+    fn name_of_its_step(&self) -> String {
+        format!("rules/{}", self.rule.trim_end_matches('/'))
+    }
     fn number_that_stays_when_others_come_and_go(&self) -> usize {
         let all = [&self.rule, &self.file, &self.code, &self.without, &self.test].map(|t| format!("{} {t}", t.len())).concat();
         usize::from_str_radix(&hash_with(&[], &all)[..15], 16).expect("a hash")
@@ -166,7 +170,7 @@ type SaidIfItFailedWithEveryRuleInPlace = String;
 fn test(program: &str, folder: &Path, file: &str, name: &str, off: Option<usize>, secs: u64, marks: Option<&Path>) -> (Ran, SaidIfItFailedWithEveryRuleInPlace) {
     let mut c = Command::new(program);
     let its_name_among_other_files = format!("{}::{name}", lang::module(file));
-    c.current_dir(folder).args(["--exact", name, &its_name_among_other_files]).env("FAR", lang::far()).env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(if off.is_none() { Stdio::piped() } else { Stdio::null() });
+    c.current_dir(folder).args(["--exact", name, &its_name_among_other_files]).env("FAR", lang::far()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS").env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(if off.is_none() { Stdio::piped() } else { Stdio::null() });
     c.args(marks.map(|m| format!("--marks={}", m.display())));
     if let Some(n) = off {
         c.env("RULE_OFF", n.to_string());
@@ -249,7 +253,11 @@ fn what_no_test_guards(root: &Path, own: &Path, build: &Build, passed: &Passed, 
         let folder = to.join(file.split_once("/tests/").map_or("", |f| f.0));
         let marks = rules.iter().any(|(_, r)| r.test == *which && marked(r).is_some()).then(|| folder_of(which, *off));
         marks.iter().for_each(|m| fs::create_dir(m).unwrap());
-        programs.get(file).map_or((Ran::MissingOrSkipped, String::new()), |p| test(p, &folder, file, name, *off, secs, marks.as_deref()))
+        let step = off.and_then(|n| rules.iter().find(|(its, _)| *its == n)).map(|(_, r)| r.name_of_its_step());
+        step.iter().for_each(|s| steps::begins(s));
+        let ran = programs.get(file).map_or((Ran::MissingOrSkipped, String::new()), |p| test(p, &folder, file, name, *off, secs, marks.as_deref()));
+        step.iter().for_each(|s| steps::was_tried(s));
+        ran
     };
     let half_as_some_use_several_threads = thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
     let mut ran: BTreeMap<_, _> = runs.iter().copied().zip(each(&runs, half_as_some_use_several_threads, NEVER_GIVES_WAY, work)).collect();
@@ -274,6 +282,7 @@ fn what_no_test_guards(root: &Path, own: &Path, build: &Build, passed: &Passed, 
                  Make it fail without the rule. Don't remove the rule."
             )),
         };
+        steps::ends(&r.name_of_its_step(), problem.is_none(), problem.as_deref().unwrap_or(""));
         if problem.is_some() {
             fine.remove(&program(r));
             if would_skip.contains(n) && !both.contains(&Ran::TooSlow) {

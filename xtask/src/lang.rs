@@ -55,7 +55,10 @@ fn files_that_can_be_in_a_program_with(folder: &Path, files: &[String], its: &[S
                 let both = [format!("{m}.frde"), format!("{m}.rs")];
                 named_as_a_module_or_in_a_path.extend(both.iter().filter(|name| left.contains(*name)).map(|name| (name.clone(), both.to_vec(), by.to_string())));
             }
-            last_folder_and_name_of_what_could_be_paths.extend(code.split('"').filter(|t| t.ends_with(".frde") || t.ends_with(".rs")).map(|t| (folder_and_name(&folder_and_name(t).0).1, folder_and_name(t).1)));
+            let only_the_compiler_is_told_of_it = by.starts_with("frde-lang/tests/");
+            if !only_the_compiler_is_told_of_it {
+                last_folder_and_name_of_what_could_be_paths.extend(code.split('"').filter(|t| t.ends_with(".frde") || t.ends_with(".rs")).map(|t| (folder_and_name(&folder_and_name(t).0).1, folder_and_name(t).1)));
+            }
             text += &code;
         }
         all.append(&mut new);
