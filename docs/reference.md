@@ -913,7 +913,9 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 | Everything at any past moment | 2.4 ms | 10 ms |
 
 `./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from before the database (2027) is too old to
-be read. The system sets it up as a new one, also in a browser, and what was on it is gone.
+be read. The system sets it up as a new one, also in a browser, and what was on it is gone. If the power fails while a disk
+is set up, the next start does it again. A device that leaves rubbish in a sector it was writing at that moment is the exception:
+the system then takes the disk for someone else's and leaves it alone.
 
 ## Your threads in T3 Code
 

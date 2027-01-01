@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_disk::{is_empty_or_only_some_of_a_block_that_starts_a_database, BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
+use db_disk::{cant_be_decrypted, is_empty, is_what_a_power_cut_leaves_of_a_block_that_starts_a_database, BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
 use db_wal::{Place, RecoverError, Wal};
 
 const LEVELS_THAT_BECOME_ONE: usize = 4;
@@ -156,8 +156,10 @@ impl<D: BlockDevice> Store<D> {
         let mut store = Store::with(disk, layout, root, wal, mark);
         store.save_root().map_err(|_| OpenError::Io)?;
         let says_that_all_before_it_is_there = layout.encode();
-        store.files.disk.write(0, &says_that_all_before_it_is_there).map_err(io)?;
-        store.files.disk.flush().map_err(io)?;
+        for start_of_a_copy in [layout.blocks_of_a_copy, 0] {
+            store.device().write(start_of_a_copy, &says_that_all_before_it_is_there).map_err(io)?;
+            store.device().flush().map_err(io)?;
+        }
         Ok(store)
     }
 
@@ -895,6 +897,25 @@ fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize
     (0..chunks.len()).map(from).filter(|r| r.len() > 1).max_by_key(|r| chunks[r.clone()].iter().sum::<u32>())
 }
 
+// WHY: a power cut may come between any two of these writes. What it leaves is either still of the old disk for whoever looks again, or blank.
+pub fn empty_the_start_if_it_is_of_an_old_disk<D: BlockDevice>(dev: &mut D, first_words_of_old_ones: &[&[u8; 8]]) -> Result<(), IoError> {
+    let middle = dev.blocks() / COPIES;
+    let (mut at_the_start, mut in_the_middle) = (vec![0; BLOCK], vec![0; BLOCK]);
+    dev.read(0, &mut at_the_start)?;
+    dev.read(middle, &mut in_the_middle)?;
+    let may_be_cut_off = is_empty(&at_the_start) || cant_be_decrypted(&at_the_start);
+    let says_it = if may_be_cut_off { &in_the_middle } else { &at_the_start };
+    let Some(word) = first_words_of_old_ones.iter().find(|w| says_it.starts_with(**w)) else { return Ok(()) };
+    let nothing = vec![0; BLOCK];
+    let mut only_the_word = nothing.clone();
+    only_the_word[..word.len()].copy_from_slice(*word);
+    for (block, becomes) in [(middle, &only_the_word), (0, &only_the_word), (0, &nothing), (middle, &nothing)] {
+        dev.write(block, becomes)?;
+        dev.flush()?;
+    }
+    Ok(())
+}
+
 type CopiesOfItWrittenAgain = u64;
 
 fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWrittenAgain), OpenError> {
@@ -919,7 +940,7 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     if first_read.is_err() || second_read.is_err() {
         return Err(OpenError::Io);
     }
-    Err(if [&first, &second].into_iter().all(|b| is_empty_or_only_some_of_a_block_that_starts_a_database(b)) {
+    Err(if is_empty(&first) && is_what_a_power_cut_leaves_of_a_block_that_starts_a_database(&second) {
         OpenError::Blank
     } else if Layout::is_ours(&first) || Layout::is_ours(&second) {
         OpenError::Corrupt { tx: 0 }

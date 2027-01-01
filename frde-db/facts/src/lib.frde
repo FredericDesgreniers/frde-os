@@ -34,7 +34,7 @@ pub use value::Value;
 pub use watch::{Touched, WatchId};
 
 pub use db_disk::{crc32c, BlockDevice, IoError, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
-pub use db_runs::{mark, may_have, settings_on, At, Change, Entry, Look, Mark, Marks, OpenError, Packs, Period, Reader, Settings, Used, Writer, FOREVER, SINCE_EVER};
+pub use db_runs::{empty_the_start_if_it_is_of_an_old_disk, mark, may_have, settings_on, At, Change, Entry, Look, Mark, Marks, OpenError, Packs, Period, Reader, Settings, Used, Writer, FOREVER, SINCE_EVER};
 
 // WHY: an index holds the value inside its keys, and nobody looks for a whole file by what is in it.
 pub const LONGEST_VALUE_IN_AN_INDEX: usize = 512;

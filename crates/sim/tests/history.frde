@@ -697,13 +697,14 @@ fn opened_or_set_up_if_it_is_blank<D: BlockDevice>(disk: D) -> Option<Runtime<D>
 }
 
 fn a_disk_that_is_too_old_becomes_a_new_one<D: BlockDevice>(as_it_is_used: impl Fn(Shared) -> Option<D>) {
-    for its_first_word in [b"FRDEDISK", b"FRDELOG1"] {
+    for (its_first_word, encrypts_whole_blocks) in FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD.into_iter().flat_map(|w| [(w, false), (w, true)]) {
         for luck in 0..8 {
             for cut in 0.. {
-                let what = format!("luck {luck}, cut {cut}");
+                let what = format!("luck {luck}, cut {cut}, encrypts {encrypts_whole_blocks}");
                 let disk = Shared(Rc::new(RefCell::new(full_of_what_was_there_before(its_first_word, luck << 32 | cut))));
                 let starts = || opened_or_set_up_if_it_is_blank(as_it_is_used(disk.clone())?);
                 disk.0.borrow_mut().sectors_are_written_whole_or_not_at_all = true;
+                disk.0.borrow_mut().encrypts_whole_blocks = encrypts_whole_blocks;
                 disk.0.borrow_mut().crash_after_operations = Some(cut);
                 drop(starts());
                 let was_cut = disk.0.borrow().crashed;

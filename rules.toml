@@ -2541,22 +2541,43 @@ test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_the
 [[rule]]
 rule = "A disk whose setting up was cut off is blank, and not someone else's or damaged"
 file = "frde-db/runs/src/store.frde"
-code = "is_empty_or_only_some_of_a_block_that_starts_a_database(b)"
-without = "b.iter().all(|x| *x == 0)"
+code = "is_what_a_power_cut_leaves_of_a_block_that_starts_a_database(&second)"
+without = "is_empty(&second)"
 test = "frde-db/runs/tests/chaos.frde a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready"
 
 [[rule]]
-rule = "A disk that is too old is set up anew also if that was cut off before"
-file = "crates/harness/src/older.frde"
-code = "[0, dev.blocks() / 2]"
-without = "[0, 0]"
+rule = "Only a disk whose first block is empty is a new one"
+file = "frde-db/runs/src/store.frde"
+code = "is_empty(&first)"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_is_never_taken_for_a_new_one"
+
+[[rule]]
+rule = "A disk only says that it has a database once the other copy does"
+file = "frde-db/runs/src/store.frde"
+code = "[layout.blocks_of_a_copy, 0]"
+without = "[0, layout.blocks_of_a_copy]"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready"
+
+[[rule]]
+rule = "An old word in the middle of a disk says nothing while its start is someone's"
+file = "frde-db/runs/src/store.frde"
+code = "is_empty(&at_the_start) || cant_be_decrypted(&at_the_start)"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied"
+
+[[rule]]
+rule = "A disk that is too old says so until its start is empty"
+file = "frde-db/runs/src/store.frde"
+code = "[(middle, &only_the_word), (0, &only_the_word), (0, &nothing), (middle, &nothing)]"
+without = "[(middle, &nothing), (0, &nothing), (0, &nothing), (middle, &nothing)]"
 test = "crates/sim/tests/history.frde a_disk_that_is_too_old_becomes_a_new_one_on_a_computer"
 
 [[rule]]
-rule = "A disk that is too old says so until the map of the new one is there"
+rule = "An old disk in a browser is empty before its map says so"
 file = "crates/web/src/sparse.frde"
-code = "[(0, &only_its_word), (1, &Self::block([0; MAP]))]"
-without = "[(0, &only_its_word); 0]"
+code = "        self.dev.flush()?;\n        self.save([0; MAP])"
+without = "        self.save([0; MAP])"
 test = "crates/sim/tests/history.frde a_disk_that_is_too_old_becomes_a_new_one_in_a_browser"
 
 [[rule]]

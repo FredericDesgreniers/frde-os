@@ -1,4 +1,4 @@
-use fos_harness::{first_word_of_a_disk_that_is_too_old, OnlyItsFirstWord};
+use fos_harness::FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD;
 use frde_db::{crc32c, BlockDevice, IoError, OpenError, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
 
 const BLOCKS_IN_PART: u64 = 64;
@@ -27,8 +27,8 @@ impl<D: BlockDevice> Sparse<D> {
             return Err((OpenError::Foreign, dev));
         }
         let mut s = Sparse { dev, written: [0; MAP] };
-        if let Some(only_its_word) = first_word_of_a_disk_that_is_too_old(&copies[0]) {
-            return if s.forget_all_that_was_there(only_its_word).is_ok() { Ok(s) } else { Err((OpenError::Io, s.dev)) };
+        if FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD.iter().any(|w| copies[0].starts_with(*w)) {
+            return if s.forget_all_that_was_there().is_ok() { Ok(s) } else { Err((OpenError::Io, s.dev)) };
         }
         if just_made && copies == [[0; BLOCK]; MAPS as usize] {
             return Ok(s);
@@ -71,16 +71,12 @@ impl<D: BlockDevice> Sparse<D> {
         b
     }
 
-    fn forget_all_that_was_there(&mut self, only_its_word: OnlyItsFirstWord) -> Result<(), IoError> {
+    fn forget_all_that_was_there(&mut self) -> Result<(), IoError> {
         let nothing = vec![0; BLOCKS_IN_PART as usize * BLOCK];
         for at in (MAPS..self.dev.blocks()).step_by(BLOCKS_IN_PART as usize) {
             self.dev.write(at, &nothing[..BLOCKS_IN_PART.min(self.dev.blocks() - at) as usize * BLOCK])?;
         }
         self.dev.flush()?;
-        for (copy, block) in [(0, &only_its_word), (1, &Self::block([0; MAP]))] {
-            self.dev.write(copy, block)?;
-            self.dev.flush()?;
-        }
         self.save([0; MAP])
     }
 

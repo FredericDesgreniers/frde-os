@@ -39,7 +39,10 @@ attacks = ["frde-db/wal/tests/ring.frde garbage_is_never_a_record_and_never_cras
 pure = true
 uses = ["db-disk", "db-sim", "db-wal", "miniz_oxide"]
 attacks = [
+    "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_is_never_taken_for_a_new_one",
     "frde-db/runs/tests/chaos.frde garbage_never_crashes_us",
+    "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied",
+    "frde-db/runs/tests/chaos.frde someone_elses_disk_is_refused",
     "frde-db/runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
 ]
 

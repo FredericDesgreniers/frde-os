@@ -27,12 +27,22 @@ pub fn what_a_whole_block_says_about_its_database(block: &[u8]) -> Option<&[u8]>
     let about_it = body.strip_prefix(NAME_OF_A_DATABASE_ON_A_DEVICE)?;
     (block.len() == BLOCK && crc32c(0, body) == u32::from_le_bytes(*sum)).then_some(about_it)
 }
+// WHY: a device that encrypts can't decrypt a block that a power cut left half written, and gives this instead.
+pub const EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED: u8 = 0xa5;
+
+pub fn is_empty(block: &[u8]) -> bool {
+    block.iter().all(|b| *b == 0)
+}
+pub fn cant_be_decrypted(block: &[u8]) -> bool {
+    block.iter().all(|b| *b == EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED)
+}
 // WHY: a device writes each sector as a whole, but a power cut may leave only some of a block. What is in this one is all in the first and the last.
-pub fn is_empty_or_only_some_of_a_block_that_starts_a_database(block: &[u8]) -> bool {
-    let is_empty = |b: &[u8]| b.iter().all(|x| *x == 0);
+pub fn is_what_a_power_cut_leaves_of_a_block_that_starts_a_database(block: &[u8]) -> bool {
     let (first, rest) = block.split_at(SECTOR);
     let (between, last) = rest.split_at(BLOCK - 2 * SECTOR);
-    is_empty(between) && (is_empty(first) || first.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE) && is_empty(last))
+    let has_only_a_sum = is_empty(first) && is_empty(&last[..SECTOR - 4]);
+    let has_all_but_the_sum = first.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE) && is_empty(last);
+    cant_be_decrypted(block) || is_empty(between) && (has_only_a_sum || has_all_but_the_sum)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

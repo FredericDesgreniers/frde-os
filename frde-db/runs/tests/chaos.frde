@@ -1,6 +1,6 @@
-use db_disk::{BlockDevice, IoError, BLOCK};
+use db_disk::{BlockDevice, IoError, BLOCK, EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED};
 use db_runs::*;
-use db_sim::{Rng, SimDisk};
+use db_sim::{Rng, SimDisk, SECTOR};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,27 +183,39 @@ impl BlockDevice for OnLoan<'_> {
 
 #[test]
 fn a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready() {
-    let (mut blank, mut ready) = (0, 0);
+    for encrypts_whole_blocks in [false, true] {
+        a_power_cut_while_a_disk_is_set_up(encrypts_whole_blocks);
+    }
+}
+fn a_power_cut_while_a_disk_is_set_up(encrypts_whole_blocks: bool) {
+    let (mut blank, mut ready, mut looks_torn) = (0, 0, 0);
     for seed in 0..60 {
         for cut in 0.. {
             let mut disk = SimDisk::new(1200, seed << 32 | cut);
+            disk.encrypts_whole_blocks = encrypts_whole_blocks;
             disk.sectors_are_written_whole_or_not_at_all = true;
             disk.crash_after_operations = Some(cut);
             let was_cut = Store::format(OnLoan(&mut disk), seed, Settings::default(), no_marks).is_err();
             disk.power_cycle();
-            match Store::open(disk, no_marks) {
-                Ok(_) => ready += 1,
-                Err((e, _)) => {
+            looks_torn += [0, 600].iter().any(|b| disk.block(*b).iter().any(|x| *x != 0) && settings_on(&disk.block(*b), 1200).is_none()) as u64;
+            let again = match Store::open(disk, no_marks) {
+                Ok(o) => {
+                    ready += 1;
+                    o.store
+                }
+                Err((e, disk)) => {
                     assert_eq!(e, OpenError::Blank, "seed {seed} cut {cut}");
                     blank += 1;
+                    Store::format(disk, seed, Settings::default(), no_marks).unwrap()
                 }
-            }
+            };
+            assert!(Store::open(again.into_device(), no_marks).is_ok(), "seed {seed} cut {cut}");
             if !was_cut {
                 break;
             }
         }
     }
-    assert!(blank > 100 && ready > 60, "{blank} {ready}");
+    assert!(blank > 100 && ready > 60 && looks_torn > 10, "{blank} {ready} {looks_torn}");
 }
 
 fn a_power_cut_at_every_operation(seeds: std::ops::Range<u64>) {
@@ -538,6 +550,82 @@ fn someone_elses_disk_is_refused() {
     other.write(0, &[7; 4096]).unwrap();
     assert_eq!(error(other), OpenError::Foreign);
     assert_eq!(error(SimDisk::new(20, 1)), OpenError::TooSmall);
+    let mut only_the_end_of_its_first_block = SimDisk::new(1200, 1);
+    only_the_end_of_its_first_block.write(0, &[vec![0; BLOCK - 4], vec![7; 4]].concat()).unwrap();
+    assert_eq!(error(only_the_end_of_its_first_block), OpenError::Foreign);
+}
+
+struct ThatGrew(SimDisk);
+impl BlockDevice for ThatGrew {
+    fn blocks(&self) -> u64 {
+        2 * self.0.blocks()
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        if b < self.0.blocks() {
+            return self.0.read(b, buf);
+        }
+        buf.fill(0);
+        Ok(())
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.write(b, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.flush()
+    }
+}
+
+#[test]
+fn a_disk_that_grew_still_opens_and_is_never_taken_for_a_new_one() {
+    assert!(Store::open(ThatGrew(format(1, 1200).into_device()), no_marks).is_ok());
+    let sector_by_sector = (0..BLOCK / SECTOR).map(|s| s * SECTOR..(s + 1) * SECTOR);
+    for (damaged, becomes) in sector_by_sector.map(|s| (s, 0)).chain([(0..BLOCK, EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED)]) {
+        let mut disk = format(1, 1200).into_device();
+        let was = disk.block(0);
+        let mut first = was.clone();
+        first[damaged].fill(becomes);
+        disk.write(0, &first).unwrap();
+        let error = Store::open(ThatGrew(disk), no_marks).err().map(|(e, _)| e);
+        assert_eq!(error.is_none(), first == was);
+        assert!(error != Some(OpenError::Blank));
+    }
+}
+
+const OLD: &[u8; 8] = b"TOO OLD1";
+
+fn that_has(at_the_start: &[u8], in_the_middle: &[u8]) -> SimDisk {
+    let mut disk = SimDisk::new(1200, 1);
+    for (place, has) in [(0, at_the_start), (600, in_the_middle)] {
+        let mut block = has.to_vec();
+        block.resize(BLOCK, if has.is_empty() { 0 } else { 7 });
+        disk.write(place, &block).unwrap();
+    }
+    disk.flush().unwrap();
+    disk
+}
+
+#[test]
+fn only_an_old_disk_is_emptied() {
+    let database = format(1, 1200).into_device().block(0);
+    let cant_be_decrypted = [EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED; BLOCK];
+    for (at_the_start, in_the_middle) in [(&b"someone else's"[..], &OLD[..]), (&database, OLD), (&database[..512], OLD), (b"someone else's", b""), (b"", b"someone else's"), (b"", b""), (&cant_be_decrypted, b"")] {
+        let mut disk = that_has(at_the_start, in_the_middle);
+        let before = (disk.block(0), disk.block(600));
+        assert_eq!(empty_the_start_if_it_is_of_an_old_disk(&mut disk, &[OLD]), Ok(()));
+        assert!(before == (disk.block(0), disk.block(600)), "{:?} was emptied", String::from_utf8_lossy(&before.0[..14]));
+    }
+    for (at_the_start, in_the_middle) in [(&OLD[..], &OLD[..]), (OLD, b"damaged"), (OLD, b""), (b"", OLD), (&cant_be_decrypted, OLD)] {
+        for cant_be_read in [0, 600] {
+            let mut disk = that_has(at_the_start, in_the_middle);
+            disk.broken = vec![cant_be_read];
+            let before = disk.written().len();
+            assert_eq!(empty_the_start_if_it_is_of_an_old_disk(&mut disk, &[OLD]), Err(IoError));
+            assert_eq!((disk.ops, disk.written().len()), (3, before), "it was changed");
+        }
+        let mut disk = that_has(at_the_start, in_the_middle);
+        assert_eq!(empty_the_start_if_it_is_of_an_old_disk(&mut disk, &[OLD]), Ok(()));
+        assert_eq!(Store::open(disk, no_marks).err().unwrap().0, OpenError::Blank);
+    }
 }
 
 #[test]

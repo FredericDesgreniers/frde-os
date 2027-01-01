@@ -85,7 +85,7 @@ async function lookerAt({ n, head, all }, isOver) {
   const { first } = machineOf(await WebAssembly.compileStreaming(fetch("OS_NAME")), page);
   if (isOver()) return;
   [wasm, file] = [first, unsealedForWhoUsesIt(readOnly(all), vault, key, n)];
-  if (!wasm.look_at_the_disk(Date.now(), BYTES)) throw new Error("It can't be read");
+  if (!wasm.look_at_the_disk(BYTES)) throw new Error("It can't be read");
   return {
     upto: undefined,
     look(question) {

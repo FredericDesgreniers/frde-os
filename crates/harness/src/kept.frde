@@ -1,5 +1,4 @@
 use crate::{
-    older::empties_the_start_if_it_is_too_old,
     state::{forget_answer, forget_result, gone, may_quote, summary, File, State, View},
     types::*,
 };
@@ -11,8 +10,9 @@ use alloc::{
     vec::Vec,
 };
 use fos_json::{ObjectOut, ToFields, ToJson};
-use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
+use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
 
+pub const FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD: [&[u8; 8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
 const OF_THE_REST: &[u8] = b"s/";
 const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
 const WHEN_THAT_WAS: &[u8] = b"s/now";
@@ -429,10 +429,8 @@ impl<D: BlockDevice> Kept<D> {
     }
 
     pub(crate) fn open(mut dev: D) -> Result<Opened<D>, (CannotOpen, D)> {
-        match empties_the_start_if_it_is_too_old(&mut dev) {
-            Ok(false) => {}
-            Ok(true) => return Err((CannotOpen::Because(OpenError::Blank), dev)),
-            Err(_) => return Err((CannotOpen::Because(OpenError::Io), dev)),
+        if empty_the_start_if_it_is_of_an_old_disk(&mut dev, &FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD).is_err() {
+            return Err((CannotOpen::Because(OpenError::Io), dev));
         }
         let mut o = Db::open(dev, mark_the_words_of_an_event).map_err(|(e, d)| (CannotOpen::Because(e), d))?;
         match read_what_is_true_now(&mut o.db) {

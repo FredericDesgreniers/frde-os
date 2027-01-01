@@ -33,7 +33,6 @@ mod kept;
 mod library;
 mod look;
 mod model;
-mod older;
 mod past;
 mod permits;
 mod query;
@@ -45,7 +44,7 @@ mod tools;
 mod tour;
 mod types;
 
-pub use older::{first_word_of_a_disk_that_is_too_old, OnlyItsFirstWord};
+pub use kept::FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD;
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use kept::Kept;

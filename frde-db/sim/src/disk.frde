@@ -1,10 +1,9 @@
 use crate::Rng;
-use db_disk::{BlockDevice, IoError, BLOCK};
+use db_disk::{BlockDevice, IoError, BLOCK, EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const SECTOR: usize = 512;
 const SECTORS_IN_A_BLOCK: usize = BLOCK / SECTOR;
-const DAMAGED_ONCE_IT_IS_DECRYPTED: u8 = 0xa5;
 
 #[derive(Clone, Debug)]
 pub struct SimDisk {
@@ -71,7 +70,7 @@ impl SimDisk {
                 }
                 self.maybe_broken_by_a_power_cut.insert(block[0].0 / SECTORS_IN_A_BLOCK as u64);
                 if self.rng.below(4) == 0 {
-                    self.survives_a_power_cut.extend(block.iter().map(|(s, _)| (*s, [DAMAGED_ONCE_IT_IS_DECRYPTED; SECTOR])));
+                    self.survives_a_power_cut.extend(block.iter().map(|(s, _)| (*s, [EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED; SECTOR])));
                 }
             }
         }
