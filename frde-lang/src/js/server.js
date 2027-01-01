@@ -93,6 +93,9 @@ class PageNode {
   "removeAttribute"(name) {
     this.attributes?.delete(name);
   }
+  get "className"() {
+    return this.attributes?.get("class") ?? "";
+  }
   get "classList"() {
     return {
       toggle: (name, is_on) => {

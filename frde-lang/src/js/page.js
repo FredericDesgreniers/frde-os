@@ -129,7 +129,7 @@ function show_address(node, name, read) {
   show_attribute(node, read, (v) => set_address(node, name, v));
 }
 function set_class(node, name, v) {
-  node.classList.toggle(name, v);
+  if (v || node.className) node.classList.toggle(name, v);
 }
 function set_style(node, name, v) {
   node.style.setProperty(name, v);

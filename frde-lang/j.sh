@@ -50,7 +50,7 @@ styled() {
   rm $o/of/pictures/a.svg; ${FRDE:-./target/frde} build --js of=$o/of/lib.frde $o/page.frde -o $o/made.js 2>&1 | grep -q "can't be read" || { echo "a missing picture isn't said"; exit 1; }
 }
 crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossing 4 $1; }
-names() { node tests/web/names.mjs && node tests/web/sums.mjs; }
+names() { node tests/web/names.mjs && node tests/web/sums.mjs && node tests/web/rows.mjs; }
 case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
 mkdir -p target/js/served; rm -rf target/js/wrong-*
