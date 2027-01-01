@@ -279,11 +279,12 @@ impl<D: BlockDevice> Served<D> {
 
     fn history(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
         let entity = text(question, "history")?;
-        let period = Period { from: whole_number(question, "from")?.unwrap_or(SINCE_EVER), to: whole_number(question, "to")?.unwrap_or(FOREVER) };
+        let asked_from = whole_number(question, "from")?;
+        let period = Period { from: asked_from.unwrap_or(SINCE_EVER), to: whole_number(question, "to")?.unwrap_or(FOREVER) };
         let attribute = self.attribute_in(question)?;
         let mut session = self.session(user, time)?;
         let (now, mut out) = (session.now(), vec![]);
-        let mut until = None;
+        let mut until = asked_from;
         let is_gone = |since: i64| json!({ "value": null, "time": since });
         match attribute {
             Some(None) => return Err("`history` needs an `attribute`".into()),
