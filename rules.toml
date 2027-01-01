@@ -2003,7 +2003,7 @@ rule = "A batch that is too large for the log is still saved"
 file = "crates/harness/src/kept.frde"
 code = "bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE"
 without = "{ let _ = (bytes, room); false }"
-test = "crates/sim/tests/extensions.frde a_flood_from_an_app_is_saved"
+test = "crates/sim/tests/tools.frde no_step_writes_too_much"
 
 [[rule]]
 rule = "Events that only a snapshot knows of keep their numbers"
@@ -2621,7 +2621,7 @@ rule = "Room for what is seen to be written once more is kept free"
 file = "frde-db/runs/src/store.frde"
 code = "self.files.space.free() < self.live_chunks() + 2 * chunks"
 without = "false"
-test = "frde-db/runs/tests/chaos.frde a_full_disk_works_forever_and_always_keeps_about_as_much_of_the_past"
+test = "frde-db/runs/tests/chaos.frde a_full_disk_takes_new_writes_while_something_is_erased"
 
 [[rule]]
 rule = "What is over stays in a file of its own until all of it may go"

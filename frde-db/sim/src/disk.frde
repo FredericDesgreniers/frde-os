@@ -46,13 +46,6 @@ impl SimDisk {
         }
     }
 
-    pub fn cut_the_power_after_all_writes(&mut self, but_the_last: bool) {
-        let landed = self.written_since_the_last_flush.len() - if but_the_last { self.sectors_in_the_last_write.min(self.written_since_the_last_flush.len()) } else { 0 };
-        self.survives_a_power_cut.extend(self.written_since_the_last_flush.drain(..).take(landed));
-        self.crashed = false;
-        self.crash_after_operations = None;
-    }
-
     pub fn power_cycle(&mut self) {
         let percent_that_survives = self.rng.below(101);
         if self.encrypts_whole_blocks {
@@ -81,11 +74,6 @@ impl SimDisk {
         }
         self.crashed = false;
         self.crash_after_operations = None;
-    }
-
-    pub fn maybe_broken_near(&self, block: u64) -> bool {
-        const MOST_BLOCKS_OF_A_RECORD: u64 = 80;
-        self.maybe_broken_by_a_power_cut.range(block.saturating_sub(MOST_BLOCKS_OF_A_RECORD)..=block + MOST_BLOCKS_OF_A_RECORD).next().is_some()
     }
 
     pub fn rot(&mut self, block: u64) {

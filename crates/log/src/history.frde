@@ -258,11 +258,6 @@ pub enum Moment {
 }
 pub type UnixMs = u64;
 
-struct Chapter {
-    end: u64,
-    blocks_elsewhere: u64,
-}
-
 impl<D: BlockDevice> Log<D> {
     fn place(&self, tier: usize, pos: u64) -> u64 {
         self.layout.ring_in_first_mirror(tier) + pos % self.layout.tiers[tier]
@@ -274,10 +269,6 @@ impl<D: BlockDevice> Log<D> {
 
     pub fn history_free(&self, tier: usize) -> u64 {
         self.history.saved.rings[tier].tail + self.layout.tiers[tier] - self.history.now.rings[tier].head
-    }
-
-    pub fn history_used(&self, tier: usize) -> u64 {
-        self.history.used()[tier]
     }
 
     pub fn put_history(&mut self, tier: usize, note: Note, content: &Packed) -> Result<Option<u64>, AppendError> {
@@ -447,12 +438,8 @@ impl<D: BlockDevice> Log<D> {
         Some(())
     }
 
-    pub fn chapter_end(&mut self, start: &Entry) -> u64 {
-        self.measure(start).end
-    }
-
     pub fn chapter_fits(&mut self, start: &Entry, tier: usize) -> Fits {
-        let needs = self.measure(start).blocks_elsewhere;
+        let needs = self.blocks_elsewhere(start);
         match () {
             _ if needs > self.history_size(tier) => Fits::Never,
             _ if needs > self.history_free(tier) => Fits::Later,
@@ -460,20 +447,20 @@ impl<D: BlockDevice> Log<D> {
         }
     }
 
-    fn measure(&mut self, start: &Entry) -> Chapter {
+    fn blocks_elsewhere(&mut self, start: &Entry) -> u64 {
         let mut at = *start;
         let mut lost_at_the_end_of_a_ring = 0;
         let mut room_that_older_records_lack = 0;
-        let end = loop {
+        loop {
             room_that_older_records_lack += blocks_for(at.len as usize).saturating_sub(at.end() - at.pos);
             lost_at_the_end_of_a_ring = lost_at_the_end_of_a_ring.max(at.end() - at.pos);
             match self.history_from(at.tier, at.end()) {
-                Some(e) if e.kind == Kind::Key && e.chapter == e.pos => break e.pos,
+                Some(e) if e.kind == Kind::Key && e.chapter == e.pos => break,
                 Some(e) => at = e,
-                None => break u64::MAX,
+                None => break,
             }
-        };
-        Chapter { end, blocks_elsewhere: at.end() - start.pos + room_that_older_records_lack + lost_at_the_end_of_a_ring + 2 }
+        }
+        at.end() - start.pos + room_that_older_records_lack + lost_at_the_end_of_a_ring + 2
     }
 
     pub fn history_from(&mut self, tier: usize, pos: u64) -> Option<Entry> {
@@ -548,10 +535,6 @@ impl<D: BlockDevice> Log<D> {
     pub fn history_end(&mut self, tier: usize) -> Option<Entry> {
         let newest = self.history.now.rings[tier].newest;
         self.entry(tier, newest).or_else(|| self.search_last_before(tier, newest))
-    }
-
-    pub fn history_before(&mut self, e: &Entry) -> Option<Entry> {
-        self.entry(e.tier, e.prev).or_else(|| self.search_last_before(e.tier, e.pos))
     }
 
     // WHY: read the records first, because that settles what a rewrite that was cut off has left. Otherwise

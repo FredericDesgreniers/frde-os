@@ -283,6 +283,7 @@ const TOGETHER_WITH_THE_SLOWEST_FIRST: [(&str, &[&str]); 2] = [
     (NEW_KEYS, &["effects", "net"]),
 ];
 pub const SAME: &str = "crates/sim/tests/together";
+const HAS_ALL_OF_THE_DATABASE: &str = "frde-db/finance/tests/firm.frde";
 pub const NEW_KEYS: &str = "crates/sim/tests/encrypting";
 
 fn layer_as_l_sh_names_it(folder: &str) -> String {
@@ -327,7 +328,7 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
         // WHY: the folder of this checkout would be in the program, which has to be the same in all of them.
         let words = said(script(copy, "l.sh").arg(layer).env("TEST", whole).env("V", "1"))?.replace(&format!("={}/", copy.display()), "=../");
         let path = to.join(format!("{layer}-{test}"));
-        let looks_for_mistakes_in_what_nothing_uses = (file == SAME).then_some("--all");
+        let looks_for_mistakes_in_what_nothing_uses = [SAME, HAS_ALL_OF_THE_DATABASE].contains(&&file[..]).then_some("--all");
         let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
         let from = || hash_of_all_that_decides_what_is_made(copy, if its.is_empty() { std::slice::from_ref(file) } else { its }, &format!("{words} {modules} {marks:?} {looks_for_mistakes_in_what_nothing_uses:?}"));
         make_unless_nothing_changed(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &path, every, &from, &|| {

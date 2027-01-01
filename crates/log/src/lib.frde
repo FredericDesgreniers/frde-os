@@ -732,12 +732,6 @@ impl<D: BlockDevice> Log<D> {
     pub fn capacity_bytes(&self) -> u64 {
         self.layout.area * BLOCK as u64
     }
-    pub fn generation(&self) -> u64 {
-        self.gen
-    }
-    pub fn used_percent(&self) -> u64 {
-        self.used_blocks * 100 / self.layout.area
-    }
     pub fn history(&self) -> &History {
         &self.history
     }
