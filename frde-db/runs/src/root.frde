@@ -32,6 +32,8 @@ pub struct Settings {
     pub forgets_the_oldest_when_full: bool,
 }
 
+const MOST_BLOCKS_OF_A_PART: u64 = 4096;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
     pub blocks_of_a_copy: u64,
@@ -49,15 +51,15 @@ impl Layout {
             blocks_of_a_copy: copy,
             root_blocks: (copy / 256).clamp(4, 32),
             wal_blocks: (copy / 8).clamp(12, 2048),
-            blocks_of_a_chunk: (copy / 8192).clamp(1, 4096),
+            blocks_of_a_chunk: (copy / 8192).clamp(1, MOST_BLOCKS_OF_A_PART),
             salt,
             settings,
         };
         l.is_sound(blocks).then_some(l)
     }
     fn is_sound(&self, blocks: u64) -> bool {
-        let parts = [self.root_blocks, self.wal_blocks, self.blocks_of_a_chunk];
-        self.blocks_of_a_copy <= blocks / 2 && parts.iter().all(|p| *p > 0 && *p <= self.blocks_of_a_copy) && self.wal_blocks >= 8
+        let may_be_a_part = 1..=MOST_BLOCKS_OF_A_PART;
+        self.blocks_of_a_copy <= blocks / 2 && may_be_a_part.contains(&self.root_blocks) && may_be_a_part.contains(&self.wal_blocks) && may_be_a_part.contains(&self.blocks_of_a_chunk) && self.wal_blocks >= 8
             && self.heap() < self.blocks_of_a_copy && self.chunks() as u64 >= FEWEST_CHUNKS
     }
     pub fn slot(&self, generation: u64) -> u64 {
