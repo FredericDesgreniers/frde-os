@@ -1,0 +1,73 @@
+//! Names of this computer, and what a server for names can answer, also one that lies.
+use std::net::{addresses_of, IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
+use std::{io::{ErrorKind, Read, Write}, thread, time::Duration};
+fn all(a: impl ToSocketAddrs) -> String { a.to_socket_addrs().map_or_else(|e| format!("{:?}", e.kind()), |all| all.map(|a| a.to_string()).collect::<Vec<_>>().join(" ")) }
+fn record(kind: u16, data: &[u8]) -> Vec<u8> { [&[0xc0, 12][..], &kind.to_be_bytes(), &[0, 1, 0, 0, 0, 9], &(data.len() as u16).to_be_bytes(), data].concat() }
+fn answer(q: &[u8], about: [u8; 2], records: &[Vec<u8>]) -> Vec<u8> { [&q[..2], &about, &[0, 1, 0, records.len() as u8, 0, 0, 0, 0], &q[12..], &records.concat()].concat() }
+const FINE: [u8; 2] = [0x81, 0x80];
+fn main() {
+    println!("{}", all(("127.0.0.1", 80)));
+    println!("{}", all("[::1]:5"));
+    println!("{}", all(("localhost", 80)).starts_with("127.0.0.1:80"));
+    println!("{} {} {}", all("no port"), all("localhost:x"), all("localhost:70000"));
+    let l = TcpListener::bind("localhost:0").unwrap();
+    let t = TcpStream::connect(("localhost", l.local_addr().unwrap().port())).unwrap();
+    let mut other = l.accept().unwrap().0;
+    other.write_all(b"once").unwrap();
+    let mut b = [0; 4];
+    println!("{:?}", t.peek(&mut b[..2]).unwrap());
+    (&mut { t }).read_exact(&mut b).unwrap();
+    println!("{}", String::from_utf8_lossy(&b));
+
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let at = server.local_addr().unwrap();
+    let by_tcp = TcpListener::bind(at).unwrap();
+    thread::spawn(move || {
+        let (mut q, mut lost) = ([0; 512], false);
+        loop {
+            let (n, from) = server.recv_from(&mut q).unwrap();
+            let q = &q[..n];
+            let (kind, name) = (q[n - 3] as u16, String::from_utf8_lossy(&q[13..n - 5]).to_lowercase());
+            let good = if kind == 1 { record(1, &[192, 0, 2, 7]) } else { record(28, &[0x20, 1, 0xd, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]) };
+            let say = |b: &[u8]| { server.send_to(b, from).unwrap(); };
+            match &name[..] {
+                "good" => say(&answer(q, FINE, &[record(5, b"\x05other\x00"), good])),
+                "only-four" => say(&answer(q, FINE, &if kind == 1 { vec![good.clone(), good] } else { vec![] })),
+                "nobody" => say(&answer(q, [0x81, 0x83], &[])),
+                "broken" => say(&answer(q, [0x81, 0x82], &[])),
+                "lost" => { if lost { say(&answer(q, FINE, &[good])) } lost = true; }
+                "liars" => {
+                    let bad = record(kind, &[6; 16][..if kind == 1 { 4 } else { 16 }]);
+                    let mut other_id = answer(q, FINE, &[bad.clone()]);
+                    other_id[0] ^= 1;
+                    let mut other_name = answer(q, FINE, &[bad.clone()]);
+                    other_name[14] ^= 1;
+                    let asks_itself = answer(q, [1, 0], &[bad]);
+                    for b in [&other_id[..], &other_name, &asks_itself, &[], &q[..7], &q[..n - 1]] { say(b); }
+                    say(&answer(q, FINE, &[good]));
+                }
+                "long" => {
+                    say(&answer(q, [0x83, 0x80], &[]));
+                    let mut s = by_tcp.accept().unwrap().0;
+                    let mut asked = vec![0; n + 2];
+                    s.read_exact(&mut asked).unwrap();
+                    let b = answer(&asked[2..], FINE, &vec![good; 60]);
+                    s.write_all(&(b.len() as u16).to_be_bytes()).unwrap();
+                    s.write_all(&b).unwrap();
+                }
+                _ => {
+                    let whole = answer(q, FINE, &[good]);
+                    let cut: usize = name[3..].parse().unwrap();
+                    say(&whole[..n + cut]);
+                }
+            }
+        }
+    });
+    let ask = |name: &str| addresses_of(name, &[at]).map(|a| (a.len(), a.first().copied(), a.last().copied())).map_err(|e| e.kind());
+    for name in ["good", "GOOD.", "only-four", "nobody", "broken", "liars", "long", "", "a..b", "a b", "2130706433", "1.2.3.4.5"] { println!("{name}: {:?}", ask(name)); }
+    println!("{}", (0..16).all(|n| ask(&format!("cut{n}")) == Err(ErrorKind::InvalidData)));
+    println!("lost: {:?}", ask("lost"));
+    let nobody_listens = { let s = UdpSocket::bind("127.0.0.1:0").unwrap(); s.local_addr().unwrap() };
+    println!("{:?}", addresses_of("good", &[nobody_listens, at]).unwrap().len());
+    let _: (IpAddr, SocketAddr, Duration) = (at.ip(), at, Duration::ZERO);
+}
