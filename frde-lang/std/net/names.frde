@@ -54,9 +54,12 @@ pub fn addresses_of(name: &str, servers: &[SocketAddr]) -> Result<Vec<IpAddr>> {
     let mut last = Err(unknown());
     for server in servers {
         let both = [ADDRESS_OF_FOUR, ADDRESS_OF_SIXTEEN].map(|kind| ask(server, name, kind));
-        if let [Err(e), Err(_)] = both { last = Err(e); continue }
-        let all: Vec<IpAddr> = both.into_iter().flatten().flatten().collect();
-        return if all.is_empty() { Err(unknown()) } else { Ok(all) }
+        let (mut all, mut failed) = (vec![], None);
+        for answer in both {
+            match answer { Ok(some) => all.extend(some), Err(e) => failed = Some(e) }
+        }
+        if !all.is_empty() { return Ok(all) }
+        match failed { Some(e) => last = Err(e), None => return Err(unknown()) }
     }
     last
 }
@@ -100,15 +103,30 @@ fn ask(server: &SocketAddr, name: &str, kind: u16) -> Result<Vec<IpAddr>> {
 }
 
 fn ask_for_all(server: &SocketAddr, q: &[u8], kind: u16) -> Result<Vec<IpAddr>> {
+    let until = Instant::now() + PATIENCE;
     let mut s = TcpStream::connect_timeout(server, PATIENCE)?;
-    s.set_read_timeout(Some(PATIENCE))?;
     s.set_write_timeout(Some(PATIENCE))?;
     s.write_all(&[&(q.len() as u16).to_be_bytes()[..], q].concat())?;
     let mut n = [0; 2];
-    s.read_exact(&mut n)?;
+    read_in_time(&mut s, &mut n, until)?;
     let mut all = vec![0; u16::from_be_bytes(n) as usize];
-    s.read_exact(&mut all)?;
+    read_in_time(&mut s, &mut all, until)?;
     match read(&all, q, kind) { Answer::Of(all) => all, _ => Err(Error::new(ErrorKind::InvalidData, "the server for names makes no sense")) }
+}
+
+fn read_in_time(s: &mut TcpStream, mut to: &mut [u8], until: Instant) -> Result<()> {
+    while !to.is_empty() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left == Duration::ZERO { return Err(Error::new(ErrorKind::TimedOut, "the server for names takes too long")) }
+        s.set_read_timeout(Some(left))?;
+        match s.read(to) {
+            Ok(0) => return Err(Error::new(ErrorKind::UnexpectedEof, "the server for names stopped in the middle")),
+            Ok(n) => to = &mut to[n..],
+            Err(e) if matches!(e.kind(), ErrorKind::Interrupted | ErrorKind::WouldBlock) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 enum Answer { NotToThis, TooLongForAPacket, Of(Result<Vec<IpAddr>>) }

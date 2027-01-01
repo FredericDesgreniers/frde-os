@@ -1,6 +1,6 @@
 //! Names of this computer, and what a server for names can answer, also one that lies.
 use std::net::{addresses_of, IpAddr, SocketAddr, TcpListener, TcpStream, ToSocketAddrs, UdpSocket};
-use std::{io::{ErrorKind, Read, Write}, thread, time::Duration};
+use std::{io::{ErrorKind, Read, Write}, thread, time::{Duration, Instant}};
 fn all(a: impl ToSocketAddrs) -> String { a.to_socket_addrs().map_or_else(|e| format!("{:?}", e.kind()), |all| all.map(|a| a.to_string()).collect::<Vec<_>>().join(" ")) }
 fn record(kind: u16, data: &[u8]) -> Vec<u8> { [&[0xc0, 12][..], &kind.to_be_bytes(), &[0, 1, 0, 0, 0, 9], &(data.len() as u16).to_be_bytes(), data].concat() }
 fn answer(q: &[u8], about: [u8; 2], records: &[Vec<u8>]) -> Vec<u8> { [&q[..2], &about, &[0, 1, 0, records.len() as u8, 0, 0, 0, 0], &q[12..], &records.concat()].concat() }
@@ -19,9 +19,11 @@ fn main() {
     (&mut { t }).read_exact(&mut b).unwrap();
     println!("{}", String::from_utf8_lossy(&b));
 
-    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let (server, by_tcp) = loop {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        if let Ok(by_tcp) = TcpListener::bind(server.local_addr().unwrap()) { break (server, by_tcp) }
+    };
     let at = server.local_addr().unwrap();
-    let by_tcp = TcpListener::bind(at).unwrap();
     thread::spawn(move || {
         let (mut q, mut lost) = ([0; 512], false);
         loop {
@@ -35,6 +37,17 @@ fn main() {
                 "only-four" => say(&answer(q, FINE, &if kind == 1 { vec![good.clone(), good] } else { vec![] })),
                 "nobody" => say(&answer(q, [0x81, 0x83], &[])),
                 "broken" => say(&answer(q, [0x81, 0x82], &[])),
+                "half-broken" => say(&answer(q, if kind == 1 { [0x81, 0x82] } else { FINE }, &[])),
+                "half-found" => say(&answer(q, if kind == 1 { [0x81, 0x82] } else { FINE }, &if kind == 1 { vec![] } else { vec![good] })),
+                "drips" if kind == 28 => say(&answer(q, FINE, &[])),
+                "drips" => {
+                    say(&answer(q, [0x83, 0x80], &[]));
+                    let mut s = by_tcp.accept().unwrap().0;
+                    thread::spawn(move || {
+                        s.write_all(&[1, 0]).unwrap();
+                        while s.write_all(b"a").is_ok() { thread::sleep(Duration::from_millis(500)); }
+                    });
+                }
                 "lost" => { if lost { say(&answer(q, FINE, &[good])) } lost = true; }
                 "liars" => {
                     let bad = record(kind, &[6; 16][..if kind == 1 { 4 } else { 16 }]);
@@ -64,10 +77,17 @@ fn main() {
         }
     });
     let ask = |name: &str| addresses_of(name, &[at]).map(|a| (a.len(), a.first().copied(), a.last().copied())).map_err(|e| e.kind());
-    for name in ["good", "GOOD.", "only-four", "nobody", "broken", "liars", "long", "", "a..b", "a b", "2130706433", "1.2.3.4.5"] { println!("{name}: {:?}", ask(name)); }
+    for name in ["good", "GOOD.", "only-four", "nobody", "broken", "half-broken", "half-found", "liars", "long", "", "a..b", "a b", "2130706433", "1.2.3.4.5"] { println!("{name}: {:?}", ask(name)); }
     println!("{}", (0..16).all(|n| ask(&format!("cut{n}")) == Err(ErrorKind::InvalidData)));
+    let drips = thread::spawn(move || {
+        let began = Instant::now();
+        let said = addresses_of("drips", &[at]).map_err(|e| e.kind());
+        (said, began.elapsed() < Duration::from_secs(20))
+    });
     println!("lost: {:?}", ask("lost"));
+    println!("drips: {:?}", drips.join().unwrap());
     let nobody_listens = { let s = UdpSocket::bind("127.0.0.1:0").unwrap(); s.local_addr().unwrap() };
     println!("{:?}", addresses_of("good", &[nobody_listens, at]).unwrap().len());
+    println!("{:?}", addresses_of("half-broken", &[at, nobody_listens]).map_err(|e| e.kind()));
     let _: (IpAddr, SocketAddr, Duration) = (at.ip(), at, Duration::ZERO);
 }

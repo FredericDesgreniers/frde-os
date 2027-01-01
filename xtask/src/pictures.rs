@@ -1,7 +1,7 @@
 use crate::{fetch::{anywhere, fetch_from}, t3::T3};
 use fos_json::Value;
-use fos_net::{Request, Url};
-use std::{net::{IpAddr, SocketAddr}, time::Duration};
+use fos_net::{Request, Url, MAX_BODY};
+use std::{net::{IpAddr, SocketAddr}, time::{Duration, Instant}};
 
 const LONG: Duration = Duration::from_secs(30);
 
@@ -23,18 +23,18 @@ fn is_on_the_internet(ip: IpAddr) -> bool {
     }
 }
 
-fn only_on_the_internet(url: &Url) -> Result<Vec<SocketAddr>, String> {
+fn only_on_the_internet(url: &Url, until: Instant) -> Result<Vec<SocketAddr>, String> {
     if !url.secure {
         return Err("only encrypted addresses work for pictures".into());
     }
-    let public: Vec<SocketAddr> = anywhere(url)?.into_iter().filter(|a| is_on_the_internet(a.ip())).collect();
+    let public: Vec<SocketAddr> = anywhere(url, until)?.into_iter().filter(|a| is_on_the_internet(a.ip())).collect();
     if public.is_empty() { Err("that isn't on the internet".into()) } else { Ok(public) }
 }
 
 fn from_the_web(from: &str) -> Result<Vec<u8>, String> {
     let mut ask = Request::get(from);
     ask.headers.push(("Accept".into(), "image/png, image/jpeg, image/gif".into()));
-    let r = fetch_from(&ask, LONG, 4, only_on_the_internet)?;
+    let r = fetch_from(&ask, LONG, MAX_BODY, only_on_the_internet)?;
     if r.status == 200 { Ok(r.body) } else { Err(format!("that site answered {}", r.status)) }
 }
 

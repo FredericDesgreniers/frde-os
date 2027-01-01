@@ -9,6 +9,8 @@ GOOD.: Ok((2, Some(192.0.2.7), Some(2001:db8:0:0:0:0:0:7)))
 only-four: Ok((2, Some(192.0.2.7), Some(192.0.2.7)))
 nobody: Err(NotFound)
 broken: Err(Other)
+half-broken: Err(Other)
+half-found: Ok((1, Some(2001:db8:0:0:0:0:0:7), Some(2001:db8:0:0:0:0:0:7)))
 liars: Ok((2, Some(192.0.2.7), Some(2001:db8:0:0:0:0:0:7)))
 long: Ok((120, Some(192.0.2.7), Some(2001:db8:0:0:0:0:0:7)))
 : Err(NotFound)
@@ -18,5 +20,7 @@ a b: Err(NotFound)
 1.2.3.4.5: Err(NotFound)
 true
 lost: Ok((2, Some(192.0.2.7), Some(2001:db8:0:0:0:0:0:7)))
+drips: (Err(TimedOut), true)
 2
+Err(ConnectionRefused)
 exit 0
