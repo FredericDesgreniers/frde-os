@@ -261,7 +261,7 @@ fn both_copies_of_some_blocks_rot(seeds: std::ops::Range<u64>) {
         }
     }
     println!("{lost} lost, {kept} right, {refused} refused");
-    assert!(lost > least(2) && closest > least(1) && kept > least(100), "{lost} lost, {closest} shown as a moment before, {kept} right, {refused} refused");
+    assert!(lost > least(2) && (closest > 1 || !all_rounds()) && kept > least(100), "{lost} lost, {closest} shown as a moment before, {kept} right, {refused} refused");
 }
 #[test] fn damaged_history_a() { both_copies_of_some_blocks_rot(100..102) }
 

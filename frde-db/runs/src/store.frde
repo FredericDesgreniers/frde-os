@@ -158,8 +158,8 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub fn open(mut dev: D, mark: Mark) -> Result<Opened<D>, (OpenError, D)> {
-        let layout = match find_layout(&mut dev) {
-            Ok(l) => l,
+        let (layout, written_again) = match find_layout(&mut dev) {
+            Ok(both) => both,
             Err(e) => return Err((e, dev)),
         };
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
@@ -182,7 +182,7 @@ impl<D: BlockDevice> Store<D> {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
         before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));
-        let repaired = store.files.disk.repaired();
+        let repaired = written_again + store.files.disk.repaired();
         Ok(Opened { store, not_in_files_yet: wal.records, torn_tail: wal.torn_tail, repaired })
     }
 
@@ -831,7 +831,9 @@ fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize
     (0..chunks.len()).map(from).filter(|r| r.len() > 1).max_by_key(|r| chunks[r.clone()].iter().sum::<u32>())
 }
 
-fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<Layout, OpenError> {
+type CopiesOfItWrittenAgain = u64;
+
+fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWrittenAgain), OpenError> {
     let blocks = dev.blocks();
     let expected = Layout::for_new_device(blocks, 0, Settings::default()).ok_or(OpenError::TooSmall)?;
     let (mut first, mut second) = (vec![0; BLOCK], vec![0; BLOCK]);
@@ -841,12 +843,14 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<Layout, OpenError> {
     let second_read = dev.read(copy, &mut second);
     let of_second = Layout::decode(&second, blocks);
     if let Some(l) = found.or(of_second) {
+        let mut written_again = 0;
         for (is_there, copy) in [(found.is_some(), 0), (of_second == Some(l), 1)] {
             if !is_there {
-                let _the_other_copy_says_it_too = dev.write(copy * l.blocks_of_a_copy, &l.encode());
+                let or_the_other_copy_still_says_it = dev.write(copy * l.blocks_of_a_copy, &l.encode());
+                written_again += or_the_other_copy_still_says_it.is_ok() as u64;
             }
         }
-        return Ok(l);
+        return Ok((l, written_again));
     }
     if first_read.is_err() || second_read.is_err() {
         return Err(OpenError::Io);

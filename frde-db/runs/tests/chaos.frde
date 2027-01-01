@@ -1,4 +1,4 @@
-use db_disk::BlockDevice;
+use db_disk::{BlockDevice, BLOCK};
 use db_runs::*;
 use db_sim::{Rng, SimDisk};
 use std::collections::BTreeMap;
@@ -220,6 +220,17 @@ fn what_rots_in_one_copy_is_repaired() {
             }
         }
         is_right(&mut open(disk), &run.all, &mut rng, &format!("seed {seed}, then the other copy"));
+    }
+}
+
+#[test]
+fn whoever_opens_it_hears_that_the_first_block_was_repaired() {
+    for copy in [0, 600] {
+        let mut disk = format(1, 1200).into_device();
+        disk.write(copy, &[0xa5; BLOCK]).unwrap();
+        let opened = Store::open(disk, no_marks).unwrap();
+        assert_eq!(opened.repaired, 1);
+        assert_eq!(Store::open(opened.store.into_device(), no_marks).unwrap().repaired, 0);
     }
 }
 
