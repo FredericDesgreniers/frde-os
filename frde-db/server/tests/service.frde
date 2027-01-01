@@ -170,6 +170,42 @@ fn history_says_when_something_was_taken_away() {
     assert_eq!(values(json!({ "history": "l", "attribute": "x", "from": 5, "to": 6 })), [json!(null)], "nothing was there yet");
 }
 
+fn with_what_they_changed(said: &[Json]) -> Vec<String> {
+    let change = |c: &Json| format!("{}.{} {} {}", c["entity"].as_str().unwrap(), c["attribute"].as_str().unwrap(), c["was"], c["value"]);
+    said.iter().filter_map(|l| Some(format!("{}: {}", l.get("event")?, l["changes"].as_array()?.iter().map(change).collect::<Vec<_>>().join(", ")))).collect()
+}
+
+#[test]
+fn every_event_says_what_it_changed_and_the_newest_comes_first() {
+    let s = Service::new();
+    let first = s.ask(json!({ "write": [["a/1", "x", 1], ["a/1", "y", "b"], ["b", "x", true]], "note": "why" }))[0]["number"].as_u64().unwrap();
+    let second = s.put("a/1", "x", json!(2));
+    let third = s.put("a/1", "x", Json::Null);
+    s.put("a/1", "x", json!(5));
+    let all = s.ask(json!({ "events": "", "before": third + 1 }));
+    assert_eq!(with_what_they_changed(&all), [format!("{third}: a/1.x 2 null"), format!("{second}: a/1.x 1 2"), format!("{first}: a/1.x null 1, a/1.y null \"b\", b.x null true")]);
+    assert_eq!((&all[2]["note"], &all[1]["note"]), (&json!("why"), &Json::Null));
+    assert!(all[3].get("before").is_none(), "there is nothing before the first");
+    assert_eq!(with_what_they_changed(&s.ask(json!({ "events": "b" }))), [format!("{first}: b.x null true")]);
+    assert_eq!(with_what_they_changed(&s.ask(json!({ "events": "a/", "attribute": "y" }))), [format!("{first}: a/1.y null \"b\"")]);
+    assert_eq!(s.ask(json!({ "events": "", "attribute": "nobody said this" })).len(), 1);
+}
+
+#[test]
+fn the_events_come_in_parts_and_none_is_missing() {
+    let s = Service::new();
+    let all: Vec<u64> = (0..25).map(|n| s.put(["a", "b"][n % 2], "x", json!(n))).collect();
+    let (mut found, mut question) = (vec![], json!({ "events": "a", "most": 4 }));
+    loop {
+        let said = s.ask(question.clone());
+        found.extend(said.iter().filter_map(|l| l.get("event")?.as_u64()));
+        let Some(before) = said.last().unwrap().get("before") else { break };
+        question["before"] = before.clone();
+    }
+    found.reverse();
+    assert_eq!(found, all.into_iter().step_by(2).collect::<Vec<_>>());
+}
+
 #[test]
 fn history_refuses_a_period_that_ends_before_it_begins() {
     let s = Service::new();
@@ -269,7 +305,9 @@ fn the_command_says_what_the_service_says() {
         assert!(waits.join().unwrap().ends_with("}\n"));
     });
     assert_eq!(says(&["history", "landing/1", "state"]).unwrap().lines().count(), 3);
-    for wrong in [&["put"][..], &["put", "a", "b"], &["look", "--tiem=3"], &["history", "a"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
+    let events = says(&["events", "landing/", "--most=1"]).unwrap();
+    assert!(events.lines().count() == 2 && events.contains("\"was\":\"queued\"") && events.contains("\"before\""), "{events}");
+    for wrong in [&["put"][..], &["put", "a", "b"], &["look", "--tiem=3"], &["history", "a"], &["events", "--most=x"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
         assert!(says(wrong).is_err(), "{wrong:?}");
     }
     for file in ["database", "database.lock", "socket"] {
@@ -292,7 +330,7 @@ fn something(rng: &mut Rng, deep: u64) -> Json {
     }
 }
 fn a_question(rng: &mut Rng, deep: u64) -> Json {
-    const WORDS: [&str; 15] = ["write", "look", "history", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
+    const WORDS: [&str; 18] = ["write", "look", "history", "events", "before", "most", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
     let mut q = json!({});
     for _ in 0..1 + rng.below(4) {
         let word = WORDS[rng.below(WORDS.len() as u64) as usize];
