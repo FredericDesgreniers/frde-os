@@ -75,6 +75,7 @@ enum Pl {
     Behind(Ex),
 }
 struct Table {
+    name: String,
     start: String,
     has: Vec<(u32, Inst)>,
 }
@@ -244,10 +245,10 @@ impl Program {
         self.sharing.calls(&self.made_now, &n);
         n
     }
-    // WHY: whoever is given this can call it, so it's never the version that only a change may call.
+    // WHY: whoever is given this can call it, also when no change is going on.
     fn name_to_give_away(&mut self, i: Inst) -> String {
         let n = self.name_of_the_one(i, false);
-        self.sharing.is_given_away(&n);
+        self.sharing.calls(&self.made_now, &n);
         n
     }
     fn name_of_the_one(&mut self, i: Inst, copies_what_it_changes: bool) -> String {
@@ -378,22 +379,27 @@ impl Program {
         }
         let name = self.new_name(&format!("{}_as_{}", word(&head_name(t)), word(&head_name(d))));
         self.known.insert(key, name.clone());
-        let drop = if does_something_when_dropped(t) { self.name_to_give_away(Inst::DropInPlace(t)) } else { "null".into() };
+        let drop = if does_something_when_dropped(t) { self.name_in_a_table(&name, Inst::DropInPlace(t)) } else { "null".into() };
         let l = layout(t);
         let has = methods(d).iter().map(|(f, args)| (*f, crate::lower::in_table(*f, t, list(&[&[t], &args[1..]].concat())))).collect();
-        self.tables.push(Table { start: format!("const {name} = {{ drop: {drop}, size: {}, align: {}, has: [", l.size, l.align), has });
+        self.tables.push(Table { name: name.clone(), start: format!("const {name} = {{ drop: {drop}, size: {}, align: {}, has: [", l.size, l.align), has });
         name
     }
     // WHY: what nobody ever asks a table for isn't needed in there, and there can be much behind it.
     fn name_what_tables_are_asked_for(&mut self) {
-        let asked: Vec<Inst> = self.tables.iter().flat_map(|t| &t.has).filter(|h| self.asked_of_tables.contains(&h.0)).map(|h| h.1).collect();
-        for i in asked {
-            self.name_to_give_away(i);
+        let asked: Vec<(String, Inst)> = self.tables.iter().flat_map(|t| t.has.iter().filter(|h| self.asked_of_tables.contains(&h.0)).map(|h| (t.name.clone(), h.1))).collect();
+        for (table, i) in asked {
+            self.name_in_a_table(&table, i);
         }
+    }
+    fn name_in_a_table(&mut self, table: &str, i: Inst) -> String {
+        let n = self.name_of_the_one(i, false);
+        self.sharing.calls(table, &n);
+        n
     }
     fn write_tables(&mut self) {
         for t in std::mem::take(&mut self.tables) {
-            let has: Vec<String> = t.has.iter().map(|(f, i)| if self.asked_of_tables.contains(f) { self.name_to_give_away(*i) } else { "null".into() }).collect();
+            let has: Vec<String> = t.has.iter().map(|(f, i)| if self.asked_of_tables.contains(f) { self.name_in_a_table(&t.name, *i) } else { "null".into() }).collect();
             self.lines.push(format!("{}{}] }};", t.start, has.join(", ")));
         }
     }
@@ -518,11 +524,11 @@ struct Writer<'a> {
     tys: Vec<Ty>,
     is_cell: Vec<bool>,
     is_lent: bool,
+    is_ours: bool,
     will_change: bool,
     goes_in: Option<mir::Place>,
     copied: Vec<(mir::Place, Ex)>,
     is_set_twice: Vec<bool>,
-    has_a_raw_one: Vec<bool>,
     out: Vec<St>,
     at: Span,
 }
@@ -730,6 +736,7 @@ impl Writer<'_> {
     }
     fn place_for(&mut self, p: mir::Place, changes: bool) -> (Pl, Ty) {
         let mut ty = self.tys[p.local as usize];
+        self.uses(ty);
         let to_change = if self.p.sharing.copies_what_it_changes { self.what_has_to_be_its_own(p, changes) } else { 0..0 };
         let mut pl = if is_empty(ty) {
             Pl::Empty
@@ -742,7 +749,7 @@ impl Writer<'_> {
         };
         let mut variant = 0;
         // WHY: two raw pointers can lead to one place, and then what one of them puts there is news for the other.
-        let mut is_behind_a_raw_one = self.has_a_raw_one[p.local as usize];
+        let mut is_behind_a_raw_one = false;
         for (n, (j, t)) in p.path.iter().enumerate() {
             let t = self.ty(*t);
             self.will_change = to_change.contains(&n);
@@ -909,7 +916,6 @@ impl Writer<'_> {
         if is_empty(t) {
             return plain("undefined");
         }
-        self.finds(t);
         if let Some(x) = self.simple(i, t) {
             return x;
         }
@@ -942,7 +948,6 @@ impl Writer<'_> {
         if is_empty(t) {
             return plain("nil");
         }
-        self.finds(if matches!(i, Inst::ConstOrStartOfStatic(s, _) if konst(s).ast.mutable) { t.refer(true) } else { t });
         if let Some(x) = self.simple(i, t) {
             let x = x.is_text().unwrap().to_string();
             let key = if let Inst::ConstOrStartOfStatic(..) = i { format!("static {base} {i:?}") } else { format!("shared {x}") };
@@ -1019,8 +1024,7 @@ impl Writer<'_> {
         if s == Looks::Empty {
             return plain(if matches!(op, Eq | Le | Ge) { "true" } else { "false" });
         }
-        if let (Looks::Pointer(to), false) = (s, sign.is_empty()) {
-            self.p.sharing.tells_where(&self.p.made_now, to);
+        if let (Looks::Pointer(_), false) = (s, sign.is_empty()) {
             return match op {
                 Eq => Ex::call("is_same", vec![x, y], Does::Nothing),
                 Ne => Ex::of("!is_same({}, {})", PREFIX, vec![(x, 1), (y, 1)]),
@@ -1091,7 +1095,7 @@ impl Writer<'_> {
             }
             (Looks::Pointer(u), Looks::Whole(i)) => {
                 self.p.sharing.tells_where(&self.p.made_now, u);
-                let size = match *u { Kind::Slice(e) => layout(e).size, _ if pointer_carries(u) == PointerCarries::Nothing => layout(u).size, _ => 1 };
+                let size = match *u { Kind::Slice(e) => layout(e).size, _ if pointer_carries(u) == PointerCarries::Nothing => layout(u).size, _ => 1 }.max(1);
                 whole_to_whole(Ex::call("address", vec![x, whole(size as i128)], Does::Nothing), Int::Usize, i)
             }
             (Looks::Function, Looks::Whole(_) | Looks::Pointer(_)) => {
@@ -1182,7 +1186,9 @@ impl Writer<'_> {
             }
             (_, Kind::Dyn(_)) => {
                 self.gives(&[(from, plain("undefined"))]);
-                Some(plain(&self.p.table(a, b)))
+                let table = self.p.table(a, b);
+                self.p.sharing.calls(&self.p.made_now, &table);
+                Some(plain(&table))
             }
             (Kind::Adt(_, x), Kind::Adt(_, y)) => {
                 let n = (0..x.len()).rev().find(|i| x[*i] != y[*i])?;
@@ -1200,9 +1206,7 @@ impl Writer<'_> {
             Kind::Closure(c, a) => Inst::ClosureAsFn(c, a),
             _ => unreachable!("{t}"),
         };
-        let n = self.p.name(i);
-        self.p.sharing.is_given_away(&n);
-        plain(&n)
+        plain(&self.p.name(i))
     }
 
     fn call_named(&mut self, f: String, args: Vec<Arg>, ret: Ty) -> Ex {
@@ -1220,15 +1224,17 @@ impl Writer<'_> {
             self.p.sharing.is_lost_in(&self.p.made_now);
         }
     }
+    fn uses(&mut self, t: Ty) {
+        if !self.is_ours && !in_library(self.at) && !is_plain_code(t) {
+            self.p.sharing.is_lost_in(&self.p.made_now);
+        }
+    }
     fn finds(&mut self, t: Ty) {
         if finds_what_can_keep_one(t) {
             self.p.sharing.is_lost_in(&self.p.made_now);
         }
     }
     fn call_value(&mut self, f: Ex, args: Vec<Arg>, ret: Ty) -> Ex {
-        self.p.sharing.calls_an_unknown_one(&self.p.made_now);
-        self.gives(&args);
-        self.finds(ret);
         let mut all = vec![(f, MEMBER)];
         all.extend(args.into_iter().filter(|a| !is_empty(a.0)).map(|a| (a.1, 1)));
         let form = format!("{{}}({})", vec!["{}"; all.len() - 1].join(", "));
@@ -1261,7 +1267,6 @@ impl Writer<'_> {
             // WHY: what is in a signal is only changed by a change, but for what can be behind a `&`.
             let is_for_a_signal = matches!(shared_instead(f), Some("give" | "signal")) && !args.iter().any(|a| can_keep_one(a.0));
             if shared_instead(f).is_some() && !is_from_std(func(f).module) {
-                self.p.sharing.calls_an_unknown_one(&self.p.made_now);
                 self.finds(ret);
                 if !is_for_a_signal {
                     self.gives(&args);
@@ -2000,9 +2005,6 @@ impl Writer<'_> {
         let mut flow = Flow { steps: vec![], goes: vec![], returns: None };
         let mut is_set: Vec<bool> = (0..self.tys.len()).map(|l| (1..=params).contains(&l)).collect();
         for (s, _) in body.blocks.iter().flat_map(|b| &b.steps) {
-            if let Step::Set(_, Rv::Raw(_, p)) = s {
-                self.has_a_raw_one[p.local as usize] = true;
-            }
             if let Step::Set(p, _) | Step::Call(p, ..) = s {
                 if p.path.is_empty() && std::mem::replace(&mut is_set[p.local as usize], true) {
                     self.is_set_twice[p.local as usize] = true;
@@ -2150,7 +2152,7 @@ pub fn shared_instead(f: u32) -> Option<&'static str> {
 
 impl Program {
     fn writer(&mut self, args: Tys) -> Writer<'_> {
-        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], has_a_raw_one: vec![], out: vec![], at: Span(0) }
+        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, is_ours: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], out: vec![], at: Span(0) }
     }
     fn make(&mut self, i: Inst) -> Option<Function> {
         let (params, ret) = sig_of(i);
@@ -2173,8 +2175,10 @@ impl Program {
                 return None;
             };
             w.named_as_in(&body);
+            w.is_ours = matches!(i, Inst::Fn(f, _) if is_a_clone_part_by_part(f));
             return Some(w.body(&body, params.len()));
         }
+        w.is_ours = true;
         w.vars.push(Called::new("r"));
         w.tys.push(ret);
         for t in &params {
@@ -2183,7 +2187,6 @@ impl Program {
         }
         w.is_cell = vec![false; w.tys.len()];
         w.is_set_twice = w.is_cell.clone();
-        w.has_a_raw_one = w.is_cell.clone();
         let given: Vec<Arg> = params.iter().enumerate().map(|(i, t)| (*t, if is_empty(*t) { plain("undefined") } else { Ex::var(i as Var + 1) })).collect();
         let x = match i {
             Inst::DropInPlace(t) => {
@@ -2227,7 +2230,6 @@ impl Writer<'_> {
         }
         self.is_cell = vec![false; self.tys.len()];
         self.is_set_twice = self.is_cell.clone();
-        self.has_a_raw_one = self.is_cell.clone();
     }
     fn drop_all(&mut self, t: Ty, p: Ex) {
         if let Some(e) = match *t { Kind::Slice(e) | Kind::Array(e, _) => Some(e), _ => None } {
@@ -2242,10 +2244,7 @@ impl Writer<'_> {
             return self.run(Ex::call("each", vec![list, n, plain(&f)], Does::Changes));
         }
         match *t {
-            Kind::Dyn(_) => {
-                self.p.sharing.calls_an_unknown_one(&self.p.made_now);
-                self.run(Ex::of("{}.w.drop?.({})", WHOLE, vec![(p.clone(), MEMBER), (p, 1)]).does(Does::Changes))
-            }
+            Kind::Dyn(_) => self.run(Ex::of("{}.w.drop?.({})", WHOLE, vec![(p.clone(), MEMBER), (p, 1)]).does(Does::Changes)),
             Kind::Adt(a, args) if adt(a).lang.is_some_and(|l| l.str() == "box") => self.drop_at(p.behind(false), args[0]),
             Kind::Adt(a, _) => {
                 if let Some(i) = drop_impl(t) {

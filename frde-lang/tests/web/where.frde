@@ -1,4 +1,4 @@
-//! A change that asks where something is, by way of someone that the compiler can't follow, finds it where it was, also after a write. `programs.mjs` makes a program of the start and each part.
+//! A change that asks where something is, by way of someone that the compiler can't follow, finds it where it was, also after a write. `programs.mjs` makes a program of the start and each part, and puts each way to ask into `key`.
 use std::{cell::Cell, fmt::{Debug, Display, Formatter}};
 use web::{land, signal};
 #[derive(Clone, PartialEq, Debug)]
@@ -12,12 +12,39 @@ fn both(what: &str, f: impl Fn(&mut Vec<Row>)) {
     land();
     assert!(wanted.len() == 1 && rows.get() == wanted, "{what}: {:?} and not {wanted:?}", rows.get());
 }
+struct Other;
 fn key(r: &Row) -> usize { r as *const Row as usize }
+//---
+fn main() { both("called straight", |r| { let k = key(&r[0]); r[0].id = 7; r.retain(|r| key(r) != k); }); }
+//---
+thread_local! { static KEPT: Cell<*const u32> = Cell::new(std::ptr::null()); }
+fn keep(r: &Row) { KEPT.with(|k| k.set(&r.id)) }
+fn main() {
+    let (rows, set) = signal(vec![Row { id: 1 }, Row { id: 2 }]);
+    let by: fn(&Row) = keep;
+    set.update(|r| { by(&r[0]); r[0].id = 7; });
+    land();
+    assert!(KEPT.with(|k| rows.with(|r| std::ptr::eq(k.get(), &r[0].id))), "one that was kept by a pointer to a function");
+}
 //---
 fn main() {
     let by: fn(&Row) -> usize = key;
     both("a pointer to a function", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); });
 }
+//---
+const BY: fn(&Row) -> usize = key;
+fn main() { both("a constant", |r| { let k = BY(&r[0]); r[0].id = 7; r.retain(|r| BY(r) != k); }); }
+//---
+struct Has { by: fn(&Row) -> usize }
+fn main() {
+    let has = Has { by: key };
+    both("one in a struct", |r| { let k = (has.by)(&r[0]); r[0].id = 7; r.retain(|r| (has.by)(r) != k); });
+}
+//---
+struct Says<'a>(&'a Row);
+impl Display for Says<'_> { fn fmt(&self, f: &mut Formatter) -> std::fmt::Result { write!(f, "{}", key(self.0)) } }
+fn by(r: &Row) -> String { let one: &dyn Display = &Says(r); format!("{one}") }
+fn main() { both("a `dyn` that makes a text", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }
 //---
 fn main() {
     let by: fn(&Row) -> usize = |r| key(r);
@@ -51,3 +78,19 @@ struct Says<'a>(&'a Row);
 impl Display for Says<'_> { fn fmt(&self, f: &mut Formatter) -> std::fmt::Result { write!(f, "{}", key(self.0)) } }
 fn by(r: &Row) -> String { format!("{}", Says(r)) }
 fn main() { both("a text", |r| { let k = by(&r[0]); r[0].id = 7; r.retain(|r| by(r) != k); }); }
+//---
+// Nobody tells anything here, so what makes a text or says why a program stops is no reason to copy.
+#[derive(Clone, PartialEq, Debug)]
+struct Long { id: u32, all: Vec<u32> }
+fn main() {
+    let (rows, set) = signal(vec![Long { id: 1, all: vec![1] }, Long { id: 2, all: vec![2] }]);
+    let parts = || rows.with(|r| r.iter().map(|r| r.all.as_ptr()).collect::<Vec<_>>());
+    let was = parts();
+    set.update(|r| r[1].id = "12".parse::<u32>().unwrap());
+    land();
+    set.update(|r| r[1].id = format!("{:?}", Some(Row { id: 1 })).len() as u32);
+    land();
+    set.update(|r| if r.len() > 5 { panic!("there are {}", r.len()) } else { r[0].id += 1 });
+    land();
+    assert!(parts() == was, "everything was copied");
+}

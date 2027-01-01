@@ -17,6 +17,10 @@ fn is_cloned_part_by_part(a: u32) -> bool {
     }
     it.attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym == kw::Clone))
 }
+pub fn is_a_clone_part_by_part(f: u32) -> bool {
+    let Owner::Impl(i) = func(f).owner else { return false };
+    impl_trait(i).is_some_and(|t| t.0 == t_clone()) && matches!(*impl_ty(i), Kind::Adt(a, _) if is_cloned_part_by_part(a))
+}
 fn parts_of(t: Ty) -> Option<Set<Ty>> {
     // WHY: whoever goes can change itself as it does.
     if does_something_when_dropped(t) {
@@ -88,16 +92,48 @@ pub fn how_to_own_one(t: Ty) -> Option<&'static str> {
 }
 // WHY: whoever is given one of them, and isn't made to copy it first, would change it for all.
 pub fn gives_one_away(t: Ty) -> bool {
-    !is_what_writes_a_text(t) && finds(t, Seen::WhereItCanBeChanged, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
+    finds(t, Seen::WhereItCanBeChanged, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
 }
 pub fn can_keep_one(t: Ty) -> bool {
-    finds(t, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
+    finds(t, Seen::AsItIs, &|t, how| how == Seen::WhereItCanBeChanged && how_to_own_one(t).is_some())
+}
+// WHY: who can tell that a part was copied looks at where it is, or calls someone that can't be followed. So only what does neither shares anything, and whatever
+// else there is costs time and is right.
+pub fn is_plain_code(t: Ty) -> bool {
+    static ALL: Memo<Ty, bool> = Memo::new();
+    if let Some(b) = ALL.get(&t) {
+        return b;
+    }
+    let mut seen: Set<Ty> = Set::default();
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        match *t {
+            Kind::Ptr(..) => return ALL.put(t, false),
+            Kind::Fn(_, given, _) if !given.iter().any(|t| is_what_writes_a_text(*t)) => return ALL.put(t, false),
+            Kind::Dyn(all) if !all.iter().all(|b| is_one_of_texts(b.of)) => return ALL.put(t, false),
+            Kind::Ref(_, u) => todo.push(u),
+            // WHY: whoever gets one out of its parts has it in a place of its own then.
+            Kind::Adt(_, args) => todo.extend(args),
+            _ => todo.extend(all_fields(t)),
+        }
+    }
+    ALL.put(t, true)
+}
+fn is_one_of_texts(t: u32) -> bool {
+    let it = trait_(t);
+    is_from_std(it.module) && matches!(it.name.sym.str(), "Debug" | "Display" | "Write")
+}
+// WHY: what is behind an `Rc` is never a part of anything else, and nobody outside of the library can name it.
+fn is_what_counts(t: Ty) -> bool {
+    matches!(*t, Kind::Adt(a, _) if is_from_std(adt(a).module) && matches!(adt(a).name.sym.str(), "Inner" | "SharedInner"))
 }
 // WHY: what is looked at in a signal can't be changed there, so only what can be changed behind a `&` is able to keep one.
 pub fn finds_what_can_keep_one(found: Ty) -> bool {
     can_keep_one(if let Kind::Ptr(_, t) = *found { t } else { found })
 }
-// WHY: nothing in it comes from a change but the `dyn` that it writes to, and whoever made that gave it away.
 fn is_what_writes_a_text(t: Ty) -> bool {
     matches!(*t, Kind::Ref(true, u) if matches!(*u, Kind::Adt(a, _) if is_from_std(adt(a).module) && adt(a).name.sym.str() == "Formatter"))
 }
@@ -115,9 +151,6 @@ pub struct Sharing {
     begins: Map<String, (Ty, Ty)>,
     calls: Map<String, Vec<String>>,
     loses_one: Set<String>,
-    tells_where: Set<String>,
-    calls_an_unknown_one: Set<String>,
-    given_away: Set<String>,
     pub can_not: Set<(Ty, Ty)>,
 }
 impl Sharing {
@@ -134,36 +167,26 @@ impl Sharing {
         self.begins.insert(n, change);
     }
     pub fn is_lost_in(&mut self, n: &str) {
-        if self.copies_what_it_changes {
-            self.loses_one.insert(n.to_string());
-        }
+        self.loses_one.insert(n.to_string());
     }
     // WHY: what is copied before a write is somewhere else after it, and whoever asks where it is would find out.
     pub fn tells_where(&mut self, n: &str, t: Ty) {
-        if may_be_there_twice(t) || is_unknown(t) {
-            self.tells_where.insert(n.to_string());
+        if !is_what_counts(t) {
+            self.loses_one.insert(n.to_string());
         }
     }
-    pub fn calls_an_unknown_one(&mut self, n: &str) {
-        self.calls_an_unknown_one.insert(n.to_string());
-    }
-    pub fn is_given_away(&mut self, n: &str) {
-        self.given_away.insert(n.to_string());
-    }
     pub fn what_can_not_after_all(&self) -> Option<Set<(Ty, Ty)>> {
-        let an_unknown_one_tells = self.given_away.iter().any(|n| self.reaches(n, &|n| self.tells_where.contains(n)));
-        let can_not = |n: &str| self.loses_one.contains(n) || self.tells_where.contains(n) || an_unknown_one_tells && self.calls_an_unknown_one.contains(n);
-        let more: Vec<(Ty, Ty)> = self.begins.iter().filter(|(n, _)| self.reaches(n, &can_not)).map(|(_, c)| *c).collect();
+        let more: Vec<(Ty, Ty)> = self.begins.iter().filter(|(n, _)| self.reaches_one_that_loses(n)).map(|(_, c)| *c).collect();
         (!more.is_empty()).then(|| self.can_not.iter().copied().chain(more).collect())
     }
-    fn reaches(&self, from: &str, is_one: &dyn std::ops::Fn(&str) -> bool) -> bool {
+    fn reaches_one_that_loses(&self, from: &str) -> bool {
         let mut seen: Set<&str> = Set::default();
         let mut todo = vec![from];
         while let Some(n) = todo.pop() {
             if !seen.insert(n) {
                 continue;
             }
-            if is_one(n) {
+            if self.loses_one.contains(n) {
                 return true;
             }
             todo.extend(self.calls.get(n).into_iter().flatten().map(|n| n.as_str()).filter(|n| !self.begins.contains_key(*n)));
