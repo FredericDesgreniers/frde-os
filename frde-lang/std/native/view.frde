@@ -174,7 +174,8 @@ impl View {
         let Some(s) = self.seen.iter().find(|s| s.node == n && !s.is_text) else { return };
         let of = |name: &str, or: f32| n.attribute(name).and_then(|v| v.parse().ok()).unwrap_or(or);
         let (least, most, step) = (of("min", 0.0), of("max", 100.0), of("step", 1.0).max(0.0001));
-        let part = ((x * self.k - s.at.x) / (s.at.r - s.at.x)).clamp(0.0, 1.0);
+        let thumb = self.seen.iter().rfind(|t| t.node == n).map_or(0.0, |t| t.at.r - t.at.x);
+        let part = ((x * self.k - s.at.x - thumb / 2.0) / (s.at.r - s.at.x - thumb).max(1.0)).clamp(0.0, 1.0);
         let v = (least + ((most - least) * part / step).round() * step).min(most);
         let v = tree::stays(&v.to_string());
         if n.value.get() != v { n.value.set(v); tell(n, name, "", (0.0, 0.0)); self.anew(); }
@@ -283,8 +284,9 @@ impl View {
     }
 }
 fn whole_letter(v: &str, mut i: usize) -> usize { while !v.is_char_boundary(i) { i -= 1; } i }
-// WHY: how a page looks is in files next to the program, as those of a page in a browser are next to its script.
+// WHY: how a page looks is in a file that comes with the program, as that of a page in a browser comes with its script.
 pub fn look_of_the_app() -> String {
-    let there = std::env::var("PAGE_CSS").map(std::path::PathBuf::from).ok().or_else(|| Some(std::env::current_exe().ok()?.parent()?.parent()?.join("Resources/page.css")));
-    there.and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default()
+    let Ok(me) = std::env::current_exe() else { return String::new() };
+    let in_a_folder_of_a_mac = me.parent().and_then(|p| p.parent()).map(|p| p.join("Resources/page.css"));
+    in_a_folder_of_a_mac.and_then(|p| std::fs::read_to_string(p).ok()).or_else(|| std::fs::read_to_string(me.with_extension("css")).ok()).unwrap_or_default()
 }

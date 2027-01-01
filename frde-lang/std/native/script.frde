@@ -1,10 +1,7 @@
-// WHY: a test says what someone does, and sees what is there then, without a window.
-use super::{go_on_until_idle, tell, tree::{self, Kind, N}, view::{all_in, View}};
-fn find(n: N, what: &str) -> Option<N> {
-    let is = n.kind == Kind::Tag && (what.strip_prefix('#').is_some_and(|id| n.attribute("id") == Some(id)) || what.strip_prefix('.').is_some_and(|c| n.has_class(c)) || n.tag == what);
-    if is { return Some(n) }
-    n.inside().find_map(|n| find(n, what))
-}
+// WHY: a test says what someone does, line by line, and sees what is there then, without a window.
+use super::{tree::{self, Kind, N}, view::{all_in, View}};
+use std::time::{Duration, Instant};
+
 fn bytes_of_png(v: &View) -> Vec<u8> {
     let (w, h) = (v.canvas.w, v.canvas.h);
     let mut raw = vec![];
@@ -29,36 +26,39 @@ fn bytes_of_png(v: &View) -> Vec<u8> {
     part(b"IEND", &[]);
     out
 }
+fn words_of(n: N) -> String { n.all_text().split_whitespace().collect::<Vec<_>>().join(" ") }
 pub fn open(begin: &dyn Fn()) {
-    let mut has_begun = false;
-    let mut view: Option<View> = None;
-    for line in std::io::stdin().lines() {
-        let line = line.unwrap();
-        if !has_begun && !line.starts_with("size") { begin(); has_begun = true; }
-        while let Some(t) = go_on_until_idle() { std::thread::sleep(t); }
-        let mut words = line.splitn(3, ' ');
-        let (does, what, rest) = (words.next().unwrap_or(""), words.next().unwrap_or("body"), words.next().unwrap_or(""));
-        if does == "size" {
-            let n: Vec<f32> = line.split(' ').skip(1).filter_map(|n| n.parse().ok()).collect();
-            let css = super::view::look_of_the_app();
-            view = Some(View::new(&css, (n[0], n[1]), n[2], line.ends_with("dark")));
-            view.as_mut().unwrap().around.moves = false;
-            continue
+    let mut lines = std::io::stdin().lines().map(|l| l.unwrap());
+    let first = lines.next().unwrap_or_default();
+    let n: Vec<f32> = first.split(' ').filter_map(|n| n.parse().ok()).collect();
+    let [w, h, k] = n[..] else { return println!("first say how large it is: size <width> <height> <dots for each of them> [dark]") };
+    let mut v = View::new(&super::view::look_of_the_app(), (w, h), k, first.ends_with("dark"));
+    v.around.moves = false;
+    begin();
+    for line in lines {
+        let (does, rest) = line.split_once(' ').unwrap_or((&line, ""));
+        let n: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
+        match (does, &n[..]) {
+            // WHY: what comes later has come when nothing is left to wait for, but a page with a clock always waits for something.
+            ("wait", &[ms]) => { let end = Instant::now() + Duration::from_millis(ms as u64); while let (_, Some(t)) = v.go_on() && Instant::now() + t < end { std::thread::sleep(t); } }
+            ("press", &[x, y]) => { v.pointer_moved(x, y); v.pressed(x, y, 1, false); v.go_on(); v.let_go(x, y); }
+            ("move", &[x, y]) => v.pointer_moved(x, y),
+            ("scroll", &[x, y, by]) => v.scrolled(x, y, 0.0, -by),
+            ("key", _) => { v.key(tree::stays(rest), false, false, false); }
+            ("write", _) => v.write(rest),
+            ("picture", _) => { v.draw(); std::fs::write(rest, bytes_of_png(&v)).unwrap(); }
+            ("where", _) => {
+                let mut all = vec![];
+                all_in(tree::body(), &mut all);
+                for s in all.into_iter().filter(|n| n.kind == Kind::Tag && n.tag != "body").filter_map(|n| v.seen().iter().find(|s| s.node == n && !s.is_text)) {
+                    println!("{} {} {} {} {} {}", s.node.tag, s.node.attribute("class").unwrap_or("").replace(' ', "."), s.at.x / v.k, s.at.y / v.k, (s.at.r - s.at.x) / v.k, (s.at.b - s.at.y) / v.k);
+                }
+            }
+            ("says", _) => println!("says {}", words_of(tree::body())),
+            ("html", _) => { let mut out = String::new(); tree::body().html(&mut out); println!("{out}"); }
+            ("how", _) => { let t = Instant::now(); for _ in 0..20 { v.canvas.w = 0; v.draw(); } let all = t.elapsed() / 20; let t = Instant::now(); for _ in 0..20 { v.draw(); } println!("all of it takes {all:?}, and what is the same {:?}", t.elapsed() / 20); }
+            _ => println!("{does} isn't something that can be done here"),
         }
-        if let (Some(v), "picture" | "where") = (&mut view, does) {
-            let t = std::time::Instant::now();
-            let new = v.draw();
-            if does == "picture" && rest == "many" { v.canvas.w = 0; let t = std::time::Instant::now(); for _ in 0..20 { v.canvas.w = 0; v.draw(); } let all = t.elapsed() / 20; let t = std::time::Instant::now(); for _ in 0..20 { v.draw(); } let none = t.elapsed() / 20; println!("all of it {all:?}, nothing {none:?}"); }
-            if does == "picture" { std::fs::write(what, bytes_of_png(v)).unwrap(); println!("{new:?} after {:?}", t.elapsed()); }
-            else { let mut all = vec![]; all_in(tree::body(), &mut all); for s in all.into_iter().filter(|n| n.kind == Kind::Tag).filter_map(|n| v.seen().iter().find(|s| s.node == n && !s.is_text)) { println!("{} {} {} {} {} {}", s.node.tag, s.node.attribute("class").unwrap_or("").replace(' ', "."), s.at.x / v.k, s.at.y / v.k, (s.at.r - s.at.x) / v.k, (s.at.b - s.at.y) / v.k); } }
-            continue
-        }
-        let Some(n) = find(tree::body(), what) else { println!("there is no {what}"); continue };
-        match does {
-            "click" => { tell(n, "click", "", (0.0, 0.0)); }
-            "type" => { n.value.set(tree::stays(rest)); tell(n, "input", "", (0.0, 0.0)); }
-            "key" => { tell(n, "keydown", tree::stays(rest), (0.0, 0.0)); }
-            _ => { let mut out = String::new(); n.html(&mut out); println!("{out}"); }
-        }
+        v.go_on();
     }
 }

@@ -1,7 +1,7 @@
 //! What a browser does for a page, for one that is a program of its own.
 #[path = "live.frde"] pub mod live;
 #[path = "stack.frde"] mod stack;
-#[path = "script.frde"] pub mod script;
+#[cfg(target_os = "macos")] #[path = "script.frde"] pub mod script;
 #[path = "tree.frde"] pub mod tree;
 #[path = "css.frde"] pub mod css;
 #[path = "font.frde"] pub mod font;

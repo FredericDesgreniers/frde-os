@@ -21,6 +21,13 @@ served() {
   n=$(basename $1 .frde); o=target/js/served; rm -f $o/$n.js $o/$n.server.js
   ${FRDE:-./target/frde} build --all --server $(made_of $1) $1 -o $o/$n.js && node tests/web/page.mjs $o/$n.server.js tests/web/$n.mjs 2> $o/$n.err || { echo "$n from a server: isn't right"; head -${N:-9} $o/$n.err; exit 1; }
 }
+# The same page as an app without a browser, next to it in Chrome.
+app() {
+  n=${1%_*}; o=target/js/app-$1; f=tests/web/$n.frde; rm -rf $o $o.app
+  ${FRDE:-./target/frde} build --all --app $(made_of $f) $f -o $o && ${FRDE:-./target/frde} build --js $(made_of $f) $f -o $o.js || exit 1
+  [ -f $o ] || o=$o.app/Contents/MacOS/app-$1
+  node tests/web/app.mjs $o target/js/app-$1.html $1 || { echo "$1 as an app: isn't right"; exit 1; }
+}
 # What must not compile.
 wrong() {
   what=$(cat $1.name)
@@ -52,7 +59,7 @@ styled() {
 crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossing 4 $1; }
 names() { node tests/web/names.mjs && node tests/web/sums.mjs && node tests/web/rows.mjs; }
 small() { o=target/js/small; ${FRDE:-./target/frde} build tests/web/small.frde -o $o && node tests/web/small.mjs $o 1000 $1; }
-case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|small|pages) "$1" $2; exit;; esac
+case $1 in one|page|app|served|wrong|library|styled|programs|program|crossing|live|names|small|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.frde tests/run/*.rs | grep -v "/\(over\|moved\)\.frde")
 mkdir -p target/js/served; rm -rf target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
@@ -60,6 +67,7 @@ all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.frde | sed 's/^/one /'
   echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo small ${SEED:-1}; echo styled -
+  for p in look look_dark data data_narrow; do echo app $p; done
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done
