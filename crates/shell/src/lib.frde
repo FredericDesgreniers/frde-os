@@ -1035,7 +1035,7 @@ impl Shell {
                         self.asks_to_lock(state);
                         return None;
                     }
-                    ref page if page.is(ABOUT) || demo::leads_outside(page, action).is_some() => {
+                    ref page if page.is(ABOUT) || (*page == Page::Home && action["open"].is_string()) => {
                         self.outside = Outside::from(action);
                         return None;
                     }
@@ -1463,15 +1463,6 @@ impl Shell {
 
     fn fits(&self) -> bool {
         self.ends_page_once_nothing_moves() == 0
-    }
-
-    pub fn links(&self) -> Vec<(Rect, String)> {
-        if self.agent.is_open() {
-            return Vec::new();
-        }
-        let of = |p: &Pane, h: &Hit| if let Target::Button { action, .. } = &h.target { demo::leads_outside(&p.scene_is_of, action).map(|url| (p.seen_on_the_screen(h.rect), url.into())) } else { None };
-        let links = self.all_seen().flat_map(|p| p.scene.hits.iter().filter_map(move |h| of(p, h)));
-        links.flat_map(|(r, url): (Rect, String)| self.agent.not_behind_pill_or_bubble(r).into_iter().map(move |r| (r, url.clone()))).filter(|(r, _)| !r.is_empty()).collect()
     }
 
     pub fn maps(&self) -> Vec<Rect> {

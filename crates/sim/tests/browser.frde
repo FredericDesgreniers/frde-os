@@ -256,21 +256,6 @@ fn home_leads_to_the_page_of_the_database() {
 }
 
 #[test]
-fn the_page_knows_where_links_are_before_someone_presses_one() {
-    let mut p = Page::new(5);
-    p.event(Event::PageSize(390, 1700), b"").unwrap();
-    p.run(200);
-    p.press("Skip the tour");
-    p.run(80);
-    let tile = p.m().words_as_last_heard().iter().find(|w| w.text.starts_with("OS Database")).unwrap().rect;
-    assert_eq!(p.m().links_that_the_page_knows(), [(tile, "db".to_string())]);
-    p.ask("/about");
-    p.run(80);
-    let on_about = p.m().links_that_the_page_knows();
-    assert!(LINKS.iter().all(|(_, url)| on_about.iter().any(|(_, u)| u == url)), "{on_about:?}");
-}
-
-#[test]
 fn only_our_own_page_reaches_out_of_the_machine() {
     let mut p = Page::new(6);
     p.run(2);
@@ -324,7 +309,6 @@ fn only_our_own_page_reaches_out_of_the_machine() {
     assert_eq!(press_all(&mut p, 6), []);
     assert_eq!(p.m().state().views["Trap"].vars["state"]["n"], 5, "the trap was never set");
     p.run(20);
-    assert_eq!(p.m().links_that_the_page_knows(), [], "a press on them would open them without asking the machine");
     let words = p.m().words_as_last_heard();
     assert!(words.iter().any(|w| w.role == Role::Picture), "{words:?}");
     assert_eq!(words.iter().filter(|w| w.text == "Type what you need").map(|w| w.role).collect::<Vec<_>>(), [Role::Text, Role::Input, Role::Prompt]);

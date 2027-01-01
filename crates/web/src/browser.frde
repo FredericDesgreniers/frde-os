@@ -22,7 +22,6 @@ extern "C" {
     fn programs(json: *const u8, len: usize);
     fn texts_to_type_in(json: *const u8, len: usize);
     fn maps(json: *const u8, len: usize);
-    fn links(json: *const u8, len: usize);
     fn words(json: *const u8, len: usize);
     fn steps_back(how_many: i32);
     fn theme(name: *const u8, len: usize);
@@ -394,11 +393,6 @@ extern "C" fn step(now: f64, up: f64) {
         let json = fos_json::json!(maps.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::maps(json.as_ptr(), json.len()) }
-    }
-    if let Some(links) = out.links {
-        let json = fos_json::json!(links.iter().map(|(r, url)| fos_json::json!([r.x, r.y, r.w, r.h, url])).collect::<Vec<_>>()).to_string();
-        // SAFETY: JavaScript only reads the text during the call.
-        unsafe { self::links(json.as_ptr(), json.len()) }
     }
     if let Some(words) = out.words {
         let one = |w: &Read| {

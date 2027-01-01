@@ -355,11 +355,10 @@ async function start(why = "") {
     }
     else if (data.theme) wear(data.theme);
     else if (data.maps) maps = data.maps;
-    else if (data.links) links = data.links;
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.old) location.reload();
-    else if (data.open) openUnlessTheTapDid(data.open);
+    else if (data.open) openATab(data.open);
     else if (data.startOver) startOver();
     else if (data.connect) warn();
     // The sheet is only in the page of a machine that can check a signature (`approvals.html` in `xtask`).
@@ -823,8 +822,6 @@ words.addEventListener("click", (e) => {
   if (n < 0) return;
   e.stopPropagation();
   stands("choose", words.children[n]);
-  const r = words.children[n].getBoundingClientRect();
-  openInTheTap(linkAt(place({ clientX: r.x + r.width / 2, clientY: r.y + r.height / 2 })));
   const { ariaRoleDescription, textContent } = words.children[n], again = prompt[1] === textContent;
   if (!ariaRoleDescription && !again) return;
   typed.ariaLabel = again ? prompt[2] : textContent;
@@ -859,28 +856,22 @@ const isText = (x, y) => among(texts)(x, y);
 // Where the machine shows maps. One finger moves those in every direction, and two bring them closer.
 let maps = [];
 const isMap = (x, y) => among(maps)(x, y);
-// WHY: Safari only opens a tab during the tap, so we have to know before where the machine has links.
-let links = [], linkUnderThePress;
-const openedByTaps = [];
-const linkAt = ([x, y]) => links.find((one) => among([one])(x, y))?.[4];
-function openTab(url) {
+// WHY: Safari only opens a tab during a press, or in a timer of at most a second that was set during it. The machine's answer comes after the press.
+const MS_IN_WHICH_A_PRESS_COUNTS = 1000;
+let waitsForATab;
+function opensNow(url) {
   const tab = open(url, "_blank");
-  if (tab) tab.opener = null;
+  if (tab) tab.opener = null, waitsForATab = undefined;
   return !!tab;
 }
-function theTapDid(url) {
-  const at = openedByTaps.indexOf(url);
-  if (at >= 0) openedByTaps.splice(at, 1);
-  return at >= 0;
+for (const press of ["click", "touchend", "keydown"]) addEventListener(press, () => {
+  for (const ms of [30, 60, 120, 250, 500, 900]) setTimeout(() => waitsForATab && opensNow(waitsForATab), ms);
+}, true);
+function openATab(url) {
+  if (opensNow(url)) return;
+  waitsForATab = url;
+  setTimeout(() => waitsForATab === url && location.assign(url), MS_IN_WHICH_A_PRESS_COUNTS);
 }
-async function openUnlessTheTapDid(url) {
-  const MS_UNTIL_THE_CLICK_OF_A_TAP = 400;
-  if (theTapDid(url) || openTab(url)) return;
-  await new Promise((r) => setTimeout(r, MS_UNTIL_THE_CLICK_OF_A_TAP));
-  if (!theTapDid(url)) location.assign(url);
-}
-const openInTheTap = (url) => url && openTab(url) && openedByTaps.push(url);
-screen.addEventListener("click", (e) => off.hidden && !touch?.moved && linkUnderThePress === linkAt(place(e)) && openInTheTap(linkUnderThePress));
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch;
 /** After a finger lets go, what it moved goes on at that speed. The machine does that, in step with its pictures. */
@@ -912,7 +903,6 @@ screen.addEventListener("pointerdown", (e) => {
   if (e.pointerType === "touch" && !e.isPrimary) return;
   touch = undefined;
   if (!off.hidden) return;
-  linkUnderThePress = linkAt(place(e));
   if (e.pointerType === "touch") {
     touch = { x: e.clientX, y: e.clientY, moved: false, free: isMap(...place(e)), trail: [[performance.now(), 0, 0]] };
     send({ touch: place(e) });

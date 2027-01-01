@@ -109,7 +109,6 @@ const page = {
   programs: (at, n) => (programs = JSON.parse(text(at, n))),
   texts_to_type_in: (at, n) => postMessage({ texts: JSON.parse(text(at, n)) }),
   maps: (at, n) => postMessage({ maps: JSON.parse(text(at, n)) }),
-  links: (at, n) => postMessage({ links: JSON.parse(text(at, n)) }),
   words: (at, n) => postMessage({ words: JSON.parse(text(at, n)) }),
   steps_back: (depth) => postMessage({ depth }),
   theme: (at, n) => postMessage({ theme: text(at, n) }),

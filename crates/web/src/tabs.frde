@@ -241,7 +241,7 @@ impl Follower {
             step.parts_of_the_picture_that_changed = self.surface.draw(state, now, up, self.beat, status);
             (step.texts_to_type_in, step.caret, step.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
             (step.words, step.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
-            (step.maps, step.links) = (self.surface.take_maps_if_they_changed(), self.surface.take_links_if_they_changed());
+            step.maps = self.surface.take_maps_if_they_changed();
             step.theme = self.surface.take_theme_if_it_changed(state);
             step.requests = self.surface.requests_for_maps_and_pictures(up);
         }

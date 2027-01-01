@@ -94,7 +94,16 @@ const WHAT_IS_ON_THE_DISK = `(async () => {
   return all.join("; ");
 })()`;
 
-const ONLY_OPEN_A_TAB_IN_A_CLICK_AS_SAFARI_DOES = `void (() => { const opens = window.open; window.open = (...to) => event?.type === "click" ? opens(...to) : null; })()`;
+const ONLY_OPEN_A_TAB_AS_SAFARI_DOES = `void (() => {
+  const opens = window.open, waits = window.setTimeout, A_SECOND = 1000;
+  let isInATimerOfAPress = false;
+  const mayOpen = () => isInATimerOfAPress || ["click", "touchend", "keydown"].includes(event?.type);
+  window.setTimeout = (does, ms, ...to) => {
+    const isOfAPress = !isInATimerOfAPress && mayOpen() && ms <= A_SECOND;
+    return waits(() => { isInATimerOfAPress = isOfAPress; try { does(...to); } finally { isInATimerOfAPress = false; } }, ms);
+  };
+  window.open = (...to) => (mayOpen() ? opens(...to) : (window.refused = (window.refused ?? 0) + 1, null));
+})()`;
 async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   const db = await open("/db#all");
   await db.until(`side().includes("There is no machine in this browser yet")`);
@@ -103,11 +112,14 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt }) {
   await machine.until(`!off() && shown().includes("Skip the tour")`);
   await press(machine, "Skip the tour");
   await machine.until(`!shown().includes("Skip the tour")`);
-  await machine.run(ONLY_OPEN_A_TAB_IN_A_CLICK_AS_SAFARI_DOES);
+  await machine.run(ONLY_OPEN_A_TAB_AS_SAFARI_DOES);
   for (const withAFinger of [false, true]) {
     await press(machine, "OS Database Opens in a new tab", withAFinger);
     await closeTheTabAt("/db");
   }
+  if (!(await machine.run(`window.refused`))) fail("it never had to wait for a timer, so this shows nothing");
+  await pause(1100);
+  if ((await machine.run(`location.pathname`)) !== "/os") fail("the machine left its tab although another one opened");
   await db.until(`side().includes("Live") && main().includes("booted")`);
   await db.run(`location.hash = "#in/f/"`);
   await db.until(`rows().length === 0 && main().includes("Nothing here")`);

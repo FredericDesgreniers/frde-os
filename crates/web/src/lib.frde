@@ -166,7 +166,6 @@ pub struct Step {
     pub parts_of_the_picture_that_changed: Vec<Rect>,
     pub texts_to_type_in: IfItChanged<Vec<Rect>>,
     pub maps: IfItChanged<Vec<Rect>>,
-    pub links: IfItChanged<Vec<(Rect, String)>>,
     pub caret: Rect,
     pub ends: Ends,
     pub words: IfItChanged<Vec<Read>>,
@@ -241,9 +240,6 @@ impl<D: BlockDevice> Machine<D> {
     }
     pub fn texts_to_type_in(&self) -> &[Rect] {
         &self.surface.texts_that_the_page_knows
-    }
-    pub fn links_that_the_page_knows(&self) -> &[(Rect, String)] {
-        &self.surface.links_that_the_page_knows
     }
     pub fn words_as_last_heard(&self) -> &[Read] {
         &self.surface.words_that_the_page_heard
@@ -380,7 +376,7 @@ impl<D: BlockDevice> Machine<D> {
         })?;
         (out.texts_to_type_in, out.caret, out.ends) = (self.surface.take_texts_if_they_changed(), self.surface.caret, self.surface.ends);
         (out.words, out.steps_back) = self.surface.take_words_and_steps_back_if_they_changed(up);
-        (out.maps, out.links) = (self.surface.take_maps_if_they_changed(), self.surface.take_links_if_they_changed());
+        out.maps = self.surface.take_maps_if_they_changed();
         out.theme = self.surface.take_theme_if_it_changed(self.rt.state());
         out.requests.extend(self.surface.requests_for_maps_and_pictures(up));
         Ok(out)

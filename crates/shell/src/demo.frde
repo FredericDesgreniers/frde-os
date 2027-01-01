@@ -1,4 +1,4 @@
-use crate::{pages::{button, card, text}, Page};
+use crate::pages::{button, card, text};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{ABOUT, Passkey, Permission, State};
 use fos_ui::{Node, Tone};
@@ -45,10 +45,6 @@ impl Outside {
 
 fn link(label: &str, url: &str) -> Node {
     button(label, leads_to(url))
-}
-
-pub(crate) fn leads_outside<'a>(page: &Page, action: &'a Value) -> Option<&'a str> {
-    action["open"].as_str().filter(|_| *page == Page::Home || page.is(ABOUT))
 }
 
 pub(crate) fn leads_to(url: &str) -> Value {
