@@ -226,10 +226,10 @@ fn whether_encryption_is_found_where_it_is_and_only_there(programs: &[Program]) 
         let program = fs::read(&p.path).unwrap();
         IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS.iter().all(|name| names(&program, name))
     });
-    let hidden = [lang::NEW_KEYS].into_iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS` in check.rs is in it. Correct the names there."));
+    let hidden = [lang::NEW_KEYS].into_iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS` in check.frde is in it. Correct the names there."));
     let plain = |file: &str| programs.iter().find(|p| p.file == file).map(|p| encrypts_with_new_keys_in_every_run(&fs::read(&p.path).unwrap()));
     let loud = SURELY_DO_NOT_ENCRYPT.into_iter().filter(|file| plain(file) != Some(false)).map(|file| {
-        format!("{file} can't encrypt, but it isn't there or has the vault in it. Then its tests always run again. If one of its files encrypts now, move it in `TOGETHER_WITH_THE_SLOWEST_FIRST` in lang.rs.")
+        format!("{file} can't encrypt, but it isn't there or has the vault in it. Then its tests always run again. If one of its files encrypts now, move it in `TOGETHER_WITH_THE_SLOWEST_FIRST` in lang.frde.")
     });
     hidden.chain(loud).collect()
 }

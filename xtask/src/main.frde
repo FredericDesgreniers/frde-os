@@ -1,18 +1,18 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   cargo xtask run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless]   boot it
-//!   cargo xtask connect google [file]        let the system read your calendar and mail
-//!   cargo xtask connect t3 [link]            pair with T3 Code on one of your computers
-//!   cargo xtask eval [model...]              score real models on everyday requests
-//!   cargo xtask gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
-//!   cargo xtask e2e [name...]                boot real VMs and break them
-//!   cargo xtask build [--edition=file]       just build it: the EFI file, and the page for browsers
-//!   cargo xtask site <folder>                build it for a web page, into a checkout of the website
-//!   cargo xtask check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
-//!   cargo xtask rules                        take out each rule in rules.toml, to see that a test notices
-//!   cargo xtask review                       print what a reviewer needs for this branch
-//!   cargo xtask land                         check everything, move main to this branch, and publish it
-//!   cargo xtask publish                      put main on the website, if landing couldn't
+//!   ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless]   boot it
+//!   ./os connect google [file]        let the system read your calendar and mail
+//!   ./os connect t3 [link]            pair with T3 Code on one of your computers
+//!   ./os eval [model...]              score real models on everyday requests
+//!   ./os gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
+//!   ./os e2e [name...]                boot real VMs and break them
+//!   ./os build [--edition=file]       just build it: the EFI file, and the page for browsers
+//!   ./os site <folder>                build it for a web page, into a checkout of the website
+//!   ./os check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
+//!   ./os rules                        take out each rule in rules.toml, to see that a test notices
+//!   ./os review                       print what a reviewer needs for this branch
+//!   ./os land                         check everything, move main to this branch, and publish it
+//!   ./os publish                      put main on the website, if landing couldn't
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
 //! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.

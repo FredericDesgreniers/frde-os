@@ -1,4 +1,4 @@
-# To be read by other scripts: $released is the compiler of the release that is named here, and released_std finds its library, $std.
+# To be read by other scripts: $released is the compiler of the release that is named here, and released_std puts its library into a folder, $std.
 # Both are downloaded once, and refused if they aren't what this says.
 release=compiler-4 std_sum=cd199865098b6cae2b7da4ac30a8068fb969c2e6d6fea555f54adf0a0e7b6f6f
 case "$(uname -sm)" in
@@ -14,7 +14,4 @@ download() {
   chmod +x "$new" && mv "$new" "$to" || exit 1
 }
 download $release $file $sum; released=$to
-released_std() {
-  download $release frde-std.tar $std_sum; std=$to.std; [ -d $std ] && return
-  mkdir -p $std.$$ && tar -xf $to -C $std.$$ && { mv -T $std.$$ $std 2> /dev/null || rm -rf $std.$$; }
-}
+released_std() { download $release frde-std.tar $std_sum; std=$1; rm -rf "$std"; mkdir -p "$std" && tar -xf "$to" -C "$std"; }

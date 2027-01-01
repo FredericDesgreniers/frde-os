@@ -287,9 +287,8 @@ impl Shared {
     fn now(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
     }
-    // WHY: a panic in one connection must not end the others.
     fn bridge(&self) -> MutexGuard<'_, Bridge> {
-        self.bridge.lock().unwrap_or_else(|e| e.into_inner())
+        self.bridge.lock().unwrap()
     }
 
     fn open(accounts: Vec<(String, Account)>, start: Instant) -> Result<Arc<Shared>, String> {
@@ -329,7 +328,7 @@ impl Shared {
         let mut b = self.bridge();
         b.tidy(self.now());
         let still_goes_somewhere = |file: &String| b.waits(file);
-        self.files_on_their_way_from_a_page.lock().unwrap_or_else(|e| e.into_inner()).retain(|file, _| still_goes_somewhere(file));
+        self.files_on_their_way_from_a_page.lock().unwrap().retain(|file, _| still_goes_somewhere(file));
     }
 
     fn stay_until_it_breaks(self: &Arc<Self>, n: usize, account: &Arc<Account>) -> WhyAndWhetherToTryAgain {
@@ -394,7 +393,7 @@ impl Shared {
     fn upload(&self, account: &Account, u: &fos_t3::Upload) {
         let since = Instant::now();
         let bytes = loop {
-            if let Some(bytes) = self.files_on_their_way_from_a_page.lock().unwrap_or_else(|e| e.into_inner()).remove(&u.file) {
+            if let Some(bytes) = self.files_on_their_way_from_a_page.lock().unwrap().remove(&u.file) {
                 break bytes;
             }
             if self.replaced.load(SeqCst) || since.elapsed() > TIME_FOR_A_FILE_ON_ITS_WAY || !self.bridge().waits(&u.file) {
@@ -430,7 +429,7 @@ impl Shared {
                 b.forget(ticket);
                 return Err("the sign-in to T3 Code just changed".into());
             }
-            b = self.news.wait_timeout(b, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
+            b = self.news.wait_timeout(b, Duration::from_millis(500)).unwrap().0;
         };
         let everything_else_goes_on_meanwhile = b;
         drop(everything_else_goes_on_meanwhile);
@@ -449,7 +448,7 @@ impl Shared {
                 // WHY: whoever watches asks again after nothing, and then gets everything from the new one.
                 return if ask.watch { (204, String::new()) } else { (503, "the sign-in to T3 Code just changed".into()) };
             }
-            b = self.news.wait_timeout(b, Duration::from_millis(500)).unwrap_or_else(|e| e.into_inner()).0;
+            b = self.news.wait_timeout(b, Duration::from_millis(500)).unwrap().0;
         }
     }
 }
@@ -520,7 +519,7 @@ impl T3 {
         }
         match read_once_an_app_took_it(size as usize) {
             Some(bytes) => {
-                s.files_on_their_way_from_a_page.lock().unwrap_or_else(|e| e.into_inner()).insert(file, bytes);
+                s.files_on_their_way_from_a_page.lock().unwrap().insert(file, bytes);
             }
             None => s.ended(&file, Err("the page was closed before all of it came")),
         }
@@ -534,7 +533,7 @@ impl T3 {
 
     pub fn pair_or_forget(&self, v: &Value) -> Result<String, String> {
         let file = self.file.get().ok_or("this one has no place for a pairing")?;
-        let _until_this_is_done = self.one_change_at_a_time.lock().unwrap_or_else(|e| e.into_inner());
+        let _until_this_is_done = self.one_change_at_a_time.lock().unwrap();
         let done = match (v["link"].as_str(), v["forget"].as_str()) {
             (Some(link), _) => match code_alone(link) {
                 // WHY: an address that can't be read isn't the same as none, because the code may be for another computer.
@@ -555,7 +554,7 @@ impl T3 {
     fn shared(&self) -> Result<Option<Arc<Shared>>, String> {
         let Some(file) = self.file.get() else { return Ok(None) };
         let stamp = fs::metadata(file).and_then(|m| m.modified()).ok();
-        let mut open = self.connected_since_the_file_changed.lock().unwrap_or_else(|e| e.into_inner());
+        let mut open = self.connected_since_the_file_changed.lock().unwrap();
         if open.0 != stamp {
             if let Some(old) = open.1.take() {
                 old.replaced.store(true, SeqCst);

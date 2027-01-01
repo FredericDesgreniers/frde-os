@@ -61,7 +61,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn is_ours(file: &str) -> bool {
-    ["crates/", "frde-lang/src/", "frde-lang/layers/"].iter().any(|f| file.starts_with(f))
+    ["crates/", "xtask/", "frde-lang/src/", "frde-lang/layers/"].iter().any(|f| file.starts_with(f))
 }
 
 // WHY: Rust builds some programs with our layers, and says of nothing in them who uses it. So whatever has its name there counts as used,
@@ -97,7 +97,7 @@ fn wrong_in(lists: &[String], root: &str, only_rust_has: &str, text_of: &dyn Fn(
     for (at, f) in &all {
         let (file, line, name) = at;
         if !f.checked {
-            wrong.push(format!("`{name}` in {file}:{line} was never checked, because no program uses it, and none that has it was made with `--all`. See `tests` in lang.rs."));
+            wrong.push(format!("`{name}` in {file}:{line} was never checked, because no program uses it, and none that has it was made with `--all`. See `tests` in lang.frde."));
         } else if !f.used && !f.of_a_trait && is_ours(file) && !rust.contains(at) {
             wrong.push(format!("`{name}` in {file}:{line} is used by no program and no test. Remove it, or use it."));
         }
@@ -154,6 +154,8 @@ mod tests {
         assert_eq!(wrong(&[&one], ""), ["a", "c", "d"], "nobody has to use what a trait wants");
         let other = line([1, 1, 0], 1, 3, "a").replace("../crates", "/r/frde-lang/../crates");
         assert_eq!(wrong(&[&one, &other], ""), ["c", "d"], "it's enough if one of them uses it");
+        let of_the_tool = line([0, 1, 0], 1, 3, "a").replace("../crates/x/", "../xtask/");
+        assert_eq!(wrong_in(&[of_the_tool], "/r", "", &|_| String::new()).len(), 1);
     }
 
     #[test]

@@ -116,7 +116,7 @@ fn make_unless_nothing_changed(passed: &Passed, to: &Path, anyway: bool, from: &
     }
     if let Some(was) = was.filter(|was| *was != now) {
         passed.forget_as_it_runs_again("made", &was);
-        return Err(format!("{} is another one now, although `./os check` would have said that nothing in it changed. Something goes into it that `hash_of_all_that_decides_what_is_made` in lang.rs doesn't know, or the compiler doesn't always do the same. Solve that before anything else.", to.display()));
+        return Err(format!("{} is another one now, although `./os check` would have said that nothing in it changed. Something goes into it that `hash_of_all_that_decides_what_is_made` in lang.frde doesn't know, or the compiler doesn't always do the same. Solve that before anything else.", to.display()));
     }
     passed.add("made", &now);
     Ok(())
@@ -369,7 +369,7 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "crates/web-data", "crates/web-db", "assets/fonts"])) {
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json", "crates/json-derive", "crates/web-ui", "crates/web-data", "crates/web-db", "assets/fonts"])) {
         Ok(list) => list,
         Err(why) => return vec![why],
     };
