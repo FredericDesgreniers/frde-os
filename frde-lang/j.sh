@@ -24,7 +24,8 @@ served() {
 # What must not compile.
 wrong() {
   what=$(cat $1.name)
-  ${FRDE:-./target/frde} build --js $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
+  how=--js; grep -q '^#\[\(shared\|change\|effect\)' $1.frde && how=--serve
+  ${FRDE:-./target/frde} build $how $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
 }
 # A library, of which only what a program uses is looked at. But not what it says can go between a server and a browser.
 library() {
@@ -52,12 +53,12 @@ crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossi
 names() { node tests/web/names.mjs && node tests/web/sums.mjs; }
 case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
-mkdir -p target/js/served; rm -f target/js/wrong-*
+mkdir -p target/js/served; rm -rf target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
 all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
-  echo program program; echo live ${SEED:-1}; echo names -; echo styled -
+  echo program program; echo program shared; echo live ${SEED:-1}; echo names -; echo styled -
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done

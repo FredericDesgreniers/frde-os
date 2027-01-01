@@ -742,6 +742,7 @@ function guess(n, g) {
 function new_guesses() {
   const all = [];
   signs ??= new_signs();
+  all.from_ = pressed;
   all.done_ = signs?.runs_(pressed);
   return all;
 }

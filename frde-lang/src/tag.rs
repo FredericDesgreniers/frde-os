@@ -291,9 +291,10 @@ fn asks_the_server(f: L<Fn>, ret: L<Ty>, b: &Body) -> R<L<Fn>> {
     Ok(keep(Fn { ret: Some(promise_of(ret)?), body: Some(keep(Body { words: ParsedOrNot::Parsed(expr), blocks: &b.blocks[..0], names_in_calls_of_macros: &b.names_in_calls_of_macros[..0] })), ..*f }))
 }
 // WHY: the same name in two modules has to be two things, and where it's written is all that a parser knows of that.
-pub fn name_from_outside(f: &Fn) -> String {
-    let file = std::path::Path::new(f.name.span.place().0).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
-    format!("{file}.{}", f.name.sym)
+pub fn name_from_outside(f: &Fn) -> String { crate::shared::name_from_outside(f).unwrap_or_else(|| name_in_its_file(f.name.span, f.name.sym)) }
+pub fn name_in_its_file(at: Span, name: Sym) -> String {
+    let file = std::path::Path::new(at.place().0).file_stem().map_or(String::new(), |s| s.to_string_lossy().into_owned());
+    format!("{file}.{name}")
 }
 fn promise_of(ret: L<Ty>) -> R<L<Ty>> {
     let mut w = SourceWithNodes { text: "::web::Promise<$0>".into(), nodes: vec![] };

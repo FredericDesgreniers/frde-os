@@ -36,6 +36,7 @@ mod own_fns;
 mod parse;
 mod pieces;
 mod run;
+mod shared;
 mod said;
 mod tables;
 mod style;
