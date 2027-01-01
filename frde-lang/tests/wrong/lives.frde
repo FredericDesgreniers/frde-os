@@ -2407,3 +2407,35 @@ fn main() { static K: std::sync::Mutex<&str> = std::sync::Mutex::new(""); fn kee
 fn a(x: &mut u8) { *x += 1 }
 const ALL: &[(&str, fn(&mut u8))] = &[("a", a)];
 fn main() { let w = |n: &str| n.len() > 0; let l: Vec<(&str, fn(&mut u8))> = ALL.iter().filter(|c| w(c.0)).copied().collect(); let mut x = 1; for (_, f) in l { f(&mut x); } println!("{x}"); }
+//# only_the_item_says_gone_from_the_type
+use std::iter::Once;
+trait Tr { type Out; fn get(self) -> Self::Out; }
+struct Foo<T, I>(T, I);
+impl<T, U, I: Iterator<Item = (T, U)>> Tr for Foo<T, I> { type Out = T; fn get(self) -> T { self.0 } }
+fn main() {
+    let v: &'static str;
+    { let s = String::from("gone gone gone gone"); let o: Once<(&'static str, u8)> = std::iter::once(("x", 1)); v = Foo(s.as_str(), o).get(); }
+    let other = String::from("here here here here");
+    println!("{} {}", v, other);
+}
+//# only_the_item_says_gone_from_its_lifetime
+trait Tr { type Out; fn get(self) -> Self::Out; }
+struct Foo<'a, I>(&'a str, I);
+impl<'a, U, I: Iterator<Item = (&'a str, U)>> Tr for Foo<'a, I> { type Out = &'a str; fn get(self) -> &'a str { self.0 } }
+fn main() {
+    let v: &'static str;
+    { let s = String::from("gone gone gone gone"); let o: std::iter::Once<(&'static str, u8)> = std::iter::once(("x", 1)); v = Foo(s.as_str(), o).get(); }
+    let other = String::from("here here here here");
+    println!("{} {}", v, other);
+}
+//# only_the_item_says_gone_into_a_cell
+use std::cell::RefCell;
+trait Put { fn put(self); }
+struct W<'c, T, I>(&'c RefCell<Vec<T>>, I);
+impl<'c, T, U, I: Iterator<Item = (T, U)>> Put for W<'c, T, I> { fn put(mut self) { let x = self.1.next().unwrap(); self.0.borrow_mut().push(x.0); } }
+fn main() { let c: RefCell<Vec<&'static str>> = RefCell::new(vec![]); { let s = String::from("gone gone gone gone"); W(&c, std::iter::once((s.as_str(), 1u8))).put(); } let o = String::from("here here here here"); println!("{} {o}", c.borrow()[0]); }
+//# right-the_item_lasts_longer_than_it_has_to
+trait Tr { type Out; fn get(self) -> Self::Out; }
+struct Foo<T, I>(T, I);
+impl<T, U, I: Iterator<Item = (T, U)>> Tr for Foo<T, I> { type Out = (T, Option<(T, U)>); fn get(mut self) -> Self::Out { let n = self.1.next(); (self.0, n) } }
+fn main() { let s = String::from("here"); let it: std::iter::Once<(&'static str, u8)> = std::iter::once(("x", 1)); println!("{:?}", Foo(s.as_str(), it).get()); }

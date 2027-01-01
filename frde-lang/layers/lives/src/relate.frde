@@ -151,7 +151,11 @@ fn place_of_param(i: u32, type_count: usize) -> usize {
 fn put_what_is_known_of_params(known: Map<Ty, Ty>, type_count: usize, all: &mut [Ty]) {
     for (p, a) in known {
         if let Kind::Param(i, _) = *p {
-            all[place_of_param(i, type_count)] = a;
+            let place = &mut all[place_of_param(i, type_count)];
+            let is_open = *place == Ty::error();
+            if is_open {
+                *place = a;
+            }
         }
     }
 }

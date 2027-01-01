@@ -1,4 +1,3 @@
-
 pub type Sum = [u8; 20];
 
 #[derive(Clone)]

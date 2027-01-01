@@ -646,3 +646,5 @@ S([Some('c'), None]) S([Some("text"), None]) B(1.5)
 123true
 //# lives-right-only_the_item_says_what_it_is
 2
+//# lives-right-the_item_lasts_longer_than_it_has_to
+("here", Some(("x", 1)))

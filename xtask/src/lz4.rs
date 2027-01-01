@@ -1,4 +1,3 @@
-
 const SHORTEST: usize = 4;
 const FARTHEST: usize = 0xffff;
 // WHY: LZ4 says so, and the page may copy more than it needs because of it.
