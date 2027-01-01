@@ -251,13 +251,16 @@ const in_chrome = async () => {
     press("#sign"); await until(() => said().startsWith("signed")); const signed = said().split(" ");
     press("#other"); const wrong = await until(() => q("#wrong").textContent);
     f.remove();
-    return { hidden, seen, made, signed, wrong };
+    // As a style of a library brings them, in itself.
+    const letters = await new FontFace("Ours", "url(data:font/otf;base64,${fs.readFileSync("../assets/fonts/ui-regular-common.otf", "base64")})").load().then((l) => l.status, (e) => e.name);
+    return { hidden, seen, made, signed, wrong, letters };
   })()`;
   await send("WebAuthn.enable");
   await send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
   await send("Page.navigate", { url: `http://localhost:${port}/` });
   const p = await asks(inside);
   is("a page in a frame", [p.hidden, p.seen, p.wrong], ["none", "", "NotAllowedError"]);
+  is("letters that come along in a style", p.letters, "loaded");
   const [, id, client, auth, key] = p.made ?? [], [, by, client2, auth2, signature] = p.signed ?? [], of = (s) => Buffer.from(s ?? "", "base64url");
   is("what a passkey signs", [client, client2].map((c) => { const { type, challenge, origin } = JSON.parse(of(c) + "" || "{}"); return [type, challenge, origin]; }), ["create", "get"].map((t) => [`webauthn.${t}`, "BwcH_-A", `http://localhost:${port}`]));
   const site = createHash("sha256").update("localhost").digest("hex");

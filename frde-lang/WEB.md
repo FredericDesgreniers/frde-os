@@ -157,7 +157,7 @@ fn Queue(team: Live<String>) -> Html {
 }
 ```
 
-The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors and icons are, because a test in `crates/ui` compares them. `tests/web/look.frde` shows every component there is.
+The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. `tests/web/look.frde` shows every component there is.
 
 ### `server`
 

@@ -23,6 +23,7 @@ const WORDS_COME_IN_MS: i64 = 60;
 const PULLED_DOWN_TO_BE_PUT_AWAY: i32 = 24;
 const GONE_FROM_SIGHT_WHEN_PULLED_DOWN: i32 = 96;
 const PUSHED_DOWN_TO_CLOSE: i32 = 60;
+const AN_ANSWER_THAT_STILL_GROWS: &str = "an answer that still grows";
 const LINES_IN_THE_BUBBLE: usize = 5;
 const HINT_STAYS_WHILE_AN_APP_HAS_THE_KEYS_MS: u64 = 3000;
 const OPENS_INTO_A_RING_MS: i64 = 130;
@@ -73,6 +74,7 @@ pub struct Agent {
     round_button_stops: Option<u64>,
     bubble_warns_for_the_system: bool,
     says_until_put_away: String,
+    what_the_close_button_is_for: String,
     panel: Rect,
     bubble_at: Rect,
     stands_on: i32,
@@ -116,11 +118,14 @@ struct Words {
     said: Vec<String>,
     color: u32,
     undo_the_request: Option<u64>,
-    is_a_problem: bool,
+    can_be_closed_with_a_button: bool,
     hint_of_the_tour: Vec<String>,
 }
 
 impl Words {
+    fn room_for_the_close_button(&self) -> i32 {
+        if self.can_be_closed_with_a_button { CLOSE + 4 } else { 0 }
+    }
     fn height(&self) -> i32 {
         let gap = if self.said.is_empty() || self.hint_of_the_tour.is_empty() { 0 } else { 10 };
         (self.said.len() + self.hint_of_the_tour.len()) as i32 * Style::BODY.line_height() + gap
@@ -249,6 +254,7 @@ pub struct Talk<'a> {
     pub page: &'a Page,
     pub foot_of_the_page: Option<i32>,
     pub hint: Option<(String, Vec<Offer>)>,
+    pub is_made_for_fingers_that_swipe_it_away: bool,
     pub work_waits_for_the_answer: bool,
     pub raised: Option<i32>,
 }
@@ -300,6 +306,7 @@ impl Agent {
             round_button_stops: None,
             bubble_warns_for_the_system: false,
             says_until_put_away: String::new(),
+            what_the_close_button_is_for: String::new(),
             panel: Rect::default(),
             bubble_at: Rect::default(),
             stands_on: 0,
@@ -335,10 +342,8 @@ impl Agent {
         core::mem::take(&mut self.said_ms) > 0
     }
 
-    pub fn put_away(&mut self, what: &str) {
-        if self.said.as_ref().is_some_and(|item| when_and_what(item) == what) {
-            self.hush();
-        }
+    pub fn still_says(&self, what: &str) -> bool {
+        self.what_the_close_button_is_for == what
     }
 
     pub fn told(&self) -> Option<(&str, bool)> {
@@ -463,7 +468,7 @@ impl Agent {
         all.extend(links.iter().map(|touch| (place_or_none_if_out_of_sight(touch), touch.clone())));
         if self.bubble.target() > 0 && !self.open {
             all.extend(self.links_in_sight.iter().cloned());
-            all.extend(self.close_button.map(|r| (r, Touch::PutAway(self.says_until_put_away.clone()))));
+            all.extend(self.close_button.map(|r| (r, Touch::PutAway(self.what_the_close_button_is_for.clone()))));
             all.extend(self.offers.iter().map(|(r, offer)| (*r, Touch::Offer(offer.clone()))));
         }
         let p = self.panel;
@@ -510,7 +515,7 @@ impl Agent {
         if self.bubble_has(x, y) {
             let is_nowhere_in_the_conversation = self.bubble_warns_for_the_system;
             return match &self.bubble_has_news_of {
-                _ if is_nowhere_in_the_conversation => Touch::PutAway(self.says_until_put_away.clone()),
+                _ if is_nowhere_in_the_conversation => Touch::PutAway(self.what_the_close_button_is_for.clone()),
                 Some(app) => Touch::GoToAppOfNews(app.clone()),
                 None => Touch::OpenOrClose,
             };
@@ -791,11 +796,17 @@ impl Agent {
             self.pulled_down.aim(0);
         }
         let undo_w = undo_width(fonts);
+        let can_be_closed_with_a_button = !talk.is_made_for_fingers_that_swipe_it_away || self.said_is_problem(talk, said);
+        let room_for_the_close_button = if can_be_closed_with_a_button { CLOSE + 4 } else { 0 };
         let mut more_of_the_same_answer = false;
         let keeps_what_it_had_while_it_fades = !shown;
         if !keeps_what_it_had_while_it_fades {
             self.bubble_has_news_of = news;
-            let side = turn.map_or(0, |_| undo_w + 6) + if self.said_is_problem(talk, said) { CLOSE + 4 } else { 0 };
+            let says = if answers && talk.notice.is_none() { AN_ANSWER_THAT_STILL_GROWS } else { &self.says_until_put_away };
+            let hints = hint.iter().flat_map(|(words, offers)| [words.as_str()].into_iter().chain(offers.iter().map(Offer::label)));
+            self.what_the_close_button_is_for = [says].into_iter().chain(hints).collect::<Vec<_>>().join("\n");
+            let side = turn.map_or(0, |_| undo_w + 6) + room_for_the_close_button;
+            let beside_the_hint = if text.is_none() { room_for_the_close_button } else { 0 };
             let mut lines = text.map_or(Vec::new(), |n| if answers { wrap(fonts, body, &n, most - side) } else { wrap_finished(fonts, body, &n, most - side, true) });
             if lines.len() > LINES_IN_THE_BUBBLE {
                 if answers {
@@ -809,7 +820,7 @@ impl Agent {
                     last.push('…');
                 }
             }
-            self.words_in_the_bubble = Words { said: lines, color, undo_the_request: turn, is_a_problem: self.said_is_problem(talk, said), hint_of_the_tour: hint.map_or(Vec::new(), |(h, _)| wrap_finished(fonts, body, h, most, true)) };
+            self.words_in_the_bubble = Words { said: lines, color, undo_the_request: turn, can_be_closed_with_a_button, hint_of_the_tour: hint.map_or(Vec::new(), |(h, _)| wrap_finished(fonts, body, h, most - beside_the_hint, true)) };
             self.offers = hint.iter().flat_map(|(_, offers)| offers).map(|o| (Rect::default(), o.clone())).collect();
             let kind = 1 + if answers { 1 } else { color << 2 | hint.is_some() as u32 };
             let before = core::mem::replace(&mut self.kind_of_words, kind);
@@ -834,8 +845,8 @@ impl Agent {
         }
         let mut widest = |lines: &[String]| lines.iter().map(|l| fonts.width(body, l)).max().unwrap_or(0);
         let (said_w, hint_w) = (widest(&words.said), widest(&words.hint_of_the_tour));
-        let side = words.undo_the_request.map_or(0, |_| undo_w + 6) + if words.is_a_problem { CLOSE + 4 } else { 0 };
-        let mut bubble_w = (said_w + side).max(hint_w).max(wide) + 36;
+        let side = words.undo_the_request.map_or(0, |_| undo_w + 6) + words.room_for_the_close_button();
+        let mut bubble_w = (said_w + side).max(hint_w + if words.said.is_empty() { words.room_for_the_close_button() } else { 0 }).max(wide) + 36;
         let is_almost_as_wide_as_the_pill = bubble_w > pill_w - 48;
         if is_almost_as_wide_as_the_pill {
             bubble_w = pill_w;
@@ -868,9 +879,9 @@ impl Agent {
         }
         let b = self.bubble_at;
         let said_h = words.said.len() as i32 * body.line_height();
-        let undo = words.undo_the_request.map(|_| Rect::new(b.x + b.w - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
+        let undo = words.undo_the_request.map(|_| Rect::new(b.x + b.w - words.room_for_the_close_button() - undo_w - 9, b.y + 10 + (said_h - UNDO_H) / 2, undo_w, UNDO_H));
         let words_end = b.x + 18 + said_w;
-        self.close_button = words.is_a_problem.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 6, CLOSE, CLOSE)).filter(|_| shown);
+        self.close_button = words.can_be_closed_with_a_button.then(|| Rect::new(b.x + b.w - CLOSE - 8, b.y + 10 + (body.line_height() - CLOSE) / 2, CLOSE, CLOSE)).filter(|_| shown);
         self.links_in_sight = undo.zip(words.undo_the_request.map(Touch::Undo)).filter(|_| shown).into_iter().collect();
         let has_lines_from_a_wider_screen_while_it_fades = !shown && b.w > full.w;
         let (left, top) = ((full.w - open_w) / 2, bottom - BOTTOM - foot - RULE - chat_h - head + slid_behind_the_prompt);
@@ -1355,7 +1366,7 @@ fn draw_bubble(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
 
 fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     let line_h = Style::BODY.line_height();
-    let Words { said, color, hint_of_the_tour: hint, is_a_problem, .. } = &b.words;
+    let Words { said, color, hint_of_the_tour: hint, can_be_closed_with_a_button, .. } = &b.words;
     let (left, top) = (b.words_from.0 + 18, b.words_from.1 + 10);
     for (i, l) in said.iter().enumerate() {
         c.text(fonts, Style::BODY, left, top + i as i32 * line_h, *color, l);
@@ -1376,8 +1387,8 @@ fn draw_words(b: &Bubble, c: &mut Canvas, fonts: &mut Fonts, t: &Theme) {
     if let Some(r) = b.undo {
         draw_undo(r, c, fonts, t);
     }
-    if *is_a_problem {
+    if *can_be_closed_with_a_button {
         let right = b.at.x + b.at.w;
-        c.icon(fonts, "x", Rect::new(right - 8 - CLOSE + 6, b.words_from.1 + 12, 16, 16), t.muted);
+        c.icon(fonts, "x", Rect::new(right - 8 - CLOSE + 6, top + (line_h - 16) / 2, 16, 16), t.muted);
     }
 }

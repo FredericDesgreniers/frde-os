@@ -78,8 +78,8 @@ impl Style {
         (self.line_height() - size) / 2 + size - size / 6
     }
 
-    const fn closer_in_64ths(self) -> i32 {
-        let thousandths_closer = match (self.font, self.size) {
+    pub(crate) const fn thousandths_closer(self) -> i32 {
+        match (self.font, self.size) {
             (Font::Mono, _) | (_, ..=11) => 0,
             (_, ..=13) => 3,
             (_, ..=15) => 9,
@@ -87,8 +87,11 @@ impl Style {
             (_, ..=20) => 17,
             (_, ..=28) => 20,
             _ => 22,
-        };
-        (self.size as i32 * 64 * thousandths_closer + 500) / 1000
+        }
+    }
+
+    const fn closer_in_64ths(self) -> i32 {
+        (self.size as i32 * 64 * self.thousandths_closer() + 500) / 1000
     }
 }
 

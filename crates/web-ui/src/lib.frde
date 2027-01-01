@@ -2,8 +2,8 @@
 //!
 //! Owns: how a web page of ours looks: components, their style, and what stands in a place until its value is there.
 //! Never: asks a server for anything, knows what a page is about, or has a color or a size of its own that `ui` has too.
-//! Instead: colors and icons are those of `ui`, whose tests fail if they differ, and what a page is about is in the page.
-//! Distrusts: nothing. What a browser or a server says is only ever shown as text.
+//! Instead: colors, sizes and icons are those of `ui`, whose tests fail if they differ, and what a page is about is in the page.
+//! Distrusts: nothing. What a browser or a server says is shown as text, and an address is looked over by what frde-lang makes of a tag.
 #![forbid(unsafe_code)]
 
 pub mod icons;
