@@ -499,6 +499,31 @@ fn an_index_never_has_a_value_that_was_cleared_where_it_was_written() {
     assert!(found > 5000 && cleared > 100, "{found} {cleared}");
 }
 
+struct PutsAnother;
+impl Redacts for PutsAnother {
+    fn note(&mut self, _: u64, _: &[u8]) -> Change {
+        Change::Keep
+    }
+    fn value(&mut self, _: u32, _: &[u8], _: u32, _: u64, v: &Value) -> Change {
+        if *v == Value::Text(SECRET) { Change::To(b"another".to_vec()) } else { Change::Keep }
+    }
+}
+
+#[test]
+fn what_is_put_in_the_place_of_a_value_is_in_an_index_that_is_made_again() {
+    let mut db = format(4000, 1);
+    turn_on(&mut db, 1).unwrap();
+    one(&mut db, 2, &[Write::from_now_on(b"e", 1, 2, Value::Text(SECRET))]);
+    let mut f = db.forget();
+    while db.forget_step(&mut f, &mut PutsAnother).unwrap() == Forgotten::More {}
+    let (another, now) = (Value::Bytes(b"another"), db.now(1000));
+    assert_eq!(db.get(1, b"e", 1, now, |r| r.value == another).unwrap(), Some(true));
+    assert_eq!((how_many_have(&mut db, Value::Text(SECRET)), how_many_have(&mut db, another)), (0, 0));
+    db.commit(3, &[Tx { partition: 5, writes: &[Write::at_all_times(b"index", 1, Value::Bool(false)).of_the_system()], ..Default::default() }]).unwrap();
+    turn_on(&mut db, 4).unwrap();
+    assert_eq!((how_many_have(&mut db, Value::Text(SECRET)), how_many_have(&mut db, another)), (0, 1));
+}
+
 #[test]
 fn nothing_gets_past_what_has_to_be_kept_or_gone() {
     let hold_name = Db::<SimDisk>::keep_until(b"a/");

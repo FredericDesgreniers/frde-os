@@ -2860,3 +2860,10 @@ file = "frde-db/facts/src/read.frde"
 code = "self.has_the_value(&i, at)?"
 without = "true"
 test = "frde-db/facts/tests/rules.frde an_index_never_has_a_value_that_was_cleared_where_it_was_written"
+
+[[rule]]
+rule = "What is refused costs nothing of the past"
+file = "frde-db/runs/src/store.frde"
+code = "self.files.space.free() + self.files.space.waiting_for_more_roots() + facts + notes >= chunks"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde what_is_refused_costs_nothing_of_the_past"

@@ -439,7 +439,7 @@ impl<D: BlockDevice> Store<D> {
                 self.save_root()?;
             } else if self.merge.is_some() || self.join.is_some() {
                 self.stop_work_that_can_begin_again();
-            } else if !self.forget_the_oldest()? && !self.join_as_many_segments_as_fit()? {
+            } else if !(self.has_room_once_the_past_is_gone(chunks) && self.forget_the_oldest()?) && !self.merge_what_is_there_twice()? && !self.join_as_many_segments_as_fit()? {
                 return Err(StoreError::Full);
             }
         }
@@ -451,7 +451,7 @@ impl<D: BlockDevice> Store<D> {
         while self.files.space.free() < self.live_chunks() + 2 * chunks {
             if self.files.space.free_after_more_roots() {
                 self.save_root()?;
-            } else if !self.merge_what_is_there_twice()? && !self.forget_the_oldest()? {
+            } else if !self.merge_what_is_there_twice()? && !(self.has_room_once_the_past_is_gone(self.live_chunks() + 2 * chunks) && self.forget_the_oldest()?) {
                 break;
             }
         }
@@ -503,8 +503,24 @@ impl<D: BlockDevice> Store<D> {
         Ok(())
     }
 
+    fn newest_that_may_go(&self) -> u64 {
+        self.in_files.0.min(self.needed_after)
+    }
+
+    // WHY: the past never comes back. So none of it goes for something that is refused anyway.
+    fn has_room_once_the_past_is_gone(&self, chunks: u32) -> bool {
+        if !self.layout.settings.forgets_the_oldest_when_full {
+            return false;
+        }
+        let until = self.newest_that_may_go();
+        let facts: u32 = self.levels.iter().flat_map(|l| &l.buried).filter(|b| b.seen_before <= until).map(|b| b.file.chunk_count()).sum();
+        let all_but_the_last = self.journal.len().saturating_sub(1);
+        let notes: u32 = self.journal[..all_but_the_last].iter().take_while(|(s, _)| s.last_tx <= until).map(|(s, _)| s.file.chunk_count()).sum();
+        self.files.space.free() + self.files.space.waiting_for_more_roots() + facts + notes >= chunks
+    }
+
     fn oldest_that_may_go(&self) -> (Option<u64>, Option<u64>) {
-        let until = self.in_files.0.min(self.needed_after);
+        let until = self.newest_that_may_go();
         let facts = self.levels.iter().flat_map(|l| &l.buried).map(|b| b.seen_before).min().filter(|t| *t <= until);
         let notes = self.journal.first().filter(|_| self.journal.len() > 1).map(|(s, _)| s.last_tx).filter(|t| *t <= until);
         (facts, notes)

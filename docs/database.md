@@ -86,7 +86,7 @@ with 10 million changes of a thousand others next to it, one value of a tenant t
 So a very busy one gets a partition of its own. Moving one that is there already isn't built.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
-disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more.
+disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.
 
 ## What it promises
 
@@ -113,6 +113,7 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - **Whoever may rule a tenant can give themselves everything in it.**
 - An index needs room for itself. If there is too little, turning it on is refused, and so is a write that changes too much of one, and nothing else changes. How much room something takes is worked out before it's saved.
 - What an index finds is looked up once more, as a value may have been cleared since. That is about 1 µs for each.
+- **An index leaves out what a redactor puts in the place of a value**, until it's written again or the index is made again. `get` and `scan` have it at once. A value that is only cleared leaves no such gap.
 - Only values of up to 512 bytes are in an index. One that is made again starts anew, and the next erase clears the old one.
 - After an error while saving, a database saves nothing more until it's opened again, as it may not know all that it saved.
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.

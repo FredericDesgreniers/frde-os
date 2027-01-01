@@ -1005,6 +1005,41 @@ fn nothing_stays_of_a_record_that_has_no_room() {
 }
 
 #[test]
+fn what_is_refused_costs_nothing_of_the_past() {
+    let (mut refused, mut forgot) = (0, 0);
+    for seed in 0..120 {
+        let mut rng = Rng::new(seed);
+        let mut s = Store::format(SimDisk::new(1000 + rng.below(4000), seed), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+        let room = s.bytes_for_files();
+        for tx in 1..200 {
+            commit(&mut s, tx, tx as i64, &[Known { key: vec![rng.below(5) as u8], tx, from: 0, to: FOREVER, value: vec![1; rng.below(3000) as usize] }]).unwrap();
+            if rng.one_in(10) {
+                s.put_all_in_files().unwrap();
+            }
+            if rng.one_in(2) {
+                s.step().unwrap();
+            }
+        }
+        s.never_forget_after(if rng.one_in(3) { rng.below(200) } else { u64::MAX });
+        for _ in 0..8 {
+            s.put_all_in_files().unwrap();
+            let (tx, oldest) = (s.last_tx() + 1, s.horizon().max(1));
+            let before = (s.horizon(), s.times_the_past_moved(), everything(&mut s, oldest).unwrap());
+            let large = Known { key: b"large".to_vec(), tx, from: 0, to: FOREVER, value: vec![2; rng.below(room) as usize] };
+            match commit(&mut s, tx, tx as i64, &[large]) {
+                Ok(()) => forgot += (s.horizon() > before.0) as u32,
+                Err(e) => {
+                    assert_eq!((e, s.horizon(), s.times_the_past_moved()), (StoreError::Full, before.0, before.1), "seed {seed}");
+                    assert!(everything(&mut s, oldest).unwrap() == before.2, "seed {seed}");
+                    refused += 1;
+                }
+            }
+        }
+    }
+    assert!(refused > 100 && forgot > 20, "{refused} refused, {forgot} forgot");
+}
+
+#[test]
 fn what_is_saved_always_gets_into_the_files() {
     let (mut saved, mut refused) = (0, 0);
     for seed in 0..150 {

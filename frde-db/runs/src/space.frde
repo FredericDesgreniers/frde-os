@@ -52,6 +52,9 @@ impl Space {
     pub fn free_after_more_roots(&self) -> bool {
         !self.let_go_by_the_newest_root.is_empty() || !self.let_go_by_the_next_root.is_empty()
     }
+    pub fn waiting_for_more_roots(&self) -> u32 {
+        many(&self.let_go_by_the_newest_root) + many(&self.let_go_by_the_next_root)
+    }
     pub fn is_free(&self, chunk: Chunk) -> bool {
         self.used.get(chunk as usize) == Some(&false)
     }
