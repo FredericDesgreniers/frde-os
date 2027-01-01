@@ -628,6 +628,46 @@ fn only_an_old_disk_is_emptied() {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Start {
+    Whole,
+    Old,
+    Torn,
+    Empty,
+    CantBeRead,
+}
+
+#[test]
+fn whatever_is_left_of_its_two_starts_a_disk_opens_or_says_why_not() {
+    use Start::*;
+    let all = [Whole, Old, Torn, Empty, CantBeRead];
+    for (at_the_start, in_the_middle) in all.into_iter().flat_map(|a| all.map(|b| (a, b))) {
+        let mut s = format(1, 1200);
+        for tx in 1..=20 {
+            commit(&mut s, tx, tx as i64, &some_facts(&mut Rng::new(tx), tx, 5)).unwrap();
+        }
+        let mut disk = s.into_device();
+        for (block, is) in [(0, at_the_start), (600, in_the_middle)] {
+            match is {
+                Whole => {}
+                Old => disk.write(block, &[&OLD[..], &[7; BLOCK - 8]].concat()).unwrap(),
+                Torn => disk.write(block, &[EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED; BLOCK]).unwrap(),
+                Empty => disk.write(block, &[0; BLOCK]).unwrap(),
+                CantBeRead => disk.broken.push(block),
+            }
+        }
+        let emptied = empty_the_start_if_it_is_of_an_old_disk(&mut disk, &[OLD]);
+        let opened = emptied.map_err(|_| OpenError::Io).and_then(|()| Store::open(disk, no_marks).map(|o| o.not_in_files_yet.len()).map_err(|(e, _)| e));
+        let expected = match (at_the_start, in_the_middle) {
+            (Whole, _) | (_, Whole) => Ok(20),
+            (CantBeRead, _) | (_, CantBeRead) => Err(OpenError::Io),
+            (Old, _) | (_, Old) | (Empty, _) => Err(OpenError::Blank),
+            (Torn, _) => Err(OpenError::Foreign),
+        };
+        assert_eq!(opened, expected, "{at_the_start:?}, {in_the_middle:?}");
+    }
+}
+
 #[test]
 fn a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything() {
     for only_some_of_its_second_start_is_there in [false, true] {
