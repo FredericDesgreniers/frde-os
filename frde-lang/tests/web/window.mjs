@@ -22,6 +22,7 @@ export default async function () {
   await shows("#another", null);
   await shows("#wide", `${matchMedia("(min-width: 700px)").matches ? "wide" : "narrow"} and seen`);
   is("the time", text("#time"), new Date(18e11).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
+  is("a moment, to the second, where the browser is", [text("#moment").length, new Date(text("#moment").replace(" ", "T")).getTime()].join(), "19,1800000000000");
   const point = (s, x, y) => { const b = one(s).getBoundingClientRect(); one(s).dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: b.x + x, clientY: b.y + y })); };
   point("#drawing", 50, 100);
   await shows("#at", "100 50");

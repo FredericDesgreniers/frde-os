@@ -11,11 +11,12 @@ const button = (name) => all("button").find((b) => b.textContent === name);
 
 export default async function () {
   await becomes("the rows", rows, 1);
-  is("what isn't given isn't there", all(".ui-card h3").map((h) => h.textContent).join(), "Vacuum,Blinds,Rows,Chart");
+  is("what isn't given isn't there", all(".ui-card h3").map((h) => h.textContent).join(), "Vacuum,Blinds,Rows,Chart,To");
   is("what is said if a list is empty, and only then", all(".ui-nothing").map((e) => getComputedStyle(e).display === "none").join(), "true,false");
   is("the page that one is on", all("a.ui-card").map((a) => a.getAttribute("aria-current")).join(), "true,");
   is("a tone colors a fill", looks(".ui-stat .ui-bar > i", "backgroundColor"), "rgb(238, 90, 76)");
   is("and a word", looks(".ui-stat[data-tone] > b", "color"), "rgb(122, 73, 0)");
+  is("a row that leads somewhere, and says that it's here", [one("a.ui-item").getAttribute("href"), one("a.ui-item").getAttribute("aria-current")].join(), "#a,true");
   await document.fonts.ready;
   is("it has the letters of the system", document.fonts.check("15px Inter") && [...document.fonts].some((f) => f.status === "loaded"), true);
   is("a bar as long as what it says", one(".ui-stat .ui-bar > i").style.width, "40%");

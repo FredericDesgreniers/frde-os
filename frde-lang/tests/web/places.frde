@@ -33,6 +33,7 @@ fn main() {
         <Shown open={is_even}>"it is " <b>"even"</b> {for r in rows { <i>{r}</i> }}</Shown>
         <p id="phrase"><Phrase>"a " <b>{n}</b> " b"</Phrase></p>
         <div id="tabs">{match n.get() { 0..=1 => <input id="first" />, 2 | 3 => <input id="second" />, _ => "end" }}</div>
+        <p id="way">{if n.get() > 3 { <b>"many"</b> } else { format!("only {}", n.get()) }}</p>
         <Elsewhere><i class="else">"x"</i><i class="else">{n}</i></Elsewhere>
     </main>);
 }

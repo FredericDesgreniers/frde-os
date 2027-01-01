@@ -156,7 +156,7 @@ impl Lines {
                 let (pat, guard) = (self.w.node(ParsedNode::Pat(a.pat)), a.guard.map_or(String::new(), |g| format!("if {}", self.expr(g))));
                 write!(which, "{pat} {guard} => {n},").unwrap();
                 let b = self.expr(a.body);
-                write!(makes, "{} => ::web::made({b}),", if n + 1 == ways.len() { "_".to_string() } else { n.to_string() }).unwrap();
+                write!(makes, "{} => ::web::way(|| {b}),", if n + 1 == ways.len() { "_".to_string() } else { n.to_string() }).unwrap();
             }
             let of = self.expr(of);
             let (pat, way) = self.name();
@@ -176,7 +176,7 @@ impl Lines {
                 self.expr(e)
             };
             let is_last = next.is_none() && !matches!(e.kind, ExprKind::If(..));
-            write!(makes, "{} => ::web::made({b}),", if is_last { "_".to_string() } else { n.to_string() }).unwrap();
+            write!(makes, "{} => ::web::way(|| {b}),", if is_last { "_".to_string() } else { n.to_string() }).unwrap();
             n += 1;
         }
         if which.ends_with("else ") {

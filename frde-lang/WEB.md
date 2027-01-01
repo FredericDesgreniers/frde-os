@@ -123,7 +123,7 @@ What you keep is ordinary structs and lists. There is no second kind of value, a
 
 ### `page`
 
-`if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
+`if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. The tags of a way are only made again when it's another one, or when the pattern of a `match` gives it a name, and a way that is a text follows all that it's made from. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
 needs the tag itself. `window` has what's around the page as something live: its `address` after the `#`, whether it `fits`, and if anyone sees it. Its `site`, `path` and `browser` never change, and a server that begins the page knows them too. `passkeys` makes one and signs with it: what comes back is as the browser gave it, and
 only a server can say if it's right. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
@@ -159,6 +159,9 @@ fn Queue(team: Live<String>) -> Html {
 
 The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. How wide the window is decides whether a list is beside a page, and in the system it's the room that the page gets, so just above 900 pixels the two can differ. `tests/web/look.frde` shows every component there is.
 
+`crates/web-data` has more of them for a page that shows a lot of data at once: a sidebar with sections that fold (`Bench`, `Fold`, `Go`), narrow tables (`Table`, `Line`, `Cell`), a pane beside them (`Beside`, `Part`, `Facts`), and small
+tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves over the page, and the pane takes the place of the table. It uses `web-ui`, so it's given after it, as `fos_web_data=crates/web-data/src/lib.frde`. `tests/web/data.frde` shows all of it.
+
 ### `server`
 
 - **The same program makes both.** Tags become text on the server and templates in the browser. All that touches a page already goes through about twenty functions.
@@ -189,6 +192,7 @@ The system draws each pixel itself, and here the browser does, so the two aren't
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
   that nobody answers any more.
+- `follow_each(question, |q, seen| watch(q, seen))` follows the answer to a question that can change. With another question it begins again from nothing seen, and the old answer stays until the new one is there.
 - **A panic ends one answer** there too, with the thread that it's in. If that thread has a lock, the whole program ends, because what the lock guards may be half done. So whatever starts it should start it again.
   What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
 - It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a

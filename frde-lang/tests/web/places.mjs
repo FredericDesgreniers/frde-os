@@ -24,6 +24,7 @@ export default async function () {
     is("a page in there", names(".page"), "xhtml");
     is("what is shown", plain("#shown"), even ? `it is <b>even</b>${order.map((r) => `<i>${r}</i>`).join("")}` : "");
     is("twice", plain("#phrase"), `<span>a <b>${n}</b> b|a <b>${n}</b> b</span>`);
+    is("a text that is one way of an `if`", plain("#way"), n > 3 ? "<b>many</b>" : `only ${n}`);
     is("elsewhere", [...document.querySelectorAll("body > .else")].map((e) => e.textContent).join(), `x,${n}`);
   };
   await all(1, [1, 2]);
