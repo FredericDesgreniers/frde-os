@@ -358,7 +358,7 @@ async function start(why = "") {
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.old) location.reload();
-    else if (data.open) open(data.open, "_blank", "noopener");
+    else if (data.open) openATab(data.open);
     else if (data.startOver) startOver();
     else if (data.connect) warn();
     // The sheet is only in the page of a machine that can check a signature (`approvals.html` in `xtask`).
@@ -856,6 +856,22 @@ const isText = (x, y) => among(texts)(x, y);
 // Where the machine shows maps. One finger moves those in every direction, and two bring them closer.
 let maps = [];
 const isMap = (x, y) => among(maps)(x, y);
+// WHY: Safari only opens a tab during a press, or in a timer of at most a second that was set during it. The machine's answer comes after the press.
+const MS_IN_WHICH_A_PRESS_COUNTS = 1000;
+let waitsForATab;
+function opensNow(url) {
+  const tab = open(url, "_blank");
+  if (tab) tab.opener = null, waitsForATab = undefined;
+  return !!tab;
+}
+for (const press of ["click", "touchend", "keydown"]) addEventListener(press, () => {
+  for (const ms of [30, 60, 120, 250, 500, 900]) setTimeout(() => waitsForATab && opensNow(waitsForATab), ms);
+}, true);
+function openATab(url) {
+  if (opensNow(url)) return;
+  waitsForATab = url;
+  setTimeout(() => waitsForATab === url && location.assign(url), MS_IN_WHICH_A_PRESS_COUNTS);
+}
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch;
 /** After a finger lets go, what it moved goes on at that speed. The machine does that, in step with its pictures. */
