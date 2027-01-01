@@ -95,7 +95,7 @@ mod tests {
         assert!(!open(&SECRET, 3, &mut half));
         assert!(half[NONCE..NONCE + BLOCK].iter().all(|b| *b == DAMAGED && *b != 0));
         let what_the_database_takes_for_damaged = "EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED: u8 = 0xa5;";
-        assert!(DAMAGED == 0xa5 && include_str!("../../../frde-db/disk/src/lib.frde").contains(what_the_database_takes_for_damaged));
+        assert!(DAMAGED == 0xa5 && include_str!("../../../frde-db/disk/src/torn.frde").contains(what_the_database_takes_for_damaged));
     }
 
     #[test]
