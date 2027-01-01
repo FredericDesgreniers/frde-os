@@ -1,0 +1,95 @@
+use fos_json::Value as Json;
+use std::{
+    io::{self, ErrorKind, Read, Write},
+    os::unix::net::UnixStream,
+    path::Path,
+    time::{Duration, Instant},
+};
+
+pub const LONGEST_QUESTION: usize = 16 << 20;
+const SHORTEST_WAIT_THAT_A_SOCKET_TAKES: Duration = Duration::from_millis(1);
+
+pub struct Lines {
+    from: UnixStream,
+    read: Vec<u8>,
+    longest: usize,
+}
+
+impl Lines {
+    pub fn of(from: UnixStream, longest: usize) -> Lines {
+        Lines { from, read: vec![], longest }
+    }
+
+    pub fn next(&mut self) -> io::Result<Option<String>> {
+        self.next_until(None)
+    }
+
+    fn next_until(&mut self, end: Option<Instant>) -> io::Result<Option<String>> {
+        let mut looked_at = 0;
+        loop {
+            if let Some(end) = self.read[looked_at..].iter().position(|b| *b == b'\n') {
+                let rest = self.read.split_off(looked_at + end + 1);
+                let mut line = std::mem::replace(&mut self.read, rest);
+                line.pop();
+                return Ok(Some(String::from_utf8_lossy(&line).to_string()));
+            }
+            looked_at = self.read.len();
+            if looked_at > self.longest {
+                return Err(io::Error::new(ErrorKind::InvalidData, "a line is too long"));
+            }
+            if let Some(end) = end {
+                let left = end.duration_since(Instant::now());
+                self.from.set_read_timeout(Some(left.max(SHORTEST_WAIT_THAT_A_SOCKET_TAKES)))?;
+            }
+            let mut some = [0; 16 << 10];
+            match self.from.read(&mut some)? {
+                0 => return Ok(None),
+                n => self.read.extend_from_slice(&some[..n]),
+            }
+        }
+    }
+}
+
+pub struct Answers(Lines);
+
+pub(crate) enum Line {
+    Says(Json),
+    IsStillThere,
+}
+
+impl Answers {
+    pub(crate) fn to(socket: &Path, question: &Json, wait_at_most: Duration) -> io::Result<Answers> {
+        let question = fos_json::to_string(question) + "\n";
+        if question.len() > LONGEST_QUESTION {
+            return Err(io::Error::new(ErrorKind::InvalidInput, "this is too much at once"));
+        }
+        let mut to = UnixStream::connect(socket)?;
+        to.set_write_timeout(Some(wait_at_most.max(SHORTEST_WAIT_THAT_A_SOCKET_TAKES)))?;
+        to.write_all(question.as_bytes())?;
+        Ok(Answers(Lines::of(to, usize::MAX)))
+    }
+
+    pub(crate) fn line(&mut self, wait_at_most: Duration) -> io::Result<Line> {
+        match self.0.next_until(Some(Instant::now() + wait_at_most)) {
+            Ok(Some(line)) if line.is_empty() => Ok(Line::IsStillThere),
+            Ok(Some(line)) => fos_json::from_str(&line).map(Line::Says).map_err(|_| io::Error::new(ErrorKind::InvalidData, "it says something that is no JSON")),
+            Ok(None) => Err(io::Error::new(ErrorKind::UnexpectedEof, "it hung up")),
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Err(io::Error::new(ErrorKind::TimedOut, "it says nothing")),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn next(&mut self) -> Result<Option<Json>, String> {
+        loop {
+            match self.0.next().map_err(|e| e.to_string())? {
+                None => return Ok(None),
+                Some(still_there) if still_there.is_empty() => {}
+                Some(line) => return fos_json::from_str(&line).map(Some).map_err(|e| e.to_string()),
+            }
+        }
+    }
+}
+
+pub fn ask(socket: &Path, question: &Json) -> Result<Answers, String> {
+    Answers::to(socket, question, Duration::from_secs(60)).map_err(|e| format!("{}: {e}", socket.display()))
+}

@@ -53,8 +53,8 @@ The page that shows the database of the system works like that: it asks with the
 
 ## As a service
 
-`frde-db/install.sh` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, or
-with lines of JSON on the socket `socket` in that folder:
+`frde-db/install.sh` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
+or with lines of JSON on the socket `socket` in that folder:
 
 ```sh
 frde-db put landing/12 state=queued branch=topic   # each of these is an event: one transaction, saved before it answers
@@ -64,13 +64,34 @@ frde-db events landing/ --most=20                  # what was written there, the
 frde-db follow landing/12 --until=state=landed     # what is true now and then each change, until that is so
 ```
 
+A program in frde-lang uses `db-client`, and so does the command itself:
+
+```frde
+let db = Client::of_this_computer();                       // waits up to 30 s while the database is away, or .that_waits_at_most(…)
+let seen = db.look(&["landing/"])?;                        // its facts, each with its time, and `at`: the number and time that they're right for. Or look_at(names, time)
+db.history("landing/12", "state", None, None)?;            // each value and when it began, from one time to another if given
+db.events(&["landing/"], None, None, 20)?;                 // the newest writes, and before which to ask for the older ones
+db.write(&Write::new().says("landing/12", "state", "runs").unless_changed("landing/12", seen.at.number))?;
+let mut follower = db.follow(&["landing/"], Some(seen.at.number));
+loop { let news = follower.next()?; … }                    // what changed, or with `starts_over` all that there is
+db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other question, as in the table below
+```
+
+- **A restart of the service is only a short wait for it.** It asks again after a pause that grows from about 3 ms to a quarter of a second, with some chance in it, so that not all come at once.
+  After as long as it may wait, it gives up with `NoAnswer`, which says why. What was refused (`Changed`, `Refused`) or is wrong (`Wrong`) is an answer, and is never tried again.
+- **A `Write` has an id from when it's made, and counts once.** After `NoAnswer` nobody knows whether it was written. Writing the same `Write` again, or a clone of it, is safe then, also much later. A new one with the same words is another write.
+- **A follower goes on by itself** after the last news that came whole. If the database doesn't have the number that it saw last, as it's another one or an older copy, it `starts_over`:
+  what it says then is all there is. An older copy that has grown past that number again can't be told from the right one. After `NoAnswer`, `next` can be called again and misses nothing.
+- systemd holds the socket (`frde-db.socket`), so whoever connects during a restart waits there. To stop the database, stop both: `systemctl --user stop frde-db.socket frde-db`.
+  Without systemd, `frde-db serve` makes the socket itself, and who comes while it's away is turned away and tries again.
+
 | Question | Answer, one line for each, and then the `number` and time that it's right for |
 |---|---|
-| `{"write": [[name, attribute, value], ...]}` | Only the number. With an `id` it happens once, however often it's sent. With `expects: [{entity, attribute, since}]` it's refused if that changed after the number `since`, and it's an error if that number is still to come |
+| `{"write": [[name, attribute, value], ...]}` | Only the number and time. With an `id` it happens once, however often it's sent: the same again gets the first answer, and anything else with that id is refused. The id is for what is written and its `note`, and not for `expects`. With `expects: [{entity, attribute, since}]` it's refused if that changed after the number `since`, with the place of it in the list as `changed`, and it's an error if that number is still to come |
 | `{"look": [name, ...]}` | What is true, or was at a `time`, or as it was known at a `number` |
 | `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to`. A `from` after `to` is refused |
 | `{"events": [name, ...]}` | Each write that is about one of them, the newest first: its number as `event`, its time and `note`, and in `changes` what each thing was and became. With `attribute`, only changes of that one. At most 100 at once, or `most`, and it looks through 10,000 writes at once. If the last line has `before`, ask again with that for the older ones, also if none came. `without_a_list` counts the writes it looked through that an older version made, about anything: these didn't say what they were about, and `history` has their values |
-| `{"follow": [name, ...]}` | What is true, and then what is different after each change. With `since`, only what is different after that number, so nothing is missed between two connections |
+| `{"follow": [name, ...]}` | What is true, and then what is different after each change. With `since`, only what is different after that number, so nothing is missed between two connections. If nothing is, only the `number` comes. If the database never had that number, `starts_over` comes, and then all that is true |
 
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.
 - Whoever follows hears what something is, not each step on the way: two changes close together may come as one, and who reads slowly gets all that is new at once. `history` has every step: writes never share a millisecond, and when the clock goes back, they go on from the last one. An empty line only says that it's still there.
@@ -96,6 +117,7 @@ counts as forgotten once each copy has said that it's gone there, and one that h
 | `facts` | What a fact is, transactions, both times, indexes, watches, holds and copies |
 | `access` | Roles, sessions, and that nothing gets past them. It's the crate `frde-db` that others use |
 | `server` | The database as a service: its file, its socket, and the words for it |
+| `client` | How a program uses that service: waiting, asking again, the ids of writes, and following. It has nothing of the database in it |
 
 `sim` has the disk that loses power, breaks and rots, and `finance` the firm. Both are only for tests.
 
@@ -134,7 +156,8 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 
 - **Forgetting rewrites files.** It takes longer the more there is, and backups elsewhere need their own. A key for each person that is thrown away would be quicker there.
 - **Names stay.** The name of an entity that was forgotten is still in the record that says so. Don't put secrets in names.
-- **The id of a transaction is kept for ever**, about 40 bytes each, so that the same one never happens twice.
+- **The id of a transaction is kept for ever**, as the transaction itself is, so that the same one never happens twice, however late it comes. With the ids that `db-client` makes,
+  that is about 13 bytes in each of the two copies for a program that writes a lot, and 50 for one that writes once. It takes about 2 µs for each write, next to the flush.
 - **Numbers show how busy a partition is** to everyone who may use it. Time that an answer takes isn't hidden either.
 - **Whoever may rule a tenant can give themselves everything in it.**
 - An index needs room for itself. If there is too little, turning it on is refused, and so is a write that changes too much of one, and nothing else changes. How much room something takes is worked out before it's saved.

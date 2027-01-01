@@ -1,0 +1,182 @@
+use db_client::{Client, Lines, NotDone, Write, LONGEST_QUESTION};
+use fos_json::{json, Value as Json};
+use std::{
+    fs,
+    io::Write as _,
+    os::unix::net::{UnixListener, UnixStream},
+    path::PathBuf,
+    sync::{atomic::{AtomicUsize, Ordering::Relaxed}, Arc, Mutex},
+    thread,
+    time::{Duration, Instant},
+};
+
+struct Pretends {
+    socket: PathBuf,
+    asked: Arc<Mutex<Vec<Json>>>,
+}
+
+fn a_socket() -> PathBuf {
+    static N: AtomicUsize = AtomicUsize::new(0);
+    std::env::temp_dir().join(format!("frde-db-client-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)))
+}
+
+impl Pretends {
+    fn to_be_a_database(answers: impl Fn(usize, &Json) -> Vec<u8> + Send + 'static) -> Pretends {
+        let p = Pretends { socket: a_socket(), asked: Arc::new(Mutex::new(vec![])) };
+        let (listener, asked) = (UnixListener::bind(&p.socket).unwrap(), p.asked.clone());
+        thread::spawn(move || {
+            for n in 0.. {
+                let (mut to, _) = listener.accept().unwrap();
+                let Ok(Some(line)) = Lines::of(to.try_clone().unwrap(), LONGEST_QUESTION).next() else { continue };
+                let question: Json = fos_json::from_str(&line).unwrap();
+                let answer = answers(n, &question);
+                asked.lock().unwrap().push(question);
+                let _ = to.write_all(&answer);
+            }
+        });
+        p
+    }
+    fn client(&self) -> Client {
+        Client::at(&self.socket).that_waits_at_most(Duration::from_secs(20))
+    }
+    fn asked(&self) -> Vec<Json> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+impl Drop for Pretends {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.socket);
+    }
+}
+
+const ALL: &str = "{\"entity\":\"a\",\"attribute\":\"x\",\"value\":1,\"time\":5,\"by\":1}\n\n{\"entity\":\"a\",\"attribute\":\"y\",\"value\":\"\u{fc}\",\"time\":6,\"by\":2}\n{\"number\":2,\"time\":7}\n";
+
+#[test]
+fn an_answer_that_is_cut_off_anywhere_is_asked_for_again() {
+    for end in 0..ALL.len() {
+        let p = Pretends::to_be_a_database(move |n, _| ALL.as_bytes()[..if n == 0 { end } else { ALL.len() }].to_vec());
+        let known = p.client().look(&["a"]).unwrap();
+        assert_eq!((known.facts.len(), known.at.number, p.asked().len()), (2, 2, 2), "cut after {end} bytes");
+    }
+}
+
+#[test]
+fn news_that_is_cut_off_anywhere_is_neither_lost_nor_told_twice() {
+    let change = |value: i64, number: u64| format!("{{\"entity\":\"a\",\"attribute\":\"x\",\"value\":{value}}}\n{{\"entity\":\"b\",\"attribute\":\"x\",\"value\":{value}}}\n{{\"number\":{number},\"time\":7}}\n");
+    let (first, second) = (change(1, 3), change(2, 9));
+    for end in 0..second.len() {
+        let all = [&first[..], &second[..end]].concat();
+        let (whole, rest) = ([&first[..], &second[..]].concat(), second.clone());
+        let p = Pretends::to_be_a_database(move |n, q| match (n, q["since"].as_u64()) {
+            (0, None) => all.clone().into_bytes(),
+            (_, None) => whole.clone().into_bytes(),
+            (_, Some(3)) => rest.clone().into_bytes(),
+            (_, since) => panic!("it goes on from {since:?}"),
+        });
+        let mut follower = p.client().follow(&["a", "b"], None);
+        let told: Vec<_> = (0..2).map(|_| follower.next().unwrap()).collect();
+        assert_eq!(told.iter().map(|n| (n.starts_over, n.changes.len(), n.at.number)).collect::<Vec<_>>(), [(true, 2, 3), (false, 2, 9)], "cut after {end} bytes");
+    }
+}
+
+#[test]
+fn whoever_follows_hears_when_it_starts_over_and_nothing_when_nothing_is_new() {
+    let p = Pretends::to_be_a_database(|n, _| match n {
+        0 => b"{\"number\":8,\"time\":1}\n".to_vec(),
+        _ => b"{\"starts_over\":true}\n{\"entity\":\"a\",\"attribute\":\"x\",\"value\":1,\"time\":1,\"by\":1}\n{\"number\":2,\"time\":1}\n".to_vec(),
+    });
+    let news = p.client().follow(&["a"], Some(7)).next().unwrap();
+    assert!(news.starts_over && news.changes.len() == 1 && news.at.number == 2);
+    assert_eq!(p.asked().iter().map(|q| q["since"].clone()).collect::<Vec<_>>(), [json!(7), json!(8)]);
+}
+
+#[test]
+fn a_write_keeps_its_id_however_often_it_is_sent_and_no_two_have_the_same() {
+    let p = Pretends::to_be_a_database(|n, _| if n % 3 == 2 { b"{\"number\":4,\"time\":5}\n".to_vec() } else { vec![] });
+    let write = Write::new().says("a", "x", 1).note("why").unless_it_changed("a", "x", 3);
+    for _ in 0..2 {
+        assert_eq!(p.client().write(&write).unwrap().number, 4);
+    }
+    p.client().ask(json!({ "write": [["a", "x", 1]] })).unwrap();
+    let asked = p.asked();
+    assert_eq!(asked.len(), 9);
+    assert!(asked[..6].iter().all(|q| *q == asked[0]) && asked[6..].iter().all(|q| *q == asked[6]), "{asked:?}");
+    assert!(asked[6]["id"].as_str().is_some_and(|id| id.len() > 30 && asked[0]["id"] != *id));
+}
+
+#[test]
+fn a_refusal_is_an_answer_and_is_not_tried_again() {
+    for (line, is) in [
+        ("{\"refused\":\"Changed { expectation: 1 }\",\"changed\":1}\n", NotDone::Changed { expectation: 1 }),
+        ("{\"refused\":\"no\"}\n", NotDone::Refused("no".into())),
+        ("{\"error\":\"what?\"}\n", NotDone::Wrong("what?".into())),
+    ] {
+        let p = Pretends::to_be_a_database(move |_, _| line.as_bytes().to_vec());
+        assert_eq!(p.client().write(&Write::new().says("a", "x", 1)), Err(is.clone()));
+        assert_eq!(p.client().follow(&["a"], None).next(), Err(is));
+        assert_eq!(p.asked().len(), 2);
+    }
+}
+
+#[test]
+fn nonsense_is_never_taken_for_an_answer() {
+    for nonsense in [&b"\n\n"[..], b"{", b"\xff\xfe\n", b"[[[[\n", b"5", b"{\"number\":1,\"time\"", b"{\"entity\":5}\nnumber\n"] {
+        let p = Pretends::to_be_a_database(move |n, _| if n == 0 { nonsense.to_vec() } else { ALL.as_bytes().to_vec() });
+        assert_eq!(p.client().look(&["a"]).unwrap().facts.len(), 2);
+        let p = Pretends::to_be_a_database(move |n, _| if n == 0 { nonsense.to_vec() } else { ALL.as_bytes().to_vec() });
+        assert_eq!(p.client().follow(&["a"], None).next().unwrap().changes.len(), 2);
+    }
+    for odd in ["{\"entity\":5,\"attribute\":\"x\",\"value\":1,\"time\":1,\"by\":1}\n{\"number\":1,\"time\":1}\n", "{\"number\":-1,\"time\":1}\n", "{\"number\":1}\n"] {
+        let p = Pretends::to_be_a_database(move |_, _| odd.as_bytes().to_vec());
+        assert!(matches!(p.client().look(&["a"]), Err(NotDone::Wrong(_))), "{odd}");
+        assert!(matches!(p.client().follow(&["a"], None).next(), Err(NotDone::Wrong(_))), "{odd}");
+    }
+}
+
+#[test]
+fn it_gives_up_when_it_was_told_to_and_says_why() {
+    let patience = Duration::from_millis(200);
+    let gives_up = |socket: &PathBuf, why: &str| {
+        let client = Client::at(socket).that_waits_at_most(patience);
+        let asks: [&dyn Fn() -> Result<(), NotDone>; 3] = [&|| client.look(&["a"]).map(drop), &|| client.write(&Write::new().says("a", "x", 1)).map(drop), &|| client.follow(&["a"], None).next().map(drop)];
+        for ask in asks {
+            let begun = Instant::now();
+            let Err(NotDone::NoAnswer(said)) = ask() else { panic!("it has to give up") };
+            assert!(said.contains(why) && said.contains("serve"), "{said}");
+            assert!(begun.elapsed() >= patience && begun.elapsed() < patience * 20, "{:?}", begun.elapsed());
+        }
+    };
+    let nobody = a_socket();
+    gives_up(&nobody, "No such file");
+    drop(UnixListener::bind(&nobody).unwrap());
+    gives_up(&nobody, "refused");
+    fs::remove_file(&nobody).unwrap();
+    let never_lets_anyone_in = UnixListener::bind(&nobody).unwrap();
+    gives_up(&nobody, "says nothing");
+    drop(never_lets_anyone_in);
+    fs::remove_file(&nobody).unwrap();
+}
+
+#[test]
+fn it_waits_for_a_service_that_comes_later() {
+    let socket = a_socket();
+    let at = socket.clone();
+    let comes = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        let (mut to, _): (UnixStream, _) = UnixListener::bind(&at).unwrap().accept().unwrap();
+        to.write_all(ALL.as_bytes()).unwrap();
+    });
+    assert_eq!(Client::at(&socket).look(&["a"]).unwrap().facts[1].value, "\u{fc}");
+    comes.join().unwrap();
+    fs::remove_file(&socket).unwrap();
+}
+
+#[test]
+fn what_waiting_cannot_help_is_said_at_once() {
+    let begun = Instant::now();
+    let client = Client::at(&PathBuf::from("x".repeat(200)));
+    assert!(matches!(client.look(&["a"]), Err(NotDone::Wrong(_))));
+    let much = Write::new().says("a", "x", "x".repeat(LONGEST_QUESTION));
+    assert!(matches!(client.write(&much), Err(NotDone::Wrong(why)) if why.contains("too much")));
+    assert!(begun.elapsed() < Duration::from_secs(10));
+}

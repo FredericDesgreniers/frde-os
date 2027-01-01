@@ -1,5 +1,5 @@
 use fos_json::{json, Map, Value as Json};
-use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, Lent, Period, Place, Rights, Session, Start, Tx, Value, WatchId, Which, Woken, Write, FOREVER, LABEL, SINCE_EVER};
+use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, Lent, Period, Place, Refusal, Rights, Session, Start, Tx, Value, WatchId, Which, Woken, Write, FOREVER, LABEL, SINCE_EVER};
 use std::collections::{BTreeMap, BTreeSet};
 
 const THE_ONLY_TENANT: u32 = 1;
@@ -274,9 +274,21 @@ impl<D: BlockDevice> Served<D> {
         Ok(match done {
             Answer::MayNot => return Err("this may not be written by you".into()),
             Answer::Done(Committed::At { number, time }) => json!({ "number": number, "time": time }),
-            Answer::Done(Committed::Before { number }) => json!({ "number": number, "before": true }),
+            Answer::Done(Committed::Before { number }) => return self.said_before(user, number, &note, &writes),
+            Answer::Done(Committed::Refused(why @ Refusal::Changed { expectation })) => json!({ "refused": format!("{why:?}"), "changed": expectation }),
             Answer::Done(Committed::Refused(why)) => json!({ "refused": format!("{why:?}") }),
         })
+    }
+
+    fn said_before(&mut self, user: &[u8], number: u64, note: &str, writes: &[Write]) -> Result<Json, Wrong> {
+        let mut session = self.session(user, SINCE_EVER)?;
+        let before = session.transaction(number)?.filter(|t| t.note == note.as_bytes());
+        let mut is_the_same = before.is_some();
+        let time = before.map_or(SINCE_EVER, |t| t.time);
+        for w in writes {
+            is_the_same = is_the_same && session.get(w.entity, w.attribute, At { valid: time, known: number }, |r| r.value == w.value)?.unwrap_or(w.value == Value::Gone);
+        }
+        Ok(if is_the_same { json!({ "number": number, "time": time, "before": true }) } else { json!({ "refused": "This id was used for something else" }) })
     }
 
     fn all_in(&mut self, user: &[u8], time: i64, places: &[String], attribute: Option<u32>, at: impl FnOnce(At) -> At) -> Result<(Lines, At), Wrong> {
@@ -408,6 +420,7 @@ impl<D: BlockDevice> Served<D> {
                 self.what_is_new(user, time, &mut w)
             });
             match news {
+                Ok(news) if news.is_empty() => out.push(up_to(at)),
                 Ok(news) => out = news,
                 Err(why) => {
                     self.stop_following(w);
@@ -431,7 +444,8 @@ impl<D: BlockDevice> Served<D> {
         let (since, mut found, mut out) = (w.since, vec![], vec![]);
         let mut session = self.session(user, time)?;
         let now = session.now();
-        let mut done = Ok(());
+        let is_from_another_database = since.known > now.known;
+        let mut done = if is_from_another_database { Err(DbError::StartOver) } else { Ok(()) };
         for p in &w.places {
             done = done.and_then(|()| session.changes(which(p), w.attribute, since, |c| {
                 if c.was != c.is {

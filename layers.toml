@@ -76,9 +76,17 @@ uses = ["db-disk"]
 uses = ["db-sim", "frde-db"]
 attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
 
+# How a program uses that service: it asks, waits while it's away, and asks again. Who only needs this doesn't get the database with it.
+[db-client]
+uses = ["fos-json"]
+attacks = [
+    "frde-db/client/tests/restarts.frde an_answer_that_is_cut_off_anywhere_is_asked_for_again",
+    "frde-db/client/tests/restarts.frde nonsense_is_never_taken_for_an_answer",
+]
+
 # The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
 [db-server]
-uses = ["db-sim", "fos-json", "frde-db"]
+uses = ["db-client", "db-sim", "fos-json", "frde-db"]
 attacks = ["frde-db/server/tests/service.frde whatever_is_asked_it_goes_on"]
 
 # The cryptography, which stays Rust. The tests reach it as the system does, through the piece that rustc makes of it.

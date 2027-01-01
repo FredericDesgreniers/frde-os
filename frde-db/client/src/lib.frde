@@ -1,0 +1,22 @@
+//! The one way for a program to use the database of its computer: it asks, writes and follows, and a restart of the service is only a short wait for it.
+//!
+//! Questions can always be asked again. A write has an id from when it's made, and counts once however often it's sent. Who follows
+//! goes on after the last news that came whole. All of them give up once the service was away for longer than they want to wait.
+//!
+//! Owns: where the service is, waiting for it, asking again, the ids of writes, and from where a follower goes on.
+//! Never: asks again after a refusal, says that something is written before the database did, or hands out news that is cut off.
+//! Instead: what is true and what is refused is for `server` to say.
+//! Distrusts: that the service is there, that a connection lasts, and that an answer that began also ends.
+#![forbid(unsafe_code)]
+
+mod client;
+mod follow;
+mod lines;
+mod patience;
+mod write;
+
+pub use client::{folder_of_this_computer, is_the_last, Change, Client, Event, Events, Fact, Known, Moment, Step};
+pub use follow::{Follower, News};
+pub use lines::{ask, Answers, Lines, LONGEST_QUESTION};
+pub use patience::NotDone;
+pub use write::{Write, Written};

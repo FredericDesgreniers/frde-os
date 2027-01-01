@@ -1,10 +1,16 @@
-use crate::socket::{ask, serve};
+use crate::socket::{serve, serve_whoever_waits_at};
+use db_client::Client;
 use fos_json::{json, Value as Json};
-use std::{io::Write, path::Path};
+use std::{
+    io::{stdin, Write},
+    os::{fd::AsFd, unix::net::UnixListener},
+    path::Path,
+};
 
 const HELP: &str = "frde-db, a database that never forgets what was true before.
 
   frde-db serve                              keep the database of this computer, until stopped
+  frde-db serve --on-stdin                   the same for whoever waits at the socket that it gets as its stdin, as from systemd
   frde-db put <name> <attribute>=<value>...  say something. A value is JSON, or else a text; null takes it away
   frde-db look [<name>...] [--time=<ms>]     what is true now, or was then
   frde-db history <name> <attribute> [--from=<ms>] [--to=<ms>]
@@ -14,6 +20,7 @@ const HELP: &str = "frde-db, a database that never forgets what was true before.
                                              what is true, and then each change, until stopped or until that is so
   frde-db ask <JSON>                         any other question, as db-server takes it
 
+While the database is away, as during an update, all but serve wait for it, up to half a minute.
 A name that ends with / stands for all that begins with it. The database is in ~/.local/share/frde-db, or where FRDE_DB says.";
 
 fn value(said: &str) -> Json {
@@ -57,22 +64,25 @@ impl Words {
     }
 }
 
-fn is_the_last(answer: &Json) -> bool {
-    ["entity", "value", "event"].iter().all(|word| answer.get(*word).is_none())
+fn print(line: &Json, out: &mut dyn Write) -> Result<(), String> {
+    writeln!(out, "{}", fos_json::to_string(line)).map_err(|e| e.to_string())
 }
 
-fn prints(question: Json, folder: &Path, out: &mut dyn Write, mut is_enough: impl FnMut(&Json) -> bool) -> Result<(), String> {
-    let mut answers = ask(&folder.join("socket"), &question).map_err(|e| format!("{e}\nDoes `frde-db serve` run?"))?;
-    while let Some(answer) = answers.next()? {
-        if let Some(why) = answer["error"].as_str().or(answer["refused"].as_str()) {
-            return Err(why.into());
-        }
-        writeln!(out, "{}", fos_json::to_string(&answer)).map_err(|e| e.to_string())?;
-        if is_enough(&answer) {
-            return Ok(());
+fn prints_the_answer(question: Json, folder: &Path, out: &mut dyn Write) -> Result<(), String> {
+    let lines = Client::in_folder(folder).ask(question).map_err(|e| e.to_string())?;
+    lines.iter().try_for_each(|line| print(line, out))
+}
+
+fn prints_the_news(question: Json, folder: &Path, out: &mut dyn Write, is_enough: impl Fn(&Json) -> bool) -> Result<(), String> {
+    let mut follower = Client::in_folder(folder).follow_as(question);
+    loop {
+        for line in follower.next_lines().map_err(|e| e.to_string())? {
+            print(&line, out)?;
+            if is_enough(&line) {
+                return Ok(());
+            }
         }
     }
-    Err("the database hung up".into())
 }
 
 pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), String> {
@@ -80,36 +90,43 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
     match command.as_str() {
         "serve" => {
             only_for_its_owner(folder)?;
-            serve(&folder.join("database"), &folder.join("socket"))
+            let file = folder.join("database");
+            match rest {
+                [] => serve(&file, &folder.join("socket")),
+                [how] if how == "--on-stdin" => {
+                    let given = stdin().as_fd().try_clone_to_owned().map_err(|e| e.to_string())?;
+                    serve_whoever_waits_at(UnixListener::from(given), &file)
+                }
+                _ => Err(HELP.into()),
+            }
         }
         "put" => {
             let (name, said) = rest.split_first().ok_or(HELP)?;
             let all = said.iter().map(|s| attribute_and_value(s).map(|(a, v)| json!([name, a, v]))).collect::<Result<Vec<Json>, String>>()?;
-            prints(json!({ "write": all }), folder, out, is_the_last)
+            prints_the_answer(json!({ "write": all }), folder, out)
         }
         "look" => {
             let w = Words::read(rest, &["time"])?;
-            prints(json!({ "look": w.names_or_everything(), "time": w.number("time")? }), folder, out, is_the_last)
+            prints_the_answer(json!({ "look": w.names_or_everything(), "time": w.number("time")? }), folder, out)
         }
         "history" => {
             let w = Words::read(rest, &["from", "to"])?;
             let [name, attribute] = &w.names[..] else { return Err(HELP.into()) };
-            prints(json!({ "history": name, "attribute": attribute, "from": w.number("from")?, "to": w.number("to")? }), folder, out, is_the_last)
+            prints_the_answer(json!({ "history": name, "attribute": attribute, "from": w.number("from")?, "to": w.number("to")? }), folder, out)
         }
         "events" => {
             let w = Words::read(rest, &["before", "most"])?;
-            prints(json!({ "events": w.names_or_everything(), "before": w.number("before")?, "most": w.number("most")? }), folder, out, is_the_last)
+            prints_the_answer(json!({ "events": w.names_or_everything(), "before": w.number("before")?, "most": w.number("most")? }), folder, out)
         }
         "follow" => {
             let w = Words::read(rest, &["since", "until"])?;
             let until = w.option("until").map(attribute_and_value).transpose()?;
             let is_so = |answer: &Json| until.as_ref().is_some_and(|(a, v)| answer["attribute"] == **a && answer["value"] == *v);
-            prints(json!({ "follow": w.names_or_everything(), "since": w.number("since")? }), folder, out, is_so)
+            prints_the_news(json!({ "follow": w.names_or_everything(), "since": w.number("since")? }), folder, out, is_so)
         }
         "ask" => {
             let question: Json = rest.first().ok_or(HELP).map(|q| fos_json::from_str(q).map_err(|e| e.to_string()))??;
-            let goes_on = question.get("follow").is_some();
-            prints(question, folder, out, |answer| !goes_on && is_the_last(answer))
+            if question.get("follow").is_some() { prints_the_news(question, folder, out, |_| false) } else { prints_the_answer(question, folder, out) }
         }
         _ => Err(HELP.into()),
     }

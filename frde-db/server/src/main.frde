@@ -1,10 +1,8 @@
-use std::{env, io::stdout, path::PathBuf, process::exit};
+use std::{env, io::stdout, process::exit};
 
 fn main() {
     let all: Vec<String> = env::args().skip(1).collect();
-    let in_their_home = || PathBuf::from(env::var("HOME").unwrap_or_default()).join(".local/share/frde-db");
-    let folder = env::var("FRDE_DB").map_or_else(|_| in_their_home(), PathBuf::from);
-    if let Err(why) = db_server::run(&all, &folder, &mut stdout()) {
+    if let Err(why) = db_server::run(&all, &db_client::folder_of_this_computer(), &mut stdout()) {
         eprintln!("{why}");
         exit(1);
     }

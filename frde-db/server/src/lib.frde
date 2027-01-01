@@ -4,9 +4,9 @@
 //! it is right. Who follows something first hears all that is there, and then what is different after each change, until they
 //! hang up. With `since`, they only hear what is different after that. Two changes close together may come as one.
 //!
-//! Owns: the words of questions and answers, names of attributes, who waits, and the file that the database is in.
+//! Owns: the words of questions and answers, names of attributes, who waits, what an id was used for, and the file that the database is in.
 //! Never: knows what anything in it means, or lets somebody past a `Session`.
-//! Instead: meaning goes to whoever writes it, and rights in `access`.
+//! Instead: meaning goes to whoever writes it, rights in `access`, and how a program asks, waits and asks again in `client`.
 //! Distrusts: every line that arrives, and that whoever asked still listens.
 #![forbid(unsafe_code)]
 
@@ -18,4 +18,5 @@ mod socket;
 pub use command::run;
 pub use file::{open, OnDisk};
 pub use served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER};
-pub use socket::{ask, serve, Answers};
+pub use db_client::{ask, Answers};
+pub use socket::{serve, serve_whoever_waits_at};
