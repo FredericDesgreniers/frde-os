@@ -433,7 +433,7 @@ The page fills the screen, and the agent is a layer on top of it.
   amber ring and the room lights up while it works. Your request stays above the pill until it
   answers. The button at the end of the pill stops it. What it says shows there for a moment,
   or as long as you point at it, and problems stay until you press Esc or their ×.
-  On a touch screen, swipe it down to put it away, also an answer that is still coming. What
+  Its × puts it away, also an answer that is still coming. On a touch screen a swipe down does that, and only problems have a ×. What
   the agent said is still in the conversation. A step of the tour is gone until the next one,
   and for a question it means "Not now".
 - The way back is at the top left: to Home, or to Files from a file. Esc puts away
