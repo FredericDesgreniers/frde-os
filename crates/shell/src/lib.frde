@@ -1193,9 +1193,8 @@ impl Shell {
             }
             Touch::Stop(turn) => return Some(Intent::User(Command::CancelTurn { turn })),
             Touch::PutAway(what) => {
-                let was_a_notice = self.notice.take_if(|n| *n == what).is_some();
-                if !was_a_notice {
-                    self.agent.put_away(&what);
+                if self.agent.still_says(&what) {
+                    self.put_away_what_is_above_the_pill();
                 }
             }
             Touch::Elsewhere => {}
@@ -1731,6 +1730,7 @@ impl Shell {
         let question = self.asks.then(|| (ASKS_FOR_GOOGLE.into(), Vec::from([Offer::ConnectGoogle, Offer::NotNow])));
         let talk = Talk {
             hint: question.or_else(|| self.hint(state)),
+            is_made_for_fingers_that_swipe_it_away: state.screens.get(&self.screen).and_then(|s| s.display).is_some_and(|d| d.touch),
             raised: self.welcome.pill,
             work_waits_for_the_answer: self.asks,
             prompt: &self.prompt,
