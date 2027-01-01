@@ -785,7 +785,7 @@ impl Collect {
     fn item(&mut self, m: u32, i: &ast::Item, dir: &std::path::Path) {
         if let ItemKind::Struct(s) = i.kind {
             // WHY: only a page has rows, and a program that serves one has the same types.
-            if crate::parse::is_for_scripts() && s.fields.all().iter().any(|f| ast::attr(f.attrs, sym("key")).is_some()) {
+            if crate::parse::is_for_a_page() && s.fields.all().iter().any(|f| ast::attr(f.attrs, sym("key")).is_some()) {
                 self.derives.push((m, *i, sym("Keyed")));
             }
         }

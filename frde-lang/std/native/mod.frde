@@ -59,7 +59,7 @@ pub mod js {
         js_of(live::ask(gives_value(question), kept(move |q: V, _: &'static dyn Fn(V)| Some(promise_in(run(answer, q, NOTHING)))), same_of(same_question), same_of(same)))
     }
     pub fn hear(question: Js, begin: Js, same_question: Js, same: Js) -> Js {
-        js_of(live::ask(gives_value(question), kept(move |q: V, tell: &'static dyn Fn(V)| { run(begin, q, boxed(function(move |v, _| { tell(v); NOTHING }))); None }), same_of(same_question), same_of(same)))
+        js_of(live::ask(gives_value(question), kept(move |q: V, tell: &'static dyn Fn(V)| { run(begin, q, boxed(function(move |v, _| { tell(v); boxed(()) }))); None }), same_of(same_question), same_of(same)))
     }
     pub fn shape<T>() -> Js { NOTHING }
     pub fn shape_if_a_server_answers<T>() -> Js { NOTHING }
@@ -76,7 +76,7 @@ pub mod js {
     pub fn around<T: 'static>(key: u64, v: T, make: Js) -> Node { Node(live::around(key, boxed(v), makes_node(make))) }
     pub fn from_around<T>(key: u64) -> *const T { live::from_around(key) as *const T }
     pub fn call<T>(f: Js) -> T { unsafe { out_of(run(f, NOTHING, NOTHING)) } }
-    pub fn call_with<A, T>(f: Js, a: A) { run(f, boxed(a), NOTHING); }
+    pub fn call_with<A, T>(f: Js, a: A) -> T { unsafe { out_of(run(f, boxed(a), NOTHING)) } }
     pub fn on_gone(f: Js) { live::on_gone(kept(move || { run(f, NOTHING, NOTHING); })) }
     pub fn one_of(at: Node, which: Js, make: Js) { live::one_of(at.0, gives_value(which), same_of(same::<usize>()), makes_node(make)) }
     pub fn rows(at: Node, items: &'static dyn Fn() -> Vec<V>, key: Js, make: Js, same: Js) {
