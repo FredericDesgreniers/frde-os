@@ -1,4 +1,3 @@
-//! SHA-1, which WebSocket's handshake asks for, and which names what we keep after its content. It proves nothing about who made it.
 
 pub type Sum = [u8; 20];
 

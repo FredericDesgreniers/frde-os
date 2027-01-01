@@ -1,4 +1,3 @@
-//! The end of a WebSocket that connects. What comes from the other end is checked, also how long it says it is.
 use crate::web::{base64, proof_that_it_was_read};
 use std::io::{ErrorKind, Read, Write};
 

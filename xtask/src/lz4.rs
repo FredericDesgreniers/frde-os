@@ -1,4 +1,3 @@
-//! Packs a picture as one block of LZ4, which the page unpacks while it draws.
 
 const SHORTEST: usize = 4;
 const FARTHEST: usize = 0xffff;

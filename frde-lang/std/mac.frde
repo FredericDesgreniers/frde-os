@@ -346,6 +346,7 @@ pub unsafe fn x86_syscall(n: u64, a: u64, b: u64, c: u64, d: u64, e: u64, f: u64
         231 => _exit(fd),
         288 => { let r = own_socket(accept(fd, second, c as usize as *mut u32)); with_kind_first(r, b) }
         293 => { let two = a as usize as *mut i32; let r = pipe(two); if r == 0 && b & CHILDREN_DONT_GET_IT != 0 { kept_from_children(*two); kept_from_children(*two.add(1)); } small(r) }
+        318 => if getentropy(a as usize as *mut u8, b as usize) == 0 { b as i64 } else { said(-1) },
         _ => { const NOBODY_ANSWERS: i64 = -38; NOBODY_ANSWERS }
     }
 }

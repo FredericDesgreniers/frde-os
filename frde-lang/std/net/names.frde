@@ -1,4 +1,3 @@
-//! Who has a name: first this computer's own list, and then the servers that its network names.
 use super::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, UdpSocket};
 use crate::{arch::x86_syscall, fs, io::{asked, Error, ErrorKind, Read, Result, Write}, time::{Duration, Instant}};
 
@@ -44,7 +43,6 @@ pub(super) fn look_up(host: &str) -> Result<Vec<IpAddr>> {
     addresses_of(host, &servers)
 }
 
-/// This is not in Rust's library. The name is looked up with these servers, and nowhere else.
 pub fn addresses_of(name: &str, servers: &[SocketAddr]) -> Result<Vec<IpAddr>> {
     let name = name.strip_suffix('.').unwrap_or(name);
     let fits = name.len() < 254 && name.split('.').all(|part| (1..64).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));

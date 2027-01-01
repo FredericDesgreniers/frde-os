@@ -1,4 +1,3 @@
-//! A connection to another computer, encrypted by the same vault that the machine has, or not at all.
 use fos_vault::{ClientConfig, Clock, Tls};
 use std::{
     io::{Error, ErrorKind, Read, Write},

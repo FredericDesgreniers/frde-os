@@ -1,5 +1,3 @@
-//! The part of TOML that our own files use: tables, lists of tables, text, lists, and true or false. Anything else
-//! is refused, with its line, and never guessed at.
 use fos_json::{Map, Value};
 
 pub fn read(text: &str) -> Result<Value, String> {
