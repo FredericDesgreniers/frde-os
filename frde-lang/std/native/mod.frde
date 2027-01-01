@@ -117,11 +117,11 @@ type Acting = (Js, Option<N>, Box<dyn Fn()>);
 struct App { acts: RefCell<Vec<Acting>>, once: RefCell<Vec<(&'static str, Js)>>, timers: RefCell<Vec<(Instant, &'static live::Promise)>>, began: Cell<Option<Instant>> }
 static APP: OfOneThread<App> = OfOneThread::new(App { acts: RefCell::new(vec![]), once: RefCell::new(vec![]), timers: RefCell::new(vec![]), began: Cell::new(None) });
 
-pub fn page_part(html: OfThePage) -> Node { node(tree::page_part(html)) }
-pub fn page_parts(html: OfThePage) -> Node { node(tree::page_parts(html)) }
-pub fn drawn_part(html: OfThePage) -> Node { node(tree::drawn_part(html)) }
-pub fn drawn_parts(html: OfThePage) -> Node { node(tree::drawn_parts(html)) }
-pub fn as_one(all: Node) -> Node { node(tree::as_one(n(all))) }
+pub unsafe fn page_part(html: OfThePage) -> Node { node(tree::page_part(html)) }
+pub unsafe fn page_parts(html: OfThePage) -> Node { node(tree::page_parts(html)) }
+pub unsafe fn drawn_part(html: OfThePage) -> Node { node(tree::drawn_part(html)) }
+pub unsafe fn drawn_parts(html: OfThePage) -> Node { node(tree::drawn_parts(html)) }
+pub unsafe fn as_one(all: Node) -> Node { node(tree::as_one(n(all))) }
 pub fn node_inside(of: Node, nth: usize) -> Node { node(n(of).inside().nth(nth).unwrap()) }
 pub fn only_inside(of: Node) -> Node { node(n(of).first.get().unwrap()) }
 pub fn put_text(at: Node, v: Js) -> Node { node(tree::put_text(n(at), text_of(v))) }
@@ -154,7 +154,10 @@ pub fn set_style(node: Node, name: Js, v: Js) {
     all.retain(|s| s.0 != name);
     if !v.is_empty() { all.push((name, v)); }
 }
-pub fn set_address(node: Node, name: Js, v: Js) { set_to(node, name, v) }
+// WHY: as in a page, where an address can be a program.
+pub fn set_address(node: Node, name: Js, v: Js) { set_to(node, name, if matches!(of_val(v), Val::Text(to) if kind_of_address(to) == Some("javascript".to_string())) { NOTHING } else { v }) }
+// WHY: a browser leaves out these signs before it looks what kind of address it is.
+fn kind_of_address(to: &str) -> Option<String> { to.split_once(':').map(|(kind, _)| kind.chars().filter(|c| *c > ' ').collect::<String>().to_ascii_lowercase()) }
 pub fn set_choice(node: Node, name: Js, v: Js) { set_to(node, name, v) }
 fn show(node: Node, name: Js, read: Js, set: fn(Node, Js, Js)) { live::effect(gives_value(read), kept(move |v: V, _: L| set(node, name, unsafe { out_of(v) })), live::Kind::Shows, Sign::OfAnAttribute, node.0) }
 pub fn show_choice(node: Node, name: Js, read: Js) { show(node, name, read, set_choice) }
@@ -202,8 +205,8 @@ pub fn tell_the_window(name: &str) { for (of, f) in WINDOW.hear.now() { if of ==
 pub fn listen_to(_: Js, name: Js, f: Js) { let one = (text_of(name), f); WINDOW.hear.push(one); live::on_gone(kept(move || { WINDOW.hear.remove(one); })) }
 pub fn address_now() -> &'static str { WINDOW.address.get() }
 pub fn go_to(to: &str) { let to = to.trim_start_matches('#'); if WINDOW.address.get() != to { WINDOW.address.set(tree::stays(to)); tell_the_window("hashchange"); } }
-// WHY: a page of an app has parts of its own, and any other address is for who knows it.
-fn go_to_link(to: &'static str) { match to.strip_prefix('#') { Some(to) => go_to(to), None => WINDOW.asked.borrow_mut().push(Wish::Open(to)) } }
+// WHY: a page of an app has parts of its own, and any other address is for who knows it. The system opens whatever an address names, also a program, so only these go there.
+fn go_to_link(to: &'static str) { match to.strip_prefix('#') { Some(to) => go_to(to), None => if matches!(kind_of_address(to).as_deref(), Some("http" | "https" | "mailto" | "tel")) { WINDOW.asked.borrow_mut().push(Wish::Open(to)) } } }
 pub fn is_true_of_the_window(what: &str) -> bool { WINDOW.around.get().is_some_and(|a| css::is_so(what, &a)) }
 pub fn is_seen_now() -> bool { true }
 pub fn begin_anew() {}
@@ -233,7 +236,7 @@ pub fn remembered(name: &str) -> &'static str { remembered_at().and_then(|at| st
 // WHY: as in a browser, a page goes on when the system keeps nothing for it.
 pub fn remember(name: &str, what: &str) {
     let Some(at) = remembered_at() else { return };
-    let (whole, half) = (at.join(format!("remembered-{}", as_a_file_name(name))), at.join("half-written"));
+    let (whole, half) = (at.join(format!("remembered-{}", as_a_file_name(name))), at.join(format!("half-written-{}", std::process::id())));
     let _ = std::fs::create_dir_all(&at).and_then(|()| std::fs::write(&half, what)).and_then(|()| std::fs::rename(&half, &whole));
 }
 pub fn do_to(node: Node, what: Js) { WINDOW.asked.borrow_mut().push(Wish::Do(n(node), text_of(what))) }

@@ -68,5 +68,6 @@ pub fn open(begin: &dyn Fn()) {
             _ => println!("{does} isn't something that can be done here"),
         }
         v.go_on();
+        v.to_open().into_iter().for_each(|to| println!("opens {to}"));
     }
 }

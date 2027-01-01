@@ -38,7 +38,9 @@ fn in_dict(b: &[u8], (mut i, to): (usize, usize), what: usize) -> Option<Vec<i32
     }
     None
 }
-fn own_of(b: &[u8], start: usize, dict: (usize, usize)) -> usize { in_dict(b, dict, 18).filter(|p| p.len() == 2).and_then(|p| { let at = start + p[1] as usize; in_dict(b, (at, at + p[0] as usize), 19).map(|s| at + s[0] as usize) }).unwrap_or(0) }
+fn place(n: i32) -> usize { n.max(0) as usize }
+fn first(all: &[i32]) -> usize { place(all.first().copied().unwrap_or(0)) }
+fn own_of(b: &[u8], start: usize, dict: (usize, usize)) -> usize { in_dict(b, dict, 18).filter(|p| p.len() == 2).and_then(|p| { let at = start + place(p[1]); in_dict(b, (at, at + place(p[0])), 19).map(|s| at + first(&s)) }).unwrap_or(0) }
 
 impl Font {
     pub fn read(bytes: &'static [u8]) -> Option<Font> {
@@ -54,10 +56,10 @@ impl Font {
             let tops = end_of_list(b, names);
             let texts = end_of_list(b, tops);
             let top = part_of_list(b, tops, 0)?;
-            let glyphs = at + in_dict(b, top, 17)?[0] as usize;
-            let many = in_dict(b, top, 1236).map(|f| at + f[0] as usize);
+            let glyphs = at + first(&in_dict(b, top, 17)?);
+            let many = in_dict(b, top, 1236).map(|f| at + first(&f));
             let own = match many { Some(f) => (0..u16_at(b, f)).filter_map(|i| part_of_list(b, f, i)).map(|d| own_of(b, at, d)).collect(), None => vec![own_of(b, at, top)] };
-            Some(Cff { glyphs, all: end_of_list(b, texts), own, which: in_dict(b, top, 1237).map_or(0, |f| at + f[0] as usize) })
+            Some(Cff { glyphs, all: end_of_list(b, texts), own, which: in_dict(b, top, 1237).map_or(0, |f| at + first(&f)) })
         });
         Some(Font { bytes, map, glyf, cff, widths: table(b"hmtx")?, many_widths: u16_at(b, hhea + 34).max(1), units: (u16_at(b, head + 18) as f32).max(1.0), up: i16_at(b, hhea + 4), down: -i16_at(b, hhea + 6) })
     }

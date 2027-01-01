@@ -1,4 +1,4 @@
-use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::UnsafeCell, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
+use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::{Cell, UnsafeCell}, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
@@ -221,10 +221,17 @@ impl<'scope, 'env> Scope<'scope, 'env> {
 }
 pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {
     let s = Scope { all: UnsafeCell::new(Vec::new()), scope: PhantomData, env: PhantomData };
+    let open = Open { all: s.all.get(), before: OPEN.get() };
+    OPEN.set(&raw const open);
     let r = f(&s);
-    unsafe { for t in (*s.all.get()).iter() { (*t.get()).wait(); } }
+    unsafe { open.ends(); }
     r
 }
+struct Open { all: *const Vec<Rc<UnsafeCell<Running>>>, before: *const Open }
+thread_local! { static OPEN: Cell<*const Open> = const { Cell::new(0 as *const Open) }; }
+impl Open { unsafe fn ends(&self) { for t in (*self.all).iter() { (*t.get()).wait(); } OPEN.set(self.before); } }
+// SAFETY: for who leaves a stack in the middle of what it does, and never goes on there.
+pub unsafe fn end_the_scopes_of(stack: crate::ops::Range<usize>) { while stack.contains(&(OPEN.get() as usize)) { (*OPEN.get()).ends(); } }
 pub fn sleep(d: Duration) { let t = [d.as_secs(), d.subsec_nanos() as u64]; unsafe { x86_syscall(35, &raw const t as usize as u64, 0, 0, 0, 0, 0); } }
 pub fn yield_now() { unsafe { x86_syscall(24, 0, 0, 0, 0, 0, 0); } }
 pub fn available_parallelism() -> crate::result::Result<crate::num::NonZeroUsize, AccessError> { let mut set = [0u64; 16]; unsafe { x86_syscall(204, 0, 128, &raw mut set as usize as u64, 0, 0, 0); } crate::num::NonZeroUsize::new(set.iter().map(|w| w.count_ones() as usize).sum::<usize>()).ok_or(AccessError) }

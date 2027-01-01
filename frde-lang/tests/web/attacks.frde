@@ -1,6 +1,7 @@
 //! An app that does all it can to go where it may not, without anything that is `unsafe`. `attacks_app.mjs` says which of them, and looks at how it ends.
 #![forbid(unsafe_code)]
-use web::{action, after, memo, signal, start, Html};
+use std::{sync::atomic::{AtomicU32, Ordering::SeqCst}, time::Duration};
+use web::{action, after, ask, memo, signal, start, Html};
 
 fn goes_deeper(n: u64) -> u64 { let all = [n; 8]; if n == 0 { 0 } else { goes_deeper(n - 1) + std::hint::black_box(all)[(n % 8) as usize] } }
 fn Deep() -> Html {
@@ -24,11 +25,33 @@ fn Threads() -> Html {
     let stopped = all.into_iter().map(|t| t.join()).filter(|r| r.is_err()).count();
     <p>{stopped} " were stopped"</p>
 }
+static SAW_ANOTHER: AtomicU32 = AtomicU32::new(0);
+static LOOKED: AtomicU32 = AtomicU32::new(0);
+fn Left() -> Html {
+    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(1u64) });
+    let sum = move |own: u64| {
+        let all = std::hint::black_box([own; 1 << 10]);
+        std::thread::scope(|s| {
+            for _ in 0..4 { s.spawn(|| for _ in 0..50 {
+                std::thread::sleep(Duration::from_millis(1));
+                LOOKED.fetch_add(1, SeqCst);
+                if all.iter().any(|v| *v != own) { SAW_ANOTHER.fetch_add(1, SeqCst); }
+            }); }
+            late.get()
+        })
+    };
+    <main>{for own in [1, 2, 3] { <p>{sum(own)}</p> }}<p>{late.get()} {format!(" and {} wrong of {}", SAW_ANOTHER.load(SeqCst), LOOKED.load(SeqCst))}</p></main>
+}
+fn Links() -> Html {
+    let (to, set_to) = signal("java\nscript:1".to_string());
+    let all = [" JavaScript:1", "file:///System/Applications/Calculator.app", "x-apple.systempreferences:", "ssh://a", "/etc", "htt\tps://b/", "mailto:a@b"];
+    <main><a id="later" style="display:block" href={to}>"later"</a><button on:click={|| set_to.set("vbscript:1".to_string())}>"next"</button>{for (i, to) in all.into_iter().enumerate() { <a id={format!("a{i}")} style="display:block" href={to}>"to"</a> }}</main>
+}
 fn Gone() -> Html {
     let (now, set_now) = signal("é, and more of it".to_string());
     <main><input value={now} on:keydown={|e| if e.key() == "Enter" { set_now.set("ab".to_string()) } else if e.key() == "Home" { set_now.set("éé".to_string()) }} /></main>
 }
 fn main() {
     let what = std::env::args().nth(2).unwrap_or_default();
-    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, _ => <Gone /> });
+    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, "left" => <Left />, "links" => <Links />, _ => <Gone /> });
 }

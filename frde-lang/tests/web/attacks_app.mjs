@@ -13,6 +13,10 @@ const far = ends("deep", "press #far", "wait 2000", "says");
 is("what goes too deep is stopped there", ["SIGSEGV", "SIGBUS"].includes(far.signal) && far.stdout === "", far.all);
 const threads = ends("threads", "says");
 is("another thread can't touch the page", threads.status === 101 && threads.stderr.includes("another thread can't touch the page"), threads.all);
+const left = ends("left", "wait 1500", "says");
+is("a thread still looks at what was left", left.status === 0 && /^says 1111 and 0 wrong of [1-9]/.test(left.stdout), left.all);
+const links = ends("links", "html", ...[0, 1, 2, 3, 4, 5, 6].map((i) => `press #a${i}`), "press #later", "press button", "press #later");
+is("only a page elsewhere or a letter goes to the system", links.status === 0 && !/javascript/i.test(links.stdout) && links.stdout.match(/^opens .*$/gm)?.length === 2 && links.stdout.includes("opens mailto:a@b"), links.all);
 const gone = ends("gone", "press input", "key End", "key Enter", "key Backspace", "key ArrowLeft", "key Delete", "write x", "key Home", "key ArrowRight", "key Backspace", "says");
 is("a text that the page changes under who writes in it", gone.status === 0, gone.all);
 

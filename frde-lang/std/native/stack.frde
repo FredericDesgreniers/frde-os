@@ -61,6 +61,8 @@ pub fn attempt<T>(f: impl FnOnce() -> T) -> Result<T, X> {
 }
 pub fn fail(x: X) -> ! {
     let Some(s) = ALL.now.get() else { panic!("{}", if let X::Failed(f) = x { f.why } else { "nothing here can wait for an answer" }) };
+    // SAFETY: nobody goes on with what failed.
+    unsafe { std::thread::end_the_scopes_of(s.start..s.start + SIZE) }
     leave(s, End::Failed(x));
     unreachable!()
 }

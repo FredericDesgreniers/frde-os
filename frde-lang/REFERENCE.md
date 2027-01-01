@@ -67,6 +67,7 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
 - There is no server behind it. So it can't use what is `#[server]`, nothing in it can be `#[shared]`, `#[change]` or `#[effect]`, and there are no passkeys.
 - What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the
   rest of what a program has. Only the thread that began the page can touch it, and any other one that tries ends the program.
+- A link to another page, a letter or a phone goes to the system. Any other kind of address does nothing, because the system would open a program too.
 - What a page asks its window to remember is in a file for each name, in `Library/Application Support/app.frde.<app>` of who uses it, or `.local/share` there on Linux.
 - What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses.
 - With `--linux` it has no window, and each app can be told what to do with `--script`, line by line: `size 800 600 2 dark` first, then `press x y`, `twice x y`, `down x y`, `move x y`, `up x y`, `write`, `key`, `scroll x y by`,
