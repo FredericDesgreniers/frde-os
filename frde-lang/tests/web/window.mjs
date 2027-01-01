@@ -28,6 +28,14 @@ export default async function () {
   await shows("#at", "100 50");
   point("#box", 50, 10);
   await shows("#at", "50 10");
+  point("#inside", 5, 5);
+  await shows("#at", "40 300");
+  is("nothing is known yet", text("#known"), "nothing");
+  one("#remember").click();
+  await shows("#known", "ä 7");
+  Object.defineProperty(globalThis, "localStorage", { get() { throw new Error("this site may keep nothing"); } });
+  one("#remember").click();
+  await shows("#known", "nothing");
   one("#down").click();
   await shows("#at", "300 0");
 }
