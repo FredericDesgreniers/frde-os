@@ -399,14 +399,14 @@ impl Redacts for FromValues {
         Change::Keep
     }
     fn value(&mut self, _: u32, _: &[u8], _: u32, _: u64, v: &Value) -> Change {
-        if *v == Value::Text(SECRET) { Change::Drop } else { Change::Keep }
+        if matches!(v, Value::Gone | Value::Text(SECRET)) { Change::Drop } else { Change::Keep }
     }
 }
 
 #[test]
 fn what_an_index_takes_while_values_are_cleared_is_cleared_too() {
     for makes_the_index_after in 0..40 {
-        let mut db = format(4000, 1);
+        let (mut db, mut times) = (format(4000, 1), 0);
         one(&mut db, 1, &[Write::from_now_on(b"e", 1, 1, Value::Text(SECRET))]);
         let (mut f, mut steps) = (db.forget(), 0);
         loop {
@@ -414,10 +414,15 @@ fn what_an_index_takes_while_values_are_cleared_is_cleared_too() {
                 turn_on(&mut db, 3).unwrap();
             }
             steps += 1;
+            one(&mut db, 4, &[Write::from_now_on(b"busy", 1, 4, Value::Int(steps))]);
             match db.forget_step(&mut f, &mut FromValues).unwrap() {
                 Forgotten::More => {}
                 Forgotten::Everywhere => break,
-                Forgotten::MayStillBeSomewhere => f = db.forget(),
+                Forgotten::MayStillBeSomewhere => {
+                    times += 1;
+                    assert!(times < 5, "{makes_the_index_after}: it never ends");
+                    f = db.forget();
+                }
             }
         }
         db.put_all_in_files().unwrap();
@@ -426,7 +431,7 @@ fn what_an_index_takes_while_values_are_cleared_is_cleared_too() {
 }
 
 #[test]
-fn a_group_keeps_and_forgets_as_if_each_came_alone() {
+fn nothing_gets_past_what_has_to_be_kept_or_gone() {
     let hold_name = Db::<SimDisk>::keep_until(b"a/");
     let hold = |to| Write { to, ..Write::from_now_on(&hold_name, 0, 10, Value::Bool(true)).of_the_system() };
     let (name, value) = Db::<SimDisk>::forget_this(&Place::under(1, b"a/"));
@@ -435,16 +440,63 @@ fn a_group_keeps_and_forgets_as_if_each_came_alone() {
     let all = |parts: &[&[Write]]| {
         let mut db = format(4000, 1);
         let all: Vec<Tx> = parts.iter().map(|writes| Tx { partition: 5, tenant: 1, writes, ..Default::default() }).collect();
-        let mut told = 0;
-        let answers = db.commit_and_tell(10, &all, |_| told += 1).unwrap();
-        assert_eq!(told, answers.iter().filter(|a| matches!(a, Committed::At { .. })).count());
-        answers.last().copied().unwrap()
+        let together = db.commit(10, &all).unwrap();
+        assert!(together.iter().skip(1).all(|a| *a == Committed::Refused(Refusal::HasToWaitForTheOneBefore)), "{together:?}");
+        if together.len() == 1 { together[0] } else { db.commit(10, &all[1..]).unwrap()[0] }
     };
     let is_kept = Committed::Refused(Refusal::HasToBeKept { until: 1000 });
     assert_eq!(all(&[&[hold(1000)], &[forget_it]]), is_kept);
     assert_eq!(all(&[&[hold(1000), forget_it]]), is_kept);
     assert_eq!(all(&[&[hold(1000)], &[hold(20)]]), Committed::Refused(Refusal::AHoldOnlyGetsLonger));
     assert_eq!(all(&[&[forget_it], &[write]]), Committed::Refused(Refusal::IsBeingForgotten));
+    for (tenant, name) in [(1, &hold_name[..]), (1, b"hold/"), (1, b""), (1, b"ho"), (0, b"partition"), (0, b"index"), (1, b"forget/")] {
+        for place in [Place::under(tenant, name), Place::entity(tenant, name)].into_iter().filter(|p| !p.entity.name().is_empty() && name != b"ho" || p.entity == Which::Under(name)) {
+            let (name, value) = Db::<SimDisk>::forget_this(&place.of_the_system());
+            let writes = [Write::from_now_on(&name, 0, 10, Value::Bytes(&value)).of_the_system()];
+            let done = format(4000, 1).commit(10, &[Tx { partition: 5, tenant, writes: &writes, ..Default::default() }]).unwrap();
+            assert_eq!(done, [Committed::Refused(Refusal::NotForThis)], "{place:?}");
+        }
+    }
+}
+
+#[test]
+fn a_write_over_many_periods_is_refused_if_what_it_replaces_has_no_room_in_the_index() {
+    let (mut refused, mut done) = (0, 0);
+    for seed in 0..40 {
+        let mut rng = Rng::new(seed);
+        let mut db = format(1500 + rng.below(1500), seed);
+        turn_on(&mut db, 1).unwrap();
+        let (full, mut i) = (20 + rng.below(75) as u32, 0);
+        loop {
+            let v = format!("{:016x}", rng.next()).repeat(31);
+            let writes = [Write { to: 1010 + i * 10, ..Write::from_now_on(b"ann", 1, 1000 + i * 10, Value::Text(&v)) }];
+            i += 1;
+            if db.commit(2, &[Tx { partition: 5, tenant: 1, writes: &writes, ..Default::default() }]).is_err() {
+                break;
+            }
+            db.step().unwrap();
+            let used = db.used();
+            if (used.chunks - used.free_chunks) * 100 >= used.chunks * full {
+                break;
+            }
+        }
+        let another_can_write = |db: &mut Db<SimDisk>| (3..6).all(|t| db.commit(t, &[Tx { partition: 5, tenant: 2, writes: &[Write::from_now_on(b"x", 1, t, Value::Int(t))], ..Default::default() }]).is_ok());
+        if !another_can_write(&mut db) {
+            continue;
+        }
+        let over_all = [Write::from_now_on(b"ann", 1, 900, Value::Int(0))];
+        match db.commit(7, &[Tx { partition: 5, tenant: 1, writes: &over_all, ..Default::default() }]) {
+            Ok(_) => done += 1,
+            Err(e) => {
+                assert_eq!(e, DbError::Full, "seed {seed}");
+                refused += 1;
+            }
+        }
+        assert!(another_can_write(&mut db), "seed {seed}: {full}% full, and then nobody can write");
+        assert_eq!(db.used().bytes_that_had_no_room_kept, 0, "seed {seed}");
+        assert!(another_can_write(&mut open(db.into_device())), "seed {seed}");
+    }
+    assert!(refused > 3 && done > 10, "{refused} refused, {done} done");
 }
 
 #[test]
@@ -720,6 +772,7 @@ fn forgetting_in_the_middle_of_everything(seed: u64) -> (usize, u32) {
             assert_eq!(by_index, by_looking, "seed {seed} at {t}: {at:?}");
         }
     }
+    assert_eq!(db.used().bytes_that_had_no_room_kept, 0, "seed {seed}");
     (found, cleared)
 }
 fn forgetting_goes_well(seeds: std::ops::Range<u64>) {

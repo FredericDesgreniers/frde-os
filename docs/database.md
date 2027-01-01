@@ -10,7 +10,7 @@ A **fact** says what an *attribute* of an *entity* is, from one moment to anothe
 
 ```frde
 write.push(Write::from_now_on(b"trade/7", PRICE, last_monday, Value::Decimal(price)));
-db.commit(now, &[Tx { partition, tenant, note, writes, id: Some(order), ..Default::default() }])?;
+db.commit(now, &[Tx { partition, tenant, note, writes, id: order, ..Default::default() }])?;
 
 db.get(tenant, b"trade/7", PRICE, At { valid: last_monday, known: db.last_number() }, |r| …)?;  // as we know it now
 db.get(tenant, b"trade/7", PRICE, At { valid: last_monday, known: before_the_correction }, |r| …)?;  // as we knew it then
@@ -22,6 +22,7 @@ happened in order, `transactions_before` the same from the newest, and `changes`
 
 - **A transaction names its partition**, and each partition has one log and one writer. A number means something in its partition only.
 - **The same log always gives the same database**, with the same indexes, answers and rights. That is what copies are made with.
+- **Transactions sent together are saved together**, or none of them if there is an error. After one that tells the system something, such as what has to be kept, the others have to be sent again, as it decides what they may do.
 - **A transaction can say what it saw** (`expects`), and does nothing if that has changed. One with an id happens once, however often it's sent.
 - **Money** is a `Decimal`, which is exact.
 - **What comes with time**: `what_happens` says what begins or ends between two times, of what is known already.

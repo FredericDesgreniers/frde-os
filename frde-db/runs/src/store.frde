@@ -89,6 +89,7 @@ pub struct Used {
     pub journal_bytes: u64,
     pub live_bytes: u64,
     pub buried_bytes: u64,
+    pub bytes_that_had_no_room_kept: u64,
 }
 
 pub struct Opened<D> {
@@ -119,6 +120,8 @@ pub struct Store<D> {
     frozen_at: (u64, i64),
     last: (u64, i64),
     memory_is_behind_what_is_saved: bool,
+    memory_may_grow_to: usize,
+    bytes_that_had_no_room_kept: usize,
     pub(crate) mark: Mark,
     looks_over: (usize, u64),
     pub(crate) times_the_past_moved: u64,
@@ -131,7 +134,7 @@ impl<D: BlockDevice> Store<D> {
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
-            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, memory_is_behind_what_is_saved: false, mark, looks_over: (0, 0),
+            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, memory_is_behind_what_is_saved: false, memory_may_grow_to: 0, bytes_that_had_no_room_kept: 0, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
     }
@@ -234,6 +237,7 @@ impl<D: BlockDevice> Store<D> {
             journal_bytes: sum(&mut self.journal.iter().map(|(s, _)| &s.file)),
             live_bytes: sum(&mut self.levels.iter().filter_map(|l| l.live.as_ref()).map(|r| &r.file)),
             buried_bytes: sum(&mut self.levels.iter().flat_map(|l| &l.buried).map(|r| &r.file)),
+            bytes_that_had_no_room_kept: self.bytes_that_had_no_room_kept as u64,
         }
     }
 
@@ -256,6 +260,7 @@ impl<D: BlockDevice> Store<D> {
         }
         let logged = self.save_record(record, bytes_in_files_at_most)?;
         self.memory_is_behind_what_is_saved = true;
+        self.memory_may_grow_to = self.active.bytes + bytes_in_files_at_most;
         Ok(logged)
     }
 
@@ -296,6 +301,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub fn all_of_a_record_is_in_memory(&mut self, logged: Logged) -> Result<(), StoreError> {
+        self.bytes_that_had_no_room_kept = self.bytes_that_had_no_room_kept.max(self.active.bytes.saturating_sub(self.memory_may_grow_to));
         self.memory_is_behind_what_is_saved = false;
         let done = self.write_what_is_due(logged);
         self.memory_is_behind_what_is_saved = done.is_err();

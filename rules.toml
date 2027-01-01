@@ -2696,7 +2696,7 @@ test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_every
 [[rule]]
 rule = "What an index needs is read before a transaction is saved"
 file = "frde-db/facts/src/db.frde"
-code = "of_new_indexes += self.reads_what_it_needs_for(t)?;"
+code = "in_indexes += self.reads_what_indexes_need_for(t)?;"
 without = ""
 test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_everything_else_stays"
 
@@ -2782,12 +2782,12 @@ rule = "What is half written isn't counted twice when there is little room"
 file = "frde-db/runs/src/store.frde"
 code = "has_room == Err(StoreError::Full)"
 without = "false"
-test = "frde-db/facts/tests/rules.frde an_index_that_has_no_room_is_refused_and_everything_else_goes_on"
+test = "frde-db/runs/tests/chaos.frde what_is_half_written_does_not_count_twice"
 
 [[rule]]
-rule = "An index is only made if there is room for it"
+rule = "An index is only made, or written to, if there is room for it"
 file = "frde-db/facts/src/db.frde"
-code = "around_all + of_new_indexes"
+code = "around_all + in_indexes"
 without = "around_all"
 test = "frde-db/facts/tests/rules.frde an_index_that_has_no_room_is_refused_and_everything_else_goes_on"
 
@@ -2803,14 +2803,14 @@ rule = "What is kept or forgotten counts for the next of a group"
 file = "frde-db/facts/src/db.frde"
 code = "t.writes.iter().any(|w| w.space == Space::System)"
 without = "false"
-test = "frde-db/facts/tests/rules.frde a_group_keeps_and_forgets_as_if_each_came_alone"
+test = "frde-db/facts/tests/rules.frde nothing_gets_past_what_has_to_be_kept_or_gone"
 
 [[rule]]
 rule = "Nothing is forgotten in the transaction that keeps it"
 file = "frde-db/facts/src/db.frde"
 code = "w.space == Space::System && holds_it(w.entity)"
 without = "false"
-test = "frde-db/facts/tests/rules.frde a_group_keeps_and_forgets_as_if_each_came_alone"
+test = "frde-db/facts/tests/rules.frde nothing_gets_past_what_has_to_be_kept_or_gone"
 
 [[rule]]
 rule = "A copy that failed halfway shows nothing"
@@ -2824,4 +2824,25 @@ rule = "Nothing counts as gone if an index may have taken it meanwhile"
 file = "frde-db/facts/src/forget.frde"
 code = "f.old_values_in_an_index_before != self.old_values_put_in_an_index"
 without = "false"
+test = "frde-db/facts/tests/rules.frde what_an_index_takes_while_values_are_cleared_is_cleared_too"
+
+[[rule]]
+rule = "The room for what a write replaces in an index is counted too"
+file = "frde-db/facts/src/db.frde"
+code = "in_a_key(w.entity) + 2 * old.len()"
+without = "0"
+test = "frde-db/facts/tests/rules.frde a_write_over_many_periods_is_refused_if_what_it_replaces_has_no_room_in_the_index"
+
+[[rule]]
+rule = "Nobody forgets that something has to be kept"
+file = "frde-db/facts/src/db.frde"
+code = "place.space == Space::System"
+without = "false"
+test = "frde-db/facts/tests/rules.frde nothing_gets_past_what_has_to_be_kept_or_gone"
+
+[[rule]]
+rule = "Clearing what is cleared already is no reason to begin again"
+file = "frde-db/facts/src/forget.frde"
+code = "new[..] != *f.value"
+without = "true"
 test = "frde-db/facts/tests/rules.frde what_an_index_takes_while_values_are_cleared_is_cleared_too"

@@ -130,8 +130,7 @@ impl Rewrites for Both<'_> {
                 }
                 let Some(v) = Value::decode(f.value).filter(|_| *n == Space::Data as u8) else { return Change::Keep };
                 let change = self.by.value(p.tenant, &p.entity, p.attribute, f.tx, &v);
-                *self.changed_a_value |= !matches!(change, Change::Keep);
-                match change {
+                let change = match change {
                     // WHY: were it dropped, the one before it would be seen again.
                     Change::Drop => Change::To(vec![0]),
                     Change::To(bytes) => {
@@ -140,7 +139,9 @@ impl Rewrites for Both<'_> {
                         Change::To(out)
                     }
                     Change::Keep => Change::Keep,
-                }
+                };
+                *self.changed_a_value |= matches!(&change, Change::To(new) if new[..] != *f.value);
+                change
             }
         }
     }

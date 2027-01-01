@@ -988,3 +988,24 @@ fn nothing_follows_a_record_that_did_not_get_into_the_files() {
     assert_eq!(s.last_tx(), 1);
     commit(&mut s, 2, 2, &one(2, 10)).unwrap();
 }
+
+#[test]
+fn what_is_half_written_does_not_count_twice() {
+    let mut s = Store::format(SimDisk::new(4000, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false }, no_marks).unwrap();
+    let used = s.used();
+    let most_of_the_room = (used.free_chunks as u64 * used.bytes_of_a_chunk * 6 / 10) as usize;
+    let one = |tx, len| vec![Known { key: format!("k{tx}").into_bytes(), tx, from: 0, to: FOREVER, value: vec![7; len] }];
+    let (large, parts) = (most_of_the_room / 100, 100);
+    let all: Vec<Known> = (0..parts).flat_map(|n| one(1, large).into_iter().map(move |f| Known { key: format!("l{n}").into_bytes(), ..f })).collect();
+    let logged = s.log(b"a short record of which much follows, such as an index", most_of_the_room + parts * 200).unwrap();
+    assert_eq!(logged, Logged::Saved);
+    put(&mut s, &(1, 1, all));
+    s.all_of_a_record_is_in_memory(logged).unwrap();
+    let mut tx = 2;
+    while s.used().live_bytes == 0 {
+        commit(&mut s, tx, tx as i64, &one(tx, 10)).unwrap();
+        s.step().unwrap();
+        tx += 1;
+    }
+    assert!(tx > 10, "{tx}");
+}
