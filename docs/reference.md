@@ -319,6 +319,10 @@ test programs are built with `--all`, and the check fails if a function, also of
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
 
+If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
+An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
+That goes for this file too, as a test compares it with what the system does.
+
 Any edit needs a new review. A change on `main` to the same files doesn't, if git merges the
 two by itself and that is exactly what lands: the checks run on the result. What a reviewer found
 counts until another one passes that work or what was built on it. Three things are taken on trust:

@@ -1,4 +1,4 @@
-use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root, web};
+use crate::{lang, land::{git, is_main_but_for_what_only_people_read, Res}, passed::turn, viewer::with_sheets, vm::root, web};
 use fos_ui::Theme;
 use sha1::{Digest, Sha1};
 use std::{
@@ -188,7 +188,7 @@ pub fn publish() -> Res<()> {
 
 fn push(dir: &Path, website: &str, new_copy: &Path, make: &dyn Fn(&Path) -> Res<()>) -> Res<()> {
     let commit = git(dir, &["rev-parse", "HEAD"])?;
-    let is_main = || Ok::<_, String>(git(dir, &["rev-parse", "main"])? == commit);
+    let is_main = || is_main_but_for_what_only_people_read(dir, &commit);
     if !is_main()? || !git(dir, &["status", "--porcelain"])?.is_empty() {
         return Err("Only what is on main goes online, and this is something else.".into());
     }
@@ -330,11 +330,16 @@ fn only_main_goes_online() {
     fs::write(os.join("a"), "2").unwrap();
     refused(push(&os, url, &copy, &make), "Only what is on main");
     git(&os, &["checkout", "-q", "a"]).unwrap();
-    let main_moves_while_it_is_built = |site: &Path| {
-        make(site)?;
-        git(&os, &["-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-q", "--allow-empty", "-m", "Next"]).map(drop)
+    let main_moves_while_it_is_built = |file: &'static str| {
+        let (os, make) = (&os, &make);
+        move |site: &Path| {
+            make(site)?;
+            fs::write(os.join(file), "2").unwrap();
+            git(os, &["add", "."])?;
+            git(os, &["commit", "-q", "-m", "Next"]).map(drop)
+        }
     };
-    refused(push(&os, url, &copy, &main_moves_while_it_is_built), "Main moved");
+    refused(push(&os, url, &copy, &main_moves_while_it_is_built("b")), "Main moved");
     assert_eq!(shown(), "public/os/old.js");
     let someone_changes_the_website_meanwhile = |copy: &Path| {
         make(copy)?;
@@ -344,7 +349,7 @@ fn only_main_goes_online() {
     refused(push(&os, url, &copy, &someone_changes_the_website_meanwhile), "push");
     assert_eq!(shown(), "public/os/old.js");
 
-    push(&os, url, &copy, &make).unwrap();
+    push(&os, url, &copy, &main_moves_while_it_is_built("README.md")).unwrap();
     assert_eq!((shown(), count()), ("public/os/new\nsrc/os/new".into(), "3".into()));
     push(&os, url, &copy, &make).unwrap();
     assert_eq!(count(), "3", "the same again changed something");
