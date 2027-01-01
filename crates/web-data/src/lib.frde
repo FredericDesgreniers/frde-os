@@ -61,7 +61,7 @@ pub fn Bench(sidebar: Children, title: Live<String>, tools: Children, children: 
     </div>
 }
 pub fn Brand(title: &'static str, icon: Drawing, children: Children) -> Html { <header class="data-brand"><Icon of={icon} /><b>{title}</b>{children}</header> }
-pub fn Fold(title: &'static str, count: Live<Option<String>>, is_open_at_first: bool, children: Children) -> Html {
+pub fn Fold(title: Live<String>, count: Live<Option<String>>, is_open_at_first: bool, children: Children) -> Html {
     let (is_open, set_open) = signal(is_open_at_first);
     <section class="data-fold"><button type="button" aria-expanded={if is_open.get() { "true" } else { "false" }} on:click={|| set_open.update(|o| *o = !*o)}><Icon of={icons::CHEVRON_RIGHT} /><span>{title}</span>{for c in count { <small>{c}</small> }}</button>{if is_open.get() { <nav aria-label={title}>{children}</nav> }}</section>
 }

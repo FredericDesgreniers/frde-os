@@ -44,6 +44,16 @@ given a name that leads there, also if it doesn't call it. `--used <file>` write
 
 `FRDE_TIMES=1` shows where the time goes.
 
+### For a Mac
+
+`frde` makes a program for the system that it runs on. `--mac` and `--linux` choose the other one, and either system makes both, the same to the last byte.
+
+- It's for Apple's own processors and macOS 14.4 or later, and needs nothing of Apple's to be made: no Xcode, no linker and no `codesign`. The signature names nobody.
+- A Mac only promises that its libraries stay as they are, and not its system calls. So `std/mac.frde` asks `libSystem` for what `std` asks Linux for, and is all that `std` has of the Mac.
+- `#[link(name = "AppKit", kind = "framework")] extern "C" { … }` uses a library of the system. Each function in it is found by its name when the program starts. To
+  a function that takes as many things as it's given, such as `open`, those come on the stack there, so fill the eight registers first.
+- Loops run once around at a time, since there are no vectors of ARM yet.
+
 ## The language
 
 It's Rust's language: ownership, borrowing, traits, generics, closures, pattern matching, `macro_rules!`,
@@ -182,9 +192,10 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 - What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
 - `make.sh` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
   and refuses one that doesn't have the SHA-256 that `make.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
+- All of these scripts but `tests.sh` also run on a Mac, and test what it makes for one. `mac.sh` has the few commands that a Mac doesn't.
 - **A new release.** The compiler's own source can only use what the release understands. To use something new in it, first land a compiler that
-  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put the file on GitHub as `compiler-<next number>`,
-  and name that and its sum in `make.sh`. Releases stay online, because old commits need theirs.
+  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put both files on GitHub as `compiler-<next number>`,
+  and name that and their sums in `make.sh`. Releases stay online, because old commits need theirs.
 - A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
   other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
   compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.
@@ -245,8 +256,8 @@ lanes          several times around a loop at once, where it goes through rows o
 moved, carry   values are made where they end up, and sums in a loop go on from the last time around
 whose, recall  who else can know of an address, and what doesn't have to be read again
 frames, merge  only the ways through a function that need room on the stack make it, and blocks that are the same become one
-regs, asm      registers and x86-64 machine code
-link           an ELF or EFI file
+regs, asm      registers and x86-64 machine code. arm.frde makes that of ARM from the same plan
+link           an ELF or EFI file, or with macho.frde one for a Mac, which it signs
 ```
 
 The standard library in `std/` is written in frde-lang.

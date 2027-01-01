@@ -1,5 +1,5 @@
 use crate::{
-    kept::{content_of, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
+    kept::{content_of, kinds_on_the_disk_or_of_this_version, place_of_kinds, read_kind, OF_FILES, OF_THE_REST, OF_VIEWS, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
     runtime::{Fatal, Runtime},
     state::{describe, State},
     types::*,
@@ -67,11 +67,18 @@ pub struct Overview {
     pub at: u64,
     pub oldest_transaction: u64,
     pub known_since: u64,
-    pub state_saved_at: u64,
-    pub files: u64,
-    pub views: u64,
     pub used_bytes: u64,
     pub room_bytes: u64,
+    pub kinds: Vec<KindOfThing>,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct KindOfThing {
+    pub begins_with: String,
+    pub called: String,
+    pub icon: String,
+    pub how_many: Option<u64>,
+    pub only_saved_until: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
@@ -231,19 +238,34 @@ impl<D: BlockDevice> Onlooker<'_, D> {
     }
 
     fn overview(&mut self) -> Result<Shown, DbError> {
-        let state = self.state;
+        let kinds = self.kinds()?;
         let Some(db) = self.session.how_full_it_is() else { return Ok(Shown::Not("That isn't for you to see.".into())) };
         Ok(Shown::Overview(Overview {
             last: self.session.now().known,
             at: self.session.now().valid as u64,
             oldest_transaction: db.oldest_transaction.unwrap_or(0),
             known_since: db.oldest_known,
-            state_saved_at: self.saved,
-            files: state.files.len() as u64,
-            views: state.views.len() as u64,
             used_bytes: (db.used.chunks - db.used.free_chunks) as u64 * db.used.bytes_of_a_chunk,
             room_bytes: db.used.chunks as u64 * db.used.bytes_of_a_chunk,
+            kinds,
         }))
+    }
+
+    fn kinds(&mut self) -> Result<Vec<KindOfThing>, DbError> {
+        let (mut written, now) = (vec![], self.session.now());
+        self.session.scan(place_of_kinds(), Some(EVERYTHING_OF_IT), Start::AtTheFirst, now, |r| {
+            written.extend(read_kind(r));
+            true
+        })?;
+        Ok(kinds_on_the_disk_or_of_this_version(written).into_iter().map(|(begins_with, about)| {
+            let (how_many, is_only_saved_now_and_then) = match begins_with.as_bytes() {
+                OF_FILES => (Some(self.state.files.len() as u64), false),
+                OF_VIEWS => (Some(self.state.views.len() as u64), true),
+                OF_THE_REST => (None, true),
+                _ => (None, false),
+            };
+            KindOfThing { begins_with, called: about.called, icon: about.icon, how_many, only_saved_until: is_only_saved_now_and_then.then_some(self.saved) }
+        }).collect())
     }
 
     fn transactions(&mut self, until: Option<u64>, most: u64) -> Result<Shown, DbError> {

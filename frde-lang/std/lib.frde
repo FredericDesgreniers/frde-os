@@ -45,6 +45,8 @@ pub mod arch;
 mod page;
 #[cfg(target_arch = "js")]
 mod script;
+#[cfg(target_os = "macos")]
+pub(crate) mod mac;
 pub mod time;
 pub mod thread;
 mod unicode;

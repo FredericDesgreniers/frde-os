@@ -96,7 +96,7 @@ A single short file takes both about 0.1 s to compile.
 
 ## Install
 
-On x86-64 Linux, with `curl`. It downloads a released compiler, which makes this one from its source:
+On x86-64 Linux, or on a Mac with Apple's own processor, with `curl`. It downloads a released compiler, which makes this one from its source:
 
 ```sh
 git clone https://github.com/FredericDesgreniers/frde-os
@@ -117,6 +117,6 @@ frde build --web examples/web/circle.frde -o examples/web/circle.wasm
 
 ## Not there yet
 
-Packages, procedural macros, a debugger, editor support, and other processors.
+Packages, procedural macros, a debugger, editor support, and other processors than x86-64 and Apple's own.
 
 [Examples](examples) · [Reference](REFERENCE.md) · [MIT](../LICENSE-MIT) or [Apache 2.0](../LICENSE-APACHE)
