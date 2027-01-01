@@ -120,6 +120,35 @@ function first(p) {
 function made(p) {
   return (p.o[p.k] ??= {});
 }
+// WHY: a change shares all that it leaves alone with what was there before, so it only writes to what it made or copied itself.
+let owned = null;
+function owning(change, ...given) {
+  const before = owned;
+  owned = new Set();
+  try {
+    return change(...given);
+  } finally {
+    owned = before;
+  }
+}
+function is_its_own(v) {
+  return !owned || !v || owned.has(v);
+}
+function now_owned(v) {
+  owned.add(v);
+  return v;
+}
+function own_object(v) {
+  return is_its_own(v) ? v : now_owned(Array.isArray(v) ? v.slice() : { ...v });
+}
+function own_list(v) {
+  if (is_its_own(v)) return v;
+  // WHY: what takes no room is nowhere.
+  return now_owned(v.p.o === null && v.len ? { ...v } : { p: new P(taken_from(all_in(v)), 0), cap: ENOUGH_FOR_ALL, len: v.len });
+}
+function own_box(p) {
+  return is_its_own(p) || p.o === null ? p : now_owned(p.w === undefined ? new P([at(p)], 0) : new P(taken_from(p), 0, p.w));
+}
 function new_block() {
   return new P([], 0);
 }
@@ -167,7 +196,7 @@ function is_same_text(a, b) {
   return a.w === b.w && compare(a, b, a.w) === 0;
 }
 function view(o, k, n) {
-  return new Proxy(new Array(n).fill(0), {
+  const all = new Proxy(new Array(n).fill(0), {
     get: (all, i) => {
       if (typeof i === "string" && i >= 0) return o[k + +i];
       const now = Array.from(all, (_, i) => o[k + i]);
@@ -178,6 +207,9 @@ function view(o, k, n) {
       return true;
     },
   });
+  // WHY: it's only another way to look at a list that whoever changes it has copied already.
+  owned?.add(all);
+  return all;
 }
 function in_lists(p, n) {
   if (p.o === null || p.o.length === 0) return p;

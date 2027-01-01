@@ -117,7 +117,13 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 What you keep is ordinary structs and lists. There is no second kind of value, as a store is in Solid.
 
 - A field of a `Live<Entry>` is a `Live` of its own: `entry.done` is a `Live<u32>`. The compiler knows all fields, so this needs no proxies.
-- `set_entries.update(|all| ..)` and a new list from a server can change anything, so what is being read is compared.
+- `set_entries.update(|all| ..)` starts with the very value that was there, and only what it writes to is copied, with what that is in. `all[7].name.push('!')` copies the list, one entry and
+  its name, and every other entry stays the same object, so nobody has to compare it. The compiler makes a second version of whatever such a change can reach, which looks whose a part is
+  before it writes to it. Only plain code shares, which is nearly all there is. All of it is cloned first, as it says, if the value has something in it
+  with a `Clone` or a `Drop` of its own, as an `Rc`, or a cell behind a `&`, or if what the change reaches has a raw pointer or a `static`, calls a `dyn` or a pointer to a function, as `to_string()` does, or can write to
+  a list, a struct or a `RefCell` outside. `format!` is fine, and so is a number outside. Whatever the compiler can't follow costs time that way, and is never wrong.
+- What an `update` doesn't write to is no news, so no `effect` that reads it runs again, also if it never equals itself, as a number that is NaN.
+- A new list from a server can change anything, so what is being read is compared.
 - Rows stay by their `#[key]`: they move, and what is typed in them stays. A `for` over a `Live<Option<Entry>>` is for one that may not be there: what is made of it stays until it's gone.
 - `chosen.is(id)` in a thousand rows runs in two of them when another one is chosen.
 
@@ -252,12 +258,12 @@ fn App() -> Html {
 
 ## How small and how fast
 
-Compressed, with all it needs and nothing else to load (2026-12-31):
+Compressed, with all it needs and nothing else to load (2027-01-01):
 
 | | script |
 |---|---|
 | `card.frde`, one value and one button | 6.0 kB |
-| `bench.frde`, a table with a thousand rows | 9.5 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `bench.frde`, a table with a thousand rows | 9.8 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
 | `crate.frde`, the shop, taken over from a server | 19.2 kB |
 | `look.frde`, with every component of the system | 15.9 kB, and 26.3 kB of style, most of it the letters |
 
@@ -266,14 +272,24 @@ In Chrome, in milliseconds with drawing it. The best of 4 runs of each, taken in
 | | here | Solid 1.9 | Solid 2.0 |
 |---|---|---|---|
 | make 1,000 rows | 17.9 | 16.8 | 16.9 |
-| change every 10th | 5.3 | 4.4 | 4.7 |
 | choose one | 0.1 | 0.1 | 0.2 |
-| swap two | 1.9 | 1.6 | 1.5 |
-| remove one | 2.0 | 1.5 | 1.6 |
 | make 10,000 rows | 178 | 189 | 188 |
 | clear 10,000 rows | 20.8 | 17.9 | 18.9 |
 
-It's written differently there: each label is a signal of its own. Here it's a plain list, and what changed in it is found by comparing. That is where the difference is from.
+A small change is mostly drawing. Here is what it takes with that, and what the script alone takes: the middle one of 40 (of 12 with 10,000 rows), in the best of 2 runs taken in turn
+on a busy computer. Solid 2.0 wasn't measured again for these, and was within 0.3 ms of 1.9 before.
+
+| | here | Solid 1.9 | the script, here | when all was cloned | Solid 1.9 |
+|---|---|---|---|---|---|
+| change every 10th of 1,000 | 5.6 | 5.1 | 0.5 | 0.8 | 0.2 |
+| swap two | 2.1 | 1.9 | 0.2 | 0.5 | 0.2 |
+| remove one | 2.1 | 1.8 | 0.2 | 0.5 | 0.2 |
+| change every 10th of 10,000 | 63 | 60 | 2.7 | 4.2 | 1.1 |
+| swap two of 10,000 | 17.9 | 15.7 | 0.6 | 2.2 | 0.7 |
+| remove one of 10,000 | 16.0 | 17.7 | 0.9 | 2.5 | 0.7 |
+
+It's written differently there: each label is a signal of its own. Here it's a plain list, where each key is looked at. What is left of the difference is that each row makes signals, effects
+and listeners for its parts as it runs. That texts are bytes is only a small part of it.
 
 What made it smaller and what didn't help:
 
