@@ -172,6 +172,8 @@ const goes_on = async () => {
   is("what is left behind", left[0] <= 4 && left[1] <= 9 && left[2] <= 60 ? "little" : left, "little");
 };
 const with_little = async () => {
+  // A Mac never says no to a program that wants more memory.
+  if (process.platform === "darwin") { small.kill(); return; }
   is("who may put it into a frame", await frames(small_port), "'none'");
   for (let i = 0; i < 3; i++) {
     const all = await come(400, small_port);

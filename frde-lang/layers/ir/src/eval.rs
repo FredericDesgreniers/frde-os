@@ -13,14 +13,15 @@ pub struct Eval<'a> {
     pub areas: Vec<Vec<u8>>,
     pub steps_left: u64,
 }
-const FROM_ONE_AREA_TO_THE_NEXT: i64 = 1 << 32;
+// WHY: these are addresses where no system has anything of its own, so that a test can have real memory there.
+const FROM_ONE_AREA_TO_THE_NEXT: i64 = 1 << 39;
 pub const fn start_of_area(nth: usize) -> i64 {
     (nth as i64 + 1) * FROM_ONE_AREA_TO_THE_NEXT
 }
 
 impl Eval<'_> {
     fn at(&self, p: i64, n: usize) -> Result<(usize, usize), Stop> {
-        let (a, o) = ((p >> 32) - 1, (p & (FROM_ONE_AREA_TO_THE_NEXT - 1)) as usize);
+        let (a, o) = (p / FROM_ONE_AREA_TO_THE_NEXT - 1, (p & (FROM_ONE_AREA_TO_THE_NEXT - 1)) as usize);
         match usize::try_from(a).ok().and_then(|a| self.areas.get(a)) {
             Some(m) if o + n <= m.len() => Ok((a as usize, o)),
             _ => Err(Stop::MadeWrong(format!("nothing is at {p:#x}"))),

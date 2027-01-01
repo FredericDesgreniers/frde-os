@@ -1,5 +1,6 @@
 # To be read by other scripts here: `turn tests` waits until no other checkout on this computer uses all of it for that.
 # They are the turns of `xtask/src/passed.rs`, on the same locks. It's over with `turn_over`, or when the script and all that it started ended.
+. ./mac.sh
 turn() {
   # Whoever started this has the turn already, and would wait for us while we wait for it.
   [ -n "$TURN" ] && return

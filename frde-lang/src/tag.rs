@@ -475,7 +475,7 @@ impl Parser<'_> {
             if matches!(t.name.as_str(), "script" | "style") && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {
                 error(from.span, format!("what is in a `<{}>` is a program, so nothing that is worked out can be in there", t.name));
             }
-            if t.name == "p" && let Some(what) = t.what_ends_a_paragraph() {
+            if let Some(what) = (t.name == "p").then(|| t.what_ends_a_paragraph()).flatten() {
                 error(from.span, format!("a `<{what}>` can't be in a `<p>`: a browser ends the paragraph where it begins"));
             }
             if t.name == "textarea" && !t.inside.iter().all(|i| matches!(i, Inside::Text(_))) {

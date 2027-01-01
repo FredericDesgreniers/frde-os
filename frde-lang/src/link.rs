@@ -1,4 +1,4 @@
-use crate::{asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, marks, mono::*, util::*, whole};
+use crate::{arm, asm::*, defs::*, emit, globals::*, ir::Gid, layout::layout, macho, marks, mono::*, util::*, whole};
 
 type AddressInMemory = u64;
 type MostMegabytes = u32;
@@ -6,6 +6,7 @@ type MostMegabytes = u32;
 pub enum Target {
     Linux(AddressInMemory),
     Efi,
+    Mac,
     Web(Option<MostMegabytes>),
 }
 struct Own {
@@ -147,6 +148,8 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
     let (order, codes) = gather(roots, |f, g| kept.code(f, || emit::emit(settled(f), g)), |c| c.needs.iter().filter_map(|n| if let Need::Near(g, ..) = n.1 { Some(g) } else { None }).collect());
     let mut parts: [Vec<Part>; 3] = Default::default();
     let mut foreign: Vec<(Gid, usize, u64)> = vec![];
+    let mut from_libraries: Vec<(Gid, Sym)> = vec![];
+    let page = if target == Target::Mac { macho::PAGE } else { PAGE };
     for g in &order {
         match get(*g) {
             Global::Code(_) => parts[0].push(Part { g: *g, size: codes[g].bytes.len() as u64, align: 16, is_zero_so_not_in_the_file: false }),
@@ -162,6 +165,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
             Global::PartOfAFunction(..) | Global::LeftByAPartOfAFunction => unreachable!("only a page is split"),
             Global::Foreign(s) => match with.iter().position(|p| p.names.contains_key(s.str())) {
                 Some(p) => foreign.push((*g, p, with[p].names[s.str()])),
+                None if target == Target::Mac => from_libraries.push((*g, s)),
                 None => error(Span(0), format!("nothing here has the name `{s}`")),
             },
         }
@@ -172,17 +176,29 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
     // WHY: the file can end before what doesn't have to be in it, if that comes last.
     parts[2].sort_by_key(|p| p.is_zero_so_not_in_the_file);
 
-    let base: u64 = if let Target::Linux(at) = target { at } else { 0x1_4000_0000 };
+    let base: u64 = match target {
+        Target::Linux(at) => at,
+        Target::Mac => macho::BASE,
+        _ => 0x1_4000_0000,
+    };
     let mut a = Asm::default();
     let check = code(Inst::Fn(lang_fn("check_failed"), &[]));
-    let own = start_and_end_of_failed_checks(&mut a, target, check);
+    let own = if target == Target::Mac {
+        let one = |name| code(Inst::Fn(lang_fn(name), &[]));
+        let made = arm::start_and_end_of_failed_checks(one("begin"), whole::main_fn().map(|m| code(Inst::Fn(m, &[]))), one("end"), check);
+        (a.code, a.needs) = (made.bytes, made.needs);
+        Own { start: made.start, fail: made.fail, fail_index: made.fail_index }
+    } else {
+        start_and_end_of_failed_checks(&mut a, target, check)
+    };
     let sites: Vec<(u8, Span)> = parts[0].iter().flat_map(|p| codes[&p.g].sites.iter().copied()).collect();
     let (checks, file_names) = site_table(&sites);
     let mut at: Vec<u64> = vec![0; order.iter().max().map_or(0, |g| *g as usize + 1)];
     let mut places = [(0u64, 0u64, 0u64); 3];
-    let mut next = PAGE;
+    let mut next = page;
     let mut table = 0;
     let mut files = 0;
+    let (mut ways_out, mut table_of_libraries) = (0, 0);
     for (k, l) in parts.iter().enumerate() {
         let first = next;
         if k == 0 {
@@ -201,13 +217,26 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
                 in_the_file_until = next;
             }
         }
+        if k == 0 && !from_libraries.is_empty() {
+            next = next.next_multiple_of(4);
+            ways_out = next;
+            for (i, (g, _)) in from_libraries.iter().enumerate() {
+                at[*g as usize] = ways_out + i as u64 * arm::SIZE_OF_A_WAY_OUT;
+            }
+            next += from_libraries.len() as u64 * arm::SIZE_OF_A_WAY_OUT;
+            in_the_file_until = next;
+        }
         if k == 1 {
             files = next;
             next += file_names.len() as u64;
+            table_of_libraries = next.next_multiple_of(8);
+            if !from_libraries.is_empty() {
+                next = table_of_libraries + from_libraries.len() as u64 * 8;
+            }
             in_the_file_until = next;
         }
         places[k] = (first, in_the_file_until, next);
-        next = next.next_multiple_of(PAGE);
+        next = next.next_multiple_of(page);
     }
     let mut places: Vec<Place> = places.iter().zip([MAY_READ_AND_RUN, MAY_READ, MAY_READ | MAY_WRITE]).map(|(p, may)| Place { first: p.0, in_the_file_until: p.1, end: p.2, may }).collect();
     let ends = places[2].in_the_file_until.max(places[1].in_the_file_until);
@@ -247,7 +276,7 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
             relocs.push(o as u32);
         }
     }
-    image[PAGE as usize..PAGE as usize + a.code.len()].copy_from_slice(&a.code);
+    image[page as usize..page as usize + a.code.len()].copy_from_slice(&a.code);
     let near = |image: &mut Vec<u8>, p: u64, to: u64, after: u64| {
         let d = (to as i64 - (p + 4 + after) as i64) as i32;
         image[p as usize..p as usize + 4].copy_from_slice(&d.to_le_bytes());
@@ -256,7 +285,11 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
         if let Need::Near(g, off, CountedFrom::BytesAfterThese(after)) = n {
             // WHY: the table of checks isn't a thing of the program.
             let to = if *g == u32::MAX { base_of(*off, table, files) } else { at[*g as usize] + *off as u64 };
-            near(&mut image, PAGE + *p as u64, to, *after as u64);
+            near(&mut image, page + *p as u64, to, *after as u64);
+        }
+        if let Need::Near(g, off, how @ (CountedFrom::JumpOnArm | CountedFrom::PageAndPlaceOnArm)) = n {
+            let to = if *g == arm::NUMBER_FOR_THE_TABLE_OF_CHECKS { base_of(*off, table, files) } else { at[*g as usize] + *off as u64 };
+            put_on_arm(&mut image, *how, page + *p as u64, to);
         }
     }
     let mut site = 0u32;
@@ -272,6 +305,9 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
                     let to = i32::try_from((base + at[*g as usize]) as i64 + *off as i64).expect("the program is where all addresses fit in 31 bits");
                     image[o as usize..o as usize + 4].copy_from_slice(&to.to_le_bytes());
                 }
+                Need::Near(g, off, how) => put_on_arm(&mut image, *how, o, (at[*g as usize] as i64 + *off as i64) as u64),
+                Need::NumberOfACheck(n) if target == Target::Mac => arm::put_number(&mut image, o, site + n),
+                Need::WhereChecksFail { with_two_numbers } if target == Target::Mac => arm::put_jump(&mut image, o, page + if *with_two_numbers { own.fail_index } else { own.fail } as u64),
                 Need::NumberOfACheck(n) => image[o as usize..o as usize + 4].copy_from_slice(&(site + n).to_le_bytes()),
                 Need::WhereChecksFail { with_two_numbers } => near(&mut image, o, PAGE + if *with_two_numbers { own.fail_index } else { own.fail } as u64, 0),
                 Need::MarkOfThisFunction => near(&mut image, o, marks::MARKS_ARE_AT - base + i as u64, 1),
@@ -282,7 +318,11 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
         // WHY: this instruction stops the program, should one ever run past its end.
         let end = s as usize + c.bytes.len();
         let to = end.next_multiple_of(16).min(places[0].in_the_file_until as usize);
-        image[end..to].fill(0xcc);
+        image[end..to].fill(if target == Target::Mac { 0 } else { 0xcc });
+    }
+    for i in 0..from_libraries.len() as u64 {
+        let at = ways_out + i * arm::SIZE_OF_A_WAY_OUT;
+        image[at as usize..(at + arm::SIZE_OF_A_WAY_OUT) as usize].copy_from_slice(&arm::way_out(at, table_of_libraries + i * 8));
     }
     for (at, b) in [(table, &checks), (files, &file_names)] {
         image[at as usize..at as usize + b.len()].copy_from_slice(b);
@@ -311,6 +351,17 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
     }
     match target {
         Target::Web(_) => unreachable!(),
+        Target::Mac => {
+            let mut libraries = vec!["/usr/lib/libSystem.B.dylib".to_string()];
+            for (_, name) in &from_libraries {
+                if let Some(l) = library_that_has(*name).filter(|l| !libraries.contains(l)) {
+                    libraries.push(l);
+                }
+            }
+            let from_libraries = from_libraries.iter().zip(0..).map(|((_, name), i)| macho::FromALibrary { name: name.to_string(), is_written_at: table_of_libraries + i * 8 }).collect();
+            places.retain(|p| p.end > p.first);
+            macho::write(macho::Program { image, places, start: page + own.start as u64, own_addresses_are_at: relocs, from_libraries, libraries })
+        }
         Target::Linux(_) => {
             let mut out = elf(image, base, &places, PAGE + own.start as u64);
             if marked {
@@ -328,6 +379,9 @@ pub fn link(roots: &[Gid], target: Target, with: &[MadeByOthers], kept: &crate::
             pe(image, base, &places, at[f as usize], relocs, relocs_at)
         }
     }
+}
+fn put_on_arm(image: &mut [u8], how: CountedFrom, at: u64, to: u64) {
+    if how == CountedFrom::JumpOnArm { arm::put_jump(image, at, to) } else { arm::put_page_and_place(image, at, to) }
 }
 fn base_of(n: i32, table: u64, files: u64) -> u64 {
     if n == 0 { table } else { files }
@@ -383,19 +437,19 @@ fn start_and_end_of_failed_checks(a: &mut Asm, target: Target, check: Gid) -> Ow
     Own { start, fail, fail_index }
 }
 
-const MAY_READ: u32 = 4;
+pub const MAY_READ: u32 = 4;
 const MAY_WRITE: u32 = 2;
 const MAY_RUN: u32 = 1;
-const MAY_READ_AND_RUN: u32 = MAY_READ | MAY_RUN;
-struct Place {
-    first: u64,
-    in_the_file_until: u64,
-    end: u64,
-    may: u32,
+pub const MAY_READ_AND_RUN: u32 = MAY_READ | MAY_RUN;
+pub struct Place {
+    pub first: u64,
+    pub in_the_file_until: u64,
+    pub end: u64,
+    pub may: u32,
 }
-struct Out(Vec<u8>);
+pub struct Out(pub Vec<u8>);
 impl Out {
-    fn n(&mut self, size: usize, v: u64) {
+    pub fn n(&mut self, size: usize, v: u64) {
         self.0.extend_from_slice(&v.to_le_bytes()[..size]);
     }
 }

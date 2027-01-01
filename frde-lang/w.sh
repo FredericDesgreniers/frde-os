@@ -1,7 +1,7 @@
 #!/bin/sh
 # What is wrong has to be refused. What is in right.rs, or as `//# right-name`, has to be accepted, and to print what tests/wrong/right.out says.
 # `//# name more` is something that Rust refuses and frde-lang takes on purpose.
-cd "$(dirname "$0")"; d=target/run/wrong; mkdir -p target/run/wrong; rm -f target/run/wrong/*
+cd "$(dirname "$0")"; . ./mac.sh; d=target/run/wrong; mkdir -p target/run/wrong; rm -f target/run/wrong/*
 n=0
 for f in ${@:-tests/wrong/*.rs}; do
   k=$(basename $f .rs)

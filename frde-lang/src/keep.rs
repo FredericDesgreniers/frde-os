@@ -299,7 +299,7 @@ pub struct File {
 }
 impl Files {
     pub fn read(folder: std::path::PathBuf, all_that_matters_besides_source_and_compiler: &str) -> Option<Files> {
-        let who = sum(&[&sum(&std::fs::read("/proc/self/exe").ok()?).to_le_bytes(), all_that_matters_besides_source_and_compiler.as_bytes()].concat());
+        let who = sum(&[&sum(&std::fs::read(std::env::current_exe().ok()?).ok()?).to_le_bytes(), all_that_matters_besides_source_and_compiler.as_bytes()].concat());
         std::fs::create_dir_all(&folder).ok()?;
         let file = |name: String| {
             let path = folder.join(name);

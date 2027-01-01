@@ -425,6 +425,12 @@ pub struct Source {
     pub may_only_name: Option<Vec<String>>,
 }
 static PART_OF_THE_PAGE_OF_EACH_IMPORT: std::sync::Mutex<Option<Map<Sym, Sym>>> = std::sync::Mutex::new(None);
+type IsAFramework = bool;
+static LIBRARY_OF_EACH: std::sync::Mutex<Option<Map<Sym, (Sym, IsAFramework)>>> = std::sync::Mutex::new(None);
+pub fn library_that_has(name: Sym) -> Option<String> {
+    let (l, is_a_framework) = *LIBRARY_OF_EACH.lock().unwrap().as_ref()?.get(&name)?;
+    Some(if is_a_framework { format!("/System/Library/Frameworks/{l}.framework/{l}") } else { format!("/usr/lib/lib{l}.dylib") })
+}
 pub fn import_from(name: Sym) -> Option<Sym> {
     PART_OF_THE_PAGE_OF_EACH_IMPORT.lock().unwrap().as_ref()?.get(&name).copied()
 }
@@ -806,8 +812,13 @@ impl Collect {
                 }
             }
             ItemKind::Extern(items) => {
-                let wasm_import_module = ast::attr(i.attrs, sym("link")).and_then(|a| a.toks.iter().skip_while(|t| t.sym != sym("wasm_import_module")).nth(2));
+                let said_of_the_link = |what: &str| ast::attr(i.attrs, sym("link")).and_then(|a| a.toks.iter().skip_while(|t| t.sym != sym(what)).nth(2));
+                let (wasm_import_module, library) = (said_of_the_link("wasm_import_module"), said_of_the_link("name"));
+                let is_a_framework = said_of_the_link("kind").is_some_and(|k| k.sym == sym("framework"));
                 for i in items {
+                    if let Some(l) = library {
+                        LIBRARY_OF_EACH.lock().unwrap().get_or_insert_default().insert(i.name.sym, (l.sym, is_a_framework));
+                    }
                     if let Some(from) = wasm_import_module {
                         PART_OF_THE_PAGE_OF_EACH_IMPORT.lock().unwrap().get_or_insert_default().insert(i.name.sym, from.sym);
                     }

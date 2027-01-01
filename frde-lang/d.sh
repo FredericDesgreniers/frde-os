@@ -1,6 +1,6 @@
 #!/bin/sh
 # Runs each program and compares what it says with the .out next to it. Each can read its own source. The programs are those given, or all, and then also what `install.sh` installs, with the examples.
-cd "$(dirname "$0")"; mkdir -p target/run
+cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target/run
 all=${@:-tests/run/*.rs}; bad=0; good=0
 for f in $all; do
   n=$(basename $f .rs); o=target/run/$n

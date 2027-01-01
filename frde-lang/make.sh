@@ -1,17 +1,20 @@
 #!/bin/sh
 # Makes the compiler, target/frde, if it's older than its source. The released one that is named here makes a new one,
 # and that makes itself. So the source can only use what that release understands: see "A new release" in REFERENCE.md.
-release=compiler-1 sum=7a06e5fecdaea4f6326a117a0859ce3e28572b28b1b1004b663511f2fc6d592d
-cd "$(dirname "$0")"; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
+case "$(uname -sm)" in
+  "Darwin arm64") release=compiler-2 file=frde-arm64-mac sum=3ccfe10674606eb9948bfaa1c25a7f5def93ed70153186fe59f6aac4534964c2;;
+  *) release=compiler-1 file=frde-x86_64-linux sum=7a06e5fecdaea4f6326a117a0859ce3e28572b28b1b1004b663511f2fc6d592d;;
+esac
+cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde FRDE_KEEP=
 exec 9> target/making; flock 9
 # It knows where its std is, so one in another folder is another one.
-of="$PWD $(find src layers own.sh make.sh std ../crates/json-derive/src -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)"
+of="$PWD $(find src layers own.sh make.sh mac.sh std ../crates/json-derive/src -type f | LC_ALL=C sort | xargs sha256sum Cargo.toml | sha256sum)"
 [ -x target/frde ] && [ -f target/frde.used ] && [ "$(cat target/frde.of 2> /dev/null)" = "$of" ] && exit
 released=$HOME/.cache/frde-lang/$sum
-is_it() { echo "$sum  $1" | sha256sum --check --status > /dev/null 2>&1; }
+is_it() { [ -f "$1" ] && [ "$(sha256sum < "$1")" = "$sum  -" ]; }
 is_it "$released" || {
   new=$released.$$; mkdir -p "${released%/*}"
-  curl -fsSL --retry 3 -o "$new" "https://github.com/FredericDesgreniers/frde-os/releases/download/$release/frde-x86_64-linux" || { rm -f "$new"; echo "frde-lang: can't download the compiler $release" >&2; exit 1; }
+  curl -fsSL --retry 3 -o "$new" "https://github.com/FredericDesgreniers/frde-os/releases/download/$release/$file" || { rm -f "$new"; echo "frde-lang: can't download the compiler $release" >&2; exit 1; }
   is_it "$new" || { rm -f "$new"; echo "frde-lang: what was downloaded isn't the compiler $release" >&2; exit 1; }
   chmod +x "$new" && mv "$new" "$released" || exit 1
 }

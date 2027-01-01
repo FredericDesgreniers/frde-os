@@ -39,7 +39,7 @@ enum From {
     FrameOfTheCaller(i32),
 }
 
-fn go_past_empty_blocks(f: &mut Func, p: &mut Plan) {
+pub(crate) fn go_past_empty_blocks(f: &mut Func, p: &mut Plan) {
     let mut to: Vec<Option<To>> = vec![None; f.blocks.len()];
     for b in &p.order {
         let x = &f.blocks[*b as usize];
@@ -74,7 +74,7 @@ fn go_past_empty_blocks(f: &mut Func, p: &mut Plan) {
     p.order.retain(|b| used[*b as usize]);
 }
 
-fn loops_end_where_they_may_be_left(f: &Func, p: &mut Plan) {
+pub(crate) fn loops_end_where_they_may_be_left(f: &Func, p: &mut Plan) {
     let n = p.order.len();
     let mut index = vec![NONE; f.blocks.len()];
     p.order.iter().enumerate().for_each(|(i, b)| index[*b as usize] = i as u32);
@@ -116,6 +116,9 @@ fn loops_end_where_they_may_be_left(f: &Func, p: &mut Plan) {
 }
 
 pub fn emit(mut f: Func, me: Gid) -> Code {
+    if crate::for_arm() {
+        return crate::arm::emit(f);
+    }
     frde_fast::many_at_a_time(&mut f);
     let mut p = plan(&mut f);
     #[cfg(feature = "sound")]

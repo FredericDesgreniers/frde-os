@@ -1,5 +1,5 @@
 #!/bin/sh
-cd "$(dirname "$0")"; mkdir -p target/run; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
+cd "$(dirname "$0")"; . ./mac.sh; mkdir -p target/run; export CARGO_MANIFEST_DIR=$PWD FRDE_STD=$PWD/std/lib.frde
 rm -rf target/run/by-itself target/run/keep
 frde=$(realpath "$(which "${FRDE:-./target/frde}")"); unset FRDE_KEEP
 
@@ -49,7 +49,7 @@ all_fast() {
   kept=$(ls $o/kept/* | grep -v front); cp $kept $o/right
   damage 100; fast $last list all
   # Now there is only what is needed.
-  cp $kept $o/right; size=$(stat -c %s $kept)
+  cp $kept $o/right; size=$(($(wc -c < $kept)))
   for i in $(seq 0 9); do damage $((size - 1 - (size / 3) * i / 10)); fast $last damaged some; done
   head -c $((size / 3 * 2)) $o/right > $kept; fast $last short some
 }
@@ -78,7 +78,7 @@ all_steps() {
 all_half() {
   all_steps again
   # Damaged in who wrote it, in the list, in a function, or without its end.
-  last=$(tail -1 $o/steps | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(stat -c %s $kept)
+  last=$(tail -1 $o/steps | cut -d' ' -f1); kept=$(echo $o/kept/*.front); cp $kept $o/right; size=$(($(wc -c < $kept)))
   damage 5; half $last who anew; damage 400; half $last list anew
   damage $(seq $((size / 2)) $((size / 100)) $((size - 1))); half $last damaged half
   head -c $((size * 9 / 10)) $o/right > $kept; half $last short half
@@ -243,7 +243,7 @@ unused() {
 # one that is sent, nor one that is already where it's kept.
 another_one() {
   o=$PWD/target/run/keep/another; mkdir -p $o/lang/src $o/lang/layers $o/lang/std $o/crates/json-derive/src $o/bin $o/home/.cache/frde-lang
-  cp make.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(sed -n 's/^release=.* sum=//p' make.sh)
+  cp make.sh mac.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(eval "$(sed -n '/^case/,/^esac/p' make.sh)"; echo $sum)
   printf '#!/bin/sh\ntouch %s/ran\n' $o > $o/evil; chmod +x $o/evil; cp $o/evil $kept
   printf '#!/bin/sh\ntouch %s/asked\nwhile [ "$1" != -o ]; do shift; done; cp %s/evil "$2"\n' $o $o > $o/bin/curl; chmod +x $o/bin/curl
   HOME=$o/home PATH=$o/bin:$PATH sh $o/lang/make.sh 2> $o/said && { echo "another compiler was taken for the released one"; exit 1; }
