@@ -2,7 +2,7 @@ v1 t1 | statement
 v2 t2 | let _
 t3 | let
 v3 | end
-v4 t4 | block
+t4 v4 | block
 v5 t5 | in if
 | if
 | in if let
@@ -31,8 +31,8 @@ b2 b1 | part of a tuple
 b3 | dropped
 e1 a | early
 e2 some e1 e3 a | not early
-x made tail | tail
-x tail made | tail2
+made tail x | tail
+tail x made | tail2
 c1 | in enum
 c3 | matched
 cl c4 | closure

@@ -20,7 +20,6 @@ What it takes and refuses, what its proofs mean, how it's tested and how it's bu
 ./install.sh [folder]   # frde and its std, in ~/.local or a folder of your choice
 ./make.sh               # the compiler makes itself, to target/frde
 ./release.sh            # the compiler that others start from
-./bench.py [names]      # the table of the README, for this computer
 ./k.sh                  # the whole kernel of frde_os, to target/run/kernel.efi
 ./web.sh                # what runs in a web page, to target/run/web.wasm
 ```
@@ -41,7 +40,7 @@ or if an impl outside of it is a `Drop`, `Send`, `Sync` or `Unpin` for one of it
 function that is only named, and never called, isn't used, and neither is one that only an element of a
 list needs of which just the length is asked. The program itself is always looked at in full, and so is what a library asserts, and each
 function that others can't do without: one that returns an `impl Trait`, or in which a macro could declare something. A macro could if it has or is
-given a name that leads there, also if it doesn't call it. `--used <file>` writes down which functions a program uses, with a line for each (`unused.rs`).
+given a name that leads there, also if it doesn't call it. `--used <file>` writes down which functions a program uses, with a line for each (`unused.frde`).
 
 `FRDE_TIMES=1` shows where the time goes.
 
@@ -53,6 +52,8 @@ libraries of others. Next to `name.rs`, a file `name.frde` goes first.
 
 What is different:
 
+- What the last expression of a block works with goes away before the variables of that block, as in Rust since 2024. What an `if let` looks at is still
+  there in its `else`, as in Rust before that.
 - **Contracts.** `requires` is what a function asks of its callers, `ensures |r|` what it promises about its
   result, and `invariant` what is so before every round of a loop. In a promise, `old(x)` is what `x` was
   before. They are always looked at, unless they are proven.
@@ -117,8 +118,8 @@ A page can show something before all of its program is there:
 
 ## As JavaScript, and tags
 
-`--js` makes a script instead. It's made of the same steps as the other programs, right before they become instructions, in `src/js.rs`. What a value
-looks like there is in `src/js/shape.rs`, how the steps become lines in `src/js/tidy.rs`, and what every script shares in `src/js/run.js`.
+`--js` makes a script instead. It's made of the same steps as the other programs, right before they become instructions, in `src/js.frde`. What a value
+looks like there is in `src/js/shape.frde`, how the steps become lines in `src/js/tidy.frde`, and what every script shares in `src/js/run.js`.
 
 - A number of up to 32 bits is a JavaScript number, and a larger one becomes a `BigInt` only where it's past 2^53. Everything still stops when it
   overflows, or when an index is too large. If two mistakes could stop it, which one it says can be another one than on Linux.
@@ -160,7 +161,7 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 
 | script | what it does |
 |---|---|
-| `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly |
+| `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly. Those in `.rs` are for the rules of Rust |
 | `s.sh` | the same as `n.sh`, with each program in two files. What is in the first is chosen by chance, also inside functions |
 | `d.sh` | also installs `frde`, and runs the examples with it |
 | `j.sh` | the same programs as JavaScript, and web pages in Chrome, also begun on a server. `SEED=<n>` tries other random programs of values that wait |
@@ -170,13 +171,12 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
 | `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
 | `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
-| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it |
+| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
 | `tests.sh` | some of the system's tests, by hand |
-| `fuzz.py` | random programs, compared with rustc, by hand. `less.py` makes one that differs as small as possible |
 | `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
 | `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
 
-- What makes functions fast counts with the same functions of `simple.rs` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
+- What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
 - `make.sh` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
   and refuses one that doesn't have the SHA-256 that `make.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
 - **A new release.** The compiler's own source can only use what the release understands. To use something new in it, first land a compiler that
@@ -225,19 +225,19 @@ Numbers taken while other work runs on the machine differ by a few percent each 
 
 ## How it compiles
 
-Everything is read and compiled at once, on all processors. What can be kept from the last time are the steps after `lower` (`front.rs`, with
-`pieces.rs` to see which bodies changed and `noted.rs` for what they leave for others), and after them the fast steps and instructions (`keep.rs`).
+Everything is read and compiled at once, on all processors. What can be kept from the last time are the steps after `lower` (`front.frde`, with
+`pieces.frde` to see which bodies changed and `noted.frde` for what they leave for others), and after them the fast steps and instructions (`keep.frde`).
 
 ```text
 lex, parse     words to a tree, and contracts to code
 defs, check    names, types, traits
 build          steps with places (MIR)
 own            who owns what, and what is given away
-layers/lives   how long each thing lasts: first all rules, then whether they hold. tables.rs tells it what is declared, and why
+layers/lives   how long each thing lasts: first all rules, then whether they hold. tables.frde tells it what is declared, and why
                a type has a trait
-lower          values (SSA), one version for each set of types. run.rs runs them while compiling
-opt, loops     inlining, values out of memory, loops. prove.rs takes out checks that can't fail
-whole, spans   between what each number in the whole program is. said.rs has the names of the fields
+lower          values (SSA), one version for each set of types. run.frde runs them while compiling
+opt, loops     inlining, values out of memory, loops. prove.frde takes out checks that can't fail
+whole, spans   between what each number in the whole program is. said.frde has the names of the fields
 lanes          several times around a loop at once, where it goes through rows of numbers. Not on a web page
 moved, carry   values are made where they end up, and sums in a loop go on from the last time around
 whose, recall  who else can know of an address, and what doesn't have to be read again

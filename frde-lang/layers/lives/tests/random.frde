@@ -1061,7 +1061,7 @@ fn accepted(frde: &str, dir: &str, all: &[&str], make_a_program: bool) -> Result
         let _ = write!(text, "static ALL: &[(usize, fn())] = &[{}];", lines.iter().map(|(_, n)| format!("({n}, m{n}::run)")).collect::<Vec<_>>().join(", "));
         text += END;
         let last = text.matches('\n').count();
-        let (source, program) = (format!("{dir}/all.rs"), format!("{dir}/all"));
+        let (source, program) = (format!("{dir}/all.frde"), format!("{dir}/all"));
         std::fs::write(&source, &text).map_err(|e| e.to_string())?;
         let mut c = Command::new(frde);
         c.env("FRDE_ERRORS", "100000").env("FRDE_THREADS", "2").arg(format!("all={source}"));

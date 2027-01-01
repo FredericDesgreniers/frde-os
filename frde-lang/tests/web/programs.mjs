@@ -192,7 +192,7 @@ let bad = 0;
 for (let i = Number(from); i < Number(from) + Number(many); i++) {
   seed = i * 7919;
   const fns = Array.from({ length: 40 }, (_, k) => `#[allow(unused)] fn f${k}(mut x: u32) {\nlet mut h = new_h(x);\n${body()}\n}`);
-  const file = path.join(folder, `${i}.rs`), out = path.join(folder, `${i}`);
+  const file = path.join(folder, `${i}.frde`), out = path.join(folder, `${i}`);
   const more = Array.from({ length: 40 }, (_, k) => parts_only(k));
   fs.writeFileSync(file, with_names_of_others(`${START}${fns.join("\n")}\n${more.join("\n")}\nfn main() {\n${fns.map((_, k) => `println!("f${k}"); f${k}(${k}); f${k}(${k * 7 + 3});\nprintln!("g${k}"); g${k}(${k % 9});`).join("\n")}\n}\n`));
   const linux = run(frde, [`a=${file}:told`, "-o", out]), js = run(frde, [`a=${file}:told`, "--js", "-o", `${out}.js`]);

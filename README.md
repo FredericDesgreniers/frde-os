@@ -72,7 +72,7 @@ The quickest way is [frde.me/os](https://frde.me/os), which runs it in your brow
 A web page takes the place of the kernel there, and the rest is the same code.
 
 To boot the real thing, you need Linux, `qemu-system-x86`, `ovmf`, a C compiler
-for the tests, Rust through `rustup`, `bun`, `node`, and `cargo install --locked cargo-deny`.
+for the tests, Rust through `rustup`, `bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
 ```sh
 ./os run      # boot in a QEMU window, or in your browser if there is no display

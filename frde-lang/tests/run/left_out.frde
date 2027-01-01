@@ -1,5 +1,5 @@
 // What a `cfg` leaves out isn't looked at, wherever it is.
-#[path = "left_out/other.rs"]
+#[path = "left_out/other.frde"]
 mod other;
 fn main() {
     #[cfg(target_arch = "none_like_this")]

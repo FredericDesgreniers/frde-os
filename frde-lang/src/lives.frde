@@ -431,7 +431,10 @@ fn make_sig(f: u32) -> SigIn {
     let opaque = opaque.into_inner();
     let mut lives_each_can_hold = vec![vec![]; opaque.len()];
     let n = plain.generics.names.len();
-    ret.walk(&mut |t| if let Kind::Opaque(g, k, args) = *t { if g == f { lives_each_can_hold[k as usize] = args[n..].to_vec() } });
+    let mut see = |t: Ty| if let Kind::Opaque(g, k, args) = *t { if g == f { lives_each_can_hold[k as usize] = args[n..].to_vec() } };
+    ret.walk(&mut see);
+    let said_of_each = opaque.iter().flatten();
+    said_of_each.for_each(|p| p.each(&mut |t| see(t)));
     SigIn { bounds: bounds(n, l, preds), params: list(&params), ret, returned_impl_traits: opaque, lives_each_can_hold }
 }
 fn result_as_the_trait_says(said: &SigIn, params: &[Ty], t: u32, args: Tys, f: u32) -> Option<Ty> {

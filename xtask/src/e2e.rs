@@ -101,7 +101,7 @@ pub fn run(only: &[String], landing_goes_first: bool) {
     }
 }
 
-// WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/src/emit.rs`), so whatever uses
+// WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/layers/code/src/emit.frde`), so whatever uses
 // more could spoil its own results, or keys. Our own compiler can't, so only what
 // rustc makes is looked at: before that, a table between two functions can look like anything.
 fn no_registers_that_interrupts_do_not_save(efi: &Path) {
