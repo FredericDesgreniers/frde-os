@@ -2779,14 +2779,14 @@ test = "frde-db/facts/tests/rules.frde what_is_forgotten_after_the_disk_was_full
 [[rule]]
 rule = "What is live gives its room back if what is over couldn't be written"
 file = "frde-db/runs/src/merge.frde"
-code = "live.iter().for_each(|r| files.space.give_back_what_no_root_names(&r.file.chunks));"
+code = "live.iter().for_each(|r| files.give_back_what_no_root_names(&r.file.chunks));"
 without = ""
 test = "frde-db/runs/tests/chaos.frde a_flush_without_room_takes_none"
 
 [[rule]]
 rule = "The journal gives its room back if the rest of a flush couldn't be written"
 file = "frde-db/runs/src/merge.frde"
-code = "journal.iter().for_each(|s| files.space.give_back_what_no_root_names(&s.file.chunks));"
+code = "journal.iter().for_each(|s| files.give_back_what_no_root_names(&s.file.chunks));"
 without = ""
 test = "frde-db/runs/tests/chaos.frde a_flush_without_room_takes_none"
 
