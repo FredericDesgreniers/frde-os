@@ -1,4 +1,4 @@
-use crate::{arch::x86_syscall, io::{self, asked, Error, ErrorKind, Read, Result, Write}, path::{OsStr, OsString, Path, PathBuf}, time::SystemTime};
+use crate::{arch::x86_syscall, io::{self, again_after_a_signal, asked, Error, ErrorKind, Read, Result, Write}, path::{OsStr, OsString, Path, PathBuf}, time::SystemTime};
 pub struct File(i32);
 impl crate::fmt::Debug for File { fn fmt(&self, f: &mut crate::fmt::Formatter) -> crate::fmt::Result { f.debug_struct("File").field("fd", &self.0).finish() } }
 fn call_with_path(call: u64, p: &Path, b: u64, c: u64) -> Result<usize> {
@@ -26,12 +26,23 @@ impl OpenOptions {
         Ok(File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | how | more.iter().filter(|m| m.0).map(|m| m.1).fold(0, |a, b| a | b), self.mode as u64)? as i32))
     }
 }
+const SOME_HAVE_IT: u64 = 1;
+const ONE_HAS_IT: u64 = 2;
+#[derive(Debug)]
+pub enum TryLockError { Error(Error), WouldBlock }
 impl File {
     pub(crate) fn of(fd: i32) -> File { File(fd) }
     pub(crate) fn fd(&self) -> i32 { self.0 }
     pub fn options() -> OpenOptions { OpenOptions::new() }
     pub fn open<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS, 0)? as i32)) }
     pub fn create<P: AsRef<Path>>(p: P) -> Result<File> { Ok(File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | 0o1101, 0o666)? as i32)) }
+    fn flock(&self, how: u64) -> Result<()> { again_after_a_signal(|| asked(unsafe { x86_syscall(73, self.0 as u64, how, 0, 0, 0, 0) })).map(|_| ()) }
+    pub fn lock(&self) -> Result<()> { self.flock(ONE_HAS_IT) }
+    pub fn lock_shared(&self) -> Result<()> { self.flock(SOME_HAVE_IT) }
+    pub fn unlock(&self) -> Result<()> { self.flock(8) }
+    fn lock_if_free(&self, how: u64) -> crate::result::Result<(), TryLockError> { self.flock(how | 4).map_err(|e| if e.kind() == ErrorKind::WouldBlock { TryLockError::WouldBlock } else { TryLockError::Error(e) }) }
+    pub fn try_lock(&self) -> crate::result::Result<(), TryLockError> { self.lock_if_free(ONE_HAS_IT) }
+    pub fn try_lock_shared(&self) -> crate::result::Result<(), TryLockError> { self.lock_if_free(SOME_HAVE_IT) }
     pub fn set_len(&self, n: u64) -> Result<()> { asked(unsafe { x86_syscall(77, self.0 as u64, n, 0, 0, 0, 0) }).map(|_| ()) }
     pub fn try_clone(&self) -> Result<File> { Ok(File(asked(unsafe { x86_syscall(72, self.0 as u64, 1030, 0, 0, 0, 0) })? as i32)) }
     pub fn metadata(&self) -> Result<Metadata> {

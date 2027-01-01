@@ -65,7 +65,81 @@ pub trait Read {
         }
         Ok(())
     }
+    fn take(self, limit: u64) -> Take<Self> where Self: Sized { Take { from: self, left: limit } }
 }
+pub struct Take<R> { from: R, left: u64 }
+impl<R> Take<R> { pub fn limit(&self) -> u64 { self.left } pub fn into_inner(self) -> R { self.from } }
+impl<R: Read> Read for Take<R> {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        let most = (to.len() as u64).min(self.left) as usize;
+        if most == 0 { return Ok(0) }
+        let n = self.from.read(&mut to[..most])?;
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+pub trait BufRead: Read {
+    fn fill_buf(&mut self) -> Result<&[u8]>;
+    fn consume(&mut self, n: usize);
+    fn read_until(&mut self, end: u8, to: &mut Vec<u8>) -> Result<usize> {
+        let before = to.len();
+        loop {
+            let b = match self.fill_buf() { Err(e) if e.code == EINTR => continue, r => r? };
+            let (n, done) = match b.iter().position(|c| *c == end) { Some(i) => (i + 1, true), None => (b.len(), b.is_empty()) };
+            to.extend_from_slice(&b[..n]);
+            self.consume(n);
+            if done { return Ok(to.len() - before) }
+        }
+    }
+    fn read_line(&mut self, to: &mut String) -> Result<usize> {
+        let mut line = vec![];
+        let n = self.read_until(b'\n', &mut line)?;
+        to.push_str(&words(line)?);
+        Ok(n)
+    }
+    fn lines(self) -> LinesOf<Self> where Self: Sized { LinesOf { from: self } }
+}
+pub struct LinesOf<R> { from: R }
+impl<R: BufRead> Iterator for LinesOf<R> {
+    type Item = Result<String>;
+    fn next(&mut self) -> Option<Result<String>> {
+        let mut line = String::new();
+        match self.from.read_line(&mut line) { Ok(0) => return None, Ok(_) => {} Err(e) => return Some(Err(e)) }
+        if line.ends_with('\n') { line.pop(); if line.ends_with('\r') { line.pop(); } }
+        Some(Ok(line))
+    }
+}
+pub struct BufReader<R> { from: R, read: Vec<u8>, next: usize }
+impl<R> BufReader<R> {
+    pub fn new(from: R) -> BufReader<R> { BufReader { from, read: Vec::new(), next: 0 } }
+    pub fn get_ref(&self) -> &R { &self.from }
+    pub fn get_mut(&mut self) -> &mut R { &mut self.from }
+    pub fn into_inner(self) -> R { self.from }
+    pub fn buffer(&self) -> &[u8] { &self.read[self.next..] }
+}
+impl<R: Read> BufRead for BufReader<R> {
+    fn fill_buf(&mut self) -> Result<&[u8]> {
+        if self.next == self.read.len() {
+            self.read.resize(1 << 13, 0);
+            self.next = 0;
+            let got = self.from.read(&mut self.read);
+            self.read.truncate(*got.as_ref().unwrap_or(&0));
+            got?;
+        }
+        Ok(&self.read[self.next..])
+    }
+    fn consume(&mut self, n: usize) { self.next = (self.next + n).min(self.read.len()); }
+}
+impl<R: Read> Read for BufReader<R> {
+    fn read(&mut self, to: &mut [u8]) -> Result<usize> {
+        let b = self.fill_buf()?;
+        let n = b.len().min(to.len());
+        to[..n].copy_from_slice(&b[..n]);
+        self.consume(n);
+        Ok(n)
+    }
+}
+impl BufRead for &[u8] { fn fill_buf(&mut self) -> Result<&[u8]> { Ok(*self) } fn consume(&mut self, n: usize) { *self = &self[n..]; } }
 pub trait Write {
     fn write(&mut self, b: &[u8]) -> Result<usize>;
     fn flush(&mut self) -> Result<()>;

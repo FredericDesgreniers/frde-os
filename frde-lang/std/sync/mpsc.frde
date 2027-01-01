@@ -1,0 +1,85 @@
+use crate::{collections::VecDeque, fmt, sync::{Arc, Condvar, Mutex}, time::{Duration, Instant}};
+struct Between<T> { on_their_way: VecDeque<T>, senders: usize, someone_listens: bool }
+struct Shared<T> { between: Mutex<Between<T>>, something_changed: Condvar }
+pub struct Sender<T> { s: Arc<Shared<T>> }
+pub struct Receiver<T> { s: Arc<Shared<T>> }
+pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+    let s = Arc::new(Shared { between: Mutex::new(Between { on_their_way: VecDeque::new(), senders: 1, someone_listens: true }), something_changed: Condvar::new() });
+    (Sender { s: s.clone() }, Receiver { s })
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SendError<T>(pub T);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct RecvError;
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum TryRecvError { Empty, Disconnected }
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RecvTimeoutError { Timeout, Disconnected }
+impl<T> fmt::Debug for SendError<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("SendError { .. }") } }
+impl<T> fmt::Display for SendError<T> { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("sending on a closed channel") } }
+impl fmt::Display for RecvError { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("receiving on a closed channel") } }
+impl<T> Sender<T> {
+    pub fn send(&self, v: T) -> Result<(), SendError<T>> {
+        let mut b = self.s.between.lock().unwrap();
+        if !b.someone_listens { return Err(SendError(v)) }
+        b.on_their_way.push_back(v);
+        drop(b);
+        self.s.something_changed.notify_one();
+        Ok(())
+    }
+}
+impl<T> Clone for Sender<T> { fn clone(&self) -> Self { self.s.between.lock().unwrap().senders += 1; Sender { s: self.s.clone() } } }
+impl<T> Drop for Sender<T> {
+    fn drop(&mut self) {
+        let mut b = self.s.between.lock().unwrap();
+        b.senders -= 1;
+        let was_the_last = b.senders == 0;
+        drop(b);
+        if was_the_last { self.s.something_changed.notify_one(); }
+    }
+}
+impl<T> Receiver<T> {
+    pub fn recv(&self) -> Result<T, RecvError> {
+        let mut b = self.s.between.lock().unwrap();
+        loop {
+            if let Some(v) = b.on_their_way.pop_front() { return Ok(v) }
+            if b.senders == 0 { return Err(RecvError) }
+            b = self.s.something_changed.wait(b).unwrap();
+        }
+    }
+    pub fn recv_timeout(&self, d: Duration) -> Result<T, RecvTimeoutError> {
+        let from = Instant::now();
+        let mut b = self.s.between.lock().unwrap();
+        loop {
+            if let Some(v) = b.on_their_way.pop_front() { return Ok(v) }
+            if b.senders == 0 { return Err(RecvTimeoutError::Disconnected) }
+            let left = d.saturating_sub(from.elapsed());
+            if left == Duration::ZERO { return Err(RecvTimeoutError::Timeout) }
+            b = self.s.something_changed.wait_timeout(b, left).unwrap().0;
+        }
+    }
+    pub fn try_recv(&self) -> Result<T, TryRecvError> {
+        let mut b = self.s.between.lock().unwrap();
+        match b.on_their_way.pop_front() { Some(v) => Ok(v), None if b.senders == 0 => Err(TryRecvError::Disconnected), None => Err(TryRecvError::Empty) }
+    }
+    pub fn iter(&self) -> Iter<'_, T> { Iter { r: self } }
+    pub fn try_iter(&self) -> TryIter<'_, T> { TryIter { r: self } }
+}
+impl<T> Drop for Receiver<T> {
+    fn drop(&mut self) {
+        let mut b = self.s.between.lock().unwrap();
+        b.someone_listens = false;
+        let never_heard = crate::mem::take(&mut b.on_their_way);
+        // WHY: what is in there can have a sender of this same channel, which needs the lock when it goes.
+        drop(b);
+        drop(never_heard);
+    }
+}
+pub struct Iter<'a, T> { r: &'a Receiver<T> }
+impl<'a, T> Iterator for Iter<'a, T> { type Item = T; fn next(&mut self) -> Option<T> { self.r.recv().ok() } }
+pub struct TryIter<'a, T> { r: &'a Receiver<T> }
+impl<'a, T> Iterator for TryIter<'a, T> { type Item = T; fn next(&mut self) -> Option<T> { self.r.try_recv().ok() } }
+pub struct IntoIter<T> { r: Receiver<T> }
+impl<T> Iterator for IntoIter<T> { type Item = T; fn next(&mut self) -> Option<T> { self.r.recv().ok() } }
+impl<T> IntoIterator for Receiver<T> { type Item = T; type IntoIter = IntoIter<T>; fn into_iter(self) -> IntoIter<T> { IntoIter { r: self } } }
+impl<'a, T> IntoIterator for &'a Receiver<T> { type Item = T; type IntoIter = Iter<'a, T>; fn into_iter(self) -> Iter<'a, T> { self.iter() } }
