@@ -167,7 +167,7 @@ fn Queue(team: Live<String>) -> Html {
 The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. How wide the window is decides whether a list is beside a page, and in the system it's the room that the page gets, so just above 900 pixels the two can differ. `tests/web/look.frde` shows every component there is.
 
 `crates/web-data` has more of them for a page that shows a lot of data at once: a sidebar with sections that fold (`Bench`, `Fold`, `Go`), narrow tables (`Table`, `Line`, `Cell`), a pane beside them (`Beside`, `Part`, `Facts`), and small
-tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves over the page, and the pane takes the place of the table. It uses `web-ui`, so it's given after it, as `fos_web_data=crates/web-data/src/lib.frde`. `tests/web/data.frde` shows all of it.
+tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves over the page, and the pane takes the place of the table. While the rows of a `Table` are on their way or after they failed, the sign for that is as wide as the table, and `empty` is only said once there are none. It uses `web-ui`, so it's given after it, as `fos_web_data=crates/web-data/src/lib.frde`. `tests/web/data.frde` shows all of it.
 
 ### `server`
 
