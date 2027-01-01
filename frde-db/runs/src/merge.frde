@@ -27,6 +27,9 @@ struct Out {
 }
 
 impl Out {
+    fn of_what_was_merged() -> Out {
+        Out { live: RunWriter::of_what_was_merged(), buried: RunWriter::of_what_was_merged(), covers: Covers::default() }
+    }
     #[inline]
     fn put<D: BlockDevice>(&mut self, files: &mut Files<D>, key: &[u8], f: &Fact, known_end: u64) -> Result<(), StoreError> {
         let since = self.covers.covered_since(f.tx, f.to, known_end);
@@ -40,11 +43,11 @@ impl Out {
         let live = self.live.finish(files)?;
         let buried = self.buried.finish(files);
         if buried.is_err() {
-            live.iter().for_each(|r| files.space.give_back_what_no_root_names(&r.file.chunks));
+            live.iter().for_each(|r| files.give_back_what_no_root_names(&r.file.chunks));
         }
         Ok((live, buried?))
     }
-    fn abandon<D>(&mut self, files: &mut Files<D>) {
+    fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
         self.live.abandon(files);
         self.buried.abandon(files);
     }
@@ -101,12 +104,12 @@ impl Flush {
         let journal = self.journal.finish(files)?;
         let out = self.out.finish(files);
         if out.is_err() {
-            journal.iter().for_each(|s| files.space.give_back_what_no_root_names(&s.file.chunks));
+            journal.iter().for_each(|s| files.give_back_what_no_root_names(&s.file.chunks));
         }
         let (live, buried) = out?;
         Ok((journal, live, buried))
     }
-    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+    pub fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
         self.journal.abandon(files);
         self.out.abandon(files);
     }
@@ -145,7 +148,7 @@ impl Merge {
         }
         let mut in_order: Vec<usize> = (0..inputs.len()).collect();
         in_order.sort_by(|a, b| order(&inputs[*a], &inputs[*b]));
-        Ok(Merge { first_level, last_level, tier, joined, cannot_read: None, inputs, in_order, key: vec![], from: None, out: Out::default() })
+        Ok(Merge { first_level, last_level, tier, joined, cannot_read: None, inputs, in_order, key: vec![], from: None, out: Out::of_what_was_merged() })
     }
 
     pub fn step<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Step, StoreError> {
@@ -189,7 +192,7 @@ impl Merge {
     pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<(Option<Run>, Option<Run>), StoreError> {
         self.out.finish(files)
     }
-    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+    pub fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
         self.out.abandon(files);
     }
 }
@@ -230,7 +233,7 @@ impl Join {
     pub fn finish<D: BlockDevice>(&mut self, files: &mut Files<D>) -> Result<Option<Segment>, StoreError> {
         self.out.finish(files)
     }
-    pub fn abandon<D>(&mut self, files: &mut Files<D>) {
+    pub fn abandon<D: BlockDevice>(&mut self, files: &mut Files<D>) {
         self.out.abandon(files);
     }
 }

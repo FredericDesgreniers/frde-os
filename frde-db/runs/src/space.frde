@@ -102,9 +102,16 @@ impl Space {
         self.let_go_by_the_next_root.extend_from_slice(chunks);
     }
 
-    pub fn a_root_was_saved(&mut self) {
+    pub fn a_root_was_saved(&mut self) -> Vec<Chunks> {
         let next = core::mem::take(&mut self.let_go_by_the_next_root);
         let free_now = core::mem::replace(&mut self.let_go_by_the_newest_root, next);
         self.give_back_what_no_root_names(&free_now);
+        free_now
+    }
+
+    pub fn all_that_is_free(&self) -> Vec<Chunks> {
+        let mut all = vec![];
+        (0..self.chunks()).filter(|c| self.is_free(*c)).for_each(|c| add_to(&mut all, c));
+        all
     }
 }
