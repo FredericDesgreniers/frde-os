@@ -23,6 +23,7 @@ pub struct SimDisk {
     pub reads: u64,
     maybe_broken_by_a_power_cut: BTreeSet<u64>,
     pub encrypts_whole_blocks: bool,
+    pub sectors_are_written_whole_or_not_at_all: bool,
     pub rng: Rng,
 }
 
@@ -44,6 +45,7 @@ impl SimDisk {
             reads: 0,
             maybe_broken_by_a_power_cut: BTreeSet::new(),
             encrypts_whole_blocks: false,
+            sectors_are_written_whole_or_not_at_all: false,
             rng: Rng::new(seed),
         }
     }
@@ -79,7 +81,7 @@ impl SimDisk {
                 continue;
             }
             self.maybe_broken_by_a_power_cut.insert(s / SECTORS_IN_A_BLOCK as u64);
-            if self.rng.below(50) == 0 {
+            if !self.sectors_are_written_whole_or_not_at_all && self.rng.below(50) == 0 {
                 let mut junk = [0u8; SECTOR];
                 junk.iter_mut().for_each(|b| *b = self.rng.next() as u8);
                 self.survives_a_power_cut.insert(s, junk);

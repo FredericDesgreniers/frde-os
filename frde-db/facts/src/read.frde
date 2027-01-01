@@ -246,13 +246,7 @@ impl<D: BlockDevice> Db<D> {
                 return Err(DbError::StartOver);
             }
         }
-        let mut keys = BTreeSet::new();
-        let prefix = place.prefix();
-        self.store.keys_changed_since(&prefix, since.known, &mut |k| {
-            if place.attribute.is_none_or(|a| k.ends_with(&a.to_be_bytes())) {
-                keys.insert(k.to_vec());
-            }
-        })?;
+        let mut keys = self.keys_written_since(place, since.known)?;
         if since.valid != now.valid {
             self.what_happens(place, since.valid, now.valid, now.known, |w| {
                 let mut k = vec![];
@@ -266,6 +260,20 @@ impl<D: BlockDevice> Db<D> {
             self.change_of(place.space, place.tenant, &p.entity, p.attribute, since, now, &mut each)?;
         }
         Ok(())
+    }
+
+    fn keys_written_since(&mut self, place: &Place, since: u64) -> Result<BTreeSet<Vec<u8>>, DbError> {
+        let mut keys = BTreeSet::new();
+        self.store.keys_changed_since(&place.prefix(), since, &mut |k| {
+            if place.attribute.is_none_or(|a| k.ends_with(&a.to_be_bytes())) {
+                keys.insert(k.to_vec());
+            }
+        })?;
+        Ok(keys)
+    }
+    pub fn written_since(&mut self, place: &Place, since: u64) -> Result<Vec<(Vec<u8>, u32)>, DbError> {
+        let parts = |k: Vec<u8>| key::parts(&k).map(|p| (p.entity.to_vec(), p.attribute)).ok_or(DbError::Damaged);
+        self.keys_written_since(place, since)?.into_iter().map(parts).collect()
     }
 
     pub fn change_of(&mut self, space: Space, tenant: u32, entity: &[u8], attribute: u32, since: At, now: At, each: &mut dyn FnMut(&Changed)) -> Result<(), DbError> {
@@ -318,6 +326,18 @@ impl<D: BlockDevice> Db<D> {
     pub fn transactions(&mut self, from: u64, mut each: impl FnMut(Transaction) -> bool) -> Result<(), DbError> {
         let mut damaged = false;
         self.store.entries_from(from, |e| match Transaction::decode(e.tx, e.time, &e.note) {
+            Some(t) => each(t),
+            None => {
+                damaged = true;
+                false
+            }
+        })?;
+        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+    }
+
+    pub fn transactions_newest_first(&mut self, before: u64, mut each: impl FnMut(Transaction) -> bool) -> Result<(), DbError> {
+        let mut damaged = false;
+        self.store.entries_before(before, |_, _| Look::Inside, |e| match Transaction::decode(e.tx, e.time, &e.note) {
             Some(t) => each(t),
             None => {
                 damaged = true;

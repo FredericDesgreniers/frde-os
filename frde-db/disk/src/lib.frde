@@ -12,6 +12,7 @@ use alloc::{vec, vec::Vec};
 
 pub const BLOCK: usize = 4096;
 pub const COPIES: u64 = 2;
+const SECTOR: usize = 512;
 pub const NAME_OF_A_DATABASE_ON_A_DEVICE: &[u8; 8] = b"FRDEDBS1";
 
 pub fn block_that_starts_a_database(mut about_it: Vec<u8>) -> Vec<u8> {
@@ -25,6 +26,13 @@ pub fn what_a_whole_block_says_about_its_database(block: &[u8]) -> Option<&[u8]>
     let (body, sum) = block.split_last_chunk::<4>()?;
     let about_it = body.strip_prefix(NAME_OF_A_DATABASE_ON_A_DEVICE)?;
     (block.len() == BLOCK && crc32c(0, body) == u32::from_le_bytes(*sum)).then_some(about_it)
+}
+// WHY: a device writes each sector as a whole, but a power cut may leave only some of a block. What is in this one is all in the first and the last.
+pub fn is_empty_or_only_some_of_a_block_that_starts_a_database(block: &[u8]) -> bool {
+    let is_empty = |b: &[u8]| b.iter().all(|x| *x == 0);
+    let (first, rest) = block.split_at(SECTOR);
+    let (between, last) = rest.split_at(BLOCK - 2 * SECTOR);
+    is_empty(between) && (is_empty(first) || first.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE) && is_empty(last))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

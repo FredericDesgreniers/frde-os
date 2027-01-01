@@ -1,5 +1,5 @@
-use crate::{Event, Machine, Sparse, Tab};
-use fos_harness::{names_of_files_for_a_space, Fatal, Gone, Host, MemoryForApps, Space, Spaces, LONGEST_NAME_OF_A_FILE, MAX_SAID, STEPS_PER_MS};
+use crate::{Borrowed, Event, Machine, Sparse, Tab};
+use fos_harness::{names_of_files_for_a_space, AtRest, Fatal, Gone, Host, MemoryForApps, Space, Spaces, LONGEST_NAME_OF_A_FILE, MAX_SAID, STEPS_PER_MS};
 use fos_shell::{Outside, Read, Role};
 use frde_db::{BlockDevice, IoError, OpenError, BLOCK};
 use fos_ui::quad::Programs;
@@ -238,6 +238,7 @@ impl BlockDevice for Disk {
 thread_local! {
     static INBOX: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static TAB: RefCell<Option<Tab<Disk>>> = const { RefCell::new(None) };
+    static DISK_THAT_IS_ONLY_LOOKED_AT: RefCell<Option<AtRest<Sparse<Borrowed<File>>>>> = const { RefCell::new(None) };
     static SCREEN_THAT_THE_PAGE_KNOWS: Cell<Option<u64>> = const { Cell::new(None) };
     static TROUBLE_THAT_THE_PAGE_SHOWS: Cell<Option<&'static str>> = const { Cell::new(None) };
     static SPACES: RefCell<Spaces> = RefCell::new(Spaces::default());
@@ -309,7 +310,6 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
             Err(e) => {
                 say(&format!("REFUSED {e:?}"));
                 notice = match e {
-                    Fatal::OfAnOlderVersion => "Your disk is from a version that is too old to be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
                     _ => "The disk can't be read, so I left it alone. Nothing will be saved. To get a new one, type \"about\" and choose \"Start over\".",
                 };
             }
@@ -328,6 +328,31 @@ extern "C" fn take(now: f64, salt: u32, bytes_or_zero_without_a_disk: f64, one_i
         }
         Ok(())
     });
+}
+
+#[no_mangle]
+extern "C" fn look_at_the_disk(now: f64, bytes: f64) -> OneIfItWorked {
+    std::panic::set_hook(Box::new(|p| say(&format!("PANIC: {p}"))));
+    let file = Borrowed::new(File { blocks: bytes as u64 / BLOCK as u64 });
+    let opened = Sparse::open(file, false).map_err(|(e, _)| Fatal::Open(e)).and_then(|disk| AtRest::open(disk));
+    match opened {
+        Ok(d) => {
+            DISK_THAT_IS_ONLY_LOOKED_AT.set(Some(d));
+            1
+        }
+        Err(e) => {
+            say(&format!("REFUSED {e:?}"));
+            0
+        }
+    }
+}
+#[no_mangle]
+extern "C" fn look(length_of_the_question: usize) -> usize {
+    let question = INBOX.with_borrow(|i| fos_json::from_slice::<fos_harness::Question>(&i[..length_of_the_question]));
+    let answer = DISK_THAT_IS_ONLY_LOOKED_AT.with_borrow_mut(|d| fos_json::to_vec(&d.as_mut().expect("it was opened").look(&question.expect("a question"))));
+    let length = answer.len();
+    INBOX.set(answer);
+    length
 }
 
 #[no_mangle]

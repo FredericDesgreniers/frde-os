@@ -661,6 +661,18 @@ impl PageOverASocket {
         }
         true
     }
+    fn is_told(&mut self, n: u64, seen: u64) -> (u64, String) {
+        let note = fos_json::json!({"ask": {"tab": "looks", "n": n, "seen": seen, "question": {"things": {"under": "f/", "known": null, "most": 99}}}});
+        self.socket.send(fos_json::to_string(&note).into()).unwrap();
+        self.socket.get_ref().set_read_timeout(Some(vm::STUCK)).unwrap();
+        let mut all = vec![];
+        while !all.ends_with(b"\n") {
+            all.extend_from_slice(&self.socket.read().unwrap().into_data());
+        }
+        let told = fos_json::from_slice::<fos_json::Value>(&all).unwrap();
+        assert_eq!(told["told"]["n"], n, "{told:?}");
+        (told["told"]["looked"]["upto"].as_u64().unwrap(), told.to_string())
+    }
     fn type_line(&mut self, text: &str) {
         for k in text.chars().map(String::from).chain(["Enter".into()]) {
             self.tab.event(0, fos_web::Event::KeyOrEdit(k), b"").unwrap();
@@ -679,13 +691,14 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
         m.type_line(&format!("/get http://10.0.2.100/large more{n}"));
         m.expect(&format!("wrote more{n} (60000 B)"));
     }
-    let page = Page { html: Packed::new("the page".into()).unwrap(), version: "1".into(), ..Page::default() };
+    let page = Page { html: Packed::new("the page".into()).unwrap(), database: Packed::new("the page of the database".into()).unwrap(), version: "1".into(), ..Page::default() };
     let address = viewer::start(m, page, Some(0)).unwrap();
     let (port, key) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
     let (port, path) = (port.parse().unwrap(), format!("/{key}link?v=1"));
     let get = |path: &str| ureq::get(format!("http://127.0.0.1:{port}{path}")).call().map(|mut r| r.body_mut().read_to_string().unwrap());
     assert_eq!(get(&format!("/{key}")).unwrap(), "the page");
-    assert!(get("/").is_err() && get("/link?v=1").is_err(), "it's open to everyone");
+    assert_eq!(get(&format!("/{key}db")).unwrap(), "the page of the database");
+    assert!(["/", "/db", "/link?v=1"].iter().all(|path| get(path).is_err()), "it's open to everyone");
 
     let mut still_connected_under_the_same_name = PageOverASocket::new(port, &path);
     assert!(still_connected_under_the_same_name.comes_to("everything", |s| s.files.contains_key("10.0.2.100/large")));
@@ -702,6 +715,12 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     assert!(e.comes_to("what was written at the machine", |s| s.files.contains_key("here")));
     e.type_line("plan my day");
     assert!(e.comes_to("a view on its own screen", |s| s.open_on(1) == Some("Today") && s.open_on(0).is_none()));
+
+    let mut looks = PageOverASocket::new(port, &path);
+    let files = looks.is_told(1, 0);
+    assert!(files.1.contains("f/here") && !files.1.contains("f/later"), "{files:?}");
+    m.type_line("/write later z");
+    assert!(looks.is_told(2, files.0).1.contains("f/later"));
 
     // WHY: the kernel hands over the cryptography that looks at keys. Without it the broken one, which comes first, would count.
     let hex = "3059301306072a8648ce3d020106082a8648ce3d03010703420004d642b9ef465e613679c5d930cbc04a4457c480a6eab52a9b32fe1dd0d73151b8976d9ac9b38a17e71516f948c513b654dc838dec30561756b5c7aa05868534a9";

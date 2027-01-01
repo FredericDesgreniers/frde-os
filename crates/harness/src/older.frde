@@ -1,17 +1,28 @@
 use alloc::vec;
-use frde_db::{BlockDevice, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
+use frde_db::{BlockDevice, IoError, BLOCK, NAME_OF_A_DATABASE_ON_A_DEVICE};
 
-const STARTS_OF_OLDER_DISKS: [&[u8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
+pub type OnlyItsFirstWord = [u8; BLOCK];
 
-fn starts_an_older_disk(block: &[u8]) -> bool {
-    STARTS_OF_OLDER_DISKS.iter().any(|s| block.starts_with(s))
+// WHY: a power cut can leave only a part of a block. Whatever is left of one that only has this word either says it or is empty.
+pub fn first_word_of_a_disk_that_is_too_old(block: &[u8]) -> Option<OnlyItsFirstWord> {
+    let word = [b"FRDEDISK", b"FRDELOG1"].into_iter().find(|w| block.starts_with(*w))?;
+    let mut only_that = [0; BLOCK];
+    only_that[..word.len()].copy_from_slice(word);
+    Some(only_that)
 }
 
-pub fn is_from_an_older_version<D: BlockDevice>(dev: &mut D) -> bool {
-    let mut first = vec![0; BLOCK];
-    dev.read(0, &mut first).is_ok() && starts_an_older_disk(&first)
-}
-
-pub fn starts_a_disk_of_any_version(block: &[u8]) -> bool {
-    starts_an_older_disk(block) || block.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)
+// WHY: a new database clears the start of both copies before anything else. If that is cut off, one of them can still have the word.
+pub(crate) fn empties_the_start_if_it_is_too_old<D: BlockDevice>(dev: &mut D) -> Result<bool, IoError> {
+    let places = [0, dev.blocks() / 2];
+    let starts = places.map(|block| {
+        let mut b = vec![0; BLOCK];
+        dev.read(block, &mut b).map(|()| b).unwrap_or_default()
+    });
+    let has_a_database = starts.iter().any(|b| b.starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE));
+    let Some(only_its_word) = starts.iter().find_map(|b| first_word_of_a_disk_that_is_too_old(b)).filter(|_| !has_a_database) else { return Ok(false) };
+    for block in places {
+        dev.write(block, &only_its_word)?;
+        dev.flush()?;
+    }
+    Ok(true)
 }

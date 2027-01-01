@@ -1,5 +1,4 @@
 use crate::{
-    older::is_from_an_older_version,
     kept::{apply_and_say_which_files_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
     library::Extension,
     model::{LARGEST_TREE_TO_SHOW, model_request, parse_command, parse_reply, said_so_far},
@@ -25,7 +24,7 @@ use alloc::{
 };
 use core::cell::{Cell, RefCell};
 use fos_app::{Did, Fault, Host, Input, Program, Spaces, Trial};
-use frde_db::{BlockDevice, OpenError, Packs};
+use frde_db::{BlockDevice, DbError, OpenError, Packs, WatchId, Woken};
 use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
 
@@ -33,7 +32,6 @@ use fos_json::Value;
 pub enum Fatal {
     Disk,
     ThisVersionCantRead { event: u64 },
-    OfAnOlderVersion,
     Open(OpenError),
 }
 
@@ -222,10 +220,7 @@ impl<D: BlockDevice> Runtime<D> {
         Kept::format_as_it_was(dev, salt, state, events).map_err(|_| Fatal::Disk)
     }
 
-    pub fn open(mut dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
-        if is_from_an_older_version(&mut dev) {
-            return Err((Fatal::OfAnOlderVersion, Some(dev)));
-        }
+    pub fn open(dev: D, now: u64, library: &'static [Extension], spaces: Spaces) -> Result<(Self, OpenReport), (Fatal, Option<D>)> {
         let Opened { kept, mut state, replayed, torn_tail, repaired } = Kept::open(dev).map_err(|(why, d)| match why {
             CannotOpen::Because(e) => (Fatal::Open(e), Some(d)),
             CannotOpen::ThisVersionCantRead { event } => (Fatal::ThisVersionCantRead { event }, None),
@@ -319,6 +314,15 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn saying(&self) -> Option<&str> {
         let (id, text) = self.unfinished_answer.as_ref()?;
         self.state.effects.contains_key(id).then_some(text)
+    }
+    pub(crate) fn what_is_kept_and_true(&mut self) -> (&mut Kept<D>, &State) {
+        (&mut self.kept, &self.state)
+    }
+    pub fn stop_watching(&mut self, id: WatchId) {
+        self.kept.guard().stop_waiting(id);
+    }
+    pub fn woken(&mut self) -> Result<BTreeSet<Woken>, DbError> {
+        self.kept.guard().woken(self.state.now as i64)
     }
     pub fn kept(&self) -> &Kept<D> {
         &self.kept

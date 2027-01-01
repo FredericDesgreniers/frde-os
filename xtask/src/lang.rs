@@ -180,6 +180,13 @@ fn for_browsers(name: &str, layer: &str) -> Res<PathBuf> {
     Ok(to)
 }
 
+pub fn page_of_the_database() -> Res<PathBuf> {
+    let to = root().join("target/db.js");
+    let [components, for_data] = [("fos_web_ui", "web-ui"), ("fos_web_data", "web-data")].map(|(name, layer)| format!("{name}={}", root().join(format!("crates/{layer}/src/lib.frde")).display()));
+    done(compiler()?.env("FRDE_STD", std_of(&root())).args(["build", "--js=asks-a-program", &components, &for_data]).arg(root().join("crates/web/db/db.frde")).arg("-o").arg(&to))?;
+    Ok(to)
+}
+
 pub fn vault_that_locks_the_disk_of_the_page() -> Res<PathBuf> {
     let to = root().join("target/vault.wasm");
     done(nice("sh").arg(root().join("crates/vault/page.sh")).arg(&to))?;
@@ -218,7 +225,7 @@ fn try_the_website(page: &Path) -> Res<()> {
     let (passed, site) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"));
     let _ = fs::remove_dir_all(&site);
     let version = site::write_all_that_browsers_get(&site, page, "")?;
-    for name in ["lock", "late"] {
+    for name in ["lock", "late", "db"] {
         let test = root().join(format!("crates/web/tests/{name}.mjs"));
         passed.run_unless_it_passed(name, &hash_with(&[&test], &version), || done(nice("node").arg(&test).arg(&site)))?;
     }
@@ -350,20 +357,6 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
 
 pub const TESTS_OF_THE_COMPILER: [&str; 9] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/s.sh", "frde-lang/j.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
 
-fn let_it_make_the_next_ones_in_all_checkouts(made: &Path, tried: &str) -> Res<()> {
-    let folder = PathBuf::from(std::env::var("HOME").map_err(|e| e.to_string())?).join(".cache/frde-lang");
-    let new = folder.join(tried);
-    let bad = |e| format!("{}: {e}", folder.display());
-    fs::create_dir_all(&folder).and_then(|()| fs::copy(made, &new)).map_err(bad)?;
-    let someone_made_another_one_meanwhile = hash(&[&new]) != tried;
-    if someone_made_another_one_meanwhile {
-        fs::remove_file(&new).map_err(bad)?;
-        return Err("the compiler changed while it was tested. Try again.".into());
-    }
-    // WHY: renamed, because someone could be using the one before.
-    fs::rename(&new, folder.join("frde")).map_err(bad)
-}
-
 // WHY: also the compiler as it was made, because another one can have made it from the same source.
 fn hash_of_all_that_decides_whether_they_pass(source: &[PathBuf], made: &Path) -> String {
     hash_with(&source.iter().map(|f| f.as_path()).chain([made]).collect::<Vec<_>>(), "")
@@ -373,7 +366,7 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "assets/fonts"])) {
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "crates/web-data", "assets/fonts"])) {
         Ok(list) => list,
         Err(why) => return vec![why],
     };
@@ -381,13 +374,12 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     let made = root().join("frde-lang/target/frde");
     let tried = hash(&[&made]);
     let all = hash_of_all_that_decides_whether_they_pass(&files, &made);
-    let (mut wrong, mut new) = (vec![], false);
+    let mut wrong = vec![];
     for name in TESTS_OF_THE_COMPILER.map(|script| script.trim_start_matches("frde-lang/")) {
         if passed.has(name, &all) {
             continue;
         }
         let _turn_that_others_can_have_before_the_next_one = turn();
-        new = true;
         passed.forget_as_it_runs_again(name, &all);
         let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
         if [refuses_everything, takes_everything_and_makes_nothing].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
@@ -399,9 +391,6 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
             Ok(()) => passed.add(name, &all),
             Err(why) => wrong.push(why),
         }
-    }
-    if new && wrong.is_empty() {
-        wrong.extend(let_it_make_the_next_ones_in_all_checkouts(&made, &tried).err());
     }
     wrong
 }

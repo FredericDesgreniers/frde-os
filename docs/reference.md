@@ -148,6 +148,11 @@ publishes `main`, and needs the right to push to the website.
   the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so a new tab says which one it has, and an older one loads itself again.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
+- [frde.me/db](https://frde.me/db) shows the database of the machine in this browser, and `/db` after the address that `./os run` gives shows that of its machine: each event
+  and who caused it, files, apps and the rest of the state, all versions of each, how it was after any event, and what changed between two. It follows a tab that has the machine open. Without one it
+  reads a copy of the disk, and only the passkey opens a locked one there too. It can only look: what it says to the machine is a question, and a question has no way to change something.
+- One answer has at most 20,000 rows and 8 MB of a text, and says when there is more. A tab waits for at most 32 answers. What the state is, apart from files, is only saved every 500 to 5,000 events, and the page says at which one.
+  Of a large file that changed, the text is kept with the next state that is saved, so some versions only say that it changed.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `only_what_changed_is_drawn_again` limits how much that is, and
@@ -198,7 +203,7 @@ publishes `main`, and needs the right to push to the website.
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - `./os check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
-  drawing in `worker.js` and the sheet for approvals have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+  drawing in `worker.js`, the sheet for approvals and the page of the database (`crates/web/tests/db.mjs`) have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
 - The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`). The programs that run on a
   real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./os check`, which compares them with the pixels
   (`crates/web/tests/draws.mjs`). It takes about 10 seconds, only when one of them changed, and needs `google-chrome`, or another one that `CHROME` names.
@@ -331,7 +336,7 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
 `crates/` except for `vault` (the cryptography), `far` (the other end of the simulated internet) and `json-derive`,
-which is part of the compiler. Those and `xtask` are Rust. The compiler makes itself, and is written so that rustc understands it too.
+which is part of the compiler. Those and `xtask` are Rust. The compiler makes itself, from a released one that `frde-lang/make.sh` downloads.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
@@ -340,7 +345,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
   a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
-  has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
+  has no part in that: it only makes the cryptography, and the tools and what they use.
 - `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
@@ -895,7 +900,7 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 | Everything at any past moment | 2.4 ms | 10 ms |
 
 `./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from before the database (2027) is too old to
-be read. The system says so and leaves it alone. `./os run --fresh`, or "Start over" in a browser, makes a new one.
+be read. The system sets it up as a new one, also in a browser, and what was on it is gone.
 
 ## Your threads in T3 Code
 

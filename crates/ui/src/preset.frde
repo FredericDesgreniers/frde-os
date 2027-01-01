@@ -425,6 +425,13 @@ mod tests {
     use crate::{canvas::{Font, THICKNESS_OF_A_RING}, arrange::{is_bold_by_itself, USUAL_SIZE_OF_AN_ICON}, draw::{LINES_IN_A_SMALL_ICON, LUCIDE_GRID}, layout::{BESIDE_THE_WORDS_OF_A_FIELD, BETWEEN_A_FIELD_AND_ITS_NAME, RING_STANDS_OUT, SIDE_GAP, SIDE_WIDTH}, node::{LEAST_WIDTH_WITH_A_SIDE, PAGE_WIDTH}};
 
     #[test]
+    fn pages_full_of_data_take_their_colors_and_letters_from_the_others() {
+        let css = include_str!("../../web-data/src/lib.css");
+        let of_its_own: Vec<&str> = ["#", "rgb(", "hsl(", "oklch(", "monospace", "serif", "system-ui", "Inter", "Menlo"].into_iter().filter(|w| css.contains(w)).collect();
+        assert_eq!(of_its_own, Vec::<&str>::new(), "crates/web-data/src/lib.css: these belong in web-ui");
+    }
+
+    #[test]
     fn a_page_in_a_browser_has_the_same_sizes() {
         let px = |all: &[i32]| all.iter().map(|n| if *n == 0 { "0".to_string() } else { format!("{n}px") }).collect::<Vec<_>>().join(" ");
         let sizes: [(&str, &[i32]); 29] = [
@@ -450,6 +457,7 @@ mod tests {
         assert_eq!(css.matches(":root").count(), 4, "crates/web-ui/src/lib.css: the colors by day and by night, the sizes, and the letters");
         let looked_at_and_not_in_the_system = [
             ":root { color-scheme: light dark",
+            ":root { --behind-a-layer: #0006",
             "html { -webkit-text-size-adjust: 100%",
             "button:disabled { opacity: .5",
             ":focus-visible { border-radius: 6px",
@@ -466,6 +474,9 @@ mod tests {
             ".ui-bar > i { transition: width .3s",
             ".ui-badge { gap: 6px",
             ".ui-item > .ui-under { grid-column: 1 / -1",
+            ".ui-code { max-height: 60vh",
+            ".ui-code { font: 13px/19px var(--letters-of-code)",
+            ".ui-code { tab-size: 2",
             ".ui-button, .ui-choices > button { font-weight: 600",
             ".ui-button { gap: 8px",
             ".ui-button, .ui-choices > button { transition: transform .1s, filter .1s",

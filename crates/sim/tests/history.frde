@@ -1,7 +1,8 @@
 use fos_harness::*;
-use frde_db::{BlockDevice, IoError, BLOCK};
+use fos_web::Sparse;
+use frde_db::{BlockDevice, IoError, OpenError, BLOCK};
 use fos_sim::{disk::{HoldsText, SimDisk}, rounds::{all_rounds, least, rounds}, Rng};
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 struct DiskThatNeverFails {
     bytes: Vec<u8>,
@@ -656,17 +657,74 @@ fn that_held(state: &State, events: &[impl AsRef<[u8]>]) -> DiskThatNeverFails {
     Runtime::format_as_it_was(DiskThatNeverFails::new(1024), 1, &fos_json::to_vec(state), &events).unwrap()
 }
 
-#[test]
-fn a_disk_that_is_too_old_is_left_alone() {
-    for its_first_word in [b"FRDEDISK", b"FRDELOG1"] {
-        let mut disk = DiskThatNeverFails::new(1024);
-        disk.bytes[..8].copy_from_slice(its_first_word);
-        let before = disk.bytes.clone();
-        let Err((why, Some(disk))) = fos_sim::open(disk, 1000, &[]) else { panic!("it was opened") };
-        assert_eq!(why, Fatal::OfAnOlderVersion);
-        assert!(disk.bytes == before && disk.writes == 0, "it was written to");
+fn full_of_what_was_there_before(its_first_word: &[u8; 8], luck: u64) -> SimDisk {
+    let mut disk = SimDisk::new(1024, luck);
+    for b in 0..1024 {
+        let mut block = b"from before ".repeat(BLOCK / 12 + 1);
+        block.truncate(BLOCK);
+        if b % 512 == 0 {
+            block[..8].copy_from_slice(its_first_word);
+        }
+        disk.write(b, &block).unwrap();
+    }
+    disk.flush().unwrap();
+    disk
+}
+
+#[derive(Clone)]
+struct Shared(Rc<RefCell<SimDisk>>);
+impl BlockDevice for Shared {
+    fn blocks(&self) -> u64 {
+        self.0.borrow().blocks()
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.borrow_mut().read(b, buf)
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.borrow_mut().write(b, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.borrow_mut().flush()
     }
 }
+
+fn opened_or_set_up_if_it_is_blank<D: BlockDevice>(disk: D) -> Option<Runtime<D>> {
+    match fos_sim::open(disk, 2000, &[]) {
+        Ok((rt, _)) => Some(rt),
+        Err((Fatal::Open(OpenError::Blank), Some(d))) => Some(fos_sim::open(Runtime::format(d, 7).ok()?, 2000, &[]).ok()?.0),
+        Err(_) => None,
+    }
+}
+
+fn a_disk_that_is_too_old_becomes_a_new_one<D: BlockDevice>(as_it_is_used: impl Fn(Shared) -> Option<D>) {
+    for its_first_word in [b"FRDEDISK", b"FRDELOG1"] {
+        for luck in 0..8 {
+            for cut in 0.. {
+                let what = format!("luck {luck}, cut {cut}");
+                let disk = Shared(Rc::new(RefCell::new(full_of_what_was_there_before(its_first_word, luck << 32 | cut))));
+                let starts = || opened_or_set_up_if_it_is_blank(as_it_is_used(disk.clone())?);
+                disk.0.borrow_mut().sectors_are_written_whole_or_not_at_all = true;
+                disk.0.borrow_mut().crash_after_operations = Some(cut);
+                drop(starts());
+                let was_cut = disk.0.borrow().crashed;
+                disk.0.borrow_mut().power_cycle();
+                disk.0.borrow_mut().crash_after_operations = None;
+                let Some(mut rt) = starts() else { panic!("{what}: it doesn't start") };
+                assert!(rt.state().files.is_empty(), "{what}");
+                rt.submit(3000, Actor::User, Command::FileWrite { path: "one".into(), content: "1".into() }).unwrap();
+                drop(rt);
+                let Some(rt) = starts() else { panic!("{what}: it doesn't start again") };
+                assert_eq!(&*rt.state().files["one"].content, "1", "{what}");
+                if !was_cut {
+                    assert!(cut > 10, "only {cut} cuts");
+                    break;
+                }
+            }
+        }
+    }
+}
+#[test] fn a_disk_that_is_too_old_becomes_a_new_one_on_a_computer() { a_disk_that_is_too_old_becomes_a_new_one(Some) }
+#[test] fn a_disk_that_is_too_old_becomes_a_new_one_in_a_browser() { a_disk_that_is_too_old_becomes_a_new_one(|d| Sparse::open(d, false).ok()) }
 
 // WHY: before the system's apps had names, anyone could take those.
 #[test]

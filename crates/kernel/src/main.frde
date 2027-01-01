@@ -99,7 +99,7 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
                     return (rt, fos_harness::Disk::OPEN, None);
                 }
                 Err((Fatal::Open(OpenError::Blank), Some(d))) => {
-                    log!("disk: blank, setting it up");
+                    log!("disk: blank or too old, setting it up");
                     match Runtime::format(d, cpu::cycles() | 1) {
                         Ok(d) => dev = d,
                         Err(_) => panic!("the disk failed during setup"),
@@ -116,7 +116,6 @@ fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<
                         Fatal::Open(OpenError::Foreign) => {
                             "The disk belongs to another system, so I left it alone. Nothing will be saved.".to_string()
                         }
-                        Fatal::OfAnOlderVersion => "The disk is from a version that is too old to be read, so I left it alone. Nothing will be saved.".to_string(),
                         e => format!("The disk's data is damaged, so I left it alone. Nothing will be saved. ({e:?})"),
                     });
                     break;

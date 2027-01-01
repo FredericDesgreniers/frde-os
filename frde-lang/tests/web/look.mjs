@@ -11,7 +11,7 @@ const button = (name) => all("button").find((b) => b.textContent === name);
 
 export default async function () {
   await becomes("the rows", rows, 1);
-  is("what isn't given isn't there", all(".ui-card h3").map((h) => h.textContent).join(), "Vacuum,Blinds,Rows,Chart");
+  is("what isn't given isn't there", all(".ui-card h3").map((h) => h.textContent).join(), "Vacuum,Blinds,Rows,Chart,Code");
   is("what is said if a list is empty, and only then", all(".ui-nothing").map((e) => getComputedStyle(e).display === "none").join(), "true,false");
   is("the page that one is on", all("a.ui-card").map((a) => a.getAttribute("aria-current")).join(), "true,");
   is("a tone colors a fill", looks(".ui-stat .ui-bar > i", "backgroundColor"), "rgb(238, 90, 76)");

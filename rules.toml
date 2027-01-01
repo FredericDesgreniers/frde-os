@@ -23,7 +23,7 @@ test = "crates/sim/tests/map.frde a_map_never_hides_what_was_saved"
 [[rule]]
 rule = "A disk without a map isn't taken for an empty one"
 file = "crates/web/src/sparse.frde"
-code = "starts_a_disk_of_any_version(&copies[0])"
+code = "copies[0].starts_with(NAME_OF_A_DATABASE_ON_A_DEVICE)"
 without = "false"
 test = "crates/sim/tests/map.frde a_disk_without_a_map_is_not_taken_for_an_empty_one"
 
@@ -2464,9 +2464,30 @@ test = "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may
 [[rule]]
 rule = "Only who may see everything reads what was written down about a transaction"
 file = "frde-db/access/src/session.frde"
-code = "!self.access.may_everywhere_in(right, &Place::everything(tenant))"
-without = "false"
+code = "self.access.may_everywhere_in(see_all_about_it(), &Place::everything(self.tenant))"
+without = "true"
 test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see"
+
+[[rule]]
+rule = "A disk whose setting up was cut off is blank, and not someone else's or damaged"
+file = "frde-db/runs/src/store.frde"
+code = "is_empty_or_only_some_of_a_block_that_starts_a_database(b)"
+without = "b.iter().all(|x| *x == 0)"
+test = "frde-db/runs/tests/chaos.frde a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready"
+
+[[rule]]
+rule = "A disk that is too old is set up anew also if that was cut off before"
+file = "crates/harness/src/older.frde"
+code = "[0, dev.blocks() / 2]"
+without = "[0, 0]"
+test = "crates/sim/tests/history.frde a_disk_that_is_too_old_becomes_a_new_one_on_a_computer"
+
+[[rule]]
+rule = "A disk that is too old says so until the map of the new one is there"
+file = "crates/web/src/sparse.frde"
+code = "[(0, &only_its_word), (1, &Self::block([0; MAP]))]"
+without = "[(0, &only_its_word); 0]"
+test = "crates/sim/tests/history.frde a_disk_that_is_too_old_becomes_a_new_one_in_a_browser"
 
 [[rule]]
 rule = "Nothing stays of a record that couldn't be saved"
@@ -2642,3 +2663,59 @@ file = "frde-db/access/src/session.frde"
 code = "Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT)"
 without = "Rights::SEE.and(Rights::SEE_WHO_DID_WHAT)"
 test = "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it"
+
+[[rule]]
+rule = "What is lent is only for who it was lent to"
+file = "frde-db/access/src/guard.frde"
+code = "l.user == user"
+without = "true"
+test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "What is lent is only for the tenant that it was lent in"
+file = "frde-db/access/src/guard.frde"
+code = "l.tenant == tenant"
+without = "true"
+test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "Who may not see the past never hears of a plan that was called off"
+file = "frde-db/access/src/session.frde"
+code = "before != then"
+without = "true"
+test = "frde-db/access/tests/enemy.frde who_may_not_see_the_past_hears_when_a_plan_begins_but_not_that_it_was_called_off"
+
+[[rule]]
+rule = "What is said about an event has nothing of what is being erased"
+file = "crates/harness/src/kept.frde"
+code = "RedactsWhatIsErased(erasing).note(t.number, &t.note)"
+without = "Change::Keep"
+test = "crates/sim/tests/look.frde nothing_that_is_said_about_an_event_has_what_is_being_erased"
+
+[[rule]]
+rule = "Whoever only looks never sees what is being erased"
+file = "crates/harness/src/look.frde"
+code = "RedactsWhatIsErased(erasing).value(THIS_MACHINE, &r.entity, r.attribute, r.number, &r.value)"
+without = "Change::Keep"
+test = "crates/sim/tests/look.frde nobody_who_looks_sees_what_is_being_erased"
+
+[[rule]]
+rule = "An answer is only made once there is room for it"
+file = "crates/link/src/wire.frde"
+code = "self.out.len() < BUSY && self.host.answer_one(rt)"
+without = "self.host.answer_one(rt)"
+test = "crates/sim/tests/look.frde large_answers_are_made_one_after_another_as_they_go_out"
+
+[[rule]]
+rule = "A door that starts again lets go of who waited"
+file = "crates/link/src/wire.frde"
+code = "self.host.nobody_waits_any_more(rt);"
+without = ""
+test = "crates/sim/tests/look.frde a_door_that_starts_again_lets_go_of_who_waited"
+
+[[rule]]
+rule = "What a tab waits for is only so much"
+file = "crates/link/src/host.frde"
+code = "self.waiting.iter().filter(|w| w.tab == tab).count() < MOST_THAT_ONE_TAB_WAITS_FOR"
+without = "true"
+test = "crates/sim/tests/look.frde hostile_viewers"

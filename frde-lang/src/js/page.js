@@ -190,6 +190,10 @@ function is_seen_now() {
 function begin_anew() {
   location.reload();
 }
+function moment(seconds) {
+  const t = new Date(seconds * 1000), two = (n) => String(n).padStart(2, "0");
+  return text(`${t.getFullYear()}-${two(t.getMonth() + 1)}-${two(t.getDate())} ${two(t.getHours())}:${two(t.getMinutes())}:${two(t.getSeconds())}`);
+}
 function time_of_day(seconds) {
   return text(new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
 }

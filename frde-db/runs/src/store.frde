@@ -10,7 +10,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_disk::{BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
+use db_disk::{is_empty_or_only_some_of_a_block_that_starts_a_database, BlockDevice, IoError, Mirrors, Unreadable, BLOCK, COPIES};
 use db_wal::{Place, RecoverError, Wal};
 
 const LEVELS_THAT_BECOME_ONE: usize = 4;
@@ -919,11 +919,13 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
     if first_read.is_err() || second_read.is_err() {
         return Err(OpenError::Io);
     }
-    if Layout::is_ours(&first) || Layout::is_ours(&second) {
-        return Err(OpenError::Corrupt { tx: 0 });
-    }
-    let is_empty = |b: &[u8]| b.iter().all(|x| *x == 0);
-    Err(if is_empty(&first) && is_empty(&second) { OpenError::Blank } else { OpenError::Foreign })
+    Err(if [&first, &second].into_iter().all(|b| is_empty_or_only_some_of_a_block_that_starts_a_database(b)) {
+        OpenError::Blank
+    } else if Layout::is_ours(&first) || Layout::is_ours(&second) {
+        OpenError::Corrupt { tx: 0 }
+    } else {
+        OpenError::Foreign
+    })
 }
 
 fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<(Root, Option<Root>), OpenError> {

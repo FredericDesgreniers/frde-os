@@ -1,4 +1,4 @@
-use db_disk::{BlockDevice, BLOCK};
+use db_disk::{BlockDevice, IoError, BLOCK};
 use db_runs::*;
 use db_sim::{Rng, SimDisk};
 use std::collections::BTreeMap;
@@ -163,6 +163,47 @@ fn work_with_large_ones(mut s: Store<SimDisk>, mut all: Vec<Known>, seed: u64, c
 
 fn format(seed: u64, blocks: u64) -> Store<SimDisk> {
     Store::format(SimDisk::new(blocks, seed), seed, Settings { packs: [Packs::All, Packs::Notes, Packs::Nothing][seed as usize % 3], forgets_the_oldest_when_full: true }, no_marks).unwrap()
+}
+
+struct OnLoan<'a>(&'a mut SimDisk);
+impl BlockDevice for OnLoan<'_> {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.read(b, buf)
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.0.write(b, buf)
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        self.0.flush()
+    }
+}
+
+#[test]
+fn a_power_cut_while_a_disk_is_set_up_leaves_one_that_is_blank_or_ready() {
+    let (mut blank, mut ready) = (0, 0);
+    for seed in 0..60 {
+        for cut in 0.. {
+            let mut disk = SimDisk::new(1200, seed << 32 | cut);
+            disk.sectors_are_written_whole_or_not_at_all = true;
+            disk.crash_after_operations = Some(cut);
+            let was_cut = Store::format(OnLoan(&mut disk), seed, Settings::default(), no_marks).is_err();
+            disk.power_cycle();
+            match Store::open(disk, no_marks) {
+                Ok(_) => ready += 1,
+                Err((e, _)) => {
+                    assert_eq!(e, OpenError::Blank, "seed {seed} cut {cut}");
+                    blank += 1;
+                }
+            }
+            if !was_cut {
+                break;
+            }
+        }
+    }
+    assert!(blank > 100 && ready > 60, "{blank} {ready}");
 }
 
 fn a_power_cut_at_every_operation(seeds: std::ops::Range<u64>) {

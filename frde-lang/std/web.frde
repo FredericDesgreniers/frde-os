@@ -48,6 +48,7 @@ extern "C" {
     fn is_true_of_the_window(what: &str) -> bool;
     fn is_seen_now() -> bool;
     fn begin_anew();
+    fn moment(seconds: f64) -> &'static str;
     fn time_of_day(seconds: f64) -> &'static str;
     fn site_now() -> &'static str;
     fn path_now() -> &'static str;
@@ -222,9 +223,12 @@ pub fn hear<Q: Clone + PartialEq + 'static, T: PartialEq + 'static>(question: im
 #[derive(Clone, Copy)]
 pub struct Followed<T: 'static> { pub is: Live<T>, pub is_lost: Live<bool> }
 pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl Fn(u64) -> Promise<Result<(u64, T), E>> + 'static) -> Followed<T> {
+    follow_each(|| (), move |_, seen| what_comes_after(seen))
+}
+pub fn follow_each<Q: Clone + PartialEq + 'static, T: Clone + PartialEq + 'static, E: 'static>(question: impl Fn() -> Q + Calculates + 'static, what_comes_after: impl Fn(Q, u64) -> Promise<Result<(u64, T), E>> + 'static) -> Followed<T> {
     const BEFORE_IT_TRIES_AGAIN: u32 = 1000;
     let what_comes_after = kept(what_comes_after);
-    let now = hear(|| (), move |_, tell| {
+    let now = hear(question, move |q, tell| {
         let is_over = kept(Cell::new(false));
         let is_seen = window::is_seen();
         on_gone(|| is_over.set(true));
@@ -232,7 +236,7 @@ pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl
             let (mut seen, mut last) = (0, None);
             while !is_over.get() {
                 wait_for(Promise::<()>(unsafe { until(calls(move || is_seen.get() || is_over.get())) }, PhantomData));
-                match wait_for(what_comes_after(seen)) {
+                match wait_for(what_comes_after(q.clone(), seen)) {
                     Ok((n, v)) => { seen = n; last = Some(v.clone()); tell.say((v, false)); }
                     Err(_) => { if let Some(v) = &last { tell.say((v.clone(), true)); } wait_for(after(BEFORE_IT_TRIES_AGAIN)) }
                 }
@@ -465,6 +469,7 @@ pub mod window {
     pub fn go_to(address: &str) { unsafe { super::go_to(address) } }
     pub fn fits(what: &'static str) -> Live<bool> { as_it_changes(js::string(what), js::literal("change"), move || unsafe { is_true_of_the_window(what) }) }
     pub fn is_seen() -> Live<bool> { as_it_changes(js::nothing(), js::literal("visibilitychange"), || unsafe { is_seen_now() }) }
+    pub fn moment(seconds_since_1970: f64) -> String { unsafe { super::moment(seconds_since_1970) }.to_string() }
     pub fn time_of_day(seconds_since_1970: f64) -> String { unsafe { super::time_of_day(seconds_since_1970) }.to_string() }
     pub fn begin_anew() { unsafe { super::begin_anew() } }
     pub fn site() -> String { unsafe { site_now() }.to_string() }
@@ -510,6 +515,13 @@ pub fn put_made<T: Show + 'static>(at: Node, f: impl Fn() -> T + 'static) {
     shows(at, f, |at, v: &T| v.put(at, js::nothing()), false);
 }
 pub fn made<T: Show>(v: T) -> Html { v.html() }
+// WHY: what is in the tags of a way changes by itself, but a text without one has nothing that could.
+pub fn way<T: Show + 'static>(f: impl Fn() -> T + 'static) -> Html {
+    if !T::IS_TEXT { return f().html(); }
+    let at = nothing();
+    put_made(at, f);
+    Html(at)
+}
 pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: impl Fn(usize) -> Html + 'static) { js::one_of(at, calls(which), gives(make)) }
 
 pub trait Keyed { fn key(&self) -> Js; }

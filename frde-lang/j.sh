@@ -10,7 +10,7 @@ one() {
   cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
 }
 # The components of the system, where a page is made of them.
-made_of() { grep -q "^ *use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; }
+made_of() { grep -q "^ *use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; grep -q "^ *use fos_web_data" $1 && echo fos_web_data=../crates/web-data/src/lib.frde; }
 # A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
@@ -63,8 +63,8 @@ all() {
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done
-  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
-  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde; do echo page $f; done
+  for f in tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/data.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde tests/web/served.frde examples/web/crate.frde; do echo served $f; done
+  for f in examples/web/card.frde tests/web/tags.frde tests/web/waits.frde tests/web/frail.frde tests/web/holds.frde tests/web/uses.frde tests/web/look.frde tests/web/data.frde tests/web/places.frde tests/web/window.frde tests/web/signs.frde tests/web/again.frde; do echo page $f; done
   echo "$@" | tr ' ' '\n' | grep -v /decimal.rs | sed 's/^/one /'
   for t in Fine 'Any<Fine>' Even Deep Admin Who 'Any<Proof>'; do echo library $t; done
   ls target/js/wrong-*.name | sed 's/\.name$//; s/^/wrong /'

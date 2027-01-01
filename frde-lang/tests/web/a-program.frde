@@ -24,6 +24,8 @@ async fn locked(i: usize) -> Result<u32, String> { let _held = LOCK.lock().unwra
 #[server]
 async fn count(seen: u64) -> Result<(u64, u32), String> { Ok(counted(seen)) }
 #[server]
+async fn count_for(whom: u32, seen: u64) -> Result<(u64, String), String> { let (n, count) = counted(seen); Ok((n, format!("{count} for {whom}"))) }
+#[server]
 async fn count_more() -> Result<(), String> { more(); Ok(()) }
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
@@ -38,7 +40,7 @@ fn asked_by() -> String { web::request().who.clone() }
 #[cfg(not(server))]
 mod page {
     use super::*;
-    use web::{action, ask, follow, memo, passkeys, signal, window, Html};
+    use web::{action, ask, follow, follow_each, memo, passkeys, signal, window, Html};
     pub fn Any() -> Html { if web::window::path() == "/inside" { <Inside /> } else { <Page /> } }
     /// In a frame of the other one, where it makes a passkey and signs with it.
     fn Inside() -> Html {
@@ -76,8 +78,10 @@ mod page {
         let (n, set_n) = signal(0);
         let late = ask(|| n.get(), |n| late(format!("{n}"), 20));
         let counted = follow(|seen| count(seen));
+        let counted_for_each = follow_each(|| n.get(), |n, seen| count_for(n, seen));
         <main>
             <p id="count">{counted.is} {if counted.is_lost.get() { " but nobody is there" }}</p>
+            <p id="count-for">{counted_for_each.is}</p>
             <p id="same">{if back.with(|b| *b == sent) { "the same" } else { "something else" }}</p>
             <p id="who">{who}</p>
             <button on:click={|| set_n.set(n.get() + 1)}>{late}</button>

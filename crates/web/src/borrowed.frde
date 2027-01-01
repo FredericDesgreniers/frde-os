@@ -1,0 +1,39 @@
+use frde_db::{BlockDevice, IoError, BLOCK};
+use std::collections::BTreeMap;
+
+// WHY: whoever opens a disk also repairs it and goes on with what was left half done. This lets them, without changing anything on it.
+pub struct Borrowed<D> {
+    dev: D,
+    written: BTreeMap<u64, Vec<u8>>,
+}
+
+impl<D: BlockDevice> Borrowed<D> {
+    pub fn new(dev: D) -> Borrowed<D> {
+        Borrowed { dev, written: BTreeMap::new() }
+    }
+}
+
+impl<D: BlockDevice> BlockDevice for Borrowed<D> {
+    fn blocks(&self) -> u64 {
+        self.dev.blocks()
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        let end = block + (buf.len() / BLOCK) as u64;
+        let all_was_written_here = self.written.range(block..end).count() as u64 == end - block;
+        if !all_was_written_here {
+            self.dev.read(block, buf)?;
+        }
+        for (at, bytes) in self.written.range(block..end) {
+            let from = (at - block) as usize * BLOCK;
+            buf[from..from + BLOCK].copy_from_slice(bytes);
+        }
+        Ok(())
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        self.written.extend((block..).zip(buf.chunks(BLOCK).map(<[u8]>::to_vec)));
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        Ok(())
+    }
+}

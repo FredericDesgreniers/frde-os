@@ -1,8 +1,8 @@
-use crate::grant::{decode_grants, decode_roles, name_of_a_role, name_of_a_user, Attributes, Rights};
+use crate::grant::{decode_grants, decode_roles, name_of_a_role, name_of_a_user, Attributes, Grant, Rights};
 use alloc::{vec, vec::Vec};
 use db_facts::{BlockDevice, Db, DbError, Period, Place, Space, Value, Which, FOREVER, SINCE_EVER};
 
-const NO_TENANT_OF_A_USER: u32 = 0;
+pub(crate) const NO_TENANT_OF_A_USER: u32 = 0;
 
 #[derive(Debug)]
 struct Reach {
@@ -14,6 +14,9 @@ struct Reach {
 }
 
 impl Reach {
+    fn of(g: Grant, name: Vec<u8>) -> Reach {
+        Reach { rights: g.rights, name, is_exact: g.is_one_entity, attributes: g.attributes, labels: g.only_labelled }
+    }
     fn which(&self) -> Which<'_> {
         if self.is_exact { Which::Exactly(&self.name) } else { Which::Under(&self.name) }
     }
@@ -55,11 +58,15 @@ impl Access {
                 let is_for_nobody = has.is_for.is_empty() && g.entities_under.windows(2).any(|w| w == b"{}");
                 if !is_for_nobody {
                     let name = with_its_word(&g.entities_under, &has.is_for);
-                    out.reaches.push(Reach { rights: g.rights, name, is_exact: g.is_one_entity, attributes: g.attributes, labels: g.only_labelled });
+                    out.reaches.push(Reach::of(g, name));
                 }
             }
         }
         Ok(out)
+    }
+
+    pub fn borrows(&mut self, grants: &[Grant]) {
+        self.reaches.extend(grants.iter().map(|g| Reach::of(g.clone(), g.entities_under.clone())));
     }
 
     fn rule<D: BlockDevice>(&mut self, db: &mut Db<D>, tenant: u32, name: Vec<u8>, time: i64) -> Result<Option<Vec<u8>>, DbError> {
