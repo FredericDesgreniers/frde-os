@@ -72,6 +72,7 @@ export default async function () {
   await shows("#said", "sent hello,cleared");
   is("nothing", text("#count"), "0 nothing");
   is("what is left out", text("#spare"), "afalse None false-[] btrue None falsesaid[] cfalse Some(3) false0[in] ");
+  is("a calculation of any kind, which can only read", text("#kinds"), "7A calculation can only read, and this one tried to change something");
   one("#seen").click();
   await shows("#said", "sent hello,cleared,seen 10");
 }

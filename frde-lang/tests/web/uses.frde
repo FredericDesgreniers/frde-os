@@ -67,9 +67,15 @@ fn App() -> Html {
             <Elsewhere><dialog id="dialog" with_node={|d: Node| d.show_modal()}><input id="chosen" value="all of it" with_node={|i: Node| { i.scroll_into_view(); i.select(); }} /></dialog></Elsewhere>
         }}
         <p id="spare"><Spare name="a" /><Spare name="b" is_on of="said" /><Spare name="c" note={Some(3)} is_live={n.get() > 99} of={format!("{}", n.get() * 0)}><i>"in"</i></Spare></p>
+        <p id="kinds"><Worked of={n} /><Failed instead={|w| <i>{w.text.clone()}</i>}><Worked of={set_n} /></Failed></p>
         <button id="seen" on:click={|| say(format!("seen {}", seen.get()))}>"seen"</button>
     </main>
 }
+// What only the caller knows can write, and then the page stops at the write.
+trait Works { fn work(&self) -> i32; }
+impl Works for Live<i32> { fn work(&self) -> i32 { self.get() * 0 + 7 } }
+impl Works for Set<i32> { fn work(&self) -> i32 { self.set(1); 1 } }
+fn Worked<T: Works + Copy + 'static>(of: T) -> Html { let it = memo(move || of.work()); <b>{it}</b> }
 // All but the first can be left out.
 fn Spare(name: &'static str, is_on: bool, note: Option<u32>, is_live: Live<bool>, of: Live<Option<String>>, children: Children) -> Html {
     <span>{name} {format!("{is_on} {note:?} {}", is_live.get())} {of.with(|o| o.clone().unwrap_or("-".into()))} "[" {children} "] "</span>

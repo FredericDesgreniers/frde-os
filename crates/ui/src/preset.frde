@@ -1,6 +1,6 @@
 use crate::{
     arrange::{Item, Kind},
-    layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP},
+    layout::{clock, Ctx, CONTROL, CONTROL_RADIUS, GAP, RADIUS},
     markdown::{blocks, make_stand_out, Block, Change, Mark, DONE_ALREADY, NOT_DONE_YET},
     prim::{Align, AsLargeAsFits, AS_LARGE_AS_FITS, AS_LARGE_AS_USUAL, Cell, Fill, Flow, Frame, Gap, Icon, Pad, Place, Pos, Size, Span, Text, Tracks},
     Node, Style, Tone,
@@ -13,6 +13,24 @@ const PRESSABLE_WITHOUT_A_COMMAND: Value = Value::Bool(false);
 const BETWEEN_CARDS: i32 = 16;
 const ABOVE_A_HEADING: i32 = 32;
 const ABOVE_THE_WORDS_OF_A_BUTTON: i32 = 9;
+const INSIDE_A_BUTTON: [i32; 4] = [ABOVE_THE_WORDS_OF_A_BUTTON, 16, CONTROL - ABOVE_THE_WORDS_OF_A_BUTTON - Style::BODY.line_height(), 16];
+const INSIDE_A_BADGE: [i32; 4] = [3, 9, 3, 9];
+const RADIUS_OF_A_BADGE: i32 = 12;
+const AROUND_A_TITLE: [i32; 4] = [8, 0, 4, 0];
+const ROOMY_FROM: i32 = 560;
+const LEAST_WIDTH_IN_A_ROW: i32 = 120;
+const BETWEEN_ROWS: i32 = 10;
+const BETWEEN_THE_LINES_OF_A_NUMBER: i32 = 2;
+const BAR: i32 = 6;
+const BAR_OF_A_CHART: i32 = 8;
+const BETWEEN_BARS: i32 = 8;
+const WIDEST_NAME_IN_A_CHART: i32 = 140;
+const SMALL: i32 = Style::CAPTION.size as i32;
+const TITLE_OF_A_CARD: i32 = 18;
+const HEADING: i32 = 20;
+const TITLE_ON_A_PHONE: i32 = 28;
+const NUMBER: i32 = 28;
+const TITLE: i32 = Style::TITLE.size as i32;
 
 // WHY: all of these are written only in what a model can write itself, so that it can take any of them apart and change it.
 fn frame<'a>(f: Frame, kids: Vec<Item<'a>>) -> Item<'a> {
@@ -27,11 +45,11 @@ fn words<'a>(text: impl Into<String>, size: i32, tone: Tone) -> Item<'a> {
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn strong<'a>(text: impl Into<String>) -> Item<'a> {
-    let t = Text { text: text.into(), size: 18, bold: Some(true), ..Default::default() };
+    let t = Text { text: text.into(), size: TITLE_OF_A_CARD, bold: Some(true), ..Default::default() };
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn one_line<'a>(text: impl Into<String>, tone: Tone) -> Item<'a> {
-    let t = Text { text: text.into(), size: 13, tone, lines: 1, ..Default::default() };
+    let t = Text { text: text.into(), size: SMALL, tone, lines: 1, ..Default::default() };
     Item::new(Kind::Text(Cow::Owned(t)), Place::default())
 }
 fn wide(mut i: Item<'_>) -> Item<'_> {
@@ -39,10 +57,13 @@ fn wide(mut i: Item<'_>) -> Item<'_> {
     i
 }
 pub fn roomy(width: i32) -> bool {
-    width >= 560
+    width >= ROOMY_FROM
+}
+fn inside_a_card(roomy: bool) -> i32 {
+    if roomy { 20 } else { 16 }
 }
 pub fn card(roomy: bool) -> Frame {
-    Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: 16, pad: Pad([if roomy { 20 } else { 16 }; 4]), ..Default::default() }
+    Frame { fill: Fill(vec!["card".into()]), border: "edge".into(), radius: RADIUS, pad: Pad([inside_a_card(roomy); 4]), ..Default::default() }
 }
 pub fn to_end_button(size: i32) -> Node {
     let icon = Node::Icon(crate::Icon { name: "arrow-down".into(), color: "text".into(), size: 18, ..Default::default() });
@@ -87,7 +108,7 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
         }
         let mut left = vec![words(title, 0, Tone::Normal)];
         if !detail.is_empty() {
-            left.push(words(detail, 13, Tone::Muted));
+            left.push(words(detail, SMALL, Tone::Muted));
         }
         let mut both = vec![wide(stack(0, left))];
         if !side.is_empty() {
@@ -95,7 +116,7 @@ fn rows<'a>(all: Vec<(String, String, String, Tone)>, empty: &str) -> Item<'a> {
         }
         kids.push(row(Align::Baseline, both));
     }
-    stack(10, kids)
+    stack(BETWEEN_ROWS, kids)
 }
 
 fn spans<'a>(spans: Vec<Span>, look: Text) -> Item<'a> {
@@ -261,7 +282,7 @@ impl<'a> Ctx<'a> {
     pub(crate) fn page(&self, n: &'a Node) -> Item<'a> {
         let Node::Column { children } = n else { return self.item(n) };
         let [Node::Heading { text: title }, rest @ ..] = &children[..] else { return self.item(n) };
-        let mut top = vec![words(title, if self.roomy { 34 } else { 28 }, Tone::Normal)];
+        let mut top = vec![words(title, if self.roomy { TITLE } else { TITLE_ON_A_PHONE }, Tone::Normal)];
         let rest = match rest {
             [Node::Text(about_it), rest @ ..] if about_it.size == AS_LARGE_AS_USUAL => {
                 top.push(self.item(&children[1]));
@@ -269,7 +290,7 @@ impl<'a> Ctx<'a> {
             }
             _ => rest,
         };
-        let mut parts = vec![frame(Frame { pad: Pad([8, 0, 4, 0]), gap: Gap::same(4), ..Default::default() }, top)];
+        let mut parts = vec![frame(Frame { pad: Pad(AROUND_A_TITLE), gap: Gap::same(4), ..Default::default() }, top)];
         let mut rest = rest.iter().peekable();
         while let Some(c) = rest.next() {
             let stands_close = if matches!(c, Node::Heading { .. }) { rest.next_if(|n| !matches!(n, Node::Heading { .. })) } else { None };
@@ -313,7 +334,7 @@ impl<'a> Ctx<'a> {
                     let equal_heights = c.is_card();
                     i.place.y = Some(if equal_heights { Pos::Stretch } else { Pos::Start });
                     if !matches!(c, Node::Button { .. } | Node::Badge { .. }) && i.place.width.is_none() {
-                        (i.place.width, i.place.min_width) = (Some(Size::Share(1)), Some(Size::Px(120)));
+                        (i.place.width, i.place.min_width) = (Some(Size::Share(1)), Some(Size::Px(LEAST_WIDTH_IN_A_ROW)));
                     }
                     i
                 });
@@ -325,14 +346,14 @@ impl<'a> Ctx<'a> {
             }
             Node::Heading { text } => {
                 let title = Frame { pad: Pad([ABOVE_A_HEADING - BETWEEN_CARDS, 0, 0, 0]), ..Default::default() };
-                frame(title, vec![words(text, 20, Tone::Normal)])
+                frame(title, vec![words(text, HEADING, Tone::Normal)])
             }
             Node::Stat { label, value, detail, tone } => {
-                let mut kids = vec![words(label, 13, Tone::Muted), words(value, 28, *tone)];
+                let mut kids = vec![words(label, SMALL, Tone::Muted), words(value, NUMBER, *tone)];
                 if !detail.is_empty() {
-                    kids.push(words(detail, 13, Tone::Muted));
+                    kids.push(words(detail, SMALL, Tone::Muted));
                 }
-                panel(kids, 2, self.roomy)
+                panel(kids, BETWEEN_THE_LINES_OF_A_NUMBER, self.roomy)
             }
             Node::Badge { text, tone } => {
                 let place = Place { width: Some(Size::Fit), ..Default::default() };
@@ -340,23 +361,23 @@ impl<'a> Ctx<'a> {
                     Tone::Normal | Tone::Muted => "control".into(),
                     tone => format!("{}/18", color_name(*tone)),
                 };
-                let look = Frame { fill: Fill(vec![fill]), radius: 12, pad: Pad([3, 9, 3, 9]), place, ..Default::default() };
+                let look = Frame { fill: Fill(vec![fill]), radius: RADIUS_OF_A_BADGE, pad: Pad(INSIDE_A_BADGE), place, ..Default::default() };
                 frame(look, vec![one_line(text, *tone)])
             }
             Node::Progress { label, value } => {
                 let value = (*value).clamp(0, 100);
                 let top = row(Align::Baseline, vec![wide(words(label, 0, Tone::Normal)), one_line(format!("{value}%"), Tone::Muted)]);
-                stack(6, vec![top, bar(value, 100, 6)])
+                stack(6, vec![top, bar(value, 100, BAR)])
             }
             Node::Chart { label, points } => {
                 let most = points.iter().map(|p| p.value).max().unwrap_or(0);
                 let cells = points.iter().flat_map(|p| {
                     let mut name = one_line(&p.label, Tone::Muted);
-                    name.place.max_width = Some(Size::Px(140));
-                    [name, bar(p.value, most, 8), one_line(p.value.to_string(), Tone::Normal)]
+                    name.place.max_width = Some(Size::Px(WIDEST_NAME_IN_A_CHART));
+                    [name, bar(p.value, most, BAR_OF_A_CHART), one_line(p.value.to_string(), Tone::Normal)]
                 });
                 let columns = Some(Tracks::Each(vec![Size::Fit, Size::Share(1), Size::Fit]));
-                let grid = Frame { columns, gap: Gap { between_rows: 8, between_columns: GAP }, align: Some(Align::Center), ..Default::default() };
+                let grid = Frame { columns, gap: Gap { between_rows: BETWEEN_BARS, between_columns: GAP }, align: Some(Align::Center), ..Default::default() };
                 panel(vec![strong(label), frame(grid, cells.collect())], GAP, self.roomy)
             }
             Node::List { items } => rows(items.iter().map(|i| (i.title.clone(), i.detail.clone(), i.badge.clone(), i.tone)).collect(), "Nothing here yet."),
@@ -366,7 +387,7 @@ impl<'a> Ctx<'a> {
                 let look = Frame {
                     fill: Fill(vec![if *primary { "accent" } else { "control" }.into()]),
                     radius: CONTROL_RADIUS,
-                    pad: Pad([ABOVE_THE_WORDS_OF_A_BUTTON, 16, CONTROL - ABOVE_THE_WORDS_OF_A_BUTTON - Style::BODY.line_height(), 16]),
+                    pad: Pad(INSIDE_A_BUTTON),
                     action: if action.is_null() { PRESSABLE_WITHOUT_A_COMMAND } else { action.clone() },
                     place: Place { width: Some(Size::Fit), min_width: so_that_letters_line_up_as_on_a_board, ..Default::default() },
                     ..Default::default()
@@ -393,5 +414,31 @@ impl<'a> Ctx<'a> {
                 },
             ),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{canvas::Font, layout::{BESIDE_THE_WORDS_OF_A_FIELD, RING_STANDS_OUT}};
+
+    #[test]
+    fn a_page_in_a_browser_has_the_same_sizes() {
+        let px = |all: &[i32]| all.iter().map(|n| if *n == 0 { "0".to_string() } else { format!("{n}px") }).collect::<Vec<_>>().join(" ");
+        let sizes: [(&str, &[i32]); 22] = [
+            ("gap", &[GAP]), ("between-cards", &[BETWEEN_CARDS]), ("above-a-heading", &[ABOVE_A_HEADING - BETWEEN_CARDS]), ("around-a-title", &AROUND_A_TITLE),
+            ("radius", &[RADIUS]), ("in-a-card", &[inside_a_card(false)]), ("in-a-roomy-card", &[inside_a_card(true)]), ("lines-of-a-number", &[BETWEEN_THE_LINES_OF_A_NUMBER]), ("least-in-a-row", &[LEAST_WIDTH_IN_A_ROW]),
+            ("control-height", &[CONTROL]), ("control-radius", &[CONTROL_RADIUS]), ("least-of-a-button", &[LEAST_WIDTH_OF_A_BUTTON]), ("in-a-button", &INSIDE_A_BUTTON), ("in-a-field", &[0, BESIDE_THE_WORDS_OF_A_FIELD]), ("ring-stands-out", &[RING_STANDS_OUT]),
+            ("in-a-badge", &INSIDE_A_BADGE), ("badge-radius", &[RADIUS_OF_A_BADGE]), ("between-rows", &[BETWEEN_ROWS]),
+            ("bar", &[BAR]), ("chart-bar", &[BAR_OF_A_CHART]), ("between-bars", &[BETWEEN_BARS, GAP]), ("chart-name", &[WIDEST_NAME_IN_A_CHART]),
+        ];
+        let words = [("small", SMALL), ("body", Style::BODY.size as i32), ("card-title", TITLE_OF_A_CARD), ("heading", HEADING), ("number", NUMBER), ("title-on-a-phone", TITLE_ON_A_PHONE), ("title", TITLE)].map(|(name, size)| {
+            let s = Style { font: Font::Regular, size: size as u8, even_digits: false };
+            format!(" --{name}: {size}px/{}px var(--letters); --{name}-closer: -.{:03}em;", s.line_height(), s.thousandths_closer())
+        });
+        let want = format!(":root {{{}{} }}\n", sizes.map(|(name, all)| format!(" --{name}: {};", px(all))).concat(), words.concat());
+        let css = include_str!("../../web-ui/src/lib.css");
+        assert!(css.contains(&want), "crates/web-ui/src/lib.css needs these sizes:\n{want}");
+        assert!(css.contains(&format!("@media (min-width: {ROOMY_FROM}px) {{ .ui-page h1")), "a page is roomy from {ROOMY_FROM}");
     }
 }
