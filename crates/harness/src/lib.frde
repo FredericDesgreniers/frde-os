@@ -48,7 +48,7 @@ pub use kept::FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD;
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use kept::Kept;
-pub use look::{AtRest, Changed as WhatChanged, Did as Transaction, Differs, Kind, Looked, Overview, Question, Rows, Shown, Text, Version, WaitsFor, WhatIsThere, WhatWasDone};
+pub use look::{AtRest, Changed as WhatChanged, Did as Transaction, Differs, Kind, KindOfThing, Looked, Overview, Question, Rows, Shown, Text, Version, WaitsFor, WhatIsThere, WhatWasDone};
 pub use past::{Hit, Moment};
 pub use permits::{Checks, Passkey, Permission, Permits, Proof, What};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
