@@ -23,6 +23,8 @@ fn run(dir: &Path, c: &mut Command) -> Res<()> {
 pub struct Page {
     pub html: Packed,
     pub worker: Packed,
+    pub database: Packed,
+    pub looks_for_it: Packed,
     pub programs: Vec<(String, Packed)>,
     pub version: String,
 }
@@ -67,8 +69,22 @@ const SAYS_IT_IS_ONLINE: &str = "const HOME = \"/os/\", LINKED = false;";
 const SAYS_IT_IS_ON_THIS_COMPUTER: &str = "const HOME = \"./\", LINKED = true;";
 
 fn page(name: &str) -> String {
-    let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
-    text.replace("/* COLOURS */", &colours_of_the_machine()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
+    let read = |name| fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
+    read(name).replace("/* OPENS */", read("opens.js").trim_end()).replace("/* COLOURS */", &colours_of_the_machine()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
+}
+
+fn page_of_the_database() -> Res<String> {
+    let made = lang::page_of_the_database()?;
+    let read = |end: &str| fs::read_to_string(made.with_extension(end)).map_err(|e| format!("{}: {e}", made.display()));
+    let (html, style, script) = (read("html")?, read("css")?, read("js")?);
+    let (_, tags) = html.split_once("<body>").ok_or("the page of the database has no body")?;
+    let (tags, _) = tags.split_once("<script ").ok_or("the page of the database has no script")?;
+    for (text, would_end_it) in [(&script, "</script"), (&style, "</style")] {
+        if text.contains(would_end_it) {
+            return Err(format!("the page of the database has {would_end_it} in it, which would end it there"));
+        }
+    }
+    Ok(page("db.html").replace("/* STYLE */", &style).replace("<!-- PAGE -->", &format!("{tags}<script type=\"module\">{script}</script>")))
 }
 
 fn colours_of_the_machine() -> String {
@@ -82,12 +98,13 @@ fn colours_of_the_machine() -> String {
 pub fn page_for_this_same_machine() -> Res<Page> {
     let program = lang::page()?;
     let programs = programs_by_what_is_in_them(&[("rest", lang::rest_of(&program)), ("os", program), ("apps", lang::what_runs_apps()?)])?;
-    let (html, worker) = (with_sheets(&page("index.html").replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER).replace("GOOGLE_CLIENT", "")), page("worker.js"));
-    let [html, worker] = [html, worker].map(|t| with_programs(t, &programs));
-    let version = version_of_exactly_these(&[html.as_bytes(), worker.as_bytes()]);
+    let here = |page: String| page.replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER);
+    let all = [with_sheets(&here(page("index.html")).replace("GOOGLE_CLIENT", "")), page("worker.js"), here(page_of_the_database()?), page("look.js")].map(|t| with_programs(t, &programs));
+    let version = version_of_exactly_these(&all.each_ref().map(|t| t.as_bytes()));
+    let [html, worker, database, looks_for_it] = all;
     let text = |t: String| Packed::new(t.replace("VERSION", &version).into_bytes());
     let programs = programs.into_iter().map(|p| Ok((p.name, Packed::new(p.all)?))).collect::<Res<_>>()?;
-    Ok(Page { html: text(html)?, worker: text(worker)?, programs, version })
+    Ok(Page { html: text(html)?, worker: text(worker)?, database: text(database)?, looks_for_it: text(looks_for_it)?, programs, version })
 }
 
 impl Page {
@@ -151,7 +168,8 @@ pub fn write_all_that_browsers_get(public: &Path, program: &Path, public_name_at
         fs::write(public.join(&p.name), &p.all).map_err(|e| e.to_string())?;
     }
     let mut all = vec![public_name_at_google.as_bytes().to_vec()];
-    let files = ["index.html", "worker.js", "signed-in.html"].map(|name| (name, with_programs(page(name), &programs)));
+    let mut files = ["index.html", "worker.js", "signed-in.html", "look.js"].map(|name| (name, with_programs(page(name), &programs))).to_vec();
+    files.push(("db.html", page_of_the_database()?));
     all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
     let version = version_of_exactly_these(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
     for (name, text) in &files {
@@ -261,7 +279,7 @@ fn a_page_only_ever_gets_the_programs_that_it_was_made_with() {
 #[cfg(test)]
 #[test]
 fn any_version_fits_the_page() {
-    for name in ["index.html", "worker.js"] {
+    for name in ["index.html", "worker.js", "db.html"] {
         let text = fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
         let after: Vec<&str> = text.split("VERSION").skip(1).collect();
         assert!(!after.is_empty() && after.iter().all(|t| t.starts_with('"')), "{name}: a version can start with a digit, so it only fits at the end of a text");
@@ -280,7 +298,9 @@ fn the_page_starts_with_the_sky_of_the_machine() {
 #[cfg(test)]
 #[test]
 fn the_page_can_be_told_where_it_comes_from() {
-    assert_eq!(page("index.html").matches(SAYS_IT_IS_ONLINE).count(), 1);
+    for name in ["index.html", "db.html"] {
+        assert_eq!(page(name).matches(SAYS_IT_IS_ONLINE).count(), 1);
+    }
 }
 
 #[cfg(test)]

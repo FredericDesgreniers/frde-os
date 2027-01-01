@@ -65,9 +65,12 @@ a.ui-card[aria-current] { border-color: var(--fill-accent); }
 .ui-list > li + li { border-top: var(--line) solid var(--edge); }
 .ui-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--gap); align-items: baseline; padding: var(--between-rows) 0; }
 .ui-item > :nth-child(2) { font: var(--small); letter-spacing: var(--small-closer); color: var(--word, var(--muted)); text-align: right; }
+.ui-item[aria-current] { color: var(--accent); }
+.ui-item > * { min-width: 0; overflow-wrap: anywhere; }
 .ui-item > .ui-under { grid-column: 1 / -1; }
 .ui-under > .ui-bar { margin-top: var(--under-a-name); }
 .ui-list > .ui-nothing, .ui-nothing { color: var(--muted); padding: var(--between-rows) 0; }
+.ui-code { margin: 0; max-height: 60vh; overflow: auto; font: 13px/19px ui-monospace, monospace; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 2; }
 .ui-list:has(> li + .ui-nothing) > .ui-nothing { display: none; }
 summary.ui-item { list-style: none; cursor: pointer; }
 summary.ui-item::-webkit-details-marker { display: none; }

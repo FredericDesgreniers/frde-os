@@ -32,6 +32,7 @@ mod apps;
 mod convert;
 mod kept;
 mod library;
+mod look;
 mod model;
 mod past;
 mod permits;
@@ -48,6 +49,7 @@ pub use convert::{copy_from_an_older_version, is_from_an_older_version, starts_a
 pub use library::Extension;
 pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use kept::Kept;
+pub use look::{AtRest, Changed as WhatChanged, Did as Transaction, Differs, Kind, Looked, Overview, Question, Rows, Shown, Text, Version, WaitsFor, WhatIsThere, WhatWasDone};
 pub use past::{Hit, Moment};
 pub use permits::{Checks, Passkey, Permission, Permits, Proof, What};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};

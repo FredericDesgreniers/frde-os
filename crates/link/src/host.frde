@@ -1,9 +1,11 @@
 use crate::{Note, Size, Wanted};
-use alloc::{boxed::Box, collections::BTreeMap, string::String, vec::Vec};
-use fos_harness::{Actor, Display, Fatal, Outcome, Runtime, State};
-use frde_db::BlockDevice;
+use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet}, string::String, vec::Vec};
+use core::mem::take;
+use fos_harness::{Actor, Display, EventNumber, Fatal, Outcome, Question, Runtime, State, WaitsFor};
+use frde_db::{BlockDevice, WatchId, Woken};
 
 const LOADING_A_PAGE_AGAIN_MS: u64 = 10_000;
+const MOST_THAT_ONE_TAB_WAITS_FOR: usize = 32;
 const UNTIL_A_WINDOW_IS_NO_LONGER_PULLED_MS: u64 = 500;
 
 struct ScreenElsewhere {
@@ -12,8 +14,19 @@ struct ScreenElsewhere {
     size: Option<Size>,
 }
 
+struct Waits {
+    tab: String,
+    n: u64,
+    question: Question,
+    seen: EventNumber,
+    watch: Option<WatchId>,
+    erasing: BTreeMap<String, EventNumber>,
+}
+
 #[derive(Default)]
 pub struct Host {
+    onlookers: BTreeSet<String>,
+    waiting: Vec<Waits>,
     guests: BTreeMap<String, ScreenElsewhere>,
     empty_since: BTreeMap<u64, u64>,
     changing: BTreeMap<u64, (Display, u64)>,
@@ -83,16 +96,62 @@ impl Host {
                 let refused = carry_out(rt, screen, now, wanted)?;
                 self.out.push(Note::Did { tab, n, refused });
             }
-            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } => {}
+            Note::Ask { tab, n, seen, question } => {
+                if !self.guests.contains_key(&tab) && self.onlookers.insert(tab.clone()) {
+                    self.joined.push(tab.clone());
+                }
+                self.forget_what_waits(rt, |w| w.tab == tab && w.n == n);
+                let has_room = self.waiting.iter().filter(|w| w.tab == tab).count() < MOST_THAT_ONE_TAB_WAITS_FOR;
+                if seen == rt.kept().last_number() && has_room {
+                    let watch = if let WaitsFor::AChangeOf(place) = question.waits_for() { rt.watch(place) } else { None };
+                    self.waiting.push(Waits { tab, n, question, seen, watch, erasing: rt.state().erasing.clone() });
+                } else {
+                    self.out.push(Note::Told { tab, n, looked: Box::new(rt.look(&question)) });
+                }
+            }
+            Note::Enough { tab, n } => self.forget_what_waits(rt, |w| w.tab == tab && w.n == n),
+            Note::Here { .. } | Note::Welcome { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } | Note::Told { .. } => {}
         }
         Ok(())
     }
 
-    pub fn gone(&mut self, tab: &str) {
+    pub fn gone<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, tab: &str) {
         self.guests.remove(tab);
+        self.onlookers.remove(tab);
+        self.forget_what_waits(rt, |w| w.tab == tab);
+    }
+    pub(crate) fn is_a_screen(&self, tab: &str) -> bool {
+        self.guests.contains_key(tab)
+    }
+
+    fn forget_what_waits<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, is_it: impl Fn(&Waits) -> bool) {
+        for w in self.waiting.extract_if(.., |w| is_it(w)) {
+            w.watch.into_iter().for_each(|id| rt.stop_watching(id));
+        }
+    }
+
+    fn answer_who_waits<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
+        if self.waiting.is_empty() {
+            return;
+        }
+        let (woken, last) = (rt.woken(), rt.kept().last_number());
+        for w in take(&mut self.waiting) {
+            let is_news = match w.question.waits_for() {
+                WaitsFor::AnythingNew => last != w.seen,
+                WaitsFor::AChangeOf(_) => w.watch.is_none_or(|id| woken.contains(&Woken::SomethingChanged(id)) || woken.contains(&Woken::RightsChanged(id))),
+                WaitsFor::WhatIsErased => false,
+            };
+            if !is_news && rt.state().erasing == w.erasing {
+                self.waiting.push(w);
+                continue;
+            }
+            w.watch.into_iter().for_each(|id| rt.stop_watching(id));
+            self.out.push(Note::Told { tab: w.tab, n: w.n, looked: Box::new(rt.look(&w.question)) });
+        }
     }
 
     pub fn tell<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
+        self.answer_who_waits(rt);
         let (events, beat) = (rt.take_news(), rt.times_only_a_picture_changed());
         let new = !events.is_empty() || beat != self.beat || rt.saying() != self.said_to_the_others.as_deref();
         if new {
@@ -143,9 +202,9 @@ impl Host {
     // WHY: nobody has to save anything before passing these on. The events in it are durable already, but for an app's own
     // ticks. Those and what the agent hasn't finished saying are fine to lose.
     pub fn notes(&mut self) -> Vec<Note> {
-        core::mem::take(&mut self.out)
+        take(&mut self.out)
     }
     pub fn joined(&mut self) -> Vec<String> {
-        core::mem::take(&mut self.joined)
+        take(&mut self.joined)
     }
 }

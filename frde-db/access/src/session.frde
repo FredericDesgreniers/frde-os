@@ -25,7 +25,9 @@ pub struct HowFull {
     pub oldest_transaction: Option<u64>,
 }
 
-const SEE_ALL_ABOUT_IT: Rights = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
+fn see_all_about_it() -> Rights {
+    Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT)
+}
 
 type OwnedPlace = (bool, Vec<u8>, Option<u32>);
 
@@ -48,7 +50,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
         self.guard.as_the_owner()
     }
     fn can_see_all_about_all(&self) -> bool {
-        self.access.may_everywhere_in(SEE_ALL_ABOUT_IT, &Place::everything(self.tenant))
+        self.access.may_everywhere_in(see_all_about_it(), &Place::everything(self.tenant))
     }
     // WHY: how full it is tells of what others have, so only whoever sees all of the machine itself hears it.
     pub fn how_full_it_is(&self) -> Option<HowFull> {

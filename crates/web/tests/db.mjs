@@ -1,0 +1,227 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+
+const [, , folderOfTheWebsite, whereToPutPictures] = process.argv;
+const TYPES = { html: "text/html", js: "text/javascript", bin: "application/wasm" };
+const pause = (ms) => new Promise((r) => setTimeout(r, ms));
+const fail = (why) => { throw new Error(why); };
+const IN_THE_PAGE = `
+  const all = (s) => [...document.querySelectorAll(s)], text = (s) => all(s).map((o) => o.textContent).join(" | ");
+  const side = () => text(".data-sidebar") || text(".ui-page"), main = () => text(".data-page"), rows = (where = "main") => all(where + " tbody a").map((o) => o.textContent), versions = () => rows("[aria-label=History]"), code = () => text(".data-pane [aria-label=Value]");
+  const button = (name) => all("button").find((b) => (b.ariaLabel ?? b.textContent) === name && !b.disabled);
+  const shown = () => [...document.querySelectorAll("#words > *")].map((o) => o.ariaLabel ?? o.textContent).join(" | ");
+  const off = () => document.querySelector("#off").hidden ? "" : document.querySelector("#below p").textContent;
+  const type = (line) => [...line, "Enter"].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })));`;
+
+async function inABrowser(part, does) {
+  const server = http.createServer((q, a) => {
+    const { pathname } = new URL(q.url, "http://localhost"), pages = { "/os": "index.html", "/db": "db.html" }, name = pages[pathname] ?? path.basename(pathname), file = path.join(folderOfTheWebsite, name);
+    if (q.method !== "GET" || pathname === "/" || !fs.existsSync(file)) return (a.statusCode = 404), a.end();
+    a.writeHead(200, { "Content-Type": TYPES[path.extname(name).slice(1)], "Cache-Control": "no-cache" });
+    a.end(fs.readFileSync(file));
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "fos-db-")), here = `http://localhost:${server.address().port}`;
+  const args = ["--headless=new", "--remote-debugging-port=0", `--user-data-dir=${folder}`, "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--window-size=1200,900", "--use-angle=swiftshader", "--enable-unsafe-swiftshader", "about:blank"];
+  const chrome = spawn(process.env.CHROME ?? "google-chrome", args, { stdio: ["ignore", "ignore", "pipe"] }), ended = new Promise((r) => chrome.on("exit", r));
+  try {
+    const debug = await new Promise((r, no) => {
+      let noise = "";
+      chrome.on("error", no);
+      chrome.stderr.on("data", (d) => { const found = (noise += d).match(/ws:\/\/[^/]+/); if (found) r(found[0].replace("ws:", "http:")); });
+    });
+    const open = async (address) => {
+      const { webSocketDebuggerUrl, id: target } = await (await fetch(`${debug}/json/new?about:blank`, { method: "PUT" })).json();
+      const socket = new WebSocket(webSocketDebuggerUrl), answers = new Map(), said = [], wrote = [];
+      await new Promise((r) => (socket.onopen = r));
+      socket.onmessage = ({ data }) => {
+        const { id, result, error, method, params } = JSON.parse(data);
+        if (method === "Runtime.exceptionThrown") said.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+        if (method === "Runtime.consoleAPICalled" && params.type === "error") wrote.push(params.args.map((a) => a.description ?? a.value).join(" "));
+        answers.get(id)?.(error ?? result);
+      };
+      const cdp = (method, params = {}) => new Promise((r) => { const id = answers.size + 1; answers.set(id, r); socket.send(JSON.stringify({ id, method, params })); });
+      const run = async (expression, isAPromise = false) => {
+        const { result, exceptionDetails: wrong } = await cdp("Runtime.evaluate", { expression: `(() => { ${IN_THE_PAGE} return (${expression}); })()`, returnByValue: true, awaitPromise: isAPromise, userGesture: true });
+        if (wrong) throw new Error(`${expression}: ${wrong.exception?.description}`);
+        return result?.value;
+      };
+      const until = async (expression, seconds = 15) => {
+        for (const end = Date.now() + seconds * 1000; !(await run(expression).catch(() => false)); await pause(20)) {
+          if (Date.now() > end) fail(`${part}: waited for ${expression}, but the page says: ${await run(`document.querySelector("#words") ? off() + " / " + shown() : side() + " / " + main()`)} ${said} ${wrote}`);
+        }
+      };
+      const picture = async (name) => whereToPutPictures && fs.writeFileSync(path.join(whereToPutPictures, `${name}.png`), Buffer.from((await cdp("Page.captureScreenshot")).data, "base64"));
+      const go = (address) => cdp("Page.navigate", { url: here + address });
+      await cdp("Page.enable");
+      await cdp("Runtime.enable");
+      await cdp("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await go(address);
+      return { cdp, run, until, picture, go, close: () => fetch(`${debug}/json/close/${target}`), said };
+    };
+    await does({ open });
+  } finally {
+    chrome.kill("SIGKILL");
+    await ended;
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(folder, { recursive: true, force: true, maxRetries: 9, retryDelay: 100 });
+  }
+}
+
+async function press(tab, label) {
+  await tab.until(`shown().includes(${JSON.stringify(label)})`);
+  const [x, y] = await tab.run(`(() => { const r = [...document.querySelectorAll("#words > *")].find((o) => (o.ariaLabel ?? o.textContent) === ${JSON.stringify(label)}).getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await tab.cdp("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
+}
+
+const WHAT_IS_ON_THE_DISK = `(async () => {
+  const folder = await navigator.storage.getDirectory(), all = [];
+  for await (const [name, file] of folder.entries()) all.push(name + " " + [...new Uint8Array(await crypto.subtle.digest("SHA-256", await (await file.getFile()).arrayBuffer()))].join());
+  return all.join("; ");
+})()`;
+
+async function itFollowsTheMachineAndGoesOnWithoutIt({ open }) {
+  const db = await open("/db");
+  await db.until(`side().includes("There is no machine in this browser yet")`);
+  if (await db.run(WHAT_IS_ON_THE_DISK, true)) fail("looking made a disk");
+  let machine = await open("/os");
+  await machine.until(`!off() && shown().includes("Skip the tour")`);
+  await press(machine, "Skip the tour");
+  await machine.until(`!shown().includes("Skip the tour")`);
+  await db.until(`side().includes("Live") && main().includes("booted")`);
+  await db.run(`location.hash = "#in/f/"`);
+  await db.until(`rows().length === 0 && main().includes("Nothing here")`);
+  await machine.run(`type("/write one hello there")`);
+  await db.until(`rows().join() === "one" && main().includes("hello there")`);
+  await machine.run(`type("/write two second")`);
+  await db.until(`rows().join() === "one,two" && text("main .data-foot") === "2 rows"`);
+  await db.picture("files");
+  await db.run(`all("main tbody a")[0].click()`);
+  await db.until(`location.hash === "#thing/f/one" && code() === "hello there" && versions().join() === "hello there" && rows().join() === "one,two"`);
+  await machine.run(`type("/write one 'changed' again")`);
+  await db.until(`code().includes("again") && versions().length === 2`);
+  await db.picture("thing");
+  const [before] = await db.run(`all("[aria-label=History] a").map((a) => a.hash).slice(1)`);
+  await db.run(`(location.hash = ${JSON.stringify(before)})`);
+  await db.until(`main().includes("After event") && code() === "hello there"`);
+  await db.picture("then");
+  await db.run(`button("What changed since").click()`);
+  await db.until(`location.hash.startsWith("#between/") && rows().join() === "one,two" && main().includes("New") && main().includes("Changed")`);
+  await db.picture("between");
+  await db.run(`location.hash = "#all"`);
+  await db.until(`rows()[0]?.includes("one")`);
+  await db.picture("all");
+  await db.run(`all("main tbody a")[0].click()`);
+  await db.until(`rows("[aria-label=Changes]").join() === "one" && text(".data-pane").includes("file_written")`);
+  await db.picture("event");
+
+  await db.run(`location.hash = "#in/f/"`);
+  await machine.close();
+  await db.until(`side().includes("Not running") && rows().join() === "one,two"`);
+  const asItWasLeft = await db.run(WHAT_IS_ON_THE_DISK, true);
+  await db.run(`location.hash = "#thing/f/one"`);
+  await db.until(`code().includes("again")`);
+  await db.run(`location.hash = "#all"`);
+  await db.until(`rows().length > 3`);
+  const another = await open("/db");
+  await another.until(`side().includes("Not running") && rows().length > 3`);
+  await another.close();
+  if (!asItWasLeft || await db.run(WHAT_IS_ON_THE_DISK, true) !== asItWasLeft) fail("looking changed the disk");
+
+  machine = await open("/os");
+  await machine.until(`!off() && shown().length > 20`);
+  await db.until(`side().includes("Live")`);
+  await db.run(`location.hash = "#in/f/"`);
+  await db.until(`rows().join() === "one,two"`);
+  await machine.run(`type("/write three 3")`);
+  await db.until(`rows().join() === "one,three,two"`);
+  const next = await open("/os");
+  await next.until(`!off() && shown().length > 20`);
+  await db.run(`location.hash = "#all"`);
+  const starts = `rows().filter((r) => r.startsWith("booted")).length`;
+  await db.until(`${starts} > 0`);
+  const startsBefore = await db.run(starts);
+  await machine.close();
+  await db.until(`${starts} > ${startsBefore}`);
+  await next.until(`!off() && shown().length > 20`);
+  await next.run(`type("/write zero 0")`);
+  await db.run(`location.hash = "#in/f/"`);
+  await db.until(`side().includes("Live") && rows().join() === "one,three,two,zero"`);
+  if (db.said.length) fail(`the page of the database says ${db.said}`);
+}
+
+async function aLockedDiskOnlyOpensWithThePasskey({ open }) {
+  const tab = await open("/os");
+  await tab.cdp("WebAuthn.enable");
+  await tab.cdp("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", ctap2Version: "ctap2_1", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true, hasPrf: true } });
+  await press(tab, "Set up passkey");
+  await tab.until(`shown().includes("Only your passkey opens it now.")`);
+  await tab.run(`type("/write secret words")`);
+  const live = await open("/db#in/f/");
+  await live.until(`side().includes("Live") && rows().join() === "secret"`);
+  await live.close();
+  await tab.go("/db#in/f/");
+  await tab.until(`side().includes("Your machine is locked")`);
+  await tab.picture("locked");
+  if ((await tab.run(`side() + main()`)).includes("secret")) fail("a locked disk is shown");
+  await tab.run(`void (navigator.credentials.get = async () => { throw new Error("The person said no"); })`);
+  await tab.run(`button("Unlock").click()`);
+  await tab.until(`side().includes("That didn't work. Try again.")`);
+  await tab.run(`delete navigator.credentials.get`);
+  await tab.until(`!!button("Unlock")`);
+  await tab.run(`button("Unlock").click()`);
+  await tab.until(`side().includes("Not running") && rows().join() === "secret"`);
+}
+
+async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
+  const month = (n) => Date.UTC(2030, n, 15, 12), did = (number) => ({ number, at: month(0), who: "The desk", what: "priced the deal" });
+  const version = (number, from, to, look) => ({ name: "deal/7", number, from, to, bytes: look.length, look, is: "kept" });
+  const today = version(8, month(0), month(1), "premium 35"), planned = version(8, month(1), null, "premium 40"), before = version(7, month(0), month(1), "premium 31");
+  const shown = {
+    overview: { last: 8, at: month(0), oldest_transaction: 1, known_since: 1, state_saved_at: 1, files: 0, views: 0, used_bytes: 1, room_bytes: 4 },
+    transactions: { rows: [did(8)], has_more: false },
+    value: { version: today, about: "", content: { text: "premium 35", bytes_left_out: 0 } },
+    history: { rows: [today, planned, before].map((v) => ({ number_and_from: v.number + " " + v.from, version: v, by: did(v.number) })), has_more: false },
+  };
+  const [, channel] = fs.readFileSync(path.join(folderOfTheWebsite, "worker.js"), "utf8").match(/UNDERSTAND_US = "([^"]+)"/);
+  const machine = await open("/worker.js");
+  await machine.run(`void (() => {
+    const shown = ${JSON.stringify(shown)}, others = new BroadcastChannel(${JSON.stringify(channel)});
+    navigator.locks.request("frde_os", () => new Promise(() => {}));
+    others.onmessage = ({ data }) => {
+      const ask = data.note && JSON.parse(data.note).ask, what = ask && (typeof ask.question === "string" ? ask.question : Object.keys(ask.question)[0]);
+      if (ask && ask.seen !== 8) others.postMessage({ note: JSON.stringify({ told: { tab: ask.tab, n: ask.n, looked: { upto: 8, shown: { [what]: shown[what] } } } }) });
+    };
+  })()`);
+  const db = await open("/db#thing/deal/7");
+  await db.until(`versions().join() === "premium 35,premium 40,premium 31"`);
+  const times = await db.run(`all("[aria-label=History] tbody tr").map((r) => [...r.cells].slice(-2).map((c) => c.textContent.split(" ")[0]).join(" to "))`);
+  if (times.join("; ") !== "2030-01-15 to 2030-02-15; 2030-02-15 to ; 2030-01-15 to 2030-02-15") fail(`the times are ${times.join("; ")}`);
+  await db.picture("planned");
+  await db.cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });
+  await db.cdp("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-scheme", value: "dark" }] });
+  await db.picture("planned-on-a-phone-at-night");
+  const isWiderThanThePhone = `document.documentElement.scrollWidth > innerWidth`;
+  if (await db.run(isWiderThanThePhone)) fail("it's wider than a phone");
+  await db.run(`location.hash = ""`);
+  await db.until(`rows().length === 1 && !document.querySelector(".data-pane")`);
+  await db.picture("events-on-a-phone-at-night");
+  await db.run(`button("Sidebar").click()`);
+  await db.until(`document.querySelector(".data-sidebar").getBoundingClientRect().left === 0`);
+  await db.picture("on-a-phone-at-night");
+  if (await db.run(isWiderThanThePhone)) fail("its first page is wider than a phone");
+  await db.run(`all(".data-go").find((a) => a.textContent.startsWith("Events")).click()`);
+  await db.until(`document.querySelector(".data-sidebar").getBoundingClientRect().right <= 0`);
+  if (db.said.length) fail(`the page of the database says ${db.said}`);
+}
+
+const parts = { whatIsOnlyTrueForSomeTimeSaysSo, itFollowsTheMachineAndGoesOnWithoutIt, aLockedDiskOnlyOpensWithThePasskey };
+const how = await Promise.allSettled(Object.entries(parts).map(([part, does]) => inABrowser(part, does)));
+const wrong = how.filter((h) => h.status === "rejected");
+wrong.forEach((h) => console.error(h.reason));
+if (!wrong.length) console.log("the page of the database follows the machine, reads the disk without it, changes nothing, and opens no lock without its passkey");
+process.exit(wrong.length ? 1 : 0);

@@ -70,16 +70,29 @@ pub fn crates() -> Vec<Crate> {
     all.into_iter().flatten().chain(made_of_tags()).collect()
 }
 
-// WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. It's given no other layer when it's compiled, so it uses none.
+// WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. So what it uses is what it names.
 fn made_of_tags() -> Vec<Crate> {
     let all = fs::read_dir(root().join("crates")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
     let only = all.filter(|name| !root().join(format!("crates/{name}/Cargo.toml")).exists());
     only.filter_map(|name| {
         let file = format!("crates/{name}/src/lib.frde");
         let text_that_starts_with_its_contract = fs::read_to_string(root().join(&file)).ok()?;
-        Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses: BTreeSet::new(), text_that_starts_with_its_contract, file })
+        let uses = layers_named_in(&text_that_starts_with_its_contract);
+        Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses, text_that_starts_with_its_contract, file })
     })
     .collect()
+}
+
+fn layers_named_in(text: &str) -> BTreeSet<String> {
+    let names = text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.starts_with("fos_"));
+    names.map(|w| w.replace('_', "-")).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_layer_made_of_tags_uses_is_found() {
+    let found = layers_named_in("//! Uses `web-ui`.\nuse fos_web_ui::{icons, Icon};\nfn a() { fos_json::to_string(1); }");
+    assert_eq!(found.iter().collect::<Vec<_>>(), ["fos-json", "fos-web-ui"]);
 }
 
 fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {

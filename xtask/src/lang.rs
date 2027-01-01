@@ -180,6 +180,13 @@ fn for_browsers(name: &str, layer: &str) -> Res<PathBuf> {
     Ok(to)
 }
 
+pub fn page_of_the_database() -> Res<PathBuf> {
+    let to = root().join("target/db.js");
+    let [components, for_data] = [("fos_web_ui", "web-ui"), ("fos_web_data", "web-data")].map(|(name, layer)| format!("{name}={}", root().join(format!("crates/{layer}/src/lib.frde")).display()));
+    done(compiler()?.env("FRDE_STD", std_of(&root())).args(["build", "--js=asks-a-program", &components, &for_data]).arg(root().join("crates/web/db/db.frde")).arg("-o").arg(&to))?;
+    Ok(to)
+}
+
 pub fn vault_that_locks_the_disk_of_the_page() -> Res<PathBuf> {
     let to = root().join("target/vault.wasm");
     done(nice("sh").arg(root().join("crates/vault/page.sh")).arg(&to))?;
@@ -218,7 +225,7 @@ fn try_the_website(page: &Path) -> Res<()> {
     let (passed, site) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"));
     let _ = fs::remove_dir_all(&site);
     let version = site::write_all_that_browsers_get(&site, page, "")?;
-    for name in ["lock", "late"] {
+    for name in ["lock", "late", "db"] {
         let test = root().join(format!("crates/web/tests/{name}.mjs"));
         passed.run_unless_it_passed(name, &hash_with(&[&test], &version), || done(nice("node").arg(&test).arg(&site)))?;
     }
@@ -373,7 +380,7 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "assets/fonts"])) {
+    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json-derive", "crates/web-ui", "crates/web-data", "assets/fonts"])) {
         Ok(list) => list,
         Err(why) => return vec![why],
     };

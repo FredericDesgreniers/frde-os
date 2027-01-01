@@ -49,10 +49,15 @@ fn names_that_do_not_exist(folder_for_us: &Path, name: &str, text: &str) -> Vec<
 pub fn missing_in_what_browsers_run() -> Vec<String> {
     let page = root().join("crates/web/page");
     let mut names: Vec<_> = fs::read_dir(&page).unwrap().map(|f| f.unwrap().file_name().into_string().unwrap()).collect();
-    names.retain(|n| n.ends_with(".html") || n.ends_with(".js"));
+    names.retain(|n| n.ends_with(".html") || n == "worker.js");
     let ours = ["pairing.html", "approvals.html"].map(|n| (root().join("xtask/src").join(n), n.to_string()));
     let all = names.into_iter().map(|n| (page.join(&n), n)).chain(ours);
-    all.flat_map(|(file, n)| names_that_do_not_exist(&root().join("target/names"), &n, &fs::read_to_string(file).unwrap())).collect()
+    let read = |file: &Path| fs::read_to_string(file).unwrap();
+    let as_a_browser_has_it = |file: &Path| match file.file_name().unwrap().to_str().unwrap() {
+        "worker.js" => read(file) + &read(&page.join("look.js")),
+        _ => read(file).replace("/* OPENS */", &read(&page.join("opens.js"))),
+    };
+    all.flat_map(|(file, n)| names_that_do_not_exist(&root().join("target/names"), &n, &as_a_browser_has_it(&file))).collect()
 }
 
 #[cfg(test)]

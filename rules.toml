@@ -2731,8 +2731,8 @@ test = "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may
 [[rule]]
 rule = "Only who may see everything reads what was written down about a transaction"
 file = "frde-db/access/src/session.frde"
-code = "!self.access.may_everywhere_in(right, &Place::everything(tenant))"
-without = "false"
+code = "self.access.may_everywhere_in(see_all_about_it(), &Place::everything(self.tenant))"
+without = "true"
 test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see"
 
 [[rule]]
@@ -2923,3 +2923,24 @@ file = "frde-db/access/src/session.frde"
 code = "Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT)"
 without = "Rights::SEE.and(Rights::SEE_WHO_DID_WHAT)"
 test = "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it"
+
+[[rule]]
+rule = "What is lent is only for who it was lent to"
+file = "frde-db/access/src/guard.frde"
+code = "l.tenant == tenant && l.user == user"
+without = "true"
+test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "Whoever only looks never sees what is being erased"
+file = "crates/harness/src/look.frde"
+code = "RedactsWhatIsErased(erasing).value(THIS_MACHINE, &r.entity, r.attribute, r.number, &r.value)"
+without = "Change::Keep"
+test = "crates/sim/tests/look.frde nobody_who_looks_sees_what_is_being_erased"
+
+[[rule]]
+rule = "What a tab waits for is only so much"
+file = "crates/link/src/host.frde"
+code = "self.waiting.iter().filter(|w| w.tab == tab).count() < MOST_THAT_ONE_TAB_WAITS_FOR"
+without = "true"
+test = "crates/sim/tests/look.frde hostile_viewers"

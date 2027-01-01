@@ -901,7 +901,7 @@ function followAnotherComputerAgainAndAgain(address) {
     };
   }
   wayToAnotherComputer = {
-    say: (note) => socket.readyState === 1 && socket.send(note),
+    say: (note) => socket.readyState === 1 && void socket.send(note),
     again() {
       const maybeDeadWithoutSayingSo = socket;
       connect();
@@ -946,6 +946,7 @@ onmessage = async ({ data }) => {
     }
     return postMessage({ over });
   }
+  if (data.look) return importScripts(data.look), look(data);
   if (data.program) return arrived(data.program);
   if (data.runsApps) return void (runs.code ??= data.runsApps);
   if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();

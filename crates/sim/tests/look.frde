@@ -1,0 +1,333 @@
+use fos_harness::*;
+use fos_link::{say, Door, Host, Line, Lines, Note};
+use fos_sim::{disk::SimDisk, Rng, EXTENSIONS};
+use fos_web::{Borrowed, Sparse};
+use frde_db::{BlockDevice, Db, IoError, Tx, Value, Write, BLOCK, FOREVER};
+use std::collections::BTreeMap;
+
+const NOW: u64 = 1_800_000_000_000;
+const ALL: u64 = 10_000;
+
+fn machine(blocks: u64, seed: u64) -> Runtime<SimDisk> {
+    let mut rt = fos_sim::open(Runtime::format(SimDisk::new(blocks, seed), seed | 1).unwrap(), NOW, EXTENSIONS).ok().unwrap().0;
+    does(&mut rt, Command::Tour { on: false });
+    rt
+}
+fn does(rt: &mut Runtime<SimDisk>, c: Command) {
+    rt.submit(rt.state().now + 10, Actor::User, c).unwrap();
+}
+fn write(path: &str, content: &str) -> Command {
+    Command::FileWrite { path: path.into(), content: content.into() }
+}
+
+fn rows_of_things(s: Shown) -> Vec<Version> {
+    let Shown::Things(r) = s else { panic!("{s:?}") };
+    assert!(!r.has_more);
+    r.rows
+}
+fn files_at(rt: &mut Runtime<SimDisk>, known: Option<u64>) -> Vec<Version> {
+    rows_of_things(rt.look(&Question::Things { under: "f/".into(), known, most: ALL }).shown)
+}
+
+type Files = BTreeMap<String, String>;
+fn files(s: &State) -> Files {
+    s.files.iter().map(|(p, f)| (format!("f/{p}"), f.content.to_string())).collect()
+}
+
+fn a_day(rt: &mut Runtime<SimDisk>, rng: &mut Rng, steps: u64, then: &mut BTreeMap<u64, Files>) {
+    for n in 0..steps {
+        let path = format!("note {}", rng.below(6));
+        match rng.below(6) {
+            0 => does(rt, Command::FileDelete { path }),
+            1 => does(rt, write(&path, &format!("{n} ").repeat(rng.below(900) as usize))),
+            2 => {
+                let old = rt.state().files.get(&path).map_or(String::new(), |f| f.content.to_string());
+                does(rt, write(&path, &format!("{old}{n}")));
+            }
+            3 => does(rt, Command::ThemeSet { name: ["dark", "light"][rng.below(2) as usize].into() }),
+            _ => does(rt, write(&path, &n.to_string())),
+        }
+        rt.pump(rt.state().now).unwrap();
+        then.insert(rt.kept().last_number(), files(rt.state()));
+    }
+}
+
+#[test]
+fn what_is_shown_is_what_was_true_then() {
+    let (mut whole, mut later) = (0, 0);
+    for seed in 0..6 {
+        let (mut rng, mut then) = (Rng::new(seed), BTreeMap::new());
+        let mut rt = machine(4000, seed);
+        a_day(&mut rt, &mut rng, 700, &mut then);
+        let all: Vec<(&u64, &Files)> = then.iter().collect();
+        for _ in 0..40 {
+            let (known, expected) = all[rng.below(all.len() as u64) as usize];
+            let got = files_at(&mut rt, Some(*known));
+            assert_eq!(got.iter().map(|v| &v.name).collect::<Vec<_>>(), expected.keys().collect::<Vec<_>>(), "seed {seed} {known}");
+            for v in got {
+                let Shown::Value(it) = rt.look(&Question::Value { name: v.name.clone(), known: Some(*known), most: ALL }).shown else { panic!("{v:?}") };
+                assert_eq!(it.version, v);
+                if v.is == Kind::KeptLater {
+                    later += 1;
+                    assert!(expected[&v.name].len() > 1000, "something this small can be kept with each change");
+                    continue;
+                }
+                whole += 1;
+                assert_eq!((it.content.text, it.content.bytes_left_out), (expected[&v.name].clone(), 0), "seed {seed} {known} {}", v.name);
+            }
+            let (other, files_then) = all[rng.below(all.len() as u64) as usize];
+            let Shown::Differences(d) = rt.look(&Question::Differences { since: *known, until: *other, most: ALL }).shown else { panic!() };
+            let files_that_differ: Vec<&str> = d.rows.iter().map(|d| d.name.as_str()).filter(|n| n.starts_with("f/")).collect();
+            for name in expected.keys().chain(files_then.keys()) {
+                assert!(expected.get(name) == files_then.get(name) || files_that_differ.contains(&name.as_str()), "seed {seed} {known} {other} {name}");
+            }
+            for d in &d.rows {
+                let (first, last) = if known < other { (expected, files_then) } else { (files_then, expected) };
+                assert!(!d.name.starts_with("f/") || d.was.as_ref().is_some_and(|v| v.is != Kind::Gone) == first.contains_key(&d.name) && d.is.as_ref().is_some_and(|v| v.is != Kind::Gone) == last.contains_key(&d.name), "{d:?}");
+            }
+        }
+    }
+    assert!(whole > 300 && later > 20, "{whole} {later}");
+}
+
+#[test]
+fn each_event_is_there_with_who_did_it_and_what_it_changed() {
+    let (mut rng, mut then) = (Rng::new(1), BTreeMap::new());
+    let mut rt = machine(4000, 1);
+    a_day(&mut rt, &mut rng, 100, &mut then);
+    let last = rt.kept().last_number();
+    let Shown::Transactions(t) = rt.look(&Question::Transactions { until: None, most: ALL }).shown else { panic!() };
+    assert_eq!(t.rows.iter().map(|t| t.number).collect::<Vec<_>>(), (1..=last).rev().collect::<Vec<_>>());
+    let Shown::Transactions(t) = rt.look(&Question::Transactions { until: Some(50), most: 10 }).shown else { panic!() };
+    assert_eq!((t.rows[0].number, t.rows.len(), t.has_more), (50, 10, true));
+    does(&mut rt, write("diary", "dear diary"));
+    does(&mut rt, write("diary", "dear diary, again"));
+    let last = rt.kept().last_number();
+    let Shown::Transaction(t) = rt.look(&Question::Transaction { number: last, most: ALL }).shown else { panic!() };
+    assert_eq!((t.did.who.as_str(), t.changed.len(), t.changed[0].name.as_str()), ("You", 1, "f/diary"));
+    assert_eq!((t.changed[0].was.as_ref().unwrap().look.as_str(), t.changed[0].is.as_ref().unwrap().look.as_str()), ("dear diary", "dear diary, again"));
+    assert!(t.did.what.contains("diary") && t.note.text.contains("again"), "{t:?}");
+    let Shown::History(h) = rt.look(&Question::History { name: "f/diary".into(), most: ALL }).shown else { panic!() };
+    assert_eq!(h.rows.iter().map(|c| (c.version.number, c.by.who.as_str(), c.version.look.as_str())).collect::<Vec<_>>(), [(last, "You", "dear diary, again"), (last - 1, "You", "dear diary")]);
+    let Shown::Overview(o) = rt.look(&Question::Overview).shown else { panic!() };
+    assert_eq!((o.last, o.files, o.oldest_transaction), (last, rt.state().files.len() as u64, 1));
+}
+
+fn everything_it_can_ask(rt: &mut Runtime<SimDisk>, name: &str) -> String {
+    let (last, name) = (rt.kept().last_number(), String::from(name));
+    let mut all = vec![Question::Overview, Question::Transactions { until: None, most: ALL }, Question::History { name: name.clone(), most: ALL }];
+    for known in (0..=last).map(Some).chain([None]) {
+        all.extend(["", "f/", "s/", "v/"].map(|u| Question::Things { under: u.into(), known, most: ALL }));
+        all.extend([&name, "s/effects", "s/turns", "s/chat"].map(|n| Question::Value { name: n.into(), known, most: ALL }));
+        all.push(Question::Differences { since: known.unwrap_or(0), until: last, most: ALL });
+        all.push(Question::Transaction { number: known.unwrap_or(0), most: ALL });
+    }
+    all.iter().map(|q| fos_json::to_string(&rt.look(q))).collect()
+}
+
+#[test]
+fn nobody_who_looks_sees_what_is_being_erased() {
+    let mut rt = machine(4000, 1);
+    does(&mut rt, write("diary", "dear diary"));
+    does(&mut rt, write("diary", "dear diary, again"));
+    does(&mut rt, write("diary", "nothing"));
+    (0..600).for_each(|n| does(&mut rt, write("note", &n.to_string())));
+    does(&mut rt, write("diary", "my dear diary"));
+    rt.pump(rt.state().now).unwrap();
+    assert!(everything_it_can_ask(&mut rt, "f/diary").matches("dear diary").count() > 20, "there is nothing to hide");
+    does(&mut rt, Command::FileErase { path: "diary".into() });
+    assert!(rt.state().erasing.contains_key("diary") && !everything_it_can_ask(&mut rt, "f/diary").contains("dear"));
+    for _ in 0..2000 {
+        rt.pump(rt.state().now + 10).unwrap();
+        if rt.state().erasing.is_empty() {
+            break;
+        }
+    }
+    assert!(rt.state().erasing.is_empty(), "it never ended");
+    assert!(!everything_it_can_ask(&mut rt, "f/diary").contains("dear"));
+}
+
+#[test]
+fn no_question_changes_anything_or_ends_the_machine() {
+    let (mut rng, mut then) = (Rng::new(7), BTreeMap::new());
+    let mut rt = machine(4000, 7);
+    a_day(&mut rt, &mut rng, 80, &mut then);
+    let before = (rt.kept().last_number(), fos_json::to_string(rt.state()));
+    let names = ["", "f/", "f/note 1", "s/", "s/events", "v/", "é", "\0", "f/note 1\0", "role/", "user/viewer", "forget/", &"x".repeat(100_000)].map(String::from);
+    for _ in 0..4000 {
+        let mut n = || *rng.pick(&[0, 1, 2, 50, before.0, before.0 + 1, u64::MAX - 1, u64::MAX]);
+        let (a, b, c) = (n(), n(), n());
+        let known = (b % 3 != 0).then_some(a);
+        let name = rng.pick(&names).clone();
+        let q = match rng.below(7) {
+            0 => Question::Overview,
+            1 => Question::Transactions { until: known, most: c },
+            2 => Question::Transaction { number: a, most: c },
+            3 => Question::Things { under: name, known, most: c },
+            4 => Question::History { name, most: c },
+            5 => Question::Value { name, known, most: c },
+            _ => Question::Differences { since: a, until: b, most: c },
+        };
+        rt.look(&q);
+    }
+    assert!((rt.kept().last_number(), fos_json::to_string(rt.state())) == before);
+    let mut rt = fos_sim::open(rt.into_device(), NOW * 2, EXTENSIONS).ok().unwrap().0;
+    assert_eq!(files(rt.state()), then.pop_last().unwrap().1);
+    assert!(rt.look(&Question::Value { name: "user/viewer".into(), known: None, most: 9 }).shown == Shown::Not("There was nothing with this name then.".into()));
+}
+
+struct NeverWritten<'a>(&'a mut SimDisk);
+impl BlockDevice for NeverWritten<'_> {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.0.read(b, buf)
+    }
+    fn write(&mut self, _: u64, _: &[u8]) -> Result<(), IoError> {
+        panic!("it was written")
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        panic!("it was flushed")
+    }
+}
+
+#[test]
+fn a_disk_at_rest_says_the_same_as_its_machine_and_is_never_written() {
+    for seed in 0..12 {
+        let (mut rng, mut then) = (Rng::new(seed), BTreeMap::new());
+        let disk = Runtime::format(Sparse::open(SimDisk::new(4000, seed), true).ok().unwrap(), seed | 1).unwrap();
+        let mut rt = fos_sim::open(disk, NOW, EXTENSIONS).ok().unwrap().0;
+        for n in 0..150 + rng.below(700) {
+            rt.submit(NOW + n, Actor::User, write(&format!("note {}", rng.below(9)), &"word ".repeat(rng.below(400) as usize))).unwrap();
+            then.insert(rt.kept().last_number(), files(rt.state()));
+        }
+        let (last, now) = then.pop_last().unwrap();
+        let mut disk = rt.into_device().into_device();
+        disk.power_cycle();
+        let borrowed = Sparse::open(Borrowed::new(NeverWritten(&mut disk)), false).ok().unwrap();
+        let mut rest = AtRest::open(borrowed, NOW).ok().unwrap();
+        let looked = rest.look(&Question::Things { under: "f/".into(), known: None, most: ALL });
+        assert_eq!((looked.upto, rows_of_things(looked.shown).iter().map(|v| v.name.clone()).collect::<Vec<_>>()), (last, now.keys().cloned().collect()), "seed {seed}");
+        for (name, content) in &now {
+            let Shown::Value(v) = rest.look(&Question::Value { name: name.clone(), known: None, most: ALL }).shown else { panic!() };
+            assert!(v.version.is == Kind::KeptLater || v.content.text == *content, "{name}");
+        }
+    }
+}
+
+#[test]
+fn what_is_only_true_for_some_time_says_from_when_until_when() {
+    let mut rt = machine(4000, 1);
+    does(&mut rt, write("one", "1"));
+    let (first, now) = (rt.kept().last_number() + 1, rt.state().now as i64);
+    let note = fos_json::json!({"at": now, "by": "user", "event": "file_written", "path": "one", "content": "2"}).to_string();
+    let (today, next_month) = ((now - 100, now + 100), (now + 100, FOREVER));
+    let mut db = Db::open(rt.into_device(), |_, _| ()).ok().unwrap().db;
+    for (number, all) in [(first, vec![(today, "premium 31")]), (first + 1, vec![(today, "premium 35"), (next_month, "premium 40")])] {
+        let writes: Vec<_> = all.iter().map(|((from, to), v)| Write { from: *from, to: *to, ..Write::at_all_times(b"deal/7", 0, Value::Bytes(v.as_bytes())) }).collect();
+        db.commit(now, &[Tx { partition: 0, tenant: 0, note: note.as_bytes(), number: Some(number), time: Some(now), writes: &writes, ..Default::default() }]).unwrap();
+    }
+    let mut rest = AtRest::open(db.into_device(), now as u64).ok().unwrap();
+    let Shown::History(h) = rest.look(&Question::History { name: "deal/7".into(), most: ALL }).shown else { panic!() };
+    let all: Vec<_> = h.rows.iter().map(|c| (c.version.number, c.version.from, c.version.to, c.version.look.as_str())).collect();
+    assert_eq!(all, [(first + 1, Some(now - 100), Some(now + 100), "premium 35"), (first + 1, Some(now + 100), None, "premium 40"), (first, Some(now - 100), Some(now + 100), "premium 31")]);
+    assert!(h.rows[0].number_and_from != h.rows[1].number_and_from, "one event said both");
+    for (known, look) in [(None, "premium 35"), (Some(first), "premium 31")] {
+        let Shown::Value(v) = rest.look(&Question::Value { name: "deal/7".into(), known, most: ALL }).shown else { panic!() };
+        assert_eq!((v.version.look.as_str(), v.version.from, v.version.to), (look, Some(now - 100), Some(now + 100)));
+    }
+}
+
+struct Wire {
+    rt: Runtime<SimDisk>,
+    door: Door,
+}
+impl Wire {
+    fn new() -> Wire {
+        let mut w = Wire { rt: machine(4000, 1), door: Door::new(0) };
+        w.hears();
+        w
+    }
+    fn says(&mut self, who: u32, note: Note) {
+        let now = self.rt.state().now;
+        self.door.hear(&mut self.rt, now, &say(who, fos_json::to_string(&note).as_bytes())).unwrap();
+    }
+    fn hears(&mut self) -> Vec<(u32, u64, Looked)> {
+        let now = self.rt.state().now;
+        self.rt.pump(now).unwrap();
+        self.door.step(&mut self.rt, now, 0).unwrap();
+        Lines::new(64 << 20).read(&self.door.send(usize::MAX)).into_iter().filter_map(|l| match l {
+            Line::Start => None,
+            Line::Said(who, note) => match fos_json::from_slice::<Note>(&note).unwrap() {
+                Note::Told { n, looked, .. } => Some((who, n, *looked)),
+                other => panic!("a viewer is told {other:?}"),
+            },
+            line => panic!("{line:?}"),
+        }).collect()
+    }
+}
+fn asks(n: u64, seen: u64, question: Question) -> Note {
+    Note::Ask { tab: "viewer".into(), n, seen, question }
+}
+
+#[test]
+fn who_waits_is_told_once_what_they_look_at_changed_and_not_before() {
+    let mut w = Wire::new();
+    does(&mut w.rt, write("one", "1"));
+    let last = w.rt.kept().last_number();
+    let (one, two, all) = (Question::History { name: "f/one".into(), most: 9 }, Question::Value { name: "f/two".into(), known: None, most: 9 }, Question::Things { under: "f/".into(), known: None, most: 9 });
+    let then = Question::Things { under: "f/".into(), known: Some(last), most: 9 };
+    let questions = [one, two, all, then, Question::Overview];
+    for (n, q) in questions.iter().enumerate() {
+        w.says(5, asks(n as u64, 0, q.clone()));
+    }
+    let first = w.hears();
+    assert_eq!(first.iter().map(|(who, n, l)| (*who, *n, l.upto)).collect::<Vec<_>>(), (0..5).map(|n| (5, n, last)).collect::<Vec<_>>());
+    let wait = |w: &mut Wire| {
+        let seen = w.rt.kept().last_number();
+        questions.iter().enumerate().for_each(|(n, q)| w.says(5, asks(n as u64, seen, q.clone())));
+        assert!(w.hears().is_empty(), "nothing is new");
+    };
+    wait(&mut w);
+    does(&mut w.rt, Command::ThemeSet { name: "light".into() });
+    assert_eq!(w.hears().iter().map(|(_, n, _)| *n).collect::<Vec<_>>(), [4], "only the overview tells of something else");
+    wait(&mut w);
+    does(&mut w.rt, write("one", "2"));
+    let told = w.hears();
+    assert_eq!(told.iter().map(|(_, n, _)| *n).collect::<Vec<_>>(), [0, 2, 4]);
+    assert!(matches!(&told[0].2.shown, Shown::History(h) if h.rows.len() == 2), "{told:?}");
+    assert!(w.hears().is_empty(), "it's told once");
+    wait(&mut w);
+    w.says(5, Note::Enough { tab: "viewer".into(), n: 0 });
+    does(&mut w.rt, Command::FileErase { path: "one".into() });
+    assert_eq!(w.hears().iter().map(|(_, n, _)| *n).collect::<Vec<_>>(), [1, 2, 3, 4], "also who looks at the past, because that changes now");
+    wait(&mut w);
+    w.door.hear(&mut w.rt, NOW, b"5\n").unwrap();
+    does(&mut w.rt, write("two", "2"));
+    assert!(w.hears().is_empty());
+    assert!(w.rt.woken().is_empty(), "nobody waits any more, but the database still counts for them");
+}
+
+#[test]
+fn hostile_viewers() {
+    let mut w = Wire::new();
+    let before = w.rt.kept().last_number();
+    let questions = [Question::Overview, Question::Things { under: String::new(), known: None, most: u64::MAX }, Question::Value { name: "f/one".into(), known: None, most: u64::MAX }];
+    for n in 0..5000 {
+        let q = questions[n as usize % 3].clone();
+        w.says(5, asks(n, before, q.clone()));
+        w.says(5, Note::Ask { tab: "somebody else".into(), n, seen: 0, question: q });
+        w.says(6, Note::Do { tab: "viewer".into(), n, wanted: fos_link::Wanted::User(write("one", "1")) });
+        w.says(5, Note::Do { tab: "viewer".into(), n, wanted: fos_link::Wanted::User(write("one", "1")) });
+        w.says(5, Note::Told { tab: "viewer".into(), n, looked: Box::new(Looked { upto: 1, shown: Shown::Not(String::new()) }) });
+    }
+    let now = w.rt.state().now;
+    w.door.step(&mut w.rt, now, 0).unwrap();
+    w.door.send(usize::MAX);
+    assert_eq!((w.rt.kept().last_number(), w.rt.state().files.len(), w.rt.state().screens.len()), (before, 0, 1), "who only looks changed something");
+    does(&mut w.rt, write("one", "1"));
+    w.door.step(&mut w.rt, now, 0).unwrap();
+    let told = Lines::new(64 << 20).read(&w.door.send(usize::MAX)).len();
+    assert!((1..=32).contains(&told), "{told} questions wait, and each costs something with every change");
+}

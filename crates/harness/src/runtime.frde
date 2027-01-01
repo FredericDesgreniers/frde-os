@@ -25,7 +25,7 @@ use alloc::{
 };
 use core::cell::{Cell, RefCell};
 use fos_app::{Did, Fault, Host, Input, Program, Spaces, Trial};
-use frde_db::{BlockDevice, OpenError, Packs};
+use frde_db::{BlockDevice, OpenError, Packs, WatchId, Woken};
 use fos_ui::{Map, Node, Spot, Theme};
 use fos_json::Value;
 
@@ -314,6 +314,15 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn saying(&self) -> Option<&str> {
         let (id, text) = self.unfinished_answer.as_ref()?;
         self.state.effects.contains_key(id).then_some(text)
+    }
+    pub(crate) fn what_is_kept_and_true(&mut self) -> (&mut Kept<D>, &State) {
+        (&mut self.kept, &self.state)
+    }
+    pub fn stop_watching(&mut self, id: WatchId) {
+        self.kept.guard().stop_waiting(id);
+    }
+    pub fn woken(&mut self) -> BTreeSet<Woken> {
+        self.kept.guard().woken(self.state.now as i64).unwrap_or_default()
     }
     pub fn kept(&self) -> &Kept<D> {
         &self.kept
