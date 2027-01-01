@@ -741,10 +741,12 @@ impl Writer<'_> {
             Pl::Own(p.local)
         };
         let mut variant = 0;
+        // WHY: two raw pointers can lead to one place, and then what one of them puts there is news for the other.
+        let mut is_behind_a_raw_one = false;
         for (n, (j, t)) in p.path.iter().enumerate() {
             let t = self.ty(*t);
             self.will_change = to_change.contains(&n);
-            let from = Some(mir::Place { local: p.local, path: &p.path[..n] });
+            let from = (!is_behind_a_raw_one).then_some(mir::Place { local: p.local, path: &p.path[..n] });
             self.goes_in = from;
             if self.will_change && lang_of(ty) == "box" {
                 self.read_to_go_in(&pl, ty);
@@ -796,6 +798,7 @@ impl Writer<'_> {
                 }
             };
             variant = 0;
+            is_behind_a_raw_one |= matches!((j, &*ty), (Pj::Deref, Kind::Ptr(..)));
             ty = t;
         }
         self.will_change = false;
@@ -906,6 +909,7 @@ impl Writer<'_> {
         if is_empty(t) {
             return plain("undefined");
         }
+        self.finds(t);
         if let Some(x) = self.simple(i, t) {
             return x;
         }
@@ -938,9 +942,7 @@ impl Writer<'_> {
         if is_empty(t) {
             return plain("nil");
         }
-        if can_keep_one(t) || matches!(i, Inst::ConstOrStartOfStatic(s, _) if konst(s).ast.mutable && gives_one_away(t)) {
-            self.p.sharing.is_lost_in(&self.p.made_now);
-        }
+        self.finds(if matches!(i, Inst::ConstOrStartOfStatic(s, _) if konst(s).ast.mutable) { t.refer(true) } else { t });
         if let Some(x) = self.simple(i, t) {
             let x = x.is_text().unwrap().to_string();
             let key = if let Inst::ConstOrStartOfStatic(..) = i { format!("static {base} {i:?}") } else { format!("shared {x}") };
@@ -1213,8 +1215,14 @@ impl Writer<'_> {
             self.p.sharing.is_lost_in(&self.p.made_now);
         }
     }
+    fn finds(&mut self, t: Ty) {
+        if finds_what_can_keep_one(t) {
+            self.p.sharing.is_lost_in(&self.p.made_now);
+        }
+    }
     fn call_value(&mut self, f: Ex, args: Vec<Arg>, ret: Ty) -> Ex {
         self.gives(&args);
+        self.finds(ret);
         let mut all = vec![(f, MEMBER)];
         all.extend(args.into_iter().filter(|a| !is_empty(a.0)).map(|a| (a.1, 1)));
         let form = format!("{{}}({})", vec!["{}"; all.len() - 1].join(", "));
@@ -1247,9 +1255,7 @@ impl Writer<'_> {
             // WHY: what is in a signal is only changed by a change, but for what can be behind a `&`.
             let is_for_a_signal = matches!(shared_instead(f), Some("give" | "signal")) && !args.iter().any(|a| can_keep_one(a.0));
             if shared_instead(f).is_some() && !is_from_std(func(f).module) {
-                if finds_what_can_keep_one(ret) {
-                    self.p.sharing.is_lost_in(&self.p.made_now);
-                }
+                self.finds(ret);
                 if !is_for_a_signal {
                     self.gives(&args);
                 }
@@ -1719,13 +1725,11 @@ impl Writer<'_> {
         if self.copied.is_empty() {
             return;
         }
-        let mut given = vec![];
-        mir::each_value_used(s, &mut |v| if let Val::Move(p) | Val::Copy(p) = v { given.push(*p) });
-        match s {
-            Step::Set(p, Rv::Ref(true, q) | Rv::Raw(_, q)) => given.extend([*p, *q]),
-            Step::Set(p, _) | Step::Call(p, ..) | Step::Drop(p) => given.push(*p),
-            _ => {}
-        }
+        let given = match s {
+            Step::Set(p, Rv::Ref(true, q) | Rv::Raw(_, q)) => vec![*p, *q],
+            Step::Set(p, _) | Step::Call(p, ..) | Step::Drop(p) => vec![*p],
+            _ => vec![],
+        };
         self.copied.retain(|(c, _)| !given.iter().any(|g| g.local == c.local && c.path.starts_with(g.path)));
     }
     fn step(&mut self, s: &Step) {

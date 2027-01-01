@@ -67,7 +67,6 @@ fn finds(t: Ty, from: Seen, is_one: &dyn std::ops::Fn(Ty, Seen) -> bool) -> bool
             Kind::Ref(true, u) | Kind::Ptr(_, u) => todo.push((u, Seen::WhereItCanBeChanged)),
             Kind::Adt(_, args) if lang_of(t) == "unsafe_cell" => todo.push((args[0], Seen::WhereItCanBeChanged)),
             Kind::Adt(..) if lang_of(t) == "phantom" => {}
-            Kind::Fn(_, _, gives) => todo.push((gives, Seen::AsItIs)),
             Kind::Adt(_, args) if matches!(lang_of(t), "vec" | "box") => todo.push((args[0], how)),
             _ => todo.extend(all_fields(t).into_iter().map(|u| (u, how))),
         }
@@ -91,10 +90,9 @@ pub fn finds_what_can_keep_one(found: Ty) -> bool {
 fn is_unknown(t: Ty) -> bool {
     matches!(*t, Kind::Dyn(_))
 }
+// WHY: one that changes something else as well could keep a part there, and what others are in the middle of changing can't be copied.
 fn can_share(t: Ty, change: Ty) -> bool {
-    let Some(parts) = parts_of(t) else { return false };
-    let parts: Set<Ty> = parts.into_iter().filter(|t| has_to_be_copied(*t) || lang_of(*t) == "box").collect();
-    !is_copy(t) && !finds(change, Seen::AsItIs, &|t, how| is_unknown(t) || how == Seen::WhereItCanBeChanged && parts.contains(&t))
+    !is_copy(t) && parts_of(t).is_some() && !can_keep_one(change)
 }
 
 #[derive(Default)]
