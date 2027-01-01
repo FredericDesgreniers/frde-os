@@ -211,6 +211,7 @@ function check_frozen(file) {
   if (made.code) { console.log(`${file}.frde: ${made.why.slice(0, 2000)}`); bad++; return; }
   const begins = "function owning(change, ...given) {", js = fs.readFileSync(`${file}.js`, "utf8");
   if (!js.includes(begins)) throw new Error(`no change in ${file} shares what it leaves alone`);
+  if (/^\s*\/\//m.test(js)) throw new Error("a comment of ours was brought along, and all that has the name of a word in it");
   const freeze = "function freeze(v) { if (v && typeof v === 'object' && !ArrayBuffer.isView(v) && !Object.isFrozen(v)) Object.values(Object.freeze(v)).forEach(freeze); }\n";
   fs.writeFileSync(`${file}.mjs`, freeze + js.replace(begins, `${begins}\n  freeze(given[0]);`));
   const said = run("node", [`${file}.mjs`]);

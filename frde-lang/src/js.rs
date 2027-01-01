@@ -45,7 +45,9 @@ fn shared() -> &'static str {
         }
         let mut all: Lines = vec![];
         for f in files {
-            let new = split_by_name(f);
+            // WHY: a word in a comment that is also the name of something would put that into every page.
+            let f = f.lines().filter(|l| !l.trim_start().starts_with("//")).fold(String::new(), |all, l| all + l + "\n");
+            let new = split_by_name(&f);
             for (n, _) in &new {
                 let base = format!("{n}$base");
                 let Some(i) = all.iter().position(|a| a.0 == *n) else { continue };

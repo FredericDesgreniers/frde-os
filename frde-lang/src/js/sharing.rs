@@ -22,7 +22,7 @@ fn is_cloned_in_its_own_way(t: Ty) -> bool {
 }
 // WHY: a clone has no more room than it needs.
 pub fn tells_how_much_room(f: u32) -> bool {
-    is_from_std(func(f).module) && matches!(func(f).name.sym.str(), "capacity" | "spare_capacity_mut")
+    is_from_std(func(f).module) && func(f).name.sym.str() == "capacity"
 }
 pub fn is_a_clone_part_by_part(f: u32) -> bool {
     let Owner::Impl(i) = func(f).owner else { return false };
