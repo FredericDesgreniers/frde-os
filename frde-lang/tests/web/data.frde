@@ -1,11 +1,24 @@
 //! Every component for a page with a lot of data. `data.mjs` looks at it.
 use fos_web_data::*;
 use fos_web_ui::{icons, Slider, Tone};
-use web::{memo, signal, start, window, Html};
+use std::cell::Cell;
+use web::{after, ask, memo, signal, start, window, Html, Live};
 
 #[derive(Clone, PartialEq)]
 struct Trade { #[key] id: u32, name: String, price: u32 }
 
+fn Asked(called: &'static str, rows: Live<Vec<Trade>>) -> Html {
+    <Table called={called} empty="Nothing came" columns={vec![(Column::Short, "#"), (Column::Code, "Name")]}>{for t in rows { <Line><Cell is={Column::Short} text={t.id.get().to_string()} /><Cell is={Column::Code} text={t.name} /></Line> }}</Table>
+}
+fn one() -> Vec<Trade> { vec![Trade { id: 1, name: "came".into(), price: 1 }] }
+fn Late() -> Html {
+    let may_come: &'static Cell<bool> = Box::leak(Box::new(Cell::new(false)));
+    let has_failed: &'static Cell<bool> = Box::leak(Box::new(Cell::new(false)));
+    let late = ask(|| (), move |_| async { while !may_come.get() { after(1).await; } Ok::<_, String>(one()) });
+    let none = ask(|| (), move |_| async { while !may_come.get() { after(1).await; } Ok::<_, String>(Vec::<Trade>::new()) });
+    let fails = ask(|| (), move |_| async { after(1).await; if has_failed.replace(true) { Ok(one()) } else { Err("It broke".to_string()) } });
+    <Part title="Asked"><Press press={|| may_come.set(true)}>"Let it come"</Press><Asked called="Late" rows={late} /><Asked called="None" rows={none} /><Asked called="Fails" rows={fails} /></Part>
+}
 fn App() -> Html {
     let (sought, set_sought) = signal(String::new());
     let (trades, set_trades) = signal((1..=40).map(|id| Trade { id, name: format!("Trade {id} {}", "with a long name ".repeat(9)), price: id * 100 }).collect::<Vec<_>>());
@@ -22,6 +35,7 @@ fn App() -> Html {
         <Beside is_open={chosen.get().is_some()} pane={<div style="display:contents">
             <PaneTitle title={format!("Trade {}", chosen.get().unwrap_or(0))} close="#" />
             <Part title="Facts" side="all of them"><Facts><Fact name="Number" is={chosen.get().unwrap_or(0).to_string()} /></Facts></Part>
+            <Late />
         </div>}>
             <Table called="Trades" empty="No trades" columns={vec![(Column::Number, "#"), (Column::Long, "Name"), (Column::Code, "Code"), (Column::Short, "Price")]}>{for t in found { <Line is_here={chosen.get() == Some(t.id.get())}>
                 <Cell is={Column::Number} text={t.id.get().to_string()} /><Cell is={Column::Long} text={t.name} to={format!("#{}", t.id.get())} /><Cell is={Column::Code} text="fn" /><Cell is={Column::Short} text={t.price.get().to_string()} tone={Tone::Bad} />
