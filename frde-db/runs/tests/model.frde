@@ -53,11 +53,23 @@ fn put<D: BlockDevice>(s: &mut Store<D>, (tx, time, facts): &(u64, i64, Vec<Know
     s.note(*tx, *time, format!("note of {tx}").as_bytes());
 }
 
+fn try_to_save<D: BlockDevice>(s: &mut Store<D>, all: &(u64, i64, Vec<Known>), record: &[u8]) -> Result<Saved, StoreError> {
+    s.begins_a_record();
+    put(s, all);
+    let saved = s.save(record);
+    if saved != Ok(Saved::Yes) {
+        s.takes_the_record_back();
+    }
+    saved
+}
+
 fn commit<D: BlockDevice>(s: &mut Store<D>, tx: u64, time: i64, facts: &[Known]) -> Result<(), StoreError> {
-    let record = encode(tx, time, facts);
-    let logged = s.log(&record, record.len() * 2)?;
-    put(s, &(tx, time, facts.to_vec()));
-    s.all_of_a_record_is_in_memory(logged)
+    let (all, record) = ((tx, time, facts.to_vec()), encode(tx, time, facts));
+    if try_to_save(s, &all, &record)? == Saved::OnlyAfterTheOthersAreInFiles {
+        s.put_all_in_files()?;
+        assert_eq!(try_to_save(s, &all, &record)?, Saved::Yes);
+    }
+    Ok(())
 }
 
 fn open(d: SimDisk) -> Store<SimDisk> {

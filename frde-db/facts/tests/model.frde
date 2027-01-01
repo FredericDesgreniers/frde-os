@@ -105,7 +105,6 @@ fn a_time(rng: &mut Rng, now: i64) -> i64 {
 }
 
 fn check(db: &mut Db<SimDisk>, m: &Model, rng: &mut Rng, what: &str) {
-    assert_eq!(db.used().bytes_that_had_no_room_kept, 0, "{what}");
     let last = db.last_number();
     for _ in 0..4 {
         let entity = an_entity(rng);

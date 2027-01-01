@@ -2,8 +2,8 @@ use crate::{scan::At, Fact, FOREVER};
 use alloc::{boxed::Box, collections::BTreeMap, vec::Vec};
 use db_wal::Place;
 
-const AROUND_A_FACT: usize = 48;
-const AROUND_A_KEY: usize = 64;
+const AROUND_A_FACT: usize = 112;
+const LONGEST_KEY_THAT_HARDLY_COUNTS_IN_AN_INDEX: usize = 256;
 
 pub struct MemFact {
     pub tx: u64,
@@ -56,17 +56,26 @@ impl Mem {
         self.bytes == 0
     }
 
+    // WHY: `bytes` is never less than what all of it takes in files, or a disk could promise room that it doesn't have. A key may be there once for each fact, and once more in the index if a block starts with it.
     pub fn put(&mut self, key: &[u8], f: &Fact) {
         self.first_tx = self.first_tx.min(f.tx);
-        self.bytes += f.value.len() + AROUND_A_FACT;
+        let in_the_index = if key.len() > LONGEST_KEY_THAT_HARDLY_COUNTS_IN_AN_INDEX { key.len() } else { 0 };
+        self.bytes += key.len() + in_the_index + f.value.len() + AROUND_A_FACT;
         let new = MemFact { tx: f.tx, from: f.from, to: f.to, value: f.value.into() };
         if let Some(v) = self.keys.get_mut(key) {
             v.one_starts_before_an_older_one_or_ends |= f.to != FOREVER || v.facts.last().is_some_and(|l| l.from > f.from);
             v.facts.push(new);
             return;
         }
-        self.bytes += key.len() + AROUND_A_KEY;
         self.keys.insert(key.into(), Versions { facts: Vec::from([new]), one_starts_before_an_older_one_or_ends: f.to != FOREVER });
+    }
+
+    pub fn take_back_all_after(&mut self, tx: u64) {
+        self.keys.retain(|_, v| {
+            v.facts.retain(|f| f.tx <= tx);
+            !v.facts.is_empty()
+        });
+        self.notes.retain(|n| n.tx <= tx);
     }
 
     pub fn note(&mut self, tx: u64, time: i64, bytes: &[u8]) {

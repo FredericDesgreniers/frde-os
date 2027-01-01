@@ -33,7 +33,7 @@ pub use pack::Packs;
 pub use rewrite::{Change, Rewrite, Rewrites, Rewritten};
 pub use root::{settings_on, OpenError, Settings};
 pub use scan::{At, Period, Row};
-pub use store::{takes_the_place_of_what_was_there, Logged, Look, Opened, Store, StoreError, Used};
+pub use store::{takes_the_place_of_what_was_there, Look, Opened, Saved, Store, StoreError, Used};
 
 pub const FOREVER: i64 = i64::MAX;
 pub const SINCE_EVER: i64 = i64::MIN;

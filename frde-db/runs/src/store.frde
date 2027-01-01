@@ -75,9 +75,15 @@ impl Level {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Logged {
-    Saved,
-    OnlyOnceAllIsInFiles,
+pub enum Saved {
+    Yes,
+    OnlyAfterTheOthersAreInFiles,
+}
+
+struct NotSavedYet {
+    bytes_before: usize,
+    first_tx_before: u64,
+    last_before: (u64, i64),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -89,7 +95,6 @@ pub struct Used {
     pub journal_bytes: u64,
     pub live_bytes: u64,
     pub buried_bytes: u64,
-    pub bytes_that_had_no_room_kept: u64,
 }
 
 pub struct Opened<D> {
@@ -119,9 +124,7 @@ pub struct Store<D> {
     in_files: (u64, i64, Place),
     frozen_at: (u64, i64),
     last: (u64, i64),
-    memory_is_behind_what_is_saved: bool,
-    memory_may_grow_to: usize,
-    bytes_that_had_no_room_kept: usize,
+    not_saved_yet: Option<NotSavedYet>,
     pub(crate) mark: Mark,
     looks_over: (usize, u64),
     pub(crate) times_the_past_moved: u64,
@@ -134,7 +137,7 @@ impl<D: BlockDevice> Store<D> {
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
-            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, memory_is_behind_what_is_saved: false, memory_may_grow_to: 0, bytes_that_had_no_room_kept: 0, mark, looks_over: (0, 0),
+            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
     }
@@ -237,7 +240,6 @@ impl<D: BlockDevice> Store<D> {
             journal_bytes: sum(&mut self.journal.iter().map(|(s, _)| &s.file)),
             live_bytes: sum(&mut self.levels.iter().filter_map(|l| l.live.as_ref()).map(|r| &r.file)),
             buried_bytes: sum(&mut self.levels.iter().flat_map(|l| &l.buried).map(|r| &r.file)),
-            bytes_that_had_no_room_kept: self.bytes_that_had_no_room_kept as u64,
         }
     }
 
@@ -250,45 +252,23 @@ impl<D: BlockDevice> Store<D> {
         ((bytes + bytes / 8) as u64).div_ceil(self.bytes_of_a_chunk()) as u32 + around + CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE
     }
 
+    fn chunks_for_all_in_memory(&self) -> u32 {
+        self.chunks_for(self.active.bytes + self.frozen.as_ref().map_or(0, |m| m.bytes))
+    }
+
     pub fn has_to_be_opened_again(&self) -> bool {
-        self.memory_is_behind_what_is_saved
+        self.files.disk.has_failed()
     }
 
-    pub fn log(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
-        if self.memory_is_behind_what_is_saved {
-            return Err(StoreError::Failed);
-        }
-        let logged = self.save_record(record, bytes_in_files_at_most)?;
-        self.memory_is_behind_what_is_saved = true;
-        self.memory_may_grow_to = self.active.bytes + bytes_in_files_at_most;
-        Ok(logged)
+    // WHY: how much room a record takes is only known once all that follows from it is worked out. So that is done first, in memory, and taken back if it can't be saved.
+    pub fn begins_a_record(&mut self) {
+        self.not_saved_yet = Some(NotSavedYet { bytes_before: self.active.bytes, first_tx_before: self.active.first_tx, last_before: self.last });
     }
 
-    fn make_room_for_this_and_all_in_memory(&mut self, bytes: usize) -> Result<(), StoreError> {
-        let in_memory = self.active.bytes + self.frozen.as_ref().map_or(0, |m| m.bytes);
-        let needed = self.chunks_for(in_memory + bytes);
-        self.leave_room_to_merge_all_after(needed)?;
-        self.make_room(needed)
-    }
-
-    fn save_record(&mut self, record: &[u8], bytes_in_files_at_most: usize) -> Result<Logged, StoreError> {
-        let has_room = self.make_room_for_this_and_all_in_memory(bytes_in_files_at_most);
-        // WHY: what is half written counts twice, in memory and in its file.
-        if has_room == Err(StoreError::Full) && !(self.active.is_empty() && self.frozen.is_none()) {
-            self.put_all_in_files()?;
-            self.make_room_for_this_and_all_in_memory(bytes_in_files_at_most)?;
-        } else {
-            has_room?;
-        }
-        for _ in 0..2 {
-            match self.wal.append(&mut self.files.disk, record) {
-                Ok(()) => return Ok(Logged::Saved),
-                Err(AppendError::NoRoomNow) => self.put_all_in_files()?,
-                Err(AppendError::TooLargeForever) => return Ok(Logged::OnlyOnceAllIsInFiles),
-                Err(AppendError::Failed) => return Err(StoreError::Failed),
-            }
-        }
-        Ok(Logged::OnlyOnceAllIsInFiles)
+    pub fn takes_the_record_back(&mut self) {
+        let Some(n) = self.not_saved_yet.take() else { return };
+        self.active.take_back_all_after(n.last_before.0);
+        (self.active.bytes, self.active.first_tx, self.last) = (n.bytes_before, n.first_tx_before, n.last_before);
     }
 
     #[inline]
@@ -300,21 +280,41 @@ impl<D: BlockDevice> Store<D> {
         self.last = (tx, time);
     }
 
-    pub fn all_of_a_record_is_in_memory(&mut self, logged: Logged) -> Result<(), StoreError> {
-        self.bytes_that_had_no_room_kept = self.bytes_that_had_no_room_kept.max(self.active.bytes.saturating_sub(self.memory_may_grow_to));
-        self.memory_is_behind_what_is_saved = false;
-        let done = self.write_what_is_due(logged);
-        self.memory_is_behind_what_is_saved = done.is_err();
-        done
+    fn make_room_for_all_in_memory(&mut self) -> Result<(), StoreError> {
+        let needed = self.chunks_for_all_in_memory();
+        self.leave_room_to_merge_all_after(needed)?;
+        self.make_room(needed)
     }
 
-    fn write_what_is_due(&mut self, logged: Logged) -> Result<(), StoreError> {
-        self.active.until = self.wal.next();
-        if logged == Logged::OnlyOnceAllIsInFiles {
-            // WHY: no record in the ring has it. Should the newest root be lost, the one before must not lead past it without a word.
-            self.put_all_in_files()?;
-            return self.save_root();
+    pub fn save(&mut self, record: &[u8]) -> Result<Saved, StoreError> {
+        let has_others_in_memory = self.frozen.is_some() || self.not_saved_yet.as_ref().is_some_and(|n| n.bytes_before > 0);
+        match self.make_room_for_all_in_memory() {
+            // WHY: what is half written counts twice, in memory and in its file.
+            Err(StoreError::Full) if has_others_in_memory => return Ok(Saved::OnlyAfterTheOthersAreInFiles),
+            room => room?,
         }
+        match self.wal.append(&mut self.files.disk, record) {
+            Ok(()) => {
+                self.not_saved_yet = None;
+                self.active.until = self.wal.next();
+                let _it_is_saved_and_the_next_one_hears_of_it = self.write_what_is_due();
+                Ok(Saved::Yes)
+            }
+            Err(AppendError::NoRoomNow | AppendError::TooLargeForever) if has_others_in_memory => Ok(Saved::OnlyAfterTheOthersAreInFiles),
+            Err(AppendError::NoRoomNow | AppendError::TooLargeForever) => {
+                self.not_saved_yet = None;
+                self.active.until = self.wal.next();
+                // WHY: no record in the ring has it. Should the newest root be lost, the one before must not lead past it without a word. And nothing may follow it in the ring if it didn't get there.
+                let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root());
+                done.inspect_err(|_| self.files.disk.gives_up())?;
+                let _it_is_saved_and_the_next_one_hears_of_it = self.do_what_cannot_wait();
+                Ok(Saved::Yes)
+            }
+            Err(AppendError::Failed) => Err(StoreError::Failed),
+        }
+    }
+
+    fn write_what_is_due(&mut self) -> Result<(), StoreError> {
         let is_large = self.active.bytes >= self.most_in_memory();
         let of_the_ring = if self.frozen.is_some() { self.layout.wal_blocks * 3 / 4 } else { self.layout.wal_blocks * 3 / 8 };
         if is_large || self.wal.used_blocks() >= of_the_ring {
@@ -329,9 +329,9 @@ impl<D: BlockDevice> Store<D> {
         self.active.until = until;
     }
 
-    // WHY: half a record in a file would be there twice, as all of it is read from the ring again.
+    // WHY: what isn't saved yet may be taken back, and nobody takes it out of a file.
     fn freeze(&mut self) -> Result<(), StoreError> {
-        if self.memory_is_behind_what_is_saved {
+        if self.not_saved_yet.is_some() {
             return Err(StoreError::Failed);
         }
         if self.active.is_empty() {
@@ -383,7 +383,8 @@ impl<D: BlockDevice> Store<D> {
             Err(e) => {
                 flush.abandon(&mut self.files);
                 self.flush = Some(Flush::default());
-                return Err(e);
+                let some_room_only_waits_for_a_root = e == StoreError::Full && self.files.space.free_after_more_roots();
+                return if some_room_only_waits_for_a_root { self.save_root() } else { Err(e) };
             }
         };
         let (first_tx, until) = (mem.first_tx, mem.until);
@@ -648,7 +649,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn chunks_beside_a_flush(&self) -> u32 {
-        self.chunks_for(2 * self.most_in_memory()).min(self.files.space.chunks() / 8)
+        self.chunks_for(2 * self.most_in_memory()).min(self.files.space.chunks() / 8).max(self.chunks_for_all_in_memory())
     }
     fn room_beside_a_flush(&self) -> u32 {
         self.files.space.free().saturating_sub(self.chunks_beside_a_flush() + 1)

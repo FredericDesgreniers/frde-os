@@ -88,6 +88,9 @@ impl<D: BlockDevice> Mirrors<D> {
     pub fn blocks(&self) -> u64 {
         self.blocks_of_a_copy
     }
+    pub fn gives_up(&mut self) {
+        self.failed = true;
+    }
     pub fn has_failed(&self) -> bool {
         self.failed
     }

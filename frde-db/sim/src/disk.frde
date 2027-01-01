@@ -20,6 +20,7 @@ pub struct SimDisk {
     pub read_only: Vec<u64>,
     pub refused_writes: u64,
     pub ops: u64,
+    pub reads: u64,
     maybe_broken_by_a_power_cut: BTreeSet<u64>,
     pub encrypts_whole_blocks: bool,
     pub rng: Rng,
@@ -40,6 +41,7 @@ impl SimDisk {
             read_only: Vec::new(),
             refused_writes: 0,
             ops: 0,
+            reads: 0,
             maybe_broken_by_a_power_cut: BTreeSet::new(),
             encrypts_whole_blocks: false,
             rng: Rng::new(seed),
@@ -157,6 +159,7 @@ impl BlockDevice for SimDisk {
         self.blocks
     }
     fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.reads += 1;
         if self.crashed || Self::has_any(&self.broken, block, buf) || (self.read_error_permille > 0 && self.rng.below(1000) < self.read_error_permille) {
             return Err(IoError);
         }

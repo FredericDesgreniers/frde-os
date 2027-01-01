@@ -17,6 +17,7 @@ mod db;
 mod decimal;
 mod forget;
 mod key;
+mod listed;
 mod read;
 mod record;
 mod value;

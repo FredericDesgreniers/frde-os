@@ -1,6 +1,7 @@
 use crate::{
     db::{is_in_an_index, Db, DbError},
     key::{self, Place, Space},
+    listed::Listed,
     record::Transaction,
     value::Value,
 };
@@ -8,6 +9,9 @@ use alloc::{borrow::Cow, collections::BTreeSet, vec, vec::Vec};
 use core::ops::Bound;
 use db_disk::BlockDevice;
 use db_runs::{At, Entry, Fact, Look, Marks, Period};
+
+const FEWEST_LOOKED_UP_AT_ONCE: usize = 16;
+const MOST_LOOKED_UP_AT_ONCE: usize = 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row<'a> {
@@ -140,22 +144,45 @@ impl<D: BlockDevice> Db<D> {
             v.encode_in_order(&mut last);
         }
         let has_a_last = last.len() > prefix.len();
-        let pending: Vec<_> = self.pending.clone();
-        let mut damaged = false;
-        self.store.scan(&start, &prefix, at, |r| {
-            if has_a_last && !(r.key < &last[..] || is_last_itself && r.key.starts_with(&last)) {
-                return false;
+        let mut at_once = FEWEST_LOOKED_UP_AT_ONCE;
+        loop {
+            let (mut some, mut damaged): (Vec<Vec<u8>>, bool) = (vec![], false);
+            self.store.scan(&start, &prefix, at, |r| {
+                if has_a_last && !(r.key < &last[..] || is_last_itself && r.key.starts_with(&last)) {
+                    return false;
+                }
+                match Listed::decode(r.fact.value) {
+                    None => damaged = true,
+                    Some(listed) if !listed.is_here() || !before_it.is_empty() && r.key.starts_with(&before_it) => {}
+                    Some(_) => some.push(r.key.to_vec()),
+                }
+                !damaged && some.len() < at_once
+            })?;
+            if damaged {
+                return Err(DbError::Damaged);
             }
-            if !r.fact.value.is_empty() || !before_it.is_empty() && r.key.starts_with(&before_it) {
-                return true;
+            for k in &some {
+                let i = key::in_an_index(k).ok_or(DbError::Damaged)?;
+                // WHY: once a value was cleared its entry is gone, and one before it may be seen again.
+                if self.has_the_value(&i, at)? && !each(&i.entity) {
+                    return Ok(());
+                }
             }
-            let Some(i) = key::in_an_index(r.key) else {
-                damaged = true;
-                return false;
-            };
-            pending.iter().any(|x| r.fact.tx <= x.number && x.place.has(Space::Data, tenant, &i.entity, attribute)) || each(&i.entity)
+            match some.pop().filter(|_| some.len() + 1 == at_once) {
+                Some(last) => start = [&last[..], &[0]].concat(),
+                None => return Ok(()),
+            }
+            at_once = (at_once * 2).min(MOST_LOOKED_UP_AT_ONCE);
+        }
+    }
+
+    fn has_the_value(&mut self, i: &key::InAnIndex, at: At) -> Result<bool, DbError> {
+        let mut order = vec![];
+        let is_it = self.get(i.tenant, &i.entity, i.attribute, at, |r| {
+            r.value.encode_in_order(&mut order);
+            order == i.value_in_order
         })?;
-        if damaged { Err(DbError::Damaged) } else { Ok(()) }
+        Ok(is_it == Some(true))
     }
 
     fn find_by_looking_at_everything(&mut self, tenant: u32, attribute: u32, values: (Bound<Value>, Bound<Value>), at: At, mut each: impl FnMut(&[u8]) -> bool) -> Result<(), DbError> {

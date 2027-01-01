@@ -1,6 +1,7 @@
 use crate::{
     db::{Db, DbError, IS_DONE},
     key::{self, Place, Space, Which},
+    listed::Listed,
     record::{Head, Write},
     value::Value,
 };
@@ -119,8 +120,9 @@ impl Rewrites for Both<'_> {
                 if nobody_looks_there_any_more || self.is_gone(Space::Data, i.tenant, &i.entity, i.attribute, f.tx) {
                     return Change::Drop;
                 }
+                let Some(listed) = Listed::decode(f.value) else { return Change::Keep };
                 let mut changes = false;
-                Value::from_order(i.value_in_order, |v| changes = !matches!(self.by.value(i.tenant, &i.entity, i.attribute, f.tx, v), Change::Keep));
+                Value::from_order(i.value_in_order, |v| changes = !matches!(self.by.value(i.tenant, &i.entity, i.attribute, listed.who_wrote_the_value(f.tx), v), Change::Keep));
                 drop_if(changes)
             }
             Some(n) => {

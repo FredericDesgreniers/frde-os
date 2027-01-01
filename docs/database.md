@@ -22,7 +22,7 @@ happened in order, `transactions_before` the same from the newest, and `changes`
 
 - **A transaction names its partition**, and each partition has one log and one writer. A number means something in its partition only.
 - **The same log always gives the same database**, with the same indexes, answers and rights. That is what copies are made with.
-- **Transactions sent together are saved together**, or none of them if there is an error. After one that tells the system something, such as what has to be kept, the others have to be sent again, as it decides what they may do.
+- **Transactions sent together are saved together**, or none of them. If the disk fails while they are saved (`Failed`), nobody can tell which until it's opened again. Sending them once more with the same `id` is safe either way. After one that tells the system something, such as what has to be kept, the others have to be sent again, as it decides what they may do.
 - **A transaction can say what it saw** (`expects`), and does nothing if that has changed. One with an id happens once, however often it's sent.
 - **Money** is a `Decimal`, which is exact.
 - **What comes with time**: `what_happens` says what begins or ends between two times, of what is known already.
@@ -111,7 +111,8 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - **The id of a transaction is kept for ever**, about 40 bytes each, so that the same one never happens twice.
 - **Numbers show how busy a partition is** to everyone who may use it. Time that an answer takes isn't hidden either.
 - **Whoever may rule a tenant can give themselves everything in it.**
-- An index needs room for itself. If there is too little, turning it on is refused, and nothing else changes.
+- An index needs room for itself. If there is too little, turning it on is refused, and so is a write that changes too much of one, and nothing else changes. How much room something takes is worked out before it's saved.
+- What an index finds is looked up once more, as a value may have been cleared since. That is about 1 µs for each.
 - Only values of up to 512 bytes are in an index. One that is made again starts anew, and the next erase clears the old one.
 - After an error while saving, a database saves nothing more until it's opened again, as it may not know all that it saved.
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.

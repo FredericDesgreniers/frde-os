@@ -25,7 +25,7 @@ fn main() {
     let t = Instant::now();
     let (mut tx, mut raw) = (0, 0u64);
     while tx < n {
-        let logged = s.log(&[7; 100 * 256], 100 * 256).unwrap();
+        s.begins_a_record();
         for _ in 0..256 {
             tx += 1;
             let key = format!("e{:08}", rng.below(n / 10));
@@ -34,7 +34,7 @@ fn main() {
             s.put(&key, &Fact { tx, from: rng.below(1_000_000) as i64, to: FOREVER, value: &[9; 40] });
         }
         s.note(tx, tx as i64, b"");
-        s.all_of_a_record_is_in_memory(logged).unwrap();
+        assert_eq!(s.save(&[7; 100 * 256]), Ok(Saved::Yes));
         for _ in 0..2 { s.step().unwrap(); }
     }
     let d = t.elapsed();

@@ -2451,8 +2451,8 @@ test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
 [[rule]]
 rule = "What no record in the ring has is in both roots"
 file = "frde-db/runs/src/store.frde"
-code = "return self.save_root();"
-without = "return Ok(());"
+code = "self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root())"
+without = "self.freeze().and_then(|()| self.finish_the_flush())"
 test = "frde-db/runs/tests/chaos.frde a_lost_root_loses_nothing"
 
 [[rule]]
@@ -2477,11 +2477,11 @@ without = "h.index > self.next.index + 1000"
 test = "frde-db/wal/tests/ring.frde damage_is_repaired_or_said_and_only_the_last_record_can_look_unfinished"
 
 [[rule]]
-rule = "An index forgets a value that was replaced"
+rule = "What was replaced doesn't slow an index down"
 file = "frde-db/facts/src/db.frde"
 code = "old != w.value && is_in_an_index(&old)"
 without = "false"
-test = "frde-db/facts/tests/model.frde everything_is_as_in_the_model_a"
+test = "frde-db/facts/tests/rules.frde what_was_replaced_does_not_slow_an_index_down"
 
 [[rule]]
 rule = "Asking twice does it once"
@@ -2696,8 +2696,8 @@ test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_every
 [[rule]]
 rule = "What an index needs is read before a transaction is saved"
 file = "frde-db/facts/src/db.frde"
-code = "in_indexes += self.reads_what_indexes_need_for(t)?;"
-without = ""
+code = "all.iter().try_for_each(|t| self.absorb(t)).and_then(|()| Ok(self.store.save(record)?))"
+without = "self.store.save(record).map_err(DbError::from).and_then(|s| all.iter().try_for_each(|t| self.absorb(t)).map(|()| s))"
 test = "frde-db/facts/tests/rules.frde an_index_over_damage_is_refused_and_everything_else_stays"
 
 [[rule]]
@@ -2743,11 +2743,11 @@ without = "false"
 test = "crates/sim/tests/history.frde an_old_disk_stays_as_it_was_if_its_first_copy_cannot_be_repaired"
 
 [[rule]]
-rule = "Half a record never gets into a file"
+rule = "Nothing stays of a record that couldn't be saved"
 file = "frde-db/runs/src/store.frde"
-code = "self.memory_is_behind_what_is_saved = true;"
+code = "self.active.take_back_all_after(n.last_before.0);"
 without = ""
-test = "frde-db/facts/tests/rules.frde half_a_record_never_gets_into_a_file"
+test = "frde-db/runs/tests/chaos.frde nothing_stays_of_a_record_that_has_no_room"
 
 [[rule]]
 rule = "An index that is made again doesn't find what changed while there was none"
@@ -2771,24 +2771,24 @@ without = "false"
 test = "frde-db/access/tests/enemy.frde what_a_user_forgets_with_something_else_stays_forgotten"
 
 [[rule]]
-rule = "Nothing is saved after a record that didn't get into the files"
+rule = "Room that only waits for the next root is used before a disk counts as full"
 file = "frde-db/runs/src/store.frde"
-code = "self.memory_is_behind_what_is_saved = done.is_err();"
-without = ""
-test = "frde-db/runs/tests/chaos.frde nothing_follows_a_record_that_did_not_get_into_the_files"
+code = "e == StoreError::Full && self.files.space.free_after_more_roots()"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde what_is_saved_always_gets_into_the_files"
 
 [[rule]]
 rule = "What is half written isn't counted twice when there is little room"
 file = "frde-db/runs/src/store.frde"
-code = "has_room == Err(StoreError::Full)"
+code = "self.frozen.is_some() || self.not_saved_yet.as_ref().is_some_and(|n| n.bytes_before > 0)"
 without = "false"
 test = "frde-db/runs/tests/chaos.frde what_is_half_written_does_not_count_twice"
 
 [[rule]]
 rule = "An index is only made, or written to, if there is room for it"
-file = "frde-db/facts/src/db.frde"
-code = "around_all + in_indexes"
-without = "around_all"
+file = "frde-db/runs/src/store.frde"
+code = "self.make_room(needed)"
+without = "Ok(())"
 test = "frde-db/facts/tests/rules.frde an_index_that_has_no_room_is_refused_and_everything_else_goes_on"
 
 [[rule]]
@@ -2801,7 +2801,7 @@ test = "frde-db/facts/tests/rules.frde an_index_made_while_something_is_forgotte
 [[rule]]
 rule = "What is kept or forgotten counts for the next of a group"
 file = "frde-db/facts/src/db.frde"
-code = "t.writes.iter().any(|w| w.space == Space::System)"
+code = "writes.iter().any(|w| w.space == Space::System)"
 without = "false"
 test = "frde-db/facts/tests/rules.frde nothing_gets_past_what_has_to_be_kept_or_gone"
 
@@ -2813,11 +2813,11 @@ without = "false"
 test = "frde-db/facts/tests/rules.frde nothing_gets_past_what_has_to_be_kept_or_gone"
 
 [[rule]]
-rule = "A copy that failed halfway shows nothing"
+rule = "A copy that couldn't save says nothing until it's opened again"
 file = "frde-db/facts/src/copy.frde"
 code = "self.db.store.has_to_be_opened_again()"
 without = "false"
-test = "frde-db/facts/tests/rules.frde a_copy_that_failed_halfway_says_nothing_until_it_is_opened_again"
+test = "frde-db/facts/tests/rules.frde a_copy_that_could_not_read_or_save_never_shows_half_of_it"
 
 [[rule]]
 rule = "Nothing counts as gone if an index may have taken it meanwhile"
@@ -2827,11 +2827,11 @@ without = "false"
 test = "frde-db/facts/tests/rules.frde what_an_index_takes_while_values_are_cleared_is_cleared_too"
 
 [[rule]]
-rule = "The room for what a write replaces in an index is counted too"
-file = "frde-db/facts/src/db.frde"
-code = "in_a_key(w.entity) + 2 * old.len()"
-without = "0"
-test = "frde-db/facts/tests/rules.frde a_write_over_many_periods_is_refused_if_what_it_replaces_has_no_room_in_the_index"
+rule = "A long key counts as often as it may be in a file"
+file = "frde-db/runs/src/mem.frde"
+code = "key.len() > LONGEST_KEY_THAT_HARDLY_COUNTS_IN_AN_INDEX"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde what_is_saved_always_gets_into_the_files"
 
 [[rule]]
 rule = "Nobody forgets that something has to be kept"
@@ -2846,3 +2846,17 @@ file = "frde-db/facts/src/forget.frde"
 code = "new[..] != *f.value"
 without = "true"
 test = "frde-db/facts/tests/rules.frde what_an_index_takes_while_values_are_cleared_is_cleared_too"
+
+[[rule]]
+rule = "An index forgets a value by who wrote it, and not by who replaced it"
+file = "frde-db/facts/src/forget.frde"
+code = "listed.who_wrote_the_value(f.tx)"
+without = "f.tx"
+test = "frde-db/facts/tests/rules.frde an_index_never_has_a_value_that_was_cleared_where_it_was_written"
+
+[[rule]]
+rule = "An index that lost an entry never finds what was there before it"
+file = "frde-db/facts/src/read.frde"
+code = "self.has_the_value(&i, at)?"
+without = "true"
+test = "frde-db/facts/tests/rules.frde an_index_never_has_a_value_that_was_cleared_where_it_was_written"

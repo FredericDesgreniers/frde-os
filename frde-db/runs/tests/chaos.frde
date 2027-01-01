@@ -52,11 +52,23 @@ fn put<D: BlockDevice>(s: &mut Store<D>, (tx, time, facts): &(u64, i64, Vec<Know
     s.note(*tx, *time, format!("note of {tx}").as_bytes());
 }
 
+fn try_to_save<D: BlockDevice>(s: &mut Store<D>, all: &(u64, i64, Vec<Known>), record: &[u8]) -> Result<Saved, StoreError> {
+    s.begins_a_record();
+    put(s, all);
+    let saved = s.save(record);
+    if saved != Ok(Saved::Yes) {
+        s.takes_the_record_back();
+    }
+    saved
+}
+
 fn commit<D: BlockDevice>(s: &mut Store<D>, tx: u64, time: i64, facts: &[Known]) -> Result<(), StoreError> {
-    let record = encode(tx, time, facts);
-    let logged = s.log(&record, record.len() * 2)?;
-    put(s, &(tx, time, facts.to_vec()));
-    s.all_of_a_record_is_in_memory(logged)
+    let (all, record) = ((tx, time, facts.to_vec()), encode(tx, time, facts));
+    if try_to_save(s, &all, &record)? == Saved::OnlyAfterTheOthersAreInFiles {
+        s.put_all_in_files()?;
+        assert_eq!(try_to_save(s, &all, &record)?, Saved::Yes);
+    }
+    Ok(())
 }
 
 fn open(d: SimDisk) -> Store<SimDisk> {
@@ -975,18 +987,68 @@ fn damage_in_both_copies_never_stops_new_writes() {
 }
 
 #[test]
-fn nothing_follows_a_record_that_did_not_get_into_the_files() {
+fn nothing_stays_of_a_record_that_has_no_room() {
     let (mut s, one) = (Store::format(SimDisk::new(4000, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false }, no_marks).unwrap(), |tx, len| vec![Known { key: b"k".to_vec(), tx, from: 0, to: FOREVER, value: vec![7; len] }]);
     commit(&mut s, 1, 1, &one(1, 10)).unwrap();
-    let larger_than_the_disk = (2, 2, one(2, 20_000_000));
-    let logged = s.log(&[2; 2_000_000], 0).unwrap();
-    assert_eq!(logged, Logged::OnlyOnceAllIsInFiles);
-    put(&mut s, &larger_than_the_disk);
-    assert_eq!(s.all_of_a_record_is_in_memory(logged), Err(StoreError::Full));
-    assert_eq!(commit(&mut s, 3, 3, &one(3, 10)), Err(StoreError::Failed));
+    for length_of_the_record in [10, 2_000_000] {
+        s.put_all_in_files().unwrap();
+        let another = Known { key: b"another".to_vec(), tx: 2, from: 0, to: FOREVER, value: vec![] };
+        let larger_than_the_disk = (2, 2, [one(2, 20_000_000), vec![another]].concat());
+        assert_eq!(try_to_save(&mut s, &larger_than_the_disk, &vec![2; length_of_the_record]), Err(StoreError::Full));
+        assert_eq!((s.last_tx(), everything(&mut s, 2).unwrap().len()), (1, 1));
+    }
+    commit(&mut s, 2, 2, &one(2, 20)).unwrap();
+    let before = everything(&mut s, 2).unwrap();
+    assert_eq!(before.len(), 1);
     let mut s = open(s.into_device());
-    assert_eq!(s.last_tx(), 1);
-    commit(&mut s, 2, 2, &one(2, 10)).unwrap();
+    assert_eq!((s.last_tx(), everything(&mut s, 2).unwrap()), (2, before));
+}
+
+#[test]
+fn what_is_saved_always_gets_into_the_files() {
+    let (mut saved, mut refused) = (0, 0);
+    for seed in 0..150 {
+        let mut rng = Rng::new(seed);
+        let mut s = Store::format(SimDisk::new(640 + rng.below(3000), seed), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false }, no_marks).unwrap();
+        let (longest_key, longest_value, most_facts) = ([20, 300, 3000, 20_000][rng.below(4) as usize], [1, 100, 5000, 40_000][rng.below(4) as usize], [1, 30, 300][rng.below(3) as usize]);
+        let mut in_a_row = 0;
+        for tx in 1.. {
+            let facts: Vec<Known> = (0..1 + rng.below(most_facts)).map(|n| {
+                let key = (0..1 + rng.below(longest_key)).map(|_| rng.next() as u8).chain([n as u8]).collect();
+                let from = rng.below(50) as i64;
+                Known { key: if rng.one_in(4) { vec![n as u8; longest_key as usize] } else { key }, tx, from, to: if rng.one_in(3) { from + 9 } else { FOREVER }, value: (0..rng.below(longest_value)).map(|_| rng.next() as u8).collect() }
+            }).collect();
+            let all = (s.last_tx() + 1, tx as i64, facts.into_iter().map(|f| Known { tx: s.last_tx() + 1, ..f }).collect::<Vec<_>>());
+            match commit(&mut s, all.0, all.1, &all.2) {
+                Ok(()) => (saved, in_a_row) = (saved + 1, 0),
+                Err(e) => {
+                    assert_eq!(e, StoreError::Full, "seed {seed}");
+                    (refused, in_a_row) = (refused + 1, in_a_row + 1);
+                }
+            }
+            if rng.one_in(6) || in_a_row == 5 {
+                s.put_all_in_files().unwrap_or_else(|e| panic!("seed {seed}, {tx}: {e:?} {:?}", s.used()));
+            }
+            if rng.one_in(3) {
+                s.step().unwrap_or_else(|e| panic!("seed {seed}, {tx}: {e:?} {:?}", s.used()));
+            }
+            if in_a_row == 5 || tx > 1500 {
+                break;
+            }
+        }
+    }
+    assert!(saved > 2000 && refused > 300, "{saved} {refused}");
+}
+
+#[test]
+fn records_that_are_larger_than_the_ring_do_not_pile_up() {
+    let mut s = Store::format(SimDisk::new(20_000, 1), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+    for tx in 1..300 {
+        let all = (tx, tx as i64, vec![Known { key: format!("k{}", tx % 3).into_bytes(), tx, from: 0, to: FOREVER, value: vec![tx as u8; 1000] }]);
+        s.put_all_in_files().unwrap();
+        assert_eq!(try_to_save(&mut s, &all, &vec![0; 4_000_000]), Ok(Saved::Yes));
+        assert!(s.used().levels < 40, "{:?}", s.used());
+    }
 }
 
 #[test]
@@ -997,10 +1059,7 @@ fn what_is_half_written_does_not_count_twice() {
     let one = |tx, len| vec![Known { key: format!("k{tx}").into_bytes(), tx, from: 0, to: FOREVER, value: vec![7; len] }];
     let (large, parts) = (most_of_the_room / 100, 100);
     let all: Vec<Known> = (0..parts).flat_map(|n| one(1, large).into_iter().map(move |f| Known { key: format!("l{n}").into_bytes(), ..f })).collect();
-    let logged = s.log(b"a short record of which much follows, such as an index", most_of_the_room + parts * 200).unwrap();
-    assert_eq!(logged, Logged::Saved);
-    put(&mut s, &(1, 1, all));
-    s.all_of_a_record_is_in_memory(logged).unwrap();
+    assert_eq!(try_to_save(&mut s, &(1, 1, all), b"a short record of which much follows, such as an index"), Ok(Saved::Yes));
     let mut tx = 2;
     while s.used().live_bytes == 0 {
         commit(&mut s, tx, tx as i64, &one(tx, 10)).unwrap();

@@ -129,7 +129,6 @@ fn the_past_is_what_happened(seeds: std::ops::Range<u64>) {
             let oldest = rt.oldest();
             println!("seed {seed}: {} events, oldest {oldest:?}, {right} moments, {:?}", rt.state().events, rt.kept().used());
             assert!(right > 100, "seed {seed}: only {right} moments");
-            assert_eq!(rt.kept().used().bytes_that_had_no_room_kept, 0);
             now += 1000;
             rt = open(rt.into_device(), now);
         }
@@ -161,7 +160,6 @@ fn a_full_storage_goes_on_whatever_happens() {
             if rng.below(3) == 0 {
                 rt.pump(now).unwrap_or_else(|e| panic!("seed {seed}, change {i}: {e:?} {:?}", rt.kept().used()));
             }
-            assert_eq!(rt.kept().used().bytes_that_had_no_room_kept, 0, "seed {seed}, change {i}");
             if seed >= 3 || rng.below(50) == 0 {
                 let before = rt.state().files.clone();
                 rt = fos_sim::open(rt.into_device(), now, fos_sim::EXTENSIONS).unwrap_or_else(|(e, _)| panic!("seed {seed}, change {i}: {e:?}")).0;
