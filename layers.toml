@@ -58,6 +58,7 @@ attacks = [
     "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer",
     "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see",
     "frde-db/access/tests/enemy.frde who_may_only_forget_their_own_shows_nothing_that_others_forgot",
+    "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it",
 ]
 
 # Only for tests: a disk that breaks, and a made-up trading firm that pushes the database.
