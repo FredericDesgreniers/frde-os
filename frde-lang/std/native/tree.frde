@@ -16,10 +16,13 @@ pub struct Node {
     pub value: Cell<&'static str>,
     pub is_checked: Cell<bool>,
     pub scrolled: Cell<(f32, f32)>,
+    pub shown_at: Cell<Shown>,
     pub listeners: All<(&'static str, V)>,
     start_of_several: Cell<Option<N>>,
     now: Cell<Option<N>>,
 }
+#[derive(Clone, Copy, Default)]
+pub struct Shown { pub left: f32, pub left_within: f32, pub room: f32, pub others_go_by_it: bool }
 impl PartialEq for Node { fn eq(&self, o: &Node) -> bool { std::ptr::eq(self, o) } }
 pub struct Page { pub body: Cell<Option<N>>, pub changed: Cell<bool>, read: RefCell<Option<HashMap<usize, N>>> }
 pub static PAGE: OfOneThread<Page> = OfOneThread::new(Page { body: Cell::new(None), changed: Cell::new(true), read: RefCell::new(None) });
@@ -29,7 +32,7 @@ pub fn stays(s: &str) -> &'static str { kept(s.to_string()).as_str() }
 pub fn new_node(kind: Kind, tag: &'static str, text: &'static str) -> N {
     kept(Node {
         kind, tag, text: Cell::new(text), parent: Cell::new(None), first: Cell::new(None), last: Cell::new(None), before: Cell::new(None), after: Cell::new(None), attributes: RefCell::new(vec![]), styles: RefCell::new(vec![]),
-        value: Cell::new(""), is_checked: Cell::new(false), scrolled: Cell::new((0.0, 0.0)), listeners: All::new(), start_of_several: Cell::new(None), now: Cell::new(None),
+        value: Cell::new(""), is_checked: Cell::new(false), scrolled: Cell::new((0.0, 0.0)), shown_at: Cell::new(Shown::default()), listeners: All::new(), start_of_several: Cell::new(None), now: Cell::new(None),
     })
 }
 pub fn new_text(s: &'static str) -> N { new_node(Kind::Text, "", s) }

@@ -53,7 +53,7 @@ impl<'a> Scene<'a> {
         while !s.later.is_empty() { let mut all = std::mem::take(&mut s.later); all.sort_by_key(|p| p.0.style.layer); for (p, how) in all { s.add(&p, (0.0, 0.0), &how, &how); } }
         s
     }
-    fn put(&mut self, at: Rect, how: &How, what: What) { let at = at.and(how.clip.rect); if !at.is_empty() { self.list.push(Draw { at, clip: how.clip.clone(), what }); } }
+    fn put(&mut self, at: Rect, how: &How, what: What) { let at = at.and(how.clip.rect); if !at.is_empty() && how.fade > 0.0 { self.list.push(Draw { at, clip: how.clip.clone(), what }); } }
     fn add(&mut self, p: &Placed, (x, y): (f32, f32), how: &How, window: &How) {
         let s = &*p.style;
         let (x, y) = (x + p.x, y + p.y);
@@ -64,7 +64,6 @@ impl<'a> Scene<'a> {
         how.dx += s.shift[0].of(p.w).unwrap_or(0.0) * how.k;
         how.dy += s.shift[1].of(p.h).unwrap_or(0.0) * how.k;
         if s.turn != 0.0 { how.turn = (s.turn, (x + p.w / 2.0) * how.k + how.dx, (y + p.h / 2.0) * how.k + how.dy); }
-        if how.fade <= 0.0 { return }
         let k = how.k;
         let to = |x: f32, y: f32, w: f32, h: f32| Rect { x: x * k + how.dx, y: y * k + how.dy, r: (x + w) * k + how.dx, b: (y + h) * k + how.dy };
         let rect = to(x, y, p.w, p.h).whole();

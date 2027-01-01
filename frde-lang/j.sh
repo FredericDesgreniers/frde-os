@@ -11,7 +11,7 @@ one() {
 }
 # The components of the system, where a page is made of them.
 made_of() { grep -q "^ *use fos_web_" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; grep -q "^ *use fos_web_d" $1 && echo fos_web_data=../crates/web-data/src/lib.frde; grep -q "^ *use fos_web_db" $1 && echo fos_web_db=../crates/web-db/src/lib.frde; }
-in_chrome() { for size in $(case $2 in data) echo 780,580 1400,900;; *) echo 780,580;; esac); do node tests/web/page.mjs $1 tests/web/$2.mjs $size || return 1; done; }
+in_chrome() { for size in $(case $2 in (data) echo 780,580 1400,900;; (*) echo 780,580;; esac); do node tests/web/page.mjs $1 tests/web/$2.mjs $size || return 1; done; }
 # A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html

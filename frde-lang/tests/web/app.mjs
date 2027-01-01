@@ -14,7 +14,8 @@ const todo = {
     ["press", a_tag(".ui-slider"), 0.25], ["press", a_button("Go")],
   ],
   look_dark: [[420, 800, "dark"], ["scroll", 200, 400, 300]],
-  data: [[1300, 800, "light"], ["press", a_tag(".data-fold:last-of-type > button")], ["scroll", 800, 500, 300]],
+  data: [[1300, 800, "light"], ["press", a_tag(".data-fold:last-of-type > button")], ["scroll", 800, 500, 300],
+    ["drag", a_tag(".data-edge"), 60, 5], ["key", "ArrowLeft"], ["drag", a_tag(".data-edge"), -900, 0], ["twice", a_tag(".data-edge")], ["drag", a_tag(".data-edge"), 40, 300]],
   data_narrow: [[700, 600, "dark"]],
 };
 const [[w, h, mode], ...steps] = todo[name];
@@ -59,11 +60,18 @@ const lines = [`size ${w} ${h} 2 ${mode}`, "wait 600"], wanted = [];
 const look = async (after) => { lines.push("where", "says"); wanted.push([after, await value(WHERE), await value(`[...document.body.querySelectorAll("script")].forEach((s) => s.remove()), document.body.textContent.split(/\\s+/).filter(Boolean).join(" ")`)]); };
 await look("at first");
 for (const [what, ...with_] of steps) {
-  if (what === "press") {
-    const [tag, part = 0.5] = with_;
-    const [x, y] = await value(`(() => { const b = ${tag}.getBoundingClientRect(); return [Math.round(b.x + b.width * ${part}), Math.round(b.y + b.height / 2)]; })()`);
-    for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) await ask("Input.dispatchMouseEvent", { type, x, y, button: type === "mouseMoved" ? "none" : "left", clickCount: 1 });
-    lines.push(`press ${x} ${y}`);
+  const middle_of = (tag, part = 0.5) => value(`(() => { const b = ${tag}.getBoundingClientRect(); return [Math.round(b.x + b.width * ${part}), Math.round(b.y + b.height / 2)]; })()`);
+  const mouse = (type, x, y, clickCount = 1) => ask("Input.dispatchMouseEvent", { type, x, y, button: "left", buttons: type === "mouseReleased" ? 0 : 1, clickCount });
+  if (what === "press" || what === "twice") {
+    const [x, y] = await middle_of(...with_);
+    await ask("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+    for (const n of what === "twice" ? [1, 2] : [1]) { await mouse("mousePressed", x, y, n); await mouse("mouseReleased", x, y, n); }
+    lines.push(`${what} ${x} ${y}`);
+  } else if (what === "drag") {
+    const [x, y] = await middle_of(with_[0]), to = [x + with_[1], y + with_[2]];
+    await ask("Input.dispatchMouseEvent", { type: "mouseMoved", x, y, button: "none" });
+    await mouse("mousePressed", x, y); await mouse("mouseMoved", ...to); await value(settles); await mouse("mouseReleased", ...to);
+    lines.push(`down ${x} ${y}`, `move ${to.join(" ")}`, `up ${to.join(" ")}`);
   } else if (what === "write") {
     await ask("Input.insertText", { text: with_[0] });
     lines.push(`write ${with_[0]}`);
@@ -80,7 +88,12 @@ for (const [what, ...with_] of steps) {
   await look(`after ${what} ${with_.join(" ")}`);
 }
 
-const said = execFileSync(app, ["--script"], { input: lines.join("\n") + "\n", encoding: "utf8", timeout: 30_000, maxBuffer: 1 << 26 }).trimEnd().split("\n");
+const run = (lines) => execFileSync(app, ["--script"], { input: lines.join("\n") + "\n", encoding: "utf8", timeout: 30_000, maxBuffer: 1 << 26, env: { ...process.env, HOME: own } }).trimEnd().split("\n");
+const said = run(lines);
+if (name === "data") {
+  const sidebar = (said) => said.findLast((l) => l.includes("data-sidebar")), again = sidebar(run([...lines.slice(0, 2), "where"])), first = sidebar(said.slice(0, said.findIndex((l) => l.startsWith("says"))));
+  if (again !== sidebar(said) || again === first) { console.error(`${name}: who comes back finds ${again}, was ${sidebar(said)}, and first ${first}`); end(1); }
+}
 let bad = 0, good = 0, now = [];
 const is_wrong = (...why) => { if (bad++ < 12) console.error(...why); };
 for (const line of said) {

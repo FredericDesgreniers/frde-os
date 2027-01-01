@@ -91,7 +91,7 @@ fn by_a_socket_that_was_given() {
     let to_give = Stdio::from(OwnedFd::from(UnixListener::bind(&at).unwrap()));
     let waits = || { let mut c = UnixStream::connect(&at).unwrap(); c.write_all(b"?").unwrap(); c };
     let mut all = [waits(), waits()];
-    let mut program = Command::new("/proc/self/exe");
+    let mut program = Command::new(std::env::current_exe().unwrap());
     program.arg(LETS_IN_ONE).stdin(to_give);
     for c in &mut all {
         println!("{}", program.status().unwrap().success());

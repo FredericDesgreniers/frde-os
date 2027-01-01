@@ -1,8 +1,8 @@
 // WHY: all that a window does for a page but for the window itself: a system only says what someone did, and shows the dots.
-use super::{all_that_the_window_is_asked, tell_the_window, Wish, WINDOW, css::{self, Around, Color, Sheet}, font::Font, go_on_until_idle, layout::{Fonts, Moves, Page, Placed}, paint::{Canvas, Rect, Scene, Seen, Typing}, tell, tree::{self, Kind, N}};
+use super::{all_that_the_window_is_asked, tell_the_window, Wish, WINDOW, css::{self, Around, Color, Sheet}, font::Font, go_on_until_idle, layout::{Fonts, Moves, Page, Placed}, paint::{Canvas, Rect, Scene, Seen, Typing}, tell, tree::{self, Shown, Kind, N}};
 use std::{cell::RefCell, time::Duration};
 
-pub struct View { pub canvas: Canvas, sheet: Sheet, fonts: Fonts, pub around: Around, pub k: f32, seen: Vec<Seen>, from: usize, to: usize, pub caret_shows: bool, pressed: Option<N>, is_stale: bool, is_choosing: bool, began: Option<&'static str>, moves: RefCell<Moves>, opens: Vec<&'static str> }
+pub struct View { pub canvas: Canvas, sheet: Sheet, fonts: Fonts, pub around: Around, pub k: f32, seen: Vec<Seen>, from: usize, to: usize, pub caret_shows: bool, pressed: Option<N>, is_stale: bool, is_choosing: bool, times: usize, began: Option<&'static str>, moves: RefCell<Moves>, opens: Vec<&'static str> }
 
 fn font(bytes: Vec<u8>) -> Option<&'static Font> { Some(Box::leak(Box::new(Font::read(Box::leak(bytes.into_boxed_slice()))?))) }
 // WHY: letters that a page doesn't bring itself are those of the system. Without any there is nothing to show.
@@ -25,7 +25,7 @@ impl View {
         let fonts = fonts(&mut sheet);
         let around = Around { width, height, is_dark, hover: None, active: None, focus: None, shows_focus: false, moves: true };
         WINDOW.around.set(Some(around));
-        View { canvas: Canvas::new(), sheet, fonts, around, k, seen: vec![], from: 0, to: 0, caret_shows: true, pressed: None, is_stale: true, is_choosing: false, began: None, moves: RefCell::new(Moves::default()), opens: vec![] }
+        View { canvas: Canvas::new(), sheet, fonts, around, k, seen: vec![], from: 0, to: 0, caret_shows: true, pressed: None, is_stale: true, is_choosing: false, times: 0, began: None, moves: RefCell::new(Moves::default()), opens: vec![] }
     }
     pub fn place(&self) -> Placed {
         let mut moves = self.moves.borrow_mut();
@@ -60,6 +60,10 @@ impl View {
         let select = if self.around.is_dark { Color { r: 0.25, g: 0.39, b: 0.63, a: 1.0 } } else { Color { r: 0.7, g: 0.84, b: 1.0, a: 1.0 } };
         let mut scene = Scene::of(&placed, size, self.k, &self.fonts, typing, select);
         self.seen = std::mem::take(&mut scene.seen);
+        for s in self.seen.iter().filter(|s| !s.is_text) {
+            let (left, border) = (s.at.x / s.k, s.style.border);
+            s.node.shown_at.set(Shown { left, left_within: left + border[3], room: (s.at.r - s.at.x) / s.k - border[1] - border[3], others_go_by_it: s.style.is_placed });
+        }
         self.canvas.show(scene, (size.0 * self.k).round() as usize, (size.1 * self.k).round() as usize)
     }
     fn do_what_is_asked(&mut self) -> bool {
@@ -104,9 +108,10 @@ impl View {
     fn around_is_another(&mut self) { WINDOW.around.set(Some(self.around)); tell_the_window("change"); tell_the_window("resize"); self.anew(); }
 
     fn at(&self, x: f32, y: f32) -> Option<&Seen> { let (x, y) = (x * self.k, y * self.k); self.seen.iter().rev().find(|s| s.at.and(s.clip).has(x, y) && s.node.kind == Kind::Tag) }
+    fn points_at(&self, x: f32, y: f32) -> Option<N> { WINDOW.holds.get().or_else(|| self.at(x, y).map(|s| s.node)) }
     pub fn is_a_hand(&self) -> Option<bool> { let n = self.around.hover?; if is_written_in(n) { return None } Some(self.seen.iter().rev().find(|s| s.node == n && !s.is_text).is_some_and(|s| s.style.is_hand)) }
     pub fn pointer_moved(&mut self, x: f32, y: f32) {
-        let now = self.at(x, y).map(|s| s.node);
+        let now = self.points_at(x, y);
         if now != self.around.hover { self.around.hover = now; self.anew(); }
         if let Some(n) = self.pressed {
             if n.tag == "input" && n.attribute("type") == Some("range") { self.slide(n, x, "input"); }
@@ -118,6 +123,7 @@ impl View {
     pub fn pressed(&mut self, x: f32, y: f32, times: usize, longer: bool) {
         let Some(n) = self.at(x, y).map(|s| s.node) else { return };
         (self.around.active, self.pressed, self.around.shows_focus) = (Some(n), Some(n), false);
+        self.times = times;
         self.anew();
         if !tell(n, "pointerdown", "", (x as f64, y as f64)) { return }
         self.focus(up_from(n).find(|n| can_have_focus(n)));
@@ -134,11 +140,13 @@ impl View {
         (self.around.active, self.is_choosing) = (None, false);
         self.anew();
         let Some(n) = was else { return };
-        let now = self.at(x, y).map(|s| s.node);
+        let now = self.points_at(x, y);
         tell(now.unwrap_or(n), "pointerup", "", (x as f64, y as f64));
+        WINDOW.holds.set(None);
         if n.tag == "input" && n.attribute("type") == Some("range") { tell(n, "change", "", (0.0, 0.0)); return }
         let Some(both) = now.and_then(|now| up_from(n).find(|a| up_from(now).any(|b| std::ptr::eq(*a, b)))) else { return };
         self.click(both, (x as f64, y as f64));
+        if self.times == 2 { tell(both, "dblclick", "", (x as f64, y as f64)); }
     }
     // WHY: what a press does by itself, as a browser has it, unless who listens says no.
     pub fn click(&mut self, n: N, at: (f64, f64)) {

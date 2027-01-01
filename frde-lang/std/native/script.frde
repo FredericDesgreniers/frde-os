@@ -47,6 +47,9 @@ pub fn open(begin: &dyn Fn()) {
                 let on = v.seen().iter().find(|s| !s.is_text && s.node.kind == Kind::Tag && super::css::is_one(rest, s.node, &v.around)).map(|s| ((s.at.x + s.at.r) / 2.0 / v.k, (s.at.y + s.at.b) / 2.0 / v.k));
                 match on { Some((x, y)) => { v.pointer_moved(x, y); v.pressed(x, y, 1, false); v.go_on(); v.let_go(x, y); } None => println!("there is no {rest} to press") }
             }
+            ("twice", &[x, y]) => for times in [1, 2] { v.pointer_moved(x, y); v.pressed(x, y, times, false); v.go_on(); v.let_go(x, y); v.go_on(); },
+            ("down", &[x, y]) => { v.pointer_moved(x, y); v.pressed(x, y, 1, false); }
+            ("up", &[x, y]) => v.let_go(x, y),
             ("move", &[x, y]) => v.pointer_moved(x, y),
             ("scroll", &[x, y, by]) => v.scrolled(x, y, 0.0, -by),
             ("key", _) => { v.key(tree::stays(rest), false, false, false); }
