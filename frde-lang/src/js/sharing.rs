@@ -18,6 +18,10 @@ fn is_cloned_part_by_part(a: u32) -> bool {
     it.attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym == kw::Clone))
 }
 fn parts_of(t: Ty) -> Option<Set<Ty>> {
+    // WHY: whoever goes can change itself as it does.
+    if does_something_when_dropped(t) {
+        return None;
+    }
     let mut seen: Set<Ty> = Set::default();
     let mut todo = vec![t];
     while let Some(t) = todo.pop() {

@@ -142,7 +142,9 @@ function own_object(v) {
   return is_its_own(v) ? v : now_owned(Array.isArray(v) ? v.slice() : { ...v });
 }
 function own_list(v) {
-  return is_its_own(v) ? v : now_owned({ p: new P(taken_from(all_in(v)), 0), cap: ENOUGH_FOR_ALL, len: v.len });
+  if (is_its_own(v)) return v;
+  // WHY: what takes no room is nowhere.
+  return now_owned(v.p.o === null && v.len ? { ...v } : { p: new P(taken_from(all_in(v)), 0), cap: ENOUGH_FOR_ALL, len: v.len });
 }
 function own_box(p) {
   return is_its_own(p) || p.o === null ? p : now_owned(p.w === undefined ? new P([at(p)], 0) : new P(taken_from(p), 0, p.w));

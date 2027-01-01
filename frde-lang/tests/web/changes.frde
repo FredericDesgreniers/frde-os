@@ -320,6 +320,26 @@ fn kept_within() {
     land();
     assert_eq!(told.get(), 8);
 }
+#[derive(Clone, PartialEq, Debug)]
+struct Empties(Vec<u32>);
+impl Drop for Empties { fn drop(&mut self) { self.0.clear(); } }
+#[derive(Clone, PartialEq, Debug)]
+struct Nothing;
+fn gone() {
+    let (all, set_all) = signal(vec![(Box::new(Empties(vec![1, 2])), 1), (Box::new(Empties(vec![3])), 2)]);
+    both("one that changes itself as it goes", all, set_all, |a| drop(a.remove(0)));
+    both("another in the place of one that changes itself as it goes", all, set_all, |a| *a[0].0 = Empties(vec![4]));
+    let (all, set_all) = signal((0..9).map(|n| (n, Empties(vec![n]))).collect::<BTreeMap<u32, Empties>>());
+    both("some of a map that change themselves as they go", all, set_all, |a| a.retain(|k, _| k % 2 == 0));
+}
+fn without_any_room() {
+    let (all, set_all) = signal(vec![Nothing; 3]);
+    both("a list of what takes no room", all, set_all, |a| { a.push(Nothing); a.swap(0, 1); });
+    assert_eq!(all.with(|a| a.len()), 4);
+    both("less of what takes no room", all, set_all, |a| { a.pop(); a.truncate(2); });
+    let (none, set_none) = signal((Vec::<u32>::new(), Box::new(()), Vec::<()>::new()));
+    both("what was empty", none, set_none, |n| { n.0.push(1); *n.1 = (); n.2.push(()); });
+}
 static COUNT: AtomicU32 = AtomicU32::new(0);
 fn count() -> u32 { COUNT.fetch_add(1, Ordering::Relaxed) }
 fn with_statics() {
@@ -388,6 +408,7 @@ fn another_in_its_place() {
     let (rows, set_rows) = two();
     both("another row by name", rows, set_rows, |r| { let other = r[1].clone(); let one = &mut r[0]; one.at.x = 20; *one = other; one.at.x += 1; one.tags.push("o".into()); });
     both("another row behind a `&mut`", rows, set_rows, |r| { let one = &mut r[0]; one.at.x = 20; let mut other = Row { id: 9, ..one.clone() }; std::mem::swap(one, &mut other); one.at.x += 1; other.at.y += 1; r.push(other); });
+    both("a list made of what is there", rows, set_rows, |r| { let mut all: Vec<[u32; 2]> = r[0].grid.into(); all[0][0] = 70; r[1].grid = [all[1], all[0]]; });
     both("another part", rows, set_rows, |r| { let one = &mut r[0]; one.at.x = 20; one.at = Place { x: 5, y: 6 }; one.at.y += 1; one.grid[0][0] = 3; one.grid[0] = [8, 8]; one.grid[0][1] += 1; });
 }
 #[derive(Clone, PartialEq, Debug)]
@@ -506,6 +527,8 @@ fn main() {
     by_others_of_each_kind();
     leaked();
     kept_within();
+    gone();
+    without_any_room();
     within_another();
     given_and_changed_again();
     ended_by_another();
