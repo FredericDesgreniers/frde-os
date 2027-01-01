@@ -38,8 +38,8 @@ Whoever owns the machine uses `Db`. Everybody else gets a `Session` from a `Guar
 - These are facts too, so they have a history, can end by themselves, and reach each copy in order with the data.
 - What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist. The two exceptions are names:
   who may make things with their own label under a name learns when it's taken, as they can't label what is there already. And `changes` names all that changed in what they may see, also what is gone already or only
-  comes later, as it can't know who saw it before.
-- Who did what: `who_changed` says who changed one thing that they see, and when. The note of a transaction is about all that it wrote, so `transaction` needs the right to see everything.
+  comes later, as it can't know who saw it before. `expects` and a wake-up tell the same about a name that somebody gives.
+- Who did what: `who_changed` says who changed one thing that they see, and when. The note of a transaction is about all that it wrote, so `transaction` needs the right to see everything, the past of it, and who did what.
 - A right that is taken away is gone for the next question, also in sessions that are open.
 
 ## Waiting for changes
