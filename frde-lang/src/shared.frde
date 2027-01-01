@@ -18,6 +18,10 @@ pub fn both_halves(i: Item, a: Attr, rust: bool) -> R<Vec<Item>> {
         error(at, format!("`#[{}]` needs a server that is a program, which `--serve` makes", a.name));
         return Ok(vec![i]);
     }
+    if is_configured("page") {
+        error(at, format!("an app has no server, so nothing in it can be `#[{}]`", a.name));
+        return Ok(vec![i]);
+    }
     match (a.name.str(), i.kind) {
         ("shared", ItemKind::Struct(s)) if is_for_one_type(&s.generics) => shared(i, rust),
         ("shared", _) => { error(at, "only a struct can be `#[shared]`, and not one for any type"); Ok(vec![i]) }

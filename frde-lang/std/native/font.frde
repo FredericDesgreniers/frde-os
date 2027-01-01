@@ -84,15 +84,17 @@ impl Font {
     pub fn width(&self, g: usize) -> f32 { u16_at(self.bytes, self.widths + g.min(self.many_widths - 1) * 4) as f32 / self.units }
     pub fn shape(&self, g: usize) -> Shape {
         let mut out = vec![];
-        if let Some(c) = &self.cff { self.cff_shape(c, g, &mut out); } else { self.glyf_shape(g, 0, &mut out); }
+        if let Some(c) = &self.cff { self.cff_shape(c, g, &mut out); } else { self.glyf_shape(g, &mut 64, &mut out); }
         let u = 1.0 / self.units;
         out.into_iter().map(|l| match l { Line::Move(x, y) => Line::Move(x * u, -y * u), Line::To(x, y) => Line::To(x * u, -y * u), Line::Curve(a, b, c, d, x, y) => Line::Curve(a * u, -b * u, c * u, -d * u, x * u, -y * u) }).collect()
     }
-    fn glyf_shape(&self, g: usize, depth: u32, out: &mut Shape) {
+    // WHY: a letter can be made of others, and in a broken font of itself, so there is an end to how many.
+    fn glyf_shape(&self, g: usize, left: &mut u32, out: &mut Shape) {
         let (b, Some((glyf, loca, long))) = (self.bytes, self.glyf) else { return };
         let place = |i: usize| if long { u32_at(b, loca + i * 4) } else { u16_at(b, loca + i * 2) * 2 };
         let (at, end) = (glyf + place(g), glyf + place(g + 1));
-        if at >= end || depth > 6 { return }
+        if at >= end || *left == 0 { return }
+        *left -= 1;
         let n = i16_at(b, at);
         if n < 0.0 {
             let mut i = at + 10;
@@ -104,7 +106,7 @@ impl Font {
                 let mut m = [1.0, 0.0, 0.0, 1.0];
                 if how & 8 != 0 { m[0] = two(i); m[3] = m[0]; i += 2; } else if how & 0x40 != 0 { m[0] = two(i); m[3] = two(i + 2); i += 4; } else if how & 0x80 != 0 { m = [two(i), two(i + 2), two(i + 4), two(i + 6)]; i += 8; }
                 let mut part = vec![];
-                self.glyf_shape(other, depth + 1, &mut part);
+                self.glyf_shape(other, left, &mut part);
                 let f = |x: f32, y: f32| (x * m[0] + y * m[2] + dx, x * m[1] + y * m[3] + dy);
                 out.extend(part.into_iter().map(|l| match l { Line::Move(x, y) => { let p = f(x, y); Line::Move(p.0, p.1) } Line::To(x, y) => { let p = f(x, y); Line::To(p.0, p.1) } Line::Curve(a, b, c, d, x, y) => { let (p, q, r) = (f(a, b), f(c, d), f(x, y)); Line::Curve(p.0, p.1, q.0, q.1, r.0, r.1) } }));
                 if how & 0x20 == 0 { return }
@@ -159,7 +161,7 @@ impl Running<'_> {
     fn call(&mut self, list: usize, depth: u32) {
         let n = u16_at(self.b, list);
         let add = if n < 1240 { 107 } else if n < 33900 { 1131 } else { 32768 };
-        let i = self.stack.pop().unwrap_or(0.0) as i32 + add;
+        let i = self.stack.pop().unwrap_or(0.0) as i16 as i32 + add;
         if list != 0 && i >= 0 && let Some(p) = part_of_list(self.b, list, i as usize) { self.run(p, depth + 1); }
     }
     fn run(&mut self, (mut i, to): (usize, usize), depth: u32) {
@@ -241,10 +243,13 @@ pub fn fill(shape: &Shape, scale: f32, (dx, dy): (f32, f32)) -> Mask {
     }
     let least = |k: usize| lines.iter().flat_map(|l| [l[k], l[k + 2]]).fold(f32::INFINITY, f32::min);
     let most = |k: usize| lines.iter().flat_map(|l| [l[k], l[k + 2]]).fold(f32::NEG_INFINITY, f32::max);
-    if lines.is_empty() { return Mask { x: 0, y: 0, w: 0, h: 0, dots: vec![] } }
+    const FARTHEST: f32 = 1e6;
+    const LARGEST: f32 = 8191.0;
     let (x0, y0) = (least(0).floor(), least(1).floor());
-    let (w, h) = ((most(0).ceil() - x0) as usize + 1, (most(1).ceil() - y0) as usize + 1);
-    if w > 8192 || h > 8192 { return Mask { x: 0, y: 0, w: 0, h: 0, dots: vec![] } }
+    let (w, h) = (most(0).ceil() - x0, most(1).ceil() - y0);
+    // WHY: a number that is none is in no range either, so nothing goes on with one.
+    if lines.is_empty() || w > LARGEST || h > LARGEST || !lines.iter().flatten().all(|n| n.abs() < FARTHEST) { return Mask { x: 0, y: 0, w: 0, h: 0, dots: vec![] } }
+    let (w, h) = (w as usize + 1, h as usize + 1);
     let mut sums = vec![0.0f32; w * h + 2];
     for l in lines {
         let (mut ax, mut ay, mut bx, mut by) = (l[0] - x0, l[1] - y0, l[2] - x0, l[3] - y0);

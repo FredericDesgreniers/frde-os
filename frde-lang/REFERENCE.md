@@ -61,13 +61,15 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
 
 - `css.frde` reads the styles, of the program and of each library that it names, `layout.frde` works out where everything is as a browser does, and `paint.frde`
   draws it into dots, with the letters that `font.frde` reads from the fonts of the styles and then from those of the system. Only what differs from before is drawn again.
-- All that is a Mac's is in `window_on_a_mac.frde`: the window, mouse and keys, the clipboard and the menu.
+- All that only a Mac does is in `window_on_a_mac.frde`: the window, mouse and keys, the clipboard and the menu. `view.frde` also knows where a Mac has its fonts, and what an app is made of there.
 - It knows the part of CSS that our own libraries use: blocks, lines, flex, grid and tables, layers, what scrolls or sticks, rounded corners, shadows,
   straight gradients, transitions, `::before`, `::after` and media queries. What it doesn't know changes nothing. There are no pictures but `svg` with lines and shapes, no letters in color and no text from right to left.
-- There is no server behind it, so what is `#[server]` fails, and there are no passkeys.
+- There is no server behind it. So it can't use what is `#[server]`, nothing in it can be `#[shared]`, `#[change]` or `#[effect]`, and there are no passkeys.
+- What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the
+  rest of what a program has. Only the thread that began the page can touch it, and any other one that tries ends the program.
 - What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses.
 - With `--linux` it has no window, and each app can be told what to do with `--script`, line by line: `size 800 600 2 dark` first, then `press x y`, `write`, `key`, `scroll x y by`,
-  `wait ms`, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot.
+  `wait ms`, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot. `attacks_app.mjs` has one that tries to go where it may not.
 
 ## The language
 

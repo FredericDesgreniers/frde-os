@@ -1,0 +1,28 @@
+// An app can't go where it may not, whatever its page does: node attacks_app.mjs <compiler> <app made of attacks.frde>
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+
+const [frde, app] = process.argv.slice(2);
+let bad = 0;
+const is = (what, yes, saw) => { if (!yes && ++bad) console.error(`${what}: ${saw}`); };
+const ends = (what, ...lines) => { const r = spawnSync(app, ["--script", what], { input: ["size 500 400 1", ...lines].join("\n") + "\n", encoding: "utf8", timeout: 30_000 }); return { ...r, all: JSON.stringify([r.status, r.signal, r.stdout, r.stderr.slice(0, 300)]) }; };
+
+const some = ends("deep", "press #some", "wait 200", "says");
+is("what goes deep, but not too deep", some.status === 0 && some.stdout.includes("true and 0 wrong"), some.all);
+const far = ends("deep", "press #far", "wait 2000", "says");
+is("what goes too deep is stopped there", ["SIGSEGV", "SIGBUS"].includes(far.signal) && far.stdout === "", far.all);
+const threads = ends("threads", "says");
+is("another thread can't touch the page", threads.status === 101 && threads.stderr.includes("another thread can't touch the page"), threads.all);
+const gone = ends("gone", "press input", "key End", "key Enter", "key Backspace", "key ArrowLeft", "key Delete", "write x", "key Home", "key ArrowRight", "key Backspace", "says");
+is("a text that the page changes under who writes in it", gone.status === 0, gone.all);
+
+for (const [what, source, says] of [
+  ["what only the framework may touch", "fn main() { let n = web::native::tree::of(0x10 as *const ()); web::start(|| <p>{n.tag.len()}</p>); }", "`native` is private"],
+  ["a signal for another thread", "fn main() { let (n, set) = web::signal(1); std::thread::spawn(move || n.get()); web::start(|| <p>{n}</p>); }", "Send"],
+]) {
+  fs.writeFileSync(`${app}.wrong.frde`, `#![forbid(unsafe_code)]\n${source}\n`);
+  const r = spawnSync(frde, ["build", "--app", `${app}.wrong.frde`, "-o", `${app}.wrong`], { encoding: "utf8" });
+  is(`${what} is refused`, r.status === 1 && r.stderr.includes(says), r.stderr.slice(0, 400));
+}
+if (!bad) console.log("attacks: an app stays where it may be");
+process.exit(bad ? 1 : 0);

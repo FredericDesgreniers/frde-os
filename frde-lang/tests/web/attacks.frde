@@ -1,0 +1,34 @@
+//! An app that does all it can to go where it may not, without anything that is `unsafe`. `attacks_app.mjs` says which of them, and looks at how it ends.
+#![forbid(unsafe_code)]
+use web::{action, after, memo, signal, start, Html};
+
+fn goes_deeper(n: u64) -> u64 { let all = [n; 8]; if n == 0 { 0 } else { goes_deeper(n - 1) + std::hint::black_box(all)[(n % 8) as usize] } }
+fn Deep() -> Html {
+    let (said, set_said) = signal("nothing yet".to_string());
+    let others: &'static Vec<Vec<u64>> = Box::leak(Box::new((0..64).map(|i| vec![i; 1 << 15]).collect()));
+    let goes = action(async |_, n: u64| {
+        after(1).await;
+        let sum = goes_deeper(n);
+        let wrong = others.iter().enumerate().map(|(i, l)| l.iter().filter(|v| **v != i as u64).count()).sum::<usize>();
+        set_said.set(format!("{} and {wrong} wrong", sum > 0));
+    });
+    <main><button id="some" on:click={|| goes.run(1000)}>"some"</button><button id="far" on:click={|| goes.run(100_000_000)}>"far"</button><p>{said}</p></main>
+}
+fn Threads() -> Html {
+    let all: Vec<_> = (0..8).map(|i| std::thread::spawn(move || {
+        let (n, set_n) = signal(i);
+        let twice = memo(|| n.get() * 2);
+        for k in 0..10_000 { set_n.set(k); }
+        twice.get()
+    })).collect();
+    let stopped = all.into_iter().map(|t| t.join()).filter(|r| r.is_err()).count();
+    <p>{stopped} " were stopped"</p>
+}
+fn Gone() -> Html {
+    let (now, set_now) = signal("é, and more of it".to_string());
+    <main><input value={now} on:keydown={|e| if e.key() == "Enter" { set_now.set("ab".to_string()) } else if e.key() == "Home" { set_now.set("éé".to_string()) }} /></main>
+}
+fn main() {
+    let what = std::env::args().nth(2).unwrap_or_default();
+    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, _ => <Gone /> });
+}

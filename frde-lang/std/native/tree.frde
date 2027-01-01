@@ -1,4 +1,5 @@
 // WHY: what a page is made of, as a browser has it, so that what the tags mean is the same here.
+use super::one_thread::OfOneThread;
 use super::live::{kept, All, Tree, V, NOTHING};
 use std::{cell::{Cell, RefCell}, collections::HashMap};
 
@@ -21,8 +22,7 @@ pub struct Node {
 }
 impl PartialEq for Node { fn eq(&self, o: &Node) -> bool { std::ptr::eq(self, o) } }
 pub struct Page { pub body: Cell<Option<N>>, pub changed: Cell<bool>, read: RefCell<Option<HashMap<usize, N>>> }
-unsafe impl Sync for Page {}
-pub static PAGE: Page = Page { body: Cell::new(None), changed: Cell::new(true), read: RefCell::new(None) };
+pub static PAGE: OfOneThread<Page> = OfOneThread::new(Page { body: Cell::new(None), changed: Cell::new(true), read: RefCell::new(None) });
 pub fn body() -> N { PAGE.body.get().unwrap_or_else(|| { let b = new_node(Kind::Tag, "body", ""); b.put_before(new_node(Kind::Tag, "html", ""), None); PAGE.body.set(Some(b)); b }) }
 pub fn stays(s: &str) -> &'static str { kept(s.to_string()).as_str() }
 

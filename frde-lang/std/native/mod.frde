@@ -1,6 +1,7 @@
 //! What a browser does for a page, for one that is a program of its own.
 #[path = "live.frde"] pub mod live;
 #[path = "stack.frde"] mod stack;
+#[path = "one_thread.frde"] pub mod one_thread;
 #[cfg(target_os = "macos")] #[path = "script.frde"] pub mod script;
 #[path = "tree.frde"] pub mod tree;
 #[path = "css.frde"] pub mod css;
@@ -11,6 +12,7 @@
 #[path = "paint.frde"] pub mod paint;
 #[path = "view.frde"] pub mod view;
 use super::{Event, Html, Js, Node, OfThePage, Promise};
+use one_thread::OfOneThread;
 use live::{kept, Sign, All, Key, Same, F, L, NOTHING, V, X};
 use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, time::{Duration, Instant}};
 use tree::N;
@@ -91,12 +93,13 @@ pub mod js {
         let key: Option<&'static dyn Fn(V) -> Key> = if key.is_null() { None } else { Some(kept(move |v: V| key_in(unsafe { out_of(run(key, v, NOTHING)) }))) };
         live::rows(at.0, items, key, kept(move |o: L| (makes_node(make))(boxed(js_of(o)))), same_of(same).unwrap())
     }
-    pub fn wait<T>(p: Promise<T>) -> T { super::wait(p) }
+    #[js = "await"] pub fn wait<T>(p: Promise<T>) -> T { super::wait(p) }
 }
 impl<T> Promise<T> {
     fn of(p: &'static live::Promise) -> Promise<T> { Promise(p as *const live::Promise as Js, std::marker::PhantomData) }
 }
 fn promise_in(p: V) -> &'static live::Promise { unsafe { &*(*(p as *const Js) as *const live::Promise) } }
+#[js = "async function"]
 pub fn promise<T: 'static>(f: impl FnOnce() -> T + 'static) -> Promise<T> {
     let (p, f) = (live::new_promise(), Cell::new(Some(f)));
     let job = kept(move || if let Some(f) = f.take() { p.ends(Ok(boxed(f()))) });
@@ -112,8 +115,7 @@ fn wait<T>(p: Promise<T>) -> T {
 
 type Acting = (Js, Option<N>, Box<dyn Fn()>);
 struct App { acts: RefCell<Vec<Acting>>, once: RefCell<Vec<(&'static str, Js)>>, timers: RefCell<Vec<(Instant, &'static live::Promise)>>, began: Cell<Option<Instant>> }
-unsafe impl Sync for App {}
-static APP: App = App { acts: RefCell::new(vec![]), once: RefCell::new(vec![]), timers: RefCell::new(vec![]), began: Cell::new(None) };
+static APP: OfOneThread<App> = OfOneThread::new(App { acts: RefCell::new(vec![]), once: RefCell::new(vec![]), timers: RefCell::new(vec![]), began: Cell::new(None) });
 
 pub fn page_part(html: OfThePage) -> Node { node(tree::page_part(html)) }
 pub fn page_parts(html: OfThePage) -> Node { node(tree::page_parts(html)) }
@@ -190,8 +192,7 @@ pub fn y_of(e: Event) -> f64 { happened(e).y }
 // WHY: a page can ask for something of its window while the window tells it something else, and the window does it right after.
 pub enum Wish { Do(N, &'static str), Scroll(f64), Open(&'static str) }
 pub struct TheWindow { address: Cell<&'static str>, pub around: Cell<Option<css::Around>>, pub scrolled: Cell<f64>, hear: All<(&'static str, Js)>, asked: RefCell<Vec<Wish>> }
-unsafe impl Sync for TheWindow {}
-pub static WINDOW: TheWindow = TheWindow { address: Cell::new(""), around: Cell::new(None), scrolled: Cell::new(0.0), hear: All::new(), asked: RefCell::new(vec![]) };
+pub static WINDOW: OfOneThread<TheWindow> = OfOneThread::new(TheWindow { address: Cell::new(""), around: Cell::new(None), scrolled: Cell::new(0.0), hear: All::new(), asked: RefCell::new(vec![]) });
 pub fn all_that_the_window_is_asked() -> Vec<Wish> { WINDOW.asked.take() }
 pub fn tell_the_window(name: &str) { for (of, f) in WINDOW.hear.now() { if of == name { live::carefully(&|| { run(f, NOTHING, NOTHING); }); } } }
 pub fn listen_to(_: Js, name: Js, f: Js) { let one = (text_of(name), f); WINDOW.hear.push(one); live::on_gone(kept(move || { WINDOW.hear.remove(one); })) }
@@ -259,7 +260,7 @@ pub fn elsewhere(make: Js) -> Node {
 pub fn throw_failure(why: &str) -> ! { stack::fail(X::wrong(why)) }
 pub fn why_it_failed(x: Js) -> &'static str { match unsafe { *(x as *const X) } { X::Failed(f) => f.why, _ => "Something went wrong here" } }
 pub fn mount(make: Js) {
-    live::TREE.0.set(Some(&tree::InThePage));
+    live::TREE.set(Some(&tree::InThePage));
     // WHY: a page can ask how large its window is from its first line on.
     super::window_of_the_system::open(&|| live::carefully(&|| { let at = shown(make); tree::place(tree::current(n(at)), tree::body(), None); }))
 }

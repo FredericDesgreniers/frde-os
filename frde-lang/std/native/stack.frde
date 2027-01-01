@@ -1,15 +1,15 @@
 // WHY: whoever waits for an answer or meets a failure leaves all that it was in the middle of. So it runs on a stack of its own, which then
 // stays as it is until the answer comes, or is used for something else. Nothing in there is dropped, as in a page in a browser.
-use super::live::{Promise, X};
-use std::{arch::x86_switch, cell::Cell};
+use super::{live::{Promise, X}, one_thread::OfOneThread};
+use std::{arch::{x86_switch, x86_syscall}, cell::Cell};
 
 const SIZE: usize = 1 << 20;
+const NOBODY_MAY_GO_THERE: usize = 1 << 14;
 #[derive(Clone, Copy, PartialEq)]
 enum End { Done, Failed(X), Paused }
 pub struct Stack { start: usize, stopped_at: Cell<u64>, goes_back_to: Cell<u64>, job: Cell<Option<&'static dyn Fn()>>, end: Cell<End>, ends: Cell<Option<&'static Promise>>, below: Cell<Option<&'static Stack>> }
 struct All { now: Cell<Option<&'static Stack>>, free: super::live::All<&'static Stack>, paused: super::live::All<&'static Stack> }
-unsafe impl Sync for All {}
-static ALL: All = All { now: Cell::new(None), free: super::live::All::new(), paused: super::live::All::new() };
+static ALL: OfOneThread<All> = OfOneThread::new(All { now: Cell::new(None), free: super::live::All::new(), paused: super::live::All::new() });
 impl PartialEq for Stack { fn eq(&self, o: &Stack) -> bool { std::ptr::eq(self, o) } }
 
 extern "C" fn begin() -> ! {
@@ -33,7 +33,11 @@ fn enter(s: &'static Stack) -> End {
 }
 fn fresh() -> &'static Stack {
     if let Some(s) = ALL.free.pop() { return s }
-    let room = unsafe { std::alloc::alloc(std::alloc::Layout::from_size_align_unchecked(SIZE, 16)) };
+    const MAP: u64 = 9;
+    const WHO_MAY: u64 = 10;
+    let room = unsafe { x86_syscall(MAP, 0, SIZE as u64, 3, 0x22, !0, 0) };
+    // WHY: whoever calls itself too often has to stop there, and not go on in what belongs to others.
+    if room < 0 || unsafe { x86_syscall(WHO_MAY, room as u64, NOBODY_MAY_GO_THERE as u64, 0, 0, 0, 0) } != 0 { panic!("there is no memory left") }
     Box::leak(Box::new(Stack { start: room as usize, stopped_at: Cell::new(0), goes_back_to: Cell::new(0), job: Cell::new(None), end: Cell::new(End::Done), ends: Cell::new(None), below: Cell::new(None) }))
 }
 // WHY: `f` is only called before this returns, unless it pauses, and then it has to stay.

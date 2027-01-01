@@ -27,6 +27,7 @@ app() {
   ${FRDE:-./target/frde} build --all --app $(made_of $f) $f -o $o && ${FRDE:-./target/frde} build --js $(made_of $f) $f -o $o.js || exit 1
   [ -f $o ] || o=$o.app/Contents/MacOS/app-$1
   [ $1 = signs ] && { node tests/web/signs_app.mjs $o; exit; }
+  [ $1 = attacks ] && { node tests/web/attacks_app.mjs ${FRDE:-./target/frde} $o; exit; }
   node tests/web/app.mjs $o target/js/app-$1.html $1 || { echo "$1 as an app: isn't right"; exit 1; }
 }
 # What must not compile.
@@ -34,6 +35,10 @@ wrong() {
   what=$(cat $1.name)
   how=--js; grep -q '^#\[\(shared\|change\|effect\)' $1.frde && how=--serve
   ${FRDE:-./target/frde} build $how $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
+  # The same as an app, which a program without a browser is made of.
+  says=${what#*: }; [ $how = --js ] || says="an app has no server"
+  ${FRDE:-./target/frde} build --app $1.frde -o $1.app > $1.said 2>&1; is=$?
+  case "$says" in "in JavaScript"*) [ $is = 0 ];; "this page has no server"*) grep -qF "this app has no server" $1.said;; *) [ $is = 1 ] && grep -qF "$says" $1.said;; esac || { echo "$what: isn't said of an app"; head -4 $1.said; exit 1; }
 }
 # A library, of which only what a program uses is looked at. But not what it says can go between a server and a browser.
 library() {
@@ -68,7 +73,7 @@ all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.frde | sed 's/^/one /'
   echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo small ${SEED:-1}; echo styled -
-  for p in look look_dark data data_narrow signs; do echo app $p; done
+  for p in look look_dark data data_narrow signs attacks; do echo app $p; done
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done

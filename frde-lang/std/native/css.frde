@@ -455,7 +455,7 @@ impl Style {
         };
         if v == "subgrid" { return parent.columns.clone() }
         split(v, ' ').into_iter().flat_map(|w| match inside_of(w, "repeat") {
-            Some(i) => { let (n, rest) = i.split_once(',').unwrap_or(("1", i)); let (n, rest) = (n.trim(), split(rest, ' ')); if let Some(fits) = match n { "auto-fit" => Some(true), "auto-fill" => Some(false), _ => None } { return match rest.first().and_then(|r| one(r)) { Some(Track::Between(l, _, s)) => vec![Track::Fill { least: l, most: s, fits }], Some(Track::Size(l)) => vec![Track::Fill { least: l, most: 0.0, fits }], _ => vec![] } } (0..n.parse::<usize>().unwrap_or(1)).flat_map(|_| rest.iter().filter_map(|r| one(r)).collect::<Vec<_>>()).collect() }
+            Some(i) => { let (n, rest) = i.split_once(',').unwrap_or(("1", i)); let (n, rest) = (n.trim(), split(rest, ' ')); if let Some(fits) = match n { "auto-fit" => Some(true), "auto-fill" => Some(false), _ => None } { return match rest.first().and_then(|r| one(r)) { Some(Track::Between(l, _, s)) => vec![Track::Fill { least: l, most: s, fits }], Some(Track::Size(l)) => vec![Track::Fill { least: l, most: 0.0, fits }], _ => vec![] } } (0..n.parse::<usize>().unwrap_or(1).min(MOST_TRACKS as usize)).flat_map(|_| rest.iter().filter_map(|r| one(r)).collect::<Vec<_>>()).collect() }
             None => one(w).into_iter().collect::<Vec<_>>(),
         }).collect()
     }
@@ -475,9 +475,12 @@ impl Style {
         Some(Gradient { angle: angle.unwrap_or(180.0), stops })
     }
 }
+// WHY: there is a place for each of them, and more are never seen.
+const MOST_TRACKS: i32 = 1000;
 fn span(v: &str) -> (i32, i32) {
+    let whole = |s: &str| s.trim().parse::<i32>().ok().map(|n| n.clamp(-MOST_TRACKS, MOST_TRACKS));
     let p: Vec<&str> = v.split('/').map(|p| p.trim()).collect();
-    let n = |s: &str| s.strip_prefix("span ").and_then(|s| s.trim().parse::<i32>().ok());
-    let from = p[0].parse::<i32>().unwrap_or(0);
-    match p.get(1) { Some(e) => match n(e) { Some(k) => (from, k), None => match e.parse::<i32>() { Ok(-1) => (from.max(1), i32::MAX), Ok(e) if from > 0 => (from, e - from), _ => (from, 1) } }, None => (from, n(p[0]).unwrap_or(1)) }
+    let n = |s: &str| s.strip_prefix("span ").and_then(|s| whole(s));
+    let from = whole(p[0]).unwrap_or(0);
+    match p.get(1) { Some(e) => match n(e) { Some(k) => (from, k), None => match whole(e) { Some(-1) => (from.max(1), i32::MAX), Some(e) if from > 0 => (from, e - from), _ => (from, 1) } }, None => (from, n(p[0]).unwrap_or(1)) }
 }

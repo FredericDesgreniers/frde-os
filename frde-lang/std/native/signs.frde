@@ -1,10 +1,9 @@
 // WHY: nobody has to write what is shown while something waits, takes long or fails. A page that says it itself goes first.
-use super::{live::{self, kept, Kind, Sign, All, C, G, L, V, X}, tree::{self, all_of, current, new_node, new_text, of, place, replace, take_out, Kind as Is, N}};
+use super::{one_thread::OfOneThread, live::{self, kept, Kind, Sign, All, C, G, L, V, X}, tree::{self, all_of, current, new_node, new_text, of, place, replace, take_out, Kind as Is, N}};
 use std::cell::{Cell, RefCell};
 
 struct Signs { running: All<(u32, N)>, so_far: Cell<u32>, busy: RefCell<Vec<N>>, refused: RefCell<Vec<(Option<N>, N)>> }
-unsafe impl Sync for Signs {}
-static SIGNS: Signs = Signs { running: All::new(), so_far: Cell::new(0), busy: RefCell::new(vec![]), refused: RefCell::new(vec![]) };
+static SIGNS: OfOneThread<Signs> = OfOneThread::new(Signs { running: All::new(), so_far: Cell::new(0), busy: RefCell::new(vec![]), refused: RefCell::new(vec![]) });
 
 fn made(tag: &'static str, inside: &[N]) -> N { let e = new_node(Is::Tag, tag, ""); inside.iter().for_each(|n| place(n, e, None)); e }
 fn put(n: L, e: N) {

@@ -1,7 +1,7 @@
 //! frde-lang: a language in the family of Rust that is quick to compile, checks who owns what, and
 //! proves what it can instead of checking it while the program runs.
 //!
-//! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, a web page, or the server of one, in JavaScript or as a program.
+//! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux or a Mac, an app made of a page, a web page, or the server of one, in JavaScript or as a program.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in the scripts here, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
@@ -45,6 +45,7 @@ mod tag;
 mod tree;
 mod unused;
 pub mod wasm;
+mod waits;
 mod whole;
 use {frde_base as util, frde_code::{arm, asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{collections::VecDeque, path::PathBuf, time::Instant};
@@ -292,8 +293,8 @@ fn run() {
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
     // WHY: it says which program this is, wherever it's compiled.
     let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
-    // WHY: in doubt, when someone wants to see how it goes or all of it, and with marks, which only the instructions have, nothing comes from before.
-    let anew = is_an_app || cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+    // WHY: in doubt, when someone wants to see how it goes or all of it, with marks, which only the instructions have, and for an app, of which has to be seen what waits, nothing comes from before.
+    let anew = is_an_app || is_an_app || cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
     // WHY: there is time for it while the sources are read.
     let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
@@ -325,6 +326,7 @@ fn run() {
     let mut all = roots.clone();
     all.extend(whole::all_prove_fns());
     let all = whole::needed(&all);
+    if is_an_app { waits::refuse_what_an_app_has_to_refuse(&all); }
     if clock.1 {
         clock.lap(&format!("lower {}", whole::sorts(&all)));
     }

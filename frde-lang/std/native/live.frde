@@ -1,4 +1,5 @@
 // WHY: the same as live.js, step by step, so what a page does is also what a program does. What one of them gets right, the other has to get right too.
+use super::one_thread::OfOneThread;
 use super::stack::{attempt, fail};
 use std::{cell::{Cell, RefCell}, collections::HashMap};
 
@@ -102,8 +103,7 @@ macro_rules! same_if_it_is_the_one { ($($t:ident)*) => { $( impl PartialEq for $
 same_if_it_is_the_one! { Live State Change Failure Does Loading Flight Together }
 
 pub struct Globals { world: Cell<Option<C>>, running: Cell<Option<L>>, owner: Cell<Option<L>>, owner_now: Cell<Option<R>>, collecting: Cell<Option<C>>, is_settling: Cell<bool>, pub held: All<C>, pub pressed: Cell<V>, waiting_changes: All<C>, made_so_far: Cell<u32>, guessed: All<L>, soon: All<&'static Does> }
-unsafe impl Sync for Globals {}
-pub static G: Globals = Globals { world: Cell::new(None), running: Cell::new(None), owner: Cell::new(None), owner_now: Cell::new(None), collecting: Cell::new(None), is_settling: Cell::new(false), held: All::new(), pressed: Cell::new(NOTHING), waiting_changes: All::new(), made_so_far: Cell::new(0), guessed: All::new(), soon: All::new() };
+pub static G: OfOneThread<Globals> = OfOneThread::new(Globals { world: Cell::new(None), running: Cell::new(None), owner: Cell::new(None), owner_now: Cell::new(None), collecting: Cell::new(None), is_settling: Cell::new(false), held: All::new(), pressed: Cell::new(NOTHING), waiting_changes: All::new(), made_so_far: Cell::new(0), guessed: All::new(), soon: All::new() });
 type Where = (Option<L>, Option<L>, Option<R>, Option<C>);
 impl Globals {
     fn now(&self) -> Where { (self.running.get(), self.owner.get(), self.owner_now.get(), self.world.get()) }
@@ -430,7 +430,7 @@ pub fn settle() {
         if !c.landed.get() && c.became.get().is_none() { go_on(c); }
     }
     G.is_settling.set(false);
-    if let Some(t) = TREE.0.get() { t.look(); }
+    if let Some(t) = TREE.get() { t.look(); }
 }
 // WHY: whoever asked "is it this one?" only hears of a change from the one that chooses, so nothing may run before that one has.
 fn choose_first(c: C) { let mut i = 0; while i < c.choosers.len() { fresh(c.choosers.now()[i]); i += 1; } c.choosers.take(); }
@@ -729,10 +729,8 @@ pub fn until(f: &'static dyn Fn() -> bool) -> &'static Promise {
 fn first_run(n: L) { in_a_change(|| { run(n, &n.state); settled(n, &n.state, G.world.get().unwrap()) }) }
 // WHY: what a tree is made of isn't ours to know, only that something can take the place of something else.
 pub trait Tree { fn nothing(&self) -> V; fn replace(&self, at: V, with: V) -> V; fn place_rows(&self, at: V, now: &[V], had: &[V]); fn comes(&self, n: L); fn failed(&self, n: L, x: X); fn go(&self, n: L); fn look(&self); }
-pub struct TheTree(pub Cell<Option<&'static dyn Tree>>);
-unsafe impl Sync for TheTree {}
-pub static TREE: TheTree = TheTree(Cell::new(None));
-fn tree() -> &'static dyn Tree { TREE.0.get().unwrap() }
+pub static TREE: OfOneThread<Cell<Option<&'static dyn Tree>>> = OfOneThread::new(Cell::new(None));
+fn tree() -> &'static dyn Tree { TREE.get().unwrap() }
 pub fn shown(make: &'static dyn Fn(V) -> V, around: Option<Around>, at: Option<V>, choose: Option<&'static dyn Fn() -> V>) -> V {
     let at = at.unwrap_or_else(|| tree().nothing());
     let n = here(new_live(Some(kept(move |_: V, _: R| { let v = choose.map_or(NOTHING, |f| f()); quietly(|| make(v)) })), NOTHING));

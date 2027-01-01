@@ -1,6 +1,6 @@
 //! All of an app that only a Mac has: the window, what someone does in it, the clipboard and the menu.
 //! It never decides what a page does or looks like, which `view.frde` does for every system.
-use super::{paint::Rect, tree, view::{self, View}};
+use super::{one_thread::OfOneThread, paint::Rect, tree, view::{self, View}};
 use std::{cell::{Cell, RefCell}, mem::transmute, time::{Duration, Instant}};
 
 type Id = *const u8;
@@ -47,10 +47,8 @@ fn string(s: Id) -> String { if s.is_null() { return String::new() } let p = ask
 fn numbers<const N: usize>(of: Id, name: &str) -> [f64; N] { let mut to = [0.0; N]; get_value(ask_with(of, "valueForKey:", text(name)), "getValue:size:", to.as_mut_ptr(), N * 8); to }
 
 struct Window { view: RefCell<View>, here: Id, blink: Cell<Instant>, half_written: RefCell<String> }
-unsafe impl Sync for At {}
-struct At(Cell<Option<&'static Window>>);
-static WINDOW: At = At(Cell::new(None));
-fn window() -> Option<&'static Window> { WINDOW.0.get() }
+static WINDOW: OfOneThread<Cell<Option<&'static Window>>> = OfOneThread::new(Cell::new(None));
+fn window() -> Option<&'static Window> { WINDOW.get() }
 // WHY: a window can ask for something while the page does something, and then that goes first.
 fn with(f: impl FnOnce(&mut View)) { if let Some(w) = window() && let Ok(mut v) = w.view.try_borrow_mut() { f(&mut v) } }
 
@@ -206,7 +204,7 @@ pub fn open(begin: &dyn Fn()) {
     let view = View::new(&view::look_of_the_app(), (wide as f32, high as f32), k as f32, false);
     let me: &'static Window = Box::leak(Box::new(Window { view: RefCell::new(view), here, blink: Cell::new(Instant::now() + BLINK), half_written: RefCell::new(String::new()) }));
     begin();
-    WINDOW.0.set(Some(me));
+    WINDOW.set(Some(me));
     me.go_on();
     set(w, "center");
     set_to(w, "setFrameAutosaveName:", text(&name));
