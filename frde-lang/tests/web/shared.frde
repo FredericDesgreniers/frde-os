@@ -1,0 +1,108 @@
+//! What is shared between a server and all who look at it. `shared.mjs` opens it several times, and takes the server away in the middle.
+use web::{Crosses, Id};
+
+#[shared]
+struct Groceries { items: Vec<Item>, most: Option<u32>, kind: Kind }
+#[derive(Clone, PartialEq, Crosses)]
+struct Item { #[key] id: Id, name: String, is_done: bool, pair: (u8, f64) }
+#[derive(Clone, PartialEq, Crosses)]
+enum Kind { Any, Only { what: String }, These(u32, Option<Option<bool>>) }
+#[shared]
+struct Woods { tree: Tree }
+#[derive(Clone, PartialEq, Crosses)]
+enum Tree { Leaf, Node(Vec<Tree>) }
+#[change]
+pub fn grow(w: &mut Woods, tree: Tree) { w.tree = tree; }
+#[change]
+pub fn deeper(w: &mut Woods) { let old = std::mem::replace(&mut w.tree, Tree::Leaf); w.tree = Tree::Node(vec![old]); }
+#[shared]
+struct Lamp { is_on: bool, wanted: Option<bool>, times: u32 }
+
+#[change]
+fn add(all: &mut Groceries, name: String) -> Result<(), String> {
+    if name.is_empty() { return Err("Type a name first".into()) }
+    if all.items.iter().any(|i| i.name == name) { return Err(format!("There is {name} already")) }
+    all.items.push(Item { id: Id::new(), name, is_done: false, pair: (7, -0.5) });
+    Ok(())
+}
+#[change]
+fn tick(all: &mut Groceries, id: Id) { for i in &mut all.items { if i.id == id { i.is_done = !i.is_done; } } }
+#[change]
+pub fn choose(all: &mut Groceries, kind: Kind) { all.kind = kind; }
+#[change(wait)]
+fn clear(all: &mut Groceries) { all.items.clear(); }
+#[change]
+fn press(lamp: &mut Lamp, on: bool) { lamp.wanted = Some(on); lamp.times += 1; }
+#[effect(press)]
+async fn send(on: bool) -> Result<(), String> { lamp::send(on) }
+#[change]
+pub fn breaks(lamp: &mut Lamp) { lamp.times += 1000; if lamp.times > 0 { panic!("on purpose") } }
+#[change]
+fn count(lamp: &mut Lamp) { lamp.times += 10; }
+#[server]
+pub async fn within() -> Result<(), String> { web::shared::<Lamp>().change(|_| web::shared::<Lamp>().change(|l| l.times += 1)) }
+#[server]
+pub async fn sometimes_within() -> Result<(), String> { web::shared::<Lamp>().change(|l| if l.wanted.is_some() { l.times += 100; Ok(()) } else { web::shared::<Lamp>().change(|l| l.times += 1) }) }
+#[effect(add)]
+async fn note() { lamp::noted() }
+
+#[cfg(server)]
+mod lamp {
+    use super::*;
+    use std::{fs, thread::sleep, time::Duration};
+    /// What is in a file says how it goes: nothing is well, a word is why not, and `panic` breaks it.
+    pub fn send(on: bool) -> Result<(), String> {
+        let waits = || fs::metadata(super::folder() + "/not-yet").is_ok();
+        if !waits() { sleep(Duration::from_millis(300)); }
+        while waits() { sleep(Duration::from_millis(5)); }
+        match fs::read_to_string(super::folder() + "/how") {
+            Ok(how) if how == "panic" => panic!("on purpose"),
+            Ok(how) if !how.is_empty() => Err(how),
+            _ => web::shared::<Lamp>().change(move |l| { l.is_on = on; l.wanted = None; }),
+        }
+    }
+    pub fn noted() { let _ = fs::write(super::folder() + "/noted", web::request().path.clone()); }
+}
+#[cfg(server)]
+fn folder() -> String { std::env::args().nth(1).unwrap() }
+#[cfg(server)]
+fn main() {
+    let at = std::net::TcpListener::bind(format!("127.0.0.1:{}", std::env::args().nth(2).unwrap())).unwrap();
+    let port = at.local_addr().unwrap().port();
+    let server = web::Server::new([format!("127.0.0.1:{port}")]).first(|q| if q.query.contains("nobody") { Some(web::Answer::status(401)) } else { None }).keeps_in(folder());
+    println!("{port}");
+    web::Server::run(&std::sync::Arc::new(server), at)
+}
+
+#[cfg(not(server))]
+mod page {
+    use super::*;
+    use fos_web_ui::Card;
+    use web::{shared, signal, Event, Html};
+    pub fn App() -> Html {
+        let all = shared::<Groceries>();
+        let (name, set_name) = signal(String::new());
+        <main>
+            <h1>"Groceries"</h1>
+            <input id="name" value={name} on:input={|e: Event| set_name.set(e.value())} />
+            <button id="add" on:click={|| add(name.get())}>"Add"</button>
+            <button id="two" on:click={|| { add("one".into()); add("two".into()); }}>"Two"</button>
+            <button id="clear" on:click={|| clear()}>"Clear"</button>
+            <button id="only" on:click={|| choose(Kind::Only { what: "milk".into() })}>"Only"</button>
+            <button id="these" on:click={|| choose(Kind::These(3, Some(None)))}>"These"</button>
+            <ul>{for i in all.items { <li class:is-done={i.is_done} on:click={|| tick(i.id.get())}>{i.name}</li> }}</ul>
+            <p id="kind">{match all.kind.get() { Kind::Any => "any".to_string(), Kind::Only { what } => what, Kind::These(n, _) => format!("{n}") }}</p>
+            <Light />
+        </main>
+    }
+    fn Light() -> Html {
+        let l = shared::<Lamp>();
+        <Card title="Lamp">
+            <p id="lamp">{if l.is_on.get() { "on" } else { "off" }} " " {match l.wanted.get() { Some(true) => "wants on", Some(false) => "wants off", None => "" }} " " {l.times}</p>
+            <button id="on" on:click={|| press(true)}>"On"</button>
+            <button id="count" on:click={|| count()}>"Count"</button>
+        </Card>
+    }
+}
+#[cfg(not(server))]
+fn main() { web::start(|| <page::App />) }

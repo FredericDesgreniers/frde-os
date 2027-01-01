@@ -48,10 +48,11 @@ pub fn configure(flags: &[&str], values: &[(&str, &str)]) {
 pub fn is_configured(flag: &str) -> bool {
     CONFIG.get().is_some_and(|c| c.flags.contains(&sym(flag)))
 }
-const ATTRIBUTES: [&str; 47] = [
+const ATTRIBUTES: [&str; 50] = [
     "allow", "automatically_derived", "beside", "cold", "count", "default", "default_allocator", "default_panic", "deny", "deprecated", "derive", "doc", "expect", "export_name", "forbid", "global_allocator", "ignore",
     "inline", "js", "json", "key", "lang", "link", "link_name", "link_section", "macro_export", "macro_use", "may_dangle", "must_use", "no_mangle", "no_std", "non_exhaustive", "panic_handler", "path", "repr", "rustfmt",
     "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
+    "shared", "change", "effect",
 ];
 pub fn is_for_scripts() -> bool {
     CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
@@ -242,7 +243,10 @@ impl<'t> Parser<'t> {
             self.attr(inside, &mut out, &mut there)?;
         }
         let out = keep_all(out);
-        if attr(out, sym("server")).is_some() {
+        if let Some(a) = attr(out, sym("server")) {
+            if !a.toks.is_empty() && crate::shared::part_it_is(&a).is_none() {
+                error(self.span(), "`#[server]` is given nothing");
+            }
             self.what_runs_on_a_server_is_written_right();
         }
         Ok((out, there))
@@ -349,7 +353,10 @@ impl<'t> Parser<'t> {
             let from = self.at;
             let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
             match self.item_with_its_tokens_for_json(from, attrs)? {
-                Some(i) if there => out.push(i),
+                Some(i) if there => match crate::shared::is_one_of_two_halves(i.attrs) {
+                    Some(a) => out.extend(crate::shared::both_halves(i, a, self.rust)?),
+                    None => out.push(i),
+                },
                 Some(_) => {}
                 None => return self.fail("an item"),
             }

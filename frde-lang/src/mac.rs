@@ -888,6 +888,11 @@ impl SourceWithNodes {
         Parser::new(keep_all(toks), rust)
     }
 }
+pub fn tokens_of(text: String, at: Span) -> Vec<Token> {
+    let mut all: Vec<Token> = File0::lex(text).into_iter().map(|t| Token { span: at, ..t }).collect();
+    all.pop();
+    all
+}
 struct File0;
 impl File0 {
     fn lex(text: String) -> Vec<Token> {
@@ -974,7 +979,8 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
                 out!("], ");
             }
             if variants.is_empty() {
-                out!("]; fn send(&self, _: &mut ::alloc::string::String) {{ loop {{}} }} fn receive(_: &mut ::web::Received) -> ::core::option::Option<Self> {{ ::core::option::Option::None }} }}");
+                out!("]; fn send(&self, _: &mut ::alloc::string::String) {{ loop {{}} }} fn receive(_: &mut ::web::Received) -> ::core::option::Option<Self> {{ ::core::option::Option::None }}
+                    fn keep(&self, _: &mut ::alloc::string::String) {{ loop {{}} }} fn kept(_: &::web::Kept) -> ::core::option::Option<Self> {{ ::core::option::Option::None }} fn empty() -> ::core::option::Option<Self> {{ ::core::option::Option::None }} }}");
                 return w.parser(name.span, rust).items();
             }
             out!("]; fn send(&self, to: &mut ::alloc::string::String) {{ match self {{");
@@ -988,7 +994,36 @@ pub fn derive(what: Sym, name: Name, attrs: Attrs, kind: &ItemKind, rust: bool) 
             for (i, (path, v)) in variants.iter().enumerate() {
                 out!("{i} => {path} {{ {} }},", v.fields.all().iter().map(|f| format!("{}: p.part()?", f.name.sym)).collect::<Vec<_>>().join(", "));
             }
-            out!("_ => return ::core::option::Option::None }}; p.end()?; ::core::option::Option::Some(v) }} }}");
+            out!("_ => return ::core::option::Option::None }}; p.end()?; ::core::option::Option::Some(v) }}");
+            out!(" fn keep(&self, to: &mut ::alloc::string::String) {{ match self {{");
+            for (path, v) in &variants {
+                let all = v.fields.all();
+                let what = if is_struct { String::new() } else { v.name.sym.to_string() };
+                out!("{path} {{ {} }} => {{ let mut p = ::web::Keeping::of({what:?}, {}, to);", all.iter().enumerate().map(|(n, f)| format!("{}: p{n}", f.name.sym)).collect::<Vec<_>>().join(", "), all.is_empty());
+                all.iter().enumerate().for_each(|(n, f)| out!("p.part({:?}, p{n});", plain(f.name.sym)));
+                out!("p.end() }}");
+            }
+            out!("}} }} fn kept(from: &::web::Kept) -> ::core::option::Option<Self> {{");
+            if is_struct {
+                let (path, v) = &variants[0];
+                out!("::core::option::Option::Some({path} {{ {} }})", v.fields.all().iter().map(|f| format!("{}: from.part({:?})?", f.name.sym, plain(f.name.sym))).collect::<Vec<_>>().join(", "));
+            } else {
+                out!("let (is, from) = from.variant()?; ::core::option::Option::Some(match is {{");
+                for (path, v) in &variants {
+                    out!("{:?} => {path} {{ {} }},", v.name.sym.to_string(), v.fields.all().iter().map(|f| format!("{}: from.part({:?})?", f.name.sym, plain(f.name.sym))).collect::<Vec<_>>().join(", "));
+                }
+                out!("_ => return ::core::option::Option::None }})");
+            }
+            out!("}} fn empty() -> ::core::option::Option<Self> {{");
+            match &variants[0] {
+                (path, v) if is_struct => {
+                    let all: String = v.fields.all().iter().map(|f| { let t = w.node(ParsedNode::Ty(f.ty)); format!("{}: <{t} as ::web::Crosses>::empty()?, ", f.name.sym) }).collect();
+                    out!("::core::option::Option::Some({path} {{ {all} }})");
+                }
+                (path, v) if v.fields.all().is_empty() => out!("::core::option::Option::Some({path} {{}})"),
+                _ => out!("::core::option::Option::None"),
+            }
+            out!("}} }}");
         }
         "Crosses" => {
             start_of_impl(&mut w, name.sym, &generics, "::web::Crosses", "::web::Crosses");

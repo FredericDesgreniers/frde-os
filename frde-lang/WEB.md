@@ -71,6 +71,7 @@ Each only knows the ones above it. `time` tells `signs` what waits, and keeps wh
 | `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.rs` |
 | `signs` | what is shown while something waits, takes long or fails, if nobody says otherwise | decides what waits | `src/js/signs.js` |
 | `browser` | the page in a browser, and taking over one that came from a server | calculates | `src/js/page.js`, `src/js/over.js` |
+| `shared` | what everyone sees, the order of its changes, and undoing one | trusts what a browser sends, or tells of what isn't on the disk yet | `src/js/shared.js`, `std/shared.frde`, `src/shared.rs` |
 | `server` | the page as text, sent while it's made, and calls from the browser | trusts what a browser sends | `src/js/server.js`, `src/js/cross.js` |
 
 The first three are plain JavaScript that every page shares, and only what a page uses of it is in its script. `tests/web/live.mjs` makes thousands of random
@@ -109,7 +110,7 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 - An answer to a question that isn't asked any more is thrown away, and its request is stopped.
 - `hear(question, begin)` is for what comes in pieces, as from a socket: `tell.say(v)` is the next one, and each lands as a change. `follow` does it with a `#[server]` function that waits for news.
 - An error goes to the nearest `Failed`, which can try again. If there is none, it says why in the place of what is missing, with a button to try again. All else goes on.
-- In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses.
+- In an `action`, `act.guess` shows what will probably come, and is gone when the action ends. `act.until(|| ..)` waits for something to become true, without seeing guesses. Several can guess about the same at once, and each only takes its own away. A guess changes what is shown in place, so what someone is writing next to it stays.
 
 ### `data`
 
@@ -156,7 +157,7 @@ fn Queue(team: Live<String>) -> Html {
 }
 ```
 
-The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. `tests/web/look.frde` shows every component there is.
+The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. How wide the window is decides whether a list is beside a page, and in the system it's the room that the page gets, so just above 900 pixels the two can differ. `tests/web/look.frde` shows every component there is.
 
 ### `server`
 
@@ -180,11 +181,11 @@ The system draws each pixel itself, and here the browser does, so the two aren't
 
 ### A server that is a program
 
-`frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/program.frde` is a small one.
+`frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/a-program.frde` is a small one.
 
-- What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both.
+- What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both. A library of components begins with `#![cfg(target_arch = "js")]`, and is then only in the page.
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
-  isn't the page, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
+  isn't the page, where `but_with_status` is for one that isn't a 200, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
   that nobody answers any more.
@@ -192,7 +193,48 @@ The system draws each pixel itself, and here the browser does, so the two aren't
   What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
 - It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
   browser does. No other page can put it into a frame, and one of its own site only with `in_frames_of_its_own_site`. There it can hide that frame with `window::show_own_frame`. It only speaks HTTP/1.1, and encrypts nothing itself: `begin` takes any other wire, as a socket that is a file, and is told `who` is there.
-- There are 512 places for all who come, and whoever says nothing keeps one for a minute. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
+- There are 512 places for all who come, and whoever says nothing keeps one for a minute. A page that shows something that's shared keeps one for as long as it's open. Who reads an answer slowly keeps it for a minute and another second for each 16 kB of it. So if the whole internet can reach it, something in front of it has to limit how many each may have.
+
+### What everyone shares
+
+What a server keeps and all who look at it see is written once, for both (`tests/web/shared.frde`):
+
+```rust
+#[shared]
+struct Groceries { items: Vec<Item> }
+
+#[change]
+fn add(all: &mut Groceries, name: String) -> Result<(), String> {
+    if name.is_empty() { return Err("Type a name first".into()) }
+    all.items.push(Item { id: Id::new(), name, is_done: false });
+    Ok(())
+}
+#[change]
+fn tick(all: &mut Groceries, id: Id) { for i in &mut all.items { if i.id == id { i.is_done = !i.is_done; } } }
+#[effect(add)]
+async fn order(name: String) -> Result<(), String> { shop::order(&name) }
+
+fn App() -> Html {
+    let all = shared::<Groceries>();
+    <ul>{for i in all.items { <li on:click={|| tick(i.id.get())}>{i.name}</li> }}</ul>
+}
+```
+
+- **A change shows at once** in the page that made it, then the server makes it too, saves it and tells everyone. If the server says no, it's undone, and why stands next to what was pressed.
+  With `#[change(wait)]` it only shows once the server has made it.
+- **Both sides have to come to the same**, so what could differ doesn't compile in a `#[change]`: the time, chance, the order of a `HashMap`, a `static` that changes, signals, and asking a server. `Id::new()` makes the same one on both.
+  What only one of the two has by `#[cfg(server)]` isn't found, and neither are `capacity()` and an address as a number.
+- **A change is made once.** One that is sent a second time is refused. The server knows that of the last 10,000 pages, and until it begins again. One that panics changes nothing and ends nothing.
+  The server makes one at a time, in the order in which they come, and makes some again when one before them is undone. So a change does nothing but change what it's given. After the server began again, the first change of a page that was open takes two seconds longer, because nobody knows which ones of it came before.
+- **What is too deep to be read again is refused**, so what someone sends can't keep the server from beginning.
+- **An `#[effect]` is what follows on the server**, after the change is saved, as for a light that is switched. It's given all that the change was given, or nothing. If it fails or panics, its change is undone, and those that were
+  made since stay, but for one that is refused without it, which goes too. While an effect runs, what is changed after it is kept in memory as well, so one that never ends costs more and more. A page has nothing of it. If the server ends in the middle of one, the change stays and the effect isn't run again.
+- `Server::keeps_in(folder)` says where it's kept, as one file of JSON for each `#[shared]`. A change is flushed to the disk before anyone hears of it. A field that is new begins empty. If what is there has something that the program doesn't know, the old file stays
+  next to it. If it can't be read, the server doesn't start, and changes nothing.
+- The server reads and writes it with `web::shared::<Groceries>().get()` and `.change(|all| ..)`. One within another is refused, because it could wait for itself.
+- Each page has one WebSocket for all of it, and gets the whole of what changed. If it's lost, the page says so after 3 seconds, tries again each second, and catches up. While nobody sees the page it doesn't try.
+- What one page changes happens in the order in which it was pressed. Whoever waits for one that got lost goes on after 2 seconds.
+- **Whoever may open the page may see and change all of it**, unless `first` refuses: a change asks for `/_call/<file>.<name>-change`, and what is shared for `/_shared` with the names in its question. Another site can do neither. What a change may be made to is up to the change.
 
 ## What the language takes over
 
@@ -214,8 +256,8 @@ Compressed, with all it needs and nothing else to load (2026-12-31):
 
 | | script |
 |---|---|
-| `card.frde`, one value and one button | 5.9 kB |
-| `bench.frde`, a table with a thousand rows | 9.9 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `card.frde`, one value and one button | 6.1 kB |
+| `bench.frde`, a table with a thousand rows | 10.1 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
 | `crate.frde`, the shop, taken over from a server | 20.6 kB |
 | `look.frde`, with every component of the system | 22.7 kB, and 26.3 kB of style, most of it the letters |
 
@@ -238,6 +280,7 @@ It's written differently there: each label is a signal of its own. Here it's a p
 - **A component that never changes still has code in the browser**, which only finds its tags.
 - **A page that begins on a server that is a program.** `--server` needs JavaScript there. A program would need variables that live as long as their component, and a way out of a
   calculation that waits. `--serve` makes one that gives out the page and does what it asks, and the page itself begins in the browser.
+- `#[shared]` for a server that is JavaScript, or for a part of it that only some may see.
 - `status`, `header` and `cookie` for how a page is answered, its title, `later` for a component whose code is loaded when it's needed, `..rest` to hand attributes on, and
   a write to one field of one row.
 - What someone clicks before the script is there is lost. What they write is kept.

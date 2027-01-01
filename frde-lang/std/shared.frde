@@ -1,0 +1,369 @@
+// WHY: what is shared is what the pages see, what is on disk, and what every change was made to. So all of it happens in here, one change after the other, and nobody hears of one before it's on the disk.
+use super::*;
+use std::{cell::Cell, collections::{BTreeMap, BTreeSet, VecDeque}, fs, io::Write, marker::PhantomData, path::PathBuf, sync::OnceLock};
+
+type Change<T> = Arc<dyn Fn(&mut T) -> Option<String> + Send + Sync>;
+#[derive(Clone)]
+struct Step<T> { change: u64, f: Change<T>, could_be_undone: bool }
+// WHY: what follows from a change can go wrong after others were made, and only this one may go then. So the later ones are made again without it.
+#[derive(Clone)]
+pub struct Held<T> { is: T, n: u64, changes: VecDeque<(u64, u64)>, before_the_steps: T, steps: Vec<Step<T>> }
+#[derive(Clone, Copy)]
+struct Turns { given: u64, now: u64 }
+pub struct Place<T> { held: Mutex<Option<Held<T>>>, turns: Mutex<Turns>, turn_is_over: Condvar }
+impl<T> Place<T> { pub const fn new() -> Self { Place { held: Mutex::new(None), turns: Mutex::new(Turns { given: 0, now: 0 }), turn_is_over: Condvar::new() } } }
+pub trait Shared: Crosses + Clone + Send + 'static {
+    const NAME: &'static str;
+    fn place() -> &'static Place<Self>;
+}
+pub struct Here<T>(PhantomData<fn() -> T>);
+pub fn shared<T: Shared>() -> Here<T> { Here(PhantomData) }
+
+static FOLDER: OnceLock<PathBuf> = OnceLock::new();
+static NEWS: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+const IN_WHAT_A_PAGE_IS_TOLD: usize = 2;
+const BROKE: &str = "The server couldn't do this";
+const MOST_CHANGES_KNOWN: usize = 1000;
+thread_local! { static IS_IN_A_CHANGE: Cell<bool> = const { Cell::new(false) }; }
+fn in_a_change<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> { caught(move || { IS_IN_A_CHANGE.set(true); f() }) }
+fn tell_everyone() { *NEWS.0.lock().unwrap() += 1; NEWS.1.notify_all(); }
+fn made_again<T: Shared>(v: &mut T, s: &Step<T>) {
+    let mut new = v.clone();
+    if let Some(None) = in_a_change(|| with_ids_of(s.change, || (s.f)(&mut new))) { *v = new; }
+}
+impl<T: Shared> Here<T> {
+    fn with<R>(&self, f: impl FnOnce(&mut Held<T>) -> R) -> R {
+        let mut held = T::place().held.lock().unwrap();
+        f(held.get_or_insert_with(|| {
+            let is = read::<T>();
+            Held { before_the_steps: is.clone(), is, n: number_of_now(), changes: VecDeque::new(), steps: vec![] }
+        }))
+    }
+    // WHY: a change is someone's own code, and a panic with a lock ends the whole program. So whoever wants to know how it is can, while one is made. But only one is made at a time, in the order in which they came: otherwise an undo would never get through between those of someone who sends many.
+    fn put(&self, next: impl FnOnce(&mut Held<T>) -> Result<(), String> + Send) -> Result<(), String> {
+        assert!(!IS_IN_A_CHANGE.get(), "a change of {} within another change, which could wait for itself", T::NAME);
+        let (turns, came) = (&T::place().turns, &T::place().turn_is_over);
+        let mut all = turns.lock().unwrap();
+        let mine = all.given;
+        all.given += 1;
+        while all.now != mine { all = came.wait(all).unwrap(); }
+        drop(all);
+        let made = in_a_change(move || {
+            let here = shared::<T>();
+            let mut new = here.with(|h| h.clone());
+            let n = new.n;
+            next(&mut new)?;
+            let is_news = new.n != n;
+            if is_news { save(&new.is)?; }
+            here.with(|h| *h = new);
+            if is_news { tell_everyone(); }
+            Ok(())
+        });
+        turns.lock().unwrap().now += 1;
+        came.notify_all();
+        made.unwrap_or_else(|| Err(BROKE.into()))
+    }
+    pub fn get(&self) -> T { self.with(|h| h.is.clone()) }
+    pub fn change<O: Outcome>(&self, f: impl Fn(&mut T) -> O + Send + Sync + 'static) -> Result<(), String> {
+        self.make(number_of_now(), Arc::new(move |v: &mut T| f(v).wrong()), false)
+    }
+    fn make(&self, change: u64, f: Change<T>, could_be_undone: bool) -> Result<(), String> {
+        self.put(|h| {
+            if h.steps.is_empty() { h.before_the_steps = h.is.clone(); }
+            if let Some(why) = with_ids_of(change, || f(&mut h.is)) { return Err(why) }
+            if could_be_undone || !h.steps.is_empty() { h.steps.push(Step { change, f: f.clone(), could_be_undone }); }
+            h.n += 1;
+            h.changes.push_back((h.n, change));
+            if h.changes.len() > MOST_CHANGES_KNOWN { h.changes.pop_front(); }
+            Ok(())
+        })
+    }
+    fn settle(&self, change: u64, went_well: bool) -> Result<(), String> {
+        self.put(|h| {
+            let Some(at) = h.steps.iter().position(|s| s.change == change) else { return Ok(()) };
+            if went_well {
+                h.steps[at].could_be_undone = false;
+            } else {
+                h.steps.remove(at);
+                h.is = h.before_the_steps.clone();
+                for s in &h.steps { made_again(&mut h.is, s); }
+                h.n += 1;
+            }
+            let over = h.steps.iter().position(|s| s.could_be_undone).unwrap_or(h.steps.len());
+            for s in h.steps.drain(..over) { made_again(&mut h.before_the_steps, &s); }
+            Ok(())
+        })
+    }
+    pub fn after(&self, seen: u64, page: u64) -> Option<(u64, T, Vec<u64>)> {
+        self.with(|h| if h.n == seen { None } else { Some((h.n, h.is.clone(), h.changes.iter().filter(|c| c.0 > seen && c.1 / CHANGES_OF_A_PAGE == page).map(|c| c.1).collect())) })
+    }
+}
+
+fn file_of<T: Shared>() -> PathBuf { FOLDER.get().expect("what is `#[shared]` is kept in a folder, and `Server::keeps_in` says which").join(format!("{}.json", T::NAME)) }
+fn save<T: Shared>(v: &T) -> Result<(), String> {
+    let mut text = String::new();
+    v.keep(&mut text);
+    // WHY: what couldn't be read again would keep the server from ever starting, and who sent it can be anyone.
+    let mut sent = String::new();
+    v.send(&mut sent);
+    let can_be_shown = caught(|| T::receive(&mut Received { deep: IN_WHAT_A_PAGE_IS_TOLD, ..Received::new(sent.as_bytes()) }).is_some()) == Some(true);
+    if !can_be_shown || understood::<T>(&text).is_none() { return Err("This is too much in itself to be kept".into()) }
+    write(&file_of::<T>(), &text).map_err(|e| { eprintln!("{} can't be saved: {e}", T::NAME); "The server couldn't save this".to_string() })
+}
+// WHY: whenever the power goes, either the old one is there or the new one, and never a part of one.
+fn write(file: &PathBuf, text: &str) -> io::Result<()> {
+    let new = file.with_extension("new");
+    let mut f = fs::File::create(&new)?;
+    f.write_all(text.as_bytes())?;
+    f.sync_all()?;
+    let folder = fs::File::open(file.parent().unwrap())?;
+    fs::rename(&new, file)?;
+    folder.sync_all()
+}
+fn understood<T: Shared>(text: &str) -> Option<T> { caught(|| Kept::read(text).and_then(|k| T::kept(&k))).flatten() }
+fn read<T: Shared>() -> T {
+    let file = file_of::<T>();
+    let text = match fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return T::empty().unwrap_or_else(|| panic!("nobody knows what the first {} is, because something in it can't be empty", T::NAME)),
+        Err(e) => panic!("{}: {e}", file.display()),
+    };
+    let it = understood::<T>(&text).unwrap_or_else(|| panic!("{} doesn't fit what this program knows of it", file.display()));
+    let mut now = String::new();
+    it.keep(&mut now);
+    // WHY: a field that this program doesn't know is lost with the next change, and someone may still want it.
+    if now != text { write(&file.with_extension(&format!("before-{}.json", number_of_now())), &text).unwrap_or_else(|e| panic!("{}: {e}", file.display())); }
+    it
+}
+
+pub struct Given(String);
+impl Given {
+    pub fn new() -> Given { Given(String::from("[")) }
+    pub fn and<T: Crosses>(mut self, v: &T) -> Given { if self.0.len() > 1 { self.0.push(','); } v.send(&mut self.0); self }
+}
+// WHY: a browser sends several things at once, and they come in any order. But what was changed first is what the next change was made to.
+#[derive(Default)]
+struct OfAPage { last: u64, not_done: BTreeSet<u64>, skipped: BTreeSet<u64>, heard: u64 }
+impl OfAPage {
+    fn is_used(&self, nth: u64) -> bool { nth == 0 || self.not_done.contains(&nth) || nth <= self.last && !self.skipped.contains(&nth) }
+    fn is_done(&mut self, nth: u64) {
+        self.not_done.remove(&nth);
+        self.skipped.remove(&nth);
+        if nth <= self.last { return }
+        self.skipped.extend((self.last + 1).max(nth.saturating_sub(MOST_SKIPPED))..nth);
+        while self.skipped.len() as u64 > MOST_SKIPPED { self.skipped.pop_first(); }
+        self.last = nth;
+    }
+}
+static OF_EACH_PAGE: (Mutex<BTreeMap<u64, OfAPage>>, Condvar) = (Mutex::new(BTreeMap::new()), Condvar::new());
+const MOST_WAITING_FOR_ONE_THAT_IS_LOST: Duration = Duration::from_secs(2);
+const MOST_PAGES_KNOWN: usize = 10_000;
+const MOST_SKIPPED: u64 = 100;
+struct UsedBefore;
+fn in_its_turn<R>(change: u64, f: impl FnOnce() -> R) -> Result<R, UsedBefore> {
+    let (page, nth) = (change / CHANGES_OF_A_PAGE, change % CHANGES_OF_A_PAGE);
+    let until = Instant::now() + MOST_WAITING_FOR_ONE_THAT_IS_LOST;
+    let mut all = OF_EACH_PAGE.0.lock().unwrap();
+    if all.len() >= MOST_PAGES_KNOWN && !all.contains_key(&page) {
+        let oldest = all.iter().filter(|p| p.1.not_done.is_empty()).min_by_key(|p| p.1.heard).map(|p| *p.0);
+        if let Some(p) = oldest { all.remove(&p); }
+    }
+    let of_it = all.entry(page).or_default();
+    if of_it.is_used(nth) { return Err(UsedBefore) }
+    of_it.not_done.insert(nth);
+    of_it.heard = number_of_now();
+    loop {
+        let Some(of_it) = all.get(&page) else { break };
+        let is_first = of_it.not_done.first().is_none_or(|n| *n >= nth);
+        let left = until.duration_since(Instant::now());
+        if is_first && (of_it.last + 1 >= nth || left == Duration::ZERO) { break }
+        all = OF_EACH_PAGE.1.wait_timeout(all, if is_first { left } else { MOST_WAITING_FOR_ONE_THAT_IS_LOST }).unwrap().0;
+    }
+    drop(all);
+    let r = f();
+    OF_EACH_PAGE.0.lock().unwrap().entry(page).or_default().is_done(nth);
+    OF_EACH_PAGE.1.notify_all();
+    Ok(r)
+}
+pub fn changed_by_a_page<T: Shared>(change: u64, f: impl Fn(&mut T) -> Option<String> + Send + Sync + 'static, effect: &str, mut given: Given) -> Result<(), String> {
+    let effect = unsafe { *the_calls() }.iter().find(|c| c.is_for == For::Effect && c.name == effect);
+    match in_its_turn(change, || shared::<T>().make(change, Arc::new(f), effect.is_some())) {
+        Ok(made) => made?,
+        Err(UsedBefore) => return Err("This was sent before".into()),
+    }
+    let Some(effect) = effect else { return Ok(()) };
+    given.0.push(']');
+    let asked = request();
+    let said = caught(move || {
+        ASKED.set(Some(asked));
+        let nothing = b"[]";
+        (effect.answer)(given.0.as_bytes()).or_else(|| (effect.answer)(nothing))
+    }).flatten();
+    let went = said.and_then(|s| Result::<(), String>::receive(&mut Received::new(s.as_bytes()))).unwrap_or_else(|| Err(BROKE.into()));
+    if let Err(why) = &went && shared::<T>().settle(change, false).is_err() {
+        // WHY: what is on the disk counts, so a change that can't be undone there stays.
+        shared::<T>().settle(change, true)?;
+        return Err(format!("{why}, and it couldn't be undone"))
+    }
+    if went.is_ok() { shared::<T>().settle(change, true)?; }
+    went
+}
+
+impl Server {
+    // WHY: what is there can be wrong, and whoever starts the server should see that, and not the first who opens a page.
+    pub fn keeps_in(self, folder: impl Into<PathBuf>) -> Server {
+        let folder = folder.into();
+        fs::create_dir_all(&folder).unwrap_or_else(|e| panic!("{}: {e}", folder.display()));
+        assert!(FOLDER.set(folder).is_ok(), "there can only be one folder");
+        self.looks_at_what_is_shared();
+        self
+    }
+    pub(super) fn looks_at_what_is_shared(&self) {
+        let all: Vec<&Call> = unsafe { *the_calls() }.iter().filter(|c| c.is_for == For::Shared).collect();
+        for (i, c) in all.iter().enumerate() {
+            let of = |c: &Call| c.name.rsplit('.').next().map(|n| n.to_string());
+            assert!(all[..i].iter().all(|o| of(o) != of(c)), "two that are `#[shared]` have the same name, {}", c.name);
+            (c.answer)(b"[0,0]");
+        }
+    }
+}
+const ANOTHER_ONE_AFTER: Duration = Duration::from_secs(300);
+const TO_SEE_WHO_IS_STILL_THERE: Duration = Duration::from_secs(25);
+pub(super) fn tell_of_what_is_shared(q: &Request) -> Answer {
+    let is_from_here = q.header("origin").zip(q.header("host")).is_some_and(|(from, host)| ["http://", "https://"].iter().any(|s| from.strip_prefix(s).is_some_and(|f| f.eq_ignore_ascii_case(host))));
+    if !is_from_here { return Answer::status(403) }
+    let is = |name: &str, what: &str| q.header(name).is_some_and(|h| h.split(',').any(|w| w.trim().eq_ignore_ascii_case(what)));
+    let Some(key) = q.header("sec-websocket-key").filter(|_| is("upgrade", "websocket") && is("connection", "upgrade") && is("sec-websocket-version", "13")) else { return Answer::status(400) };
+    let calls = unsafe { *the_calls() };
+    let mut asked_for = q.query.split('&').map(|one| one.split_once('=').unwrap_or((one, "")));
+    let Some(page) = asked_for.next().filter(|a| a.0 == "page").and_then(|a| a.1.parse::<u64>().ok()) else { return Answer::status(400) };
+    let mut asked: Vec<(&Call, u64)> = vec![];
+    for (name, seen) in asked_for {
+        let (Some(call), Ok(seen)) = (calls.iter().find(|c| c.is_for == For::Shared && c.name == name), seen.parse()) else { return Answer::status(404) };
+        if asked.iter().any(|a| a.0.name == name) { return Answer::status(400) }
+        asked.push((call, seen));
+    }
+    if asked.is_empty() { return Answer::status(404) }
+    let accept = base64(&sha1(format!("{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11").as_bytes()));
+    Answer::takes_the_wire(move |w| {
+        let mut all = format!("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: {accept}\r\n\r\n").into_bytes();
+        let until = Instant::now() + ANOTHER_ONE_AFTER;
+        loop {
+            let news = *NEWS.0.lock().unwrap();
+            for (call, seen) in &mut asked {
+                let Some(s) = (call.answer)(format!("[{seen},{page}]").as_bytes()) else { return };
+                if s == "null" { continue }
+                *seen = s[1..].split(',').next().and_then(|n| n.parse().ok()).unwrap_or(0);
+                all.extend(frame(1, format!("[\"{}\",{}", call.name, &s[1..]).as_bytes()));
+            }
+            if write_all_in_time(w, &all).is_err() { return }
+            all.clear();
+            let now = NEWS.0.lock().unwrap();
+            if *now == news && NEWS.1.wait_timeout(now, TO_SEE_WHO_IS_STILL_THERE).unwrap().1.timed_out() { all = frame(9, b""); }
+            if Instant::now() > until {
+                let _ = write_all_in_time(w, &frame(8, &1000u16.to_be_bytes()));
+                return let_them_read_it(w);
+            }
+        }
+    })
+}
+fn frame(kind: u8, b: &[u8]) -> Vec<u8> {
+    let mut all = vec![0x80 | kind];
+    match b.len() {
+        n if n < 126 => all.push(n as u8),
+        n if n < 1 << 16 => { all.push(126); all.extend((n as u16).to_be_bytes()); }
+        n => { all.push(127); all.extend((n as u64).to_be_bytes()); }
+    }
+    all.extend_from_slice(b);
+    all
+}
+// WHY: it keeps no secret here. It's only how a browser wants to hear that this is no mistake.
+fn sha1(b: &[u8]) -> [u8; 20] {
+    let mut h: [u32; 5] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476, 0xc3d2e1f0];
+    let mut all = b.to_vec();
+    all.push(0x80);
+    while all.len() % 64 != 56 { all.push(0); }
+    all.extend((b.len() as u64 * 8).to_be_bytes());
+    for block in all.chunks(64) {
+        let mut w = [0u32; 80];
+        for i in 0..80 { w[i] = if i < 16 { u32::from_be_bytes([block[4 * i], block[4 * i + 1], block[4 * i + 2], block[4 * i + 3]]) } else { (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1) }; }
+        let [mut a, mut b, mut c, mut d, mut e] = h;
+        for (i, w) in w.iter().enumerate() {
+            let (f, k) = match i / 20 { 0 => (b & c | !b & d, 0x5a827999), 1 => (b ^ c ^ d, 0x6ed9eba1), 2 => (b & c | b & d | c & d, 0x8f1bbcdc), _ => (b ^ c ^ d, 0xca62c1d6u32) };
+            let t = a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*w);
+            (e, d, c, b, a) = (d, c, b.rotate_left(30), a, t);
+        }
+        for (h, v) in h.iter_mut().zip([a, b, c, d, e]) { *h = h.wrapping_add(v); }
+    }
+    let mut out = [0; 20];
+    for (to, h) in out.chunks_mut(4).zip(h) { to.copy_from_slice(&h.to_be_bytes()); }
+    out
+}
+fn base64(b: &[u8]) -> String {
+    let letters = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    b.chunks(3).flat_map(|t| {
+        let n = t.iter().fold(0u32, |n, b| n << 8 | *b as u32) << 8 * (3 - t.len());
+        (0..4).map(move |i| if i <= t.len() { letters[(n >> 18 - 6 * i & 63) as usize] as char } else { '=' })
+    }).collect()
+}
+
+// WHY: what is on disk outlives the program that wrote it. So there everything has its name, and what the next program knows more of begins empty.
+pub enum Kept { Word(String), Text(String), List(Vec<Kept>), Parts(Vec<(String, Kept)>) }
+impl Kept {
+    fn read(text: &str) -> Option<Kept> {
+        let mut from = Received::new(text.as_bytes());
+        let it = Kept::next(&mut from)?;
+        if from.rest.is_empty() { Some(it) } else { None }
+    }
+    fn next(from: &mut Received) -> Option<Kept> {
+        from.deep += 1;
+        if from.deep > DEEPEST * 2 { return None }
+        let it = if from.next_is(b'"') { Kept::Text(from.text()?) } else if from.eat(b"[").is_some() {
+            let mut all = vec![];
+            while from.eat(b"]").is_none() { if !all.is_empty() { from.eat(b",")?; } all.push(Kept::next(from)?); }
+            Kept::List(all)
+        } else if from.eat(b"{").is_some() {
+            let mut all = vec![];
+            while from.eat(b"}").is_none() { if !all.is_empty() { from.eat(b",")?; } let name = from.text()?; from.eat(b":")?; all.push((name, Kept::next(from)?)); }
+            Kept::Parts(all)
+        } else {
+            let w = from.while_in(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+            if w.is_empty() { return None }
+            Kept::Word(w.to_string())
+        };
+        from.deep -= 1;
+        Some(it)
+    }
+    pub fn part<T: Crosses>(&self, name: &str) -> Option<T> {
+        let Kept::Parts(all) = self else { return None };
+        match all.iter().find(|p| p.0 == name) { Some((_, v)) => T::kept(v), None => T::empty() }
+    }
+    pub fn variant(&self) -> Option<(&str, &Kept)> {
+        const WITHOUT_PARTS: &Kept = &Kept::Parts(vec![]);
+        match self { Kept::Text(name) => Some((name, WITHOUT_PARTS)), Kept::Parts(all) if all.len() == 1 => Some((&all[0].0, &all[0].1)), _ => None }
+    }
+    pub(super) fn word<T: std::str::FromStr>(&self) -> Option<T> { match self { Kept::Word(w) => w.parse().ok(), _ => None } }
+    pub(super) fn list<T: Crosses>(&self) -> Option<Vec<T>> { match self { Kept::List(all) => all.iter().map(|v| T::kept(v)).collect(), _ => None } }
+    pub(super) fn nth<T: Crosses>(&self, n: usize) -> Option<T> { match self { Kept::List(all) => match all.get(n) { Some(v) => T::kept(v), None => T::empty() }, _ => None } }
+}
+pub struct Keeping<'a> { to: &'a mut String, is_first: bool, closes: &'static str }
+impl<'a> Keeping<'a> {
+    pub fn of(variant: &str, has_no_parts: bool, to: &'a mut String) -> Self {
+        let closes = match (variant, has_no_parts) { ("", _) => "}", (_, true) => "", _ => "}}" };
+        if !variant.is_empty() { to.push_str(&if has_no_parts { format!("\"{variant}\"") } else { format!("{{\"{variant}\":") }); }
+        if !closes.is_empty() { to.push('{'); }
+        Keeping { to, is_first: true, closes }
+    }
+    pub fn part<T: Crosses>(&mut self, name: &str, v: &T) {
+        if !self.is_first { self.to.push(','); }
+        self.is_first = false;
+        self.to.push_str(&format!("\"{name}\":"));
+        v.keep(self.to);
+    }
+    pub fn end(self) { self.to.push_str(self.closes) }
+}
+pub(super) fn keep_all<T: Crosses>(all: &[T], to: &mut String) {
+    to.push('[');
+    for (i, v) in all.iter().enumerate() { if i > 0 { to.push(','); } v.keep(to); }
+    to.push(']');
+}

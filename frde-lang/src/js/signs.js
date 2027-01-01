@@ -5,6 +5,7 @@ is-coming[part]{display:block;margin-block:.6em;width:100%;height:4.4em;backgrou
 is-coming[part]~is-coming[part]{display:none}
 [aria-busy=true]:not(input,textarea,select){opacity:.55;transition:opacity .2s .15s;cursor:progress}
 [aria-busy=true] [aria-busy=true]{opacity:1}
+is-lost{position:fixed;z-index:9;left:50%;bottom:1em;translate:-50%;padding:.5em 1em;border-radius:.6em;background:CanvasText;color:Canvas}
 @keyframes is-coming{from{opacity:0}to{opacity:.16}}
 @keyframes is-coming-still{from{opacity:.16}to{opacity:.07}}
 @media(prefers-reduced-motion:reduce){is-coming{animation:is-coming .01s .15s both}}}`;
@@ -61,6 +62,20 @@ function new_signs() {
       const e = made("went-wrong", of ? [why, " ", again] : [why]);
       e.setAttribute("role", "alert");
       put(n, e);
+    },
+    refused_(from, why) {
+      const e = made("went-wrong", [why]);
+      e.setAttribute("role", "alert");
+      from?.isConnected ? from.after(e) : document.body.append(e);
+      return e;
+    },
+    is_lost_(is) {
+      const now = document.querySelector("is-lost");
+      if (!is) return now?.remove();
+      if (now) return;
+      const e = made("is-lost", ["Not connected. Trying again…"]);
+      e.setAttribute("role", "status");
+      document.body.append(e);
     },
     runs_(e) {
       const one = { e_: e };

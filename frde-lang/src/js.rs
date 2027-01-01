@@ -1,3 +1,4 @@
+mod both;
 mod small;
 mod shape;
 mod tidy;
@@ -35,7 +36,7 @@ fn shared() -> &'static str {
     ALL.get_or_init(|| {
         let mut files = vec![include_str!("js/run.js"), include_str!("js/words.js"), include_str!("js/live.js"), include_str!("js/page.js"), include_str!("js/signs.js"), include_str!("js/cross.js")];
         match FOR.get_or_init(|| For::Page) {
-            For::Page if ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) => files.push(include_str!("js/asks.js")),
+            For::Page if ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) => files.extend([include_str!("js/asks.js"), include_str!("js/shared.js")]),
             For::Page => {}
             For::PageFromAServer => files.extend([include_str!("js/asks.js"), include_str!("js/names.js"), include_str!("js/over.js")]),
             For::Server => files.extend([include_str!("js/names.js"), include_str!("js/server.js")]),
@@ -90,6 +91,7 @@ struct Program {
     known: Map<String, String>,
     tables: Vec<Table>,
     asked_of_tables: Set<u32>,
+    statics_that_change: Map<String, u32>,
     pages: Vec<String>,
 }
 const A_UNION_OF_ONE: &str = "in JavaScript a `union` can only have one part that isn't empty, because there are no bytes that two could share";
@@ -823,6 +825,16 @@ impl Writer<'_> {
         self.p.copy(t, x)
     }
     fn address_of(&mut self, i: Inst, base: &str) -> Ex {
+        let (x, t) = (self.address(i, base), sig_of(i).1);
+        if let Inst::ConstOrStartOfStatic(s, _) = i {
+            let changes = konst(s).ast.mutable || !crate::run::never_changes_even_behind_a_ref(t);
+            if changes && !is_ours(konst(s).module) {
+                each_name(x.is_text().unwrap(), &mut |n| drop(self.p.statics_that_change.insert(n.to_string(), s)));
+            }
+        }
+        x
+    }
+    fn address(&mut self, i: Inst, base: &str) -> Ex {
         let (_, t) = sig_of(i);
         if is_empty(t) {
             return plain("nil");
@@ -2039,6 +2051,7 @@ pub struct Made {
     pub script: String,
     pub parts_of_the_page: Vec<String>,
 }
+fn is_ours(m: u32) -> bool { is_from_std(m) || crate_named(sym("web")) == Some(module(m).root) }
 // WHY: the name of a part of an object isn't a use of what has the same name.
 fn each_name(s: &str, f: &mut dyn FnMut(&str)) {
     each_place_of_a_name(s, &mut |from, to| f(&s[from..to]));
@@ -2172,6 +2185,19 @@ fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
     for (n, f) in p.functions.drain(..) {
         order.push(n.clone());
         waiting.insert(n, f);
+    }
+    if is_for(For::Page) && p.names.keys().any(|i| matches!(i, Inst::Fn(f, _) if ast::attr(func(*f).ast.attrs, sym("change")).is_some())) {
+        let mut calls: Map<String, Vec<String>> = Map::default();
+        for (n, f) in &waiting {
+            let all = calls.entry(n.clone()).or_default();
+            f.calls(&mut |c| all.push(c.to_string()));
+            f.texts(&mut |t| each_name(t, &mut |c| all.push(c.to_string())));
+        }
+        for (n, l) in split_by_name(&p.lines.join("\n")) {
+            each_name(&l, &mut |c| if c != n { calls.entry(n.clone()).or_default().push(c.to_string()) });
+        }
+        both::refuse_changes_that_could_differ(&p.names, &p.statics_that_change, &calls);
+        stop_if_failed();
     }
     let mut uses: Map<String, u32> = Map::default();
     let mut is_used = |n: &str| *uses.entry(n.to_string()).or_insert(0) += 1;

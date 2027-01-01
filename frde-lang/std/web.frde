@@ -1,5 +1,8 @@
 use std::{cell::Cell, fmt, marker::{Calculates, PhantomData}, mem::ManuallyDrop};
 
+mod same;
+pub use same::*;
+
 // WHY: these are what JavaScript gives us, as they are. Nothing here ever looks behind them.
 pub type Js = *const ();
 #[derive(Clone, Copy)]
@@ -67,6 +70,10 @@ extern "C" {
     fn new_guesses() -> Js;
     fn add_guess(all: Js, n: Js, g: Js);
     fn end_guesses(all: Js);
+    fn refused(all: Js, why: &str);
+    fn number_of_this_page() -> f64;
+    fn has_come(n: Js) -> bool;
+    fn wires_so_far() -> f64;
     fn shown(make: Js) -> Node;
     fn loading(instead: Node, make: Js) -> Node;
     fn with_failures(instead: Js, make: Js) -> Node;
@@ -103,6 +110,8 @@ mod js {
         "to_send" to_send [T] (v: T, shape: Js) -> Js;
         "call_server" call_server [T N] (name: Js, given: N, shape: Js, failed: Js) -> super::Promise<T>;
         "hear" hear [] (question: Js, begin: Js, same_question: Js, same: Js) -> Js;
+        "once_on_a_page" once_on_a_page [] (name: Js, make: Js) -> Js;
+        "hear_what_is_shared" hear_what_is_shared [] (name: Js, shape: Js, tell: Js) -> ();
         "around" around [T] (key: u64, v: T, make: Js) -> Node;
         "from_around" from_around [T] (key: u64) -> *const T;
         "call" call [T] (f: Js) -> T;
@@ -257,9 +266,6 @@ pub fn ask_the_server<R: Crosses + MayFail + 'static, const N: usize>(name: Js, 
     js::call_server(name, given, js::shape::<R>(), gives(|why: &'static str| R::failed(why.to_string())))
 }
 
-pub trait Outcome { fn wrong(self) -> Option<String>; }
-impl Outcome for () { fn wrong(self) -> Option<String> { None } }
-impl<E: ToString> Outcome for Result<(), E> { fn wrong(self) -> Option<String> { self.err().map(|e| e.to_string()) } }
 #[derive(Clone, Copy)]
 pub struct Act(Js);
 impl Act {
@@ -292,6 +298,46 @@ pub fn action<X: 'static, R: Outcome + 'static>(f: impl Fn(Act, X) -> Promise<R>
         });
     };
     Action { run: gives(run), is_running: live_from(|| runs.get() > 0), wrong, of: PhantomData }
+}
+
+pub trait Shared: Crosses + Clone + PartialEq { fn name() -> Js; }
+// WHY: what a page shows early is there twice for a moment, unless it's known which changes are already in what the server says.
+#[derive(Clone, PartialEq)]
+struct Now<T> { is: T, ours_in_it: Vec<u64>, nth_wire: u64 }
+fn now_of<T: Shared>() -> Live<Now<T>> {
+    live(js::once_on_a_page(T::name(), calls(|| hear(|| (), |_, tell| {
+        let ours_in_it: &'static Cell<Vec<u64>> = kept(Cell::new(vec![]));
+        let page = unsafe { number_of_this_page() } as u64;
+        js::hear_what_is_shared(T::name(), js::shape::<(T, Vec<u64>, u64)>(), gives(move |(is, changes, nth_wire): (T, Vec<u64>, u64)| {
+            let mut all = ours_in_it.take();
+            all.extend(changes.into_iter().filter(|c| *c / CHANGES_OF_A_PAGE == page));
+            ours_in_it.set(all.clone());
+            tell.say(Now { is, ours_in_it: all, nth_wire });
+        }));
+    }).0)))
+}
+pub fn shared<T: Shared>() -> Live<T> { unsafe { now_of::<T>().part(literal("is"), |n| &n.is) } }
+pub fn change<T: Shared>(waits: bool, f: impl Fn(&mut T) -> Option<String> + 'static, at_the_server: impl FnOnce(u64) -> Promise<Result<(), String>> + 'static) {
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let now = now_of::<T>();
+    let id = unsafe { number_of_this_page() } as u64 * CHANGES_OF_A_PAGE + MADE.load(std::sync::atomic::Ordering::Relaxed);
+    let after_it = move |v: &T| { let mut v = v.clone(); match with_ids_of(id, || f(&mut v)) { None => Ok(v), Some(why) => Err(why) } };
+    promise(move || {
+        let act = Act(unsafe { new_guesses() });
+        let why_not = if unsafe { has_come(now.0) } { after_it(unsafe { &(*js::newest_at::<Now<T>>(now.0)).is }).err() } else { None };
+        let wrong = if why_not.is_some() { why_not } else {
+            // WHY: the server waits for each that has a number, so one that it never hears of has none.
+            MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if !waits { act.guess(now, move |n| if !n.ours_in_it.contains(&id) && let Ok(v) = after_it(&n.is) { n.is = v }) }
+            let said = wait_for(at_the_server(id));
+            // WHY: a server that began again doesn't know whose the changes are that it has. But what it says from then on has all that was answered before.
+            let wires = unsafe { wires_so_far() } as u64;
+            if said.is_ok() { wait_for(act.until(move || now.with(|n| n.nth_wire > wires || n.ours_in_it.contains(&id)))) }
+            said.err()
+        };
+        unsafe { end_guesses(act.0) }
+        if let Some(why) = wrong { unsafe { refused(act.0, &why) } }
+    });
 }
 
 pub trait Value {
@@ -334,6 +380,8 @@ macro_rules! numbers { ($($t:ident)*) => { $(
     texts! { $t }
     impl Keyed for $t { fn key(&self) -> Js { self.to_js() } }
 )* } }
+impl Value for Id { fn to_js(&self) -> Js { js::value(self.number()) } }
+impl Keyed for Id { fn key(&self) -> Js { self.to_js() } }
 numbers!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 macro_rules! floats { ($($t:ident)*) => { $(
     impl Value for $t { fn to_js(&self) -> Js { unsafe { signed_float_text(*self as f64, std::mem::size_of::<$t>() == 4) } } }

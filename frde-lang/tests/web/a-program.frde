@@ -1,4 +1,4 @@
-//! A page whose server is a program of its own. `program.mjs` asks it things that no browser of ours would.
+//! A page whose server is a program of its own. `a-program.mjs` asks it things that no browser of ours would.
 use web::Crosses;
 
 #[derive(Clone, PartialEq, Crosses)]
@@ -96,6 +96,7 @@ fn main() {
         .first(|q| { if q.path == "/inside" { q.path = "/".into(); } match q.header("authorization") { Some("nobody") => Some(web::Answer::status(401)), who => { if q.who.is_empty() { q.who = who.unwrap_or("someone").to_string(); } None } } })
         .also(|q| match q.path.as_str() {
             "/hello" => Some(web::Answer::new("text/plain", format!("{} {} {} {}", q.method, q.query, q.who, q.body.len()))),
+            "/taken" => Some(web::Answer::new("text/plain", "someone else has it").but_with_status(409)),
             "/panic" => panic!("on purpose"),
             "/wire" => Some(web::Answer::takes_the_wire(|w| { let _ = w.write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\nby hand"); })),
             // Both ways at once, each with a hand of its own.

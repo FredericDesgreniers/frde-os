@@ -1,4 +1,4 @@
-// Whether a program that serves a page holds against whoever is there: program.mjs <the program>
+// Whether a program that serves a page holds against whoever is there: a-program.mjs <the program>
 import { spawn } from "node:child_process";
 import { createHash, createPublicKey, verify } from "node:crypto";
 import fs from "node:fs";
@@ -35,7 +35,7 @@ const statuses = (all) => [...all.matchAll(/HTTP\/1\.1 (\d+) /g)].map((m) => Num
 const only_status = async (text) => statuses(await raw(text));
 const get = (more = "", at = "/hello") => `GET ${at} HTTP/1.1\r\nhost: ${here}\r\n${more}connection: close\r\n\r\n`;
 const post = (at, body, more = "content-type: application/json\r\n") => `POST ${at} HTTP/1.1\r\nhost: ${here}\r\n${more}content-length: ${Buffer.byteLength(body)}\r\nconnection: close\r\n\r\n${body}`;
-const call = async (name, body, more) => { const a = await raw(post(`/_call/program.${name}`, body, more)); return [statuses(a)[0], a.split("\r\n\r\n")[1]]; };
+const call = async (name, body, more) => { const a = await raw(post(`/_call/a-program.${name}`, body, more)); return [statuses(a)[0], a.split("\r\n\r\n")[1]]; };
 
 const written_wrong = async () => {
   for (const [what, text] of Object.entries({
@@ -63,6 +63,8 @@ const written_wrong = async () => {
   is("a long head", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\nx: ${"a".repeat(40000)}\r\n\r\n`), [431]);
   is("a head without an end", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\nx: ${"a".repeat(40000)}`), [431]);
   is("a long body", await only_status(`POST /hello HTTP/1.1\r\nhost: ${here}\r\ncontent-length: 2097153\r\n\r\n`), [413]);
+  const taken = await raw(get("", "/taken"));
+  is("another status with why", [statuses(taken), taken.endsWith("someone else has it")], [[409], true]);
   is("one that is as long as it may be", await only_status(post("/hello", "a".repeat(2 << 20))), [200]);
   const junk = await Promise.all(Array.from({ length: 60 }, (_, i) => raw(Array.from({ length: 40 + i * 7 }, (_, k) => String.fromCharCode((i * 131 + k * k * 17 + k) % 256)).join("") + "\r\n\r\n", { ends: true })));
   is("junk", junk.every((a) => statuses(a).every((s) => s === 400)), true);
@@ -86,7 +88,7 @@ const several = async () => {
 const who = async () => {
   for (const host of ["evil.example", `evil.example:${port}`, "127.0.0.1", `127.0.0.1:${port}.evil.example`, `localhost.evil.example:${port}`, "", `${here}, ${here}`]) {
     is(`a page, as ${host}`, await only_status(`GET / HTTP/1.1\r\nhost: ${host}\r\n\r\n`), [421]);
-    is(`a call, as ${host}`, await only_status(post("/_call/program.who", "[]").replace(here, host)), [421]);
+    is(`a call, as ${host}`, await only_status(post("/_call/a-program.who", "[]").replace(here, host)), [421]);
   }
   is("without a name", await only_status("GET / HTTP/1.1\r\n\r\n"), [421]);
   is("two names", await only_status(`GET / HTTP/1.1\r\nhost: ${here}\r\nhost: ${here}\r\n\r\n`), [421]);
@@ -97,14 +99,14 @@ const who = async () => {
   is("a call from here", (await call("who", "[]", `${json}sec-fetch-site: same-origin\r\n`))[0], 200);
   for (const kind of ["text/plain", "application/x-www-form-urlencoded", "multipart/form-data", "application/jsonx", "text/plain; application/json"]) is(`a call as ${kind}`, (await call("who", "[]", `content-type: ${kind}\r\n`))[0], 403);
   is("a call without a kind", (await call("who", "[]", ""))[0], 403);
-  is("a call that only asks", await only_status(get("", "/_call/program.who")), [405]);
+  is("a call that only asks", await only_status(get("", "/_call/a-program.who")), [405]);
   for (const name of ["nothing", "who.", "Who", "%77ho", "../who", ""]) is(`a call of ${name}`, (await call(name, "[]"))[0], 404);
-  const through_a_file = await raw(post("/_call/program.who", "[]"), { to: { path: file } });
+  const through_a_file = await raw(post("/_call/a-program.who", "[]"), { to: { path: file } });
   is("who comes through a file", through_a_file.split("\r\n\r\n")[1], JSON.stringify([0, `user ${process.getuid()} in ${process.pid}`]));
   is("and says to be someone else", (await raw(get("authorization: me\r\n"), { to: { path: file } })).includes(`user ${process.getuid()} in ${process.pid}`), true);
-  is("one who may not be here, before anything is read", await only_status(`POST /_call/program.who HTTP/1.1\r\nhost: ${here}\r\nauthorization: nobody\r\n${json}content-length: 1000000\r\n\r\n`), [401]);
-  for (const at of ["/program", "/program.page/program.js", "/../program", "//program.js", "/program.js/", "/%70rogram.js", "/etc/passwd"]) is(`a file ${at}`, await only_status(get("", at)), [404]);
-  is("the script", await only_status(get("", "/program.js?1")), [200]);
+  is("one who may not be here, before anything is read", await only_status(`POST /_call/a-program.who HTTP/1.1\r\nhost: ${here}\r\nauthorization: nobody\r\n${json}content-length: 1000000\r\n\r\n`), [401]);
+  for (const at of ["/a-program", "/a-program.page/a-program.js", "/../a-program", "//a-program.js", "/a-program.js/", "/%61-program.js", "/etc/passwd"]) is(`a file ${at}`, await only_status(get("", at)), [404]);
+  is("the script", await only_status(get("", "/a-program.js?1")), [200]);
 };
 const values = async () => {
   const deep = (n) => `[0,"",[0],[],[${"0,0,0,[true,[0,0]],[[".repeat(n)}`;
@@ -164,7 +166,7 @@ const goes_on = async () => {
   is("who left early", await only_status(get()), [200]);
   is("holds nobody up", Date.now() - then < 5000, true);
   // They ask for much, and don't wait for the answer.
-  for (let i = 0; i < 100; i++) await new Promise((f) => { const s = net.connect(port, "127.0.0.1", () => { s.write(get("", "/program.js").repeat(20), () => { s.resetAndDestroy(); f(); }); }); s.on("error", () => {}); });
+  for (let i = 0; i < 100; i++) await new Promise((f) => { const s = net.connect(port, "127.0.0.1", () => { s.write(get("", "/a-program.js").repeat(20), () => { s.resetAndDestroy(); f(); }); }); s.on("error", () => {}); });
   let left;
   for (let i = 0; i < 100 && (left = things(), left[0] > 4 || left[1] > 9 || left[2] > 60); i++) { await only_status(get()); await sleep(50); }
   is("what is left behind", left[0] <= 4 && left[1] <= 9 && left[2] <= 60 ? "little" : left, "little");
@@ -220,12 +222,12 @@ const in_chrome = async () => {
     const before = await until("0 came");
     document.querySelector("body > main button")?.click();
     const after = await until("1 came");
-    await fetch("/_call/program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
+    await fetch("/_call/a-program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
     for (let i = 0; i < 100 && all()[3] === before[3]; i++) await new Promise((f) => setTimeout(f, 20));
     const more = all()[3];
     // Nobody looks at it, so what comes after the answer that it waits for isn't asked for until someone does.
     const look = (is) => { Object.defineProperty(document, "hidden", { value: is, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); };
-    const count = () => fetch("/_call/program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
+    const count = () => fetch("/_call/a-program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
     look(true);
     await count(); await new Promise((f) => setTimeout(f, 200));
     const hidden = all()[3];
@@ -235,7 +237,7 @@ const in_chrome = async () => {
     for (let i = 0; i < 200 && all()[3] === hidden; i++) await new Promise((f) => setTimeout(f, 20));
     const caught_up = [hidden, still, all()[3]].join();
     // Whoever has a lock and panics leaves half of something behind, so then all of it ends, and the page says so.
-    fetch("/_call/program.locked", { method: "POST", headers: { "content-type": "application/json" }, body: "[9]" }).catch(() => {});
+    fetch("/_call/a-program.locked", { method: "POST", headers: { "content-type": "application/json" }, body: "[9]" }).catch(() => {});
     for (let i = 0; i < 200 && all()[3] === '9'; i++) await new Promise((f) => setTimeout(f, 20));
     return [before, after, more, caught_up, all()[3], document.title];
   })()`;
@@ -290,7 +292,7 @@ const in_chrome = async () => {
 };
 await Promise.all([written_wrong().then(several).then(who).then(values).then(follows).then(goes_on_to_write).then(goes_on), too_slow(), with_little()]);
 await in_chrome();
-is("what else it complained of", complained.replaceAll(/panicked at [^ ]*\/(program|serve).frde:\d+:\n(on purpose|a line break in `x-bad` would begin another header, or another answer|index out of bounds: the len is 3 but the index is 9)\n/g, ""), "");
+is("what else it complained of", complained.replaceAll(/panicked at [^ ]*\/(a-program|serve).frde:\d+:\n(on purpose|a line break in `x-bad` would begin another header, or another answer|index out of bounds: the len is 3 but the index is 9)\n/g, ""), "");
 is("a panic with a lock", await Promise.race([ended, sleep(5000)]), 101);
 server.kill();
 process.exit(bad ? 1 : 0);

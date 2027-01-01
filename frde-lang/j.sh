@@ -10,7 +10,7 @@ one() {
   cmp -s ${1%.rs}.out $o.said || { echo "$n: differs"; diff ${1%.rs}.out $o.said | head -${N:-6}; head -${N:-6} $o.nodeerr | cut -c1-200; exit 1; }
 }
 # The components of the system, where a page is made of them.
-made_of() { grep -q "^use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; }
+made_of() { grep -q "^ *use fos_web_ui" $1 && echo fos_web_ui=../crates/web-ui/src/lib.frde; }
 # A page made of tags, in Chrome.
 page() {
   n=$(basename $1 .frde); o=target/js/$n; rm -f $o.js $o.html
@@ -24,7 +24,8 @@ served() {
 # What must not compile.
 wrong() {
   what=$(cat $1.name)
-  ${FRDE:-./target/frde} build --js $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
+  how=--js; grep -q '^#\[\(shared\|change\|effect\)' $1.frde && how=--serve
+  ${FRDE:-./target/frde} build $how $1.frde -o $1.js 2>&1 | grep -qF "${what#*: }" || { echo "$what: isn't said"; exit 1; }
 }
 # A library, of which only what a program uses is looked at. But not what it says can go between a server and a browser.
 library() {
@@ -39,7 +40,7 @@ programs() { mkdir -p target/js/programs; node tests/web/programs.mjs ${FRDE:-./
 live() { node tests/web/live.mjs 3000 $1 > target/js/live.said || { head -20 target/js/live.said; exit 1; }; }
 pages() { mkdir -p target/js/pages; node tests/web/pages.mjs ${FRDE:-./target/frde} target/js/pages/$1 8 $1; }
 # A page in a program that serves it, and what goes between the two.
-program() { mkdir -p target/js/program; o=target/js/program/$1; ${FRDE:-./target/frde} build --all --serve tests/web/$1.frde -o $o && node tests/web/$1.mjs $o; }
+program() { mkdir -p target/js/program; o=target/js/program/$1; ${FRDE:-./target/frde} build --all --serve $(made_of tests/web/$1.frde) tests/web/$1.frde -o $o && node tests/web/$1.mjs $o; }
 # A page looks as its libraries say first, and what they name comes along.
 styled() {
   o=target/js/styled; mkdir -p $o/of/pictures; rm -f $o/page.*
@@ -52,12 +53,12 @@ crossing() { node tests/web/crossing.mjs ${FRDE:-./target/frde} target/js/crossi
 names() { node tests/web/names.mjs && node tests/web/sums.mjs; }
 case $1 in one|page|served|wrong|library|styled|programs|program|crossing|live|names|pages) "$1" $2; exit;; esac
 [ -n "$1" ] || set -- $(grep -L 'fs::\|process::\|thread::\(spawn\|scope\)\|net::\|x86_switch' tests/run/*.rs | grep -v "/\(over\|moved\)\.rs")
-mkdir -p target/js/served; rm -f target/js/wrong-*
+mkdir -p target/js/served; rm -rf target/js/wrong-*
 awk 'sub(/^\/\/# /, "") { n++; o = "target/js/wrong-" n; print > (o ".name"); print "use web::*;" > (o ".frde"); next } n { print > (o ".frde") }' tests/web/wrong.frde
 all() {
   # WHY: this one takes most of a minute, so it has to begin first.
   echo "$@" | tr ' ' '\n' | grep /decimal.rs | sed 's/^/one /'
-  echo program program; echo live ${SEED:-1}; echo names -; echo styled -
+  echo program a-program; echo program shared; echo live ${SEED:-1}; echo names -; echo styled -
   for n in 0 1; do echo crossing $((${SEED:-1} + n * 1000)); done
   for n in 0 1 2 3; do echo programs $((${SEED:-1} + n * 1000)); done
   for n in 0 1; do echo pages $((${SEED:-1} + n * 1000)); done

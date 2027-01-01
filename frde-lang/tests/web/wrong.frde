@@ -170,3 +170,133 @@ fn main() { let mut u = Bits { b: 1.5 }; println!("{}", unsafe { u.a }); }
 #[cfg_attr(not(server), json(rename_all = "camelCase"))]
 struct Entry { a_b: u32 }
 fn main() {}
+//# a change that asks for the time: the time is another one on the server
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(all: &mut All) { all.n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(); }
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# chance in a change, far inside: , and `deep` is part of one
+#[shared]
+struct All { n: u64 }
+fn deep() -> u64 { let all: std::collections::HashMap<u64, u64> = [(1, 1), (2, 2)].into_iter().collect(); all.into_keys().next().unwrap() }
+#[change]
+fn f(all: &mut All) { let g: Box<dyn Fn() -> u64> = Box::new(|| deep()); all.n = g(); }
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# something that only one of the two sides has: `SEEN` can be something else in the page than on the server
+#[shared]
+struct All { n: u64 }
+static SEEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[change]
+fn f(all: &mut All) { all.n = SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed); }
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# the page in a change: this needs the page, and there is none on the server
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(all: &mut All) { let (n, set) = signal(1u64); set.set(2); all.n = n.get(); }
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# a change in a change: this needs the page, and there is none on the server
+#[shared]
+struct All { n: u64 }
+#[change]
+fn g(all: &mut All) { all.n += 1; }
+#[change]
+fn f(all: &mut All) { g(); }
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# a change of nothing: begins with what it changes
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(n: u64) {}
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# a change that is half something else: can only be `#[change(wait)]`
+#[shared]
+struct All { n: u64 }
+#[change(later)]
+fn f(all: &mut All) {}
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# a change for any type: isn't for any type
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f<T>(all: &mut All) {}
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# an effect of nothing: there is no `#[change]` called `g`
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(all: &mut All) {}
+#[effect(g)]
+async fn e() {}
+#[cfg(server)]
+fn main() { web::Server::run(&std::sync::Arc::new(web::Server::new(["a".to_string()])), std::net::TcpListener::bind("127.0.0.1:0").unwrap()) }
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# two effects of one change: there is another `#[effect]` of this change
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(all: &mut All) {}
+#[effect(f)]
+async fn e() {}
+#[effect(f)]
+async fn e2() {}
+#[cfg(server)]
+fn main() { web::Server::run(&std::sync::Arc::new(web::Server::new(["a".to_string()])), std::net::TcpListener::bind("127.0.0.1:0").unwrap()) }
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# an effect that is given something else: is given nothing, or all that its change is given
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(all: &mut All) {}
+#[effect(f)]
+async fn e(n: u64) {}
+#[cfg(server)]
+fn main() { web::Server::run(&std::sync::Arc::new(web::Server::new(["a".to_string()])), std::net::TcpListener::bind("127.0.0.1:0").unwrap()) }
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# an effect that says of nothing: says of which change
+#[shared]
+struct All { n: u64 }
+#[change]
+fn f(all: &mut All) {}
+#[effect]
+async fn e() {}
+#[cfg(server)]
+fn main() {}
+#[cfg(not(server))]
+fn main() { start(|| <b on:click={|| f()}>"a"</b>) }
+//# something shared for any type: only a struct can be `#[shared]`
+#[shared]
+struct Any<T> { n: T }
+fn main() {}
+//# a function of the server that is given something: `#[server]` is given nothing
+#[server(only, here)]
+async fn f() -> Result<u32, String> { Ok(1) }
+fn main() { start(|| <b>"a"</b>); let _ = f; }

@@ -147,10 +147,44 @@ fn App() -> Html {
             <Loading instead="2.."><Slow name="second" ms={10} /></Loading>
         </Together></div>
         <Context value={Tone("dark")}><Toned /></Context>
-        <Ticks /> <Looks /> <Holds /> <Runs /> <Chosen />
+        <Ticks /> <Looks /> <Holds /> <Runs /> <Chosen /> <Robots />
         {if is_open.get() { <Dialog set_closed={set_closed} /> }}
         <p id="closed">{closed}</p>
     </main>
+}
+/// A guess about what a row of a list stands for, where the row goes on with all that is in it.
+#[derive(Clone, PartialEq)]
+struct Robot { #[key] id: u32, name: String, does: Option<String> }
+fn Robots() -> Html {
+    let (all, set_all) = signal(vec![1, 2].into_iter().map(|id| Robot { id, name: format!("r{id}"), does: Some("rests".into()) }).collect::<Vec<_>>());
+    let (one, set_one) = signal(Some(("a".to_string(), 0)));
+    let (gone, set_gone) = signal(0);
+    let first = memo(|| all.with(|a| a.first().cloned()));
+    <section>
+        <div id="robots">{for r in all { <ARobot r={r} set_gone={set_gone} /> }}</div><div id="first">{for r in first { <ARobot r={r} set_gone={set_gone} /> }}</div>
+        <button id="rename" on:click={|| set_all.update(|a| for r in a { r.name.push('+') })}>"rename"</button>
+        <button id="swap" on:click={|| set_all.update(|a| a.reverse())}>"swap"</button>
+        <button id="works" on:click={|| set_all.update(|a| for r in a { r.does = Some("works".into()) })}>"works"</button>
+        <button id="one-works" on:click={|| set_all.update(|a| a[0].does = Some("works".into()))}>"one works"</button>
+        <button id="none" on:click={|| set_all.set(vec![])}>"none"</button>
+        <div id="pair">{for p in one { <APair p={p} /> }}</div><button id="next" on:click={|| set_one.update(|o| if let Some(o) = o { o.1 += 1 })}>"next"</button>
+        <i id="robots-gone">{gone}</i>
+    </section>
+}
+fn ARobot(r: Live<Robot>, set_gone: Set<u32>) -> Html {
+    on_gone(|| set_gone.update(|n| *n += 1));
+    let (pressed, set_pressed) = signal(0);
+    let works = action(async |act, _: ()| {
+        act.guess(r, |r| r.does = Some("works".into()));
+        act.until(|| r.does.with(|d| d.as_deref() == Some("works"))).await;
+        Ok::<(), String>(())
+    });
+    let is_last = memo(|| r.id.get() == 9);
+    <p>{if is_last.get() { <u>"last"</u> } else { <u></u> }}{r.name} {for d in r.does { <b>{d}</b> }} {pressed} {if works.is_running.get() { "?" }}<button on:click={|| { set_pressed.update(|n| *n += 1); works.run(()) }}>"go"</button></p>
+}
+fn APair(p: Live<(String, u32)>) -> Html {
+    let more = action(async |act, _: ()| { act.guess(p, |p| p.0.push('!')); after(60).await; Ok::<(), String>(()) });
+    <span>{p.with(|p| format!("{}{}", p.0, p.1))}<button on:click={|| more.run(())}>"more"</button></span>
 }
 fn Dialog(set_closed: Set<u32>) -> Html {
     on_gone(|| set_closed.update(|n| *n += 1));

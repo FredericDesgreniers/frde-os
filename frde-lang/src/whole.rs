@@ -113,7 +113,7 @@ pub fn functions_of_the_server_by_name() -> Vec<(String, u32)> {
     for f in functions_of_the_server() {
         let name = crate::tag::name_from_outside(func(f).ast);
         if all.iter().any(|a| a.0 == name) {
-            error(func(f).name.span, "there is another `#[server]` with this name, in a file with the same name");
+            error(func(f).name.span, if name.ends_with("-effect") { "there is another `#[effect]` of this change" } else { "there is another `#[server]` with this name, in a file with the same name" });
         }
         all.push((name, f));
     }
@@ -124,11 +124,22 @@ pub fn refuse_functions_of_the_server_for_any_type() -> bool {
     all.iter().for_each(|f| error(func(*f).name.span, "a `#[server]` can't be for any type, because a browser can only ask for one that's there"));
     all.is_empty()
 }
-pub fn calls_from_outside() -> Vec<(String, Inst)> {
+fn refuse_effects_of_nothing(all: &[(String, u32)]) {
+    for (name, f) in all {
+        let Some(of) = name.strip_suffix("-effect") else { continue };
+        match all.iter().find(|a| a.0.strip_suffix("-change") == Some(of)) {
+            None => error(func(*f).name.span, format!("there is no `#[change]` called `{}` in {}.frde", of.rsplit('.').next().unwrap(), of.split('.').next().unwrap())),
+            Some((_, change)) if !sig(*f).params.is_empty() && sig(*f).params[..] != sig(*change).params[1..] => error(func(*f).name.span, "an `#[effect]` is given nothing, or all that its change is given after what it changes"),
+            _ => {}
+        }
+    }
+}
+pub fn calls_from_outside() -> Vec<(String, Inst, u8)> {
+    refuse_effects_of_nothing(&functions_of_the_server_by_name());
     let answers = lang_fn("answer_a_call");
     functions_of_the_server_by_name().into_iter().map(|(name, f)| {
         let Kind::Adt(_, [ret, ..]) = *sig(f).ret else { unreachable!() };
-        (name, Inst::Fn(answers, list(&[mk(Kind::FnDef(f, &[])), Ty::tuple(sig(f).params), *ret].map(|t| t.without_lives()))))
+        (name, Inst::Fn(answers, list(&[mk(Kind::FnDef(f, &[])), Ty::tuple(sig(f).params), *ret].map(|t| t.without_lives()))), crate::shared::what_it_is_for(func(f).ast))
     }).collect()
 }
 pub static TESTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

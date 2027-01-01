@@ -66,6 +66,7 @@ a.ui-card[aria-current] { border-color: var(--fill-accent); }
 .ui-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--gap); align-items: baseline; padding: var(--between-rows) 0; }
 .ui-item > :nth-child(2) { font: var(--small); letter-spacing: var(--small-closer); color: var(--word, var(--muted)); text-align: right; }
 .ui-item > .ui-under { grid-column: 1 / -1; }
+.ui-under > .ui-bar { margin-top: var(--under-a-name); }
 .ui-list > .ui-nothing, .ui-nothing { color: var(--muted); padding: var(--between-rows) 0; }
 .ui-list:has(> li + .ui-nothing) > .ui-nothing { display: none; }
 summary.ui-item { list-style: none; cursor: pointer; }

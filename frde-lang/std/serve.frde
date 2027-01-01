@@ -1,6 +1,10 @@
 // WHY: everything that comes in is an enemy until it's looked at here: how a request is written, who a browser thinks it talks to, where it's from, and each value in a call.
 use std::{cell::RefCell, io::{self, Read, Write}, net::{IpAddr, TcpListener, TcpStream}, sync::{atomic::{AtomicUsize, Ordering::SeqCst}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
 
+mod same;
+mod shared;
+pub use {same::*, shared::*};
+
 pub struct Promise<T>(T);
 pub fn promise<T>(f: impl FnOnce() -> T) -> Promise<T> { Promise(f()) }
 pub fn wait_for<T>(p: Promise<T>) -> T { p.0 }
@@ -62,6 +66,9 @@ pub trait Crosses: Sized + 'static {
     const LOOKS: Looks = looks(Self::VARIANTS);
     fn send(&self, to: &mut String);
     fn receive(from: &mut Received) -> Option<Self>;
+    fn keep(&self, to: &mut String);
+    fn kept(from: &Kept) -> Option<Self>;
+    fn empty() -> Option<Self>;
 }
 pub struct Sending<'a> { to: &'a mut String, closes: bool, is_first: bool }
 impl<'a> Sending<'a> {
@@ -218,6 +225,9 @@ macro_rules! whole { ($($t:ident)*) => { $( impl Crosses for $t {
         if n > 1 << 127 { return None }
         (n.wrapping_neg() as i128).try_into().ok()
     }
+    fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) }
+    fn kept(from: &Kept) -> Option<Self> { from.word() }
+    fn empty() -> Option<Self> { Some(0) }
 } )* } }
 whole!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
 impl Crosses for f64 {
@@ -228,14 +238,20 @@ impl Crosses for f64 {
         else if v == 0.0 && v.is_sign_negative() { to.push_str("\"-0\"") } else { to.push_str(&v.to_string()) }
     }
     fn receive(from: &mut Received) -> Option<f64> { from.part() }
+    fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) }
+    fn kept(from: &Kept) -> Option<Self> { from.word() }
+    fn empty() -> Option<Self> { Some(0.0) }
 }
-impl Crosses for f32 { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as f64).send(to) } fn receive(from: &mut Received) -> Option<f32> { from.part().map(|v| v as f32) } }
+impl Crosses for f32 { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as f64).send(to) } fn receive(from: &mut Received) -> Option<f32> { from.part().map(|v| v as f32) } fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) } fn kept(from: &Kept) -> Option<Self> { from.word() } fn empty() -> Option<Self> { Some(0.0) } }
 impl Crosses for bool {
     const LOOKS: Looks = Looks::Thing;
     fn send(&self, to: &mut String) { to.push_str(if *self { "true" } else { "false" }) }
     fn receive(from: &mut Received) -> Option<bool> { if from.eat(b"true").is_some() { Some(true) } else { from.eat(b"false").map(|_| false) } }
+    fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) }
+    fn kept(from: &Kept) -> Option<Self> { from.word() }
+    fn empty() -> Option<Self> { Some(false) }
 }
-impl Crosses for char { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as u32).send(to) } fn receive(from: &mut Received) -> Option<char> { char::from_u32(u32::receive(from)?) } }
+impl Crosses for char { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as u32).send(to) } fn receive(from: &mut Received) -> Option<char> { char::from_u32(u32::receive(from)?) } fn keep(&self, to: &mut String) { self.to_string().send(to) } fn kept(from: &Kept) -> Option<char> { match from { Kept::Text(t) => t.chars().next(), _ => None } } fn empty() -> Option<char> { Some(' ') } }
 impl Crosses for String {
     const LOOKS: Looks = Looks::Thing;
     fn send(&self, to: &mut String) {
@@ -244,8 +260,11 @@ impl Crosses for String {
         to.push('"');
     }
     fn receive(from: &mut Received) -> Option<String> { from.text() }
+    fn keep(&self, to: &mut String) { self.send(to) }
+    fn kept(from: &Kept) -> Option<String> { match from { Kept::Text(t) => Some(t.clone()), _ => None } }
+    fn empty() -> Option<String> { Some(String::new()) }
 }
-impl Crosses for () { const LOOKS: Looks = Looks::Nothing; fn send(&self, to: &mut String) { to.push('0') } fn receive(from: &mut Received) -> Option<()> { from.eat(b"0") } }
+impl Crosses for () { const LOOKS: Looks = Looks::Nothing; fn send(&self, to: &mut String) { to.push('0') } fn receive(from: &mut Received) -> Option<()> { from.eat(b"0") } fn keep(&self, to: &mut String) { to.push('0') } fn kept(_: &Kept) -> Option<()> { Some(()) } fn empty() -> Option<()> { Some(()) } }
 fn send_all<T: Crosses>(all: &[T], to: &mut String) {
     to.push('[');
     for (i, v) in all.iter().enumerate() { if i > 0 { to.push(','); } v.send(to); }
@@ -261,6 +280,9 @@ impl<T: Crosses> Crosses for Vec<T> {
         from.close()?;
         Some(all)
     }
+    fn keep(&self, to: &mut String) { keep_all(self, to) }
+    fn kept(from: &Kept) -> Option<Vec<T>> { from.list() }
+    fn empty() -> Option<Vec<T>> { Some(vec![]) }
 }
 impl<T: Crosses, const N: usize> Crosses for [T; N] {
     const LOOKS: Looks = if N == 0 { Looks::Nothing } else { match T::LOOKS { Looks::Nothing => Looks::Nothing, Looks::Nobody => Looks::Nobody, _ => Looks::Thing } };
@@ -269,22 +291,34 @@ impl<T: Crosses, const N: usize> Crosses for [T; N] {
         if Self::LOOKS == Looks::Nothing { from.eat(b"0")?; let mut all = vec![]; for _ in 0..N { all.push(T::receive(&mut Received::new(b"0"))?); } return all.try_into().ok() }
         Vec::<T>::receive(from)?.try_into().ok()
     }
+    fn keep(&self, to: &mut String) { keep_all(self, to) }
+    fn kept(from: &Kept) -> Option<[T; N]> { from.list()?.try_into().ok() }
+    fn empty() -> Option<[T; N]> { (0..N).map(|_| T::empty()).collect::<Option<Vec<T>>>()?.try_into().ok() }
 }
-impl<T: Crosses> Crosses for Box<T> { const LOOKS: Looks = Looks::Boxed; fn send(&self, to: &mut String) { (**self).send(to) } fn receive(from: &mut Received) -> Option<Box<T>> { from.deep += 1; if from.deep > DEEPEST { return None } let v = T::receive(from)?; from.deep -= 1; Some(Box::new(v)) } }
+impl<T: Crosses> Crosses for Box<T> { const LOOKS: Looks = Looks::Boxed; fn send(&self, to: &mut String) { (**self).send(to) } fn receive(from: &mut Received) -> Option<Box<T>> { from.deep += 1; if from.deep > DEEPEST { return None } let v = T::receive(from)?; from.deep -= 1; Some(Box::new(v)) } fn keep(&self, to: &mut String) { (**self).keep(to) } fn kept(from: &Kept) -> Option<Box<T>> { T::kept(from).map(Box::new) } fn empty() -> Option<Box<T>> { T::empty().map(Box::new) } }
 impl<T: Crosses> Crosses for Option<T> {
     const VARIANTS: Variants = &[&[], &[T::LOOKS]];
     fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, self.is_some() as usize); if let Some(v) = self { p.part(v); } p.end() }
     fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = if p.nth == 1 { Some(p.part()?) } else { None }; p.end()?; Some(v) }
+    fn keep(&self, to: &mut String) { match self { Some(v) => keep_all(std::slice::from_ref(v), to), None => to.push_str("null") } }
+    fn kept(from: &Kept) -> Option<Self> { match from { Kept::Word(w) if w == "null" => Some(None), _ => from.nth(0).map(Some) } }
+    fn empty() -> Option<Self> { Some(None) }
 }
 impl<T: Crosses, E: Crosses> Crosses for Result<T, E> {
     const VARIANTS: Variants = &[&[T::LOOKS], &[E::LOOKS]];
     fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, self.is_err() as usize); match self { Ok(v) => p.part(v), Err(e) => p.part(e) } p.end() }
     fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = if p.nth == 0 { Ok(p.part()?) } else { Err(p.part()?) }; p.end()?; Some(v) }
+    fn keep(&self, to: &mut String) { let mut p = Keeping::of(if self.is_ok() { "Ok" } else { "Err" }, false, to); match self { Ok(v) => p.part("0", v), Err(e) => p.part("0", e) } p.end() }
+    fn kept(from: &Kept) -> Option<Self> { let (is, from) = from.variant()?; match is { "Ok" => from.part("0").map(Ok), "Err" => from.part("0").map(Err), _ => None } }
+    fn empty() -> Option<Self> { None }
 }
 macro_rules! tuples { ($(($($t:ident $i:tt)*))*) => { $( impl<$($t: Crosses),*> Crosses for ($($t,)*) {
     const VARIANTS: Variants = &[&[$($t::LOOKS),*]];
     fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, 0); $( p.part(&self.$i); )* p.end() }
     fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = ($(p.part::<$t>()?,)*); p.end()?; Some(v) }
+    fn keep(&self, to: &mut String) { to.push('['); $( if $i > 0 { to.push(','); } self.$i.keep(to); )* to.push(']'); }
+    fn kept(from: &Kept) -> Option<Self> { Some(($(from.nth::<$t>($i)?,)*)) }
+    fn empty() -> Option<Self> { Some(($($t::empty()?,)*)) }
 } )* } }
 tuples!((A 0) (A 0 B 1) (A 0 B 1 C 2) (A 0 B 1 C 2 D 3));
 // WHY: unlike a value of several parts, a call has something in the list for each of them.
@@ -301,7 +335,9 @@ macro_rules! given { ($(($($t:ident)*))*) => { $( impl<$($t: Crosses),*> AllGive
 } )* } }
 given!(() (A) (A B) (A B C) (A B C D) (A B C D E) (A B C D E F) (A B C D E F G) (A B C D E F G H));
 
-pub struct Call { name: &'static str, answer: fn(&[u8]) -> Option<String> }
+#[derive(Clone, Copy, PartialEq)]
+pub enum For { APage, Change, Shared, Effect }
+pub struct Call { name: &'static str, answer: fn(&[u8]) -> Option<String>, is_for: For }
 extern "frde" { fn the_calls() -> &'static &'static [Call]; }
 // SAFETY: `F` is one function, so there is nothing in it that could be missing.
 #[lang = "answer_a_call"]
@@ -345,6 +381,7 @@ impl Answer {
     pub fn file(kind: &str, body: &'static [u8]) -> Answer { Answer { status: 200, headers: vec![], body: Body::Fixed(body) }.with("content-type", kind).with("cache-control", "no-cache") }
     // WHY: whoever takes the wire writes the whole answer, and after it nothing else is asked there.
     pub fn takes_the_wire(f: impl FnOnce(&mut dyn Wire) + Send + 'static) -> Answer { Answer { status: 200, headers: vec![], body: Body::TakesTheWire(Box::new(f)) } }
+    pub fn but_with_status(self, status: u16) -> Answer { Answer { status, ..self } }
     pub fn with(mut self, name: &'static str, v: impl Into<String>) -> Answer {
         let v = v.into();
         assert!(v.bytes().all(|b| b == b'\t' || b >= b' ' && b != 127), "a line break in `{name}` would begin another header, or another answer");
@@ -375,6 +412,7 @@ impl Server {
     pub fn in_frames_of_its_own_site(self) -> Server { Server { in_whose_frames: "'self'", ..self } }
     pub fn largest_body(self, n: usize) -> Server { Server { largest_body: n, ..self } }
     pub fn run(me: &Arc<Server>, at: TcpListener) -> ! {
+        me.looks_at_what_is_shared();
         loop {
             let Ok((s, from)) = at.accept() else {
                 // WHY: mostly there are too many files open, and that passes.
@@ -435,6 +473,7 @@ impl Server {
     fn answer(&self, q: Arc<Request>) -> Answer {
         ASKED.set(Some(q.clone()));
         if let Some(name) = q.path.strip_prefix("/_call/") { return answer_call(&q, name) }
+        if q.path == "/_shared" { return tell_of_what_is_shared(&q) }
         if let Some(a) = (self.also)(&q) { return a }
         let is_page = q.path == "/";
         let file = FILES.iter().find(|f| f.0 == q.path);
@@ -453,7 +492,7 @@ const ONLY_FROM_HERE: &str = "default-src 'self'; style-src 'self' 'unsafe-inlin
 
 fn answer_call(q: &Request, name: &str) -> Answer {
     let all = unsafe { *the_calls() };
-    let Some(call) = all.iter().find(|c| c.name == name) else { return Answer::status(404) };
+    let Some(call) = all.iter().find(|c| c.name == name && matches!(c.is_for, For::APage | For::Change)) else { return Answer::status(404) };
     if q.method != "POST" { return Answer::status(405) }
     // WHY: another site can make a browser send something here, with all that says who someone is. But not as JSON, and not without saying so.
     let is_from_here = q.header("sec-fetch-site").is_none_or(|s| s == "same-origin");
