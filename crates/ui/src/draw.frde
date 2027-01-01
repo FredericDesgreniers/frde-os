@@ -6,7 +6,8 @@ pub(crate) const SUBPIXELS: i32 = 64;
 type Points = Vec<(i32, i32)>;
 
 const LUCIDE_ICONS: &str = include_str!("icons.txt");
-const LUCIDE_GRID: i32 = 192;
+pub(crate) const LUCIDE_GRID: i32 = 192;
+pub(crate) const LINES_IN_A_SMALL_ICON: i32 = 12;
 pub const PICTURES_PER_TURN: i32 = 24;
 
 pub fn icon_names() -> impl Iterator<Item = &'static str> {
@@ -28,7 +29,7 @@ pub(crate) fn icon_coverage(name: &str, size: i32, degrees: i32) -> Vec<u8> {
     for part in line.split('|') {
         let points: Points = part.split(' ').filter_map(|p| p.split_once(',')).map(|(x, y)| (at(x), at(y))).map(|p| if degrees == 0 { p } else { turned(p) }).collect();
         let thinner_the_larger = match size {
-            ..=24 => 12,
+            ..=24 => LINES_IN_A_SMALL_ICON,
             25..=64 => 15,
             _ => 30,
         };

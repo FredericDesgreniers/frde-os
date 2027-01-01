@@ -16,6 +16,7 @@ const ABOVE_THE_WORDS_OF_A_BUTTON: i32 = 9;
 const INSIDE_A_BUTTON: [i32; 4] = [ABOVE_THE_WORDS_OF_A_BUTTON, 16, CONTROL - ABOVE_THE_WORDS_OF_A_BUTTON - Style::BODY.line_height(), 16];
 const INSIDE_A_BADGE: [i32; 4] = [3, 9, 3, 9];
 const RADIUS_OF_A_BADGE: i32 = 12;
+const TINT_OF_A_BADGE: i32 = 18;
 const AROUND_A_TITLE: [i32; 4] = [8, 0, 4, 0];
 const ROOMY_FROM: i32 = 560;
 const LEAST_WIDTH_IN_A_ROW: i32 = 120;
@@ -359,7 +360,7 @@ impl<'a> Ctx<'a> {
                 let place = Place { width: Some(Size::Fit), ..Default::default() };
                 let fill = match tone {
                     Tone::Normal | Tone::Muted => "control".into(),
-                    tone => format!("{}/18", color_name(*tone)),
+                    tone => format!("{}/{TINT_OF_A_BADGE}", color_name(*tone)),
                 };
                 let look = Frame { fill: Fill(vec![fill]), radius: RADIUS_OF_A_BADGE, pad: Pad(INSIDE_A_BADGE), place, ..Default::default() };
                 frame(look, vec![one_line(text, *tone)])
@@ -420,25 +421,42 @@ impl<'a> Ctx<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{canvas::Font, layout::{BESIDE_THE_WORDS_OF_A_FIELD, RING_STANDS_OUT}};
+    use crate::{canvas::Font, arrange::is_bold_by_itself, draw::{LINES_IN_A_SMALL_ICON, LUCIDE_GRID}, layout::{BESIDE_THE_WORDS_OF_A_FIELD, BETWEEN_A_FIELD_AND_ITS_NAME, RING_STANDS_OUT}};
 
     #[test]
     fn a_page_in_a_browser_has_the_same_sizes() {
         let px = |all: &[i32]| all.iter().map(|n| if *n == 0 { "0".to_string() } else { format!("{n}px") }).collect::<Vec<_>>().join(" ");
-        let sizes: [(&str, &[i32]); 22] = [
+        let sizes: [(&str, &[i32]); 23] = [
             ("gap", &[GAP]), ("between-cards", &[BETWEEN_CARDS]), ("above-a-heading", &[ABOVE_A_HEADING - BETWEEN_CARDS]), ("around-a-title", &AROUND_A_TITLE),
             ("radius", &[RADIUS]), ("in-a-card", &[inside_a_card(false)]), ("in-a-roomy-card", &[inside_a_card(true)]), ("lines-of-a-number", &[BETWEEN_THE_LINES_OF_A_NUMBER]), ("least-in-a-row", &[LEAST_WIDTH_IN_A_ROW]),
-            ("control-height", &[CONTROL]), ("control-radius", &[CONTROL_RADIUS]), ("least-of-a-button", &[LEAST_WIDTH_OF_A_BUTTON]), ("in-a-button", &INSIDE_A_BUTTON), ("in-a-field", &[0, BESIDE_THE_WORDS_OF_A_FIELD]), ("ring-stands-out", &[RING_STANDS_OUT]),
+            ("control-height", &[CONTROL]), ("control-radius", &[CONTROL_RADIUS]), ("least-of-a-button", &[LEAST_WIDTH_OF_A_BUTTON]), ("in-a-button", &INSIDE_A_BUTTON), ("in-a-field", &[0, BESIDE_THE_WORDS_OF_A_FIELD]), ("under-a-name", &[BETWEEN_A_FIELD_AND_ITS_NAME]), ("ring-stands-out", &[RING_STANDS_OUT]),
             ("in-a-badge", &INSIDE_A_BADGE), ("badge-radius", &[RADIUS_OF_A_BADGE]), ("between-rows", &[BETWEEN_ROWS]),
             ("bar", &[BAR]), ("chart-bar", &[BAR_OF_A_CHART]), ("between-bars", &[BETWEEN_BARS, GAP]), ("chart-name", &[WIDEST_NAME_IN_A_CHART]),
         ];
         let words = [("small", SMALL), ("body", Style::BODY.size as i32), ("card-title", TITLE_OF_A_CARD), ("heading", HEADING), ("number", NUMBER), ("title-on-a-phone", TITLE_ON_A_PHONE), ("title", TITLE)].map(|(name, size)| {
             let s = Style { font: Font::Regular, size: size as u8, even_digits: false };
-            format!(" --{name}: {size}px/{}px var(--letters); --{name}-closer: -.{:03}em;", s.line_height(), s.thousandths_closer())
+            let weight = if name == "card-title" || is_bold_by_itself(s.size) { "600 " } else { "" };
+            format!(" --{name}: {weight}{size}px/{}px var(--letters); --{name}-closer: -.{:03}em;", s.line_height(), s.thousandths_closer())
         });
-        let want = format!(":root {{{}{} }}\n", sizes.map(|(name, all)| format!(" --{name}: {};", px(all))).concat(), words.concat());
+        let want = format!(":root {{{}{} --tint: {TINT_OF_A_BADGE}%; --icon-line: {}; }}\n", sizes.map(|(name, all)| format!(" --{name}: {};", px(all))).concat(), words.concat(), LUCIDE_GRID / LINES_IN_A_SMALL_ICON);
         let css = include_str!("../../web-ui/src/lib.css");
         assert!(css.contains(&want), "crates/web-ui/src/lib.css needs these sizes:\n{want}");
-        assert!(css.contains(&format!("@media (min-width: {ROOMY_FROM}px) {{ .ui-page h1")), "a page is roomy from {ROOMY_FROM}");
+        let roomy = format!("@media (min-width: {ROOMY_FROM}px)");
+        assert!(css.contains(&roomy), "a page is roomy from {ROOMY_FROM}");
+        // What only a page in a browser has. A size that the system has too is a variable above, and not in this list.
+        let only_there = [
+            "-webkit-text-size-adjust: 100%", "outline: 2px solid var(--accent)", "outline-offset: calc(var(--ring-stands-out) - 2px)", "border-radius: 6px",
+            "max-width: 1100px", "padding: 24px 16px 56px", "padding: 24px 32px 64px", "padding: 24px 8px 32px 24px", "grid-template-columns: 340px minmax(0, 1fr)", "max-width: 1440px", "@media (max-width: 899px)", "@media (min-width: 900px)",
+            "gap: 6px", "gap: 8px", "gap: 10px", "margin-top: 6px", "width: 16px", "height: 16px", "width: 24px", "height: 24px", "border-radius: 12px",
+            "border: 1px solid var(--edge)", "border: 1px solid var(--edge-of-a-field)", "border-top: 1px solid var(--edge)", "width: 100%", "height: 100%", "font-size: 16px", "min-height: 32px", "padding: 0 12px",
+            "background: linear-gradient(90deg, var(--fill-accent) var(--at), var(--control) 0) center/100% var(--bar) no-repeat",
+        ];
+        let by_hand = css.lines().filter(|l| !l.contains(":root { --")).flat_map(|l| l.split(['{', '}', ';'])).map(str::trim);
+        let is_after_a_digit = |d: &str, unit: &str| d.match_indices(unit).any(|(i, _)| d[..i].ends_with(|c: char| c.is_ascii_digit()));
+        let sizes_by_hand: Vec<&str> = by_hand.filter(|d| (d.contains('#') || ["px", "%", "em"].iter().any(|u| is_after_a_digit(d, u))) && *d != roomy).collect();
+        for d in &sizes_by_hand {
+            assert!(only_there.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
+        }
+        assert_eq!(only_there.iter().find(|d| !sizes_by_hand.contains(d)), None, "nothing in lib.css is that any more");
     }
 }

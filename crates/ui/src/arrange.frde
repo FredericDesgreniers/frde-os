@@ -335,8 +335,11 @@ fn style_of(t: &Text) -> Style {
     style_in_size(t, SIZES.into_iter().min_by_key(|s| (*s as i32 - wanted).abs()).unwrap_or(15))
 }
 
+pub(crate) const fn is_bold_by_itself(size: u8) -> bool {
+    size >= 20
+}
 fn style_in_size(t: &Text, size: u8) -> Style {
-    let bold = t.bold.unwrap_or(size >= 20);
+    let bold = t.bold.unwrap_or(is_bold_by_itself(size));
     Style { font: if t.mono { Font::Mono } else if bold { Font::Semibold } else { Font::Regular }, size, even_digits: false }.about(&t.plain())
 }
 
