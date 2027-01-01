@@ -903,6 +903,10 @@ pub fn empty_the_start_if_it_is_of_an_old_disk<D: BlockDevice>(dev: &mut D, firs
     let (mut at_the_start, mut in_the_middle) = (vec![0; BLOCK], vec![0; BLOCK]);
     dev.read(0, &mut at_the_start)?;
     dev.read(middle, &mut in_the_middle)?;
+    let an_earlier_version_had_moved_all_of_it_but_the_start = Layout::decode(&in_the_middle, dev.blocks()).is_some();
+    if an_earlier_version_had_moved_all_of_it_but_the_start {
+        return Ok(());
+    }
     let may_be_cut_off = is_empty(&at_the_start) || cant_be_decrypted(&at_the_start);
     let says_it = if may_be_cut_off { &in_the_middle } else { &at_the_start };
     let Some(word) = first_words_of_old_ones.iter().find(|w| says_it.starts_with(**w)) else { return Ok(()) };

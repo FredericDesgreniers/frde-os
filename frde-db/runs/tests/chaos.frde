@@ -576,7 +576,7 @@ impl BlockDevice for ThatGrew {
 }
 
 #[test]
-fn a_disk_that_grew_still_opens_and_is_never_taken_for_a_new_one() {
+fn a_disk_that_grew_still_opens_and_a_damaged_start_never_makes_it_a_new_one() {
     assert!(Store::open(ThatGrew(format(1, 1200).into_device()), no_marks).is_ok());
     let sector_by_sector = (0..BLOCK / SECTOR).map(|s| s * SECTOR..(s + 1) * SECTOR);
     for (damaged, becomes) in sector_by_sector.map(|s| (s, 0)).chain([(0..BLOCK, EVERY_BYTE_OF_A_BLOCK_THAT_CANT_BE_DECRYPTED)]) {
@@ -625,6 +625,28 @@ fn only_an_old_disk_is_emptied() {
         let mut disk = that_has(at_the_start, in_the_middle);
         assert_eq!(empty_the_start_if_it_is_of_an_old_disk(&mut disk, &[OLD]), Ok(()));
         assert_eq!(Store::open(disk, no_marks).err().unwrap().0, OpenError::Blank);
+    }
+}
+
+#[test]
+fn a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything() {
+    for only_some_of_its_second_start_is_there in [false, true] {
+        let mut s = format(1, 1200);
+        for tx in 1..=20 {
+            commit(&mut s, tx, tx as i64, &some_facts(&mut Rng::new(tx), tx, 5)).unwrap();
+        }
+        let mut disk = s.into_device();
+        disk.write(0, &[&OLD[..], &[7; BLOCK - 8]].concat()).unwrap();
+        if only_some_of_its_second_start_is_there {
+            let mut second = disk.block(600);
+            second[SECTOR..].fill(0);
+            disk.write(600, &second).unwrap();
+        }
+        assert_eq!(empty_the_start_if_it_is_of_an_old_disk(&mut disk, &[OLD]), Ok(()));
+        match Store::open(disk, no_marks) {
+            Ok(o) => assert_eq!((only_some_of_its_second_start_is_there, o.not_in_files_yet.len()), (false, 20)),
+            Err((e, _)) => assert_eq!((only_some_of_its_second_start_is_there, e), (true, OpenError::Blank)),
+        }
     }
 }
 

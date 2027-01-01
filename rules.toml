@@ -2550,7 +2550,7 @@ rule = "Only a disk whose first block is empty is a new one"
 file = "frde-db/runs/src/store.frde"
 code = "is_empty(&first)"
 without = "true"
-test = "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_is_never_taken_for_a_new_one"
+test = "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_a_damaged_start_never_makes_it_a_new_one"
 
 [[rule]]
 rule = "A disk only says that it has a database once the other copy does"
@@ -2565,6 +2565,13 @@ file = "frde-db/runs/src/store.frde"
 code = "is_empty(&at_the_start) || cant_be_decrypted(&at_the_start)"
 without = "true"
 test = "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied"
+
+[[rule]]
+rule = "A whole database is never emptied, whatever the start of its disk says"
+file = "frde-db/runs/src/store.frde"
+code = "Layout::decode(&in_the_middle, dev.blocks()).is_some()"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything"
 
 [[rule]]
 rule = "A disk that is too old says so until its start is empty"
