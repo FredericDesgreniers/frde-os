@@ -22,7 +22,8 @@ a="fos_json_derive=std/json_derive.frde"
 for l in json db_client db_disk db_sim db_wal db_runs:adler2,miniz_oxide db_facts frde_db db_finance db_server map:libm picture:adler2,miniz_oxide,zune_core,zune_jpeg ui:core_maths,ttf_parser,hashbrown,fontdue app layout harness vault net effects link t3 shell far run sim web kernel; do
   d=${l#*:}; n=${l%%:*}
   # The system has the database in itself, so only programs next to it have a use for the service.
-  case $n$want in db_clientdb_client|db_clientdb_server|db_serverdb_server) ;; db_client*|db_server*) continue;; esac
+  # The tests of the simulator are where all of it is checked, also what nothing uses.
+  case $n$want in db_clientdb_client|db_clientdb_server|db_serverdb_server|db_clientsim|db_serversim) ;; db_client*|db_server*) continue;; esac
   # Only tests have a use for the simulator of the database, and for the firm that pushes it.
   case $n$want in db_simdb_*|db_simfrde_db|db_simsim|db_financedb_finance) ;; db_sim*|db_finance*) continue;; esac
   # What starts the system has no use for the simulator.
