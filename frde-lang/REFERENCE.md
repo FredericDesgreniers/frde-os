@@ -44,6 +44,19 @@ given a name that leads there, also if it doesn't call it. `--used <file>` write
 
 `FRDE_TIMES=1` shows where the time goes.
 
+Whoever wants to follow all of it live binds a datagram socket at `$XDG_RUNTIME_DIR/frde-listens`, or where `FRDE_LISTENS` says. The compiler and each program with tests look
+once whether someone is there, and then send a line for each thing that they do, with tabs between its words. Several lines can come at once, up to 64 kB, and a word is cut after 600 bytes. The first is the number of the process:
+
+| After that | When |
+|---|---|
+| `compiles <file> <folder>` | the compiler begins, in that folder |
+| `did <what> <µs>` | a part is done: `read`, `declarations`, `check and build`, `lower`, `optimise`, `narrow`, `link`, ... |
+| `tests <program> <folder> <how many>` | a program with tests begins |
+| `begins <test>`, `passed <test> <µs>`, `failed <test> <µs>` | each test, of which up to 16 run at once |
+| `ended ok <lost>`, `ended failed <lost>`, `ended refused <lost>` | the tests are over, or the program is made or refused, and how many lines were lost. Whatever is stopped or ends in another way says nothing |
+
+Nothing depends on a listener. What it has no room for is kept, up to 64 kB, and comes with the next line. Only what doesn't fit there either is lost, and `ended` always fits and says how many lines that were. Only at the end does a program wait for it, for at most a hundredth of the time that it ran. A compile isn't measurably slower for it, and a test takes about 5 µs more.
+
 ### For a Mac
 
 `frde` makes a program for the system that it runs on. `--mac` and `--linux` choose the other one, and either system makes both, the same to the last byte.
@@ -186,7 +199,7 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
 | `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
 | `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
-| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
+| `i.sh` | the compiler makes itself again, the same to the last byte, whoever listens hears what it and its tests do, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
 | `tests.sh` | some of the system's tests, by hand |
 | `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
 | `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
