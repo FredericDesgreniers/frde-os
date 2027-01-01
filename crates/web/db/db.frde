@@ -1,7 +1,7 @@
 use fos_web_data::*;
-use fos_web_db::{size, Answers, Browse, Inside, Look, Looks, NamesOfEach, Overview, AS_IT_IS};
+use fos_web_db::{size, Answers, Browse, Group, Inside, Look, Looks, NamesOfEach, Overview, PlaceWithOneQuestionAtATime as Place, Soon, AS_IT_IS};
 use fos_web_ui::{icons, Button, Card, Note, Notice, Page, Progress, Row, Tone};
-use web::{action, follow_each, memo, signal, start, window, Children, Html, Live, Loading};
+use web::{action, follow_each, memo, signal, start, window, Html, Live};
 
 mod machine;
 use machine::*;
@@ -15,11 +15,10 @@ const ANSWERS: Answers = Answers {
     differences: &|place, seen, since, until, most| differences(place, seen, since, until, most),
 };
 
-fn Group(children: Children) -> Html { <div style="display:contents">{children}</div> }
-fn Soon(children: Children) -> Html { <Loading instead={<Quiet>"One moment"</Quiet>}><Group>{children}</Group></Loading> }
+fn of_the_page(what: &str) -> Place { Place::OfThePageItself(what.into()) }
 
 fn NothingToSee(of: Live<String>) -> Html {
-    let open = action(async |_, _: ()| unlock(0).await);
+    let open = action(async |_, _: ()| unlock(of_the_page("unlock")).await);
     <Page title="Database">{match &of.get()[..] {
         "none" => <Notice icon={icons::BELL}>"There is no machine in this browser yet. Open frde.me/os once, and it's here."</Notice>,
         "locked" => <Card title="Your machine is locked"><Note>"Only your passkey opens it, here as well."</Note><Row><Button tone={Tone::Accent} press={|| open.run(())}>"Unlock"</Button></Row>{for w in open.wrong { <Notice tone={Tone::Bad}>{w}</Notice> }}</Card>,
@@ -29,8 +28,8 @@ fn NothingToSee(of: Live<String>) -> Html {
 }
 
 fn App() -> Html {
-    let from = follow_each(|| (), |_, seen| source(WHERE_IT_COMES_FROM, seen)).is;
-    let told = follow_each(|| (), |_, seen| overview(IN_THE_SIDEBAR, seen));
+    let from = follow_each(|| (), |_, seen| source(of_the_page("source"), seen)).is;
+    let told = follow_each(|| (), |_, seen| overview(of_the_page("overview"), seen));
     let source = memo(|| from.with(|f| f.clone().unwrap_or_default()));
     let can_be_seen = memo(|| ["live", "rest", "lost"].contains(&&source.get()[..]));
     <Group>{if can_be_seen.get() { <Database source={source} told={told.is} is_lost={told.is_lost} /> } else { <Soon><NothingToSee of={source} /></Soon> }}</Group>

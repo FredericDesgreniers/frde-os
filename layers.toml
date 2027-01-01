@@ -131,6 +131,7 @@ uses = ["fos-web-ui"]
 # What is in a database, for any page to show: that of the system and those of other programs. Whoever has the page answers its questions.
 [fos-web-db]
 uses = ["fos-web-data", "fos-web-ui"]
+attacks = ["frde-lang/j.sh"]
 
 [fos-app]
 pure = true

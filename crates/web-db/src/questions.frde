@@ -76,5 +76,13 @@ pub struct WhatWasDone {
     pub changed_more: bool,
 }
 
+#[derive(Clone, PartialEq, Crosses)]
+pub enum PlaceWithOneQuestionAtATime {
+    InTheMiddle,
+    Beside,
+    BesideAndBelow,
+    NamesOf(String),
+    OfThePageItself(String),
+}
 pub type Seen = u64;
 pub type Told<T> = Result<(Seen, Result<T, String>), String>;

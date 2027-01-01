@@ -1,6 +1,6 @@
 //! Every component for a page with a lot of data. `data.mjs` looks at it.
 use fos_web_data::*;
-use fos_web_ui::{icons, Slider, Tone};
+use fos_web_ui::{icons, Tone};
 use std::cell::Cell;
 use web::{after, ask, memo, signal, start, window, Html, Live};
 
@@ -31,7 +31,7 @@ fn App() -> Html {
         <Fold title="More"><Quiet>"Nothing here"</Quiet></Fold>
         <Foot>"Below"</Foot>
     </div>}>
-        <Strip><Tool called="Before" icon={icons::CHEVRON_LEFT} is_off press={|| ()} /><Slider called="When" percent={100.0} set={|_| ()} /><Press tone={Tone::Accent} press={|| set_trades.update(|t| t.truncate(2))}>"Only two"</Press></Strip>
+        <Strip><Tool called="Before" icon={icons::CHEVRON_LEFT} is_off press={|| ()} /><Press tone={Tone::Accent} press={|| set_trades.update(|t| t.truncate(2))}>"Only two"</Press></Strip>
         <Beside is_open={chosen.get().is_some()} pane={<div style="display:contents">
             <PaneTitle title={format!("Trade {}", chosen.get().unwrap_or(0))} close="#" />
             <Part title="Facts" side="all of them"><Facts><Fact name="Number" is={chosen.get().unwrap_or(0).to_string()} /></Facts></Part>

@@ -1,23 +1,16 @@
-use crate::questions::*;
+use crate::questions::{PlaceWithOneQuestionAtATime as Place, *};
 use fos_web_data::*;
 use fos_web_ui::{icons, Code, Drawing, Notice, Tone};
 use web::{context, follow_each, memo, signal, window, Children, Context, Html, Live, Loading, Promise};
 
-// WHY: a place of the page waits for one answer at a time, so what it asked before is no longer waited for.
-const IN_THE_MIDDLE: u32 = 3;
-const BESIDE: u32 = 4;
-const BESIDE_AND_BELOW: u32 = 5;
-const NAMES_OF_A_KIND: u32 = 6;
-
-type PlaceInThePage = u32;
 #[derive(Clone, Copy)]
 pub struct Answers {
-    pub transactions: &'static dyn Fn(PlaceInThePage, Seen, Option<u64>, u64) -> Promise<Told<Rows<Did>>>,
-    pub transaction: &'static dyn Fn(PlaceInThePage, Seen, u64, u64) -> Promise<Told<WhatWasDone>>,
-    pub things: &'static dyn Fn(PlaceInThePage, Seen, String, Option<u64>, u64) -> Promise<Told<Rows<Version>>>,
-    pub history: &'static dyn Fn(PlaceInThePage, Seen, String, u64) -> Promise<Told<Rows<Changed>>>,
-    pub value: &'static dyn Fn(PlaceInThePage, Seen, String, Option<u64>, u64) -> Promise<Told<WhatIsThere>>,
-    pub differences: &'static dyn Fn(PlaceInThePage, Seen, u64, u64, u64) -> Promise<Told<Rows<Differs>>>,
+    pub transactions: &'static dyn Fn(Place, Seen, Option<u64>, u64) -> Promise<Told<Rows<Did>>>,
+    pub transaction: &'static dyn Fn(Place, Seen, u64, u64) -> Promise<Told<WhatWasDone>>,
+    pub things: &'static dyn Fn(Place, Seen, String, Option<u64>, u64) -> Promise<Told<Rows<Version>>>,
+    pub history: &'static dyn Fn(Place, Seen, String, u64) -> Promise<Told<Rows<Changed>>>,
+    pub value: &'static dyn Fn(Place, Seen, String, Option<u64>, u64) -> Promise<Told<WhatIsThere>>,
+    pub differences: &'static dyn Fn(Place, Seen, u64, u64, u64) -> Promise<Told<Rows<Differs>>>,
 }
 
 const AT_FIRST: u64 = 100;
@@ -101,10 +94,6 @@ pub fn size(bytes: u64) -> String {
 }
 fn short(name: &str) -> String {
     name.split_once('/').map_or(name, |(_, n)| n).to_string()
-}
-fn place_of_its_names(kind: &str) -> u32 {
-    const PLACES: u32 = 1 << 30;
-    NAMES_OF_A_KIND + kind.bytes().fold(0u32, |all, b| (all * 31 + b as u32) % (PLACES / 32))
 }
 fn kind_of<'a>(name: &str, kinds: &'a [KindOfThing]) -> Option<&'a KindOfThing> {
     kinds.iter().find(|k| name.starts_with(&k.begins_with[..]))
@@ -193,8 +182,8 @@ fn that_say<T: Clone + PartialEq + 'static>(of: Live<Vec<T>>, sought: Live<Strin
     })
 }
 
-fn Group(children: Children) -> Html { <div style="display:contents">{children}</div> }
-fn Soon(children: Children) -> Html { <Loading instead={<Quiet>"One moment"</Quiet>}><Group>{children}</Group></Loading> }
+pub fn Group(children: Children) -> Html { <div style="display:contents">{children}</div> }
+pub fn Soon(children: Children) -> Html { <Loading instead={<Quiet>"One moment"</Quiet>}><Group>{children}</Group></Loading> }
 fn Wrong(why: Live<Option<String>>) -> Html { <Group>{for w in why { <Strip><Notice tone={Tone::Warn} icon={icons::BELL}>{w}</Notice></Strip> }}</Group> }
 fn HowMany(shown: Live<usize>, of: Live<usize>, has_more: Live<bool>, more: impl Fn() + 'static) -> Html {
     let (more, _) = signal(more);
@@ -211,7 +200,7 @@ fn Left(of: Live<Text>, more: impl Fn() + 'static) -> Html {
 fn Events(chosen: Live<Option<u64>>, sought: Live<String>) -> Html {
     let look = the_look();
     let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (look.then.get(), most.get()), |(then, most), seen| (look.ask.transactions)(IN_THE_MIDDLE, seen, then, most)).is;
+    let all = follow_each(|| (look.then.get(), most.get()), |(then, most), seen| (look.ask.transactions)(Place::InTheMiddle, seen, then, most)).is;
     let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
     let found = that_say(rows, sought, |d| format!("{} {} {}", d.number, d.who, d.what));
     <Soon>
@@ -231,7 +220,7 @@ fn Entities(kind: String, chosen: Live<Option<String>>, sought: Live<String>) ->
     let kind: &'static str = kind.leak();
     let only_saved_until = memo(|| look.kinds.with(|all| all.iter().find(|k| k.begins_with == kind).and_then(|k| k.only_saved_until)));
     let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (look.then.get(), most.get()), |(then, most), seen| (look.ask.things)(IN_THE_MIDDLE, seen, kind.to_string(), then, most)).is;
+    let all = follow_each(|| (look.then.get(), most.get()), |(then, most), seen| (look.ask.things)(Place::InTheMiddle, seen, kind.to_string(), then, most)).is;
     let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
     let found = that_say(rows, sought, |v| format!("{} {}", v.name, v.look));
     <Soon>
@@ -261,7 +250,7 @@ fn Changes(rows: Live<Vec<Differs>>, then: Live<Option<u64>>, empty: Live<String
 fn Between(both: Live<(u64, u64)>, sought: Live<String>) -> Html {
     let look = the_look();
     let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (both.get(), most.get()), |((since, until), most), seen| (look.ask.differences)(IN_THE_MIDDLE, seen, since, until, most)).is;
+    let all = follow_each(|| (both.get(), most.get()), |((since, until), most), seen| (look.ask.differences)(Place::InTheMiddle, seen, since, until, most)).is;
     let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
     let found = that_say(rows, sought, |d| d.name.clone());
     <Soon>
@@ -274,7 +263,7 @@ fn Between(both: Live<(u64, u64)>, sought: Live<String>) -> Html {
 fn Event(number: u64) -> Html {
     let look = the_look();
     let (most, set_most) = signal(LETTERS_AT_FIRST);
-    let it = follow_each(|| most.get(), |most, seen| (look.ask.transaction)(BESIDE, seen, number, most)).is;
+    let it = follow_each(|| most.get(), |most, seen| (look.ask.transaction)(Place::Beside, seen, number, most)).is;
     let (wrong, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
     <Soon>
         <Wrong why={wrong} />
@@ -296,8 +285,8 @@ fn Entity(name: String) -> Html {
     let elsewhere = memo(|| (look.words.address_in_the_app)(name));
     let (letters, set_letters) = signal(LETTERS_AT_FIRST);
     let (most, set_most) = signal(AT_FIRST);
-    let it = follow_each(|| (look.then.get(), letters.get()), |(then, most), seen| (look.ask.value)(BESIDE, seen, name.to_string(), then, most)).is;
-    let all = follow_each(|| most.get(), |most, seen| (look.ask.history)(BESIDE_AND_BELOW, seen, name.to_string(), most)).is;
+    let it = follow_each(|| (look.then.get(), letters.get()), |(then, most), seen| (look.ask.value)(Place::Beside, seen, name.to_string(), then, most)).is;
+    let all = follow_each(|| most.get(), |most, seen| (look.ask.history)(Place::BesideAndBelow, seen, name.to_string(), most)).is;
     let (wrong, versions, more) = (what_is_wrong(all), rows(all), has_more(all));
     let (no_value, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
     let shown = memo(|| found.with(|f| f.as_ref().map(|f| (f.version.number, f.version.from))));
@@ -341,7 +330,7 @@ fn Entity(name: String) -> Html {
 fn Names(of: Live<KindOfThing>, is_the_first: bool) -> Html {
     let look = the_look();
     let (begins_with, chosen) = (of.begins_with, look.name());
-    let all = follow_each(|| (begins_with.get(), look.then.get()), |(under, then), seen| (look.ask.things)(place_of_its_names(&under), seen, under, then, MOST_IN_THE_SIDEBAR)).is;
+    let all = follow_each(|| (begins_with.get(), look.then.get()), |(under, then), seen| (look.ask.things)(Place::NamesOf(under.clone()), seen, under, then, MOST_IN_THE_SIDEBAR)).is;
     let (names, more) = (rows(all), has_more(all));
     <Fold title={of.called} is_open_at_first={is_the_first}><Soon>
         {for v in names { <Go to={look.link(&Where::Thing(v.name.get()), look.then.get())} is_here={chosen.get() == Some(v.name.get())} title={v.with(|v| (look.words.name_and_text)(v).0)} /> }}

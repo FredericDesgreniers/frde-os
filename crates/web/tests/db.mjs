@@ -327,7 +327,7 @@ function thePageAndTheMachineMeanTheSame() {
   for (const [what, fields] of Object.entries(given)) {
     const variant = what[0].toUpperCase() + what.slice(1);
     const [, asked = ""] = machine.match(new RegExp(`\\n    ${variant}(?: \\{([^}]*)\\})?,`));
-    const [, said] = page.match(new RegExp(`fn ${what}\\(place: u32, seen: Seen(.*?)\\) ->`));
+    const [, said] = page.match(new RegExp(`fn ${what}\\(place: Place, seen: Seen(.*?)\\) ->`));
     if (names(asked) !== fields.join() || names(said) !== fields.join()) fail(`${what}: the machine is asked ${names(asked)}, the page says ${names(said)}, and db.html gives ${fields}`);
   }
 }

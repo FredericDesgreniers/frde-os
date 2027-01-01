@@ -83,6 +83,8 @@ export default async function () {
       localStorage.setItem("Width of the sidebar", nonsense);
       await becomes_later(`${nonsense} is no width`, usual);
     }
+    localStorage.setItem("Width of the sidebar", "5");
+    await becomes_later("a width that nobody could see or take hold of becomes the least one", 180);
     localStorage.clear();
   }
   if (!has_room) await becomes("the sidebar is out of the way", () => box(".data-sidebar").right <= 0, true);

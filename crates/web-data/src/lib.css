@@ -29,9 +29,6 @@
 .data-bar { height: var(--bar-height); }
 .data-bar > h1 { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .data-strip { min-height: 36px; background: var(--bg); white-space: nowrap; }
-.data-strip > .ui-slider { flex: 1; min-width: 60px; height: 24px; background-size: 100% 4px; }
-.data-strip > .ui-slider::-webkit-slider-thumb { width: 14px; height: 14px; }
-.data-strip > .ui-slider::-moz-range-thumb { width: 14px; height: 14px; }
 .data-status { display: inline-flex; align-items: center; gap: var(--tight); font: var(--few-words); color: var(--word, var(--muted)); white-space: nowrap; }
 .data-status > i { width: 7px; height: 7px; border-radius: 50%; background: var(--fill, var(--muted)); }
 .data-tool, .data-press { display: inline-flex; align-items: center; justify-content: center; flex: none; height: var(--row); border: 0; border-radius: var(--round); background: none; white-space: nowrap; }

@@ -1,9 +1,9 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk and how its database is shown.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk and who answers the questions of the page of its database.
 //! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
-//! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, the cipher of the lock is in `vault`, and what costs money on the website's server.
+//! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, how a database is shown in `web-db`, the cipher of the lock is in `vault`, and what costs money on the website's server.
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, answers from the internet, and every program in a space, as if whoever made it had taken it over. It never gets at anything else, but a browser neither stops a program that the page waits for, nor says how much its instructions take. So such a program could end its own tab, with nothing saved lost.
 #[cfg(target_arch = "wasm32")]
 mod browser;

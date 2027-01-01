@@ -1,27 +1,24 @@
-use fos_web_db::{Changed, Did, Differs, Overview, Rows, Seen, Told, Version, WhatIsThere, WhatWasDone};
-
-pub const WHERE_IT_COMES_FROM: u32 = 0;
-pub const IN_THE_SIDEBAR: u32 = 1;
+use fos_web_db::{Changed, Did, Differs, Overview, PlaceWithOneQuestionAtATime as Place, Rows, Seen, Told, Version, WhatIsThere, WhatWasDone};
 
 // WHY: no server runs these. The script around the page (`db.html`) gives each question to the machine in this browser, or to the one that the page came from.
 fn nobody<T>() -> Told<T> {
     Err("There is no server here".into())
 }
 #[server]
-pub async fn source(place: u32, seen: Seen) -> Told<String> { nobody() }
+pub async fn source(place: Place, seen: Seen) -> Told<String> { nobody() }
 #[server]
-pub async fn unlock(place: u32) -> Result<(), String> { Err("There is no server here".into()) }
+pub async fn unlock(place: Place) -> Result<(), String> { Err("There is no server here".into()) }
 #[server]
-pub async fn overview(place: u32, seen: Seen) -> Told<Overview> { nobody() }
+pub async fn overview(place: Place, seen: Seen) -> Told<Overview> { nobody() }
 #[server]
-pub async fn transactions(place: u32, seen: Seen, until: Option<u64>, most: u64) -> Told<Rows<Did>> { nobody() }
+pub async fn transactions(place: Place, seen: Seen, until: Option<u64>, most: u64) -> Told<Rows<Did>> { nobody() }
 #[server]
-pub async fn transaction(place: u32, seen: Seen, number: u64, most: u64) -> Told<WhatWasDone> { nobody() }
+pub async fn transaction(place: Place, seen: Seen, number: u64, most: u64) -> Told<WhatWasDone> { nobody() }
 #[server]
-pub async fn things(place: u32, seen: Seen, under: String, known: Option<u64>, most: u64) -> Told<Rows<Version>> { nobody() }
+pub async fn things(place: Place, seen: Seen, under: String, known: Option<u64>, most: u64) -> Told<Rows<Version>> { nobody() }
 #[server]
-pub async fn history(place: u32, seen: Seen, name: String, most: u64) -> Told<Rows<Changed>> { nobody() }
+pub async fn history(place: Place, seen: Seen, name: String, most: u64) -> Told<Rows<Changed>> { nobody() }
 #[server]
-pub async fn value(place: u32, seen: Seen, name: String, known: Option<u64>, most: u64) -> Told<WhatIsThere> { nobody() }
+pub async fn value(place: Place, seen: Seen, name: String, known: Option<u64>, most: u64) -> Told<WhatIsThere> { nobody() }
 #[server]
-pub async fn differences(place: u32, seen: Seen, since: u64, until: u64, most: u64) -> Told<Rows<Differs>> { nobody() }
+pub async fn differences(place: Place, seen: Seen, since: u64, until: u64, most: u64) -> Told<Rows<Differs>> { nobody() }
