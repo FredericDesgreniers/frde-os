@@ -55,7 +55,7 @@ once whether someone is there, and then send a line for each thing that they do,
 | `begins <test>`, `passed <test> <µs>`, `failed <test> <µs>` | each test, of which up to 16 run at once |
 | `ended ok <lost>`, `ended failed <lost>`, `ended refused <lost>` | the tests are over, or the program is made or refused, and how many lines were lost. Whatever is stopped or ends in another way says nothing |
 
-Nothing depends on a listener. What it has no room for is kept, up to 64 kB, and comes with the next line. Only at the end does a program wait for it, for at most a hundredth of the time that it ran. A compile isn't measurably slower for it, and a test takes about 5 µs more.
+Nothing depends on a listener. What it has no room for is kept, up to 64 kB, and comes with the next line. Only what doesn't fit there either is lost, and `ended` always fits and says how many lines that were. Only at the end does a program wait for it, for at most a hundredth of the time that it ran. A compile isn't measurably slower for it, and a test takes about 5 µs more.
 
 ### For a Mac
 
