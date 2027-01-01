@@ -1,0 +1,137 @@
+use super::*;
+
+// WHY: what a change leaves alone is the same object before and after it. So whoever changes one copies it first, and only what is made by this compiler or the library
+// in a way that is known can be there twice.
+pub fn may_be_there_twice(t: Ty) -> bool {
+    static ALL: Memo<Ty, bool> = Memo::new();
+    if let Some(b) = ALL.get(&t) {
+        return b;
+    }
+    ALL.put(t, parts_of(t).is_some())
+}
+const COPIED_PART_BY_PART: [&str; 9] = ["BTreeMap", "BTreeSet", "VecDeque", "HashMap", "HashSet", "Slot", "Part", "RandomState", "Result"];
+fn is_cloned_part_by_part(a: u32) -> bool {
+    let it = adt(a);
+    if is_from_std(it.module) {
+        return matches!(it.lang.map_or("", |l| l.str()), "string" | "option") || COPIED_PART_BY_PART.contains(&it.name.sym.str());
+    }
+    it.attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym == kw::Clone))
+}
+fn parts_of(t: Ty) -> Option<Set<Ty>> {
+    let mut seen: Set<Ty> = Set::default();
+    let mut todo = vec![t];
+    while let Some(t) = todo.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        match *t {
+            _ if is_copy(t) => todo.extend(if has_to_be_copied(t) { all_fields(t) } else { vec![] }),
+            Kind::Str => {}
+            Kind::Tuple(l) => todo.extend(l),
+            Kind::Array(e, _) | Kind::Slice(e) => todo.push(e),
+            Kind::Adt(a, args) => match lang_of(t) {
+                "vec" | "box" => todo.push(args[0]),
+                _ if !is_cloned_part_by_part(a) => return None,
+                _ => todo.extend(all_fields(t)),
+            },
+            _ => return None,
+        }
+    }
+    Some(seen)
+}
+fn all_fields(t: Ty) -> Vec<Ty> {
+    match *t {
+        Kind::Adt(a, _) => (0..adt(a).variants.len() as u32).flat_map(|v| field_types_of(t, v).iter().copied()).collect(),
+        Kind::Tuple(_) | Kind::Closure(..) => field_types_of(t, 0).to_vec(),
+        Kind::Array(e, _) | Kind::Slice(e) => vec![e],
+        _ => vec![],
+    }
+}
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Seen {
+    AsItIs,
+    WhereItCanBeChanged,
+}
+// WHY: whoever makes a `dyn` of one gives it away, so what is behind a `dyn` has none.
+fn finds(t: Ty, from: Seen, is_one: &dyn std::ops::Fn(Ty) -> bool) -> bool {
+    let mut seen: Set<(Ty, Seen)> = Set::default();
+    let mut todo = vec![(t, from)];
+    while let Some((t, how)) = todo.pop() {
+        if !seen.insert((t, how)) {
+            continue;
+        }
+        if how == Seen::WhereItCanBeChanged && is_one(t) {
+            return true;
+        }
+        match *t {
+            Kind::Ref(false, u) => todo.push((u, Seen::AsItIs)),
+            Kind::Ref(true, u) | Kind::Ptr(_, u) => todo.push((u, Seen::WhereItCanBeChanged)),
+            Kind::Adt(_, args) if lang_of(t) == "unsafe_cell" => todo.push((args[0], Seen::WhereItCanBeChanged)),
+            Kind::Adt(..) if lang_of(t) == "phantom" => {}
+            Kind::Adt(_, args) if matches!(lang_of(t), "vec" | "box") => todo.push((args[0], how)),
+            _ => todo.extend(all_fields(t).into_iter().map(|u| (u, how))),
+        }
+    }
+    false
+}
+fn is_an_object_of_one(t: Ty) -> bool {
+    matches!(lang_of(t), "vec" | "box") || !is_copy(t) && matches!(looks(t), Looks::Object | Looks::Tagged | Looks::List(..)) && may_be_there_twice(t)
+}
+// WHY: whoever is given one of them, and isn't made to copy it first, would change it for all.
+pub fn gives_one_away(t: Ty) -> bool {
+    finds(t, Seen::WhereItCanBeChanged, &is_an_object_of_one)
+}
+pub fn can_keep_one(t: Ty) -> bool {
+    finds(t, Seen::AsItIs, &is_an_object_of_one)
+}
+fn can_share(t: Ty, change: Ty) -> bool {
+    let Some(parts) = parts_of(t) else { return false };
+    let parts: Set<Ty> = parts.into_iter().filter(|t| has_to_be_copied(*t) || lang_of(*t) == "box").collect();
+    !is_copy(t) && !finds(change, Seen::AsItIs, &|t| parts.contains(&t))
+}
+
+#[derive(Default)]
+pub struct Sharing {
+    pub copies_what_it_changes: bool,
+    begins: Map<String, (Ty, Ty)>,
+    calls: Map<String, Vec<String>>,
+    loses_one: Set<String>,
+    pub can_not: Set<(Ty, Ty)>,
+}
+impl Sharing {
+    pub fn new(can_not: Set<(Ty, Ty)>) -> Sharing {
+        Sharing { can_not, ..Sharing::default() }
+    }
+    pub fn may_share(&self, t: Ty, by: Ty) -> bool {
+        can_share(t, by) && !self.can_not.contains(&(t, by))
+    }
+    pub fn calls(&mut self, by: &str, n: &str) {
+        self.calls.entry(by.to_string()).or_default().push(n.to_string());
+    }
+    pub fn begins(&mut self, n: String, change: (Ty, Ty)) {
+        self.begins.insert(n, change);
+    }
+    pub fn is_lost_in(&mut self, n: &str) {
+        if self.copies_what_it_changes {
+            self.loses_one.insert(n.to_string());
+        }
+    }
+    pub fn what_can_not_after_all(&self) -> Option<Set<(Ty, Ty)>> {
+        let more: Vec<(Ty, Ty)> = self.begins.iter().filter(|(n, _)| self.reaches_one_that_loses(n)).map(|(_, c)| *c).collect();
+        (!more.is_empty()).then(|| self.can_not.iter().copied().chain(more).collect())
+    }
+    fn reaches_one_that_loses(&self, from: &str) -> bool {
+        let mut seen: Set<&str> = Set::default();
+        let mut todo = vec![from];
+        while let Some(n) = todo.pop() {
+            if !seen.insert(n) {
+                continue;
+            }
+            if self.loses_one.contains(n) {
+                return true;
+            }
+            todo.extend(self.calls.get(n).into_iter().flatten().map(|n| n.as_str()).filter(|n| !self.begins.contains_key(*n)));
+        }
+        false
+    }
+}

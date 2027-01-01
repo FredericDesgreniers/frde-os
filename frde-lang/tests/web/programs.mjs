@@ -205,4 +205,11 @@ for (let i = Number(from); i < Number(from) + Number(many); i++) {
   const n = l.findIndex((x, i) => x !== m[i]);
   console.log(`${file} differs in ${l.slice(0, n + 1).findLast((x) => /^[fg]\d+$/.test(x))}:\n  Linux ${l[n]}\n  js    ${m[n]} ${b.why.slice(0, 200)}`);
 }
+// What a change leaves alone is shared, and nobody may ever see that.
+const changes = path.join(folder, `changes-${from}`);
+fs.writeFileSync(`${changes}.frde`, fs.readFileSync(new URL("changes.frde", import.meta.url), "utf8").replace("const SEED: u32 = 1;", `const SEED: u32 = ${Number(from) + 1};`));
+const made = run(frde, ["build", "--js", `${changes}.frde`, "-o", `${changes}.js`]);
+if (!made.code) fs.renameSync(`${changes}.js`, `${changes}.mjs`);
+const said = made.code ? made : run("node", [`${changes}.mjs`]);
+if (said.code || !said.said.includes("all of it is right")) { console.log(`${changes}.frde: ${said.why.slice(0, 2000)}`); bad++; }
 process.exit(bad ? 1 : 0);

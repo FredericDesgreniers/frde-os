@@ -1,4 +1,5 @@
 mod both;
+mod sharing;
 mod small;
 mod shape;
 mod tidy;
@@ -17,6 +18,7 @@ use crate::{
 };
 pub use shape::does_something_when_dropped;
 use shape::*;
+use sharing::*;
 use tidy::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,9 +85,10 @@ struct Program {
     can_wait: Set<String>,
     holds_something: bool,
     knows_what_is_held: bool,
-    names: Map<Inst, String>,
+    names: Map<(Inst, bool), String>,
+    sharing: Sharing,
     taken: Map<String, u32>,
-    todo: Vec<(Inst, String)>,
+    todo: Vec<(Inst, bool, String)>,
     functions: Vec<(String, Function)>,
     lines: Vec<String>,
     known: Map<String, String>,
@@ -236,12 +239,20 @@ impl Program {
         }
     }
     fn name(&mut self, i: Inst) -> String {
-        if let Some(n) = self.names.get(&i) {
+        let copies = self.sharing.copies_what_it_changes;
+        let n = self.name_of_the_one(i, copies);
+        if copies {
+            self.sharing.calls(&self.made_now, &n);
+        }
+        n
+    }
+    fn name_of_the_one(&mut self, i: Inst, copies_what_it_changes: bool) -> String {
+        if let Some(n) = self.names.get(&(i, copies_what_it_changes)) {
             return n.clone();
         }
         let n = self.new_name(&name_of(i));
-        self.names.insert(i, n.clone());
-        self.todo.push((i, n.clone()));
+        self.names.insert((i, copies_what_it_changes), n.clone());
+        self.todo.push((i, copies_what_it_changes, n.clone()));
         n
     }
     fn once(&mut self, key: String, base: &str, make: impl FnOnce(&mut Program, &str) -> String) -> String {
@@ -363,7 +374,7 @@ impl Program {
         }
         let name = self.new_name(&format!("{}_as_{}", word(&head_name(t)), word(&head_name(d))));
         self.known.insert(key, name.clone());
-        let drop = if does_something_when_dropped(t) { self.name(Inst::DropInPlace(t)) } else { "null".into() };
+        let drop = if does_something_when_dropped(t) { self.name_of_the_one(Inst::DropInPlace(t), false) } else { "null".into() };
         let l = layout(t);
         let has = methods(d).iter().map(|(f, args)| (*f, crate::lower::in_table(*f, t, list(&[&[t], &args[1..]].concat())))).collect();
         self.tables.push(Table { start: format!("const {name} = {{ drop: {drop}, size: {}, align: {}, has: [", l.size, l.align), has });
@@ -503,6 +514,9 @@ struct Writer<'a> {
     tys: Vec<Ty>,
     is_cell: Vec<bool>,
     is_lent: bool,
+    will_change: bool,
+    goes_in: Option<mir::Place>,
+    copied: Vec<(mir::Place, Ex)>,
     is_set_twice: Vec<bool>,
     out: Vec<St>,
     at: Span,
@@ -621,7 +635,7 @@ impl Writer<'_> {
         }
         match looks(of) {
             Looks::Object | Looks::Tagged => {
-                let o = self.read(&p);
+                let o = self.read_to_go_in(&p, of);
                 Pl::In(o, Key::Name(part_name(of, v, i as usize)))
             }
             Looks::PartOrNull { .. } => p,
@@ -629,6 +643,55 @@ impl Writer<'_> {
             Looks::Empty => Pl::Empty,
             _ if !variants_that_can_be(of).contains(&v) => Pl::Empty,
             s => unreachable!("part {i} of {of}: {s:?}"),
+        }
+    }
+    fn copied_first(&mut self, x: Ex, t: Ty) -> Option<Ex> {
+        if !self.p.sharing.copies_what_it_changes || !may_be_there_twice(t) {
+            return None;
+        }
+        let how = match lang_of(t) {
+            "vec" => "own_list",
+            "box" => "own_box",
+            _ if has_to_be_copied(t) => "own_object",
+            _ => return None,
+        };
+        Some(self.set("own", Ex::call(how, vec![x], Does::Changes)))
+    }
+    fn behind_to_go_in(&mut self, p: Ex, pointer: Ty) -> Ex {
+        match *core(pointer) {
+            Kind::Ref(true, t) | Kind::Ptr(true, t) if !is_empty(t) => {
+                self.will_change = self.p.sharing.copies_what_it_changes;
+                let x = self.read_to_go_in(&Pl::Behind(p), t);
+                self.will_change = false;
+                x
+            }
+            _ => p.behind(false),
+        }
+    }
+    fn read_to_go_in(&mut self, p: &Pl, t: Ty) -> Ex {
+        if !self.will_change {
+            return self.read(p);
+        }
+        let from = self.goes_in.take();
+        if let Some((_, own)) = self.copied.iter().find(|c| Some(c.0) == from) {
+            return own.clone();
+        }
+        let p = match p.clone() {
+            Pl::In(o, k) => {
+                let o = self.set("in", o);
+                Pl::In(o, match k { Key::Nth(i) if i.is_text().is_none() => Key::Nth(self.set("i", i)), k => k })
+            }
+            Pl::Behind(p) => Pl::Behind(self.set("p", p)),
+            p => p,
+        };
+        let x = self.read(&p);
+        match self.copied_first(x.clone(), t) {
+            Some(own) => {
+                self.write(&p, own.clone());
+                self.copied.extend(from.map(|p| (p, own.clone())));
+                own
+            }
+            None => x,
         }
     }
     fn nth(&mut self, p: Pl, of: Ty, i: Ex, e: Ty) -> Pl {
@@ -640,11 +703,34 @@ impl Writer<'_> {
             let i = if i.is_text() == Some("0") { key_of(p.clone()) } else { Ex::two("+", PLUS, key_of(p.clone()), i) };
             return Pl::In(object_of(p), Key::Nth(i));
         }
-        let l = self.read(&p);
+        let l = self.read_to_go_in(&p, of);
         Pl::In(l, Key::Nth(i))
     }
+    fn what_has_to_be_its_own(&self, p: mir::Place, changes: bool) -> std::ops::Range<usize> {
+        let mut t = self.tys[p.local as usize];
+        let (mut from, mut to) = (0, 0);
+        for (n, (j, u)) in p.path.iter().enumerate() {
+            let u = self.ty(*u);
+            // WHY: whoever takes the address of what a list or a box has may write there later.
+            let is_an_address = matches!(j, Pj::Field(_)) && matches!(lang_of(t), "vec" | "box") && matches!(looks(u), Looks::Pointer(_));
+            match (j, &*t) {
+                (Pj::Deref, Kind::Ref(false, _) | Kind::Ptr(false, _)) => from = n + 1,
+                _ if changes || is_an_address => to = n + 1,
+                _ => {}
+            }
+            t = u;
+        }
+        from..to
+    }
+    fn place_to_change(&mut self, p: mir::Place) -> (Pl, Ty) {
+        self.place_for(p, true)
+    }
     fn place(&mut self, p: mir::Place) -> (Pl, Ty) {
+        self.place_for(p, false)
+    }
+    fn place_for(&mut self, p: mir::Place, changes: bool) -> (Pl, Ty) {
         let mut ty = self.tys[p.local as usize];
+        let to_change = if self.p.sharing.copies_what_it_changes { self.what_has_to_be_its_own(p, changes) } else { 0..0 };
         let mut pl = if is_empty(ty) {
             Pl::Empty
         } else if pointer_carries(ty) != PointerCarries::Nothing {
@@ -655,8 +741,15 @@ impl Writer<'_> {
             Pl::Own(p.local)
         };
         let mut variant = 0;
-        for (j, t) in p.path {
+        for (n, (j, t)) in p.path.iter().enumerate() {
             let t = self.ty(*t);
+            self.will_change = to_change.contains(&n);
+            let from = Some(mir::Place { local: p.local, path: &p.path[..n] });
+            self.goes_in = from;
+            if self.will_change && lang_of(ty) == "box" {
+                self.read_to_go_in(&pl, ty);
+                self.goes_in = from;
+            }
             pl = match *j {
                 Pj::Deref => {
                     let x = self.read(&pl);
@@ -686,7 +779,7 @@ impl Writer<'_> {
                 }
                 Pj::Rest { without_first: a, without_last: b } => {
                     if let Looks::List(_, n) = looks(ty) {
-                        let l = self.read(&pl);
+                        let l = self.read_to_go_in(&pl, ty);
                         if let (Looks::List(_, m @ 1..), true) = (looks(t), self.is_lent) {
                             Pl::Behind(Ex::call("in_lists", vec![Ex::pointer(l, whole(a as i128), None), whole(m as i128)], Does::Nothing))
                         } else if let Looks::List(_, m) = looks(t) {
@@ -705,6 +798,8 @@ impl Writer<'_> {
             variant = 0;
             ty = t;
         }
+        self.will_change = false;
+        self.goes_in = None;
         (pl, ty)
     }
     fn local(&mut self, l: mir::Loc) -> Ex {
@@ -814,7 +909,7 @@ impl Writer<'_> {
         if let Some(x) = self.simple(i, t) {
             return x;
         }
-        let f = self.p.name(i);
+        let f = self.p.name_of_the_one(i, false);
         let straight = match i {
             Inst::ConstOrStartOfStatic(c, _) => const_body(c).is_some_and(|b| b.blocks.len() == 1),
             _ => false,
@@ -843,12 +938,15 @@ impl Writer<'_> {
         if is_empty(t) {
             return plain("nil");
         }
+        if can_keep_one(t) || matches!(i, Inst::ConstOrStartOfStatic(s, _) if konst(s).ast.mutable && gives_one_away(t)) {
+            self.p.sharing.is_lost_in(&self.p.made_now);
+        }
         if let Some(x) = self.simple(i, t) {
             let x = x.is_text().unwrap().to_string();
             let key = if let Inst::ConstOrStartOfStatic(..) = i { format!("static {base} {i:?}") } else { format!("shared {x}") };
             return plain(&self.p.once(key, base, |_, n| format!("const {n} = new P([{x}], 0);")));
         }
-        let f = self.p.name(i);
+        let f = self.p.name_of_the_one(i, false);
         let n = self.p.once(format!("address {f}"), &format!("at_{f}"), |_, n| format!("const {n} = later(() => {f}());"));
         Ex::call(&n, vec![], Does::Nothing)
     }
@@ -980,7 +1078,14 @@ impl Writer<'_> {
             return x;
         }
         match (looks(from), looks(to)) {
-            (Looks::Pointer(a), Looks::Pointer(b)) => self.look_as(x, a, b),
+            (Looks::Pointer(a), Looks::Pointer(b)) => {
+                if let (true, Looks::List(..)) = (self.p.sharing.copies_what_it_changes, looks(a)) {
+                    let x = self.set("p", x);
+                    self.behind_to_go_in(x.clone(), from);
+                    return self.look_as(x, a, b);
+                }
+                self.look_as(x, a, b)
+            }
             (Looks::Pointer(u), Looks::Whole(i)) => {
                 let size = match *u { Kind::Slice(e) => layout(e).size, _ if pointer_carries(u) == PointerCarries::Nothing => layout(u).size, _ => 1 };
                 whole_to_whole(Ex::call("address", vec![x, whole(size as i128)], Does::Nothing), Int::Usize, i)
@@ -1044,7 +1149,7 @@ impl Writer<'_> {
         let (Looks::Pointer(a), Looks::Pointer(b)) = (looks(from), looks(to)) else {
             return self.refuse(format!("a `{from}` can't become a `{to}` in JavaScript yet"));
         };
-        let with = match self.what_comes_along(a, b) {
+        let with = match self.what_comes_along(from, a, b) {
             Some(w) => w,
             None => return x,
         };
@@ -1052,13 +1157,13 @@ impl Writer<'_> {
             return Ex::pointer(plain("null"), plain("1"), Some(with));
         }
         if let (Looks::List(..), true) = (looks(a), is_list(b)) {
-            let l = x.behind(false);
+            let l = self.behind_to_go_in(x, from);
             return Ex::pointer(l, plain("0"), Some(with));
         }
         let x = self.set("p", x);
         Ex::pointer(object_of(x.clone()), key_of(x), Some(with))
     }
-    fn what_comes_along(&mut self, a: Ty, b: Ty) -> Option<Ex> {
+    fn what_comes_along(&mut self, from: Ty, a: Ty, b: Ty) -> Option<Ex> {
         match (*a, *b) {
             (Kind::Array(_, n), Kind::Slice(_)) => {
                 let Kind::Const(n) = *n else { unreachable!() };
@@ -1071,10 +1176,13 @@ impl Writer<'_> {
                 }
                 None
             }
-            (_, Kind::Dyn(_)) => Some(plain(&self.p.table(a, b))),
+            (_, Kind::Dyn(_)) => {
+                self.gives(&[(from, plain("undefined"))]);
+                Some(plain(&self.p.table(a, b)))
+            }
             (Kind::Adt(_, x), Kind::Adt(_, y)) => {
                 let n = (0..x.len()).rev().find(|i| x[*i] != y[*i])?;
-                self.what_comes_along(x[n], y[n])
+                self.what_comes_along(from, x[n], y[n])
             }
             _ => None,
         }
@@ -1100,7 +1208,13 @@ impl Writer<'_> {
         self.out.push(St::Call(Some(v), f, args));
         Ex::var(v)
     }
+    fn gives(&mut self, args: &[Arg]) {
+        if self.p.sharing.copies_what_it_changes && args.iter().any(|a| gives_one_away(a.0)) {
+            self.p.sharing.is_lost_in(&self.p.made_now);
+        }
+    }
     fn call_value(&mut self, f: Ex, args: Vec<Arg>, ret: Ty) -> Ex {
+        self.gives(&args);
         let mut all = vec![(f, MEMBER)];
         all.extend(args.into_iter().filter(|a| !is_empty(a.0)).map(|a| (a.1, 1)));
         let form = format!("{{}}({})", vec!["{}"; all.len() - 1].join(", "));
@@ -1115,7 +1229,25 @@ impl Writer<'_> {
         self.set("r", x)
     }
     fn call_inst(&mut self, i: Inst, args: Vec<Arg>, ret: Ty) -> Ex {
-        if let Inst::Fn(f, _) = i {
+        if let Inst::Fn(f, types) = i {
+            if let (Some("changed"), [t, by, ..]) = (shared_instead(f), types) {
+                let f = if self.p.sharing.may_share(*t, *by) {
+                    let n = self.p.name_of_the_one(i, true);
+                    self.p.sharing.begins(n.clone(), (*t, *by));
+                    n
+                } else {
+                    self.p.name(i)
+                };
+                return self.call_named(f, args, ret);
+            }
+            if let (Some("shares"), [t, by]) = (shared_instead(f), types) {
+                return plain(if self.p.sharing.may_share(*t, *by) { "true" } else { "false" });
+            }
+            // WHY: what is in a signal is only changed by a change, but for what can be behind a `&`.
+            let is_for_a_signal = matches!(shared_instead(f), Some("give" | "signal")) && !args.iter().any(|a| can_keep_one(a.0));
+            if shared_instead(f).is_some() && !is_for_a_signal && !is_from_std(func(f).module) {
+                self.gives(&args);
+            }
             if let (Some("boxed"), [(t, _)]) = (shared_instead(f), &args[..]) {
                 let v = args[0].1.clone();
                 return if is_empty(*t) { plain("nil") } else { Ex::pointer(Ex::cell(v), plain("0"), None) };
@@ -1128,7 +1260,7 @@ impl Writer<'_> {
                     _ if is_empty(*t) => vec![plain("nil")],
                     _ => vec![Ex::pointer(Ex::cell(x.clone()), plain("0"), None)],
                 };
-                let name = self.p.name(Inst::Closure(c, a));
+                let name = self.p.name_of_the_one(Inst::Closure(c, a), false);
                 if how != "function" {
                     self.p.can_wait.insert(name.clone());
                 }
@@ -1154,8 +1286,9 @@ impl Writer<'_> {
                 return plain(&if crate::mono::has(crosses, *t) { self.p.shape(*t) } else { "null".into() });
             }
             match (shared_instead(f), &args[..]) {
-                (Some("all_in"), [(_, v)]) => {
-                    let all = Ex::call("all_in", vec![v.clone().behind(false)], Does::Reads);
+                (Some("all_in"), [(t, v)]) => {
+                    let list = self.behind_to_go_in(v.clone(), *t);
+                    let all = Ex::call("all_in", vec![list], Does::Reads);
                     return self.set("r", all);
                 }
                 (Some("joined"), [(_, form), all]) => {
@@ -1167,9 +1300,10 @@ impl Writer<'_> {
                 (Some("string"), [(_, x)]) => return self.result(Ex::call("said", vec![x.clone()], Does::Reads), ret),
                 _ => {}
             }
-            if let (Some("push"), [(_, v), (t, x)]) = (shared_instead(f), &args[..]) {
+            if let (Some("push"), [(to, v), (t, x)]) = (shared_instead(f), &args[..]) {
                 if !is_empty(*t) {
-                    self.run(Ex::call("push_to", vec![v.clone().behind(false), x.clone()], Does::Changes));
+                    let list = self.behind_to_go_in(v.clone(), *to);
+                    self.run(Ex::call("push_to", vec![list, x.clone()], Does::Changes));
                     return plain("undefined");
                 }
             }
@@ -1308,6 +1442,9 @@ impl Writer<'_> {
                     return self.refuse(format!("`{name}` isn't something that JavaScript has"));
                 }
                 self.p.holds_something |= name.str() == "holds";
+                if !is_from_std(func(f).module) {
+                    self.gives(&args);
+                }
                 if matches!(name.str(), "page_part" | "page_parts" | "drawn_part" | "drawn_parts") {
                     let n = self.p.pages.len();
                     let Some(t) = self.text_of(&args[0].1) else { return self.refuse("a part of the page has to be written where it's used") };
@@ -1571,6 +1708,20 @@ impl Writer<'_> {
         }
     }
 
+    // WHY: as long as nobody else could put another one in its place, it doesn't have to be asked again whose it is.
+    fn forget_what_can_be_another(&mut self, s: &Step) {
+        if self.copied.is_empty() {
+            return;
+        }
+        let mut given = vec![];
+        mir::each_value_used(s, &mut |v| if let Val::Move(p) | Val::Copy(p) = v { given.push(*p) });
+        match s {
+            Step::Set(p, Rv::Ref(true, q) | Rv::Raw(_, q)) => given.extend([*p, *q]),
+            Step::Set(p, _) | Step::Call(p, ..) | Step::Drop(p) => given.push(*p),
+            _ => {}
+        }
+        self.copied.retain(|(c, _)| !given.iter().any(|g| g.local == c.local && c.path.starts_with(g.path)));
+    }
     fn step(&mut self, s: &Step) {
         match s {
             Step::Set(p, rv) => {
@@ -1606,7 +1757,7 @@ impl Writer<'_> {
             Step::Drop(p) => {
                 let ty = p.path.last().map_or(self.tys[p.local as usize], |l| self.ty(l.1));
                 if does_something_when_dropped(ty) {
-                    let (pl, ty) = self.place(*p);
+                    let (pl, ty) = self.place_to_change(*p);
                     let at = self.pointer(&pl, None);
                     self.drop_at(at, ty);
                 }
@@ -1641,7 +1792,8 @@ impl Writer<'_> {
             let x = Ex::cell(x);
             return self.out.push(St::Set(p.local, x));
         }
-        let (pl, _) = self.place(p);
+        let x = if self.p.sharing.copies_what_it_changes && p.path.len() > 1 { self.set("v", x) } else { x };
+        let (pl, _) = self.place_to_change(p);
         self.write(&pl, x);
     }
     fn len(&mut self, p: mir::Place) -> Ex {
@@ -1662,7 +1814,7 @@ impl Writer<'_> {
             Rv::Use(v) => self.val(v),
             Rv::Ref(_, q) | Rv::Raw(_, q) => {
                 self.is_lent = true;
-                let (pl, _) = self.place(*q);
+                let (pl, _) = self.place_for(*q, matches!(rv, Rv::Ref(true, _) | Rv::Raw(true, _)));
                 self.is_lent = false;
                 if let (Rv::Raw(..), Pl::In(_, Key::Name(n)), true) = (rv, &pl, q.path.iter().any(|p| p.0 == Pj::Deref)) {
                     if let Some(whole) = self.not_there_yet(*q) {
@@ -1843,10 +1995,20 @@ impl Writer<'_> {
             }
         }
         let cells_of_params: Vec<usize> = (1..=params).filter(|l| self.is_cell[*l]).collect();
+        let mut comes_from: Vec<Vec<usize>> = vec![vec![]; body.blocks.len()];
         for (i, b) in body.blocks.iter().enumerate() {
+            b.end.each(|t| comes_from[t as usize].push(i));
+        }
+        let mut copied_at_the_end: Vec<Vec<(mir::Place, Ex)>> = vec![];
+        for (i, b) in body.blocks.iter().enumerate() {
+            self.copied = match comes_from[i][..] {
+                [before] if before < i => copied_at_the_end[before].clone(),
+                _ => vec![],
+            };
             for (k, (s, at)) in b.steps.iter().enumerate() {
                 self.at = *at;
                 self.step(s);
+                self.forget_what_can_be_another(s);
                 // WHY: a closure that is kept still has the one from this time around.
                 if let Step::Dead(l) = *s {
                     let l = l as usize;
@@ -1887,6 +2049,7 @@ impl Writer<'_> {
             };
             flow.steps.push(std::mem::take(&mut self.out));
             flow.goes.push(goes);
+            copied_at_the_end.push(std::mem::take(&mut self.copied));
         }
         let ret = self.tys[0];
         if !is_empty(ret) && !ret.is_never() {
@@ -1967,7 +2130,7 @@ pub fn shared_instead(f: u32) -> Option<&'static str> {
 
 impl Program {
     fn writer(&mut self, args: Tys) -> Writer<'_> {
-        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, is_set_twice: vec![], out: vec![], at: Span(0) }
+        Writer { p: self, args, vars: vec![], tys: vec![], is_cell: vec![], is_lent: false, will_change: false, goes_in: None, copied: vec![], is_set_twice: vec![], out: vec![], at: Span(0) }
     }
     fn make(&mut self, i: Inst) -> Option<Function> {
         let (params, ret) = sig_of(i);
@@ -2213,24 +2376,38 @@ pub fn make(main: u32, name: &str) -> Made {
     if !crate::whole::refuse_functions_of_the_server_for_any_type() {
         return Made::default();
     }
-    // WHY: only once all is made is it known whether anything is ever held, and what waits is longer if so.
-    made(main, name, false).or_else(|| made(main, name, true)).unwrap()
+    // WHY: only once all is made is it known whether anything is ever held, which makes what waits longer, and which changes can't share what they leave alone.
+    let mut known = Known::default();
+    loop {
+        match made(main, name, known) {
+            Ok(m) => return m,
+            Err(more) => known = more,
+        }
+    }
 }
-fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
-    let mut p = Program { knows_what_is_held, ..Program::default() };
+#[derive(Default)]
+struct Known {
+    is_held: bool,
+    can_not_share: Set<(Ty, Ty)>,
+}
+fn made(main: u32, name: &str, known: Known) -> Result<Made, Known> {
+    let knows_what_is_held = known.is_held;
+    let mut p = Program { knows_what_is_held, sharing: Sharing::new(known.can_not_share), ..Program::default() };
     let start = p.name(Inst::Fn(main, &[]));
     if is_for(For::Server) {
         p.name_calls_from_outside();
     }
     loop {
-        while let Some((i, name)) = p.todo.pop() {
+        while let Some((i, copies_what_it_changes, name)) = p.todo.pop() {
             crate::lower::LOWERED_NOW.set(Some(i));
             p.made_now = name.clone();
+            p.sharing.copies_what_it_changes = copies_what_it_changes;
             if let Some(f) = p.make(i) {
                 p.functions.push((name, f));
             }
             crate::lower::LOWERED_NOW.set(None);
         }
+        p.sharing.copies_what_it_changes = false;
         p.name_what_tables_are_asked_for();
         if p.todo.is_empty() {
             break;
@@ -2239,11 +2416,14 @@ fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
     p.write_tables();
     p.waits.iter().filter(|w| !p.can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
     if is_for(For::Page) && !ITS_SERVER_IS_A_PROGRAM.load(std::sync::atomic::Ordering::Relaxed) {
-        crate::whole::functions_of_the_server().filter(|f| p.names.contains_key(&Inst::Fn(*f, &[]))).for_each(|f| error(func(f).name.span, "this page has no server that could do this. `--server` and `--serve` make one, and `--js` doesn't"));
+        crate::whole::functions_of_the_server().filter(|f| p.names.contains_key(&(Inst::Fn(*f, &[]), false))).for_each(|f| error(func(f).name.span, "this page has no server that could do this. `--server` and `--serve` make one, and `--js` doesn't"));
     }
     stop_if_failed();
     if p.holds_something && !p.can_wait.is_empty() && !knows_what_is_held {
-        return None;
+        return Err(Known { is_held: true, can_not_share: p.sharing.can_not });
+    }
+    if let Some(can_not_share) = p.sharing.what_can_not_after_all() {
+        return Err(Known { is_held: knows_what_is_held, can_not_share });
     }
     if !is_for(For::Page) {
         p.lines.push(format!("const parts_of_the_page = [{}];", p.pages.iter().map(|t| quoted(t)).collect::<Vec<_>>().join(", ")));
@@ -2256,7 +2436,7 @@ fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
         order.push(n.clone());
         waiting.insert(n, f);
     }
-    if is_for(For::Page) && p.names.keys().any(|i| matches!(i, Inst::Fn(f, _) if ast::attr(func(*f).ast.attrs, sym("change")).is_some())) {
+    if is_for(For::Page) && p.names.keys().any(|(i, _)| matches!(i, Inst::Fn(f, _) if ast::attr(func(*f).ast.attrs, sym("change")).is_some())) {
         let mut calls: Map<String, Vec<String>> = Map::default();
         for (n, f) in &waiting {
             let all = calls.entry(n.clone()).or_default();
@@ -2339,7 +2519,7 @@ fn made(main: u32, name: &str, knows_what_is_held: bool) -> Option<Made> {
     if !std::env::var("FRDE_READABLE").is_ok() {
         script = small::small(&script);
     }
-    Some(Made { script, parts_of_the_page: p.pages })
+    Ok(Made { script, parts_of_the_page: p.pages })
 }
 fn start_of_the_page(name: &str) -> String {
     format!("<!doctype html>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width\">\n<title>{name}</title>\n<link rel=\"stylesheet\" href=\"{name}.css\">\n<body>\n")
