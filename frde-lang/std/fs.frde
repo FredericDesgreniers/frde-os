@@ -60,6 +60,21 @@ impl Drop for File { fn drop(&mut self) { unsafe { x86_syscall(3, self.0 as u64,
 pub fn read<P: AsRef<Path>>(p: P) -> Result<Vec<u8>> { let mut b = vec![]; File::open(p)?.read_to_end(&mut b)?; Ok(b) }
 pub fn read_to_string<P: AsRef<Path>>(p: P) -> Result<String> { io::words(read(p)?) }
 pub fn write<P: AsRef<Path>, C: AsRef<[u8]>>(p: P, c: C) -> Result<()> { File::create(p)?.write_all(c.as_ref()) }
+pub fn copy<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<u64> {
+    let mut from = File::open(from)?;
+    let about = from.metadata()?;
+    if !about.is_file() { return Err(Error::new(ErrorKind::InvalidInput, "the source path is not an existing regular file")) }
+    let mode = about.mode & 0o7777;
+    // WHY: who may read it is right from the start, and also if it was there already.
+    let mut options = File::options();
+    options.write(true).create(true).truncate(true).mode = mode;
+    let mut to = options.open(to)?;
+    if to.metadata()?.is_file() { asked(unsafe { x86_syscall(91, to.0 as u64, mode as u64, 0, 0, 0, 0) })?; }
+    let (mut piece, mut all) = (vec![0; 1 << 16], 0);
+    loop {
+        match from.read(&mut piece)? { 0 => return Ok(all), n => { to.write_all(&piece[..n])?; all += n as u64; } }
+    }
+}
 pub fn remove_file<P: AsRef<Path>>(p: P) -> Result<()> { call_with_path(87, p.as_ref(), 0, 0).map(|_| ()) }
 #[derive(Clone, Debug)]
 pub struct Metadata { mode: u32, len: u64, blocks: u64, uid: u32, dev: u64, ino: u64, changed: (i64, i64) }
@@ -67,6 +82,7 @@ impl Metadata {
     fn of(b: &[u64; 18]) -> Metadata { Metadata { mode: b[3] as u32, len: b[6], blocks: b[8], uid: (b[3] >> 32) as u32, dev: b[0], ino: b[1], changed: (b[11] as i64, b[12] as i64) } }
     pub fn is_file(&self) -> bool { self.mode & 0o170000 == 0o100000 }
     pub fn is_dir(&self) -> bool { self.mode & 0o170000 == 0o40000 }
+    pub fn is_symlink(&self) -> bool { self.mode & 0o170000 == 0o120000 }
     pub fn len(&self) -> u64 { self.len }
     pub fn permissions(&self) -> Permissions { Permissions(self.mode) }
     pub fn modified(&self) -> Result<SystemTime> { Ok(SystemTime::since_1970(self.changed.0, self.changed.1 as u32)) }
@@ -74,6 +90,11 @@ impl Metadata {
 pub fn metadata<P: AsRef<Path>>(p: P) -> Result<Metadata> {
     let mut b = [0u64; 18];
     call_with_path(4, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
+    Ok(Metadata::of(&b))
+}
+pub fn symlink_metadata<P: AsRef<Path>>(p: P) -> Result<Metadata> {
+    let mut b = [0u64; 18];
+    call_with_path(6, p.as_ref(), b.as_mut_ptr() as usize as u64, 0)?;
     Ok(Metadata::of(&b))
 }
 pub fn read_link<P: AsRef<Path>>(p: P) -> Result<PathBuf> {
@@ -84,10 +105,22 @@ pub fn read_link<P: AsRef<Path>>(p: P) -> Result<PathBuf> {
         b = vec![0; b.len() * 2];
     }
 }
+pub fn canonicalize<P: AsRef<Path>>(p: P) -> Result<PathBuf> {
+    const ONLY_TO_NAME_IT: u64 = 0o10000000;
+    let f = File(call_with_path(2, p.as_ref(), CLOSED_FOR_OTHERS | ONLY_TO_NAME_IT, 0)? as i32);
+    read_link(format!("/proc/self/fd/{}", f.0))
+}
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Permissions(u32);
 pub fn set_permissions<P: AsRef<Path>>(p: P, to: Permissions) -> Result<()> { call_with_path(90, p.as_ref(), to.0 as u64, 0).map(|_| ()) }
-pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { let to = [to.as_ref().as_os_str().as_bytes(), &[0]].concat(); call_with_path(82, from.as_ref(), to.as_ptr() as usize as u64, 0).map(|_| ()) }
+fn call_with_two_paths(call: u64, a: &Path, b: &Path) -> Result<()> {
+    if b.as_os_str().as_bytes().contains(&0) { return Err(Error::new(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")) }
+    let b = [b.as_os_str().as_bytes(), &[0]].concat();
+    call_with_path(call, a, b.as_ptr() as usize as u64, 0).map(|_| ())
+}
+pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { call_with_two_paths(82, from.as_ref(), to.as_ref()) }
+pub fn hard_link<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> Result<()> { call_with_two_paths(86, from.as_ref(), to.as_ref()) }
+pub fn remove_dir<P: AsRef<Path>>(p: P) -> Result<()> { call_with_path(84, p.as_ref(), 0, 0).map(|_| ()) }
 pub fn create_dir<P: AsRef<Path>>(p: P) -> Result<()> { call_with_path(83, p.as_ref(), 0o777, 0).map(|_| ()) }
 pub fn create_dir_all<P: AsRef<Path>>(p: P) -> Result<()> {
     let p = p.as_ref();
@@ -98,14 +131,15 @@ pub fn create_dir_all<P: AsRef<Path>>(p: P) -> Result<()> {
 }
 pub fn read_dir<P: AsRef<Path>>(p: P) -> Result<ReadDir> {
     let folder = p.as_ref().to_path_buf();
-    Ok(ReadDir { file: File(call_with_path(2, &folder, CLOSED_FOR_OTHERS | 0o200000, 0)? as i32), folder, have: vec![0; 32768], at: 0, end: 0 })
+    Ok(ReadDir::of(File(call_with_path(2, &folder, CLOSED_FOR_OTHERS | 0o200000, 0)? as i32), folder))
 }
 pub struct ReadDir { file: File, folder: PathBuf, have: Vec<u8>, at: usize, end: usize }
+impl ReadDir { fn of(file: File, folder: PathBuf) -> ReadDir { ReadDir { file, folder, have: vec![0; 32768], at: 0, end: 0 } } }
 pub struct DirEntry { path: PathBuf }
 impl DirEntry {
     pub fn path(&self) -> PathBuf { self.path.clone() }
     pub fn file_name(&self) -> OsString { self.path.file_name().map(OsStr::to_os_string).unwrap_or_default() }
-    pub fn metadata(&self) -> Result<Metadata> { metadata(&self.path) }
+    pub fn metadata(&self) -> Result<Metadata> { symlink_metadata(&self.path) }
 }
 impl Iterator for ReadDir {
     type Item = Result<DirEntry>;
@@ -123,8 +157,34 @@ impl Iterator for ReadDir {
     }
 }
 
+const THIS_FOLDER: u64 = -100i64 as u64;
+// WHY: always from the folder that is open, and never through a link, or someone who puts one there meanwhile could have us remove what is elsewhere.
+pub fn remove_dir_all<P: AsRef<Path>>(p: P) -> Result<()> {
+    fn at(folder: u64, call: u64, name: &OsStr, how: u64) -> Result<usize> {
+        if name.as_bytes().contains(&0) { return Err(Error::new(ErrorKind::InvalidInput, "file name contained an unexpected NUL byte")) }
+        let name = [name.as_bytes(), &[0]].concat();
+        asked(unsafe { x86_syscall(call, folder, name.as_ptr() as usize as u64, how, 0, 0, 0) })
+    }
+    fn remove(folder: u64, name: &OsStr) -> Result<()> {
+        const OPEN: u64 = 257;
+        const REMOVE: u64 = 263;
+        const IS_A_FOLDER: u64 = 0x200;
+        match at(folder, REMOVE, name, 0) { Err(e) if e.raw_os_error() == Some(21) => {} r => return r.map(|_| ()) }
+        let inside = File(at(folder, OPEN, name, CLOSED_FOR_OTHERS | 0o200000 | 0o400000)? as i32);
+        let fd = inside.0 as u64;
+        for e in ReadDir::of(inside, PathBuf::new()) { gone_already_is_fine(remove(fd, &e?.file_name()))?; }
+        gone_already_is_fine(at(folder, REMOVE, name, IS_A_FOLDER).map(|_| ()))
+    }
+    fn gone_already_is_fine(r: Result<()>) -> Result<()> { match r { Err(e) if e.kind() == ErrorKind::NotFound => Ok(()), r => r } }
+    // WHY: a name with a slash after it is looked for through a link, whatever Linux is asked for.
+    let without_a_slash_at_the_end = match (p.as_ref().parent(), p.as_ref().file_name()) { (Some(up), Some(name)) => up.join(name), _ => p.as_ref().to_path_buf() };
+    let about = symlink_metadata(&without_a_slash_at_the_end)?;
+    if !about.is_dir() && !about.is_symlink() { return asked(-20).map(|_| ()) }
+    remove(THIS_FOLDER, without_a_slash_at_the_end.as_os_str())
+}
 pub mod unix {
     use super::*;
+    pub fn symlink<P: AsRef<Path>, Q: AsRef<Path>>(to: P, at: Q) -> Result<()> { call_with_two_paths(88, to.as_ref(), at.as_ref()) }
     pub trait PermissionsExt {
         fn mode(&self) -> u32;
         fn from_mode(mode: u32) -> Self;
