@@ -332,6 +332,12 @@ test programs are built with `--all`, and the check fails if a function, also of
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
 
+A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./os land` still merges `main` and looks for the
+review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
+The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
+`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a step, a test program, a rule or a boot begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`. A rule is `tried` in between, as whether it's fine also depends on how its test does with every rule in place.
+With it, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
+
 If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
 An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
 That goes for this file too, as a test compares it with what the system does.

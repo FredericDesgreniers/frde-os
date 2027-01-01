@@ -1,4 +1,4 @@
-use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, viewer, vm::{self, Machine}};
+use crate::{connect::Google, lang, migrate::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, steps, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_sim::{net::make_checksums_right_again, Rng};
 use std::{
@@ -80,10 +80,13 @@ pub fn run(only: &[String], landing_goes_first: bool) {
         let dir = vm::root().join("run/e2e").join(name);
         let _ = fs::remove_dir_all(&dir);
         passed.forget_as_it_runs_again(&format!("e2e-{name}"), hash(name));
+        let step = format!("boots/{name}");
+        steps::begins(&step);
         let mut m = Machine::create(dir, &efi, DISK_BYTES);
         let t = Instant::now();
         let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();
         println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
+        steps::ends(&step, ok, if ok { "" } else { "what the machine said is in the log" });
         if ok && *name != DEPENDS_ON_SITES_OF_OTHERS {
             passed.add(&format!("e2e-{name}"), hash(name));
         }

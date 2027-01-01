@@ -1,4 +1,4 @@
-use crate::{land::{git, Res}, marks::apart, vm::root};
+use crate::{land::{git, Res}, marks::apart, steps, vm::root};
 use sha1::{Digest, Sha1};
 use std::{
     fs::{self, File, TryLockError},
@@ -187,8 +187,11 @@ impl Turn {
             return;
         }
         println!("waiting for another checkout to finish: {}", self.to_do);
+        let step = format!("waiting for another checkout: {}", self.to_do);
+        steps::begins(&step);
         let since = Instant::now();
         self.wait();
+        steps::ends(&step, true, "");
         println!("our turn after {} s: {}", since.elapsed().as_secs(), self.to_do);
     }
 

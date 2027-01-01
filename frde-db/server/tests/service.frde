@@ -1,0 +1,349 @@
+use db_server::{ask, open, run, serve, Answers, Served, WHOEVER_HAS_THIS_COMPUTER};
+use db_sim::Rng;
+use fos_json::{json, Value as Json};
+use std::{collections::BTreeMap, fs, io::{Read, Write}, os::unix::net::UnixStream, path::{Path, PathBuf}, sync::atomic::{AtomicUsize, Ordering::Relaxed}, thread, time::Duration};
+
+struct Service {
+    file: PathBuf,
+}
+
+impl Service {
+    fn file() -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        std::env::temp_dir().join(format!("frde-db-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)))
+    }
+    fn new() -> Service {
+        let s = Service { file: Service::file() };
+        let (file, socket) = (s.file.clone(), s.socket());
+        thread::spawn(move || serve(&file, &socket).unwrap());
+        while UnixStream::connect(s.socket()).is_err() {
+            thread::sleep(Duration::from_millis(2));
+        }
+        s
+    }
+    fn socket(&self) -> PathBuf {
+        PathBuf::from(format!("{}.socket", self.file.display()))
+    }
+    fn ask(&self, question: Json) -> Vec<Json> {
+        next_answer(&mut ask(&self.socket(), &question).unwrap())
+    }
+    fn put(&self, entity: &str, attribute: &str, value: Json) -> u64 {
+        self.ask(json!({ "write": [[entity, attribute, value]] }))[0]["number"].as_u64().unwrap()
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        remove(&self.file);
+    }
+}
+
+fn remove(file: &Path) {
+    for ending in ["", ".lock", ".socket"] {
+        let _ = fs::remove_file(format!("{}{ending}", file.display()));
+    }
+}
+
+fn next_answer(from: &mut Answers) -> Vec<Json> {
+    let mut all = vec![];
+    loop {
+        let line = from.next().unwrap().expect("it hung up");
+        let is_the_last = ["number", "error", "refused"].iter().any(|w| line.get(*w).is_some());
+        all.push(line);
+        if is_the_last {
+            return all;
+        }
+    }
+}
+
+type State = BTreeMap<(String, String), String>;
+
+fn apply(all: &mut State, lines: &[Json]) {
+    for l in lines {
+        if l.get("starts_over").is_some() {
+            all.clear();
+        }
+        let (Some(entity), Some(attribute)) = (l["entity"].as_str(), l["attribute"].as_str()) else { continue };
+        let key = (entity.to_string(), attribute.to_string());
+        if l["value"].is_null() { all.remove(&key) } else { all.insert(key, l["value"].to_string()) };
+    }
+}
+
+#[test]
+fn what_is_said_is_there_with_what_it_was_before() {
+    let s = Service::new();
+    let first = s.put("landing/1", "state", json!("queued"));
+    for (value, said) in [(json!(-3), "-3"), (json!(true), "true"), (json!(1.25), "1.25"), (json!("a \"b\"\n"), "\"a \\\"b\\\"\\n\"")] {
+        s.put("value", "is", value);
+        assert_eq!(s.ask(json!({ "look": "value" }))[0]["value"].to_string(), said);
+    }
+    s.put("landing/1", "state", json!("landed"));
+    assert_eq!(s.ask(json!({ "look": "landing/1" }))[0]["value"], "landed");
+    assert_eq!(s.ask(json!({ "look": "landing/1", "number": first }))[0]["value"], "queued");
+    let was = s.ask(json!({ "history": "landing/1", "attribute": "state" }));
+    assert_eq!(was[..2].iter().map(|l| l["value"].as_str().unwrap()).collect::<Vec<_>>(), ["queued", "landed"]);
+    s.put("landing/1", "state", Json::Null);
+    assert_eq!(s.ask(json!({ "look": "landing/1" })).len(), 1, "it's gone, and only the number is left");
+}
+
+#[test]
+fn a_name_is_only_itself_and_one_with_a_slash_all_below_it() {
+    let s = Service::new();
+    for name in ["landing/1", "landing/10", "landing/1/step", "land"] {
+        s.put(name, "state", json!(name));
+    }
+    let found = |places: Json| s.ask(json!({ "look": places })).iter().filter_map(|l| l["entity"].as_str().map(String::from)).collect::<Vec<_>>();
+    assert_eq!(found(json!("landing/1")), ["landing/1"]);
+    assert_eq!(found(json!(["landing/1", "landing/1/"])), ["landing/1", "landing/1/step"]);
+    assert_eq!(found(json!("")).len(), 4, "and nothing that the database keeps for itself");
+}
+
+#[test]
+fn the_same_id_happens_once_and_what_changed_meanwhile_is_not_written_over() {
+    let s = Service::new();
+    let twice = json!({ "id": "a", "write": [["landing/1", "state", "queued"]] });
+    let first = s.ask(twice.clone())[0].clone();
+    assert_eq!(s.ask(twice)[0], json!({ "number": first["number"], "before": true }));
+    let take = |who: &str| s.ask(json!({ "write": [["landing/1", "runs_on", who]], "expects": [{ "entity": "landing/1", "since": first["number"] }] }));
+    assert!(take("a")[0].get("number").is_some());
+    assert!(take("b")[0].get("refused").is_some());
+    assert_eq!(s.ask(json!({ "look": "landing/1", "attribute": "runs_on" }))[0]["value"], "a");
+}
+
+#[test]
+fn what_is_expected_in_a_wrong_form_is_refused_and_not_forgotten() {
+    let s = Service::new();
+    let seen = s.put("l", "x", json!(1));
+    s.put("l", "x", json!(2));
+    for expects in [json!({ "entity": "l", "since": seen }), json!("l"), json!(5), json!([5]), json!([{ "entity": "l" }])] {
+        let said = s.ask(json!({ "write": [["l", "x", 3]], "expects": expects }));
+        assert!(said[0].get("error").is_some(), "{said:?}");
+    }
+    assert_eq!(s.ask(json!({ "look": "l" }))[0]["value"], json!(2));
+}
+
+#[test]
+fn what_is_expected_since_a_number_to_come_is_refused_also_for_a_new_attribute() {
+    let s = Service::new();
+    let last = s.put("l", "x", json!(1));
+    let write = |attribute: &str, since: u64| s.ask(json!({ "write": [["l", attribute, 2]], "expects": [{ "entity": "l", "attribute": attribute, "since": since }] }));
+    for (attribute, since) in [("x", last + 1), ("new", last + 1), ("x", u64::MAX)] {
+        let said = write(attribute, since);
+        assert_eq!(said[0]["error"], "that number is still to come");
+    }
+    let now = s.ask(json!({ "look": "l" }));
+    assert_eq!((&now[0]["value"], &now[1]["number"]), (&json!(1), &json!(last)), "and nothing was written, also no new name");
+    assert!(write("x", last)[0].get("number").is_some());
+}
+
+#[test]
+fn history_has_every_step_also_of_one_moment_and_when_the_clock_goes_back() {
+    let file = Service::file();
+    let mut s = Served::new(open(&file).unwrap()).unwrap();
+    for (i, time) in [50, 50, 50, 20, 51].into_iter().enumerate() {
+        s.answer(WHOEVER_HAS_THIS_COMPUTER, time, &json!({ "write": [["a", "x", i]] })).unwrap();
+    }
+    let all = s.answer(WHOEVER_HAS_THIS_COMPUTER, 60, &json!({ "history": "a", "attribute": "x" })).unwrap();
+    let steps: Vec<_> = all.iter().filter_map(|l| l["value"].as_i64()).collect();
+    assert_eq!(steps, [0, 1, 2, 3, 4]);
+    drop(s);
+    remove(&file);
+}
+
+#[test]
+fn history_says_when_something_was_taken_away() {
+    let s = Service::new();
+    for value in [json!("a"), json!(null), json!("b"), json!("c"), json!(null)] {
+        s.put("l", "x", value);
+    }
+    let values = |question: Json| -> Vec<Json> { s.ask(question).iter().filter_map(|l| l.get("value").cloned()).collect() };
+    assert_eq!(values(json!({ "history": "l", "attribute": "x" })), [json!("a"), json!(null), json!("b"), json!("c"), json!(null)]);
+    let all = s.ask(json!({ "history": "l", "attribute": "x" }));
+    let when_it_was_c = all[3]["time"].as_i64().unwrap();
+    assert_eq!(values(json!({ "history": "l", "attribute": "x", "from": when_it_was_c, "to": when_it_was_c + 1 })), [json!("c")]);
+    let times: Vec<i64> = all.iter().filter(|l| l.get("value").is_some()).map(|l| l["time"].as_i64().unwrap()).collect();
+    for edge in times {
+        let first = s.ask(json!({ "history": "l", "attribute": "x", "from": edge, "to": edge + 1 }));
+        let whole = all.iter().find(|l| l["time"] == json!(edge)).unwrap();
+        assert_eq!((&first[0]["value"], &first[0]["time"]), (&whole["value"], &whole["time"]), "two parts that meet at a change lose nothing");
+    }
+    assert_eq!(values(json!({ "history": "l", "attribute": "x", "from": 5, "to": 6 })), [json!(null)], "nothing was there yet");
+}
+
+#[test]
+fn history_refuses_a_period_that_ends_before_it_begins() {
+    let s = Service::new();
+    s.put("l", "x", json!(1));
+    let between = |from: i64, to: i64| s.ask(json!({ "history": "l", "attribute": "x", "from": from, "to": to }));
+    assert_eq!(between(6, 5), [json!({ "error": "`from` is after `to`" })]);
+    for (from, to) in [(5, 5), (5, 6)] {
+        assert!(between(from, to).iter().all(|l| l.get("error").is_none()), "from {from} to {to}");
+    }
+}
+
+#[test]
+fn whoever_follows_ends_up_knowing_what_is_there() {
+    let s = Service::new();
+    let (mut rng, mut really) = (Rng::new(7), State::new());
+    let mut followers: Vec<(State, Answers)> = vec![];
+    let mut last = 0;
+    for n in 0..300 {
+        if n % 30 == 0 {
+            followers.push((State::new(), ask(&s.socket(), &json!({ "follow": "a/" })).unwrap()));
+        }
+        if n % 30 == 15 {
+            let known = really.iter().filter(|((e, _), _)| e.starts_with("a/")).map(|(k, v)| (k.clone(), v.clone())).collect();
+            followers.push((known, ask(&s.socket(), &json!({ "follow": "a/", "since": last })).unwrap()));
+        }
+        let entity = format!("{}/{}", ["a", "b"][rng.below(2) as usize], rng.below(3));
+        let attribute = ["x", "y"][rng.below(2) as usize];
+        let value = if rng.one_in(4) { Json::Null } else { json!(rng.below(5)) };
+        apply(&mut really, &[json!({ "entity": entity, "attribute": attribute, "value": value })]);
+        last = s.put(&entity, attribute, value);
+    }
+    let last = s.put("a/end", "x", json!("end"));
+    really.retain(|(e, _), _| e.starts_with("a/"));
+    for (known, answers) in &mut followers {
+        loop {
+            let news = next_answer(answers);
+            apply(known, &news);
+            if news.last().unwrap()["number"].as_u64().unwrap() >= last {
+                break;
+            }
+        }
+        known.remove(&("a/end".into(), "x".into())).expect("the last one came too");
+        assert_eq!(*known, really);
+    }
+}
+
+#[test]
+fn who_follows_without_reading_makes_nobody_wait() {
+    let s = Service::new();
+    let _never_reads = ask(&s.socket(), &json!({ "follow": "" })).unwrap();
+    let mut reads = ask(&s.socket(), &json!({ "follow": "" })).unwrap();
+    next_answer(&mut reads);
+    let long = "x".repeat(200_000);
+    for n in 0..40 {
+        s.put("a", "text", json!(format!("{n}{long}")));
+        assert!(next_answer(&mut reads)[0]["value"].as_str().unwrap().starts_with(&n.to_string()));
+    }
+}
+
+#[test]
+fn it_is_all_there_when_it_is_opened_again_and_only_one_has_it() {
+    let file = Service::file();
+    let first = open(&file).unwrap();
+    assert!(open(&file).err().is_some_and(|e| e.contains("already open")));
+    let mut served = db_server::Served::new(first).unwrap();
+    served.answer(db_server::WHOEVER_HAS_THIS_COMPUTER, 5, &json!({ "write": [["a", "b", 1], ["a", "c", 2]] })).unwrap();
+    drop(served);
+    let mut again = db_server::Served::new(open(&file).unwrap()).unwrap();
+    again.answer(db_server::WHOEVER_HAS_THIS_COMPUTER, 6, &json!({ "write": [["a", "d", 3]] })).unwrap();
+    let all = again.answer(db_server::WHOEVER_HAS_THIS_COMPUTER, 7, &json!({ "look": "a" })).unwrap();
+    let said: Vec<String> = all.iter().filter_map(|l| Some(format!("{}{}", l["attribute"].as_str()?, l["value"]))).collect();
+    assert_eq!(said, ["b1", "c2", "d3"], "a new name never gets the number of an older one");
+    remove(&file);
+}
+
+#[test]
+fn the_command_says_what_the_service_says() {
+    let folder = PathBuf::from(format!("{}-folder", Service::file().display()));
+    let serves = folder.clone();
+    thread::spawn(move || run(&["serve".into()], &serves, &mut vec![]).unwrap());
+    while UnixStream::connect(folder.join("socket")).is_err() {
+        thread::sleep(Duration::from_millis(2));
+    }
+    let says = |words: &[&str]| {
+        let mut out = vec![];
+        let all: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+        run(&all, &folder, &mut out).map(|()| String::from_utf8(out).unwrap())
+    };
+    says(&["put", "landing/1", "state=queued", "tests=3"]).unwrap();
+    let all = says(&["look", "landing/"]).unwrap();
+    assert!(all.contains("\"value\":\"queued\"") && all.contains("\"value\":3") && all.lines().count() == 3, "{all}");
+    assert!(says(&["follow", "--until=tests=3"]).unwrap().contains("queued"), "it ends at once if it's so already");
+    thread::scope(|s| {
+        let waits = s.spawn(|| says(&["follow", "landing/1", "--until=state=landed"]).unwrap());
+        thread::sleep(Duration::from_millis(20));
+        says(&["put", "landing/1", "state=landed"]).unwrap();
+        assert!(waits.join().unwrap().ends_with("}\n"));
+    });
+    assert_eq!(says(&["history", "landing/1", "state"]).unwrap().lines().count(), 3);
+    for wrong in [&["put"][..], &["put", "a", "b"], &["look", "--tiem=3"], &["history", "a"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
+        assert!(says(wrong).is_err(), "{wrong:?}");
+    }
+    for file in ["database", "database.lock", "socket"] {
+        fs::remove_file(folder.join(file)).unwrap();
+    }
+    let _ = std::process::Command::new("rmdir").arg(folder.to_str().unwrap()).status();
+}
+
+fn something(rng: &mut Rng, deep: u64) -> Json {
+    match rng.below(if deep == 0 { 7 } else { 9 }) {
+        0 => Json::Null,
+        1 => json!(true),
+        2 => json!([-1i64, 0, i64::MIN, i64::MAX, 3][rng.below(5) as usize]),
+        3 => json!(u64::MAX),
+        4 => json!([1e300, -0.0, 1e-9, 2.5][rng.below(4) as usize]),
+        5 => json!(["", "/", "a", "a/", "attribute/x", "attribute/", "kind", "\0", "ü"][rng.below(9) as usize]),
+        6 => json!("long".repeat(rng.below(3000) as usize)),
+        7 => Json::Array((0..rng.below(4)).map(|_| something(rng, deep - 1)).collect()),
+        _ => a_question(rng, deep - 1),
+    }
+}
+fn a_question(rng: &mut Rng, deep: u64) -> Json {
+    const WORDS: [&str; 15] = ["write", "look", "history", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
+    let mut q = json!({});
+    for _ in 0..1 + rng.below(4) {
+        let word = WORDS[rng.below(WORDS.len() as u64) as usize];
+        q[word] = something(rng, deep);
+    }
+    if rng.one_in(3) {
+        q["look"] = json!(["safe", ""]);
+    }
+    if rng.one_in(3) {
+        q["write"] = json!([[something(rng, 0), something(rng, 0), something(rng, 0)]]);
+    }
+    q
+}
+
+#[test]
+fn whatever_is_asked_it_goes_on() {
+    let s = Service::new();
+    s.put("safe", "x", json!(1));
+    let mut rng = Rng::new(3);
+    let (mut errors, mut answers) = (0, 0);
+    for _ in 0..1500 {
+        let question = a_question(&mut rng, 2);
+        let mut from = ask(&s.socket(), &question).unwrap();
+        if question.get("follow").is_some() {
+            continue;
+        }
+        let last = next_answer(&mut from).pop().unwrap();
+        if last.get("number").is_some() { answers += 1 } else { errors += 1 }
+    }
+    assert!(errors > 100 && answers > 100, "{errors} {answers}");
+    for garbage in [&b"\n"[..], b"{", b"\xff\xfe\n", b"[[[[\n", b"{\"look\":"] {
+        let mut c = UnixStream::connect(s.socket()).unwrap();
+        c.write_all(garbage).unwrap();
+    }
+    for word in ["look", "follow"] {
+        let all_again_and_again: Vec<&str> = ["", "sa", "safe", "s/"].into_iter().cycle().take(100_000).collect();
+        let found = next_answer(&mut ask(&s.socket(), &json!({ word: all_again_and_again })).unwrap());
+        assert!(found.iter().filter(|l| l["entity"] == json!("safe") && l["attribute"] == json!("x")).count() == 1, "each is only said once");
+    }
+    let mut endless = UnixStream::connect(s.socket()).unwrap();
+    let some = vec![b'x'; 1 << 20];
+    let refused = (0..40).any(|_| endless.write_all(&some).is_err());
+    assert!(refused, "a line without an end can't fill the memory");
+    let mut c = UnixStream::connect(s.socket()).unwrap();
+    c.write_all(b"nonsense\n{\"look\":\"safe\"}\n").unwrap();
+    let mut said = String::new();
+    while !said.contains("number") {
+        let mut some = [0; 1000];
+        let n = c.read(&mut some).unwrap();
+        assert!(n > 0, "one wrong line ended the connection");
+        said.push_str(std::str::from_utf8(&some[..n]).unwrap());
+    }
+    assert!(said.contains("error") && said.contains("\"value\":1"), "{said}");
+}
