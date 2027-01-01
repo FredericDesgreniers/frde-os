@@ -219,17 +219,21 @@ impl<D: BlockDevice> Served<D> {
             }
             all.push((entity, attribute, from_json(value)?));
         }
-        let mut numbers = vec![];
-        for (_, attribute, _) in &all {
-            numbers.push(self.number_of(attribute, time)?);
-        }
         let mut expected = vec![];
+        let last = self.session(user, time)?.now().known;
         for e in expected_in(question)? {
             let since = e["since"].as_u64().ok_or("what is expected needs `since`, the number that it was seen with")?;
+            if since > last {
+                return Err(format!("nobody can have seen number {since} yet, as the last one is {last}").into());
+            }
             let entity = e["entity"].as_str().ok_or("what is expected needs the name of an `entity`")?;
             if let Some(attribute) = self.attribute_in(e)? {
                 expected.push((entity, attribute, since));
             }
+        }
+        let mut numbers = vec![];
+        for (_, attribute, _) in &all {
+            numbers.push(self.number_of(attribute, time)?);
         }
         let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
         let (id, note) = (text(question, "id")?, text(question, "note")?);

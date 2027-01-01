@@ -123,6 +123,20 @@ fn what_is_expected_in_a_wrong_form_is_refused_and_not_forgotten() {
 }
 
 #[test]
+fn what_is_expected_since_a_number_to_come_is_refused_also_for_a_new_attribute() {
+    let s = Service::new();
+    let last = s.put("l", "x", json!(1));
+    let write = |attribute: &str, since: u64| s.ask(json!({ "write": [["l", attribute, 2]], "expects": [{ "entity": "l", "attribute": attribute, "since": since }] }));
+    for (attribute, since) in [("x", last + 1), ("new", last + 1), ("x", u64::MAX)] {
+        let said = write(attribute, since);
+        assert!(said[0]["error"].as_str().is_some_and(|e| e.contains(&format!("nobody can have seen number {since} yet"))), "{said:?}");
+    }
+    let now = s.ask(json!({ "look": "l" }));
+    assert_eq!((&now[0]["value"], &now[1]["number"]), (&json!(1), &json!(last)), "and nothing was written, also no new name");
+    assert!(write("x", last)[0].get("number").is_some());
+}
+
+#[test]
 fn history_has_every_step_also_of_one_moment_and_when_the_clock_goes_back() {
     let file = Service::file();
     let mut s = Served::new(open(&file).unwrap()).unwrap();
