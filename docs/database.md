@@ -36,16 +36,44 @@ Whoever owns the machine uses `Db`. Everybody else gets a `Session` from a `Guar
 - A *grant* gives rights (see, change, see the past, correct the past, forget, see who did what, rule) on a tenant, on entities whose name begins with something, on some attributes, and if wanted only on
   entities with a label. A role has grants, and a user has roles.
 - These are facts too, so they have a history, can end by themselves, and reach each copy in order with the data.
-- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist. The two exceptions are names:
+- What somebody may not see isn't there for them. No answer, error, count or wake-up tells it from what doesn't exist. The two exceptions are names, and when something planned begins:
   who may make things with their own label under a name learns when it's taken, as they can't label what is there already. And `changes` names all that changed in what they may see, also what is gone already or only
-  comes later, as it can't know who saw it before. `expects` and a wake-up tell the same about a name that somebody gives.
+  comes later, as it can't know who saw it before. `expects` and a wake-up tell the same about a name that somebody gives,
+  and `next_time` says when something planned begins, so that whoever waits wakes up in time.
 - Who did what: `who_changed` says who changed one thing that they see, and when. The note of a transaction is about all that it wrote, so `transaction` needs the right to see everything, the past of it, and who did what.
+- The owner can also lend rights to somebody for as long as a `Guard` lives (`Guard::that_lends`). They are written nowhere, and are the only way for a user to see what belongs to the
+  machine itself (tenant 0). This is how the page that shows the database of the system looks at it: it may see everything and change nothing.
 - A right that is taken away is gone for the next question, also in sessions that are open.
 
 ## Waiting for changes
 
 `watch` takes a place and hears when something in it changes, by a write or because time went on. It goes through the same rights, and what a value was before is only told to who may see the past. `changes` since the
 number that somebody saw last is all that they need to catch up. So a page that follows a query needs only a connection on top of this.
+The page that shows the database of the system works like that: it asks with the number that it saw last, and the machine answers once something in what it asked about is newer.
+
+## As a service
+
+`frde-db/install.sh` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, or
+with lines of JSON on the socket `socket` in that folder:
+
+```sh
+frde-db put landing/12 state=queued branch=topic   # each of these is an event: one transaction, saved before it answers
+frde-db look landing/12                            # or landing/ for all that begins with it, and --time=<ms> for what was true then
+frde-db history landing/12 state
+frde-db follow landing/12 --until=state=landed     # what is true now and then each change, until that is so
+```
+
+| Question | Answer, one line for each, and then the `number` and time that it's right for |
+|---|---|
+| `{"write": [[name, attribute, value], ...]}` | Only the number. With an `id` it happens once, however often it's sent. With `expects: [{entity, attribute, since}]` it's refused if that changed after the number `since`, and it's an error if that number is still to come |
+| `{"look": [name, ...]}` | What is true, or was at a `time`, or as it was known at a `number` |
+| `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to`. A `from` after `to` is refused |
+| `{"follow": [name, ...]}` | What is true, and then what is different after each change. With `since`, only what is different after that number, so nothing is missed between two connections |
+
+- A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.
+- Whoever follows hears what something is, not each step on the way: two changes close together may come as one, and who reads slowly gets all that is new at once. `history` has every step: writes never share a millisecond, and when the clock goes back, they go on from the last one. An empty line only says that it's still there.
+- The file says that it has 1 TB, and only takes the room of what is in it. Nothing in it is dropped by age. When the disk is full, it says so and starts again with all that it had confirmed.
+- Everybody who reaches the socket counts as the owner. Other computers can't reach it yet.
 
 ## Copies
 
@@ -71,6 +99,7 @@ a database that finishes its first copy at the next start. That is how the syste
 | `runs` | Sorted files, what is in memory, merging, the journal of transactions, room, and forgetting |
 | `facts` | What a fact is, transactions, both times, indexes, watches, holds and copies |
 | `access` | Roles, sessions, and that nothing gets past them. It's the crate `frde-db` that others use |
+| `server` | The database as a service: its file, its socket, and the words for it |
 
 `sim` has the disk that loses power, breaks and rots, and `finance` the firm. Both are only for tests.
 
@@ -121,4 +150,4 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - A copy that is too far behind for the journal starts from a copy of the disk.
 - What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing. Only a search backwards through the transactions passes over a damaged part without a word.
 - A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.
-- Nothing spans two partitions in one transaction, and nothing speaks over a network yet.
+- Nothing spans two partitions in one transaction, and nothing speaks over a network yet, only through a socket on the same computer.

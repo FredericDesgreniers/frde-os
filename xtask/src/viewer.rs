@@ -144,6 +144,8 @@ impl Viewer {
         match (rest, &r.websocket_key) {
             ("/", _) => self.page.html.answer(&s, &r, "text/html; charset=utf-8", "no-store"),
             ("/worker.js", _) => self.page.worker.answer(&s, &r, "text/javascript", "no-store"),
+            ("/db", _) => self.page.database.answer(&s, &r, "text/html; charset=utf-8", "no-store"),
+            ("/look.js", _) => self.page.looks_for_it.answer(&s, &r, "text/javascript", "no-store"),
             ("/link", Some(key)) => {
                 let _ = s.set_read_timeout(None);
                 let accepted = if r.takes_packed_messages { web::accept_for_a_packer(&s, key) } else { web::accept_socket(&s, key) };

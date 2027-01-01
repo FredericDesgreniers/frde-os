@@ -188,6 +188,13 @@ without = '{ let _ = &index; false }'
 test = "frde-db/runs/tests/chaos.frde what_nobody_can_read_is_erased_too_and_stays_known_to_be_damaged"
 
 [[rule]]
+rule = "Two programs never write to the same database"
+file = "frde-db/server/src/file.frde"
+code = 'lock.try_lock().map_err(|_| format!("{} is already open in another program", path.display()))?;'
+without = ""
+test = "frde-db/server/tests/service.frde it_is_all_there_when_it_is_opened_again_and_only_one_has_it"
+
+[[rule]]
 rule = "A hole in history is never bridged when looking back"
 file = "crates/harness/src/past.frde"
 code = 'self.last() + ev.count() == t.number'
@@ -1461,6 +1468,76 @@ code = "!self.joined || self.checking_whether_the_way_still_works"
 without = "!self.joined"
 test = "crates/sim/tests/link.frde who_comes_back_gets_a_new_connection"
 
+[[rule]]
+rule = "Whoever still reads a long note says so, or the relay takes them for gone"
+file = "crates/web/src/tabs.frde"
+code = "something_came && was_silent_for(SAYS_THAT_IT_STILL_LISTENS_EVERY_MS)"
+without = "false"
+test = "crates/sim/tests/link.frde a_long_first_note_is_not_taken_for_silence"
+
+[[rule]]
+rule = "A slow screen doesn't fall further and further behind"
+file = "crates/link/src/way.frde"
+code = "!is_full && !self.lets_it_empty_first"
+without = "true"
+test = "crates/sim/tests/link.frde a_slow_screen_skips_ahead_instead_of_falling_behind"
+
+[[rule]]
+rule = "What one start of a machine says never goes on top of what another said"
+file = "crates/link/src/host.frde"
+code = "h.run == run"
+without = "true"
+test = "crates/sim/tests/link.frde what_a_machine_that_started_again_says_is_never_put_on_top_of_what_another_said"
+
+[[rule]]
+rule = "What is kept for those who come back doesn't fill the memory"
+file = "crates/link/src/lately.frde"
+code = "self.bytes > MOST_BYTES_TO_KEEP"
+without = "false"
+test = "crates/sim/tests/link.frde who_missed_too_much_gets_all_of_it"
+
+[[rule]]
+rule = "What was erased is never sent to who comes back"
+file = "crates/link/src/lately.frde"
+code = "n.event.takes_something_out_of_the_past()"
+without = "false"
+test = "crates/sim/tests/link.frde what_was_erased_is_not_kept_for_who_comes_back"
+
+[[rule]]
+rule = "Who goes on from where they were has exactly what the machine has"
+file = "crates/web/src/tabs.frde"
+code = "fingerprint(state) == then_all_is"
+without = "true"
+test = "crates/sim/tests/link.frde a_copy_that_went_wrong_is_replaced"
+
+[[rule]]
+rule = "A tab that got two answers isn't thought to have both"
+file = "crates/web/src/tabs.frde"
+code = "s.events != the_machine_thinks_we_have"
+without = "false"
+test = "crates/sim/tests/tabs.frde a_tab_that_asked_twice_of_a_busy_machine_misses_nothing"
+
+[[rule]]
+rule = "Ticks of two apps never become one"
+file = "crates/harness/src/types.frde"
+code = "!same_origin || *name != *next_name"
+without = "false"
+test = "crates/sim/tests/link.frde ticks_of_two_apps_stay_apart"
+
+[[rule]]
+rule = "Changes in one event do what they did one by one"
+file = "crates/app/src/keep.frde"
+code = "!only_sets(e) || one_is_inside_the_other(e)"
+without = "e.at == c.at"
+test = "crates/sim/tests/link.frde changes_put_together_do_what_they_did_one_by_one"
+
+[[rule]]
+rule = "Keys for an app that nobody sees aren't played back later"
+file = "crates/web/src/tabs.frde"
+code = "self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppKey { .. }))"
+without = "false"
+test = "crates/sim/tests/link.frde keys_for_an_app_that_nobody_sees_are_not_kept"
+
 # What is on the screen
 
 [[rule]]
@@ -2731,8 +2808,8 @@ test = "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may
 [[rule]]
 rule = "Only who may see everything reads what was written down about a transaction"
 file = "frde-db/access/src/session.frde"
-code = "!self.access.may_everywhere_in(right, &Place::everything(tenant))"
-without = "false"
+code = "self.access.may_everywhere_in(see_all_about_it(), &Place::everything(self.tenant))"
+without = "true"
 test = "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see"
 
 [[rule]]
@@ -2923,3 +3000,59 @@ file = "frde-db/access/src/session.frde"
 code = "Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT)"
 without = "Rights::SEE.and(Rights::SEE_WHO_DID_WHAT)"
 test = "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it"
+
+[[rule]]
+rule = "What is lent is only for who it was lent to"
+file = "frde-db/access/src/guard.frde"
+code = "l.user == user"
+without = "true"
+test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "What is lent is only for the tenant that it was lent in"
+file = "frde-db/access/src/guard.frde"
+code = "l.tenant == tenant"
+without = "true"
+test = "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do"
+
+[[rule]]
+rule = "Who may not see the past never hears of a plan that was called off"
+file = "frde-db/access/src/session.frde"
+code = "before != then"
+without = "true"
+test = "frde-db/access/tests/enemy.frde who_may_not_see_the_past_hears_when_a_plan_begins_but_not_that_it_was_called_off"
+
+[[rule]]
+rule = "What is said about an event has nothing of what is being erased"
+file = "crates/harness/src/kept.frde"
+code = "RedactsWhatIsErased(erasing).note(t.number, &t.note)"
+without = "Change::Keep"
+test = "crates/sim/tests/look.frde nothing_that_is_said_about_an_event_has_what_is_being_erased"
+
+[[rule]]
+rule = "Whoever only looks never sees what is being erased"
+file = "crates/harness/src/look.frde"
+code = "RedactsWhatIsErased(erasing).value(THIS_MACHINE, &r.entity, r.attribute, r.number, &r.value)"
+without = "Change::Keep"
+test = "crates/sim/tests/look.frde nobody_who_looks_sees_what_is_being_erased"
+
+[[rule]]
+rule = "An answer is only made once there is room for it"
+file = "crates/link/src/wire.frde"
+code = "self.has_room() && self.host.answer_one(rt)"
+without = "self.host.answer_one(rt)"
+test = "crates/sim/tests/look.frde large_answers_are_made_one_after_another_as_they_go_out"
+
+[[rule]]
+rule = "A door that starts again lets go of who waited"
+file = "crates/link/src/wire.frde"
+code = "self.host.nobody_waits_any_more(rt);"
+without = ""
+test = "crates/sim/tests/look.frde a_door_that_starts_again_lets_go_of_who_waited"
+
+[[rule]]
+rule = "What a tab waits for is only so much"
+file = "crates/link/src/host.frde"
+code = "self.waiting.iter().filter(|w| w.tab == tab).count() < MOST_THAT_ONE_TAB_WAITS_FOR"
+without = "true"
+test = "crates/sim/tests/look.frde hostile_viewers"

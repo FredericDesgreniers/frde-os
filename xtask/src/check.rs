@@ -1,7 +1,7 @@
 use crate::{
     comments, e2e, lang, marks, names,
     passed::{built, each, hash, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
-    rules, unused,
+    rules, steps, unused,
     vm::root,
 };
 use fos_json::{json, FromJson, Value};
@@ -51,7 +51,7 @@ impl Crate {
 
 pub fn nice(program: &str) -> Command {
     let mut c = Command::new("nice");
-    c.args(["-n10", program]).current_dir(root());
+    c.args(["-n10", program]).current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
     c
 }
 
@@ -67,19 +67,49 @@ pub fn crates() -> Vec<Crate> {
         let all: Value = fos_json::from_slice(&out.stdout).unwrap();
         read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
     });
-    all.into_iter().flatten().chain(made_of_tags()).collect()
+    let with_pages_of_tags = |mut c: Crate| {
+        if c.folder.starts_with("crates/") {
+            c.uses.extend(layers_named_in_all(&c.folder, &["src", "tests", "examples"]));
+        }
+        c
+    };
+    all.into_iter().flatten().map(with_pages_of_tags).chain(made_of_tags()).collect()
 }
 
-// WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. It's given no other layer when it's compiled, so it uses none.
+// WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. So what it uses is what it names.
 fn made_of_tags() -> Vec<Crate> {
     let all = fs::read_dir(root().join("crates")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
     let only = all.filter(|name| !root().join(format!("crates/{name}/Cargo.toml")).exists());
     only.filter_map(|name| {
         let file = format!("crates/{name}/src/lib.frde");
         let text_that_starts_with_its_contract = fs::read_to_string(root().join(&file)).ok()?;
-        Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses: BTreeSet::new(), text_that_starts_with_its_contract, file })
+        let uses = layers_named_in_all(&format!("crates/{name}"), &["tests"]);
+        Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses, text_that_starts_with_its_contract, file })
     })
     .collect()
+}
+
+fn layers_named_in_all(folder: &str, but: &[&str]) -> BTreeSet<String> {
+    let inside = fs::read_dir(root().join(folder)).into_iter().flatten().map(|e| e.unwrap().path());
+    inside.filter(|p| !but.iter().any(|b| p.ends_with(b))).flat_map(|p| match p.extension() {
+        Some(e) if e == "frde" => layers_named_in(&fs::read_to_string(&p).unwrap()),
+        None if p.is_dir() => layers_named_in_all(p.to_str().unwrap(), &[]),
+        _ => BTreeSet::new(),
+    }).collect()
+}
+
+fn layers_named_in(text: &str) -> BTreeSet<String> {
+    let names = text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.starts_with("fos_"));
+    names.map(|w| w.replace('_', "-")).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn what_a_layer_made_of_tags_uses_is_found() {
+    let found = layers_named_in("//! Uses `web-ui`.\nuse fos_web_ui::{icons, Icon};\nfn a() { fos_json::to_string(1); }");
+    assert_eq!(found.iter().collect::<Vec<_>>(), ["fos-json", "fos-web-ui"]);
+    let of_the_page_about_the_database = layers_named_in_all("crates/web", &["src", "tests"]);
+    assert_eq!(of_the_page_about_the_database.iter().collect::<Vec<_>>(), ["fos-web-data", "fos-web-ui"]);
 }
 
 fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
@@ -308,12 +338,15 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
         if would_run_all_as_it_is_given_no_names {
             run = Command::new("true");
         }
+        let step = format!("tests/{}", p.file);
+        steps::begins(&step);
         let out = run.arg("--quiet").current_dir(root().join(&p.folder)).output().expect("run a test program");
         let not_built_again_meanwhile = hash(&[p.path.as_ref()]) == *before;
         marked.filter(|_| not_built_again_meanwhile).into_iter().flat_map(marks::Run::remember_what_passed_and_say_which_marks_are_wrong).for_each(|wrong| println!("{wrong}"));
         if !out.status.success() {
             let said = String::from_utf8_lossy(&[out.stdout, out.stderr].concat()).to_string();
             println!("FAILED {}\n{said}", p.file);
+            steps::ends(&step, false, &said);
             let has_a_test_that_failed = |f: &&String| p.its.is_empty() || said.lines().any(|l| l.starts_with(&format!("{}::", lang::module(f))));
             for file in files.iter().filter(has_a_test_that_failed) {
                 let Some(n) = tenth else { break };
@@ -324,11 +357,13 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
         }
         if !not_built_again_meanwhile {
             println!("FAILED {}: it was built again during the checks. Try again.", p.file);
+            steps::ends(&step, false, "it was built again during the checks");
             return Some(false);
         }
         if remember {
             passed.add(if some == all && tenth.is_none() { &name } else { &with_some_tests_or_rounds_left_out }, code);
         }
+        steps::ends(&step, true, &format!("{some} of {all} ran"));
         Some(true)
     };
     let all = [each(&others, PROGRAMS_AT_ONCE, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
@@ -470,7 +505,9 @@ pub fn run(landing: bool) {
             })
         });
         let page = s.spawn(|| {
+            steps::begins("names in the web page");
             let wrong = names::missing_in_what_browsers_run();
+            steps::ends("names in the web page", wrong.is_empty(), &wrong.join("\n"));
             match wrong.is_empty() {
                 true => println!("ok     names in the web page"),
                 false => println!("FAILED names in the web page: these don't exist\n{}", wrong.join("\n")),
@@ -478,7 +515,9 @@ pub fn run(landing: bool) {
             wrong.is_empty()
         });
         let language = s.spawn(|| {
+            steps::begins("the compiler's own tests");
             let wrong = lang::problems(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &|| turn("build", landing));
+            steps::ends("the compiler's own tests", wrong.is_empty(), &wrong.join("\n"));
             match wrong.is_empty() {
                 true => println!("ok     the compiler's own tests"),
                 false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
@@ -488,7 +527,10 @@ pub fn run(landing: bool) {
         let its = part();
         let built = s.spawn(move || {
             let _turn = its;
-            match lang::system(landing) {
+            steps::begins("the kernel and the web page");
+            let built = lang::system(landing);
+            steps::ends("the kernel and the web page", built.is_ok(), built.as_ref().err().map_or("", |why| why));
+            match built {
                 Ok(()) => {
                     println!("ok     the kernel builds, and the web page runs and draws in Chrome");
                     true
@@ -499,7 +541,9 @@ pub fn run(landing: bool) {
                 }
             }
         });
+        steps::begins("building the tests");
         let programs = build_test_programs(landing);
+        steps::ends("building the tests", programs.is_ok(), programs.as_ref().err().map_or("", |why| why));
         drop(turn_to_build);
         let tests = match &programs {
             Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), HowMuch::of(landing), &|| Some(turn("tests", landing))),
@@ -519,10 +563,12 @@ pub fn run(landing: bool) {
 }
 
 pub fn rules_only(landing: bool) {
+    steps::begins("rules");
     stop_if("rules", &rules::problems(&root(), landing));
 }
 
 fn stop_if(what: &str, wrong: &[String]) {
+    steps::ends(what, wrong.is_empty(), &wrong.join("\n\n"));
     if !wrong.is_empty() {
         eprintln!("{}\n\n{} problems with the {what}", wrong.join("\n\n"), wrong.len());
         std::process::exit(1);
@@ -531,11 +577,13 @@ fn stop_if(what: &str, wrong: &[String]) {
 }
 
 fn step(name: &str, args: &[&str]) -> bool {
+    steps::begins(name);
     let out = cargo().args(args).output().expect("run cargo");
+    let text = [out.stdout, out.stderr].concat();
+    steps::ends(name, out.status.success(), &String::from_utf8_lossy(if out.status.success() { &[] } else { &text }));
     if out.status.success() {
         println!("ok     {name}");
     } else {
-        let text = [out.stdout, out.stderr].concat();
         println!("FAILED {name}: cargo {}\n{}", args.join(" "), String::from_utf8_lossy(&text));
     }
     out.status.success()

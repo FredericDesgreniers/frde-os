@@ -22,6 +22,7 @@
 mod check;
 mod comments;
 mod rules;
+mod steps;
 mod connect;
 mod e2e;
 mod eval;
@@ -85,6 +86,9 @@ fn main() {
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("check") => {
+            if !has("--all") && check::usual() {
+                steps::let_the_queue_do_it_if_this_computer_has_one(&["check"]);
+            }
             passed::TRY_ALL_AGAIN.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
             check::run(false)
         }

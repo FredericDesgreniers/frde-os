@@ -1,4 +1,4 @@
-use crate::{about, demo::Demo, Page};
+use crate::{about, demo::{leads_to, Demo}, Page};
 use alloc::{
     boxed::Box,
     format,
@@ -117,6 +117,7 @@ pub fn tile(face: Node, title: &str, about: &str, action: Value) -> Node {
 pub(crate) fn grid(columns: i32, children: Vec<Node>) -> Node {
     boxed(Frame { flow: Flow::Grid, columns: Some(Tracks::Same(columns, Size::Share(1))), gap: Gap::same(BETWEEN_TILES), children, ..Default::default() })
 }
+const PAGE_OF_THE_DATABASE_BESIDE_OURS: &str = "db";
 const LEAST_WIDTH_OF_A_SCREEN: i32 = 150;
 const BETWEEN_TILES: i32 = 16;
 
@@ -317,6 +318,7 @@ fn question(p: &Permission, can_ask_for_a_passkey: bool) -> Node {
 
 pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_a_passkey: bool, width: i32) -> Node {
     let s = live.0;
+    let in_a_browser = demo.is_some() || can_ask_for_a_passkey;
     let mut children = Vec::new();
     match page {
         Page::View(name) if name == FILES => {
@@ -328,7 +330,7 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
             children.extend(files(live, roomy(width)));
         }
         Page::View(name) if name == HELP => children.extend(help(s.theme == "light", roomy(width))),
-        Page::View(name) if name == ABOUT => children.extend(about::page(s, demo, demo.is_some() || can_ask_for_a_passkey, tiles_in_a_row(width))),
+        Page::View(name) if name == ABOUT => children.extend(about::page(s, demo, in_a_browser, tiles_in_a_row(width))),
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
             let coming = |e: &Effect| matches!(&e.kind, EffectKind::Web(w) if w.save.as_ref() == Some(path));
@@ -409,6 +411,9 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
                 };
                 all.push(tile(face("lock", 6, 40), "Approvals", &about, json!({"approvals": ""})));
             }
+            if in_a_browser {
+                all.push(tile(face("database", 6, 40), "OS Database", "Opens in a new tab", leads_to(PAGE_OF_THE_DATABASE_BESIDE_OURS)));
+            }
             children.push(grid(tiles_in_a_row, all));
             children.extend(demo.into_iter().flat_map(Demo::section_of_home));
         }
@@ -422,7 +427,7 @@ mod tests {
 
     #[test]
     fn every_sign_is_an_icon() {
-        for icon in ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH.iter().map(|s| s.1).chain(FACES_OF_THE_IDEAS.iter().map(|i| i.0)).chain(ASKS_FOR_SOMEONE_STUCK.iter().map(|a| a.1)).chain(["refresh-cw", "sparkles", "layout-dashboard", "folder", "clock", "circle-help", "info", "chevron-left", "timer", "user", "lock"]) {
+        for icon in ICONS_BY_WORDS_THAT_NAMES_BEGIN_WITH.iter().map(|s| s.1).chain(FACES_OF_THE_IDEAS.iter().map(|i| i.0)).chain(ASKS_FOR_SOMEONE_STUCK.iter().map(|a| a.1)).chain(["refresh-cw", "sparkles", "layout-dashboard", "folder", "clock", "circle-help", "info", "chevron-left", "timer", "user", "lock", "database"]) {
             assert!(fos_ui::icon_names().any(|n| n == icon), "{icon}");
         }
     }

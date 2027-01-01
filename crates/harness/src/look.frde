@@ -1,0 +1,387 @@
+use crate::{
+    convert::bring_up_to_date,
+    convert::is_from_an_older_version,
+    kept::{content_of, CannotOpen, Erasing, Kept, Opened, RedactsWhatIsErased, WithoutWhatIsErased, EVERYTHING_OF_IT, THIS_MACHINE, WHOEVER_ONLY_LOOKS},
+    runtime::{Fatal, Runtime},
+    state::{describe, State},
+    types::*,
+};
+use alloc::{format, string::{String, ToString}, vec, vec::Vec};
+use fos_json::{FromJson, ToJson};
+use frde_db::{At, BlockDevice, Change, DbError, Redacts, Row, Session, Start, Value, WatchId, Which, FOREVER, SINCE_EVER};
+
+const LETTERS_OF_A_LOOK: usize = 140;
+const MOST_ROWS: u64 = 20_000;
+const MOST_BYTES: u64 = 8 << 20;
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(rename_all = "snake_case")]
+pub enum Question {
+    Overview,
+    Transactions { until: Option<u64>, most: u64 },
+    Transaction { number: u64, most: u64 },
+    Things { under: String, known: Option<u64>, most: u64 },
+    History { name: String, most: u64 },
+    Value { name: String, known: Option<u64>, most: u64 },
+    Differences { since: u64, until: u64, most: u64 },
+}
+
+pub enum WaitsFor<'a> {
+    AnythingNew,
+    AChangeOf(Which<'a>),
+    WhatIsErased,
+}
+
+impl Question {
+    pub fn waits_for(&self) -> WaitsFor<'_> {
+        match self {
+            Question::Overview | Question::Transactions { until: None, .. } => WaitsFor::AnythingNew,
+            Question::Things { under, known: None, .. } => WaitsFor::AChangeOf(Which::Under(under.as_bytes())),
+            Question::History { name, .. } | Question::Value { name, known: None, .. } => WaitsFor::AChangeOf(Which::Exactly(name.as_bytes())),
+            _what_was_true_then_stays_so => WaitsFor::WhatIsErased,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+#[json(rename_all = "snake_case")]
+pub enum Shown {
+    Overview(Overview),
+    Transactions(Rows<Did>),
+    Transaction(WhatWasDone),
+    Things(Rows<Version>),
+    History(Rows<Changed>),
+    Value(WhatIsThere),
+    Differences(Rows<Differs>),
+    Not(String),
+}
+
+// WHY: what comes out of here is about what was true right after the transaction `upto`.
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Looked {
+    pub upto: u64,
+    pub shown: Shown,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Overview {
+    pub last: u64,
+    pub at: u64,
+    pub oldest_transaction: u64,
+    pub known_since: u64,
+    pub state_saved_at: u64,
+    pub files: u64,
+    pub views: u64,
+    pub used_bytes: u64,
+    pub room_bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Rows<T> {
+    pub rows: Vec<T>,
+    pub has_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Did {
+    pub number: u64,
+    pub at: u64,
+    pub who: String,
+    pub what: String,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct WhatWasDone {
+    pub did: Did,
+    pub note: Text,
+    pub changed: Vec<Differs>,
+    pub changed_more: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct WhatIsThere {
+    pub version: Version,
+    pub about: String,
+    pub content: Text,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Text {
+    pub text: String,
+    pub bytes_left_out: u64,
+}
+
+// WHY: no time in `from` or `to` is how it's said that it was always so, or stays so.
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Version {
+    pub name: String,
+    pub number: u64,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub bytes: u64,
+    pub look: String,
+    pub is: Kind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "snake_case")]
+pub enum Kind {
+    Kept,
+    Gone,
+    KeptLater,
+    BeingErased,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Changed {
+    pub number_and_from: String,
+    pub version: Version,
+    pub by: Did,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub struct Differs {
+    pub name: String,
+    pub was: Option<Version>,
+    pub is: Option<Version>,
+}
+
+fn in_words(e: DbError) -> String {
+    match e {
+        DbError::Forgotten => "The machine no longer keeps what was there that long ago.",
+        DbError::NotYet => "Nothing has happened there yet.",
+        DbError::Damaged | DbError::BadRecord => "That part of the disk is damaged, in both of its copies.",
+        _ => "The disk couldn't be read.",
+    }.into()
+}
+
+fn who(by: &Actor) -> String {
+    match by {
+        Actor::User => "You".into(),
+        Actor::Agent { .. } => "The agent".into(),
+        Actor::Press { view } => format!("You, in {view}"),
+        Actor::View { name } => name.clone(),
+        Actor::System => "The system".into(),
+    }
+}
+
+fn did(t: &WithoutWhatIsErased) -> Did {
+    let (who, what) = match fos_json::from_slice::<Event>(&t.note) {
+        Ok(ev) => (who(&ev.by), describe(&ev.body, None)),
+        Err(_) if t.note.is_empty() => (who(&Actor::System), "saved all that was true then".into()),
+        Err(_) => (who(&Actor::System), "something that this version doesn't know".into()),
+    };
+    Did { number: t.number, at: t.time as u64, who, what }
+}
+
+fn first_part(text: &str, most: u64) -> Text {
+    let most = text.floor_char_boundary(most.min(MOST_BYTES) as usize);
+    Text { text: text[..most].into(), bytes_left_out: (text.len() - most) as u64 }
+}
+
+fn look_at(text: &str) -> String {
+    text.chars().take(LETTERS_OF_A_LOOK).map(|c| if c.is_whitespace() { ' ' } else { c }).collect()
+}
+
+fn easy_to_read(json: &[u8]) -> String {
+    fos_json::from_slice::<fos_json::Value>(json).map_or_else(|_| String::from_utf8_lossy(json).into(), |v| fos_json::to_string_pretty(&v))
+}
+
+struct Read {
+    version: Version,
+    bytes: Vec<u8>,
+}
+
+struct Onlooker<'a, D> {
+    session: Session<'a, D>,
+    erasing: Erasing,
+    state: &'a State,
+    saved: u64,
+}
+
+impl<D: BlockDevice> Onlooker<'_, D> {
+    fn at(&self, known: Option<u64>) -> At {
+        At { known: known.unwrap_or(self.session.now().known), ..self.session.now() }
+    }
+
+    fn read(erasing: &Erasing, r: &Row) -> Read {
+        let without_what_is_erased = RedactsWhatIsErased(erasing).value(THIS_MACHINE, &r.entity, r.attribute, r.number, &r.value);
+        let (bytes, is) = match (without_what_is_erased, &r.value) {
+            (Change::To(b), _) => (b, Kind::BeingErased),
+            (_, Value::Gone) => (vec![], Kind::Gone),
+            (_, Value::Bytes(b)) => (b.to_vec(), Kind::Kept),
+            (_, Value::Bool(_)) => (vec![], Kind::KeptLater),
+            (_, other) => (format!("{other:?}").into_bytes(), Kind::Kept),
+        };
+        let content = content_of(&r.entity, &bytes);
+        let look = if is == Kind::BeingErased { String::new() } else { look_at(&String::from_utf8_lossy(&content[..content.len().min(LETTERS_OF_A_LOOK * 4)])) };
+        let version = Version {
+            name: String::from_utf8_lossy(&r.entity).into(),
+            number: r.number,
+            from: (r.from != SINCE_EVER).then_some(r.from),
+            to: (r.to != FOREVER).then_some(r.to),
+            bytes: content.len() as u64,
+            look,
+            is,
+        };
+        Read { version, bytes }
+    }
+
+    fn get(&mut self, name: &str, at: At) -> Result<Option<Read>, DbError> {
+        let erasing = &self.erasing;
+        self.session.get(name.as_bytes(), EVERYTHING_OF_IT, at, |r| Self::read(erasing, &r))
+    }
+
+    fn overview(&mut self) -> Result<Shown, DbError> {
+        let state = self.state;
+        let Some(db) = self.session.how_full_it_is() else { return Ok(Shown::Not("That isn't for you to see.".into())) };
+        Ok(Shown::Overview(Overview {
+            last: self.session.now().known,
+            at: self.session.now().valid as u64,
+            oldest_transaction: db.oldest_transaction.unwrap_or(0),
+            known_since: db.oldest_known,
+            state_saved_at: self.saved,
+            files: state.files.len() as u64,
+            views: state.views.len() as u64,
+            used_bytes: (db.used.chunks - db.used.free_chunks) as u64 * db.used.bytes_of_a_chunk,
+            room_bytes: db.used.chunks as u64 * db.used.bytes_of_a_chunk,
+        }))
+    }
+
+    fn transactions(&mut self, until: Option<u64>, most: u64) -> Result<Shown, DbError> {
+        let (mut rows, mut has_more, erasing) = (vec![], false, &self.erasing);
+        self.session.transactions_newest_first(until.unwrap_or(u64::MAX).saturating_add(1), |t| {
+            has_more = rows.len() as u64 >= most.min(MOST_ROWS);
+            if !has_more {
+                rows.push(did(&WithoutWhatIsErased::of(erasing, t)));
+            }
+            !has_more
+        })?;
+        Ok(Shown::Transactions(Rows { rows, has_more }))
+    }
+
+    fn transaction(&mut self, number: u64, most: u64) -> Result<Shown, DbError> {
+        let Some(t) = self.session.transaction(number)? else { return Ok(Shown::Not("There is no such event, or it's too long ago.".into())) };
+        let t = WithoutWhatIsErased::of(&self.erasing, t);
+        let (changed, changed_more) = match self.differences(number.saturating_sub(1), number, most) {
+            Err(DbError::Forgotten) => (vec![], false),
+            d => d?,
+        };
+        Ok(Shown::Transaction(WhatWasDone { did: did(&t), note: first_part(&easy_to_read(&t.note), most), changed, changed_more }))
+    }
+
+    fn things(&mut self, under: &str, known: Option<u64>, most: u64) -> Result<Shown, DbError> {
+        let (at, erasing) = (self.at(known), &self.erasing);
+        let (mut rows, mut has_more) = (vec![], false);
+        self.session.scan(Which::Under(under.as_bytes()), Some(EVERYTHING_OF_IT), Start::AtTheFirst, at, |r| {
+            if r.value == Value::Gone {
+                return true;
+            }
+            has_more = rows.len() as u64 >= most.min(MOST_ROWS);
+            if !has_more {
+                rows.push(Self::read(erasing, r).version);
+            }
+            !has_more
+        })?;
+        Ok(Shown::Things(Rows { rows, has_more }))
+    }
+
+    fn history(&mut self, of: &str, most: u64) -> Result<Shown, DbError> {
+        let (mut all, erasing) = (vec![], &self.erasing);
+        self.session.history(of.as_bytes(), EVERYTHING_OF_IT, |r| all.push(Self::read(erasing, r).version))?;
+        all.sort_by_key(|v| (core::cmp::Reverse(v.number), v.from));
+        let has_more = all.len() as u64 > most.min(MOST_ROWS);
+        all.truncate(most.min(MOST_ROWS) as usize);
+        let mut rows = vec![];
+        for version in all {
+            let by = self.session.transaction(version.number)?.map_or_else(|| Did { number: version.number, at: 0, who: String::new(), what: String::new() }, |t| did(&WithoutWhatIsErased::of(erasing, t)));
+            rows.push(Changed { number_and_from: format!("{} {:?}", version.number, version.from), version, by });
+        }
+        Ok(Shown::History(Rows { rows, has_more }))
+    }
+
+    fn value(&mut self, of: &str, known: Option<u64>, most: u64) -> Result<Shown, DbError> {
+        let Some(Read { version, bytes }) = self.get(of, self.at(known))? else { return Ok(Shown::Not("There was nothing with this name then.".into())) };
+        let content = content_of(of.as_bytes(), &bytes);
+        let about = easy_to_read(&bytes[..bytes.len() - content.len()]);
+        let content = if content.len() == bytes.len() { easy_to_read(content) } else { String::from_utf8_lossy(content).into() };
+        Ok(Shown::Value(WhatIsThere { version, about, content: first_part(&content, most) }))
+    }
+
+    fn differences(&mut self, since: u64, until: u64, most: u64) -> Result<(Vec<Differs>, bool), DbError> {
+        let mut names = vec![];
+        self.session.what_was_written_between(Which::Under(b""), Some(EVERYTHING_OF_IT), since, until, |name, _| names.push(String::from_utf8_lossy(name).to_string()))?;
+        let mut rows = vec![];
+        for name in names {
+            let (was, is) = (self.get(&name, self.at(Some(since)))?, self.get(&name, self.at(Some(until)))?);
+            let is_as_it_was = matches!((&was, &is), (Some(was), Some(is)) if was.bytes == is.bytes && was.version.is == is.version.is && is.version.is != Kind::KeptLater);
+            if is_as_it_was {
+                continue;
+            }
+            if rows.len() as u64 >= most.min(MOST_ROWS) {
+                return Ok((rows, true));
+            }
+            rows.push(Differs { name, was: was.map(|r| r.version), is: is.map(|r| r.version) });
+        }
+        Ok((rows, false))
+    }
+
+    fn answer(&mut self, q: &Question) -> Result<Shown, DbError> {
+        match q {
+            Question::Overview => self.overview(),
+            Question::Transactions { until, most } => self.transactions(*until, *most),
+            Question::Transaction { number, most } => self.transaction(*number, *most),
+            Question::Things { under, known, most } => self.things(under, *known, *most),
+            Question::History { name, most } => self.history(name, *most),
+            Question::Value { name, known, most } => self.value(name, *known, *most),
+            Question::Differences { since, until, most } => {
+                let (rows, has_more) = self.differences(*since.min(until), *since.max(until), *most)?;
+                Ok(Shown::Differences(Rows { rows, has_more }))
+            }
+        }
+    }
+}
+
+pub(crate) fn look<D: BlockDevice>(kept: &mut Kept<D>, state: &State, q: &Question) -> Looked {
+    let saved = kept.number_of_the_last_saved_state();
+    let upto = kept.last_number();
+    let shown = match kept.guard().session(THIS_MACHINE, WHOEVER_ONLY_LOOKS, state.now as i64) {
+        Ok(session) => Onlooker { session, erasing: Erasing::of(state), state, saved }.answer(q).unwrap_or_else(|e| Shown::Not(in_words(e))),
+        Err(e) => Shown::Not(in_words(e)),
+    };
+    Looked { upto, shown }
+}
+
+impl<D: BlockDevice> Runtime<D> {
+    pub fn look(&mut self, q: &Question) -> Looked {
+        let (kept, state) = self.what_is_kept_and_true();
+        look(kept, state, q)
+    }
+
+    pub fn watch(&mut self, place: Which) -> Option<WatchId> {
+        let (kept, state) = self.what_is_kept_and_true();
+        Some(kept.guard().session(THIS_MACHINE, WHOEVER_ONLY_LOOKS, state.now as i64).ok()?.watch(&[(place, None)]))
+    }
+}
+
+// WHY: a disk that no machine runs on. It's read as a machine would read it when it starts, but nothing happens on it.
+pub struct AtRest<D> {
+    kept: Kept<D>,
+    state: State,
+}
+
+impl<D: BlockDevice> AtRest<D> {
+    pub fn open(mut dev: D, now: u64) -> Result<AtRest<D>, Fatal> {
+        if is_from_an_older_version(&mut dev) {
+            dev = bring_up_to_date(dev, now | 1).map_err(|(why, _)| Fatal::OfAnOlderVersion(why))?;
+        }
+        let Opened { kept, state, .. } = Kept::open(dev).map_err(|(why, _)| match why {
+            CannotOpen::Because(e) => Fatal::Open(e),
+            CannotOpen::ThisVersionCantRead { event } => Fatal::ThisVersionCantRead { event },
+        })?;
+        Ok(AtRest { kept, state })
+    }
+    pub fn look(&mut self, q: &Question) -> Looked {
+        look(&mut self.kept, &self.state, q)
+    }
+}

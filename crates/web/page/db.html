@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Database of frde_os</title>
+<meta name="description" content="Look at all that a machine keeps: what is true now, what was true before, and what changed it.">
+<link rel="icon" href="data:,">
+<style>/* STYLE */</style>
+</head>
+<body>
+<script>
+// Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
+const HOME = "/os/", LINKED = false;
+const NAME = crypto.randomUUID?.() ?? String(Math.random()), BUILD = "VERSION", LOADED = Date.now();
+
+// One from before an update can't talk with us, and we can't with one from after.
+const tabs = new BroadcastChannel("frde_os pages");
+tabs.onmessage = ({ data }) => data.version && data.version !== BUILD && setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
+tabs.postMessage({ version: BUILD });
+
+/* OPENS */
+
+const worker = new Worker(HOME + "worker.js?v=VERSION"), waiting = new Map(), lastOfAPlace = {};
+let count = 0, from = { text: "looking", n: 1, tell: () => {} }, lock, unlocked = () => {};
+function isFrom(text) {
+  from = { text, n: from.n + 1, tell: from.tell };
+  from.tell();
+}
+worker.onmessage = ({ data }) => {
+  if (data.told) {
+    waiting.get(data.told.n)?.(data.told.looked);
+    waiting.delete(data.told.n);
+  } else if (data.from) isFrom(data.from);
+  else if (data.locked) {
+    lock = data.locked;
+    unlocked(data.locked.wrong || "That didn't work. Try again.");
+    isFrom(data.locked.id ? "locked" : "damaged");
+  } else if (data.unlocked) {
+    unlocked(null);
+    isFrom("looking");
+  } else if (data.old) location.reload();
+};
+worker.onerror = () => isFrom("damaged");
+worker.postMessage({ look: "look.js?v=VERSION", name: NAME, link: LINKED && new URL(`link?v=${BUILD}`, location.href).href.replace(/^http/, "ws") });
+
+// The page asks as if it came from a server. It gets each answer as that would give it: without the names, in the order of `machine.frde`.
+const GIVEN = { overview: [], transactions: ["until", "most"], transaction: ["number", "most"], things: ["under", "known", "most"], history: ["name", "most"], value: ["name", "known", "most"], differences: ["since", "until", "most"] };
+const inOrder = (v) => Array.isArray(v) ? v.map(inOrder) : v && typeof v === "object" ? Object.values(v).map(inOrder) : v;
+async function askTheMachine(what, [place, seen, ...given]) {
+  const n = ++count, before = lastOfAPlace[place];
+  if (waiting.delete(before)) worker.postMessage({ enough: before });
+  lastOfAPlace[place] = n;
+  const fields = Object.fromEntries(GIVEN[what].map((name, i) => [name, given[i]]));
+  const { upto, shown } = await new Promise((r) => {
+    waiting.set(n, r);
+    worker.postMessage({ ask: { n, seen, question: given.length ? { [what]: fields } : what } });
+  });
+  const [[how, it]] = Object.entries(shown);
+  return [0, [upto, how === "not" ? [1, it] : [0, inOrder(it)]]];
+}
+const answers = {
+  async source([, seen]) {
+    while (seen === from.n) await new Promise((r) => (from.tell = r));
+    return [0, [from.n, [0, from.text]]];
+  },
+  async unlock() {
+    try {
+      const secret = await secretOfThePasskey(lock);
+      return await new Promise((r) => {
+        unlocked = r;
+        worker.postMessage({ secret });
+      });
+    } catch (e) {
+      console.error(e);
+      return "That didn't work. Try again.";
+    }
+  },
+};
+const elsewhere = fetch;
+window.fetch = async (to, options) => {
+  const what = String(to).match(/^\/_call\/machine\.(\w+)$/)?.[1];
+  if (!what) return elsewhere(to, options);
+  const given = JSON.parse(options.body), answer = await (answers[what] ? answers[what](given) : askTheMachine(what, given));
+  return { ok: true, json: async () => answer };
+};
+</script>
+<!-- PAGE -->
+</body>
+</html>

@@ -26,11 +26,19 @@ don't wait for the network. What changes something does: it's done once the mach
 - The page and its program go out packed with zstd, or gzip for browsers that don't know it and in the first seconds, while
   the other is still being made. Without the `zstd` program it's always gzip. Browsers only take zstd over HTTPS or from this computer.
   The notes are packed too, if the browser can (`permessage-deflate`), and each only says what is new compared to those before.
+  A short one goes without a table of codes, which halves it: a tick of a small game takes about 16 bytes.
+- **A slow browser skips ahead.** Each browser says what arrived, at most 5 times a second. The machine lets only so much be on its way:
+  more while it arrives in time, half as much once it's late (`link/src/way.frde`). What happens meanwhile waits in the machine, where ticks of
+  one app become one event, so the browser sees fewer of them and isn't further behind each second. A connection that is only far away gets every tick.
+- **Who comes back only gets what it missed.** The machine keeps the last 1 MB of events for that, counted as JSON (`link/src/lately.frde`). It sends the whole state
+  if more happened, if the state is shorter, if the machine started again, or if the page was loaded again. What was erased goes from there at once.
+  With what was missed comes a fingerprint of the whole state, and a browser whose copy isn't the same then asks for all of it.
 - If the connection breaks, the page tries again, and says "Connecting…" after 3 seconds. After 15 without a
   word, it says that the computer may be off. When you come back to the page, it checks the connection, and
   makes a new one after 2 seconds without an answer. Otherwise it does that after 10. What you did meanwhile is
-  kept and then sent. Something that was on its way may have been done or not, and it tells you to check.
+  kept and then sent, but for keys that an app would get while the page says that it isn't connected: nobody saw what they were for. Something that was on its way may have been done or not, and it tells you to check.
 - A browser that is silent for 50 seconds, because its computer sleeps or lost its network, is gone. It answers by itself when it's asked, every 20 seconds.
+  While a long note comes, which can take minutes, it says every 10 seconds that it still listens.
 - A machine that comes back as another version makes the page load itself again.
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
   the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
@@ -67,7 +75,7 @@ among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
-`bun`, `node`, and `cargo install --locked cargo-deny`.
+`bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
 ## In a web page
 
@@ -150,6 +158,11 @@ publishes `main`, and needs the right to push to the website.
   the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so a new tab says which one it has, and an older one loads itself again.
 - All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
+- [frde.me/db](https://frde.me/db) shows the database of the machine in this browser, and `/db` after the address that `./os run` gives shows that of its machine: each event
+  and who caused it, files, apps and the rest of the state, all versions of each, how it was after any event, and what changed between two. It follows a tab that has the machine open. Without one it
+  reads a copy of the disk, and only the passkey opens a locked one there too. It can only look: what it says to the machine is a question, and a question has no way to change something.
+- One answer has at most 20,000 rows and 8 MB of a text, and says when there is more. A tab waits for at most 32 answers. What the state is, apart from files, is only saved every 500 to 5,000 events, and the page says at which one.
+  Of a large file that changed, the text is kept with the next state that is saved, so some versions only say that it changed.
 - The display sets the pace: the machine goes around once for each picture it
   shows, and ten times a second when nobody sees the page. The shell only draws
   what changed. `only_what_changed_is_drawn_again` limits how much that is, and
@@ -200,7 +213,7 @@ publishes `main`, and needs the right to push to the website.
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
 - `./os check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
-  drawing in `worker.js` and the sheet for approvals have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
+  drawing in `worker.js`, the sheet for approvals and the page of the database (`crates/web/tests/db.mjs`) have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
 - The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`). The programs that run on a
   real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./os check`, which compares them with the pixels
   (`crates/web/tests/draws.mjs`). It takes about 10 seconds, only when one of them changed, and needs `google-chrome`, or another one that `CHROME` names.
@@ -276,7 +289,7 @@ is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If i
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
-other rounds can be why. `frde-lang/src/marks.rs` and `xtask/src/marks.rs` have the details.
+other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.rs` have the details.
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
@@ -318,6 +331,16 @@ test programs are built with `--all`, and the check fails if a function, also of
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
+
+A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./os land` still merges `main` and looks for the
+review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
+The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
+`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a step, a test program, a rule or a boot begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`. A rule is `tried` in between, as whether it's fine also depends on how its test does with every rule in place.
+With it, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
+
+If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
+An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
+That goes for this file too, as a test compares it with what the system does.
 
 Any edit needs a new review. A change on `main` to the same files doesn't, if git merges the
 two by itself and that is exactly what lands: the checks run on the result. What a reviewer found
@@ -535,7 +558,8 @@ or a column of layouts. An empty pane is `"Home"`, which older layouts call `nul
 - Home, Files, Help and About come with the system. They have names like any other view, for `view.open`, `view.close`
   and `layout.set`, so an agent sees when one is open and can put it anywhere. Nobody can save a view with one of these
   names, or delete them. A view that had one before is called "Files 2" since. There was a History page, and what still showed it on an old disk shows Home.
-- About (`shell/src/about.frde`) says what the system is and who made it. In a browser its links open in a new tab, and on a
+- In a browser, "OS Database" on Home opens the page of the database in a new tab, or in the same one if the browser refuses that.
+- About (`shell/src/about.frde`) says what the system is and who made it. In a browser its links open the same way, and on a
   screen of the machine itself they show their address. An old disk may still have `fred.md`, a file that the website brought before.
 - One pane has the focus, with a line around it. The way back at the top left, the prompt and "this" are about that one. A press
   goes to where it is and takes the focus there. A wheel scrolls what is under it and leaves the focus. F6 goes to the next one, and Tab gets to all of them.

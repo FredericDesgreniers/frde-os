@@ -429,6 +429,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "db-server"
+version = "0.1.0"
+dependencies = [
+ "db-sim",
+ "fos-json",
+ "frde-db",
+]
+
+[[package]]
 name = "db-sim"
 version = "0.1.0"
 dependencies = [

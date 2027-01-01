@@ -1,4 +1,4 @@
-// A script says the same after `small.rs` gave its names shorter ones, however they hide each other:
+// A script says the same after `small.frde` gave its names shorter ones, however they hide each other:
 // node small.mjs <small> [how many] [seed]
 import { execFileSync } from "node:child_process";
 import vm from "node:vm";

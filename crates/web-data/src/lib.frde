@@ -1,0 +1,78 @@
+//! Components for a web page that shows a lot of data at once: a sidebar with sections that fold, tables with narrow rows, and a pane beside them.
+//!
+//! Owns: how such a page looks: its components, how narrow they are, and what folds or moves over the rest when there is less room.
+//! Never: asks a server for anything, knows what its data is about, or has a color, letters or an icon of its own.
+//! Instead: colors, letters and icons are those of `web-ui`, and what the data is about is in the page.
+//! Distrusts: nothing. What a page is given is shown as text, and an address is looked over by what frde-lang makes of a tag.
+#![forbid(unsafe_code)]
+#![cfg(target_arch = "js")]
+
+use fos_web_ui::{icons, Drawing, Icon, Tone};
+use web::{effect, memo, signal, window, Children, Event, Html, Live, Set};
+
+const HAS_ROOM_FOR_A_SIDEBAR: &str = "(min-width: 900px)";
+
+fn name_of(tone: Live<Option<Tone>>) -> Option<&'static str> { tone.get().and_then(|t| t.name()) }
+fn here(is_here: Live<bool>) -> Option<&'static str> { if is_here.get() { Some("true") } else { None } }
+
+pub fn Bench(sidebar: Children, title: Live<String>, tools: Children, children: Children) -> Html {
+    let has_room = window::fits(HAS_ROOM_FOR_A_SIDEBAR);
+    let (is_open_as_chosen, choose) = signal(None::<bool>);
+    let is_open = memo(|| is_open_as_chosen.get().unwrap_or(has_room.get()));
+    let address = window::address();
+    let only_where_it_covers_the_page = || if !has_room.get() { choose.set(None) };
+    effect(|| address.get(), |_| only_where_it_covers_the_page());
+    <div class="data-bench" class:is-open={is_open}>
+        <aside class="data-sidebar" inert={!is_open.get()}>{sidebar}</aside>
+        <div class="data-behind" on:click={only_where_it_covers_the_page}></div>
+        <div class="data-page">
+            <header class="data-bar"><Tool called="Sidebar" icon={icons::MENU} is_on={is_open} press={|| choose.set(Some(!is_open.get()))} /><h1>{title}</h1>{tools}</header>
+            {children}
+        </div>
+    </div>
+}
+pub fn Brand(title: &'static str, icon: Drawing, children: Children) -> Html { <header class="data-brand"><Icon of={icon} /><b>{title}</b>{children}</header> }
+pub fn Fold(title: &'static str, count: Live<Option<String>>, is_open_at_first: bool, children: Children) -> Html {
+    let (is_open, set_open) = signal(is_open_at_first);
+    <section class="data-fold"><button type="button" aria-expanded={if is_open.get() { "true" } else { "false" }} on:click={|| set_open.update(|o| *o = !*o)}><Icon of={icons::CHEVRON_RIGHT} /><span>{title}</span>{for c in count { <small>{c}</small> }}</button>{if is_open.get() { <nav aria-label={title}>{children}</nav> }}</section>
+}
+pub fn Go(to: Live<String>, is_here: Live<bool>, title: Live<String>, icon: Live<Option<Drawing>>, side: Live<Option<String>>) -> Html {
+    <a class="data-go" href={to} title={title} aria-current={here(is_here)}>{for i in icon { <Icon of={i} /> }}<span>{title}</span>{for s in side { <small>{s}</small> }}</a>
+}
+pub fn Quiet(children: Children) -> Html { <p class="data-quiet">{children}</p> }
+
+pub fn Status(text: Live<String>, tone: Live<Option<Tone>>) -> Html { <span class="data-status" data-tone={name_of(tone)}><i></i>{text}</span> }
+pub fn Strip(children: Children) -> Html { <div class="data-strip">{children}</div> }
+pub fn Tool(called: &'static str, icon: Drawing, press: impl Fn() + 'static, is_off: Live<bool>, is_on: Live<bool>) -> Html {
+    <button type="button" class="data-tool" aria-label={called} title={called} disabled={is_off} aria-pressed={here(is_on)} on:click={move || press()}><Icon of={icon} /></button>
+}
+pub fn Press(press: impl Fn() + 'static, is_off: Live<bool>, tone: Live<Option<Tone>>, children: Children) -> Html {
+    <button type="button" class="data-press" data-tone={name_of(tone)} disabled={is_off} on:click={move || press()}>{children}</button>
+}
+pub fn Find(called: &'static str, value: Live<String>, set: Set<String>) -> Html {
+    <label class="data-find"><Icon of={icons::SEARCH} /><input type="search" aria-label={called} placeholder={called} value={value} on:input={|e: Event| set.set(e.value())} /></label>
+}
+
+pub fn Beside(is_open: Live<bool>, pane: Children, children: Children) -> Html {
+    <div class="data-beside" class:is-open={is_open}><main>{children}</main>{if is_open.get() { <aside class="data-pane">{pane}</aside> }}</div>
+}
+pub fn PaneTitle(title: Live<String>, close: Live<String>) -> Html { <header class="data-pane-title"><h2>{title}</h2><a class="data-tool" href={close} aria-label="Close" title="Close"><Icon of={icons::X} /></a></header> }
+pub fn Part(title: &'static str, side: Live<Option<String>>, children: Children) -> Html { <section class="data-part"><h3>{title}{for s in side { <small>{s}</small> }}</h3>{children}</section> }
+pub fn Facts(children: Children) -> Html { <dl class="data-facts">{children}</dl> }
+pub fn Fact(name: &'static str, is: Live<String>) -> Html { <div><dt>{name}</dt><dd>{is}</dd></div> }
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Column { Number, Short, Long, Code }
+impl Column {
+    fn class(self) -> &'static str {
+        match self { Column::Number => "is-number", Column::Short => "is-short", Column::Long => "is-long", Column::Code => "is-long is-code" }
+    }
+}
+pub fn Table(called: Live<String>, columns: Live<Vec<(Column, &'static str)>>, empty: Live<Option<String>>, children: Children) -> Html {
+    <div class="data-table"><table aria-label={called}><thead><tr>{for i in 0..columns.with(|c| c.len()) { <th scope="col" class={columns.with(|c| c[i].0.class())}>{columns.with(|c| c[i].1)}</th> }}</tr></thead><tbody>{children}</tbody></table>{for e in empty { <p class="data-empty">{e}</p> }}</div>
+}
+pub fn Line(is_here: Live<bool>, children: Children) -> Html { <tr aria-current={here(is_here)}>{children}</tr> }
+pub fn Cell(is: Column, text: Live<String>, to: Live<Option<String>>, tone: Live<Option<Tone>>) -> Html {
+    <td class={is.class()} data-tone={name_of(tone)} title={if is == Column::Long || is == Column::Code { Some(text.get()) } else { None }}>{match to.get() { Some(to) => <a href={to}>{text}</a>, None => <span>{text}</span> }}</td>
+}
+pub fn Foot(children: Children) -> Html { <footer class="data-foot">{children}</footer> }

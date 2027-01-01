@@ -1,12 +1,13 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk and how its database is shown.
 //! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
 //! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, the cipher of the lock is in `vault`, and what costs money on the website's server.
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, answers from the internet, and every program in a space, as if whoever made it had taken it over. It never gets at anything else, but a browser neither stops a program that the page waits for, nor says how much its instructions take. So such a program could end its own tab, with nothing saved lost.
 #[cfg(target_arch = "wasm32")]
 mod browser;
+mod borrowed;
 mod sites;
 mod sparse;
 mod surface;
@@ -23,9 +24,11 @@ use fos_json::FromJson;
 use sites::Fetches;
 use surface::Surface;
 
+pub use borrowed::Borrowed;
 pub use sites::SERVICES;
 pub use sparse::Sparse;
 pub use tabs::Tab;
+const ANSWERS_IN_A_STEP: usize = 8;
 const ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS: u64 = 10_000;
 const PUBLIC_EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.frde");
 
@@ -299,7 +302,7 @@ impl<D: BlockDevice> Machine<D> {
                 }
             }
             Event::LockQuestion { open } => self.rt.lock_question(now, open)?,
-            Event::TabWasClosed(tab) => self.other_tabs.gone(&tab),
+            Event::TabWasClosed(tab) => self.other_tabs.gone(&mut self.rt, &tab),
             // WHY: a file that can't be read can be locked too, while the machine runs from memory, and that still won't last.
             Event::Locked => if self.rt.state().is_saved() { self.rt.disk(now, Disk::LOCKED)? },
             event => {
@@ -363,6 +366,7 @@ impl<D: BlockDevice> Machine<D> {
         self.borrowed_since.take_if(|since| up >= *since + ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS);
         self.other_tabs.tidy(&mut self.rt, now, up, self.screen, self.surface.size_once_the_page_said_all_of_it().map(|s| s.seen(self.seen)))?;
         self.other_tabs.tell(&mut self.rt);
+        (0..ANSWERS_IN_A_STEP).take_while(|_| self.other_tabs.answer_one(&mut self.rt)).for_each(drop);
         out.give_the_machine_to = self.tab_that_someone_sees_if_nobody_sees_this_one();
         let size_is_known = self.surface.size_once_the_page_said_all_of_it().is_some();
         let (surface, has_proof) = (&mut self.surface, self.fetches.has_proof_of_google_that_counts(up));

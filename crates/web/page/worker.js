@@ -657,20 +657,25 @@ function unsealedForWhoUsesIt(handle, vault, key, numberOfTheLock) {
 
 const openOrMake = async (folder, n) => (await folder.getFileHandle(LOCK_NAME_WITHOUT_ITS_NUMBER + n, { create: true })).createSyncAccessHandle();
 
+const numbersOfLocksFromTheNewest = (names) => names.filter((name) => name.startsWith(LOCK_NAME_WITHOUT_ITS_NUMBER)).map((name) => name.slice(LOCK_NAME_WITHOUT_ITS_NUMBER.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
+async function readHeads(heads) {
+  const [first, second] = [heads.subarray(0, HEAD), heads.subarray(HEAD, HEADS)], head = await headIfItIsWhole(first) ?? await headIfItIsWhole(second);
+  const itCountedAsTheFirstWasFinished = second.some((b) => b);
+  return { head, isDamagedAndAnyOlderOneMayBeFromBeforeTheLock: !head && itCountedAsTheFirstWasFinished };
+}
+
 async function openTheNewestOrMakeOneAndEraseOthers(vault) {
   const folder = await navigator.storage.getDirectory(), names = [];
   for await (const name of folder.keys()) if (name.startsWith(LOCK_NAME_WITHOUT_ITS_NUMBER)) names.push(name);
-  const newestFirst = names.map((name) => name.slice(LOCK_NAME_WITHOUT_ITS_NUMBER.length)).filter((n) => /^[1-9]\d{0,9}$/.test(n)).map(Number).sort((a, b) => b - a);
+  const newestFirst = numbersOfLocksFromTheNewest(names);
   let found, handle;
   try {
     for (const n of newestFirst) {
       handle = await openOrMake(folder, n);
       const heads = new Uint8Array(HEADS);
       handle.read(heads, { at: 0 });
-      const [first, second] = [heads.subarray(0, HEAD), heads.subarray(HEAD)], head = await headIfItIsWhole(first) ?? await headIfItIsWhole(second);
-      const itCountedAsTheFirstWasFinished = second.some((b) => b);
-      const damagedAndAnyOlderOneMayBeFromBeforeTheLock = !head && itCountedAsTheFirstWasFinished;
-      if (damagedAndAnyOlderOneMayBeFromBeforeTheLock) return { handle, n };
+      const { head, isDamagedAndAnyOlderOneMayBeFromBeforeTheLock } = await readHeads(heads);
+      if (isDamagedAndAnyOlderOneMayBeFromBeforeTheLock) return { handle, n };
       if (head) {
         found = { handle, n, head };
         if (handle.getSize() < SIZE_OF_THE_FILE) handle.truncate(SIZE_OF_THE_FILE);
@@ -901,7 +906,7 @@ function followAnotherComputerAgainAndAgain(address) {
     };
   }
   wayToAnotherComputer = {
-    say: (note) => socket.readyState === 1 && socket.send(note),
+    say: (note) => socket.readyState === 1 && void socket.send(note),
     again() {
       const maybeDeadWithoutSayingSo = socket;
       connect();
@@ -946,6 +951,7 @@ onmessage = async ({ data }) => {
     }
     return postMessage({ over });
   }
+  if (data.look) return importScripts(data.look), look(data);
   if (data.program) return arrived(data.program);
   if (data.runsApps) return void (runs.code ??= data.runsApps);
   if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();

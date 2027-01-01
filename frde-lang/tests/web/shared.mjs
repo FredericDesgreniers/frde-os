@@ -52,7 +52,7 @@ const on_disk = async () => {
   // Killed in the middle of many changes. What was answered is there, in order, and nothing is half there.
   const before = names().length, answered = [];
   const many = (async () => { for (let i = 1; ; i++) if ((await call("add", of_page(5, i), `n${i}`).catch(() => "gone")) === null) answered.push(`n${i}`); else return; })();
-  await sleep(250);
+  while (answered.length <= 3) await sleep(20);
   await ends();
   await many;
   const there = names().slice(before);

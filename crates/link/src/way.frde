@@ -1,0 +1,85 @@
+use alloc::collections::VecDeque;
+
+// WHY: a screen only says every `GOT_EVERY_MS` what arrived, and a network that works well can still stop for a moment.
+const LATER_THAN_USUAL_MS: u64 = 400;
+const LONGEST_THAT_IS_USUAL_MS: u64 = 2000;
+pub const GOT_EVERY_MS: u64 = 200;
+
+struct OnItsWay {
+    n: u64,
+    since: u64,
+}
+
+pub struct Way {
+    last: u64,
+    on_it: VecDeque<OnItsWay>,
+    alone_on_it: Option<u64>,
+    the_whole_state: Option<u64>,
+    came_right_behind_it_until: u64,
+    usually_takes_ms: Option<u64>,
+    lets_it_empty_first: bool,
+    most_at_once: usize,
+    had_to_wait_for_a_place: bool,
+    was_ever_late: bool,
+}
+
+const MOST_AT_ONCE_AT_FIRST: usize = 4;
+const MOST_AT_ONCE: usize = 256;
+
+impl Default for Way {
+    fn default() -> Self {
+        Way { last: 0, on_it: VecDeque::new(), alone_on_it: None, the_whole_state: None, came_right_behind_it_until: 0, usually_takes_ms: None, lets_it_empty_first: false, most_at_once: MOST_AT_ONCE_AT_FIRST, had_to_wait_for_a_place: false, was_ever_late: false }
+    }
+}
+
+impl Way {
+    pub fn has_room(&mut self, up: u64) -> bool {
+        let Some(oldest) = self.on_it.front() else {
+            self.lets_it_empty_first = false;
+            return true;
+        };
+        let is_late = self.usually_takes_ms.is_some_and(|usual| up > oldest.since + usual + LATER_THAN_USUAL_MS);
+        if !self.lets_it_empty_first && is_late {
+            (self.lets_it_empty_first, self.was_ever_late) = (true, true);
+            self.most_at_once = (self.most_at_once / 2).max(1);
+        }
+        let is_full = self.on_it.len() >= self.most_at_once;
+        self.had_to_wait_for_a_place |= is_full && !self.lets_it_empty_first;
+        !is_full && !self.lets_it_empty_first
+    }
+
+    pub fn send(&mut self, up: u64) -> u64 {
+        self.last += 1;
+        if self.on_it.is_empty() {
+            self.alone_on_it = Some(self.last);
+        }
+        self.on_it.push_back(OnItsWay { n: self.last, since: up });
+        self.last
+    }
+
+    pub fn send_the_whole_state(&mut self, up: u64) -> u64 {
+        let n = self.send(up);
+        (self.alone_on_it, self.the_whole_state) = (None, Some(n));
+        n
+    }
+
+    pub fn got(&mut self, n: u64, up: u64) {
+        let before = self.on_it.len();
+        while self.on_it.front().is_some_and(|o| o.n <= n) {
+            let Some(one) = self.on_it.pop_front() else { break };
+            if self.the_whole_state == Some(one.n) {
+                (self.the_whole_state, self.came_right_behind_it_until) = (None, self.last);
+            }
+            let is_the_first_that_says_something = self.usually_takes_ms.is_none() && one.n > self.came_right_behind_it_until;
+            if self.alone_on_it == Some(one.n) || is_the_first_that_says_something {
+                self.usually_takes_ms = Some(up.saturating_sub(one.since).min(LONGEST_THAT_IS_USUAL_MS));
+            }
+        }
+        let arrived = before - self.on_it.len();
+        let would_be_noticed_if_late = self.usually_takes_ms.is_some();
+        if arrived > 0 && would_be_noticed_if_late && core::mem::take(&mut self.had_to_wait_for_a_place) {
+            let carefully = self.was_ever_late;
+            self.most_at_once = (self.most_at_once + if carefully { 1 } else { arrived }).min(MOST_AT_ONCE);
+        }
+    }
+}

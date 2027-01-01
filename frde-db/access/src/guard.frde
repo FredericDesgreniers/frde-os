@@ -1,4 +1,4 @@
-use crate::{access::Access, grant::Rights, session::Session};
+use crate::{access::Access, grant::{Grant, Rights}, session::Session};
 use alloc::{collections::{BTreeMap, BTreeSet}, rc::Rc, vec::Vec};
 use db_facts::{BlockDevice, Db, DbError, Place, Space, WatchId};
 
@@ -16,8 +16,16 @@ pub enum Woken {
 
 const MOST_USERS_KNOWN: usize = 10_000;
 
+// WHY: for as long as the guard lives, so nobody who waits has to be told that they may see less.
+pub struct Lent {
+    pub tenant: u32,
+    pub user: &'static [u8],
+    pub grants: Vec<Grant>,
+}
+
 pub struct Guard<D> {
     db: Db<D>,
+    lent: Option<Lent>,
     known: BTreeMap<(u32, Vec<u8>), Rc<Access>>,
     known_since: u64,
     pub(crate) waits: BTreeMap<WatchId, Waits>,
@@ -25,12 +33,18 @@ pub struct Guard<D> {
 
 impl<D: BlockDevice> Guard<D> {
     pub fn new(db: Db<D>) -> Guard<D> {
-        Guard { known_since: db.last_number(), db, known: BTreeMap::new(), waits: BTreeMap::new() }
+        Guard { known_since: db.last_number(), db, lent: None, known: BTreeMap::new(), waits: BTreeMap::new() }
+    }
+    pub fn that_lends(db: Db<D>, lent: Lent) -> Guard<D> {
+        Guard { lent: Some(lent), ..Guard::new(db) }
     }
     pub fn into_db(self) -> Db<D> {
         self.db
     }
     // WHY: whoever has the machine has everything on it. No user gets here, as a session has no way to.
+    pub fn db(&self) -> &Db<D> {
+        &self.db
+    }
     pub fn as_the_owner(&mut self) -> &mut Db<D> {
         &mut self.db
     }
@@ -44,7 +58,11 @@ impl<D: BlockDevice> Guard<D> {
         if let Some(a) = self.known.get(&name).filter(|a| a.holds.0 <= time && time < a.holds.1) {
             return Ok(a.clone());
         }
-        let a = Rc::new(Access::of(&mut self.db, tenant, user, time)?);
+        let mut a = Access::of(&mut self.db, tenant, user, time)?;
+        if let Some(l) = self.lent.as_ref().filter(|l| l.tenant == tenant && l.user == user) {
+            a.borrows(&l.grants);
+        }
+        let a = Rc::new(a);
         self.known.insert(name, a.clone());
         Ok(a)
     }

@@ -8,7 +8,7 @@ impl<T> VecDeque<T> {
     #[inline] pub fn is_empty(&self) -> bool { self.len == 0 }
     pub fn capacity(&self) -> usize { self.ring.len() }
     #[inline] fn at(&self, i: usize) -> usize { let k = self.start.wrapping_add(i); if k >= self.ring.len() { k - self.ring.len() } else { k } }
-    fn room(&mut self, n: usize) { if n <= self.ring.len() { return } let mut b = Vec::with_capacity(n.max(self.ring.len() * 2).max(4)); while let Some(v) = self.pop_front() { b.push(Some(v)); } self.len = b.len(); self.start = 0; let cap = b.capacity().min(n.max(self.ring.len() * 2).max(4)); while b.len() < cap { b.push(None); } self.ring = b; }
+    fn room(&mut self, n: usize) { if n <= self.ring.len() { return } let room = n.max(self.ring.len() * 2).max(4); let mut b = Vec::with_capacity(room); while let Some(v) = self.pop_front() { b.push(Some(v)); } self.len = b.len(); self.start = 0; while b.len() < room { b.push(None); } self.ring = b; }
     pub fn reserve(&mut self, n: usize) { self.room(self.len + n) }
     pub fn push_back(&mut self, v: T) { self.room(self.len + 1); let i = self.at(self.len); self.ring[i] = Some(v); self.len += 1; }
     pub fn push_front(&mut self, v: T) { self.room(self.len + 1); self.start = if self.start == 0 { self.ring.len() - 1 } else { self.start - 1 }; let i = self.start; self.ring[i] = Some(v); self.len += 1; }

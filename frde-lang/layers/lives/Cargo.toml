@@ -3,6 +3,9 @@ name = "frde-lives"
 version = "0.1.0"
 edition = "2021"
 
+[lib]
+path = "../../../target/rust/frde-lang/layers/lives/src/lib.rs"
+
 [dependencies]
 frde-base = { path = "../base" }
 frde-form = { path = "../form" }

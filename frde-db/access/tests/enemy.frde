@@ -128,7 +128,9 @@ fn everything_a_user_can_ask(w: &mut World, user: &[u8], time: i64, since: At, r
         let r = s.changes(place, None, since, |c| some.push(format!("{c:?}")));
         told(format_args!("changes {r:?} {some:?}"));
         told(format_args!("next {:?}", s.next_time(&[(place, None)])));
+        s.what_was_written_between(place, None, since.known, now.known, |e, a| told(format_args!("written {e:?} {a}"))).unwrap();
     }
+    s.transactions_newest_first(u64::MAX, |t| { told(format_args!("{t:?}")); true }).unwrap();
     out
 }
 
@@ -396,6 +398,61 @@ fn who_may_only_forget_their_own_shows_nothing_that_others_forgot() {
 }
 
 #[test]
+fn who_may_not_see_the_past_hears_when_a_plan_begins_but_not_that_it_was_called_off() {
+    let db = Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap();
+    let mut w = Guard::that_lends(db, Lent { tenant: 0, user: b"ann", grants: vec![Grant::under(Rights::SEE, b"")] });
+    let next = |w: &mut Guard<SimDisk>| w.session(0, b"ann", 30).unwrap().next_time(&[(Which::Under(b""), None)]).unwrap();
+    owner_writes(&mut w, 10, 0, &[Write::from_now_on(b"price", 1, 10, Value::Int(1))]);
+    for n in 0..200 {
+        let (name, begins) = (format!("plan {n}"), 100 + n);
+        owner_writes(&mut w, 20, 0, &[Write::from_now_on(name.as_bytes(), 1, begins, Value::Int(2))]);
+    }
+    assert_eq!(next(&mut w), Some(100));
+    for n in 0..199 {
+        owner_writes(&mut w, 25, 0, &[Write::from_now_on(format!("plan {n}").as_bytes(), 1, 25, Value::Gone)]);
+    }
+    assert_eq!(next(&mut w), Some(299), "the only plan that is left");
+    owner_writes(&mut w, 26, 0, &[Write::from_now_on(b"plan 199", 1, 26, Value::Gone)]);
+    assert_eq!(next(&mut w), None);
+}
+
+#[test]
+fn what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do() {
+    let db = Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap();
+    let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
+    let mut w = Guard::that_lends(db, Lent { tenant: 0, user: b"viewer", grants: vec![Grant::under(may_look, b"")] });
+    for (time, value) in [(10, 1), (20, 2)] {
+        [1, 0].iter().for_each(|tenant| owner_writes(&mut w, time, *tenant, &[Write::from_now_on(b"{}", 1, time, Value::Int(value))]));
+    }
+    let last = w.db().last_number();
+    for who in [(0, &b"ann"[..]), (0, b""), (1, b"viewer")] {
+        let mut s = w.session(who.0, who.1, 30).unwrap();
+        let now = s.now();
+        assert_eq!(s.get(b"{}", 1, now, |r| r.number).unwrap(), None, "{who:?}");
+        s.transactions_newest_first(u64::MAX, |t| panic!("{who:?} sees {t:?}")).unwrap();
+        assert!(s.how_full_it_is().is_none(), "{who:?}");
+    }
+    let mut s = w.session(0, b"viewer", 30).unwrap();
+    let now = s.now();
+    assert_eq!(s.get(b"{}", 1, now, |r| r.number).unwrap(), Some(last));
+    assert_eq!(s.get(b"{}", 1, At { valid: 10, known: last - 1 }, |r| r.number).unwrap(), Some(last - 2));
+    assert_eq!(s.transaction(last).unwrap().unwrap().by, b"owner");
+    assert!(s.how_full_it_is().is_some());
+    let itself = Rule::user(b"viewer", &[]);
+    let (name, place) = Db::<SimDisk>::forget_this(&Place::everything(0));
+    let hold = Db::<SimDisk>::keep_until(b"");
+    for write in [
+        Write::from_now_on(b"{}", 1, 30, Value::Int(3)), Write::from_now_on(b"new", 1, 30, Value::Int(3)), Write::from_now_on(b"{}", 1, 5, Value::Gone), itself.write(0, FOREVER),
+        Write::from_now_on(&name, 0, 30, Value::Bytes(&place)).of_the_system(), Write::from_now_on(&hold, 0, 30, Value::Int(99)).of_the_system(),
+    ] {
+        assert_eq!(s.commit(b"", b"", &[], &[write]).unwrap(), Answer::MayNot);
+    }
+    let watch = s.watch(&[(Which::Under(b""), None)]);
+    owner_writes(&mut w, 40, 0, &[Write::from_now_on(b"new", 1, 40, Value::Int(3))]);
+    assert_eq!(w.woken(40).unwrap().into_iter().collect::<Vec<_>>(), [Woken::SomethingChanged(watch)]);
+}
+
+#[test]
 fn what_changed_says_what_was_there_only_to_who_may_see_the_past() {
     let (mut told, mut hidden) = (0, 0);
     for seed in 0..60 {
@@ -436,6 +493,45 @@ fn what_changed_says_what_was_there_only_to_who_may_see_the_past() {
 }
 
 #[test]
+fn what_was_written_between_two_is_told_to_who_may_see_both() {
+    let (mut told, mut hidden, mut later) = (0, 0, 0);
+    for seed in 0..60 {
+        let mut rng = Rng::new(seed);
+        let mut w = Guard::new(Db::format(SimDisk::new(20_000, seed), seed, 1, Settings::default(), no_marks).unwrap());
+        let p = a_policy(&mut rng);
+        set(&mut w, 0, &p);
+        (0..30).for_each(|_| data(&mut rng, &mut w, 100));
+        let last = w.as_the_owner().last_number();
+        let (one, other) = (rng.below(last + 1), rng.below(last + 1));
+        let (since, until) = (one.min(other), one.max(other));
+        let mut expected = vec![];
+        let mut number = |w: &mut World, e: &[u8], a, known| w.as_the_owner().get(1, e, a, At { valid: 110, known }, |r| r.number).unwrap();
+        let mut all = vec![];
+        w.as_the_owner().scan(&Place::everything(1), Start::AtTheFirst, At { valid: 110, known: last }, |r| { all.push((r.entity.to_vec(), r.attribute)); true }).unwrap();
+        for (e, a) in all {
+            if number(&mut w, &e, a, since) != number(&mut w, &e, a, until) {
+                expected.push((e, a));
+            } else if number(&mut w, &e, a, last) > Some(until) {
+                later += 1;
+            }
+        }
+        for user in [&b"u0"[..], b"u1", b"u2", b"nobody"] {
+            let sees: Vec<(Vec<u8>, u32)> = expected.iter().filter(|(e, a)| {
+                let label = label_of(&mut w, 110, e);
+                p.may(user, Rights::SEE.and(Rights::SEE_THE_PAST), e, *a, label.as_deref())
+            }).cloned().collect();
+            let mut got = vec![];
+            w.session(1, user, 110).unwrap().what_was_written_between(Which::Under(b""), None, since, until, |e, a| got.push((e.to_vec(), a))).unwrap();
+            got.sort();
+            got.dedup();
+            assert_eq!(got, sees, "seed {seed} {user:?} {since} {until}");
+            (told, hidden) = (told + got.len(), hidden + expected.len() - got.len());
+        }
+    }
+    assert!(told > 100 && hidden > 100 && later > 100, "{told} {hidden} {later}");
+}
+
+#[test]
 fn whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it() {
     let all_but_the_past = [Rights::SEE, Rights::CHANGE, Rights::CORRECT_THE_PAST, Rights::FORGET, Rights::RULE, Rights::SEE_WHO_DID_WHAT].into_iter().fold(Rights::SEE, Rights::and);
     for (rights, sees_it) in [(all_but_the_past, false), (Rights::ALL, true)] {
@@ -466,7 +562,8 @@ fn whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it() {
             }
         }
         s.history(b"ann", 1, |r| answers.push(("history", format!("{r:?}")))).unwrap();
-        for question in ["get", "scan", "find", "changes", "over a time", "transaction", "who changed", "history"] {
+        s.transactions_newest_first(last, |t| { answers.push(("transactions", String::from_utf8(t.note).unwrap())); true }).unwrap();
+        for question in ["transactions", "get", "scan", "find", "changes", "over a time", "transaction", "who changed", "history"] {
             let told = answers.iter().filter(|(q, a)| *q == question && ["7111", "7222"].iter().any(|old| a.contains(old))).count();
             assert_eq!(told > 0, sees_it, "{question}: {told}");
         }
@@ -495,6 +592,12 @@ fn who_did_what_is_only_told_about_what_they_can_see() {
                 let got = w.session(1, user, 100).unwrap().transaction(number).unwrap();
                 assert_eq!(got, of_this_tenant.filter(|_| everything_there_could_be), "seed {seed} {user:?} {number}");
             }
+            let (mut all, mut got) = (vec![], vec![]);
+            w.as_the_owner().transactions(0, |t| { all.extend((t.tenant == 1 && everything_there_could_be).then_some(t)); true }).unwrap();
+            assert!(w.session(1, user, 100).unwrap().how_full_it_is().is_none(), "it tells of what other tenants have");
+            w.session(1, user, 100).unwrap().transactions_newest_first(u64::MAX, |t| { got.push(t); true }).unwrap();
+            got.reverse();
+            assert_eq!(got, all, "seed {seed} {user:?}");
             for _ in 0..60 {
                 let (e, a) = (an_entity(&mut rng), rng.below(4) as u32);
                 let label = label_of(&mut w, 100, &e);

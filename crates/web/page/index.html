@@ -358,7 +358,7 @@ async function start(why = "") {
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.old) location.reload();
-    else if (data.open) open(data.open, "_blank", "noopener");
+    else if (data.open) openATab(data.open);
     else if (data.startOver) startOver();
     else if (data.connect) warn();
     // The sheet is only in the page of a machine that can check a signature (`approvals.html` in `xtask`).
@@ -481,7 +481,6 @@ tabs.postMessage({ version: BUILD });
 // worker keeps the machine's key behind that (`worker.js`), so without the passkey nobody can read what is here, and neither can we.
 const lock = $("#lock"), [title, about, wrong, { children: [go, close] }] = lock.children;
 const same = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
-const some = (n) => crypto.getRandomValues(new Uint8Array(n));
 /** What is being asked for a passkey. It ends when it's no longer what the person sees. */
 let asking = new AbortController();
 const forget = () => asking.abort();
@@ -498,15 +497,7 @@ async function ask(how) {
     return { failed: true };
   }
 }
-/** The secret that this passkey makes. */
-const secretOf = async ({ id, salt }, signal) => {
-  const prf = { eval: { first: Uint8Array.from(salt) } }, allowCredentials = [{ type: "public-key", id: Uint8Array.from(id) }];
-  const said = await navigator.credentials.get({ signal, publicKey: { rpId: location.hostname, challenge: some(32), allowCredentials, userVerification: "required", extensions: { prf } } });
-  const first = said.getClientExtensionResults().prf?.results?.first;
-  if (!first) throw new Error("This passkey makes no secret here");
-  return new Uint8Array(first);
-};
-
+/* OPENS */
 /** The machine waits for its key. */
 function locked({ id, salt, wrong }) {
   waits = true;
@@ -516,7 +507,7 @@ function locked({ id, salt, wrong }) {
   say(!id ? "The disk of this machine is damaged, so nothing can open it. \"Start over\" gives you a new one." : wrong || "This machine is locked.");
   opens.onclick = async () => {
     opens.disabled = true;
-    const got = await ask((signal) => secretOf({ id, salt }, signal));
+    const got = await ask((signal) => secretOfThePasskey({ id, salt }, signal));
     if (got?.found) return worker?.postMessage({ secret: got.found });
     if (got) locked({ id, salt, wrong: "That didn't work. Try again." });
   };
@@ -564,7 +555,7 @@ async function make() {
 /** Some browsers had passkeys that made another secret the next time. So it has to make the same one twice, and before anything is encrypted. */
 async function use(made) {
   go.disabled = true;
-  const got = await ask((signal) => secretOf(made, signal));
+  const got = await ask((signal) => secretOfThePasskey(made, signal));
   if (!got) return;
   if (got.failed) return go.disabled = false, wrong.textContent = "That didn't work, and nothing was locked. Try again.";
   // Many only make one once they are used.
@@ -593,7 +584,7 @@ async function lockInPlace(has) {
   }
   if (!ours.first) {
     shows("asks_again");
-    const got = await ask((signal) => secretOf(ours, signal));
+    const got = await ask((signal) => secretOfThePasskey(ours, signal));
     if (!got?.found) return shows("failed");
     ours.first = got.found;
   }
@@ -865,6 +856,22 @@ const isText = (x, y) => among(texts)(x, y);
 // Where the machine shows maps. One finger moves those in every direction, and two bring them closer.
 let maps = [];
 const isMap = (x, y) => among(maps)(x, y);
+// WHY: Safari only opens a tab during a press, or in a timer of at most a second that was set during it. The machine's answer comes after the press.
+const MS_IN_WHICH_A_PRESS_COUNTS = 1000;
+let waitsForATab;
+function opensNow(url) {
+  const tab = open(url, "_blank");
+  if (tab) tab.opener = null, waitsForATab = undefined;
+  return !!tab;
+}
+for (const press of ["click", "touchend", "keydown"]) addEventListener(press, () => {
+  for (const ms of [30, 60, 120, 250, 500, 900]) setTimeout(() => waitsForATab && opensNow(waitsForATab), ms);
+}, true);
+function openATab(url) {
+  if (opensNow(url)) return;
+  waitsForATab = url;
+  setTimeout(() => waitsForATab === url && location.assign(url), MS_IN_WHICH_A_PRESS_COUNTS);
+}
 screen.addEventListener("pointerleave", () => send({ hover: [-1, -1] }));
 let touch;
 /** After a finger lets go, what it moved goes on at that speed. The machine does that, in step with its pictures. */

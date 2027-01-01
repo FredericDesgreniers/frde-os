@@ -48,6 +48,7 @@ extern "C" {
     fn is_true_of_the_window(what: &str) -> bool;
     fn is_seen_now() -> bool;
     fn begin_anew();
+    fn moment(seconds: f64) -> &'static str;
     fn time_of_day(seconds: f64) -> &'static str;
     fn site_now() -> &'static str;
     fn path_now() -> &'static str;
@@ -101,6 +102,7 @@ mod js {
         "get_at" get_at [T] (n: Js) -> *const T;
         "newest_at" newest_at [T] (n: Js) -> *const T;
         "give" set [T] (n: Js, v: T) -> ();
+        "shares" shares [T F] () -> bool;
         "memo" memo [] (f: Js, same: Js) -> Js;
         "effect" effect [] (read: Js, act: Js, kind: u32) -> ();
         "field" field [] (n: Js, name: Js, part: Js, same: Js) -> Js;
@@ -180,10 +182,16 @@ impl<T> Live<T> {
 impl<T> Set<T> {
     pub fn set(self, v: T) { js::set(self.0, v) }
     pub fn update(self, f: impl FnOnce(&mut T)) where T: Clone {
-        let mut v = unsafe { &*js::newest_at::<T>(self.0) }.clone();
-        f(&mut v);
-        self.set(v);
+        self.set(changed(unsafe { &*js::newest_at::<T>(self.0) }, f).0);
     }
+}
+// WHY: what `R` has can still be a part of what was there before, so it's only to be looked at.
+#[js = "changed"]
+fn changed<T: Clone, F: FnOnce(&mut T) -> R, R>(was: &T, change: F) -> (T, R) {
+    let shares = js::shares::<T, F>();
+    let mut v = if shares { unsafe { (was as *const T).read() } } else { was.clone() };
+    let r = change(&mut v);
+    (v, r)
 }
 
 pub struct Promise<T>(Js, PhantomData<T>);
@@ -222,9 +230,12 @@ pub fn hear<Q: Clone + PartialEq + 'static, T: PartialEq + 'static>(question: im
 #[derive(Clone, Copy)]
 pub struct Followed<T: 'static> { pub is: Live<T>, pub is_lost: Live<bool> }
 pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl Fn(u64) -> Promise<Result<(u64, T), E>> + 'static) -> Followed<T> {
+    follow_each(|| (), move |_, seen| what_comes_after(seen))
+}
+pub fn follow_each<Q: Clone + PartialEq + 'static, T: Clone + PartialEq + 'static, E: 'static>(question: impl Fn() -> Q + Calculates + 'static, what_comes_after: impl Fn(Q, u64) -> Promise<Result<(u64, T), E>> + 'static) -> Followed<T> {
     const BEFORE_IT_TRIES_AGAIN: u32 = 1000;
     let what_comes_after = kept(what_comes_after);
-    let now = hear(|| (), move |_, tell| {
+    let now = hear(question, move |q, tell| {
         let is_over = kept(Cell::new(false));
         let is_seen = window::is_seen();
         on_gone(|| is_over.set(true));
@@ -232,7 +243,7 @@ pub fn follow<T: Clone + PartialEq + 'static, E: 'static>(what_comes_after: impl
             let (mut seen, mut last) = (0, None);
             while !is_over.get() {
                 wait_for(Promise::<()>(unsafe { until(calls(move || is_seen.get() || is_over.get())) }, PhantomData));
-                match wait_for(what_comes_after(seen)) {
+                match wait_for(what_comes_after(q.clone(), seen)) {
                     Ok((n, v)) => { seen = n; last = Some(v.clone()); tell.say((v, false)); }
                     Err(_) => { if let Some(v) = &last { tell.say((v.clone(), true)); } wait_for(after(BEFORE_IT_TRIES_AGAIN)) }
                 }
@@ -270,7 +281,7 @@ pub fn ask_the_server<R: Crosses + MayFail + 'static, const N: usize>(name: Js, 
 pub struct Act(Js);
 impl Act {
     pub fn guess<T: Clone + 'static>(self, of: Live<T>, f: impl Fn(&mut T) + 'static) {
-        unsafe { add_guess(self.0, of.0, lends(move |v: &T| { let mut v = v.clone(); f(&mut v); v })) }
+        unsafe { add_guess(self.0, of.0, lends(move |v: &T| changed(v, |v| f(v)).0)) }
     }
     pub fn ask_again<T>(self, of: Live<T>) -> Promise<()> { Promise(unsafe { ask_again(of.0) }, PhantomData) }
     pub fn until(self, f: impl Fn() -> bool + 'static) -> Promise<()> { Promise(unsafe { until(calls(f)) }, PhantomData) }
@@ -321,7 +332,7 @@ pub fn change<T: Shared>(waits: bool, f: impl Fn(&mut T) -> Option<String> + 'st
     static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let now = now_of::<T>();
     let id = unsafe { number_of_this_page() } as u64 * CHANGES_OF_A_PAGE + MADE.load(std::sync::atomic::Ordering::Relaxed);
-    let after_it = move |v: &T| { let mut v = v.clone(); match with_ids_of(id, || f(&mut v)) { None => Ok(v), Some(why) => Err(why) } };
+    let after_it = move |v: &T| match changed(v, |v| with_ids_of(id, || f(v))) { (new, None) => Ok(new), (_, Some(why)) => Err(why.clone()) };
     promise(move || {
         let act = Act(unsafe { new_guesses() });
         let why_not = if unsafe { has_come(now.0) } { after_it(unsafe { &(*js::newest_at::<Now<T>>(now.0)).is }).err() } else { None };
@@ -465,6 +476,7 @@ pub mod window {
     pub fn go_to(address: &str) { unsafe { super::go_to(address) } }
     pub fn fits(what: &'static str) -> Live<bool> { as_it_changes(js::string(what), js::literal("change"), move || unsafe { is_true_of_the_window(what) }) }
     pub fn is_seen() -> Live<bool> { as_it_changes(js::nothing(), js::literal("visibilitychange"), || unsafe { is_seen_now() }) }
+    pub fn moment(seconds_since_1970: f64) -> String { unsafe { super::moment(seconds_since_1970) }.to_string() }
     pub fn time_of_day(seconds_since_1970: f64) -> String { unsafe { super::time_of_day(seconds_since_1970) }.to_string() }
     pub fn begin_anew() { unsafe { super::begin_anew() } }
     pub fn site() -> String { unsafe { site_now() }.to_string() }
@@ -510,6 +522,13 @@ pub fn put_made<T: Show + 'static>(at: Node, f: impl Fn() -> T + 'static) {
     shows(at, f, |at, v: &T| v.put(at, js::nothing()), false);
 }
 pub fn made<T: Show>(v: T) -> Html { v.html() }
+// WHY: what is in the tags of a way changes by itself, but a text without one has nothing that could.
+pub fn way<T: Show + 'static>(f: impl Fn() -> T + 'static) -> Html {
+    if !T::IS_TEXT { return f().html(); }
+    let at = nothing();
+    put_made(at, f);
+    Html(at)
+}
 pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: impl Fn(usize) -> Html + 'static) { js::one_of(at, calls(which), gives(make)) }
 
 pub trait Keyed { fn key(&self) -> Js; }

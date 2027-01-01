@@ -1,0 +1,395 @@
+use fos_json::{json, Map, Value as Json};
+use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, Lent, Period, Place, Rights, Session, Start, Tx, Value, WatchId, Which, Woken, Write, FOREVER, LABEL, SINCE_EVER};
+use std::collections::{BTreeMap, BTreeSet};
+
+const THE_ONLY_TENANT: u32 = 1;
+pub const WHOEVER_HAS_THIS_COMPUTER: &[u8] = b"this computer";
+
+// WHY: the database numbers its attributes, and people name them. So a name is a fact too, and comes before the first thing that is said with it.
+const NAMES: &str = "attribute/";
+const NUMBER_OF_THE_NAME: u32 = u32::MAX;
+const NAME_OF_THE_LABEL: &str = "kind";
+
+pub struct Served<D> {
+    guard: Guard<D>,
+    numbers: BTreeMap<String, u32>,
+    names: BTreeMap<u32, String>,
+    woken: BTreeSet<WatchId>,
+}
+
+pub struct Waiting {
+    id: WatchId,
+    places: Vec<String>,
+    attribute: Option<u32>,
+    since: At,
+}
+
+type Lines = Vec<Json>;
+
+#[derive(Debug, PartialEq)]
+pub enum Wrong {
+    TheQuestion(String),
+    TheDatabase(DbError),
+}
+
+impl From<String> for Wrong {
+    fn from(why: String) -> Wrong {
+        Wrong::TheQuestion(why)
+    }
+}
+impl From<&str> for Wrong {
+    fn from(why: &str) -> Wrong {
+        Wrong::TheQuestion(why.into())
+    }
+}
+impl From<DbError> for Wrong {
+    fn from(e: DbError) -> Wrong {
+        Wrong::TheDatabase(e)
+    }
+}
+
+impl std::fmt::Display for Wrong {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Wrong::TheQuestion(why) => f.write_str(why),
+            Wrong::TheDatabase(DbError::Full) => f.write_str("the database is full, or this is too much at once"),
+            Wrong::TheDatabase(DbError::NotYet) => f.write_str("that number is still to come"),
+            Wrong::TheDatabase(other) => write!(f, "the database can't do this: {other:?}"),
+        }
+    }
+}
+
+// WHY: a name that ends with a slash stands for all that begins with it, and any other for itself. So `landing/1` isn't `landing/10` too.
+fn which(name: &str) -> Which<'_> {
+    if name.is_empty() || name.ends_with('/') { Which::Under(name.as_bytes()) } else { Which::Exactly(name.as_bytes()) }
+}
+
+fn from_json(v: &Json) -> Result<Value<'_>, String> {
+    Ok(match v {
+        Json::Null => Value::Gone,
+        Json::Bool(b) => Value::Bool(*b),
+        Json::String(s) => Value::Text(s),
+        Json::Number(n) => match n.as_i64() {
+            Some(n) => Value::Int(n),
+            None => Value::Decimal(Decimal::parse(&format!("{}", n.as_f64().unwrap_or(f64::NAN))).ok_or(format!("{n} is too long a number"))?),
+        },
+        _ => return Err("a value is a text, a number, true, false, or null for what is gone".into()),
+    })
+}
+
+fn to_json(v: Value) -> Json {
+    match v {
+        Value::Gone => Json::Null,
+        Value::Bool(b) => json!(b),
+        Value::Int(n) => json!(n),
+        Value::Decimal(d) => json!(d.to_string().parse::<f64>().unwrap_or_default()),
+        Value::Text(t) => json!(t),
+        Value::Bytes(b) => json!({ "bytes": b.len() }),
+    }
+}
+
+fn places_in(question: &Json, word: &str) -> Result<Vec<String>, String> {
+    let all: Option<Vec<String>> = match &question[word] {
+        Json::String(one) => Some(vec![one.clone()]),
+        Json::Array(all) => all.iter().map(|n| n.as_str().map(String::from)).collect(),
+        _ => None,
+    };
+    Ok(each_thing_once(all.ok_or(format!("`{word}` is a name, or a list of names"))?))
+}
+
+fn each_thing_once(mut names: Vec<String>) -> Vec<String> {
+    names.sort();
+    names.dedup();
+    let mut apart: Vec<String> = vec![];
+    for name in names {
+        let is_in_the_one_before = apart.last().is_some_and(|p| matches!(which(p), Which::Under(_)) && name.starts_with(p.as_str()));
+        if !is_in_the_one_before {
+            apart.push(name);
+        }
+    }
+    apart
+}
+
+fn expected_in(question: &Json) -> Result<&[Json], String> {
+    match &question["expects"] {
+        Json::Null => Ok(&[]),
+        e => e.as_array().map(|all| &all[..]).ok_or("`expects` is a list of {entity, attribute, since}".into()),
+    }
+}
+
+fn whole_number(question: &Json, word: &str) -> Result<Option<i64>, String> {
+    match &question[word] {
+        Json::Null => Ok(None),
+        n => n.as_i64().map(Some).ok_or(format!("`{word}` is a whole number")),
+    }
+}
+
+fn text<'a>(question: &'a Json, word: &str) -> Result<&'a str, String> {
+    match &question[word] {
+        Json::Null => Ok(""),
+        t => t.as_str().ok_or(format!("`{word}` is a text")),
+    }
+}
+
+fn up_to(at: At) -> Json {
+    json!({ "number": at.known, "time": at.valid })
+}
+
+impl<D: BlockDevice> Served<D> {
+    pub fn new(db: Db<D>) -> Result<Served<D>, Wrong> {
+        let may_do_all = Lent { tenant: THE_ONLY_TENANT, user: WHOEVER_HAS_THIS_COMPUTER, grants: vec![Grant::under(Rights::ALL, b"")] };
+        let mut s = Served { guard: Guard::that_lends(db, may_do_all), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new() };
+        s.is_named(NAME_OF_THE_LABEL.into(), LABEL);
+        let mut all = vec![];
+        let db = s.guard.as_the_owner();
+        let now = db.now(SINCE_EVER);
+        db.scan(&Place { attribute: Some(NUMBER_OF_THE_NAME), ..Place::under(THE_ONLY_TENANT, NAMES.as_bytes()) }, Start::AtTheFirst, now, |r| {
+            if let (Ok(name), Value::Int(n)) = (std::str::from_utf8(&r.entity[NAMES.len()..]), r.value) {
+                all.push((name.to_string(), n as u32));
+            }
+            true
+        })?;
+        for (name, n) in all {
+            s.is_named(name, n);
+        }
+        Ok(s)
+    }
+
+    fn is_named(&mut self, name: String, number: u32) {
+        self.names.insert(number, name.clone());
+        self.numbers.insert(name, number);
+    }
+
+    fn number_of(&mut self, name: &str, time: i64) -> Result<u32, Wrong> {
+        if let Some(n) = self.numbers.get(name) {
+            return Ok(*n);
+        }
+        if name.is_empty() {
+            return Err("an attribute needs a name".into());
+        }
+        let next = self.names.keys().last().map_or(LABEL, |n| *n) + 1;
+        let entity = [NAMES, name].concat();
+        let db = self.guard.as_the_owner();
+        let now = db.now(time).valid;
+        let writes = [Write::from_now_on(entity.as_bytes(), NUMBER_OF_THE_NAME, SINCE_EVER, Value::Int(next as i64))];
+        let done = db.commit(now, &[Tx { partition: db.partition(), tenant: THE_ONLY_TENANT, writes: &writes, ..Default::default() }])?;
+        if !matches!(done[..], [Committed::At { .. }]) {
+            return Err(format!("the name `{name}` can't be written: {done:?}").into());
+        }
+        self.is_named(name.into(), next);
+        Ok(next)
+    }
+
+    // WHY: of two values that begin in the same millisecond, only the later one was ever true, and the history wouldn't have the other.
+    fn a_moment_of_its_own(&mut self, time: i64) -> i64 {
+        let last = self.guard.as_the_owner().now(SINCE_EVER).valid;
+        if time > last { time } else { last + 1 }
+    }
+
+    fn session(&mut self, user: &[u8], time: i64) -> Result<Session<'_, D>, Wrong> {
+        Ok(self.guard.session(THE_ONLY_TENANT, user, time)?)
+    }
+
+    fn attribute_in(&self, question: &Json) -> Result<Option<Option<u32>>, Wrong> {
+        let name = text(question, "attribute")?;
+        Ok(if name.is_empty() { Some(None) } else { self.numbers.get(name).map(|n| Some(*n)) })
+    }
+
+    pub fn answer(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
+        let has = |word: &str| question.get(word).is_some();
+        if has("write") {
+            self.write(user, time, question).map(|done| vec![done])
+        } else if has("look") {
+            self.look(user, time, question)
+        } else if has("history") {
+            self.history(user, time, question)
+        } else {
+            Err("ask with `write`, `look`, `history` or `follow`".into())
+        }
+    }
+
+    fn write(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Json, Wrong> {
+        let wrong = "`write` is a list of [name, attribute, value]";
+        let mut all = vec![];
+        for w in question["write"].as_array().ok_or(wrong)? {
+            let [entity, attribute, value] = &w.as_array().ok_or(wrong)?[..] else { return Err(wrong.into()) };
+            let (entity, attribute) = (entity.as_str().ok_or(wrong)?, attribute.as_str().ok_or(wrong)?);
+            if entity.is_empty() || entity.ends_with('/') || entity.starts_with(NAMES) {
+                return Err(format!("`{entity}` can't be the name of something").into());
+            }
+            all.push((entity, attribute, from_json(value)?));
+        }
+        let mut expected = vec![];
+        for e in expected_in(question)? {
+            let since = e["since"].as_u64().ok_or("what is expected needs `since`, the number that it was seen with")?;
+            let entity = e["entity"].as_str().ok_or("what is expected needs the name of an `entity`")?;
+            let mut session = self.session(user, time)?;
+            let when_it_was_seen = At { known: since, ..session.now() };
+            session.get(entity.as_bytes(), LABEL, when_it_was_seen, |_| ())?;
+            if let Some(attribute) = self.attribute_in(e)? {
+                expected.push((entity, attribute, since));
+            }
+        }
+        let mut numbers = vec![];
+        for (_, attribute, _) in &all {
+            numbers.push(self.number_of(attribute, time)?);
+        }
+        let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
+        let (id, note) = (text(question, "id")?, text(question, "note")?);
+        let time = self.a_moment_of_its_own(time);
+        let mut session = self.session(user, time)?;
+        let now = session.now().valid;
+        let writes: Vec<Write> = all.iter().zip(&numbers).map(|((entity, _, value), n)| Write::from_now_on(entity.as_bytes(), *n, now, *value)).collect();
+        let done = session.commit(id.as_bytes(), note.as_bytes(), &expects, &writes)?;
+        for w in self.guard.woken(time)? {
+            let (Woken::SomethingChanged(id) | Woken::RightsChanged(id)) = w;
+            self.woken.insert(id);
+        }
+        Ok(match done {
+            Answer::MayNot => return Err("this may not be written by you".into()),
+            Answer::Done(Committed::At { number, time }) => json!({ "number": number, "time": time }),
+            Answer::Done(Committed::Before { number }) => json!({ "number": number, "before": true }),
+            Answer::Done(Committed::Refused(why)) => json!({ "refused": format!("{why:?}") }),
+        })
+    }
+
+    fn all_in(&mut self, user: &[u8], time: i64, places: &[String], attribute: Option<u32>, at: impl FnOnce(At) -> At) -> Result<(Lines, At), Wrong> {
+        let (mut out, mut rows) = (vec![], vec![]);
+        let mut session = self.session(user, time)?;
+        let at = at(session.now());
+        for p in places {
+            session.scan(which(p), attribute, Start::AtTheFirst, at, |r| {
+                rows.push((String::from_utf8_lossy(&r.entity).to_string(), r.attribute, to_json(r.value), r.from, r.number));
+                true
+            })?;
+        }
+        for (entity, attribute, value, since, number) in rows {
+            if let Some(name) = self.names.get(&attribute) {
+                out.push(json!({ "entity": entity, "attribute": name, "value": value, "time": since, "by": number }));
+            }
+        }
+        Ok((out, at))
+    }
+
+    fn look(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
+        let (valid, known) = (whole_number(question, "time")?, whole_number(question, "number")?);
+        let places = places_in(question, "look")?;
+        let Some(attribute) = self.attribute_in(question)? else { return Ok(vec![up_to(self.session(user, time)?.now())]) };
+        let (mut out, at) = self.all_in(user, time, &places, attribute, |now| At { valid: valid.unwrap_or(now.valid), known: known.map_or(now.known, |n| n as u64) })?;
+        out.push(up_to(at));
+        Ok(out)
+    }
+
+    fn history(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
+        let entity = text(question, "history")?;
+        let asked_from = whole_number(question, "from")?;
+        let period = Period { from: asked_from.unwrap_or(SINCE_EVER), to: whole_number(question, "to")?.unwrap_or(FOREVER) };
+        if period.from > period.to {
+            return Err("`from` is after `to`".into());
+        }
+        let attribute = self.attribute_in(question)?;
+        let mut session = self.session(user, time)?;
+        let (now, mut out) = (session.now(), vec![]);
+        let mut until = asked_from;
+        let is_gone = |since: i64| json!({ "value": null, "time": since });
+        match attribute {
+            Some(None) => return Err("`history` needs an `attribute`".into()),
+            Some(Some(a)) => session.over_a_time(entity.as_bytes(), a, period, now.known, |r| {
+                out.extend(until.filter(|until| *until < r.from).map(is_gone));
+                out.push(json!({ "value": to_json(r.value), "time": r.from, "by": r.number }));
+                until = Some(r.to);
+            })?,
+            None => {}
+        }
+        out.extend(until.filter(|until| *until < period.to).map(is_gone));
+        out.push(up_to(now));
+        Ok(out)
+    }
+
+    pub fn begin_to_follow(&mut self, user: &[u8], time: i64, question: &Json) -> Result<(Lines, Waiting), Wrong> {
+        let places = places_in(question, "follow")?;
+        let attribute = match text(question, "attribute")? {
+            "" => None,
+            name => Some(self.number_of(name, time)?),
+        };
+        let since = whole_number(question, "since")?.map(|n| n as u64);
+        let (mut out, mut at) = (vec![], self.session(user, time)?.now());
+        if since.is_none() {
+            (out, at) = self.all_in(user, time, &places, attribute, |now| now)?;
+            out.push(up_to(at));
+        }
+        let wanted: Vec<_> = places.iter().map(|p| (which(p), attribute)).collect();
+        let id = self.session(user, time)?.watch(&wanted);
+        let mut w = Waiting { id, places, attribute, since: at };
+        if let Some(known) = since {
+            let when = self.guard.as_the_owner().transaction(known).map(|t| t.map_or(SINCE_EVER, |t| t.time));
+            let news = when.map_err(Wrong::from).and_then(|valid| {
+                w.since = At { valid, known };
+                self.what_is_new(user, time, &mut w)
+            });
+            match news {
+                Ok(news) => out = news,
+                Err(why) => {
+                    self.stop_following(w);
+                    return Err(why);
+                }
+            }
+        }
+        Ok((out, w))
+    }
+
+    pub fn stop_following(&mut self, w: Waiting) {
+        self.guard.stop_waiting(w.id);
+        self.woken.remove(&w.id);
+    }
+
+    pub fn news_for(&mut self, user: &[u8], time: i64, w: &mut Waiting) -> Result<Lines, Wrong> {
+        if self.woken.remove(&w.id) { self.what_is_new(user, time, w) } else { Ok(vec![]) }
+    }
+
+    fn what_is_new(&mut self, user: &[u8], time: i64, w: &mut Waiting) -> Result<Lines, Wrong> {
+        let (since, mut found, mut out) = (w.since, vec![], vec![]);
+        let mut session = self.session(user, time)?;
+        let now = session.now();
+        let mut done = Ok(());
+        for p in &w.places {
+            done = done.and_then(|()| session.changes(which(p), w.attribute, since, |c| {
+                if c.was != c.is {
+                    found.push((String::from_utf8_lossy(c.entity).to_string(), c.attribute, c.was.map(to_json), c.is.map(to_json)));
+                }
+            }));
+        }
+        match done {
+            Ok(()) => w.since = now,
+            Err(DbError::StartOver) => {
+                w.since = now;
+                let places = w.places.clone();
+                let (all, at) = self.all_in(user, time, &places, w.attribute, |now| now)?;
+                return Ok([json!({ "starts_over": true })].into_iter().chain(all).chain([up_to(at)]).collect());
+            }
+            Err(e) => return Err(e.into()),
+        }
+        for (entity, attribute, was, is) in found {
+            if let Some(name) = self.names.get(&attribute) {
+                let mut line = Map::new();
+                line.insert("entity".into(), json!(entity));
+                line.insert("attribute".into(), json!(name));
+                line.insert("value".into(), is.unwrap_or_default());
+                line.extend(was.map(|was| ("was".to_string(), was)));
+                out.push(Json::Object(line));
+            }
+        }
+        if !out.is_empty() {
+            out.push(up_to(now));
+        }
+        Ok(out)
+    }
+
+    pub fn works_in_the_background(&mut self) -> Result<bool, Wrong> {
+        Ok(self.guard.as_the_owner().step()?)
+    }
+}
+
+fn place(entity: &str) -> Place<'_> {
+    Place { entity: which(entity), ..Place::everything(THE_ONLY_TENANT) }
+}

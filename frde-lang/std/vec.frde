@@ -21,7 +21,8 @@ impl<T> Vec<T> {
     #[inline] pub const fn new() -> Vec<T> { Vec { p: NonNull::dangling(), cap: 0, len: 0, of: PhantomData } }
     #[inline] pub fn with_capacity(n: usize) -> Vec<T> { let mut v = Vec::new(); if n > 0 { v.set_room(n); } v }
     #[inline] pub unsafe fn from_raw_parts(p: *mut T, len: usize, cap: usize) -> Vec<T> { Vec { p: NonNull::new_unchecked(p), cap, len, of: PhantomData } }
-    fn set_room(&mut self, n: usize) { let (size, align) = if cfg!(target_arch = "js") { (0, 0) } else { (mem::size_of::<T>(), mem::align_of::<T>()) }; unsafe { self.p = NonNull::new_unchecked(with_room_for(self.p.as_ptr() as *mut u8, size, align, self.cap, n) as *mut T); } self.cap = n; }
+    // WHY: a list of JavaScript grows where it is, and as bytes it wouldn't be one of arrays of bytes any more.
+    fn set_room(&mut self, n: usize) { if cfg!(target_arch = "js") && self.cap != 0 { self.cap = n; return } let (size, align) = if cfg!(target_arch = "js") { (0, 0) } else { (mem::size_of::<T>(), mem::align_of::<T>()) }; unsafe { self.p = NonNull::new_unchecked(with_room_for(self.p.as_ptr() as *mut u8, size, align, self.cap, n) as *mut T); } self.cap = n; }
     #[cold]
     fn grow(&mut self, more: usize) {
         if cfg!(target_arch = "js") { return self.set_room(ENOUGH_FOR_ALL) }
@@ -37,6 +38,7 @@ impl<T> Vec<T> {
         if mem::size_of::<T>() == 0 { self.cap = usize::MAX; return Ok(()) }
         let Some(need) = self.len.checked_add(more) else { return Err(TryReserveError) };
         let Ok(l) = Layout::array::<T>(need) else { return Err(TryReserveError) };
+        if cfg!(target_arch = "js") { self.set_room(need); return Ok(()) }
         unsafe {
             let p = if self.cap == 0 { alloc::alloc(l) } else { alloc::realloc(self.p.as_ptr() as *mut u8, Layout::from_size_align_unchecked(self.cap.wrapping_mul(mem::size_of::<T>()), mem::align_of::<T>()), l.size()) };
             if p.is_null() { return Err(TryReserveError) }
@@ -144,8 +146,8 @@ impl<T> Vec<T> {
         self.append(&mut rest);
         out.into_iter()
     }
-    pub fn into_boxed_slice(mut self) -> Box<[T]> { self.shrink_to_fit(); let me = mem::ManuallyDrop::new(self); unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(me.p.as_ptr(), me.len)) } }
-    pub fn leak<'a>(self) -> &'a mut [T] where T: 'a { let me = mem::ManuallyDrop::new(self); unsafe { slice::from_raw_parts_mut(me.p.as_ptr(), me.len) } }
+    pub fn into_boxed_slice(mut self) -> Box<[T]> { self.shrink_to_fit(); let mut me = mem::ManuallyDrop::new(self); unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(me.as_mut_ptr(), me.len)) } }
+    pub fn leak<'a>(self) -> &'a mut [T] where T: 'a { let mut me = mem::ManuallyDrop::new(self); unsafe { slice::from_raw_parts_mut(me.as_mut_ptr(), me.len) } }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TryReserveError;

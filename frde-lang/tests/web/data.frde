@@ -1,0 +1,33 @@
+//! Every component for a page with a lot of data. `data.mjs` looks at it.
+use fos_web_data::*;
+use fos_web_ui::{icons, Slider, Tone};
+use web::{memo, signal, start, window, Html};
+
+#[derive(Clone, PartialEq)]
+struct Trade { #[key] id: u32, name: String, price: u32 }
+
+fn App() -> Html {
+    let (sought, set_sought) = signal(String::new());
+    let (trades, set_trades) = signal((1..=40).map(|id| Trade { id, name: format!("Trade {id} {}", "with a long name ".repeat(9)), price: id * 100 }).collect::<Vec<_>>());
+    let found = memo(|| trades.with(|all| all.iter().filter(|t| t.name.contains(&sought.get()[..])).cloned().collect::<Vec<_>>()));
+    let address = window::address();
+    let chosen = memo(|| address.with(|a| a.parse::<u32>().ok()));
+    <Bench title="Trades" tools={<Find called="Filter" value={sought} set={set_sought} />} sidebar={<div style="display:contents">
+        <Brand title="Firm" icon={icons::DATABASE}><Status text="Live" tone={Tone::Good} /></Brand>
+        <Fold title="Browse" count="2" is_open_at_first><Go to="#" is_here title="Trades" icon={icons::ACTIVITY} side="40" /><Go to="#5" title="The fifth" /></Fold>
+        <Fold title="More"><Quiet>"Nothing here"</Quiet></Fold>
+        <Foot>"Below"</Foot>
+    </div>}>
+        <Strip><Tool called="Before" icon={icons::CHEVRON_LEFT} is_off press={|| ()} /><Slider called="When" percent={100.0} set={|_| ()} /><Press tone={Tone::Accent} press={|| set_trades.update(|t| t.truncate(2))}>"Only two"</Press></Strip>
+        <Beside is_open={chosen.get().is_some()} pane={<div style="display:contents">
+            <PaneTitle title={format!("Trade {}", chosen.get().unwrap_or(0))} close="#" />
+            <Part title="Facts" side="all of them"><Facts><Fact name="Number" is={chosen.get().unwrap_or(0).to_string()} /></Facts></Part>
+        </div>}>
+            <Table called="Trades" empty="No trades" columns={vec![(Column::Number, "#"), (Column::Long, "Name"), (Column::Code, "Code"), (Column::Short, "Price")]}>{for t in found { <Line is_here={chosen.get() == Some(t.id.get())}>
+                <Cell is={Column::Number} text={t.id.get().to_string()} /><Cell is={Column::Long} text={t.name} to={format!("#{}", t.id.get())} /><Cell is={Column::Code} text="fn" /><Cell is={Column::Short} text={t.price.get().to_string()} tone={Tone::Bad} />
+            </Line> }}</Table>
+            <Foot>{if found.with(|f| f.len()) == trades.with(|t| t.len()) { format!("{} rows", trades.with(|t| t.len())) } else { format!("{} of {} rows", found.with(|f| f.len()), trades.with(|t| t.len())) }}</Foot>
+        </Beside>
+    </Bench>
+}
+fn main() { start(|| <App />) }

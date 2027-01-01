@@ -86,6 +86,27 @@ fn compare_with_paths_from_their_end(old: &Json, new: &Json, names_each_variable
     out
 }
 
+const PLACES_TO_LOOK_BACK_AT: usize = 256;
+
+pub fn add_later_ones(all: &mut Vec<Change>, later: &[Change]) {
+    for c in later {
+        let only_sets = |c: &Change| !c.removed_and_in_a_list_all_after_it && !c.added_to_the_text_there;
+        if !only_sets(c) {
+            all.push(c.clone());
+            continue;
+        }
+        let from = all.len().saturating_sub(PLACES_TO_LOOK_BACK_AT);
+        let is_replaced_with_all_around_it = |e: &mut Change| e.at.len() > c.at.len() && e.at.starts_with(&c.at);
+        all.extract_if(from.., is_replaced_with_all_around_it).for_each(drop);
+        let one_is_inside_the_other = |e: &Change| e.at.iter().zip(&c.at).all(|(a, b)| a == b);
+        let last_that_matters_here = all.iter_mut().rev().take(PLACES_TO_LOOK_BACK_AT).find(|e| !only_sets(e) || one_is_inside_the_other(e));
+        match last_that_matters_here {
+            Some(e) if only_sets(e) && e.at == c.at => e.to.clone_from(&c.to),
+            _ => all.push(c.clone()),
+        }
+    }
+}
+
 pub fn apply(state: &mut Json, changes: &[Change]) {
     for c in changes {
         let Some((last, path)) = c.at.split_last() else {

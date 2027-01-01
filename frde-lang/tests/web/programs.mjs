@@ -47,9 +47,9 @@ const PARTS = {
 };
 const NAMES = { u: "u32", P: "P", W: "W", Q: "Q", T: "T", L: "[u32; 3]", E: "E", O: "Option<P>", R: "[P; 2]", H: "H", V: "Vec<P>" };
 
-function body() {
+function body(given = [["x", "u"], ["h", "H"]]) {
   let count = 0, depth = 0;
-  let locals = [["x", "u"], ["h", "H"]];
+  let locals = given;
   let drops = [];
   const fresh = (l = "v") => `${l}${++count}`;
   // All places of a type, as [text, local].
@@ -186,13 +186,13 @@ function with_names_of_others(program) {
   const renamed = program.replace(/(?<=[\w)\]}]\.|[{,] )[ab](?=: |\b(?!:))/g, (n, i) => (/[{,] $/.test(program.slice(i - 2, i)) && !program.startsWith(": ", i + 1) ? n : n === "a" ? a : b));
   return renamed.replace(/(?<!\w|[\w)]\.)([a-z_]+)(?=\()/g, (n) => (Object.hasOwn(to, n) ? to[n] : n));
 }
-const run = (cmd, args) => { const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60000, maxBuffer: 1 << 27 }); return { said: r.stdout, code: r.status, why: r.stderr }; };
+const run = (cmd, args, env) => { const r = spawnSync(cmd, args, { env: { ...process.env, ...env }, encoding: "utf8", timeout: 60000, maxBuffer: 1 << 27 }); return { said: r.stdout, code: r.status, why: r.stderr }; };
 fs.mkdirSync(folder, { recursive: true });
 let bad = 0;
 for (let i = Number(from); i < Number(from) + Number(many); i++) {
   seed = i * 7919;
   const fns = Array.from({ length: 40 }, (_, k) => `#[allow(unused)] fn f${k}(mut x: u32) {\nlet mut h = new_h(x);\n${body()}\n}`);
-  const file = path.join(folder, `${i}.rs`), out = path.join(folder, `${i}`);
+  const file = path.join(folder, `${i}.frde`), out = path.join(folder, `${i}`);
   const more = Array.from({ length: 40 }, (_, k) => parts_only(k));
   fs.writeFileSync(file, with_names_of_others(`${START}${fns.join("\n")}\n${more.join("\n")}\nfn main() {\n${fns.map((_, k) => `println!("f${k}"); f${k}(${k}); f${k}(${k * 7 + 3});\nprintln!("g${k}"); g${k}(${k % 9});`).join("\n")}\n}\n`));
   const linux = run(frde, [`a=${file}:told`, "-o", out]), js = run(frde, [`a=${file}:told`, "--js", "-o", `${out}.js`]);
@@ -205,4 +205,76 @@ for (let i = Number(from); i < Number(from) + Number(many); i++) {
   const n = l.findIndex((x, i) => x !== m[i]);
   console.log(`${file} differs in ${l.slice(0, n + 1).findLast((x) => /^[fg]\d+$/.test(x))}:\n  Linux ${l[n]}\n  js    ${m[n]} ${b.why.slice(0, 200)}`);
 }
+// What a change leaves alone is shared, and nobody may ever see that. What was there before can't be written to at all here, so whoever still does is found at once, and not only when someone looks.
+function check_frozen(file) {
+  const made = run(frde, ["build", "--js", `${file}.frde`, "-o", `${file}.js`], { FRDE_READABLE: "1" });
+  if (made.code) { console.log(`${file}.frde: ${made.why.slice(0, 2000)}`); bad++; return; }
+  const begins = "function owning(change, ...given) {", js = fs.readFileSync(`${file}.js`, "utf8");
+  if (!js.includes(begins)) throw new Error(`no change in ${file} shares what it leaves alone`);
+  if (/^\s*\/\//m.test(js)) throw new Error("a comment of ours was brought along, and all that has the name of a word in it");
+  const freeze = "function freeze(v) { if (v && typeof v === 'object' && !ArrayBuffer.isView(v) && !Object.isFrozen(v)) Object.values(Object.freeze(v)).forEach(freeze); }\n";
+  fs.writeFileSync(`${file}.mjs`, freeze + js.replace(begins, `${begins}\n  freeze(given[0]);`));
+  const said = run("node", [`${file}.mjs`]);
+  if (said.code) { console.log(`${file}.frde: ${said.why.slice(0, 2000)}`); bad++; }
+}
+const changes = path.join(folder, `changes-${from}`);
+fs.writeFileSync(`${changes}.frde`, fs.readFileSync(new URL("changes.frde", import.meta.url), "utf8").replace("const SEED: u32 = 1;", `const SEED: u32 = ${Number(from) + 1};`));
+check_frozen(changes);
+// The same programs as changes of a value, where nothing is in a cell. What they do to a copy they have to do to what's in a signal too.
+const given_first = (t) => {
+  const at = t.search(/h\.[cn]\.(set|replace)\(/);
+  if (at < 0) return t;
+  const from = t.indexOf("(", at) + 1;
+  let to = from;
+  for (let deep = 1; (deep += (t[to] === "(") - (t[to] === ")")); to++);
+  return `${t.slice(0, at)}{ let first = ${given_first(t.slice(from, to))}; ${t.slice(at, from)}first) }${given_first(t.slice(to + 1))}`;
+};
+const plain_cells = (t) => given_first(t).replaceAll("&mut h,", "&mut *h,").replaceAll("bumps(&h.n, &h.c)", "bumps(&mut h.n, &mut h.c)");
+const START_OF_CHANGES = START.replace("struct H { c: Cell<P>, n: Cell<u32>,", "struct H { c: Plain<P>, n: Plain<u32>, t: T, more: Option<Box<H>>,").replace("fn bumps(c: &Cell<u32>, d: &Cell<P>)", "fn bumps(c: &mut Plain<u32>, d: &mut Plain<P>)")
+  .replace("H { c: Cell::new(p), n: Cell::new(n),", "H { c: Plain(p), n: Plain(n), t: T::Many(vec![T::Text(\"a\".into()), T::Num(n)]), more: if n > 1 { Some(Box::new(new_h(n - 1))) } else { None },") + `
+use web::{land, signal, Live};
+#[derive(Clone, Debug, PartialEq)] struct Plain<T>(T);
+impl<T: Copy> Plain<T> { fn get(&self) -> T { self.0 } fn set(&mut self, v: T) { self.0 = v; } fn replace(&mut self, v: T) -> T { mem::replace(&mut self.0, v) } }
+struct By { by: fn(&mut Vec<H>) }
+struct Old { is: &'static Vec<H>, was: Vec<H> }
+fn old(v: Live<Vec<H>>) -> Old { v.with(|v| Old { is: unsafe { &*(v as *const Vec<H>) }, was: v.clone() }) }
+`;
+// Each way to hand over a change, or what does it in there. Most are closures, as only those share anything.
+const closure = (f) => f, in_a_field = (f) => `|r: &mut Vec<H>| { let all = [By { by: ${f} }]; for u in &all { std::iter::once(&mut *r).for_each(u.by); } }`;
+const given_as = [closure, closure, (f) => `{ let f: fn(&mut Vec<H>) = ${f}; f }`, closure, (f) => `{ let f: Box<dyn Fn(&mut Vec<H>)> = Box::new(${f}); f }`, closure, in_a_field, closure, (f) => `By { by: ${f} }.by`];
+PARTS.H2 = { ...PARTS.H, t: "T" };
+for (let i = Number(from); i < Number(from) + Math.ceil(Number(many) / 2) + 1; i++) {
+  seed = i * 104729;
+  const fns = Array.from({ length: 40 }, (_, k) => `#[allow(unused)] fn c${k}(h: &mut H, k: &mut H, mut x: u32) {\n${plain_cells(body([["x", "u"], ["h", "H2"], ["k", "H2"]]))}\n}`);
+  const file = path.join(folder, `as-changes-${i}`);
+  fs.writeFileSync(`${file}.frde`, `${START_OF_CHANGES}${fns.join("\n")}
+fn main() {
+    let (rows, set) = signal((0..5).map(new_h).collect::<Vec<H>>());
+    let mut all: Vec<Old> = vec![];
+    macro_rules! both { ($n:literal, $f:expr) => {{
+        all.push(old(rows));
+        let mut wanted = rows.get();
+        $f(&mut wanted);
+        set.update($f);
+        land();
+        assert!(rows.get() == wanted, "c{}: {:?} and not {wanted:?}", $n, rows.get());
+        for (i, o) in all.iter().enumerate() { assert!(*o.is == o.was, "c{} changed what was there before c{i}", $n); }
+    }} }
+${fns.map((_, k) => `    both!(${k}, ${given_as[k % given_as.length](`|r: &mut Vec<H>| { let (a, b) = r.split_at_mut(${1 + (k % 3)}); c${k}(&mut a[0], &mut b[${k % 2}], ${k * 3}); }`)});`).join("\n")}
+}
+`);
+  check_frozen(file);
+}
+const [start, ...ways] = fs.readFileSync(new URL("where.frde", import.meta.url), "utf8").split("//---\n");
+const ask = "r as *const Row as usize", asks = [ask, "r as *const Row as *const std::ffi::c_void as usize", "(r as *const Row).cast::<Other>() as usize", "&r.id as *const u32 as usize", "r as *const Row as *const () as usize", 'usize::from_str_radix(&format!("{r:p}")[2..], 16).unwrap()'];
+if (!start.includes(ask)) throw new Error("nobody asks where anything is");
+// Each way to get there with one way to ask, another one each time, and the first way with all of them.
+[...ways.map((way, i) => [way, asks[(i + Number(from)) % asks.length]]), ...asks.map((how) => [ways[0], how])].forEach(([way, how], i) => {
+  const where = path.join(folder, `where-${from}-${i}`);
+  fs.writeFileSync(`${where}.frde`, start.replace(ask, how) + way);
+  const made = run(frde, ["build", "--js", `${where}.frde`, "-o", `${where}.js`]);
+  if (!made.code) fs.renameSync(`${where}.js`, `${where}.mjs`);
+  const said = made.code ? made : run("node", [`${where}.mjs`]);
+  if (said.code) { console.log(`${where}.frde: ${(said.why || said.said).slice(0, 1000)}`); bad++; }
+});
 process.exit(bad ? 1 : 0);

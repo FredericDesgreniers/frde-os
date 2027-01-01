@@ -98,36 +98,40 @@ impl Door {
         self.held_until_less_goes_out.is_empty()
     }
 
+    fn has_room(&self) -> bool {
+        self.out.len() < BUSY
+    }
+
     pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, bytes: &[u8]) -> Result<(), Fatal> {
         self.held_until_less_goes_out.extend(self.lines.read(bytes));
-        while self.out.len() < BUSY {
+        while self.has_room() {
             let Some(line) = self.held_until_less_goes_out.pop_front() else { break };
             match line {
                 Line::Said(who, text) => {
                     let Ok(note) = fos_json::from_slice::<Note>(&text) else { continue };
-                    if self.may_say(who, &note) {
+                    if self.may_say(rt, who, &note) {
                         self.host.hear(rt, now, self.own_screen, note)?;
-                        self.pass_on();
+                        self.pass_on(rt);
                     }
                 }
-                Line::Gone(who) => self.leave(who),
-                Line::TooLong(who) => self.send_away(who),
+                Line::Gone(who) => self.leave(rt, who),
+                Line::TooLong(who) => self.send_away(rt, who),
                 Line::Start => {}
             }
         }
         Ok(())
     }
 
-    fn may_say(&mut self, who: u32, note: &Note) -> bool {
-        let Some(name) = note.said_by_a_screen() else { return false };
+    fn may_say<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, who: u32, note: &Note) -> bool {
+        let Some(name) = note.said_by() else { return false };
         if let Some(known) = self.names.get(&who) {
             return known == name;
         }
-        if !matches!(note, Note::Hello { .. }) {
+        if !matches!(note, Note::Hello { .. } | Note::Ask { .. }) {
             return false;
         }
         if name.len() > LONGEST_NAME || self.names.len() >= MOST_SCREENS {
-            self.send_away(who);
+            self.send_away(rt, who);
             return false;
         }
         let connection_that_it_lost = self.names.iter().find(|(_, n)| *n == name).map(|(old, _)| *old);
@@ -139,14 +143,14 @@ impl Door {
         true
     }
 
-    fn leave(&mut self, who: u32) {
+    fn leave<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, who: u32) {
         if let Some(name) = self.names.remove(&who) {
-            self.host.gone(&name);
+            self.host.gone(rt, &name);
         }
     }
 
-    fn send_away(&mut self, who: u32) {
-        self.leave(who);
+    fn send_away<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, who: u32) {
+        self.leave(rt, who);
         self.out.extend(close(who));
     }
 
@@ -154,11 +158,14 @@ impl Door {
         let told_once_as_it_never_changes = None;
         self.host.tidy(rt, now, up, self.own_screen, told_once_as_it_never_changes)?;
         self.host.tell(rt);
-        self.pass_on();
+        self.pass_on(rt);
+        while self.has_room() && self.host.answer_one(rt) {
+            self.pass_on(rt);
+        }
         Ok(())
     }
 
-    fn pass_on(&mut self) {
+    fn pass_on<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
         let _known_by_name = self.host.joined();
         for note in self.host.notes() {
             let text = fos_json::to_string(&note);
@@ -168,6 +175,7 @@ impl Door {
             }
         }
         if self.out.len() > MOST_WAITING {
+            self.host.nobody_waits_any_more(rt);
             *self = Door::new(self.own_screen);
         }
     }

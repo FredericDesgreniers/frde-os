@@ -17,7 +17,7 @@ pub struct Drawing(pub &'static str);
 #[derive(Clone, Copy, PartialEq)]
 pub enum Tone { Normal, Muted, Accent, Good, Warn, Bad }
 impl Tone {
-    fn name(self) -> Option<&'static str> {
+    pub fn name(self) -> Option<&'static str> {
         match self { Tone::Normal => None, Tone::Muted => Some("muted"), Tone::Accent => Some("accent"), Tone::Good => Some("good"), Tone::Warn => Some("warn"), Tone::Bad => Some("bad") }
     }
 }
@@ -58,6 +58,8 @@ pub fn List(empty: Live<Option<String>>, children: Children) -> Html { <ul class
 pub fn Item(title: Live<String>, detail: Live<Option<String>>, side: Live<Option<String>>, tone: Live<Option<Tone>>, children: Children) -> Html {
     <li><div class="ui-item"><span>{title}{for d in detail { <div class="ui-note">{d}</div> }}</span><span data-tone={name_of(tone)}>{for s in side { <span>{s}</span> }}</span><div class="ui-under">{children}</div></div></li>
 }
+
+pub fn Code(called: &'static str, text: Live<String>) -> Html { <pre class="ui-code" tabindex="0" aria-label={called}>{text}</pre> }
 
 pub fn Button(press: impl Fn() + 'static, tone: Live<Option<Tone>>, is_off: Live<bool>, children: Children) -> Html {
     <button type="button" class="ui-button" data-tone={name_of(tone)} disabled={is_off} on:click={move || press()}>{children}</button>

@@ -10,15 +10,16 @@ use alloc::{
     vec::Vec,
 };
 use fos_json::{ObjectOut, ToFields, ToJson};
-use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Marks, OpenError, Packs, Place, Redacts, Settings, Start, Tx, Used, Value, Write, FOREVER};
+use frde_db::{mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
 
 const OF_THE_REST: &[u8] = b"s/";
 const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
 const WHEN_THAT_WAS: &[u8] = b"s/now";
 const OF_FILES: &[u8] = b"f/";
 const OF_VIEWS: &[u8] = b"v/";
-const EVERYTHING_OF_IT: u32 = 0;
-const THIS_MACHINE: u32 = 0;
+pub(crate) const EVERYTHING_OF_IT: u32 = 0;
+pub(crate) const THIS_MACHINE: u32 = 0;
+pub(crate) const WHOEVER_ONLY_LOOKS: &[u8] = b"viewer";
 const THE_ONLY_PARTITION: u64 = 0;
 const FIELDS_THAT_MAY_QUOTE_A_FILE: [&str; 2] = ["effects", "turns"];
 
@@ -59,6 +60,11 @@ fn read_file(b: &[u8]) -> Option<File> {
     let end = b.iter().position(|b| *b == b'\n')?;
     let content = core::str::from_utf8(&b[end + 1..]).ok()?.into();
     Some(File { content, ..fos_json::from_slice(&b[..end]).ok()? })
+}
+
+pub(crate) fn content_of<'a>(entity: &[u8], value: &'a [u8]) -> &'a [u8] {
+    let end_of_what_is_about_it = value.iter().position(|b| *b == b'\n').filter(|_| entity.starts_with(OF_FILES));
+    end_of_what_is_about_it.map_or(value, |end| &value[end + 1..])
 }
 
 type FieldsAsWritten = BTreeMap<String, Vec<u8>>;
@@ -313,7 +319,7 @@ pub(crate) fn file_then<D: BlockDevice>(db: &mut Db<D>, number: u64, path: &str)
 pub(crate) type FilesNowErased = Vec<String>;
 
 pub struct Kept<D> {
-    db: Db<D>,
+    guard: Guard<D>,
     saved: SavedState,
     erases: Option<(Erasing, Forgetting)>,
     tries_to_erase_again: Option<(Erasing, u64)>,
@@ -379,7 +385,9 @@ impl<D: BlockDevice> Kept<D> {
     fn with(mut db: Db<D>, saved: SavedState) -> Kept<D> {
         db.keep_in_memory_at_most(MEMORY_FOR_WHAT_WAS_READ);
         db.never_forget_after(saved.after);
-        Kept { db, saved, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
+        let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
+        let guard = Guard::that_lends(db, Lent { tenant: THIS_MACHINE, user: WHOEVER_ONLY_LOOKS, grants: vec![Grant::under(may_look, b"")] });
+        Kept { guard, saved, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
     }
 
     pub(crate) fn format(dev: D, salt: u64, packs: Packs) -> Result<Kept<D>, OpenError> {
@@ -396,33 +404,36 @@ impl<D: BlockDevice> Kept<D> {
     }
 
     pub(crate) fn into_device(self) -> D {
-        self.db.into_device()
+        self.guard.into_db().into_device()
     }
     #[cfg(feature = "simulator")]
     pub(crate) fn device(&mut self) -> &mut D {
-        self.db.device()
+        self.guard.as_the_owner().device()
+    }
+    pub(crate) fn guard(&mut self) -> &mut Guard<D> {
+        &mut self.guard
     }
     pub(crate) fn db(&mut self) -> &mut Db<D> {
-        &mut self.db
+        self.guard.as_the_owner()
     }
     pub fn used(&self) -> Used {
-        self.db.used()
+        self.guard.db().used()
     }
     pub fn bytes_for_files(&self) -> u64 {
-        self.db.bytes_for_files()
+        self.guard.db().bytes_for_files()
     }
     pub fn last_number(&self) -> u64 {
-        self.db.last_number()
+        self.guard.db().last_number()
     }
     pub fn times_the_past_moved(&self) -> u64 {
-        self.db.times_the_past_moved()
+        self.guard.db().times_the_past_moved()
     }
     pub fn number_of_the_last_saved_state(&self) -> u64 {
         self.saved.after
     }
 
     pub(crate) fn commit(&mut self, state: &State, batch: Vec<Happened>, all_files_if_it_is_not_only_what_they_led_to: Option<BTreeSet<String>>) -> Result<(), DbError> {
-        let (room, bytes) = (self.db.bytes_for_files(), batch.iter().map(|h| h.raw.len() as u64).sum::<u64>());
+        let (room, bytes) = (self.guard.db().bytes_for_files(), batch.iter().map(|h| h.raw.len() as u64).sum::<u64>());
         let is_so_much_that_only_the_state_is_kept = bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE;
         if is_so_much_that_only_the_state_is_kept {
             self.saved.files_to_save.extend(batch.iter().flat_map(|h| &h.files).map(|f| f.path.clone()));
@@ -448,8 +459,8 @@ impl<D: BlockDevice> Kept<D> {
             partition: THE_ONLY_PARTITION, tenant: THIS_MACHINE, note: raw, number: Some(*number), time: Some(*at as i64), writes, ..Default::default()
         }).collect();
         let last = all.last().map_or(0, |(_, at, ..)| *at as i64);
-        let is_saved = self.db.commit(last, &txs)?.iter().all(|c| matches!(c, Committed::At { .. }));
-        self.db.never_forget_after(self.saved.after);
+        let is_saved = self.guard.as_the_owner().commit(last, &txs)?.iter().all(|c| matches!(c, Committed::At { .. }));
+        self.guard.as_the_owner().never_forget_after(self.saved.after);
         if is_saved { Ok(()) } else { Err(DbError::Failed) }
     }
 
@@ -465,10 +476,10 @@ impl<D: BlockDevice> Kept<D> {
         if !erasing.is_empty() && self.tries_to_erase_again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
             return self.erase_some(erasing, now);
         }
-        self.has_more_to_do = self.db.step()?;
+        self.has_more_to_do = self.guard.as_the_owner().step()?;
         if !self.has_more_to_do && now >= self.looked_for_damage_at + LOOK_FOR_DAMAGE_EVERY_MS {
             self.looked_for_damage_at = now;
-            match self.db.look_over_some() {
+            match self.guard.as_the_owner().look_over_some() {
                 Err(DbError::Failed) => return Err(DbError::Failed),
                 _what_is_damaged_in_both_copies_is_said_to_whoever_asks_for_it => {}
             }
@@ -478,10 +489,10 @@ impl<D: BlockDevice> Kept<D> {
 
     fn erase_some(&mut self, erasing: Erasing, now: u64) -> Result<Option<FilesNowErased>, DbError> {
         if let Some((_, old)) = self.erases.take_if(|(what, _)| *what != erasing) {
-            self.db.stop_forgetting(old);
+            self.guard.as_the_owner().stop_forgetting(old);
         }
-        let (what, forgetting) = self.erases.get_or_insert_with(|| (erasing, self.db.forget()));
-        match self.db.forget_step(forgetting, &mut RedactsWhatIsErased(what)) {
+        let (what, forgetting) = self.erases.get_or_insert_with(|| (erasing, self.guard.as_the_owner().forget()));
+        match self.guard.as_the_owner().forget_step(forgetting, &mut RedactsWhatIsErased(what)) {
             Ok(Forgotten::More) => return Ok(None),
             Err(DbError::Failed) => return Err(DbError::Failed),
             done => {
@@ -489,7 +500,7 @@ impl<D: BlockDevice> Kept<D> {
                 if done == Ok(Forgotten::Everywhere) {
                     return Ok(Some(what.0.into_iter().map(|(p, _)| p).collect()));
                 }
-                self.db.stop_forgetting(forgetting);
+                self.guard.as_the_owner().stop_forgetting(forgetting);
                 self.tries_to_erase_again = Some((what, now + TRY_TO_ERASE_AGAIN_AFTER_MS));
             }
         }
@@ -565,7 +576,22 @@ impl Erasing {
     }
 }
 
-struct RedactsWhatIsErased<'a>(&'a Erasing);
+pub(crate) struct RedactsWhatIsErased<'a>(pub &'a Erasing);
+
+pub(crate) struct WithoutWhatIsErased(Transaction);
+
+impl WithoutWhatIsErased {
+    pub fn of(erasing: &Erasing, t: Transaction) -> WithoutWhatIsErased {
+        let redacted = RedactsWhatIsErased(erasing).note(t.number, &t.note);
+        WithoutWhatIsErased(if let Change::To(note) = redacted { Transaction { note, ..t } } else { t })
+    }
+}
+impl core::ops::Deref for WithoutWhatIsErased {
+    type Target = Transaction;
+    fn deref(&self) -> &Transaction {
+        &self.0
+    }
+}
 
 impl Redacts for RedactsWhatIsErased<'_> {
     fn note(&mut self, number: u64, note: &[u8]) -> Change {

@@ -68,10 +68,10 @@ Each only knows the ones above it. `time` tells `signs` what waits, and keeps wh
 | `graph` | values, calculations, who asked what, and who belongs to whom | knows about time, a page or a network | `src/js/live.js` |
 | `time` | changes that wait, guesses, failures, and when something lands | knows what a page is | `src/js/live.js` |
 | `data` | the fields and rows of a value, by key | decides when something lands | `src/js/live.js` |
-| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.rs` |
+| `page` | tags, components, `Loading`, `Failed`, `Together` | touches a page itself: it asks one of the three below | `std/web.frde`, `src/tag.frde` |
 | `signs` | what is shown while something waits, takes long or fails, if nobody says otherwise | decides what waits | `src/js/signs.js` |
 | `browser` | the page in a browser, and taking over one that came from a server | calculates | `src/js/page.js`, `src/js/over.js` |
-| `shared` | what everyone sees, the order of its changes, and undoing one | trusts what a browser sends, or tells of what isn't on the disk yet | `src/js/shared.js`, `std/shared.frde`, `src/shared.rs` |
+| `shared` | what everyone sees, the order of its changes, and undoing one | trusts what a browser sends, or tells of what isn't on the disk yet | `src/js/shared.js`, `std/shared.frde`, `src/shared.frde` |
 | `server` | the page as text, sent while it's made, and calls from the browser | trusts what a browser sends | `src/js/server.js`, `src/js/cross.js` |
 
 The first three are plain JavaScript that every page shares, and only what a page uses of it is in its script. `tests/web/live.mjs` makes thousands of random
@@ -117,13 +117,20 @@ effect(|| count.get(), |n| println!("{n}")); // the first part reads, the second
 What you keep is ordinary structs and lists. There is no second kind of value, as a store is in Solid.
 
 - A field of a `Live<Entry>` is a `Live` of its own: `entry.done` is a `Live<u32>`. The compiler knows all fields, so this needs no proxies.
-- `set_entries.update(|all| ..)` and a new list from a server can change anything, so what is being read is compared.
+- `set_entries.update(|all| ..)` starts with the very value that was there, and only what it writes to is copied, with what that is in. `all[7].name.push('!')` copies the list, one entry and
+  its name, and every other entry stays the same object, so nobody has to compare it. The compiler makes a second version of whatever such a change can reach, which looks whose a part is
+  before it writes to it. Only plain code shares, which is nearly all there is. All of it is cloned first, as it says, if the value has something in it
+  with a `Clone` or a `Drop` of its own, as an `Rc`, or a cell behind a `&`, or if what the change reaches has a raw pointer or a `static`, calls a `dyn` or a pointer to a function, as `to_string()` does, asks for a `capacity()`, or can write to
+  a list, a struct or a `RefCell` outside. `format!` is fine, and so is a number outside. Whatever the compiler can't follow costs time that way, and is never wrong.
+- Where a part is in memory, and how much room a list has, can be something else after an `update` than after a clone.
+- What an `update` doesn't write to is no news, so no `effect` that reads it runs again, also if it never equals itself, as a number that is NaN.
+- A new list from a server can change anything, so what is being read is compared.
 - Rows stay by their `#[key]`: they move, and what is typed in them stays. A `for` over a `Live<Option<Entry>>` is for one that may not be there: what is made of it stays until it's gone.
 - `chosen.is(id)` in a thousand rows runs in two of them when another one is chosen.
 
 ### `page`
 
-`if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. A way is only made again when it's another one, or when the pattern of a `match` gives it a name. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
+`if`, `match` and `for` are the ones of the language, but if one way has a tag in it, another can be a text. The tags of a way are only made again when it's another one, or when the pattern of a `match` gives it a name, and a way that is a text follows all that it's made from. `Loading`, `Failed` and `Together`, which decides the order in which several `Loading` appear, are components.
 There is `Context` for what everything inside of a component can use, `Elsewhere` for a dialog that is drawn at the end of the page, and `with_node` for what
 needs the tag itself. `window` has what's around the page as something live: its `address` after the `#`, whether it `fits`, and if anyone sees it. Its `site`, `path` and `browser` never change, and a server that begins the page knows them too. `passkeys` makes one and signs with it: what comes back is as the browser gave it, and
 only a server can say if it's right. A `<select>` shows its `value` as soon as there is an option for it, also if the options come later, or go and come back.
@@ -159,6 +166,9 @@ fn Queue(team: Live<String>) -> Html {
 
 The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. How wide the window is decides whether a list is beside a page, and in the system it's the room that the page gets, so just above 900 pixels the two can differ. `tests/web/look.frde` shows every component there is.
 
+`crates/web-data` has more of them for a page that shows a lot of data at once: a sidebar with sections that fold (`Bench`, `Fold`, `Go`), narrow tables (`Table`, `Line`, `Cell`), a pane beside them (`Beside`, `Part`, `Facts`), and small
+tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves over the page, and the pane takes the place of the table. It uses `web-ui`, so it's given after it, as `fos_web_data=crates/web-data/src/lib.frde`. `tests/web/data.frde` shows all of it.
+
 ### `server`
 
 - **The same program makes both.** Tags become text on the server and templates in the browser. All that touches a page already goes through about twenty functions.
@@ -189,6 +199,7 @@ The system draws each pixel itself, and here the browser does, so the two aren't
 - Each request that is answered has a thread of its own, so what waits there just waits: `.await` is nothing but the value.
 - `Changing` holds what a page wants to follow. `follow(|seen| watch(seen))` in the page asks for what comes after what it has seen, and `after` answers as soon as there is something. While nobody sees the page, it stops asking. `is_lost` says
   that nobody answers any more.
+- `follow_each(question, |q, seen| watch(q, seen))` follows the answer to a question that can change. With another question it begins again from nothing seen, and the old answer stays until the new one is there.
 - **A panic ends one answer** there too, with the thread that it's in. If that thread has a lock, the whole program ends, because what the lock guards may be half done. So whatever starts it should start it again.
   What the thread had when it panicked stays in memory, also what was sent. So a panic is for mistakes, and what someone sends is refused with an `Err`.
 - It only answers to the names it was given, takes no more than 16 kB for a head and what `largest_body` says for the rest, waits 10 seconds for a head, and refuses all that isn't written exactly as a
@@ -252,12 +263,12 @@ fn App() -> Html {
 
 ## How small and how fast
 
-Compressed, with all it needs and nothing else to load (2026-12-31):
+Compressed, with all it needs and nothing else to load (2027-01-01):
 
 | | script |
 |---|---|
 | `card.frde`, one value and one button | 6.0 kB |
-| `bench.frde`, a table with a thousand rows | 9.5 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
+| `bench.frde`, a table with a thousand rows | 9.8 kB (the same with Solid 1.9: 6.9 kB, with 2.0: 14.2 kB) |
 | `crate.frde`, the shop, taken over from a server | 19.2 kB |
 | `look.frde`, with every component of the system | 15.9 kB, and 26.3 kB of style, most of it the letters |
 
@@ -266,14 +277,24 @@ In Chrome, in milliseconds with drawing it. The best of 4 runs of each, taken in
 | | here | Solid 1.9 | Solid 2.0 |
 |---|---|---|---|
 | make 1,000 rows | 17.9 | 16.8 | 16.9 |
-| change every 10th | 5.3 | 4.4 | 4.7 |
 | choose one | 0.1 | 0.1 | 0.2 |
-| swap two | 1.9 | 1.6 | 1.5 |
-| remove one | 2.0 | 1.5 | 1.6 |
 | make 10,000 rows | 178 | 189 | 188 |
 | clear 10,000 rows | 20.8 | 17.9 | 18.9 |
 
-It's written differently there: each label is a signal of its own. Here it's a plain list, and what changed in it is found by comparing. That is where the difference is from.
+A small change is mostly drawing. Here is what it takes with that, and what the script alone takes: the middle one of 40 (of 12 with 10,000 rows), in the best of 2 runs taken in turn
+on a busy computer. Solid 2.0 wasn't measured again for these, and was within 0.3 ms of 1.9 before.
+
+| | here | Solid 1.9 | the script, here | when all was cloned | Solid 1.9 |
+|---|---|---|---|---|---|
+| change every 10th of 1,000 | 5.6 | 5.1 | 0.5 | 0.8 | 0.2 |
+| swap two | 2.1 | 1.9 | 0.2 | 0.5 | 0.2 |
+| remove one | 2.1 | 1.8 | 0.2 | 0.5 | 0.2 |
+| change every 10th of 10,000 | 63 | 60 | 2.7 | 4.2 | 1.1 |
+| swap two of 10,000 | 17.9 | 15.7 | 0.6 | 2.2 | 0.7 |
+| remove one of 10,000 | 16.0 | 17.7 | 0.9 | 2.5 | 0.7 |
+
+It's written differently there: each label is a signal of its own. Here it's a plain list, where each key is looked at. What is left of the difference is that each row makes signals, effects
+and listeners for its parts as it runs. That texts are bytes is only a small part of it.
 
 What made it smaller and what didn't help:
 
