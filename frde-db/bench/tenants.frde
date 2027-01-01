@@ -1,0 +1,85 @@
+use db_disk::{BlockDevice, IoError, BLOCK};
+use db_sim::Rng;
+use frde_db::*;
+use std::{fs::File, os::unix::fs::FileExt, time::Instant};
+
+pub struct OnDisk { file: File, blocks: u64, reads: u64 }
+impl BlockDevice for OnDisk {
+    fn blocks(&self) -> u64 { self.blocks }
+    fn read(&mut self, b: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        self.reads += 1;
+        self.file.read_exact_at(buf, b * BLOCK as u64).map_err(|_| IoError)
+    }
+    fn write(&mut self, b: u64, buf: &[u8]) -> Result<(), IoError> { self.file.write_all_at(buf, b * BLOCK as u64).map_err(|_| IoError) }
+    fn flush(&mut self) -> Result<(), IoError> { Ok(()) }
+}
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+const PARTITION: u64 = 1;
+const OURS: u32 = 500;
+const OUR_ENTITIES: u64 = 1000;
+const OUR_CHANGES: u64 = 50_000;
+
+fn entity(n: u64) -> Vec<u8> {
+    format!("thing/{n:04}").into_bytes()
+}
+fn write(db: &mut Db<OnDisk>, tenant: u32, time: i64, entities: &[Vec<u8>]) {
+    let value = [time as u8; 50];
+    let writes: Vec<Write> = entities.iter().map(|e| Write::from_now_on(e, 1, SINCE_EVER, Value::Bytes(&value))).collect();
+    db.commit(time, &[Tx { partition: PARTITION, tenant, writes: &writes, ..Default::default() }]).unwrap();
+    db.step().unwrap();
+}
+fn median_us(many: usize, mut f: impl FnMut()) -> f64 {
+    let mut times: Vec<u64> = (0..many).map(|_| {
+        let t = Instant::now();
+        f();
+        t.elapsed().as_nanos() as u64
+    }).collect();
+    times.sort();
+    times[many / 2] as f64 / 1000.0
+}
+
+fn main() {
+    for changes_of_others in [0u64, 1_000_000, 10_000_000] {
+        let path = format!("{}/.cache/frde-db-tenants.img", std::env::var("HOME").unwrap());
+        let file = File::options().read(true).write(true).create(true).truncate(true).open(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let blocks = 16 << 18;
+        file.set_len(blocks * BLOCK as u64).unwrap();
+        let mut db = Db::format(OnDisk { file, blocks, reads: 0 }, 1, PARTITION, Settings::default(), no_marks).map_err(|_| "format").unwrap();
+        db.keep_in_memory_at_most(64 << 20);
+        let mut rng = Rng::new(1);
+        let (mut time, mut sent, mut ours, mut half) = (0, 0, 0, 0);
+        let others_for_each_of_ours = changes_of_others / (OUR_CHANGES / 10);
+        while ours < OUR_CHANGES {
+            time += 1;
+            let some: Vec<_> = (0..10).map(|i| entity((rng.below(OUR_ENTITIES / 10)) * 10 + i)).collect();
+            write(&mut db, OURS, time, &some);
+            ours += 10;
+            while sent < ours / 10 * others_for_each_of_ours {
+                time += 1;
+                let some: Vec<_> = (0..10).map(|i| entity((rng.below(OUR_ENTITIES / 10)) * 10 + i)).collect();
+                let other = rng.below(1000) as u32;
+                write(&mut db, if other >= OURS { other + 1 } else { other }, time, &some);
+                sent += 10;
+            }
+            if ours == OUR_CHANGES / 2 { half = db.last_number(); }
+        }
+        let (now, then) = (db.now(time), At { valid: 0, known: half });
+        println!("{} changes of 1000 other tenants, {} levels", sent, db.used().levels);
+        for (what, at) in [("now", now), ("then", then)] {
+            let one = median_us(50_000, || { db.get(OURS, &entity(rng.below(OUR_ENTITIES)), 1, at, |_| ()).unwrap(); });
+            let mut rows = 0;
+            let all = median_us(200, || {
+                rows = 0;
+                db.scan(&Place::everything(OURS), Start::AtTheFirst, at, |_| { rows += 1; true }).unwrap();
+            });
+            println!("  {what}: one value {one:.2} us, all {rows} of the tenant {all:.0} us");
+        }
+        let change = median_us(5000, || {
+            time += 1;
+            write(&mut db, OURS, time, &[entity(rng.below(OUR_ENTITIES))]);
+        });
+        println!("  a change, without waiting for the disk: {change:.2} us");
+    }
+}

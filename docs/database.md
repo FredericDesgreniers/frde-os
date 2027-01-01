@@ -68,6 +68,11 @@ A key in a file has its time and number at its end, the newest first, so one rea
 get slower as the past grows. A question about the past also looks at what was replaced, by a filter and an index of each file. Such a file stays small (4 MB, or 1/512 of a large disk), and is about a time of its own. So a look at the past
 leaves out the files in which everything came later or was replaced before, and doesn't get slower as more is replaced after it.
 
+**Many tenants.** Facts lie in the order of tenant and entity, so a question costs what its answer holds, and little more when others have much:
+with 10 million changes of a thousand others next to it, one value of a tenant takes 0.4 µs instead of 0.25, and all of its thousand values
+0.14 ms instead of 0.07 (`bench/tenants.frde`). What the tenants of a partition share is its one writer, the cache, the room and the list of transactions.
+So a very busy one gets a partition of its own. Moving one that is there already isn't built.
+
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more.
 

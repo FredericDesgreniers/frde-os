@@ -2626,8 +2626,8 @@ test = "frde-db/runs/tests/chaos.frde a_full_disk_takes_new_writes_while_somethi
 [[rule]]
 rule = "What is over stays in a file of its own until all of it may go"
 file = "frde-db/runs/src/run.frde"
-code = "self.file.bytes() < most_bytes_of_one / 2"
-without = "self.file.bytes() < most_bytes_of_one * 100"
+code = "self.file.bytes() < most_bytes_of_what_is_over / 2"
+without = "self.file.bytes() < most_bytes_of_what_is_over * 100"
 test = "frde-db/runs/tests/chaos.frde a_full_disk_works_forever_and_always_keeps_about_as_much_of_the_past"
 
 [[rule]]

@@ -891,10 +891,11 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 
 | | 1 million events | 10 million events |
 |---|---|---|
-| History, per copy | 13 MB | 78 MB |
-| Start, without the firmware | 13 ms | 26 ms |
-| Longest pause, on a quiet PC | 6 ms | not measured |
-| Any past moment | about 0.15 s | about 0.25 s |
+| History, per copy | 12 MB, and 3.5 MB of old states | 119 MB, and 34 MB of old states |
+| Start, without the firmware | 8 to 16 ms | 12 ms |
+| Longest pause | 2 ms | 2 ms |
+| One file at any past moment | 0.06 ms | 0.09 ms |
+| Everything at any past moment | 2.4 ms | 10 ms |
 
 `./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from
 before the database is converted at the next start, with its history, and the old one is kept
