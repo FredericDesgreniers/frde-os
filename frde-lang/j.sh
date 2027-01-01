@@ -26,7 +26,9 @@ served() {
 app() {
   n=${1%_*}; o=target/js/app-$1; f=tests/web/$n.frde; rm -rf $o $o.app
   ${FRDE:-./target/frde} build --all --app $(made_of $f) $f -o $o && ${FRDE:-./target/frde} build --js $(made_of $f) $f -o $o.js || exit 1
-  [ -f $o ] || o=$o.app/Contents/MacOS/app-$1
+  style=$o.css; [ -f $o ] || { style=$o.app/Contents/Resources/page.css; o=$o.app/Contents/MacOS/app-$1; }
+  # These two bring no letters, and not every system has some.
+  case $1 in signs|attacks) printf '\n@font-face { font-family: own; src: url("data:font/ttf;base64,%s"); }\nbody { font-family: own; }\n' "$(base64 < ../assets/fonts/mono.ttf | tr -d '\n')" >> $style;; esac
   [ $1 = signs ] && { node tests/web/signs_app.mjs $o; exit; }
   [ $1 = attacks ] && { node tests/web/attacks_app.mjs ${FRDE:-./target/frde} $o; exit; }
   node tests/web/app.mjs $o target/js/app-$1.html $1 || { echo "$1 as an app: isn't right"; exit 1; }

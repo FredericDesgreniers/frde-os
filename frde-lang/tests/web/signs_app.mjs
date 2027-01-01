@@ -1,12 +1,7 @@
 // What `signs.mjs` sees in a browser, in an app: node signs_app.mjs <app>
 import { execFileSync } from "node:child_process";
-import fs from "node:fs";
-import path from "node:path";
 
-// The page brings no letters, and Linux has none of its own for everyone.
-const app = process.argv[2], on_a_mac = path.join(path.dirname(app), "../Resources/page.css");
-const style = fs.existsSync(path.dirname(on_a_mac)) ? on_a_mac : `${app}.css`;
-fs.appendFileSync(style, `\n@font-face { font-family: own; src: url("data:font/ttf;base64,${fs.readFileSync("../assets/fonts/mono.ttf", "base64")}"); }\nbody { font-family: own; }\n`);
+const app = process.argv[2];
 
 const steps = [
   ["press #open", "what isn't yet has a sign", ['<p id="name"><is-coming aria-hidden="true"></is-coming></p>', '<ul><is-coming aria-hidden="true" part=""></is-coming></ul>', "<h1>Here at once</h1>"], ["went-wrong"]],
