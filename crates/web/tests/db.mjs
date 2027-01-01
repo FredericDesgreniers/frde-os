@@ -189,7 +189,7 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   const version = (number, from, to, look) => ({ name: "deal/7", number, from, to, bytes: look.length, look, is: "kept" });
   const today = version(8, month(0), month(1), "premium 35"), planned = version(8, month(1), null, "premium 40"), before = version(7, month(0), month(1), "premium 31");
   const shown = {
-    overview: { last: 8, at: month(0), oldest_transaction: 1, known_since: 1, state_saved_at: 1, files: 0, views: 0, used_bytes: 1, room_bytes: 4 },
+    overview: { last: 8, at: month(0), oldest_transaction: 1, known_since: 1, used_bytes: 1, room_bytes: 4, kinds: [{ begins_with: "deal/", called: "Deals", icon: "banknote", how_many: 1, only_saved_until: null }] },
     transactions: { rows: [did(8)], has_more: false },
     value: { version: today, about: "", content: { text: "premium 35", bytes_left_out: 0 } },
     history: { rows: [today, planned, before].map((v) => ({ number_and_from: v.number + " " + v.from, version: v, by: did(v.number) })), has_more: false },
@@ -207,6 +207,7 @@ async function whatIsOnlyTrueForSomeTimeSaysSo({ open }) {
   const db = await open("/db#thing/deal/7");
   await db.until(`versions().join() === "premium 35,premium 40,premium 31"`);
   const times = await db.run(`all("[aria-label=History] tbody tr").map((r) => [...r.cells].slice(-2).map((c) => c.textContent.split(" ")[0]).join(" to "))`);
+  if (!(await db.run(`side()`)).includes("Deals") || (await db.run(`side()`)).includes("Files")) fail("the kinds aren't those of the database");
   if (times.join("; ") !== "2030-01-15 to 2030-02-15; 2030-02-15 to ; 2030-01-15 to 2030-02-15") fail(`the times are ${times.join("; ")}`);
   await db.picture("planned");
   await db.cdp("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 2, mobile: true });

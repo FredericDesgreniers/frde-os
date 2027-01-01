@@ -9,15 +9,44 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_json::{ObjectOut, ToFields, ToJson};
-use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Tx, Used, Value, Write, FOREVER};
+use fos_json::{FromJson, ObjectOut, ToFields, ToJson};
+use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Settings, Start, Transaction, Row, Tx, Used, Value, Which, Write, FOREVER};
 
 pub const FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD: [&[u8; 8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
 const OF_THE_REST: &[u8] = b"s/";
 const NUMBER_OF_THE_LAST_EVENT: &[u8] = b"s/events";
 const WHEN_THAT_WAS: &[u8] = b"s/now";
-const OF_FILES: &[u8] = b"f/";
-const OF_VIEWS: &[u8] = b"v/";
+pub(crate) const OF_FILES: &[u8] = b"f/";
+pub(crate) const OF_VIEWS: &[u8] = b"v/";
+const OF_KINDS: &[u8] = b"k/";
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+pub(crate) struct AboutAKind {
+    pub called: String,
+    pub icon: String,
+}
+pub(crate) type BeginningOfItsNames = String;
+
+fn kinds_of_this_version() -> Vec<(BeginningOfItsNames, AboutAKind)> {
+    let all = [(OF_FILES, "Files", "file-text"), (OF_VIEWS, "Apps", "layout-dashboard"), (OF_THE_REST, "System", "cpu")];
+    all.iter().map(|(names, called, icon)| (String::from_utf8_lossy(names).into(), AboutAKind { called: (*called).into(), icon: (*icon).into() })).collect()
+}
+// WHY: a disk that an earlier version left says nothing about its kinds until something happens on it.
+pub(crate) fn kinds_on_the_disk_or_of_this_version(written: Vec<(BeginningOfItsNames, AboutAKind)>) -> Vec<(BeginningOfItsNames, AboutAKind)> {
+    if written.is_empty() { kinds_of_this_version() } else { written }
+}
+pub(crate) fn read_kind(r: &Row) -> Option<(BeginningOfItsNames, AboutAKind)> {
+    let Value::Bytes(b) = r.value else { return None };
+    Some((String::from_utf8_lossy(r.entity.strip_prefix(OF_KINDS)?).into(), fos_json::from_slice(b).ok()?))
+}
+pub(crate) fn place_of_kinds() -> Which<'static> {
+    Which::Under(OF_KINDS)
+}
+fn kinds_that_the_disk_has_to_be_told<D: BlockDevice>(db: &mut Db<D>) -> Facts {
+    let known = all_that_is_known(db.last_number());
+    let all = kinds_of_this_version().into_iter().map(|(names, about)| (name(OF_KINDS, &names), fos_json::to_vec(&about)));
+    all.filter(|(entity, about)| db.get(THIS_MACHINE, entity, EVERYTHING_OF_IT, known, |r| r.value == Value::Bytes(about)) != Ok(Some(true))).map(|(entity, about)| (entity, Fact::Is(about))).collect()
+}
 pub(crate) const EVERYTHING_OF_IT: u32 = 0;
 pub(crate) const THIS_MACHINE: u32 = 0;
 pub(crate) const WHOEVER_ONLY_LOOKS: &[u8] = b"viewer";
@@ -322,6 +351,7 @@ pub(crate) type FilesNowErased = Vec<String>;
 pub struct Kept<D> {
     guard: Guard<D>,
     saved: SavedState,
+    kinds_to_tell: Facts,
     erases: Option<(Erasing, Forgetting)>,
     tries_to_erase_again: Option<(Erasing, u64)>,
     looked_for_damage_at: u64,
@@ -386,9 +416,10 @@ impl<D: BlockDevice> Kept<D> {
     fn with(mut db: Db<D>, saved: SavedState) -> Kept<D> {
         db.keep_in_memory_at_most(MEMORY_FOR_WHAT_WAS_READ);
         db.never_forget_after(saved.after);
+        let kinds_to_tell = kinds_that_the_disk_has_to_be_told(&mut db);
         let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
         let guard = Guard::that_lends(db, Lent { tenant: THIS_MACHINE, user: WHOEVER_ONLY_LOOKS, grants: vec![Grant::under(may_look, b"")] });
-        Kept { guard, saved, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
+        Kept { guard, saved, kinds_to_tell, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
     }
 
     pub(crate) fn format(dev: D, salt: u64, packs: Packs) -> Result<Kept<D>, OpenError> {
@@ -413,7 +444,7 @@ impl<D: BlockDevice> Kept<D> {
         }
         let mut kept = Self::format(dev, salt, Packs::All)?;
         if number > 0 {
-            kept.write(&[(number, state["now"].as_u64().unwrap_or(0), vec![], facts)]).map_err(|_| OpenError::Io)?;
+            kept.write(vec![(number, state["now"].as_u64().unwrap_or(0), vec![], facts)]).map_err(|_| OpenError::Io)?;
         }
         let Ok(Opened { mut kept, mut state, .. }) = Self::open(kept.into_device()) else { return Err(damaged) };
         let mut batch = vec![];
@@ -474,7 +505,7 @@ impl<D: BlockDevice> Kept<D> {
         if is_so_much_that_only_the_state_is_kept {
             self.saved.files_to_save.extend(batch.iter().flat_map(|h| &h.files).map(|f| f.path.clone()));
             let facts = self.saved.save(state);
-            return self.write(&[(state.events, state.now, vec![], facts)]);
+            return self.write(vec![(state.events, state.now, vec![], facts)]);
         }
         let mut all: Vec<(u64, u64, Vec<u8>, Facts)> = batch.into_iter().map(|h| {
             let facts = self.saved.note(h.raw.len(), h.files);
@@ -484,10 +515,13 @@ impl<D: BlockDevice> Kept<D> {
         if let Some((.., facts)) = all.last_mut().filter(|_| events_that_get_emptied_would_be_read_again || self.saved.is_due(room)) {
             facts.extend(self.saved.save(state));
         }
-        self.write(&all)
+        self.write(all)
     }
 
-    fn write(&mut self, all: &[(u64, u64, Vec<u8>, Facts)]) -> Result<(), DbError> {
+    fn write(&mut self, mut all: Vec<(u64, u64, Vec<u8>, Facts)>) -> Result<(), DbError> {
+        if let Some((.., facts)) = all.last_mut() {
+            facts.append(&mut self.kinds_to_tell);
+        }
         let writes: Vec<Vec<Write>> = all.iter().map(|(.., facts)| facts.iter().map(|(entity, f)| Write::at_all_times(entity, EVERYTHING_OF_IT, f.value())).collect()).collect();
         let txs: Vec<Tx> = all.iter().zip(&writes).map(|((number, at, raw, _), writes)| Tx {
             partition: THE_ONLY_PARTITION, tenant: THIS_MACHINE, note: raw, number: Some(*number), time: Some(*at as i64), writes, ..Default::default()

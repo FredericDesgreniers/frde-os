@@ -7,9 +7,7 @@ pub const ABOVE: u32 = 2;
 pub const IN_THE_MIDDLE: u32 = 3;
 pub const BESIDE: u32 = 4;
 pub const BESIDE_AND_BELOW: u32 = 5;
-pub const FILES: u32 = 6;
-pub const APPS: u32 = 7;
-pub const SYSTEM: u32 = 8;
+pub const NAMES_OF_THE_FIRST_KIND: u32 = 6;
 
 #[derive(Clone, Default, PartialEq, Crosses)]
 pub struct Overview {
@@ -17,11 +15,18 @@ pub struct Overview {
     pub at: u64,
     pub oldest_transaction: u64,
     pub known_since: u64,
-    pub state_saved_at: u64,
-    pub files: u64,
-    pub views: u64,
     pub used_bytes: u64,
     pub room_bytes: u64,
+    pub kinds: Vec<KindOfThing>,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct KindOfThing {
+    #[key]
+    pub begins_with: String,
+    pub called: String,
+    pub icon: String,
+    pub how_many: Option<u64>,
+    pub only_saved_until: Option<u64>,
 }
 #[derive(Clone, PartialEq, Crosses)]
 pub struct Rows<T> {

@@ -110,7 +110,9 @@ fn each_event_is_there_with_who_did_it_and_what_it_changed() {
     let Shown::History(h) = rt.look(&Question::History { name: "f/diary".into(), most: ALL }).shown else { panic!() };
     assert_eq!(h.rows.iter().map(|c| (c.version.number, c.by.who.as_str(), c.version.look.as_str())).collect::<Vec<_>>(), [(last, "You", "dear diary, again"), (last - 1, "You", "dear diary")]);
     let Shown::Overview(o) = rt.look(&Question::Overview).shown else { panic!() };
-    assert_eq!((o.last, o.files, o.oldest_transaction), (last, rt.state().files.len() as u64, 1));
+    assert_eq!((o.last, o.oldest_transaction), (last, 1));
+    let kinds: Vec<_> = o.kinds.iter().map(|k| (k.begins_with.as_str(), k.called.as_str(), k.how_many, k.only_saved_until.is_some())).collect();
+    assert_eq!(kinds, [("f/", "Files", Some(rt.state().files.len() as u64), false), ("s/", "System", None, true), ("v/", "Apps", Some(rt.state().views.len() as u64), true)]);
 }
 
 fn everything_it_can_ask(rt: &mut Runtime<SimDisk>, name: &str) -> String {
