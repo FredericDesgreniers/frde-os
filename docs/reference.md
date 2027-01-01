@@ -340,7 +340,7 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
 `crates/` except for `vault` (the cryptography), `far` (the other end of the simulated internet) and `json-derive`,
-which is part of the compiler. Those and `xtask` are Rust. The compiler makes itself, and is written so that rustc understands it too.
+which is part of the compiler. Those and `xtask` are Rust. The compiler makes itself, from a released one that `frde-lang/make.sh` downloads.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
@@ -349,7 +349,7 @@ which is part of the compiler. Those and `xtask` are Rust. The compiler makes it
   a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
-  has no part in that: it only makes the compiler if there is none yet that understands its source, the cryptography, and the tools and what they use.
+  has no part in that: it only makes the cryptography, and the tools and what they use.
 - `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
