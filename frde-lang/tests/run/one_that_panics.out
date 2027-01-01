@@ -10,6 +10,13 @@ went on: 100, and had the lock: 200
 scope: Some(0)
 in a scope: true
 
+stack: Some(101)
+
+half: Some(101)
+
+unasked: Some(0)
+true
+
 lock: Some(101)
 
 first: Some(101)

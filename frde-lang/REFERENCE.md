@@ -105,7 +105,8 @@ What is different:
   path of a pattern (`let W::<'static>(x) = w`).
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
 - A panic ends the program. Nothing is unwound, so there is no `catch_unwind`. After `std::thread::a_panic_ends_only_its_thread()`, which a server that `--serve` makes calls by itself, it ends only the
-  thread that it happened on, and `join` gives an `Err`. The first thread, or one that holds a lock, still ends all of it. What a thread that panicked had, such as open files, is never given back.
+  thread that it happened on, and `join` gives an `Err`. The first thread, one that holds a lock or is in a `thread::scope`, and a program with a panic hook still end all of it. What a thread that panicked had is never given back,
+  such as open files. So whoever waits for a message that only that one could send waits forever.
 
 ## In a web page
 

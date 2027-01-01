@@ -159,16 +159,20 @@ impl Running {
         Ok(Running { start: s })
     }
     fn is_over(&self) -> bool { self.start.is_null() || unsafe { (*self.start).alive.load(SeqCst) == 0 } }
-    fn wait(&mut self) {
-        if self.start.is_null() { return }
-        unsafe {
+    fn wait(&mut self) { self.came_to_its_end(); }
+    // WHY: one that is given back already was asked about then.
+    fn came_to_its_end(&mut self) -> bool {
+        if self.start.is_null() { return true }
+        let did = unsafe {
             let alive = &raw const (*self.start).alive;
             // WHY: Linux sets it to 0 at the very end, and wakes who waits.
             loop { let v = (*alive).load(SeqCst); if v == 0 { break } x86_syscall(202, alive as usize as u64, 0, v as u64, 0, 0, 0); }
-            let (at, n) = (*self.start).stack;
+            let ((at, n), did) = ((*self.start).stack, (*self.start).own.ending);
             x86_syscall(11, at as u64, n as u64, 0, 0, 0, 0);
-        }
+            did
+        };
         self.start = 0 as *mut Start;
+        did
     }
 }
 impl Drop for Running {
@@ -234,12 +238,18 @@ impl<'scope, 'env> Scope<'scope, 'env> {
 }
 pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {
     let s = Scope { all: Mutex::new(Vec::new()), scope: PhantomData, env: PhantomData };
+    // WHY: its threads use what is on this stack, so nobody may give that back as long as they run. Whoever has a lock never ends alone.
+    has_locks(1);
     let r = f(&s);
+    let mut all_came_to_their_end = true;
     loop {
         // WHY: one that is over can have started others before, and those are in here by then.
-        let Some(t) = s.all.lock().unwrap().pop() else { return r };
-        t.lock().unwrap().wait();
+        let Some(t) = s.all.lock().unwrap().pop() else { break };
+        all_came_to_their_end &= t.lock().unwrap().came_to_its_end();
     }
+    has_locks(-1);
+    assert!(all_came_to_their_end, "a scoped thread panicked");
+    r
 }
 pub fn sleep(d: Duration) { let t = [d.as_secs(), d.subsec_nanos() as u64]; unsafe { x86_syscall(35, &raw const t as usize as u64, 0, 0, 0, 0, 0); } }
 pub fn yield_now() { unsafe { x86_syscall(24, 0, 0, 0, 0, 0, 0); } }

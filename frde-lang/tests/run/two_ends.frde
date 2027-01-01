@@ -24,7 +24,7 @@ fn main() {
     let full = OnceLock::from(7);
     println!("{:?} {}", full.get(), full.set(8).is_err());
     let now = Instant::now();
-    println!("{:?} {}", now - (now - Duration::from_secs(60)), thread::panicking());
+    println!("{:?} {}", now - (now - Duration::from_millis(60)), thread::panicking());
     let (many, until) = (AtomicUsize::new(0), 200);
     thread::scope(|s| {
         for _ in 0..4 {
