@@ -8,7 +8,7 @@ use web::{after, ask, memo, signal, start, window, Html, Live};
 struct Trade { #[key] id: u32, name: String, price: u32 }
 
 fn Asked(called: &'static str, rows: Live<Vec<Trade>>) -> Html {
-    <Table called={called} empty="Nothing came" columns={vec![(Column::Short, "#"), (Column::Code, "Name")]}>{for t in rows { <Line><Cell is={Column::Short} text={t.id.get().to_string()} /><Cell is={Column::Code} text={t.name} /></Line> }}</Table>
+    <Table called={called} empty={if rows.with(|r| r.is_empty()) { "Nothing came" } else { "More is to come" }} columns={vec![(Column::Short, "#"), (Column::Code, "Name")]}>{for t in rows { <Line><Cell is={Column::Short} text={t.id.get().to_string()} /><Cell is={Column::Code} text={t.name} /></Line> }}</Table>
 }
 fn one() -> Vec<Trade> { vec![Trade { id: 1, name: "came".into(), price: 1 }] }
 fn Late() -> Html {

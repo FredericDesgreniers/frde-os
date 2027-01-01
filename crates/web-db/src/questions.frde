@@ -1,0 +1,80 @@
+use web::Crosses;
+
+#[derive(Clone, Default, PartialEq, Crosses)]
+pub struct Overview {
+    pub last: u64,
+    pub at: u64,
+    pub oldest_transaction: u64,
+    pub known_since: u64,
+    pub used_bytes: u64,
+    pub room_bytes: u64,
+    pub kinds: Vec<KindOfThing>,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct KindOfThing {
+    #[key]
+    pub begins_with: String,
+    pub called: String,
+    pub icon: String,
+    pub how_many: Option<u64>,
+    pub only_saved_until: Option<u64>,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Rows<T> {
+    pub rows: Vec<T>,
+    pub has_more: bool,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Did {
+    #[key]
+    pub number: u64,
+    pub at: u64,
+    pub who: String,
+    pub what: String,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Version {
+    #[key]
+    pub name: String,
+    pub number: u64,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub bytes: u64,
+    pub look: String,
+    pub is: String,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Changed {
+    #[key]
+    pub number_and_from: String,
+    pub version: Version,
+    pub by: Did,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Differs {
+    #[key]
+    pub name: String,
+    pub was: Option<Version>,
+    pub is: Option<Version>,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Text {
+    pub text: String,
+    pub bytes_left_out: u64,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct WhatIsThere {
+    pub version: Version,
+    pub about: String,
+    pub content: Text,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct WhatWasDone {
+    pub did: Did,
+    pub note: Text,
+    pub changed: Vec<Differs>,
+    pub changed_more: bool,
+}
+
+pub type Seen = u64;
+pub type Told<T> = Result<(Seen, Result<T, String>), String>;

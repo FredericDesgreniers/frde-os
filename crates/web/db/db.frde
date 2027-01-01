@@ -1,304 +1,22 @@
 use fos_web_data::*;
-use fos_web_ui::{icons, Button, Card, Code, Drawing, Note, Notice, Page, Progress, Row, Slider, Tone};
-use web::{action, follow_each, memo, quietly, signal, start, window, Children, Html, Live, Loading};
+use fos_web_db::{size, Answers, Browse, Inside, Look, Looks, NamesOfEach, Overview, AS_IT_IS};
+use fos_web_ui::{icons, Button, Card, Note, Notice, Page, Progress, Row, Tone};
+use web::{action, follow_each, memo, signal, start, window, Children, Html, Live, Loading};
 
 mod machine;
 use machine::*;
 
-const AT_FIRST: u64 = 100;
-const TIMES_MORE: u64 = 8;
-const LETTERS_AT_FIRST: u64 = 20_000;
-
-#[derive(Clone, PartialEq)]
-enum Where {
-    Happened,
-    Event(u64),
-    Under(String),
-    Thing(String),
-    Between(u64, u64),
-}
-
-impl KindOfThing {
-    fn drawing(&self) -> Drawing {
-        match &self.icon[..] { "file-text" => icons::FILE_TEXT, "layout-dashboard" => icons::LAYOUT_DASHBOARD, "cpu" => icons::CPU, _ => icons::DATABASE }
-    }
-}
-const MOST_IN_THE_SIDEBAR: u64 = 50;
-
-fn encoded(name: &str) -> String {
-    name.bytes().map(|b| if b.is_ascii_alphanumeric() || b"/-_.".contains(&b) { (b as char).to_string() } else { format!("%{b:02X}") }).collect()
-}
-fn decoded(text: &str) -> String {
-    let (mut out, mut rest) = (vec![], text.as_bytes());
-    while let Some((b, after)) = rest.split_first() {
-        let code = (*b == b'%').then(|| after.get(..2)).flatten().and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
-        out.push(code.unwrap_or(*b));
-        rest = if code.is_some() { &after[2..] } else { after };
-    }
-    String::from_utf8_lossy(&out).to_string()
-}
-
-#[derive(Clone, PartialEq)]
-struct Address {
-    what: Where,
-    then: Option<u64>,
-}
-impl Address {
-    fn read(text: &str) -> Address {
-        let (path, then) = text.split_once("?then=").map_or((text, None), |(p, n)| (p, n.parse().ok()));
-        let (first, rest) = path.split_once('/').unwrap_or((path, ""));
-        let what = match first {
-            "event" => rest.parse().ok().map(Where::Event),
-            "between" => rest.split_once('/').and_then(|(a, b)| Some(Where::Between(a.parse().ok()?, b.parse().ok()?))),
-            "in" if !rest.is_empty() => Some(Where::Under(decoded(rest))),
-            "thing" => Some(Where::Thing(decoded(rest))),
-            _ => None,
-        };
-        Address { what: what.unwrap_or(Where::Happened), then }
-    }
-    fn link(what: &Where, then: Option<u64>) -> String {
-        let path = match what {
-            Where::Happened => "all".to_string(),
-            Where::Event(n) => format!("event/{n}"),
-            Where::Under(kind) => format!("in/{}", encoded(kind)),
-            Where::Thing(name) => format!("thing/{}", encoded(name)),
-            Where::Between(a, b) => format!("between/{a}/{b}"),
-        };
-        format!("#{path}{}", then.map_or(String::new(), |n| format!("?then={n}")))
-    }
-}
-
-fn when(ms: u64) -> String {
-    window::moment(ms as f64 / 1000.0)
-}
-fn when_if_ever(ms: Option<i64>, otherwise: &str) -> String {
-    ms.map_or(otherwise.to_string(), |ms| when(ms as u64))
-}
-fn size(bytes: u64) -> String {
-    match bytes {
-        0..1000 => format!("{bytes} B"),
-        1000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
-    }
-}
-fn short(name: &str) -> String {
-    name.split_once('/').map_or(name, |(_, n)| n).to_string()
-}
-fn kind_of<'a>(name: &str, kinds: &'a [KindOfThing]) -> Option<&'a KindOfThing> {
-    kinds.iter().find(|k| name.starts_with(&k.begins_with[..]))
-}
-
-impl Differs {
-    fn how(&self) -> &'static str {
-        let is_there = |v: &Option<Version>| v.as_ref().is_some_and(|v| v.is != "gone");
-        match (is_there(&self.was), is_there(&self.is)) { (false, _) => "New", (_, false) => "Gone", _ => "Changed" }
-    }
-    fn in_words(&self) -> String {
-        match (&self.was, &self.is, self.how()) {
-            (_, Some(is), "New") => is.in_words(),
-            (Some(was), _, "Gone") => was.in_words(),
-            (Some(was), Some(is), _) => format!("{} → {}", was.in_words(), is.in_words()),
-            _ => String::new(),
-        }
-    }
-}
-impl Version {
-    fn in_words(&self) -> String {
-        match &self.is[..] {
-            "gone" => "gone".to_string(),
-            "being_erased" => "being erased for good".to_string(),
-            "kept_later" => "changed here, and its text was kept with a later event because it's long".to_string(),
-            _ if self.bytes == 0 => "empty".to_string(),
-            _ => self.look.clone(),
-        }
-    }
-    fn is_only_for_some_time(&self) -> bool { self.from.is_some() || self.to.is_some() }
-    fn size(&self) -> Option<String> {
-        if self.is == "kept" { Some(size(self.bytes)) } else { None }
-    }
-}
-
-fn what_is_wrong<T: 'static>(all: Live<Result<T, String>>) -> Live<Option<String>> {
-    memo(|| all.with(|a| a.as_ref().err().cloned()))
-}
-fn rows<T: Clone + PartialEq + 'static>(all: Live<Result<Rows<T>, String>>) -> Live<Vec<T>> {
-    memo(|| all.with(|a| a.as_ref().map_or(vec![], |r| r.rows.clone())))
-}
-fn has_more<T: 'static>(all: Live<Result<Rows<T>, String>>) -> Live<bool> {
-    memo(|| all.with(|a| a.as_ref().is_ok_and(|r| r.has_more)))
-}
-fn that_say<T: Clone + PartialEq + 'static>(of: Live<Vec<T>>, sought: Live<String>, words: fn(&T) -> String) -> Live<Vec<T>> {
-    memo(|| {
-        let sought = sought.with(|s| s.to_lowercase());
-        of.with(|all| all.iter().filter(|t| words(t).to_lowercase().contains(&sought[..])).cloned().collect::<Vec<_>>())
-    })
-}
+const ANSWERS: Answers = Answers {
+    transactions: &|place, seen, until, most| transactions(place, seen, until, most),
+    transaction: &|place, seen, number, most| transaction(place, seen, number, most),
+    things: &|place, seen, under, known, most| things(place, seen, under, known, most),
+    history: &|place, seen, name, most| history(place, seen, name, most),
+    value: &|place, seen, name, known, most| value(place, seen, name, known, most),
+    differences: &|place, seen, since, until, most| differences(place, seen, since, until, most),
+};
 
 fn Group(children: Children) -> Html { <div style="display:contents">{children}</div> }
 fn Soon(children: Children) -> Html { <Loading instead={<Quiet>"One moment"</Quiet>}><Group>{children}</Group></Loading> }
-fn Wrong(why: Live<Option<String>>) -> Html { <Group>{for w in why { <Strip><Notice tone={Tone::Warn} icon={icons::BELL}>{w}</Notice></Strip> }}</Group> }
-fn HowMany(shown: Live<usize>, of: Live<usize>, has_more: Live<bool>, more: impl Fn() + 'static) -> Html {
-    let (more, _) = signal(more);
-    <Foot>
-        <span>{if of.get() == 1 && shown.get() == 1 { "1 row".to_string() } else if shown.get() == of.get() { format!("{} rows", of.get()) } else { format!("{} of {} rows", shown.get(), of.get()) }}{if has_more.get() { ", and there are more" } else { "" }}</span>
-        {if has_more.get() { <Press press={|| more.with(|m| m())}>"Show more"</Press> }}
-    </Foot>
-}
-fn Left(of: Live<Text>, more: impl Fn() + 'static) -> Html {
-    let (more, _) = signal(more);
-    <Group>{if of.bytes_left_out.get() > 0 { <div><small>{format!("{} more isn't shown. ", size(of.bytes_left_out.get()))}</small><Press press={|| more.with(|m| m())}>"Show more"</Press></div> }}</Group>
-}
-
-fn Events(chosen: Live<Option<u64>>, then: Live<Option<u64>>, sought: Live<String>) -> Html {
-    let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (then.get(), most.get()), |(then, most), seen| transactions(IN_THE_MIDDLE, seen, then, most)).is;
-    let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
-    let found = that_say(rows, sought, |d| format!("{} {} {}", d.number, d.who, d.what));
-    <Soon>
-        <Wrong why={wrong} />
-        <Table called="Events" empty="No events" columns={vec![(Column::Number, "#"), (Column::Short, "Time"), (Column::Short, "Who"), (Column::Long, "What")]}>{for d in found { <Line is_here={chosen.get() == Some(d.number.get())}>
-            <Cell is={Column::Number} text={d.number.get().to_string()} />
-            <Cell is={Column::Short} text={when(d.at.get())} />
-            <Cell is={Column::Short} text={d.who} />
-            <Cell is={Column::Long} text={d.what} to={Address::link(&Where::Event(d.number.get()), then.get())} />
-        </Line> }}</Table>
-        <HowMany shown={found.with(|f| f.len())} of={rows.with(|r| r.len())} has_more={more} more={|| set_most.update(|m| *m *= TIMES_MORE)} />
-    </Soon>
-}
-
-fn Entities(kind: Live<String>, chosen: Live<String>, then: Live<Option<u64>>, sought: Live<String>, only_saved_until: Live<Option<u64>>) -> Html {
-    let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (kind.get(), then.get(), most.get()), |(kind, then, most), seen| things(IN_THE_MIDDLE, seen, kind, then, most)).is;
-    let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
-    let found = that_say(rows, sought, |v| format!("{} {}", v.name, v.look));
-    <Soon>
-        {for saved in only_saved_until { <Strip><small>{format!("Saved now and then, last at event {}. Anything newer is in the events.", saved.get())}</small></Strip> }}
-        <Wrong why={wrong} />
-        <Table called="Entities" empty="Nothing here" columns={vec![(Column::Long, "Name"), (Column::Code, "Value"), (Column::Number, "Size"), (Column::Number, "Since event")]}>{for v in found { <Line is_here={chosen.get() == v.name.get()}>
-            <Cell is={Column::Long} text={short(&v.name.get())} to={Address::link(&Where::Thing(v.name.get()), then.get())} />
-            <Cell is={Column::Code} text={v.with(|v| v.in_words())} />
-            <Cell is={Column::Number} text={v.with(|v| v.size()).unwrap_or_default()} />
-            <Cell is={Column::Number} text={v.number.get().to_string()} />
-        </Line> }}</Table>
-        <HowMany shown={found.with(|f| f.len())} of={rows.with(|r| r.len())} has_more={more} more={|| set_most.update(|m| *m *= TIMES_MORE)} />
-    </Soon>
-}
-
-fn Changes(rows: Live<Vec<Differs>>, kinds: Live<Vec<KindOfThing>>, then: Live<Option<u64>>, empty: Live<String>) -> Html {
-    <Table called="Changes" empty={empty} columns={vec![(Column::Short, "Change"), (Column::Short, "Kind"), (Column::Long, "Name"), (Column::Code, "Before"), (Column::Code, "After")]}>{for d in rows { <Line>
-        <Cell is={Column::Short} text={d.with(|d| d.how().to_string())} tone={d.with(|d| match d.how() { "New" => Some(Tone::Good), "Gone" => Some(Tone::Bad), _ => Some(Tone::Accent) })} />
-        <Cell is={Column::Short} text={d.name.with(|n| kinds.with(|all| kind_of(n, all).map_or(String::new(), |k| k.called.clone())))} />
-        <Cell is={Column::Long} text={d.name.with(|n| short(n))} to={Address::link(&Where::Thing(d.name.get()), then.get())} />
-        <Cell is={Column::Code} text={d.was.with(|v| v.as_ref().map_or(String::new(), |v| v.in_words()))} />
-        <Cell is={Column::Code} text={d.is.with(|v| v.as_ref().map_or(String::new(), |v| v.in_words()))} />
-    </Line> }}</Table>
-}
-
-fn Between(both: Live<(u64, u64)>, kinds: Live<Vec<KindOfThing>>, sought: Live<String>) -> Html {
-    let (most, set_most) = signal(AT_FIRST);
-    let all = follow_each(|| (both.get(), most.get()), |((since, until), most), seen| differences(IN_THE_MIDDLE, seen, since, until, most)).is;
-    let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
-    let found = that_say(rows, sought, |d| d.name.clone());
-    <Soon>
-        <Wrong why={wrong} />
-        <Changes rows={found} kinds={kinds} then={Some(both.get().1)} empty="Nothing is different" />
-        <HowMany shown={found.with(|f| f.len())} of={rows.with(|r| r.len())} has_more={more} more={|| set_most.update(|m| *m *= TIMES_MORE)} />
-    </Soon>
-}
-
-fn Event(number: Live<u64>, kinds: Live<Vec<KindOfThing>>) -> Html {
-    let (most, set_most) = signal(LETTERS_AT_FIRST);
-    let it = follow_each(|| (number.get(), most.get()), |(number, most), seen| transaction(BESIDE, seen, number, most)).is;
-    let (wrong, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
-    <Soon>
-        <Wrong why={wrong} />
-        {for f in found { <Group>
-            <Part title="Event"><Facts>
-                <Fact name="What" is={f.did.what} />
-                <Fact name="Who" is={f.did.who} />
-                <Fact name="Time" is={when(f.did.at.get())} />
-            </Facts></Part>
-            <Part title="Changes" side={if f.changed_more.get() { Some("the first of them".to_string()) } else { None }}><Changes rows={f.changed} kinds={kinds} then={Some(number.get())} empty="Nothing that is kept by itself" /></Part>
-            <Part title="As it was written down"><Code called="The event" text={f.note.text} /><Left of={f.note} more={|| set_most.update(|n| *n *= TIMES_MORE)} /></Part>
-        </Group> }}
-    </Soon>
-}
-
-fn Entity(name: Live<String>, then: Live<Option<u64>>) -> Html {
-    let (letters, set_letters) = signal(LETTERS_AT_FIRST);
-    let (most, set_most) = signal(AT_FIRST);
-    let it = follow_each(|| (name.get(), then.get(), letters.get()), |(name, then, most), seen| value(BESIDE, seen, name, then, most)).is;
-    let all = follow_each(|| (name.get(), most.get()), |(name, most), seen| history(BESIDE_AND_BELOW, seen, name, most)).is;
-    let (wrong, versions, more) = (what_is_wrong(all), rows(all), has_more(all));
-    let (no_value, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
-    let shown = memo(|| found.with(|f| f.as_ref().map(|f| (f.version.number, f.version.from))));
-    let some_are_only_for_some_time = memo(|| versions.with(|all| all.iter().any(|c| c.version.is_only_for_some_time())));
-    let columns = memo(|| {
-        let mut all = vec![(Column::Number, "#"), (Column::Short, "Time"), (Column::Short, "Who"), (Column::Code, "Value")];
-        if some_are_only_for_some_time.get() { all.extend([(Column::Short, "True from"), (Column::Short, "Until")]); }
-        all
-    });
-    <Group>
-        <Soon>
-            <Wrong why={no_value} />
-            {for f in found { <Group>
-                <Part title="Entity"><Facts>
-                    <Fact name="Name" is={f.version.name} />
-                    <Fact name="Since event" is={f.version.number.get().to_string()} />
-                    {if f.version.with(|v| v.is_only_for_some_time()) { <Fact name="True from" is={when_if_ever(f.version.from.get(), "always")} /> }}
-                    {if f.version.with(|v| v.is_only_for_some_time()) { <Fact name="Until" is={when_if_ever(f.version.to.get(), "further notice")} /> }}
-                    {for s in memo(|| f.version.with(|v| v.size())) { <Fact name="Size" is={s} /> }}
-                </Facts></Part>
-                <Part title="Value">{if f.version.is.with(|i| i != "kept") { <p><small>{f.version.with(|v| v.in_words())}</small></p> } else { <Code called="Value" text={f.content.text} /> }}<Left of={f.content} more={|| set_letters.update(|n| *n *= TIMES_MORE)} /></Part>
-                {if f.about.with(|a| !a.is_empty()) { <Part title="Kept with it"><Code called="Kept with it" text={f.about} /></Part> }}
-            </Group> }}
-        </Soon>
-        <Part title="History" side="newest first"><Soon>
-            <Wrong why={wrong} />
-            <Table called="History" empty="Nothing with this name was ever kept" columns={columns}>{for c in versions { <Line is_here={shown.get() == Some((c.version.number.get(), c.version.from.get()))}>
-                <Cell is={Column::Number} text={c.version.number.get().to_string()} />
-                <Cell is={Column::Short} text={when(c.by.at.get())} />
-                <Cell is={Column::Short} text={c.by.who} />
-                <Cell is={Column::Code} text={c.version.with(|v| v.in_words())} to={Address::link(&Where::Thing(name.get()), Some(c.version.number.get()))} />
-                {if some_are_only_for_some_time.get() { <Cell is={Column::Short} text={when_if_ever(c.version.from.get(), "always")} /> }}
-                {if some_are_only_for_some_time.get() { <Cell is={Column::Short} text={when_if_ever(c.version.to.get(), "")} /> }}
-            </Line> }}</Table>
-            {if more.get() { <Foot><Press press={|| set_most.update(|m| *m *= TIMES_MORE)}>"Show more"</Press></Foot> }}
-        </Soon></Part>
-    </Group>
-}
-
-fn Then(then: Live<Option<u64>>, first: Live<u64>, last: Live<u64>, go: impl Fn(Option<u64>) + 'static) -> Html {
-    let (go, _) = signal(go);
-    let at = follow_each(|| then.get(), |then, seen| transactions(ABOVE, seen, then, 1)).is;
-    let time = memo(|| at.with(|a| a.as_ref().ok().and_then(|r| r.rows.first().map(|d| when(d.at)))));
-    let there = memo(|| then.get().unwrap_or(last.get()));
-    let span = memo(|| last.get().saturating_sub(first.get()).max(1));
-    let to = |n: u64| go.with(|g| g(if n >= last.get() { None } else { Some(n.max(first.get())) }));
-    <Strip>
-        <Tool called="One event before" icon={icons::CHEVRON_LEFT} is_off={there.get() <= first.get()} press={|| to(there.get().saturating_sub(1))} />
-        <Slider called="When" percent={100.0 * there.get().saturating_sub(first.get()) as f64 / span.get() as f64} set={|p: f64| to(first.get() + (p / 100.0 * span.get() as f64).round() as u64)} />
-        <Tool called="One event after" icon={icons::CHEVRON_RIGHT} is_off={then.get().is_none()} press={|| to(there.get() + 1)} />
-        {match then.get() { None => <Status text="Now" />, Some(n) => <Status text={format!("After event {n}")} tone={Tone::Warn} /> }}
-        {for t in time { <small>{t}</small> }}
-        {if then.get().is_some() { <Press tone={Tone::Accent} press={|| to(u64::MAX)}>"Now"</Press> }}
-        {if then.get().is_some() { <Press press={|| window::go_to(Address::link(&Where::Between(there.get(), last.get()), None).trim_start_matches('#'))}>"What changed since"</Press> }}
-    </Strip>
-}
-
-fn ItsNames(of: Live<String>, kinds: Live<Vec<KindOfThing>>, chosen: Live<String>, then: Live<Option<u64>>) -> Html {
-    let (number, called) = quietly(|| kinds.with(|all| all.iter().position(|k| k.begins_with == of.get()).map_or((0, String::new()), |n| (n as u32, all[n].called.clone()))));
-    <Fold title={called.clone()} is_open_at_first={number == 0}><Names begins_with={of} place={NAMES_OF_THE_FIRST_KIND + number} chosen={chosen} then={then} /></Fold>
-}
-fn Names(begins_with: Live<String>, place: u32, chosen: Live<String>, then: Live<Option<u64>>) -> Html {
-    let all = follow_each(|| (begins_with.get(), then.get()), |(under, then), seen| things(place, seen, under, then, MOST_IN_THE_SIDEBAR)).is;
-    let (names, more) = (rows(all), has_more(all));
-    <Soon>
-        {for v in names { <Go to={Address::link(&Where::Thing(v.name.get()), then.get())} is_here={chosen.get() == v.name.get()} title={short(&v.name.get())} /> }}
-        {if names.with(|n| n.is_empty()) { <Quiet>"Nothing here"</Quiet> }}
-        {if more.get() { <Go to={Address::link(&Where::Under(begins_with.get()), then.get())} title="All of them" /> }}
-    </Soon>
-}
 
 fn NothingToSee(of: Live<String>) -> Html {
     let open = action(async |_, _: ()| unlock(0).await);
@@ -319,47 +37,23 @@ fn App() -> Html {
 }
 
 fn Database(source: Live<String>, told: Live<Result<Overview, String>>, is_lost: Live<bool>) -> Html {
-    let text = window::address();
-    let address = memo(|| text.with(|t| Address::read(t)));
-    let (what, then) = (address.what, address.then);
     let o = memo(|| told.with(|t| t.clone().unwrap_or_default()));
+    let look = Look::at(window::address(), "", o, ANSWERS, AS_IT_IS);
     let (sought, set_sought) = signal(String::new());
-    let go = |then: Option<u64>| window::go_to(Address::link(&what.get(), then).trim_start_matches('#'));
-    let name = memo(|| if let Where::Thing(n) = what.get() { n } else { String::new() });
-    let number = memo(|| if let Where::Event(n) = what.get() { Some(n) } else { None });
-    let both = memo(|| if let Where::Between(a, b) = what.get() { Some((a, b)) } else { None });
-    let kinds = o.kinds;
-    let kind = memo(|| match what.get() { Where::Under(k) => k, Where::Thing(n) => kinds.with(|all| kind_of(&n, all).map_or(String::new(), |k| k.begins_with.clone())), _ => String::new() });
-    let its_kind = memo(|| kinds.with(|all| all.iter().find(|k| k.begins_with == kind.get()).cloned()));
-    let list = memo(|| if kind.get().is_empty() { Where::Happened } else { Where::Under(kind.get()) });
     let percent_used = memo(|| 100.0 * o.used_bytes.get() as f64 / o.room_bytes.get().max(1) as f64);
-    <Bench title={match both.get() { Some((a, b)) => format!("What changed from event {a} to {b}"), None if kind.get().is_empty() => "Events".to_string(), None => its_kind.with(|k| k.as_ref().map_or(kind.get(), |k| k.called.clone())) }}
-        tools={<Find called="Filter" value={sought} set={set_sought} />}
+    <Looks at={look}><Bench title={look.title()} tools={<Find called="Filter" value={sought} set={set_sought} />}
         sidebar={<Group>
             <Brand title="Database" icon={icons::DATABASE}>{match &source.get()[..] {
                 "live" if !is_lost.get() => <Status text="Live" tone={Tone::Good} />,
                 "rest" => <Status text="Not running" />,
                 _ => <Status text="No answer" tone={Tone::Warn} />,
             }}</Brand>
-            <Fold title="Browse" is_open_at_first>
-                <Go to={Address::link(&Where::Happened, then.get())} is_here={both.get().is_none() && list.get() == Where::Happened} title="Events" icon={icons::ACTIVITY} side={o.last.get().to_string()} />
-                {for k in kinds { <Go to={Address::link(&Where::Under(k.begins_with.get()), then.get())} is_here={kind.get() == k.begins_with.get()} title={k.called} icon={k.with(|k| k.drawing())} side={k.how_many.get().map(|n| n.to_string())} /> }}
-            </Fold>
-            {for k in kinds { <ItsNames of={k.begins_with} kinds={kinds} chosen={name} then={then} /> }}
+            <Browse title="Browse" />
+            <NamesOfEach />
             <Foot><span>"Disk"</span><Progress percent={percent_used} /><span>{format!("{:.0}% of {}", percent_used.get(), size(o.room_bytes.get()))}</span></Foot>
         </Group>}>
         {if source.get() == "rest" { <Strip><small>"No tab has your machine open, so this is how it was left. Once one opens, you see it live here."</small></Strip> }}
-        {if both.get().is_none() { <Then then={then} first={o.known_since.get().max(1)} last={o.last} go={go} /> }}
-        <Beside is_open={number.get().is_some() || !name.get().is_empty()} pane={<Group>
-            <PaneTitle title={match number.get() { Some(n) => format!("Event {n}"), None => short(&name.get()) }} close={Address::link(&list.get(), then.get())} />
-            {if number.get().is_some() { <Event number={number.get().unwrap_or(0)} kinds={kinds} /> } else { <Entity name={name} then={then} /> }}
-        </Group>}>
-            {match what.get() {
-                Where::Between(..) => <Between both={both.get().unwrap_or((0, 0))} kinds={kinds} sought={sought} />,
-                _ if !kind.get().is_empty() => <Entities kind={kind} chosen={name} then={then} sought={sought} only_saved_until={its_kind.with(|k| k.as_ref().and_then(|k| k.only_saved_until))} />,
-                _ => <Events chosen={number} then={then} sought={sought} />,
-            }}
-        </Beside>
-    </Bench>
+        <Inside sought={sought} />
+    </Bench></Looks>
 }
 fn main() { start(|| <App />) }

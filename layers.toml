@@ -128,6 +128,10 @@ uses = []
 [fos-web-data]
 uses = ["fos-web-ui"]
 
+# What is in a database, for any page to show: that of the system and those of other programs. Whoever has the page answers its questions.
+[fos-web-db]
+uses = ["fos-web-data", "fos-web-ui"]
+
 [fos-app]
 pure = true
 uses = ["fos-json", "fos-ui"]
@@ -210,7 +214,7 @@ attacks = ["e2e bad-disk", "e2e bad-net", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "fos-web-data", "fos-web-ui", "frde-db"]
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "fos-web-data", "fos-web-db", "fos-web-ui", "frde-db"]
 attacks = [
     "crates/sim/tests/browser.frde a_hostile_page_changes_nothing",
     "crates/sim/tests/look.frde a_disk_at_rest_says_the_same_as_its_machine_and_is_never_written",

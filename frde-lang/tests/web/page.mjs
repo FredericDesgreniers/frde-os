@@ -11,7 +11,9 @@ const folder = path.dirname(page);
 fs.accessSync(page);
 const kinds = { ".html": "text/html", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css" };
 const own = fs.mkdtempSync(path.join(os.tmpdir(), "frde-chrome-"));
-const start = `import test from "/${path.basename(test)}";
+const start = `const wide = (await (await fetch("/size")).text()).split(",")[0];
+if (parent === window && innerWidth !== Number(wide)) await fetch("/said", { method: "POST", body: "the window is " + innerWidth + " wide and not " + wide });
+import test from "/${path.basename(test)}";
 const is_taken_over = async () => { while (globalThis.$f && !$f.over) await new Promise((f) => setTimeout(f, 1)); };
 const said = await Promise.race([wrong, (test.at_once ? test() : is_taken_over().then(test))]).then(() => "well", (e) => String(e?.stack ?? e));
 fetch("/said", { method: "POST", body: said });`;
@@ -32,6 +34,7 @@ async function press(key, code) {
 }
 const own_files = (q, a) => {
   if (q.url === "/down") return press("ArrowDown", 40).then(() => a.end(), (e) => over(String(e))), true;
+  if (q.url === "/size") return a.end(size), true;
   if (q.url === "/said") {
     let all = "";
     q.on("data", (p) => (all += p)).on("end", () => { a.end(); over(all); });

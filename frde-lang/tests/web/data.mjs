@@ -93,13 +93,14 @@ export default async function () {
   is("a part begins with a bar of its own colour", colour(heading) !== colour(one(".data-pane")) && heading.offsetWidth === one(".data-part").offsetWidth, true);
 
   const table = (name) => one(`table[aria-label=${name}]`).parentElement, sign = (name, s) => table(name).querySelector(`tbody > ${s}`);
-  const empty = (name) => getComputedStyle(table(name).querySelector(".data-empty")).display;
+  const empty = (name) => { const e = table(name).querySelector(".data-empty"); return e ? getComputedStyle(e).display : "none"; };
   const sides = (name, s) => { const [t, e] = [table(name), sign(name, s)].map((e) => e.getBoundingClientRect()); return [e.left - t.left, t.right - e.right].map(Math.round).join(); };
   const first_column = (name) => Math.round(table(name).querySelector("th").getBoundingClientRect().width);
   await becomes("what stands for rows that are on their way", () => !!sign("Late", "is-coming") && !!sign("None", "is-coming"), true);
   is("is as wide as the table, without its sides", sides("Late", "is-coming"), "12,12");
   is("and as high as three rows", sign("Late", "is-coming").offsetHeight, 3 * (matchMedia("(pointer: coarse)").matches ? 36 : 28));
-  is("nobody says that there is nothing before that's known", empty("Late"), "none");
+  is("there is only one sign, also if what is said of none is on its way", [...table("Late").querySelectorAll("is-coming")].filter((s) => s.offsetHeight > 0).length, 1);
+  is("nobody says that there is nothing before that's known", table("Late").textContent.includes("Nothing came"), false);
   await becomes("what went wrong", () => sign("Fails", "went-wrong")?.textContent, "It broke Try again");
   globalThis.may_panic = false;
   is("is as wide as the table too", sides("Fails", "went-wrong"), "12,12");

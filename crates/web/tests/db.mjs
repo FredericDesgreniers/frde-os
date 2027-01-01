@@ -306,16 +306,21 @@ async function whileALongAnswerComesItSaysThatItListens({ open, anotherComputer 
   if ((await db.run(`side()`)).includes("Deals")) fail("it shows an answer that hasn't come yet");
   anotherComputer.say(answer.slice(3 * a) + "\n");
   await db.until(`side().includes("Live") && side().includes("Deals")`);
+  const { ask: again } = await heardSoon((note) => note.ask?.question === "overview" && note.ask.seen === 8);
+  const [deals] = overview.kinds, later = { ...overview, last: 9, kinds: [{ ...deals, begins_with: "account/", called: "Accounts" }, { ...deals, called: "Trades" }] };
+  anotherComputer.say(JSON.stringify({ told: { tab: again.tab, n: again.n, looked: { upto: 9, shown: { overview: later } } } }) + "\n");
+  await db.until(`all(".data-fold > button").map((b) => b.querySelector("span").textContent).join() === "Browse,Accounts,Trades"`);
+  await heardSoon((note) => note.ask?.question.things?.under === "account/");
 }
 
 function thePageAndTheMachineMeanTheSame() {
   const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
-  const [machine, page, asksIt] = ["../../harness/src/look.frde", "../db/machine.frde", "../page/db.html"].map(read);
+  const [machine, forms, page, asksIt] = ["../../harness/src/look.frde", "../../web-db/src/questions.frde", "../db/machine.frde", "../page/db.html"].map(read);
   const [ofAScreen, ofAViewer] = [["../src/tabs.frde", /SAYS_THAT_IT_STILL_LISTENS_EVERY_MS: u64 = ([\d_]+)/], ["../page/look.js", /EVERY_MS_WHILE_A_LONG_ANSWER_COMES = ([\d_]+)/]].map(([file, says]) => read(file).match(says)[1]);
   if (ofAScreen !== ofAViewer) fail(`a screen says that it listens every ${ofAScreen} ms, and this page every ${ofAViewer}`);
   const names = (fields) => [...fields.matchAll(/(\w+): /g)].map((m) => m[1]).join();
   const structs = (text) => Object.fromEntries([...text.matchAll(/pub struct (\w+)(?:<T>)? \{\n([^}]*)\}/g)].map((m) => [m[1], names(m[2].replace(/\/\/.*/g, ""))]));
-  const [ofTheMachine, ofThePage] = [structs(machine), structs(page)];
+  const [ofTheMachine, ofThePage] = [structs(machine), structs(forms)];
   if (Object.keys(ofThePage).length < 9) fail("the page has fewer structs than it needs");
   for (const [name, fields] of Object.entries(ofThePage)) if (ofTheMachine[name] !== fields) fail(`${name} is ${ofTheMachine[name]} for the machine and ${fields} for the page`);
   const given = new Function(`return ${asksIt.match(/const GIVEN = (\{.*\});/)[1]}`)();

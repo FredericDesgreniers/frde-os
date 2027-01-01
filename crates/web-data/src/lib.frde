@@ -25,7 +25,7 @@ const HALF_OF_AN_EDGE: f64 = 4.0;
 fn width_of(called: &'static str, side: Side) -> (Live<Option<String>>, Html) {
     let (width, set_width) = signal(None::<f64>);
     let (held_at, hold) = signal(None::<f64>);
-    effect(|| (), move |_| if let Some(w) = window::remembered(called).and_then(|w| w.parse::<f64>().ok()).filter(|w| w.is_finite()) { set_width.set(Some(w)) });
+    effect(|| (), move |_| if let Some(w) = window::remembered(called).and_then(|w| w.parse::<f64>().ok()).filter(|w| w.is_finite()) { set_width.set(Some(w.max(LEAST))) });
     let goes_to = move |middle: f64, room: f64| {
         let w = if side == Side::Left { middle } else { room - middle };
         let w = Some(w.min(room - ROOM_FOR_THE_REST).max(LEAST).round());
