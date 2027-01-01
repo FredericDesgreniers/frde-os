@@ -1,0 +1,37 @@
+200000 true
+750
+true true
+200000
+here 2
+Err(DirectoryNotEmpty)
+Ok(()) false
+here true
+Err(NotFound) Err(NotADirectory)
+Ok(()) true true
+true
+Err(NotFound)
+Ok(()) false
+<at>
+<at> <at>/a b
+1 2 <at>
+none 2 none
+[255, 61, 10]
+[255, 61]
+true true
+true
+/a/b/c without /a: Ok("b/c")
+/a/b/c without /a/b/c: Ok("")
+/a//b/./c/ without /a/b: Ok("c")
+a/b without a/: Ok("b")
+/a/b without a: Err(StripPrefixError(()))
+/ab without /a: Err(StripPrefixError(()))
+a without : Ok("a")
+./a/b without .: Ok("a/b")
+/a without /: Ok("a")
+a without a/b: Err(StripPrefixError(()))
+one
+two
+{1, 3}
+NotFound
+another one in /
+exit 0

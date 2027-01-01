@@ -1,3 +1,4 @@
+# Cargo can't build the compiler: `make.sh` does. This says which layers it uses, for `./os check`, and its version.
 [package]
 name = "frde-lang"
 version = "0.1.0"

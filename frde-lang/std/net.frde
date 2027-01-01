@@ -227,9 +227,12 @@ impl TcpListener {
         s.listen()?;
         Ok(TcpListener(s))
     }
+    pub fn incoming(&self) -> Incoming { Incoming(self) }
     pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> { let (s, from) = self.0.accept()?; Ok((TcpStream(s), SocketAddr::from_linux(&from))) }
     pub fn local_addr(&self) -> io::Result<SocketAddr> { self.0.address(51) }
 }
+pub struct Incoming(&TcpListener);
+impl Iterator for Incoming { type Item = io::Result<TcpStream>; fn next(&mut self) -> Option<io::Result<TcpStream>> { Some(self.0.accept().map(|a| a.0)) } }
 pub struct UdpSocket(Socket);
 impl UdpSocket {
     pub fn bind(to: impl ToSocketAddrs) -> io::Result<UdpSocket> {

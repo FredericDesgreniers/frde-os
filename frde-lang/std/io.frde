@@ -3,7 +3,7 @@ use crate::{fmt, arch::x86_syscall};
 pub struct Error { code: i32, own_words: &static str }
 pub type Result<T> = crate::result::Result<T, Error>;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum ErrorKind { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, WriteZero, BrokenPipe, Other, WouldBlock, TimedOut, ConnectionRefused, ConnectionReset, AddrInUse, Interrupted }
+pub enum ErrorKind { NotFound, PermissionDenied, AlreadyExists, InvalidInput, InvalidData, UnexpectedEof, WriteZero, BrokenPipe, Other, WouldBlock, TimedOut, ConnectionRefused, ConnectionReset, AddrInUse, Interrupted, NotADirectory, IsADirectory, DirectoryNotEmpty }
 impl Error {
     pub fn new(kind: ErrorKind, what: &static str) -> Error { Error { code: -(kind as i32) - 1, own_words: what } }
     pub fn other(what: &static str) -> Error { Error::new(ErrorKind::Other, what) }
@@ -13,6 +13,9 @@ impl Error {
         match self.code {
             2 | -1 => NotFound,
             4 | -15 => Interrupted,
+            20 | -16 => NotADirectory,
+            21 | -17 => IsADirectory,
+            39 | -18 => DirectoryNotEmpty,
             1 | 13 | -2 => PermissionDenied,
             17 | -3 => AlreadyExists,
             22 | -4 => InvalidInput,

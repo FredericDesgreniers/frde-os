@@ -1,0 +1,83 @@
+//! Copies of files, other programs that are given paths, what's left of a path, and who comes to a port.
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::process::CommandExt;
+use std::os::unix::fs::{symlink, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::{env, ffi::OsStr, fs, process::Command};
+fn copies(at: &Path) {
+    let (from, to) = (at.join("from"), at.join("to"));
+    let all: Vec<u8> = (0..200_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(&from, &all).unwrap();
+    fs::set_permissions(&from, fs::Permissions::from_mode(0o750)).unwrap();
+    fs::write(&to, vec![1; 300_000]).unwrap();
+    println!("{} {}", fs::copy(&from, &to).unwrap(), fs::read(&to).unwrap() == all);
+    println!("{:o}", fs::metadata(&to).unwrap().permissions().mode() & 0o777);
+    println!("{} {}", fs::copy(at, at.join("x")).is_err(), fs::copy(at.join("none"), &to).is_err());
+    println!("{}", fs::read(&to).unwrap().len());
+}
+fn removes(at: &Path) {
+    let (gone, stays) = (at.join("gone"), at.join("stays"));
+    fs::create_dir_all(gone.join("a/b/c")).unwrap();
+    fs::create_dir_all(stays.join("in it")).unwrap();
+    for n in 0..1500 { fs::write(gone.join(format!("a/b/a file with a rather long name {n}")), "").unwrap(); }
+    fs::write(stays.join("file"), "here").unwrap();
+    symlink(&stays, gone.join("a/link")).unwrap();
+    symlink("nowhere", gone.join("a/b/broken")).unwrap();
+    fs::hard_link(stays.join("file"), gone.join("same")).unwrap();
+    println!("{} {}", fs::read_to_string(gone.join("same")).unwrap(), fs::read_dir(&gone).unwrap().count());
+    println!("{:?}", fs::remove_dir(&gone).map_err(|e| e.kind()));
+    println!("{:?} {}", fs::remove_dir_all(&gone), gone.exists());
+    println!("{} {}", fs::read_to_string(stays.join("file")).unwrap(), stays.join("in it").is_dir());
+    println!("{:?} {:?}", fs::remove_dir_all(&gone).map_err(|e| e.kind()), fs::remove_dir_all(stays.join("file")).map_err(|e| e.kind()));
+    symlink(&stays, at.join("link")).unwrap();
+    println!("{:?} {} {}", fs::remove_dir_all(at.join("link")), fs::symlink_metadata(at.join("link")).is_err(), stays.join("file").exists());
+    println!("{}", fs::canonicalize(at.join("stays/../stays/./file")).unwrap() == fs::canonicalize(at).unwrap().join("stays/file"));
+    println!("{:?}", fs::canonicalize(at.join("none")).map_err(|e| e.kind()));
+    println!("{:?} {}", fs::remove_dir(stays.join("in it")), stays.join("in it").exists());
+}
+fn programs(at: &Path) {
+    let said = |c: &mut Command| String::from_utf8_lossy(&c.output().unwrap().stdout).replace(at.to_str().unwrap(), "<at>");
+    print!("{}", said(Command::new("pwd").current_dir(at)));
+    print!("{}", said(Command::new("echo").arg(at).args([at.join("a"), PathBuf::from("b")])));
+    let sh = || { let mut c = Command::new("sh"); c.args(["-c", "echo ${ONE-none} ${TWO-none} ${THREE-none}"]); c };
+    print!("{}", said(sh().envs([("ONE", "1"), ("TWO", "2")]).env("THREE", at)));
+    print!("{}", said(sh().envs([("ONE", "1"), ("TWO", "2")]).env_remove("ONE")));
+    let no_text = OsStr::from_bytes(b"\xff=");
+    println!("{:?}", Command::new("printenv").arg("ODD").env("ODD", no_text).output().unwrap().stdout);
+    println!("{:?}", Command::new("printf").arg("%s").arg(no_text).output().unwrap().stdout);
+    println!("{} {}", env::var_os("PATH").is_some(), env::var_os("SURELY_NOT_THERE").is_none());
+    println!("{}", env::vars_os().any(|(k, v)| k == "PATH" && Some(v) == env::var_os("PATH")));
+}
+fn paths() {
+    for (p, of) in [("/a/b/c", "/a"), ("/a/b/c", "/a/b/c"), ("/a//b/./c/", "/a/b"), ("a/b", "a/"), ("/a/b", "a"), ("/ab", "/a"), ("a", ""), ("./a/b", "."), ("/a", "/"), ("a", "a/b")] {
+        println!("{p} without {of}: {:?}", Path::new(p).strip_prefix(of));
+    }
+}
+fn who_comes() {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let to = l.local_addr().unwrap();
+    let t = std::thread::spawn(move || for w in ["one", "two"] { TcpStream::connect(to).unwrap().write_all(w.as_bytes()).unwrap(); });
+    for s in l.incoming().take(2) { let mut w = String::new(); s.unwrap().read_to_string(&mut w).unwrap(); println!("{w}"); }
+    t.join().unwrap();
+}
+fn becomes_another() {
+    let why = Command::new("surely-not-there").exec();
+    println!("{:?}", why.kind());
+    std::io::stdout().flush().unwrap();
+    println!("{}", Command::new("sh").args(["-c", "echo $0 $MORE in $(pwd)", "another"]).env("MORE", "one").current_dir("/").exec());
+}
+fn main() {
+    let at = env::temp_dir().join(format!("frde-folders-{}", std::process::id()));
+    fs::create_dir_all(&at).unwrap();
+    copies(&at);
+    removes(&at);
+    programs(&at);
+    fs::remove_dir_all(&at).unwrap();
+    paths();
+    who_comes();
+    println!("{:?}", &BTreeSet::from([1, 2, 3]) - &BTreeSet::from([2, 4]));
+    becomes_another();
+}
