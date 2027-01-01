@@ -1058,6 +1058,43 @@ fn what_is_refused_costs_nothing_of_the_past() {
     assert!(refused > 100 && forgot > 20 && waited > 50, "{refused} refused, {forgot} forgot, {waited} waited");
 }
 
+// WHY: this is how the system uses it. Should it ever hear that the disk is full, it can't start any more.
+fn lives_on_a_small_disk(seed: u64) -> u64 {
+    let mut rng = Rng::new(seed);
+    let mut s = Store::format(SimDisk::new(640 + rng.below(1400), seed), 1, Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: true }, no_marks).unwrap();
+    let all_it_keeps = s.bytes_for_files() / (4 + rng.below(8));
+    let (names, mut saved_last, mut written_since) = (1 + rng.below(40), 0, 0);
+    for _ in 0..600 {
+        let tx = s.last_tx() + 1;
+        let saves_all = written_since > s.bytes_for_files() / 16;
+        let some = if saves_all { names } else { 1 + rng.below(2) };
+        let facts: Vec<Known> = (0..some).map(|n| {
+            let name = if saves_all { n } else { rng.below(names) };
+            Known { key: format!("file {name}").into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8; rng.below(all_it_keeps / names) as usize] }
+        }).collect();
+        written_since += facts.iter().map(|f| f.value.len() as u64).sum::<u64>();
+        commit(&mut s, tx, tx as i64, &facts).unwrap_or_else(|e| panic!("seed {seed}, {tx}: {e:?} {:?}", s.used()));
+        if saves_all {
+            (saved_last, written_since) = (tx, 0);
+        }
+        s.never_forget_after(saved_last);
+        for _ in 0..rng.below(3) {
+            s.step().unwrap();
+        }
+        if rng.one_in(20) {
+            s = open(s.into_device());
+            s.never_forget_after(saved_last);
+        }
+    }
+    s.times_the_past_moved()
+}
+
+#[test]
+fn who_keeps_little_never_hears_that_the_disk_is_full() {
+    let moved: u64 = (0..120).map(lives_on_a_small_disk).sum();
+    assert!(moved > 300, "{moved}");
+}
+
 #[test]
 fn a_flush_without_room_takes_none() {
     let (mut full, mut done) = (0, 0);

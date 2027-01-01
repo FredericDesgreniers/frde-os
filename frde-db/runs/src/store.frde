@@ -450,7 +450,7 @@ impl<D: BlockDevice> Store<D> {
         while self.files.space.free() < self.live_chunks() + 2 * chunks {
             if self.files.space.free_after_more_roots() {
                 self.save_root()?;
-            } else if !self.merge_what_is_there_twice()? && !(self.has_room_once_the_past_is_gone(self.live_chunks() + 2 * chunks) && self.forget_the_oldest()?) {
+            } else if !self.merge_what_is_there_twice()? && !(self.has_room_once_the_past_is_gone(chunks) && self.forget_the_oldest()?) {
                 break;
             }
         }
