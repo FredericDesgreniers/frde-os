@@ -3,7 +3,7 @@ use crate::{
     journal::{Entry, JournalIndex, Mark, Marks, Segment, Unpacked},
     mem::Mem,
     merge::{Flush, Join, Merge, Step},
-    root::{Layout, OpenError, Root, Settings, HEAD, SLOTS},
+    root::{Layout, OpenError, Root, Settings, SLOTS},
     run::{Cache, Cursor, Run},
     space::Space,
     Fact,
@@ -17,6 +17,7 @@ const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
 const LEVELS_THAT_ARE_TOO_MANY_TO_WAIT: usize = 32;
 const SEGMENTS_THAT_BECOME_ONE: usize = 8;
+const MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ: u64 = SLOTS << 32;
 const MOST_IN_MEMORY: usize = 4 << 20;
 const CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE: u32 = 8;
 const BLOCKS_AROUND_A_FILE: u64 = 3;
@@ -135,7 +136,7 @@ impl<D: BlockDevice> Store<D> {
         let space = Space::new(layout.heap(), layout.blocks_of_a_chunk, layout.chunks());
         let last = (root.last_tx, root.last_time);
         Store {
-            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false, no_other_root_can_come_back: true }, cache: Cache::new(32 << 20), unpacked: Default::default(),
+            files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
@@ -154,7 +155,7 @@ impl<D: BlockDevice> Store<D> {
         let wal = Wal::new(layout.wal(), layout.wal_blocks, salt);
         let root = Root { generation: 0, last_tx: 0, last_time: i64::MIN, horizon: 0, next_level: 0, wal: wal.next(), levels: vec![], journal: vec![] };
         let mut store = Store::with(disk, layout, root, wal, mark);
-        store.save_root().map_err(|_| OpenError::Io)?;
+        store.save_root().and_then(|()| store.save_root()).map_err(|_| OpenError::Io)?;
         let says_that_all_before_it_is_there = layout.encode();
         for start_of_a_copy in [layout.blocks_of_a_copy, 0] {
             store.device().write(start_of_a_copy, &says_that_all_before_it_is_there).map_err(io)?;
@@ -169,12 +170,12 @@ impl<D: BlockDevice> Store<D> {
             Err(e) => return Err((e, dev)),
         };
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
-        let (Roots { newest: root, before_it, no_other_can_come_back }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
+        let (Roots { newest: root, before_it, is_there_twice }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
             let root = &roots.newest;
             let wal = Wal::recover(&mut disk, layout.wal(), layout.wal_blocks, layout.salt, root.wal);
             let wal = wal.map_err(|e| match e {
-                RecoverError::Lost { .. } => OpenError::Corrupt { tx: root.last_tx + 1 },
-                RecoverError::Io => OpenError::Io,
+                RecoverError::Lost { .. } if !disk.is_only_read() => OpenError::Corrupt { tx: root.last_tx + 1 },
+                RecoverError::Lost { .. } | RecoverError::Io => OpenError::Io,
             })?;
             Ok((roots, wal))
         }) {
@@ -189,7 +190,9 @@ impl<D: BlockDevice> Store<D> {
             return Err((OpenError::Corrupt { tx }, store.into_device()));
         }
         before_it.iter().flat_map(|r| r.files()).for_each(|f| store.files.space.stay_until_there_is_another_root(&f.chunks));
-        store.files.no_other_root_can_come_back = no_other_can_come_back;
+        if !is_there_twice && !store.files.disk.is_only_read() {
+            let _if_not_it_says_so_at_the_first_write = store.save_root();
+        }
         store.files.nobody_needs_what_is_free();
         let repaired = written_again + store.files.disk.repaired();
         Ok(Opened { store, not_in_files_yet: wal.records, torn_tail: wal.torn_tail, repaired })
@@ -292,6 +295,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub fn save(&mut self, record: &[u8]) -> Result<Saved, StoreError> {
+        self.replace_what_may_hide_a_newer_root()?;
         let has_others_in_memory = self.frozen.is_some() || self.not_saved_yet.as_ref().is_some_and(|n| n.bytes_before > 0);
         let goes_in_the_ring = self.wal.has_room_for(record.len());
         if has_others_in_memory && !goes_in_the_ring {
@@ -304,13 +308,15 @@ impl<D: BlockDevice> Store<D> {
         }
         if goes_in_the_ring {
             self.wal.append(&mut self.files.disk, record).map_err(|_| StoreError::Failed)?;
+        } else {
+            self.wal.leaves_one_out();
         }
         self.not_saved_yet = None;
         self.active.until = self.wal.next();
         let _it_is_saved_and_the_next_one_hears_of_it = if goes_in_the_ring {
             self.write_what_is_due()
         } else {
-            // WHY: no record in the ring has it. Should the newest root be lost, the one before must not lead past it without a word. And nothing may follow it in the ring if it didn't get there.
+            // WHY: no record in the ring has it, so both roots have to. And nothing may follow it in the ring if it didn't get there.
             let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root());
             done.inspect_err(|_| self.files.disk.gives_up())?;
             self.do_what_cannot_wait()
@@ -338,6 +344,7 @@ impl<D: BlockDevice> Store<D> {
         if self.not_saved_yet.is_some() {
             return Err(StoreError::Failed);
         }
+        self.replace_what_may_hide_a_newer_root()?;
         if self.active.is_empty() {
             return Ok(());
         }
@@ -404,7 +411,24 @@ impl<D: BlockDevice> Store<D> {
         Ok(())
     }
 
+    // WHY: a root that couldn't be read may come back once its files were used for something else. So both are replaced before anything else is written, by some that count as newer.
+    // Whoever only reads changes nothing, so that the next opening can still find it.
+    fn replace_what_may_hide_a_newer_root(&mut self) -> Result<(), StoreError> {
+        if !self.files.disk.is_only_read() {
+            return Ok(());
+        }
+        self.files.disk.only_reads(false);
+        self.generation += MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ;
+        self.save_one_root()?;
+        self.save_one_root()
+    }
+
     pub(crate) fn save_root(&mut self) -> Result<(), StoreError> {
+        self.replace_what_may_hide_a_newer_root()?;
+        self.save_one_root()
+    }
+
+    fn save_one_root(&mut self) -> Result<(), StoreError> {
         let generation = self.generation + 1;
         let (last_tx, last_time, wal) = self.in_files;
         let (levels, journal) = (core::mem::take(&mut self.levels), core::mem::take(&mut self.journal));
@@ -475,6 +499,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn begin_to_merge(&mut self, r: core::ops::Range<usize>) -> Result<(), StoreError> {
+        self.replace_what_may_hide_a_newer_root()?;
         let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
         let most = self.most_bytes_of_what_is_over();
         match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
@@ -484,13 +509,19 @@ impl<D: BlockDevice> Store<D> {
         Ok(())
     }
 
+    fn begin_to_join(&mut self, r: core::ops::Range<usize>) -> Result<(), StoreError> {
+        self.replace_what_may_hide_a_newer_root()?;
+        self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
+        Ok(())
+    }
+
     fn join_as_many_segments_as_fit(&mut self) -> Result<bool, StoreError> {
         self.finish_what_began()?;
         let chunks: Vec<u32> = self.journal.iter().map(|(s, _)| if s.is_damaged { u32::MAX } else { s.file.chunk_count() }).collect();
         let so_few_that_it_can_be_forgotten_in_parts = self.files.space.chunks() / 16;
         let Some(r) = largest_that_fits(&chunks, self.room_to_merge().min(so_few_that_it_can_be_forgotten_in_parts)) else { return Ok(false) };
         let before = self.journal.len();
-        self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
+        self.begin_to_join(r)?;
         self.finish_what_began()?;
         Ok(self.journal.len() < before)
     }
@@ -732,7 +763,7 @@ impl<D: BlockDevice> Store<D> {
         if let Some(r) = self.segments_to_join() {
             let chunks = self.journal[r.clone()].iter().map(|(s, _)| s.file.chunk_count()).sum::<u32>();
             if self.has_room_beside_a_flush(chunks) {
-                self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
+                self.begin_to_join(r)?;
                 return Ok(true);
             }
         }
@@ -959,35 +990,30 @@ fn find_layout<D: BlockDevice>(dev: &mut D) -> Result<(Layout, CopiesOfItWritten
 struct Roots {
     newest: Root,
     before_it: Option<Root>,
-    // WHY: one that can't be read just now, or that only one copy has, may be all that is left at another opening. Then its files have to be there.
-    no_other_can_come_back: bool,
+    is_there_twice: bool,
 }
 
+// WHY: after a power cut the older root may not lead to all that the newest does, or be torn. Then one more is saved, so that either can be lost.
 fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<Roots, OpenError> {
-    let mut before_it: Option<Root> = None;
-    let mut best: Option<(Root, Vec<u8>)> = None;
-    let mut right = vec![];
-    let (mut could_not_be_read, mut all_copies_are_the_same, mut of_the_first_copy) = (false, true, vec![]);
+    let mut all_could_be_read = true;
+    let mut found: Vec<(u64, Root, Vec<u8>)> = vec![];
     for (slot, copy) in (0..SLOTS).flat_map(|s| (0..COPIES).map(move |c| (s, c))) {
         let mut b = vec![0; layout.root_blocks as usize * BLOCK];
-        could_not_be_read |= disk.read_copy(copy, layout.slot(slot), &mut b).is_err();
+        all_could_be_read &= disk.read_copy(copy, layout.slot(slot), &mut b).is_ok();
         let root = Root::decode(&b, layout.salt, layout.blocks_of_a_chunk).filter(|r| r.generation % SLOTS == slot);
-        if copy == 0 {
-            of_the_first_copy = b[..HEAD].to_vec();
-        }
-        all_copies_are_the_same &= b[..HEAD] == of_the_first_copy && (root.is_some() || is_empty(&b[..HEAD]));
-        let Some(r) = root else { continue };
-        right.push((r.generation, copy));
-        if best.as_ref().is_none_or(|(b, _)| r.generation > b.generation) {
-            before_it = best.replace((r, b)).map(|(r, _)| r).or(before_it);
-        } else if best.as_ref().is_some_and(|(b, _)| r.generation < b.generation) && before_it.as_ref().is_none_or(|b| r.generation > b.generation) {
-            before_it = Some(r);
-        }
+        found.extend(root.map(|r| (copy, r, b)));
     }
-    let Some((root, bytes)) = best else { return Err(if could_not_be_read { OpenError::Io } else { OpenError::Corrupt { tx: 0 } }) };
-    for copy in (0..COPIES).filter(|c| !right.contains(&(root.generation, *c))) {
-        let _the_other_copy_has_it = disk.write_copy(copy, layout.slot(root.generation), &bytes);
-        let _one_copy_at_a_time = disk.flush();
+    found.sort_by_key(|(copy, r, _)| (core::cmp::Reverse(r.generation), *copy));
+    let Some(generation) = found.first().map(|(_, r, _)| r.generation) else { return Err(if all_could_be_read { OpenError::Corrupt { tx: 0 } } else { OpenError::Io }) };
+    let older = found.split_off(found.iter().take_while(|(_, r, _)| r.generation == generation).count());
+    let copies_that_have_it: Vec<u64> = found.iter().map(|(copy, ..)| *copy).collect();
+    let (_, newest, bytes) = found.swap_remove(0);
+    disk.only_reads(!all_could_be_read);
+    for copy in (0..COPIES).filter(|c| !copies_that_have_it.contains(c)) {
+        let is_repaired = disk.write_copy(copy, layout.slot(generation), &bytes).is_ok() && disk.flush().is_ok();
+        disk.only_reads(!is_repaired);
     }
-    Ok(Roots { newest: root, before_it, no_other_can_come_back: all_copies_are_the_same && !could_not_be_read })
+    let leads_to_as_much = |(_, r, _): &(u64, Root, Vec<u8>)| r.generation + 1 == generation && r.last_tx == newest.last_tx;
+    let is_there_twice = older.iter().filter(|o| leads_to_as_much(o)).count() as u64 == COPIES;
+    Ok(Roots { newest, before_it: older.into_iter().next().map(|(_, r, _)| r), is_there_twice })
 }

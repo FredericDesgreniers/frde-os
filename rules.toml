@@ -2282,17 +2282,59 @@ test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
 
 [[rule]]
 rule = "No room is given back while a root that can't be read may come back"
-file = "frde-db/runs/src/store.frde"
-code = "all_copies_are_the_same && !could_not_be_read"
-without = "all_copies_are_the_same"
+file = "frde-db/disk/src/lib.frde"
+code = "if !self.failed && !self.only_reads {"
+without = "if !self.failed {"
 test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
 
 [[rule]]
 rule = "No room is given back while only one copy has a root"
 file = "frde-db/runs/src/store.frde"
-code = "all_copies_are_the_same &= b[..HEAD] == of_the_first_copy && (root.is_some() || is_empty(&b[..HEAD]));"
-without = "{ let _ = &of_the_first_copy; all_copies_are_the_same &= true; }"
-test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
+code = "disk.only_reads(!is_repaired);"
+without = "let _ = is_repaired;"
+test = "frde-db/runs/tests/chaos.frde a_root_that_could_not_be_repaired_keeps_the_files_of_what_is_in_its_place"
+
+[[rule]]
+rule = "What an opening showed is there after a power cut"
+file = "frde-db/wal/src/lib.frde"
+code = "disk.flush().map_err(|_| RecoverError::Io)?;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde what_an_opening_showed_is_there_after_a_power_cut"
+
+[[rule]]
+rule = "Nothing is written while a newer root may be hidden"
+file = "frde-db/runs/src/store.frde"
+code = "disk.only_reads(!all_could_be_read);"
+without = ""
+test = "frde-db/runs/tests/chaos.frde who_cannot_read_all_roots_and_only_looks_writes_nothing"
+
+[[rule]]
+rule = "What replaces a root that couldn't be read counts as newer"
+file = "frde-db/runs/src/store.frde"
+code = "self.generation += MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ;"
+without = "let _ = MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ;"
+test = "frde-db/runs/tests/chaos.frde a_root_far_ahead_that_was_hidden_does_not_win_over_what_came_after"
+
+[[rule]]
+rule = "Both roots are replaced when one couldn't be read"
+file = "frde-db/runs/src/store.frde"
+code = "self.save_one_root()?;\n        self.save_one_root()"
+without = "self.save_one_root()"
+test = "frde-db/runs/tests/chaos.frde a_cut_while_hidden_roots_are_replaced_loses_nothing"
+
+[[rule]]
+rule = "After an opening either root can be lost"
+file = "frde-db/runs/src/store.frde"
+code = "if !is_there_twice && !store.files.disk.is_only_read() {"
+without = "if false && !is_there_twice {"
+test = "frde-db/runs/tests/chaos.frde what_was_too_large_for_the_ring_outlives_the_newest_root_a"
+
+[[rule]]
+rule = "An older root tells that a record is missing which the ring never had"
+file = "frde-db/runs/src/store.frde"
+code = "self.wal.leaves_one_out();"
+without = ""
+test = "frde-db/runs/tests/chaos.frde a_root_from_before_a_record_that_the_ring_never_had_says_that_it_is_missing"
 
 [[rule]]
 rule = "No room is given back once a copy missed a write"
@@ -2304,8 +2346,8 @@ test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_chang
 [[rule]]
 rule = "The root before the newest is the newest of the older ones"
 file = "frde-db/runs/src/store.frde"
-code = "before_it.as_ref().is_none_or(|b| r.generation > b.generation)"
-without = "true"
+code = "older.into_iter().next()"
+without = "older.into_iter().last()"
 test = "frde-db/runs/tests/chaos.frde a_root_that_only_one_copy_got_does_not_hide_the_one_before_it"
 
 [[rule]]

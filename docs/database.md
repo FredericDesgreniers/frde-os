@@ -139,8 +139,12 @@ So a very busy one gets a partition of its own. Moving one that is there already
 compressed. On two hours of the fleet's own data that took 45% of the room it did before. What was merged is in blocks of 64 KB instead of 16, so the first look at a fact that isn't in memory takes about 0.1 ms instead of 0.03.
 Files from before this are read as they are, and become compact when they are merged.
 
-**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. It only happens while all is well: every copy of both roots could be read and is the same, and no write was missed since. Otherwise the room is used again as ever, and goes back after another opening.
+**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. It only happens while every root that could come back is known, and no write was missed since. Otherwise the room is used again as ever, and goes back after another opening.
 The file system may keep the old bytes where nobody can clear them. So on such a device `forget` hides something, but always says that it may still be somewhere.
+
+**Opening.** A root says which files there are, and the two newest are kept. After a power cut the older one may not lead to all that is there, so opening saves one more where that's needed, and from then on either can be lost.
+If a root can't be read, it may be the newest, and come back later. Then nothing at all is written, and who only reads leaves everything as it was. The first write replaces both roots first, by some that count as newer.
+If the older root can't lead to all without it, opening says that the disk can't be read now (`Io`), and not that it's damaged.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.

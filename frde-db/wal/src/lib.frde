@@ -149,6 +149,11 @@ impl Wal {
         Ok(())
     }
 
+    // WHY: a record that isn't in the ring leaves its number out. So whoever reads on from before it finds that one is missing, and doesn't pass over it.
+    pub fn leaves_one_out(&mut self) {
+        self.next.index += 1;
+    }
+
     pub fn let_go_before(&mut self, place: Place) {
         self.oldest = place;
         self.used = self.blocks_between(place, self.next);
