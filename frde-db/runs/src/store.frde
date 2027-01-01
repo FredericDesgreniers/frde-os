@@ -901,12 +901,12 @@ fn largest_that_fits(chunks: &[u32], room: u32) -> Option<core::ops::Range<usize
 pub fn empty_the_start_if_it_is_of_an_old_disk<D: BlockDevice>(dev: &mut D, first_words_of_old_ones: &[&[u8; 8]]) -> Result<(), IoError> {
     let middle = dev.blocks() / COPIES;
     let (mut at_the_start, mut in_the_middle) = (vec![0; BLOCK], vec![0; BLOCK]);
-    dev.read(0, &mut at_the_start)?;
-    dev.read(middle, &mut in_the_middle)?;
-    let an_earlier_version_had_moved_all_of_it_but_the_start = Layout::decode(&in_the_middle, dev.blocks()).is_some();
-    if an_earlier_version_had_moved_all_of_it_but_the_start {
+    let reads = [dev.read(0, &mut at_the_start), dev.read(middle, &mut in_the_middle)];
+    let has_a_whole_database = [&at_the_start, &in_the_middle].iter().any(|b| Layout::decode(b, dev.blocks()).is_some());
+    if has_a_whole_database {
         return Ok(());
     }
+    reads.into_iter().collect::<Result<(), IoError>>()?;
     let may_be_cut_off = is_empty(&at_the_start) || cant_be_decrypted(&at_the_start);
     let says_it = if may_be_cut_off { &in_the_middle } else { &at_the_start };
     let Some(word) = first_words_of_old_ones.iter().find(|w| says_it.starts_with(**w)) else { return Ok(()) };

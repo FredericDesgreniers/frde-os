@@ -44,6 +44,7 @@ attacks = [
     "frde-db/runs/tests/chaos.frde garbage_never_crashes_us",
     "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied",
     "frde-db/runs/tests/chaos.frde someone_elses_disk_is_refused",
+    "frde-db/runs/tests/chaos.frde whatever_is_left_of_its_two_starts_a_disk_opens_or_says_why_not",
     "frde-db/runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
 ]
 
