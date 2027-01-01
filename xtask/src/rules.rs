@@ -170,7 +170,7 @@ type SaidIfItFailedWithEveryRuleInPlace = String;
 fn test(program: &str, folder: &Path, file: &str, name: &str, off: Option<usize>, secs: u64, marks: Option<&Path>) -> (Ran, SaidIfItFailedWithEveryRuleInPlace) {
     let mut c = Command::new(program);
     let its_name_among_other_files = format!("{}::{name}", lang::module(file));
-    c.current_dir(folder).args(["--exact", name, &its_name_among_other_files]).env("FAR", lang::far()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(if off.is_none() { Stdio::piped() } else { Stdio::null() });
+    c.current_dir(folder).args(["--exact", name, &its_name_among_other_files]).env("FAR", lang::far()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS").env_remove("RULE_OFF").env_remove(TENTH).stdout(Stdio::piped()).stderr(if off.is_none() { Stdio::piped() } else { Stdio::null() });
     c.args(marks.map(|m| format!("--marks={}", m.display())));
     if let Some(n) = off {
         c.env("RULE_OFF", n.to_string());

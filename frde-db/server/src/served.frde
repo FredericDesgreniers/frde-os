@@ -283,11 +283,18 @@ impl<D: BlockDevice> Served<D> {
         let attribute = self.attribute_in(question)?;
         let mut session = self.session(user, time)?;
         let (now, mut out) = (session.now(), vec![]);
+        let mut until = None;
+        let is_gone = |since: i64| json!({ "value": null, "time": since });
         match attribute {
             Some(None) => return Err("`history` needs an `attribute`".into()),
-            Some(Some(a)) => session.over_a_time(entity.as_bytes(), a, period, now.known, |r| out.push(json!({ "value": to_json(r.value), "time": r.from, "by": r.number })))?,
+            Some(Some(a)) => session.over_a_time(entity.as_bytes(), a, period, now.known, |r| {
+                out.extend(until.filter(|until| *until < r.from).map(is_gone));
+                out.push(json!({ "value": to_json(r.value), "time": r.from, "by": r.number }));
+                until = Some(r.to);
+            })?,
             None => {}
         }
+        out.extend(until.filter(|until| *until < period.to).map(is_gone));
         out.push(up_to(now));
         Ok(out)
     }
