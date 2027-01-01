@@ -2962,7 +2962,7 @@ test = "crates/sim/tests/look.frde nobody_who_looks_sees_what_is_being_erased"
 [[rule]]
 rule = "An answer is only made once there is room for it"
 file = "crates/link/src/wire.frde"
-code = "self.out.len() < BUSY && self.host.answer_one(rt)"
+code = "self.has_room() && self.host.answer_one(rt)"
 without = "self.host.answer_one(rt)"
 test = "crates/sim/tests/look.frde large_answers_are_made_one_after_another_as_they_go_out"
 
