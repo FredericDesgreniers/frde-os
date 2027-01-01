@@ -170,7 +170,7 @@ impl Door {
         for note in self.host.notes() {
             let text = fos_json::to_string(&note);
             let to = note.only_for();
-            for (who, _) in self.names.iter().filter(|(_, name)| to.map_or_else(|| self.host.is_a_screen(name), |t| t == *name)) {
+            for (who, _) in self.names.iter().filter(|(_, name)| to.is_none_or(|t| t == *name)) {
                 self.out.extend(say(*who, text.as_bytes()));
             }
         }
