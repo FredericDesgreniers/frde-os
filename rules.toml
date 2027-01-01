@@ -2252,21 +2252,25 @@ without = ""
 test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
 
 [[rule]]
-rule = "A root that couldn't be read is replaced before its files are used for something else"
+rule = "No room is given back while a root that can't be read may come back"
 file = "frde-db/runs/src/store.frde"
-code = '''
-if one_may_come_back {
-            let _without_it_nothing_more_is_written_or_given_back = store.save_root();
-        }'''
-without = "let _ = one_may_come_back;"
-test = "frde-db/runs/tests/chaos.frde a_newest_root_that_cannot_be_read_just_once_never_comes_back_without_its_files"
+code = "all_copies_are_the_same && !could_not_be_read"
+without = "all_copies_are_the_same"
+test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
 
 [[rule]]
-rule = "A root that couldn't be read is older than the one that replaces it"
+rule = "No room is given back while only one copy has a root"
 file = "frde-db/runs/src/store.frde"
-code = "root.generation += SLOTS;"
-without = ""
-test = "frde-db/runs/tests/chaos.frde a_newest_root_that_cannot_be_read_just_once_never_comes_back_without_its_files"
+code = "all_copies_are_the_same &= b[..HEAD] == of_the_first_copy && (root.is_some() || is_empty(&b[..HEAD]));"
+without = "{ let _ = &of_the_first_copy; all_copies_are_the_same &= true; }"
+test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
+
+[[rule]]
+rule = "No room is given back once a copy missed a write"
+file = "frde-db/runs/src/files.frde"
+code = "self.disk.writes_missed_by_a_copy() > 0"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
 
 [[rule]]
 rule = "The root before the newest is the newest of the older ones"

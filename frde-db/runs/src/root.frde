@@ -12,7 +12,7 @@ use db_disk::{block_that_starts_a_database, crc32c, what_a_whole_block_says_abou
 use db_wal::Place;
 
 const ROOT_MAGIC: &[u8; 8] = b"FRDEDBR1";
-const HEAD: usize = 8 + 8 + 4 + 4;
+pub const HEAD: usize = 8 + 8 + 4 + 4;
 pub const SLOTS: u64 = 2;
 const FEWEST_CHUNKS: u64 = 40;
 const FEWEST_BYTES_OF_A_RUN: usize = 4;

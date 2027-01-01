@@ -78,6 +78,7 @@ fn what_no_file_needs_any_more_goes_back_to_the_disk() {
         let mut opened = Store::open(disk, no_marks).map_err(|(e, _)| e).unwrap();
         write_and_merge(&mut opened.store, &mut rng, 1).unwrap();
         opened.store.put_all_in_files().unwrap();
+        let mut opened = Store::open(opened.store.into_device(), no_marks).map_err(|(e, _)| e).unwrap();
         has_only_its_files(&mut opened.store, &format!("seed {seed}, after a power cut"));
     }
 }

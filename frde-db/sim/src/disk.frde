@@ -26,6 +26,7 @@ pub struct SimDisk {
     pub encrypts_whole_blocks: bool,
     pub keeps_what_was_given_back: bool,
     pub uses_what_was_given_back: bool,
+    pub given_back: u64,
     pub sectors_are_written_whole_or_not_at_all: bool,
     pub rng: Rng,
 }
@@ -51,6 +52,7 @@ impl SimDisk {
             encrypts_whole_blocks: false,
             keeps_what_was_given_back: false,
             uses_what_was_given_back: false,
+            given_back: 0,
             sectors_are_written_whole_or_not_at_all: false,
             rng: Rng::new(seed),
         }
@@ -212,9 +214,15 @@ impl BlockDevice for SimDisk {
             return;
         }
         let sectors = block * SECTORS_IN_A_BLOCK as u64..(block + blocks) * SECTORS_IN_A_BLOCK as u64;
-        let held: BTreeSet<u64> = self.survives_a_power_cut.range(sectors.clone()).map(|(s, _)| *s).chain(self.written_since_the_last_flush.iter().map(|(s, _)| *s).filter(|s| sectors.contains(s)))
-            .filter(|s| !self.broken.iter().chain(&self.read_only).any(|b| *b == s / SECTORS_IN_A_BLOCK as u64)).collect();
-        self.written_since_the_last_flush.extend(held.into_iter().map(|s| (s, [WHATEVER_IS_THERE_NOW; SECTOR])));
+        let SimDisk { survives_a_power_cut, written_since_the_last_flush, broken, read_only, given_back, .. } = self;
+        let all = survives_a_power_cut.range_mut(sectors.clone()).map(|(s, b)| (*s, b)).chain(written_since_the_last_flush.iter_mut().filter(|(s, _)| sectors.contains(s)).map(|(s, b)| (*s, b)));
+        for (s, b) in all {
+            let can_be_written = !broken.iter().chain(&*read_only).any(|b| *b == s / SECTORS_IN_A_BLOCK as u64);
+            if can_be_written && b.iter().any(|x| *x != 0) {
+                *b = [WHATEVER_IS_THERE_NOW; SECTOR];
+                *given_back += 1;
+            }
+        }
     }
     fn flush(&mut self) -> Result<(), IoError> {
         self.op()?;

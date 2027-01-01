@@ -439,43 +439,92 @@ fn a_power_cut_while_the_ring_starts_over() {
 const SLOTS_FOR_ROOTS: [u64; 2] = [1, 5];
 const BLOCKS_OF_A_ROOT: u64 = 4;
 
-#[test]
-fn a_newest_root_that_cannot_be_read_just_once_never_comes_back_without_its_files() {
-    let (mut with_a_missed_write, mut all_there) = (0, 0);
-    for seed in 0..120 {
-        let run = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 40 + seed);
-        let mut s = open(run.disk);
-        s.put_all_in_files().unwrap();
-        let mut disk = s.into_device();
-        let mut which = disk.clone();
-        lose_the_newest_root(&mut which);
-        let newest = SLOTS_FOR_ROOTS.into_iter().find(|b| disk.block(*b) != which.block(*b)).unwrap();
-        disk.unreadable = vec![newest, 600 + newest];
-        if seed % 3 > 0 {
-            disk.read_only = vec![newest + seed % 3 * 600 - 600];
-            with_a_missed_write += 1;
+type Seen = Result<Answer, String>;
+
+fn lives_with_faults(seed: u64, uses_what_was_given_back: bool) -> (Vec<Seen>, u64) {
+    let mut disk = format(seed, 1200).into_device();
+    disk.uses_what_was_given_back = uses_what_was_given_back;
+    let (mut rng, mut tx, mut seen, mut a_copy) = (Rng::new(seed ^ 0xfa17), 0, vec![], 0);
+    for _ in 0..8 {
+        let all_roots = [0, 600].into_iter().flat_map(|copy| SLOTS_FOR_ROOTS.map(|slot| copy + slot));
+        let a_slot = SLOTS_FOR_ROOTS[rng.below(2) as usize];
+        let in_this_copy = |copy: u64| all_roots.clone().filter(move |b| (copy..copy + 600).contains(b)).collect::<Vec<u64>>();
+        match rng.below(7) {
+            0 | 1 => {
+                a_copy = rng.below(2) * 600;
+                disk.read_only = if rng.one_in(2) { (a_copy..a_copy + 600).collect() } else { in_this_copy(a_copy) };
+            }
+            2 => disk.unreadable = in_this_copy(600 - a_copy),
+            3 => disk.unreadable = all_roots.clone().filter(|b| *b != a_copy + a_slot).collect(),
+            4 => disk.unreadable = vec![a_slot, 600 + a_slot],
+            _ => {}
         }
-        let Ok(mut opened) = Store::open(disk, no_marks) else { continue };
-        let there_then = opened.store.last_tx().max(opened.not_in_files_yet.iter().map(|(r, _)| decode(r).0).max().unwrap_or(0));
-        for (record, until) in &opened.not_in_files_yet {
-            put(&mut opened.store, &decode(record));
-            opened.store.a_record_was_read_again(*until);
-        }
-        let run = if seed % 2 == 0 { Run { disk: opened.store.into_device(), ..run } } else {
-            let known: Vec<Known> = run.all.iter().filter(|f| f.tx <= there_then).cloned().collect();
-            work_until_the_disk_fails(opened.store, known, seed + 1, 1 + seed % 30)
+        disk = match Store::open(disk, no_marks) {
+            Err((e, disk)) => {
+                seen.push(Err(format!("{e:?}")));
+                disk
+            }
+            Ok(mut o) => {
+                for (record, until) in &o.not_in_files_yet {
+                    put(&mut o.store, &decode(record));
+                    o.store.a_record_was_read_again(*until);
+                }
+                let mut s = o.store;
+                seen.push(everything(&mut s, u64::MAX).map_err(|e| format!("{e:?}")));
+                if rng.one_in(3) {
+                    s.device().crash_after_operations = Some(rng.below(150));
+                }
+                for _ in 0..rng.below(4) * 12 {
+                    tx += 1;
+                    let mut facts = some_facts(&mut rng, tx, 30);
+                    if rng.one_in(10) {
+                        facts.push(Known { key: b"large".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8; 40_000] });
+                    }
+                    let _ = commit(&mut s, tx, tx as i64, &facts);
+                    let _ = s.step();
+                    if rng.one_in(6) {
+                        let _ = s.put_all_in_files();
+                    }
+                }
+                if rng.one_in(3) {
+                    let mut r = s.rewrite();
+                    for _ in 0..rng.below(60) {
+                        let _ = s.rewrite_step(&mut r, &mut Forgets);
+                    }
+                    s.stop_rewriting(r);
+                }
+                s.into_device()
+            }
         };
-        let mut disk = run.disk;
+        if disk.crashed || rng.one_in(3) {
+            disk.power_cycle();
+        }
+        disk.crash_after_operations = None;
         disk.unreadable.clear();
         disk.read_only.clear();
-        let mut s = open(disk);
-        let last = s.last_tx();
-        let known: Vec<Known> = run.all.into_iter().filter(|f| f.tx <= last).collect();
-        is_right(&mut s, &known, &mut Rng::new(seed), &format!("seed {seed}"));
-        all_there += 1;
+        let mut only_looked_at = disk.clone();
+        only_looked_at.uses_what_was_given_back = false;
+        seen.push(Store::open(only_looked_at, no_marks).map_err(|(e, _)| format!("{e:?}")).and_then(|mut o| everything(&mut o.store, u64::MAX).map_err(|e| format!("{e:?}"))));
     }
-    assert!(with_a_missed_write > 40 && all_there > 100, "{with_a_missed_write} {all_there}");
+    (seen, disk.given_back)
 }
+
+fn whatever_goes_wrong_giving_room_back_changes_nothing(seeds: std::ops::Range<u64>) {
+    let (mut given_back, mut right) = (0, 0);
+    for seed in seeds.clone() {
+        let (as_before, _) = lives_with_faults(seed, false);
+        let (now, sectors) = lives_with_faults(seed, true);
+        assert!(now == as_before, "seed {seed}: {:?}", now.iter().zip(&as_before).map(|(a, b)| (a == b, a.as_ref().map(|a| a.len()), b.as_ref().map(|b| b.len()))).collect::<Vec<_>>());
+        given_back += (sectors > 0) as u64;
+        right += now.iter().filter(|s| s.is_ok()).count();
+    }
+    let many = seeds.end - seeds.start;
+    assert!(given_back > many / 2 && right as u64 > many, "{given_back} {right}");
+}
+#[test] fn whatever_goes_wrong_giving_room_back_changes_nothing_a() { whatever_goes_wrong_giving_room_back_changes_nothing(0..250) }
+#[test] fn whatever_goes_wrong_giving_room_back_changes_nothing_b() { whatever_goes_wrong_giving_room_back_changes_nothing(250..500) }
+#[test] fn whatever_goes_wrong_giving_room_back_changes_nothing_c() { whatever_goes_wrong_giving_room_back_changes_nothing(500..750) }
+#[test] fn whatever_goes_wrong_giving_room_back_changes_nothing_d() { whatever_goes_wrong_giving_room_back_changes_nothing(750..1000) }
 
 #[test]
 fn a_root_that_only_one_copy_got_does_not_hide_the_one_before_it() {
