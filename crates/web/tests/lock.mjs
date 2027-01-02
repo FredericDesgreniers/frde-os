@@ -65,7 +65,7 @@ const TROUBLE_WITH_FILES_BEFORE_THE_WORKER = `{
 }
 `;
 let theVaultIsMissing = false, elsewhereWasAsked = false, online = { version: "", pageItself: "" };
-const madeAs = JSON.parse(fs.readFileSync(path.join(folderOfTheWebsite, "index.html"), "utf8").match(/id="version">(.*?)<\/script>/)[1]);
+const madeAs = JSON.parse(fs.readFileSync(path.join(folderOfTheWebsite, "index.html"), "utf8").match(/name="version" content='(.*?)'/)[1]);
 const asItIsOnline = (text) => online.version ? text.replaceAll(madeAs.build, online.version).replaceAll(madeAs.page, online.pageItself || madeAs.page).replace("EVERY_MS = 600_000", "EVERY_MS = 300").replace("AGAIN_AFTER_MS = 30_000", "AGAIN_AFTER_MS = 1000").replace("WITHIN_MS = 4000", "WITHIN_MS = 500") : text;
 const TYPES = { html: "text/html", js: "text/javascript", bin: "application/wasm" };
 const serve = (q, a) => {
@@ -236,7 +236,7 @@ async function hasASaltThatNoOtherDiskHad(tab, n) {
 }
 const locked = (n) => ({ [`frde_os.${n}`]: "locked" }), open = (n) => ({ [`frde_os.${n}`]: "open" });
 const FILE_OF_SOMEONE_ELSE_THAT_STAYS = { "other.txt": "readable" };
-const CHANNEL = `new BroadcastChannel("frde_os " + JSON.parse(document.querySelector("#version").textContent).build)`;
+const CHANNEL = `new BroadcastChannel("frde_os " + JSON.parse(document.querySelector("meta[name=version]").content).build)`;
 const asks = `off() === "This machine is locked."`;
 
 setTimeout(() => over(`Chrome wasn't done after 4 minutes. It waited for ${awaited}`), 240_000).unref();

@@ -6,7 +6,7 @@
 <title>frde_os</title>
 <meta name="description" content="An operating system built around an AI agent, running in your browser.">
 <link rel="icon" href="data:,">
-<script type="application/json" id="version">{"build": "VERSION", "page": "PAGE_ITSELF", "os": {"name": "OS_NAME", "bytes": "OS_BYTES"}, "rest": {"name": "REST_NAME", "bytes": "REST_BYTES"}, "apps": {"name": "APPS_NAME", "bytes": "APPS_BYTES"}}</script>
+<meta name="version" content='{"build": "VERSION", "page": "PAGE_ITSELF", "os": {"name": "OS_NAME", "bytes": "OS_BYTES"}, "rest": {"name": "REST_NAME", "bytes": "REST_BYTES"}, "apps": {"name": "APPS_NAME", "bytes": "APPS_BYTES"}}'>
 <script>
 // The sky that the machine had the last time, before anything is shown. A new machine is light.
 document.documentElement.dataset.theme = "light";
@@ -15,7 +15,7 @@ try {
 } catch {} // Without storage there is no last time either.
 // Where the files are, and whether the machine is on the computer that they come from. `xtask` changes this line for that.
 const HOME = "/os/", LINKED = false;
-const versionOf = (page) => JSON.parse(page.getElementById("version").textContent);
+const versionOf = (page) => JSON.parse(page.querySelector('meta[name=version]').content);
 const onItsWay = { [versionOf(document).os.name]: fetch(HOME + versionOf(document).os.name) };
 </script>
 <style>
