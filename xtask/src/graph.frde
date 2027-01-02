@@ -12,7 +12,7 @@ use crate::{
     vm::{self, root},
 };
 use fos_sim::rounds::TENTH;
-use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, Place, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
+use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, PassesOn, Place, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
 use frde_tools::{
     compiler::{self, Compile, Released, IS_MADE_ALREADY, MADE_BY},
     every_file_in, folder_for,
@@ -557,14 +557,20 @@ fn with_the_graph<T>(root: &Path, kept: &Kept, only: Only, how_much: HowMuch, th
     then(graph, &together)
 }
 
+fn where_someone_may_listen() -> Option<PathBuf> {
+    let in_the_folder_of_whoever_is_here = || Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("frde-listens"));
+    std::env::var_os("FRDE_LISTENS").map(PathBuf::from).or_else(in_the_folder_of_whoever_is_here)
+}
+
 fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, since: Instant) -> Res<bool> {
     let (first, kept) = (graph.first()?, graph.kept);
     let graph = RefCell::new(graph);
     let known = OfThisComputer::asks_the_one_of_this_computer();
     let stays_as_it_is_while_another_one_is_built = kept.copy_of("/proc/self/exe".as_ref())?;
     let does = |name: &str| looks(together, name);
+    let passes_on = where_someone_may_listen().filter(|at| at.exists()).and_then(|at| PassesOn::to(&at, &everyone.join("closed").join(format!("{}-says", std::process::id())), &root()).ok());
     let runner = Runner {
-        kept: kept.clone(), known: &known, room: room(everyone)?, cores_for_us: cores_that_we_may_use(), folder: everyone.into(), whoever_can_go_in: kept.where_it_is(&stays_as_it_is_while_another_one_is_built),
+        kept: kept.clone(), known: &known, room: room(everyone)?, passes_on, cores_for_us: cores_that_we_may_use(), folder: everyone.into(), whoever_can_go_in: kept.where_it_is(&stays_as_it_is_while_another_one_is_built),
         who: if how_much == HowMuch::AllThatCouldDoSomethingElseForALanding { Waits::ForALanding } else { Waits::ForSomeone }, believes_what_is_known: how_much != HowMuch::Everything, open_ones_are_never_told: &["FRDE_REVIEWS", steps::WHERE_A_QUEUE_READS_THEM, "RULE_OFF", TENTH], does_what_needs_all_of_us: &does,
     };
     let ended = runner.run(first, &mut |job, done, _| graph.borrow_mut().more(job, done), &mut Hearing { graph: &graph, runs: 0, said_how_far_it_is: Instant::now() })?;

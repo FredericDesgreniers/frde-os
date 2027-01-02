@@ -16,9 +16,10 @@ pub const GOES_IN: &str = "goes-into-a-closed-folder";
 
 const WHY_IT_COULD_NOT_START: &str = "why-it-could-not-start";
 
-const SEES: &str = "/frde";
+pub(crate) const SEES: &str = "/frde";
 const MAKES: &str = "/made";
 const AT_HOME: &str = "/home/someone";
+const LISTENS: &str = "listens";
 const DEVICES: [&str; 2] = ["dev", "sys"];
 const TOOLS: [&str; 3] = ["usr", "etc", "opt"];
 const MOST_MESSAGES_THAT_WAIT: &str = "/proc/sys/net/unix/max_dgram_qlen";
@@ -39,7 +40,7 @@ impl Closed {
         fs::metadata(self.folder.join(WHY_IT_COULD_NOT_START)).map_or(true, |m| m.len() > 0)
     }
 
-    pub fn of(job: &Job, folder: PathBuf) -> Res<Closed> {
+    pub fn of(job: &Job, folder: PathBuf, listens: Option<&Path>) -> Res<Closed> {
         for part in ["frde", "made", "tmp", "root"] {
             folder_for(folder.join(part))?;
         }
@@ -52,7 +53,7 @@ impl Closed {
         (0..job.writes_in.len()).try_for_each(|n| folder_for(folder.join(format!("writes-{n}"))).map(drop))?;
         let sees_also: Vec<String> = job.sees_also.iter().map(|f| f.to_string_lossy().to_string()).collect();
         let told: Vec<Value> = job.told.iter().map(|(k, v)| json!([k, v])).collect();
-        let what = json!({ "words": job.words, "told": told, "starts_in": job.starts_in, "writes_in": job.writes_in, "sees_also": sees_also, "internet": job.reaches_the_internet, "tools": job.starts_tools.is_some() });
+        let what = json!({ "words": job.words, "told": told, "starts_in": job.starts_in, "writes_in": job.writes_in, "sees_also": sees_also, "internet": job.reaches_the_internet, "tools": job.starts_tools.is_some(), "listens": listens.map(|l| l.to_string_lossy().to_string()) });
         frde_tools::write(folder.join("what"), what.to_string())?;
         Ok(Closed { folder })
     }
@@ -153,6 +154,10 @@ fn goes_in(folder: &Path, what: &Value) -> Res<()> {
         mounts(&own(&format!("writes-{n}")), &at(&format!("{SEES}/{there}")), "", THE_SAME_WITH_ALL_IN_IT)?;
     }
     mounts("shm", &at("dev/shm"), "tmpfs", 0)?;
+    if let Some(from) = what["listens"].as_str() {
+        File::create(at(LISTENS)).map_err(|e| format!("{LISTENS}: {e}"))?;
+        mounts(from, &at(LISTENS), "", THE_SAME_WITH_ALL_IN_IT)?;
+    }
     let new = with_an_end(&root);
     asks("chdir", 80, [new.as_ptr() as usize as u64, 0, 0, 0, 0])?;
     let here = with_an_end(".");
@@ -178,6 +183,10 @@ pub fn go_in_and_start(folder: &Path) -> ! {
         let mut c = Command::new(program);
         c.args(words).current_dir(Path::new(SEES).join(what["starts_in"].as_str().unwrap_or(""))).env_clear();
         c.env("PATH", "/usr/local/bin:/usr/bin:/bin").env("HOME", AT_HOME).env("LANG", "C.UTF-8").env("USER", "someone");
+        // WHY: it isn't in the sum of a job, as it only takes messages and gives nothing back.
+        if what["listens"].as_str().is_some() {
+            c.env("FRDE_LISTENS", Path::new("/").join(LISTENS));
+        }
         for pair in what["told"].as_array().into_iter().flatten() {
             c.env(pair[0].as_str().unwrap_or(""), pair[1].as_str().unwrap_or(""));
         }

@@ -1,0 +1,115 @@
+use crate::{asks::asks, closed::SEES};
+use frde_tools::{folder_for, Res};
+use std::{
+    fs,
+    io::ErrorKind,
+    os::unix::net::UnixDatagram,
+    path::{Path, PathBuf},
+    thread::{self, JoinHandle},
+    time::{Duration, Instant},
+};
+
+const LARGEST: usize = 1 << 17;
+const LONGEST_TO_WAIT_FOR_IT: Duration = Duration::from_millis(100);
+
+pub struct PassesOn {
+    at: PathBuf,
+    until_it_is_told_to_end: Option<JoinHandle<()>>,
+}
+
+impl PassesOn {
+    pub fn to(listener: &Path, at: &Path, checkout: &Path) -> Res<PassesOn> {
+        at.parent().map(folder_for).transpose()?;
+        let _ = fs::remove_file(at);
+        let ours = HearsFromWhom::at(at)?;
+        let theirs = UnixDatagram::unbound().and_then(|s| s.set_nonblocking(true).map(|_| s)).map_err(|e| e.to_string())?;
+        let (listener, checkout) = (listener.to_path_buf(), checkout.to_string_lossy().to_string());
+        let passes_on = move || {
+            let mut room = vec![0; LARGEST];
+            let mut it_reads = true;
+            while let Ok((length, process)) = ours.hears(&mut room) {
+                if length == 0 && process == std::process::id() {
+                    break;
+                }
+                let said = as_from_outside(&String::from_utf8_lossy(&room[..length]), process, &checkout);
+                // WHY: nothing depends on a listener, so one that doesn't read holds us up only once.
+                let since = Instant::now();
+                loop {
+                    let has_no_room = matches!(theirs.send_to(said.as_bytes(), &listener), Err(e) if e.kind() == ErrorKind::WouldBlock);
+                    if !has_no_room || !it_reads || since.elapsed() > LONGEST_TO_WAIT_FOR_IT {
+                        it_reads = !has_no_room;
+                        break;
+                    }
+                    thread::sleep(Duration::from_micros(200));
+                }
+            }
+        };
+        Ok(PassesOn { at: at.into(), until_it_is_told_to_end: Some(thread::spawn(passes_on)) })
+    }
+    pub(crate) fn at(&self) -> &Path {
+        &self.at
+    }
+}
+
+impl Drop for PassesOn {
+    fn drop(&mut self) {
+        let told = UnixDatagram::unbound().and_then(|s| s.send_to(&[], &self.at));
+        if let (Ok(_), Some(it)) = (told, self.until_it_is_told_to_end.take()) {
+            let _ = it.join();
+        }
+        let _ = fs::remove_file(&self.at);
+    }
+}
+
+// WHY: in a closed folder the processes are counted from 1 again, and every checkout is at the same place.
+fn as_from_outside(said: &str, process: u32, checkout: &str) -> String {
+    let there = |place: &str| match place.strip_prefix(SEES) {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{checkout}{rest}"),
+        _ => place.to_string(),
+    };
+    said.lines().filter_map(|line| line.split_once('\t')).map(|(_, line)| {
+        let mut words: Vec<String> = line.split('\t').map(String::from).collect();
+        if let [what, name, folder, ..] = &mut words[..] {
+            if matches!(&what[..], "compiles" | "tests") {
+                *name = there(name);
+                *folder = if folder.starts_with(SEES) { there(folder) } else { checkout.to_string() };
+            }
+        }
+        format!("{process}\t{}\n", words.join("\t"))
+    }).collect()
+}
+
+struct HearsFromWhom(u64);
+
+impl HearsFromWhom {
+    fn at(at: &Path) -> Res<HearsFromWhom> {
+        const UNIX: u64 = 1;
+        const MESSAGES_THAT_CHILDREN_DO_NOT_GET: u64 = 2 | 0o2000000;
+        const LONGEST: usize = 107;
+        let name = at.to_string_lossy();
+        if name.len() > LONGEST {
+            return Err(format!("{name} is too long for a socket"));
+        }
+        let it = HearsFromWhom(asks("a socket", 41, [UNIX, MESSAGES_THAT_CHILDREN_DO_NOT_GET, 0, 0, 0])?);
+        let address = [&[UNIX as u8, 0], name.as_bytes(), &[0]].concat();
+        asks(&name, 49, [it.0, address.as_ptr() as usize as u64, address.len() as u64, 0, 0])?;
+        let yes = 1u32;
+        asks("who sends", 54, [it.0, 1, 16, &raw const yes as usize as u64, 4])?;
+        Ok(it)
+    }
+    // WHY: Linux says which process that is, and by the number that it has out here.
+    fn hears(&self, room: &mut [u8]) -> Res<(usize, u32)> {
+        const WHO: u64 = 1 | 2 << 32;
+        let mut about = [0u64; 8];
+        let part = [room.as_mut_ptr() as usize as u64, room.len() as u64];
+        let mut message = [0, 0, part.as_ptr() as usize as u64, 1, about.as_mut_ptr() as usize as u64, size_of_val(&about) as u64, 0];
+        let length = asks("a message", 47, [self.0, message.as_mut_ptr() as usize as u64, 0, 0, 0])?;
+        Ok((length as usize, if about[1] == WHO { about[2] as u32 } else { 0 }))
+    }
+}
+
+impl Drop for HearsFromWhom {
+    fn drop(&mut self) {
+        let _ = asks("close", 3, [self.0, 0, 0, 0, 0]);
+    }
+}

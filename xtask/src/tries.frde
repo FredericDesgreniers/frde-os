@@ -382,7 +382,7 @@ mod tests {
         fn runs(&self, rules: &str, how_much: HowMuch, only_rules: bool) -> Ended {
             self.has_its_programs(rules, how_much, only_rules, |tries, jobs, kept| {
                 let room = Room::shared_in(&self.dir.join("room"), 4, 4000).unwrap();
-                let runner = Runner { kept, known: &*self.known, room, cores_for_us: 4, folder: self.dir.clone(), whoever_can_go_in: root().join("target/xtask"), who: Waits::ForSomeone, believes_what_is_known: how_much != Everything, open_ones_are_never_told: &[], does_what_needs_all_of_us: &|_| Ok(()) };
+                let runner = Runner { kept, known: &*self.known, room, cores_for_us: 4, folder: self.dir.clone(), whoever_can_go_in: root().join("target/xtask"), who: Waits::ForSomeone, believes_what_is_known: how_much != Everything, passes_on: None, open_ones_are_never_told: &[], does_what_needs_all_of_us: &|_| Ok(()) };
                 let mut hearing = Hearing(tries, Ended { ran: vec![], failed: vec![] });
                 runner.run(jobs, &mut |_, _, _| Ok(vec![]), &mut hearing).unwrap();
                 hearing.1.ran.sort();

@@ -1,7 +1,9 @@
-use frde_jobs::{go_in_and_start, Done, Hears, InMemory, Job, Kept, Known, Must, Needs, NothingIsKnown, Place, Plan, Remembered, Room, Runner, State, Takes, ToolsOfThisComputer, Waits};
+use frde_jobs::{go_in_and_start, Done, Hears, InMemory, Job, Kept, Known, Must, Needs, NothingIsKnown, PassesOn, Place, Plan, Remembered, Room, Runner, State, Takes, ToolsOfThisComputer, Waits};
 use std::{
     cell::RefCell,
+    collections::BTreeMap,
     fs,
+    os::unix::net::UnixDatagram,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     time::{Duration, Instant},
@@ -33,7 +35,7 @@ impl Try {
         Kept::in_folder(&self.at.join("kept")).unwrap()
     }
     fn runner<'a>(&self, known: &'a dyn Known) -> Runner<'a> {
-        Runner { kept: self.kept(), known, room: Room::shared_in(&self.at.join("room"), 4, 4000).unwrap(), cores_for_us: 4, folder: self.at.clone(), whoever_can_go_in: self.at.join("goes-in"), who: Waits::ForSomeone, believes_what_is_known: true, open_ones_are_never_told: &["HOME"], does_what_needs_all_of_us: &|name| if name == "fine" { Ok(()) } else { Err(format!("{name} isn't fine")) } }
+        Runner { kept: self.kept(), known, room: Room::shared_in(&self.at.join("room"), 4, 4000).unwrap(), cores_for_us: 4, folder: self.at.clone(), whoever_can_go_in: self.at.join("goes-in"), who: Waits::ForSomeone, believes_what_is_known: true, passes_on: None, open_ones_are_never_told: &["HOME"], does_what_needs_all_of_us: &|name| if name == "fine" { Ok(()) } else { Err(format!("{name} isn't fine")) } }
     }
     fn run(&self, known: &dyn Known, jobs: Vec<Job>) -> Plan {
         self.runner(known).run(jobs, &mut |_, _, _| Ok(vec![]), &mut Nobody).unwrap().plan
@@ -120,6 +122,45 @@ fn what_a_job_did_not_name_is_not_there_and_makes_it_fail() {
     names_no_tools.starts_tools = None;
     assert!(!over(&it.run(&NothingIsKnown, vec![names_no_tools]), "one").ok);
     assert!(sees("test $(ls /proc | grep -c '^[0-9]') -lt 9"), "it sees no processes of others");
+}
+
+const SAYS: &str = "python3 -c 'import os, socket; s = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM); s.connect(os.environ[\"FRDE_LISTENS\"]); n = os.getpid(); s.send(f\"{n}\\tcompiles\\t/frde/a.frde\\t/frde/deep\\n{n}\\tdid\\tread /frde\\t5\\n\".encode()); s.send(f\"{n}\\ttests\\tt\\t/tmp\\t3\\n\".encode())'";
+
+#[test]
+fn what_it_says_while_it_runs_comes_as_from_the_checkout() {
+    let it = Try::new("says");
+    let listener = UnixDatagram::bind(it.at.join("listens")).unwrap();
+    listener.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+    let mut runner = it.runner(&NothingIsKnown);
+    runner.passes_on = Some(PassesOn::to(&it.at.join("listens"), &it.at.join("says"), "/some/checkout".as_ref()).unwrap());
+    let plan = runner.run(vec![sh("one", SAYS), sh("two", SAYS)], &mut |_, _, _| Ok(vec![]), &mut Nobody).unwrap().plan;
+    ["one", "two"].iter().for_each(|name| assert!(over(&plan, name).ok, "{}", over(&plan, name).said));
+    drop(runner);
+    let (mut by_whom, mut room): (BTreeMap<u32, String>, _) = (BTreeMap::new(), vec![0; 1 << 16]);
+    while let Ok(n) = listener.recv(&mut room) {
+        for line in String::from_utf8_lossy(&room[..n]).lines() {
+            let (who, what) = line.split_once('\t').unwrap();
+            *by_whom.entry(who.parse().unwrap()).or_default() += &format!("{what}\n");
+        }
+    }
+    let all = "compiles\t/some/checkout/a.frde\t/some/checkout/deep\ndid\tread /frde\t5\ntests\tt\t/some/checkout\t3\n";
+    assert_eq!(by_whom.values().collect::<Vec<_>>(), [all, all], "each has a number of its own");
+    let counted_from_1_in_there = 10;
+    assert!(by_whom.keys().all(|who| *who > counted_from_1_in_there), "{by_whom:?}");
+}
+
+#[test]
+fn whoever_listens_and_does_not_read_holds_nobody_up() {
+    let it = Try::new("deaf");
+    let _never_reads = UnixDatagram::bind(it.at.join("listens")).unwrap();
+    let mut runner = it.runner(&NothingIsKnown);
+    runner.passes_on = Some(PassesOn::to(&it.at.join("listens"), &it.at.join("says"), "/some/checkout".as_ref()).unwrap());
+    let says_more_than_has_room = SAYS.replace("s.send(f\"{n}\\ttests", "[s.send(b\"1\\tx\\n\") for _ in range(3000)]; s.send(f\"{n}\\ttests");
+    let since = Instant::now();
+    let plan = runner.run(vec![sh("one", &says_more_than_has_room)], &mut |_, _, _| Ok(vec![]), &mut Nobody).unwrap().plan;
+    assert!(over(&plan, "one").ok, "{}", over(&plan, "one").said);
+    drop(runner);
+    assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
 }
 
 #[test]

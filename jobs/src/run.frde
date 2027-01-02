@@ -3,6 +3,7 @@ use crate::{
     job::{is_a_folder, Done, Job, Made, Must, Name, Place, Remembered, Sum, Takes},
     kept::{a_name_that_nobody_else_has, Kept},
     known::{Known, Took},
+    passes_on::PassesOn,
     plan::{Plan, State},
     room::{HasRoom, Room, Waits},
 };
@@ -30,6 +31,7 @@ pub struct Runner<'a> {
     pub whoever_can_go_in: PathBuf,
     pub who: Waits,
     pub believes_what_is_known: bool,
+    pub passes_on: Option<PassesOn>,
     pub open_ones_are_never_told: &'a [&'a str],
     pub does_what_needs_all_of_us: &'a (dyn Fn(&str) -> Res<()> + Sync),
 }
@@ -63,7 +65,7 @@ impl Runner<'_> {
             let over = (self.does_what_needs_all_of_us)(&job.name);
             return Ok(Done { ok: over.is_ok(), made: Made::new(), shown: Made::new(), said: over.err().unwrap_or_default(), milliseconds: since.elapsed().as_millis() as u64, was_known: false, was_stopped: false });
         }
-        let closed = Closed::of(job, folder_for(self.folder.join("closed"))?.join(a_name_that_nobody_else_has()))?;
+        let closed = Closed::of(job, folder_for(self.folder.join("closed"))?.join(a_name_that_nobody_else_has()), self.passes_on.as_ref().map(|p| p.at()))?;
         self.kept.put_all(files, &closed.folder.join("frde"))?;
         let mut command = match (&job.place, &job.words[..]) {
             (Place::Open { folder }, [program, words @ ..]) => {

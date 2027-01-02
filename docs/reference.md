@@ -302,6 +302,8 @@ that makes something else than before. Which functions a test enters can differ 
 All checks on a computer share its cores and its memory, and one begins a job whenever there is room for it (`jobs/src/room.frde`). Two fifths of the memory are
 left to others. While a landing waits for room, nobody else begins a new job. What two of them want to do at the same time is done once. One that
 needs a lot of room gets it after three seconds of smaller ones going first. In one checkout, only one check runs at a time. What a check starts goes behind everything else on the computer.
+What compilers and tests in a closed folder say about themselves while they run (`frde-lang/REFERENCE.md`) is passed on to whoever listens, with the number that the process has
+outside and the place of the checkout (`jobs/src/passes_on.frde`). Nothing comes back, so it can't decide how a job ends.
 A test that measures time gets four cores, on the fast ones if the processor has slow ones too.
 
 What is stuck is stopped after a quarter of an hour (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
