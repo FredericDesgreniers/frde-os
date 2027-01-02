@@ -728,6 +728,20 @@ without = "false"
 test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
 [[rule]]
+rule = "Only the system itself reaches its services, which hold the sign-ins"
+file = "crates/net/src/lib.frde"
+code = "self.asks == Asks::TheSystem || *ip != only_for_the_system"
+without = "true"
+test = "crates/sim/tests/net.frde only_the_system_reaches_its_services"
+
+[[rule]]
+rule = "What an agent or an app chose never counts as asked by the system"
+file = "crates/effects/src/lib.frde"
+code = "to == To::Service"
+without = "true"
+test = "crates/sim/tests/effects.frde what_someone_chose_never_reaches_our_services"
+
+[[rule]]
 rule = "Headers for one site aren't sent to another"
 file = "crates/net/src/http.frde"
 code = "Url::parse(&self.url).is_ok_and(|asked| asked.origin() == url.origin())"
@@ -3284,3 +3298,24 @@ file = "crates/harness/src/runtime.frde"
 code = "due && !a_program_runs"
 without = "due"
 test = "crates/sim/tests/programs.frde programs_run_one_after_another_and_who_waits_is_not_blamed"
+
+[[rule]]
+rule = "Programs reach ports of their own run only, and are told so when they ask for another computer"
+file = "crates/linux/src/talk.frde"
+code = "!Self::is_on_this_computer(address)"
+without = "false"
+test = "crates/linux/tests/calls.frde programs_of_one_run_reach_each_other_by_a_port_and_nobody_else"
+
+[[rule]]
+rule = "A terminal whose window is gone ends what ran in it"
+file = "crates/linux/src/terminal.frde"
+code = "signals |= bit(SIGHUP);"
+without = ""
+test = "crates/linux/tests/calls.frde whoever_uses_a_terminal_hears_of_the_keys_that_stop_it_and_of_its_end"
+
+[[rule]]
+rule = "What is typed into a terminal that nobody reads takes only so much memory"
+file = "crates/linux/src/terminal.frde"
+code = "typed.len() >= LONGEST_LINE || typed.iter().map(VecDeque::len).sum::<usize>() >= FITS"
+without = "false"
+test = "crates/linux/tests/calls.frde a_terminal_that_nobody_reads_takes_only_so_much"

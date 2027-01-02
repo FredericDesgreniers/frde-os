@@ -1,5 +1,5 @@
 use crate::{
-    calls::Answer, image::{KIND, LINK}, memory::Memory, node::{above, has_something_in_it, how_many_are_in, look_through, put, show_what_is_elsewhere, From, Is, KindOf, NoFolder, Node, Place, PIPE, SOCKET}, number::*, open::{open, No, Open, What, MOST_AT_ONCE}, tasks::{Linux, Process, A_TURN}, words::{half, word, Words}, Machine, PAGE_BYTES,
+    calls::Answer, image::{KIND, LINK}, memory::Memory, node::{MAY_NOT_GROW, MAY_NOT_SHRINK, NO_MORE_SEALS, above, has_something_in_it, how_many_are_in, look_through, put, show_what_is_elsewhere, From, Is, KindOf, NoFolder, Node, Place, DEVICE, PIPE, SOCKET}, number::*, open::{open, No, Open, What, MOST_AT_ONCE}, tasks::{Linux, Process, A_TURN}, words::{half, word, Words}, Machine, PAGE_BYTES,
 };
 use alloc::{format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -42,12 +42,13 @@ pub struct Facts {
 }
 impl Facts {
     fn of<M: Machine>(n: &Node<M>) -> Facts {
-        Facts { number: n.number, links: n.links.get(), mode: n.mode.get(), len: n.len(), changed: n.changed.get() }
+        Facts { number: n.number, links: n.links_as_linux_counts_them(), mode: n.mode.get(), len: n.len(), changed: n.changed.get() }
     }
     fn of_open<M: Machine>(o: &Open<M>) -> Facts {
         let other = |mode| Facts { number: 1, links: 1, mode: mode | 0o600, len: 0, changed: 0 };
-        match (o.node(), o.kind()) {
-            (Some(n), _) => Facts::of(n),
+        match (&o.is, o.kind()) {
+            (What::Node(n) | What::Terminal(_, _, n), _) => Facts::of(n),
+            (What::OutsideOfATerminal(..), _) => other(DEVICE),
             (_, KindOf::Pipe) => other(PIPE),
             (_, KindOf::Socket) => other(SOCKET),
             _ => other(0),
@@ -122,13 +123,14 @@ impl<M: Machine> Linux<M> {
         let now = self.clock();
         let link = |to: Rc<str>| self.nodes.make(LINK | 0o777, now, Is::Link(to));
         let all = self.nodes.folder_that_is_made_up(0o555, now);
-        let text = |name: &str, text: &dyn Fn() -> Vec<u8>| {
-            if !is_wanted(name) {
-                return;
-            }
-            let text = &text();
+        let text_in = |folder: &Rc<Node<M>>, name: &str, text: &[u8]| {
             if let Ok(f) = self.nodes.file_with(&self.m, text, now) {
-                put(&all, name, &f);
+                put(folder, name, &f);
+            }
+        };
+        let text = |name: &str, text: &dyn Fn() -> Vec<u8>| {
+            if is_wanted(name) {
+                text_in(&all, name, &text());
             }
         };
         put(&all, "exe", &link(p.path.as_str().into()));
@@ -146,6 +148,7 @@ impl<M: Machine> Linux<M> {
             if let Ok(o) = p.files.borrow().get(n) {
                 let has_no_path = o.path.is_empty();
                 let leads_to = || match o.node() {
+                    None if !has_no_path => o.path.clone(),
                     None => format!("{}:[{n}]", if matches!(o.kind(), KindOf::Socket) { "socket" } else { "pipe" }).into(),
                     Some(_) if has_no_path => " (deleted)".into(),
                     Some(_) => o.path.clone(),
@@ -162,14 +165,29 @@ impl<M: Machine> Linux<M> {
         text("environ", &|| each_with_zero_at_its_end(&p.words_around_it));
         text("mounts", &|| b"programs / tmpfs rw 0 0\nproc /proc proc rw 0 0\n".to_vec());
         text("mountinfo", &|| b"1 1 0:1 / / rw - tmpfs programs rw\n".to_vec());
-        let short = self.tasks.get(&id).map_or(vec![], |t| t.name.clone());
-        let short = String::from_utf8_lossy(&short).into_owned();
+        let name_of = |t: i32| self.tasks.get(&t).map_or(String::new(), |t| String::from_utf8_lossy(&t.name).into_owned());
+        let short = name_of(id);
         text("comm", &|| format!("{short}\n").into_bytes());
         let threads = p.tasks;
         let held = || -> u64 { p.memory.try_borrow().map_or(0, |m| m.regions.iter().map(|(s, r)| r.end - s).sum()) };
-        text("status", &|| { let held = held(); format!("Name:\t{short}\nState:\tR (running)\nTgid:\t{id}\nPid:\t{id}\nPPid:\t{}\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n", p.parent, held >> 10, held >> 12).into_bytes() });
         let begun = p.began / (SECOND / 100);
-        text("stat", &|| { let held = held(); format!("{id} ({short}) R {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 {begun} {held} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", p.parent, p.group, p.session, held >> 14).into_bytes() });
+        let status = |short: &str, pid: i32, held: u64| format!("Name:\t{short}\nState:\tR (running)\nTgid:\t{id}\nPid:\t{pid}\nPPid:\t{}\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n", p.parent, held >> 10, held >> 12);
+        let stat = |short: &str, pid: i32, held: u64| format!("{pid} ({short}) R {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 {begun} {held} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", p.parent, p.group, p.session, held >> 14);
+        text("status", &|| status(&short, id, held()).into_bytes());
+        text("stat", &|| stat(&short, id, held()).into_bytes());
+        if is_wanted("task") {
+            let (each, held) = (self.nodes.folder_that_is_made_up(0o555, now), held());
+            for t in self.tasks.iter().filter(|(_, t)| t.process == id).map(|(t, _)| *t) {
+                let (one, short) = (self.nodes.folder_that_is_made_up(0o555, now), name_of(t));
+                if wanted_in_it.is_some_and(|w| *w == t.to_string()) {
+                    text_in(&one, "comm", format!("{short}\n").as_bytes());
+                    text_in(&one, "status", status(&short, t, held).as_bytes());
+                    text_in(&one, "stat", stat(&short, t, held).as_bytes());
+                }
+                put(&each, &t.to_string(), &one);
+            }
+            put(&all, "task", &each);
+        }
         text("statm", &|| format!("{} {} 0 0 0 0 0\n", held() >> 12, held() >> 14).into_bytes());
         text("maps", &|| {
             let mut lines = String::new();
@@ -218,6 +236,11 @@ impl<M: Machine> Linux<M> {
             Is::Folder { .. } if writes || flags & O_CREAT != 0 => return Err(EISDIR.into()),
             Is::Socket if flags & O_PATH == 0 => return Err(Errno(6).into()),
             Is::File(_) if flags & O_TRUNC != 0 && flags & O_PATH == 0 => node.set_len(&self.m, 0, now)?,
+            Is::Device(device) if flags & O_PATH == 0 => {
+                if let Some(opened) = self.open_device(t, *device, flags) {
+                    return opened;
+                }
+            }
             _ => {}
         }
         let o = Rc::new(Open { is: What::Node(node), flags: Cell::new(flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC)), at: Cell::new(0), last_name_listed: RefCell::default(), path: whole_path.into() });
@@ -277,7 +300,10 @@ impl<M: Machine> Linux<M> {
         let gives_all_that_is_asked = o.node().is_some();
         let mut read = |l: &mut Self, done: u64| {
             let parts = after(parts, done);
-            let got = o.read(&l.around(), at.map(|a| a.saturating_add(done)), length_of(&parts) as usize)?;
+            let got = match (o.read(&l.around(), at.map(|a| a.saturating_add(done)), length_of(&parts) as usize), &o.is) {
+                (Err(NOT_YET), What::Terminal(terminal, ..)) if let Some(wait) = terminal.gives_up_after() => l.nothing_yet(t, wait, None).map(|_| vec![])?,
+                (got, _) => got?,
+            };
             l.spread(t, &parts, &got)?;
             l.it_was_read(&o);
             Ok(got.len() as u64)
@@ -689,7 +715,14 @@ impl<M: Machine> Linux<M> {
     }
     pub fn file_without_a_name(&mut self, t: i32, _name: u64, flags: u64) -> Answer {
         const CLOSES_WHEN_ANOTHER_STARTS: u64 = 1;
-        let o = open(What::Node(self.nodes.file(0o777, self.clock())), O_RDWR);
+        const CAN_BE_SEALED: u64 = 2;
+        const MAY_OR_MAY_NOT_BE_RUN: u64 = 8 | 16;
+        if flags & !(CLOSES_WHEN_ANOTHER_STARTS | CAN_BE_SEALED | MAY_OR_MAY_NOT_BE_RUN) != 0 {
+            return Err(EINVAL.into());
+        }
+        let file = self.nodes.file(0o777, self.clock());
+        file.seals.set(if flags & CAN_BE_SEALED != 0 { 0 } else { NO_MORE_SEALS });
+        let o = open(What::Node(file), O_RDWR);
         self.add_open(t, o, if flags & CLOSES_WHEN_ANOTHER_STARTS != 0 { O_CLOEXEC } else { 0 })
     }
 
@@ -727,7 +760,19 @@ impl<M: Machine> Linux<M> {
             5..=7 | 36..=38 => self.lock_part(t, &o, what, with),
             8..=11 | 1024..=1029 => Ok(0),
             1031 | 1032 => Ok(1 << 16),
-            1033 | 1034 => Ok(0),
+            1033 => {
+                let seals = &o.node().ok_or(EINVAL)?.seals;
+                if seals.get() & NO_MORE_SEALS != 0 {
+                    return Err(EPERM.into());
+                }
+                let those_we_keep = NO_MORE_SEALS | MAY_NOT_SHRINK | MAY_NOT_GROW;
+                if with & !(those_we_keep as u64) != 0 {
+                    return Err(EBUSY.into());
+                }
+                seals.set(seals.get() | with as u32);
+                Ok(0)
+            }
+            1034 => Ok(o.node().ok_or(EINVAL)?.seals.get() as u64),
             _ => Err(EINVAL.into()),
         }
     }
@@ -826,7 +871,7 @@ impl<M: Machine> Linux<M> {
                 *self.process(t)?.files.borrow_mut().closes_when_another_starts(fd)? = what == 0x5451;
                 Ok(0)
             }
-            _ => Err(ENOTTY.into()),
+            other => self.ask_a_terminal(t, &o, other, with),
         }
     }
 }

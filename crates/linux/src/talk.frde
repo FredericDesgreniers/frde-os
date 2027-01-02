@@ -1,5 +1,5 @@
 use crate::{
-    calls::Answer, files::{after, length_of}, node::{Is, SOCKET}, number::*, open::{open, pipe, Around, No, Open, Watched, What, MOST_AT_ONCE, NOT_YET}, sockets::{Kind, Socket, Who}, tasks::{Linux, A_TURN}, words::{half, number, word, Words}, Machine, Nanoseconds,
+    calls::Answer, files::{after, length_of}, node::{Is, SOCKET}, number::*, open::{open, pipe, Around, No, Open, Watched, What, MOST_AT_ONCE, NOT_YET}, sockets::{Family, Kind, Named, Port, Socket, Who}, tasks::{Linux, A_TURN}, words::{half, number, word, Words}, Machine, Nanoseconds,
 };
 use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -20,9 +20,14 @@ const MSG_NOSIGNAL: u64 = 0x4000;
 const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 const MOST_TO_LOOK_AT: u64 = 65536;
 
+fn no_flags_besides(those: u32, flags: u32) -> Result<(), Errno> {
+    if flags & !those == 0 { Ok(()) } else { Err(EINVAL) }
+}
+
 enum Name {
     OfAFile(String),
     OfNothingElse(Vec<u8>),
+    OfAPort(Port),
     None,
 }
 
@@ -42,6 +47,8 @@ impl<M: Machine> Linux<M> {
         Looks { around: self.around(), at_watches: BTreeMap::new() }
     }
     pub fn pipe(&mut self, t: i32, to: u64, flags: u32) -> Answer {
+        const IN_WHOLE_PACKETS: u32 = 0o40000;
+        no_flags_besides(O_CLOEXEC | O_NONBLOCK | IN_WHOLE_PACKETS, flags)?;
         let (r, w) = pipe(flags);
         let r = self.add_open(t, r, flags)?;
         let w = self.add_open(t, w, flags)?;
@@ -52,9 +59,11 @@ impl<M: Machine> Linux<M> {
         self.add_open(t, open(What::Nothing, flags & O_NONBLOCK), flags)
     }
     pub fn new_count(&mut self, t: i32, first: u64, flags: u32) -> Answer {
+        no_flags_besides(O_CLOEXEC | O_NONBLOCK | 1, flags)?;
         self.add_open(t, open(What::Count { now: Cell::new(first & 0xffff_ffff), one_at_a_time: flags & 1 != 0, news: Cell::new(0) }, flags & O_NONBLOCK | O_RDWR), flags)
     }
     pub fn new_timer(&mut self, t: i32, clock: u64, flags: u32) -> Answer {
+        no_flags_besides(O_CLOEXEC | O_NONBLOCK, flags)?;
         self.add_open(t, open(What::Timer { next: Cell::new(None), every: Cell::new(0), by_the_clock: clock == 0 }, flags & O_NONBLOCK | O_RDWR), flags)
     }
     fn timer(&self, t: i32, o: &Open<M>, to: u64) -> Result<(), Errno> {
@@ -89,7 +98,7 @@ impl<M: Machine> Linux<M> {
         let (ready, due) = looks.at(&o);
         (ready & (wanted | POLLERR | POLLHUP), due)
     }
-    fn nothing_yet(&self, t: i32, wait: i64, timers: Option<Nanoseconds>) -> Answer {
+    pub fn nothing_yet(&self, t: i32, wait: i64, timers: Option<Nanoseconds>) -> Answer {
         let until = self.until(t, wait);
         if until.is_some_and(|u| u <= self.now.get()) {
             return Ok(0);
@@ -164,6 +173,7 @@ impl<M: Machine> Linux<M> {
     }
 
     pub fn new_watch(&mut self, t: i32, flags: u32) -> Answer {
+        no_flags_besides(O_CLOEXEC, flags)?;
         self.add_open(t, open(What::Watch(RefCell::new(BTreeMap::new())), O_RDWR), flags)
     }
     pub fn change_watch(&mut self, t: i32, watch: i32, what: u64, fd: i32, at: u64) -> Answer {
@@ -249,12 +259,21 @@ impl<M: Machine> Linux<M> {
             _ => Err(Errno(94)),
         }
     }
-    pub fn socket(&mut self, t: i32, family: u64, how: u64, _protocol: u64) -> Answer {
-        if family != AF_UNIX {
-            return Err(EAFNOSUPPORT.into());
-        }
+    pub fn socket(&mut self, t: i32, family: u64, how: u64, protocol: u64) -> Answer {
+        const AS_IT_COMES: u64 = 3;
+        let family = Family::of(family)?;
         let who = self.me(t);
-        let s = self.names.socket(Self::kind_of(how)?, who);
+        let s = if family == Family::AboutConnections {
+            if protocol != 0 {
+                return Err(EPROTONOSUPPORT.into());
+            }
+            let kind = if how & 15 == AS_IT_COMES { Kind::Packets { one_partner: false } } else { Self::kind_of(how)? };
+            let s = self.names.socket(kind, family, who);
+            *s.name.borrow_mut() = Some(Named::ByProcess(who.process));
+            s
+        } else {
+            self.names.socket(Self::kind_of(how)?, family, who)
+        };
         self.add_open(t, open(What::Socket(s), how as u32 & O_NONBLOCK | O_RDWR), how as u32)
     }
     pub fn socket_pair(&mut self, t: i32, family: u64, how: u64, to: u64) -> Answer {
@@ -269,9 +288,40 @@ impl<M: Machine> Linux<M> {
         self.put(t, to, &Words::default().half(a as u32).half(b as u32).0)?;
         Ok(0)
     }
-    fn name_at(&self, t: i32, at: u64, len: u64) -> Result<Name, Errno> {
+    fn is_on_this_computer(address: &[u8]) -> bool {
+        match address {
+            [127, ..] | [0, 0, 0, 0] if address.len() == 4 => true,
+            [first @ .., last] if address.len() == 16 && *last <= 1 && first.iter().all(|b| *b == 0) => true,
+            [first @ .., 127, _, _, _] if address.len() == 16 => first[..10].iter().all(|b| *b == 0) && first[10..] == [0xff, 0xff],
+            _ => false,
+        }
+    }
+    fn port_at(&self, t: i32, s: &Socket<M>, at: u64, len: u64, no_such_place: Errno) -> Result<Name, Errno> {
+        let b = self.bytes(t, at, len)?;
+        let Family::Internet { six } = Family::of(number(&b, 0, 2))? else { return Err(EAFNOSUPPORT) };
+        let (needs, address) = if six { (24, 8..24) } else { (8, 4..8) };
+        if b.len() < needs {
+            return Err(EINVAL);
+        }
+        let address = &b[address];
+        if !Self::is_on_this_computer(address) {
+            return Err(no_such_place);
+        }
+        let six = address.len() == 16 && address[10] == 0;
+        Ok(Name::OfAPort(Port { stream: s.kind == Kind::Stream, six, number: u16::from_be_bytes([b[2], b[3]]) }))
+    }
+    fn has_a_port(&mut self, s: &Rc<Socket<M>>) -> Result<(), Errno> {
+        match s.family {
+            Family::Internet { six } if s.name.borrow().is_none() => self.names.give_any_port(Port { stream: s.kind == Kind::Stream, six, number: 0 }, s, self.m.random()),
+            _ => Ok(()),
+        }
+    }
+    fn name_at(&self, t: i32, s: &Socket<M>, at: u64, len: u64, no_such_place: Errno) -> Result<Name, Errno> {
         if !(2..=110).contains(&len) {
             return Err(EINVAL);
+        }
+        if s.family != Family::Unix {
+            return self.port_at(t, s, at, len, no_such_place);
         }
         let b = self.bytes(t, at, len)?;
         if number(&b, 0, 2) != AF_UNIX {
@@ -294,16 +344,27 @@ impl<M: Machine> Linux<M> {
                 self.names.by_file(&node).ok_or(ECONNREFUSED)
             }
             Name::OfNothingElse(name) => self.names.by_name(name).ok_or(ECONNREFUSED),
+            Name::OfAPort(port) => {
+                let whoever_listens_to_both = || self.names.by_port(Port { six: true, ..*port });
+                self.names.by_port(*port).or_else(whoever_listens_to_both).ok_or(ECONNREFUSED)
+            }
             Name::None => Err(EINVAL),
         }
     }
     pub fn bind(&mut self, t: i32, fd: i32, at: u64, len: u64) -> Answer {
         let o = self.get(t, fd)?;
         let s = o.socket()?;
+        if s.family == Family::AboutConnections {
+            return Ok(0);
+        }
         if s.name.borrow().is_some() {
             return Err(EINVAL.into());
         }
-        let name = match self.name_at(t, at, len)? {
+        let name = match self.name_at(t, s, at, len, EADDRNOTAVAIL)? {
+            Name::OfAPort(port) => {
+                if port.number == 0 { self.names.give_any_port(port, s, self.m.random())? } else { self.names.give_port(port, s)? }
+                return Ok(0);
+            }
             Name::OfAFile(path) => {
                 let place = self.find(t, AT_FDCWD, &path, true)?;
                 if place.node.is_some() {
@@ -325,7 +386,7 @@ impl<M: Machine> Linux<M> {
                 name
             }
         };
-        *s.name.borrow_mut() = Some(name);
+        *s.name.borrow_mut() = Some(Named::ByText(name));
         Ok(0)
     }
     pub fn listen(&mut self, t: i32, fd: i32) -> Answer {
@@ -334,8 +395,10 @@ impl<M: Machine> Linux<M> {
     }
     pub fn connect(&mut self, t: i32, fd: i32, at: u64, len: u64) -> Answer {
         let o = self.get(t, fd)?;
-        let to = self.socket_named(t, &self.name_at(t, at, len)?)?;
-        let done = Socket::connect(o.socket()?, &to, &mut self.names);
+        let s = o.socket()?;
+        let to = self.socket_named(t, &self.name_at(t, s, at, len, ENETUNREACH)?)?;
+        self.has_a_port(s)?;
+        let done = Socket::connect(s, &to, &mut self.names);
         if matches!(done, Err(No::NotYet { .. })) && !o.waits() {
             return Err(EAGAIN.into());
         }
@@ -346,22 +409,26 @@ impl<M: Machine> Linux<M> {
     pub fn accept(&mut self, t: i32, fd: i32, name: u64, len: u64, flags: u32) -> Answer {
         let o = self.get(t, fd)?;
         let Some(s) = o.socket()?.accept()? else { return Err(o.or_wait()) };
-        let other = s.other();
+        let (other, family) = (s.other(), s.family);
         let new = self.add_open(t, open(What::Socket(s), flags & O_NONBLOCK | O_RDWR), flags)?;
         if name != 0 {
-            self.put_name(t, other.and_then(|o| o.name.borrow().clone()), name, len)?;
+            self.put_name(t, family, other.and_then(|o| o.name.borrow().clone()), name, len)?;
         }
         self.something_happened();
         Ok(new)
     }
-    fn put_name(&self, t: i32, is: Option<String>, at: u64, len_at: u64) -> Result<(), Errno> {
-        let mut w = Words::default().quarter(AF_UNIX as u16);
-        if let Some(n) = is {
-            w = w.bytes(n.as_bytes());
-            if !n.starts_with('\0') {
-                w = w.bytes(&[0]);
-            }
-        }
+    fn put_name(&self, t: i32, family: Family, is: Option<Named>, at: u64, len_at: u64) -> Result<(), Errno> {
+        let w = Words::default().quarter(family.number());
+        let port = if let Some(Named::ByPort(p)) = &is { p.number } else { 0 };
+        let w = match (family, &is) {
+            (Family::AboutConnections, Some(Named::ByProcess(p))) => w.quarter(0).half(*p as u32).half(0),
+            (Family::AboutConnections, _) => w.quarter(0).half(0).half(0),
+            (Family::Internet { six: false }, _) => w.bytes(&port.to_be_bytes()).bytes(&[127, 0, 0, 1]).up_to(16),
+            (Family::Internet { six: true }, Some(Named::ByPort(Port { six: false, .. }))) => w.bytes(&port.to_be_bytes()).up_to(18).bytes(&[0xff, 0xff, 127, 0, 0, 1]).up_to(28),
+            (Family::Internet { six: true }, _) => w.bytes(&port.to_be_bytes()).up_to(23).bytes(&[1]).up_to(28),
+            (Family::Unix, Some(Named::ByText(n))) => w.bytes(n.as_bytes()).bytes(if n.starts_with('\0') { &[] } else { &[0] }),
+            (Family::Unix, _) => w,
+        };
         let room = half(&self.bytes(t, len_at, 4)?, 0) as usize;
         self.put(t, at, &w.0[..w.0.len().min(room)])?;
         self.put(t, len_at, &(w.0.len() as u32).to_le_bytes())
@@ -370,7 +437,7 @@ impl<M: Machine> Linux<M> {
         let o = self.get(t, fd)?;
         let s = o.socket()?;
         let name = if of_the_other { s.other().ok_or(ENOTCONN)?.name.borrow().clone() } else { s.name.borrow().clone() };
-        self.put_name(t, name, at, len)?;
+        self.put_name(t, s.family, name, at, len)?;
         Ok(0)
     }
     pub fn shut(&mut self, t: i32, fd: i32, how: u64) -> Answer {
@@ -383,7 +450,7 @@ impl<M: Machine> Linux<M> {
         let o = self.get(t, fd)?;
         let s = o.socket()?;
         if level != SOL_SOCKET as u64 {
-            return Err(ENOPROTOOPT.into());
+            return if s.family == Family::Unix { Err(ENOPROTOOPT.into()) } else { Ok(0) };
         }
         if which == TELLS_WHO_SENT {
             s.tells_who_sent.set(half(&self.bytes(t, at, 4)?, 0) != 0);
@@ -408,7 +475,7 @@ impl<M: Machine> Linux<M> {
             17 => Words::default().half(s.accepted_by.get().process as u32).half(0).half(0),
             30 => Words::default().half(s.is_listening() as u32),
             38 => Words::default().half(0),
-            39 => Words::default().half(AF_UNIX as u32),
+            39 => Words::default().half(s.family.number() as u32),
             _ => return Err(ENOPROTOOPT.into()),
         };
         let room = half(&self.bytes(t, len_at, 4)?, 0) as usize;
@@ -433,16 +500,25 @@ impl<M: Machine> Linux<M> {
         };
         if s.kind == Kind::Stream { self.until_all_is_done(t, length_of(parts), send) } else { send(self, 0) }
     }
+    fn to_whom(&mut self, t: i32, s: &Rc<Socket<M>>, name: u64, len: u64) -> Result<Option<Rc<Socket<M>>>, Errno> {
+        if name == 0 || s.family == Family::AboutConnections {
+            return Ok(None);
+        }
+        self.has_a_port(s)?;
+        self.socket_named(t, &self.name_at(t, s, name, len, ENETUNREACH)?).map(Some)
+    }
     pub fn send_to(&mut self, t: i32, fd: i32, [at, len, flags, name, name_len]: [u64; 5]) -> Answer {
         let o = self.get(t, fd)?;
-        let to = if name == 0 { None } else { Some(self.socket_named(t, &self.name_at(t, name, name_len)?)?) };
+        let to = self.to_whom(t, o.socket()?, name, name_len)?;
         self.send(t, &o, &[(at, len)], vec![], to, flags)
     }
     pub fn receive_from(&mut self, t: i32, fd: i32, [at, len, flags, name, name_len]: [u64; 5]) -> Answer {
         let o = self.get(t, fd)?;
         let s = o.socket()?;
+        let sender = Cell::new(None);
         let mut receive = |l: &mut Self, done: u64| {
-            let (bytes, _) = s.receive((len - done).min(MOST_AT_ONCE as u64) as usize, flags & MSG_PEEK != 0, o.waits() && flags & MSG_DONTWAIT == 0)?;
+            let (bytes, came) = s.receive((len - done).min(MOST_AT_ONCE as u64) as usize, flags & MSG_PEEK != 0, o.waits() && flags & MSG_DONTWAIT == 0)?;
+            sender.set(came.from_port);
             l.put(t, at.saturating_add(done), &bytes)?;
             l.something_happened();
             Ok(bytes.len() as u64)
@@ -450,7 +526,7 @@ impl<M: Machine> Linux<M> {
         let waits_for_all = flags & (MSG_WAITALL | MSG_PEEK | MSG_DONTWAIT) == MSG_WAITALL && s.kind == Kind::Stream;
         let n = if waits_for_all { self.until_all_is_done(t, len, receive)? } else { receive(self, 0)? };
         if name != 0 && name_len != 0 {
-            self.put_name(t, None, name, name_len)?;
+            self.put_name(t, s.family, sender.get().map(Named::ByPort), name, name_len)?;
         }
         Ok(n)
     }
@@ -480,7 +556,7 @@ impl<M: Machine> Linux<M> {
         if files.len() > MOST_FILES_IN_A_MESSAGE {
             return Err(EINVAL.into());
         }
-        let to = if word(&h, 0) == 0 { None } else { Some(self.socket_named(t, &self.name_at(t, word(&h, 0), half(&h, 8) as u64)?)?) };
+        let to = self.to_whom(t, o.socket()?, word(&h, 0), half(&h, 8) as u64)?;
         self.send(t, &o, &parts, files, to, flags)
     }
     pub fn receive_message(&mut self, t: i32, fd: i32, at: u64, flags: u64) -> Answer {
@@ -522,7 +598,11 @@ impl<M: Machine> Linux<M> {
             }
         }
         self.put(t, extra, &w.0)?;
-        self.put(t, at + 8, &0u32.to_le_bytes())?;
+        if word(&h, 0) != 0 && s.family != Family::Unix && s.kind != Kind::Stream {
+            self.put_name(t, s.family, came.from_port.map(Named::ByPort), word(&h, 0), at + 8)?;
+        } else {
+            self.put(t, at + 8, &0u32.to_le_bytes())?;
+        }
         self.put(t, at + 40, &Words::default().word(w.0.len() as u64).half(said).0)?;
         self.something_happened();
         Ok(bytes.len() as u64)

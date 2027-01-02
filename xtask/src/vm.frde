@@ -178,16 +178,9 @@ impl Machine {
             fs::File::create(&disk).unwrap().set_len(size_of_a_new_disk).unwrap();
         }
         let outside = Outside::default();
-        let services = dir.join("services");
-        let _ = fs::remove_file(&services);
-        let listener = UnixListener::bind(&services).expect("listen for the machine");
         let (o, d) = (outside.clone(), dir.clone());
-        thread::spawn(move || {
-            for s in listener.incoming().flatten() {
-                let (o, d) = (o.clone(), d.clone());
-                thread::spawn(move || serve(s, o, d));
-            }
-        });
+        answer_at(&dir.join("services"), move |s| serve(s, &o, &d));
+        answer_at(&dir.join("site"), a_site_that_anyone_may_visit);
         Machine {
             dir,
             outside,
@@ -255,9 +248,9 @@ impl Machine {
         }
         c.args(["-display", if self.window { "gtk" } else { "none" }]);
         c.args(["-serial", "stdio"]);
-        let to_our_services = format!("{} bridge {}", std::env::current_exe().unwrap().display(), d("services"));
+        let to = |f: &str| format!("{} bridge {}", std::env::current_exe().unwrap().display(), d(f));
         let restrict = if self.reaches_the_real_internet { "off" } else { "on" };
-        c.args(["-netdev", &format!("user,id=net,restrict={restrict},guestfwd=tcp:10.0.2.100:80-cmd:{to_our_services}")]);
+        c.args(["-netdev", &format!("user,id=net,restrict={restrict},guestfwd=tcp:10.0.2.100:80-cmd:{},guestfwd=tcp:10.0.2.101:80-cmd:{}", to("services"), to("site"))]);
         if self.shares_its_cable_with_us {
             let ends = format!("local.type=unix,local.path={},remote.type=unix,remote.path={}", d("wire"), d("tap"));
             let _ = fs::remove_file(d("wire"));
@@ -522,7 +515,34 @@ fn without_terminal_codes(line: &str) -> String {
     out.trim().to_string()
 }
 
-fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
+fn answer_at(place: &Path, answer: impl Fn(UnixStream) + Send + Sync + 'static) {
+    let _ = fs::remove_file(place);
+    let listener = UnixListener::bind(place).expect("listen for the machine");
+    let answer = Arc::new(answer);
+    thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let answer = answer.clone();
+            thread::spawn(move || answer(s));
+        }
+    });
+}
+
+fn a_site_that_anyone_may_visit(s: UnixStream) {
+    let Some(r) = web::read(&s) else { return };
+    match r.path.as_str() {
+        "/page" => {
+            let page = "<html><head><title>Local page</title><style>x</style></head><body><h1>It works</h1><p>Fish &amp; chips</p></body></html>";
+            web::answer(&s, "200 OK", "text/html", page.as_bytes());
+        }
+        "/large" => {
+            const NEEDS_MANY_PACKETS: usize = 60_000;
+            web::answer(&s, "200 OK", "text/plain", fos_sim::net::pattern(NEEDS_MANY_PACKETS).as_bytes())
+        }
+        _ => web::answer(&s, "404 Not Found", "text/plain", b"nothing here"),
+    }
+}
+
+fn serve(s: UnixStream, outside: &Outside, dir: &Path) {
     let Some(r) = web::read(&s) else { return };
     let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
     match r.path.as_str() {
@@ -543,7 +563,7 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                 }
             }
         }
-        // WHY: this may hold a secret, because the machine's network code keeps it from everyone else in there.
+        // WHY: this may hold a secret, because the machine's network code (`Asks::Anyone`) keeps everyone else in there from our address.
         "/sign-in" => {
             let account = v["account"].as_str().unwrap_or("");
             let pass = match (account, outside.google.get()) {
@@ -581,14 +601,6 @@ fn serve(s: UnixStream, outside: Outside, dir: PathBuf) {
                 thread::sleep(Duration::from_millis(50));
             }
             web::answer(&s, "200 OK", "text/plain", b"Delivered.");
-        }
-        "/page" => {
-            let page = "<html><head><title>Local page</title><style>x</style></head><body><h1>It works</h1><p>Fish &amp; chips</p></body></html>";
-            web::answer(&s, "200 OK", "text/html", page.as_bytes());
-        }
-        "/large" => {
-            const NEEDS_MANY_PACKETS: usize = 60_000;
-            web::answer(&s, "200 OK", "text/plain", fos_sim::net::pattern(NEEDS_MANY_PACKETS).as_bytes())
         }
         _ => web::answer(&s, "404 Not Found", "text/plain", b"nothing here"),
     }

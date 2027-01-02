@@ -1,0 +1,461 @@
+use crate::{calls::Answer, node::{put, Device, Is, Node, DEVICE}, number::*, open::{No, Open, What, NOT_YET}, signal::{bit, About, Signal, MOST_SIGNALS}, tasks::Linux, words::half, Machine, Nanoseconds};
+use alloc::{collections::VecDeque, format, rc::{Rc, Weak}, string::{String, ToString}, vec, vec::Vec};
+use core::cell::{Cell, RefCell};
+
+pub const TERMINALS: &str = "/dev/pts";
+const FITS: usize = 1 << 16;
+const LONGEST_LINE: usize = 4096;
+const MOST_TERMINALS: u32 = 4096;
+const SETTINGS: usize = 44;
+const SETTINGS_WITHOUT_SPEEDS: usize = 36;
+const KEYS_ARE_AT: usize = 17;
+const TENTH_OF_A_SECOND: i64 = 100_000_000;
+
+#[derive(Clone, Copy)]
+enum Flag {
+    LeavesOutReturns = 0o200,
+    ReturnIsNewLine = 0o400,
+    NewLineIsReturn = 0o100,
+    StopAndStartKeys = 0o2000,
+    LettersOfManyBytes = 0o40000,
+}
+#[derive(Clone, Copy)]
+enum Shows {
+    Changes = 1,
+    ReturnBeforeNewLine = 4,
+}
+#[derive(Clone, Copy)]
+enum Does {
+    Signals = 1,
+    Lines = 2,
+    Echo = 8,
+    EchoOfNewLines = 0o100,
+    KeepsWhatWasTyped = 0o200,
+    EchoOfKeysWithControl = 0o1000,
+}
+#[derive(Clone, Copy)]
+enum Key {
+    Interrupt,
+    Quit,
+    Erase,
+    EraseAll,
+    End,
+    Time,
+    Least,
+    Start = 8,
+    Stop,
+    Suspend,
+    OtherEndOfLine,
+    EraseWord = 14,
+}
+
+pub struct Side {
+    somebody_has_to_be_told: Rc<Cell<bool>>,
+}
+impl Drop for Side {
+    fn drop(&mut self) {
+        self.somebody_has_to_be_told.set(true);
+    }
+}
+
+pub struct Terminal {
+    number: u32,
+    session: Cell<i32>,
+    group: Cell<i32>,
+    settings: Cell<[u8; SETTINGS]>,
+    size: Cell<[u8; 8]>,
+    typed: RefCell<VecDeque<VecDeque<u8>>>,
+    line: RefCell<Vec<u8>>,
+    shown: RefCell<VecDeque<u8>>,
+    outside: RefCell<Weak<Side>>,
+    inside: RefCell<Weak<Side>>,
+    was_opened: Cell<bool>,
+    news: Cell<u64>,
+    signals: Cell<u64>,
+    somebody_has_to_be_told: Rc<Cell<bool>>,
+}
+impl Terminal {
+    fn new(number: u32, somebody_has_to_be_told: &Rc<Cell<bool>>) -> Terminal {
+        let mut settings = [0; SETTINGS];
+        for (at, n) in [(0, 0o2400u32), (4, 5), (8, 0o277), (12, 0o105073), (36, 38400), (40, 38400)] {
+            settings[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        }
+        settings[KEYS_ARE_AT..KEYS_ARE_AT + 17].copy_from_slice(&[3, 0x1c, 0x7f, 0x15, 4, 0, 1, 0, 0x11, 0x13, 0x1a, 0, 0x12, 0x0f, 0x17, 0x16, 0]);
+        Terminal {
+            number, session: Cell::new(0), group: Cell::new(0), settings: Cell::new(settings), size: Cell::new([0; 8]), typed: RefCell::default(), line: RefCell::default(), shown: RefCell::default(),
+            outside: RefCell::default(), inside: RefCell::default(), was_opened: Cell::new(false), news: Cell::new(0), signals: Cell::new(0), somebody_has_to_be_told: somebody_has_to_be_told.clone(),
+        }
+    }
+    fn is(&self, f: Flag) -> bool {
+        half(&self.settings.get(), 0) & f as u32 != 0
+    }
+    fn shows(&self, s: Shows) -> bool {
+        half(&self.settings.get(), 4) & s as u32 != 0
+    }
+    fn does(&self, d: Does) -> bool {
+        half(&self.settings.get(), 12) & d as u32 != 0
+    }
+    fn key(&self, k: Key) -> u8 {
+        self.settings.get()[KEYS_ARE_AT + k as usize]
+    }
+    fn is_news(&self) {
+        self.news.set(self.news.get() + 1);
+    }
+    pub fn news(&self) -> u64 {
+        self.news.get()
+    }
+    fn signal(&self, signals: u64) {
+        self.signals.set(self.signals.get() | signals);
+        self.somebody_has_to_be_told.set(true);
+    }
+    fn has_an_outside(&self) -> bool {
+        self.outside.borrow().strong_count() > 0
+    }
+    fn nobody_uses_it_any_more(&self) -> bool {
+        self.was_opened.get() && self.inside.borrow().strong_count() == 0
+    }
+    fn open_inside(&self) -> Rc<Side> {
+        let there = self.inside.borrow().upgrade();
+        let side = there.unwrap_or_else(|| Rc::new(Side { somebody_has_to_be_told: self.somebody_has_to_be_told.clone() }));
+        *self.inside.borrow_mut() = Rc::downgrade(&side);
+        self.was_opened.set(true);
+        side
+    }
+
+    fn show_one(&self, shown: &mut VecDeque<u8>, b: u8) {
+        if b == b'\n' && self.shows(Shows::Changes) && self.shows(Shows::ReturnBeforeNewLine) {
+            shown.push_back(b'\r');
+        }
+        shown.push_back(b);
+    }
+    fn echo(&self, b: u8) {
+        let mut shown = self.shown.borrow_mut();
+        let is_a_new_line = b == b'\n' && self.does(Does::EchoOfNewLines) && self.does(Does::Lines);
+        if !self.does(Does::Echo) && !is_a_new_line || shown.len() >= FITS {
+            return;
+        }
+        if self.has_control(b) { shown.extend([b'^', b ^ 0x40]) } else { self.show_one(&mut shown, b) }
+    }
+    fn has_control(&self, b: u8) -> bool {
+        (b < b' ' && !matches!(b, b'\n' | b'\t') || b == 0x7f) && self.does(Does::EchoOfKeysWithControl)
+    }
+    fn erase_one(&self, line: &mut Vec<u8>) {
+        let mut last = line.pop();
+        while let Some(0x80..=0xbf) = last && self.is(Flag::LettersOfManyBytes) {
+            last = line.pop();
+        }
+        let Some(b) = last else { return };
+        let mut shown = self.shown.borrow_mut();
+        if self.does(Does::Echo) && shown.len() < FITS {
+            (0..1 + self.has_control(b) as u32).for_each(|_| shown.extend(b"\x08 \x08"));
+        }
+    }
+    fn line_is_done(&self) {
+        let line = core::mem::take(&mut *self.line.borrow_mut());
+        self.typed.borrow_mut().push_back(line.into());
+    }
+    fn type_one(&self, b: u8) {
+        let b = match b {
+            b'\r' if self.is(Flag::LeavesOutReturns) => return,
+            b'\r' if self.is(Flag::ReturnIsNewLine) => b'\n',
+            b'\n' if self.is(Flag::NewLineIsReturn) => b'\r',
+            _ => b,
+        };
+        let is_key = |k: Key| b != 0 && b == self.key(k);
+        let signal = [(Key::Interrupt, SIGINT), (Key::Quit, SIGQUIT), (Key::Suspend, SIGTSTP)].into_iter().find(|(k, _)| is_key(*k));
+        if let (Some((_, number)), true) = (signal, self.does(Does::Signals)) {
+            if !self.does(Does::KeepsWhatWasTyped) {
+                self.forget(true, true);
+            }
+            self.echo(b);
+            return self.signal(bit(number));
+        }
+        if self.is(Flag::StopAndStartKeys) && (is_key(Key::Stop) || is_key(Key::Start)) {
+            return;
+        }
+        if !self.does(Does::Lines) {
+            self.echo(b);
+            let mut typed = self.typed.borrow_mut();
+            match typed.back_mut() {
+                Some(last) => last.push_back(b),
+                None => typed.push_back(VecDeque::from([b])),
+            }
+            return;
+        }
+        if b == b'\n' || is_key(Key::OtherEndOfLine) {
+            self.echo(b);
+            self.line.borrow_mut().push(b);
+            return self.line_is_done();
+        }
+        if is_key(Key::End) {
+            return self.line_is_done();
+        }
+        let mut line = self.line.borrow_mut();
+        if is_key(Key::Erase) {
+            self.erase_one(&mut line);
+        } else if is_key(Key::EraseAll) {
+            while !line.is_empty() {
+                self.erase_one(&mut line);
+            }
+        } else if is_key(Key::EraseWord) {
+            let is_space = |line: &[u8]| matches!(line.last(), Some(b' ' | b'\t'));
+            while is_space(&line) {
+                self.erase_one(&mut line);
+            }
+            while !line.is_empty() && !is_space(&line) {
+                self.erase_one(&mut line);
+            }
+        } else if line.len() < LONGEST_LINE - 1 {
+            line.push(b);
+            self.echo(b);
+        }
+    }
+    fn has_no_room_for_more(&self) -> bool {
+        let typed = self.typed.borrow();
+        typed.len() >= LONGEST_LINE || typed.iter().map(VecDeque::len).sum::<usize>() >= FITS
+    }
+    pub fn type_in(&self, bytes: &[u8]) -> Result<usize, No> {
+        const BEFORE_LOOKING_FOR_ROOM_AGAIN: usize = 256;
+        let mut done = 0;
+        for part in bytes.chunks(BEFORE_LOOKING_FOR_ROOM_AGAIN) {
+            if self.has_no_room_for_more() {
+                break;
+            }
+            part.iter().for_each(|b| self.type_one(*b));
+            done += part.len();
+        }
+        self.is_news();
+        if done == 0 && !bytes.is_empty() { Err(NOT_YET) } else { Ok(done) }
+    }
+    pub fn show(&self, bytes: &[u8]) -> Result<usize, No> {
+        if !self.has_an_outside() {
+            return Err(EIO.into());
+        }
+        let mut shown = self.shown.borrow_mut();
+        let mut done = 0;
+        while done < bytes.len() && shown.len() < FITS {
+            self.show_one(&mut shown, bytes[done]);
+            done += 1;
+        }
+        self.is_news();
+        if done == 0 && !bytes.is_empty() { Err(NOT_YET) } else { Ok(done) }
+    }
+    pub fn take_shown(&self, len: usize) -> Result<Vec<u8>, No> {
+        let mut shown = self.shown.borrow_mut();
+        if shown.is_empty() {
+            return Err(if self.nobody_uses_it_any_more() { EIO.into() } else { NOT_YET });
+        }
+        self.is_news();
+        let n = len.min(shown.len());
+        Ok(shown.drain(..n).collect())
+    }
+    pub fn take_typed(&self, len: usize) -> Result<Vec<u8>, No> {
+        let mut typed = self.typed.borrow_mut();
+        let mut taken = vec![];
+        let (lines, asks_for_something) = (self.does(Does::Lines), len > 0);
+        while let Some(first) = typed.front_mut().filter(|_| taken.len() < len) {
+            let n = (len - taken.len()).min(first.len());
+            taken.extend(first.drain(..n));
+            if first.is_empty() {
+                typed.pop_front();
+            }
+            if lines {
+                self.is_news();
+                return Ok(taken);
+            }
+        }
+        let may_be_nothing = !lines && self.key(Key::Least) == 0 && self.key(Key::Time) == 0;
+        if taken.is_empty() && asks_for_something && self.has_an_outside() && !may_be_nothing {
+            return Err(NOT_YET);
+        }
+        self.is_news();
+        Ok(taken)
+    }
+    pub fn gives_up_after(&self) -> Option<i64> {
+        let time = self.key(Key::Time) as i64;
+        (!self.does(Does::Lines) && self.key(Key::Least) == 0 && time > 0).then_some(time * TENTH_OF_A_SECOND)
+    }
+    pub fn bytes_typed(&self) -> usize {
+        let typed = self.typed.borrow();
+        if self.does(Does::Lines) { typed.front().map_or(0, VecDeque::len) } else { typed.iter().map(VecDeque::len).sum() }
+    }
+    pub fn bytes_shown(&self) -> usize {
+        self.shown.borrow().len()
+    }
+    pub fn ready_inside(&self) -> u32 {
+        let something = if self.does(Does::Lines) { !self.typed.borrow().is_empty() } else { self.bytes_typed() > 0 };
+        let gone = if self.has_an_outside() { 0 } else { POLLIN | POLLHUP | POLLERR };
+        gone | if something { POLLIN } else { 0 } | if self.bytes_shown() < FITS { POLLOUT } else { 0 }
+    }
+    pub fn ready_outside(&self) -> u32 {
+        let gone = if self.nobody_uses_it_any_more() { POLLHUP } else { 0 };
+        gone | if self.bytes_shown() > 0 { POLLIN } else { 0 } | if self.has_no_room_for_more() { 0 } else { POLLOUT }
+    }
+
+    fn forget(&self, what_was_typed: bool, what_was_shown: bool) {
+        if what_was_typed {
+            self.typed.borrow_mut().clear();
+            self.line.borrow_mut().clear();
+        }
+        if what_was_shown {
+            self.shown.borrow_mut().clear();
+        }
+        self.is_news();
+    }
+    fn set(&self, new: &[u8]) {
+        let mut settings = self.settings.get();
+        settings[..new.len()].copy_from_slice(new);
+        let was_by_lines = self.does(Does::Lines);
+        self.settings.set(settings);
+        if was_by_lines && !self.does(Does::Lines) && !self.line.borrow().is_empty() {
+            self.line_is_done();
+        }
+        self.is_news();
+    }
+}
+
+impl<M: Machine> Linux<M> {
+    fn terminal_of(&self, session: i32) -> Option<Rc<Terminal>> {
+        self.terminals.values().map(|(t, _)| t).find(|t| t.session.get() == session).cloned()
+    }
+    pub fn open_device(&mut self, t: i32, device: Device, flags: u32) -> Option<Answer> {
+        match device {
+            Device::NewTerminal => Some(self.new_terminal(t, flags)),
+            Device::Terminal(n) => Some(self.open_terminal(t, n, flags)),
+            Device::Console => {
+                let own = self.terminal_of(self.process(t).ok()?.session)?;
+                Some(self.open_terminal(t, own.number, flags | O_NOCTTY))
+            }
+            _ => None,
+        }
+    }
+    fn new_terminal(&mut self, t: i32, flags: u32) -> Answer {
+        let number = (0..MOST_TERMINALS).find(|n| !self.terminals.contains_key(n)).ok_or(ENOSPC)?;
+        let terminal = Rc::new(Terminal::new(number, &self.somebody_has_to_be_told));
+        let side = Rc::new(Side { somebody_has_to_be_told: self.somebody_has_to_be_told.clone() });
+        *terminal.outside.borrow_mut() = Rc::downgrade(&side);
+        let clock = self.m.since_1970();
+        let node = self.nodes.make(DEVICE | 0o620, clock, Is::Device(Device::Terminal(number)));
+        put(&self.nodes.folders_down_to(TERMINALS, clock)?, &number.to_string(), &node);
+        let o = opened(What::OutsideOfATerminal(terminal.clone(), side), flags, "/dev/ptmx".into());
+        self.terminals.insert(number, (terminal, node));
+        self.add_open(t, o, flags)
+    }
+    fn open_terminal(&mut self, t: i32, number: u32, flags: u32) -> Answer {
+        let (terminal, node) = self.terminals.get(&number).cloned().ok_or(EIO)?;
+        if flags & O_NOCTTY == 0 {
+            let _it_may_have_another = self.becomes_its_own(t, &terminal);
+        }
+        let side = terminal.open_inside();
+        self.add_open(t, opened(What::Terminal(terminal, side, node), flags, format!("{TERMINALS}/{number}")), flags)
+    }
+    fn becomes_its_own(&self, t: i32, terminal: &Terminal) -> Result<(), Errno> {
+        let p = self.process(t)?;
+        if terminal.session.get() == p.session {
+            return Ok(());
+        }
+        let leads_its_session = p.session == self.process_of(t);
+        if !leads_its_session || terminal.session.get() != 0 || self.terminal_of(p.session).is_some() {
+            return Err(EPERM);
+        }
+        terminal.session.set(p.session);
+        terminal.group.set(p.group);
+        Ok(())
+    }
+    pub fn a_session_lost_its_first(&mut self, session: i32) {
+        if let Some(terminal) = self.terminal_of(session) {
+            terminal.session.set(0);
+            terminal.signal(bit(SIGHUP));
+        }
+    }
+    pub fn tell_who_uses_terminals(&mut self) {
+        if !self.somebody_has_to_be_told.replace(false) {
+            return;
+        }
+        let all: Vec<Rc<Terminal>> = self.terminals.values().map(|(t, _)| t.clone()).collect();
+        for terminal in all {
+            let mut signals = terminal.signals.replace(0);
+            let mut whom = vec![];
+            if signals == 0 && terminal.has_an_outside() {
+                continue;
+            }
+            if !terminal.has_an_outside() {
+                signals |= bit(SIGHUP);
+                whom.push(terminal.session.get());
+                self.terminals.remove(&terminal.number);
+                if let Some(Is::Folder { all, .. }) = self.nodes.folders_down_to(TERMINALS, 0).as_ref().ok().map(|f| &f.is) {
+                    all.borrow_mut().remove(&terminal.number.to_string());
+                }
+            }
+            let group = terminal.group.get();
+            whom.extend(self.processes.iter().filter(|(_, p)| p.group == group).map(|(id, _)| *id));
+            for number in (1..=MOST_SIGNALS).filter(|n| signals & bit(*n) != 0) {
+                for id in &whom {
+                    let _it_may_be_gone = self.tell_process(*id, Signal { number, code: 0, about: About::Nobody });
+                }
+            }
+            self.something_happened();
+        }
+    }
+    pub fn ask_a_terminal(&mut self, t: i32, o: &Open<M>, what: u64, with: u64) -> Answer {
+        let (terminal, is_outside) = match &o.is {
+            What::Terminal(terminal, ..) => (terminal, false),
+            What::OutsideOfATerminal(terminal, _) => (terminal, true),
+            _ => return Err(ENOTTY.into()),
+        };
+        let is_its_own = terminal.session.get() == self.process(t)?.session;
+        let only_its_own = || if is_its_own || is_outside { Ok(()) } else { Err(ENOTTY) };
+        match what {
+            0x5401 => self.put(t, with, &terminal.settings.get()[..SETTINGS_WITHOUT_SPEEDS])?,
+            0x802c_542a => self.put(t, with, &terminal.settings.get())?,
+            0x5402..=0x5404 | 0x402c_542b..=0x402c_542d => {
+                let len = if what < 0x1_0000 { SETTINGS_WITHOUT_SPEEDS } else { SETTINGS };
+                let new = self.bytes(t, with, len as u64)?;
+                let forgets = matches!(what, 0x5404 | 0x402c_542d);
+                terminal.forget(forgets, false);
+                terminal.set(&new);
+            }
+            0x5409 | 0x540a | 0x540c | 0x540d | 0x5425 => {}
+            0x540b => terminal.forget(with != 1, with != 0),
+            0x540e => self.becomes_its_own(t, terminal)?,
+            0x540f => {
+                only_its_own()?;
+                self.put(t, with, &terminal.group.get().to_le_bytes())?;
+            }
+            0x5410 => {
+                only_its_own()?;
+                let group = half(&self.bytes(t, with, 4)?, 0) as i32;
+                let session = terminal.session.get();
+                if !self.processes.values().any(|p| p.group == group && p.session == session) {
+                    return Err(EPERM.into());
+                }
+                terminal.group.set(group);
+            }
+            0x5411 => self.put(t, with, &(terminal.bytes_shown() as u32).to_le_bytes())?,
+            0x5413 => self.put(t, with, &terminal.size.get())?,
+            0x5414 => {
+                let new = self.bytes(t, with, 8)?;
+                let was = terminal.size.get();
+                if let Some(new) = new.first_chunk::<8>().filter(|n| **n != was) {
+                    terminal.size.set(*new);
+                    terminal.signal(bit(SIGWINCH));
+                }
+            }
+            0x5422 if is_its_own => terminal.session.set(0),
+            0x5429 => {
+                only_its_own()?;
+                self.put(t, with, &terminal.session.get().to_le_bytes())?;
+            }
+            0x4004_5431 if is_outside => {}
+            0x8004_5439 if is_outside => self.put(t, with, &0u32.to_le_bytes())?,
+            0x8004_5430 if is_outside => self.put(t, with, &terminal.number.to_le_bytes())?,
+            0x5441 if is_outside => return self.open_terminal(t, terminal.number, with as u32),
+            _ => return Err(ENOTTY.into()),
+        }
+        self.something_happened();
+        Ok(0)
+    }
+}
+fn opened<M: Machine>(is: What<M>, flags: u32, path: String) -> Rc<Open<M>> {
+    Rc::new(Open { is, flags: Cell::new(flags & (O_ACCMODE | O_NONBLOCK | O_APPEND)), at: Cell::new(0), last_name_listed: RefCell::default(), path: path.into() })
+}

@@ -1,10 +1,11 @@
 use crate::Rng;
 use fos_far::Far;
 pub use fos_far::{pattern, TOKEN};
-use fos_net::Net;
+use fos_net::{Asks, Ip, Net};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const MAC: fos_net::Mac = [2, 0, 0, 0, 0, 1];
+pub const ONLY_FOR_THE_SYSTEM: Ip = [93, 1, 1, 9];
 const START: u64 = 1_800_000_000_000;
 type PercentOfPackets = u64;
 #[derive(Clone, Copy, Debug, Default)]
@@ -75,7 +76,7 @@ impl Internet {
             to_them: wire(),
             far: Far::new(seed),
             how_often_each_was_posted: BTreeMap::new(),
-            net: Net::new(MAC, Box::new(move || random.next()), &[fos_far::authority()]),
+            net: Net::new(MAC, Box::new(move || random.next()), &[fos_far::authority()], ONLY_FOR_THE_SYSTEM),
             record_of_frames_to_us: None,
             ports_we_connected_from: BTreeSet::new(),
             ports_forgotten_on_the_way: BTreeSet::new(),
@@ -87,7 +88,7 @@ impl Internet {
     }
 
     pub fn start(&mut self, id: u64, r: fos_net::Request) {
-        self.net.start(self.now, id, r);
+        self.net.start(self.now, id, Asks::Anyone, r);
     }
 
     pub fn inject(&mut self, frame: &[u8]) {

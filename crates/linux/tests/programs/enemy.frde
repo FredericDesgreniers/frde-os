@@ -31,6 +31,38 @@ fn goes_on_at(at: u64) {
     f()
 }
 
+fn no_way_leads_out_of_the_computer() {
+    const SOCKET: u64 = 41;
+    const CONNECT: u64 = 42;
+    const SEND_TO: u64 = 44;
+    const STREAM: u64 = 1;
+    const PACKETS: u64 = 2;
+    let (ours, its_host, its_services, a_neighbour, a_site, everyone) = ([10, 0, 2, 15], [10, 0, 2, 2], [10, 0, 2, 100], [192, 168, 1, 1], [1, 1, 1, 1], [255; 4]);
+    for how in [STREAM, PACKETS] {
+        for ip in [ours, its_host, its_services, a_neighbour, a_site, everyone] {
+            for port in [22u16, 53, 80, 443, 3773] {
+                let [high, low] = port.to_be_bytes();
+                let four = [&[2, 0, high, low][..], &ip, &[0; 8]].concat();
+                let as_six = [&[10, 0, high, low, 0, 0, 0, 0][..], &[0; 10], &[0xff, 0xff], &ip, &[0; 4]].concat();
+                let six = [&[10, 0, high, low, 0, 0, 0, 0, 0xfe, 0x80][..], &[0; 10], &ip, &[0; 4]].concat();
+                for (family, place) in [(2, four), (10, as_six), (10, six)] {
+                    let socket = call(SOCKET, family, how, 0);
+                    assert!(socket >= 0, "programs talk to each other this way");
+                    let (at, len) = (place.as_ptr() as u64, place.len() as u64);
+                    assert!(call(CONNECT, socket as u64, at, len) < 0, "connects to {ip:?}:{port}");
+                    let sent = unsafe { x86_syscall(SEND_TO, socket as u64, at, 8, 0, at, len) };
+                    assert!(sent < 0, "sends to {ip:?}:{port}");
+                    call(3, socket as u64, 0, 0);
+                }
+            }
+        }
+    }
+    const RAW: u64 = 3;
+    for (family, how) in [(2, RAW), (10, RAW), (17, RAW), (17, PACKETS)] {
+        assert!(call(SOCKET, family, how, 0) < 0, "makes packets of its own");
+    }
+}
+
 fn main() {
     let memory = [0u64, 0x1000, 0x10_0000, 64 << 20, 100 << 20, 256 << 20, 4 << 30, ELSEWHERE, ELSEWHERE + (64 << 20), ELSEWHERE + (256 << 20), 0x7fff_ffff_f000, 0x7fff_ffff_fff8, 0x8000_0000_0000, u64::MAX - 7];
     for at in memory {
@@ -64,9 +96,7 @@ fn main() {
         assert!((-4095..0).contains(&said), "{what}: {said}");
     }
     println!("no call reaches it either");
-    for family in [2, 10, 16, 17] {
-        assert!(call(41, family, 1, 0) < 0, "a way to the network");
-    }
+    no_way_leads_out_of_the_computer();
     println!("there is no network");
     let mut state = [0u64; 64];
     ends_by("goes back from a handler that never was", &[SEGMENT, BUS], || _ = call(15, state.as_mut_ptr() as u64, 0, 0));

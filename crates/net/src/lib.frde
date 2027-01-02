@@ -47,6 +47,12 @@ impl Failure {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asks {
+    TheSystem,
+    Anyone,
+}
+
 enum Phase {
     Resolve,
     Connect { port: u16, since: u64, others: Vec<Ip> },
@@ -54,6 +60,7 @@ enum Phase {
 }
 
 struct Job {
+    asks: Asks,
     request: Request,
     url: Url,
     phase: Phase,
@@ -64,6 +71,7 @@ struct Job {
 
 pub struct Net {
     stack: Stack,
+    only_for_the_system: Ip,
     clock: Clock,
     tls: Arc<ClientConfig>,
     jobs: BTreeMap<u64, Job>,
@@ -73,10 +81,10 @@ pub struct Net {
 
 impl Net {
     // WHY: whoever can predict these numbers can forge a connection or an answer to a lookup.
-    pub fn new(mac: Mac, unpredictable: Box<dyn FnMut() -> u64>, authorities: &[Vec<u8>]) -> Self {
+    pub fn new(mac: Mac, unpredictable: Box<dyn FnMut() -> u64>, authorities: &[Vec<u8>], only_for_the_system: Ip) -> Self {
         let clock = Clock::default();
         let tls = fos_vault::config(&clock, authorities);
-        Net { stack: Stack::new(mac, unpredictable), clock, tls, jobs: BTreeMap::new(), kept: Kept::default(), done: Vec::new() }
+        Net { stack: Stack::new(mac, unpredictable), only_for_the_system, clock, tls, jobs: BTreeMap::new(), kept: Kept::default(), done: Vec::new() }
     }
 
     pub fn link(&mut self, now: u64, plugged_in: bool) {
@@ -92,11 +100,11 @@ impl Net {
         self.stack.transmit()
     }
 
-    pub fn start(&mut self, now: u64, id: u64, request: Request) {
+    pub fn start(&mut self, now: u64, id: u64, asks: Asks, request: Request) {
         self.keep(now, |other| other != id);
         match Url::parse(&request.url) {
             Ok(url) => {
-                self.jobs.insert(id, Job { request, url, phase: Phase::Resolve, redirects: 0, deadline: now + WHOLE_REQUEST_MS, may_have_left: false });
+                self.jobs.insert(id, Job { asks, request, url, phase: Phase::Resolve, redirects: 0, deadline: now + WHOLE_REQUEST_MS, may_have_left: false });
             }
             Err(reason) => self.done.push((id, Err(Failure { reason, may_have_had_an_effect: false }))),
         }
@@ -119,8 +127,8 @@ impl Net {
         self.clock.set(unix_ms);
         self.stack.do_what_is_due(now);
         self.kept.tend(now, &mut self.stack);
-        let (stack, kept, tls, done) = (&mut self.stack, &mut self.kept, &self.tls, &mut self.done);
-        self.jobs.retain(|id, job| match job.step(now, stack, kept, tls) {
+        let (stack, kept, tls, done, only_for_the_system) = (&mut self.stack, &mut self.kept, &self.tls, &mut self.done, self.only_for_the_system);
+        self.jobs.retain(|id, job| match job.step(now, stack, kept, tls, only_for_the_system) {
             Ok(None) => true,
             Ok(Some(r)) => {
                 done.push((*id, Ok(r)));
@@ -139,7 +147,7 @@ impl Net {
 }
 
 impl Job {
-    fn step(&mut self, now: u64, stack: &mut Stack, kept: &mut Kept, config: &Arc<ClientConfig>) -> Result<Option<Response>, String> {
+    fn step(&mut self, now: u64, stack: &mut Stack, kept: &mut Kept, config: &Arc<ClientConfig>, only_for_the_system: Ip) -> Result<Option<Response>, String> {
         let host = &self.url.host;
         if now > self.deadline {
             return Err(format!("{host} took too long"));
@@ -179,6 +187,10 @@ impl Job {
                         Resolved::NoAnswer => return Err(format!("nothing could tell me where {host} is")),
                     },
                 };
+                found.retain(|ip| self.asks == Asks::TheSystem || *ip != only_for_the_system);
+                if found.is_empty() {
+                    return Err(format!("{host} is only for the system itself"));
+                }
                 let port = stack.connect(now, (found.remove(0), self.url.port));
                 self.phase = Phase::Connect { port, since: now, others: found };
                 Ok(None)

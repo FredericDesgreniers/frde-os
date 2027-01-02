@@ -203,6 +203,10 @@ attacks = [
     "crates/linux/tests/calls.frde whatever_is_asked_of_the_screen_and_whatever_is_done_there_breaks_nothing",
     "crates/linux/tests/calls.frde who_has_many_windows_at_the_screen_leaves_the_system_its_memory",
     "crates/linux/tests/calls.frde of_many_that_cover_all_of_the_screen_only_those_in_front_are_drawn",
+    "crates/linux/tests/calls.frde programs_of_one_run_reach_each_other_by_a_port_and_nobody_else",
+    "crates/linux/tests/calls.frde programs_that_take_every_port_leave_time_for_everything_else",
+    "crates/linux/tests/calls.frde whatever_is_asked_about_connections_breaks_nothing",
+    "crates/linux/tests/calls.frde a_terminal_that_nobody_reads_takes_only_so_much",
     "e2e programs",
 ]
 
