@@ -1,7 +1,6 @@
 //! What `./os` starts first. It makes and tries the compiler, the layers and their tests, and hands everything else to `xtask`.
 use frde_tools::{
     compiler::{self, Compile},
-    database,
     layers::{Layers, Tests},
     nights, profile, system,
     tests_of::{self, Language},
@@ -25,7 +24,6 @@ const WORDS: &str = "To work on the language and the layers:
   ./os kernel | page | apps [file]    builds one of these, and keeps what didn't change
   ./os sure [how many]                how much of the system is shown to never fail, and what isn't clear
   ./os install [folder]               installs frde and its library for you alone, in ~/.local or that folder
-  ./os database [--only-make file]    makes the database of this computer, or updates it, and starts it as a service of yours
   ./os release                        makes the compilers that others start from
   ./os fonts                          makes the small fonts from the whole ones
   ./os night [on] | search [on]       every test there is, or a search for mistakes in what is drawn. on does it every night
@@ -103,8 +101,6 @@ fn run(root: &Path, words: &[String]) -> Res<()> {
         (what @ ("kernel" | "page" | "apps"), _) => build(root, what, rest.first()),
         ("sure", _) => system::how_much_never_fails(&Compile::by_hand(Layers::up_to(root, "kernel"))?, rest.first().and_then(|n| n.parse().ok()).unwrap_or(20)),
         ("install", _) => compiler::install(root, &rest.first().map_or_else(|| frde_tools::home().join(".local"), |t| absolute(t))).map(|said| println!("{said}")),
-        ("database", [only, to]) if only == "--only-make" => database::make_it(root, &absolute(to)),
-        ("database", []) => database::install_it(root),
         ("release", _) => compiler::release(root),
         ("fonts", _) => system::small_fonts(root),
         ("night", _) if on => nights::every_test_every_night(root),

@@ -28,5 +28,5 @@ if ! [ -x $tools ] || ! [ -d "$FRDE_RELEASED_STD" ] || [ "$(cat $tools.of 2> /de
   rm -f $tools.of; mv $tools.$$.used $tools.used && mv $tools.$$ $tools && echo "$of" > $tools.of
 fi
 # What runs for real has nothing in it that another checkout made.
-case $1 in build|site|publish) export FRDE_MAKES_ITS_OWN=yes;; esac
+case $1 in build|site|publish|database) export FRDE_MAKES_ITS_OWN=yes;; esac
 PATH="$HOME/.cargo/bin:$PATH" exec $tools "$@"

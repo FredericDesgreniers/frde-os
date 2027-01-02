@@ -42,6 +42,7 @@ const PAGE: &str = "page.wasm";
 const PAGE_OF_THE_WEBSITE: &str = "site.wasm";
 const APPS: &str = "apps.wasm";
 const PROGRAMS: &str = "programs.img";
+const DATABASE: &str = "frde-db";
 const WHAT_WRITES_IMAGES: &str = "what writes images of programs";
 const WINE: &str = "an image with Wine";
 const WEBSITE: &str = "the website";
@@ -135,6 +136,7 @@ pub enum Only<'a> {
     WhatACheckLooksAt,
     AlsoWhatBoots,
     Rules,
+    TheDatabaseOfThisComputer,
     Boots { named: &'a [String] },
 }
 
@@ -209,6 +211,15 @@ impl Graph<'_> {
         }
         all.extend(self.image_with_programs_for_tests()?);
         Ok(all)
+    }
+
+    fn the_database_of_this_computer(&self) -> Res<Job> {
+        let (root, program) = (&root(), "frde-db/server/src/main.frde");
+        let begins = format!("main={}::db_client,db_server", root.join(program).display());
+        let mut job = compiles(self.sources, &builds(DATABASE), &with(Layers::up_to(root, "db_server"), false), DATABASE, &[&begins])?;
+        job.needs.extend(self.sources.all_needs([program])?);
+        job.needs = without_twice(job.needs);
+        Ok(job)
     }
 
     fn image_with_programs_for_tests(&self) -> Res<Vec<Job>> {
@@ -425,6 +436,7 @@ impl Graph<'_> {
         let what_boots = || by_us(WHAT_BOOTS, [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, APPS, PROGRAMS].map(builds).to_vec());
         match self.only {
             Only::Rules => return Ok([tests(true, false)?, vec![by_us(RUST, vec![])]].concat()),
+            Only::TheDatabaseOfThisComputer => return Ok(vec![self.the_database_of_this_computer()?]),
             Only::Boots { named } => {
                 let (boots_with_wine, _) = e2e::DOWNLOADS_WINE_SO_ONLY_WHEN_NAMED;
                 let wine = named.iter().any(|n| n == boots_with_wine).then(|| by_us(WINE, vec![WHAT_BOOTS.into()]));
@@ -432,7 +444,7 @@ impl Graph<'_> {
             }
             Only::WhatACheckLooksAt | Only::AlsoWhatBoots => {}
         }
-        let mut all = [self.the_system()?, self.tries_the_page()?, self.of_rust(), self.of_the_compiler()?, tests(true, true)?].concat();
+        let mut all = [self.the_system()?, self.tries_the_page()?, self.of_rust(), self.of_the_compiler()?, tests(true, true)?, vec![self.the_database_of_this_computer()?]].concat();
         let programs: Vec<String> = self.tries.programs.iter().map(TestProgram::built_by).chain([KERNEL, PAGE, PAGE_OF_THE_WEBSITE, APPS].map(builds)).chain([RUST.to_string()]).collect();
         all.extend([NOTHING_USES, ENCRYPT, ATTACKS].map(|look| by_us(look, programs.clone())));
         all.push(by_us(WEBSITE, [PAGE, PAGE_OF_THE_WEBSITE, APPS].map(builds).to_vec()));
@@ -451,7 +463,7 @@ impl Graph<'_> {
 
     fn goes_to_target(&self, job: &Job, made: &Made) -> Res<()> {
         let test = self.tries.programs.iter().find(|p| p.built_by() == job.name).map(|p| (PROGRAM, p.goes_to.clone()));
-        let ours = [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, PAGE_OF_THE_WEBSITE, APPS, PROGRAMS].into_iter().find(|name| job.name == builds(name)).map(|name| (name, root().join("target").join(name)));
+        let ours = [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, PAGE_OF_THE_WEBSITE, APPS, PROGRAMS, DATABASE].into_iter().find(|name| job.name == builds(name)).map(|name| (name, root().join("target").join(name)));
         let Some((program, to)) = test.or(ours) else { return Ok(()) };
         unused::forget_lists_next_to(&to)?;
         for (name, sum) in made {
@@ -594,6 +606,11 @@ pub fn run(only: Only, how_much: HowMuch) -> Res<bool> {
     const LONGER_THAN_MOST_BRANCHES: Duration = Duration::from_secs(5 * 24 * 60 * 60);
     kept.forget_what_nobody_used_for(LONGER_THAN_MOST_BRANCHES);
     with_the_graph(&root, &kept, only, how_much, |graph, together| runs(graph, together, &everyone, how_much, since))
+}
+
+pub fn the_database_of_this_computer() -> Res<PathBuf> {
+    let made = run(Only::TheDatabaseOfThisComputer, HowMuch::AllThatCouldDoSomethingElseForALanding)?;
+    if made { Ok(root().join("target").join(DATABASE)) } else { Err("The database can't be made.".into()) }
 }
 
 fn with_the_graph<T>(root: &Path, kept: &Kept, only: Only, how_much: HowMuch, then: impl FnOnce(Graph, &Together) -> Res<T>) -> Res<T> {

@@ -14,6 +14,7 @@
 //!   ./os review                       print what a reviewer needs for this branch
 //!   ./os land                         check everything, move main to this branch, and publish it
 //!   ./os publish                      put main on the website, if landing couldn't
+//!   ./os database                     make the database of this computer, or update it, and start it as a service of yours
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
 //! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.
@@ -96,6 +97,10 @@ fn main() {
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
+        Some("database") if args.len() == 1 => {
+            let made = land::or_stop(graph::the_database_of_this_computer());
+            println!("{}", land::or_stop(frde_tools::database::Computer::this_one().gets(&made)));
+        }
         Some("check") => {
             if !has("--all") && check::usual() {
                 check::quick();
@@ -113,7 +118,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish");
+            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database");
             std::process::exit(2);
         }
     }
