@@ -57,6 +57,8 @@ the limits and the rules that the tests enforce.
 
 - Work in your own worktree and branch, never in someone else's:
   `git worktree add ../frde-os-<topic> -b <topic> main`. Its `target` can reach 11 GB.
+- `frde-lang/`, `frde-db/` and `frde-infra/` are repos of their own, which other projects use too. Edit them here like the rest, and `./do commit <message>` commits
+  in all of them. Review and landing are one for all: see "Several repos" in `docs/reference.md`.
 - Keep to one topic. `main` must always build and pass.
 - Each checkout has its own virtual machines under `run/`. `run/main/disk.img` in
   the main folder is the owner's own machine: never erase, open or change it. Use

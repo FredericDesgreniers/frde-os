@@ -25,3 +25,12 @@ attacks = [
     "deploys/src/lib.frde database::tests::a_copy_from_before_something_was_lost_stays_until_a_person_took_it",
     "deploys/src/lib.frde database::tests::whoever_dies_while_a_broken_one_is_replaced",
 ]
+
+# Gets a change onto `main`, in all repos that it's about.
+[frde-landing]
+at = "landing"
+uses = ["frde-tools"]
+attacks = [
+    "landing/tests/lands.frde any_edit_needs_a_new_review_even_of_only_spaces_or_bytes",
+    "landing/tests/lands.frde what_someone_did_to_solve_a_conflict_is_reviewed_again",
+]

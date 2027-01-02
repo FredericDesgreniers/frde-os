@@ -1,0 +1,163 @@
+use crate::{git::{bytes_of_git, git, git_as_whoever_was_last, is_in, sum_of, MAIN}, Res};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
+
+pub type Inside = BTreeMap<String, String>;
+
+pub fn inside(dir: &Path, commit: &str) -> Res<Inside> {
+    let all = git(dir, &["ls-tree", "-r", commit])?;
+    Ok(all.lines().filter_map(|l| l.strip_prefix("160000 commit ")?.split_once('\t')).map(|(commit, at)| (at.into(), commit.into())).collect())
+}
+
+// WHY: what its main has too came by another way, was looked at there, and isn't work of this branch.
+pub fn with_work_of_their_own(dir: &Path, commit: &str) -> Res<Inside> {
+    Ok(inside(dir, commit)?.into_iter().filter(|(at, its)| !is_in(&dir.join(at), its, MAIN)).collect())
+}
+
+pub fn files(dir: &Path, which: &[&str]) -> Res<Vec<String>> {
+    let of = |dir: &Path| git(dir, &[&["ls-files", "-z"], which].concat()).map(|all| all.split_terminator('\0').filter(|f| dir.join(f).is_file()).map(String::from).collect::<Vec<_>>());
+    let mut all = of(dir)?;
+    for at in inside(dir, "HEAD")?.into_keys() {
+        all.extend(of(&dir.join(&at))?.into_iter().map(|f| format!("{at}/{f}")));
+    }
+    Ok(all)
+}
+
+fn names(dir: &Path, args: &[&str]) -> Res<Vec<String>> {
+    Ok(git(dir, &[&["diff", "--name-only", "--no-renames"], args].concat())?.lines().map(String::from).collect())
+}
+
+pub fn changed(dir: &Path) -> Res<Vec<String>> {
+    let mut all = names(dir, &[&format!("{MAIN}...HEAD")])?;
+    for (at, its) in with_work_of_their_own(dir, "HEAD")? {
+        all.extend(names(&dir.join(&at), &[&format!("{MAIN}...{its}")])?.into_iter().map(|f| format!("{at}/{f}")));
+    }
+    Ok(all)
+}
+
+pub struct Texts<'a> {
+    dir: &'a Path,
+    base: String,
+    inside: Vec<(String, String, String)>,
+}
+
+impl Texts<'_> {
+    pub fn of(dir: &Path) -> Res<Texts<'_>> {
+        let base = git(dir, &["merge-base", MAIN, "HEAD"])?;
+        let before = inside(dir, &base)?;
+        let inside = inside(dir, "HEAD")?.into_iter().map(|(at, its)| {
+            let here = dir.join(&at);
+            let began = if is_in(&here, &its, MAIN) { before.get(&at).cloned().unwrap_or(its.clone()) } else { git(&here, &["merge-base", MAIN, &its])? };
+            Ok((at, began, its))
+        }).collect::<Res<_>>()?;
+        Ok(Texts { dir, base, inside })
+    }
+    fn text(&self, file: &str, before: bool) -> String {
+        let its = self.inside.iter().find_map(|(at, began, now)| Some((self.dir.join(at), if before { &began[..] } else { &now[..] }, file.strip_prefix(&at[..])?.strip_prefix('/')?)));
+        let (dir, commit, file) = its.unwrap_or((self.dir.into(), if before { &self.base[..] } else { "HEAD" }, file));
+        git(&dir, &["show", &format!("{commit}:{file}")]).unwrap_or_default()
+    }
+    pub fn before(&self, file: &str) -> String {
+        self.text(file, true)
+    }
+    pub fn now(&self, file: &str) -> String {
+        self.text(file, false)
+    }
+}
+
+pub fn name_of_exactly_this_change(dir: &Path, commit: &str) -> Res<String> {
+    let base = git(dir, &["merge-base", MAIN, commit])?;
+    let (before, now, own) = (inside(dir, &base)?, inside(dir, commit)?, with_work_of_their_own(dir, commit)?);
+    let not_these: Vec<String> = now.keys().map(|at| format!(":(exclude){at}")).collect();
+    let mut words = vec!["diff-tree", "-p", "--binary", "--full-index", &base, commit, "--", "."];
+    words.extend(not_these.iter().map(|e| &e[..]));
+    let mut all = bytes_of_git(dir, &words)?;
+    for (at, its) in &now {
+        let there = dir.join(at);
+        if own.contains_key(at) {
+            all.extend(format!("in {at}\n").bytes());
+            all.extend(bytes_of_git(&there, &["diff-tree", "-p", "--binary", "--full-index", &git(&there, &["merge-base", MAIN, its])?, its])?);
+        } else if before.get(at).is_some_and(|b| b != its) {
+            all.extend(format!("another {at} that landed\n").bytes());
+        }
+    }
+    if all.is_empty() { Err("There is nothing here that main doesn't have.".into()) } else { sum_of(dir, &all) }
+}
+
+fn what_git_makes_of_main_and(dir: &Path, commit: &str, may_differ: &Inside) -> Option<String> {
+    let out = std::process::Command::new("git").current_dir(dir).args(["merge-tree", "--write-tree", "--name-only", "--no-messages", MAIN, commit]).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (tree, conflicts) = text.split_once('\n')?;
+    (out.status.code()? < 2 && conflicts.lines().filter(|l| !l.is_empty()).all(|f| may_differ.contains_key(f))).then(|| tree.into())
+}
+
+pub fn merges_by_itself_into_what_is_here(dir: &Path, commit: &str) -> bool {
+    let same = || -> Option<bool> {
+        let (then, now) = (inside(dir, commit).ok()?, inside(dir, "HEAD").ok()?);
+        let merged = what_git_makes_of_main_and(dir, commit, &now)?;
+        let differs = git(dir, &["diff-tree", "-r", "--name-only", &merged, "HEAD^{tree}"]).ok()?;
+        let own = with_work_of_their_own(dir, commit).ok()?;
+        let as_it_was = |(at, its): (&String, &String)| {
+            let there = dir.join(at);
+            let tree = |of: &str| git(&there, &["rev-parse", &format!("{of}^{{tree}}")]).ok();
+            match own.get(at) {
+                Some(theirs) => what_git_makes_of_main_and(&there, theirs, &Inside::new()).is_some_and(|merged| tree(its) == Some(merged)),
+                None => is_in(&there, its, MAIN),
+            }
+        };
+        Some(differs.lines().all(|f| now.contains_key(f)) && then.keys().all(|at| now.contains_key(at)) && now.iter().all(as_it_was))
+    };
+    same().unwrap_or(false)
+}
+
+pub fn git_brings_nothing_that_a_reviewer_could_not_see(dir: &Path, commit: &str) -> Res<bool> {
+    let only_one = |dir: &Path, commit: &str| git(dir, &["merge-base", "--all", MAIN, commit]).map(|all| all.lines().count() == 1);
+    let mut fine = only_one(dir, commit)?;
+    for (at, its) in with_work_of_their_own(dir, commit)? {
+        fine &= only_one(&dir.join(at), &its)?;
+    }
+    Ok(fine)
+}
+
+pub fn commit_with_all_work_in_it(dir: &Path) -> Res<String> {
+    if git(dir, &["branch", "--show-current"])? == "main" {
+        return Err("This is main itself. Work in a branch of your own.".into());
+    }
+    let left = git(dir, &["status", "--porcelain"])?;
+    if !left.is_empty() {
+        return Err(format!("Commit your work first: only commits are reviewed and landed. `./do commit <message>` does it in all repos here.\n{left}"));
+    }
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+pub fn commit(dir: &Path, message: &str) -> Res<()> {
+    let has_something = |dir: &Path| git(dir, &["status", "--porcelain"]).map(|s| !s.is_empty());
+    let branch = git(dir, &["branch", "--show-current"])?;
+    if branch.is_empty() || branch == "main" {
+        return Err("Work in a branch of your own.".into());
+    }
+    for at in inside(dir, "HEAD")?.into_keys() {
+        let there = dir.join(&at);
+        if has_something(&there)? {
+            if git(&there, &["branch", "--show-current"])?.is_empty() {
+                let of_this_one = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+                let whose = Path::new(&of_this_one).parent().and_then(Path::file_name).ok_or("git is nowhere")?.to_string_lossy().to_string();
+                git(&there, &["checkout", "--quiet", "-B", &format!("{whose}/{branch}")])?;
+            }
+            git(&there, &["add", "--all"])?;
+            git_as_whoever_was_last(&there, &["commit", "--quiet", "-m", message])?;
+        }
+    }
+    git(dir, &["add", "--all"])?;
+    if has_something(dir)? { git_as_whoever_was_last(dir, &["commit", "--quiet", "-m", message]).map(drop) } else { Ok(()) }
+}
+
+pub const PUT_HERE: &str = "put-here-by-do";
+
+// WHY: `./do` moves a repo inside on to what the outer one wants only if it's still where `./do` put it, so nobody's work is ever left behind.
+pub fn puts(there: &Path, commit: &str) -> Res<()> {
+    if git(there, &["rev-parse", "HEAD"])? != commit {
+        git(there, &["checkout", "--quiet", "--detach", commit])?;
+    }
+    let file: PathBuf = git(there, &["rev-parse", "--path-format=absolute", "--git-path", PUT_HERE])?.into();
+    fs::write(&file, format!("{commit}\n")).map_err(|e| format!("{}: {e}", file.display()))
+}

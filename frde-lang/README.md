@@ -99,8 +99,8 @@ A single short file takes both about 0.1 s to compile.
 On x86-64 Linux, or on a Mac with Apple's own processor, with `curl`. It downloads a released compiler, which makes this one from its source:
 
 ```sh
-git clone https://github.com/FredericDesgreniers/frde-os
-cd frde-os && ./do install && cd frde-lang
+git clone https://github.com/FredericDesgreniers/frde-lang
+cd frde-lang && ./do install
 
 frde run examples/hello.frde
 frde test examples/search.frde
@@ -120,4 +120,4 @@ frde build --web examples/web/circle.frde -o examples/web/circle.wasm
 
 Packages, procedural macros, a debugger, editor support, and other processors than x86-64 and Apple's own.
 
-[Examples](examples) · [Reference](REFERENCE.md) · [MIT](../LICENSE-MIT) or [Apache 2.0](../LICENSE-APACHE)
+[Examples](examples) · [Reference](REFERENCE.md) · [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE)

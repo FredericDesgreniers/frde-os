@@ -315,6 +315,18 @@ The tests of what code costs don't measure time. They count the processor's inst
 ones copy (`frde-lang/libraries/cost.frde`), which are the same however busy it is. So they need a processor with counters, and
 `/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
 
+### Several repos
+
+`frde-lang`, `frde-db` and `frde-infra` are repos of their own, and inside this folder as git's submodules. A commit here names the exact commit of each.
+`./do` first puts each where the commit here wants it, unless somebody worked there since. All checkouts share its clone next to the main folder, if there is one, so a new checkout
+downloads nothing.
+
+- To change one, edit its files here. `./do commit <message>` commits what changed in each repo, on a branch that is called after this one (`frde-os/<topic>`), and then here. Plain git does too.
+- `./do review` and `./do land` are about all of them together. What a repo's own `main` doesn't have yet is work of this branch. A landing merges `main` here and in each repo with such work, and
+  moves `main` in those first and here last. If two branches changed the same repo, its version here never has to be merged by hand.
+- A repo without work of this branch stays at the version that `main` here names, also if its own `main` is newer because somebody landed it from another repo. `./do update` takes the newest of all, which lands like
+  any other change.
+
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
@@ -395,7 +407,7 @@ The compiler makes itself, from a released one that `./do` downloads.
   kernel in which every interrupt spoils all of them.
 - What runs the apps is a program of its own. It's built first, and it's a part of the kernel. Pages load it later.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
-- [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
+- [Its README](https://github.com/FredericDesgreniers/frde-lang) shows it in short, and [its reference](https://github.com/FredericDesgreniers/frde-lang/blob/main/REFERENCE.md) has the language, how it's tested and how fast it is.
 
 ## Security
 
@@ -990,7 +1002,7 @@ any moment of it can be looked at and brought back. People have Undo for that, a
   What code of the agent printed or answered goes too, if the
   request had seen the file, because nobody can tell where it had its words from.
 
-How it works: events are the transactions of [our database](database.md), and each field of the state, each file and each app is a fact in it, which knows
+How it works: events are the transactions of [our database](https://github.com/FredericDesgreniers/frde-db/blob/main/ARCHITECTURE.md), and each field of the state, each file and each app is a fact in it, which knows
 since when it holds. Small files and apps are saved with each change, but for the ticks of an app. Of a large one it's only noted that it changed. The rest is saved now and then, and a look at a moment in between does the
 events after it again. So one file at any moment takes a tenth of a millisecond, and the whole state a few. Old files are
 joined and packed in small steps between other work. When the disk is full, the oldest moments go first, and whatever needs room to be merged keeps it.

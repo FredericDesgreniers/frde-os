@@ -25,8 +25,7 @@ pub fn files_that_nothing_made(folder: &Path) -> Res<Vec<String>> {
         let all = every_file_in(folder).into_iter().map(|f| f.strip_prefix(folder).unwrap().to_string_lossy().to_string());
         return Ok(all.filter(|f| !f.starts_with("target/")).collect());
     }
-    let list = said(Command::new("git").current_dir(folder).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]))?;
-    Ok(list.split_terminator('\0').filter(|f| folder.join(f).is_file()).map(String::from).collect())
+    frde_landing::whole::files(folder, &["--cached", "--others", "--exclude-standard"])
 }
 
 pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool, quick: bool) -> Res<PathBuf> {

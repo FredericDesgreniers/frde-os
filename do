@@ -1,7 +1,21 @@
 #!/bin/sh
-# Everything that one does with this repo: ./do says what there is. It needs frde-lang inside this folder or next to it.
+# Everything that one does with this repo: ./do says what there is.
 cd -P "$(dirname "$0")" || exit
 # What runs for real is made by tools that no other checkout made. Only the database then takes what a landing made of the same files.
 case $1 in build|site|publish|database) export FRDE_MAKES_ITS_OWN=yes;; esac
+# Each repo inside this one is put where this commit wants it, but for one that somebody worked in since. All checkouts share its clone next to this repo, if there is one.
+git ls-files --stage 2> /dev/null | sed -n 's/^160000 \([0-9a-f]*\) 0\t/\1 /p' | while read -r wants at; do
+  clone=$(git rev-parse --path-format=absolute --git-common-dir)/../../$at
+  if [ ! -e "$at/.git" ] && [ ! -e "$clone/.git" ]; then git submodule --quiet update --init "$at" || exit; fi
+  if [ ! -e "$at/.git" ]; then
+    git -C "$clone" cat-file -e "$wants" 2> /dev/null || git -C "$clone" fetch --quiet || exit
+    before=target/before-$at; mkdir -p target; [ ! -d "$at" ] || rmdir "$at" 2> /dev/null || mv "$at" "$before" || exit
+    git -C "$clone" worktree add --quiet --force --detach "$PWD/$at" "$wants" || exit
+    [ ! -d "$before/target" ] || mv "$before/target" "$at/target"
+  fi
+  put=$(git -C "$at" rev-parse --path-format=absolute --git-path put-here-by-do) is=$(git -C "$at" rev-parse HEAD)
+  if [ -f "$put" ] && [ "$(cat "$put")" = "$is" ] && [ "$is" != "$wants" ]; then git -C "$at" checkout --quiet --detach "$wants" || exit; is=$wants; fi
+  [ "$is" != "$wants" ] || echo "$wants" > "$put"
+done || exit
 for L in frde-lang ../frde-lang; do [ -f $L/do ] && exec env FRDE_FOR="$PWD" $L/do "$@"; done
 echo "clone frde-lang next to this folder" >&2; exit 1

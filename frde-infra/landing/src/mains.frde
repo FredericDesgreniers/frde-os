@@ -1,0 +1,112 @@
+use crate::{git::{git, git_as_whoever_was_last, is_in, MAIN}, whole::{commit_with_all_work_in_it, inside, puts, with_work_of_their_own}, Res};
+use std::{fs, path::Path};
+
+const SOLVE_IT: &str = "Merge main and solve the conflicts first.";
+
+fn takes_main(dir: &Path) -> Res<()> {
+    git_as_whoever_was_last(dir, &["merge", "--quiet", "--no-autostash", "--no-overwrite-ignore", "-m", "Merge branch 'main'", MAIN]).map(drop)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Takes {
+    WhatMainNames,
+    TheNewestOfAll,
+}
+
+pub fn merge_main(dir: &Path, takes: Takes) -> Res<()> {
+    let (mine, own) = (inside(dir, "HEAD")?, with_work_of_their_own(dir, "HEAD")?);
+    let theirs = inside(dir, MAIN)?;
+    let conflicts = if is_in(dir, MAIN, "HEAD") { None } else { takes_main(dir).err() };
+    for (at, its) in theirs.iter().chain(mine.iter().filter(|(at, _)| !theirs.contains_key(*at))) {
+        let there = dir.join(at);
+        if let Some(_work) = own.get(at) {
+            if !is_in(&there, MAIN, "HEAD") {
+                takes_main(&there).map_err(|e| format!("{SOLVE_IT} This is in {at}.\n{e}"))?;
+                let nobody_has_a_branch_there = git(&there, &["branch", "--show-current"])?.is_empty();
+                if nobody_has_a_branch_there {
+                    puts(&there, &git(&there, &["rev-parse", "HEAD"])?)?;
+                }
+            }
+        } else if takes == Takes::TheNewestOfAll {
+            puts(&there, &git(&there, &["rev-parse", MAIN])?)?;
+        } else {
+            let newer = mine.get(at).filter(|m| is_in(&there, its, m)).unwrap_or(its);
+            puts(&there, newer)?;
+        }
+        git(dir, &["add", at])?;
+    }
+    if !git(dir, &["diff", "--name-only", "--diff-filter=U"])?.is_empty() {
+        return Err(format!("{SOLVE_IT}\n{}", conflicts.unwrap_or_default()));
+    }
+    if !git(dir, &["status", "--porcelain"])?.is_empty() || conflicts.is_some() {
+        git_as_whoever_was_last(dir, &["commit", "--quiet", "-m", "Merge branch 'main'"])?;
+    }
+    Ok(())
+}
+
+pub fn where_main_is_checked_out(dir: &Path) -> Res<Option<String>> {
+    let trees = git(dir, &["worktree", "list", "--porcelain"])?;
+    let its = trees.split("\n\n").find(|t| t.lines().any(|l| l.strip_prefix("branch ") == Some(MAIN)));
+    Ok(its.and_then(|t| t.lines().next()?.strip_prefix("worktree ")).map(String::from))
+}
+
+// WHY: what somebody left in the folder of main, ignored or not, is theirs.
+fn main_and_its_files_move_to(commit: &str, folder: &Path) -> Res<()> {
+    git(folder, &["merge", "--quiet", "--no-autostash", "--no-overwrite-ignore", "--ff-only", commit])?;
+    // WHY: git's settings can make a merge do something else, and it still says that all went well.
+    let now = git(folder, &["rev-parse", MAIN])?;
+    if now == commit { Ok(()) } else { Err(format!("git said that it moved main to {commit}, but main is at {now}. Look at `git status` in {}, and at branch.main.mergeOptions in git's settings.", folder.display())) }
+}
+
+fn moves_main(dir: &Path, to: &str) -> Res<()> {
+    let old = git(dir, &["rev-parse", MAIN])?;
+    match where_main_is_checked_out(dir)? {
+        Some(folder) => main_and_its_files_move_to(to, Path::new(&folder)),
+        None => git(dir, &["update-ref", MAIN, to, &old]).map(drop),
+    }
+}
+
+fn names_of_documents_built_into_code(dir: &Path) -> Res<Vec<String>> {
+    let code = crate::whole::files(dir, &[])?.into_iter().filter(|f| [".rs", ".frde"].iter().any(|e| f.ends_with(e))).filter_map(|f| fs::read_to_string(dir.join(f)).ok());
+    let statements = |text: String| ["include_str!", "include_bytes!"].iter().flat_map(|i| text.split(i).skip(1).filter_map(|t| t.split(';').next().map(String::from)).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let paths = |statement: String| statement.split(['"', '\\']).filter(|t| t.ends_with(".md")).map(|t| t.rsplit('/').next().unwrap_or(t).to_string()).collect::<Vec<_>>();
+    Ok(code.flat_map(statements).flat_map(paths).collect())
+}
+
+fn changed_between_and_not_only_for_people(dir: &Path, checked: &str, now: &str) -> Res<Vec<String>> {
+    let built_in = names_of_documents_built_into_code(dir)?;
+    let only_for_people = |f: &str| f.ends_with(".md") && !built_in.iter().any(|name| f.rsplit('/').next() == Some(name));
+    Ok(git(dir, &["diff", "--name-only", "--no-renames", checked, now])?.lines().filter(|f| !only_for_people(f)).map(String::from).collect())
+}
+
+pub fn is_main_but_for_what_only_people_read(dir: &Path, commit: &str) -> Res<bool> {
+    Ok(is_in(dir, commit, MAIN) && changed_between_and_not_only_for_people(dir, commit, MAIN)?.is_empty())
+}
+
+fn has_every_main(dir: &Path, commit: &str) -> Res<bool> {
+    Ok(is_in(dir, MAIN, commit) && with_work_of_their_own(dir, commit)?.iter().all(|(at, its)| is_in(&dir.join(at), MAIN, its)))
+}
+
+pub enum Moved {
+    To(String),
+    NotYetAsThisCameFromMain(String),
+}
+
+pub fn move_every_main_to_what_was_checked(dir: &Path, checked: &str, merge_again: impl Fn() -> Res<String>) -> Res<Moved> {
+    if commit_with_all_work_in_it(dir)? != checked {
+        return Err("The branch changed during the checks. Try again.".into());
+    }
+    let mut lands = checked.to_string();
+    while !has_every_main(dir, &lands)? {
+        lands = merge_again()?;
+        if let Some(file) = changed_between_and_not_only_for_people(dir, checked, &lands)?.first() {
+            return Ok(Moved::NotYetAsThisCameFromMain(file.clone()));
+        }
+    }
+    // WHY: those inside first, so that main never names a commit that isn't in the main of its repo.
+    for (at, its) in with_work_of_their_own(dir, &lands)? {
+        moves_main(&dir.join(&at), &its).map_err(|e| format!("In {at}: {e}"))?;
+    }
+    moves_main(dir, &lands)?;
+    Ok(Moved::To(lands))
+}

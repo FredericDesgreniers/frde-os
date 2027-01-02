@@ -1,8 +1,8 @@
 # frde-db
 
-A database in [frde-lang](../frde-lang/README.md) that never overwrites anything. It knows what was true at any time,
-and what was known about that at any other time. It's a thing of its own in `frde-db/`, which knows nothing of the
-system. The system is one of its users, and a made-up trading firm in `frde-db/finance` is another, which pushes it harder.
+A database in [frde-lang](https://github.com/FredericDesgreniers/frde-lang) that never overwrites anything. It knows what was true at any time,
+and what was known about that at any other time. It knows nothing of
+who uses it. An operating system is one of its users, and a made-up trading firm in `finance` is another, which pushes it harder.
 
 ## What it keeps
 
@@ -171,7 +171,7 @@ Each is tested by a disk that fails. Every failure names its seed, and most have
 ```sh
 ./do test database                                # all of its tests, and ./do check has them too
 ./do test db_runs chaos                           # one file
-./do program db_finance frde-db/bench/store.frde
+./do program db_finance bench/store.frde
 ```
 
 ## What it doesn't do

@@ -1,0 +1,220 @@
+#[path = "repo.frde"]
+mod repo;
+
+use frde_landing::{git::git, mains::{merge_main, Takes}, reviews::ask_for_a_review, whole::{self, changed, files, inside, puts, Texts}};
+use repo::Repo;
+use std::{fs, mem::ManuallyDrop, path::{Path, PathBuf}};
+
+struct Several {
+    outer: ManuallyDrop<Repo>,
+    at: PathBuf,
+}
+
+impl Several {
+    fn with_a_topic(name: &str) -> Several {
+        let at = std::env::temp_dir().join(format!("frde-several-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&at);
+        fs::create_dir_all(&at).unwrap();
+        for one in ["lang", "db", "os"] {
+            git(&at, &["init", "-qb", "main", one]).unwrap();
+            let r = Several::repo(&at.join(one));
+            r.is_someone();
+            r.commit(".gitignore", "/run\n");
+            r.commit("same", &format!("{one}\n{}", "same\n".repeat(20)));
+        }
+        let os = at.join("os");
+        for one in ["lang", "db"] {
+            git(&at.join(one), &["worktree", "add", "-q", "--detach", os.join(one).to_str().unwrap()]).unwrap();
+            puts(&os.join(one), &git(&at.join(one), &["rev-parse", "main"]).unwrap()).unwrap();
+        }
+        let outer = Several::repo(&os);
+        outer.g(&["add", "."]);
+        outer.g(&["commit", "-qm", "x"]);
+        outer.g(&["checkout", "-qb", "topic"]);
+        Several { outer, at }
+    }
+    // WHY: one that ends takes its folder with it, and here all of them go together.
+    fn repo(at: &Path) -> ManuallyDrop<Repo> {
+        ManuallyDrop::new(Repo(at.into(), |_, _| vec![]))
+    }
+    fn main_of(&self, one: &str) -> String {
+        git(&self.at.join(one), &["rev-parse", "refs/heads/main"]).unwrap()
+    }
+    fn edits(&self, file: &str, text: &str) {
+        self.outer.write(file, text);
+    }
+    fn commits(&self) {
+        whole::commit(&self.outer.0, "x").unwrap();
+    }
+    fn lands_elsewhere(&self, one: &str, file: &str, text: &str) -> String {
+        Several::repo(&self.at.join(one)).commit(file, text)
+    }
+    fn main_names(&self, one: &str) -> String {
+        inside(&self.outer.0, "refs/heads/main").unwrap()[one].clone()
+    }
+}
+
+impl Drop for Several {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            fs::remove_dir_all(&self.at).unwrap();
+        }
+    }
+}
+
+#[test]
+fn what_is_in_several_repos_lands_in_all_of_them_at_once() {
+    let s = Several::with_a_topic("all");
+    let db = s.main_of("db");
+    s.edits("lang/new", "1");
+    s.edits("uses", "new");
+    s.outer.refuses("Commit your work");
+    s.commits();
+    assert_eq!(changed(&s.outer.0).unwrap(), ["lang", "uses", "lang/new"]);
+    assert_eq!(files(&s.outer.0, &[]).unwrap(), [".gitignore", "same", "uses", "db/.gitignore", "db/same", "lang/.gitignore", "lang/new", "lang/same"]);
+    s.outer.refuses("Nobody has reviewed");
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+    assert!(s.at.join("lang/new").is_file(), "its files move along with main");
+    assert_eq!((s.main_names("lang"), s.main_names("db")), (s.main_of("lang"), db));
+}
+
+#[test]
+fn when_each_main_moves_on_git_merges_all_of_them_and_the_review_still_counts() {
+    let s = Several::with_a_topic("merges");
+    let long = |first: &str, last: &str| format!("{first}\n{}{last}\n", "same\n".repeat(19));
+    s.edits("lang/same", &long("ours", "same"));
+    s.edits("uses", "ours");
+    s.commits();
+    s.outer.passes();
+    let checked = s.outer.prepares();
+    let theirs = s.lands_elsewhere("lang", "same", &long("lang", "theirs"));
+    let db = s.lands_elsewhere("db", "more", "");
+    let checked = s.outer.merges_but_checks_again_because_of(&checked, "lang");
+    assert_eq!(s.outer.prepares(), checked);
+    let lang = s.outer.0.join("lang");
+    assert!(!git(&lang, &["branch", "--show-current"]).unwrap().is_empty(), "the branch moves along");
+    assert_eq!(fs::read_to_string(s.outer.0.join("lang/same")).unwrap(), long("ours", "theirs"));
+    s.outer.moves_main(&checked);
+    git(&s.at.join("lang"), &["merge-base", "--is-ancestor", &theirs, "main"]).unwrap();
+    assert_eq!(s.main_names("lang"), s.main_of("lang"));
+    assert_ne!(s.main_names("db"), db, "what nobody here works on stays as it was tried");
+    assert_eq!(s.main_of("db"), db);
+}
+
+#[test]
+fn an_edit_in_any_of_them_needs_a_new_review() {
+    for file in ["lang/new", "db/new", "new"] {
+        let s = Several::with_a_topic(&format!("edit-{}", file.replace('/', "-")));
+        s.edits("lang/new", "1");
+        s.commits();
+        s.outer.passes();
+        let checked = s.outer.prepares();
+        s.edits(file, "2");
+        s.outer.refuses_to_move_main(&checked, "Commit your work");
+        s.commits();
+        s.outer.refuses_to_move_main(&checked, "branch changed");
+        s.outer.refuses("Nobody has reviewed");
+    }
+}
+
+#[test]
+fn an_edit_that_hides_in_the_merge_of_one_inside_needs_a_new_review() {
+    let s = Several::with_a_topic("hides");
+    s.edits("lang/new", "1");
+    s.commits();
+    s.outer.passes();
+    s.lands_elsewhere("lang", "more", "");
+    s.outer.prepares();
+    let lang = Several::repo(&s.outer.0.join("lang"));
+    lang.write("more", "not theirs");
+    lang.g(&["commit", "-qa", "--amend", "-m", "x"]);
+    s.commits();
+    s.outer.refuses("Nobody has reviewed");
+}
+
+#[test]
+fn two_branches_that_both_changed_one_inside_land_one_after_the_other() {
+    let s = Several::with_a_topic("two");
+    s.edits("lang/a", "1");
+    s.commits();
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+    let first = s.main_of("lang");
+    s.outer.g(&["checkout", "-qb", "other", "HEAD~1"]);
+    let lang = s.outer.0.join("lang");
+    puts(&lang, &inside(&s.outer.0, "HEAD").unwrap()["lang"]).unwrap();
+    s.edits("lang/b", "1");
+    s.commits();
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+    git(&lang, &["merge-base", "--is-ancestor", &first, "refs/heads/main"]).unwrap();
+    assert_eq!(s.main_names("lang"), s.main_of("lang"));
+}
+
+#[test]
+fn a_conflict_in_one_inside_says_where_it_is_and_solving_it_is_reviewed() {
+    let s = Several::with_a_topic("conflict");
+    s.edits("lang/same", "ours");
+    s.commits();
+    s.outer.passes();
+    s.lands_elsewhere("lang", "same", "theirs");
+    s.outer.refuses("This is in lang");
+    s.edits("lang/same", "both");
+    s.commits();
+    s.outer.refuses("Nobody has reviewed");
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+}
+
+#[test]
+fn the_newest_of_all_is_taken_only_when_asked_and_lands_like_any_change() {
+    let s = Several::with_a_topic("newest");
+    let db = s.lands_elsewhere("db", "more", "");
+    s.edits("lang/new", "1");
+    s.commits();
+    merge_main(&s.outer.0, Takes::TheNewestOfAll).unwrap();
+    assert_eq!(inside(&s.outer.0, "HEAD").unwrap()["db"], db);
+    assert!(s.outer.0.join("db/more").is_file());
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+    assert_eq!(s.main_names("db"), db);
+}
+
+#[test]
+fn a_text_before_and_now_is_found_in_whatever_repo_it_is() {
+    let s = Several::with_a_topic("texts");
+    s.lands_elsewhere("lang", "theirs", "theirs");
+    s.edits("lang/same", "ours");
+    s.edits("same", "here");
+    s.commits();
+    merge_main(&s.outer.0, Takes::TheNewestOfAll).unwrap();
+    let texts = Texts::of(&s.outer.0).unwrap();
+    assert!(texts.before("lang/same").starts_with("lang\n") && texts.before("same").starts_with("os\n") && texts.now("db/same").starts_with("db\n"));
+    assert_eq!([texts.now("lang/same"), texts.now("same"), texts.now("lang/theirs"), texts.before("lang/theirs")], ["ours", "here", "theirs", "theirs"]);
+}
+
+#[test]
+fn nobody_reviews_the_same_twice_if_only_the_one_inside_has_its_own_work() {
+    let s = Several::with_a_topic("only-inside");
+    s.edits("lang/new", "1");
+    s.commits();
+    let asked = ask_for_a_review(&s.outer.0).unwrap();
+    assert_eq!(asked, ask_for_a_review(&s.outer.0).unwrap());
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+}
+
+#[test]
+fn where_a_queue_merged_something_the_next_one_can_begin() {
+    let s = Several::with_a_topic("queue");
+    s.edits("lang/new", "1");
+    s.commits();
+    s.outer.passes();
+    let lang = s.outer.0.join("lang");
+    git(&lang, &["checkout", "-q", "--detach"]).unwrap();
+    s.lands_elsewhere("lang", "more", "");
+    s.outer.prepares();
+    let put = git(&lang, &["rev-parse", "--path-format=absolute", "--git-path", whole::PUT_HERE]).unwrap();
+    assert_eq!(fs::read_to_string(put).unwrap().trim(), git(&lang, &["rev-parse", "HEAD"]).unwrap());
+}

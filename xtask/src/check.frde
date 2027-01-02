@@ -1,11 +1,12 @@
 use crate::{
     comments, e2e, graph, lang,
-    land::{git, or_stop},
+    land::or_stop,
     passed::HowMuch,
     rules, steps,
     vm::root,
 };
 use frde_json::{FromJson, Value};
+use frde_landing::whole::files;
 use fos_sim::rounds::TENTH;
 use frde_tools::layers::{listed, without_feature, Layer, Layers};
 use std::{
@@ -44,7 +45,7 @@ impl Crate {
 
 pub fn nice(program: &str) -> Command {
     let mut c = frde_tools::run::nice(program);
-    c.current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
+    c.current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove(frde_landing::reviews::WHERE_THEY_ARE);
     // WHY: only what the queue made itself decides what lands, and what this starts can't see any more that it was the queue.
     if steps::a_queue_started_this() {
         c.env(frde_tools::shared::MAKES_ITS_OWN, "yes");
@@ -280,7 +281,7 @@ fn packages_in_no_layer(layers: &[Layer], packages: &[(String, Names)]) -> Vec<S
 }
 
 fn its_files() -> Vec<PathBuf> {
-    git(&root(), &["ls-files"]).unwrap_or_else(|why| panic!("{why}")).lines().filter(|f| f.ends_with(".frde") || f.ends_with(".rs")).map(|f| root().join(f)).filter(|f| f.is_file()).collect()
+    files(&root(), &[]).unwrap_or_else(|why| panic!("{why}")).into_iter().filter(|f| f.ends_with(".frde") || f.ends_with(".rs")).map(|f| root().join(f)).collect()
 }
 
 fn in_no_layer(layers: &[Layer], files: &[PathBuf]) -> Vec<String> {

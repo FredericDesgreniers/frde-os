@@ -17,7 +17,7 @@ you, apps, the agent → command → events → flushed to disk ─┬→ state 
   inside apps. A restart loads the last state that was saved, replays the events after it, and
   continues where it was.
 - **The past is kept.** The log, the state and everything they once were are in [a database of
-  our own](database.md) that never overwrites anything. You have Undo, and the agent can look at any past moment, search it, and bring a file,
+  our own](https://github.com/FredericDesgreniers/frde-db/blob/main/ARCHITECTURE.md) that never overwrites anything. You have Undo, and the agent can look at any past moment, search it, and bring a file,
   an app or everything back as it was. When the disk is full, the oldest goes first.
 - **Durable first.** An event is flushed to disk before anything goes out into the
   world. All of it is checksummed and kept in two mirrors, and a damaged one is
