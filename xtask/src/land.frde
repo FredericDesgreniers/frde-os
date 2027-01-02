@@ -268,6 +268,40 @@ mod tests {
         g("outer/frde-lang", &["branch", "ours"]);
         assert_eq!([wants(&ours), wants(&first)], [&ours[..], &first]);
         assert_eq!(g("frde-lang", &["rev-parse", "HEAD"]), second);
+        for f in ["a", "b", "came_later"] { r.write(&format!("outer/frde-lang/{f}"), "as it was"); }
+        g("outer/frde-lang", &["add", "a", "b", "came_later"]);
+        fs::remove_file(r.0.join("outer/frde-lang/a")).unwrap();
+        wants(&first);
+        assert!(!r.0.join("outer/frde-lang/a").exists(), "who takes one away means it");
+        for f in ["do", "b"] { fs::remove_file(r.0.join("outer/frde-lang").join(f)).unwrap(); }
+        r.write("outer/frde-lang/came_later", "edited");
+        wants(&first);
+        assert!(["do", "a", "b"].iter().all(|f| r.0.join("outer/frde-lang").join(f).exists()), "a commit from before it was a repo took them away");
+        assert_eq!(fs::read_to_string(r.0.join("outer/frde-lang/came_later")).unwrap(), "edited");
+    }
+
+    #[test]
+    fn what_works_at_night_has_the_repos_inside_too() {
+        let r = Repo::new("night");
+        let g = |at: &str, args: &[&str]| git(&r.0.join(at), args).unwrap();
+        for one in ["net", "outer"] {
+            r.g(&["init", "-qb", "main", one]);
+            g(one, &["config", "user.name", "test"]);
+            g(one, &["config", "user.email", "test@localhost"]);
+        }
+        r.write("net/a", "");
+        g("net", &["add", "."]);
+        g("net", &["commit", "-qm", "x"]);
+        r.write("outer/do", include_str!("../../do"));
+        g("outer", &["update-index", "--add", "--chmod=+x", "do"]);
+        g("outer", &["commit", "-qm", "x"]);
+        let before = g("outer", &["rev-parse", "HEAD"]);
+        g("outer", &["checkout", "-qf"]);
+        g("outer", &["update-index", "--add", "--cacheinfo", &format!("160000,{},net", g("net", &["rev-parse", "HEAD"]))]);
+        g("outer", &["commit", "-qm", "x"]);
+        let night = r.0.join("night");
+        for of in ["main", &before, "main"] { crate::nights::checkout(&r.0.join("outer"), &night, of).unwrap(); }
+        assert!(night.join("net/a").exists());
     }
 
     #[test]
