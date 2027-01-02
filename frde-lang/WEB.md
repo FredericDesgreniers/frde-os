@@ -193,6 +193,7 @@ tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves ove
 
 `frde build --serve page.frde -o page` makes one program for Linux, with the page and its script and styles in it, and nothing else is needed to run it. `tests/web/a-program.frde` is a small one.
 
+- `Server::new(names).listens("127.0.0.1:8080")` is all that most need. In an app of the same program (`--app`, see `REFERENCE.md`) it hears that app instead. `new` begins with what an app has to have first, so a program makes its `Server` before it touches a file, if it can be in one.
 - What only the browser has is in a module with `#[cfg(not(server))]`, and what only the server has with `#[cfg(server)]`. Types and `#[server]` functions are for both. A library of components begins with `#![cfg(target_arch = "js")]`, and is then only in the page.
 - `web::Server::run(&Arc::new(web::Server::new(names)), listener)` answers. `first` looks at the head of each request and can refuse it before anything else is read, or say who that is in `who`. `also` answers what
   isn't the page, where `but_with_status` is for one that isn't a 200, and `head` takes the place of its title. Whoever has to write an answer by hand, as for a WebSocket, `takes_the_wire`, and with `one_that_only_says` a thread can write while the function reads. It waits for that thread before it returns, because then its place is free. A `#[server]` function finds the request in `web::request()`.

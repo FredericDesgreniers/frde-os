@@ -69,12 +69,12 @@ fn has_one_of(names: &[&str], t: Ty) -> bool {
 
 pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
     crate::whole::refuse_functions_of_the_server_for_any_type();
+    crate::js::refuse_changes_of_an_app_that_could_differ(all);
     let (mut waits, mut can_wait): (Vec<(Inst, Span)>, Set<Inst>) = (vec![], Set::default());
     let (mut put_away, mut given): (Vec<(Ty, Span, bool)>, Vec<(Ty, Span)>) = (vec![], vec![]);
     for g in all {
         let Global::Code(i) = get(*g) else { continue };
         let (body, args) = match i {
-            Inst::Fn(f, _) if crate::ast::attr(func(f).ast.attrs, sym("server")).is_some() => { error(func(f).name.span, "this app has no server that could do this"); continue }
             Inst::Fn(f, a) => (fn_body(f), a),
             Inst::Closure(c, a) => (Some(closure_body(c)), a),
             _ => continue,

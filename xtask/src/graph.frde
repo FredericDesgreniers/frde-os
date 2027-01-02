@@ -19,7 +19,7 @@ use frde_tools::{
     layers::{Layers, Tests},
     run::{said, LONG_FOR_A_COMPILE},
     system::{MEGABYTES_FOR_AN_APP, WHERE_AN_APP_IS},
-    tests_of::ALL_LONGEST_FIRST,
+    tests_of::{ALL_LONGEST_FIRST, LAYERS_OF_THE_DATABASE},
     vault, Res,
 };
 use std::{
@@ -394,6 +394,12 @@ impl Graph<'_> {
             tries.needs.push(made_by(&program, &build, PROGRAM));
             tries.needs.push(Needs::Kept { at: the_released_compiler.clone(), sum: self.sources.sum(&compiler)? });
             tries.told.extend([(IS_MADE_ALREADY, format!("{SEEN_AT}/{THE_COMPILER}")), ("FRDE_RELEASED", format!("{SEEN_AT}/{the_released_compiler}")), ("FRDE_RELEASED_STD", format!("{SEEN_AT}/{its_std}")), ("TURN", "taken".into())].map(|(k, v)| (k.to_string(), v)));
+            if test.name == "javascript" {
+                let database = Layers::up_to(root, "db_server").words()?;
+                tries.needs.extend(self.sources.all_that_goes_into(&database)?);
+                tries.needs = without_twice(tries.needs);
+                tries.told.push((LAYERS_OF_THE_DATABASE.into(), database.iter().map(|w| self.sources.as_a_closed_job_sees_it(w)).collect::<Vec<_>>().join(" ")));
+            }
             tries.writes_in = vec!["frde-lang/target".into()];
             tries.takes = Takes { cores: 5, megabytes: 1500 };
             let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
