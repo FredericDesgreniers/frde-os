@@ -36,7 +36,7 @@ function connect() {
   };
   socket.onclose = () => {
     lost = true;
-    status.textContent = "The computer is off or restarting. If it doesn't come back, start it again with ./os run and open the new address.";
+    status.textContent = "The computer is off or restarting. If it doesn't come back, start it again with ./do run and open the new address.";
     setTimeout(connect, 1000);
   };
 }

@@ -1,6 +1,6 @@
 # Rules that must always hold, each with the code that sees to it and the test
-# that guards it. `./os check` puts `without` in the place of `code`, one rule
-# at a time, and fails unless the test notices. `./os rules` does only that.
+# that guards it. `./do check` puts `without` in the place of `code`, one rule
+# at a time, and fails unless the test notices. `./do rules` does only that.
 #
 # The test runs once more for each rule that it guards. So choose a quick one, and
 # if it tries much else too, make a small one of the part that notices.

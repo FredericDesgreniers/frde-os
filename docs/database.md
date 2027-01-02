@@ -53,7 +53,7 @@ The page that shows the database of the system works like that: it asks with the
 
 ## As a service
 
-`./os database` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
+`./do database` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
 or with lines of JSON on the socket `socket` in that folder:
 
 ```sh
@@ -84,11 +84,11 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 - **A follower goes on by itself** after the last news that came whole. If the database doesn't have the number that it saw last, as it's another one or an older copy, it `starts_over`:
   what it says then is all there is. An older copy that has grown past that number again can't be told from the right one. After `NoAnswer`, `next` can be called again and misses nothing.
 - **When the disk can't save something**, the service starts again to see what was saved. The writer gets `NoAnswer` with that reason at once, and doesn't ask again by itself.
-- **`./os database` also updates it**, starts it if it's off, and does nothing if the same program is at work already. A new one is first tried on a copy of what is there: for a client of now it has to find the same facts as the one of now, each since the same time,
+- **`./do database` also updates it**, starts it if it's off, and does nothing if the same program is at work already. A new one is first tried on a copy of what is there: for a client of now it has to find the same facts as the one of now, each since the same time,
   and to still have what it said was saved after it was killed. Then it starts for real. If it doesn't answer there, the one from before is at work again, if that one can go on with a copy of what is there then.
   An update never touches the file with the data itself. Whoever is stopped in the middle of one, at any moment, is helped by the next: it ends well if the new one works, and is undone otherwise.
   Copies from right before an update are in `~/.local/share/frde-db-before-update`: `database` is from the last one after which all was well, also if that meant going back. That of one that didn't end stays beside it, as `while-updating-`, until all is well.
-  Nothing starts on the data before there is such a copy. If a new one is found to have lost something, or left what no other can read, then as soon as `./os database` sees that, the database is off and that program is gone, so that it can't lose more. Its copy is called `before-something-was-lost-`, and nothing starts until you put it back, or moved that folder away because nothing is missing. `./os database` says how. Only how far it got is compared: what was written in the moment before the new one started isn't, and a write that comes after it, before anybody looked, can hide that one was lost. An update looks at once, and one that was killed leaves that to the next.
+  Nothing starts on the data before there is such a copy. If a new one is found to have lost something, or left what no other can read, then as soon as `./do database` sees that, the database is off and that program is gone, so that it can't lose more. Its copy is called `before-something-was-lost-`, and nothing starts until you put it back, or moved that folder away because nothing is missing. `./do database` says how. Only how far it got is compared: what was written in the moment before the new one started isn't, and a write that comes after it, before anybody looked, can hide that one was lost. An update looks at once, and one that was killed leaves that to the next.
   A version that can't read the form that the data has by now is refused, also an older one that worked before.
 - systemd holds the socket (`frde-db.socket`), so whoever connects during a restart waits there. To stop the database, stop both: `systemctl --user stop frde-db.socket frde-db`.
   `frde-db serve` by hand refuses to take it away from systemd. Without systemd it makes the socket itself, and who comes while it's away is turned away and tries again.
@@ -169,9 +169,9 @@ Each is tested by a disk that fails. Every failure names its seed, and most have
 - A user can't tell what they may not see from what isn't there.
 
 ```sh
-./os test database                                # all of its tests, and ./os check has them too
-./os test db_runs chaos                           # one file
-./os program db_finance frde-db/bench/store.frde
+./do test database                                # all of its tests, and ./do check has them too
+./do test db_runs chaos                           # one file
+./do program db_finance frde-db/bench/store.frde
 ```
 
 ## What it doesn't do

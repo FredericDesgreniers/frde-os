@@ -77,9 +77,9 @@ To boot the real thing, you need Linux, `qemu-system-x86`, `ovmf`, a C compiler
 for the tests, Rust through `rustup`, `bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
 ```sh
-./os run      # boot in a QEMU window, or in your browser if there is no display
-./os check    # layers, lints and everything simulated
-./os e2e      # real boots in QEMU
+./do run      # boot in a QEMU window, or in your browser if there is no display
+./do check    # layers, lints and everything simulated
+./do e2e      # real boots in QEMU
 ```
 
 Without a model, a free script answers a few requests, such as `plan my day` or

@@ -35,12 +35,12 @@ the limits and the rules that the tests enforce.
   does, where that goes instead, and what it distrusts. Read it before you add something there.
 - `layers.toml` says who may use what. Changing it, or making a contract weaker,
   is the owner's decision: ask first. So is changing this file, the
-  checks or the review. After a yes, land with `./os land --owner-said-yes`.
+  checks or the review. After a yes, land with `./do land --owner-said-yes`.
 - Put a rule where it's strongest: a type that makes the mistake impossible, then
-  `./os check`, then a test, and a review only for what needs judgement. When a
+  `./do check`, then a test, and a review only for what needs judgement. When a
   review finds the same kind of problem twice, move it up.
 - `rules.toml` lists the rules that matter most, each with the test that guards it.
-  `./os check` takes them out one at a time and fails if a test doesn't notice. When a
+  `./do check` takes them out one at a time and fails if a test doesn't notice. When a
   review finds a rule that nothing guards, add it there. Removing one is the owner's decision.
 - Every layer that distrusts something has a test under `attacks` in `layers.toml`
   that plays the enemy. A new way in from outside needs one too, in the same change.
@@ -57,24 +57,24 @@ the limits and the rules that the tests enforce.
 - Keep to one topic. `main` must always build and pass.
 - Each checkout has its own virtual machines under `run/`. `run/main/disk.img` in
   the main folder is the owner's own machine: never erase, open or change it. Use
-  `./os run --name=<topic>` for yours, and `--fresh` to start it over.
+  `./do run --name=<topic>` for yours, and `--fresh` to start it over.
 - Changes to what is on disk (event types, the log's layout, snapshots) must still
   open old disks. Two branches that both change these will clash, so do it in one.
 
 ## Before you call it done
 
 ```sh
-./os test sim screen   # the tests for what you changed, while you work
-./os quick     # what takes a second, also at every commit
-./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
-./os land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
-./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated
-./os rules     # only its last part, when you work on a rule in rules.toml or its test
-./os e2e       # real boots in QEMU, 900 MB each
+./do test sim screen   # the tests for what you changed, while you work
+./do quick     # what takes a second, also at every commit
+./do review    # prints a brief. Give it to a fresh agent that didn't write the change.
+./do land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
+./do check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated
+./do rules     # only its last part, when you work on a rule in rules.toml or its test
+./do e2e       # real boots in QEMU, 900 MB each
 ```
 
 - **Don't run `check` and `e2e` before you land.** Landing runs both, and would do it again. Run the tests for what
-  you changed, get a review, and land. `./os check` is for when you want to know about all of it earlier.
+  you changed, get a review, and land. `./do check` is for when you want to know about all of it earlier.
 - **Landings and checks may wait in a queue**, if this computer has one (`frde-land status`). It works in a folder of its own, so go on
   working in yours. It also pushes `main` and puts it online, once nothing else waits. `frde-land cancel <n>` takes one out, `frde-land log <n>` names the file with all that was said.
 
@@ -83,15 +83,15 @@ the limits and the rules that the tests enforce.
   finished work in a branch, and merge `main` into yours often.
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If
-  landing says that the website stayed behind, solve it and run `./os publish`.
-- **`./os quick` takes a second**: layers, comments, and whether `rules.toml` names code that is there. It runs at every commit if
+  landing says that the website stayed behind, solve it and run `./do publish`.
+- **`./do quick` takes a second**: layers, comments, and whether `rules.toml` names code that is there. It runs at every commit if
   `git config core.hooksPath xtask/hooks` was run once for all worktrees, and before a review and a landing.
   If you change code that `rules.toml` names, change its entry too, and keep the rule.
-- Get into the queue with `./os land`, from the worktree where the review was written (`run/review`).
+- Get into the queue with `./do land`, from the worktree where the review was written (`run/review`).
 - A new library needs a test program that is built with `--all`, or its functions count as never checked: see `looks_for_mistakes_in_what_nothing_uses` in `xtask/src/lang.frde`.
 - All of it is one graph of jobs (`xtask/src/graph.frde`), which takes what worked before from every checkout on this computer, so running it
-  again is cheap. A job sees only the files that it names. If one fails because a file isn't there, name it there. For one test, use `./os test sim screen undo`.
-- `./os land` is the only way into `main`. Never move `main` by hand, and never
+  again is cheap. A job sees only the files that it names. If one fails because a file isn't there, name it there. For one test, use `./do test sim screen undo`.
+- `./do land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 
 - Rust comes from `~/.cargo/bin`, in the version that `rust-toolchain.toml` pins.
@@ -99,7 +99,7 @@ the limits and the rules that the tests enforce.
   to a chaos test too, and check that the failure you fear really happens in it.
 - A chaos failure prints a seed, and `SEED=<n>` repeats it. Fix the cause, never the seed.
 - The e2e case `internet` uses real sites, so it can fail because of them. Try it again.
-- Tests use the simulated model. `./os eval` calls real ones and costs money: run
+- Tests use the simulated model. `./do eval` calls real ones and costs money: run
   it only when you changed `instructions.md` or what the model is shown.
 - The model key is in `~/.config/frde-os/openrouter-key`. Never print, copy or commit it.
 
@@ -108,7 +108,7 @@ the limits and the rules that the tests enforce.
 - The simplest thing that works. Little code, few dependencies, no unused options.
 - A comment is the last resort, and the goal is none. First make the mistake impossible with a type or a boundary,
   then name the concept, then test the promise in a test named after it. Only what none of these can say
-  is a comment, and starts with `// WHY: ` or `// SAFETY: `. `./os check` refuses every other new one, but for the contract at the top of a layer.
+  is a comment, and starts with `// WHY: ` or `// SAFETY: `. `./do check` refuses every other new one, but for the contract at the top of a layer.
   Never add a type, a test or a longer name that is worse than no comment at all, or that makes the code slower.
 - Text on the screen is for people, not developers.
 - `harness`, `net`, `effects`, `ui`, `app` and `shell` are `no_std` and have no unsafe code.

@@ -117,6 +117,6 @@ is the one of `net`:
 //! Distrusts: everything that arrives: packets, names, certificates and answers.
 ```
 
-The compiler and `./os check` enforce the part that can be written as a rule. For
+The compiler and `./do check` enforce the part that can be written as a rule. For
 the rest, a fresh agent reviews the diff and has to quote the line that was
 broken. A problem that shows up in two reviews becomes a check, a test or a type.

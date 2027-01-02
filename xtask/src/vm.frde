@@ -573,7 +573,7 @@ fn serve(s: UnixStream, outside: &Outside, dir: &Path) {
             let account = v["account"].as_str().unwrap_or("");
             let pass = match (account, outside.google.get()) {
                 ("google", Some(google)) => google.pass_for_one_request(),
-                ("google", None) => Err("nobody has signed in to Google. Run `./os connect google` on the computer that runs this one, and start this one again".into()),
+                ("google", None) => Err("nobody has signed in to Google. Run `./do connect google` on the computer that runs this one, and start this one again".into()),
                 _ => Err(format!("there's no account called {account}, only google")),
             };
             match pass {

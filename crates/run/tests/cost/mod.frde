@@ -64,7 +64,7 @@ fn one_for_each_kind_of_core_as_it_stands_still_on_others() -> Vec<i64> {
     if kinds.is_empty() { vec![open(&0)] } else { kinds.iter().map(open).collect() }
 }
 
-// WHY: `std` could read it, but `./os check` runs whatever uses its files every time, and which cores there are changes nothing.
+// WHY: `std` could read it, but `./do check` runs whatever uses its files every time, and which cores there are changes nothing.
 fn number_in_the_file_if_it_is_there(path: &str) -> Option<u64> {
     let mut text = [0u8; 8];
     // SAFETY: the path ends with a zero, and no more is read than there is room for.
