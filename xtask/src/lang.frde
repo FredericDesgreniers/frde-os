@@ -168,7 +168,7 @@ pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool
 }
 
 pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
-    let ours = ["target/kernel.efi", "target/page.wasm", "target/apps.wasm", "frde-lang/target/frde", "target/xtask"].map(|p| root().join(p));
+    let ours = ["target/kernel.efi", "target/page.wasm", "target/apps.wasm", "frde-lang/target/frde", "target/frde-tools", "target/xtask"].map(|p| root().join(p));
     let rust_made_it = |p: &&Program| p.file.ends_with(".rs");
     ours.into_iter().chain(tests.iter().filter(|p| !rust_made_it(p)).map(|p| p.path.clone().into())).collect()
 }
@@ -314,7 +314,7 @@ fn layer_as_its_tests_name_it(folder: &str) -> String {
     match folder.strip_prefix("frde-db/") {
         Some("access") => "frde_db".into(),
         Some(part) => format!("db_{part}"),
-        None => folder.trim_start_matches("crates/").into(),
+        None => folder.trim_start_matches("crates/").trim_start_matches("frde-lang/").into(),
     }
 }
 
@@ -505,6 +505,17 @@ mod tests {
             assert_eq!(of(&its[..1]), all);
         }
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn every_file_with_tests_is_of_a_layer_that_can_be_compiled() {
+        let root = root();
+        for file in files_with_tests(&root) {
+            let (folder, _) = file.split_once("/src/").or(file.split_once("/tests/")).unwrap();
+            if let Err(why) = Layers::up_to(&root, &layer_as_its_tests_name_it(folder)).words() {
+                panic!("{file}: {why}");
+            }
+        }
     }
 
     #[test]
