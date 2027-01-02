@@ -2147,7 +2147,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     pub fn a_restart_disturbs_nobody(&self, now: u64) -> bool {
         let someone_is_at_it = now < self.a_person_did_something_at.saturating_add(NOBODY_DID_ANYTHING_FOR_MS);
-        self.state.is_saved() && !someone_is_at_it && self.jobs.is_empty() && !self.state.a_restart_would_cut_something_off()
+        self.state.is_saved() && !someone_is_at_it && self.jobs.is_empty() && !self.state.a_restart_would_cut_something_off() && !self.kept.a_restart_would_begin_to_erase_all_over(&self.state, now)
     }
 
     fn move_to_the_version_that_is_ready_if_that_disturbs_nobody(&mut self) {

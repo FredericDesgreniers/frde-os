@@ -1103,8 +1103,8 @@ connects the two through a folder:
    "ready": {"name": "30 Dec 2026 (1a2b3c4)", "news": ["Updates from inside"], "more": 3},
    "last": {"at": 1798556400000, "failed": "It doesn't start"}}
   ```
-- When there is a `ready`, the system asks for it by itself as soon as that disturbs nobody: no person did anything for 10 seconds, and no agent, program or
-  request is at work. It leaves a file `wanted` in the folder that says `ready`. The updater removes it and restarts the system with that version at once.
+- When there is a `ready`, the system asks for it by itself as soon as that disturbs nobody: no person did anything for 10 seconds, no agent, program or
+  request is at work, and no file is being erased from history, which a restart would begin all over. It leaves a file `wanted` in the folder that says `ready`. The updater removes it and restarts the system with that version at once.
 - Until then, Home shows what is new, with **Update**. That, `/update` and saying "update" to the agent leave `wanted` empty. Then the updater looks for
   the newest version first, and tests that. So the system can only ask: it never says which version, and nobody in it can choose one.
 - While `last` has a `failed`, the system doesn't ask by itself, and it asks only once for each version since it started. The updater takes `failed` away once another version is ready.

@@ -115,6 +115,7 @@ type UniqueWordsInIt = Vec<String>;
 struct ComputerThatRunsTheMachine {
     version: u64,
     was_asked_to_update: bool,
+    gets_new_ones: bool,
     says: Versions,
 }
 
@@ -200,7 +201,7 @@ impl World {
             words_of_erased_files: vec![],
             written_by_the_user: BTreeMap::new(),
             turns_that_went_back_themselves: BTreeSet::new(),
-            computer_outside: ComputerThatRunsTheMachine { version: 1, was_asked_to_update: false, says: Versions { now: release(1), ..Default::default() } },
+            computer_outside: ComputerThatRunsTheMachine { version: 1, was_asked_to_update: false, gets_new_ones: true, says: Versions { now: release(1), ..Default::default() } },
             stats: Stats::default(),
             approvals_that_counted: vec![],
         };
@@ -600,7 +601,7 @@ impl World {
         if asked {
             let failed = (self.rng.below(2) == 0).then(|| "It doesn't start".to_string());
             self.computer_outside.says = Versions { last: Some(Attempt { differs_each_time: self.computer_outside.says.last.as_ref().map_or(1, |l| l.differs_each_time + 1), failed }), ready: None, ..self.computer_outside.says.clone() };
-        } else if self.rng.below(100) == 0 {
+        } else if self.rng.below(100) == 0 && self.computer_outside.gets_new_ones {
             self.computer_outside.says.ready = Some(release(self.computer_outside.version + 1));
         }
         let (now, says) = (self.now, self.computer_outside.says.clone());
@@ -784,6 +785,7 @@ impl World {
                 // WHY: some apps never stop asking by themselves.
                 let names: Vec<String> = self.rt().state().views.keys().cloned().collect();
                 names.into_iter().for_each(|name| drop(self.submit(Command::ViewDelete { name })));
+                self.computer_outside.gets_new_ones = false;
             }
             self.now += 2000;
             self.start_work_and_end_what_is_due();
