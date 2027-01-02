@@ -395,7 +395,7 @@ impl Graph<'_> {
             let program = format!("compiler-{}", test.name);
             tries.words = vec![format!("{SEEN_AT}/{program}")];
             let tries_pages_and_apps_of_all_repos = test.name == "javascript";
-            let it_sees = ["layers.toml", "Cargo.lock", "frde-lang/", "frde-db/layers.toml", "frde-infra/layers.toml"].into_iter().chain(tries_pages_and_apps_of_all_repos.then_some("frde-db/"));
+            let it_sees = ["layers.toml", "Cargo.lock", "frde-lang/", "frde-db/layers.toml", "frde-infra/layers.toml"].into_iter().chain(tries_pages_and_apps_of_all_repos.then_some(["frde-db/", "frde-infra/"]).into_iter().flatten());
             let files = it_sees.flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
             tries.needs = without_twice(self.sources.all_needs(files.chain(["do".to_string()]))?);
             tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
