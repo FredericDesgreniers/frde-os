@@ -1,0 +1,67 @@
+use crate::{every_file_in, folder_for, home, layers::{cargo, language, Layer, Layers, Piece}, lock, read, run::{done, said}, shared::Made, there_at_once, with_ending, write, Res};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const FOR_OUR_PROGRAMS: &str = "x86_64-unknown-none";
+
+pub fn words_for(layers: &Layers) -> Res<Vec<String>> {
+    let all = layers.all_it_is_made_of()?.into_iter().filter(|l| l.piece.is_some()).map(|l| Ok(["--with".into(), of(layers.root, &l)?.to_string_lossy().to_string()]));
+    Ok(all.collect::<Res<Vec<_>>>()?.concat())
+}
+
+pub fn of(root: &Path, layer: &Layer) -> Res<PathBuf> {
+    let (piece, source) = (layer.piece.as_ref().ok_or(format!("{} has no `piece`", layer.name))?, layer.folder());
+    let (target, name) = (folder_for(language(root).join("target"))?, source.file_name().ok_or("a layer in no folder")?.to_string_lossy().to_string());
+    let file = format!("{name}.elf");
+    let to = target.join(&file);
+    let _one_at_a_time = lock(&target.join(format!("{name}.lock")))?;
+    let goes_into_it = || {
+        let (ours, written_by_cargo) = (every_file_in(&source).into_iter(), |f: &PathBuf| f.ends_with("Cargo.lock"));
+        let tools = ["pieces.frde", "shared.frde"].map(|f| language(root).join("tools/src").join(f));
+        ours.filter(|f| !written_by_cargo(f)).chain(["Cargo.lock", "Cargo.toml", "layers.toml", "rust-toolchain.toml"].map(|f| layer.repo.join(f))).chain(tools).collect()
+    };
+    Made { root, folder: target.clone(), names: &[&file], from: &goes_into_it, by: &|| link(layer, piece, &target.join(&name), &to) }.here_or_from_another_checkout()?;
+    Ok(to)
+}
+
+fn named_in(manifest: &Path) -> Res<String> {
+    let text = read(manifest)?;
+    text.lines().find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"')).map(String::from).ok_or(format!("{} has no name", manifest.display()))
+}
+
+fn link(layer: &Layer, piece: &Piece, made: &Path, to: &Path) -> Res<()> {
+    let at = layer.folder().join(&piece.at);
+    let (name, layers_own) = (named_in(&at.join("Cargo.toml"))?, named_in(&layer.folder().join("Cargo.toml"))?);
+    write(at.join("Cargo.lock"), read(layer.repo.join("Cargo.lock"))?)?;
+    // WHY: Cargo goes by dates, so it would take a file that got its old date back for the one that it compiled last.
+    done(cargo().current_dir(&at).args(["clean", "--quiet", "--release", "--target", FOR_OUR_PROGRAMS, "-p", &name, "-p", &layers_own, "--target-dir"]).arg(made))?;
+    build(&layer.repo, &at, &piece.flags, FOR_OUR_PROGRAMS, made)?;
+    let rust = said(Command::new(home().join(".cargo/bin/rustc")).arg("--print").arg("sysroot").current_dir(&at))?;
+    let new = with_ending(to, ".new");
+    let begins = piece.calls.first().ok_or(format!("{} doesn't say what its piece is called for, under `calls`", layer.name))?;
+    let mut link = Command::new(format!("{}/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld", rust.trim_end()));
+    link.args("-flavor gnu -pie --no-dynamic-linker --gc-sections -z norelro -z noexecstack -z separate-code -e".split(' ')).arg(begins);
+    link.args(piece.calls.iter().flat_map(|f| ["-u", f]));
+    done(link.arg("-o").arg(&new).arg(made.join(FOR_OUR_PROGRAMS).join(format!("release/lib{}.a", name.replace('-', "_")))))?;
+    there_at_once(&new, to)
+}
+
+pub fn build(repo: &Path, source: &Path, flags: &str, processor: &str, made: &Path) -> Res<()> {
+    let ours = read(repo.join("Cargo.lock"))?;
+    write(source.join("Cargo.lock"), &ours)?;
+    let same_everywhere = format!("{flags} --remap-path-prefix={}=~ --remap-path-prefix={}=frde-os", home().display(), repo.display());
+    done(cargo().current_dir(source).env("RUSTFLAGS", same_everywhere.trim_start()).env_remove("CARGO_ENCODED_RUSTFLAGS").env_remove("RUSTUP_TOOLCHAIN").args(["build", "--quiet", "--release", "--target", processor, "--target-dir"]).arg(made))?;
+    // WHY: Cargo takes out what isn't used, and could add what isn't there.
+    let (theirs, ours) = (read(source.join("Cargo.lock"))?, packages_of_others(&ours));
+    let new: Vec<_> = packages_of_others(&theirs).into_iter().filter(|p| !ours.contains(p)).collect();
+    if new.is_empty() { Ok(()) } else { Err(format!("{} needs what the project's Cargo.lock doesn't have: {}", source.display(), new.join(", "))) }
+}
+
+fn packages_of_others(lock: &str) -> BTreeSet<String> {
+    let after = |text: &str, start: &str| text.lines().find_map(|l| Some(l.strip_prefix(start)?.trim_end_matches('"').to_string()));
+    lock.split("[[package]]\n").skip(1).filter(|p| p.contains("\nsource = ")).filter_map(|p| Some(format!("{} {}", after(p, "name = \"")?, after(p, "version = \"")?))).collect()
+}

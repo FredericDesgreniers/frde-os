@@ -38,7 +38,7 @@ use alloc::{
     vec::Vec,
 };
 use rows::{Item, ListedThread, Published};
-use fos_json::{json, Map, Value};
+use frde_json::{json, Map, Value};
 
 const LONGEST_WATCH_MS: u64 = 25_000;
 const LONGEST_CALL_MS: u64 = 40_000;
@@ -527,7 +527,7 @@ mod tests {
             Laptop::with(&["laptop"], thread("one"))
         }
         fn hears_what_we_ask(&mut self) -> Vec<Value> {
-            let new: Vec<Value> = self.bridge.say(0).iter().map(|f| fos_json::from_str(f).unwrap()).collect();
+            let new: Vec<Value> = self.bridge.say(0).iter().map(|f| frde_json::from_str(f).unwrap()).collect();
             self.asked.extend(new.iter().cloned());
             new
         }
@@ -572,7 +572,7 @@ mod tests {
             let ticket = self.ask("GET", url, json!({}));
             let (status, text) = self.bridge.answer(self.now, ticket)?;
             assert_eq!(status, 200, "{text}");
-            Some(fos_json::from_str(&text).unwrap())
+            Some(frde_json::from_str(&text).unwrap())
         }
         fn news(&mut self, url: &str, seen: &Value) -> Value {
             self.look(&format!("{url}?after={}", text(&seen["cursor"]))).unwrap()
@@ -751,7 +751,7 @@ mod tests {
             let ticket = l.ask("GET", &format!("{TERMINAL}?words=1"), json!({}));
             assert_eq!(l.bridge.answer(0, ticket), None);
             let (_, told) = l.bridge.answer(1000, ticket).unwrap();
-            assert_eq!(fos_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{}", history.len());
+            assert_eq!(frde_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{}", history.len());
         }
     }
 
@@ -763,7 +763,7 @@ mod tests {
             let ticket = l.ask("GET", &format!("{TERMINAL}?words=1"), json!({}));
             assert_eq!(l.bridge.answer(0, ticket), None);
             let (_, told) = l.bridge.answer(1000, ticket).unwrap();
-            assert_eq!(fos_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{printed}");
+            assert_eq!(frde_json::from_str::<Value>(&told).unwrap()["cut"], cut, "{printed}");
         }
     }
 

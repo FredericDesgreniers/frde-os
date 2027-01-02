@@ -1,0 +1,27 @@
+# The layers of what checks, lands and runs several repos on one computer.
+#
+# A change here is a change to the architecture, so ask the owner first. What each layer is for is at the top of its `lib.frde`.
+# It reads like the `layers.toml` of frde-lang.
+
+repos = ["frde-lang", "frde-db"]
+
+# Work as a graph, for whoever checks this project. It starts other programs and remembers in the database of the computer what they made.
+[frde-jobs]
+at = "jobs"
+uses = ["db-client", "frde-json", "frde-tools"]
+tests = ["db-server"]
+attacks = [
+    "jobs/tests/runs.frde what_a_job_did_not_name_is_not_there_and_makes_it_fail",
+    "jobs/tests/runs.frde whoever_is_stopped_gives_its_room_back",
+    "jobs/tests/runs.frde a_result_that_is_not_whole_is_made_again",
+]
+
+# Puts a program on this computer, as a service that goes on through updates.
+[frde-deploys]
+at = "deploys"
+uses = ["frde-tools"]
+attacks = [
+    "deploys/src/lib.frde database::tests::one_that_is_wrong_about_a_copy_never_touches_the_real_one",
+    "deploys/src/lib.frde database::tests::a_copy_from_before_something_was_lost_stays_until_a_person_took_it",
+    "deploys/src/lib.frde database::tests::whoever_dies_while_a_broken_one_is_replaced",
+]

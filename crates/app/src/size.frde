@@ -1,6 +1,6 @@
 use alloc::string::String;
 use core::fmt::{Display, Result, Write};
-use fos_json::Value as Json;
+use frde_json::Value as Json;
 
 struct CountsDown(usize);
 impl Write for CountsDown {

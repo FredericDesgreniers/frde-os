@@ -1,4 +1,4 @@
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 type Text = &'static str;
 pub struct Mail {

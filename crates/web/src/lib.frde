@@ -3,7 +3,7 @@
 //!
 //! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, what a person does in the window of a program that runs there, and in the page, the lock on its disk and who answers the questions of the page of its database.
 //! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
-//! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, how a database is shown in `web-db`, the cipher of the lock is in `vault`, and what costs money on the website's server.
+//! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, how a database is shown in `db-page`, the cipher of the lock is in `vault`, and what costs money on the website's server.
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, answers from the internet, and every program in a space, as if whoever made it had taken it over. It never gets at anything else, but a browser neither stops a program that the page waits for, nor says how much its instructions take. So such a program could end its own tab, with nothing saved lost.
 #[cfg(target_arch = "wasm32")]
 mod browser;
@@ -23,7 +23,7 @@ use frde_db::{BlockDevice, OpenError};
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Edit, Key, Outside, Read, Status, To};
 use fos_ui::{gpu::Gpu, Rect};
-use fos_json::FromJson;
+use frde_json::FromJson;
 use sites::Fetches;
 use surface::Surface;
 
@@ -313,7 +313,7 @@ impl<D: BlockDevice> Machine<D> {
             Event::TriedToShowThatAPersonIsHere(worked) => self.fetches.tried_to_show_a_person_so_what_waited_goes_once_more(worked),
             Event::TriedToConnectGoogle(worked) => self.surface.tried_to_connect_google(worked && self.fetches.has_proof_of_google_that_counts(self.fetches.now)),
             Event::NoteOfAnotherTab => {
-                if let Ok(note) = fos_json::from_slice(body) {
+                if let Ok(note) = frde_json::from_slice(body) {
                     self.hear(now, note)?;
                 }
             }

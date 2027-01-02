@@ -4,7 +4,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const MOST_THREADS_FOUND: usize = 20;
 const MOST_BYTES_OF_A_TEXT: usize = 24 << 10;
@@ -169,7 +169,7 @@ impl Bridge {
                 Ok(self.wait(now, machine, "vcs.listRefs", json!({"cwd": project["workspaceRoot"], "limit": 40}), Reading::Branches))
             }
             ("PUT", _) => {
-                let body: Value = fos_json::from_str(&ask.body).ok().filter(Value::is_object).ok_or((400, "say what to do in JSON".to_string()))?;
+                let body: Value = frde_json::from_str(&ask.body).ok().filter(Value::is_object).ok_or((400, "say what to do in JSON".to_string()))?;
                 self.change(now, &steps, &body)
             }
             _ => no(404, "there's nothing at that address"),

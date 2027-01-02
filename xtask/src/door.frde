@@ -1,5 +1,5 @@
 use crate::web;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::{io::{Read, Write}, net::{Shutdown, TcpStream}, os::unix::net::UnixStream, path::PathBuf, process::Command, sync::Mutex, thread, time::Duration};
 
 const SIGNS_IN: &[u8] = b"GET /sign-in-from-frde_os ";
@@ -52,7 +52,7 @@ impl T3CodeHere {
         }
         let made = Command::new("timeout").arg(LONGEST_ANSWER.as_secs().to_string()).arg(&self.command).args(["auth", "pairing", "create", "--ttl", "1m", "--label", "frde_os", "--json"]).output();
         let made = made.map_err(|_| REFUSED)?;
-        let code: Value = fos_json::from_slice(&made.stdout).map_err(|_| REFUSED)?;
+        let code: Value = frde_json::from_slice(&made.stdout).map_err(|_| REFUSED)?;
         let said = self.ask("POST /api/auth/browser-session", "Content-Type: application/json\r\n", &json!({"credential": code["credential"]}).to_string())?;
         let cookie = said.lines().take_while(|l| !l.is_empty()).find_map(|l| l.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")));
         let cookie = cookie.filter(|_| said.starts_with("HTTP/1.1 200 ")).ok_or(REFUSED)?.1.trim().to_string();

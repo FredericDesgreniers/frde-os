@@ -1,4 +1,4 @@
-use fos_json::{FromJson, ToJson, Value};
+use frde_json::{FromJson, ToJson, Value};
 use fos_link::Wanted;
 use fos_shell::HalfDone;
 
@@ -13,7 +13,7 @@ pub struct Handed {
 type SomethingWasLost = bool;
 pub fn understood(waits: Vec<Value>) -> (Vec<Wanted>, SomethingWasLost) {
     let all = waits.len();
-    let wanted: Vec<Wanted> = waits.into_iter().filter_map(|w| fos_json::from_value(w).ok()).collect();
+    let wanted: Vec<Wanted> = waits.into_iter().filter_map(|w| frde_json::from_value(w).ok()).collect();
     let lost = wanted.len() < all;
     (wanted, lost)
 }

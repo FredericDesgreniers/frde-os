@@ -423,7 +423,7 @@ impl<D: BlockDevice> Tab<D> {
             Event::Seen(seen) => self.out.push(Note::Seen { tab: self.name.clone(), seen }),
             Event::NoteOfAnotherTab => {
                 f.something_came_since_the_last_step = true;
-                if let Ok(note) = fos_json::from_slice(body) {
+                if let Ok(note) = frde_json::from_slice(body) {
                     f.hear(note, &self.name, &mut self.out);
                 }
             }
@@ -454,7 +454,7 @@ impl<D: BlockDevice> Tab<D> {
     pub fn hand_over_to_another_version(&mut self) -> Handed {
         match &mut self.role {
             Role::Machine(m) => Handed { half_done: m.surface.shell.half_done(), waits: vec![] },
-            Role::Follower(f) => Handed { half_done: f.goes_on_from_another_version.clone().unwrap_or_else(|| f.surface.shell.half_done()), waits: f.done_while_there_was_no_machine_to_tell.iter().map(fos_json::to_value).collect() },
+            Role::Follower(f) => Handed { half_done: f.goes_on_from_another_version.clone().unwrap_or_else(|| f.surface.shell.half_done()), waits: f.done_while_there_was_no_machine_to_tell.iter().map(frde_json::to_value).collect() },
         }
     }
 

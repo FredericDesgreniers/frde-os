@@ -1,5 +1,5 @@
 use fos_harness::{Checks, Passkey, Permission, Proof};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 // WHY: it isn't cryptography, but it tells everything apart that the tests do. The real one is in `vault`, with tests of its own.
 pub fn hash(of: &[u8]) -> [u8; 32] {

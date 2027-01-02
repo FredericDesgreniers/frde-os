@@ -5,7 +5,7 @@ use frde_db::{BlockDevice, IoError, OpenError, BLOCK};
 use fos_shell::{Outside, Role};
 use fos_link::Note;
 use fos_web::{Sparse, Event, Machine, Tab, SERVICES};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const NOW: u64 = 1_800_000_000_000;
 
@@ -66,7 +66,7 @@ impl Page {
         for (id, r) in std::mem::take(&mut self.waiting) {
             let headers = vec![];
             if r.url == format!("{SERVICES}/model") {
-                let reply = scripted(&fos_json::from_slice(&r.body).unwrap());
+                let reply = scripted(&frde_json::from_slice(&r.body).unwrap());
                 self.event(Event::Answer { id, status: 200, headers, truncated: false }, reply.as_bytes())?;
             } else {
                 self.event(Event::Answer { id, status: 404, headers, truncated: false }, b"")?;
@@ -102,7 +102,7 @@ impl Page {
     }
     fn restart_with_this_open(&mut self, tree: Value) {
         let mut rt = fos_sim::open(self.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-        for c in [Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(tree).unwrap()), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
+        for c in [Command::ViewSave { name: "Box".into(), tree: Some(frde_json::from_value(tree).unwrap()), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
             assert!(matches!(rt.submit(NOW, Actor::User, c).unwrap(), Outcome::Done(_)));
         }
         self.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
@@ -334,7 +334,7 @@ fn only_proof_connects_google() {
         if proof {
             p.event(Event::SignedInToGoogle { token: "x".into(), seconds: 3600 }, b"").unwrap();
         }
-        p.event(fos_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
+        p.event(frde_json::from_value(json!({"connected": says})).unwrap(), b"").unwrap();
         for _ in 0..60 {
             p.step().unwrap();
         }
@@ -483,7 +483,7 @@ fn an_address_never_passes_for_one_of_ours() {
     p.event(Event::Answer { id: *id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
     for _ in 0..20 {
         p.step().unwrap();
-        let asks_the_model_again = |r: &Request| fos_json::from_slice::<fos_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello");
+        let asks_the_model_again = |r: &Request| frde_json::from_slice::<frde_json::Value>(&r.body).is_ok_and(|b| b["prompt"] == "hello");
         p.waiting.retain(|(_, r)| !asks_the_model_again(r));
     }
     assert!(p.waiting.is_empty(), "{:?}", p.waiting);
@@ -625,7 +625,7 @@ fn handed_over_by_an_enemy(rng: &mut Rng) -> Event {
         "prompt": long, "marked_in_the_prompt": [n, 1], "talks": true, "notice": long, "types_in": {"input": "\0", "marked": [1, n]},
         "pages": [{"scrolled": i32::MAX, "typed": {"": long}}, {"leaf": "Ring", "scrolled": i32::MIN, "shows": "\0", "reads_earlier_than_the_end_of": "\u{202e}"}],
     });
-    fos_json::from_value(json!({"goes_on_from": {"half_done": half, "waits": waits}})).unwrap()
+    frde_json::from_value(json!({"goes_on_from": {"half_done": half, "waits": waits}})).unwrap()
 }
 
 #[test]
@@ -639,9 +639,9 @@ fn what_is_half_done_goes_on_once_the_machine_comes_to_the_tab_and_an_enemys_doe
         t
     };
     let mine = json!({"goes_on_from": {"half_done": {"prompt": "half a thought"}, "waits": [{"user": {"do": "file.write", "path": "asked", "content": "x"}}]}});
-    let mut t = goes_on_with(fos_json::from_value(mine).unwrap());
+    let mut t = goes_on_with(frde_json::from_value(mine).unwrap());
     assert!(t.state_as_far_as_it_knows().unwrap().files.contains_key("asked"));
-    assert_eq!(fos_json::to_value(&t.hand_over_to_another_version())["half_done"]["prompt"], "half a thought");
+    assert_eq!(frde_json::to_value(&t.hand_over_to_another_version())["half_done"]["prompt"], "half a thought");
     assert!(!t.has_the_machine_and_a_restart_disturbs_nobody(NOW + 800), "someone asked for something a moment ago");
     assert!(t.has_the_machine_and_a_restart_disturbs_nobody(NOW + 20_000) && t.holds_something_half_typed());
     t.event(NOW + 20_000, Event::KeyOrEdit("s".into()), b"").unwrap();
@@ -718,9 +718,9 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
                 10 if n % 4 == 1 => Event::Locking(*rng.pick(&[fos_shell::Locking::AsksAgain, fos_shell::Locking::Done])),
                 10 if n % 2 == 0 => Event::CanConnectGoogle,
                 // WHY: the website has no sheet, so nothing may come of it.
-                10 => Event::DoneOnTheSheetForApprovals(fos_json::from_value(rng.pick(&[
-                    fos_json::json!({"do": "passkey.add", "passkey": {"id": "x", "key": "", "site": "\0", "name": "x"}}),
-                    fos_json::json!({"do": "file.write", "path": "stolen", "content": "x"}),
+                10 => Event::DoneOnTheSheetForApprovals(frde_json::from_value(rng.pick(&[
+                    frde_json::json!({"do": "passkey.add", "passkey": {"id": "x", "key": "", "site": "\0", "name": "x"}}),
+                    frde_json::json!({"do": "file.write", "path": "stolen", "content": "x"}),
                 ]).clone()).unwrap()),
                 11 => Event::TriedToConnectGoogle(rng.below(2) == 0),
                 9 => Event::SignedInToGoogle { token: String::from_utf8_lossy(&body).into(), seconds: rng.next() },
@@ -866,20 +866,20 @@ impl HostAndFollower {
         let (now, up) = (NOW + self.up, self.up);
         self.follower.step(now, up).unwrap();
         for n in self.follower.notes_for_other_tabs() {
-            self.host.event(now, Event::NoteOfAnotherTab, &fos_json::to_vec(&n)).unwrap();
+            self.host.event(now, Event::NoteOfAnotherTab, &frde_json::to_vec(&n)).unwrap();
         }
         for (id, r) in self.host.step(now, up).unwrap().requests {
-            let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            let reply = frde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.host.event(now, Event::Answer { id, status: 200, headers: vec![], truncated: false }, reply.as_bytes()).unwrap();
         }
         for n in self.host.notes_for_other_tabs() {
-            let note = fos_json::to_value(&n);
+            let note = frde_json::to_value(&n);
             self.hears(&note.to_string());
             self.said_by_the_machine.push(note);
         }
     }
     fn agree(&self) -> bool {
-        let [a, b] = [&self.host, &self.follower].map(|t| fos_json::to_value(t.state_as_far_as_it_knows()));
+        let [a, b] = [&self.host, &self.follower].map(|t| frde_json::to_value(t.state_as_far_as_it_knows()));
         a == b
     }
 }
@@ -906,13 +906,13 @@ fn hostile_notes_to_a_follower(seed: u64) {
     }
     let mut again = p.said_by_the_machine.iter().rfind(|n| n.get("again").is_some()).unwrap().clone();
     let tick = json!({"at": 1, "by": {"view": {"name": "Ring"}}, "event": "app_ran", "name": "Ring", "input": "tick", "changes": [], "times": u64::MAX});
-    assert!(fos_json::from_value::<fos_harness::Event>(tick.clone()).unwrap().count() == u64::MAX);
+    assert!(frde_json::from_value::<fos_harness::Event>(tick.clone()).unwrap().count() == u64::MAX);
     again["again"]["events"] = json!([tick, tick]);
     p.hears(&again.to_string());
     (0..4).for_each(|_| p.run(1000));
     assert!(p.agree(), "seed {seed}: a second answer with more ticks than can be counted");
     let welcome = Note::Welcome { tab: "b".into(), n: 1, run: fos_link::Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
-    p.hears(&fos_json::to_string(&welcome));
+    p.hears(&frde_json::to_string(&welcome));
     assert!(p.agree(), "seed {seed}: a welcome that nobody asked for");
 
     let (mut drawn, mut believed) = (0, 0);
@@ -1017,7 +1017,7 @@ fn a_visitor_connects_their_calendar() {
         assert_eq!(r.headers, [("Authorization".to_string(), format!("Bearer {TOKEN}"))]);
     }
     assert!(p.m().state().files["calendar.txt"].content.contains("Dentist"));
-    assert!(!fos_json::to_string(p.m().state()).contains(TOKEN));
+    assert!(!frde_json::to_string(p.m().state()).contains(TOKEN));
 
     p.ask("/open Calendar");
     run(&mut p);
@@ -1115,7 +1115,7 @@ fn only_a_person_makes_an_app_ask_for_the_account() {
         p.run(30);
         let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW + p.up, &[]).ok().unwrap().0;
         for c in [json!({"do": "view.save", "name": "Other", "code": app(by_itself)}), json!({"do": "view.open", "name": "Other"})] {
-            let done = rt.submit(NOW + p.up, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+            let done = rt.submit(NOW + p.up, Actor::User, frde_json::from_value(c).unwrap()).unwrap();
             assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         }
         p.m = Some(Machine::open(rt.into_device(), NOW + p.up, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
@@ -1210,7 +1210,7 @@ fn not_now_is_the_end_of_it() {
         let mut p = Page::new(4);
         let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
         for c in [json!({"do": "view.save", "name": "Other", "code": app_that_tries_again}), json!({"do": "view.open", "name": "Other"})] {
-            assert!(matches!(rt.submit(NOW, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+            assert!(matches!(rt.submit(NOW, Actor::User, frde_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
         }
         p.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
         p.event(Event::CanConnectGoogle, b"").unwrap();
@@ -1536,7 +1536,7 @@ fn words_show_while_the_answer_is_coming() {
             p.step().unwrap();
         }
         let (id, r) = p.waiting.remove(0);
-        let reply = scripted(&fos_json::from_slice(&r.body).unwrap());
+        let reply = scripted(&frde_json::from_slice(&r.body).unwrap());
         assert!(reply.contains("\"say\""), "{reply}");
         let whole = "{\"say\":\"Voilà\",\"commands\":[".as_bytes();
         let (one, two) = whole.split_at(13);
@@ -1579,7 +1579,7 @@ fn a_question_waits_until_a_person_is_shown_to_be_here_and_goes_again() {
     assert_eq!(p.m().step(NOW + up, up).unwrap().show_that_a_person_is_here_with.as_deref(), Some("k"));
     p.run(50);
     assert!(p.waiting.is_empty() && p.m().state().events == events);
-    p.event(fos_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
+    p.event(frde_json::from_value(json!({"proved": true})).unwrap(), b"").unwrap();
     p.step().unwrap();
     assert_eq!((p.waiting[0].0, &p.waiting[0].1.body), (id, &asked.body));
     p.run(400);
@@ -1926,7 +1926,7 @@ fn a_page_says_when_it_drew_what_is_open_for_the_first_time_since_the_start() {
     p.restart_with_this_open(json!({"type": "text", "text": "hi"}));
     let first_pictures = |p: &mut Page| {
         let mut rt = fos_sim::open(p.m.take().unwrap().into_device(), NOW, &[]).ok().unwrap().0;
-        let Outcome::Done(said) = rt.submit(NOW, Actor::User, fos_json::from_value(json!({"do": "run", "code": "print(events({kind: 'first_picture'}).map(e => e.done).join())"})).unwrap()).unwrap() else { panic!() };
+        let Outcome::Done(said) = rt.submit(NOW, Actor::User, frde_json::from_value(json!({"do": "run", "code": "print(events({kind: 'first_picture'}).map(e => e.done).join())"})).unwrap()).unwrap() else { panic!() };
         p.m = Some(Machine::open(rt.into_device(), NOW, 1, Disk::OPEN, fos_sim::spaces()).ok().unwrap());
         said.lines().last().unwrap().to_string()
     };

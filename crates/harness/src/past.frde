@@ -39,7 +39,7 @@ impl Loaded {
             return Ok(());
         }
         let read = db.transactions(self.last() + 1, |t| {
-            let Ok(ev) = fos_json::from_slice::<Event>(&t.note) else { return false };
+            let Ok(ev) = frde_json::from_slice::<Event>(&t.note) else { return false };
             let nothing_is_missing_in_between = self.last() + ev.count() == t.number;
             let goes_on = nothing_is_missing_in_between && t.number <= n;
             if goes_on {
@@ -201,7 +201,7 @@ fn walk<D: BlockDevice, T>(
             }
             let note = note_in(&e.note);
             steps.set(steps.get() + STEPS_PER_EVENT + (note.len() / BYTES_PER_STEP) as u64);
-            if let Ok(ev) = fos_json::from_slice::<Event>(note) {
+            if let Ok(ev) = frde_json::from_slice::<Event>(note) {
                 hits.extend(hit(e.tx, &ev));
             }
             !enough(hits.len())

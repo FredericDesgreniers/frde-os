@@ -1,5 +1,5 @@
 use fos_harness::*;
-use fos_json::json;
+use frde_json::json;
 use fos_shell::*;
 use fos_sim::{disk::SimDisk, graphics::Graphics, model, rounds::{all_rounds, least, rounds}, Rng};
 use fos_ui::{gpu::{self, Gpu}, *};
@@ -27,7 +27,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
     let (mut drawn, mut hidden) = (0, 0);
     for seed in rounds(seeds) {
         let mut rng = Rng::new(seed);
-        let Ok(node) = fos_json::from_value::<Node>(model::random_tree(&mut rng, 0)) else { continue };
+        let Ok(node) = frde_json::from_value::<Node>(model::random_tree(&mut rng, 0)) else { continue };
         if node.validate(&mut |_| Ok(())).is_err() {
             continue;
         }
@@ -87,7 +87,7 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
             }
             assert!(h.rect.w > 0 && h.rect.h > 0 && h.rect.x >= 0, "seed {seed}: control can't be used");
             assert!(area.w < 60 || h.rect.x + h.rect.w <= area.w, "seed {seed}: control off the side");
-            assert!(h.rect.y + h.rect.h <= scene.height, "seed {seed}: control unreachable by scrolling: {:?} of {} in {}", h.rect, scene.height, fos_json::to_string(&node));
+            assert!(h.rect.y + h.rect.h <= scene.height, "seed {seed}: control unreachable by scrolling: {:?} of {} in {}", h.rect, scene.height, frde_json::to_string(&node));
         }
         let mut px = vec![0xdead_beefu32; 1000 * 400];
         let mut c = Canvas::new(&mut px, 1000, 400, 1000);
@@ -119,7 +119,7 @@ fn a_program_gets_a_screen_that_its_page_shows_whole_and_not_made_smaller() {
     for (width, height) in [(W, H), (1024, 768), (1920, 1080), (2400, 1400)] {
         let mut rt = runtime();
         rt.programs(1000, Some(Programs::on_a_disk("tests", ["game".to_string()].into_iter()))).unwrap();
-        rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
+        rt.submit(1000, Actor::User, frde_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
         rt.pump(1000).unwrap();
         rt.window(9000, Some("A game")).unwrap();
         let size = screen_for_a_program(Some(Display { width, height, touch: false, visible: true }));
@@ -141,8 +141,8 @@ fn a_program_gets_a_screen_that_its_page_shows_whole_and_not_made_smaller() {
 fn live_data_shares_the_room_of_a_page() {
     let mut rt = runtime();
     let left_out = |rt: &Runtime<SimDisk>, times: usize| {
-        let page = fos_json::json!({"type": "column", "children": vec![fos_json::json!({"type": "file", "path": "long"}); times]});
-        let node: Node = fos_json::from_value(page).unwrap();
+        let page = frde_json::json!({"type": "column", "children": vec![frde_json::json!({"type": "file", "path": "long"}); times]});
+        let node: Node = frde_json::from_value(page).unwrap();
         node.validate(&mut |_| Ok(())).unwrap();
         let scene = layout(&node, 900, &mut Fonts::new(), &Theme::DARK, &Live(rt.state(), 0), &BTreeMap::new(), None);
         scene.says.iter().filter(|s| s.text.contains("There's too much")).count()
@@ -155,8 +155,8 @@ fn live_data_shares_the_room_of_a_page() {
 #[test]
 fn a_long_number_in_a_chart_is_cut() {
     let state = State::default();
-    let chart = fos_json::json!({"type": "chart", "label": "Sum", "points": [{"label": "A", "value": 1234567890123456789i64}]});
-    let node: Node = fos_json::from_value(chart).unwrap();
+    let chart = frde_json::json!({"type": "chart", "label": "Sum", "points": [{"label": "A", "value": 1234567890123456789i64}]});
+    let node: Node = frde_json::from_value(chart).unwrap();
     let scene = layout(&node, 130, &mut Fonts::new(), &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
     let number = scene.ops.iter().find_map(|o| match o {
         Op::Text { rect, text, .. } if text.starts_with("12") => Some((rect, text)),
@@ -168,11 +168,11 @@ fn a_long_number_in_a_chart_is_cut() {
 
 #[test]
 fn a_few_arcs_can_not_ask_for_all_memory() {
-    let arcs = |n: usize| fos_json::json!({"type": "canvas", "width": 800, "height": 800, "shapes": vec![fos_json::json!({"arc": [400, 400, 4000, 0, 360], "width": 400}); n]});
-    let check = |v: fos_json::Value| fos_json::from_value::<Node>(v).unwrap().validate(&mut |_| Ok(()));
+    let arcs = |n: usize| frde_json::json!({"type": "canvas", "width": 800, "height": 800, "shapes": vec![frde_json::json!({"arc": [400, 400, 4000, 0, 360], "width": 400}); n]});
+    let check = |v: frde_json::Value| frde_json::from_value::<Node>(v).unwrap().validate(&mut |_| Ok(()));
     assert_eq!(check(arcs(100)), Ok(()));
     assert!(check(arcs(4000)).unwrap_err().0.contains("points together"));
-    assert!(check(fos_json::json!({"type": "box", "children": vec![arcs(50); 10]})).is_err(), "a few in each of many are as much");
+    assert!(check(frde_json::json!({"type": "box", "children": vec![arcs(50); 10]})).is_err(), "a few in each of many are as much");
 }
 
 #[test]
@@ -228,7 +228,7 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
             }
         }
         if scrolls {
-            let tree = fos_json::from_value(model::page_that_scrolls_both_ways(seed % 2 == 1)).unwrap();
+            let tree = frde_json::from_value(model::page_that_scrolls_both_ways(seed % 2 == 1)).unwrap();
             for c in [Command::ViewSave { name: "Box".into(), tree: Some(tree), code: None, file: None }, Command::ViewOpen { name: "Box".into(), screen: None }] {
                 assert!(matches!(rt.submit(now, Actor::User, c).unwrap(), Outcome::Done(_)));
             }
@@ -341,12 +341,12 @@ fn random_inputs(seeds: std::ops::Range<u64>, scrolls: bool) -> u32 {
 
 #[test]
 fn field_values_stay_data() {
-    let action = fos_json::json!({"do": "message.send", "to": "Team", "body": "{{a}} {{b}}"});
+    let action = frde_json::json!({"do": "message.send", "to": "Team", "body": "{{a}} {{b}}"});
     let fields = BTreeMap::from([("a".to_string(), "\", \"do\": \"power\" {{b}}".to_string())]);
     let filled = fill_action(&action, &fields).unwrap();
     assert_eq!(filled["do"], "message.send");
     assert_eq!(filled["body"], "\", \"do\": \"power\" {{b}} ");
-    let many = fos_json::json!({"do": "message.send", "to": ["{{a}}".repeat(1000), "{{a}}".repeat(1000)]});
+    let many = frde_json::json!({"do": "message.send", "to": ["{{a}}".repeat(1000), "{{a}}".repeat(1000)]});
     assert!(fill_action(&many, &BTreeMap::from([("a".into(), "x".repeat(8000))])).is_some());
     assert!(fill_action(&many, &BTreeMap::from([("a".into(), "x".repeat(9000))])).is_none(), "values made it as large as they like");
 }
@@ -363,7 +363,7 @@ fn an_agent_acts_with_nothing_in_between() {
     rt.submit(1000, Actor::User, Command::FileWrite { path: "mine".into(), content: "x".into() }).unwrap();
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = start(&mut rt, 1000);
-    let reply = fos_json::json!({"commands": [
+    let reply = frde_json::json!({"commands": [
         {"do": "file.delete", "path": "mine"},
         {"do": "message.send", "to": "Sam", "body": "hi"},
         {"do": "prompt", "text": "and another thing"},
@@ -381,20 +381,20 @@ fn an_agent_acts_with_nothing_in_between() {
 fn a_turn_does_not_end_on_a_rejected_command() {
     let mut rt = runtime();
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
-    let show = |button: fos_json::Value| {
+    let show = |button: frde_json::Value| {
         let commands = [
-            fos_json::json!({"do": "view.save", "name": "Design", "tree": button}),
-            fos_json::json!({"do": "view.open", "name": "Design"}),
+            frde_json::json!({"do": "view.save", "name": "Design", "tree": button}),
+            frde_json::json!({"do": "view.open", "name": "Design"}),
         ];
-        EffectResult::Ok(fos_json::json!({"say": "It's on your screen.", "commands": commands, "done": true}).to_string())
+        EffectResult::Ok(frde_json::json!({"say": "It's on your screen.", "commands": commands, "done": true}).to_string())
     };
     let first = start(&mut rt, 1000);
-    rt.effect_done(1000, first.id, show(fos_json::json!({"type": "button", "label": "Example"}))).unwrap();
+    rt.effect_done(1000, first.id, show(frde_json::json!({"type": "button", "label": "Example"}))).unwrap();
     assert_eq!(rt.state().open_on(0), None);
     let second = start(&mut rt, 1000);
     let results = second.request["results"].to_string();
     assert!(results.contains("view.save: rejected") && results.contains("action"), "it said that something is on screen, and doesn't hear that it isn't: {results}");
-    let right = fos_json::json!({"type": "button", "label": "Example", "action": {"do": "view.close"}});
+    let right = frde_json::json!({"type": "button", "label": "Example", "action": {"do": "view.close"}});
     rt.effect_done(1000, second.id, show(right)).unwrap();
     assert_eq!(rt.state().open_on(0), Some("Design"));
     assert!(rt.state().turns.is_empty());
@@ -442,7 +442,7 @@ fn answers_are_short_for_people_and_whole_for_the_agent() {
 
         rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let model = start(&mut rt, 1000);
-        let reply = fos_json::json!({"commands": [{"do": "web.request", "url": url}]}).to_string();
+        let reply = frde_json::json!({"commands": [{"do": "web.request", "url": url}]}).to_string();
         rt.effect_done(1000, model.id, EffectResult::Ok(reply)).unwrap();
         let id = start(&mut rt, 1000).id;
         rt.effect_done(1000, id, answer()).unwrap();
@@ -473,8 +473,8 @@ fn huge_answers_do_not_fill_the_disk() {
     let mut rt = runtime();
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = start(&mut rt, 1000);
-    let get = fos_json::json!({"do": "web.request", "url": "a.test"});
-    let reply = fos_json::json!({"commands": vec![get; 30]});
+    let get = frde_json::json!({"do": "web.request", "url": "a.test"});
+    let reply = frde_json::json!({"commands": vec![get; 30]});
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
     for s in rt.pump(1000).unwrap() {
         let body = "é".repeat(1 << 20);
@@ -662,23 +662,23 @@ fn the_caret_blinks_where_typing_goes() {
 
 #[test]
 fn instructions_name_all_there_is_and_their_examples_work() {
-    let examples: Vec<fos_json::Value> =
-        INSTRUCTIONS.lines().filter(|l| l.starts_with('{')).map(|l| fos_json::from_str(l).expect(l)).collect();
+    let examples: Vec<frde_json::Value> =
+        INSTRUCTIONS.lines().filter(|l| l.starts_with('{')).map(|l| frde_json::from_str(l).expect(l)).collect();
     let (mut commands, mut nodes) = (vec![], vec![]);
     for e in &examples {
         if e["do"].is_string() {
             commands.push(e["do"].as_str().unwrap());
-            fos_json::from_value::<Command>(e.clone()).expect("a valid command");
+            frde_json::from_value::<Command>(e.clone()).expect("a valid command");
         } else {
             for c in e["commands"].as_array().unwrap() {
-                fos_json::from_value::<Command>(c.clone()).expect("a valid command");
+                frde_json::from_value::<Command>(c.clone()).expect("a valid command");
             }
         }
     }
     let all = examples.iter().flat_map(|e| e["commands"].as_array().map_or(std::slice::from_ref(e), |c| &c[..]));
     let saved_screens_and_apps: Vec<&str> = all.filter(|c| c["do"] == "view.save").filter_map(|c| c["code"].as_str()).collect();
     assert!(saved_screens_and_apps.len() > 2);
-    let action = |a: &fos_json::Value| fos_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string());
+    let action = |a: &frde_json::Value| frde_json::from_value::<Command>(a.clone()).map(|_| ()).map_err(|e| e.to_string());
     let mut screens: Vec<String> = vec![];
     for l in INSTRUCTIONS.split("```").step_by(2).flat_map(str::lines) {
         match screens.last_mut() {
@@ -687,11 +687,11 @@ fn instructions_name_all_there_is_and_their_examples_work() {
         }
     }
     for code in saved_screens_and_apps {
-        fos_app::try_out(code, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(code);
+        fos_app::try_out(code, &frde_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(code);
     }
     for s in screens.iter().filter(|s| !s.is_empty()) {
         nodes.push(s[1..].split(|c: char| !c.is_alphanumeric()).next().unwrap());
-        fos_app::try_out(s, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(s);
+        fos_app::try_out(s, &frde_json::Value::Null, &Live(&fos_sim::state(), 0), &action).expect(s);
     }
     let parts_of_apps = INSTRUCTIONS.split("```").skip(1).step_by(2);
     for app in parts_of_apps {
@@ -700,32 +700,32 @@ fn instructions_name_all_there_is_and_their_examples_work() {
             a if a.starts_with("const Board") => "function view() { return <Board squares={['a', 'b']} chosen={1} press={() => {}}/> }",
             _ => "",
         };
-        fos_app::try_out(&format!("{app}{shown}"), &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
+        fos_app::try_out(&format!("{app}{shown}"), &frde_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     let reference = include_str!("../../../docs/reference.md");
     let apps: Vec<&str> = reference.split("```js\n").skip(1).map(|a| a.split("```").next().unwrap()).collect();
     assert!(apps.len() > 1);
     for app in apps {
-        fos_app::try_out(app, &fos_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
+        fos_app::try_out(app, &frde_json::Value::Null, &Live(&fos_sim::state(), 0), &|_| Ok(())).unwrap();
     }
     let only_a_page_has_an_account = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
-    fos_json::from_str::<Command>(only_a_page_has_an_account).expect("a valid command");
+    frde_json::from_str::<Command>(only_a_page_has_an_account).expect("a valid command");
     commands.push("account.skip");
     for about_programs in HOW_TO_RUN_PROGRAMS.split('`').filter(|c| c.starts_with("{\"do\"")) {
-        fos_json::from_str::<Command>(about_programs).expect("a valid command");
+        frde_json::from_str::<Command>(about_programs).expect("a valid command");
         commands.push(about_programs.split('"').nth(3).unwrap());
     }
     let names_that_an_error_lists = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
-    let all = names_that_an_error_lists(fos_json::from_value::<Command>(fos_json::json!({"do": "?"})).unwrap_err().to_string());
+    let all = names_that_an_error_lists(frde_json::from_value::<Command>(frde_json::json!({"do": "?"})).unwrap_err().to_string());
     assert!(all.len() > 10 && all.iter().all(|c| commands.contains(&c.as_str())), "{all:?} {commands:?}");
-    let all = names_that_an_error_lists(fos_json::from_value::<Node>(fos_json::json!({"type": "?"})).unwrap_err().to_string());
+    let all = names_that_an_error_lists(frde_json::from_value::<Node>(frde_json::json!({"type": "?"})).unwrap_err().to_string());
     assert!(all.len() > 10 && all.iter().all(|n| nodes.contains(&n.as_str())), "{all:?} {nodes:?}");
 }
 
 #[test]
 fn the_reference_says_how_much_a_request_shows() {
     let mut rt = runtime_on(16384);
-    let mut give = |c: fos_json::Value| assert!(matches!(rt.submit(1000, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+    let mut give = |c: frde_json::Value| assert!(matches!(rt.submit(1000, Actor::User, frde_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
     let code = "const actions = {a: {about: 'does it', run() { return 1 }}}; function view() { return ['x'] }";
     let longest_shown = format!("{code}//{}", "x".repeat(3000 - code.len() - 2));
     (0..45).for_each(|n| give(json!({"do": "view.save", "name": format!("a{n:03}"), "code": code})));
@@ -833,7 +833,7 @@ impl Desk {
             None => {}
         }
     }
-    fn data(&self, name: &str) -> fos_json::Value {
+    fn data(&self, name: &str) -> frde_json::Value {
         self.rt.state().views[name].vars["state"].clone()
     }
     fn restart(self) -> Desk {
@@ -883,13 +883,13 @@ fn an_app_runs_without_a_model_and_survives_a_power_cut() {
     d.run_the_kernels_loop(1100);
     assert_eq!(d.data("Walk")["x"], 20);
     assert_eq!(d.data("Walk")["last"], "q");
-    assert_eq!(d.data("Walk")["at"], fos_json::json!([30, 40]));
+    assert_eq!(d.data("Walk")["at"], frde_json::json!([30, 40]));
     assert!(d.data("Walk")["ticks"].as_u64().unwrap() >= 9);
 
     d.rt.submit(d.now, Actor::User, Command::TimerSet { secs: 1, label: "Tea".into() }).unwrap();
     d.run_the_kernels_loop(12_000);
     assert_eq!(d.rt.state().files["log"].content.as_ref(), "Tea");
-    assert_eq!(d.data("Walk")["seen"], fos_json::json!(["open", "timer", "file"]));
+    assert_eq!(d.data("Walk")["seen"], frde_json::json!(["open", "timer", "file"]));
     assert!(d.rt.state().turns.is_empty() && d.rt.state().effects.is_empty());
 
     let ticks = d.data("Walk")["ticks"].as_u64().unwrap();
@@ -982,7 +982,7 @@ fn a_box_and_its_page_take_turns() {
     d.shell.pan(W / 2, pill, 0, -40);
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "hi".into() }).unwrap();
     let id = d.rt.pump(d.now).unwrap()[0].id;
-    let reply = fos_json::json!({"say": "word ".repeat(30), "done": true}).to_string();
+    let reply = frde_json::json!({"say": "word ".repeat(30), "done": true}).to_string();
     d.rt.effect_done(d.now, id, EffectResult::Ok(reply)).unwrap();
     first_row_in_sight_and_start_beside(&mut d);
     d.shell.pan(W / 2, bubble, 0, 40);
@@ -1040,10 +1040,10 @@ fn of_two_things_to_press_the_one_on_top_gets_the_click() {
     for (by, card, button) in [(20, 0, 1), (150, 1, 1)] {
         let click = d.shell.click(corner % W + by, corner / W + by, d.rt.state());
         d.carry_out(click);
-        assert_eq!(d.data("Cards"), fos_json::json!({"card": card, "button": button}));
+        assert_eq!(d.data("Cards"), frde_json::json!({"card": card, "button": button}));
     }
-    let press_by_name = fos_json::json!({"do": "app.press", "name": "Cards", "button": "Button"});
-    d.rt.submit(d.now, Actor::User, fos_json::from_value(press_by_name).unwrap()).unwrap();
+    let press_by_name = frde_json::json!({"do": "app.press", "name": "Cards", "button": "Button"});
+    d.rt.submit(d.now, Actor::User, frde_json::from_value(press_by_name).unwrap()).unwrap();
     assert_eq!(d.data("Cards")["button"], 2);
 }
 
@@ -1080,17 +1080,17 @@ fn an_agent_sees_and_uses_an_app_that_is_not_open() {
     d.key(Key::F(1));
     d.run_the_kernels_loop_and_move_the_screen(10);
     assert_eq!(d.rt.state().open_on(0), None);
-    let turn = |d: &mut Desk, commands: fos_json::Value| -> fos_json::Value {
+    let turn = |d: &mut Desk, commands: frde_json::Value| -> frde_json::Value {
         if d.rt.state().turns.is_empty() {
             d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         }
         let model = start(&mut d.rt, d.now);
-        d.rt.effect_done(d.now, model.id, EffectResult::Ok(fos_json::json!({"commands": commands}).to_string())).unwrap();
+        d.rt.effect_done(d.now, model.id, EffectResult::Ok(frde_json::json!({"commands": commands}).to_string())).unwrap();
         let next = start(&mut d.rt, d.now);
         d.rt.effect_done(d.now, next.id, EffectResult::Ok("{}".into())).unwrap();
         next.request
     };
-    let seen = turn(&mut d, fos_json::json!([
+    let seen = turn(&mut d, frde_json::json!([
         {"do": "app.press", "name": "List", "button": "add"},
         {"do": "app.press", "name": "List", "button": "Add", "form": {"what": "bread"}},
         {"do": "app.press", "name": "List", "button": "Remove"},
@@ -1100,19 +1100,19 @@ fn an_agent_sees_and_uses_an_app_that_is_not_open() {
         {"do": "view.open", "name": "List"},
     ]));
     let vars = d.rt.state().views["List"].vars.clone();
-    assert_eq!(vars, fos_json::json!({"state": {"items": ["oat milk", "eggs", "bread"]}, "shown": 42}));
+    assert_eq!(vars, frde_json::json!({"state": {"items": ["oat milk", "eggs", "bread"]}, "shown": 42}));
     let results = seen["results"].to_string();
     for said in ["state.items got [\\\"eggs", "only: Add", "oat milk", "shown"] {
         assert!(results.contains(said), "{said}: {results}");
     }
     assert_eq!(seen["open_app"]["variables"], vars);
-    assert_eq!(seen["open_app"]["buttons"], fos_json::json!(["Add"]));
+    assert_eq!(seen["open_app"]["buttons"], frde_json::json!(["Add"]));
     assert!(seen["open_app"]["code"].as_str().unwrap().contains("push"));
 
-    let seen = turn(&mut d, fos_json::json!([{"do": "app.press", "name": "List", "button": "Add", "form": {"what": "x"}}]));
+    let seen = turn(&mut d, frde_json::json!([{"do": "app.press", "name": "List", "button": "Add", "form": {"what": "x"}}]));
     assert!(seen["results"].to_string().contains("boom isn't defined"));
     assert_eq!(d.rt.state().views["List"].vars, vars, "an input that fails changed something");
-    let again = turn(&mut d, fos_json::json!([{"do": "app.key", "name": "List", "key": "a"}, {"do": "app.restart", "name": "List"}, {"do": "app.key", "name": "List", "key": "a"}]));
+    let again = turn(&mut d, frde_json::json!([{"do": "app.key", "name": "List", "key": "a"}, {"do": "app.restart", "name": "List"}, {"do": "app.key", "name": "List", "key": "a"}]));
     assert!(again["results"][0]["result"].as_str().unwrap().contains("has stopped"));
     assert_eq!(d.rt.state().views["List"].vars["shown"], "a");
     assert_eq!(d.rt.state().views["List"].vars["state"], vars["state"]);
@@ -1134,17 +1134,17 @@ fn the_agent_knows_what_was_done_by_hand_and_when() {
     let mut d = Desk::new("Groceries", code);
     let press = |button: &str, n, form| Command::AppPress {
         name: "Groceries".into(),
-        press: fos_json::from_value(fos_json::json!({"button": button, "n": n, "form": form})).unwrap(),
+        press: frde_json::from_value(frde_json::json!({"button": button, "n": n, "form": form})).unwrap(),
     };
-    d.rt.submit(d.now, Actor::User, press("Add", 0, fos_json::json!({"what": "bread"}))).unwrap();
+    d.rt.submit(d.now, Actor::User, press("Add", 0, frde_json::json!({"what": "bread"}))).unwrap();
     d.run_the_kernels_loop(5000);
-    d.rt.submit(d.now, Actor::User, press("Remove", 1, fos_json::json!({}))).unwrap();
-    assert_eq!(d.data("Groceries")["items"], fos_json::json!(["milk", "bread"]));
+    d.rt.submit(d.now, Actor::User, press("Remove", 1, frde_json::json!({}))).unwrap();
+    assert_eq!(d.data("Groceries")["items"], frde_json::json!(["milk", "bread"]));
     for key in ["a", " ", "b"] {
         d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Groceries".into(), key: key.into() }).unwrap();
     }
     d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Fixed".into(), tree: Some(Node::Divider), code: None, file: None }).unwrap();
-    d.rt.submit_what_a_button_says(0, d.now, "Fixed", &fos_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Fixed", &frde_json::json!({"do": "timer.set", "secs": 60, "label": "Tea"})).unwrap();
     d.rt.submit(d.now, Actor::Agent { turn: 99 }, Command::ThemeSet { name: "light".into() }).unwrap();
     d.now += 7000;
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "what did I do?".into() }).unwrap();
@@ -1171,10 +1171,10 @@ fn the_agent_knows_what_was_done_by_hand_and_when() {
     let mut rt = fos_sim::open(d.rt.into_device(), d.now, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.state().acts, acts, "it doesn't survive a restart");
     for i in 0..100 {
-        rt.submit(d.now, Actor::User, press("Add", 0, fos_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
+        rt.submit(d.now, Actor::User, press("Add", 0, frde_json::json!({"what": "x".repeat(5000) + &i.to_string()}))).unwrap();
     }
     assert_eq!(rt.state().acts.len(), 30, "it grows without end");
-    assert!(fos_json::to_string(&rt.state().acts).len() < 40_000);
+    assert!(frde_json::to_string(&rt.state().acts).len() < 40_000);
 }
 
 #[test]
@@ -1187,7 +1187,7 @@ fn the_agent_knows_what_a_press_led_to() {
     let mut d = Desk::new("Long", code);
     let press = |button: &str, n| Command::AppPress {
         name: "Long".into(),
-        press: fos_json::from_value(fos_json::json!({"button": button, "n": n})).unwrap(),
+        press: frde_json::from_value(frde_json::json!({"button": button, "n": n})).unwrap(),
     };
     let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
     let send = Command::MessageSend { to: "Sam".into(), body: "hello".into() };
@@ -1214,7 +1214,7 @@ fn the_agent_knows_what_a_press_led_to() {
             os({do: 'app.press', name: 'Long', button: 'Clean up', n: 0}); os({do: 'file.write', path: 'a.txt', content: 'a'}) }},
         {type: 'button', label: 'Break', action: () => { if (state.n) state.n.x.y = 1 }}] }";
     let save = Command::ViewSave { name: "First".into(), tree: None, code: Some(code.into()), file: None };
-    let first = |button: &str| Command::AppPress { name: "First".into(), press: fos_json::from_value(fos_json::json!({"button": button})).unwrap() };
+    let first = |button: &str| Command::AppPress { name: "First".into(), press: frde_json::from_value(frde_json::json!({"button": button})).unwrap() };
     let write = Command::FileWrite { path: "notes.txt".into(), content: "x".into() };
     for c in [save, write, Command::ViewOpen { name: "First".into(), screen: None }, first("Go")] {
         assert!(matches!(d.rt.submit(d.now, Actor::User, c).unwrap(), Outcome::Done(_)));
@@ -1246,11 +1246,11 @@ fn an_answer_belongs_to_what_asked_for_it_however_late() {
         };
         (0..50).flat_map(one).collect()
     };
-    let press = |b: &str| Command::AppPress { name: "Web".into(), press: fos_json::from_value(fos_json::json!({"button": b})).unwrap() };
+    let press = |b: &str| Command::AppPress { name: "Web".into(), press: frde_json::from_value(frde_json::json!({"button": b})).unwrap() };
     let answer = || EffectResult::Answer { status: 200, body: "x".into(), truncated: false };
     let mut waiting = goes_out_in_half_a_second(&mut d);
     d.rt.submit(d.now, Actor::User, press("Get")).unwrap();
-    d.rt.submit_what_a_button_says(0, d.now, "Web", &fos_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Web", &frde_json::json!({"do": "web.request", "url": "https://a.test/plain.txt", "save": "plain.txt"})).unwrap();
     for key in ["a", "g", "b"] {
         d.rt.submit(d.now, Actor::User, Command::AppKey { name: "Web".into(), key: key.into() }).unwrap();
     }
@@ -1296,7 +1296,7 @@ fn acts_are_neither_split_nor_merged() {
     let mut d = Desk::new("Walk", WALKER);
     d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap();
     let before = d.rt.state().acts.len();
-    d.rt.submit_what_a_button_says(0, d.now, "Walk", &fos_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Walk", &frde_json::json!({"do": "file.move", "path": "a", "to": "b"})).unwrap();
     let moved = d.rt.state().acts.back().unwrap();
     assert_eq!(d.rt.state().acts.len(), before + 1);
     assert_eq!((moved.what.as_str(), moved.changed.join(" ").as_str()), ("Walk: pressed a button: wrote b (1 B)", "Then: deleted a."));
@@ -1316,13 +1316,13 @@ fn acts_are_neither_split_nor_merged() {
     };
     key(&mut d);
     assert_eq!(key(&mut d), "Walk: key ArrowRight, ArrowRight");
-    let set = Command::AppSet { name: "Walk".into(), values: fos_json::from_str(r#"{"state.x": 50}"#).unwrap() };
+    let set = Command::AppSet { name: "Walk".into(), values: frde_json::from_str(r#"{"state.x": 50}"#).unwrap() };
     d.rt.submit(d.now, Actor::Agent { turn: 9 }, set).unwrap();
     assert_eq!(key(&mut d), "Walk: key ArrowRight", "the agent did something in between");
     assert_eq!(d.data("Walk")["x"], 60);
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "why?".into() }).unwrap();
     assert_eq!(key(&mut d), "Walk: key ArrowRight", "a question came in between");
-    d.rt.submit_what_a_button_says(0, d.now, "Fixed", &fos_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
+    d.rt.submit_what_a_button_says(0, d.now, "Fixed", &frde_json::json!({"do": "app.key", "name": "Walk", "key": "ArrowRight"})).unwrap();
     assert_eq!(d.rt.state().acts.back().unwrap().what, "Fixed: pressed a button: Walk: key ArrowRight");
     assert_eq!(key(&mut d), "Walk: key ArrowRight", "a button that gives the same key came in between");
 }
@@ -1371,18 +1371,18 @@ fn a_click_is_told_from_the_same_command_by_the_app_itself() {
     assert!(!seen.contains("Robot"), "{seen}");
     assert!(d.rt.state().recent.iter().any(|l| l.starts_with("view:Mail") && l.contains("send")));
 
-    let restart = fos_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
-    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: fos_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
+    let restart = frde_json::json!({"do": "app.restart", "name": "Mail", "fresh": true});
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Mail".into(), values: frde_json::from_str(r#"{"state.notes": ["a", "b"]}"#).unwrap() }).unwrap();
     d.rt.submit_what_a_button_says(0, d.now, "Mail", &restart).unwrap();
     let last = d.rt.state().acts.back().unwrap();
     assert!(last.what.contains("Mail started again") && last.changed.join(" ").contains("state.notes lost [\"b\"]"), "starting over doesn't say what was lost: {last:?}");
 
-    let set = |v: fos_json::Value| Command::AppSet { name: "Mail".into(), values: v.as_object().unwrap().clone() };
-    d.rt.submit(d.now, Actor::User, set(fos_json::json!({"state.notes": ["é".repeat(5000)]}))).unwrap();
+    let set = |v: frde_json::Value| Command::AppSet { name: "Mail".into(), values: v.as_object().unwrap().clone() };
+    d.rt.submit(d.now, Actor::User, set(frde_json::json!({"state.notes": ["é".repeat(5000)]}))).unwrap();
     assert!(d.rt.state().acts.back().unwrap().changed[0].contains('…'), "what doesn't fit is gone in silence");
 }
 
-fn a_disk_that_held(mut state: fos_json::Value, and_then: &[fos_json::Value]) -> SimDisk {
+fn a_disk_that_held(mut state: frde_json::Value, and_then: &[frde_json::Value]) -> SimDisk {
     let events = state["events"].as_u64().unwrap().max(1);
     state["events"] = events.into();
     let and_then: Vec<_> = and_then.iter().map(|e| e.to_string()).collect();
@@ -1391,15 +1391,15 @@ fn a_disk_that_held(mut state: fos_json::Value, and_then: &[fos_json::Value]) ->
 
 #[test]
 fn disks_from_before_apps_were_reductions_open_with_their_data() {
-    let mut state = fos_json::to_value(State::default());
-    state["views"] = fos_json::json!({"Walk": {"tree": {"type": "divider"}, "by": "user", "code": WALKER, "data": {"x": 70, "ticks": 1, "seen": []}}});
-    state["recent"] = fos_json::json!(["user      view Walk saved"]);
+    let mut state = frde_json::to_value(State::default());
+    state["views"] = frde_json::json!({"Walk": {"tree": {"type": "divider"}, "by": "user", "code": WALKER, "data": {"x": 70, "ticks": 1, "seen": []}}});
+    state["recent"] = frde_json::json!(["user      view Walk saved"]);
     state["events"] = 1.into();
     state.as_object_mut().unwrap().retain(|k, _| k != "recent_at" && k != "ticked");
     let old = [
-        fos_json::json!({"at": 5, "by": "user", "event": "view_opened", "name": "Walk"}),
-        fos_json::json!({"at": 6, "by": {"view": {"name": "Walk"}}, "event": "view_data_changed", "name": "Walk", "data": {"x": 80, "ticks": 2, "seen": []}}),
-        fos_json::json!({"at": 7, "by": "user", "event": "view_saved", "name": "Two", "tree": {"type": "divider"}, "code": WALKER, "data": {"x": 9}}),
+        frde_json::json!({"at": 5, "by": "user", "event": "view_opened", "name": "Walk"}),
+        frde_json::json!({"at": 6, "by": {"view": {"name": "Walk"}}, "event": "view_data_changed", "name": "Walk", "data": {"x": 80, "ticks": 2, "seen": []}}),
+        frde_json::json!({"at": 7, "by": "user", "event": "view_saved", "name": "Two", "tree": {"type": "divider"}, "code": WALKER, "data": {"x": 9}}),
     ];
     let disk = a_disk_that_held(state, &old);
     let mut rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -1412,15 +1412,15 @@ fn disks_from_before_apps_were_reductions_open_with_their_data() {
 
 #[test]
 fn a_snapshot_from_when_there_was_one_screen_keeps_its_open_view() {
-    let mut state = fos_json::to_value(State::default());
-    state["views"] = fos_json::json!({"V": {"tree": {"type": "divider"}, "by": "user"}});
+    let mut state = frde_json::to_value(State::default());
+    state["views"] = frde_json::json!({"V": {"tree": {"type": "divider"}, "by": "user"}});
     state["open_view"] = "V".into();
     state["opened_at"] = 3.into();
     state.as_object_mut().unwrap().retain(|k, _| k != "screens" && k != "last_screen");
     let disk = a_disk_that_held(state, &[]);
     let rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
     assert_eq!(rt.state().open_on(0), Some("V"));
-    assert!(fos_json::to_value(rt.state()).get("open_view").is_none());
+    assert!(frde_json::to_value(rt.state()).get("open_view").is_none());
 }
 
 #[test]
@@ -1467,8 +1467,8 @@ fn an_agent_can_give_apps_more_in_one_step_than_they_can_give_each_other() {
     rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: None, code: Some(app.into()), file: None }).unwrap();
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = rt.pump(1000).unwrap().remove(0);
-    let keys = vec![fos_json::json!({"do": "app.key", "name": "a", "key": "x"}); 40];
-    rt.effect_done(1000, model.id, EffectResult::Ok(fos_json::json!({"commands": keys}).to_string())).unwrap();
+    let keys = vec![frde_json::json!({"do": "app.key", "name": "a", "key": "x"}); 40];
+    rt.effect_done(1000, model.id, EffectResult::Ok(frde_json::json!({"commands": keys}).to_string())).unwrap();
     assert_eq!(rt.state().views["a"].vars["n"], 40);
 }
 
@@ -1499,14 +1499,14 @@ fn only_the_ticks_of_apps_wait_to_be_written() {
 
 #[test]
 fn a_disk_from_before_causes_opens_and_lays_nothing_on_the_wrong_act() {
-    let mut state = fos_json::to_value(State::default());
+    let mut state = frde_json::to_value(State::default());
     state["next_id"] = 8.into();
     state["events"] = 5.into();
     state["answering"] = true.into();
-    state["acts"] = fos_json::json!([{"at": 1, "what": "Old: pressed Go", "changed": ["Now n = 1."]}]);
-    state["effects"] = fos_json::json!({"7": {"by": {"view": {"name": "Old"}}, "kind": {"kind": "web", "url": "https://a.test/", "save": "old.txt"}, "state": {"running": {"since": 1}}, "attempts": 1}});
+    state["acts"] = frde_json::json!([{"at": 1, "what": "Old: pressed Go", "changed": ["Now n = 1."]}]);
+    state["effects"] = frde_json::json!({"7": {"by": {"view": {"name": "Old"}}, "kind": {"kind": "web", "url": "https://a.test/", "save": "old.txt"}, "state": {"running": {"since": 1}}, "attempts": 1}});
     state.as_object_mut().unwrap().remove("typing");
-    let disk = a_disk_that_held(state, &[fos_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"})]);
+    let disk = a_disk_that_held(state, &[frde_json::json!({"at": 5, "by": {"press": {"view": "Old"}}, "event": "theme_changed", "name": "light"})]);
     let mut rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     rt.network(1000, Some("10.0.0.7".into())).unwrap();
     assert_eq!(rt.pump(1000).unwrap()[0].id, 7);
@@ -1518,11 +1518,11 @@ fn a_disk_from_before_causes_opens_and_lays_nothing_on_the_wrong_act() {
 
 #[test]
 fn an_old_disk_that_was_brought_a_file_by_the_website_still_opens() {
-    let mut state = fos_json::to_value(State::default());
-    state["given"] = fos_json::json!(["fred.md"]);
+    let mut state = frde_json::to_value(State::default());
+    state["given"] = frde_json::json!(["fred.md"]);
     let disk = a_disk_that_held(state, &[
-        fos_json::json!({"at": 5, "by": "system", "event": "file_written", "path": "fred.md", "content": "hello"}),
-        fos_json::json!({"at": 5, "by": "system", "event": "file_given", "path": "fred.md"}),
+        frde_json::json!({"at": 5, "by": "system", "event": "file_written", "path": "fred.md", "content": "hello"}),
+        frde_json::json!({"at": 5, "by": "system", "event": "file_given", "path": "fred.md"}),
     ]);
     let rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
     assert_eq!(&*rt.state().files["fred.md"].content, "hello");
@@ -1531,7 +1531,7 @@ fn an_old_disk_that_was_brought_a_file_by_the_website_still_opens() {
 #[test]
 fn new_machines_are_light_and_old_ones_stay_dark() {
     assert_eq!(runtime().state().theme, "light");
-    let mut state = fos_json::to_value(State::default());
+    let mut state = frde_json::to_value(State::default());
     state["theme"] = "dark".into();
     let disk = a_disk_that_held(state, &[]);
     let rt = fos_sim::open(disk, 1000, fos_sim::EXTENSIONS).ok().unwrap().0;
@@ -1632,7 +1632,7 @@ fn apps_that_break() {
     assert!(matches!(&done, Outcome::Rejected(why) if why.contains("line 2: nope isn't defined")), "{done:?}");
     let both = Command::ViewSave { name: "a".into(), tree: Some(Node::Divider), code: Some("x".into()), file: None };
     assert!(matches!(rt.submit(1000, Actor::User, both).unwrap(), Outcome::Rejected(_)));
-    let blank = fos_json::from_value(fos_json::json!({"type": "canvas", "width": 9, "height": 9, "shapes": []})).unwrap();
+    let blank = frde_json::from_value(frde_json::json!({"type": "canvas", "width": 9, "height": 9, "shapes": []})).unwrap();
     let blank = rt.submit(1000, Actor::User, Command::ViewSave { name: "a".into(), tree: Some(blank), code: None, file: None }).unwrap();
     assert!(matches!(&blank, Outcome::Rejected(why) if why.contains("nothing on it")), "{blank:?}");
 
@@ -1661,10 +1661,10 @@ fn data_and_code_of_an_app_change_while_it_runs() {
     let mut d = Desk::new("Walk", WALKER);
     d.key(Key::Right);
     d.run_the_kernels_loop(1100);
-    let set = |values: fos_json::Value| Command::AppSet { name: "Walk".into(), values: values.as_object().unwrap().clone() };
-    let done = d.rt.submit(d.now, Actor::User, set(fos_json::json!({"state.x": 100, "every": 50}))).unwrap();
+    let set = |values: frde_json::Value| Command::AppSet { name: "Walk".into(), values: values.as_object().unwrap().clone() };
+    let done = d.rt.submit(d.now, Actor::User, set(frde_json::json!({"state.x": 100, "every": 50}))).unwrap();
     assert!(matches!(&done, Outcome::Done(why) if why.contains("state.x = 100")), "{done:?}");
-    for wrong in [fos_json::json!({"stat.x": 1}), fos_json::json!({"state": 5}), fos_json::json!({"state.x.y": 1})] {
+    for wrong in [frde_json::json!({"stat.x": 1}), frde_json::json!({"state": 5}), frde_json::json!({"state.x.y": 1})] {
         let vars = d.rt.state().views["Walk"].vars.clone();
         assert!(matches!(d.rt.submit(d.now, Actor::User, set(wrong)).unwrap(), Outcome::Rejected(_)));
         assert_eq!(d.rt.state().views["Walk"].vars, vars);
@@ -1714,7 +1714,7 @@ fn going_back_brings_back_a_file_an_app_or_everything() {
     back(&mut d, the_beginning, None, None);
     assert!(d.rt.state().views.is_empty() && d.rt.state().files.is_empty());
     back(&mut d, full, None, None);
-    assert_eq!((files(&d), &d.data("Walker")["x"]), (vec!["plan: first idea".to_string()], &fos_json::json!(40)));
+    assert_eq!((files(&d), &d.data("Walker")["x"]), (vec!["plan: first idea".to_string()], &frde_json::json!(40)));
     let last = d.rt.state().chat.back().unwrap();
     assert!(last.text.starts_with("Everything is back as it was on"), "{last:?}");
 }
@@ -1791,17 +1791,17 @@ fn what_has_no_screen_goes_where_the_person_was_last() {
     }
     rt.submit(1000, Actor::User, Command::Prompt { text: "hello".into() }).unwrap();
     let turn = *rt.state().turns.keys().next().unwrap();
-    assert!(model_request(rt.state(), &[], turn, None, fos_json::Value::Null).get("screens").is_none(), "one screen needs no list");
+    assert!(model_request(rt.state(), &[], turn, None, frde_json::Value::Null).get("screens").is_none(), "one screen needs no list");
     let like = |rt: &mut Runtime<SimDisk>, width: i32| rt.display(1000, 0, fos_harness::Display { width, height: 900, touch: false, visible: true }).unwrap();
     like(&mut rt, i32::MAX);
     assert_eq!(rt.state().screens[&0].display.unwrap().width, 16_384, "nobody has a screen like that");
     like(&mut rt, 1400);
-    let shown = model_request(rt.state(), &[], turn, None, fos_json::Value::Null)["screens"][0].clone();
+    let shown = model_request(rt.state(), &[], turn, None, frde_json::Value::Null)["screens"][0].clone();
     assert_eq!((shown["width"].clone(), shown["height"].clone(), shown["touch"].clone(), shown["visible"].clone()), (1400.into(), 900.into(), false.into(), true.into()));
     for screen in 1..4 {
         assert!(rt.screen(1000, screen, true).unwrap());
     }
-    let open = fos_json::json!({"do": "view.open", "name": "a"});
+    let open = frde_json::json!({"do": "view.open", "name": "a"});
     rt.submit_what_a_button_says(2, 1000, "b", &open).unwrap();
     assert_eq!([0, 1, 2, 3].map(|s| rt.state().open_on(s)), [None, None, Some("a"), None], "a button opens things where it was pressed");
     let that_nobody_sees = "let every = 60000; function tick() { os({do: 'view.open', name: 'b'}) } function view() { return {type: 'text', text: 'x'} }";
@@ -1836,22 +1836,22 @@ fn an_agent_looks_back() {
     user(&mut rt, write("poem", "roses are red"));
     user(&mut rt, Command::FileDelete { path: "poem".into() });
     user(&mut rt, Command::Prompt { text: "find my poem".into() });
-    let step = |rt: &mut Runtime<SimDisk>, commands: fos_json::Value| -> Vec<String> {
+    let step = |rt: &mut Runtime<SimDisk>, commands: frde_json::Value| -> Vec<String> {
         let s = start(rt, 3000);
         let n = commands.as_array().unwrap().len();
-        let reply = fos_json::json!({"commands": commands});
+        let reply = frde_json::json!({"commands": commands});
         rt.effect_done(3000, s.id, EffectResult::Ok(reply.to_string())).unwrap();
         rt.state().turns.values().next().map(|t| t.feedback[t.feedback.len() - n..].iter().map(|f| f.text.clone()).collect()).unwrap_or_default()
     };
-    let found = step(&mut rt, fos_json::json!([{"do": "history.find", "text": "Poem"}, {"do": "file.find", "text": "MILK"}]));
+    let found = step(&mut rt, frde_json::json!([{"do": "history.find", "text": "Poem"}, {"do": "file.find", "text": "MILK"}]));
     let line = found[0].lines().find(|l| l.contains("deleted poem")).unwrap_or_else(|| panic!("{found:?}"));
     let event: u64 = line.split(' ').next().unwrap().parse().unwrap();
     assert!(found[1].contains("todo:1: milk"), "{found:?}");
-    let seen = step(&mut rt, fos_json::json!([{"do": "history.read", "event": event - 1, "file": "poem"}, {"do": "history.read", "ago": 1}]));
+    let seen = step(&mut rt, frde_json::json!([{"do": "history.read", "event": event - 1, "file": "poem"}, {"do": "history.read", "ago": 1}]));
     assert!(seen[0].contains("roses are red") && seen[1].contains("wrote poem"), "{seen:?}");
-    let done = step(&mut rt, fos_json::json!([{"do": "rewind", "event": event - 1, "file": "poem"}, {"do": "file.write", "path": "todo", "content": "nothing"}, {"do": "file.write", "path": "new", "content": "x"}]));
+    let done = step(&mut rt, frde_json::json!([{"do": "rewind", "event": event - 1, "file": "poem"}, {"do": "file.write", "path": "todo", "content": "nothing"}, {"do": "file.write", "path": "new", "content": "x"}]));
     assert!(done[0].contains("poem is as it was"), "{done:?}");
-    step(&mut rt, fos_json::json!([]));
+    step(&mut rt, frde_json::json!([]));
     assert!(rt.state().turns.is_empty());
     user(&mut rt, write("new", "mine now"));
     user(&mut rt, Command::Undo { turn: None });
@@ -1869,20 +1869,20 @@ fn an_agent_looks_back() {
 
 #[test]
 fn an_agent_goes_back_within_its_own_reply() {
-    let write = |content: &str| fos_json::json!({"do": "file.write", "path": "a", "content": content});
-    let reply = |more: Option<fos_json::Value>| {
+    let write = |content: &str| frde_json::json!({"do": "file.write", "path": "a", "content": content});
+    let reply = |more: Option<frde_json::Value>| {
         let mut rt = runtime();
         rt.submit(2000, Actor::User, Command::FileWrite { path: "a".into(), content: "before".into() }).unwrap();
         rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let s = start(&mut rt, 3000);
         let commands: Vec<_> = [write("one"), write("two")].into_iter().chain(more).collect();
-        rt.effect_done(3000, s.id, EffectResult::Ok(fos_json::json!({"commands": commands}).to_string())).unwrap();
+        rt.effect_done(3000, s.id, EffectResult::Ok(frde_json::json!({"commands": commands}).to_string())).unwrap();
         rt
     };
     let a = |s: &State| s.files.get("a").map(|f| f.content.to_string());
     let mut rt = reply(None);
     let first_write_each_time = (1..rt.state().events).find(|n| rt.past(Moment::Event(*n)).is_some_and(|s| a(&s).as_deref() == Some("one"))).unwrap();
-    let rt = reply(Some(fos_json::json!({"do": "rewind", "event": first_write_each_time, "file": "a"})));
+    let rt = reply(Some(frde_json::json!({"do": "rewind", "event": first_write_each_time, "file": "a"})));
     assert_eq!(a(rt.state()).as_deref(), Some("one"));
 }
 
@@ -1911,9 +1911,9 @@ fn undo_keeps_a_view_that_changed_since() {
         user(&mut rt, save("first"));
         user(&mut rt, Command::Prompt { text: "go".into() });
         let s = start(&mut rt, 5000);
-        let view = fos_json::to_value(save("of the agent"));
-        let commands = [view, fos_json::json!({"do": "file.write", "path": "f", "content": "x"})];
-        rt.effect_done(5000, s.id, EffectResult::Ok(fos_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
+        let view = frde_json::to_value(save("of the agent"));
+        let commands = [view, frde_json::json!({"do": "file.write", "path": "f", "content": "x"})];
+        rt.effect_done(5000, s.id, EffectResult::Ok(frde_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
         assert!(rt.state().files.contains_key("f") && rt.state().turns.is_empty(), "{:?}", rt.state().turns);
         if changed {
             user(&mut rt, save("mine"));
@@ -1933,24 +1933,24 @@ fn undoes_the_first_request(rt: &mut Runtime<SimDisk>) -> bool {
     matches!(rt.submit(9000, Actor::User, Command::Undo { turn: Some(1) }).unwrap(), Outcome::Done(_))
 }
 
-fn writes(path: &str) -> fos_json::Value {
-    fos_json::json!({"do": "file.write", "path": path, "content": path})
+fn writes(path: &str) -> frde_json::Value {
+    frde_json::json!({"do": "file.write", "path": path, "content": path})
 }
 
-fn after_a_request_with_a_there_before(commands: fos_json::Value, done: bool) -> Runtime<SimDisk> {
+fn after_a_request_with_a_there_before(commands: frde_json::Value, done: bool) -> Runtime<SimDisk> {
     let mut rt = runtime();
     rt.submit(2000, Actor::User, Command::FileWrite { path: "a".into(), content: "before".into() }).unwrap();
     rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let s = start(&mut rt, 3000);
     assert_eq!(s.kind, EffectKind::Model { turn: 1 });
-    rt.effect_done(3000, s.id, EffectResult::Ok(fos_json::json!({"done": done, "commands": commands}).to_string())).unwrap();
+    rt.effect_done(3000, s.id, EffectResult::Ok(frde_json::json!({"done": done, "commands": commands}).to_string())).unwrap();
     rt
 }
 
-fn one_more_request(rt: &mut Runtime<SimDisk>, command: fos_json::Value) -> u64 {
+fn one_more_request(rt: &mut Runtime<SimDisk>, command: frde_json::Value) -> u64 {
     rt.submit(7000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let s = start(rt, 7000);
-    rt.effect_done(7000, s.id, EffectResult::Ok(fos_json::json!({"done": true, "commands": [command]}).to_string())).unwrap();
+    rt.effect_done(7000, s.id, EffectResult::Ok(frde_json::json!({"done": true, "commands": [command]}).to_string())).unwrap();
     rt.state().finished.back().unwrap().turn
 }
 
@@ -1960,7 +1960,7 @@ fn by_the_person(rt: &mut Runtime<SimDisk>, c: Command) {
 
 #[test]
 fn a_file_that_comes_late_belongs_to_its_request() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a"), writes("b"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a"), writes("b"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
     let web = start(&mut rt, 4000);
     assert!(rt.state().turns.is_empty());
     assert!(undoes_the_first_request(&mut rt) && !rt.state().undoable(1) && !undoes_the_first_request(&mut rt));
@@ -1973,7 +1973,7 @@ fn a_file_that_comes_late_belongs_to_its_request() {
 
 #[test]
 fn undo_brings_back_what_a_late_file_replaced() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
     let web = start(&mut rt, 4000);
     rt.submit(5000, Actor::User, Command::FileWrite { path: "late".into(), content: "mine".into() }).unwrap();
     rt.effect_done(6000, web.id, EffectResult::Answer { status: 200, body: "x".into(), truncated: false }).unwrap();
@@ -1984,7 +1984,7 @@ fn undo_brings_back_what_a_late_file_replaced() {
 
 #[test]
 fn going_back_with_everything_leaves_nothing_to_undo() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a")]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a")]), true);
     let point = When { event: Some(rt.state().finished[0].first - 1), ..Default::default() };
     rt.submit(7000, Actor::User, Command::Rewind { point, file: None, view: None }).unwrap();
     assert!(!rt.state().undoable(1));
@@ -1992,14 +1992,14 @@ fn going_back_with_everything_leaves_nothing_to_undo() {
 
 #[test]
 fn going_back_by_the_agent_can_be_undone() {
-    let rt = after_a_request_with_a_there_before(fos_json::json!([writes("a"), {"do": "rewind", "event": 1}]), true);
+    let rt = after_a_request_with_a_there_before(frde_json::json!([writes("a"), {"do": "rewind", "event": 1}]), true);
     assert!(files_in(&rt).is_empty());
     assert!(rt.state().undoable(1), "{:?}", rt.state().did(1));
 }
 
 #[test]
 fn undo_passes_over_a_request_that_someone_wrote_over() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a")]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a")]), true);
     let last = one_more_request(&mut rt, writes("b"));
     by_the_person(&mut rt, Command::FileWrite { path: "b".into(), content: "mine".into() });
     assert!(rt.state().undoable(1) && !rt.state().undoable(last));
@@ -2009,8 +2009,8 @@ fn undo_passes_over_a_request_that_someone_wrote_over() {
 
 #[test]
 fn an_undo_by_the_agent_can_be_undone() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a")]), true);
-    let last = one_more_request(&mut rt, fos_json::json!({"do": "undo", "turn": 1}));
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a")]), true);
+    let last = one_more_request(&mut rt, frde_json::json!({"do": "undo", "turn": 1}));
     assert!(!rt.state().undoable(1) && rt.state().undoable(last));
     by_the_person(&mut rt, Command::Undo { turn: None });
     assert_eq!(&*rt.state().files["a"].content, "a");
@@ -2026,7 +2026,7 @@ fn an_undo_by_the_agent_can_be_undone() {
 
 #[test]
 fn undo_brings_no_erased_file_back() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([{"do": "file.delete", "path": "a"}]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([{"do": "file.delete", "path": "a"}]), true);
     assert!(rt.state().undoable(1));
     let last = one_more_request(&mut rt, writes("a"));
     by_the_person(&mut rt, Command::FileErase { path: "a".into() });
@@ -2037,18 +2037,18 @@ fn undo_brings_no_erased_file_back() {
 fn undo_leaves_what_someone_did_in_an_app() {
     let code = "let state = {n: 0, items: []}; let every = 100; function tick() { state.n++ }
         function view() { return [{type: 'button', label: 'Add', action: () => state.items.push('milk')}] }";
-    let app = fos_json::json!({"do": "view.save", "name": "Todo", "code": code});
+    let app = frde_json::json!({"do": "view.save", "name": "Todo", "code": code});
     let other = "function view() { return [{type: 'button', label: 'Go', action: () => os({do: 'app.press', name: 'Todo', button: 'Add', n: 0})}] }";
     for by in [None, Some(("Todo", "Add")), Some(("Other", "Go"))] {
         let used = by.is_some();
-        let mut rt = after_a_request_with_a_there_before(fos_json::json!([app, {"do": "view.open", "name": "Todo"}]), true);
+        let mut rt = after_a_request_with_a_there_before(frde_json::json!([app, {"do": "view.open", "name": "Todo"}]), true);
         for n in 0..50 {
             rt.pump(5000 + n * 100).unwrap();
         }
         assert!(rt.state().views["Todo"].vars["state"]["n"].as_u64() > Some(5));
         if let Some((name, button)) = by {
             by_the_person(&mut rt, Command::ViewSave { name: "Other".into(), tree: None, code: Some(other.into()), file: None });
-            let press = fos_json::from_value(fos_json::json!({"button": button})).unwrap();
+            let press = frde_json::from_value(frde_json::json!({"button": button})).unwrap();
             by_the_person(&mut rt, Command::AppPress { name: name.into(), press });
             assert_eq!(rt.state().views["Todo"].vars["state"]["items"][0], "milk");
         }
@@ -2059,7 +2059,7 @@ fn undo_leaves_what_someone_did_in_an_app() {
 
 #[test]
 fn a_request_that_began_in_another_part_of_the_log_is_undone() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a"), writes("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a"), writes("late"), {"do": "web.request", "url": "https://a.test/", "save": "late"}]), true);
     let web = start(&mut rt, 4000);
     by_the_person(&mut rt, Command::FileWrite { path: "late".into(), content: "mine".into() });
     for n in 0..1500 {
@@ -2073,7 +2073,7 @@ fn a_request_that_began_in_another_part_of_the_log_is_undone() {
 
 #[test]
 fn one_file_brought_back_by_hand_is_not_an_undo() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a"), writes("b")]), true);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a"), writes("b")]), true);
     let point = When { event: Some(rt.state().finished[0].first - 1), ..Default::default() };
     assert!(matches!(rt.submit(4000, Actor::User, Command::Rewind { point, file: Some("a".into()), view: None }).unwrap(), Outcome::Done(_)));
     assert_eq!(files_in(&rt), ["a", "b"]);
@@ -2083,10 +2083,10 @@ fn one_file_brought_back_by_hand_is_not_an_undo() {
 
 #[test]
 fn a_request_that_goes_on_can_be_undone_again() {
-    let mut rt = after_a_request_with_a_there_before(fos_json::json!([writes("a")]), false);
+    let mut rt = after_a_request_with_a_there_before(frde_json::json!([writes("a")]), false);
     assert!(rt.state().undoable(1) && undoes_the_first_request(&mut rt) && !rt.state().undoable(1));
     let s = start(&mut rt, 9000);
-    rt.effect_done(9000, s.id, EffectResult::Ok(fos_json::json!({"done": true, "commands": [writes("b")]}).to_string())).unwrap();
+    rt.effect_done(9000, s.id, EffectResult::Ok(frde_json::json!({"done": true, "commands": [writes("b")]}).to_string())).unwrap();
     assert!(rt.state().turns.is_empty() && rt.state().undoable(1) && undoes_the_first_request(&mut rt));
     assert_eq!(&*rt.state().files["a"].content, "before");
     assert!(files_in(&rt) == ["a"] && !rt.state().undoable(1));
@@ -2099,8 +2099,8 @@ fn undo_knows_so_much_and_says_when_that_is_not_all() {
         rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         for part in (0..files).collect::<Vec<_>>().chunks(20) {
             let id = start(&mut rt, 2000).id;
-            let commands: Vec<_> = part.iter().map(|n| fos_json::json!({"do": "file.write", "path": format!("f{n}"), "content": files.to_string()})).collect();
-            let reply = fos_json::json!({"done": part.contains(&(files - 1)), "commands": commands});
+            let commands: Vec<_> = part.iter().map(|n| frde_json::json!({"do": "file.write", "path": format!("f{n}"), "content": files.to_string()})).collect();
+            let reply = frde_json::json!({"done": part.contains(&(files - 1)), "commands": commands});
             rt.effect_done(2000, id, EffectResult::Ok(reply.to_string())).unwrap();
         }
         assert!(rt.state().turns.is_empty());
@@ -2120,10 +2120,10 @@ fn undoing_everything_ends_at_the_start() {
         let mut rt = runtime();
         let user = |rt: &mut Runtime<SimDisk>, c| matches!(rt.submit(2000, Actor::User, c).unwrap(), Outcome::Done(_));
         let code = "let state = {n: 0}; function view() { return [{type: 'text', text: String(state.n)}] }";
-        let app = |n: u64| fos_json::json!({"do": "view.save", "name": "app", "code": format!("{code} // {n}")});
+        let app = |n: u64| frde_json::json!({"do": "view.save", "name": "app", "code": format!("{code} // {n}")});
         if rng.below(2) == 0 {
             user(&mut rt, Command::FileWrite { path: "a".into(), content: "mine".into() });
-            user(&mut rt, fos_json::from_value(app(0)).unwrap());
+            user(&mut rt, frde_json::from_value(app(0)).unwrap());
         }
         let look = |s: &State| -> Vec<(String, String)> {
             let views = s.views.iter().map(|(n, v)| (n.clone(), format!("{}{}", v.code, v.vars)));
@@ -2135,21 +2135,21 @@ fn undoing_everything_ends_at_the_start() {
             for _ in 0..1 + rng.below(4) {
                 let path = *rng.pick(&["a", "b"]);
                 commands.push(match rng.below(7) {
-                    0..=2 => fos_json::json!({"do": "file.write", "path": path, "content": rng.below(3).to_string()}),
-                    3 => fos_json::json!({"do": "file.delete", "path": path}),
+                    0..=2 => frde_json::json!({"do": "file.write", "path": path, "content": rng.below(3).to_string()}),
+                    3 => frde_json::json!({"do": "file.delete", "path": path}),
                     4 => app(rng.below(3)),
-                    5 => fos_json::json!({"do": "app.set", "name": "app", "values": {"state.n": rng.below(3)}}),
-                    _ => fos_json::json!({"do": "undo"}),
+                    5 => frde_json::json!({"do": "app.set", "name": "app", "values": {"state.n": rng.below(3)}}),
+                    _ => frde_json::json!({"do": "undo"}),
                 });
             }
             nested += commands.iter().any(|c| c["do"] == "undo") as u32;
             rt.submit(2000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
             let s = start(&mut rt, 2000);
-            rt.effect_done(2000, s.id, EffectResult::Ok(fos_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
+            rt.effect_done(2000, s.id, EffectResult::Ok(frde_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
             let it_sees_what_did_not_work = !rt.state().turns.is_empty();
             if it_sees_what_did_not_work {
                 let s = start(&mut rt, 2000);
-                rt.effect_done(2000, s.id, EffectResult::Ok(fos_json::json!({"done": true}).to_string())).unwrap();
+                rt.effect_done(2000, s.id, EffectResult::Ok(frde_json::json!({"done": true}).to_string())).unwrap();
             }
         }
         let mut times = 0;
@@ -2199,7 +2199,7 @@ fn moved_maps_make_no_room_when_a_view_goes_back() {
     let done = |o: Outcome| matches!(o, Outcome::Done(_));
     let mut rt = runtime();
     let budget = rt.kept().bytes_for_files() as usize / 12;
-    let run = |rt: &mut Runtime<SimDisk>, what: fos_json::Value| rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
+    let run = |rt: &mut Runtime<SimDisk>, what: frde_json::Value| rt.submit(2000, Actor::User, frde_json::from_value(what).unwrap()).unwrap();
     let long = json!({"type": "text", "text": "x".repeat(2000)});
     let fits = (0..1000).take_while(|n| done(run(&mut rt, json!({"do": "view.save", "name": format!("v{n:03}"), "tree": long})))).count();
     let then = rt.state().events;
@@ -2414,8 +2414,8 @@ fn only_what_the_agent_changed_glows() {
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (W * H) as usize]);
     let mut shell = Shell::new(rt.state());
     let tree = |a: &str, b: &str| {
-        let stat = |v: &str| fos_json::json!({"type": "stat", "label": "x", "value": v});
-        fos_json::json!({"type": "column", "children": [{"type": "row", "children": [stat(a), stat(b)]}]})
+        let stat = |v: &str| frde_json::json!({"type": "stat", "label": "x", "value": v});
+        frde_json::json!({"type": "column", "children": [{"type": "row", "children": [stat(a), stat(b)]}]})
     };
     let mut left_and_right_glow = |rt: &Runtime<SimDisk>, shell: &mut Shell| {
         shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, W, H, W as usize), &mut fonts);
@@ -2423,7 +2423,7 @@ fn only_what_the_agent_changed_glows() {
         let (left, right): (Vec<_>, Vec<_>) = (0..px.len()).filter(lit).partition(|i| (*i as i32 % W) < W / 2);
         (left.len() > 100, right.len() > 100)
     };
-    let save = |tree: fos_json::Value| Command::ViewSave { name: "a".into(), tree: fos_json::from_value(tree).unwrap(), code: None, file: None };
+    let save = |tree: frde_json::Value| Command::ViewSave { name: "a".into(), tree: frde_json::from_value(tree).unwrap(), code: None, file: None };
     rt.submit(1000, Actor::User, save(tree("1", "2"))).unwrap();
     rt.submit(1000, Actor::User, Command::ViewOpen { name: "a".into(), screen: None }).unwrap();
     assert_eq!(left_and_right_glow(&rt, &mut shell), (false, false));
@@ -2433,7 +2433,7 @@ fn only_what_the_agent_changed_glows() {
 
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = start(&mut rt, 1000);
-    let reply = fos_json::json!({"commands": [{"do": "view.save", "name": "a", "tree": tree("3", "4")}], "done": true});
+    let reply = frde_json::json!({"commands": [{"do": "view.save", "name": "a", "tree": tree("3", "4")}], "done": true});
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
     assert_eq!(left_and_right_glow(&rt, &mut shell), (false, true));
     while shell.glide(100) {}
@@ -2535,7 +2535,7 @@ fn undo_fits_beside_a_long_answer_on_a_phone() {
     let mut shell = Shell::new(rt.state());
     rt.submit(1000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let model = start(&mut rt, 1000);
-    let reply = fos_json::json!({"say": "word ".repeat(30), "commands": [{"do": "file.write", "path": "a", "content": "b"}], "done": true});
+    let reply = frde_json::json!({"say": "word ".repeat(30), "commands": [{"do": "file.write", "path": "a", "content": "b"}], "done": true});
     rt.effect_done(1000, model.id, EffectResult::Ok(reply.to_string())).unwrap();
     let (mut fonts, mut px) = (Fonts::new(), vec![0u32; (PHONE * H) as usize]);
     shell.draw(rt.state(), 1000, STATUS, &mut Canvas::new(&mut px, PHONE, H, PHONE as usize), &mut fonts);
@@ -2576,7 +2576,7 @@ fn long_lists_show_the_files_that_changed_last() {
     let name = |n: usize| format!("{n:03}");
     let listed: Vec<String> = Data::files(&Live(&s, 500)).into_iter().map(|f| f.path).collect();
     assert_eq!(listed, (0..LATEST_FILES_LISTED).map(name).collect::<Vec<_>>());
-    let request = model_request(&s, &[], 1, None, fos_json::Value::Null);
+    let request = model_request(&s, &[], 1, None, frde_json::Value::Null);
     let told = request["files"].as_array().unwrap();
     assert_eq!(told.len(), 30);
     assert!((0..30).all(|n| told.iter().any(|f| f["path"] == name(n))));
@@ -2588,16 +2588,16 @@ fn a_request_is_undone_with_a_press() {
         function view() { return [{type: 'stat', label: 'n', value: String(state.n)}, {type: 'stat', label: 'm', value: String(state.m)}] }";
     let mut d = Desk::new("Count", code);
     d.draw();
-    let turn = |d: &mut Desk, commands: fos_json::Value| {
+    let turn = |d: &mut Desk, commands: frde_json::Value| {
         d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let model = start(&mut d.rt, d.now);
-        let reply = fos_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
+        let reply = frde_json::json!({"say": "Done.", "commands": commands, "done": true}).to_string();
         d.rt.effect_done(d.now, model.id, EffectResult::Ok(reply)).unwrap();
     };
     let glows = |px: &[u32]| px.iter().filter(|p| **p == Theme::LIGHT.fills.accent).count() > 500;
     d.run_the_kernels_loop(1100);
     assert!(!glows(&d.draw()), "it only ticked");
-    turn(&mut d, fos_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
+    turn(&mut d, frde_json::json!([{"do": "app.set", "name": "Count", "values": {"state.n": 5}}, {"do": "file.write", "path": "a", "content": "b"}]));
     assert!(glows(&d.draw()), "nothing glows when only what is in an app changed");
     let did = d.rt.state().finished.back().unwrap().did.clone();
     assert_eq!((did.what, did.changed.len()), (vec!["changed Count".to_string(), "wrote a".into()], 2));
@@ -2633,7 +2633,7 @@ fn a_request_is_undone_with_a_press() {
         found
     };
     assert_eq!(offered_in_the_conversation(&mut d), 0, "it can't be undone twice");
-    turn(&mut d, fos_json::json!([{"do": "file.write", "path": "c", "content": "d"}]));
+    turn(&mut d, frde_json::json!([{"do": "file.write", "path": "c", "content": "d"}]));
     assert!(offered_in_the_conversation(&mut d) > 0);
     let mut d = d.restart();
     assert!(offered_in_the_conversation(&mut d) > 0, "what it did isn't known after a restart");
@@ -2677,12 +2677,12 @@ const ASKS_THE_WEB: &str = "let state = {waiting: false, by: 'nobody', got: []};
             {type: 'button', label: 'Note', action: () => os({do: 'file.write', path: 'note', content: 'from the app'})},
             {type: 'button', label: 'Twice', action: () => { state.waiting = !state.waiting }}] }";
 
-fn press_in_app(button: &str) -> fos_json::Value {
-    fos_json::json!({"do": "app.press", "name": "App", "button": button})
+fn press_in_app(button: &str) -> frde_json::Value {
+    frde_json::json!({"do": "app.press", "name": "App", "button": button})
 }
 
 fn pressed_by_the_person(rt: &mut Runtime<SimDisk>, now: u64, button: &str) {
-    let press = fos_json::from_value(fos_json::json!({"button": button})).unwrap();
+    let press = frde_json::from_value(frde_json::json!({"button": button})).unwrap();
     rt.submit(now, Actor::User, Command::AppPress { name: "App".into(), press }).unwrap();
 }
 
@@ -2697,11 +2697,11 @@ fn with_app_and_a_note() -> Runtime<SimDisk> {
     rt
 }
 
-fn agent_does(rt: &mut Runtime<SimDisk>, commands: fos_json::Value) -> u64 {
+fn agent_does(rt: &mut Runtime<SimDisk>, commands: frde_json::Value) -> u64 {
     rt.submit(3000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
     let turn = *rt.state().turns.keys().last().unwrap();
     let id = rt.pump(3000).unwrap().into_iter().find(|s| s.kind == EffectKind::Model { turn }).unwrap().id;
-    rt.effect_done(3000, id, EffectResult::Ok(fos_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
+    rt.effect_done(3000, id, EffectResult::Ok(frde_json::json!({"done": true, "commands": commands}).to_string())).unwrap();
     turn
 }
 
@@ -2716,14 +2716,14 @@ fn undone_as_offered(rt: &mut Runtime<SimDisk>, turn: u64) -> bool {
     done
 }
 
-fn state_of_app(rt: &Runtime<SimDisk>) -> fos_json::Value {
+fn state_of_app(rt: &Runtime<SimDisk>) -> frde_json::Value {
     rt.state().views["App"].vars["state"].clone()
 }
 
 #[test]
 fn a_file_that_an_app_wrote_for_the_agent_is_undone() {
     let mut rt = with_app_and_a_note();
-    let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Note")]));
+    let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Note")]));
     assert_eq!(rt.state().did(turn).unwrap().what, ["used App", "wrote note"]);
     assert_eq!(&*rt.state().files["note"].content, "from the app");
     assert!(undone_as_offered(&mut rt, turn));
@@ -2733,25 +2733,25 @@ fn a_file_that_an_app_wrote_for_the_agent_is_undone() {
 #[test]
 fn looking_something_up_leaves_nothing_to_undo() {
     let mut rt = with_app_and_a_note();
-    let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Look")]));
+    let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Look")]));
     let web = start(&mut rt, 4000).id;
     assert!(rt.state().undoable(turn));
     web_answers(&mut rt, web, "x");
     assert!(!undone_as_offered(&mut rt, turn) && !rt.state().undone(turn));
-    let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Twice"), press_in_app("Twice")]));
+    let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Twice"), press_in_app("Twice")]));
     assert!(!undone_as_offered(&mut rt, turn));
 }
 
 #[test]
 fn an_answer_that_an_app_keeps_for_the_agent_is_undone() {
     let mut rt = with_app_and_a_note();
-    let turn = agent_does(&mut rt, fos_json::json!([{"do": "app.set", "name": "App", "values": {"state.by": "first"}}]));
-    let later = agent_does(&mut rt, fos_json::json!([press_in_app("Keep")]));
+    let turn = agent_does(&mut rt, frde_json::json!([{"do": "app.set", "name": "App", "values": {"state.by": "first"}}]));
+    let later = agent_does(&mut rt, frde_json::json!([press_in_app("Keep")]));
     let web = start(&mut rt, 4000).id;
     web_answers(&mut rt, web, "for the agent");
     assert_eq!(state_of_app(&rt)["got"][0], "for the agent");
     assert!(undone_as_offered(&mut rt, later));
-    assert_eq!(state_of_app(&rt), fos_json::json!({"waiting": false, "by": "first", "got": []}));
+    assert_eq!(state_of_app(&rt), frde_json::json!({"waiting": false, "by": "first", "got": []}));
     assert!(undone_as_offered(&mut rt, turn));
     assert_eq!(state_of_app(&rt)["by"], "nobody");
 }
@@ -2761,7 +2761,7 @@ fn an_answer_for_the_person_is_never_lost_in_an_undo() {
     let mut rt = with_app_and_a_note();
     pressed_by_the_person(&mut rt, 2500, "Keep");
     let web = start(&mut rt, 2500).id;
-    let turn = agent_does(&mut rt, fos_json::json!([{"do": "app.set", "name": "App", "values": {"state.by": "agent"}}]));
+    let turn = agent_does(&mut rt, frde_json::json!([{"do": "app.set", "name": "App", "values": {"state.by": "agent"}}]));
     assert!(rt.state().undoable(turn));
     web_answers(&mut rt, web, "for the person");
     assert!(!undone_as_offered(&mut rt, turn));
@@ -2772,7 +2772,7 @@ fn an_answer_for_the_person_is_never_lost_in_an_undo() {
 fn an_answer_for_both_is_the_persons_too() {
     for the_agent_changes_it_after_that in [false, true] {
         let mut rt = with_app_and_a_note();
-        let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Keep")]));
+        let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Keep")]));
         let web = start(&mut rt, 3500).id;
         pressed_by_the_person(&mut rt, 4000, "Keep");
         assert_eq!(rt.state().effects.len(), 1);
@@ -2791,10 +2791,10 @@ fn an_answer_for_both_is_the_persons_too() {
 fn an_answer_for_both_stays_the_persons_when_the_app_went_back() {
     let mut rt = with_app_and_a_note();
     let before = rt.state().events;
-    let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Keep")]));
+    let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Keep")]));
     let web = start(&mut rt, 3500).id;
     pressed_by_the_person(&mut rt, 4000, "Keep");
-    agent_does(&mut rt, fos_json::json!([{"do": "rewind", "view": "App", "event": before}]));
+    agent_does(&mut rt, frde_json::json!([{"do": "rewind", "view": "App", "event": before}]));
     assert_eq!(state_of_app(&rt)["waiting"], false);
     web_answers(&mut rt, web, "for both");
     assert!(!undone_as_offered(&mut rt, turn));
@@ -2804,7 +2804,7 @@ fn an_answer_for_both_stays_the_persons_when_the_app_went_back() {
 #[test]
 fn a_file_that_an_app_gets_for_the_agent_is_undone() {
     let mut rt = with_app_and_a_note();
-    let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Save")]));
+    let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Save")]));
     let web = start(&mut rt, 3500).id;
     pressed_by_the_person(&mut rt, 4000, "Nothing");
     web_answers(&mut rt, web, "from the web");
@@ -2816,7 +2816,7 @@ fn a_file_that_an_app_gets_for_the_agent_is_undone() {
 #[test]
 fn what_an_answer_makes_an_app_ask_belongs_to_the_request() {
     let mut rt = with_app_and_a_note();
-    let turn = agent_does(&mut rt, fos_json::json!([press_in_app("Chain")]));
+    let turn = agent_does(&mut rt, frde_json::json!([press_in_app("Chain")]));
     for body in ["one", "two"] {
         let web = start(&mut rt, 4000).id;
         let waits_to_see_what_comes_of_it = body == "one";
@@ -2826,25 +2826,25 @@ fn what_an_answer_makes_an_app_ask_belongs_to_the_request() {
         assert!(rt.state().turns.is_empty());
         web_answers(&mut rt, web, body);
     }
-    assert_eq!(state_of_app(&rt)["got"], fos_json::json!(["one", "two"]));
+    assert_eq!(state_of_app(&rt)["got"], frde_json::json!(["one", "two"]));
     assert!(undone_as_offered(&mut rt, turn));
-    assert_eq!(state_of_app(&rt)["got"], fos_json::json!([]));
+    assert_eq!(state_of_app(&rt)["got"], frde_json::json!([]));
 }
 
 #[test]
 fn a_request_that_goes_on_does_not_give_an_app_back() {
     let mut rt = runtime();
-    let save = fos_json::json!({"do": "view.save", "name": "App", "code": ASKS_THE_WEB});
-    let made = agent_does(&mut rt, fos_json::json!([save]));
+    let save = frde_json::json!({"do": "view.save", "name": "App", "code": ASKS_THE_WEB});
+    let made = agent_does(&mut rt, frde_json::json!([save]));
     rt.submit(3000, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
-    let step = |rt: &mut Runtime<SimDisk>, commands: fos_json::Value, done: bool| {
+    let step = |rt: &mut Runtime<SimDisk>, commands: frde_json::Value, done: bool| {
         let id = rt.pump(3000).unwrap()[0].id;
-        rt.effect_done(3000, id, EffectResult::Ok(fos_json::json!({"done": done, "commands": commands}).to_string())).unwrap();
+        rt.effect_done(3000, id, EffectResult::Ok(frde_json::json!({"done": done, "commands": commands}).to_string())).unwrap();
     };
-    step(&mut rt, fos_json::json!([press_in_app("Twice"), press_in_app("Twice")]), false);
+    step(&mut rt, frde_json::json!([press_in_app("Twice"), press_in_app("Twice")]), false);
     let mine = format!("{ASKS_THE_WEB} // mine");
     rt.submit(3000, Actor::User, Command::ViewSave { name: "App".into(), tree: None, code: Some(mine.clone()), file: None }).unwrap();
-    step(&mut rt, fos_json::json!([press_in_app("Nothing")]), true);
+    step(&mut rt, frde_json::json!([press_in_app("Nothing")]), true);
     assert!(!undone_as_offered(&mut rt, made));
     assert_eq!(rt.state().views["App"].code, mine);
 }
@@ -2981,7 +2981,7 @@ fn page(d: &Desk) -> String {
 fn going_back_a_page_is_where_it_was_left() {
     let mut d = Desk::new("Any", "let state = {}; function view() { return [] }");
     for n in 0..60 {
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "file.write", "path": format!("{n}.md"), "content": "line\n".repeat(200)})).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "file.write", "path": format!("{n}.md"), "content": "line\n".repeat(200)})).unwrap()).unwrap();
     }
     d.key(Key::F(2));
     d.run_the_kernels_loop(20);
@@ -3141,7 +3141,7 @@ fn enter_after_changes_and_count_if_the_focus_stayed(seed: u64, fonts: &mut Opti
     let look = *rng.pick(&["row", "card", "column", "status", "loose", "headed", "items", "shared", "named by group", "names above", "box", "icons", "names move over buttons"]);
     let mut next = 4;
     let mut rows: Vec<(u64, u64)> = (0..4).map(|id| (id, rng.below(6))).collect();
-    let now = |rows: &[(u64, u64)]| fos_json::to_string(rows);
+    let now = |rows: &[(u64, u64)]| frde_json::to_string(rows);
     let code = format!("let state = {{rows: {}, look: '{look}', pressed: []}}; let words = ['Open', 'Paid', 'Sent', 'Lost', 'Late', 'Here'], names = ['Tea', 'Milk', 'Rice', 'Salt', 'Corn', 'Beans', 'Figs', 'Plums'], icons = ['sun', 'moon', 'star', 'x', 'plus', 'minus', 'square', 'circle'];
         const actions = {{set: {{about: 'change the rows. with: {{rows}}', run(w) {{ state.rows = w.rows }}}}}};
         function view() {{
@@ -3200,17 +3200,17 @@ fn enter_after_changes_and_count_if_the_focus_stayed(seed: u64, fonts: &mut Opti
             _ => {}
         }
     }
-    let set = fos_json::from_value(fos_json::json!({"do": "app.run", "name": "Rows", "action": "set", "with": {"rows": rows}})).unwrap();
+    let set = frde_json::from_value(frde_json::json!({"do": "app.run", "name": "Rows", "action": "set", "with": {"rows": rows}})).unwrap();
     assert!(matches!(d.rt.submit(d.now, Actor::User, set).unwrap(), Outcome::Done(_)), "seed {seed}");
     d.run_the_kernels_loop(50);
-    assert_eq!(d.data("Rows")["rows"], fos_json::json!(rows), "seed {seed}");
+    assert_eq!(d.data("Rows")["rows"], frde_json::json!(rows), "seed {seed}");
     // WHY: the machine draws too, before it takes the next key.
     d.draw();
     let heard = d.shell.read().into_iter().any(|r| r.here);
     d.key(Key::Enter);
     let pressed = d.data("Rows")["pressed"].clone();
-    assert!(pressed == fos_json::json!([]) || pressed == fos_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
-    assert_eq!(heard, pressed != fos_json::json!([]), "seed {seed}, {look}");
+    assert!(pressed == frde_json::json!([]) || pressed == frde_json::json!([was]), "seed {seed}, {look}: {was} had the focus, and it pressed {pressed}, after {before:?} became {rows:?}");
+    assert_eq!(heard, pressed != frde_json::json!([]), "seed {seed}, {look}");
     *fonts = Some(d.fonts);
     heard as u32
 }
@@ -3221,7 +3221,7 @@ fn an_undo_that_came_in_place_of_another_is_not_pressed() {
     let does = |d: &mut Desk, path: &str| {
         d.rt.submit(d.now, Actor::User, Command::Prompt { text: "go".into() }).unwrap();
         let id = d.rt.pump(d.now).unwrap()[0].id;
-        let reply = fos_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": path, "content": "x"}], "done": true}).to_string();
+        let reply = frde_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": path, "content": "x"}], "done": true}).to_string();
         d.rt.effect_done(d.now, id, EffectResult::Ok(reply)).unwrap();
         for _ in 0..3 {
             d.draw();
@@ -3303,21 +3303,21 @@ fn a_second_enter_does_not_answer_the_next_question() {
         d.key(Key::Enter);
         d.draw();
     }
-    assert_eq!(d.data("Quiz")["said"], fos_json::json!(["Rome"]));
+    assert_eq!(d.data("Quiz")["said"], frde_json::json!(["Rome"]));
 }
 
 #[test]
 fn a_draft_is_only_sent_from_the_prompt() {
     let code = "let state = {there: true}; const actions = {hide: {about: 'hide it', run() { state.there = false }}};
         function view() { return state.there ? {type: 'button', label: 'Go', action: () => {}} : {type: 'text', text: 'None'} }";
-    for change in [fos_json::json!({"do": "app.run", "name": "A", "action": "hide"}), fos_json::json!({"do": "view.close"})] {
+    for change in [frde_json::json!({"do": "app.run", "name": "A", "action": "hide"}), frde_json::json!({"do": "view.close"})] {
         let mut d = Desk::new("A", code);
         "not yet".chars().for_each(|c| d.key(Key::Char(c)));
         d.draw();
         d.key(Key::Tab);
         d.draw();
         assert!(d.shell.read().iter().any(|r| r.here && r.text == "Go"));
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(change).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(change).unwrap()).unwrap();
         d.draw();
         assert_eq!(d.shell.key(Key::Enter, d.rt.state()), None);
         assert_eq!(d.shell.key(Key::Char(' '), d.rt.state()), None);
@@ -3332,7 +3332,7 @@ fn enter_twice_on_what_leads_elsewhere_sends_no_draft() {
     let (one_of_ours, an_app, a_file, the_way_back) = ([(Key::F(1), "Files"), (Key::F(1), "Help")], (Key::F(1), "A"), (Key::F(2), "a.md"), (Key::F(3), "Back to Home"));
     for (from, to) in one_of_ours.into_iter().chain([an_app, a_file, the_way_back]) {
         let mut d = Desk::new("A", code);
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "file.write", "path": "a.md", "content": "x"})).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "file.write", "path": "a.md", "content": "x"})).unwrap()).unwrap();
         d.skip_tour();
         d.key(from);
         d.run_the_kernels_loop(50);
@@ -3363,7 +3363,7 @@ fn enter_twice_on_a_button_of_the_agent_sends_no_draft() {
     for name in ["Undo", "Dismiss"] {
         let mut d = Desk::new("A", code);
         let (ask, answer) = if name == "Undo" {
-            let reply = fos_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": "one", "content": "x"}], "done": true}).to_string();
+            let reply = frde_json::json!({"say": "Done.", "commands": [{"do": "file.write", "path": "one", "content": "x"}], "done": true}).to_string();
             (Command::Prompt { text: "go".into() }, EffectResult::Ok(reply))
         } else {
             (Command::Web(Web { method: "GET".into(), url: "https://a.test/".into(), ..Default::default() }), EffectResult::Answer { status: 500, body: String::new(), truncated: false })
@@ -3403,7 +3403,7 @@ fn an_old_key_leaves_nothing_with_the_focus() {
             d.key(Key::Tab);
             d.draw();
             let (n, one) = d.shell.read().into_iter().enumerate().rfind(|(_, r)| r.text == to).unwrap();
-            d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "Rows", "action": "add"})).unwrap()).unwrap();
+            d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "app.run", "name": "Rows", "action": "add"})).unwrap()).unwrap();
             d.draw();
             if choose {
                 assert_eq!(d.shell.choose(n, &one.key, d.rt.state()), None);
@@ -4187,7 +4187,7 @@ fn news_of_apps_is_one_line_each_that_leads_there() {
     tell(&mut d, Command::Tour { on: false });
     tell(&mut d, Command::ViewSave { name: "Calm".into(), tree: None, code: Some("let state = {}; function view() { return [] }".into()), file: None });
     let says = |d: &mut Desk, app: &str, text: &str| {
-        let action = fos_json::json!({"do": "notice", "text": text});
+        let action = frde_json::json!({"do": "notice", "text": text});
         d.rt.submit_what_a_button_says(0, d.now, app, &action).unwrap();
         d.now += 10;
     };
@@ -4198,7 +4198,7 @@ fn news_of_apps_is_one_line_each_that_leads_there() {
     let more_than_the_conversation_has_room_for = 0..150;
     more_than_the_conversation_has_room_for.for_each(|n| says(&mut d, "Busy", &format!("Number {n} is done.")));
     assert_eq!(lines(&d), ["Calm: Rain at five.", "remember me", "Busy: Number 149 is done."]);
-    let shown = model_request(d.rt.state(), &[], 1, None, fos_json::Value::Null)["chat"].to_string();
+    let shown = model_request(d.rt.state(), &[], 1, None, frde_json::Value::Null)["chat"].to_string();
     assert!(shown.contains("remember me") && shown.contains("149 earlier from this app"), "{shown}");
     let mut d = d.restart();
     assert_eq!(lines(&d).len(), 3);
@@ -4232,10 +4232,10 @@ fn news_of_apps_is_one_line_each_that_leads_there() {
     d.key(Key::Enter);
     assert_eq!(open(&d).as_deref(), Some("Busy"));
 
-    let mut old = fos_json::to_value(d.rt.state());
-    let line = |n: u64| fos_json::json!({"at": n, "from": "system", "text": format!("Busy: {n}"), "turn": null});
-    old["chat"] = fos_json::Value::Array((0..20).map(line).collect());
-    let mut s: State = fos_json::from_value(old).unwrap();
+    let mut old = frde_json::to_value(d.rt.state());
+    let line = |n: u64| frde_json::json!({"at": n, "from": "system", "text": format!("Busy: {n}"), "turn": null});
+    old["chat"] = frde_json::Value::Array((0..20).map(line).collect());
+    let mut s: State = frde_json::from_value(old).unwrap();
     assert_eq!(s.chat.len(), 20);
     s.apply(&Event { at: s.now, by: Actor::View { name: "Busy".into() }, cause: None, asker: None, screen: 0, body: Body::Noticed { text: "new".into() } });
     assert_eq!(s.chat.iter().map(|c| (c.text.as_str(), c.earlier_news_it_replaced)).collect::<Vec<_>>(), [("Busy: new", 20)], "the next news doesn't tidy up what an older version kept");
@@ -4282,14 +4282,14 @@ fn a_finished_text_leaves_no_word_alone_and_takes_no_more_lines() {
 #[test]
 fn round_things_are_circles_and_a_button_is_as_high_as_its_field() {
     let mut fonts = Fonts::new();
-    let mut panels = |tree: fos_json::Value| -> Vec<Rect> {
-        let node: Node = fos_json::from_value(tree).unwrap();
+    let mut panels = |tree: frde_json::Value| -> Vec<Rect> {
+        let node: Node = frde_json::from_value(tree).unwrap();
         let scene = layout(&node, 600, &mut fonts, &Theme::DARK, &Live(&State::default(), 0), &BTreeMap::new(), None);
         scene.ops.into_iter().filter_map(|op| if let Op::Panel { rect, .. } = op { Some(rect) } else { None }).collect()
     };
-    let round = panels(fos_json::json!({"type": "box", "flow": "row", "children": [{"type": "box", "width": 56, "radius": 999, "pad": 14, "fill": "#ff0000", "children": [{"type": "text", "text": "AM"}]}]}));
+    let round = panels(frde_json::json!({"type": "box", "flow": "row", "children": [{"type": "box", "width": 56, "radius": 999, "pad": 14, "fill": "#ff0000", "children": [{"type": "text", "text": "AM"}]}]}));
     assert!(round.iter().any(|r| (r.w, r.h) == (56, 56)), "{round:?}");
-    let row = panels(fos_json::json!({"type": "box", "flow": "row", "children": [{"type": "input", "name": "card"}, {"type": "box", "pad": [8, 16], "radius": 12, "fill": "accent", "action": {"do": "undo"}, "children": [{"type": "text", "text": "Add"}]}]}));
+    let row = panels(frde_json::json!({"type": "box", "flow": "row", "children": [{"type": "input", "name": "card"}, {"type": "box", "pad": [8, 16], "radius": 12, "fill": "accent", "action": {"do": "undo"}, "children": [{"type": "text", "text": "Add"}]}]}));
     assert!(row.len() == 2 && (row[0].y, row[0].h) == (row[1].y, row[1].h), "{row:?}");
 }
 
@@ -4440,7 +4440,7 @@ impl Desk {
         self.row_or_button_with_the_focus()
     }
     fn press_new(&mut self) {
-        let press = fos_json::from_value(fos_json::json!({"button": "New"})).unwrap();
+        let press = frde_json::from_value(frde_json::json!({"button": "New"})).unwrap();
         self.rt.submit(self.now, Actor::User, Command::AppPress { name: "Rows".into(), press }).unwrap();
         self.run_the_kernels_loop(50);
     }
@@ -4455,10 +4455,10 @@ fn the_focus_follows_what_it_is_on() {
     assert_eq!(d.row_or_button_with_the_focus(), None, "something came above it, and of several with this name it could be any");
     assert_eq!(d.tab_to().as_deref(), Some("b"), "Tab doesn't go on where it was");
     d.key(Key::Enter);
-    assert_eq!(d.data("Rows")["rows"], fos_json::json!(["new", "a", "c"]));
+    assert_eq!(d.data("Rows")["rows"], frde_json::json!(["new", "a", "c"]));
     assert_eq!(d.row_or_button_with_the_focus(), None);
     d.key(Key::Enter);
-    assert_eq!(d.data("Rows")["rows"], fos_json::json!(["new", "a", "c"]), "the button is gone, and Enter pressed another");
+    assert_eq!(d.data("Rows")["rows"], frde_json::json!(["new", "a", "c"]), "the button is gone, and Enter pressed another");
     assert_eq!(d.tab_to().as_deref(), Some("c"));
     assert_eq!(d.tab_to().as_deref(), Some("Do it"));
     d.key(Key::Enter);
@@ -4569,7 +4569,7 @@ fn a_press_is_only_for_what_is_still_called_the_same() {
                 "tap" => d.shell.finger(Some((x, y))),
                 _ => {}
             }
-            d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+            d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
             d.run_the_kernels_loop(50);
             d.draw();
             let does = match how {
@@ -4582,7 +4582,7 @@ fn a_press_is_only_for_what_is_still_called_the_same() {
                 }
             };
             d.carry_out(does);
-            assert_eq!(d.data("All")["gone"], fos_json::json!(pressed.into_iter().collect::<Vec<_>>()), "{then:?}, by {how}: {code}");
+            assert_eq!(d.data("All")["gone"], frde_json::json!(pressed.into_iter().collect::<Vec<_>>()), "{then:?}, by {how}: {code}");
         }
     }
 }
@@ -4597,11 +4597,11 @@ fn a_switch_under_names_that_moved_is_another_one() {
         d.draw();
         (0..2).for_each(|_| d.key(Key::Tab));
         d.draw();
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "app.run", "name": "All", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
         d.run_the_kernels_loop(50);
         d.draw();
         d.key(Key::Enter);
-        assert_eq!(d.data("All")["gone"], fos_json::json!(pressed), "{then:?}");
+        assert_eq!(d.data("All")["gone"], frde_json::json!(pressed), "{then:?}");
     }
 }
 
@@ -4621,7 +4621,7 @@ fn what_is_scrolled_out_of_sight_is_still_one_of_several() {
         let (n, heard) = first(&d);
         assert!(heard.here && heard.rect.is_empty(), "it's still in sight: {heard:?}");
         assert_eq!(d.shell.read().iter().filter(|r| r.text == "Remove").count(), 5);
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "List", "action": "next"})).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "app.run", "name": "List", "action": "next"})).unwrap()).unwrap();
         d.run_the_kernels_loop(50);
         d.draw();
         if choose {
@@ -4629,7 +4629,7 @@ fn what_is_scrolled_out_of_sight_is_still_one_of_several() {
         } else {
             d.key(Key::Enter);
         }
-        assert_eq!(d.data("List")["gone"], fos_json::json!([]));
+        assert_eq!(d.data("List")["gone"], frde_json::json!([]));
     }
 }
 
@@ -4643,7 +4643,7 @@ fn a_number_that_goes_on_keeps_the_focus() {
         d.key(Key::Enter);
         d.draw();
     }
-    assert_eq!(d.data("Counts")["n"], fos_json::json!([6, 4]), "it went on to one that is on the page already");
+    assert_eq!(d.data("Counts")["n"], frde_json::json!([6, 4]), "it went on to one that is on the page already");
 }
 
 #[test]
@@ -4668,7 +4668,7 @@ fn the_only_button_of_its_name_is_the_one_that_was_heard_whatever_changed_around
         let mut d = Desk::new("Quiz", &quiz.replace("INPUT", beside));
         d.draw();
         let (n, next) = d.shell.read().into_iter().enumerate().find(|(_, r)| r.role == Role::Button && r.text == "Next").unwrap();
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "Quiz", "action": "ask"})).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "app.run", "name": "Quiz", "action": "ask"})).unwrap()).unwrap();
         d.run_the_kernels_loop(50);
         d.draw();
         let press = d.shell.choose(n, &next.key, d.rt.state());
@@ -4689,7 +4689,7 @@ fn what_was_heard_is_still_pressed_after_its_box_was_scrolled() {
     assert!(second(&d).1.rect.y < heard.rect.y);
     let press = d.shell.choose(n, &heard.key, d.rt.state());
     d.carry_out(press);
-    assert_eq!(d.data("List")["gone"], fos_json::json!(["b"]));
+    assert_eq!(d.data("List")["gone"], frde_json::json!(["b"]));
 }
 
 #[test]
@@ -4702,11 +4702,11 @@ fn a_number_that_appears_elsewhere_is_not_one_that_went_on() {
         d.draw();
         d.key(Key::Tab);
         d.draw();
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "app.run", "name": "Teams", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "app.run", "name": "Teams", "action": "set", "with": {"all": then}})).unwrap()).unwrap();
         d.run_the_kernels_loop(50);
         d.draw();
         d.key(Key::Enter);
-        assert_eq!(d.data("Teams")["gone"], fos_json::json!(pressed), "{then:?}");
+        assert_eq!(d.data("Teams")["gone"], frde_json::json!(pressed), "{then:?}");
     }
 }
 
@@ -4718,7 +4718,7 @@ fn undo_has_room_beside_every_answer() {
         let mut shells = [320, 340, 360, 390, 430, 700, W].map(|w| (w, Shell::new(rt.state())));
         rt.submit(1000, Actor::User, Command::Prompt { text: "write it down".into() }).unwrap();
         for s in rt.pump(1000).unwrap() {
-            let done = fos_json::json!({"say": "Wrote it down. ".repeat(words), "commands": [{"do": "file.write", "path": "a.md", "content": "x"}], "done": true});
+            let done = frde_json::json!({"say": "Wrote it down. ".repeat(words), "commands": [{"do": "file.write", "path": "a.md", "content": "x"}], "done": true});
             rt.effect_done(1000, s.id, EffectResult::Ok(done.to_string())).unwrap();
         }
         for (w, shell) in &mut shells {
@@ -4756,7 +4756,7 @@ fn a_press_is_for_the_button_that_was_there() {
             d.shell.read().into_iter().enumerate().filter(|(_, r)| r.text == "Remove").nth(1).unwrap()
         };
         let change = |d: &mut Desk| {
-            let press = fos_json::from_value(fos_json::json!({"button": between})).unwrap();
+            let press = frde_json::from_value(frde_json::json!({"button": between})).unwrap();
             d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Rows".into(), press }).unwrap();
             d.run_the_kernels_loop(50);
             d.draw();
@@ -4798,8 +4798,8 @@ fn a_press_is_for_the_button_that_was_there() {
         d.key(Key::Enter);
         let gone = d.data("Rows")["gone"].clone();
         let was = if code.contains("'a'") { "b" } else if code.contains("'sun'") { "moon" } else { "2" };
-        assert!(gone == fos_json::json!([]) || gone == fos_json::json!([was]), "{between}, with the keyboard it isn't the one that had the focus: {gone}");
-        assert!(between != "Tick" || gone != fos_json::json!([]), "a clock took the focus away");
+        assert!(gone == frde_json::json!([]) || gone == frde_json::json!([was]), "{between}, with the keyboard it isn't the one that had the focus: {gone}");
+        assert!(between != "Tick" || gone != frde_json::json!([]), "a clock took the focus away");
     }
 }
 
@@ -4813,7 +4813,7 @@ fn a_tap_is_not_for_a_picture_that_came_in_place_of_another() {
         let top = d.shell.read().into_iter().find(|r| r.text == "text").unwrap().rect;
         let (x, y) = (top.x + 9, top.y - 60);
         d.shell.finger(Some((x, y)));
-        d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Art".into(), press: fos_json::from_value(fos_json::json!({"button": then})).unwrap() }).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::AppPress { name: "Art".into(), press: frde_json::from_value(frde_json::json!({"button": then})).unwrap() }).unwrap();
         d.run_the_kernels_loop(50);
         d.draw();
         d.shell.finger(None);
@@ -4849,8 +4849,8 @@ fn broken_tiles_never_crash_or_leave_the_map(seeds: std::ops::Range<u64>) {
     for seed in seeds {
         let mut rng = Rng::new(seed);
         let center = [rng.below(180) as f64 - 90.0, rng.below(360) as f64 - 180.0];
-        let map = fos_json::json!({"type": "map", "height": 200, "center": center, "zoom": rng.below(2000) as f64 / 100.0});
-        let node: Node = fos_json::from_value(map).unwrap();
+        let map = frde_json::json!({"type": "map", "height": 200, "center": center, "zoom": rng.below(2000) as f64 / 100.0});
+        let node: Node = frde_json::from_value(map).unwrap();
         for _ in 0..3 {
             let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
             let mut px = vec![0xdead_beefu32; 300 * 260];
@@ -4899,8 +4899,8 @@ fn broken_tiles_never_crash_or_leave_the_map(seeds: std::ops::Range<u64>) {
 
 #[test]
 fn drawing_a_map_as_high_as_a_tower_ends() {
-    let tower = vec![fos_json::json!({"type": "box", "height": 4000}); 40];
-    let node: Node = fos_json::from_value(fos_json::json!({"type": "box", "flow": "row", "children": [
+    let tower = vec![frde_json::json!({"type": "box", "height": 4000}); 40];
+    let node: Node = frde_json::from_value(frde_json::json!({"type": "box", "flow": "row", "children": [
         {"type": "map", "height": "fill", "center": [48, 8], "zoom": 6}, {"type": "box", "width": 40, "children": tower}]})).unwrap();
     node.validate(&mut |_| Ok(())).unwrap();
     let (mut fonts, state) = (Fonts::new(), State::default());
@@ -4964,7 +4964,7 @@ fn a_map_stays_where_a_hand_left_it() {
     let west_of_paris = 2.35 - 200.0 * 360.0 / pixels_around_the_world;
     assert!((lat - 48.86).abs() < 0.01 && (lon - west_of_paris).abs() < 0.05 && zoom == 5.0, "{lat} {lon} {zoom}");
     assert_eq!(d.rt.state().events, events + 2, "once, and the app hears it");
-    assert_eq!(d.data("Trip")["heard"]["center"], fos_json::json!([lat, lon]));
+    assert_eq!(d.data("Trip")["heard"]["center"], frde_json::json!([lat, lon]));
     let there = d.draw();
     d.run_the_kernels_loop_and_move_the_screen(1000);
     assert!(d.draw() == there, "it stays");
@@ -5027,7 +5027,7 @@ fn a_map_is_moved_by_fingers_a_wheel_keys_buttons_and_two_clicks() {
     d.key(Key::Char('+'));
     near(&mut d, 7.0);
     assert!(d.moved("Trip").unwrap().0.1 > was.1 + 0.5);
-    let with_nothing_to_press_on_it = fos_json::from_value(fos_json::json!({"type": "map", "center": [10, 10], "zoom": 4})).unwrap();
+    let with_nothing_to_press_on_it = frde_json::from_value(frde_json::json!({"type": "map", "center": [10, 10], "zoom": 4})).unwrap();
     d.rt.submit(d.now, Actor::User, Command::ViewSave { name: "Trip".into(), tree: Some(with_nothing_to_press_on_it), code: None, file: None }).unwrap();
     d.map();
     for _ in 0..2 {
@@ -5049,34 +5049,34 @@ fn an_app_hears_which_place_a_hand_or_the_agent_pressed() {
     let intent = d.shell.click(r.x + r.w / 2, r.y + r.h / 2, d.rt.state());
     d.carry_out(intent);
     assert_eq!(d.data("Trip")["on"], "Paris");
-    let by = |d: &mut Desk, press: fos_json::Value| {
-        let mut c = fos_json::json!({"do": "app.press", "name": "Trip"});
+    let by = |d: &mut Desk, press: frde_json::Value| {
+        let mut c = frde_json::json!({"do": "app.press", "name": "Trip"});
         c.as_object_mut().unwrap().extend(press.as_object().unwrap().clone());
-        d.rt.submit(d.now, Actor::User, fos_json::from_value(c).unwrap()).unwrap()
+        d.rt.submit(d.now, Actor::User, frde_json::from_value(c).unwrap()).unwrap()
     };
-    assert!(matches!(by(&mut d, fos_json::json!({"place": [1.25, -7.5]})), Outcome::Done(_)));
-    assert_eq!(d.data("Trip")["at"], fos_json::json!([1.25, -7.5]));
-    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Trip".into(), values: fos_json::json!({"state.on": null}).as_object().unwrap().clone() }).unwrap();
-    assert!(matches!(by(&mut d, fos_json::json!({"button": "Paris"})), Outcome::Done(_)));
+    assert!(matches!(by(&mut d, frde_json::json!({"place": [1.25, -7.5]})), Outcome::Done(_)));
+    assert_eq!(d.data("Trip")["at"], frde_json::json!([1.25, -7.5]));
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Trip".into(), values: frde_json::json!({"state.on": null}).as_object().unwrap().clone() }).unwrap();
+    assert!(matches!(by(&mut d, frde_json::json!({"button": "Paris"})), Outcome::Done(_)));
     assert_eq!(d.data("Trip")["on"], "Paris");
 }
 
 #[test]
 fn a_map_can_be_moved_by_command() {
     let mut d = Desk::new("Trip", ATLAS);
-    let mut go = |c: fos_json::Value| match fos_json::from_value::<Command>(c) {
+    let mut go = |c: frde_json::Value| match frde_json::from_value::<Command>(c) {
         Ok(c) => match d.rt.submit(1000, Actor::User, c).unwrap() {
             Outcome::Done(_) => String::new(),
             Outcome::Rejected(why) => why,
         },
         Err(e) => e.to_string(),
     };
-    assert_eq!(go(fos_json::json!({"do": "map.move", "name": "Trip", "center": [40.7, -74]})), "");
+    assert_eq!(go(frde_json::json!({"do": "map.move", "name": "Trip", "center": [40.7, -74]})), "");
     for (c, why) in [
-        (fos_json::json!({"do": "map.move", "name": "Trip", "center": [100, 0]}), "from -90 to 90"),
-        (fos_json::json!({"do": "map.move", "name": "Trip", "center": [1, 0], "zoom": 21}), "from 0 to 20"),
-        (fos_json::json!({"do": "map.move", "name": "Trip", "center": [1, 0], "map": "other"}), "no map called other, only: map"),
-        (fos_json::json!({"do": "map.move", "name": "Nothing", "center": [1, 0]}), "no view called Nothing"),
+        (frde_json::json!({"do": "map.move", "name": "Trip", "center": [100, 0]}), "from -90 to 90"),
+        (frde_json::json!({"do": "map.move", "name": "Trip", "center": [1, 0], "zoom": 21}), "from 0 to 20"),
+        (frde_json::json!({"do": "map.move", "name": "Trip", "center": [1, 0], "map": "other"}), "no map called other, only: map"),
+        (frde_json::json!({"do": "map.move", "name": "Nothing", "center": [1, 0]}), "no view called Nothing"),
     ] {
         let said = go(c);
         assert!(said.contains(why), "{said}");
@@ -5090,31 +5090,31 @@ fn a_map_can_be_moved_by_command() {
 #[test]
 fn an_agent_knows_how_far_the_markers_are_from_where_a_map_was_moved() {
     let mut rt = runtime();
-    let mut run = |what: fos_json::Value| {
-        let out = rt.submit(2000, Actor::User, fos_json::from_value(what).unwrap()).unwrap();
+    let mut run = |what: frde_json::Value| {
+        let out = rt.submit(2000, Actor::User, frde_json::from_value(what).unwrap()).unwrap();
         assert!(matches!(out, Outcome::Done(_)), "{out:?}");
-        model_request(rt.state(), &[], 0, None, fos_json::Value::Null)["open_view_maps"].clone()
+        model_request(rt.state(), &[], 0, None, frde_json::Value::Null)["open_view_maps"].clone()
     };
-    let save = |tree: fos_json::Value| fos_json::json!({"do": "view.save", "name": "Montreal", "tree": tree});
-    let pins = fos_json::json!([{"at": [45.5032, -73.5711]}, {"at": [45.5075, -73.554], "label": "Old Port"}]);
-    run(save(fos_json::json!({"type": "map", "markers": pins})));
-    let seen = run(fos_json::json!({"do": "view.open", "name": "Montreal"}))["map"].clone();
-    assert_eq!(seen["markers_from_center"], fos_json::json!(["Old Port: 708 m", "45.5032, -73.5711: 708 m"]));
-    let seen = run(fos_json::json!({"do": "map.move", "name": "Montreal", "center": [45.462357, -73.470736], "zoom": 13}))["map"].clone();
-    assert_eq!(seen["markers_from_center"], fos_json::json!(["Old Port: 8.2 km", "45.5032, -73.5711: 9.0 km"]));
+    let save = |tree: frde_json::Value| frde_json::json!({"do": "view.save", "name": "Montreal", "tree": tree});
+    let pins = frde_json::json!([{"at": [45.5032, -73.5711]}, {"at": [45.5075, -73.554], "label": "Old Port"}]);
+    run(save(frde_json::json!({"type": "map", "markers": pins})));
+    let seen = run(frde_json::json!({"do": "view.open", "name": "Montreal"}))["map"].clone();
+    assert_eq!(seen["markers_from_center"], frde_json::json!(["Old Port: 708 m", "45.5032, -73.5711: 708 m"]));
+    let seen = run(frde_json::json!({"do": "map.move", "name": "Montreal", "center": [45.462357, -73.470736], "zoom": 13}))["map"].clone();
+    assert_eq!(seen["markers_from_center"], frde_json::json!(["Old Port: 8.2 km", "45.5032, -73.5711: 9.0 km"]));
 
-    for pin in [fos_json::json!({"at": [1e-300, 1e-300]}), fos_json::json!({"at": [89.9, -1e-300], "label": "\u{1}".repeat(40)}), fos_json::json!({"at": [1, 1], "label": "x".repeat(200)})] {
-        let maps: Vec<_> = (0..4).map(|n| fos_json::json!({"type": "map", "name": format!("m{n}"), "center": [0, 0], "markers": vec![pin.clone(); 70]})).collect();
-        let seen = run(save(fos_json::json!({"type": "column", "children": maps}))).to_string();
+    for pin in [frde_json::json!({"at": [1e-300, 1e-300]}), frde_json::json!({"at": [89.9, -1e-300], "label": "\u{1}".repeat(40)}), frde_json::json!({"at": [1, 1], "label": "x".repeat(200)})] {
+        let maps: Vec<_> = (0..4).map(|n| frde_json::json!({"type": "map", "name": format!("m{n}"), "center": [0, 0], "markers": vec![pin.clone(); 70]})).collect();
+        let seen = run(save(frde_json::json!({"type": "column", "children": maps}))).to_string();
         assert!(seen.len() < 4 * 20 * 6 * 60 && seen.matches(" km").count() + seen.matches(" m\"").count() == 4 * 20, "{} bytes", seen.len());
         assert_eq!(seen.matches("50 more, none of them closer: view.read shows them").count(), 4, "it says what it left out");
     }
     let name = "x".repeat(200);
-    let map = fos_json::json!({"type": "map", "center": [0, 0], "markers": (0..70).map(|n| fos_json::json!({"at": [0, n], "label": format!("{name}{n}")})).collect::<Vec<_>>()});
-    let (in_a_view, in_an_app) = (save(map.clone()), fos_json::json!({"do": "view.save", "name": "Montreal", "code": format!("function view() {{ return {map}; }}")}));
+    let map = frde_json::json!({"type": "map", "center": [0, 0], "markers": (0..70).map(|n| frde_json::json!({"at": [0, n], "label": format!("{name}{n}")})).collect::<Vec<_>>()});
+    let (in_a_view, in_an_app) = (save(map.clone()), frde_json::json!({"do": "view.save", "name": "Montreal", "code": format!("function view() {{ return {map}; }}")}));
     for what in [in_a_view, in_an_app] {
-        let read = fos_json::json!({"do": "view.read", "name": "Montreal", "length": 100_000});
-        let [_, Outcome::Done(all)] = [what, read].map(|c| rt.submit(2000, Actor::User, fos_json::from_value(c).unwrap()).unwrap()) else { panic!("it can be read") };
+        let read = frde_json::json!({"do": "view.read", "name": "Montreal", "length": 100_000});
+        let [_, Outcome::Done(all)] = [what, read].map(|c| rt.submit(2000, Actor::User, frde_json::from_value(c).unwrap()).unwrap()) else { panic!("it can be read") };
         assert!(all.contains(&format!("{name}69: 7672 km")) && !all.contains("markers_left_out"), "{all}");
     }
 }
@@ -5226,7 +5226,7 @@ fn maps_show_on_a_page_and_in_its_foot() {
 #[test]
 fn every_map_says_whose_it_is() {
     for (width, height) in [(900, 400), (340, 120), (120, 60)] {
-        let map: Node = fos_json::from_value(json!({"type": "map", "center": [30, -40], "zoom": 3, "height": height})).unwrap();
+        let map: Node = frde_json::from_value(json!({"type": "map", "center": [30, -40], "zoom": 3, "height": height})).unwrap();
         let scene = fos_ui::layout(&map, width, &mut Fonts::new(), &Theme::DARK, &fos_harness::Live(&State::default(), 0), &BTreeMap::new(), None);
         let says: Vec<&str> = scene.says.iter().map(|s| s.text.as_str()).collect();
         for whose in ["OpenFreeMap", "OpenMapTiles", "OpenStreetMap"] {
@@ -5260,26 +5260,26 @@ fn leaving_right_after_moving_a_map_does_not_lose_that() {
 
 #[test]
 fn slips_in_a_map_are_explained() {
-    let check = |v: fos_json::Value| match fos_json::from_value::<Node>(v) {
+    let check = |v: frde_json::Value| match frde_json::from_value::<Node>(v) {
         Ok(n) => n.validate(&mut |_| Ok(())).err().map_or(String::new(), |e| e.0),
         Err(e) => e.to_string(),
     };
     for (extra, why) in [
-        (fos_json::json!({"center": [139.7, 35.7]}), "The latitude comes first"),
-        (fos_json::json!({"zoom": 25}), "goes from 0"),
-        (fos_json::json!({"markers": [{"at": [1, 2], "action": {"do": "undo"}}]}), "needs a `label`"),
-        (fos_json::json!({"markers": [{"at": [1, 2], "icon": "nothing"}]}), "there is no icon"),
-        (fos_json::json!({"markers": vec![fos_json::json!({"at": [1, 2]}); 301]}), "at most 300 markers"),
-        (fos_json::json!({"shapes": [{"path": [[1, 2]]}]}), "at least two places"),
-        (fos_json::json!({"tiles": "x"}), "tiles"),
+        (frde_json::json!({"center": [139.7, 35.7]}), "The latitude comes first"),
+        (frde_json::json!({"zoom": 25}), "goes from 0"),
+        (frde_json::json!({"markers": [{"at": [1, 2], "action": {"do": "undo"}}]}), "needs a `label`"),
+        (frde_json::json!({"markers": [{"at": [1, 2], "icon": "nothing"}]}), "there is no icon"),
+        (frde_json::json!({"markers": vec![frde_json::json!({"at": [1, 2]}); 301]}), "at most 300 markers"),
+        (frde_json::json!({"shapes": [{"path": [[1, 2]]}]}), "at least two places"),
+        (frde_json::json!({"tiles": "x"}), "tiles"),
     ] {
-        let mut m = fos_json::json!({"type": "map"});
+        let mut m = frde_json::json!({"type": "map"});
         m.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
         let said = check(m);
         assert!(said.contains(why), "{said} instead of {why}");
     }
-    assert_eq!(check(fos_json::json!({"type": "map"})), "");
-    let two = |names: [&str; 2]| check(fos_json::json!({"type": "column", "children": names.map(|n| fos_json::json!({"type": "map", "name": n}))}));
+    assert_eq!(check(frde_json::json!({"type": "map"})), "");
+    let two = |names: [&str; 2]| check(frde_json::json!({"type": "column", "children": names.map(|n| frde_json::json!({"type": "map", "name": n}))}));
     assert_ne!(two(["", ""]), "", "nobody can tell them apart");
     assert_eq!(two(["a", "b"]), "");
 }
@@ -5296,17 +5296,17 @@ fn a_page_follows_its_end_but_takes_nobody_away_from_further_up() {
         let at = |color: u32| (0..H).find(|y| px[(y * W + W / 2) as usize] == color);
         (at(0xff0000).is_some(), at(0x0000ff))
     };
-    let set = |d: &mut Desk, values: fos_json::Value| {
-        let values = fos_json::from_value(values).unwrap();
+    let set = |d: &mut Desk, values: frde_json::Value| {
+        let values = frde_json::from_value(values).unwrap();
         d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
     };
     assert_eq!(start_is_in_sight_and_where_the_end_is(&mut d), (true, None));
     d.shell.wheel(-1, -1, 0, 100);
     assert_eq!(start_is_in_sight_and_where_the_end_is(&mut d), (false, None));
-    set(&mut d, fos_json::json!({"state.on": "one"}));
+    set(&mut d, frde_json::json!({"state.on": "one"}));
     let (_, end) = start_is_in_sight_and_where_the_end_is(&mut d);
     assert!(end.is_some());
-    set(&mut d, fos_json::json!({"state.n": 40}));
+    set(&mut d, frde_json::json!({"state.n": 40}));
     assert_eq!(start_is_in_sight_and_where_the_end_is(&mut d), (false, end), "it stays at the end");
     let y = end.unwrap() - 100;
     let press = d.shell.click(W / 2, y, d.rt.state());
@@ -5321,11 +5321,11 @@ fn a_page_follows_its_end_but_takes_nobody_away_from_further_up() {
     };
     let before = green(&mut d);
     assert!(before.is_some());
-    set(&mut d, fos_json::json!({"state.n": 60}));
+    set(&mut d, frde_json::json!({"state.n": 60}));
     assert_eq!(green(&mut d), before, "further up, something moves");
-    set(&mut d, fos_json::json!({"state.on": "two", "state.open": false}));
+    set(&mut d, frde_json::json!({"state.on": "two", "state.open": false}));
     assert_eq!(start_is_in_sight_and_where_the_end_is(&mut d).1, end, "another one doesn't begin at its end");
-    set(&mut d, fos_json::json!({"state.on": "", "state.n": 30}));
+    set(&mut d, frde_json::json!({"state.on": "", "state.n": 30}));
     let (first, _) = start_is_in_sight_and_where_the_end_is(&mut d);
     assert!(!first);
     d.shell.wheel(-1, -1, 0, -100);
@@ -5345,11 +5345,11 @@ fn the_foot_of_a_page_stays_and_nothing_shows_behind_it() {
         let has_a_bare_piece_of_it = |y: &i32| (0..W).filter(|x| px[(y * W + x) as usize] == color).count() > 15;
         ((0..H).find(has_a_bare_piece_of_it), (0..H).rev().find(has_a_bare_piece_of_it))
     };
-    let set = |d: &mut Desk, values: fos_json::Value| {
-        let values = fos_json::from_value(values).unwrap();
+    let set = |d: &mut Desk, values: frde_json::Value| {
+        let values = frde_json::from_value(values).unwrap();
         d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values }).unwrap();
     };
-    set(&mut d, fos_json::json!({"state.high": 120}));
+    set(&mut d, frde_json::json!({"state.high": 120}));
     let foot = find(&mut d, 0x0000ff);
     let (top, bottom) = (foot.0.unwrap(), foot.1.unwrap());
     assert_eq!(bottom - top, 119);
@@ -5406,12 +5406,12 @@ fn the_foot_of_a_page_stays_and_nothing_shows_behind_it() {
     d.key(Key::Backspace);
     d.rt.submit(d.now, Actor::User, Command::Tour { on: false }).unwrap();
     find(&mut d, 0x0000ff);
-    set(&mut d, fos_json::json!({"state.n": 2, "state.got": []}));
+    set(&mut d, frde_json::json!({"state.n": 2, "state.got": []}));
     assert_eq!(find(&mut d, 0x0000ff), foot, "it isn't as low when there is little above it");
     let press = d.shell.click(W / 2, top - 40, d.rt.state());
     d.carry_out(press);
-    assert_eq!(d.data("Talk")["got"], fos_json::json!([]), "something between them was pressed");
-    set(&mut d, fos_json::json!({"state.n": 40, "state.high": H - 150}));
+    assert_eq!(d.data("Talk")["got"], frde_json::json!([]), "something between them was pressed");
+    set(&mut d, frde_json::json!({"state.n": 40, "state.high": H - 150}));
     assert!(find(&mut d, 0x0000ff).0.is_some());
     d.shell.wheel(-1, -1, 0, -99999);
     assert_eq!(find(&mut d, 0x0000ff), (None, None), "one that would hide the page is a part of it");
@@ -5458,8 +5458,8 @@ fn a_press_counts_only_for_what_an_app_named_whatever_changes() {
         let where_what_is_lit_is_brighter = "dark";
         d.rt.submit(d.now, Actor::User, Command::ThemeSet { name: where_what_is_lit_is_brighter.into() }).unwrap();
         d.draw();
-        let set = |d: &mut Desk, what: fos_json::Value| {
-            let press = Command::AppSet { name: "Talk".into(), values: fos_json::from_value(what).unwrap() };
+        let set = |d: &mut Desk, what: frde_json::Value| {
+            let press = Command::AppSet { name: "Talk".into(), values: frde_json::from_value(what).unwrap() };
             d.rt.submit(d.now, Actor::User, press).unwrap();
             d.run_the_kernels_loop(20);
             d.draw();
@@ -5469,7 +5469,7 @@ fn a_press_counts_only_for_what_an_app_named_whatever_changes() {
         let (x, y) = (stop.x + 9, stop.y + 9);
         let bright = |px: &[u32]| (px[((stop.y + 4) * W + stop.x + stop.w / 2) as usize] >> 8) & 0xff;
         let rests = bright(&d.draw());
-        for (what, counts) in [(fos_json::json!({"state.n": 60}), named), (fos_json::json!({"state.on": "b"}), !named)] {
+        for (what, counts) in [(frde_json::json!({"state.n": 60}), named), (frde_json::json!({"state.on": "b"}), !named)] {
             let before = d.data("Talk")["got"].as_array().unwrap().len();
             assert_eq!(d.shell.down(x, y, d.rt.state()), None);
             set(&mut d, what.clone());
@@ -5491,11 +5491,11 @@ fn a_press_counts_when_the_clocks_differ() {
         let code = "let state = {on: [0, 1], got: []}; function view() { return state.on.map(i => ({type: 'button', label: `Row ${state.same ? '' : i}, ${state.same ? 0 : Math.floor(now() / 1000)} s ago`, KEY action: () => { state.got = [...state.got, i] }})) }"
             .replace("KEY", &if key.is_empty() { String::new() } else { format!("key: `{key}`,") });
         let mut d = Desk::new("Rows", &code);
-        let press = |d: &mut Desk, set: fos_json::Value| {
+        let press = |d: &mut Desk, set: frde_json::Value| {
             d.draw();
             let r = d.shell.read().into_iter().find(|r| r.text.starts_with("Row 1") || r.text.starts_with("Row ,")).unwrap().rect;
             let press = d.shell.click(r.x + 9, r.y + 9, d.rt.state());
-            let while_the_press_is_on_its_way = Command::AppSet { name: "Rows".into(), values: fos_json::from_value(set).unwrap() };
+            let while_the_press_is_on_its_way = Command::AppSet { name: "Rows".into(), values: frde_json::from_value(set).unwrap() };
             d.rt.submit(d.now, Actor::User, while_the_press_is_on_its_way).unwrap();
             d.carry_out(press);
             d.data("Rows")["got"].clone()
@@ -5503,13 +5503,13 @@ fn a_press_counts_when_the_clocks_differ() {
         let long_after_what_is_drawn = 60_000;
         d.now = long_after_what_is_drawn;
         let named = key == "open ${i}";
-        assert_eq!(press(&mut d, fos_json::json!({"state.on": [0, 1]})), if named { fos_json::json!([1]) } else { fos_json::json!([]) }, "{key}");
+        assert_eq!(press(&mut d, frde_json::json!({"state.on": [0, 1]})), if named { frde_json::json!([1]) } else { frde_json::json!([]) }, "{key}");
         if named {
-            assert_eq!(press(&mut d, fos_json::json!({"state.on": [5, 1]})), fos_json::json!([1, 1]), "beside another one");
-            let all_say_the_same = fos_json::json!({"state.same": true, "state.on": [1, 2]});
-            let another_one_in_its_place = fos_json::json!({"state.on": [3, 2]});
-            d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Rows".into(), values: fos_json::from_value(all_say_the_same).unwrap() }).unwrap();
-            assert_eq!(press(&mut d, another_one_in_its_place), fos_json::json!([1, 1]), "it's gone, so nothing is pressed");
+            assert_eq!(press(&mut d, frde_json::json!({"state.on": [5, 1]})), frde_json::json!([1, 1]), "beside another one");
+            let all_say_the_same = frde_json::json!({"state.same": true, "state.on": [1, 2]});
+            let another_one_in_its_place = frde_json::json!({"state.on": [3, 2]});
+            d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Rows".into(), values: frde_json::from_value(all_say_the_same).unwrap() }).unwrap();
+            assert_eq!(press(&mut d, another_one_in_its_place), frde_json::json!([1, 1]), "it's gone, so nothing is pressed");
         }
     }
 }
@@ -5519,8 +5519,8 @@ fn a_page_opens_where_someone_read_or_at_the_words_they_searched() {
     let code = "let state = {page: 'one', find: -1}; function view() { return state.page === 'other' ? [{type: 'text', text: 'What changed'}] : {type: 'box', follow: state.page, children: [
         ...Array.from({length: 60}, (_, i) => ({type: 'box', height: 40, label: 'Row ' + i, action: () => {}, children: i === state.find ? [{type: 'markdown', text: 'Row ' + i + ' is a **Light**house', mark: 'LIGHT'}] : []})), {type: 'box', foot: true, height: 60, children: [{type: 'input', name: 'text'}]}]} }";
     let mut d = Desk::new("Talk", code);
-    let set = |d: &mut Desk, what: fos_json::Value| {
-        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values: fos_json::from_value(what).unwrap() }).unwrap();
+    let set = |d: &mut Desk, what: frde_json::Value| {
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Talk".into(), values: frde_json::from_value(what).unwrap() }).unwrap();
         d.run_the_kernels_loop(20);
         d.draw();
         while d.shell.glide(100) { d.draw(); }
@@ -5530,15 +5530,15 @@ fn a_page_opens_where_someone_read_or_at_the_words_they_searched() {
     d.shell.wheel(-1, -1, 0, -700);
     while d.shell.glide(100) { d.draw(); }
     let there = first(&d);
-    set(&mut d, fos_json::json!({"state.page": "other"}));
-    set(&mut d, fos_json::json!({"state.page": "one"}));
+    set(&mut d, frde_json::json!({"state.page": "other"}));
+    set(&mut d, frde_json::json!({"state.page": "one"}));
     assert_eq!(first(&d), there, "a look at something else loses the place");
-    set(&mut d, fos_json::json!({"state.page": "two"}));
+    set(&mut d, frde_json::json!({"state.page": "two"}));
     assert!(d.shell.ends().1, "another one doesn't begin at its end");
-    set(&mut d, fos_json::json!({"state.page": "other"}));
-    set(&mut d, fos_json::json!({"state.page": "two"}));
+    set(&mut d, frde_json::json!({"state.page": "other"}));
+    set(&mut d, frde_json::json!({"state.page": "two"}));
     assert!(d.shell.ends().1, "someone was at its end");
-    set(&mut d, fos_json::json!({"state.find": 20}));
+    set(&mut d, frde_json::json!({"state.find": 20}));
     let row = d.shell.read().into_iter().find(|r| r.text.starts_with("Row 20")).unwrap().rect;
     assert!((150..300).contains(&row.y), "it doesn't open at the words: {row:?}");
     d.shell.wheel(-1, -1, 0, 300);
@@ -5556,7 +5556,7 @@ fn a_new_text_is_written_on_at_its_end_wherever_the_caret_was() {
     d.draw();
     "abcd".chars().for_each(|c| d.key(Key::Char(c)));
     d.draw();
-    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: fos_json::from_value(fos_json::json!({"state.text": "from an agent"})).unwrap() }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: frde_json::from_value(frde_json::json!({"state.text": "from an agent"})).unwrap() }).unwrap();
     d.run_the_kernels_loop(20);
     d.draw();
     assert!(d.shell.read().iter().any(|r| r.role == Role::Input && r.typed == "abcd" && r.text.ends_with(": abcd")), "half-typed text is its writer's");
@@ -5576,7 +5576,7 @@ fn an_input_gets_the_focus_after_a_press_but_interrupts_nobody() {
     let mut d = Desk::new("Post", code);
     d.draw();
     let set = |d: &mut Desk, on: bool| {
-        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: fos_json::from_value(fos_json::json!({"state.on": on})).unwrap() }).unwrap();
+        d.rt.submit(d.now, Actor::User, Command::AppSet { name: "Post".into(), values: frde_json::from_value(frde_json::json!({"state.on": on})).unwrap() }).unwrap();
         d.draw();
     };
     let by_the_app_itself = set;
@@ -5613,7 +5613,7 @@ fn a_message_can_have_lines_and_much_text() {
     d.key(shift_enter);
     (0..5000).for_each(|_| d.key(Key::Char('x')));
     d.key(Key::Enter);
-    assert_eq!(d.data("Post")["got"], fos_json::json!([format!("one\n{}", "x".repeat(5000))]));
+    assert_eq!(d.data("Post")["got"], frde_json::json!([format!("one\n{}", "x".repeat(5000))]));
     d.focus_prompt();
     let pasted_line = shift_enter;
     for k in [Key::Char('/'), Key::Char('a'), pasted_line, Key::Char('b')] {
@@ -5621,10 +5621,10 @@ fn a_message_can_have_lines_and_much_text() {
     }
 }
 
-fn picture(more: fos_json::Value) -> Result<Node, String> {
+fn picture(more: frde_json::Value) -> Result<Node, String> {
     let mut p = json!({"type": "picture", "src": "https://a.test/x.png"});
     p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
-    let n: Node = fos_json::from_value(p).map_err(|e| e.to_string())?;
+    let n: Node = frde_json::from_value(p).map_err(|e| e.to_string())?;
     n.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
     Ok(n)
 }
@@ -5673,12 +5673,12 @@ fn a_picture_has_its_place_before_it_comes_and_is_never_larger_than_it_is() {
         let at = |x: i32, y: i32| px[(((r.y + y) * 400 * scale + r.x + x) * scale) as usize];
         assert_eq!((at(20, 20), at(45, 20), at(0, 0)), (0xff0000, 0, 0), "the half that isn't there shows what is behind, and its corners are round");
     }
-    let (scene, _) = see(&fos_json::from_value(json!({"type": "column", "children": [{"type": "picture", "src": "https://a.test/x.png", "width": 30}]})).unwrap(), &mut fonts, 2);
+    let (scene, _) = see(&frde_json::from_value(json!({"type": "column", "children": [{"type": "picture", "src": "https://a.test/x.png", "width": 30}]})).unwrap(), &mut fonts, 2);
     let r = scene.pictures()[0].1;
     assert_eq!((r.w, r.h), (30, 20), "a narrow place makes it smaller, in its shape");
     assert_eq!(fonts.pictures().wanted(), None, "a sharp screen asks for a sharper one, though there is none");
     let far = json!({"type": "column", "children": [{"type": "box", "height": 700}, {"type": "picture", "src": "https://a.test/far.png"}]});
-    see(&fos_json::from_value(far).unwrap(), &mut fonts, 1);
+    see(&frde_json::from_value(far).unwrap(), &mut fonts, 1);
     assert_eq!(fonts.pictures().wanted(), None, "nobody gets what is far away");
 }
 
@@ -5700,7 +5700,7 @@ fn hostile_pictures() {
                 p[side] = v;
             }
         }
-        let node: Node = fos_json::from_value(json!({"type": "column", "children": [p, {"type": "text", "text": "after"}]})).unwrap();
+        let node: Node = frde_json::from_value(json!({"type": "column", "children": [p, {"type": "text", "text": "after"}]})).unwrap();
         for _ in 0..3 {
             let scale = 1 + rng.below(2) as i32;
             let scene = layout(&node, area.w, &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None);
@@ -5731,7 +5731,7 @@ fn hostile_pictures() {
 #[test]
 fn a_page_holds_still_when_a_picture_above_is_lower_than_its_place() {
     let words: Vec<_> = (0..60).map(|n| json!({"type": "text", "text": format!("Line {n}")})).collect();
-    let code = format!("function view() {{ return [{{type: 'picture', src: 'https://a.test/x.png', label: 'x'}}, ...{}] }}", fos_json::Value::from(words));
+    let code = format!("function view() {{ return [{{type: 'picture', src: 'https://a.test/x.png', label: 'x'}}, ...{}] }}", frde_json::Value::from(words));
     let mut d = Desk::new("Album", &code);
     d.draw();
     d.shell.wheel(400, 400, 0, 300);
@@ -5747,8 +5747,8 @@ fn a_page_holds_still_when_a_picture_above_is_lower_than_its_place() {
     assert_eq!(line(&d), before);
 }
 
-fn show_on_a_page(v: fos_json::Value, fonts: &mut Fonts) -> fos_ui::Scene {
-    let scene = layout(&fos_json::from_value(json!({"type": "column", "children": [v]})).unwrap(), 400, fonts, &Theme::DARK, &Live(&State::default(), 0), &BTreeMap::new(), None);
+fn show_on_a_page(v: frde_json::Value, fonts: &mut Fonts) -> fos_ui::Scene {
+    let scene = layout(&frde_json::from_value(json!({"type": "column", "children": [v]})).unwrap(), 400, fonts, &Theme::DARK, &Live(&State::default(), 0), &BTreeMap::new(), None);
     scene.draw(&mut Canvas::new(&mut vec![0; 400 * 300], 400, 300, 400), fonts, Rect::new(0, 0, 400, 300), 0);
     scene
 }
@@ -5870,7 +5870,7 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
 
     // WHY: a search has only the events, and not the state before them.
     for words in ["update failed", "newest"] {
-        let Outcome::Done(found) = d.rt.submit(d.now, Actor::User, fos_json::from_value(fos_json::json!({"do": "history.find", "text": words})).unwrap()).unwrap() else { panic!() };
+        let Outcome::Done(found) = d.rt.submit(d.now, Actor::User, frde_json::from_value(frde_json::json!({"do": "history.find", "text": words})).unwrap()).unwrap() else { panic!() };
         assert!(found.contains(words), "{words}: {found}");
     }
 
@@ -5917,13 +5917,13 @@ fn a_version_that_is_ready_comes_by_itself_once_nothing_is_going_on() {
     }).collect::<Vec<_>>();
     assert!(started_within(&mut d, 60).is_empty(), "there is none");
 
-    let ask = |d: &mut Desk, c: fos_json::Value| assert!(matches!(d.rt.submit(d.now, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
-    ask(&mut d, fos_json::json!({"do": "file.write", "path": "a", "content": "x"}));
+    let ask = |d: &mut Desk, c: frde_json::Value| assert!(matches!(d.rt.submit(d.now, Actor::User, frde_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+    ask(&mut d, frde_json::json!({"do": "file.write", "path": "a", "content": "x"}));
     v.ready = Some(release("two"));
     d.rt.versions(d.now, Some(v.clone())).unwrap();
     assert!(started_within(&mut d, 9).is_empty(), "someone did something a moment ago");
 
-    ask(&mut d, fos_json::json!({"do": "web.request", "method": "POST", "url": "http://a.example/", "body": "x"}));
+    ask(&mut d, frde_json::json!({"do": "web.request", "method": "POST", "url": "http://a.example/", "body": "x"}));
     let sends = started_within(&mut d, 60);
     assert_eq!(sends.len(), 1, "the restart would leave open whether this arrived: {sends:?}");
     d.rt.effect_done(d.now, sends[0].id, EffectResult::Answer { status: 200, body: "fine".into(), truncated: false }).unwrap();
@@ -6040,7 +6040,7 @@ fn home_opens_t3_code_once_if_the_disk_has_it() {
         d.shell.read().iter().any(|r| r.text.contains(what))
     };
     d.skip_tour();
-    d.rt.submit(d.now, Actor::User, fos_json::from_value(json!({"do": "view.open", "name": HOME})).unwrap()).unwrap();
+    d.rt.submit(d.now, Actor::User, frde_json::from_value(json!({"do": "view.open", "name": HOME})).unwrap()).unwrap();
     for (disk, has_it) in [(["game", "t3-code-old"], false), (["game", "t3-code"], true)] {
         d.now += 1000;
         d.rt.programs(d.now, Some(Programs::on_a_disk("Tools", disk.into_iter().map(String::from)))).unwrap();
@@ -6051,7 +6051,7 @@ fn home_opens_t3_code_once_if_the_disk_has_it() {
     d.rt.pump(d.now).unwrap();
     assert!(d.rt.state().runs_t3_code() && says(&mut d, "Starting…"));
     d.rt.window(d.now, Some("T3 Code")).unwrap();
-    d.rt.submit(d.now, Actor::User, fos_json::from_value(json!({"do": "view.open", "name": HOME})).unwrap()).unwrap();
+    d.rt.submit(d.now, Actor::User, frde_json::from_value(json!({"do": "view.open", "name": HOME})).unwrap()).unwrap();
     d.now += 1000;
     assert!(!says(&mut d, "Starting…") && says(&mut d, "T3 Code"));
 }
@@ -6062,7 +6062,7 @@ fn the_window_of_a_program_gets_keys_and_clicks_until_the_prompt_takes_them() {
     const PINK: u32 = 0xff40a0;
     let mut d = Desk::new("Walk", WALKER);
     d.rt.programs(d.now, Some(Programs::on_a_disk("Tools", ["game"].into_iter().map(String::from)))).unwrap();
-    d.rt.submit(d.now, Actor::User, fos_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
+    d.rt.submit(d.now, Actor::User, frde_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
     d.now += 2000;
     d.rt.pump(d.now).unwrap();
     d.draw();

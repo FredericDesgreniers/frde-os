@@ -1,6 +1,6 @@
 use crate::{size_to_keep, start, Did, Fault, Gone, MOST_BYTES_ABOUT_ACTIONS};
 use alloc::{string::String, vec, vec::Vec};
-use fos_json::Value as Json;
+use frde_json::Value as Json;
 use fos_ui::Node;
 
 pub const MAX_SAID: usize = 64 << 20;
@@ -43,7 +43,7 @@ impl Said {
             return Err(Fault::Full("it needs more memory than is free".into()));
         }
         let said = said.ok().filter(|s| can_be_read(s));
-        let Some(Json::Object(mut said)) = said.and_then(|s| fos_json::from_str(&s).ok()) else { return Err(broke()) };
+        let Some(Json::Object(mut said)) = said.and_then(|s| frde_json::from_str(&s).ok()) else { return Err(broke()) };
         if let Some(ok) = said.remove("ok") {
             return Ok(Some(Said(ok)));
         }
@@ -88,7 +88,7 @@ impl Said {
     }
 
     pub fn shown(self) -> Result<Node, String> {
-        let node: Node = fos_json::from_value(self.0).map_err(|e| start(&e, MAX_WHY))?;
+        let node: Node = frde_json::from_value(self.0).map_err(|e| start(&e, MAX_WHY))?;
         node.validate(&mut |_| Ok(())).map_err(|e| e.0)?;
         Ok(node)
     }

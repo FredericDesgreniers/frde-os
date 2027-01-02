@@ -1,4 +1,4 @@
-use fos_json::{json, Map, Value as Json};
+use frde_json::{json, Map, Value as Json};
 use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, HowFull, Lent, Period, Place, Refusal, Rights, Room, Session, Start, Tx, Value, WatchId, Which, Whose, Woken, Write, FOREVER, LABEL, SINCE_EVER};
 use std::{borrow::Borrow, collections::{BTreeMap, BTreeSet}};
 
@@ -169,7 +169,7 @@ fn note_of(said: &str, all: &[(&str, &str, Value)], numbers: &[u32]) -> String {
         wrote.entry(entity).or_default().push(*n);
     }
     let wrote: Vec<Json> = wrote.into_iter().map(|(entity, attributes)| json!([entity, attributes])).collect();
-    fos_json::to_string(&if said.is_empty() { json!({ "wrote": wrote }) } else { json!({ "wrote": wrote, "note": said }) })
+    frde_json::to_string(&if said.is_empty() { json!({ "wrote": wrote }) } else { json!({ "wrote": wrote, "note": said }) })
 }
 
 fn wrote_in(note: &Json) -> Vec<(String, u32)> {
@@ -396,7 +396,7 @@ impl<D: BlockDevice> Served<D> {
                 return false;
             }
             (looked_through, last_seen) = (looked_through + 1, t.number);
-            let note: Json = std::str::from_utf8(&t.note).ok().and_then(|n| fos_json::from_str(n).ok()).unwrap_or_default();
+            let note: Json = std::str::from_utf8(&t.note).ok().and_then(|n| frde_json::from_str(n).ok()).unwrap_or_default();
             let only_gives_a_name = t.by.is_empty();
             if note.get("wrote").is_none() && !only_gives_a_name {
                 without_a_list += 1;

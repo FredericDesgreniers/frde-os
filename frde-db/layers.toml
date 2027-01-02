@@ -1,0 +1,103 @@
+# The layers of the database, and what each of them may use.
+#
+# A change here is a change to the architecture, so ask the owner first. What each layer is for is at the top of its `lib.frde`.
+# It reads like the `layers.toml` of frde-lang.
+
+repos = ["frde-lang"]
+
+# What is in a database, for any page to show: that of the system and those of other programs. Whoever has the page answers its questions.
+[db-page]
+at = "page"
+uses = ["frde-web-data", "frde-web-ui"]
+attacks = ["frde-lang javascript"]
+
+# The database, a thing of its own in `frde-db`. Nothing in it knows of the system, and others will use it too.
+[db-disk]
+at = "disk"
+pure = true
+uses = []
+tests = ["db-sim"]
+attacks = ["disk/tests/mirrors.frde what_is_read_is_right_or_said_to_be_unreadable"]
+
+[db-wal]
+at = "wal"
+pure = true
+uses = ["db-disk"]
+tests = ["db-sim"]
+attacks = ["wal/tests/ring.frde garbage_is_never_a_record_and_never_crashes_us"]
+
+[db-runs]
+at = "runs"
+pure = true
+uses = ["db-disk", "db-wal", "miniz_oxide"]
+tests = ["db-sim"]
+attacks = [
+    "runs/tests/chaos.frde a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything",
+    "runs/tests/chaos.frde a_disk_that_grew_still_opens_and_a_damaged_start_never_makes_it_a_new_one",
+    "runs/tests/chaos.frde garbage_never_crashes_us",
+    "runs/tests/chaos.frde only_an_old_disk_is_emptied",
+    "runs/tests/chaos.frde someone_elses_disk_is_refused",
+    "runs/tests/chaos.frde whatever_is_left_of_its_two_starts_a_disk_opens_or_says_why_not",
+    "runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
+    "runs/tests/compact.frde a_few_bytes_never_ask_for_much_memory",
+    "runs/tests/compact.frde no_bytes_crash_whoever_expands_them",
+]
+
+[db-facts]
+at = "facts"
+pure = true
+uses = ["db-disk", "db-runs"]
+tests = ["db-sim"]
+attacks = ["facts/tests/rules.frde a_record_from_outside_never_crashes_a_copy"]
+
+# Roles, users and what each may see. Whoever uses the database uses this one.
+[frde-db]
+at = "access"
+pure = true
+uses = ["db-facts"]
+tests = ["db-sim"]
+attacks = [
+    "access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told",
+    "access/tests/enemy.frde nobody_writes_their_way_to_what_they_may_not_see",
+    "access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer",
+    "access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see",
+    "access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do",
+    "access/tests/enemy.frde what_was_written_between_two_is_told_to_who_may_see_both",
+    "access/tests/enemy.frde who_may_only_forget_their_own_shows_nothing_that_others_forgot",
+    "access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it",
+]
+
+# Only for tests: a disk that breaks, and a made-up trading firm that pushes the database.
+[db-sim]
+at = "sim"
+uses = ["db-disk"]
+
+[db-finance]
+at = "finance"
+uses = ["db-sim", "frde-db"]
+attacks = ["finance/tests/firm.frde a_day_at_the_firm_a"]
+
+# How a program uses that service: it asks, waits while it's away, and asks again. Who only needs this doesn't get the database with it.
+[db-client]
+at = "client"
+uses = ["frde-json"]
+attacks = [
+    "client/tests/restarts.frde an_answer_that_is_cut_off_anywhere_is_asked_for_again",
+    "client/tests/restarts.frde nonsense_is_never_taken_for_an_answer",
+]
+
+# The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
+[db-server]
+at = "server"
+uses = ["db-client", "frde-json", "frde-db"]
+tests = ["db-sim"]
+attacks = ["server/tests/service.frde whatever_is_asked_it_goes_on"]
+
+# Packs what lies on the disk.
+[adler2]
+from = "crates.io"
+
+[miniz_oxide]
+from = "crates.io"
+uses = ["adler2"]
+features = ["with-alloc"]

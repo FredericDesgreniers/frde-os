@@ -1,11 +1,11 @@
 use crate::{
     compiler::Compile,
     folder_for,
-    layers::{cargo, listed, Layer, Layers, Tests},
+    layers::{cargo, language, listed, Layer, Layers, Tests},
     read,
     run::{done, shows},
     turn::turn_unless_taken,
-    vault, Res,
+    Res,
 };
 use std::{
     fs,
@@ -35,24 +35,31 @@ fn run(root: &Path, layer: &str, tests: &str, names: &[String]) -> Res<()> {
     println!("== {layer} {tests}");
     let layers = Layers { tests: Some(Tests::named(tests)), ..Layers::up_to(root, layer) };
     let at = layers.folder()?;
-    let program = folder_for(root.join("frde-lang/target/run"))?.join(format!("{layer}-{}.t", tests.rsplit('/').next().unwrap().trim_end_matches(".frde")));
+    let program = folder_for(language(root).join("target/run"))?.join(format!("{layer}-{}.t", tests.rsplit('/').next().unwrap().trim_end_matches(".frde")));
     let _ = fs::remove_file(&program);
-    let vault = vault::piece_for_the_system(root)?;
-    Compile::by_hand(layers)?.to(&program, &["--with", &vault.to_string_lossy()])?;
+    let starts = programs_that_they_start(&layers)?;
+    Compile::by_hand(layers)?.to(&program, &[])?;
     let [timeout, seconds] = ENDS_WHAT_THEY_STARTED_TOO;
-    let tests = Command::new(timeout).arg(seconds).arg(&program).args(names).current_dir(&at).env("CARGO_MANIFEST_DIR", &at).env("FAR", root.join("target/release/fos-far")).status();
+    let tests = Command::new(timeout).arg(seconds).arg(&program).args(names).current_dir(&at).env("CARGO_MANIFEST_DIR", &at).envs(starts).status();
     if tests.is_ok_and(|over| over.success()) { Ok(()) } else { Err(format!("{layer} {} failed", program.display())) }
 }
 
+fn programs_that_they_start(layers: &Layers) -> Res<Vec<(String, PathBuf)>> {
+    let all = layers.all_it_is_made_of()?.into_iter().filter_map(|l| Some((l.tests_start_it_as.clone()?, l)));
+    all.map(|(called, l)| {
+        done(cargo().current_dir(&l.repo).args(["build", "-q", "--release", "-p", &l.name]))?;
+        Ok((called, l.repo.join("target/release").join(&l.name)))
+    }).collect()
+}
+
 pub fn run_those_of(root: &Path, words: &[String]) -> Res<()> {
-    let other_peoples_internet = ["build", "-q", "--release", "-p", "fos-far"];
-    done(cargo().current_dir(root).args(other_peoples_internet))?;
     if let [layer, tests, names @ ..] = words {
         return run(root, layer, tests, names);
     }
     let mut all = files_with_tests(root)?;
+    all.retain(|(l, _)| l.repo.starts_with(root));
     match words {
-        [all_of_it, ..] if all_of_it == "database" => all.retain(|(l, _)| l.name.contains("db")),
+        [repo, ..] if all.iter().any(|(l, _)| *l.repo != *root && l.repo.ends_with(repo)) => all.retain(|(l, _)| l.repo.ends_with(repo)),
         [layer, ..] => {
             let wanted = Layers::up_to(root, layer).folder()?;
             all.retain(|(l, _)| l.folder() == wanted);
@@ -66,7 +73,7 @@ pub fn run_those_of(root: &Path, words: &[String]) -> Res<()> {
 
 pub fn run_program(root: &Path, layer: &str, file: &Path, args: &[String]) -> Res<()> {
     let compile = Compile::by_hand(Layers::for_a_program_with(root, layer))?;
-    let program = folder_for(root.join("frde-lang/target/run"))?.join("program");
+    let program = folder_for(language(root).join("target/run"))?.join("program");
     compile.to(&program, &[&compile.layers.and_a_program(file)?])?;
     shows(Command::new(program).args(args))
 }

@@ -8,7 +8,7 @@ use alloc::{
 use fos_app::{Fault, Press, Program};
 use fos_harness::{Code, Command, Live, State, View, STOPPED_BY_AGENT, STOPPED_BY_YOU, MAY_FIT_AFTER_MS, SAYS_THAT_IT_WORKS_AFTER_MS};
 use fos_ui::{At, Node, Tone};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 pub struct Shown {
     pub name: String,

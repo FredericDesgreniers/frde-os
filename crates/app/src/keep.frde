@@ -1,5 +1,5 @@
 use alloc::{vec, vec::Vec};
-use fos_json::{json, FromJson, ToJson, Value as Json};
+use frde_json::{json, FromJson, ToJson, Value as Json};
 
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 pub struct Change {

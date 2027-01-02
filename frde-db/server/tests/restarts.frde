@@ -1,6 +1,6 @@
 use db_client::{Client, Lines, NotDone, Write, LONGEST_QUESTION};
 use db_sim::Rng;
-use fos_json::json;
+use frde_json::json;
 use std::{
     collections::BTreeMap,
     env, fs,

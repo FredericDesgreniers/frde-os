@@ -14,21 +14,20 @@ What it takes and refuses, what its proofs mean, how it's tested and how it's bu
 
 ## The commands
 
-`frde --help` lists what the compiler takes. In the folder above this one there is also:
+`frde --help` lists what the compiler takes. Here there is also:
 
 ```sh
 ./do install [folder]   # frde and its std, in ~/.local or a folder of your choice
-./do compiler           # the compiler makes itself, to frde-lang/target/frde
+./do compiler           # the compiler makes itself, to target/frde
 ./do release            # the compiler that others start from
-./do kernel [file]      # the whole kernel of frde_os, to frde-lang/target/run/kernel.efi
-./do page [file]        # what runs in a web page, to frde-lang/target/run/web.wasm
+./do test [layer]       # the tests of the libraries and tools, and ./do language those of the compiler
 ```
 
 An installed `frde` finds its library in `lib/frde/std` of the folder that it was installed to, so install it again rather than move it.
 `FRDE_STD=<path to lib.frde>` chooses another one.
 
-What didn't change comes from the last time: `./do kernel`, `./do test` and `./do run` keep each function that was made, with its instructions, in
-`~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
+What didn't change comes from the last time: what is made by hand, as with `./do compile` and `./do test`, keeps each function that was made, with its instructions, in
+`~/.cache/frde-lang/kept`, so a large program takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
 checked, and of a library only if something uses them. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
 import, a comment between functions, or the inside of a function that runs while compiling, returns an `impl Trait` or declares something. The same goes for
 every change to a program in which a macro declares an impl inside a function. The program is the same as a full one, to the last byte. `FRDE_KEEP=` makes
@@ -87,8 +86,8 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
     (X25519MLKEM768), before it has said anything to it (`native/hidden_on_a_mac.frde`). That takes macOS 26 and a server, or what stands before it, that knows it. An app for Linux can't hide what it says yet, and isn't made with `https`.
   - Nobody signs in yet: an app has no passkeys and keeps no cookies. So a server that a whole house or the internet can reach has to let in by something else, or nobody.
   - Why a server can't be reached is on the app's stderr, and the page says that it's so after 3 seconds. What someone does meanwhile is tried once, for ten seconds at each address of the server, and never again later. One that answers then has 20 seconds to agree on a key, and is given up after 5 minutes without a word. All that time the window goes on, and a change that may have arrived is never sent again.
-  - `examples/app/Groceries.frde` is a list that is in the app, on a server for several apps, or a page in a browser, all from one file. `examples/app/Stock.frde` has the whole of frde-db in its server and shows what is in it, live, and
-    what it was before. `./do app <file>` makes an app with the database and the components at hand.
+  - `examples/app/Groceries.frde` is a list that is in the app, on a server for several apps, or a page in a browser, all from one file. `examples/Stock.frde` of frde-db has
+    that whole database in its server and shows what is in it, live, and what it was before. `./do app <file>` makes an app with each layer that it names.
 - What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the
   rest of what a program has. Only the thread that began the page can touch it, and any other one that tries ends the program.
 - Whatever has to stop before its end, because something isn't there yet or failed, never goes on, and no `drop` of it runs. What could still reach what it had is taken care of,
@@ -167,8 +166,7 @@ What is different:
 
 `--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
 `node.mjs` runs. With `--room 256`, the browser never lets the program have more than 256 MB of memory. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
-used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `./do language webassembly` runs the test programs that way, and
-`page.mjs` the whole system, before it goes online.
+used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `./do language webassembly` runs the test programs that way.
 A program that makes a `RandomState`, as a `HashMap` or `HashSet` without a hasher of its own does, imports `page.fill_with_random`, or `node.fill_with_random` with `--node`, which gets an address and a number of bytes: `(at, n) => void crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))`.
 It's asked once. No other program has that import.
 
@@ -270,10 +268,8 @@ asked for. It can still run out of memory or stack, or go on forever. Whether th
 meant is up to you. In `unsafe` code, it says nothing about whether a pointer leads somewhere. As in Rust, nobody may go on from
 `ptr::null()` or `ptr::dangling()` to something that is there.
 
-The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
-kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `./do sure`
-shows the rest: every place in the system that can still fail, 3299 so far, in the libraries too, which of its functions
-never can, and why the others aren't on that list.
+A program's own functions don't need contracts for this. `--proven <file>` names those that matter most, and it only builds if they're still proven.
+`frde check --sure` shows the rest: every place that can still fail, in the libraries too, which functions never can, and why the others aren't on that list.
 
 The prover knows sums, comparisons, constant factors, powers of two, lengths and what tests on the way there say. At the end it
 looks at the whole program: what is ever put into a field, given to a function or returned by one is all that can come out

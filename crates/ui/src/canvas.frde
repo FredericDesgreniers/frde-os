@@ -197,17 +197,17 @@ struct Face {
 impl Face {
     fn new(font: Font) -> Face {
         let common: Option<&[u8]> = match font {
-            Font::Regular => Some(include_bytes!("../../../assets/fonts/ui-regular-common.otf")),
-            Font::Semibold => Some(include_bytes!("../../../assets/fonts/ui-semibold-common.otf")),
+            Font::Regular => Some(include_bytes!("../../../frde-lang/libraries/web-ui/fonts/ui-regular-common.otf")),
+            Font::Semibold => Some(include_bytes!("../../../frde-lang/libraries/web-ui/fonts/ui-semibold-common.otf")),
             Font::Mono => None,
         };
         Face { font, common_letters: common.map(read), whole: OnceCell::new() }
     }
     fn whole(&self) -> &fontdue::Font {
         self.whole.get_or_init(|| read(match self.font {
-            Font::Regular => include_bytes!("../../../assets/fonts/ui-regular.otf"),
-            Font::Semibold => include_bytes!("../../../assets/fonts/ui-semibold.otf"),
-            Font::Mono => include_bytes!("../../../assets/fonts/mono.ttf"),
+            Font::Regular => include_bytes!("../../../frde-lang/libraries/web-ui/fonts/ui-regular.otf"),
+            Font::Semibold => include_bytes!("../../../frde-lang/libraries/web-ui/fonts/ui-semibold.otf"),
+            Font::Mono => include_bytes!("../../../frde-lang/libraries/web-ui/fonts/mono.ttf"),
         }))
     }
     fn with(&self, c: char) -> &fontdue::Font {

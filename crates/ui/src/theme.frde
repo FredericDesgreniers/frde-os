@@ -426,7 +426,7 @@ mod tests {
             format!(":root {{{} --card-shadow: {shadows}; }}", named.map(|(name, color)| format!(" --{name}: {};", css(color))).concat())
         };
         let want = format!("{}\n@media (prefers-color-scheme: dark) {{ {} }}\n", all(&Theme::LIGHT), all(&Theme::DARK));
-        assert!(include_str!("../../web-ui/src/lib.css").contains(&want), "crates/web-ui/src/lib.css needs these colors:\n{want}");
+        assert!(include_str!("../../../frde-lang/libraries/web-ui/src/lib.css").contains(&want), "frde-lang/libraries/web-ui/src/lib.css needs these colors:\n{want}");
     }
 
     #[test]

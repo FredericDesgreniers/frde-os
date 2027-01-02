@@ -75,7 +75,7 @@ async function inside() {
 
 async function elsewhere() {
   const port = await free_port(), [far, server] = ["far", "groceries"].map((n) => path.join(folder, n));
-  const ui = "fos_web_ui=../crates/web-ui/src/lib.frde";
+  const ui = "frde_web_ui=libraries/web-ui/src/lib.frde";
   const builds = (...words) => new Promise((done) => { const c = spawn(frde, ["build", "--all", ...words]); let said = ""; c.stderr.on("data", (d) => { said += d; }); c.on("exit", (code) => { is(`${words[0]} is made`, code === 0, said.slice(0, 600)); done(); }); });
   await Promise.all([builds("--serve", ui, groceries, "-o", server), builds("--app", "--asks", `http://127.0.0.1:${port}`, ui, groceries, "-o", far)]);
   fs.appendFileSync(style_of(far), letters);
@@ -194,7 +194,7 @@ async function lies(far, port) {
 
 async function hidden() {
   const port = await free_port(), app = path.join(folder, "hidden");
-  const made = spawnSync(frde, ["build", "--app", "--asks", `https://localhost:${port}`, "fos_web_ui=../crates/web-ui/src/lib.frde", groceries, "-o", app], { encoding: "utf8" });
+  const made = spawnSync(frde, ["build", "--app", "--asks", `https://localhost:${port}`, "frde_web_ui=libraries/web-ui/src/lib.frde", groceries, "-o", app], { encoding: "utf8" });
   if (!mac) return is("only an app for a Mac can hide what it says", made.status === 2 && made.stderr.includes("only an app for a Mac"), made.stderr);
   is("an app that hides what it says is made", made.status === 0, made.stderr.slice(0, 600));
   const hello = (key, again) => {
@@ -241,7 +241,7 @@ async function strangers(port, real) {
       s = changed(s, "        sec_protocol_options_set_tls_server_name(how, (*b).name);", "        sec_protocol_options_set_tls_server_name(how, (*b).name);\n        sec_protocol_options_set_peer_authentication_required(how, 0);");
     }
     fs.writeFileSync(at, s);
-    const c = spawn(frde, ["build", "--app", "--asks", `https://localhost:${port}`, "fos_web_ui=../crates/web-ui/src/lib.frde", groceries, "-o", app], { env: { ...process.env, FRDE_STD: path.join(std, "lib.frde") } });
+    const c = spawn(frde, ["build", "--app", "--asks", `https://localhost:${port}`, "frde_web_ui=libraries/web-ui/src/lib.frde", groceries, "-o", app], { env: { ...process.env, FRDE_STD: path.join(std, "lib.frde") } });
     let said = ""; c.stderr.on("data", (d) => { said += d; });
     await ended(c);
     is(`${name} is made`, c.exitCode === 0, said.slice(0, 500));

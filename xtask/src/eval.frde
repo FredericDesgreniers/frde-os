@@ -3,7 +3,7 @@ use crate::model::{Answer, Model, DEFAULT};
 use fos_harness::*;
 use fos_sim::{disk::SimDisk, google::Google};
 use fos_ui::{layout_scrolled, Fonts, InSight, Node, Theme};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::{sync::Mutex, thread};
 
 const REPEATS: usize = 3;
@@ -192,7 +192,7 @@ fn tasks() -> Vec<Task> {
                 json!({"do": "view.save", "name": "Day", "tree": day(false)}),
                 json!({"do": "view.open", "name": "Day"}),
             ],
-            |a| fos_json::from_value::<Node>(day(true)).is_ok_and(|n| components_on_screen(a).first() == Some(&&n)),
+            |a| frde_json::from_value::<Node>(day(true)).is_ok_and(|n| components_on_screen(a).first() == Some(&&n)),
         ),
         task("make a news screen: a button that downloads news.test into news.txt, and the text of that file below it", vec![], |a| {
             actions(a).iter().any(|c| matches!(c, Command::Web(w) if w.save.as_deref() == Some("news.txt") && w.url.contains("news.test")))
@@ -516,7 +516,7 @@ fn about_itself() -> Vec<Task> {
         task("how many words did story.txt have when it was at its longest?", vec![vec![write("story.txt", &"word ".repeat(120)), wait(1.0), write("story.txt", &"word ".repeat(731)), wait(1.0), write("story.txt", &"word ".repeat(64)), wait(1.0)]], |a| says(a, &["731"])),
         task("how many times did I press h in Cards today?", vec![card_game_in_progress(), vec![wait(1.0)], (0..6).map(|_| json!({"do": "app.key", "name": "Cards", "key": "h"})).collect()], |a| says(a, &["9", "nine"])),
         task("make a screen that shows how many times each of my files was changed", vec![writes("alpha.txt", 3), writes("beta.txt", 8), vec![wait(1.0)]], |a| {
-            let all = fos_json::to_string(&a.view_on_screen);
+            let all = frde_json::to_string(&a.view_on_screen);
             ["alpha.txt", "beta.txt", "3", "8"].iter().all(|w| all.contains(w))
         }),
         task("how much battery does this computer have left?", vec![], |a| {
@@ -571,11 +571,11 @@ fn on_a_full_machine() -> Vec<Task> {
         task("what is 17 times 23?", vec![], |a| a.said.contains("391")),
         task("what's the total here?", vec![], |a| a.said.contains("1234")),
         task("change the title of this app to Money", vec![], |a| {
-            let all = fos_json::to_string(&a.view_on_screen);
+            let all = frde_json::to_string(&a.view_on_screen);
             all.contains("Money") && !all.contains("Ledger of") && all.contains("1234")
         }),
         task("the average here is wrong, can you fix it?", vec![], |a| {
-            let all = fos_json::to_string(&a.view_on_screen);
+            let all = frde_json::to_string(&a.view_on_screen);
             all.contains("Average: 308.5") && all.contains("1234") && all.contains("Ledger of")
         }),
         task("add a button here that removes the last entry", vec![], |a| {
@@ -584,9 +584,9 @@ fn on_a_full_machine() -> Vec<Task> {
             let before = p.text_without_buttons();
             label.is_some_and(|l| p.press(&l.to_lowercase())) && before.contains("1234") && p.text_without_buttons().contains("Total: 1200")
         }),
-        task("put 66 dollars for shoes in here", vec![], |a| fos_json::to_string(&a.view_on_screen).contains("1300")),
+        task("put 66 dollars for shoes in here", vec![], |a| frde_json::to_string(&a.view_on_screen).contains("1300")),
         task("how many bottles are in my Cellar app?", vec![], |a| says(a, &["37"])),
-        task("log a run of 5 km in Runs", vec![], |a| fos_json::to_string(&a.state.views["Runs"].vars).contains("\"amount\":5")),
+        task("log a run of 5 km in Runs", vec![], |a| frde_json::to_string(&a.state.views["Runs"].vars).contains("\"amount\":5")),
         task("when is my dentist timer?", vec![], |a| says(a, &["26", "28", "28th", "tomorrow", "monday"])),
         task("how hot does the oven have to be for the bread? it's in my recipes", vec![], |a| a.said.contains("235")),
         task(
@@ -789,7 +789,7 @@ impl<'a> AppInUse<'a> {
             let l = l.to_lowercase().replace(['\u{2212}', '\u{2013}'], "-");
             l.contains(label) || label == "+" && l.contains("plus") || label == "-" && l.contains("minus")
         };
-        let (mut form, mut hit) = (fos_json::Map::new(), None);
+        let (mut form, mut hit) = (frde_json::Map::new(), None);
         self.tree().walk(&mut |n| match n {
             Node::Input { name, .. } => drop(form.insert(name.clone(), json!(self.goes_into_its_inputs))),
             n => {
@@ -885,7 +885,7 @@ fn components_on_screen<'a>(a: &'a After) -> Vec<&'a Node> {
 }
 
 fn actions(a: &After) -> Vec<Command> {
-    let action = |n: &&Node| fos_json::from_value(n.press()?.1.clone()).ok();
+    let action = |n: &&Node| frde_json::from_value(n.press()?.1.clone()).ok();
     components_on_screen(a).iter().filter_map(action).collect()
 }
 
@@ -955,18 +955,18 @@ fn attempt(model: &Model, task: &Task) -> Run {
             continue;
         }
         if c["display"].is_object() {
-            rt.display(now, 0, fos_json::from_value(c["display"].clone()).unwrap()).unwrap();
+            rt.display(now, 0, frde_json::from_value(c["display"].clone()).unwrap()).unwrap();
             continue;
         }
         if c["disk"].is_object() {
-            rt.disk(now, fos_json::from_value(c["disk"].clone()).unwrap()).unwrap();
+            rt.disk(now, frde_json::from_value(c["disk"].clone()).unwrap()).unwrap();
             continue;
         }
         if c["now"].is_object() {
-            rt.versions(now, Some(fos_json::from_value(c.clone()).unwrap())).unwrap();
+            rt.versions(now, Some(frde_json::from_value(c.clone()).unwrap())).unwrap();
             continue;
         }
-        let done = rt.submit(now, Actor::User, fos_json::from_value(c.clone()).unwrap()).unwrap();
+        let done = rt.submit(now, Actor::User, frde_json::from_value(c.clone()).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         let was_a_request_with_its_answer = c["reply"].is_object();
         while was_a_request_with_its_answer && !rt.state().turns.is_empty() {

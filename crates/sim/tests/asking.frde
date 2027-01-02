@@ -1,7 +1,7 @@
-#[path = "../../run/tests/cost/mod.frde"]
+#[path = "../../../frde-lang/libraries/cost.frde"]
 mod cost;
 use fos_harness::*;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use fos_sim::disk::{HoldsText, SimDisk};
 use std::{cell::RefCell, rc::Rc};
 
@@ -20,7 +20,7 @@ impl Machine {
     }
     fn does(&mut self, command: Value) -> String {
         self.now += 60_000;
-        match self.rt.submit(self.now, Actor::User, fos_json::from_value(command).unwrap()).unwrap() {
+        match self.rt.submit(self.now, Actor::User, frde_json::from_value(command).unwrap()).unwrap() {
             Outcome::Done(said) => said,
             Outcome::Rejected(why) => format!("REJECTED {why}"),
         }
@@ -143,7 +143,7 @@ fn what_a_script_heard_goes_with_the_file() {
         assert!(!model.request.to_string().contains("xyzzy"), "the model sees it without asking");
         let code = format!("print(JSON.stringify({ask}).split('dear')[1].slice(0, 9))");
         m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
-        let turns = |m: &Machine| fos_json::to_string(&m.rt.state().turns);
+        let turns = |m: &Machine| frde_json::to_string(&m.rt.state().turns);
         assert!(turns(&m).contains("xyzzy"), "{ask}: {}", turns(&m));
         m.does(json!({"do": "file.erase", "path": "diary"}));
         assert!(!turns(&m).contains("xyzzy"), "{ask}: {}", turns(&m));
@@ -160,9 +160,9 @@ fn what_was_erased_can_not_be_asked_for() {
     let ways = ["print(events())", "print(system())", "print(read('diary', {ago: 1}))", "print(read('diary', {ago: 0}))"];
     let commands: Vec<Value> = ways.iter().map(|c| json!({"do": "run", "code": c})).collect();
     m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": commands}).to_string())).unwrap();
-    assert!(fos_json::to_string(m.rt.state()).matches("xyzzy").count() > 2);
+    assert!(frde_json::to_string(m.rt.state()).matches("xyzzy").count() > 2);
     m.does(json!({"do": "file.erase", "path": "diary"}));
-    assert!(!fos_json::to_string(m.rt.state()).contains("xyzzy"));
+    assert!(!frde_json::to_string(m.rt.state()).contains("xyzzy"));
     let ask = "print(events(), system(), system({ago: 65}), read('diary', {ago: 200}), events({text: 'xyzzy'}).length)";
     for _ in 0..2 {
         let said = m.run(ask);
@@ -190,7 +190,7 @@ fn looking_for_a_file_that_was_not_there_goes_with_it_too() {
         let model = m.rt.pump(m.now).unwrap().pop().unwrap();
         let code = format!("print('xyzzy', read(['di', 'ary'].join(''), {{{when}}}))");
         m.rt.effect_done(m.now, model.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
-        let printed = |m: &Machine| fos_json::to_string(&m.rt.state().turns).contains("xyzzy null");
+        let printed = |m: &Machine| frde_json::to_string(&m.rt.state().turns).contains("xyzzy null");
         assert!(printed(&m), "{when}");
         m.does(json!({"do": "file.erase", "path": "diary"}));
         assert!(!printed(&m), "{when}, deleted before: {deleted}");
@@ -250,7 +250,7 @@ fn a_long_history_ends_somewhere() {
     for n in 0..12_000u32 {
         m.now += 1000;
         let command = json!({"do": "file.write", "path": format!("{}", n % 50), "content": format!("{n}")});
-        m.rt.submit(m.now, Actor::User, fos_json::from_value(command).unwrap()).unwrap();
+        m.rt.submit(m.now, Actor::User, frde_json::from_value(command).unwrap()).unwrap();
     }
     let said = m.run("const all = events({kind: 'file_written'}); print(all.length, all[0].event - all[all.length - 1].event)");
     assert!(said.starts_with("5000 4999") && said.contains("stopped early"), "{said}");

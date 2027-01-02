@@ -12,7 +12,7 @@ use alloc::{
 use core::fmt;
 use fos_app::{Input, MemoryForApps, Spaces};
 use fos_ui::{Data, FileRow, Map, Node, Spot, TimerRow};
-use fos_json::{json, FromJson, Sink, Source, ToJson, Value};
+use frde_json::{json, FromJson, Sink, Source, ToJson, Value};
 use fos_layout::Layout;
 
 const CHAT_KEPT: usize = 100;
@@ -91,7 +91,7 @@ impl ToJson for Code {
     }
 }
 impl FromJson for Code {
-    fn read<S: Source>(from: S) -> fos_json::Result<Code> {
+    fn read<S: Source>(from: S) -> frde_json::Result<Code> {
         String::read(from).map(|text| Code::from(&*text))
     }
 }
@@ -152,7 +152,7 @@ impl View {
         still_does.then(|| Spot::from(*to))
     }
     fn measure(&mut self) {
-        let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
+        let shown = if self.is_app() { 0 } else { frde_json::to_string(&self.tree).len() };
         self.size = view_size(self.code.size(), shown + fos_app::size_to_keep(&self.vars)) + self.maps_size();
     }
     pub(crate) fn bytes_of_what_it_has(&self) -> usize {
@@ -205,7 +205,7 @@ pub(crate) fn timer_size(label: &str) -> usize {
 }
 fn request_size_beyond_what_always_fits(kind: &EffectKind, of: &[String]) -> usize {
     let names = if kind.is_a_program() { NAMES_THAT_A_PROGRAM_CAN_GET_WHEN_IT_STARTS } else { list_size(of) };
-    (fos_json::to_string(kind).len() + names).saturating_sub(PART_OF_A_REQUEST_THAT_ALWAYS_FITS)
+    (frde_json::to_string(kind).len() + names).saturating_sub(PART_OF_A_REQUEST_THAT_ALWAYS_FITS)
 }
 pub fn dollars(millionths: MillionthsOfADollar) -> String {
     let cents = millionths.saturating_add(9999) / 10_000;
@@ -220,7 +220,7 @@ pub(crate) fn printable(c: char) -> bool {
 
 fn check_that_it_takes_no_more_than(size: usize, what: &impl ToJson) {
     let all_of_it_quotes_and_new_lines = 2 * size;
-    debug_assert!(fos_json::to_string(what).len() <= all_of_it_quotes_and_new_lines, "more than the {size} bytes that it counts for");
+    debug_assert!(frde_json::to_string(what).len() <= all_of_it_quotes_and_new_lines, "more than the {size} bytes that it counts for");
 }
 
 pub(crate) fn size_in_json(text: &str) -> usize {
@@ -715,9 +715,9 @@ impl State {
             "theme": theme,
             "budget_for_each_request": dollars(*budget),
             "is_showing_around": tour.is_some(),
-            "files": files.iter().map(|(path, f)| (path.clone(), json!({"bytes": f.content.len(), "changed": f.changed}))).collect::<fos_json::Map>(),
+            "files": files.iter().map(|(path, f)| (path.clone(), json!({"bytes": f.content.len(), "changed": f.changed}))).collect::<frde_json::Map>(),
             "timers": timers.iter().map(|(id, t)| json!({"id": id, "label": t.label, "due": t.due})).collect::<Vec<_>>(),
-            "views": views.iter().map(view).collect::<fos_json::Map>(),
+            "views": views.iter().map(view).collect::<frde_json::Map>(),
             "open_view": self.open_on(self.place(*screen_last_used)).unwrap_or(crate::system::HOME),
             "screens": screens.iter().map(|(n, s)| {
                 let mut one = json!({"screen": n, "shows": s.views()});
@@ -2331,7 +2331,7 @@ mod tests {
         s.apply(&Event { at, by, cause, asker: None, screen: 0, body });
     }
     fn tree() -> Node {
-        fos_json::from_str(r#"{"type": "text", "text": "x"}"#).unwrap()
+        frde_json::from_str(r#"{"type": "text", "text": "x"}"#).unwrap()
     }
     fn wrote(path: &str) -> Body {
         Body::FileWritten { path: path.into(), content: "x".into(), is_an_answer_that_nobody_asked_to_keep: false, of: Vec::new() }
@@ -2419,7 +2419,7 @@ mod tests {
             "turns": {"7": {"prompt": "go", "steps": 1, "feedback": ["it had only the text"]}},
             "events": 9, "recent": ["one", "two"],
         });
-        let mut s: State = fos_json::from_str(&old.to_string()).unwrap();
+        let mut s: State = frde_json::from_str(&old.to_string()).unwrap();
         s.bring_up_to_date_and_check();
         assert_eq!((s.open_on(0), &s.views["v"].vars), (Some("v"), &json!({"state": {"n": 1}})));
         let turn = &s.turns[&7];
@@ -2438,9 +2438,9 @@ mod tests {
     fn code_knows_its_size() {
         for text in ["", "let a = 1;", "say(\"hi\")\n\t// \\ \u{1} é 日本 \u{7f}\r"] {
             let code = Code::from(text);
-            let kept = fos_json::to_string(&code);
-            assert_eq!(kept, fos_json::to_string(text), "it looks the same on the disk as before");
-            let back: Code = fos_json::from_str(&kept).unwrap();
+            let kept = frde_json::to_string(&code);
+            assert_eq!(kept, frde_json::to_string(text), "it looks the same on the disk as before");
+            let back: Code = frde_json::from_str(&kept).unwrap();
             assert!(back == code && back == text && back.size() == code.size());
             assert_eq!(code.size(), kept.len() - 2);
         }

@@ -1,4 +1,4 @@
-use fos_json::Value;
+use frde_json::Value;
 use std::{fs, path::PathBuf, sync::OnceLock, thread, time::{Duration, Instant}};
 
 const LONGEST_WAIT_FOR_SOMETHING_NEW: Duration = Duration::from_secs(20);
@@ -40,7 +40,7 @@ impl Updates {
 
     pub fn want_another_than(&self, from: &str, only_what_is_ready: bool) -> (&'static str, String) {
         let Some(folder) = self.folder_of_the_updater.get() else { return ("404 Not Found", "nobody updates this machine".into()) };
-        let said: Value = self.said().and_then(|t| fos_json::from_str(&t).ok()).unwrap_or_default();
+        let said: Value = self.said().and_then(|t| frde_json::from_str(&t).ok()).unwrap_or_default();
         let Some(now) = said["now"]["name"].as_str() else {
             return ("503 Service Unavailable", "the updater doesn't say which version this is".into());
         };

@@ -1,8 +1,8 @@
 use fos_app::{bundle, length_up_to, script, start, Did, Fault, Gone, Host, Input, Program, Space, Spaces, MOST_BYTES_ABOUT_ACTIONS, MAX_SAID};
-use fos_json::json;
+use frde_json::json;
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
-#[path = "../../run/tests/cost/mod.frde"]
+#[path = "../../../frde-lang/libraries/cost.frde"]
 mod cost;
 use cost::most_megabytes;
 
@@ -114,7 +114,7 @@ fn what_has_not_the_form_of_an_answer_is_no_answer(lies: &TakenOver) {
 
 fn parts_that_are_something_else_are_left_out_or_refused(lies: &TakenOver) {
     for vars in ["[]", "7", "\"text\"", "true"] {
-        lies.says(&json!({"ok": {"vars": fos_json::from_str::<fos_json::Value>(vars).unwrap()}}).to_string());
+        lies.says(&json!({"ok": {"vars": frde_json::from_str::<frde_json::Value>(vars).unwrap()}}).to_string());
         assert!(broken(lies.run()), "{vars}");
     }
     lies.says(r#"{"ok":{"vars":{},"commands":7,"every":0,"printed":[]}}"#);
@@ -161,7 +161,7 @@ fn what_components_cannot_be_is_not_shown(lies: &TakenOver) {
     }
 }
 
-fn nested_deeper_than_anyone_can_use() -> fos_json::Value {
+fn nested_deeper_than_anyone_can_use() -> frde_json::Value {
     let mut node = json!({"type": "divider"});
     for _ in 0..200 {
         node = json!({"type": "column", "children": [node]});
@@ -169,7 +169,7 @@ fn nested_deeper_than_anyone_can_use() -> fos_json::Value {
     node
 }
 
-fn too_many_parts_that_are_each_fine() -> fos_json::Value {
+fn too_many_parts_that_are_each_fine() -> frde_json::Value {
     json!({"type": "column", "children": vec![json!({"type": "divider"}); 100_000]})
 }
 

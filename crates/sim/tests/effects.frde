@@ -8,7 +8,7 @@ const SERVICES: &str = "http://a.test";
 const WALL: u64 = 1_800_000_000_000;
 
 fn start(id: u64, kind: EffectKind) -> Start {
-    Start { id, kind, request: fos_json::json!({"ask": 1}) }
+    Start { id, kind, request: frde_json::json!({"ask": 1}) }
 }
 fn carry(i: &mut Internet, kind: EffectKind) -> EffectResult {
     carry_with(i, &mut Carrier::new(SERVICES), kind)
@@ -319,7 +319,7 @@ impl WireToTheTest {
 
 const PLANET: &str = "https://tiles.openfreemap.org/planet";
 fn about(tiles: &str) -> Vec<u8> {
-    fos_json::json!({"tiles": [tiles]}).to_string().into_bytes()
+    frde_json::json!({"tiles": [tiles]}).to_string().into_bytes()
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn pictures_come_from_the_services() {
     c.keep(&mut net, 0, no_effect_waits);
     for (id, to, r) in std::mem::take(&mut net.asked) {
         assert!(to == To::Service && id >= FIRST_THAT_IS_NO_EFFECT && r.no_redirects && r.method == "POST" && r.url == format!("{SERVICES}/picture"), "{r:?}");
-        let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
+        let asked: frde_json::Value = frde_json::from_slice(&r.body).unwrap();
         let from = asked["from"].as_str().unwrap();
         net.came.push((id, if from.ends_with("down") {
             Err(Failure { reason: "x".into(), may_have_had_an_effect: true })
@@ -441,7 +441,7 @@ fn answer_about_versions_and_say_what_was_seen(net: &mut WireToTheTest, c: &mut 
     assert!(*to == To::Service && *id >= FIRST_THAT_IS_NO_EFFECT && r.no_redirects && r.url == format!("{SERVICES}/versions"), "{r:?}");
     net.came.push((*id, Ok(Response { status, headers: vec![], body: body.into(), truncated: false })));
     c.finished(net, now);
-    let asked: fos_json::Value = fos_json::from_slice(&r.body).unwrap();
+    let asked: frde_json::Value = frde_json::from_slice(&r.body).unwrap();
     asked["seen"].as_str().unwrap().into()
 }
 
@@ -502,7 +502,7 @@ fn hostile_versions() {
         let last = (n % 5 == 0).then(|| Attempt { differs_each_time: n, failed: Some("\n".repeat(5000) + &"x".repeat(5000)) });
         rt.versions(WALL + n, Some(Versions { now, ready, last })).unwrap();
         let s = rt.state();
-        assert!(fos_json::to_string(&s.versions).len() < 40_000);
+        assert!(frde_json::to_string(&s.versions).len() < 40_000);
         assert!(s.chat.len() <= 1, "it only has one line in the conversation");
         assert!(s.chat.iter().all(|c| c.text.len() < 3000 && !c.text.contains(['\n', '\0', '\u{1b}'])), "{:?}", s.chat);
         assert!(s.effects.is_empty() && s.turns.is_empty() && !s.updating, "it asked for something in our name");

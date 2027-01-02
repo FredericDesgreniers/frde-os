@@ -5,7 +5,7 @@ use fos_link::Size;
 use fos_net::{Request, Response};
 use fos_shell::{GOOGLE, Demo, HalfDone, Intent, Read, Shell, Status};
 use fos_ui::{gpu::{Gpu, LONGEST_SIDE}, Canvas, Fonts, Rect, TileId};
-use fos_json::FromJson;
+use frde_json::FromJson;
 
 // WHY: `page/index.html` says the same sizes. A larger window sees the picture stretched, and blurred.
 const WIDTHS: (i32, i32) = (320, 5120);
@@ -56,7 +56,7 @@ fn shell(screen: u64, state: &State, demo: bool) -> Shell {
     if !demo {
         return Shell::on(screen, state).approving();
     }
-    let Model { name, maker, id } = fos_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
+    let Model { name, maker, id } = frde_json::from_str(include_str!("../page/model.json")).expect("model.json is a model");
     Shell::on(screen, state).demo(Demo { model: name, maker, id, credits: sites::links_that_sites_ask_for() })
 }
 

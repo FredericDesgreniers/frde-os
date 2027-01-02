@@ -28,7 +28,7 @@ impl Host for Border {
         usize::try_from(call(FIND_A_FILE, path.as_bytes())).ok()
     }
     fn files(&self) -> Vec<String> {
-        found(call(FIND_THE_NAMES_OF_ALL_FILES, &[])).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
+        found(call(FIND_THE_NAMES_OF_ALL_FILES, &[])).and_then(|all| frde_json::from_str(&all).ok()).unwrap_or_default()
     }
     fn spent(&self, _the_system_has_a_clock_for_that: u64) {}
     fn more(&self, _: u64) -> bool {

@@ -3,7 +3,7 @@ use crate::heap::{Cell, Value, S};
 use crate::run::{number, Error, Machine, Res, Text, LONGEST_LIST};
 use std::collections::BTreeMap;
 use fos_app::{base64, unbase64, Answer, Question, Topic};
-use fos_json::{List as _, Object as _, Opened, Value as Json};
+use frde_json::{List as _, Object as _, Opened, Value as Json};
 
 pub static NATIVES: &[&str] = &[
     "Array", "Boolean", "Date", "Error", "Infinity", "JSON", "Map", "Math", "NaN", "Number", "Object", "Set", "String",
@@ -338,7 +338,7 @@ impl Machine<'_> {
                 const LETTERS_READ_IN_THE_TIME_OF_A_STEP: usize = 32;
                 self.work(s.len() / LETTERS_READ_IN_THE_TIME_OF_A_STEP)?;
                 let mut read = CountsWhatItReads { to: self, limit_that_was_met: None };
-                let made = fos_json::read_str(&s, |text| read.value(text));
+                let made = frde_json::read_str(&s, |text| read.value(text));
                 match (read.limit_that_was_met, made) {
                     (Some(over), _) => return Err(over),
                     (_, Ok(v)) => v,
@@ -1224,14 +1224,14 @@ struct CountsWhatItReads<'m, 'h> {
 }
 
 impl CountsWhatItReads<'_, '_> {
-    fn within<T>(&mut self, r: Res<T>) -> fos_json::Result<T> {
+    fn within<T>(&mut self, r: Res<T>) -> frde_json::Result<T> {
         r.map_err(|e| {
             self.limit_that_was_met = Some(e);
-            fos_json::Error::new("too much")
+            frde_json::Error::new("too much")
         })
     }
 
-    fn value(&mut self, from: &mut fos_json::Text) -> fos_json::Result<Value> {
+    fn value(&mut self, from: &mut frde_json::Text) -> frde_json::Result<Value> {
         let opened = from.open()?;
         let made = match opened {
             Opened::Other(v) => self.to.value_of(&v),

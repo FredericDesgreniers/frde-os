@@ -1,0 +1,117 @@
+use frde_tools::{
+    compiler::Compile,
+    folder_for,
+    layers::{Layer, Layers},
+    lock, pieces,
+    run::{done, nice, said},
+    there_at_once, with_ending, Res,
+};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub const WHERE_AN_APP_IS: &str = "0x7f8000000000";
+// WHY: the browser itself never lets an app have more memory than this.
+pub const MEGABYTES_FOR_AN_APP: &str = "2048";
+
+fn one_at_a_time(root: &Path) -> Res<File> {
+    lock(&folder_for(root.join("frde-lang/target"))?.join("lock"))
+}
+
+pub const FOR_THE_KERNEL: [&str; 3] = ["--efi", "--proven", "../crates/kernel/proven.txt"];
+
+pub fn told_to_the_kernel(root: &Path, edition: Option<&Path>) -> Vec<(&'static str, String)> {
+    let edition = edition.map_or_else(|| root.join("extensions/computer.frde"), PathBuf::from);
+    vec![("CARGO_PKG_VERSION", "0.1.0".into()), ("FRDE_OS_EDITION", edition.to_string_lossy().to_string())]
+}
+
+// WHY: what runs the apps is a program of its own, which goes into the kernel.
+pub fn kernel(with: &Compile, edition: Option<&Path>, features: &str, to: &Path) -> Res<()> {
+    let root = with.layers.root;
+    let target = folder_for(root.join("frde-lang/target/run"))?;
+    let _one_at_a_time = one_at_a_time(root)?;
+    let of = |wanted: &'static str, features| Compile { layers: Layers { features, ..Layers::up_to(root, wanted) }, ..with.clone() };
+    let (new, apps) = (target.join("space.new"), target.join("space.elf"));
+    of("run", "alone").to(&new, &["--at", WHERE_AN_APP_IS])?;
+    let is_another_one = fs::read(&new).ok() != fs::read(&apps).ok();
+    if is_another_one {
+        there_at_once(&new, &apps)?;
+    }
+    let kernel = with_ending(to, ".new");
+    Compile { told: told_to_the_kernel(root, edition), ..of("kernel", features) }.to(&kernel, &FOR_THE_KERNEL)?;
+    there_at_once(&kernel, to)
+}
+
+pub fn apps_for_pages(with: &Compile, to: &Path) -> Res<()> {
+    let _one_at_a_time = one_at_a_time(with.layers.root)?;
+    let new = with_ending(to, ".new");
+    Compile { layers: Layers { without_what_is_usual: true, ..Layers::up_to(with.layers.root, "run") }, ..with.clone() }.to(&new, &["--web", "--room", MEGABYTES_FOR_AN_APP])?;
+    there_at_once(&new, to)
+}
+
+// WHY: it ends up in two files: what ran in the first seconds of some visits, and the rest, which pages load after it.
+pub fn page(with: &Compile, to: &Path) -> Res<()> {
+    let root = with.layers.root;
+    let _one_at_a_time = one_at_a_time(root)?;
+    let web = Compile { layers: Layers { without_what_is_usual: with.layers.without_what_is_usual, ..Layers::up_to(root, "web") }, ..with.clone() };
+    let [tells, first, new] = [".tells", ".first", ".new"].map(|e| with_ending(to, e));
+    web.to(&tells, &["--web", "--tells"])?;
+    done(nice("node").arg(root.join("crates/web/tests/first.mjs")).args([&tells, &first]))?;
+    web.to(&new, &["--web", "--first", &first.to_string_lossy()])?;
+    there_at_once(&with_ending(&new, ".rest"), &with_ending(to, ".rest"))?;
+    there_at_once(&new, to)?;
+    fs::remove_file(&tells).map_err(|e| e.to_string())
+}
+
+pub fn what_locks_the_disk_of_a_page(vault: &Layer, root: &Path, to: &Path) -> Res<()> {
+    const FOR_PAGES: &str = "wasm32-unknown-unknown";
+    let made = folder_for(root.join("target/vault-page"))?;
+    let _one_at_a_time = lock(&made.join("lock"))?;
+    pieces::build(root, &vault.folder().join("page"), "", FOR_PAGES, &made)?;
+    let new = with_ending(to, ".new");
+    fs::copy(made.join(FOR_PAGES).join("release/vault_page.wasm"), &new).map_err(|e| e.to_string())?;
+    there_at_once(&new, to)
+}
+
+pub fn small_fonts(root: &Path) -> Res<()> {
+    const LETTERS_OF_MOST_FIRST_SCREENS: &str = "U+20-7E,U+B7,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2026";
+    for name in ["regular", "semibold"] {
+        let mut c = Command::new("python3");
+        c.current_dir(root.join("frde-lang/libraries/web-ui/fonts")).args(["-m", "fontTools.subset"]).arg(format!("ui-{name}.otf")).arg(format!("--output-file=ui-{name}-common.otf"));
+        done(c.args(["--legacy-kern", "--layout-features=", "--name-IDs=", "--notdef-outline", "--no-hinting"]).arg(format!("--unicodes={LETTERS_OF_MOST_FIRST_SCREENS}"))).map_err(|e| format!("{e}\nIt needs python3-fonttools."))?;
+    }
+    Ok(())
+}
+
+pub fn by_hand(root: &Path, what: &str, to: Option<&str>) -> Res<()> {
+    let with = Compile::by_hand(Layers::up_to(root, what))?;
+    let to = |usual: &str| to.map_or_else(|| root.join("target").join(usual), PathBuf::from);
+    match what {
+        "kernel" => kernel(&with, None, "", &to("kernel.efi")),
+        "page" => page(&with, &to("page.wasm")),
+        _ => apps_for_pages(&with, &to("apps.wasm")),
+    }
+}
+
+pub fn how_much_never_fails(root: &Path, shown: usize) -> Res<()> {
+    let with = Compile::by_hand(Layers::up_to(root, "kernel"))?;
+    let kernel = Layers::up_to(root, "kernel");
+    let mut c = Command::new(&with.by);
+    c.current_dir(root.join("frde-lang")).args(["check", "--sure"]).args(kernel.words()?);
+    c.envs(told_to_the_kernel(root, None)).env("CARGO_MANIFEST_DIR", root.join("crates/kernel")).env("FRDE_STD", &with.its_std);
+    let all = said(&mut c)?;
+    let here = format!("{}/", root.join("frde-lang").display());
+    println!("{}", all.lines().last().unwrap_or_default());
+    let mut unclear: Vec<(usize, String)> = vec![];
+    for why in all.lines().filter_map(|l| Some(format!("isn{}", l.split_once("it isn").filter(|_| l.contains("isn't clear"))?.1.replace(&here, "")))) {
+        match unclear.iter_mut().find(|(_, w)| *w == why) {
+            Some((n, _)) => *n += 1,
+            None => unclear.push((1, why)),
+        }
+    }
+    unclear.sort_by(|a, b| b.cmp(a));
+    unclear.iter().take(shown).for_each(|(n, why)| println!("{n:7} {why}"));
+    Ok(())
+}

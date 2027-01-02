@@ -5,7 +5,7 @@ use crate::{
     types::*,
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
-use fos_json::{FromJson, ToJson};
+use frde_json::{FromJson, ToJson};
 use frde_db::{At, BlockDevice, Change, DbError, Redacts, Row, Session, Start, Value, WatchId, Which, FOREVER, SINCE_EVER};
 
 const LETTERS_OF_A_LOOK: usize = 140;
@@ -171,7 +171,7 @@ fn who(by: &Actor) -> String {
 }
 
 fn did(t: &WithoutWhatIsErased) -> Did {
-    let (who, what) = match fos_json::from_slice::<Event>(&t.note) {
+    let (who, what) = match frde_json::from_slice::<Event>(&t.note) {
         Ok(ev) => (who(&ev.by), describe(&ev.body, None)),
         Err(_) if t.note.is_empty() => (who(&Actor::System), "saved all that was true then".into()),
         Err(_) => (who(&Actor::System), "something that this version doesn't know".into()),
@@ -189,7 +189,7 @@ fn look_at(text: &str) -> String {
 }
 
 fn easy_to_read(json: &[u8]) -> String {
-    fos_json::from_slice::<fos_json::Value>(json).map_or_else(|_| String::from_utf8_lossy(json).into(), |v| fos_json::to_string_pretty(&v))
+    frde_json::from_slice::<frde_json::Value>(json).map_or_else(|_| String::from_utf8_lossy(json).into(), |v| frde_json::to_string_pretty(&v))
 }
 
 struct Read {

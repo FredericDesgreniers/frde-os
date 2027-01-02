@@ -40,7 +40,7 @@ impl Host for Border {
     }
     fn files(&self) -> Vec<String> {
         // SAFETY: it takes nothing and gives a number.
-        found(unsafe { files() }).and_then(|all| fos_json::from_str(&all).ok()).unwrap_or_default()
+        found(unsafe { files() }).and_then(|all| frde_json::from_str(&all).ok()).unwrap_or_default()
     }
     fn spent(&self, _the_page_has_a_clock_for_that: u64) {}
     fn more(&self, _: u64) -> bool {

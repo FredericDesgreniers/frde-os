@@ -1,6 +1,6 @@
 use crate::{draw::CURVE_POINTS_PER_STOP, icon_names, Map, Picture, prim::{AsLargeAsFits, refuse_unknown, Frame, Icon, Place, Size, Text, UnknownProperties}, Theme};
 use alloc::{boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
-use fos_json::{FromJson, ToJson, Value};
+use frde_json::{FromJson, ToJson, Value};
 
 // WHY: all of a page is laid out again each time that something on it changes.
 pub const MAX_NODES: usize = 10_000;
@@ -184,7 +184,7 @@ fn in_full(mut v: Value) -> Value {
         "grid" | "wrap" | "layers" => {}
         "row" | "column" if !is_older_component_of_that_name => {}
         "text" | "icon" if ONLY_A_BOX_HAS.iter().any(|k| o.contains_key(k)) => {
-            let mut around = fos_json::Map::new();
+            let mut around = frde_json::Map::new();
             around.insert("type".into(), "box".into());
             around.insert("justify".into(), "center".into());
             if kind == "text" && o.contains_key("action") && !o.contains_key("align") {
@@ -208,14 +208,14 @@ fn in_full(mut v: Value) -> Value {
     v
 }
 
-fn became_only_words(kind: &str, o: &mut fos_json::Map) -> bool {
+fn became_only_words(kind: &str, o: &mut frde_json::Map) -> bool {
     let Some(Value::Array(mut all)) = o.remove("children") else { return true };
     let mut words = kind == "text";
     for c in &mut all {
         if c.is_string() {
-            *c = fos_json::json!({"type": "text", "text": core::mem::take(c)});
+            *c = frde_json::json!({"type": "text", "text": core::mem::take(c)});
         } else if c["type"] == "br" {
-            *c = fos_json::json!({"type": "text", "text": "\n"});
+            *c = frde_json::json!({"type": "text", "text": "\n"});
         }
         words &= c["type"] == "text" && c["text"].is_string();
     }
@@ -224,7 +224,7 @@ fn became_only_words(kind: &str, o: &mut fos_json::Map) -> bool {
         o.insert("spans".into(), Value::Array(all));
         return true;
     }
-    let is_bare_words = |c: &&mut fos_json::Map| c.len() == 2;
+    let is_bare_words = |c: &&mut frde_json::Map| c.len() == 2;
     for c in all.iter_mut().filter_map(Value::as_object_mut).filter(is_bare_words) {
         if let (Some("text"), Some(s)) = (c.get("type").and_then(Value::as_str), c.get("text").and_then(Value::as_str)) {
             let without_room_around_it = s.trim().to_string();
@@ -240,7 +240,7 @@ fn became_only_words(kind: &str, o: &mut fos_json::Map) -> bool {
     false
 }
 
-fn row_of_parts(kind: &str, mut o: fos_json::Map) -> Value {
+fn row_of_parts(kind: &str, mut o: frde_json::Map) -> Value {
     let unchecked_but_few_to_copy_it_to = o.get("children").and_then(Value::as_array).is_some_and(|c| c.len() <= MAX_NODES);
     let short = |v: &Value| unchecked_but_few_to_copy_it_to && v.as_str().map_or(v.as_f64().or(v.as_bool().map(|_| 0.0)).is_some(), |s| s.len() <= MAX_LOOK);
     let mut look: Vec<(&str, Value)> = vec![];
@@ -390,7 +390,7 @@ impl Node {
     }
 
     pub fn actions(&self, visit: Press) {
-        let mut form = fos_json::Map::new();
+        let mut form = frde_json::Map::new();
         self.walk(&mut |n| {
             if let Node::Input { name, value, .. } = n {
                 form.insert(name.clone(), Value::String(if value.is_empty() { "5".into() } else { value.clone() }));

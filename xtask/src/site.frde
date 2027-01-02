@@ -83,7 +83,7 @@ fn page_with(name: &str, where_programs_run: &str) -> String {
 }
 
 fn page_of_the_database() -> Res<String> {
-    let _nobody_makes_it_again_while_we_read_it = frde_tools::vault::lock(&root().join("target/db.lock"))?;
+    let _nobody_makes_it_again_while_we_read_it = frde_tools::lock(&root().join("target/db.lock"))?;
     let made = lang::page_of_the_database()?;
     let read = |end: &str| fs::read_to_string(made.with_extension(end)).map_err(|e| format!("{}: {e}", made.display()));
     let (html, style, script) = (read("html")?, read("css")?, read("js")?);
@@ -209,7 +209,7 @@ fn version_of_exactly_these(files: &[&[u8]]) -> String {
 pub fn build(site: &Path) -> Res<()> {
     let site = site.canonicalize().map_err(|e| format!("{}: {e}", site.display()))?;
     let (public, server) = (site.join("public/os"), site.join("src/os"));
-    let model_that_people_are_told: fos_json::Value = fos_json::from_str(&page("model.json")).unwrap();
+    let model_that_people_are_told: frde_json::Value = frde_json::from_str(&page("model.json")).unwrap();
     let asked = fs::read_to_string(server.join("model.ts")).unwrap_or_default();
     if !asked.contains(&format!("const MODEL = {};", model_that_people_are_told["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model_that_people_are_told["id"]));

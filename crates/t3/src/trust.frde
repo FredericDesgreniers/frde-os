@@ -1,5 +1,5 @@
 use core::net::{IpAddr, Ipv4Addr};
-use fos_json::Value;
+use frde_json::Value;
 
 fn tailscale_encrypts_the_way_to(ip: Ipv4Addr) -> bool {
     // WHY: Tailscale gives out the addresses in 100.64.0.0/10, and encrypts all that goes there.

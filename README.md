@@ -99,5 +99,5 @@ the tests guarantee.
 ## License
 
 [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. The fonts
-have [their own](assets/fonts/LICENSES.txt). What you send in to be included is
+have [their own](frde-lang/libraries/web-ui/fonts/LICENSES.txt). What you send in to be included is
 under both, unless you say otherwise.

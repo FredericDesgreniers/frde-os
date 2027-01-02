@@ -5,7 +5,7 @@ use crate::{
     Rect,
 };
 use alloc::{format, string::String, vec::Vec};
-use fos_json::ToJson;
+use frde_json::ToJson;
 
 #[derive(ToJson)]
 pub struct Programs {

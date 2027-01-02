@@ -26,7 +26,7 @@ use core::cell::{Cell, RefCell};
 use fos_app::{Did, Fault, Host, Input, Program, Spaces, Trial};
 use frde_db::{BlockDevice, DbError, OpenError, Packs, WatchId, Woken};
 use fos_ui::{Map, Node, Spot, Theme};
-use fos_json::Value;
+use frde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fatal {
@@ -358,7 +358,7 @@ impl<D: BlockDevice> Runtime<D> {
         let asker = self.turn_that_asks.filter(|_| matches!(by, Actor::View { .. }) && !self.someone_else_asked_too);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.from_screen, body };
         let others_that_go_too = if let Body::EraseStarted { path } = &ev.body { self.state.files_that_may_quote(path) } else { vec![] };
-        let raw = fos_json::to_vec(&ev);
+        let raw = frde_json::to_vec(&ev);
         let changes = apply_and_say_what_changed(&mut self.state, &ev, raw.len());
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.learned.remove(name);
@@ -1029,7 +1029,7 @@ impl<D: BlockDevice> Runtime<D> {
 
     fn tell_how_its_request_ended(&mut self, name: &str, w: &Web, result: EffectResult, effect: &Effect) {
         let turn = effect.turn_that_waits;
-        let mut event = fos_json::json!({"type": "web", "tag": w.tag, "status": 0, "body": ""});
+        let mut event = frde_json::json!({"type": "web", "tag": w.tag, "status": 0, "body": ""});
         if effect.kind.watches() {
             event["watch"] = true.into();
         }
@@ -1172,7 +1172,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
     }
 
-    fn changes_if_it_works_with(&mut self, name: &str, values: fos_json::Map) -> Result<Vec<fos_app::Change>, String> {
+    fn changes_if_it_works_with(&mut self, name: &str, values: frde_json::Map) -> Result<Vec<fos_app::Change>, String> {
         let program = self.program(name)?;
         let old = &self.state.views[name].vars;
         let mut new = old.clone();
@@ -1381,7 +1381,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ViewSave { name, tree, code, file } => {
                 self.check_name_to_save(name)?;
                 let tree = tree.as_ref().filter(|_| code.is_none() && file.is_none()).ok_or("a view needs either a tree or code")?;
-                let size = fos_json::to_string(tree).len();
+                let size = frde_json::to_string(tree).len();
                 self.room(s.bytes_that_a_new_version_of_a_view_replaces(name), view_size(0, size))?;
                 tree.validate(&mut |a| parse_command(a).map(|_| ())).and_then(|_| tree.slip()).map_err(|e| e.0)
             }

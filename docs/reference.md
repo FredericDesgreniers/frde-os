@@ -248,7 +248,7 @@ repeats it exactly. Screenshots from `e2e` go to `run/shots`, also of a boot tha
 of it is one. A job says which files it sees, what it makes, and how many cores and how much memory it takes. What one makes, others need, and nothing
 else decides the order. What failed last time goes first, and then whatever has the longest work behind it.
 
-A job is closed in a folder with exactly the files that it named, without network, and with nobody's home (`jobs/src/closed.frde`). So a file that somebody forgot
+A job is closed in a folder with exactly the files that it named, without network, and with nobody's home (`frde-infra/jobs/src/closed.frde`). So a file that somebody forgot
 to name makes it fail, and never makes it be skipped wrongly. What worked is known by the content of all that the job saw, and is taken from there
 by every checkout on this computer: a program that another one compiled, or a boot that went well with the same kernel, `./do`, QEMU and firmware.
 A job that starts tools of this computer, such as Node, Chrome, QEMU or `sh`, says so, or they aren't there (`/usr`, `/etc`, `/opt`). Its result counts only for the same installed packages
@@ -303,16 +303,16 @@ other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.frde` h
 With `--all`, everything is compiled again too, and a job that fails out of exactly the same is a mistake, and named. So is a compile
 that makes something else than before. Which functions a test enters can differ a little each time, as its threads aren't always as quick.
 
-All checks on a computer share its cores and its memory, and one begins a job whenever there is room for it (`jobs/src/room.frde`). Two fifths of the memory are
+All checks on a computer share its cores and its memory, and one begins a job whenever there is room for it (`frde-infra/jobs/src/room.frde`). Two fifths of the memory are
 left to others. While a landing waits for room, nobody else begins a new job. What two of them want to do at the same time is done once. One that
 needs a lot of room gets it after three seconds of smaller ones going first. In one checkout, only one check runs at a time. What a check starts goes behind everything else on the computer.
 What compilers and tests in a closed folder say about themselves while they run (`frde-lang/REFERENCE.md`) is passed on to whoever listens, with the number that the process has
-outside and the place of the checkout (`jobs/src/passes_on.frde`). Nothing comes back, so it can't decide how a job ends.
+outside and the place of the checkout (`frde-infra/jobs/src/passes_on.frde`). Nothing comes back, so it can't decide how a job ends.
 A test that measures time gets four cores, on the fast ones if the processor has slow ones too.
 
 What is stuck is stopped after a quarter of an hour (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
 The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
-ones copy (`crates/run/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
+ones copy (`frde-lang/libraries/cost.frde`), which are the same however busy it is. So they need a processor with counters, and
 `/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
 
 ## Layers
@@ -362,8 +362,8 @@ two by itself and that is exactly what lands: the checks run on the result. What
 counts until another one passes that work or what was built on it. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./do review` asks the reviewer to check. The flag is
-needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `jobs`, `graph`, `sources`, `tries`, `marks`, `check`,
-`comments`, `lang` and `frde-lang/tools` and `proven.txt`, `./do`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+needed to change a `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `jobs`, `graph`, `sources`, `tries`, `marks`, `check`,
+`comments`, `lang` and `frde-lang/tools` and `crates/kernel/proven.txt`, any `do`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
@@ -376,10 +376,12 @@ The compiler makes itself, from a released one that `./do` downloads.
 - A layer only sees the others that `layers.toml` lists for it, and is compiled from nothing else. A name there that it doesn't use is refused.
 - `repos` in `layers.toml` names other repos that have layers too, each with a `layers.toml` of its own. One is looked for inside this
   folder first, and then next to it. What is in such a repo can only use what that repo names itself.
+- `crates/kernel/proven.txt` names the functions of the kernel that have to be proven to never fail, such as its heap and what reads the head of a disk. `./do sure` shows every other place
+  in the system that still can, 3299 so far, and why.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
-- `./do` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
-  and that makes `xtask`, which uses some layers and does everything else. Both always come from the released compiler and the `std` of that release,
+- `frde-lang/do` has what has to come before our own language, and the `./do` of each repo only starts it. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
+  and that makes the layer which `tool` in `layers.toml` names, `xtask` here, which does everything else. Both always come from the released compiler and the `std` of that release,
   because they say whether the compiler here works. So they and the layers that `xtask` uses can only use what the release understands.
 - A new checkout takes `xtask` and the cryptography from `~/.cache/frde-lang/shared`, if another one on this computer made them from exactly the same files, and else makes them and
   leaves them there. What nobody took for two weeks is removed. The queue, `./do night`, and `./do build`, `site`, `publish` and `database` always make their own `xtask` and cryptography. A landing without a queue
@@ -438,7 +440,7 @@ What it doesn't do yet:
 
 ## JSON
 
-Everything on the disk, and everything that agents, apps and services say, is JSON. `crates/json`
+Everything on the disk, and everything that agents, apps and services say, is JSON. `frde-lang/libraries/json`
 reads and writes it, and the compiler writes that code for a type:
 
 ```rust
@@ -453,7 +455,7 @@ enum Event { AppSet { name: String, #[json(default)] values: Map } }
   the function gives what is written instead. `first` is a function that gets the value before it's read. A word that
   means nothing where it is, is an error when it's compiled.
 - What it writes is the same to the byte as what `serde_json` wrote before, also numbers and the order
-  of keys, because old disks and fingerprints of apps depend on it. `crates/json/tests/form.frde` holds that.
+  of keys, because old disks and fingerprints of apps depend on it. `frde-lang/libraries/json/tests/form.frde` holds that.
 - It refuses text that is nested over 127 deep, numbers that don't fit, half characters, and anything after the end.
 - Other than with serde, a struct whose fields have names is always an object, and never a list.
 - A key that is there twice is an error in a type. In a `Value` the last one counts.

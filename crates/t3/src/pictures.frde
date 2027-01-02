@@ -1,6 +1,6 @@
 use crate::{ask::{decode, No}, Bridge, Reading, Ticket};
 use alloc::{string::{String, ToString}, vec::Vec};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const WHERE_T3_CODE_GIVES_PICTURES: &str = "/api/assets/";
 const KINDS_THAT_CAN_BE_SHOWN: &[&str] = &["image/gif", "image/jpeg", "image/png"];
@@ -59,7 +59,7 @@ impl Bridge {
         if status != 200 {
             return Some(Err(text));
         }
-        let v: Value = fos_json::from_str(&text).unwrap_or_default();
+        let v: Value = frde_json::from_str(&text).unwrap_or_default();
         let found = v["machine"].as_u64().zip(v["path"].as_str()).map(|(m, p)| Shown { machine: m as usize, path: p.into() });
         Some(found.ok_or("T3 Code named no place for it".into()))
     }

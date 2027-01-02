@@ -6,7 +6,7 @@ use crate::{
     vm::{Machine, Picture, Qmp, XYWidthHeight},
     web::{self, Said},
 };
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use fos_t3::trust;
 use std::{
     collections::VecDeque,
@@ -208,7 +208,7 @@ impl Viewer {
                 let _ = s.shutdown(std::net::Shutdown::Both);
             });
             let mut from = std::io::BufReader::new(s);
-            let object = |m: &[u8]| fos_json::from_slice::<Value>(m).ok().filter(Value::is_object);
+            let object = |m: &[u8]| frde_json::from_slice::<Value>(m).ok().filter(Value::is_object);
             let told = |v: Value| {
                 if !private {
                     return;
@@ -258,7 +258,7 @@ impl Viewer {
                 let a_frame_was_drawn = m.is_empty();
                 if a_frame_was_drawn {
                     waiting.lock().unwrap().pop_front();
-                } else if let Ok(events) = fos_json::from_slice::<Vec<Value>>(&m) {
+                } else if let Ok(events) = frde_json::from_slice::<Vec<Value>>(&m) {
                     self.give_input(&events);
                 }
             }
@@ -425,7 +425,7 @@ fn links_only_from_where_nobody_reads_along() {
         let (v, s) = (v.clone(), listener.accept().unwrap().0);
         thread::spawn(move || v.serve(s, from.parse().unwrap()));
         let mut page = Socket::connect(tcp, "localhost", "/key/pairing", 1 << 20).unwrap();
-        let mut hear = || text(page.read()).map(|m| fos_json::from_str::<Value>(&m).unwrap());
+        let mut hear = || text(page.read()).map(|m| frde_json::from_str::<Value>(&m).unwrap());
         assert_eq!(hear(), Some(json!({"private": private})));
         let (status, _) = t3.answer(&json!({"method": "PUT", "url": "t3://pairing", "body": "{}"}));
         assert_eq!(status, if private { 200 } else { 409 });

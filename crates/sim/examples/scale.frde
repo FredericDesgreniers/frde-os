@@ -118,7 +118,7 @@ fn main() {
     idle.show("one turn of the loop");
     commit.show("a key press, saved");
 
-    let state = fos_json::to_string(rt.state());
+    let state = frde_json::to_string(rt.state());
     let mut disk = rt.into_device();
     disk.reads = 0;
     let ((mut rt, report), d) = timed(|| fos_sim::open(disk, now, fos_sim::EXTENSIONS).ok().unwrap());
@@ -132,7 +132,7 @@ fn main() {
     let (mut far, mut near, mut one) = (Times::default(), Times::default(), Times::default());
     for _ in 0..60 {
         let n = first + rng.below(until - first);
-        let one_file: Command = fos_json::from_value(fos_json::json!({"do": "history.read", "event": n, "file": format!("notes/{}.md", rng.below(2000))})).unwrap();
+        let one_file: Command = frde_json::from_value(frde_json::json!({"do": "history.read", "event": n, "file": format!("notes/{}.md", rng.below(2000))})).unwrap();
         one.add(timed(|| drop(rt.submit(now, Actor::User, one_file).unwrap())).1);
         let n = first + rng.below(until - first);
         far.add(timed(|| rt.past(Moment::Event(n)).unwrap()).1);

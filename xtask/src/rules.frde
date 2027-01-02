@@ -1,9 +1,7 @@
-use crate::{
-    check::from_toml,
-};
-use fos_json::FromJson;
+use crate::check::from_toml;
+use frde_json::FromJson;
 use frde_jobs::Done;
-use frde_tools::hash_with;
+use frde_tools::{hash_with, layers::repos_named_in};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -52,26 +50,30 @@ impl Rule {
 #[derive(FromJson)]
 #[json(deny_unknown_fields)]
 struct Rules {
+    #[json(default)]
     rule: Vec<Rule>,
 }
 
 fn parse(text: &str) -> Result<Vec<Rule>, String> {
-    let all = from_toml::<Rules>(text).map_err(|e| format!("rules.toml: {e}"))?.rule;
-    let names: BTreeSet<_> = all.iter().map(|r| &r.rule).collect();
-    if names.len() != all.len() {
-        return Err("rules.toml has two rules with the same words.".into());
+    Ok(from_toml::<Rules>(text).map_err(|e| format!("rules.toml: {e}"))?.rule)
+}
+
+pub fn of_all_repos(text_of: &dyn Fn(&str) -> String) -> Result<Vec<Rule>, String> {
+    let mut all = parse(&text_of("rules.toml"))?;
+    for repo in repos_named_in(&text_of("layers.toml")) {
+        let theirs = parse(&text_of(&format!("{repo}/rules.toml"))).map_err(|why| format!("{repo}: {why}"))?;
+        all.extend(theirs.into_iter().map(|r| Rule { file: format!("{repo}/{}", r.file), test: format!("{repo}/{}", r.test), ..r }));
     }
-    Ok(all)
+    let names: BTreeSet<_> = all.iter().map(|r| &r.rule).collect();
+    if names.len() == all.len() { Ok(all) } else { Err("Two rules in rules.toml have the same words.".into()) }
 }
 
-pub fn gone(old: &str, new: &str) -> Vec<String> {
-    let names = |text| -> BTreeSet<String> { parse(text).unwrap_or_default().into_iter().map(|r| r.rule).collect() };
-    names(old).difference(&names(new)).cloned().collect()
+pub fn gone(old: &[Rule], new: &[Rule]) -> Vec<String> {
+    old.iter().filter(|r| !new.iter().any(|n| n.rule == r.rule)).map(|r| r.rule.clone()).collect()
 }
 
-pub fn new_or_changed_for_the_reviewer_to_judge(old: &str, new: &str) -> Vec<String> {
-    let old = parse(old).unwrap_or_default();
-    parse(new).unwrap_or_default().into_iter().filter(|r| !old.contains(r)).map(|r| r.rule).collect()
+pub fn new_or_changed_for_the_reviewer_to_judge(old: &[Rule], new: &[Rule]) -> Vec<String> {
+    new.iter().filter(|r| !old.contains(r)).map(|r| r.rule.clone()).collect()
 }
 
 fn with_a_switch_for_each_rule(text: &str, rules: &[(usize, &Rule)]) -> Result<String, String> {
@@ -116,7 +118,7 @@ fn with_all_its_switches(file: &str, text: Option<String>, rules: &[Rule]) -> Re
 }
 
 pub fn that_name_code_which_is_not_there_once(root: &Path) -> Vec<String> {
-    let rules = match parse(&fs::read_to_string(root.join("rules.toml")).unwrap_or_default()) {
+    let rules = match of_all_repos(&|file| fs::read_to_string(root.join(file)).unwrap_or_default()) {
         Ok(rules) => rules,
         Err(why) => return vec![why],
     };
@@ -126,7 +128,7 @@ pub fn that_name_code_which_is_not_there_once(root: &Path) -> Vec<String> {
 
 type RulesByTheirNumbers = BTreeMap<usize, Rule>;
 pub fn with_switches(text_of: &dyn Fn(&str) -> String) -> Result<(BTreeMap<String, String>, RulesByTheirNumbers), String> {
-    let rules = parse(&text_of("rules.toml"))?;
+    let rules = of_all_repos(text_of)?;
     let mut changed = BTreeMap::new();
     for file in rules.iter().map(|r| &r.file).collect::<BTreeSet<_>>() {
         changed.insert(file.clone(), with_all_its_switches(file, Some(text_of(file)), &rules)?);
@@ -162,15 +164,34 @@ mod tests {
     #[test]
     fn only_less_is_a_loss() {
         let (one, two) = (rule("one", "a", "b", "t"), rule("two", "a", "b", "t"));
+        let gone = |old: &str, new: &str| gone(&parse(old).unwrap(), &parse(new).unwrap());
+        let new_or_changed_for_the_reviewer_to_judge = |old: &str, new: &str| new_or_changed_for_the_reviewer_to_judge(&parse(old).unwrap(), &parse(new).unwrap());
         assert_eq!(gone(&one, &format!("{one}{two}")), [""; 0]);
         assert_eq!(gone(&format!("{one}{two}"), &two), ["one"]);
-        assert_eq!(gone(&one, "not a list"), ["one"]);
-        assert!(parse(&format!("{one}{one}")).is_err());
+        assert_eq!(gone(&one, ""), ["one"]);
+        assert!(of_all_repos(&|f| if f == "rules.toml" { format!("{one}{one}") } else { String::new() }).is_err());
         assert_eq!(new_or_changed_for_the_reviewer_to_judge(&one, &format!("{one}{two}")), ["two"]);
         assert_eq!(new_or_changed_for_the_reviewer_to_judge(&format!("{one}{two}"), &two), [""; 0]);
         for other in [rule("one", "c", "b", "t"), rule("one", "a", "c", "t"), rule("one", "a", "b", "other")] {
             assert_eq!((gone(&one, &other).len(), new_or_changed_for_the_reviewer_to_judge(&one, &other)), (0, vec!["one".to_string()]));
         }
+    }
+
+    #[test]
+    fn rules_of_other_repos_count_and_one_that_moves_there_is_not_gone() {
+        let (here, there) = (rule("one", "a", "b", "t"), rule("two", "a", "b", "t"));
+        let all = |own: String, theirs: String| of_all_repos(&|f| match f {
+            "layers.toml" => "repos = [\"db\"]".into(),
+            "rules.toml" => own.clone(),
+            "db/rules.toml" => theirs.clone(),
+            other => panic!("{other}"),
+        });
+        let before = all(format!("{here}{there}"), String::new()).unwrap();
+        let after = all(here.clone(), there).unwrap();
+        assert_eq!(after[1].file, "db/a/src/lib.frde");
+        assert_eq!((after[1].file_of_its_test(), after[1].name_of_its_test()), ("db/a/tests/t.frde", "t"));
+        assert_eq!(gone(&before, &after), [""; 0]);
+        assert!(all(here.clone(), here).is_err());
     }
 
     #[test]

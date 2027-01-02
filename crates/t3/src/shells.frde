@@ -4,7 +4,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const MOST_SHELLS_FOLLOWED: usize = 4;
 // WHY: only what was on its way in a power cut is ever asked again, so not all has to be remembered.

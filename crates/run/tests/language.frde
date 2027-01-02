@@ -2,9 +2,10 @@ use fos_app::{apply, diff, leads_to_something_or_right_next_to_it, Fault, Input,
 use fos_run::Host;
 use fos_run::App;
 use fos_ui::Node;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::cell::Cell;
 
+#[path = "../../../frde-lang/libraries/cost.frde"]
 mod cost;
 use cost::{bytes_in_use, most_megabytes, worked};
 
@@ -285,7 +286,7 @@ fn no_built_in_takes_more_than_is_free() {
 #[test]
 fn code_that_doesnt_fit_now_isnt_wrong() {
     let code = format!("let a; function view() {{ return ['x'] }} function f() {{ return\n{} }}", ";".repeat(300_000));
-    let open = format!("[\"open\",{},0]", fos_json::to_string(&code));
+    let open = format!("[\"open\",{},0]", frde_json::to_string(&code));
     let (mut room, host) = (fos_run::InsideASpace::default(), WithMemory(40, Cell::new(false)));
     for what in [&*open, r#"["view",{}]"#] {
         assert!(room.serve(what, &host).starts_with(r#"{"full":"line 2: this is too much code"#), "{what:.10}");
@@ -297,10 +298,10 @@ fn code_that_doesnt_fit_now_isnt_wrong() {
 #[test]
 fn a_trial_says_whether_it_all_fit() {
     let code = "let state = {n: 0}; function tick() { const l = Array(6000000).fill(0); state.n = l.length } function view() { return ['x'] }";
-    let what = format!("[\"try\",{},null]", fos_json::to_string(code));
+    let what = format!("[\"try\",{},null]", frde_json::to_string(code));
     for (free, didnt_fit) in [(40, true), (400, false)] {
         let said = fos_run::InsideASpace::default().serve(&what, &WithMemory(free, Cell::new(false)));
-        let said: Value = fos_json::from_str(&said).unwrap();
+        let said: Value = frde_json::from_str(&said).unwrap();
         assert_eq!((&said["ok"]["didnt_fit"], &said["ok"]["error"]), (&json!(didnt_fit), &Value::Null), "{said}");
     }
 }
@@ -716,7 +717,7 @@ fn only_so_much_comes_out() {
     }
     let written_with_six_letters_for_each = "\u{1}".repeat(5_000_000);
     for (places, typed) in [(2000, "x".repeat(100_000)), (200_000, "x".repeat(1000)), (1, written_with_six_letters_for_each)] {
-        let press = Press { button: Some("b".into()), form: fos_json::from_value(json!({"a": typed})).unwrap(), ..Default::default() };
+        let press = Press { button: Some("b".into()), form: frde_json::from_value(json!({"a": typed})).unwrap(), ..Default::default() };
         let code = format!("function view() {{ return [{{type: 'button', label: 'b', action: {{do: 'file.read', path: '{{{{a}}}}'.repeat({places})}}}}] }}");
         limited(&code, Some(Input::Press(press)), if places == 1 { "too l" } else { "too much was typed" });
     }
@@ -1040,7 +1041,7 @@ fn large_apps_are_paid_for() {
                 let mut changes = vec![];
                 let all = fos_app::size_to_keep(&before) + fos_app::size_to_keep(&app.vars);
                 assert!(most_megabytes(|| changes = diff(&before, &app.vars)) < 20 + ((8 * all as isize) >> 20), "{size}, {what}");
-                assert!(fos_json::to_string(&changes).len() < 200_000 + 2 * all, "{size}, {what}");
+                assert!(frde_json::to_string(&changes).len() < 200_000 + 2 * all, "{size}, {what}");
                 let mut after = before;
                 apply(&mut after, &changes);
                 assert!(after == app.vars, "{size}, {what}");
@@ -1253,7 +1254,7 @@ function view() { return {type: "box", width: third, pad: [third, 8.6], radius: 
     let plain = json!({"type": "box", "width": 33, "pad": [33, 9], "radius": 8, "col": [1, 2], "children": [
         {"type": "text", "text": "a", "bold": true, "strike": false, "mono": false},
         {"type": "canvas", "width": 10, "height": 10, "stretch": true, "shapes": [{"path": [[0, 33], [33, 0]], "smooth": true, "center": false}]}]});
-    assert_eq!(app.view(&Nothing).unwrap(), fos_json::from_value::<Node>(plain).unwrap());
+    assert_eq!(app.view(&Nothing).unwrap(), frde_json::from_value::<Node>(plain).unwrap());
 }
 
 #[test]
@@ -1268,7 +1269,7 @@ function view() { return [
 "##;
     let (mut app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
     let Node::Column { children } = app.view(&Nothing).unwrap() else { panic!() };
-    assert_eq!(children[0], fos_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
+    assert_eq!(children[0], frde_json::from_value(json!({"type": "row", "children": [{"type": "text", "text": "Hello"}]})).unwrap());
     press(&mut app, "Add", json!({}));
     assert_eq!(app.vars["state"]["n"], 1);
     let why = what_is_wrong_when_tried_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap_err();
@@ -1335,7 +1336,7 @@ const actions = {
     assert!(run("fly", Value::Null).unwrap_err().contains("only: add, reset"));
     let wrong = app.program.run(&app.vars, &Input::Run { action: "add".into(), with: Value::Null }, &Nothing);
     assert!(matches!(wrong, Err(fos_app::Fault::InputDoesntFit(why)) if why.contains("in an action: line 3")));
-    assert!(fos_json::to_string(&app.view(&Nothing).unwrap()).contains("add n to the sum"), "the app doesn't go on");
+    assert!(frde_json::to_string(&app.view(&Nothing).unwrap()).contains("add n to the sum"), "the app doesn't go on");
     what_is_wrong_when_tried_out(code, &Value::Null, &Nothing, &|_| Ok(())).unwrap();
 
     let e = App::start("const actions = {add: {run() {}}}", &Value::Null, &Nothing).err().unwrap();
@@ -1354,7 +1355,7 @@ fn after_ticks_that_start_only_from_what_was_kept(code: &str, inputs: usize) -> 
         let mut again = before.clone();
         apply(&mut again, &diff(&before, &app.vars));
         assert_eq!(again.to_string(), app.vars.to_string());
-        app.vars = fos_json::from_str(&app.vars.to_string()).unwrap();
+        app.vars = frde_json::from_str(&app.vars.to_string()).unwrap();
     }
     app.vars
 }
@@ -1409,7 +1410,7 @@ fn what_would_be_forgotten_is_refused() {
 
 #[test]
 fn differences_say_what_changed() {
-    let differ = |a: Value, b: Value| fos_json::to_value(diff(&a, &b));
+    let differ = |a: Value, b: Value| frde_json::to_value(diff(&a, &b));
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"x": 1, "y": [1, 2, 3]})), json!([{"at": ["y", 2], "to": 3}]));
     assert_eq!(differ(json!({"x": 1, "y": [1, 2]}), json!({"y": [1]})), json!([{"at": ["x"], "gone": true}, {"at": ["y", 1], "gone": true}]));
     assert_eq!(differ(json!({"x": 1}), json!({"x": 1})), json!([]));
@@ -1633,7 +1634,7 @@ fn tags_are_another_way_to_write_components() {
 fn more_than_words_in_a_text() {
     let same = |code: &str, tree: Value| {
         let (app, _) = App::start(code, &Value::Null, &Nothing).expect(code);
-        assert_eq!(app.view(&Nothing).expect(code), fos_json::from_value::<Node>(tree).unwrap(), "{code}");
+        assert_eq!(app.view(&Nothing).expect(code), frde_json::from_value::<Node>(tree).unwrap(), "{code}");
     };
     same("<button primary action={{do: 'view.close'}}> <icon name=\"x\"/> Close </button>", json!({"type": "row", "gap": 8, "pad": [8, 16], "radius": 12, "justify": "center", "width": "fit",
         "fill": "accent", "action": {"do": "view.close"}, "children": [{"type": "icon", "name": "x"}, {"type": "text", "text": "Close", "bold": true}]}));
@@ -1648,7 +1649,7 @@ fn code_that_is_only_tags_is_a_screen() {
     let code = "<column>\n  <heading>Hello</heading>\n  <button action={{do: 'view.close'}}>Close</button>\n</column>";
     let (app, _) = App::start(code, &Value::Null, &Nothing).unwrap();
     let same = json!({"type": "column", "children": [{"type": "heading", "text": "Hello"}, {"type": "button", "label": "Close", "action": {"do": "view.close"}}]});
-    assert_eq!(app.view(&Nothing).unwrap(), fos_json::from_value::<Node>(same).unwrap());
+    assert_eq!(app.view(&Nothing).unwrap(), frde_json::from_value::<Node>(same).unwrap());
     assert!(App::start(&format!("{code}\nlet a = 1"), &Value::Null, &Nothing).err().unwrap().contains("after the screen"));
 }
 
@@ -1727,7 +1728,7 @@ fn what_a_step_gives_can_always_be_read() {
     let says = |space: &mut fos_run::InsideASpace, what: Value| {
         let said = space.serve(&what.to_string(), &host);
         assert!(fos_app::can_be_read(&said), "{} MB: {what:.300}", said.len() >> 20);
-        fos_json::from_str::<Value>(&said).unwrap()
+        frde_json::from_str::<Value>(&said).unwrap()
     };
     let script = |code: &str| says(&mut Default::default(), json!(["script", code]));
     let letters = |n: u32| format!("const k = '\\u0001'.repeat(1900000); for (let i = 0; i < {n}; i++) os({{l: k}})");

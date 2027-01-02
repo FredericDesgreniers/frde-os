@@ -1,0 +1,58 @@
+# Rules that must always hold, each with the code that sees to it and the test that guards it. Whoever checks this repo takes them
+# out one at a time, and a test has to notice. `rules.toml` of frde_os says more. Paths begin in this folder.
+
+[[rule]]
+rule = "What a job sees stays as it is"
+file = "jobs/src/closed.frde"
+code = "mounts(\"\", &at(SEES), \"\", ONLY_TO_READ)?;"
+without = ""
+test = "jobs/tests/runs.frde what_a_job_did_not_name_is_not_there_and_makes_it_fail"
+
+[[rule]]
+rule = "What fails is never remembered"
+file = "jobs/src/run.frde"
+code = "done.as_ref().is_ok_and(|d| d.ok) && job.is_remembered()"
+without = "done.is_ok() && job.is_remembered()"
+test = "jobs/tests/runs.frde what_fails_is_never_remembered_and_what_ends_without_what_it_should_make_fails"
+
+[[rule]]
+rule = "A result only counts for exactly the same files"
+file = "jobs/src/job.frde"
+code = "[*at, &sum[..]]"
+without = "{ let _ = sum; [*at, \"\"] }"
+test = "jobs/tests/runs.frde one_gets_what_the_other_made_and_the_second_time_nothing_runs"
+
+[[rule]]
+rule = "A result that isn't whole is made again"
+file = "jobs/src/run.frde"
+code = "made.values().all(|sum| self.kept.has(sum))"
+without = "{ let _ = made; true }"
+test = "jobs/tests/runs.frde a_result_that_is_not_whole_is_made_again"
+
+[[rule]]
+rule = "What sees more than it named is never remembered"
+file = "jobs/src/job.frde"
+code = "self.place == Place::Closed && self.remembered == Remembered::IfAllThatItSeesIsTheSame"
+without = "true"
+test = "jobs/tests/runs.frde what_sees_more_than_it_named_is_never_remembered"
+
+[[rule]]
+rule = "A result only counts for the same tools of this computer"
+file = "jobs/src/job.frde"
+code = "&self.starts_tools"
+without = "&None::<ToolsOfThisComputer>"
+test = "jobs/tests/runs.frde what_starts_tools_runs_again_once_they_are_others"
+
+[[rule]]
+rule = "What fails later isn't believed any more"
+file = "jobs/src/run.frde"
+code = "!self.believes_what_is_known || job.remembered == Remembered::Never"
+without = "!self.believes_what_is_known"
+test = "jobs/tests/runs.frde one_that_fails_when_it_is_not_to_be_remembered_is_not_believed_later"
+
+[[rule]]
+rule = "A program that a queue starts can't see where it reads steps and reviews"
+file = "jobs/src/run.frde"
+code = "drop(open.env_remove(name))"
+without = "{ let _ = name; }"
+test = "jobs/tests/runs.frde what_sees_more_than_it_named_is_never_remembered"

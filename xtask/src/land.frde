@@ -1,5 +1,5 @@
 use crate::{AND_GOES, check, graph, passed::{folder_of_all_checkouts, turn, HowMuch}, rules, steps, vm::root};
-use frde_tools::nights::SAYS_THAT_THE_LAST_NIGHT_FAILED;
+use crate::nights::SAYS_THAT_THE_LAST_NIGHT_FAILED;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -112,24 +112,27 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
     Ok(nobody_had_a_hand_in_it().unwrap_or(false).then(|| file.clone()))
 }
 
+fn rules_at(dir: &Path, commit: &str) -> Vec<rules::Rule> {
+    rules::of_all_repos(&|file| git(dir, &["show", &format!("{commit}:{file}")]).unwrap_or_default()).unwrap_or_default()
+}
+
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
-        "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", ".cargo/config.toml", ".cargo/config", "do", "os",
-        "xtask/src/main.frde", "xtask/src/graph.frde", "xtask/src/sources.frde", "xtask/src/tries.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/hooks/pre-commit", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
+        "AGENTS.md", "CLAUDE.md", "deny.toml", "clippy.toml", "crates/kernel/proven.txt", ".cargo/config.toml", ".cargo/config", "os",
+        "xtask/src/main.frde", "xtask/src/graph.frde", "xtask/src/sources.frde", "xtask/src/tries.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/src/make.frde", "xtask/src/nights.frde", "xtask/hooks/pre-commit", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
     ];
-    let does_all_that_is_checked = |f: &str| f.starts_with("jobs/src/");
-    let judges_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| f.starts_with("tools/") || !f.contains('/') && (f == "proven.txt" || f.ends_with(".mjs")));
+    let does_all_that_is_checked = |f: &str| f.starts_with("frde-infra/");
+    let judges_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| f.starts_with("tools/") || !f.contains('/') && f.ends_with(".mjs"));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
-    let mut out = vec![];
+    let mut out: Vec<String> = rules::gone(&rules_at(dir, &base), &rules_at(dir, "HEAD")).iter().map(|r| format!("rules.toml, without the rule \"{r}\"")).collect();
     for f in changed(dir)? {
         let text_or_nothing_if_new_or_gone = |commit: &str| git(dir, &["show", &format!("{commit}:{f}")]).unwrap_or_default();
-        if f == "rules.toml" {
-            out.extend(rules::gone(&text_or_nothing_if_new_or_gone(&base), &text_or_nothing_if_new_or_gone("HEAD")).iter().map(|r| format!("{f}, without the rule \"{r}\"")));
+        if f.ends_with("rules.toml") {
             continue;
         }
         let (old, new) = (check::contract(&text_or_nothing_if_new_or_gone(&base)), check::contract(&text_or_nothing_if_new_or_gone("HEAD")));
         let (old, new) = (check::rules_from_what_it_owns_on(&old), check::rules_from_what_it_owns_on(&new));
-        if ALL_IN_THESE.contains(&f.as_str()) || judges_the_compiler(&f) || does_all_that_is_checked(&f) {
+        if ALL_IN_THESE.contains(&f.as_str()) || ["layers.toml", "do"].contains(&f.rsplit('/').next().unwrap()) || judges_the_compiler(&f) || does_all_that_is_checked(&f) {
             out.push(f);
         } else if [".rs", ".frde"].iter().any(|e| f.ends_with(e)) && old != new {
             out.push(format!("{f}, from:\n{old}\nto:\n{new}"));
@@ -218,9 +221,8 @@ pub fn print_what_a_reviewer_needs() {
     if changed.iter().any(|f| f.ends_with("layers.toml")) {
         println!("It changes layers.toml, which says who may use what. Say whether each change there is needed.");
     }
-    let rules = |commit: &str| git(&dir, &["show", &format!("{commit}:rules.toml")]).unwrap_or_default();
     let base = or_stop(git(&dir, &["merge-base", "main", "HEAD"]));
-    let entries = rules::new_or_changed_for_the_reviewer_to_judge(&rules(&base), &rules("HEAD"));
+    let entries = rules::new_or_changed_for_the_reviewer_to_judge(&rules_at(&dir, &base), &rules_at(&dir, "HEAD"));
     if !entries.is_empty() {
         println!("It adds or changes these rules in rules.toml. For each, say whether `without` takes out exactly that rule, and whether its test then fails because of that:\n- {}", entries.join("\n- "));
     }
@@ -305,6 +307,7 @@ mod tests {
     fn a_landing_says_so_from_a_night_that_failed_or_was_stopped_until_one_is_fine() {
         let r = Repo::with_a_topic("night");
         r.g(&["checkout", "-q", "main"]);
+        r.commit("rules.toml", "");
         r.commit("do", "#!/bin/sh\necho \"$@\" > ~/asked; until [ -e ~/end ] || [ ! -e ~/asked ]; do sleep 0.01; done; exit $(cat ~/end)\n");
         r.g(&["update-index", "--chmod=+x", "do"]);
         r.g(&["commit", "-qm", "x"]);
@@ -312,7 +315,7 @@ mod tests {
         r.g(&["checkout", "-q", "main"]);
         let home = r.0.join("run");
         fs::create_dir_all(&home).unwrap();
-        let begin = || Command::new(root().join("target/frde-tools")).arg("night").current_dir(&r.0).env("HOME", &home).spawn().unwrap();
+        let begin = || Command::new(root().join("target/xtask")).arg("night").current_dir(&r.0).env("HOME", &home).spawn().unwrap();
         let says_something = || what_the_last_night_found(&r.0.join(".git")).is_some();
         let ends_with = |code: &str| {
             fs::write(home.join("end"), code).unwrap();
@@ -638,10 +641,10 @@ mod tests {
     #[test]
     fn the_owner_decides_about_layers_and_what_judges_the_compiler_but_not_its_code() {
         let r = Repo::with_a_topic("owner");
-        for folder in ["frde-lang/src", "frde-lang/tools/src"] {
+        for folder in ["frde-lang/src", "frde-lang/tools/src", "crates/kernel"] {
             fs::create_dir_all(r.0.join(folder)).unwrap();
         }
-        for (file, owner) in [("layers.toml", true), ("frde-lang/src/a.frde", false), ("frde-lang/tools/src/new.frde", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
+        for (file, owner) in [("layers.toml", true), ("frde-lang/src/a.frde", false), ("frde-lang/tools/src/new.frde", true), ("crates/kernel/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
             r.commit(file, "");
             r.passes();
             if owner { r.refuses("owner") } else { drop(r.prepares()) }

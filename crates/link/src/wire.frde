@@ -111,7 +111,7 @@ impl Door {
             let Some(line) = self.held_until_less_goes_out.pop_front() else { break };
             match line {
                 Line::Said(who, text) => {
-                    let Ok(note) = fos_json::from_slice::<Note>(&text) else { continue };
+                    let Ok(note) = frde_json::from_slice::<Note>(&text) else { continue };
                     if self.may_say(rt, who, &note) {
                         self.host.hear(rt, now, self.own_screen, note)?;
                         self.pass_on(rt);
@@ -181,7 +181,7 @@ impl Door {
     fn pass_on<D: BlockDevice>(&mut self, rt: &mut Runtime<D>) {
         let _known_by_name = self.host.joined();
         for note in self.host.notes() {
-            let text = fos_json::to_string(&note);
+            let text = frde_json::to_string(&note);
             let to = note.only_for();
             for (who, _) in self.names.iter().filter(|(_, name)| to.is_none_or(|t| t == *name)) {
                 self.out.extend(say(*who, text.as_bytes()));

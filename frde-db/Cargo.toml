@@ -1,0 +1,14 @@
+# frde-lang compiles everything here from `layers.toml`. The libraries of others that it compiles are named here, so that Cargo
+# downloads them and `cargo deny` looks them up among those with known holes.
+[package]
+name = "libraries-of-others"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "there-is-none.rs"
+
+[dependencies]
+miniz_oxide = { version = "0.9", default-features = false, features = ["with-alloc"] }
+
+[workspace]

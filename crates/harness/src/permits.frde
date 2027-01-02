@@ -1,7 +1,7 @@
 use crate::types::{Actor, Disk};
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_app::{base64, unbase64};
-use fos_json::{json, FromJson, ToJson, Value};
+use frde_json::{json, FromJson, ToJson, Value};
 
 const A_QUESTION_WAITS_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 const MOST_WAITING_PER_ASKER: usize = 5;
@@ -74,7 +74,7 @@ impl What {
 
 impl Permission {
     pub fn all_that_is_signed(&self) -> String {
-        fos_json::to_value(self).to_string()
+        frde_json::to_value(self).to_string()
     }
     pub fn challenge(&self, checks: &Checks) -> String {
         base64url(&(checks.sha256)(self.all_that_is_signed().as_bytes()))
@@ -113,7 +113,7 @@ impl Passkey {
 
     fn approved(&self, challenge: &str, proof: &Proof, checks: &Checks) -> bool {
         let (Some(key), Some(client), Some(auth), Some(signature)) = (part(&self.public_key), part(&proof.client), part(&proof.auth), part(&proof.signature)) else { return false };
-        let Ok(said) = fos_json::from_slice::<Value>(&client) else { return false };
+        let Ok(said) = frde_json::from_slice::<Value>(&client) else { return false };
         let answers_this = said["type"] == "webauthn.get" && said["challenge"] == challenge;
         let nobody_drew_around_the_page = said["crossOrigin"] != true && said["topOrigin"].is_null();
         let page = said["origin"].as_str().is_some_and(|o| self.is_for_a_page_of(o));
@@ -167,7 +167,7 @@ impl Permits {
         let its = self.open(now).filter(|p| p.asker == asker).count();
         fits(its < MOST_WAITING_PER_ASKER && self.open(now).count() < MOST_WAITING, "too many questions wait for an answer already")?;
         let mut p = Permission { id: String::new(), asker, text: what.in_our_words(), what, until: now.saturating_add(A_QUESTION_WAITS_MS) };
-        let said = format!("{number_of_its_event} {now} {}", fos_json::to_value(&p));
+        let said = format!("{number_of_its_event} {now} {}", frde_json::to_value(&p));
         p.id = base64url(&(checks.sha256)(said.as_bytes()));
         Ok(p)
     }

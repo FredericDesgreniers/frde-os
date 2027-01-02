@@ -1,4 +1,4 @@
-use fos_json::{Map, Value};
+use frde_json::{Map, Value};
 
 pub fn read(text: &str) -> Result<Value, String> {
     let mut p = Parser { all: text, at: 0 };
@@ -185,7 +185,7 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::read;
-    use fos_json::json;
+    use frde_json::json;
 
     #[test]
     fn reads_all_that_our_files_use() {

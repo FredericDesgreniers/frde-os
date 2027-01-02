@@ -63,7 +63,7 @@ pub struct Machine<'h> {
     most_to_hold_for_what_goes_on: usize,
     ever_allocated: usize,
     pub random: u64,
-    pub commands: Vec<fos_json::Value>,
+    pub commands: Vec<frde_json::Value>,
     pub most_commands: usize,
     pub memory_of_commands: usize,
     pub bytes_given_away: usize,

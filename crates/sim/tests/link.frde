@@ -176,7 +176,7 @@ impl World {
         s.trouble = out.why_this_tab_cannot_be_used;
         s.words = out.words.unwrap_or(std::mem::take(&mut s.words));
         for note in s.tab.notes_for_other_tabs() {
-            let note = fos_json::to_string(&note);
+            let note = frde_json::to_string(&note);
             assert!(is_one_line(note.as_bytes()));
             if let (Some(who), false) = (s.number_on_the_wire, s.died_in_silence) {
                 s.on_its_way_there.push_back((up + s.line.ms_one_way, say(who, note.as_bytes())));
@@ -213,9 +213,9 @@ impl World {
         text.chars().map(String::from).chain(["Enter".into()]).for_each(|k| tab.event(now, Event::KeyOrEdit(k), b"").unwrap());
     }
     fn everyone_sees_what_the_machine_has(&self) {
-        let theirs = fos_json::to_value(self.state());
+        let theirs = frde_json::to_value(self.state());
         for (name, s) in &self.screens {
-            let mine = fos_json::to_value(s.tab.state_as_far_as_it_knows().unwrap_or_else(|| panic!("{name} never joined")));
+            let mine = frde_json::to_value(s.tab.state_as_far_as_it_knows().unwrap_or_else(|| panic!("{name} never joined")));
             for (k, v) in mine.as_object().unwrap() {
                 assert_eq!(*v, theirs[k], "{k} in {name}");
             }
@@ -229,11 +229,11 @@ return [{type: "input", name: "first", label: "First"}, {type: "input", name: "s
 impl World {
     fn goes_on_as_another_version(&mut self, name: &str) {
         let old = self.screens.get_mut(name).unwrap();
-        let (screen, handed, what_the_page_knows) = (old.tab.screen(), fos_json::to_string(&old.tab.hand_over_to_another_version()), old.plays);
+        let (screen, handed, what_the_page_knows) = (old.tab.screen(), frde_json::to_string(&old.tab.hand_over_to_another_version()), old.plays);
         self.cut(name, Hears::OfIt);
         self.open(name, screen);
         self.screens.get_mut(name).unwrap().plays = what_the_page_knows;
-        self.event(name, fos_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
+        self.event(name, frde_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
     }
     fn says(&self, name: &str) -> Vec<String> {
         self.screens[name].words.iter().map(|w| w.text.clone()).collect()
@@ -287,11 +287,11 @@ fn the_page_has_a_sheet_for_approvals() {
         w.run(60);
     };
     let sheet = |w: &mut World| match w.screens.get_mut("a").unwrap().outside.pop() {
-        Some(Outside::Approvals(all)) => fos_json::from_str::<fos_json::Value>(&all).unwrap(),
+        Some(Outside::Approvals(all)) => frde_json::from_str::<frde_json::Value>(&all).unwrap(),
         other => panic!("{other:?}"),
     };
     press(&mut w, "a", "Approvals");
-    assert_eq!(sheet(&mut w), fos_json::json!({"about": "", "passkeys": [], "waiting": []}));
+    assert_eq!(sheet(&mut w), frde_json::json!({"about": "", "passkeys": [], "waiting": []}));
     for name in ["phone", "laptop"] {
         w.event("a", Event::DoneOnTheSheetForApprovals(Command::PasskeyAdd { passkey: passkey(name) }));
         w.run(5);
@@ -304,7 +304,7 @@ fn the_page_has_a_sheet_for_approvals() {
     assert_eq!((&all["about"], &all["passkeys"][0]["id"]), (&p.id.as_str().into(), &"id-phone".into()));
     let what_the_page_hashes = all["waiting"][0].as_str().unwrap();
     assert_eq!(web(&hash(what_the_page_hashes.as_bytes())), p.challenge(&CHECKS));
-    let what_the_person_reads = &fos_json::from_str::<fos_json::Value>(what_the_page_hashes).unwrap()["text"];
+    let what_the_person_reads = &frde_json::from_str::<frde_json::Value>(what_the_page_hashes).unwrap()["text"];
     assert_eq!(*what_the_person_reads, p.text);
     w.event("a", Event::DoneOnTheSheetForApprovals(Command::PermissionGive { id: p.id.clone(), proof: yes(&p, "phone") }));
     w.run(5);
@@ -467,7 +467,7 @@ fn the_state_is_asked_for_once() {
     }
     assert_eq!((hellos, w.screens["a"].trouble), (1, Some("Connecting…")));
     for _it_hears_that_there_is_no_room in 0..3 {
-        w.screens.get_mut("a").unwrap().on_its_way_here.push_back((0, fos_json::to_string(&Note::Full { tab: "a".into() })));
+        w.screens.get_mut("a").unwrap().on_its_way_here.push_back((0, frde_json::to_string(&Note::Full { tab: "a".into() })));
         for _ in 0..200 {
             w.up += 16;
             w.step("a");
@@ -489,10 +489,10 @@ fn a_full_house_with_much_data_gets_in() {
     let mut w = World::with_blocks(1 << 16, 1);
     let rt = w.rt.as_mut().unwrap();
     for n in 0..200 {
-        let write = fos_json::json!({"do": "file.write", "path": format!("f{n}"), "content": format!("{n}\"").repeat(32_000 / (n.to_string().len() + 1))});
-        rt.submit(NOW, Actor::User, fos_json::from_value(write).unwrap()).unwrap();
+        let write = frde_json::json!({"do": "file.write", "path": format!("f{n}"), "content": format!("{n}\"").repeat(32_000 / (n.to_string().len() + 1))});
+        rt.submit(NOW, Actor::User, frde_json::from_value(write).unwrap()).unwrap();
     }
-    let size = fos_json::to_string(rt.state()).len();
+    let size = frde_json::to_string(rt.state()).len();
     assert!(size * 15 > 70 << 20, "only {size} bytes each, and all together have to be more than can wait");
     for n in 0..15 {
         w.open(&format!("s{n}"), None);
@@ -517,13 +517,13 @@ fn ball(s: &State) -> i64 {
     s.views["Ball"].vars["state"]["x"].as_i64().unwrap()
 }
 impl World {
-    fn at_the_machine(&mut self, command: fos_json::Value) {
-        let done = self.rt.as_mut().unwrap().submit(NOW + self.up, Actor::User, fos_json::from_value(command).unwrap()).unwrap();
+    fn at_the_machine(&mut self, command: frde_json::Value) {
+        let done = self.rt.as_mut().unwrap().submit(NOW + self.up, Actor::User, frde_json::from_value(command).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     }
     fn play(&mut self, name: &str, screen: u64) {
-        self.at_the_machine(fos_json::json!({"do": "view.save", "name": name, "code": BALL}));
-        self.at_the_machine(fos_json::json!({"do": "view.open", "name": name, "screen": screen}));
+        self.at_the_machine(frde_json::json!({"do": "view.save", "name": name, "code": BALL}));
+        self.at_the_machine(frde_json::json!({"do": "view.open", "name": name, "screen": screen}));
     }
     fn speed(&mut self, name: &str, speed: Speed) {
         let (s, up) = (self.screens.get_mut(name).unwrap(), self.up);
@@ -549,7 +549,7 @@ fn changes_put_together_do_what_they_did_one_by_one() {
         r#"{}"#, r#"{"a":1}"#, r#"{"a":2}"#, r#"{"b":1,"a":1}"#, r#"{"a":1,"b":1}"#, r#"{"a":[]}"#, r#"{"a":[1]}"#, r#"{"a":[1,2,3]}"#, r#"{"a":[3,2,1,0]}"#,
         r#"{"a":[[1,2],{"c":1}]}"#, r#"{"a":[[1,3],{"c":2,"d":[]}]}"#, r#"{"a":{"b":{"c":1}}}"#, r#"{"a":{"b":{"c":2,"d":1}},"e":0}"#,
         r#"{"t":"0123456789012345678901234567890123456789012345678901234567890123"}"#, r#"{"t":"0123456789012345678901234567890123456789012345678901234567890123and more"}"#,
-    ].into_iter().map(|s| fos_json::from_str::<fos_json::Value>(s).unwrap()).collect();
+    ].into_iter().map(|s| frde_json::from_str::<frde_json::Value>(s).unwrap()).collect();
     let (mut shorter, mut tried) = (0, 0);
     for a in &shapes {
         for b in &shapes {
@@ -559,7 +559,7 @@ fn changes_put_together_do_what_they_did_one_by_one() {
                     let (mut all, mut state) = (vec![], a.clone());
                     steps.iter().for_each(|s| fos_app::add_later_ones(&mut all, s));
                     fos_app::apply(&mut state, &all);
-                    assert_eq!(fos_json::to_string(&state), fos_json::to_string(d), "{a} {b} {c} {all:?}");
+                    assert_eq!(frde_json::to_string(&state), frde_json::to_string(d), "{a} {b} {c} {all:?}");
                     shorter += (all.len() < steps.iter().map(Vec::len).sum()) as u32;
                     tried += 1;
                 }
@@ -616,7 +616,7 @@ fn a_far_away_screen_still_sees_every_tick() {
 #[test]
 fn who_comes_back_only_hears_what_it_missed() {
     let mut w = with_a_ball_in_b();
-    w.at_the_machine(fos_json::json!({"do": "file.write", "path": "big", "content": "x".repeat(50_000)}));
+    w.at_the_machine(frde_json::json!({"do": "file.write", "path": "big", "content": "x".repeat(50_000)}));
     w.run(5);
     let screen = w.screens["b"].tab.screen();
     w.heard("b");
@@ -676,7 +676,7 @@ fn who_missed_too_much_gets_all_of_it() {
             w.speed("b", Speed { bytes_a_second: 1, ms_one_way: 0 });
         }
         for n in 0..60 {
-            w.at_the_machine(fos_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(30_000)}));
+            w.at_the_machine(frde_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(30_000)}));
             w.run(1);
         }
         w.heard("b");
@@ -698,12 +698,12 @@ fn ticks_of_two_apps_stay_apart() {
     w.run(A_SECOND);
     w.cut("b", Hears::OfIt);
     w.run(A_SECOND);
-    w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Ball"}));
+    w.at_the_machine(frde_json::json!({"do": "view.delete", "name": "Ball"}));
     w.run(A_SECOND);
     w.connect("b");
     w.run(5);
     assert!(is(&w.heard("b").pop().unwrap(), "events") && w.state().views["Second"].vars["state"]["x"].as_i64() > Some(50));
-    w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Second"}));
+    w.at_the_machine(frde_json::json!({"do": "view.delete", "name": "Second"}));
     w.run(A_SECOND);
     w.everyone_sees_what_the_machine_has();
 }
@@ -716,7 +716,7 @@ fn a_cut_at_any_moment_loses_nothing() {
             let mut w = with_a_ball_in_b();
             w.speed("b", Speed { bytes_a_second: 4000, ms_one_way: 50 });
             w.ask("b", "/write first x");
-            w.at_the_machine(fos_json::json!({"do": "file.write", "path": "second", "content": "y".repeat(2000)}));
+            w.at_the_machine(frde_json::json!({"do": "file.write", "path": "second", "content": "y".repeat(2000)}));
             w.run(moment);
             if also_the_power {
                 w.power_cut();
@@ -732,7 +732,7 @@ fn a_cut_at_any_moment_loses_nothing() {
             w.heard("b");
             w.connect("b");
             w.speed("b", INSTANT);
-            w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Ball"}));
+            w.at_the_machine(frde_json::json!({"do": "view.delete", "name": "Ball"}));
             w.run(A_SECOND);
             w.everyone_sees_what_the_machine_has();
             assert!(w.screens["b"].trouble.is_none() && w.state().files.contains_key("second"), "{moment}");
@@ -753,13 +753,13 @@ fn what_was_erased_is_not_kept_for_who_comes_back() {
         } else {
             w.speed("b", Speed { bytes_a_second: 1, ms_one_way: 0 });
             (0..5).for_each(|n| {
-                w.at_the_machine(fos_json::json!({"do": "file.write", "path": format!("before{n}"), "content": "x"}));
+                w.at_the_machine(frde_json::json!({"do": "file.write", "path": format!("before{n}"), "content": "x"}));
                 w.run(1);
             });
         }
-        w.at_the_machine(fos_json::json!({"do": "file.write", "path": "private", "content": "hunter2"}));
+        w.at_the_machine(frde_json::json!({"do": "file.write", "path": "private", "content": "hunter2"}));
         w.run(5);
-        w.at_the_machine(fos_json::json!({"do": "file.erase", "path": "private"}));
+        w.at_the_machine(frde_json::json!({"do": "file.erase", "path": "private"}));
         w.run(20 * A_SECOND);
         assert!(w.state().erasing.is_empty(), "it isn't erased yet");
         if it_was == "gone" {
@@ -778,12 +778,12 @@ fn what_was_erased_is_not_kept_for_who_comes_back() {
 fn a_copy_that_went_wrong_is_replaced() {
     let mut w = two();
     w.run(A_SECOND);
-    let wrong = Note::Events { tab: "b".into(), n: 99, after: w.state().events, events: vec![fos_json::from_str(r#"{"at":1,"by":"user","event":"file_written","path":"false","content":"x"}"#).unwrap()], beat: 0, saying: None };
-    w.screens.get_mut("b").unwrap().on_its_way_here.push_back((0, fos_json::to_string(&wrong)));
+    let wrong = Note::Events { tab: "b".into(), n: 99, after: w.state().events, events: vec![frde_json::from_str(r#"{"at":1,"by":"user","event":"file_written","path":"false","content":"x"}"#).unwrap()], beat: 0, saying: None };
+    w.screens.get_mut("b").unwrap().on_its_way_here.push_back((0, frde_json::to_string(&wrong)));
     w.run(1);
     assert!(w.screens["b"].tab.state_as_far_as_it_knows().unwrap().files.contains_key("false"));
     w.cut("b", Hears::OfIt);
-    w.at_the_machine(fos_json::json!({"do": "file.write", "path": "one", "content": "1"}));
+    w.at_the_machine(frde_json::json!({"do": "file.write", "path": "one", "content": "1"}));
     w.run(5);
     w.connect("b");
     w.run(A_SECOND);
@@ -830,7 +830,7 @@ fn a_screen_that_never_says_what_arrived_gets_no_more() {
 #[test]
 fn a_long_first_note_is_not_taken_for_silence() {
     let mut w = two();
-    w.at_the_machine(fos_json::json!({"do": "file.write", "path": "big", "content": "x".repeat(60_000)}));
+    w.at_the_machine(frde_json::json!({"do": "file.write", "path": "big", "content": "x".repeat(60_000)}));
     w.run(5);
     w.open("slow", None);
     w.speed("slow", Speed { bytes_a_second: 1000, ms_one_way: 50 });
@@ -950,7 +950,7 @@ fn chaos(seeds: std::ops::Range<u64>) {
             w.speed(&name, INSTANT);
             w.connect(&name);
         }
-        w.at_the_machine(fos_json::json!({"do": "view.delete", "name": "Ball"}));
+        w.at_the_machine(frde_json::json!({"do": "view.delete", "name": "Ball"}));
         w.run(2 * A_SECOND);
         w.everyone_sees_what_the_machine_has();
         let mut labels: Vec<_> = w.state().timers.values().map(|t| t.label.clone()).collect();
@@ -973,13 +973,13 @@ fn chaos_b() {
 }
 
 fn hello(name: &str) -> String {
-    fos_json::to_string(&Note::Hello { tab: name.into(), screen: None, seen: true, has: None })
+    frde_json::to_string(&Note::Hello { tab: name.into(), screen: None, seen: true, has: None })
 }
 fn delete(name: &str) -> String {
-    fos_json::to_string(&Note::Do { tab: name.into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) })
+    frde_json::to_string(&Note::Do { tab: name.into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) })
 }
 fn size(name: &str, width: i32, height: i32) -> String {
-    fos_json::to_string(&Note::Size { tab: name.into(), size: Size { width, height, touch: true } })
+    frde_json::to_string(&Note::Size { tab: name.into(), size: Size { width, height, touch: true } })
 }
 
 #[test]
@@ -989,8 +989,8 @@ fn hostile_screens() {
     w.run(5);
     let before = w.state().clone();
     let deep = "[".repeat(100_000);
-    let state = fos_json::to_string(&Note::Welcome { tab: "a".into(), n: 1, run: Run { boots: 1, first_joined_at: 1 }, screen: 1, state: Box::default(), saying: None });
-    let events = fos_json::to_string(&Note::Events { tab: "a".into(), n: 1, after: 0, events: vec![], beat: 1, saying: None });
+    let state = frde_json::to_string(&Note::Welcome { tab: "a".into(), n: 1, run: Run { boots: 1, first_joined_at: 1 }, screen: 1, state: Box::default(), saying: None });
+    let events = frde_json::to_string(&Note::Events { tab: "a".into(), n: 1, after: 0, events: vec![], beat: 1, saying: None });
     let bad = [String::new(), "{}".into(), "\u{0}".into(), deep, state, events, delete("x"), delete("a"), size("x", 1, 1), size("a", i32::MIN, i32::MAX), hello(&"n".repeat(65)), r#"{"do":{"tab":"c","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into()];
     for (i, note) in bad.iter().enumerate() {
         w.send(100 + i as u32, note);
@@ -1002,7 +1002,7 @@ fn hostile_screens() {
             let i = rng.below(note.len() as u64) as usize;
             note[i] = *rng.pick(&[0, b'"', b'{', b' ', b'9', 0x80, 0xff]);
         }
-        if fos_json::from_slice::<Note>(&note).is_err() {
+        if frde_json::from_slice::<Note>(&note).is_err() {
             let number_of_nobody = 1000 + n;
             w.on_the_way_to_the_machine.extend(say(number_of_nobody, &note));
         }
@@ -1013,17 +1013,17 @@ fn hostile_screens() {
     let numbers = [0, 1, before.events, u64::MAX];
     for n in numbers {
         for name in ["a", "nobody"] {
-            w.send(w.screens["a"].number_on_the_wire.unwrap(), &fos_json::to_string(&Note::Got { tab: name.into(), n }));
-            w.send(701, &fos_json::to_string(&Note::Got { tab: name.into(), n }));
+            w.send(w.screens["a"].number_on_the_wire.unwrap(), &frde_json::to_string(&Note::Got { tab: name.into(), n }));
+            w.send(701, &frde_json::to_string(&Note::Got { tab: name.into(), n }));
         }
     }
     w.run(100);
     assert_eq!(w.state(), &before);
     let say_hello = |w: &mut World, has| {
         w.said_to_strangers.clear();
-        w.send(702, &fos_json::to_string(&Note::Hello { tab: "liar".into(), screen: None, seen: true, has }));
+        w.send(702, &frde_json::to_string(&Note::Hello { tab: "liar".into(), screen: None, seen: true, has }));
         w.run(100);
-        let of_hellos = |n: &String| fos_json::from_str(n).ok().filter(|n| matches!(n, Note::Again { .. } | Note::Welcome { .. }));
+        let of_hellos = |n: &String| frde_json::from_str(n).ok().filter(|n| matches!(n, Note::Again { .. } | Note::Welcome { .. }));
         let answers: Vec<Note> = w.said_to_strangers.iter().filter_map(of_hellos).collect();
         let [answer] = <[Note; 1]>::try_from(answers).unwrap();
         answer
@@ -1101,7 +1101,7 @@ fn who_joins_hears_no_event_that_its_state_already_has() {
     w.door.hear(rt, NOW, &say(9, hello("c").as_bytes())).unwrap();
     w.door.step(rt, NOW, 0).unwrap();
     let heard = Lines::new(64 << 20).read(&w.door.send(usize::MAX)).into_iter().filter_map(|l| match l {
-        Line::Said(9, note) => fos_json::from_slice::<Note>(&note).ok(),
+        Line::Said(9, note) => frde_json::from_slice::<Note>(&note).ok(),
         _ => None,
     });
     let heard: Vec<Note> = heard.collect();
@@ -1135,8 +1135,8 @@ fn a_wire_that_nobody_reads() {
     let (now, rt) = (NOW + w.up, w.rt.as_mut().unwrap());
     for n in 0..8 {
         // WHY: only what changed is told, so it's something else each time.
-        let write = fos_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(1_500_000)});
-        let done = rt.submit(now, Actor::User, fos_json::from_value(write).unwrap()).unwrap();
+        let write = frde_json::json!({"do": "file.write", "path": "big", "content": n.to_string().repeat(1_500_000)});
+        let done = rt.submit(now, Actor::User, frde_json::from_value(write).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
         w.door.step(rt, now, w.up).unwrap();
     }
@@ -1163,8 +1163,8 @@ fn pictures_come_from_where_the_page_is_and_nowhere_else() {
     let mut w = World::new(3);
     w.open("a", None);
     w.run(20);
-    let page = fos_json::json!({"type": "picture", "src": "https://pictures.test/a.png", "label": "A"});
-    let save = Command::ViewSave { name: "Box".into(), tree: Some(fos_json::from_value(page).unwrap()), code: None, file: None };
+    let page = frde_json::json!({"type": "picture", "src": "https://pictures.test/a.png", "label": "A"});
+    let save = Command::ViewSave { name: "Box".into(), tree: Some(frde_json::from_value(page).unwrap()), code: None, file: None };
     let now = NOW + w.up;
     w.rt.as_mut().unwrap().submit(now, Actor::User, save).unwrap();
     let screen = w.screens["a"].tab.screen();
@@ -1174,7 +1174,7 @@ fn pictures_come_from_where_the_page_is_and_nowhere_else() {
     let asked = &w.screens["a"].asked_of_the_page;
     assert_eq!(asked.iter().map(|r| (&*r.method, &*r.url, std::str::from_utf8(&r.body).unwrap())).collect::<Vec<_>>(), [("POST", "./picture", r#"{"from":"https://pictures.test/a.png"}"#)]);
     assert!(asked[0].no_redirects);
-    let known = fos_json::to_string(&fos_json::to_value(w.state()));
+    let known = frde_json::to_string(&frde_json::to_value(w.state()));
     assert!(!known.contains("GIF89a") && w.state().effects.is_empty(), "nothing waits for it, and the log doesn't have it");
 }
 
@@ -1198,12 +1198,12 @@ impl World {
         let now = NOW + self.up;
         let rt = self.rt.as_mut().unwrap();
         rt.programs(now, Some(Programs::on_a_disk("Games", ["game"].into_iter().map(String::from)))).unwrap();
-        rt.submit(now, Actor::User, fos_json::from_value(fos_json::json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
+        rt.submit(now, Actor::User, frde_json::from_value(frde_json::json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
         self.run(2);
         self.rt.as_mut().unwrap().window(NOW + self.up, Some("A game")).unwrap();
         for name in self.screens.keys().cloned().collect::<Vec<_>>() {
             let screen = self.screens[&name].tab.screen().unwrap();
-            self.rt.as_mut().unwrap().submit_on(screen, NOW + self.up, Actor::User, fos_json::from_value(fos_json::json!({"do": "view.open", "name": fos_harness::PROGRAM})).unwrap()).unwrap();
+            self.rt.as_mut().unwrap().submit_on(screen, NOW + self.up, Actor::User, frde_json::from_value(frde_json::json!({"do": "view.open", "name": fos_harness::PROGRAM})).unwrap()).unwrap();
         }
         self.run(3);
     }
@@ -1232,7 +1232,7 @@ fn a_key(code: u32, down: bool) -> ForTheProgram {
 }
 fn pictures(lines: &[Line]) -> Vec<(u32, u64, bool)> {
     let note = |l: &Line| match l {
-        Line::Said(who, text) => match fos_json::from_slice(text) {
+        Line::Said(who, text) => match frde_json::from_slice(text) {
             Ok(Note::Picture { n, more_follows, .. }) => Some((*who, n, more_follows)),
             _ => None,
         },
@@ -1325,7 +1325,7 @@ fn pictures_wait_for_whoever_is_slow_and_are_sharp_once_nothing_moves() {
     for (who, name) in [(slow, "slow"), (quick, "quick"), (elsewhere, "elsewhere")] {
         w.send(who, &hello(name));
     }
-    let drew = |name: &str, picture: u64| fos_json::to_string(&Note::Drew { tab: name.into(), picture });
+    let drew = |name: &str, picture: u64| frde_json::to_string(&Note::Drew { tab: name.into(), picture });
     w.send(slow, &drew("slow", 0));
     w.send(quick, &drew("quick", 0));
     let (mut to_slow, mut to_quick) = (vec![], vec![]);
@@ -1364,15 +1364,15 @@ fn hostile_players() {
     w.draws(RED);
     w.run(3);
     let before = w.state().clone();
-    let press = |tab: &str, what: Vec<ForTheProgram>| fos_json::to_string(&Note::Press { tab: tab.into(), what });
+    let press = |tab: &str, what: Vec<ForTheProgram>| frde_json::to_string(&Note::Press { tab: tab.into(), what });
     w.send(50, &press("a", vec![a_key(1, true)]));
     w.send(51, &hello("never looked"));
     w.send(51, &press("never looked", vec![a_key(2, true)]));
     w.send(51, &press("a", vec![a_key(3, true)]));
-    w.send(51, &fos_json::to_string(&Note::Drew { tab: "a".into(), picture: u64::MAX }));
+    w.send(51, &frde_json::to_string(&Note::Drew { tab: "a".into(), picture: u64::MAX }));
     w.run(3);
     assert!(w.for_the_game().is_empty(), "only who looks at the window may use it");
-    w.send(51, &fos_json::to_string(&Note::Drew { tab: "never looked".into(), picture: u64::MAX }));
+    w.send(51, &frde_json::to_string(&Note::Drew { tab: "never looked".into(), picture: u64::MAX }));
     for _ in 0..20 {
         let any = [i32::MIN, -1, 0, i32::MAX];
         w.send(51, &press("never looked", (0..3000).flat_map(|n| [a_key(n, true), ForTheProgram::Button { which: u32::MAX - n, down: true }, ForTheProgram::By(any[n as usize % 4], any[n as usize / 4 % 4])]).collect()));
@@ -1385,13 +1385,13 @@ fn hostile_players() {
     w.run(2);
     assert!(w.for_the_game().iter().all(|e| matches!(e, ForTheProgram::Key { down: false, .. } | ForTheProgram::Button { down: false, .. })));
 
-    let part_of_a_picture = |size: (i32, i32), at: (i32, i32), part: String| fos_json::to_string(&Note::Picture { tab: "a".into(), n: 1, more_follows: false, size, at, part, pointer: Pointer { is_drawn_by_the_program: true, is_held: true } });
+    let part_of_a_picture = |size: (i32, i32), at: (i32, i32), part: String| frde_json::to_string(&Note::Picture { tab: "a".into(), n: 1, more_follows: false, size, at, part, pointer: Pointer { is_drawn_by_the_program: true, is_held: true } });
     let any = [i32::MIN, -1, 0, 1, 320, 100_000, i32::MAX];
     w.send(52, &hello("c"));
-    w.send(52, &fos_json::to_string(&Note::Drew { tab: "c".into(), picture: 0 }));
+    w.send(52, &frde_json::to_string(&Note::Drew { tab: "c".into(), picture: 0 }));
     let said = w.says_in_a_step();
     let good = said.iter().find_map(|l| match l {
-        Line::Said(52, text) => match fos_json::from_slice(text) {
+        Line::Said(52, text) => match frde_json::from_slice(text) {
             Ok(Note::Picture { part, .. }) => Some(part),
             _ => None,
         },
@@ -1422,7 +1422,7 @@ fn hostile_players() {
 
 fn one_with_a_form() -> World {
     let mut w = World::new(1);
-    w.at_the_machine(fos_json::json!({"do": "view.save", "name": "Form", "code": FORM}));
+    w.at_the_machine(frde_json::json!({"do": "view.save", "name": "Form", "code": FORM}));
     w.open("a", None);
     w.event("a", Event::PageSize(800, 600));
     w.run(5);
@@ -1466,7 +1466,7 @@ fn nobody_hears_of_a_lost_connection_while_an_update_is_expected_to_end_it() {
         if is_updating {
             let (now, one) = (NOW + w.up, Versions { now: Release { name: "one".into(), ..Default::default() }, ..Default::default() });
             w.rt.as_mut().unwrap().versions(now, Some(one)).unwrap();
-            w.at_the_machine(fos_json::json!({"do": "system.update"}));
+            w.at_the_machine(frde_json::json!({"do": "system.update"}));
             w.run(20);
         }
         w.cut("a", Hears::Nothing);
@@ -1501,13 +1501,13 @@ fn what_another_version_handed_over_wrongly_does_no_harm() {
     let long = "é".repeat(100_000);
     for handed in [
         r#"{"waits": [7, {"user": {"do": "was.removed"}}, {"user": {"do": "file.write", "path": "kept", "content": "x"}}]}"#.to_string(),
-        fos_json::json!({"half_done": {"prompt": long, "marked_in_the_prompt": [u32::MAX, 1], "types_in": {"input": "first", "marked": [3, u32::MAX]}, "pages": [{"leaf": "Form", "typed": {"first": long}, "scrolled": i32::MAX}, {"leaf": "gone", "scrolled": i32::MIN}, {"shows": "nothing"}]}}).to_string(),
+        frde_json::json!({"half_done": {"prompt": long, "marked_in_the_prompt": [u32::MAX, 1], "types_in": {"input": "first", "marked": [3, u32::MAX]}, "pages": [{"leaf": "Form", "typed": {"first": long}, "scrolled": i32::MAX}, {"leaf": "gone", "scrolled": i32::MIN}, {"shows": "nothing"}]}}).to_string(),
         r#"{"waits": [null]}"#.into(),
         "{}".into(),
     ] {
         w.cut("a", Hears::OfIt);
         w.open("a", None);
-        w.event("a", fos_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
+        w.event("a", frde_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
         w.event("a", Event::PageSize(800, 600));
         w.run(40);
         w.types("a", &["y", "Backspace"]);

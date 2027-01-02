@@ -562,13 +562,13 @@ fn a_quick_turn_of_the_wheel_goes_all_the_way(m: &mut Machine) {
     thread::sleep(Duration::from_millis(900));
     let shot = |m: &mut Machine| {
         let path = m.dir.join("wheel.ppm");
-        m.qmp("screendump", fos_json::json!({"filename": path.to_str()}));
+        m.qmp("screendump", frde_json::json!({"filename": path.to_str()}));
         fs::read(path).unwrap()
     };
     let before = shot(m);
-    let notch = |down: bool| fos_json::json!({"type": "btn", "data": {"button": "wheel-down", "down": down}});
+    let notch = |down: bool| frde_json::json!({"type": "btn", "data": {"button": "wheel-down", "down": down}});
     let turn: Vec<_> = (0..15).flat_map(|_| [notch(true), notch(false)]).collect();
-    let in_one_report = fos_json::json!({"events": turn});
+    let in_one_report = frde_json::json!({"events": turn});
     m.qmp("input-send-event", in_one_report);
     thread::sleep(Duration::from_millis(900));
     let after = shot(m);
@@ -589,7 +589,7 @@ fn a_sharp_screen_is_drawn_sharp(m: &mut Machine) {
     m.screenshot("7-sharp");
     let colours_as_they_are_after_a_short_header = "sharp.ppm";
     let path = m.dir.join(colours_as_they_are_after_a_short_header);
-    m.qmp("screendump", fos_json::json!({"filename": path.to_str()}));
+    m.qmp("screendump", frde_json::json!({"filename": path.to_str()}));
     let shot = fs::read(path).unwrap();
     let colours = &shot[shot.len() - 3 * 2560 * 1600..];
     let at = |x: usize, y: usize| &colours[3 * (2560 * y + x)..][..3];
@@ -661,7 +661,7 @@ impl PageOverASocket {
             assert!(self.began.elapsed() < vm::STUCK, "never got to: {what}");
             self.tab.step(1_800_000_000_000 + up, up).unwrap();
             for note in self.tab.notes_for_other_tabs() {
-                if self.socket.send(&Message::Text(fos_json::to_string(&note))).is_err() {
+                if self.socket.send(&Message::Text(frde_json::to_string(&note))).is_err() {
                     return false;
                 }
             }
@@ -679,14 +679,14 @@ impl PageOverASocket {
         true
     }
     fn is_told(&mut self, n: u64, seen: u64) -> (u64, String) {
-        let note = fos_json::json!({"ask": {"tab": "looks", "n": n, "seen": seen, "question": {"things": {"under": "f/", "known": null, "most": 99}}}});
-        self.socket.send(&Message::Text(fos_json::to_string(&note))).unwrap();
+        let note = frde_json::json!({"ask": {"tab": "looks", "n": n, "seen": seen, "question": {"things": {"under": "f/", "known": null, "most": 99}}}});
+        self.socket.send(&Message::Text(frde_json::to_string(&note))).unwrap();
         self.socket.pipe.set_read_timeout(Some(vm::STUCK)).unwrap();
         let mut all = vec![];
         while !all.ends_with(b"\n") {
             all.extend(bytes_of(self.socket.read().unwrap()));
         }
-        let told = fos_json::from_slice::<fos_json::Value>(&all).unwrap();
+        let told = frde_json::from_slice::<frde_json::Value>(&all).unwrap();
         assert_eq!(told["told"]["n"], n, "{told:?}");
         (told["told"]["looked"]["upto"].as_u64().unwrap(), told.to_string())
     }
@@ -745,9 +745,9 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     let mut broken = key.clone();
     broken[40] ^= 1;
     for (n, name, key) in [(900, "broken", broken), (901, "whole", key)] {
-        let passkey = fos_json::json!({"id": name, "key": fos_app::base64(&key), "site": "localhost", "name": name});
-        let note = fos_json::json!({"do": {"tab": "elsewhere", "n": n, "wanted": {"user": {"do": "passkey.add", "passkey": passkey}}}});
-        e.socket.send(&Message::Text(fos_json::to_string(&note))).unwrap();
+        let passkey = frde_json::json!({"id": name, "key": fos_app::base64(&key), "site": "localhost", "name": name});
+        let note = frde_json::json!({"do": {"tab": "elsewhere", "n": n, "wanted": {"user": {"do": "passkey.add", "passkey": passkey}}}});
+        e.socket.send(&Message::Text(frde_json::to_string(&note))).unwrap();
     }
     assert!(e.comes_to("a passkey", |s| !s.permits.passkeys.is_empty()));
     let names: Vec<_> = e.tab.state_as_far_as_it_knows().unwrap().permits.passkeys.iter().map(|p| &p.name).collect();
@@ -980,7 +980,7 @@ fn kernel_panic_recovers(m: &mut Machine) {
     let saved = m.last_event_it_saved();
     let from = m.said_since_the_last_start.len();
     let hardware_fault_that_the_kernel_can_not_handle = "inject-nmi";
-    m.qmp(hardware_fault_that_the_kernel_can_not_handle, fos_json::json!({}));
+    m.qmp(hardware_fault_that_the_kernel_can_not_handle, frde_json::json!({}));
     m.expect_after(from, "PANIC: processor exception 2");
     let open = m.expect_after(from, "OPEN events=");
     assert!(open.contains(&format!("events={} ", saved + 1)), "{open}");

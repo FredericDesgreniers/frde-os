@@ -1,6 +1,6 @@
 pub use crate::web::base64;
 use crate::{fetch, web};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, Read, Write},
@@ -34,7 +34,7 @@ fn file() -> PathBuf {
 // WHY: no error here quotes Google's answer, because that holds the tokens.
 fn ask_for_tokens(form: &[(&str, &str)]) -> Result<Value, String> {
     let r = fetch::fetch(&fetch::form(WHERE_TOKENS_ARE_MADE, form), Duration::from_secs(20)).map_err(|e| format!("Google can't be reached: {e}"))?;
-    let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
+    let v: Value = frde_json::from_slice(&r.body).unwrap_or_default();
     match v["error"].as_str() {
         Some("invalid_grant") => Err("the sign-in to Google has expired or was taken back. Run `./do connect google` again on the computer that runs this one".into()),
         Some(why) => Err(format!("Google refused to sign in: {why}")),
@@ -51,7 +51,7 @@ fn token(v: &Value) -> Token {
 
 impl Google {
     pub fn that_connect_left() -> Option<Google> {
-        let v: Value = fos_json::from_str(&fs::read_to_string(file()).ok()?).ok()?;
+        let v: Value = frde_json::from_str(&fs::read_to_string(file()).ok()?).ok()?;
         let text = |name: &str| v[name].as_str().map(String::from);
         Some(Google { id: text("client_id")?, secret: text("client_secret")?, makes_new_tokens: text("refresh_token")?, token: Mutex::new(None) })
     }
@@ -81,7 +81,7 @@ fn name_and_secret_from_googles_file(path: Option<&str>) -> Result<(String, Stri
         3. Under Clients, make one of the type \"Desktop app\" and download its JSON file.\n\
         4. Run: ./do connect google path/to/that/file.json";
     let text = fs::read_to_string(&at).map_err(|e| if path.is_some() { format!("{}: {e}", at.display()) } else { help.into() })?;
-    let v: Value = fos_json::from_str(&text).map_err(|e| format!("{} isn't JSON: {e}", at.display()))?;
+    let v: Value = frde_json::from_str(&text).map_err(|e| format!("{} isn't JSON: {e}", at.display()))?;
     let v = if v["installed"].is_object() { &v["installed"] } else { &v };
     match (v["client_id"].as_str(), v["client_secret"].as_str()) {
         (Some(id), Some(secret)) => Ok((id.into(), secret.into())),

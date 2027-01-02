@@ -2,7 +2,7 @@ use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec
 use crate::permits::{Passkey, Permission, Proof};
 use fos_app::{Change, Input, MemoryForApps, Press};
 use fos_ui::{Node, Spot};
-use fos_json::{FromJson, Map, ToJson, Value};
+use frde_json::{FromJson, Map, ToJson, Value};
 pub use fos_layout::Layout;
 #[cfg(feature = "programs")]
 use crate::{ProgramRun, Programs, Window};

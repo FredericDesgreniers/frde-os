@@ -1,6 +1,6 @@
 use crate::{bundle, script, try_out, Host, Program};
 use fos_app::{can_be_read, Fault, Input};
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 
 const BYTES_THAT_BOTH_SIDES_WRITE_AND_READ_IN_A_STEP: u64 = 12;
 
@@ -30,7 +30,7 @@ impl InsideASpace {
 
     fn answer(&mut self, what: &str, host: &dyn Host) -> Result<Option<Json>, Fault> {
         self.who_asked_may_be_wrong = false;
-        let mut what: Json = fos_json::from_str(what).map_err(|e| Fault::Broke(format!("that isn't JSON: {e}")))?;
+        let mut what: Json = frde_json::from_str(what).map_err(|e| Fault::Broke(format!("that isn't JSON: {e}")))?;
         let mut part = |n: usize| what.get_mut(n).map_or(Json::Null, Json::take);
         let (kind, first, second) = (part(0), part(1), part(2));
         let text = |v: &Json| v.as_str().unwrap_or("").to_string();
@@ -68,11 +68,11 @@ impl InsideASpace {
             }
             "every" => json!(p.ms_between_ticks(&first, host)?),
             "run" => {
-                let input = fos_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
+                let input = frde_json::from_value(second).map_err(|e| Fault::Broke(format!("that isn't an input: {e}")))?;
                 self.who_asked_may_be_wrong = matches!(input, Input::Run { .. });
                 p.run(&first, &input, host)?.as_a_space_says_it()
             }
-            "view" => fos_json::to_value(p.view(&first, host)?),
+            "view" => frde_json::to_value(p.view(&first, host)?),
             _ => return Err(Fault::Broke("nobody here knows what that means".into())),
         }))
     }

@@ -1,6 +1,6 @@
-use super::{name_of, parts, try_all, Language, LAYERS_OF_THE_DATABASE, SIX_AS_EACH_IS_SMALL};
-use crate::{layers::Layers, new_folder, read, run::{ends_and_says, said, LONG_FOR_A_COMPILE}, write, Res};
-use std::{fs, path::PathBuf, process::Command};
+use super::{name_of, parts, try_all, Language, SIX_AS_EACH_IS_SMALL};
+use crate::{every_file_in, layers::{all_that_it_names, listed, Layer, Layers}, new_folder, read, run::{ends_and_says, said, LONG_FOR_A_COMPILE}, write, Res};
+use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, process::Command};
 
 const PAGES: [&str; 11] = ["tags", "waits", "frail", "holds", "uses", "look", "data", "places", "window", "signs", "again"];
 const APPS: [&str; 6] = ["look", "look_dark", "data", "data_narrow", "signs", "attacks"];
@@ -15,7 +15,7 @@ enum Part {
     Serves(&'static str),
     App(&'static str),
     AnAppAndItsServer,
-    AnAppFollowsTheDatabase,
+    AppOfARepo(String),
     Wrong { what: String, text: String },
     Library(&'static str),
     LetsNobodyIn,
@@ -36,7 +36,7 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
 
     let mut all: Vec<Part> = takes_most_of_a_minute.into_iter().map(Program).collect();
     if given.is_empty() {
-        all.extend([Serves("a-program"), Serves("shared"), AnAppAndItsServer, AnAppFollowsTheDatabase, words(&["tests/web/live.mjs", "3000", &seed.to_string()]), Small(seed), Styled]);
+        all.extend([Serves("a-program"), Serves("shared"), AnAppAndItsServer, words(&["tests/web/live.mjs", "3000", &seed.to_string()]), Small(seed), Styled]);
         all.extend(APPS.map(App));
         all.extend(["names", "sums", "rows"].map(|t| words(&[&format!("tests/web/{t}.mjs")])));
         all.extend(random("tests/web/crossing.mjs", "target/js/crossing", "4", 2));
@@ -47,7 +47,8 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
         }
         let pages = PAGES.iter().map(|p| format!("tests/web/{p}.frde")).collect::<Vec<_>>();
         all.extend(pages.iter().cloned().chain(["tests/web/served.frde", "examples/web/crate.frde"].map(String::from)).map(Served));
-        all.extend(pages.into_iter().chain(["tests/web/stored.frde", "examples/web/card.frde"].map(String::from)).map(Page));
+        all.extend(pages.into_iter().chain(["examples/web/card.frde".to_string()]).chain(in_repos(&language.root, |l| (l.at != ".").then(|| l.folder().join("tests")))?).map(Page));
+        all.extend(in_repos(&language.root, |l| Some(l.repo.join("examples")))?.into_iter().map(AppOfARepo));
     }
     all.extend(programs.into_iter().map(Program));
     if given.is_empty() {
@@ -61,6 +62,13 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
         try_all(&[LetsNobodyIn], 1, Part::name, |part| with.try_it(0, part))?;
     }
     sum
+}
+
+// WHY: a program with a script of the same name next to it is the test of a layer that is made for pages, in any of the repos, and in `examples` it's an app.
+fn in_repos(root: &Path, folder_of: impl Fn(&Layer) -> Option<PathBuf>) -> Res<Vec<String>> {
+    let folders: BTreeSet<PathBuf> = listed(root)?.layers.iter().filter(|l| !l.is_of_others && !l.is_one_file()).filter_map(folder_of).collect();
+    let all = folders.iter().flat_map(|f| every_file_in(f)).filter(|f| f.extension().is_some_and(|e| e == "frde") && f.with_extension("mjs").is_file());
+    Ok(all.map(|f| f.to_string_lossy().to_string()).collect())
 }
 
 impl Part {
@@ -77,7 +85,7 @@ impl Part {
             Wrong { what, .. } => what.clone(),
             Library(of) => format!("a library with {of}"),
             AnAppAndItsServer => "an app and its server".into(),
-            AnAppFollowsTheDatabase => "an app that follows the database".into(),
+            AppOfARepo(file) => format!("{file} as an app"),
             LetsNobodyIn => "serve.mjs".into(),
         }
     }
@@ -108,17 +116,21 @@ impl Tries<'_> {
         if over.ok() { Ok(()) } else { Err(over.first(20)) }
     }
 
-    fn in_chrome(&self, page: &str, name: &str) -> Res<()> {
-        let sizes = if name == "data" { &["780,580", "1400,900"][..] } else { &["780,580"] };
-        sizes.iter().try_for_each(|size| self.node(&["tests/web/page.mjs", page, &format!("tests/web/{name}.mjs"), size]))
+    fn in_chrome(&self, page: &str, source: &str) -> Res<()> {
+        let sizes = if name_of(source) == "data" { &["780,580", "1400,900"][..] } else { &["780,580"] };
+        sizes.iter().try_for_each(|size| self.node(&["tests/web/page.mjs", page, &if source.starts_with("examples/") { format!("tests/web/{}.mjs", name_of(source)) } else { source.replace(".frde", ".mjs") }, size]))
     }
 
     fn builds(&self, how: &str, file: &str, to: &str) -> Res<()> {
         let source = read(self.language.at.join(file))?;
         let uses = |start: &str| source.lines().any(|l| l.trim_start().starts_with(&format!("use {start}")[..]));
-        let components = [("fos_web_", "fos_web_ui=../crates/web-ui/src/lib.frde"), ("fos_web_d", "fos_web_data=../crates/web-data/src/lib.frde"), ("fos_web_db", "fos_web_db=../crates/web-db/src/lib.frde")];
-        let made_of: Vec<&str> = components.into_iter().filter(|(start, _)| uses(start)).map(|(_, layer)| layer).collect();
-        self.language.makes(&[&["build", "--all", how], &made_of[..], &[file, "-o", to]].concat(), 12)
+        let layers = listed(&self.language.root)?.layers;
+        let made_of = match layers.iter().find(|l| !l.is_of_others && file.starts_with(&*l.folder().to_string_lossy())) {
+            Some(its) => Layers::up_to(&self.language.root, &its.name).words()?,
+            None if uses("frde_web_") => Layers::up_to(&self.language.root, "frde-web-data").words()?,
+            None => vec![],
+        };
+        self.language.makes(&[&["build", "--all", how], &made_of.iter().map(|w| &w[..]).collect::<Vec<_>>()[..], &[file, "-o", to]].concat(), 12)
     }
 
     fn try_it(&self, n: usize, part: &Part) -> Res<()> {
@@ -138,11 +150,11 @@ impl Tries<'_> {
             Styled => self.a_page_looks_as_its_libraries_say_first_and_what_they_name_comes_along(),
             Page(file) => {
                 self.builds("--js", file, &self.file(&format!("{}.js", name_of(file))))?;
-                self.in_chrome(&self.file(&format!("{}.html", name_of(file))), name_of(file))
+                self.in_chrome(&self.file(&format!("{}.html", name_of(file))), file)
             }
             Served(file) => {
                 self.builds("--server", file, &self.file(&format!("served/{}.js", name_of(file))))?;
-                self.in_chrome(&self.file(&format!("served/{}.server.js", name_of(file))), name_of(file))
+                self.in_chrome(&self.file(&format!("served/{}.server.js", name_of(file))), file)
             }
             Serves(name) => {
                 let made = self.file(&format!("program/{name}"));
@@ -175,16 +187,12 @@ impl Tries<'_> {
                 write(folder.join("letters.css"), letters)?;
                 self.node(&["tests/web/asks_app.mjs", &self.language.frde.to_string_lossy(), &folder.to_string_lossy(), &app])
             }
-            AnAppFollowsTheDatabase => {
-                let (folder, app) = (self.language.folder("js/stock")?, self.file("stock/Stock"));
-                let database = match std::env::var(LAYERS_OF_THE_DATABASE) {
-                    Ok(told) => told.split(' ').map(String::from).collect(),
-                    Err(_) => Layers::up_to(&self.language.root, "db_server").words()?,
-                };
-                let words = [vec!["build", "--app"], database.iter().map(|w| &w[..]).collect(), vec!["fos_web_ui=../crates/web-ui/src/lib.frde", "examples/app/Stock.frde", "-o", &app]].concat();
-                self.language.makes(&words, 12)?;
+            AppOfARepo(file) => {
+                let (folder, app) = (self.language.folder(&format!("js/{}", name_of(file)))?, self.file(&format!("{0}/{0}", name_of(file))));
+                let layers = all_that_it_names(&self.language.root, file.as_ref())?;
+                self.language.makes(&[&["build", "--app"], &layers.iter().map(|w| &w[..]).collect::<Vec<_>>()[..], &[file, "-o", &app]].concat(), 12)?;
                 write(style_of(&app), read(style_of(&app))? + &self.letters()?)?;
-                self.node(&["tests/web/stock_app.mjs", &program_of(&app), &folder.to_string_lossy()])
+                self.node(&[&file.replace(".frde", ".mjs"), &program_of(&app), &folder.to_string_lossy()])
             }
             LetsNobodyIn => self.node(&["tests/web/hosts.mjs", &self.file("served/served.server.js")]),
         }
@@ -210,7 +218,7 @@ impl Tries<'_> {
 
     // WHY: these bring no letters, and not every system has some.
     fn letters(&self) -> Res<String> {
-        let font = said(Command::new("base64").stdin(fs::File::open(self.language.root.join("assets/fonts/mono.ttf")).map_err(|e| e.to_string())?))?;
+        let font = said(Command::new("base64").stdin(fs::File::open(self.language.at.join("libraries/web-ui/fonts/mono.ttf")).map_err(|e| e.to_string())?))?;
         Ok(format!("\n@font-face {{ font-family: own; src: url(\"data:font/ttf;base64,{}\"); }}\nbody {{ font-family: own; }}\n", font.replace('\n', "")))
     }
 

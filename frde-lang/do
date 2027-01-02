@@ -1,0 +1,32 @@
+#!/bin/sh
+# Everything that one does with this language, and with the repos that use it, which start it with their folder in FRDE_FOR. Here is only what
+# has to come before our own language: a released compiler, downloaded once and refused if it isn't the one that is named here.
+# It makes `tools`, and that makes and does all the rest.
+L="$(cd -P "$(dirname "$0")" && pwd)" && cd "${FRDE_FOR:-$L}" || exit
+unset FRDE_FOR
+release=compiler-5 std_sum=84ff92691f909a05b224e1c56abb4864f01b4f8e3c854e4bb4c7baf1d3f6d652
+case "$(uname -sm)" in
+  "Darwin arm64") file=frde-arm64-mac sum=58b5233e8f55bd58681876ac8c0042988b9801af0cfb8475107d80ab0590ad1a;;
+  *) file=frde-x86_64-linux sum=81c9809a1cb8cf9204f35d93c2fc9f2abbf815bf94d1bb97a9a509c74e668d03;;
+esac
+kept=$HOME/.cache/frde-lang tools=$L/target/frde-tools
+is_it() { [ -f "$1" ] && [ "$(sha256sum < "$1")" = "$2  -" ]; }
+get() {
+  is_it "$kept/$2" $2 && return
+  new=$kept/$2.$$; mkdir -p "$kept"
+  curl -fsSL --retry 3 -o "$new" "https://github.com/FredericDesgreniers/frde-os/releases/download/$release/$1" || { rm -f "$new"; echo "can't download $1 of $release" >&2; exit 1; }
+  is_it "$new" $2 || { rm -f "$new"; echo "what was downloaded isn't $1 of $release" >&2; exit 1; }
+  chmod +x "$new" && mv "$new" "$kept/$2" || exit 1
+}
+get $file $sum; mkdir -p "$L/target"
+export FRDE_RELEASED=$kept/$sum FRDE_RELEASED_STD=$L/target/std-$release
+of="$(cd "$L" && cat do tools/src/*.frde tools/src/*/*.frde | sha256sum)"
+if ! [ -x "$tools" ] || ! [ -d "$FRDE_RELEASED_STD" ] || [ "$(cat "$tools.of" 2> /dev/null)" != "$of" ]; then
+  get frde-std.tar $std_sum
+  rm -rf "$FRDE_RELEASED_STD.$$"; mkdir -p "$FRDE_RELEASED_STD.$$" && tar -xf "$kept/$std_sum" -C "$FRDE_RELEASED_STD.$$" || exit 1
+  [ -d "$FRDE_RELEASED_STD" ] || mv "$FRDE_RELEASED_STD.$$" "$FRDE_RELEASED_STD"; rm -rf "$FRDE_RELEASED_STD.$$"
+  FRDE_KEEP= FRDE_STD=$FRDE_RELEASED_STD/lib.frde CARGO_MANIFEST_DIR=$L/tools "$FRDE_RELEASED" \
+    "frde_tools=$L/tools/src/lib.frde::" "main=$L/tools/src/main.frde::frde_tools" --used "$tools.$$.used" -o "$tools.$$" >&2 || { rm -f "$tools.$$"*; exit 1; }
+  rm -f "$tools.of"; mv "$tools.$$.used" "$tools.used" && mv "$tools.$$" "$tools" && echo "$of" > "$tools.of"
+fi
+PATH="$HOME/.cargo/bin:$PATH" exec "$tools" "$@"

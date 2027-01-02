@@ -12,7 +12,7 @@ use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Fram
 use fos_harness::{Display, PROGRAM, T3_CODE};
 #[cfg(feature = "programs")]
 use fos_ui::{Picture, THE_WINDOW_OF_A_PROGRAM};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 pub fn text(s: impl Into<String>, tone: Tone) -> Node {
     Node::text(s, tone)

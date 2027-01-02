@@ -261,7 +261,7 @@ const in_chrome = async () => {
     press("#other"); const wrong = await until(() => q("#wrong").textContent);
     f.remove();
     // As a style of a library brings them, in itself.
-    const letters = await new FontFace("Ours", "url(data:font/otf;base64,${fs.readFileSync("../assets/fonts/ui-regular-common.otf", "base64")})").load().then((l) => l.status, (e) => e.name);
+    const letters = await new FontFace("Ours", "url(data:font/otf;base64,${fs.readFileSync("libraries/web-ui/fonts/ui-regular-common.otf", "base64")})").load().then((l) => l.status, (e) => e.name);
     return { hidden, seen, made, signed, wrong, letters };
   })()`;
   await send("WebAuthn.enable");

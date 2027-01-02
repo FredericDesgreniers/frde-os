@@ -1,4 +1,4 @@
-use fos_json::Value as Json;
+use frde_json::Value as Json;
 use std::{
     io::{self, ErrorKind, Read, Write},
     os::unix::net::UnixStream,
@@ -71,7 +71,7 @@ pub(crate) enum Line {
 
 impl Answers {
     pub(crate) fn to(socket: &Path, question: &Json, wait_at_most: Duration) -> io::Result<Answers> {
-        let question = fos_json::to_string(question) + "\n";
+        let question = frde_json::to_string(question) + "\n";
         if question.len() > LONGEST_QUESTION {
             return Err(io::Error::new(ErrorKind::InvalidInput, "this is too much at once"));
         }
@@ -95,7 +95,7 @@ impl Answers {
         }
         match self.0.next_within(Some(wait_at_most)) {
             Ok(Some(line)) if line.is_empty() => Ok(Line::IsStillThere),
-            Ok(Some(line)) => fos_json::from_str(&line).map(Line::Says).map_err(|_| io::Error::new(ErrorKind::InvalidData, "it says something that is no JSON")),
+            Ok(Some(line)) => frde_json::from_str(&line).map(Line::Says).map_err(|_| io::Error::new(ErrorKind::InvalidData, "it says something that is no JSON")),
             Ok(None) => Err(io::Error::new(ErrorKind::UnexpectedEof, "it hung up")),
             Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => Err(io::Error::new(ErrorKind::TimedOut, "it says nothing")),
             Err(e) => Err(e),

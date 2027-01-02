@@ -22,6 +22,9 @@ pub struct Layer {
     pub attacks: Vec<String>,
     pub pages: Vec<String>,
     pub features: Vec<Feature>,
+    pub piece: Option<Piece>,
+    pub reads: Vec<String>,
+    pub tests_start_it_as: Option<String>,
     pub is_of_others: bool,
 }
 
@@ -43,8 +46,17 @@ impl Layer {
     }
 }
 
+// WHY: what stays Rust is linked into our programs as finished machine code, which Cargo makes of a small package with these functions.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Piece {
+    pub at: String,
+    pub calls: Vec<String>,
+    pub flags: String,
+}
+
 #[derive(Default)]
 pub struct Listed {
+    pub tool: Option<String>,
     pub layers: Vec<Layer>,
     repos: Vec<String>,
     usual: Vec<Feature>,
@@ -86,8 +98,8 @@ impl<'a> Lines<'a> {
         if word.is_empty() { Err(format!("a name is missing before: {}", rest.lines().next().unwrap_or("the end"))) } else { Ok(word.into()) }
     }
     fn text(&mut self) -> Res<String> {
-        self.needs("\"")?;
-        let (text, rest) = self.rest.split_once('"').ok_or("a text has no end")?;
+        let end = if self.take("'") { '\'' } else { self.needs("\"").map(|()| '"')? };
+        let (text, rest) = self.rest.split_once(end).ok_or("a text has no end")?;
         self.rest = rest;
         Ok(text.into())
     }
@@ -137,6 +149,12 @@ fn listed_in(text: &str, repo: &Path) -> Res<Listed> {
         match (all.layers.last_mut(), &key[..], lines.said()?) {
             (None, "repos", Said::All(names)) => all.repos = names,
             (None, "usual", Said::All(names)) => all.usual = names,
+            (None, "tool", Said::Text(name)) => all.tool = Some(name),
+            (Some(l), "piece", Said::Text(at)) => l.piece.get_or_insert_default().at = at,
+            (Some(l), "calls", Said::All(names)) => l.piece.get_or_insert_default().calls = names,
+            (Some(l), "flags", Said::Text(flags)) => l.piece.get_or_insert_default().flags = flags,
+            (Some(l), "tests_start_it_as", Said::Text(name)) => l.tests_start_it_as = Some(name),
+            (Some(l), "reads", Said::All(names)) => l.reads = names,
             (Some(l), "at", Said::Text(at)) => l.at = at,
             (Some(l), "from", Said::Text(from)) if from == "crates.io" => l.is_of_others = true,
             (Some(l), "pure", Said::Yes(yes)) => l.pure = yes,
@@ -162,6 +180,14 @@ pub fn repo(root: &Path, name: &str) -> PathBuf {
     places.iter().find(|at| has_layers(at)).unwrap_or(&places[0]).clone()
 }
 
+pub fn language(root: &Path) -> PathBuf {
+    if root.join("std/lib.frde").is_file() { root.into() } else { repo(root, "frde-lang") }
+}
+
+pub fn repos_named_in(text: &str) -> Vec<String> {
+    listed_in(text, Path::new("")).map_or(vec![], |all| all.repos)
+}
+
 // WHY: two repos can both name the same library of others, and then the first one decides.
 pub fn listed(root: &Path) -> Res<Listed> {
     let of = |repo: &Path| {
@@ -174,7 +200,7 @@ pub fn listed(root: &Path) -> Res<Listed> {
         if !seen.insert(name.clone()) {
             continue;
         }
-        let theirs = of(&repo(root, &name))?;
+        let theirs = of(&if name == "frde-lang" { language(root) } else { repo(root, &name) })?;
         for l in theirs.layers {
             match all.layers.iter().find(|o| o.name == l.name) {
                 None => all.layers.push(l),
@@ -267,16 +293,25 @@ impl<'a> Layers<'a> {
         Ok(called(&listed(self.root)?.layers, self.wanted)?.folder())
     }
 
-    pub fn words(&self) -> Res<Vec<String>> {
-        let Listed { layers: all, usual, .. } = listed(self.root)?;
-        let wanted = called(&all, self.wanted)?;
-        let mut order = InOrder { all: &all, there: vec![], begun: BTreeSet::new() };
+    fn in_order<'l>(&self, all: &'l [Layer]) -> Res<Vec<&'l Layer>> {
+        let wanted = called(all, self.wanted)?;
+        let mut order = InOrder { all, there: vec![], begun: BTreeSet::new() };
         order.add(wanted)?;
         if self.also_what_tests_use || self.tests.is_some() {
             order.add_all(&wanted.tests)?;
         }
-        let there = order.there;
-        let language = repo(self.root, "frde-lang");
+        Ok(order.there)
+    }
+
+    pub fn all_it_is_made_of(&self) -> Res<Vec<Layer>> {
+        Ok(self.in_order(&listed(self.root)?.layers)?.into_iter().cloned().collect())
+    }
+
+    pub fn words(&self) -> Res<Vec<String>> {
+        let Listed { layers: all, usual, .. } = listed(self.root)?;
+        let wanted = called(&all, self.wanted)?;
+        let there = self.in_order(&all)?;
+        let language = language(self.root);
         let words_of = |uses: &[String]| uses.iter().filter_map(|u| there.iter().find(|l| l.name == without_feature(u))).map(|l| l.word()).collect::<Vec<_>>().join(",");
         let is_turned_on = |l: &Layer, feature: &String| {
             let named = format!("{}/{feature}", l.name);
@@ -327,6 +362,16 @@ impl<'a> Layers<'a> {
 
 pub fn cargo() -> Command {
     crate::run::nice(crate::home().join(".cargo/bin/cargo"))
+}
+
+pub fn all_that_it_names(root: &Path, program: &Path) -> Res<Vec<String>> {
+    let (text, all) = (read(program)?, listed(root)?.layers);
+    let mut words: Vec<String> = vec![];
+    for l in all.iter().filter(|l| !l.is_of_others && text.contains(&format!("{}::", l.word()))) {
+        let more = Layers::up_to(root, &l.name).words()?.into_iter().filter(|w| !words.contains(w)).collect::<Vec<_>>();
+        words.extend(more);
+    }
+    Ok(words)
 }
 
 // WHY: a program is called after the last word, and everyone knows this one as `frde`.

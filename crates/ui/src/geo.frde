@@ -7,7 +7,7 @@ use crate::{
 };
 use alloc::{format, string::{String, ToString}, vec, vec::Vec};
 use fos_map::{apart, clip_area, clip_line, thin, Spot, View, MOST_ZOOM};
-use fos_json::{FromJson, ToJson, Value};
+use frde_json::{FromJson, ToJson, Value};
 
 pub const MAX_MARKERS: usize = 300;
 pub(crate) const DEFAULT_HEIGHT: i32 = 360;
@@ -382,7 +382,7 @@ fn draw_shape(s: &Drawn, view: &View, t: &Theme, work: &mut f64, ops: &mut Vec<O
 #[cfg(test)]
 mod tests {
     use super::*;
-    use fos_json::json;
+    use frde_json::json;
 
     #[test]
     fn a_map_moved_on_an_old_disk_is_still_there() {
@@ -397,7 +397,7 @@ mod tests {
             (json!({}), (20.0, 0.0, 1.0)),
         ];
         let now: Vec<_> = on_disk_as_its_home.iter().map(|(map, _)| {
-            let at = fos_json::from_value::<Map>(map.clone()).unwrap().says();
+            let at = frde_json::from_value::<Map>(map.clone()).unwrap().says();
             (at.lat, at.lon, at.zoom)
         }).collect();
         assert_eq!(now, on_disk_as_its_home.map(|(_, home)| home), "a map stays where someone moved it to only while its home is what was saved then");

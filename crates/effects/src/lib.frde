@@ -35,7 +35,7 @@ use alloc::{
 };
 use fos_harness::{EffectKind, EffectResult, Start, Versions, Web, T3};
 use fos_net::{readable, Asks, Failure, Net, Request, Response, Url};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const NOTHING_IS_NEW: u16 = 204;
 const KNOWS_OF_NONE: u16 = 404;
@@ -227,7 +227,7 @@ impl Carrier {
         match r {
             Ok(r) if r.status == 200 && !r.truncated && r.body.len() <= MAX_BYTES_ABOUT_VERSIONS => {
                 let Ok(text) = String::from_utf8(r.body) else { return };
-                let Ok(v) = fos_json::from_str(&text) else { return };
+                let Ok(v) = frde_json::from_str(&text) else { return };
                 (self.last_heard_of_versions, self.news_of_versions) = (text, Some(Some(v)));
             }
             Ok(r) if r.status == NOTHING_IS_NEW => {}
@@ -321,7 +321,7 @@ impl Carrier {
 }
 
 fn start_of_edition(body: &[u8]) -> Option<String> {
-    let about: Value = fos_json::from_slice(body).ok()?;
+    let about: Value = frde_json::from_slice(body).ok()?;
     let start = about["tiles"][0].as_str()?.strip_suffix("/{z}/{x}/{y}.pbf")?;
     let name = start.strip_prefix(PLANET)?.strip_prefix('/')?;
     let plain = (1..=40).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
@@ -346,7 +346,7 @@ fn signed_in(w: &Web, r: &Response) -> Result<(Request, String), String> {
     if r.body.len() > MAX_BYTES_OF_PROOF {
         return Err(format!("signing in to {account} went wrong"));
     }
-    let pass: Value = fos_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
+    let pass: Value = frde_json::from_slice(&r.body).map_err(|_| format!("signing in to {account} went wrong"))?;
     let adds_nothing_to_the_request = |t: &&str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_graphic());
     let secret = pass["token"].as_str().filter(adds_nothing_to_the_request).ok_or(format!("signing in to {account} went wrong"))?;
     let url = Url::parse(&w.url)?;

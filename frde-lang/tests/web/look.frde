@@ -1,5 +1,5 @@
 //! Every component there is. `look.mjs` looks at it.
-use fos_web_ui::{icons, *};
+use frde_web_ui::{icons, *};
 use web::{action, after, ask, signal, start, Html};
 
 #[derive(Clone, PartialEq)]

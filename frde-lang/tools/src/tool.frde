@@ -1,0 +1,52 @@
+use crate::{
+    compiler::{Compile, Released},
+    every_file_in, folder_for,
+    layers::{language, listed, Layers},
+    lock, pieces,
+    shared::Made,
+    there_at_once, Res,
+};
+use std::{
+    ffi::OsStr,
+    path::{Path, PathBuf},
+};
+
+const NOT_IN_A_PROGRAM: [&str; 2] = ["tests", "target"];
+
+pub fn goes_into_it(layers: &Layers) -> Res<Vec<PathBuf>> {
+    let all = layers.all_it_is_made_of()?;
+    let (ours, root) = (all.iter().filter(|l| !l.is_of_others), layers.root);
+    let mut files = vec![];
+    for l in ours {
+        files.extend(every_file_in(&l.folder()).into_iter().filter(|f| !f.strip_prefix(l.folder()).unwrap_or(f).components().any(|c| NOT_IN_A_PROGRAM.iter().any(|n| c.as_os_str() == OsStr::new(n))) && !f.ends_with("Cargo.lock")));
+        files.extend(l.is_one_file().then(|| l.folder()));
+        files.extend(l.reads.iter().flat_map(|name| if l.repo.join(name).is_dir() { every_file_in(&l.repo.join(name)) } else { vec![l.repo.join(name)] }));
+        files.extend(["layers.toml", "Cargo.lock"].map(|f| l.repo.join(f)).into_iter().filter(|f| f.is_file()));
+        files.extend(l.piece.as_ref().map(|_| pieces::of(root, l)).transpose()?);
+    }
+    files.push(language(root).join("do"));
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
+// WHY: always with the released compiler, and with the std that is in that. This tool says whether the compiler here works, so a mistake in that one mustn't be able to make it say so.
+pub fn of(root: &Path) -> Res<Option<PathBuf>> {
+    let Some(name) = listed(root)?.tool else { return Ok(None) };
+    let target = folder_for(root.join("target"))?;
+    let to = target.join(&name);
+    let layers = Layers::up_to(root, &name);
+    let from = goes_into_it(&layers)?;
+    let _one_at_a_time = lock(&target.join(format!("{name}.lock")))?;
+    let by = || {
+        let Released { compiler, its_std } = Released::that_was_looked_over()?;
+        // WHY: with its whole path, the list of what is used would only be right in this checkout.
+        let its_std = its_std.strip_prefix(language(root)).map_err(|_| format!("{} isn't in this checkout", its_std.display()))?;
+        let with = Compile { layers: layers.clone(), by: compiler, its_std: its_std.join("lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: Some(to.clone()), politely: false, told: vec![] };
+        let new = target.join(format!("{name}.new"));
+        with.to(&new, &[])?;
+        there_at_once(&new, &to)
+    };
+    Made { root, folder: target.clone(), names: &[&name, &format!("{name}.{name}.used")], from: &|| from.clone(), by: &by }.here_or_from_another_checkout()?;
+    Ok(Some(to))
+}

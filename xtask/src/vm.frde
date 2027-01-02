@@ -1,6 +1,6 @@
 use crate::{connect::Google, door::T3CodeHere, lang, model::Model, t3::T3, updates::Updates, web};
 use frde_tools::hash_with;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::{
     fs,
     io::{BufRead, BufReader, Write},
@@ -33,8 +33,8 @@ pub fn root() -> PathBuf {
 }
 
 fn first_checkout_around<'a>(mut from: impl Iterator<Item = &'a Path>) -> Option<PathBuf> {
-    const NOT_IN_THE_FOLDER_OF_THE_COMPILER: &str = "rules.toml";
-    from.find_map(|f| f.ancestors().find(|d| d.join(NOT_IN_THE_FOLDER_OF_THE_COMPILER).is_file())).map(PathBuf::from)
+    let the_outermost_as_repos_inside_it_have_rules_too = |f: &'a Path| f.ancestors().filter(|d| d.join("rules.toml").is_file()).last();
+    from.find_map(the_outermost_as_repos_inside_it_have_rules_too).map(PathBuf::from)
 }
 
 #[cfg(test)]
@@ -46,7 +46,10 @@ fn we_look_where_we_are_first() {
         fs::create_dir_all(d.join("target/debug")).unwrap();
         fs::write(d.join("rules.toml"), "").unwrap();
     }
+    fs::create_dir_all(here.join("frde-db")).unwrap();
+    fs::write(here.join("frde-db/rules.toml"), "").unwrap();
     let find = |from: [&Path; 2]| first_checkout_around(from.into_iter());
+    assert_eq!(find([&here.join("frde-db"), &other.join("target/debug")]), Some(here.clone()));
     assert_eq!(find([&here.join("target"), &other.join("target/debug")]), Some(here));
     assert_eq!(find([&dir, &other.join("target/debug")]), Some(other));
     assert_eq!(find([&dir, &dir]), None);
@@ -96,7 +99,7 @@ impl Qmp {
             if q.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
                 return Err("qemu went away".into());
             }
-            let v: Value = fos_json::from_str(&line).map_err(|e| e.to_string())?;
+            let v: Value = frde_json::from_str(&line).map_err(|e| e.to_string())?;
             if v.get("error").is_some() {
                 return Err(format!("qemu: {v}"));
             }
@@ -549,7 +552,7 @@ fn a_site_that_anyone_may_visit(s: UnixStream) {
 
 fn serve(s: UnixStream, outside: &Outside, dir: &Path) {
     let Some(r) = web::read(&s) else { return };
-    let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
+    let v: Value = frde_json::from_slice(&r.body).unwrap_or_default();
     match r.path.as_str() {
         "/model" => {
             outside.model_calls.fetch_add(1, SeqCst);

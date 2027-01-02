@@ -1,9 +1,9 @@
 use crate::{
     every_file_in, folder_for, hash_of_files_and_their_names, home,
-    layers::{compiler_itself, Layers},
+    layers::{compiler_itself, language, Layers},
+    pieces,
     run::{done, ends_and_says, first, nice, said, LONG_FOR_A_COMPILE},
-    there_at_once,
-    vault::lock,
+    lock, there_at_once,
     with_ending, write, Res,
 };
 use std::{
@@ -31,9 +31,9 @@ impl Released {
 }
 
 fn source(root: &Path) -> Vec<PathBuf> {
-    let parts = ["frde-lang/src", "frde-lang/layers", "frde-lang/std"].map(|f| root.join(f));
+    let parts = ["src", "layers", "std"].map(|f| language(root).join(f));
     let all = parts.iter().flat_map(|f| every_file_in(f));
-    all.chain(["do", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde", "frde-lang/layers.toml"].map(|f| root.join(f))).collect()
+    all.chain(["do", "tools/src/compiler.frde", "tools/src/layers.frde", "layers.toml"].map(|f| language(root).join(f))).collect()
 }
 
 // WHY: a test that is closed in with the finished compiler has nothing to make another one of.
@@ -43,7 +43,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
     if let Some(made) = std::env::var_os(IS_MADE_ALREADY) {
         return Ok(made.into());
     }
-    let (at, target) = (root.join("frde-lang"), folder_for(root.join("frde-lang/target"))?);
+    let (at, target) = (language(root), folder_for(language(root).join("target"))?);
     let _one_at_a_time = lock(&target.join("making"))?;
     let (to, used, of) = (target.join("frde"), target.join("frde.used"), target.join("frde.of"));
     let now = hash_of_files_and_their_names(&source(root), "");
@@ -69,7 +69,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
 }
 
 pub fn one_that_looks_over_itself(root: &Path, feature: &str) -> Res<PathBuf> {
-    let (at, to) = (root.join("frde-lang"), root.join(format!("frde-lang/target/frde-{feature}")));
+    let (at, to) = (language(root), language(root).join(format!("target/frde-{feature}")));
     done(Command::new(make(root)?).current_dir(&at).args(compiler_itself(&at, feature)?).arg("-o").arg(&to).env("FRDE_STD", at.join("std/lib.frde")))?;
     Ok(to)
 }
@@ -77,7 +77,7 @@ pub fn one_that_looks_over_itself(root: &Path, feature: &str) -> Res<PathBuf> {
 pub fn install(root: &Path, to: &Path) -> Res<String> {
     let made = make(root)?;
     let (bin, lib) = (folder_for(to.join("bin"))?, folder_for(to.join("lib/frde"))?);
-    let (at, std) = (root.join("frde-lang"), lib.join("std"));
+    let (at, std) = (language(root), lib.join("std"));
     let _ = fs::remove_dir_all(&std);
     for file in every_file_in(&at.join("std")) {
         let copy = std.join(file.strip_prefix(at.join("std")).unwrap());
@@ -98,8 +98,8 @@ const FOR_A_MAC: &str = "frde-arm64-mac";
 
 // WHY: they are the same to the last byte wherever they are made, because none has in it where that was.
 pub fn release(root: &Path) -> Res<()> {
-    done(Command::new("git").current_dir(root).args(["diff", "--quiet", "HEAD", "--", "frde-lang", "crates"])).map_err(|_| "not everything here is committed")?;
-    let (at, made) = (root.join("frde-lang"), make(root)?);
+    done(Command::new("git").current_dir(language(root)).args(["diff", "--quiet", "HEAD", "--", "src", "layers", "std"])).map_err(|_| "not everything here is committed")?;
+    let (at, made) = (language(root), make(root)?);
     let (target, again) = (at.join("target"), folder_for(at.join("target/again"))?);
     let both = |by: &Path, to: &Path| -> Res<()> {
         for (system, name) in [("--linux", FOR_LINUX), ("--mac", FOR_A_MAC)] {
@@ -110,7 +110,7 @@ pub fn release(root: &Path) -> Res<()> {
     both(&made, &target)?;
     both(&target.join(if cfg!(target_os = "macos") { FOR_A_MAC } else { FOR_LINUX }), &again)?;
     let std = target.join("frde-std.tar");
-    done(Command::new("git").current_dir(root).args(["-c", "tar.umask=0022", "archive", "--format=tar", "--mtime=2000-01-01 00:00:00 +0000", "HEAD:frde-lang/std", "-o"]).arg(&std))?;
+    done(Command::new("git").current_dir(language(root)).args(["-c", "tar.umask=0022", "archive", "--format=tar", "--mtime=2000-01-01 00:00:00 +0000", "HEAD:./std", "-o"]).arg(&std))?;
     for name in [FOR_LINUX, FOR_A_MAC] {
         if fs::read(target.join(name)).ok() != fs::read(again.join(name)).ok() {
             return Err(format!("{name} is another one when it makes itself"));
@@ -129,7 +129,7 @@ pub struct Compile<'a> {
     pub keeps: PathBuf,
     pub lists_what_is_used_next_to: Option<PathBuf>,
     pub politely: bool,
-    pub edition: PathBuf,
+    pub told: Vec<(&'static str, String)>,
 }
 
 pub fn where_unchanged_functions_are_kept() -> PathBuf {
@@ -155,11 +155,12 @@ impl<'a> Compile<'a> {
             Some(another) => another.into(),
             None => make(root)?,
         };
-        Ok(Compile { by, its_std: root.join("frde-lang/std/lib.frde"), keeps: kept_by_someone_who_tries_things(), lists_what_is_used_next_to: None, politely: false, edition: std::env::var_os("FRDE_OS_EDITION").map_or_else(|| root.join("extensions/computer.frde"), PathBuf::from), layers })
+        Ok(Compile { by, its_std: language(root).join("std/lib.frde"), keeps: kept_by_someone_who_tries_things(), lists_what_is_used_next_to: None, politely: false, told: vec![], layers })
     }
 
     pub fn to(&self, file: &Path, more: &[&str]) -> Res<()> {
-        self.ends_well(self.command(file, more)?)
+        let pieces = pieces::words_for(&self.layers)?;
+        self.ends_well(self.command(file, &pieces.iter().map(|w| &w[..]).chain(more.iter().copied()).collect::<Vec<_>>())?)
     }
 
     pub fn to_with_a_map(&self, file: &Path, more: &[&str], map: &Path) -> Res<()> {
@@ -170,11 +171,8 @@ impl<'a> Compile<'a> {
 
     pub fn command(&self, file: &Path, more: &[&str]) -> Res<Command> {
         let mut c = if self.politely { nice(&self.by) } else { Command::new(&self.by) };
-        c.current_dir(self.layers.root.join("frde-lang")).args(self.layers.words()?).arg("-o").arg(file).args(more);
-        c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()?).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);
-        if self.layers.wanted == "kernel" {
-            c.env("CARGO_PKG_VERSION", "0.1.0").env("FRDE_OS_EDITION", &self.edition);
-        }
+        c.current_dir(language(self.layers.root)).args(self.layers.words()?).arg("-o").arg(file).args(more);
+        c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()?).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps).envs(self.told.iter().map(|(name, what)| (name, what)));
         if let Some(next_to) = &self.lists_what_is_used_next_to {
             c.arg("--all").arg("--used").arg(with_ending(next_to, &format!(".{}.used", self.layers.wanted)));
         }
@@ -193,7 +191,7 @@ impl<'a> Compile<'a> {
             }
             return Ok(());
         }
-        let all = self.layers.root.join("frde-lang/target/said");
+        let all = language(self.layers.root).join("target/said");
         write(&all, &words)?;
         let how = if said.code == 1 { "was refused".into() } else { format!("ended with {}", said.code) };
         Err(format!("{}\n{} {how}. All of it is in {}", first(60, &words), self.layers.wanted, all.display()))

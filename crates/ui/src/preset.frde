@@ -6,7 +6,7 @@ use crate::{
     Node, Style, Tone,
 };
 use alloc::{borrow::Cow, boxed::Box, format, string::{String, ToString}, vec, vec::Vec};
-use fos_json::Value;
+use frde_json::Value;
 
 const LEAST_WIDTH_OF_A_BUTTON: i32 = 44;
 const PRESSABLE_WITHOUT_A_COMMAND: Value = Value::Bool(false);
@@ -426,9 +426,9 @@ mod tests {
 
     #[test]
     fn pages_full_of_data_take_their_colors_and_letters_from_the_others() {
-        let css = include_str!("../../web-data/src/lib.css");
+        let css = include_str!("../../../frde-lang/libraries/web-data/src/lib.css");
         let of_its_own: Vec<&str> = ["#", "rgb(", "hsl(", "oklch(", "monospace", "serif", "system-ui", "Inter", "Menlo"].into_iter().filter(|w| css.contains(w)).collect();
-        assert_eq!(of_its_own, Vec::<&str>::new(), "crates/web-data/src/lib.css: these belong in web-ui");
+        assert_eq!(of_its_own, Vec::<&str>::new(), "frde-lang/libraries/web-data/src/lib.css: these belong in web-ui");
     }
 
     #[test]
@@ -448,13 +448,13 @@ mod tests {
             format!(" --{name}: {weight}{size}px/{}px var(--letters); --{name}-closer: -.{:03}em;", s.line_height(), s.thousandths_closer())
         });
         let want = format!(":root {{{}{} --tint: {TINT_OF_A_BADGE}%; --icon-line: {}; }}\n", sizes.map(|(name, all)| format!(" --{name}: {};", px(all))).concat(), words.concat(), LUCIDE_GRID / LINES_IN_A_SMALL_ICON);
-        let css = include_str!("../../web-ui/src/lib.css");
-        assert!(css.contains(&want), "crates/web-ui/src/lib.css needs these sizes:\n{want}");
+        let css = include_str!("../../../frde-lang/libraries/web-ui/src/lib.css");
+        assert!(css.contains(&want), "frde-lang/libraries/web-ui/src/lib.css needs these sizes:\n{want}");
         let screens = [format!("@media (min-width: {ROOMY_FROM}px)"), format!("@media (min-width: {LEAST_WIDTH_WITH_A_SIDE}px)"), format!("@media not all and (min-width: {LEAST_WIDTH_WITH_A_SIDE}px)")];
         for s in &screens {
-            assert!(css.contains(s), "crates/web-ui/src/lib.css needs `{s}`");
+            assert!(css.contains(s), "frde-lang/libraries/web-ui/src/lib.css needs `{s}`");
         }
-        assert_eq!(css.matches(":root").count(), 4, "crates/web-ui/src/lib.css: the colors by day and by night, the sizes, and the letters");
+        assert_eq!(css.matches(":root").count(), 4, "frde-lang/libraries/web-ui/src/lib.css: the colors by day and by night, the sizes, and the letters");
         let looked_at_and_not_in_the_system = [
             ":root { color-scheme: light dark",
             ":root { --behind-a-layer: #0006",
@@ -502,10 +502,10 @@ mod tests {
         let rest: String = css.replace(&want, "").lines().filter(|l| !compared_with_the_theme.iter().any(|t| l.starts_with(t))).collect();
         let by_hand: Vec<String> = declarations(&rest).into_iter().filter(|(place, d)| place[0] != "@font-face" && is_by_hand(d)).map(|(place, d)| format!("{} {{ {d}", place.join(" "))).collect();
         for d in &by_hand {
-            assert!(looked_at_and_not_in_the_system.contains(d), "crates/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
+            assert!(looked_at_and_not_in_the_system.contains(d), "frde-lang/libraries/web-ui/src/lib.css: does `ui` have a size or a color for `{d}`? If so, take it from there");
         }
         assert_eq!(looked_at_and_not_in_the_system.iter().find(|d| !by_hand.contains(d)), None, "nothing in lib.css is that any more");
-        assert_eq!(widths_that_are_not_in(&screens, css), Vec::<&str>::new(), "crates/web-ui/src/lib.css: `ui` doesn't have these widths");
+        assert_eq!(widths_that_are_not_in(&screens, css), Vec::<&str>::new(), "frde-lang/libraries/web-ui/src/lib.css: `ui` doesn't have these widths");
     }
 
     #[test]
