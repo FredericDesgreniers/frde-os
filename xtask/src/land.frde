@@ -232,7 +232,7 @@ pub fn print_what_a_reviewer_needs() {
             true => ("changed", &contract[..]),
             false => ("not changed", check::rules_from_what_it_owns_on(&contract)),
         };
-        println!("\n## {} ({}), {what}\n\n{text}", c.name, c.file);
+        println!("\n## {} ({}), {what}\n\n{text}", c.layer.name, c.file);
     }
 }
 

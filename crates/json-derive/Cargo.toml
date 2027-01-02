@@ -1,7 +1,0 @@
-[package]
-name = "fos-json-derive"
-version.workspace = true
-edition.workspace = true
-
-[lib]
-path = "src/lib.frde"

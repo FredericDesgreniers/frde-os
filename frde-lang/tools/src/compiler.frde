@@ -31,9 +31,9 @@ impl Released {
 }
 
 fn source(root: &Path) -> Vec<PathBuf> {
-    let parts = ["frde-lang/src", "frde-lang/layers", "frde-lang/std", "crates/json-derive/src"].map(|f| root.join(f));
+    let parts = ["frde-lang/src", "frde-lang/layers", "frde-lang/std"].map(|f| root.join(f));
     let all = parts.iter().flat_map(|f| every_file_in(f));
-    all.chain(["do", "frde-lang/Cargo.toml", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde"].map(|f| root.join(f))).collect()
+    all.chain(["do", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde"].map(|f| root.join(f))).collect()
 }
 
 // WHY: a test that is closed in with the finished compiler has nothing to make another one of.
@@ -171,7 +171,7 @@ impl<'a> Compile<'a> {
     pub fn command(&self, file: &Path, more: &[&str]) -> Res<Command> {
         let mut c = if self.politely { nice(&self.by) } else { Command::new(&self.by) };
         c.current_dir(self.layers.root.join("frde-lang")).args(self.layers.words()?).arg("-o").arg(file).args(more);
-        c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);
+        c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()?).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);
         if self.layers.wanted == "kernel" {
             c.env("CARGO_PKG_VERSION", "0.1.0").env("FRDE_OS_EDITION", &self.edition);
         }

@@ -5,32 +5,47 @@
 # `ARCHITECTURE.md`, the owner said: "Do whatever you think is needed for layers".
 #
 # It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.frde`, and where all of
-# this is going is in `ARCHITECTURE.md`. `tools/src/layers.frde` has the same list for the compiler, which refuses the rest itself.
+# this is going is in `ARCHITECTURE.md`. `tools/src/layers.frde` has the order in which the compiler is made of them.
+
+# A module of `std` that is a library of its own, as others would call it.
+[hashbrown]
+at = "std/hashbrown.frde"
 
 [frde-base]
+at = "layers/base"
 uses = []
 
 [frde-ir]
+at = "layers/ir"
 uses = ["frde-base"]
 attacks = ["frde-lang broken"]
 
 [frde-fast]
+at = "layers/fast"
 uses = ["frde-base", "frde-ir"]
+features = ["doubt", "sound"]
 attacks = ["frde-lang random"]
 
 [frde-code]
+at = "layers/code"
 uses = ["frde-base", "frde-ir", "frde-fast"]
+features = ["sound"]
 attacks = ["frde-lang random"]
 
 [frde-form]
+at = "layers/form"
 uses = ["frde-base", "frde-ir"]
 
 [frde-lives]
+at = "layers/lives"
 uses = ["frde-base", "frde-form"]
 attacks = ["frde-lang random"]
 
 # All that isn't a layer of its own yet. Its attacks are programs that are wrong, functions kept from
 # the last time that are damaged, and requests that no browser of ours would send.
 [frde-lang]
-uses = ["frde-base", "frde-ir", "frde-fast", "frde-code", "frde-form", "frde-lives", "frde-fast/doubt", "frde-fast/sound", "frde-code/sound"]
+at = "."
+uses = ["frde-base", "frde-ir", "frde-fast", "frde-code", "frde-form", "frde-lives"]
+# With `sound`, every step of the optimiser is looked over, for whoever changes it. With `doubt`, programs look for themselves whether what was shown to be so is so.
+features = ["doubt", "sound"]
 attacks = ["frde-lang wrong", "frde-lang proofs", "frde-lang again", "frde-lang javascript"]

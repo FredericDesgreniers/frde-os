@@ -372,7 +372,9 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 `crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./do`.
 The compiler makes itself, from a released one that `./do` downloads.
 
-- A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
+- A layer only sees the others that `layers.toml` lists for it, and is compiled from nothing else. A name there that it doesn't use is refused.
+- `repos` in `layers.toml` names other repos that have layers too, each with a `layers.toml` of its own. One is looked for inside this
+  folder first, and then next to it. What is in such a repo can only use what that repo names itself.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
 - `./do` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
@@ -436,7 +438,7 @@ What it doesn't do yet:
 ## JSON
 
 Everything on the disk, and everything that agents, apps and services say, is JSON. `crates/json`
-reads and writes it, and `json-derive` writes that code for a type:
+reads and writes it, and the compiler writes that code for a type:
 
 ```rust
 #[derive(FromJson, ToJson)]

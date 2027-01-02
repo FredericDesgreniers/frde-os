@@ -7,30 +7,25 @@ use crate::{
 };
 use fos_json::{FromJson, Value};
 use fos_sim::rounds::TENTH;
+use frde_tools::layers::{listed, Layer};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs,
     path::Path,
     process::Command,
 };
 
-#[derive(FromJson)]
-#[json(deny_unknown_fields)]
-struct Layer {
-    #[json(default)]
-    pure: bool,
-    uses: BTreeSet<String>,
-    #[json(default)]
-    attacks: Vec<String>,
-}
-type Layers = BTreeMap<String, Layer>;
+type Names = BTreeSet<String>;
 
 pub struct Crate {
-    pub name: String,
+    pub layer: Layer,
     pub folder: String,
-    uses: BTreeSet<String>,
     pub file: String,
     text_that_starts_with_its_contract: String,
+    names: Names,
+    its_tests_name: Names,
+    its_pages_name: Names,
+    knows_features: Names,
 }
 
 pub fn rules_from_what_it_owns_on(contract: &str) -> &str {
@@ -61,93 +56,64 @@ fn cargo() -> Command {
     nice(&std::env::var("CARGO").unwrap_or("cargo".into()))
 }
 
+fn here(path: &Path) -> String {
+    path.strip_prefix(root()).unwrap_or(path).to_string_lossy().to_string()
+}
+
+fn all_layers() -> Vec<Layer> {
+    listed(&root()).unwrap_or_else(|why| panic!("{why}")).layers
+}
+
 pub fn crates() -> Vec<Crate> {
-    let the_compiler_is_by_itself = "frde-lang/Cargo.toml";
-    let all = ["Cargo.toml", the_compiler_is_by_itself].map(|manifest| {
-        let out = cargo().args(["metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest]).output().expect("run cargo");
-        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-        let all: Value = fos_json::from_slice(&out.stdout).unwrap();
-        read(&all, root().to_str().unwrap(), |file| fs::read_to_string(root().join(file)).unwrap())
-    });
-    let with_pages_of_tags = |mut c: Crate| {
-        if c.folder.starts_with("crates/") {
-            c.uses.extend(layers_named_in_all(&c.folder, &["src", "tests", "examples"]));
+    let (all, of_cargo) = (all_layers(), what_cargo_gives());
+    let names: Names = all.iter().map(|l| l.name.clone()).collect();
+    let ours = all.into_iter().filter(|l| !l.is_of_others && !l.is_one_file());
+    ours.map(|layer| {
+        let at = layer.folder();
+        let begins = ["src/lib.rs", "src/lib.frde", "src/main.frde"].iter().map(|f| at.join(f)).find(|f| f.is_file()).unwrap_or_else(|| panic!("{} has nothing in {}", layer.name, at.display()));
+        let source = code(&at.join("src"));
+        let named_in_pages = || fs::read_dir(&at).into_iter().flatten().map(|f| f.unwrap().path()).filter(|f| !["src", "tests"].iter().any(|but| f.ends_with(but))).flat_map(|f| named_in(&code(&f), &names)).collect();
+        Crate {
+            names: of_cargo.iter().find(|(name, _)| *name == layer.name).map_or_else(|| named_in(&source, &names), |(_, uses)| uses.clone()),
+            its_tests_name: fs::read_dir(at.join("tests")).into_iter().flatten().flat_map(|f| named_in(&text_of(&f.unwrap().path()), &names)).collect(),
+            its_pages_name: if layer.pages.is_empty() { Names::new() } else { named_in_pages() },
+            knows_features: source.split("feature = \"").skip(1).filter_map(|f| Some(f.split_once('"')?.0.to_string())).collect(),
+            text_that_starts_with_its_contract: text_of(&begins),
+            file: here(&begins),
+            folder: format!("{}/", here(&at)),
+            layer,
         }
-        c
-    };
-    all.into_iter().flatten().map(with_pages_of_tags).chain(made_of_tags()).collect()
-}
-
-// WHY: cargo doesn't know of a layer that's made of tags, as rustc can't read them. So what it uses is what it names.
-fn made_of_tags() -> Vec<Crate> {
-    let all = fs::read_dir(root().join("crates")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap());
-    let only = all.filter(|name| !root().join(format!("crates/{name}/Cargo.toml")).exists());
-    only.filter_map(|name| {
-        let file = format!("crates/{name}/src/lib.frde");
-        let text_that_starts_with_its_contract = fs::read_to_string(root().join(&file)).ok()?;
-        let uses = layers_named_in_all(&format!("crates/{name}"), &["tests"]);
-        Some(Crate { name: format!("fos-{name}"), folder: format!("crates/{name}/"), uses, text_that_starts_with_its_contract, file })
-    })
-    .collect()
-}
-
-fn layers_named_in_all(folder: &str, but: &[&str]) -> BTreeSet<String> {
-    let inside = fs::read_dir(root().join(folder)).into_iter().flatten().map(|e| e.unwrap().path());
-    inside.filter(|p| !but.iter().any(|b| p.ends_with(b))).flat_map(|p| match p.extension() {
-        Some(e) if e == "frde" => layers_named_in(&fs::read_to_string(&p).unwrap()),
-        None if p.is_dir() => layers_named_in_all(p.to_str().unwrap(), &[]),
-        _ => BTreeSet::new(),
     }).collect()
 }
 
-fn layers_named_in(text: &str) -> BTreeSet<String> {
-    let names = text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.starts_with("fos_"));
-    names.map(|w| w.replace('_', "-")).collect()
+fn named_in(text: &str, names: &Names) -> Names {
+    let is_part = |c: char| c.is_alphanumeric() || c == '_';
+    let mut found = Names::new();
+    for line in text.lines().filter(|l| !l.trim_start().starts_with("//")) {
+        for (at, _) in line.match_indices("::").chain(line.match_indices(" as ")) {
+            let name = line[..at].rsplit(|c| !is_part(c)).next().unwrap();
+            let is_inside_another = line[..at - name.len()].ends_with("::");
+            found.extend((!is_inside_another).then(|| name.replace('_', "-")));
+        }
+        found.extend(line.trim_start().trim_start_matches("pub ").strip_prefix("use ").map(|l| l.split(|c| !is_part(c)).next().unwrap().replace('_', "-")));
+    }
+    names.iter().filter(|n| found.contains(&n.replace('_', "-"))).cloned().collect()
 }
 
 #[cfg(test)]
 #[test]
-fn what_a_layer_made_of_tags_uses_is_found() {
-    let found = layers_named_in("//! Uses `web-ui`.\nuse fos_web_ui::{icons, Icon};\nfn a() { fos_json::to_string(1); }");
-    assert_eq!(found.iter().collect::<Vec<_>>(), ["fos-json", "fos-web-ui"]);
-    let of_the_page_about_the_database = layers_named_in_all("crates/web", &["src", "tests"]);
-    assert_eq!(of_the_page_about_the_database.iter().collect::<Vec<_>>(), ["fos-web-data", "fos-web-db", "fos-web-ui"]);
+fn whatever_a_layer_uses_is_found() {
+    let names = ["a", "of-others", "page-ui", "lz", "no"].iter().map(|n| n.to_string()).collect();
+    let found = named_in("//! Uses no::more.\nuse {page_ui as ui};\npub use lz;\nfn a() { of_others::to_string(\"no\"); more_a::b(); c::a::d(); }", &names);
+    assert_eq!(found.iter().collect::<Vec<_>>(), ["lz", "of-others", "page-ui"]);
 }
 
-fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
-    let local = |path: &Value| path.as_str().unwrap().strip_prefix(root).unwrap()[1..].to_string();
-    let list = |v: &Value| v.as_array().unwrap().clone();
-    list(&all["packages"])
-        .iter()
-        .map(|p| {
-            let mut uses = BTreeSet::new();
-            for d in list(&p["dependencies"]) {
-                let name = d["name"].as_str().unwrap();
-                uses.insert(name.to_string());
-                if d["path"].is_string() {
-                    uses.extend(list(&d["features"]).iter().map(|f| format!("{name}/{}", f.as_str().unwrap())));
-                }
-            }
-            for (feature, on) in p["features"].as_object().unwrap() {
-                for f in list(on).iter().map(|f| f.as_str().unwrap()) {
-                    if feature == "default" {
-                        uses.insert(format!("{}/{f}", p["name"].as_str().unwrap()));
-                    } else if f.contains('/') {
-                        uses.insert(f.replace('?', ""));
-                    }
-                }
-            }
-            let main = |t: &&Value| ["lib", "bin", "proc-macro"].iter().any(|k| t["kind"][0] == *k);
-            let file = local(&list(&p["targets"]).iter().find(main).expect("a library or a program")["src_path"]);
-            Crate {
-                name: p["name"].as_str().unwrap().into(),
-                folder: local(&p["manifest_path"]).replace("Cargo.toml", ""),
-                uses,
-                text_that_starts_with_its_contract: text(&file),
-                file,
-            }
-        })
-        .collect()
+fn what_cargo_gives() -> Vec<(String, Names)> {
+    let out = cargo().args(["metadata", "--no-deps", "--format-version=1"]).output().expect("run cargo");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let all: Value = fos_json::from_slice(&out.stdout).unwrap();
+    let name = |v: &Value| v["name"].as_str().unwrap().to_string();
+    all["packages"].as_array().unwrap().iter().map(|p| (name(p), p["dependencies"].as_array().unwrap().iter().map(name).collect())).collect()
 }
 
 pub fn tests_it_does_not_skip(program: &str) -> BTreeSet<String> {
@@ -230,10 +196,14 @@ pub fn whether_encryption_is_found_where_it_is_and_only_there(programs: &[Progra
     hidden.chain(loud).collect()
 }
 
+fn text_of(file: &Path) -> String {
+    let is_code = file.is_file() && file.extension().is_some_and(|e| e == "rs" || e == "frde");
+    if is_code { fs::read_to_string(file).unwrap() } else { String::new() }
+}
 fn code(folder: &Path) -> String {
     let Ok(all) = fs::read_dir(folder) else { return String::new() };
     all.map(|e| e.unwrap().path())
-        .map(|p| if p.is_dir() { code(&p) } else if p.extension().is_some_and(|e| e == "rs" || e == "frde") { fs::read_to_string(p).unwrap() } else { String::new() })
+        .map(|p| if p.is_dir() { code(&p) } else { text_of(&p) })
         .collect()
 }
 
@@ -278,88 +248,81 @@ pub fn tests_that_really_run(programs: &[Program]) -> BTreeSet<String> {
     cases.chain(tests).chain(lang::tests_of_the_compiler()).chain(lang::IN_CHROME.map(String::from)).collect()
 }
 
-pub fn attacks_that_do_not_happen(layers: &Layers, running: &BTreeSet<String>) -> Vec<String> {
-    let all = layers.iter().flat_map(|(name, l)| l.attacks.iter().map(move |a| (name, a)));
+pub fn attacks_that_do_not_happen(running: &BTreeSet<String>) -> Vec<String> {
+    that_do_not_happen(&all_layers(), running)
+}
+fn that_do_not_happen(layers: &[Layer], running: &BTreeSet<String>) -> Vec<String> {
+    let all = layers.iter().flat_map(|l| l.attacks.iter().map(move |a| (&l.name, a)));
     all.filter(|(_, a)| !running.contains(*a))
         .map(|(name, a)| format!("layers.toml says that \"{a}\" attacks {name}, but no such test runs. If it moved, change it there. Don't remove it."))
         .collect()
 }
 
-fn problems(layers: &Layers, crates: &[Crate]) -> Vec<String> {
+fn problems(crates: &[Crate]) -> Vec<String> {
+    crates.iter().flat_map(problems_of).chain(problems_between_repos(&all_layers())).collect()
+}
+
+fn problems_of(c: &Crate) -> Vec<String> {
     let mut out = vec![];
-    for name in layers.keys().filter(|n| !crates.iter().any(|c| c.name == **n)) {
-        out.push(format!("layers.toml has {name}, which doesn't exist. Remove it there."));
-    }
-    for c in crates {
-        let (name, file) = (&c.name, &c.file);
-        let contract = c.contract();
-        for part in ["Owns: ", "Never: ", "Instead: ", "Distrusts: "] {
-            if !contract.lines().any(|l| l.starts_with(part) && l.len() > part.len()) {
-                out.push(format!("{file} doesn't say what the layer is for. Add a line \"//! {part}...\" at the top, as in the other crates."));
-            }
+    let (layer, name, file) = (&c.layer, &c.layer.name, &c.file);
+    let contract = c.contract();
+    for part in ["Owns: ", "Never: ", "Instead: ", "Distrusts: "] {
+        if !contract.lines().any(|l| l.starts_with(part) && l.len() > part.len()) {
+            out.push(format!("{file} doesn't say what the layer is for. Add a line \"//! {part}...\" at the top, as in the other layers."));
         }
-        let Some(layer) = layers.get(name) else {
-            out.push(format!("{name} isn't in layers.toml. A new layer is a decision for the owner: ask, then add it. One of the compiler goes in frde-lang/layers.toml."));
-            continue;
-        };
-        for used in c.uses.difference(&layer.uses) {
+    }
+    let plain = |all: &[String]| -> Names { all.iter().map(|u| u.split('/').next().unwrap().to_string()).collect() };
+    let itself = Names::from([name.clone()]);
+    let also_for_tests: Names = plain(&layer.uses).into_iter().chain(itself.clone()).collect();
+    for (who, named, listed, also) in [("", &c.names, plain(&layer.uses), &itself), ("tests of ", &c.its_tests_name, plain(&layer.tests), &also_for_tests), ("pages of ", &c.its_pages_name, plain(&layer.pages), &itself)] {
+        for used in &(named - &listed) - also {
             out.push(format!(
-                "{name} uses {used}, which layers.toml doesn't allow. The code probably belongs in another layer:\n{}\n\
+                "{who}{name} use {used}, which layers.toml doesn't allow. The code probably belongs in another layer:\n{}\n\
                  If it really belongs here, ask the owner to allow it.",
                 rules_from_what_it_owns_on(&contract)
             ));
         }
-        for unused in layer.uses.difference(&c.uses) {
-            out.push(format!("layers.toml lets {name} use {unused}, but it doesn't. Remove that there."));
+        for unused in &listed - named {
+            out.push(format!("layers.toml lets {who}{name} use {unused}, but they don't. Remove that there."));
         }
-        if layer.attacks.is_empty() && !contract.contains("Distrusts: nothing") {
-            out.push(format!("Nothing attacks {name}. Write a test that feeds it the worst of what it distrusts, and name it under `attacks` in layers.toml."));
+    }
+    let listed = layer.features.iter().cloned().collect();
+    for unknown in &c.knows_features - &listed {
+        out.push(format!("{name} asks for the feature {unknown}, which it doesn't have in layers.toml. So it would never be on."));
+    }
+    for unused in &listed - &c.knows_features {
+        out.push(format!("layers.toml says that {name} has the feature {unused}, but nothing in it does. Remove that there."));
+    }
+    if layer.attacks.is_empty() && !contract.contains("Distrusts: nothing") {
+        out.push(format!("Nothing attacks {name}. Write a test that feeds it the worst of what it distrusts, and name it under `attacks` in layers.toml."));
+    }
+    let has = |line: &str| c.text_that_starts_with_its_contract.lines().any(|l| l.trim() == line);
+    if layer.pure {
+        for line in ["#![no_std]", "#![forbid(unsafe_code)]"] {
+            if !has(line) {
+                out.push(format!("{file} needs {line}, because the simulator has to run the same code as the machine."));
+            }
         }
-        let has = |line: &str| c.text_that_starts_with_its_contract.lines().any(|l| l.trim() == line);
-        if layer.pure {
-            for line in ["#![no_std]", "#![forbid(unsafe_code)]"] {
-                if !has(line) {
-                    out.push(format!("{file} needs {line}, because the simulator has to run the same code as the machine."));
-                }
-            }
-            if has("extern crate std;") {
-                out.push(format!("{file} brings std back. The machine has no operating system: pass in what you need instead."));
-            }
+        if has("extern crate std;") {
+            out.push(format!("{file} brings std back. The machine has no operating system: pass in what you need instead."));
         }
     }
     out
 }
 
-pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
-    fos_json::from_value(crate::toml::read(text)?).map_err(|e| e.to_string())
+// WHY: whoever has only that repo and those that it names has to be able to compile it.
+fn problems_between_repos(layers: &[Layer]) -> Vec<String> {
+    let repos: BTreeSet<&Path> = layers.iter().map(|l| &*l.repo).collect();
+    let of_one = |repo: &Path| {
+        let known: Names = listed(repo).map_or_else(|why| panic!("{why}"), |all| all.layers.into_iter().map(|l| l.name).collect());
+        let all: Vec<&Layer> = layers.iter().filter(|l| &*l.repo == repo).collect();
+        all.into_iter().flat_map(|l| l.uses.iter().chain(&l.tests).chain(&l.pages).filter(|u| layers.iter().any(|o| o.name == **u) && !known.contains(*u)).map(|u| format!("{} uses {u}, which neither its own repo has nor one that it names under `repos`.", l.name)).collect::<Vec<_>>()).collect::<Vec<_>>()
+    };
+    repos.into_iter().flat_map(of_one).collect()
 }
 
-pub fn layers_of_the_system_and_the_compiler() -> Layers {
-    let read = |file: &str| -> Layers { from_toml(&fs::read_to_string(root().join(file)).unwrap()).unwrap_or_else(|e| panic!("{file}: {e}")) };
-    let (mut all, compiler) = (read("layers.toml"), read("frde-lang/layers.toml"));
-    if let Some(why) = mixed(&all, &compiler) {
-        panic!("{why}");
-    }
-    all.extend(compiler);
-    all
-}
-const COMPILES_APPS: &str = "fos-run";
-const PARTS_THAT_MAKE_INSTRUCTIONS: [&str; 4] = ["frde-base", "frde-code", "frde-fast", "frde-ir"];
-fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
-    let of = |used: &str| used.split('/').next().unwrap().to_string();
-    for (name, layer) in compiler {
-        if system.contains_key(name) {
-            return Some(format!("{name} is in layers.toml and in frde-lang/layers.toml. It belongs in one of them."));
-        }
-        if let Some(used) = layer.uses.iter().find(|u| !compiler.contains_key(&of(u))) {
-            return Some(format!("{name} uses {used}, but the compiler's layers only use each other."));
-        }
-    }
-    system.iter().find_map(|(name, layer)| {
-        let may = |u: &String| name == COMPILES_APPS && PARTS_THAT_MAKE_INSTRUCTIONS.contains(&&u[..]);
-        let used = layer.uses.iter().find(|u| compiler.contains_key(&of(u)) && !may(u))?;
-        Some(format!("{name} uses {used}, which is a part of the compiler. The system only runs the finished compiler, and only what makes instructions of apps has a part of it."))
-    })
+pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
+    fos_json::from_value(crate::toml::read(text)?).map_err(|e| e.to_string())
 }
 
 pub fn run(only: graph::Only, how_much: HowMuch) {
@@ -371,7 +334,7 @@ pub fn run(only: graph::Only, how_much: HowMuch) {
 
 pub fn quick() {
     let all = [
-        is_fine("layers", &problems(&layers_of_the_system_and_the_compiler(), &crates())),
+        is_fine("layers", &problems(&crates())),
         is_fine("comments", &comments::problems()),
         is_fine("code that rules.toml names", &rules::that_name_code_which_is_not_there_once(&root())),
     ];
@@ -397,38 +360,23 @@ mod tests {
 
     #[test]
     fn the_layers_are_in_order() {
-        let wrong = problems(&layers_of_the_system_and_the_compiler(), &crates());
+        let wrong = problems(&crates());
         assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
     }
 
     #[test]
     fn the_compiler_stands_by_itself() {
-        let of = |all: &[(&str, &str)]| -> Layers {
-            all.iter().map(|(name, used)| (name.to_string(), Layer { pure: false, uses: used.split_whitespace().map(String::from).collect(), attacks: vec![] })).collect()
+        let at = std::env::temp_dir().join(format!("fos-repos-{}", std::process::id()));
+        fs::create_dir_all(at.join("frde-lang")).unwrap();
+        let wrong = |of_the_system: &str, of_the_compiler: &str| {
+            fs::write(at.join("layers.toml"), format!("repos = [\"frde-lang\"]\n{of_the_system}")).unwrap();
+            fs::write(at.join("frde-lang/layers.toml"), of_the_compiler).unwrap();
+            problems_between_repos(&listed(&at).unwrap().layers)
         };
-        let compiler = of(&[("base", ""), ("fast", "base base/loud")]);
-        assert_eq!(mixed(&of(&[("log", "lz4")]), &compiler), None);
-        assert!(mixed(&of(&[("log", "base")]), &compiler).is_some());
-        assert!(mixed(&of(&[("base", "")]), &compiler).is_some());
-        assert!(mixed(&of(&[("log", "")]), &of(&[("base", "log")])).is_some());
-        assert!(mixed(&of(&[]), &of(&[("base", "lz4")])).is_some());
-    }
-
-    #[test]
-    fn a_feature_shows_however_it_is_turned_on() {
-        let uses = |dependency: Value, features: Value| {
-            let target = fos_json::json!({"kind": ["lib"], "src_path": "/r/a/lib.rs"});
-            let p = fos_json::json!({"name": "a", "manifest_path": "/r/a/Cargo.toml", "targets": [target],
-                "dependencies": [dependency], "features": features});
-            let all = read(&fos_json::json!({"packages": [p]}), "/r", |_| String::new());
-            all[0].uses.iter().cloned().collect::<Vec<_>>().join(" ")
-        };
-        let b = |features: Value| fos_json::json!({"name": "b", "path": "/r/b", "features": features});
-        let none = fos_json::json!([]);
-        assert_eq!(uses(b(none.clone()), fos_json::json!({"x": []})), "b");
-        assert_eq!(uses(b(fos_json::json!(["x"])), fos_json::json!({})), "b b/x");
-        assert_eq!(uses(b(none.clone()), fos_json::json!({"y": ["b?/x"]})), "b b/x");
-        assert_eq!(uses(b(none), fos_json::json!({"default": ["y"], "y": []})), "a/y b");
+        let base = "[base]\nat = \"base\"\n";
+        assert_eq!(wrong("[log]\nat = \"log\"\nuses = [\"base\"]", base), [""; 0]);
+        assert!(wrong("[log]\nat = \"log\"", &format!("{base}uses = [\"log\"]"))[0].starts_with("base uses log"));
+        fs::remove_dir_all(&at).unwrap();
     }
 
     #[test]
@@ -494,33 +442,43 @@ mod tests {
     #[test]
     fn every_mistake_is_found() {
         let good = "//! A layer.\n//!\n//! Owns: a\n//! Never: b\n//! Instead: c\n//! Distrusts: d\n#![no_std]\n#![forbid(unsafe_code)]\n";
-        let layers: Layers = from_toml("[a]\npure = true\nuses = [\"b\"]\nattacks = [\"t.rs x\"]").unwrap();
-        let look = |layers: &Layers, name: &str, uses: &[&str], text: &str| {
-            let uses = uses.iter().map(|u| u.to_string()).collect();
-            let c = Crate { name: name.into(), folder: "a/".into(), uses, file: "a.rs".into(), text_that_starts_with_its_contract: text.into() };
-            problems(layers, &[c])
+        let all = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let look = |change: &dyn Fn(&mut Crate), text: &str| {
+            let layer = Layer { name: "a".into(), pure: true, uses: all(&["b/x"]), tests: all(&["t"]), features: all(&["f"]), attacks: all(&["t.rs x"]), ..Layer::default() };
+            let names = |some: &[&str]| all(some).into_iter().collect();
+            let mut c = Crate { layer, folder: "a/".into(), names: names(&["b"]), its_tests_name: names(&["a", "b", "t"]), its_pages_name: Names::new(), knows_features: names(&["f"]), file: "a.rs".into(), text_that_starts_with_its_contract: text.into() };
+            change(&mut c);
+            problems_of(&c)
         };
-        let found = |name: &str, uses: &[&str], text: &str| look(&layers, name, uses, text);
-        assert_eq!(found("a", &["b"], good), [""; 0]);
-        for (uses, text, what) in [
-            (&["b", "c"][..], good.to_string(), "a uses c"),
-            (&["b", "b/x"], good.to_string(), "a uses b/x"),
-            (&[], good.to_string(), "lets a use b"),
-            (&["b"], good.replace("Never: b", "Never: "), "Never: "),
-            (&["b"], good.replace("Instead", "Or"), "Instead: "),
-            (&["b"], good.replace("Distrusts", "Likes"), "Distrusts: "),
-            (&["b"], good.replace("#![no_std]", "#![cfg_attr(x, no_std)]"), "needs #![no_std]"),
-            (&["b"], good.replace("forbid", "deny"), "needs #![forbid"),
-            (&["b"], format!("{good}extern crate std;"), "brings std back"),
+        let as_it_is = |_: &mut Crate| {};
+        assert_eq!(look(&as_it_is, good), [""; 0]);
+        for (change, what) in [
+            (&(|c: &mut Crate| drop(c.names.insert("c".into()))) as &dyn Fn(&mut Crate), "a use c"),
+            (&|c| c.names.clear(), "lets a use b"),
+            (&|c| drop(c.its_tests_name.insert("c".into())), "tests of a use c"),
+            (&|c| drop(c.its_tests_name.remove("t")), "lets tests of a use t"),
+            (&|c| drop(c.its_pages_name.insert("b".into())), "pages of a use b"),
+            (&|c| drop(c.knows_features.insert("g".into())), "the feature g"),
+            (&|c| c.knows_features.clear(), "the feature f"),
+            (&|c| c.layer.attacks.clear(), "Nothing attacks a"),
         ] {
-            let all = found("a", uses, &text);
+            let all = look(change, good);
             assert!(all.len() == 1 && all[0].contains(what), "{what}: {all:?}");
         }
-        assert_eq!(found("z", &[], good).len(), 2, "one is new and one is gone");
-        assert!(attacks_that_do_not_happen(&layers, &["t.rs x".to_string()].into()).is_empty());
-        assert!(attacks_that_do_not_happen(&layers, &["t.rs xy".to_string()].into())[0].contains("no such test runs"));
-        let safe: Layers = from_toml("[a]\npure = true\nuses = [\"b\"]").unwrap();
-        assert!(look(&safe, "a", &["b"], good)[0].contains("Nothing attacks a"));
-        assert_eq!(look(&safe, "a", &["b"], &good.replace("Distrusts: d", "Distrusts: nothing")), [""; 0]);
+        for (text, what) in [
+            (good.replace("Never: b", "Never: "), "Never: "),
+            (good.replace("Instead", "Or"), "Instead: "),
+            (good.replace("Distrusts", "Likes"), "Distrusts: "),
+            (good.replace("#![no_std]", "#![cfg_attr(x, no_std)]"), "needs #![no_std]"),
+            (good.replace("forbid", "deny"), "needs #![forbid"),
+            (format!("{good}extern crate std;"), "brings std back"),
+        ] {
+            let all = look(&as_it_is, &text);
+            assert!(all.len() == 1 && all[0].contains(what), "{what}: {all:?}");
+        }
+        assert_eq!(look(&|c| c.layer.attacks.clear(), &good.replace("Distrusts: d", "Distrusts: nothing")), [""; 0]);
+        let attacked = [Layer { name: "a".into(), attacks: all(&["t.rs x"]), ..Layer::default() }];
+        assert!(that_do_not_happen(&attacked, &["t.rs x".to_string()].into()).is_empty());
+        assert!(that_do_not_happen(&attacked, &["t.rs xy".to_string()].into())[0].contains("no such test runs"));
     }
 }

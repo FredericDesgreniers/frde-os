@@ -57,7 +57,7 @@ fn as_who_asked() -> Res<Vec<String>> {
 pub fn show_where_the_time_goes(root: &Path, layer: &str, file: &Path, args: &[String]) -> Res<()> {
     let run = folder_for(root.join("frde-lang/target/run"))?;
     let [map, program, perf] = ["map", "profiled", "perf"].map(|f| run.join(f));
-    let compile = Compile::by_hand(Layers::up_to(root, layer))?;
+    let compile = Compile::by_hand(Layers::for_a_program_with(root, layer))?;
     compile.to_with_a_map(&program, &[&compile.layers.and_a_program(file)?], &map)?;
     shows(Command::new("sudo").args(["perf", "record", "-q", "-F", "5000", "-o"]).arg(&perf).args(as_who_asked()?).arg(&program).args(args).stdout(Stdio::null()))?;
     done(Command::new("sudo").args(["chmod", "a+r"]).arg(&perf))?;
