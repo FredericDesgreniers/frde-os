@@ -105,7 +105,7 @@ And `web-ui` isn't in the machine either: it has the components of `ui` for [pag
 `web-data` has those for a page with a lot of data at once, as the one that shows the database. There the sidebar and the pane beside a table
 are as wide as someone drags them, which their browser remembers.
 `web-db` is what such a page shows of a database: its events, each thing in it with all its versions, what changed between two events, and, if the database says it, what takes how much of the disk. It's told
-who answers its questions, so the page of this system and those of other programs are the same one.
+who answers its questions, and what it means that there is nothing of a kind now, so the page of this system and those of other programs are the same one.
 
 Each one starts with a contract, where an agent will read it before editing. This
 is the one of `net`:

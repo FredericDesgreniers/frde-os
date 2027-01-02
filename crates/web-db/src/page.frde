@@ -133,6 +133,12 @@ pub struct Words {
 }
 pub const AS_IT_IS: Words = Words { name_and_text: &|v| (short(&v.name), v.look.clone()), address_in_the_app: &|_| None };
 
+#[derive(Clone, PartialEq)]
+pub struct NothingNow {
+    pub says: &'static str,
+    pub other_kind: &'static str,
+}
+
 #[derive(Clone, Copy)]
 pub struct Look {
     pub what: Live<Where>,
@@ -142,6 +148,7 @@ pub struct Look {
     every_address_begins_with: &'static str,
     ask: Answers,
     words: Words,
+    nothing_now: &'static dyn Fn(&str) -> Option<NothingNow>,
 }
 impl Look {
     pub fn at(address: Live<String>, every_address_begins_with: &'static str, of: Live<Overview>, ask: Answers, words: Words) -> Look {
@@ -149,8 +156,9 @@ impl Look {
             let it = address.with(|a| Address::read(a.strip_prefix(every_address_begins_with).unwrap_or("")));
             if ask.room.is_none() && matches!(it.what, Where::Room(_)) { Address { what: Where::Happened, then: it.then } } else { it }
         });
-        Look { what: it.what, then: it.then, kinds: of.kinds, last: of.last, every_address_begins_with, ask, words }
+        Look { what: it.what, then: it.then, kinds: of.kinds, last: of.last, every_address_begins_with, ask, words, nothing_now: &|_| None }
     }
+    pub fn with_words_for_nothing_now(self, nothing_now: &'static dyn Fn(&str) -> Option<NothingNow>) -> Look { Look { nothing_now, ..self } }
     pub fn link(self, what: &Where, then: Option<u64>) -> String { format!("#{}{}", self.every_address_begins_with, Address::text(what, then)) }
     fn goes_to(self, what: &Where, then: Option<u64>) { window::go_to(self.link(what, then).trim_start_matches('#')) }
     fn name(self) -> Live<Option<String>> { memo(move || if let Where::Thing(n) = self.what.get() { Some(n) } else { None }) }
@@ -232,15 +240,18 @@ fn Entities(kind: String, chosen: Live<Option<String>>, sought: Live<String>) ->
     let all = follow_each(|| (look.then.get(), most.get()), |(then, most), seen| (look.ask.things)(Place::InTheMiddle, seen, kind.to_string(), then, most)).is;
     let (wrong, rows, more) = (what_is_wrong(all), rows(all), has_more(all));
     let found = that_say(rows, sought, |v| format!("{} {}", v.name, v.look));
+    let nothing_now = memo(|| if look.then.get().is_none() && all.with(|a| a.as_ref().is_ok_and(|r| r.rows.is_empty())) { (look.nothing_now)(kind) } else { None });
+    let other_kind = memo(|| nothing_now.get().and_then(|n| look.kinds.with(|all| all.iter().find(|k| k.begins_with == n.other_kind).cloned())));
     <Soon>
         {for saved in only_saved_until { <Strip><small>{format!("Saved now and then, last at event {}. Anything newer is in the events.", saved.get())}</small></Strip> }}
         <Wrong why={wrong} />
-        <Table called="Entities" empty="Nothing here" columns={vec![(Column::Long, "Name"), (Column::Code, "Value"), (Column::Number, "Size"), (Column::Number, "Since event")]}>{for v in found { <Line is_here={chosen.get() == Some(v.name.get())}>
+        <Table called="Entities" empty={nothing_now.get().map_or("Nothing here", |n| n.says)} columns={vec![(Column::Long, "Name"), (Column::Code, "Value"), (Column::Number, "Size"), (Column::Number, "Since event")]}>{for v in found { <Line is_here={chosen.get() == Some(v.name.get())}>
             <Cell is={Column::Long} text={v.with(|v| (look.words.name_and_text)(v).0)} to={look.link(&Where::Thing(v.name.get()), look.then.get())} />
             <Cell is={Column::Code} text={v.with(|v| v.in_words(look.words))} />
             <Cell is={Column::Number} text={v.with(|v| v.size()).unwrap_or_default()} />
             <Cell is={Column::Number} text={v.number.get().to_string()} />
         </Line> }}</Table>
+        {for k in other_kind { <Strip><a class="data-press" href={look.link(&Where::Under(k.begins_with.get()), None)}>{k.called}</a></Strip> }}
         <HowMany shown={found.with(|f| f.len())} of={rows.with(|r| r.len())} has_more={more} more={|| set_most.update(|m| *m *= TIMES_MORE)} />
     </Soon>
 }
