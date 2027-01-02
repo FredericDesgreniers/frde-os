@@ -1,5 +1,5 @@
 use crate::{
-    every_file_in, folder_for, hash_of_files_and_their_names, home,
+    every_file_in, folder_for, hash_of_files_and_their_names, home, new_folder,
     layers::{compiler_itself, language, Layers},
     pieces,
     run::{done, ends_and_says, first, nice, said, LONG_FOR_A_COMPILE},
@@ -100,17 +100,20 @@ const FOR_A_MAC: &str = "frde-arm64-mac";
 pub fn release(root: &Path) -> Res<()> {
     done(Command::new("git").current_dir(language(root)).args(["diff", "--quiet", "HEAD", "--", "src", "layers", "std"])).map_err(|_| "not everything here is committed")?;
     let (at, made) = (language(root), make(root)?);
-    let (target, again) = (at.join("target"), folder_for(at.join("target/again"))?);
-    let both = |by: &Path, to: &Path| -> Res<()> {
+    let (target, again) = (at.join("target"), new_folder(at.join("target/again"))?);
+    let both = |by: &Path, std: &Path, to: &Path| -> Res<()> {
         for (system, name) in [("--linux", FOR_LINUX), ("--mac", FOR_A_MAC)] {
-            done(Command::new(by).current_dir(&at).args(compiler_itself(&at, "")?).arg(system).arg("-o").arg(to.join(name)).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, ""))?;
+            done(Command::new(by).current_dir(&at).args(compiler_itself(&at, "")?).arg(system).arg("-o").arg(to.join(name)).env("FRDE_STD", std.join("lib.frde")).env(KEEPS, ""))?;
         }
         Ok(())
     };
-    both(&made, &target)?;
-    both(&target.join(if cfg!(target_os = "macos") { FOR_A_MAC } else { FOR_LINUX }), &again)?;
-    let std = target.join("frde-std.tar");
-    done(Command::new("git").current_dir(language(root)).args(["-c", "tar.umask=0022", "archive", "--format=tar", "--mtime=2000-01-01 00:00:00 +0000", "HEAD:./std", "-o"]).arg(&std))?;
+    both(&made, &at.join("std"), &target)?;
+    let (std, unpacked) = (target.join("frde-std.tar"), folder_for(again.join("std"))?);
+    let git = |words: &[&str]| said(Command::new("git").current_dir(&at).args(words)).map(|s| s.trim().to_string());
+    // WHY: from a folder inside the repo, git would only pack what is in that folder of the tree.
+    done(Command::new("git").current_dir(git(&["rev-parse", "--show-toplevel"])?).args(["-c", "tar.umask=0022", "archive", "--format=tar", "--mtime=2000-01-01 00:00:00 +0000", &git(&["rev-parse", "HEAD:./std"])?, "-o"]).arg(&std))?;
+    done(Command::new("tar").arg("-xf").arg(&std).arg("-C").arg(&unpacked))?;
+    both(&target.join(if cfg!(target_os = "macos") { FOR_A_MAC } else { FOR_LINUX }), &unpacked, &again)?;
     for name in [FOR_LINUX, FOR_A_MAC] {
         if fs::read(target.join(name)).ok() != fs::read(again.join(name)).ok() {
             return Err(format!("{name} is another one when it makes itself"));
