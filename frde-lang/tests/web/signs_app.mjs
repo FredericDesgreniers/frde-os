@@ -18,7 +18,7 @@ const steps = [
   ["press went-wrong button", "once more", ["try 2 went wrong"], []],
   ["wait 100", "and then it's right", ["<p>1</p><ul><li>right</li></ul>"], ["went-wrong", "aria-busy", "is-coming"]],
 ];
-const input = ["size 900 800 1", ...steps.flatMap(([does]) => [does, "html"])].join("\n") + "\n";
+const input = ["size 900 800 1", "mistakes", ...steps.flatMap(([does]) => [does, "html"])].join("\n") + "\n";
 const said = execFileSync(app, ["--script"], { input, encoding: "utf8", timeout: 30_000, stdio: ["pipe", "pipe", "ignore"] }).trimEnd().split("\n");
 let bad = said.length === steps.length ? 0 : console.error(`${said.length} answers to ${steps.length} steps`) ?? 1;
 steps.forEach(([does, what, has, hasnt], i) => {

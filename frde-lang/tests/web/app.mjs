@@ -56,7 +56,7 @@ await ask("Emulation.setEmulatedMedia", { features: [{ name: "prefers-color-sche
 await ask("Page.navigate", { url: `http://127.0.0.1:${server.address().port}/${path.basename(page)}` });
 await sleep(300);
 await value(settles);
-const lines = [`size ${w} ${h} 2 ${mode}`, "wait 600"], wanted = [];
+const lines = [`size ${w} ${h} 2 ${mode}`, "mistakes", "wait 600"], wanted = [];
 const look = async (after) => { lines.push("where", "says"); wanted.push([after, await value(WHERE), await value(`[...document.body.querySelectorAll("script")].forEach((s) => s.remove()), document.body.textContent.split(/\\s+/).filter(Boolean).join(" ")`)]); };
 await look("at first");
 for (const [what, ...with_] of steps) {

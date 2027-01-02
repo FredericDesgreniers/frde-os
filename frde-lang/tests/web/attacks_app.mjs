@@ -7,7 +7,7 @@ const [frde, app] = process.argv.slice(2);
 const style_of = (app) => app.includes(".app/") ? path.join(path.dirname(app), "../Resources/page.css") : `${app}.css`;
 let bad = 0;
 const is = (what, yes, saw) => { if (!yes && ++bad) console.error(`${what}: ${saw}`); };
-const ends = (what, ...lines) => { const r = spawnSync(app, ["--script", what], { input: ["size 500 400 1", ...lines].join("\n") + "\n", encoding: "utf8", timeout: 30_000 }); return { ...r, all: JSON.stringify([r.status, r.signal, r.stdout, r.stderr.slice(0, 300)]) }; };
+const ends = (what, ...lines) => { const r = spawnSync(app, ["--script", what], { input: ["size 500 400 1", "mistakes", ...lines].join("\n") + "\n", encoding: "utf8", timeout: 30_000 }); return { ...r, all: JSON.stringify([r.status, r.signal, r.stdout, r.stderr.slice(0, 300)]) }; };
 
 const some = ends("deep", "press #some", "wait 200", "says");
 is("what goes deep, but not too deep", some.status === 0 && some.stdout.includes("true and 0 wrong"), some.all);
@@ -37,7 +37,7 @@ fn main() { web::start(|| { let c: Vec<RefCell<u32>> = (0..100).map(RefCell::new
 const made = spawnSync(frde, ["build", "--app", `${app}.allocates.frde`, "-o", `${app}-allocates`], { encoding: "utf8" });
 const allocates = fs.existsSync(`${app}-allocates`) ? `${app}-allocates` : `${app}-allocates.app/Contents/MacOS/${path.basename(app)}-allocates`;
 fs.copyFileSync(style_of(app), style_of(allocates));
-const counted = spawnSync(allocates, ["--script"], { input: "size 500 400 1\nsays\n", encoding: "utf8", timeout: 20_000 });
+const counted = spawnSync(allocates, ["--script"], { input: "size 500 400 1\nmistakes\nsays\n", encoding: "utf8", timeout: 20_000 });
 is("an allocator with a lock", made.status === 0 && counted.stdout === "says 4950\n", JSON.stringify([made.stderr, counted]));
 const drops = ends("drops", "says");
 is("a drop that stops ends the app, and nobody sees the half of it", drops.status === 101 && drops.stderr.includes("a `drop` can't stop before its end"), drops.all);

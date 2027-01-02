@@ -74,7 +74,7 @@ impl Window {
         if writes && self.blink.get() <= Instant::now() { v.caret_shows = !v.caret_shows; v.anew(); self.blink.set(Instant::now() + BLINK); }
         let (new, wait) = v.go_on();
         self.show(&v, new);
-        v.to_open().into_iter().for_each(open_address);
+        v.to_open().into_iter().for_each(|to| open_address(&to));
         let wait = wait.unwrap_or(Duration::from_secs(3600));
         if writes { { let now = Instant::now(); wait.min(if self.blink.get() > now { self.blink.get() - now } else { Duration::ZERO }) } } else { wait }
     }
@@ -109,7 +109,7 @@ extern "C" fn key(me: Id, _: Sel, e: Id) {
     let how = ask_number(e, "modifierFlags");
     let (longer, far, end) = (how & 1 << 17 != 0, how & 1 << 19 != 0, how & 1 << 20 != 0);
     let typed = string(ask(e, "characters"));
-    let name = match ask_number(e, "keyCode") as u16 { 123 => "ArrowLeft", 124 => "ArrowRight", 125 => "ArrowDown", 126 => "ArrowUp", 51 => "Backspace", 117 => "Delete", 36 | 76 => "Enter", 48 => "Tab", 53 => "Escape", 115 => "Home", 119 => "End", 116 => "PageUp", 121 => "PageDown", _ => tree::stays(&typed) };
+    let name = match ask_number(e, "keyCode") as u16 { 123 => "ArrowLeft", 124 => "ArrowRight", 125 => "ArrowDown", 126 => "ArrowUp", 51 => "Backspace", 117 => "Delete", 36 | 76 => "Enter", 48 => "Tab", 53 => "Escape", 115 => "Home", 119 => "End", 116 => "PageUp", 121 => "PageDown", _ => typed.as_str() };
     let is_writing = !w.half_written.borrow().is_empty();
     let mut writes = is_writing;
     if !is_writing { with(|v| writes = v.key(name, longer, far, end)); }
@@ -212,7 +212,7 @@ pub fn open(begin: &dyn Fn()) {
     ask_with(w, "makeFirstResponder:", here);
     let ([_, _, wide, high], k) = (numbers::<4>(here, "frame"), ask_float(w, "backingScaleFactor"));
     let view = View::new(&view::look_of_the_app(), (wide as f32, high as f32), k as f32, false);
-    let me: &'static Window = Box::leak(Box::new(Window { view: RefCell::new(view), here, blink: Cell::new(Instant::now() + BLINK), half_written: RefCell::new(String::new()) }));
+    let me = super::native::home::forever(Window { view: RefCell::new(view), here, blink: Cell::new(Instant::now() + BLINK), half_written: RefCell::new(String::new()) });
     let event = new_event(class("NSEvent"), "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:", 15, 0.0, 0.0, 0, 0.0, 0, NO, 0, 0, 0);
     OF_A_THREAD.store(ask(event, "retain") as usize, SeqCst);
     APP.store(app as usize, SeqCst);

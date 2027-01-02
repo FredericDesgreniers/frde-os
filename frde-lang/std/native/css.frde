@@ -260,7 +260,7 @@ impl Sheet {
         all.sort_by_key(|r| (r.weight, r.nth));
         let own = if part.is_none() { declarations(n.attribute("style").unwrap_or("")) } else { vec![] };
         let set = if part.is_none() { n.styles.borrow().clone() } else { vec![] };
-        let said = || all.iter().flat_map(|r| r.says.iter().map(|d| (d.0.as_str(), d.1.as_str(), d.2))).chain(own.iter().map(|d| (d.0.as_str(), d.1.as_str(), d.2))).chain(set.iter().map(|d| (d.0, d.1, false)));
+        let said = || all.iter().flat_map(|r| r.says.iter().map(|d| (d.0.as_str(), d.1.as_str(), d.2))).chain(own.iter().map(|d| (d.0.as_str(), d.1.as_str(), d.2))).chain(set.iter().map(|d| (d.0, d.1.get(), false)));
         if said().any(|d| d.0.starts_with("--")) {
             let mut names = (*s.names).clone();
             let mut mine: Vec<(String, String)> = vec![];

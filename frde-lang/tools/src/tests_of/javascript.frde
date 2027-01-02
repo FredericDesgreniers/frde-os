@@ -3,7 +3,7 @@ use crate::{every_file_in, layers::{all_that_it_names, listed, Layer, Layers}, n
 use std::{collections::BTreeSet, fs, path::{Path, PathBuf}, process::Command};
 
 const PAGES: [&str; 11] = ["tags", "waits", "frail", "holds", "uses", "look", "data", "places", "window", "signs", "again"];
-const APPS: [&str; 6] = ["look", "look_dark", "data", "data_narrow", "signs", "attacks"];
+const APPS: [&str; 8] = ["look", "look_dark", "data", "data_narrow", "signs", "attacks", "level", "reaches"];
 
 enum Part {
     Program(String),
@@ -203,11 +203,12 @@ impl Tries<'_> {
         let made = self.file(&format!("app-{name}"));
         self.builds("--app", &source, &made)?;
         let app = program_of(&made);
-        if matches!(name, "signs" | "attacks") {
+        if matches!(name, "signs" | "attacks" | "level" | "reaches") {
             write(style_of(&made), read(style_of(&made))? + &self.letters()?)?;
         }
         match name {
             "signs" => self.node(&["tests/web/signs_app.mjs", &app]),
+            "level" | "reaches" => self.node(&["tests/web/level_app.mjs", &app, name]),
             "attacks" => self.node(&["tests/web/attacks_app.mjs", &self.language.frde.to_string_lossy(), &app]),
             _ => {
                 self.builds("--js", &source, &format!("{made}.js"))?;

@@ -1,0 +1,188 @@
+// WHY: a page is written as if all that it makes stayed for as long as someone can reach it, as in a browser. Here nobody looks for what can't be reached any more.
+// What a page makes belongs to what it was made in, its home: a part that is shown, a handler that ran or something `async`. It goes when that does. What goes from
+// one home to another, such as a value, knows how many hold it. Nothing goes before the page is still, so whoever runs has all that it saw. The compiler says of each type
+// how to drop it, and whether it can lead to something else that a page made, which then stays along with it.
+use super::{live::{All, Own, NOTHING, V}, one_thread::{is_here, OfOneThread}, tree::N};
+use std::{alloc::{self, Layout}, cell::{Cell, RefCell}, intrinsics as i, mem::{align_of, needs_drop, size_of}, ptr, rc::Rc};
+
+pub type H = &'static Home;
+pub struct Home { pub own: All<Own>, things: RefCell<Vec<Hold>>, met: RefCell<Vec<Hold>>, up: Option<H>, hears: RefCell<Vec<(N, V, Hold)>>, gathers: Rc<Gathers> }
+struct Gathers { does: Cell<u8>, is_over: Cell<bool>, got: RefCell<Vec<Hold>>, up: Option<Rc<Gathers>> }
+const FOR_ITSELF: u8 = 1;
+const FOR_OTHERS: u8 = 2;
+struct Head { holds: Cell<u32>, will_be_looked_at: Cell<bool>, is_gone: Cell<bool>, is_ours: Cell<bool>, is_a_home: Cell<bool>, nth: usize, leads: Cell<bool>, size: usize, align: usize, drop: Cell<Option<unsafe fn(V)>>, bye: Cell<Option<fn(V)>>, along: RefCell<Vec<Hold>> }
+const HEAD: usize = 112;
+const _: () = assert!(size_of::<Head>() + std::boxed::IS_BEFORE <= HEAD);
+struct Now { home: Cell<Option<H>>, always: Cell<Option<H>>, this_turn: Hold, look_at: RefCell<Vec<V>>, shows_mistakes: Cell<bool>, are_there: Cell<usize>, so_far: Cell<usize>, gives_back: Cell<bool> }
+static NOW: OfOneThread<Now> = OfOneThread::new(Now { home: Cell::new(None), always: Cell::new(None), this_turn: Hold::NOTHING, look_at: RefCell::new(vec![]), shows_mistakes: Cell::new(false), are_there: Cell::new(0), so_far: Cell::new(0), gives_back: Cell::new(false) });
+
+// SAFETY: for what `room` gave.
+unsafe fn head(v: V) -> &'static Head { &*((v as *const u8).sub(HEAD) as *const Head) }
+fn before(align: usize) -> usize { HEAD.next_multiple_of(align) }
+unsafe fn room(size: usize, align: usize, leads: bool) -> V {
+    let align = align.max(16);
+    let layout = Layout::from_size_align_unchecked(before(align) + size, align);
+    let at = alloc::alloc(layout);
+    if at.is_null() { alloc::handle_alloc_error(layout) }
+    let v = at.add(before(align));
+    (v.sub(HEAD) as *mut Head).write(Head { holds: Cell::new(0), will_be_looked_at: Cell::new(true), is_gone: Cell::new(false), is_ours: Cell::new(false), is_a_home: Cell::new(false), nth: NOW.so_far.get(), leads: Cell::new(leads), size, align, drop: Cell::new(None), bye: Cell::new(None), along: RefCell::new(vec![]) });
+    NOW.look_at.borrow_mut().push(v as V);
+    NOW.are_there.set(NOW.are_there.get() + 1);
+    NOW.so_far.set(NOW.so_far.get() + 1);
+    v as V
+}
+unsafe fn drops<T>(v: V) { ptr::drop_in_place(v as *mut T) }
+// WHY: it stays until the page is still, and then only if someone holds it.
+pub fn put_away<T>(v: T) -> V {
+    unsafe {
+        let at = room(size_of::<T>(), align_of::<T>(), i::leads_to_what_a_page_made::<T>());
+        (at as *mut T).write(v);
+        if needs_drop::<T>() { head(at).drop.set(Some(drops::<T>)); }
+        at
+    }
+}
+fn put_away_ours<T: 'static>(v: T) -> V { let v = put_away(v); unsafe { head(v) }.is_ours.set(true); v }
+fn stays_here<T: 'static>(v: V) -> &'static T { unsafe { head(v) }.leads.set(false); here().holds(v); unsafe { &*(v as *const T) } }
+pub fn brief<T: 'static>(v: T) -> &'static T { unsafe { &*(put_away_ours(v) as *const T) } }
+// WHY: what belongs to a home would hold itself if it held that home.
+pub fn kept<T: 'static>(v: T) -> &'static T { stays_here(put_away_ours(v)) }
+// WHY: what a page wrote itself can have a `drop` of its own.
+pub fn kept_for_a_page<T: 'static>(v: T) -> &'static T { can_be_given::<T>(); stays_here(put_away(v)) }
+pub fn forever<T: 'static>(v: T) -> &'static T { unsafe { &*Box::into_raw(Box::new(v)) } }
+pub fn hold(v: V) { if !v.is_null() { let h = unsafe { head(v) }; h.holds.set(h.holds.get() + 1); } }
+pub fn let_go(v: V) {
+    if v.is_null() { return }
+    let h = unsafe { head(v) };
+    h.holds.set(h.holds.get() - 1);
+    if h.holds.get() == 0 && !h.is_gone.get() && !h.will_be_looked_at.replace(true) { NOW.look_at.borrow_mut().push(v); }
+}
+// SAFETY: who takes what is in there has to be the only one.
+pub unsafe fn out_of<T>(v: V) -> T { if needs_drop::<T>() { head(v).drop.set(None); } (v as *const T).read() }
+
+#[lang = "hold"]
+pub struct Hold(Cell<V>);
+impl Hold {
+    pub const NOTHING: Hold = Hold(Cell::new(NOTHING));
+    pub fn of(v: V) -> Hold { hold(v); Hold(Cell::new(v)) }
+    pub fn get(&self) -> V { self.0.get() }
+    pub fn set(&self, v: V) { hold(v); let_go(self.0.replace(v)); }
+}
+impl Drop for Hold { fn drop(&mut self) { let_go(self.0.replace(NOTHING)) } }
+
+// WHY: a part of a value, or one that someone else has too, is only there as long as that is.
+pub struct Slot { v: Cell<V>, of: Hold }
+pub const NOBODYS: V = 1 as V;
+impl Slot {
+    pub fn new(v: V) -> Slot { Slot { v: Cell::new(v), of: Hold::of(v) } }
+    pub fn get(&self) -> V { self.v.get() }
+    pub fn of(&self) -> V { self.of.get() }
+    pub fn set(&self, v: V, of: V) { self.of.set(if of == NOBODYS { NOTHING } else { of }); self.v.set(v); }
+    pub fn set_own(&self, v: V) { self.set(v, v) }
+    pub fn same_as(&self, o: &Slot) { self.set(o.get(), o.of()); }
+}
+
+pub fn here() -> H { NOW.home.get().unwrap_or_else(always) }
+fn a_home(up: Option<H>) -> Home { Home { own: All::new(), things: RefCell::new(vec![]), met: RefCell::new(vec![]), up, hears: RefCell::new(vec![]), gathers: Rc::new(Gathers { does: Cell::new(0), is_over: Cell::new(false), got: RefCell::new(vec![]), up: up.map(|h| h.gathers.clone()) }) } }
+// WHY: it has no head, so nobody may hold it, and nobody has to.
+pub fn always() -> H { NOW.always.get().unwrap_or_else(|| { let h = forever(a_home(None)); NOW.always.set(Some(h)); h }) }
+pub fn now_in(h: H) -> H { let before = here(); NOW.home.set(Some(h)); before }
+pub fn at<T>(h: H, f: impl FnOnce() -> T) -> T { let before = now_in(h); let v = f(); now_in(before); v }
+pub fn new_home(up: H) -> H { let h = brief(a_home(Some(up))); unsafe { head(h.v()) }.is_a_home.set(true); h }
+// WHY: a place that can be given what a page made later could get it from anyone below, and nobody sees that. So whatever is made below stays for as long as the place does,
+// and for good if several can have that place.
+pub fn can_be_given<T>() { is_given(unsafe { i::can_be_given_what_a_page_made::<T>() }) }
+fn is_given(how: u8) { if how > 0 { let g = &here().gathers; g.does.set(g.does.get().max(how)); } }
+// WHY: and if anyone at all can find it, nothing of the page goes any more.
+pub fn all_can_give<T>() { std::boxed::stays_for_good::<T>() }
+impl PartialEq for Home { fn eq(&self, o: &Home) -> bool { ptr::eq(self, o) } }
+impl Home {
+    pub fn v(&'static self) -> V { self as *const Home as V }
+    pub fn holds(&self, v: V) { self.things.borrow_mut().push(Hold::of(v)); }
+    pub fn hears(&self, n: N, f: V) { self.hears.borrow_mut().push((n, f, Hold::of(n.js()))); }
+    pub fn holds_all_from(&'static self, h: H) { if h != self { for h in h.all().take_while(|h| !h.is_around(self)) { self.meets(h.v()); } } }
+    fn meets(&self, h: V) { if !self.met.borrow().iter().any(|o| o.get() == h) { self.met.borrow_mut().push(Hold::of(h)); } }
+    fn all(&'static self) -> impl Iterator<Item = H> { std::iter::successors(Some(self), |h| h.up) }
+    fn is_around(&'static self, h: H) -> bool { h.all().any(|h| h == self) }
+}
+// WHY: what is in there can still be found then, and all of it goes by its home.
+fn is_still_reached(v: V) -> bool {
+    let g = || std::iter::successors(Some(&unsafe { &*(v as *const Home) }.gathers), |g| g.up.as_ref());
+    if std::boxed::can_anyone_find_it() || g().any(|g| g.does.get() == FOR_OTHERS) { hold(v); return true }
+    let Some(top) = g().skip(1).filter(|g| g.does.get() == FOR_ITSELF && !g.is_over.get()).last() else { return false };
+    top.got.borrow_mut().push(Hold::of(v));
+    true
+}
+impl Drop for Home {
+    fn drop(&mut self) {
+        for (n, f, _) in self.hears.borrow().iter() { n.forget_listener(*f); }
+        self.gathers.is_over.set(true);
+        self.gathers.got.take();
+    }
+}
+// WHY: what runs on its own can go on after what began it is gone, and still use all that is around it.
+pub struct Around(H, Vec<Hold>);
+pub fn all_around(h: H) -> Around { Around(h, h.all().filter(|h| h.up.is_some()).map(|h| Hold::of(h.v())).collect()) }
+impl Around { pub fn home(&self) -> H { self.0 } }
+// WHY: what only leads to things of homes around `to` needs nobody else to stay, and holding them would hold itself.
+pub fn stays_in(v: V, to: H) {
+    if v.is_null() || v == NOBODYS || !unsafe { head(v) }.leads.get() { return }
+    unsafe { head(v) }.along.borrow_mut().extend(here().all().take_while(|h| !h.is_around(to)).map(|h| Hold::of(h.v())));
+}
+
+// WHY: whoever reads a value can reach all that it leads to from then on, and give it to others.
+pub fn meets(of: V) {
+    if of.is_null() || of == NOBODYS { return }
+    let along = unsafe { head(of) }.along.borrow();
+    if !along.is_empty() { let me = here(); along.iter().filter(|h| !unsafe { &*(h.get() as *const Home) }.is_around(me)).for_each(|h| me.meets(h.get())); }
+}
+pub fn stays_with(v: V, h: H) { if !v.is_null() && v != NOBODYS && unsafe { head(v) }.leads.get() { unsafe { head(v) }.along.borrow_mut().push(Hold::of(h.v())); } }
+// WHY: what holds all around where it stays would hold itself.
+pub fn belongs_to(v: V, to: H) { if !v.is_null() && v != NOBODYS { let all = unsafe { head(v) }.along.take(); *unsafe { head(v) }.along.borrow_mut() = all.into_iter().filter(|h| !unsafe { &*(h.get() as *const Home) }.is_around(to)).collect(); } }
+pub fn says_bye(v: V, f: fn(V)) { unsafe { head(v) }.bye.set(Some(f)) }
+
+// WHY: nearly nothing belongs to nobody but the turn itself, so most turns can use the home of the one before.
+fn turn() -> H {
+    let had = NOW.this_turn.get();
+    if !had.is_null() { let h: H = unsafe { &*(had as *const Home) }; if unsafe { head(had) }.holds.get() == 1 && h.things.borrow().is_empty() && h.met.borrow().is_empty() && h.hears.borrow().is_empty() { return h } }
+    let h = new_home(always());
+    NOW.this_turn.set(h.v());
+    h
+}
+// WHY: what is dropped can still look at others that go with it, so all of it is dropped before any of it is given back. What a page wrote only looks at what was there
+// before it, so the newest of that goes first, once nobody else has anything to say.
+pub fn give_back() {
+    now_in(turn());
+    NOW.gives_back.set(true);
+    let (mut gone, mut last) = (vec![], vec![]);
+    let drops = |v: V| { let h = unsafe { head(v) }; if let Some(f) = h.drop.take() { unsafe { f(v) } } h.along.take(); };
+    loop {
+        let all: Vec<V> = NOW.look_at.take().into_iter().filter(|v| { let h = unsafe { head(*v) }; h.will_be_looked_at.set(false); h.holds.get() == 0 && !h.is_gone.get() && !(h.is_a_home.get() && is_still_reached(*v)) && !h.is_gone.replace(true) }).collect();
+        if all.is_empty() && NOW.look_at.borrow().is_empty() {
+            if last.is_empty() { break }
+            let mut now = std::mem::take(&mut last);
+            now.sort_by_key(|v: &V| std::cmp::Reverse(unsafe { head(*v) }.nth));
+            now.into_iter().for_each(drops);
+            continue
+        }
+        for v in &all { if let Some(f) = unsafe { head(*v) }.bye.take() { f(*v) } }
+        for v in all { gone.push(v); if unsafe { head(v) }.is_ours.get() { drops(v) } else { last.push(v) } }
+    }
+    NOW.gives_back.set(false);
+    NOW.are_there.set(NOW.are_there.get() - gone.len());
+    for v in gone {
+        unsafe {
+            let (size, align) = (head(v).size, head(v).align);
+            if NOW.shows_mistakes.get() { ptr::write_bytes(v as *mut u8, 0xdd, size); continue }
+            alloc::dealloc((v as *mut u8).sub(before(align)), Layout::from_size_align_unchecked(before(align) + size, align));
+        }
+    }
+}
+pub fn is_there() { if NOW.gives_back.get() { panic!("a `drop` can't use the page, because what it wants may be gone already") } }
+pub fn are_there() -> usize { NOW.are_there.get() }
+// WHY: whoever still uses what is gone stops at once then, and not only when someone else got the same place.
+pub fn show_mistakes() { NOW.shows_mistakes.set(true) }
+
+// WHY: a variable that is lent for good is on no stack, and it belongs to who ran its function. Only the thread of the page has homes.
+fn room_of_a_variable(size: usize, align: usize) -> Option<*mut u8> { if !is_here() { return None } let v = unsafe { room(size, align, true) }; here().holds(v); Some(v as *mut u8) }
+fn variable_is_over(v: *mut u8, drop: unsafe fn(*mut u8), how: u8) { if is_here() { is_given(how); unsafe { head(v as V).drop.set(Some(std::mem::transmute::<unsafe fn(*mut u8), unsafe fn(V)>(drop))); } } }
+pub fn has_the_variables() { std::boxed::lent_variables_are_in(room_of_a_variable, variable_is_over) }

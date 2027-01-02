@@ -62,8 +62,11 @@ fn language(root: &Path, words: &[String]) -> Res<()> {
 
 fn app(root: &Path, file: &str, words: &[String]) -> Res<()> {
     let name = Path::new(file).file_stem().ok_or(format!("{file} isn't a program"))?;
-    let to = if words.iter().any(|w| w == "-o") { vec![] } else { vec!["-o".to_string(), absolute("").join(name).display().to_string()] };
-    done(Command::new(compiler::make(root)?).current_dir(where_the_language_is(root)).args(["build", "--app"]).args(all_that_it_names(root, &absolute(file))?).arg(absolute(file)).args(words).args(to))
+    let (to, words) = match words.iter().position(|w| w == "-o") {
+        Some(at) => (absolute(words.get(at + 1).ok_or("-o needs a place")?), [&words[..at], &words[at + 2..]].concat()),
+        None => (absolute("").join(name), words.to_vec()),
+    };
+    done(Command::new(compiler::make(root)?).current_dir(where_the_language_is(root)).args(["build", "--app"]).args(all_that_it_names(root, &absolute(file))?).arg(absolute(file)).args(words).arg("-o").arg(to))
 }
 
 fn names_of_tests() -> String {

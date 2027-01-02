@@ -1597,7 +1597,10 @@ impl Build {
                         let (slot, t) = vars.at[*l as usize];
                         self.room_that_stays(slot, layout(t));
                     },
-                    Step::Drop(p) if vars.lent_forever.contains(&p.local) && !crate::js::does_something_when_dropped(self.place(&vars, *p).ty) => {}
+                    Step::Drop(p) if vars.lent_forever.contains(&p.local) && !crate::js::does_something_when_dropped(self.place(&vars, *p).ty) => if p.path.is_empty() {
+                        let (at, t) = (self.where_is(&vars, p.local), vars.at[p.local as usize].1);
+                        self.call_inst(Inst::Fn(f_variable_is_over(), list(&[t])), &[Vl::One(at)], Ty::unit(), None);
+                    },
                     s => self.step(&vars, s),
                 }
             }

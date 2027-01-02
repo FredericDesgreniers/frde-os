@@ -16,3 +16,4 @@ impl<T> Deref for OfOneThread<T> {
 }
 #[cold]
 fn is_the_first(me: u64) { if WHOSE.compare_exchange(0, me, Relaxed, Relaxed).is_err() { panic!("another thread can't touch the page, or anything that it shows") } }
+pub fn is_here() -> bool { WHOSE.load(Relaxed) == unsafe { x86_first_word_of_this_thread() } }

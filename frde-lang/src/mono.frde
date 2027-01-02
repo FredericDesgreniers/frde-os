@@ -306,6 +306,43 @@ pub fn drops(t: Ty) -> bool {
     };
     ALL.put(t, b)
 }
+// WHY: an app gives back what a page made once nothing leads to it any more, and a number or a text never does.
+pub fn leads_to_what_a_page_made(t: Ty) -> bool {
+    fn look(t: Ty, seen: &mut Set<Ty>) -> bool {
+        if !seen.insert(t) { return false }
+        match *t {
+            Kind::Ref(..) | Kind::Dyn(_) => true,
+            Kind::Ptr(_, to) => to == Ty::unit() || look(to, seen),
+            Kind::Slice(e) | Kind::Array(e, _) => look(e, seen),
+            Kind::Tuple(_) | Kind::Closure(..) => fields(t).iter().flatten().any(|f| look(*f, seen)),
+            Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "node") => false,
+            Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "html") => true,
+            Kind::Adt(a, args) => adt(a).lang.is_some_and(|l| l.str() == "phantom") && args.iter().any(|t| look(*t, seen)) || fields(t).iter().flatten().any(|f| look(*f, seen)),
+            _ => false,
+        }
+    }
+    look(t, &mut Set::default())
+}
+// WHY: 1 if there is a place for it that only this one has, and 2 if others can have that place too.
+pub fn can_be_given_what_a_page_made(t: Ty) -> u32 {
+    fn look(t: Ty, seen: &mut Set<Ty>) -> u32 {
+        if !seen.insert(t) { return 0 }
+        let most = |all: &mut dyn Iterator<Item = Ty>, seen: &mut Set<Ty>| all.map(|t| look(t, seen)).max().unwrap_or(0);
+        match *t {
+            Kind::Ref(_, e) | Kind::Ptr(_, e) | Kind::Slice(e) | Kind::Array(e, _) => look(e, seen),
+            Kind::Tuple(_) | Kind::Closure(..) => most(&mut fields(t).iter().flatten().copied(), seen),
+            Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
+                "unsafe_cell" => leads_to_what_a_page_made(t) as u32,
+                "phantom" | "only_taken" => most(&mut args.iter().copied(), seen),
+                "hold" => 0,
+                "what_several_have" => 2 * (most(&mut fields(t).iter().flatten().copied(), seen) > 0) as u32,
+                _ => most(&mut fields(t).iter().flatten().copied(), seen),
+            },
+            _ => 0,
+        }
+    }
+    look(t, &mut Set::default())
+}
 pub fn nobody_changes_it_behind_a_ref(t: Ty) -> bool {
     static ALL: MemoOfNow<Ty, bool> = MemoOfNow::new();
     match *t {

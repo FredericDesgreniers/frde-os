@@ -1,19 +1,19 @@
 // WHY: nobody has to write what is shown while something waits, takes long or fails. A page that says it itself goes first.
-use super::{one_thread::OfOneThread, live::{self, kept, Kind, Sign, All, C, G, L, V, X}, tree::{self, all_of, current, new_node, new_text, of, place, replace, take_out, Kind as Is, N}};
+use super::{one_thread::OfOneThread, home::Hold, live::{self, Sign, All, G, L, X}, tree::{self, all_of, current, new_node, new_text, of, place, replace, take_out, Kind as Is, N}};
 use std::cell::{Cell, RefCell};
 
-struct Signs { running: All<(u32, N)>, so_far: Cell<u32>, busy: RefCell<Vec<N>>, refused: RefCell<Vec<(Option<N>, N)>> }
-static SIGNS: OfOneThread<Signs> = OfOneThread::new(Signs { running: All::new(), so_far: Cell::new(0), busy: RefCell::new(vec![]), refused: RefCell::new(vec![]) });
+struct Signs { running: RefCell<Vec<(u32, N, Hold)>>, so_far: Cell<u32>, busy: RefCell<Vec<(N, Hold)>>, refused: RefCell<Vec<(Option<N>, N, Hold)>> }
+static SIGNS: OfOneThread<Signs> = OfOneThread::new(Signs { running: RefCell::new(vec![]), so_far: Cell::new(0), busy: RefCell::new(vec![]), refused: RefCell::new(vec![]) });
 
-fn made(tag: &'static str, inside: &[N]) -> N { let e = new_node(Is::Tag, tag, ""); inside.iter().for_each(|n| place(n, e, None)); e }
+fn made(tag: &'static str, inside: &[N]) -> N { let e = new_node(Is::Tag, tag); inside.iter().for_each(|n| place(n, e, None)); e }
 fn put(n: L, e: N) {
-    if n.sign.get() != Sign::OfRows { n.at.set(replace(of(n.at.get()), e).js()); return }
+    if n.sign.get() != Sign::OfRows { replace(of(n.at.get()), e); return }
     go(n);
-    n.aside.set(e.js());
+    n.aside.set_own(e.js());
     let at = of(n.at.get());
     if let Some(inside) = at.parent.get() { place(e, inside, Some(at)); }
 }
-pub fn go(n: L) { let e = n.aside.replace(tree::NO_NODE); if !e.is_null() { take_out(of(e)); } }
+pub fn go(n: L) { let e = n.aside.get(); if !e.is_null() { take_out(of(e)); n.aside.set_own(tree::NO_NODE); } }
 pub fn comes(n: L) {
     if n.is_gone.get() || n.state.x.get() != X::Waits || n.is_coming.get() || n.sign.get() == Sign::OfAnAttribute { return }
     n.is_coming.set(true);
@@ -26,13 +26,13 @@ pub fn failed(n: L, x: X) {
     let X::Failed(f) = x else { return };
     if n.is_gone.get() || n.state.x.get() != x || matches!(n.sign.get(), Sign::None | Sign::OfAnAttribute) { return }
     n.is_coming.set(false);
-    let is_said = f.asked.and_then(|of| of.said_by.get()).is_some_and(|by| by != n && !by.is_gone.get() && by.state.x.get() == x);
+    let is_said = f.asked.get().and_then(|of| of.said_by.get()).is_some_and(|by| by != n && !by.is_gone.get() && by.state.x.get() == x);
     if is_said { return put(n, made("went-wrong", &[new_text("–")])) }
     let why = new_text(f.why);
-    let e = match f.asked {
+    let e = match f.asked.get() {
         None => made("went-wrong", &[why]),
         Some(asked) => {
-            asked.said_by.set(Some(n));
+            live::says_for(n, Some(asked));
             let again = made("button", &[new_text("Try again")]);
             again.set("type", Some("button"));
             super::listen(super::Node(again.js()), super::js::literal("click"), super::function(move |_, _| {
@@ -47,12 +47,12 @@ pub fn failed(n: L, x: X) {
     e.set("role", Some("alert"));
     put(n, e);
 }
-pub fn refused(from: Option<N>, why: &'static str) {
+pub fn refused(from: Option<N>, why: &str) {
     forget_what_was_refused(from);
     let e = made("went-wrong", &[new_text(why)]);
     e.set("role", Some("alert"));
     match from.and_then(|f| Some((f, f.parent.get()?))) { Some((f, inside)) => place(e, inside, f.after.get()), None => place(e, tree::body(), None) }
-    SIGNS.refused.borrow_mut().push((from, e));
+    SIGNS.refused.borrow_mut().push((from, e, Hold::of(e.js())));
 }
 pub fn is_lost(is: bool) {
     let now = tree::body().inside().find(|n| n.tag == "is-lost");
@@ -66,11 +66,11 @@ pub fn forget_what_was_refused(from: Option<N>) { SIGNS.refused.borrow_mut().ret
 pub fn runs(e: Option<N>) -> impl Fn() + 'static {
     let nth = SIGNS.so_far.get();
     SIGNS.so_far.set(nth + 1);
-    if let Some(e) = e { SIGNS.running.push((nth, e)); }
-    move || SIGNS.running.keep(|r| r.0 != nth)
+    if let Some(e) = e { SIGNS.running.borrow_mut().push((nth, e, Hold::of(e.js()))); }
+    move || SIGNS.running.borrow_mut().retain(|r| r.0 != nth)
 }
 pub fn look() {
-    let mut now: Vec<N> = SIGNS.running.now().into_iter().map(|r| r.1).collect();
+    let mut now: Vec<N> = SIGNS.running.borrow().iter().map(|r| r.1).collect();
     for c in G.held.now() {
         if c.sees_no_guesses.get() { continue }
         now.extend(c.from.now().into_iter().map(of));
@@ -82,6 +82,6 @@ pub fn look() {
         }
     }
     let mut busy = SIGNS.busy.borrow_mut();
-    busy.retain(|e| { let stays = now.contains(e); if !stays { e.set("aria-busy", None); } stays });
-    for e in now { if !busy.contains(&e) && e.attribute("aria-busy").is_none() { e.set("aria-busy", Some("true")); busy.push(e); } }
+    busy.retain(|(e, _)| { let stays = now.contains(e); if !stays { e.set("aria-busy", None); } stays });
+    for e in now { if e.attribute("aria-busy").is_none() { e.set("aria-busy", Some("true")); busy.push((e, Hold::of(e.js()))); } }
 }

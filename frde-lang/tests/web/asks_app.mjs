@@ -22,7 +22,7 @@ const all = [];
 process.on("exit", () => { all.forEach((c) => c.kill("SIGKILL")); fs.rmSync(short, { recursive: true, force: true }); });
 
 class App {
-  constructor(app, at) {
+  constructor(app, at, ...first) {
     this.child = spawn(program_of(app), ["--script"], { env: { ...process.env, HOME: at, TMPDIR: temporary(at) } });
     all.push(this.child);
     this.out = ""; this.err = "";
@@ -31,6 +31,7 @@ class App {
     this.child.stdin.on("error", () => {});
     this.says_so_far = 0;
     this.tell("size 500 600 1");
+    this.tell(...(first.length ? first : ["mistakes"]));
   }
   tell(...lines) { this.child.stdin.write(lines.join("\n") + "\n"); }
   async says(...lines) {
@@ -131,14 +132,14 @@ async function lies(far, port) {
     "more after the end": () => says(`[${item}]`, "[],1"), "changes that are none": () => says(`[${item}]`, `["a"]`), "another name": () => frame(`["Other",5,[${item}],[]]`),
     "a number too large": () => says(`[${item}]`, "[]", "9".repeat(40)), "what ends too soon": () => frame(`["${its_name}",5,`), "what is no text": [opens, frame(Buffer.from([0xff, 0xfe, 0x22]))],
     "what goes deep": () => says("[".repeat(3_000_000)), "a text that never ends": () => frame(`["${its_name}",5,[[1,"`), "what only a browser says": [opens, Buffer.from([0x81, 0x85, 1, 2, 3, 4, 5, 6, 7, 8, 9])],
-    "longer than all there is": [opens, Buffer.from([0x81, 127, 255, 255, 255, 255, 255, 255, 255, 255, 1])], "a pong of nothing and a kind that isn't there": [opens, frame("", 0x8a), frame("a", 0x8f), frame("a", 0x80)],
+    "longer than all there is": [opens, Buffer.from([0x81, 127, 255, 255, 255, 255, 255, 255, 255, 255, 1])], "more in pieces than an app can hold": [opens, frame("[", 1), Buffer.from([0x80, 127, 0, 0, 0, 0, 16, 0, 0, 0, 1])], "a pong of nothing and a kind that isn't there": [opens, frame("", 0x8a), frame("a", 0x8f), frame("a", 0x80)],
   };
   for (const [what, w] of Object.entries(wrong_wires)) {
     wires = () => typeof w === "function" ? [opens, w()].flat() : w;
     const x = new App(far, home("lies"));
     const said = await x.says("wait 250");
     is(`a wire that says ${what}`, said.startsWith("says Groceries") && !said.includes("Lie"), said);
-    const goes_on_waiting = ["no head", "nothing at all", "longer than all there is", "a pong of nothing and a kind that isn't there"].includes(what);
+    const goes_on_waiting = ["no head", "nothing at all", "a pong of nothing and a kind that isn't there"].includes(what);
     is(`the app doesn't believe ${what}`, goes_on_waiting || x.err.includes("not connected to the server"), x.err);
     await x.close();
     is(`an app that heard ${what} ends well`, x.child.exitCode === 0, `${x.child.exitCode} ${x.child.signalCode} ${x.err.slice(0, 300)}`);
@@ -149,12 +150,17 @@ async function lies(far, port) {
   await right.close();
   flood = true;
   wires = () => opens;
-  const floods = new App(far, home("lies"));
+  // WHY: what is gone is only given back where nobody looks for mistakes.
+  const floods = new App(far, home("lies"), "says"), memory = () => +spawnSync("ps", ["-o", "rss=", "-p", `${floods.child.pid}`], { encoding: "utf8" }).stdout / 1024;
+  floods.says_so_far++;
   await floods.says("wait 300");
+  const had = memory();
   for (let n = 0; n < 4; n++) {
     const since = Date.now(), said = await floods.says("wait 300");
     is("a server that never stops talking doesn't stop the window", said.startsWith("says Groceries0 left") && Date.now() - since < 5000, `${said} after ${Date.now() - since} ms`);
   }
+  const has = memory();
+  is("nor does it fill the memory", had > 1 && has < had + 32, `${had} MB, and then ${has} MB`);
   await floods.close();
   is("and the window still closes", floods.child.exitCode === 0, floods.child.exitCode);
   flood = false;
@@ -173,6 +179,7 @@ async function lies(far, port) {
   for (const [what, a, why] of [
     ["nothing", "", /can't be reached/], ["no number", "HTTP/1.1 abc\r\n\r\n", /can't be reached/], ["no length", "HTTP/1.1 200 OK\r\n\r\n", /can't be reached/],
     ["less than it says", "HTTP/1.1 200 OK\r\ncontent-length: 500\r\n\r\n[", /can't be reached/], ["a size that is none", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\nzz\r\n", /can't be reached/],
+    ["more than an app can hold", "HTTP/1.1 200 OK\r\ncontent-length: 268435457\r\n\r\n[", /can't be reached/], ["more in chunks than an app can hold", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1\r\n[\r\n10000000\r\n", /can't be reached/],
     ["a length below nothing", "HTTP/1.1 200 OK\r\ncontent-length: -1\r\n\r\n", /can't be reached/], ["a chunk that is longer", "HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n1\r\nabc\r\n0\r\n\r\n", /can't be reached/],
     ["what isn't JSON", ok("nonsense"), /don't fit together/], ["the right thing and more", ok("null]"), /don't fit together/], ["a number for a text", ok("5"), /don't fit together/],
     ["what goes deep", ok("[".repeat(3_000_000)), /don't fit together/], ["that it broke", "HTTP/1.1 500 Oh\r\ncontent-length: 0\r\n\r\n", /couldn't do this/],

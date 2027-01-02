@@ -319,7 +319,7 @@ langs! {
     t_neg Trait "neg"; t_not Trait "not"; t_send Trait "send"; t_sync Trait "sync";
     a_box Adt "box"; a_option Adt "option"; a_result Adt "result"; a_range Adt "range"; a_range_from Adt "range_from"; a_range_to Adt "range_to";
     a_range_full Adt "range_full"; a_range_incl Adt "range_inclusive"; a_range_to_incl Adt "range_to_inclusive"; a_arguments Adt "arguments"; a_arg Adt "argument";
-    f_box_free Fn "box_free"; f_room_that_stays Fn "room_that_stays";
+    f_box_free Fn "box_free"; f_room_that_stays Fn "room_that_stays"; f_variable_is_over Fn "variable_is_over";
 }
 pub fn op_trait(op: ast::BinOp, assign: bool) -> u32 {
     use ast::BinOp::*;

@@ -1,5 +1,5 @@
 // WHY: a test says what someone does, line by line, and sees what is there then, without a window.
-use super::{server, tree::{self, Kind, N}, view::{all_in, View}};
+use super::{home, server, tree::{self, Kind, N}, view::{all_in, View}};
 use std::time::{Duration, Instant};
 
 fn bytes_of_png(v: &View) -> Vec<u8> {
@@ -63,7 +63,7 @@ pub fn open(begin: &dyn Fn()) {
             ("up", &[x, y]) => v.let_go(x, y),
             ("move", &[x, y]) => v.pointer_moved(x, y),
             ("scroll", &[x, y, by]) => v.scrolled(x, y, 0.0, -by),
-            ("key", _) => { v.key(tree::stays(rest), false, false, false); }
+            ("key", _) => { v.key(rest, false, false, false); }
             ("write", _) => v.write(rest),
             ("picture", _) => { v.draw(); std::fs::write(rest, bytes_of_png(&v)).unwrap(); }
             ("where", _) => {
@@ -74,6 +74,9 @@ pub fn open(begin: &dyn Fn()) {
                 }
             }
             ("says", _) => println!("says {}", words_of(tree::body())),
+            // WHY: a test does something again and again and sees that no more is there than before, and that nobody uses what is gone.
+            ("mistakes", _) => home::show_mistakes(),
+            ("things", _) => println!("things {}", home::are_there()),
             ("html", _) => { let mut out = String::new(); tree::body().html(&mut out); println!("{out}"); }
             ("how", _) => { let t = Instant::now(); for _ in 0..20 { v.canvas.w = 0; v.draw(); } let all = t.elapsed() / 20; let t = Instant::now(); for _ in 0..20 { v.draw(); } println!("all of it takes {all:?}, and what is the same {:?}", t.elapsed() / 20); }
             _ => println!("{does} isn't something that can be done here"),

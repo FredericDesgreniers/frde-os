@@ -6,6 +6,8 @@ extern "frde" {
     pub fn needs_drop<T: ?Sized>() -> bool;
     pub fn is_int_char_or_bool<T: ?Sized>() -> bool;
     pub fn is_copy<T>() -> bool;
+    pub fn leads_to_what_a_page_made<T: ?Sized>() -> bool;
+    pub fn can_be_given_what_a_page_made<T: ?Sized>() -> u8;
     pub fn is_cloned_by_copying<T: ?Sized>() -> bool;
     pub fn is_the_same_if_its_number_is<T: ?Sized>() -> bool;
     pub fn type_name<T: ?Sized>() -> &static str;

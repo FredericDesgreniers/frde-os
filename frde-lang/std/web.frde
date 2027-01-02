@@ -7,6 +7,7 @@ pub use same::*;
 
 // WHY: these are what JavaScript gives us, as they are. Nothing here ever looks behind them.
 pub type Js = *const ();
+#[lang = "node"]
 #[derive(Clone, Copy)]
 pub struct Node(Js);
 type OfThePage = &'static str;
@@ -158,10 +159,18 @@ mod given_to_js {
 }
 #[cfg(not(page))] use given_to_js::*;
 fn calls_once(f: impl FnOnce() + 'static) -> Js {
-    let f = Cell::new(Some(f));
+    let f = Once::new(f);
     calls(move || if let Some(f) = f.take() { f() })
 }
-fn kept<T: 'static>(v: T) -> &'static T { Box::leak(Box::new(v)) }
+#[cfg(page)] use native::home::kept_for_a_page as kept;
+#[cfg(not(page))] fn kept<T: 'static>(v: T) -> &'static T { Box::leak(Box::new(v)) }
+// WHY: what is only here to be taken out once can't be given anything later, whatever it is.
+#[lang = "only_taken"]
+struct Once<T>(Cell<Option<T>>);
+impl<T> Once<T> {
+    fn new(v: T) -> Once<T> { Once(Cell::new(Some(v))) }
+    fn take(&self) -> Option<T> { self.0.take() }
+}
 fn is_plain<T>() -> bool { unsafe { std::intrinsics::is_int_char_or_bool::<T>() } }
 #[lang = "live"]
 pub struct Live<T>(Js, PhantomData<T>);
@@ -183,7 +192,7 @@ pub fn effect<T: 'static>(read: impl Fn() -> T + Calculates + 'static, act: impl
     const EFFECT: u32 = 2;
     if is_plain::<T>() || std::mem::size_of::<T>() == 0 && !std::mem::needs_drop::<T>() { return js::effect(calls(read), gives(act), EFFECT) }
     // WHY: the page may act on the same value twice, and `act` has it for itself.
-    js::effect(calls(move || Cell::new(Some(read()))), lends(move |v: &Cell<Option<T>>| if let Some(v) = v.take() { act(v) }), EFFECT)
+    js::effect(calls(move || Once::new(read())), lends(move |v: &Once<T>| if let Some(v) = v.take() { act(v) }), EFFECT)
 }
 #[cfg(page)] fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, _: bool) { show_made(at, calls(read), put) }
 #[cfg(not(page))] fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, is_a_part: bool) { unsafe { show_made(at, calls(read), js::function(move |at: Node, v: ManuallyDrop<T>| put(at, &v)), is_a_part) } }
@@ -192,13 +201,16 @@ pub fn land() { unsafe { settle() } }
 #[cfg(page)] pub use native::live::quietly;
 #[cfg(not(page))] pub fn quietly<T>(f: impl FnOnce() -> T) -> T { js::quietly(js::function(f)) }
 
+#[cfg(page)] fn gives_key<T: Value>() -> fn(Js) -> Js { |v: Js| unsafe { &*(v as *const T) }.to_js() }
+#[cfg(not(page))] fn gives_key<T: Value + 'static>() -> Js { lends(|v: &T| v.to_js()) }
+#[cfg(not(page))] fn field<T, F: PartialEq + 'static>(n: Js, name: Js, part: impl Fn(&T) -> &F + 'static) -> Js { js::field(n, name, finds(part), same::<F>()) }
 impl<T> Live<T> {
     pub fn with<R>(self, f: impl FnOnce(&T) -> R) -> R { f(unsafe { &*js::get_at::<T>(self.0) }) }
     pub fn get(self) -> T where T: Clone { if is_plain::<T>() { js::see(self.0) } else { self.with(|v| v.clone()) } }
-    pub fn is(self, v: T) -> Live<bool> where T: Value + 'static { live(unsafe { is_the_one(self.0, lends(|v: &T| v.to_js()), v.to_js()) }) }
+    pub fn is(self, v: T) -> Live<bool> where T: Value + 'static { live(unsafe { is_the_one(self.0, gives_key::<T>(), v.to_js()) }) }
     pub fn is_changing(self) -> bool { live::<bool>(unsafe { is_changing(self.0) }).get() }
     // SAFETY: `name` has to be the one of what `part` gives, because it's only looked up by that the next time.
-    pub unsafe fn part<F: PartialEq + 'static>(self, name: Js, part: impl Fn(&T) -> &F + 'static) -> Live<F> { live(js::field(self.0, name, finds(part), same::<F>())) }
+    pub unsafe fn part<F: PartialEq + 'static>(self, name: Js, part: impl Fn(&T) -> &F + 'static) -> Live<F> { live(field(self.0, name, part)) }
     pub fn newest(self) -> Live<T> { live(unsafe { newest(self.0) }) }
 }
 impl<T> Set<T> {
@@ -216,10 +228,12 @@ fn changed<T: Clone, F: FnOnce(&mut T) -> R, R>(was: &T, change: F) -> (T, R) {
     (v, r)
 }
 
-pub struct Promise<T>(Js, PhantomData<T>);
+#[cfg(page)] pub struct Promise<T>(native::home::Hold, PhantomData<T>);
+#[cfg(not(page))] pub struct Promise<T>(Js, PhantomData<T>);
+#[cfg(not(page))] impl<T> Promise<T> { fn of(p: Js) -> Promise<T> { Promise(p, PhantomData) } }
 #[cfg(page)] pub use native::promise;
 #[cfg(not(page))] pub use given_to_js::promise;
-pub fn after(ms: u32) -> Promise<()> { Promise(unsafe { sleep(ms as f64) }, PhantomData) }
+pub fn after(ms: u32) -> Promise<()> { Promise::of(unsafe { sleep(ms as f64) }) }
 
 #[derive(Clone)]
 pub struct Wrong { pub text: String, again: Option<Js> }
@@ -265,8 +279,9 @@ pub fn follow_each<Q: Clone + PartialEq + 'static, T: Clone + PartialEq + 'stati
         promise(move || {
             let (mut seen, mut last) = (0, None);
             while !is_over.get() {
-                wait_for(Promise::<()>(unsafe { until(calls(move || is_seen.get() || is_over.get())) }, PhantomData));
-                match wait_for(what_comes_after(q.clone(), seen)) {
+                // WHY: what each round makes goes when it ends, and not only when all of them do.
+                let (q, before) = (q.clone(), seen);
+                match wait_for(promise(move || { wait_for(Promise::<()>::of(unsafe { until(calls(move || is_seen.get() || is_over.get())) })); wait_for(what_comes_after(q, before)) })) {
                     Ok((n, v)) => { seen = n; last = Some(v.clone()); tell.say((v, false)); }
                     Err(_) => { if let Some(v) = &last { tell.say((v.clone(), true)); } wait_for(after(BEFORE_IT_TRIES_AGAIN)) }
                 }
@@ -309,8 +324,8 @@ impl Act {
     pub fn guess<T: Clone + 'static>(self, of: Live<T>, f: impl Fn(&mut T) + 'static) {
         unsafe { add_guess(self.0, of.0, lends(move |v: &T| changed(v, |v| f(v)).0)) }
     }
-    pub fn ask_again<T>(self, of: Live<T>) -> Promise<()> { Promise(unsafe { ask_again(of.0) }, PhantomData) }
-    pub fn until(self, f: impl Fn() -> bool + 'static) -> Promise<()> { Promise(unsafe { until(calls(f)) }, PhantomData) }
+    pub fn ask_again<T>(self, of: Live<T>) -> Promise<()> { Promise::of(unsafe { ask_again(of.0) }) }
+    pub fn until(self, f: impl Fn() -> bool + 'static) -> Promise<()> { Promise::of(unsafe { until(calls(f)) }) }
 }
 pub struct Action<X> { run: Js, pub is_running: Live<bool>, pub wrong: Live<Option<String>>, of: PhantomData<fn(X)> }
 impl<X> Clone for Action<X> { fn clone(&self) -> Self { *self } }
@@ -426,6 +441,7 @@ macro_rules! floats { ($($t:ident)*) => { $(
 )* } }
 floats!(f32 f64);
 
+#[lang = "html"]
 #[derive(Clone, Copy)]
 pub struct Html(pub Node);
 #[derive(Clone, Copy)]
@@ -525,7 +541,7 @@ pub mod passkeys {
     pub fn can_be_here() -> bool { unsafe { can_have_passkeys() } }
     fn asked<T: 'static>(of: Js, f: fn([String; 4]) -> T) -> Promise<Result<T, String>> {
         promise(move || {
-            let all = wait_for(Promise::<&'static str>(of, PhantomData));
+            let all = wait_for(Promise::<&'static str>::of(of));
             let mut p = all.split(' ').map(|p| p.to_string());
             match (p.next(), p.next(), p.next(), p.next()) { (Some(a), Some(b), Some(c), Some(d)) => Ok(f([a, b, c, d])), _ => Err(all.to_string()) }
         })
@@ -564,6 +580,7 @@ pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: 
 
 pub trait Keyed { fn key(&self) -> Js; }
 impl Keyed for String { fn key(&self) -> Js { self.to_js() } }
+#[cfg(not(page))] use js::get_at as those;
 // SAFETY: `all` has to give rows that stay, and `give` only gets one that was in there.
 pub unsafe trait Rows {
     type One: PartialEq + 'static;
@@ -577,7 +594,8 @@ unsafe impl<I: IntoIterator + 'static> Rows for I where I::Item: Clone + Partial
     type One = I::Item;
     type Given = I::Item;
     const HAVE_KEYS: bool = false;
-    fn all(rows: Self) -> *const [I::Item] { &*rows.into_iter().collect::<Vec<_>>().leak() as *const [I::Item] }
+    #[cfg(page)] fn all(rows: Self) -> *const [I::Item] { native::these(rows.into_iter().collect()) }
+    #[cfg(not(page))] fn all(rows: Self) -> *const [I::Item] { &*rows.into_iter().collect::<Vec<_>>().leak() as *const [I::Item] }
     fn key(_: &I::Item) -> Js { js::nothing() }
     unsafe fn give(row: Js) -> I::Item { live(row).get() }
 }
@@ -585,7 +603,7 @@ unsafe impl<T: Keyed + PartialEq + 'static> Rows for Live<Vec<T>> {
     type One = T;
     type Given = Live<T>;
     const HAVE_KEYS: bool = true;
-    fn all(rows: Self) -> *const [T] { unsafe { &*js::get_at::<Vec<T>>(rows.0) }.as_slice() as *const [T] }
+    fn all(rows: Self) -> *const [T] { unsafe { &*those::<Vec<T>>(rows.0) }.as_slice() as *const [T] }
     fn key(v: &T) -> Js { v.key() }
     unsafe fn give(row: Js) -> Live<T> { live(row) }
 }
@@ -594,13 +612,13 @@ unsafe impl<T: PartialEq + 'static> Rows for Live<Option<T>> {
     type One = T;
     type Given = Live<T>;
     const HAVE_KEYS: bool = true;
-    fn all(rows: Self) -> *const [T] { unsafe { &*js::get_at::<Option<T>>(rows.0) }.as_slice() as *const [T] }
+    fn all(rows: Self) -> *const [T] { unsafe { &*those::<Option<T>>(rows.0) }.as_slice() as *const [T] }
     fn key(_: &T) -> Js { js::value(true) }
     unsafe fn give(row: Js) -> Live<T> { live(row) }
 }
 pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
     let key = if R::HAVE_KEYS { lends(|v: &R::One| R::key(v)) } else { js::nothing() };
-    #[cfg(page)] let all = native::live::kept(move || unsafe { &*R::all(items()) }.iter().map(|v| v as *const R::One as Js).collect::<Vec<Js>>());
+    #[cfg(page)] let all = kept(move || { let all = unsafe { &*R::all(items()) }; (all.iter().map(|v| v as *const R::One as Js).collect::<Vec<Js>>(), native::live::whose(all.as_ptr() as Js)) });
     #[cfg(not(page))] let all = calls(move || R::all(items()));
     js::rows(at, all, key, gives(move |row: Js| make(unsafe { R::give(row) })), same::<R::One>());
 }
@@ -614,7 +632,7 @@ macro_rules! attributes { ($($f:ident $set:ident $live:ident $show:ident;)*) => 
 attributes! { set set_to live_set show_set; address set_address live_address show_address; class set_class live_class show_class; style set_style live_style show_style; choice set_choice live_choice show_choice; }
 pub fn on(node: Node, name: Js, f: impl Fn() + 'static) { unsafe { listen(node, name, calls(f)) } }
 pub fn on_event(node: Node, name: Js, f: impl Fn(Event) + 'static) { unsafe { listen(node, name, gives(f)) } }
-pub fn with_node(node: Node, f: impl FnOnce(Node) + 'static) { let f = Cell::new(Some(f)); effect(|| (), move |_: ()| if let Some(f) = f.take() { f(node) }) }
+pub fn with_node(node: Node, f: impl FnOnce(Node) + 'static) { #[cfg(page)] native::tree::is_known(node.0); let f = Once::new(f); effect(|| (), move |_: ()| if let Some(f) = f.take() { f(node) }) }
 
 pub trait MaybeLive<T> { fn as_live(f: impl Fn() -> Self + Calculates + 'static) -> Live<T> where Self: Sized; }
 impl<T: PartialEq + 'static> MaybeLive<T> for T { fn as_live(f: impl Fn() -> T + Calculates + 'static) -> Live<T> { memo(f) } }

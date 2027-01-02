@@ -141,7 +141,7 @@ So a handler needs no `move`. All else of the rules for lifetimes stays, and is 
 - Nobody can change it, give it away or drop it any more, but only put another `Box` in the place of one. What handlers change is in a `Cell`, a `RefCell` or
   a signal, also because a browser can call one again while it still runs, as when it moves the focus.
 - Something with a `drop` of its own, or of a type that only the caller knows, is dropped when the function returns, so it can't be lent. `move` gives it away instead.
-- What a signal had before is never dropped, because nobody knows who still looks at it. So a `drop` is no way to notice a change: that's what `on_gone` is for.
+- What a signal had before is never dropped in a browser, because nobody knows who still looks at it, and in an app some time later. So a `drop` is no way to notice a change: that's what `on_gone` is for.
 - What a component keeps of its parameters lasts forever too, so it says `&'static` or `impl Fn() + 'static`.
 
 **What a component can do without need not be given.** Its type says so: an `Option`, a `bool` or `Children`, also as a `Live`. `<Card />` has no title then, and `<Button is_off />` can't be pressed. Where an `Option` is

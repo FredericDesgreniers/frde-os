@@ -104,9 +104,17 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
   - `unsafe` code of your own isn't right in an app if it counts on a `drop` at the end of a function that can stop.
 - A link to another page, a letter or a phone goes to the system. Any other kind of address does nothing, because the system would open a program too.
 - What a page asks its window to remember is in a file for each name, in `Library/Application Support/app.frde.<app>` of who uses it, or `.local/share` there on Linux.
-- What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses, and for each message about what is shared from its server.
+- What a page no longer uses is given back, without anyone looking for it (`std/native/home.frde`). What a part, a handler or something `async` makes belongs to it and goes with it, and what goes from one to another
+  knows how many hold it. The compiler says of each type whether it can lead to something else that a page made. So nothing ever goes through all that is there. It happens once the page is still, and takes as long as what goes.
+  - It's given back later than it could be where nobody can see who still has it: what is made below a part that has a `Cell` or a `RefCell` of its own for signals, tags or closures goes with that part. If anyone could
+    find such a place, as one in an `Rc` in a signal, in a `thread_local!` or behind a `Box::leak`, nothing made after it goes any more. A signal instead of a cell does neither.
+  - While a change waits for an answer nothing is given back, and what was being worked out when it had to stop for an answer or a failure is lost, which is mostly nothing.
+  - A list of things with signals of their own in them keeps what each change to it made, for as long as the list is there.
+  - A `drop` of yours runs some time after nobody can reach its value any more, and can't use the page, because what it wants may be gone. It would end the app.
+  - `unsafe` code of a page can't keep a pointer to what the page made.
+- A server can say 256 MB at once at most. More counts as no answer, because an app that believed any length would take all the memory there is.
 - With `--linux` it has no window, and each app can be told what to do with `--script`, line by line: `size 800 600 2 dark` first, then `press x y`, `twice x y`, `down x y`, `move x y`, `up x y`, `write`, `key`, `scroll x y by`,
-  `wait ms`, which ends early if nothing more would happen, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot. `attacks_app.mjs` has one that tries to go where it may not, and `asks_app.mjs` a server that lies.
+  `wait ms`, which ends early if nothing more would happen, `where`, `says`, `html`, `picture file.png`, `things`, which says how much of what the page made is there, and `mistakes`, after which whoever uses what is gone finds nothing that makes sense. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot. `attacks_app.mjs` has one that tries to go where it may not, and `asks_app.mjs` a server that lies.
 
 ## The language
 

@@ -15,7 +15,7 @@ async function run(steps) {
   c.stdout.on("data", (d) => { out += d; });
   c.stderr.on("data", (d) => { err += d; });
   c.stdin.on("error", () => {});
-  c.stdin.write("size 500 600 1\n");
+  c.stdin.write("size 500 600 1\nmistakes\n");
   for (const [what, lines, shows] of steps) {
     c.stdin.write(lines.map((l) => `${l}\n`).join(""));
     const is_shown = () => shows.test(out.split("\n").slice(0, -1).at(-1) ?? "");

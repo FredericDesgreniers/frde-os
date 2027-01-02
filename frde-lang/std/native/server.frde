@@ -1,6 +1,6 @@
 // WHY: An app asks its server all that a page asks it, in the same words: one that is in the app and only hears this app, or one somewhere else.
 // What a server says is an enemy until it's read here, and a thread of its own waits for it, so the window never does.
-use super::{super::{Crosses, Received, ENOUGH_FOR_THE_DEEPEST}, boxed, folder_of_the_app, live::{self, NOTHING, V}, one_thread::OfOneThread, run, signs, Js};
+use super::{super::{Crosses, Received, ENOUGH_FOR_THE_DEEPEST}, boxed, folder_of_the_app, home::{all_around, always, at, here, new_home}, live::{self, NOTHING, V}, one_thread::OfOneThread, run, signs, Js};
 use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::{TcpStream, ToSocketAddrs}, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
 
 const ITS_ADDRESS: &str = env!("FRDE_ITS_SERVER");
@@ -21,13 +21,14 @@ macro_rules! wires { ($($t:ty)*) => { $( impl Wire for $t {
 wires!(UnixStream TcpStream);
 
 pub type Reads = fn(&[u8]) -> Option<Given>;
-pub struct Given(V);
+// WHY: only the thread of the window can make something of the page out of it.
+pub struct Given(Box<dyn FnOnce() -> V>);
 // SAFETY: what crosses is all in one piece, so whoever gets it is the only one who has anything of it.
 unsafe impl Send for Given {}
 pub fn reads<T: Crosses>(b: &[u8]) -> Option<Given> {
     let mut from = Received::new(b);
     let v = T::receive(&mut from)?;
-    if from.rest.is_empty() { Some(Given(boxed(v))) } else { None }
+    if from.rest.is_empty() { Some(Given(Box::new(move || boxed(v)))) } else { None }
 }
 
 // WHY: only the thread of the window may touch the page, so all others leave here what it has to do.
@@ -170,6 +171,9 @@ fn head(wire: &mut dyn Wire, have: &mut Vec<u8>) -> io::Result<Head> {
         return Ok(Head { status, headers })
     }
 }
+// WHY: whoever answers says how long it is, and could say anything. An app that believed it would take all the memory of the computer.
+const LARGEST_ANSWER: usize = 1 << 28;
+fn with_room_for(n: usize, had: usize) -> io::Result<usize> { if n <= LARGEST_ANSWER - had { Ok(n) } else { Err(other("it says more at once than an app can hold")) } }
 fn first(wire: &mut dyn Wire, have: &mut Vec<u8>, n: usize) -> io::Result<Vec<u8>> {
     while have.len() < n { more(wire, have)?; }
     let rest = have.split_off(n);
@@ -191,12 +195,12 @@ fn body(wire: &mut dyn Wire, have: &mut Vec<u8>, h: &Head) -> io::Result<Vec<u8>
             let size = line(wire, have)?;
             let size = usize::from_str_radix(size.split(';').next().unwrap_or("").trim(), 16).map_err(|_| other("not a size"))?;
             if size == 0 { while !line(wire, have)?.is_empty() {} return Ok(all) }
-            all.extend(first(wire, have, size)?);
+            all.extend(first(wire, have, with_room_for(size, all.len())?)?);
             if first(wire, have, 2)? != b"\r\n" { return Err(other("longer than it said")) }
         }
     }
     let size = h.of("content-length").and_then(|n| n.parse().ok()).ok_or_else(|| other("without a length"))?;
-    first(wire, have, size)
+    first(wire, have, with_room_for(size, 0)?)
 }
 fn ask(name: &str, given: &str) -> io::Result<(u16, Vec<u8>)> {
     let mut wire = one_that_is_open()?;
@@ -209,8 +213,12 @@ fn ask(name: &str, given: &str) -> io::Result<(u16, Vec<u8>)> {
     if stays { IDLE.lock().unwrap().push(Idle { wire, since: Instant::now() }); }
     Ok((h.status, b))
 }
+struct ForThisThread<T>(T);
+impl<T> ForThisThread<T> { fn here(self) -> T { self.0 } }
+// SAFETY: another thread only brings it back, to the one that it came from.
+unsafe impl<T> Send for ForThisThread<T> {}
 pub fn call(name: &'static str, given: String, reads: Reads, ends: &'static live::Promise, failed: Js) {
-    let (ends, failed) = (ends as *const live::Promise as usize, failed as usize);
+    let whoever_asked = ForThisThread((ends, failed, ends.held(), all_around(here())));
     meanwhile(move || {
         let said = match ask(name, &given) {
             Ok((200, b)) => reads(&b).ok_or("The server and this app don't fit together"),
@@ -218,8 +226,8 @@ pub fn call(name: &'static str, given: String, reads: Reads, ends: &'static live
             Err(why) => { eprintln!("the server can't be reached: {why}"); Err("The server can't be reached") }
         };
         tell_the_window(move || {
-            let ends = unsafe { &*(ends as *const live::Promise) };
-            ends.ends(Ok(match said { Ok(v) => v.0, Err(why) => run(failed as Js, boxed(why), NOTHING) }));
+            let (ends, failed, _held, around) = whoever_asked.here();
+            at(around.home(), || ends.ends(Ok(match said { Ok(v) => (v.0)(), Err(why) => run(failed, boxed(why), NOTHING) })));
         });
     });
 }
@@ -237,7 +245,7 @@ pub fn hear_what_is_shared(name: &'static str, reads: Reads, tell: Js) {
     SHARED.all.borrow_mut().push(One { name, reads, tell, seen: 0 });
     open_soon(0.0);
 }
-fn later(ms: f64, f: impl Fn() + 'static) { unsafe { &*(super::sleep(ms) as *const live::Promise) }.then(move |_| f()) }
+fn later(ms: f64, f: impl Fn() + 'static) { at(always(), || unsafe { &*(super::sleep(ms) as *const live::Promise) }.then(move |_| f())) }
 fn open_soon(ms: f64) {
     if SHARED.will_open.replace(true) { return }
     later(ms, || { SHARED.will_open.set(false); open_wire(); });
@@ -282,7 +290,7 @@ fn hear(nth: u64, asked: &str, all: &[(&'static str, Reads)]) -> io::Result<Clos
     });
     let mut whole = vec![];
     loop {
-        let (is_last, kind, b) = frame(&mut *wire, &mut have)?;
+        let (is_last, kind, b) = frame(&mut *wire, &mut have, whole.len())?;
         if wires_so_far() != nth { return Ok(true) }
         match kind {
             0 | 1 => { whole.extend(b); if is_last { tell(nth, &std::mem::take(&mut whole), all).ok_or_else(|| other("not what was asked for"))?; } }
@@ -292,10 +300,10 @@ fn hear(nth: u64, asked: &str, all: &[(&'static str, Reads)]) -> io::Result<Clos
         }
     }
 }
-fn frame(wire: &mut dyn Wire, have: &mut Vec<u8>) -> io::Result<(bool, u8, Vec<u8>)> {
+fn frame(wire: &mut dyn Wire, have: &mut Vec<u8>, had: usize) -> io::Result<(bool, u8, Vec<u8>)> {
     let h = first(wire, have, 2)?;
     let n = match h[1] { n if n < 126 => n as usize, 126 => number(&first(wire, have, 2)?), 127 => number(&first(wire, have, 8)?), _ => return Err(other("only a browser hides what it says")) };
-    Ok((h[0] & 0x80 != 0, h[0] & 15, first(wire, have, n)?))
+    Ok((h[0] & 0x80 != 0, h[0] & 15, first(wire, have, with_room_for(n, had)?)?))
 }
 fn number(b: &[u8]) -> usize { b.iter().fold(0, |n, b| n << 8 | *b as usize) }
 fn masked(kind: u8, b: &[u8]) -> Vec<u8> {
@@ -322,7 +330,7 @@ fn tell(nth: u64, said: &[u8], all: &[(&'static str, Reads)]) -> Option<()> {
         let tell = { let mut all = SHARED.all.borrow_mut(); let one = all.iter_mut().find(|o| o.name == name).unwrap(); one.seen = seen; one.tell };
         let now = Cell::new(Some(now));
         is_there_again();
-        live::carefully(&|| if let Some(now) = now.take() { run(tell, now.0, NOTHING); });
+        at(new_home(always()), || live::carefully(&|| if let Some(now) = now.take() { run(tell, (now.0)(), NOTHING); }));
     });
     Some(())
 }
