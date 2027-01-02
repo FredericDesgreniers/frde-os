@@ -21,8 +21,9 @@ fn git(at: &Path, words: &[&str]) -> Res<String> {
     Ok(said(Command::new("git").current_dir(at).args(words))?.trim_end().into())
 }
 
-fn checkout(root: &Path, to: &Path, of: &str) -> Res<()> {
-    if to.exists() { git(to, &["checkout", "-q", "--detach", of]) } else { git(root, &["worktree", "add", "-qf", "--detach", &to.to_string_lossy(), of]) }.map(drop)
+pub(crate) fn checkout(root: &Path, to: &Path, of: &str) -> Res<()> {
+    if to.exists() { git(to, &["checkout", "-q", "--detach", of]) } else { git(root, &["worktree", "add", "-qf", "--detach", &to.to_string_lossy(), of]) }?;
+    done(Command::new("./do").arg("put").current_dir(to))
 }
 
 fn every_night(name: &str, what: &str, at: &str, service: String, timer: &str) -> Res<()> {
