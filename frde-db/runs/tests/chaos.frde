@@ -876,6 +876,22 @@ fn a_cleared_ring_tells_an_older_root_that_something_is_missing() {
 }
 
 #[test]
+fn no_merge_begins_before_the_first_write_while_a_newer_root_may_be_hidden() {
+    let (mut s, mut all) = (format(1, 1200), vec![]);
+    for _ in 0..6 {
+        commit_small_ones(&mut s, &mut all, 1);
+        s.put_all_in_files().unwrap();
+    }
+    let mut disk = s.into_device();
+    disk.unreadable = vec![SLOTS_FOR_ROOTS[0]];
+    let mut s = open(disk);
+    assert_eq!((s.step(), s.has_to_be_opened_again()), (Ok(false), false));
+    commit_small_ones(&mut s, &mut all, 1);
+    assert_eq!(s.step(), Ok(true));
+    is_right(&mut s, &all, &mut Rng::new(1), "after a merge began");
+}
+
+#[test]
 fn a_cut_while_hidden_roots_are_replaced_loses_nothing() {
     for seed in 0..40 {
         let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20 + seed);
