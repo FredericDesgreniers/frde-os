@@ -434,7 +434,8 @@ fn the_command_says_what_the_service_says() {
     assert_eq!(says(&["history", "landing/1", "state"]).unwrap().lines().count(), 3);
     let events = says(&["events", "landing/", "--most=1"]).unwrap();
     assert!(events.lines().count() == 2 && events.contains("\"was\":\"queued\"") && events.contains("\"before\""), "{events}");
-    for wrong in [&["put"][..], &["put", "a", "b"], &["serve", "--on-stdni"], &["look", "--tiem=3"], &["history", "a"], &["events", "--most=x"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
+    assert_eq!(says(&["room"]).unwrap().lines().count(), 1, "nothing is in a file yet");
+    for wrong in [&["put"][..], &["room", "a", "b"], &["room", "--most=x"], &["put", "a", "b"], &["serve", "--on-stdni"], &["look", "--tiem=3"], &["history", "a"], &["events", "--most=x"], &["follow", "--since=x"], &["ask", "{"], &["nonsense"], &[]] {
         assert!(says(wrong).is_err(), "{wrong:?}");
     }
     for file in ["database", "database.lock", "socket"] {
@@ -457,7 +458,7 @@ fn something(rng: &mut Rng, deep: u64) -> Json {
     }
 }
 fn a_question(rng: &mut Rng, deep: u64) -> Json {
-    const WORDS: [&str; 18] = ["write", "look", "history", "events", "before", "most", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
+    const WORDS: [&str; 19] = ["room", "write", "look", "history", "events", "before", "most", "follow", "attribute", "since", "time", "number", "from", "to", "id", "note", "expects", "entity", "other"];
     let mut q = json!({});
     for _ in 0..1 + rng.below(4) {
         let word = WORDS[rng.below(WORDS.len() as u64) as usize];
@@ -520,6 +521,44 @@ fn whatever_is_asked_it_goes_on() {
         said.push_str(std::str::from_utf8(&some[..n]).unwrap());
     }
     assert!(said.contains("error") && said.contains("\"value\":1"), "{said}");
+}
+
+#[test]
+fn the_room_is_told_by_the_next_part_of_the_name_and_by_attribute() {
+    let file = Service::file();
+    let mut db = Served::new(open(&file).unwrap()).unwrap();
+    let mut rng = Rng::new(1);
+    let mut noise = |letters: usize| (0..letters).map(|_| (b' ' + rng.below(90) as u8) as char).collect::<String>();
+    for n in 0..1500 {
+        let all = json!([[format!("run/{}/{n}", n % 3), "said", noise(4000)], [format!("run/{}/{n}", n % 3), "by", "me"], ["run/last", "is", n], ["runs", "said", noise(1000)]]);
+        db.answer(WHOEVER_HAS_THIS_COMPUTER, n + 1, &json!({ "write": all, "id": format!("{n}") })).unwrap();
+    }
+    let mut ask = |question: Json| db.answer(WHOEVER_HAS_THIS_COMPUTER, 5000, &question);
+    let of = |all: &[Json], what: &str| all.iter().filter(|l| l.get(what).is_some()).map(|l| (l[what].as_str().unwrap_or("more").to_string(), l["bytes"].as_u64().unwrap())).collect::<Vec<_>>();
+    let names = |all: &[Json], what: &str| of(all, what).into_iter().map(|(n, _)| n).collect::<Vec<_>>();
+    let sum = |all: &[Json], what: &str| of(all, what).iter().map(|(_, b)| b).sum::<u64>();
+
+    let all = ask(json!({ "room": "" })).unwrap();
+    assert_eq!(names(&all, "name"), ["run/", "runs", "attribute/"], "the largest first");
+    assert_eq!(names(&all, "attribute")[0], "said");
+    assert!(names(&all, "own").contains(&"ids of writes".to_string()));
+    assert_eq!(sum(&all, "name"), sum(&all, "attribute"));
+    let (whole, told) = (&all.last().unwrap()["whole"], sum(&all, "name") + sum(&all, "own"));
+    assert!(whole["log"].as_u64() > Some(16_000_000) && whole["journal"].as_u64() > Some(0) && (told..told + told / 20).contains(&whole["facts"].as_u64().unwrap()), "{told} of {whole:?}");
+
+    let inside = ask(json!({ "room": "run/" })).unwrap();
+    let mut found = names(&inside, "name");
+    found.sort();
+    assert_eq!(found, ["run/0/", "run/1/", "run/2/", "run/last"]);
+    assert!(names(&inside, "own").is_empty() && sum(&inside, "name").abs_diff(of(&all, "name")[0].1) < told / 20);
+    let few = ask(json!({ "room": "run/", "most": 1 })).unwrap();
+    assert_eq!((names(&few, "name").len(), few.iter().find_map(|l| l["others"].as_u64())), (1, Some(3)));
+    assert_eq!(sum(&few, "name") + sum(&few, "others"), sum(&inside, "name"));
+    assert_eq!(names(&ask(json!({ "room": "runs" })).unwrap(), "attribute"), ["said"], "a name is only itself");
+    assert!(ask(json!({ "room": 3 })).is_err());
+    assert!(db.answer(b"somebody else", 5000, &json!({ "room": "" })).is_err(), "it tells of what somebody may not see");
+    drop(db);
+    remove(&file);
 }
 
 #[test]

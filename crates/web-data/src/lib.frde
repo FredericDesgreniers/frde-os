@@ -105,3 +105,61 @@ pub fn Cell(is: Column, text: Live<String>, to: Live<Option<String>>, tone: Live
     <td class={is.class()} data-tone={name_of(tone)} title={if is == Column::Long || is == Column::Code { Some(text.get()) } else { None }}>{match to.get() { Some(to) => <a href={to}>{text}</a>, None => <span>{text}</span> }}</td>
 }
 pub fn Foot(children: Children) -> Html { <footer class="data-foot">{children}</footer> }
+
+#[derive(Clone, PartialEq)]
+pub struct Tile {
+    pub name: String,
+    pub says: String,
+    pub weight: f64,
+    pub to: Option<String>,
+}
+const TIMES_AS_WIDE_AS_HIGH: f64 = 2.5;
+#[derive(Clone, Copy, PartialEq)]
+struct Spot { x: f64, y: f64, wide: f64, high: f64 }
+
+fn least_square(row: &[f64], sum: f64, side: f64) -> f64 {
+    let thick = sum / side;
+    row.iter().map(|area| (thick * thick / area).max(area / (thick * thick))).fold(0.0, f64::max)
+}
+fn spots(weights: &[f64]) -> Vec<Spot> {
+    let all = weights.iter().sum::<f64>();
+    let areas: Vec<f64> = weights.iter().map(|w| w / all * TIMES_AS_WIDE_AS_HIGH).collect();
+    let (mut out, mut rest, mut room) = (vec![], &areas[..], Spot { x: 0.0, y: 0.0, wide: TIMES_AS_WIDE_AS_HIGH, high: 1.0 });
+    while !rest.is_empty() {
+        let side = room.wide.min(room.high);
+        let (mut many, mut sum) = (1, rest[0]);
+        while many < rest.len() && least_square(&rest[..many + 1], sum + rest[many], side) <= least_square(&rest[..many], sum, side) {
+            sum += rest[many];
+            many += 1;
+        }
+        let (thick, mut along) = (sum / side, 0.0);
+        for area in &rest[..many] {
+            let long = area / thick;
+            out.push(if room.wide >= room.high { Spot { x: room.x, y: room.y + along, wide: thick, high: long } } else { Spot { x: room.x + along, y: room.y, wide: long, high: thick } });
+            along += long;
+        }
+        if room.wide >= room.high { (room.x, room.wide) = (room.x + thick, room.wide - thick) } else { (room.y, room.high) = (room.y + thick, room.high - thick) }
+        rest = &rest[many..];
+    }
+    out
+}
+fn of_all(part: f64, all: f64) -> String { format!("{:.3}%", 100.0 * part / all) }
+
+pub fn Tiles(called: &'static str, of: Live<Vec<Tile>>) -> Html {
+    let placed = memo(|| {
+        let mut all: Vec<Tile> = of.with(|all| all.iter().filter(|t| t.weight > 0.0).cloned().collect());
+        all.sort_by(|a, b| b.weight.total_cmp(&a.weight));
+        let spots = spots(&all.iter().map(|t| t.weight).collect::<Vec<_>>());
+        all.into_iter().zip(spots).collect::<Vec<_>>()
+    });
+    <nav class="data-tiles" aria-label={called}>{for i in 0..placed.with(|p| p.len()) { <OneTile of={memo(|| placed.with(|p| p.get(i).cloned()))} /> }}</nav>
+}
+fn OneTile(of: Live<Option<(Tile, Spot)>>) -> Html {
+    <div style="display:contents">{for t in of {
+        <a class="data-tile" href={t.with(|t| t.0.to.clone())} title={t.with(|t| format!("{}: {}", t.0.name, t.0.says))}
+            style:left={t.with(|t| of_all(t.1.x, TIMES_AS_WIDE_AS_HIGH))} style:top={t.with(|t| of_all(t.1.y, 1.0))} style:width={t.with(|t| of_all(t.1.wide, TIMES_AS_WIDE_AS_HIGH))} style:height={t.with(|t| of_all(t.1.high, 1.0))}><span><b>{t.with(|t| t.0.name.clone())}</b><small>{t.with(|t| t.0.says.clone())}</small></span></a>
+    }}</div>
+}
+pub fn Parts(children: Children) -> Html { <div class="data-parts">{children}</div> }
+pub fn Path(called: &'static str, children: Children) -> Html { <nav class="data-path" aria-label={called}>{children}</nav> }
+pub fn Step(to: Live<String>, is_here: Live<bool>, title: Live<String>) -> Html { <a href={to} aria-current={here(is_here)}>{title}</a> }

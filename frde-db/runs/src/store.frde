@@ -97,6 +97,8 @@ pub struct Used {
     pub journal_bytes: u64,
     pub live_bytes: u64,
     pub buried_bytes: u64,
+    pub bytes_before_the_files: u64,
+    pub copies: u64,
 }
 
 pub struct Opened<D> {
@@ -253,6 +255,8 @@ impl<D: BlockDevice> Store<D> {
             journal_bytes: sum(&mut self.journal.iter().map(|(s, _)| &s.file)),
             live_bytes: sum(&mut self.levels.iter().filter_map(|l| l.live.as_ref()).map(|r| &r.file)),
             buried_bytes: sum(&mut self.levels.iter().flat_map(|l| &l.buried).map(|r| &r.file)),
+            bytes_before_the_files: self.layout.heap() * BLOCK as u64,
+            copies: COPIES,
         }
     }
 

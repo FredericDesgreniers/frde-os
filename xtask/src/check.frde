@@ -59,6 +59,10 @@ impl Crate {
 pub fn nice(program: &str) -> Command {
     let mut c = frde_tools::run::nice(program);
     c.current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
+    // WHY: only what the queue made itself decides what lands, and what this starts can't see any more that it was the queue.
+    if steps::a_queue_started_this() {
+        c.env(frde_tools::shared::MAKES_ITS_OWN, "yes");
+    }
     c
 }
 

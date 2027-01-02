@@ -31,10 +31,11 @@ fn App() -> Html {
         <Fold title="More"><Quiet>"Nothing here"</Quiet></Fold>
         <Foot>"Below"</Foot>
     </div>}>
-        <Strip><Tool called="Before" icon={icons::CHEVRON_LEFT} is_off press={|| ()} /><Press tone={Tone::Accent} press={|| set_trades.update(|t| t.truncate(2))}>"Only two"</Press></Strip>
+        <Strip><Path called="Where this is"><Step to="#" title="Firm" /><Step to="#5" is_here title="Trades" /></Path><Tool called="Before" icon={icons::CHEVRON_LEFT} is_off press={|| ()} /><Press tone={Tone::Accent} press={|| set_trades.update(|t| t.truncate(2))}>"Only two"</Press></Strip>
         <Beside is_open={chosen.get().is_some()} pane={<div style="display:contents">
             <PaneTitle title={format!("Trade {}", chosen.get().unwrap_or(0))} close="#" />
             <Part title="Facts" side="all of them"><Facts><Fact name="Number" is={chosen.get().unwrap_or(0).to_string()} /></Facts></Part>
+            <Parts><Part title="Map"><Tiles called="Trades by price" of={vec![Tile { name: "Small".into(), says: "1".into(), weight: 1.0, to: None }, Tile { name: "Large".into(), says: "3".into(), weight: 3.0, to: Some("#5".into()) }]} /></Part></Parts>
             <Late />
         </div>}>
             <Table called="Trades" empty="No trades" columns={vec![(Column::Number, "#"), (Column::Long, "Name"), (Column::Code, "Code"), (Column::Short, "Price")]}>{for t in found { <Line is_here={chosen.get() == Some(t.id.get())}>

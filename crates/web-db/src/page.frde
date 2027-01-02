@@ -1,4 +1,4 @@
-use crate::questions::{PlaceWithOneQuestionAtATime as Place, *};
+use crate::{questions::{PlaceWithOneQuestionAtATime as Place, *}, room::*};
 use fos_web_data::*;
 use fos_web_ui::{icons, Code, Drawing, Notice, Tone};
 use web::{context, follow_each, memo, signal, window, Children, Context, Html, Live, Loading, Promise};
@@ -11,6 +11,7 @@ pub struct Answers {
     pub history: &'static dyn Fn(Place, Seen, String, u64) -> Promise<Told<Rows<Changed>>>,
     pub value: &'static dyn Fn(Place, Seen, String, Option<u64>, u64) -> Promise<Told<WhatIsThere>>,
     pub differences: &'static dyn Fn(Place, Seen, u64, u64, u64) -> Promise<Told<Rows<Differs>>>,
+    pub room: Option<&'static dyn Fn(Place, Seen, String) -> Promise<Told<Room>>>,
 }
 
 const AT_FIRST: u64 = 100;
@@ -24,6 +25,7 @@ pub enum Where {
     Under(String),
     Thing(String),
     Between(u64, u64),
+    Room(String),
 }
 
 impl KindOfThing {
@@ -62,6 +64,7 @@ impl Address {
             "event" => rest.parse().ok().map(Where::Event),
             "between" => rest.split_once('/').and_then(|(a, b)| Some(Where::Between(a.parse().ok()?, b.parse().ok()?))),
             "in" if !rest.is_empty() => Some(Where::Under(decoded(rest))),
+            "room" => Some(Where::Room(decoded(rest))),
             "thing" => Some(Where::Thing(decoded(rest))),
             _ => None,
         };
@@ -73,6 +76,7 @@ impl Address {
             Where::Event(n) => format!("event/{n}"),
             Where::Under(kind) => format!("in/{}", encoded(kind)),
             Where::Thing(name) => format!("thing/{}", encoded(name)),
+            Where::Room(name) => format!("room/{}", encoded(name)),
             Where::Between(a, b) => format!("between/{a}/{b}"),
         };
         format!("{path}{}", then.map_or(String::new(), |n| format!("?then={n}")))
@@ -89,7 +93,8 @@ pub fn size(bytes: u64) -> String {
     match bytes {
         0..1000 => format!("{bytes} B"),
         1000..1_000_000 => format!("{:.1} kB", bytes as f64 / 1e3),
-        _ => format!("{:.1} MB", bytes as f64 / 1e6),
+        1_000_000..1_000_000_000 => format!("{:.1} MB", bytes as f64 / 1e6),
+        _ => format!("{:.1} GB", bytes as f64 / 1e9),
     }
 }
 fn short(name: &str) -> String {
@@ -140,7 +145,10 @@ pub struct Look {
 }
 impl Look {
     pub fn at(address: Live<String>, every_address_begins_with: &'static str, of: Live<Overview>, ask: Answers, words: Words) -> Look {
-        let it = memo(move || address.with(|a| Address::read(a.strip_prefix(every_address_begins_with).unwrap_or(""))));
+        let it = memo(move || {
+            let it = address.with(|a| Address::read(a.strip_prefix(every_address_begins_with).unwrap_or("")));
+            if ask.room.is_none() && matches!(it.what, Where::Room(_)) { Address { what: Where::Happened, then: it.then } } else { it }
+        });
         Look { what: it.what, then: it.then, kinds: of.kinds, last: of.last, every_address_begins_with, ask, words }
     }
     pub fn link(self, what: &Where, then: Option<u64>) -> String { format!("#{}{}", self.every_address_begins_with, Address::text(what, then)) }
@@ -157,6 +165,7 @@ impl Look {
     fn list(self) -> Where { self.kind().get().map_or(Where::Happened, Where::Under) }
     pub fn title(self) -> Live<String> {
         memo(move || match (self.what.get(), self.kind().get()) {
+            (Where::Room(_), _) => "Storage".to_string(),
             (Where::Between(a, b), _) => format!("What changed from event {a} to {b}"),
             (_, None) => "Events".to_string(),
             (_, Some(kind)) => self.kinds.with(|all| all.iter().find(|k| k.begins_with == kind).map_or(kind.clone(), |k| k.called.clone())),
@@ -260,6 +269,57 @@ fn Between(both: Live<(u64, u64)>, sought: Live<String>) -> Html {
     </Soon>
 }
 
+fn each_step_to(name: &str) -> Vec<String> {
+    let ends = name.match_indices('/').map(|(i, _)| i + 1).chain([name.len()]);
+    let mut all: Vec<String> = ends.map(|end| name[..end].to_string()).filter(|n| !n.is_empty()).collect();
+    all.dedup();
+    all
+}
+fn last_part(name: &str) -> String {
+    let before = name.trim_end_matches('/').rfind('/').map_or(0, |i| i + 1);
+    name[before..].to_string()
+}
+impl Takes {
+    fn goes_to(&self, look: Look) -> Option<String> {
+        match &self.leads_to {
+            LeadsTo::Nothing => None,
+            LeadsTo::WhatIsInside(name) => Some(look.link(&Where::Room(name.clone()), None)),
+            LeadsTo::Thing(name) => Some(look.link(&Where::Thing(name.clone()), None)),
+        }
+    }
+}
+
+fn Taken(what: &'static str, rows: Live<Vec<Takes>>, all: Live<u64>, sought: Live<String>) -> Html {
+    let look = the_look();
+    let found = that_say(rows, sought, |t| t.name.clone());
+    <Table called={what} empty="Nothing here" columns={vec![(Column::Long, what), (Column::Number, "Size"), (Column::Number, "Share"), (Column::Number, "Values"), (Column::Number, "Each")]}>{for t in found { <Line>
+        <Cell is={Column::Long} text={t.name} to={t.with(|t| t.goes_to(look))} />
+        <Cell is={Column::Number} text={size(t.bytes.get())} />
+        <Cell is={Column::Number} text={format!("{:.1}%", 100.0 * t.bytes.get() as f64 / all.get().max(1) as f64)} />
+        <Cell is={Column::Number} text={t.facts.get().map_or(String::new(), |n| n.to_string())} />
+        <Cell is={Column::Number} text={t.facts.get().filter(|n| *n > 0).map_or(String::new(), |n| size(t.bytes.get() / n))} />
+    </Line> }}</Table>
+}
+
+fn WhatTakesRoom(name: String, ask: &'static dyn Fn(Place, Seen, String) -> Promise<Told<Room>>, sought: Live<String>) -> Html {
+    let look = the_look();
+    let name: &'static str = name.leak();
+    let it = follow_each(|| (), |_, seen| ask(Place::InTheMiddle, seen, name.to_string())).is;
+    let (wrong, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
+    <Soon>
+        <Strip><Path called="Where this is">
+            <Step to={look.link(&Where::Room(String::new()), None)} is_here={name.is_empty()} title="Everything" />
+            {for step in each_step_to(name) { <Step to={look.link(&Where::Room(step.clone()), None)} is_here={step == name} title={last_part(&step)} /> }}
+        </Path></Strip>
+        <Wrong why={wrong} />
+        {for f in found { <Parts>
+            <Part title={"Map"} side={f.says}><Tiles called="What takes how much" of={memo(|| f.by_name.with(|all| all.iter().map(|t| Tile { name: t.name.clone(), says: size(t.bytes), weight: t.bytes as f64, to: t.goes_to(look) }).collect::<Vec<_>>()))} /></Part>
+            <Part title="By name"><Taken what="Name" rows={f.by_name} all={f.by_name.with(|all| all.iter().map(|t| t.bytes).sum::<u64>())} sought={sought} /></Part>
+            <Part title="By attribute"><Taken what="Attribute" rows={f.by_attribute} all={f.by_attribute.with(|all| all.iter().map(|t| t.bytes).sum::<u64>())} sought={sought} /></Part>
+        </Parts> }}
+    </Soon>
+}
+
 fn Event(number: u64) -> Html {
     let look = the_look();
     let (most, set_most) = signal(LETTERS_AT_FIRST);
@@ -345,6 +405,7 @@ pub fn Browse(title: &'static str) -> Html {
     let happened = memo(|| matches!(look.what.get(), Where::Happened | Where::Event(_)));
     <Fold title={title} is_open_at_first>
         <Go to={look.link(&Where::Happened, look.then.get())} is_here={happened} title="Events" icon={icons::ACTIVITY} side={look.last.get().to_string()} />
+        {if look.ask.room.is_some() { <Go to={look.link(&Where::Room(String::new()), None)} is_here={look.what.with(|w| matches!(w, Where::Room(_)))} title="Storage" icon={icons::CHART_COLUMN} /> }}
         {for k in look.kinds { <Go to={look.link(&Where::Under(k.begins_with.get()), look.then.get())} is_here={kind.get() == Some(k.begins_with.get())} title={k.called} icon={k.with(|k| k.drawing())} side={k.how_many.get().map(|n| n.to_string())} /> }}
     </Fold>
 }
@@ -363,6 +424,7 @@ fn AsItWas() -> Html {
 pub fn Inside(sought: Live<String>) -> Html {
     let look = the_look();
     let (name, number, kind) = (look.name(), look.number(), look.kind());
+    let room = memo(|| if let Where::Room(n) = look.what.get() { Some(n) } else { None });
     let both = memo(|| if let Where::Between(a, b) = look.what.get() { Some((a, b)) } else { None });
     <Group>
         <AsItWas />
@@ -371,9 +433,10 @@ pub fn Inside(sought: Live<String>) -> Html {
             {for n in number.get() { <Event number={n} /> }}
             {for n in name.get() { <Entity name={n} /> }}
         </Group>}>
-            {match both.get() {
-                Some(both) => <Between both={both} sought={sought} />,
-                None => <Group>
+            {match (both.get(), room.get().zip(look.ask.room)) {
+                (Some(both), _) => <Between both={both} sought={sought} />,
+                (_, Some((name, ask))) => <WhatTakesRoom name={name} ask={ask} sought={sought} />,
+                _ => <Group>
                     {for k in kind.get() { <Entities kind={k} chosen={name} sought={sought} /> }}
                     {if kind.get().is_none() { <Events chosen={number} sought={sought} /> }}
                 </Group>,

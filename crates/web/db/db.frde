@@ -13,6 +13,7 @@ const ANSWERS: Answers = Answers {
     history: &|place, seen, name, most| history(place, seen, name, most),
     value: &|place, seen, name, known, most| value(place, seen, name, known, most),
     differences: &|place, seen, since, until, most| differences(place, seen, since, until, most),
+    room: None,
 };
 
 fn of_the_page(what: &str) -> Place { Place::OfThePageItself(what.into()) }

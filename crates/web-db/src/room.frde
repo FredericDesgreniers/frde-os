@@ -1,0 +1,22 @@
+use web::Crosses;
+
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Room {
+    pub by_name: Vec<Takes>,
+    pub by_attribute: Vec<Takes>,
+    pub says: String,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub struct Takes {
+    #[key]
+    pub name: String,
+    pub bytes: u64,
+    pub facts: Option<u64>,
+    pub leads_to: LeadsTo,
+}
+#[derive(Clone, PartialEq, Crosses)]
+pub enum LeadsTo {
+    Nothing,
+    WhatIsInside(String),
+    Thing(String),
+}

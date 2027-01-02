@@ -24,7 +24,7 @@ fn difference(a: u64, b: u64) -> i64 {
     a.wrapping_sub(b) as i64
 }
 
-fn bytes_in_common(a: &[u8], b: &[u8]) -> usize {
+pub fn bytes_in_common(a: &[u8], b: &[u8]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
