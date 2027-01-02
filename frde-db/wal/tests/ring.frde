@@ -196,3 +196,26 @@ fn what_was_cut_off_never_counts_instead_of_what_was_told_since() {
         assert_eq!(ring.kept[0].0, b"told", "{copy} {starts_at}");
     }
 }
+
+#[test]
+fn the_last_one_is_missed_if_both_its_copies_rot_after_another_was_cut_off() {
+    for copy in 0..COPIES {
+        let mut ring = Ring::new(1);
+        ring.append(b"first").unwrap();
+        let last = FIRST + ring.wal.next().offset;
+        ring.append(b"last").unwrap();
+        let as_it_was = ring.disk.device().clone();
+        ring.append(&[5; 9000]).unwrap();
+        let of_what_was_cut_off = ring.disk.device().block(copy * COPY + last + 1);
+        ring.kept.pop();
+        let mut disk = as_it_was;
+        disk.write(copy * COPY + last + 1, &of_what_was_cut_off).unwrap();
+        ring.disk = Mirrors::new(disk);
+        for _ in 0..2 {
+            ring = ring.recover(1).unwrap().0;
+            assert_eq!((ring.kept.len(), ring.disk.repaired()), (2, 0));
+        }
+        (0..COPIES).for_each(|c| ring.disk.device().rot(c * COPY + last));
+        assert!(matches!(ring.recover(1), Err(RecoverError::Lost { index: 1 })), "{copy}");
+    }
+}

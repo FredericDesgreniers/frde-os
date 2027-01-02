@@ -207,12 +207,13 @@ impl Wal {
         while *at < self.blocks && *at < from + BLOCKS_AT_ONCE && is_used(*at) == is_used(from) {
             *at += 1;
         }
-        Some(is_used(from) || disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize)))
+        let cleared = self.says_that_there_was_one_before(self.oldest.index);
+        Some(is_used(from) || disk.write_over(self.first_block + from, &cleared.repeat((*at - from) as usize)))
     }
 
-    fn says_up_to_where_it_was(&self) -> Vec<u8> {
+    fn says_that_there_was_one_before(&self, index: u64) -> Vec<u8> {
         let mut block = vec![0; BLOCK];
-        block[..HEADER].copy_from_slice(&Header { salt: self.salt, index: self.oldest.index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }.encode());
+        block[..HEADER].copy_from_slice(&Header { salt: self.salt, index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }.encode());
         block
     }
 
@@ -274,7 +275,7 @@ impl Wal {
         for (copy, offset) in (0..COPIES).flat_map(|c| [(c, self.next.offset), (c, 0)]) {
             let starts_one = ring.read(disk, copy, offset, 1).is_ok_and(|raw| Header::decode(&raw).is_some_and(|h| self.is_the_next(&h) && blocks_for(h.len as usize) <= self.most_blocks_of_a_record()));
             if starts_one {
-                let _if_it_refuses_this_it_may_come_back = disk.write_copy(copy, self.first_block + offset, &self.says_up_to_where_it_was());
+                let _if_it_refuses_this_it_may_come_back = disk.write_over_in(copy, self.first_block + offset, &self.says_that_there_was_one_before(self.next.index));
             }
         }
     }
