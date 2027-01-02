@@ -155,6 +155,9 @@ impl View {
         let shown = if self.is_app() { 0 } else { fos_json::to_string(&self.tree).len() };
         self.size = view_size(self.code.size(), shown + fos_app::size_to_keep(&self.vars)) + self.maps_size();
     }
+    pub(crate) fn bytes_of_what_it_has(&self) -> usize {
+        self.size.saturating_sub(AROUND_VIEW)
+    }
     fn maps_size(&self) -> usize {
         self.maps.keys().map(|name| map_size(name)).sum()
     }
@@ -557,6 +560,14 @@ impl Screen {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NotedForTheDisk(pub BTreeSet<String>);
+impl PartialEq for NotedForTheDisk {
+    fn eq(&self, _what_is_true_is_the_same_whether_it_was_noted_or_not: &NotedForTheDisk) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(default)]
 pub struct State {
@@ -620,6 +631,8 @@ pub struct State {
     #[json(skip)]
     bytes_that_can_make_way: usize,
     #[json(skip)]
+    pub(crate) views_that_changed: NotedForTheDisk,
+    #[json(skip)]
     pub spaces: Spaces,
 }
 
@@ -668,6 +681,7 @@ impl Default for State {
             timer_bytes: 0,
             spaces: Spaces::default(),
             bytes_that_can_make_way: 0,
+            views_that_changed: NotedForTheDisk::default(),
         }
     }
 }
@@ -678,7 +692,7 @@ impl State {
         let State {
             boots, events, files, timers, views, screens, screen_last_used, theme, budget, tour, network, disk, memory_for_apps, #[cfg(feature = "programs")] programs, #[cfg(feature = "programs")] window, versions, updating, permits, turns, effects, chat, erasing, acts,
             now: _, last_event_that_may_change_a_screen: _, next_id: _, last_done_by_hand_in: _, open_view_in_old_snapshots: _, recent: _, recent_at: _, ticks_in_a_row: _, signals: _, finished: _, typing_in: _,
-            bytes_of_files_and_views: _, timer_bytes: _, bytes_that_can_make_way: _, spaces: _,
+            bytes_of_files_and_views: _, timer_bytes: _, bytes_that_can_make_way: _, views_that_changed: _, spaces: _,
         } = self;
         let view = |(name, v): (&String, &Rc<View>)| {
             let mut one = json!({"app": v.is_app(), "error": v.error, "source": v.source, "newer_version": v.newer_one_is_offered});
@@ -849,6 +863,7 @@ impl State {
 
     pub(crate) fn set_view(&mut self, name: &str, view: Option<View>) {
         view.iter().for_each(|v| check_that_it_takes_no_more_than(v.size, &(name, v)));
+        self.views_that_changed.0.insert(name.into());
         self.bytes_of_files_and_views += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
             Some(v) => self.views.insert(name.into(), Rc::new(v)),
@@ -859,6 +874,7 @@ impl State {
 
     fn change_view(&mut self, name: &str, change: impl FnOnce(&mut View)) {
         if let Some(v) = self.views.get_mut(name) {
+            self.views_that_changed.0.insert(name.into());
             let v = Rc::make_mut(v);
             self.bytes_of_files_and_views -= v.size;
             change(v);
