@@ -164,12 +164,12 @@ pub(crate) fn apply_and_say_what_changed(state: &mut State, ev: &Event, bytes_of
         Body::Rewound { back, .. } => back.iter().filter(|b| !b.view).map(|b| b.name.clone()).collect(),
         _ => vec![],
     };
-    state.views_that_changed.clear();
+    state.views_that_changed.0.clear();
     state.apply(ev);
     let paths: BTreeSet<String> = paths.into_iter().collect();
     let files = paths.into_iter().map(|path| FileChange { now: state.files.get(&path).cloned(), path }).collect();
     let happens_many_times_a_second = matches!(ev.body, Body::AppRan { input: Input::Tick, .. });
-    let views = core::mem::take(&mut state.views_that_changed).into_iter().map(|name| {
+    let views = core::mem::take(&mut state.views_that_changed.0).into_iter().map(|name| {
         let now = match state.views.get(&name) {
             None => ViewNow::Gone,
             Some(v) if !happens_many_times_a_second && v.bytes_of_what_it_has() <= most_to_save_with(bytes_of_the_event) => ViewNow::SmallEnough(v.clone()),

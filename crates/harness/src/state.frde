@@ -560,6 +560,14 @@ impl Screen {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct NotedForTheDisk(pub BTreeSet<String>);
+impl PartialEq for NotedForTheDisk {
+    fn eq(&self, _what_is_true_is_the_same_whether_it_was_noted_or_not: &NotedForTheDisk) -> bool {
+        true
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
 #[json(default)]
 pub struct State {
@@ -623,7 +631,7 @@ pub struct State {
     #[json(skip)]
     bytes_that_can_make_way: usize,
     #[json(skip)]
-    pub(crate) views_that_changed: BTreeSet<String>,
+    pub(crate) views_that_changed: NotedForTheDisk,
     #[json(skip)]
     pub spaces: Spaces,
 }
@@ -673,7 +681,7 @@ impl Default for State {
             timer_bytes: 0,
             spaces: Spaces::default(),
             bytes_that_can_make_way: 0,
-            views_that_changed: BTreeSet::new(),
+            views_that_changed: NotedForTheDisk::default(),
         }
     }
 }
@@ -855,7 +863,7 @@ impl State {
 
     pub(crate) fn set_view(&mut self, name: &str, view: Option<View>) {
         view.iter().for_each(|v| check_that_it_takes_no_more_than(v.size, &(name, v)));
-        self.views_that_changed.insert(name.into());
+        self.views_that_changed.0.insert(name.into());
         self.bytes_of_files_and_views += view.as_ref().map_or(0, |v| v.size);
         let old = match view {
             Some(v) => self.views.insert(name.into(), Rc::new(v)),
@@ -866,7 +874,7 @@ impl State {
 
     fn change_view(&mut self, name: &str, change: impl FnOnce(&mut View)) {
         if let Some(v) = self.views.get_mut(name) {
-            self.views_that_changed.insert(name.into());
+            self.views_that_changed.0.insert(name.into());
             let v = Rc::make_mut(v);
             self.bytes_of_files_and_views -= v.size;
             change(v);
