@@ -27,6 +27,6 @@ if ! [ -x $tools ] || ! [ -d "$FRDE_RELEASED_STD" ] || [ "$(cat $tools.of 2> /de
     "frde_tools=$PWD/frde-lang/tools/src/lib.frde::" "main=$PWD/frde-lang/tools/src/main.frde::frde_tools" --used $tools.$$.used -o $tools.$$ >&2 || { rm -f $tools.$$*; exit 1; }
   rm -f $tools.of; mv $tools.$$.used $tools.used && mv $tools.$$ $tools && echo "$of" > $tools.of
 fi
-# What runs for real has nothing in it that another checkout made.
+# What runs for real is made by tools that no other checkout made. Only the database then takes what a landing made of the same files.
 case $1 in build|site|publish|database) export FRDE_MAKES_ITS_OWN=yes;; esac
 PATH="$HOME/.cargo/bin:$PATH" exec $tools "$@"

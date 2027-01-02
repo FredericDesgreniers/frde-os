@@ -12,12 +12,13 @@ pub struct Put {
     pub can_run: bool,
 }
 
-// WHY: what runs on this computer is only ever all from before or all new, also when whoever changes it is killed in the middle. So nothing here may be about what these programs hold.
+// WHY: what runs on this computer is only ever all from before or all new, also when whoever changes it is killed in the middle. So nothing here may be about what these programs hold, and `began` stays until all is well.
 pub struct Update<'a> {
     pub puts: &'a [Put],
     pub began: &'a Path,
     pub starts: &'a dyn Fn() -> Res<()>,
     pub answers: &'a dyn Fn() -> Res<()>,
+    pub can_go_on_with_what_the_new_one_left: &'a dyn Fn(&Path) -> Res<()>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -30,7 +31,11 @@ fn from_before(to: &Path) -> PathBuf {
     with_ending(to, ".before")
 }
 
-fn lasts(file: &Path) -> Res<()> {
+fn that_goes_there(to: &Path) -> PathBuf {
+    with_ending(to, ".next")
+}
+
+pub fn lasts(file: &Path) -> Res<()> {
     File::open(file).and_then(|f| f.sync_all()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
@@ -65,59 +70,73 @@ impl Update<'_> {
         self.puts.iter().all(|p| fs::read(&p.to).is_ok_and(|is| is == p.is))
     }
 
-    fn puts_back_what_was_before(&self) -> Res<()> {
+    fn all_of_the_new_one_is_in_its_place(&self) -> bool {
+        self.puts.iter().all(|p| fs::read(that_goes_there(&p.to)).is_ok_and(|next| fs::read(&p.to).is_ok_and(|is| is == next)))
+    }
+
+    fn ends_well(&self) -> Res<()> {
+        moment();
+        removes(self.began)?;
+        lasts(self.began.parent().ok_or("a file in no folder")?)?;
+        moment();
+        self.puts.iter().try_for_each(|p| removes(&that_goes_there(&p.to)))
+    }
+
+    fn starts_and_answers(&self) -> Res<()> {
+        (self.starts)()?;
+        moment();
+        (self.answers)()
+    }
+
+    fn goes_back(&self) -> Res<()> {
+        let programs: Vec<_> = self.puts.iter().filter(|p| p.can_run).map(|p| from_before(&p.to)).collect();
+        if !programs.iter().all(|p| p.is_file()) {
+            return Err("There is none from before.".into());
+        }
+        for p in &programs {
+            (self.can_go_on_with_what_the_new_one_left)(p).map_err(|why| format!("The one from before can't go on with what is there now, so it stays in {}.\n{why}", p.display()))?;
+        }
         for p in self.puts.iter().filter(|p| from_before(&p.to).is_file()) {
             copies(&from_before(&p.to), &p.to)?;
         }
-        Ok(())
+        self.starts_and_answers().map_err(|why| format!("The one from before doesn't answer either.\n{why}"))?;
+        self.ends_well()
     }
 
-    pub fn is_undone_if_it_was_stopped_in_the_middle(&self) -> Res<()> {
-        if self.began.is_file() {
-            self.puts_back_what_was_before()?;
-            (self.starts)()?;
-            moment();
-            removes(self.began)?;
+    pub fn is_well_once_one_that_was_stopped_has_ended(&self) -> Res<bool> {
+        if !self.began.is_file() {
+            return Ok(true);
         }
-        Ok(())
+        if self.all_of_the_new_one_is_in_its_place() && self.starts_and_answers().is_ok() {
+            return self.ends_well().map(|()| true);
+        }
+        Ok(self.goes_back().is_ok())
     }
 
     pub fn goes(&self) -> Res<Went> {
-        self.is_undone_if_it_was_stopped_in_the_middle()?;
-        let works_as_it_is = (self.answers)().is_ok();
-        if works_as_it_is && self.is_there() {
+        let was_well = self.is_well_once_one_that_was_stopped_has_ended()?;
+        if was_well && self.is_there() && (self.answers)().is_ok() {
             return Ok(Went::WasThere);
         }
-        // WHY: what doesn't work isn't worth going back to, and the last one that did may still be there.
-        if works_as_it_is {
+        // WHY: one that never was well may not replace the last that was.
+        if was_well {
             for p in self.puts {
                 if p.to.is_file() { copies(&p.to, &from_before(&p.to))? } else { removes(&from_before(&p.to))? }
             }
         }
+        self.puts.iter().try_for_each(|p| puts(&that_goes_there(&p.to), &p.is, p.can_run))?;
         puts(self.began, b"", false)?;
-        let went = self.puts.iter().try_for_each(|p| puts(&p.to, &p.is, p.can_run)).and_then(|()| (self.starts)()).and_then(|()| {
-            moment();
-            (self.answers)()
-        });
-        let Err(why) = went else {
-            removes(self.began)?;
-            return Ok(Went::IsNew);
-        };
-        let can_go_back = self.puts.iter().filter(|p| p.can_run).all(|p| from_before(&p.to).is_file());
-        if !can_go_back {
-            removes(self.began)?;
-            return Err(format!("It doesn't answer, and there is none from before.\n{why}"));
-        }
-        self.is_undone_if_it_was_stopped_in_the_middle()?;
-        match (self.answers)() {
-            Ok(()) => Err(format!("The new one doesn't answer, so the one from before is at work again.\n{why}")),
-            Err(and) => Err(format!("The new one doesn't answer, and the one from before doesn't either.\n{why}\n{and}")),
-        }
+        let went = self.puts.iter().try_for_each(|p| puts(&p.to, &p.is, p.can_run)).and_then(|()| self.starts_and_answers());
+        let Err(why) = went else { return self.ends_well().map(|()| Went::IsNew) };
+        Err(match self.goes_back() {
+            Ok(()) => format!("The new one doesn't answer, so the one from before is at work again.\n{why}"),
+            Err(and) => format!("The new one doesn't answer.\n{why}\n{and}"),
+        })
     }
 }
 
 #[cfg(not(test))]
-fn moment() {}
+pub fn moment() {}
 
 #[cfg(test)]
 pub const DIES_AT: &str = "DIES_AT_MOMENT";
