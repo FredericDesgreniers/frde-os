@@ -44,7 +44,7 @@ fn without_what_is_different_each_time(line: &str, folder: &Path) -> String {
         assert!(words.pop().unwrap().parse::<u64>().is_ok(), "{line}");
     }
     let here = folder.to_str().unwrap();
-    words.iter().map(|w| if *w == here { "here" } else if w.starts_with("/tmp/frde-") { "made" } else { *w }).collect::<Vec<_>>().join(" ")
+    words.iter().map(|w| if *w == here { "here" } else if w.starts_with(&*std::env::temp_dir().join("frde-").to_string_lossy()) { "made" } else { *w }).collect::<Vec<_>>().join(" ")
 }
 
 fn lines(all: &str) -> Vec<&str> { all.lines().map(|l| l.split_once('\t').unwrap().1).collect() }

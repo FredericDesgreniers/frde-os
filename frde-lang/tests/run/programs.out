@@ -7,4 +7,8 @@ PermissionDenied
 NotFound
 300000 300000
 true
+true
+BrokenPipe
+BrokenPipe true
+signal: 13 (SIGPIPE)
 exit 0

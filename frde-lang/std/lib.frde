@@ -19,6 +19,7 @@ pub mod fmt;
 pub mod mem;
 pub mod ptr;
 pub mod cell;
+#[cfg(page)] pub mod held;
 pub mod hash;
 pub mod hint;
 pub mod borrow;

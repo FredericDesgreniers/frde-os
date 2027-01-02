@@ -5,7 +5,7 @@
 //! Instead: colors, letters and icons are those of `web-ui`, and what the data is about is in the page.
 //! Distrusts: nothing. What a page is given is shown as text, and an address is looked over by what frde-lang makes of a tag.
 #![forbid(unsafe_code)]
-#![cfg(target_arch = "js")]
+#![cfg(any(page, target_arch = "js"))]
 
 use fos_web_ui::{icons, Drawing, Icon, Tone};
 use web::{effect, memo, signal, window, Children, Event, Html, Live, Set};

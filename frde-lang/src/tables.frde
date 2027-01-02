@@ -128,10 +128,10 @@ impl frde_lives::Names for Tables {
         a_box()
     }
     fn memory_stays_while_someone_can_reach_it(&self) -> bool {
-        crate::parse::is_for_scripts()
+        crate::parse::is_for_a_page()
     }
     fn drop_can_be_seen(&self, t: Ty) -> bool {
-        !crate::parse::is_for_scripts() || crate::js::does_something_when_dropped(t.without_lives())
+        !crate::parse::is_for_a_page() || crate::js::does_something_when_dropped(t.without_lives())
     }
 }
 
@@ -211,7 +211,7 @@ pub fn check(it: &Declared) {
     let whys = ReasonsOfTraits::new(&mut cx);
     frde_lives::check(thing, &Tables, &|t, args| whys.why(t, args));
 }
-pub fn check_body(of: Whole, b: &crate::mir::Body, closures: &[(u32, crate::mir::Body)], cx: &mut Infer) {
+pub fn check_body(of: Whole, b: &crate::mir::Body, closures: &[(u32, crate::mir::Body)], cx: &mut Infer) -> Vec<frde_lives::LentForever> {
     let whys = ReasonsOfTraits::new(cx);
-    frde_lives::check(Thing::Body(of, b, closures), &Tables, &|t, args| whys.why(t, args));
+    frde_lives::check(Thing::Body(of, b, closures), &Tables, &|t, args| whys.why(t, args))
 }

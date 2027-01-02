@@ -182,6 +182,7 @@ pub struct Body {
     pub params: usize,
     pub blocks: Vec<Block>,
     pub outlive_the_const: Vec<Loc>,
+    pub lent_forever: Vec<Loc>,
     pub written_types_with_lives: Vec<(Loc, Ty)>,
     pub written_types_of_patterns: Vec<(Place, Ty)>,
     pub span: Span,

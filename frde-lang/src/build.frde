@@ -184,8 +184,13 @@ pub fn build(mut c: Checked, of: Whole) -> (Body, Vec<(u32, Body)>) {
     }
     env.keeps_what_it_refers_to = matches!(of, Whole::ConstOrStatic(_));
     let params: Vec<Ty> = c.params.iter().map(|p| p.ty).collect();
-    let b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
-    crate::tables::check_body(of, &b, &inner, &mut cx);
+    let mut b = Build::new(&env, &mut cx, 0, c.ret).body(&params, &c.params, 0, c.body, c.body.span);
+    for (closure, local) in crate::tables::check_body(of, &b, &inner, &mut cx) {
+        let of = closure.map_or(&mut b, |c| &mut inner.iter_mut().find(|i| i.0 == c).unwrap().1);
+        if !of.lent_forever.contains(&local) {
+            of.lent_forever.push(local);
+        }
+    }
     (b, inner)
 }
 fn build_const_without_a_name<'a>(env: &Env<'a>, cx: &mut Infer, me: u32, e: E<'a>) -> Body {
@@ -691,7 +696,7 @@ impl<'a> Build<'a> {
         self.pop();
         self.pop();
         self.end(End::Return);
-        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, outlive_the_const: self.outlive_the_const, written_types_with_lives: self.written_types_with_lives, written_types_of_patterns: self.written_types_of_patterns, span };
+        let mut b = Body { vars: self.vars, params: params.len(), blocks: self.blocks, outlive_the_const: self.outlive_the_const, lent_forever: vec![], written_types_with_lives: self.written_types_with_lives, written_types_of_patterns: self.written_types_of_patterns, span };
         leave_out_unreached_and_join_blocks(&mut b);
         crate::own::check_moves_and_settle_drops(&mut b, self.cx);
         b

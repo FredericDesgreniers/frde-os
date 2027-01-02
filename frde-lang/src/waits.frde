@@ -1,0 +1,118 @@
+// WHY: only something `async` can stop until an answer comes, and for a page that is a program that has to be seen here, where a browser sees it by itself.
+use crate::{defs::*, ir::Gid, ends::is_from_std, globals::*, js::shared_instead, layout::*, mir::{self, End, Pj, Rv, Step, Val}, mono::*, ty::*, util::*};
+
+fn is_called(s: &Step, name: &str) -> bool { matches!(s, Step::Call(_, mir::Callee::Fn(f, ..), _) if shared_instead(*f) == Some(name)) }
+// WHY: whoever else runs meanwhile would have to wait for the lock, and then nobody runs any more who could let go of it.
+pub fn refuse_to_wait_with_a_lock(body: &mir::Body, params: usize, tys: &[Ty], ty: &dyn std::ops::Fn(Ty) -> Ty) {
+    let waits = |s: &Step| is_called(s, "await");
+    if !body.blocks.iter().any(|b| b.steps.iter().any(|(s, _)| waits(s))) {
+        return;
+    }
+    // WHY: what a function was given is in the closure that waits, and that may only be lent to itself.
+    let has_one: Vec<bool> = tys.iter().map(|t| has_one_of(&LOCKS, match **t { Kind::Ref(_, c) | Kind::Ptr(_, c) if matches!(*c, Kind::Closure(..)) => c, _ => *t })).collect();
+    let mut at_start: Vec<Option<Set<u32>>> = vec![None; body.blocks.len()];
+    at_start[0] = Some((1..=params as u32).filter(|l| has_one[*l as usize]).collect());
+    let mut todo = vec![0];
+    let mut said: Set<Span> = Set::default();
+    while let Some(b) = todo.pop() {
+        let mut now = at_start[b].clone().unwrap();
+        let block = &body.blocks[b];
+        for (s, at) in &block.steps {
+            let goes = |now: &mut Set<u32>, p: &mir::Place| {
+                let t = p.path.last().map_or(tys[p.local as usize], |l| ty(l.1));
+                if has_one_of(&LOCKS, t) { now.remove(&p.local); }
+            };
+            mir::each_value_used(s, &mut |v| if let Val::Move(p) = v { goes(&mut now, p) });
+            match s {
+                Step::Drop(p) => goes(&mut now, p),
+                Step::Dead(l) => drop(now.remove(l)),
+                _ => {}
+            }
+            if waits(s) && !now.is_empty() && said.insert(*at) {
+                error(*at, "a lock is still held here, and whoever else needs it would stop everything. Let go of it before the `.await`");
+            }
+            if let Step::Set(p, _) | Step::Call(p, ..) = s {
+                if has_one[p.local as usize] { now.insert(p.local); }
+            }
+        }
+        let next = match block.end {
+            End::Goto(b) => vec![b],
+            End::Switch(_, _, cases, d) => cases.iter().map(|c| c.1).chain([d]).collect(),
+            End::Return | End::Never => vec![],
+        };
+        for n in next {
+            let n = n as usize;
+            let before = at_start[n].as_ref().map(|s| s.len());
+            at_start[n].get_or_insert_with(Set::default).extend(now.iter().copied());
+            if before != at_start[n].as_ref().map(|s| s.len()) { todo.push(n); }
+        }
+    }
+}
+const LOCKS: [&str; 3] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard"];
+const NEVER_DROPPED: [&str; 2] = ["ManuallyDrop", "MaybeUninit"];
+const ALL_THAT_IS_GIVEN_BACK: [&str; 5] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Ref", "RefMut"];
+fn has_one_of(names: &[&str], t: Ty) -> bool {
+    fn look(names: &[&str], t: Ty, seen: &mut Set<Ty>) -> bool {
+        if !seen.insert(t) {
+            return false;
+        }
+        match *t {
+            Kind::Adt(a, _) if is_from_std(adt(a).module) && names.contains(&adt(a).name.sym.str()) => true,
+            Kind::Adt(a, args) => args.iter().any(|t| look(names, *t, seen)) || (0..adt(a).variants.len() as u32).any(|v| field_types_of(t, v).iter().any(|t| look(names, *t, seen))),
+            Kind::Tuple(_) | Kind::Closure(..) => field_types_of(t, 0).iter().any(|t| look(names, *t, seen)),
+            Kind::Array(t, _) => look(names, t, seen),
+            _ => false,
+        }
+    }
+    look(names, t, &mut Set::default())
+}
+
+pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
+    crate::whole::refuse_functions_of_the_server_for_any_type();
+    let (mut waits, mut can_wait): (Vec<(Inst, Span)>, Set<Inst>) = (vec![], Set::default());
+    let (mut put_away, mut given): (Vec<(Ty, Span, bool)>, Vec<(Ty, Span)>) = (vec![], vec![]);
+    for g in all {
+        let Global::Code(i) = get(*g) else { continue };
+        let (body, args) = match i {
+            Inst::Fn(f, _) if crate::ast::attr(func(f).ast.attrs, sym("server")).is_some() => { error(func(f).name.span, "this app has no server that could do this"); continue }
+            Inst::Fn(f, a) => (fn_body(f), a),
+            Inst::Closure(c, a) => (Some(closure_body(c)), a),
+            _ => continue,
+        };
+        let Some(body) = body else { continue };
+        let ty = |t: Ty| put(t, args);
+        let tys: Vec<Ty> = body.vars.iter().map(|v| ty(v.ty)).collect();
+        refuse_to_wait_with_a_lock(&body, crate::lower::sig_of(i).0.len(), &tys, &ty);
+        let of = match i {
+            Inst::Fn(f, _) => Some(f),
+            Inst::Closure(c, _) => if let Some((frde_lives::Whole::Fn(f), _)) = crate::infer::closure(c).of { Some(f) } else { None },
+            _ => None,
+        };
+        let is_ours = of.is_some_and(|f| is_from_std(func(f).module));
+        // WHY: what is never dropped, or can be reached for good, is still there after it was given back.
+        let stays = |l: usize| has_one_of(&NEVER_DROPPED, tys[l]) || body.lent_forever.contains(&(l as mir::Loc));
+        put_away.extend((0..tys.len()).filter(|l| has_one_of(&ALL_THAT_IS_GIVEN_BACK, tys[*l]) && stays(*l)).map(|l| (tys[l], body.span, is_ours)));
+        for (s, at) in body.blocks.iter().flat_map(|b| &b.steps) {
+            if let Some(t) = goes_where_it_can_stay(s, &tys, &ty).filter(|t| has_one_of(&ALL_THAT_IS_GIVEN_BACK, *t)) { put_away.push((t, *at, is_ours)); }
+            if let (false, Step::Call(_, mir::Callee::Fn(_, a, _), _)) = (is_ours, s) { given.extend(a.iter().map(|t| (ty(*t), *at))); }
+            if is_called(s, "await") { waits.push((i, *at)); }
+            if let (true, Step::Call(_, mir::Callee::Fn(_, a, _), _)) = (is_called(s, "async function"), s) {
+                can_wait.extend(a.iter().filter_map(|t| if let Kind::Closure(c, a) = *ty(*t) { Some(Inst::Closure(c, a)) } else { None }));
+            }
+        }
+    }
+    waits.iter().filter(|w| !can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
+    for (t, at, is_in_std) in put_away {
+        let is_in_it = |g: Ty| { let mut is = false; t.walk(&mut |t| { is |= t == g; }); is };
+        let who_gave_it = given.iter().filter(|g| is_in_std && has_one_of(&ALL_THAT_IS_GIVEN_BACK, g.0)).find(|g| is_in_it(g.0)).map_or(at, |g| g.1);
+        error(who_gave_it, "an app can't put away what it has borrowed or locked, or keep it from being dropped. Whoever did it may have to stop before the end, and then it's given back");
+    }
+}
+// WHY: who stops before the end gives back what it holds, so nothing that could still be used then may hold it. All that goes through a pointer may stay longer.
+fn goes_where_it_can_stay(s: &Step, tys: &[Ty], ty: &dyn std::ops::Fn(Ty) -> Ty) -> Option<Ty> {
+    match s {
+        Step::Call(_, mir::Callee::Fn(f, a, _), _) if is_from_std(func(*f).module) && ["write", "copy", "copy_apart"].contains(&func(*f).name.sym.str()) => a.first().map(|t| ty(*t)),
+        Step::Set(p, _) | Step::Call(p, ..) if p.path.iter().any(|l| l.0 == Pj::Deref) => Some(p.path.last().map_or(tys[p.local as usize], |l| ty(l.1))),
+        _ => None,
+    }
+}

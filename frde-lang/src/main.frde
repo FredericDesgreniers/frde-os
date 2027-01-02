@@ -1,7 +1,7 @@
 //! frde-lang: a language in the family of Rust that is quick to compile, checks who owns what, and
 //! proves what it can instead of checking it while the program runs.
 //!
-//! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux, a web page, or the server of one, in JavaScript or as a program.
+//! Owns: what a program means, whether it may run, and the instructions that it becomes: for a computer, a program on Linux or a Mac, an app made of a page, a web page, or the server of one, in JavaScript or as a program.
 //! Never: accepts something unsafe that Rust would refuse, or knows anything about frde_os but how its JSON is derived.
 //! Instead: which files the system is made of is in `tools`, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
@@ -46,6 +46,7 @@ mod tag;
 mod tree;
 mod unused;
 pub mod wasm;
+mod waits;
 mod whole;
 use {frde_base as util, frde_code::{arm, asm, emit}, frde_fast as opt, frde_form::{mir, ty}, frde_ir as ir};
 use std::{collections::VecDeque, path::PathBuf, time::Instant};
@@ -216,7 +217,7 @@ fn run() {
     let mut proven = String::new();
     let (mut target, mut system) = if cfg!(target_os = "macos") { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
     let mut script = false;
-    let mut is_a_server = false;
+    let (mut is_a_server, mut is_an_app) = (false, false);
     let mut files = wasm::Files::default();
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
@@ -247,6 +248,9 @@ fn run() {
             (target, system) = (link::Target::Efi, "linux");
         } else if a == "--mac" || a == "--linux" {
             (target, system) = if a == "--mac" { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
+        } else if a == "--app" {
+            is_an_app = true;
+            sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("web.frde"), features: vec![], may_only_name: Some(vec![]) });
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
@@ -297,15 +301,15 @@ fn run() {
     let web = matches!(target, link::Target::Web(_));
     let mac = target == link::Target::Mac;
     if mac && marks::ON.load(std::sync::atomic::Ordering::Relaxed) { return wrong("--marks doesn't work for a Mac yet") }
-    let unix: &[&str] = if (system == "linux" || mac) && !web { if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
+    let unix: &[&str] = if (system == "linux" || mac) && !web { if is_an_app { &["unix", "page"] } else if is_a_server { &["unix", "server"] } else { &["unix"] } } else if js::is_for(js::For::Server) { &["server"] } else { &[] };
     parse::configure(unix, &[("target_os", system), ("target_arch", if script { "js" } else if web { "wasm32" } else if mac { "aarch64" } else { "x86_64" }), ("target_pointer_width", "64"), ("target_endian", "little")]);
     let low = matches!(target, link::Target::Linux(at) if at < 1 << 30) && with.is_empty();
     frde_code::FOR_ARM.store(mac, std::sync::atomic::Ordering::Relaxed);
     frde_code::ADDRESSES_FIT_IN_31_BITS.store(low, std::sync::atomic::Ordering::Relaxed);
     // WHY: it says which program this is, wherever it's compiled.
     let what = format!("{system} {low} {} {:?}", target == link::Target::Efi, sources.iter().map(|s| (s.name, short(&s.root.to_string_lossy()).to_string(), &s.features, &s.may_only_name)).collect::<Vec<_>>());
-    // WHY: in doubt, when someone wants to see how it goes or all of it, and with marks, which only the instructions have, nothing comes from before.
-    let anew = cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
+    // WHY: in doubt, when someone wants to see how it goes or all of it, with marks, which only the instructions have, and for an app, of which has to be seen what waits, nothing comes from before.
+    let anew = is_an_app || cfg!(any(feature = "doubt", feature = "sound")) || ["FRDE_SHOW", "FRDE_STEPS"].iter().any(|n| std::env::var(n).is_ok()) || marks::ON.load(std::sync::atomic::Ordering::Relaxed) || list_what_is_used.is_some() || unused::ALSO_LOOK_AT_WHAT_NOTHING_USES.load(std::sync::atomic::Ordering::Relaxed);
     let folder = std::env::var("FRDE_KEEP").ok().filter(|f| !anew && !f.is_empty()).map(PathBuf::from);
     // WHY: there is time for it while the sources are read.
     let before = folder.map(|f| std::thread::spawn(move || keep::Files::read(f, &what)));
@@ -338,6 +342,7 @@ fn run() {
     let mut all = roots.clone();
     all.extend(whole::all_prove_fns());
     let all = whole::needed(&all);
+    if is_an_app { waits::refuse_what_an_app_has_to_refuse(&all); }
     clock.lap_with("lower", || format!(" {}", whole::sorts(&all)));
     check_what_was_put_off();
     stop_if_failed();
@@ -400,6 +405,10 @@ fn run() {
             return wrong(&format!("{to} can't be written: {e}"));
         }
     }
+    let out = match out {
+        Some(p) if is_an_app => match files_of_an_app(&p, &sources, mac) { Ok(p) => Some(p), Err(why) => return wrong(&why) },
+        out => out,
+    };
     if let (Some(p), Some(bytes)) = (out, bytes) {
         // WHY: a Mac remembers the signature of a file, and ends a program that was written over an older one.
         if mac && std::fs::metadata(&p).is_ok_and(|m| m.is_file()) {
@@ -426,6 +435,27 @@ fn run() {
         // WHY: a program that was stopped has no number of its own.
         std::process::exit(end.map_or(1, |e| e.code().unwrap_or(101)));
     }
+}
+
+// WHY: an app is a folder there, with the program, how its page looks and what the system wants to know of it. It says where the program goes.
+fn files_of_an_app(to: &str, sources: &[defs::Source], mac: bool) -> Result<String, String> {
+    let css = style::of_all(sources)?;
+    if !mac {
+        return std::fs::write(format!("{to}.css"), css).map(|()| to.to_string()).map_err(|e| format!("{to}.css can't be written: {e}"));
+    }
+    let to = to.trim_end_matches(".app");
+    let name = to.rsplit('/').next().unwrap_or(to);
+    let inside = format!("{to}.app/Contents");
+    let id: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' }).collect();
+    let of_the_system = name.replace('&', "&amp;").replace('<', "&lt;");
+    let about = format!("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict>\n<key>CFBundleName</key><string>{of_the_system}</string>\n<key>CFBundleExecutable</key><string>{of_the_system}</string>\n<key>CFBundleIdentifier</key><string>app.frde.{id}</string>\n<key>CFBundlePackageType</key><string>APPL</string>\n<key>CFBundleShortVersionString</key><string>1.0</string>\n<key>CFBundleVersion</key><string>1</string>\n<key>LSMinimumSystemVersion</key><string>14.4</string>\n<key>NSHighResolutionCapable</key><true/>\n</dict></plist>\n");
+    let write = || {
+        for f in ["MacOS", "Resources"] { std::fs::create_dir_all(format!("{inside}/{f}"))?; }
+        std::fs::write(format!("{inside}/Info.plist"), about)?;
+        std::fs::write(format!("{inside}/Resources/page.css"), css)
+    };
+    write().map_err(|e| format!("{to}.app can't be written: {e}"))?;
+    Ok(format!("{inside}/MacOS/{name}"))
 }
 
 // WHY: they differ from the first line on, by what `cfg!(server)` says, so they are two programs.
@@ -512,6 +542,8 @@ Options:
   --first <file>   after --web: only put what ran into the program, by lines with the number of a function
                    and those of its parts, and all else into another file next to it, which ends with .rest
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
+  --app            make an app of a page, in a window of its own and without a browser. For Linux it has no window yet,
+                   and does what it's told line by line
   --mac            make a program for a Mac with Apple's own processor, as it does on one unless it's told otherwise
   --linux          make a program for Linux on x86-64, as it does there
   --efi            make a program that starts without an operating system

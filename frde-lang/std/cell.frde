@@ -27,17 +27,20 @@ impl<T: Copy + fmt::Debug> fmt::Debug for Cell<T> { fn fmt(&self, f: &mut fmt::F
 pub(crate) use crate::script::Held;
 #[cfg(target_arch = "js")]
 fn given_back(_: &Cell<isize>, held: Held, _: isize) { held.give_back() }
-#[cfg(not(target_arch = "js"))]
+#[cfg(page)]
+pub(crate) use crate::held::Held;
+#[cfg(not(any(target_arch = "js", page)))]
 #[derive(Clone, Copy)]
 pub(crate) struct Held;
-#[cfg(not(target_arch = "js"))]
+#[cfg(not(any(target_arch = "js", page)))]
 impl Held {
     #[inline] pub(crate) fn of(_: &Cell<isize>, _: isize) -> Held { Held }
     #[inline] pub(crate) fn of_lock(_: &crate::sync::atomic::AtomicU32, _: u32) -> Held { crate::thread::has_locks(1); Held }
     #[inline] pub(crate) fn let_go_of_lock(self) { crate::thread::has_locks(-1); }
+    #[inline] fn is_given_back(self) {}
 }
 #[cfg(not(target_arch = "js"))]
-#[inline] fn given_back(out: &Cell<isize>, _: Held, n: isize) { out.set(out.get() - n) }
+#[inline] fn given_back(out: &Cell<isize>, held: Held, n: isize) { held.is_given_back(); out.set(out.get() - n) }
 pub struct RefCell<T: ?Sized> { out: Cell<isize>, v: UnsafeCell<T> }
 impl<T> RefCell<T> {
     #[inline] pub const fn new(v: T) -> Self { RefCell { out: Cell::new(0), v: UnsafeCell::new(v) } }
@@ -63,7 +66,7 @@ impl<T: ?Sized> Deref for Ref<T> { type Target = T; #[inline] fn deref(&self) ->
 impl<T: ?Sized> Deref for RefMut<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
 impl<T: ?Sized> DerefMut for RefMut<T> { #[inline] fn deref_mut(&mut self) -> &mut T { self.v } }
 impl<T: ?Sized> Ref<T> {
-    pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let (v, out, held) = (me.v, me.out, me.held); mem::forget(me); Ref { v: f(v), out, held } }
+    pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let v = f(me.v); me.out.set(me.out.get() + 1); Ref { v, out: me.out, held: Held::of(me.out, 1) } }
     pub fn clone(me: &Ref<T>) -> Ref<T> { me.out.set(me.out.get() + 1); Ref { v: me.v, out: me.out, held: Held::of(me.out, 1) } }
 }
 impl<T: Clone> Clone for RefCell<T> { fn clone(&self) -> Self { RefCell::new(self.borrow().clone()) } }

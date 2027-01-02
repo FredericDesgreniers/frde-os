@@ -1,0 +1,132 @@
+// WHY: a small picture that is drawn with lines, as in a page. It's read again only with what it's in.
+use super::{css::*, font::{Line, Shape}, tree::{Kind, N}};
+pub struct Part { pub shape: Shape, pub fill: Option<Color>, pub stroke: Option<(Color, f32)> }
+pub struct Picture { pub from: [f32; 4], pub parts: Vec<Part> }
+
+pub fn read(svg: N, s: &Style, sheet: &Sheet, a: &Around) -> Picture {
+    let seen: Vec<f32> = svg.attribute("viewBox").map_or(vec![], |v| v.split([' ', ',']).filter_map(|n| n.parse().ok()).collect());
+    let from = match seen.as_slice() { [x, y, w, h] => [*x, *y, *w, *h], _ => [0.0, 0.0, number(svg, "width", 300.0), number(svg, "height", 150.0)] };
+    let mut p = Picture { from, parts: vec![] };
+    svg.inside().for_each(|n| add(n, s, sheet, a, &mut p.parts));
+    p
+}
+fn number(n: N, name: &str, instead: f32) -> f32 { n.attribute(name).and_then(|v| v.trim_end_matches("px").parse().ok()).unwrap_or(instead) }
+fn add(n: N, parent: &Style, sheet: &Sheet, a: &Around, out: &mut Vec<Part>) {
+    if n.kind == Kind::Many { return n.inside().for_each(|n| add(n, parent, sheet, a, out)) }
+    if n.kind != Kind::Tag { return }
+    let s = sheet.style(n, parent, a);
+    let get = |name| number(n, name, 0.0);
+    let shape = match n.tag {
+        "path" => path(n.attribute("d").unwrap_or("")),
+        "circle" => round(get("cx"), get("cy"), get("r"), get("r")),
+        "ellipse" => round(get("cx"), get("cy"), get("rx"), get("ry")),
+        "rect" => { let (x, y, w, h) = (get("x"), get("y"), get("width"), get("height")); vec![Line::Move(x, y), Line::To(x + w, y), Line::To(x + w, y + h), Line::To(x, y + h), Line::To(x, y)] }
+        "line" => vec![Line::Move(get("x1"), get("y1")), Line::To(get("x2"), get("y2"))],
+        _ => return n.inside().for_each(|n| add(n, &s, sheet, a, out)),
+    };
+    let stroke = s.stroke.map(|c| (c, s.stroke_width));
+    let fill = if stroke.is_some() { s.fill } else { Some(s.fill.unwrap_or(s.color)) };
+    out.push(Part { shape, fill: fill.filter(|f| f.a > 0.0), stroke });
+}
+const ROUND: f32 = 0.5522848;
+pub fn round(x: f32, y: f32, a: f32, b: f32) -> Shape {
+    let (p, q) = (a * ROUND, b * ROUND);
+    vec![Line::Move(x + a, y), Line::Curve(x + a, y + q, x + p, y + b, x, y + b), Line::Curve(x - p, y + b, x - a, y + q, x - a, y), Line::Curve(x - a, y - q, x - p, y - b, x, y - b), Line::Curve(x + p, y - b, x + a, y - q, x + a, y)]
+}
+struct Numbers<'a> { left: &'a [u8] }
+impl Numbers<'_> {
+    fn skip(&mut self) { while let [b' ' | b',' | b'\n' | b'\t' | b'\r', rest @ ..] = self.left { self.left = rest; } }
+    fn next(&mut self) -> Option<f32> {
+        self.skip();
+        let (mut n, mut dot, mut digit) = (0, false, false);
+        while let Some(c) = self.left.get(n) {
+            match c { b'+' | b'-' if n == 0 || matches!(self.left[n - 1], b'e' | b'E') => {} b'.' if !dot => dot = true, b'0'..=b'9' => digit = true, b'e' | b'E' if digit => dot = true, _ => break }
+            n += 1;
+        }
+        let v = std::str::from_utf8(&self.left[..n]).ok()?.parse().ok()?;
+        self.left = &self.left[n..];
+        Some(v)
+    }
+    fn flag(&mut self) -> Option<bool> { self.skip(); let (f, rest) = self.left.split_first()?; self.left = rest; Some(*f == b'1') }
+}
+pub fn path(d: &str) -> Shape {
+    let (mut s, mut n) = (vec![], Numbers { left: d.as_bytes() });
+    let (mut x, mut y, mut sx, mut sy, mut bx, mut by, mut how) = (0.0f32, 0.0f32, 0.0, 0.0, 0.0, 0.0, b'M');
+    while { n.skip(); !n.left.is_empty() } {
+        let c = n.left[0];
+        let before = how;
+        if c.is_ascii_alphabetic() { how = c; n.left = &n.left[1..]; } else if matches!(how, b'z' | b'Z') { break }
+        let (ox, oy) = if how.is_ascii_lowercase() { (x, y) } else { (0.0, 0.0) };
+        let mut went = || -> Option<()> {
+            let (fx, fy) = (x, y);
+            match how.to_ascii_uppercase() {
+                b'M' => { (x, y) = (n.next()? + ox, n.next()? + oy); (sx, sy) = (x, y); s.push(Line::Move(x, y)); how = if how == b'm' { b'l' } else { b'L' }; }
+                b'L' => { (x, y) = (n.next()? + ox, n.next()? + oy); s.push(Line::To(x, y)); }
+                b'H' => { x = n.next()? + ox; s.push(Line::To(x, y)); }
+                b'V' => { y = n.next()? + oy; s.push(Line::To(x, y)); }
+                b'Z' => { (x, y) = (sx, sy); s.push(Line::To(x, y)); }
+                b'C' => { let (a, b) = (n.next()? + ox, n.next()? + oy); (bx, by) = (n.next()? + ox, n.next()? + oy); (x, y) = (n.next()? + ox, n.next()? + oy); s.push(Line::Curve(a, b, bx, by, x, y)); }
+                b'S' => { let (a, b) = if matches!(before, b'c' | b'C' | b's' | b'S') { (2.0 * x - bx, 2.0 * y - by) } else { (x, y) }; (bx, by) = (n.next()? + ox, n.next()? + oy); (x, y) = (n.next()? + ox, n.next()? + oy); s.push(Line::Curve(a, b, bx, by, x, y)); }
+                q @ (b'Q' | b'T') => {
+                    (bx, by) = if q == b'Q' { (n.next()? + ox, n.next()? + oy) } else if matches!(before, b'q' | b'Q' | b't' | b'T') { (2.0 * x - bx, 2.0 * y - by) } else { (x, y) };
+                    (x, y) = (n.next()? + ox, n.next()? + oy);
+                    let t = 2.0 / 3.0;
+                    s.push(Line::Curve(fx + (bx - fx) * t, fy + (by - fy) * t, x + (bx - x) * t, y + (by - y) * t, x, y));
+                }
+                b'A' => { let (a, b, turn, large, way) = (n.next()?, n.next()?, n.next()?, n.flag()?, n.flag()?); (x, y) = (n.next()? + ox, n.next()? + oy); arc(&mut s, (fx, fy), (a.abs(), b.abs(), turn.to_radians()), large, way, (x, y)); }
+                _ => return None,
+            }
+            Some(())
+        };
+        if went().is_none() { break }
+    }
+    s
+}
+fn arc(s: &mut Shape, (x1, y1): (f32, f32), (mut a, mut b, turn): (f32, f32, f32), large: bool, way: bool, (x2, y2): (f32, f32)) {
+    if a == 0.0 || b == 0.0 || (x1, y1) == (x2, y2) { return s.push(Line::To(x2, y2)) }
+    let (sin, cos) = turn.sin_cos();
+    let (dx, dy) = ((x1 - x2) / 2.0, (y1 - y2) / 2.0);
+    let (px, py) = (cos * dx + sin * dy, cos * dy - sin * dx);
+    let over = (px / a).powi(2) + (py / b).powi(2);
+    if over > 1.0 { a *= over.sqrt(); b *= over.sqrt(); }
+    let k = ((a * a * b * b - a * a * py * py - b * b * px * px) / (a * a * py * py + b * b * px * px)).max(0.0).sqrt() * if large == way { -1.0 } else { 1.0 };
+    let (qx, qy) = (k * a * py / b, -k * b * px / a);
+    let (cx, cy) = (cos * qx - sin * qy + (x1 + x2) / 2.0, sin * qx + cos * qy + (y1 + y2) / 2.0);
+    let from = ((py - qy) / b).atan2((px - qx) / a);
+    let mut by = ((-py - qy) / b).atan2((-px - qx) / a) - from;
+    if way && by < 0.0 { by += std::f32::consts::TAU; } else if !way && by > 0.0 { by -= std::f32::consts::TAU; }
+    let n = (by.abs() / 1.6).ceil().max(1.0) as usize;
+    let d = by / n as f32;
+    let t = 4.0 / 3.0 * (d / 4.0).tan();
+    let at = |u: f32, v: f32| (cx + cos * a * u - sin * b * v, cy + sin * a * u + cos * b * v);
+    for i in 0..n {
+        let (s0, c0) = (from + d * i as f32).sin_cos();
+        let (s1, c1) = (from + d * (i + 1) as f32).sin_cos();
+        let ((a, b), (c, e), (x, y)) = (at(c0 - t * s0, s0 + t * c0), at(c1 + t * s1, s1 - t * c1), at(c1, s1));
+        s.push(Line::Curve(a, b, c, e, x, y));
+    }
+}
+// WHY: a line with a width is the sum of a small box for each part of it and a round piece wherever two meet, all going the same way around.
+pub fn stroke(shape: &Shape, wide: f32) -> Shape {
+    let (mut out, mut now, r) = (vec![], (0.0f32, 0.0f32), wide / 2.0);
+    let mut one = |a: (f32, f32), b: (f32, f32), out: &mut Shape| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l = (dx * dx + dy * dy).sqrt();
+        if l > 0.0 { let (nx, ny) = (-dy / l * r, dx / l * r); out.extend([Line::Move(a.0 - nx, a.1 - ny), Line::To(b.0 - nx, b.1 - ny), Line::To(b.0 + nx, b.1 + ny), Line::To(a.0 + nx, a.1 + ny), Line::To(a.0 - nx, a.1 - ny)]); }
+        out.extend(round(b.0, b.1, r, r));
+    };
+    for l in shape {
+        match *l {
+            Line::Move(x, y) => { now = (x, y); out.extend(round(x, y, r, r)); }
+            Line::To(x, y) => { one(now, (x, y), &mut out); now = (x, y); }
+            Line::Curve(a, b, c, d, x, y) => {
+                let p = now;
+                for i in 1..=12 { let t = i as f32 / 12.0; let u = 1.0 - t; let f = |p: f32, a: f32, c: f32, x: f32| u * u * u * p + 3.0 * u * u * t * a + 3.0 * u * t * t * c + t * t * t * x; let q = (f(p.0, a, c, x), f(p.1, b, d, y)); one(now, q, &mut out); now = q; }
+            }
+        }
+    }
+    out
+}
+pub fn moved(shape: &Shape, to: impl Fn(f32, f32) -> (f32, f32)) -> Shape {
+    shape.iter().map(|l| match *l { Line::Move(x, y) => { let p = to(x, y); Line::Move(p.0, p.1) } Line::To(x, y) => { let p = to(x, y); Line::To(p.0, p.1) } Line::Curve(a, b, c, d, x, y) => { let (p, q, r) = (to(a, b), to(c, d), to(x, y)); Line::Curve(p.0, p.1, q.0, q.1, r.0, r.1) } }).collect()
+}

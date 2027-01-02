@@ -1,0 +1,18 @@
+// WHY: everything about a page is changed without any lock, so whoever touches it first is the only thread that ever may.
+use std::{arch::x86_first_word_of_this_thread, ops::Deref, sync::atomic::{AtomicU64, Ordering::Relaxed}};
+
+pub struct OfOneThread<T> { nobody_elses: T }
+impl<T> OfOneThread<T> { pub const fn new(v: T) -> OfOneThread<T> { OfOneThread { nobody_elses: v } } }
+// SAFETY: `deref` is the only way to what is inside, and it stops every thread but the first.
+unsafe impl<T> Sync for OfOneThread<T> {}
+static WHOSE: AtomicU64 = AtomicU64::new(0);
+impl<T> Deref for OfOneThread<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        let me = unsafe { x86_first_word_of_this_thread() };
+        if WHOSE.load(Relaxed) != me { is_the_first(me); }
+        &self.nobody_elses
+    }
+}
+#[cold]
+fn is_the_first(me: u64) { if WHOSE.compare_exchange(0, me, Relaxed, Relaxed).is_err() { panic!("another thread can't touch the page, or anything that it shows") } }

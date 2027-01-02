@@ -54,6 +54,10 @@ const ATTRIBUTES: [&str; 50] = [
     "server", "should_panic", "skip", "target_feature", "test", "track_caller", "used", "warn", "bench", "clippy", "proc_macro",
     "shared", "change", "effect",
 ];
+// WHY: what a page is made of runs long after the function that made it, so a variable stays as long as someone can reach it.
+pub fn is_for_a_page() -> bool {
+    is_for_scripts() || is_configured("page")
+}
 pub fn is_for_scripts() -> bool {
     CONFIG.get().is_some_and(|c| c.values.contains(&(sym("target_arch"), sym("js"))))
 }
@@ -306,7 +310,7 @@ impl<'t> Parser<'t> {
             }
         } else {
             // WHY: with one wrong letter in `#[server]`, the browser would get what only a server may know.
-            if is_for_scripts() && !ATTRIBUTES.contains(&name.str()) {
+            if is_for_a_page() && !ATTRIBUTES.contains(&name.str()) {
                 error(toks[0].span, format!("nobody knows what `#[{name}]` means here"));
             }
             out.push(Attr { name, toks: keep_toks(rest) });

@@ -1,8 +1,9 @@
 use super::{name_of, parts, try_all, Language, SIX_AS_EACH_IS_SMALL};
-use crate::{new_folder, read, run::{ends_and_says, LONG_FOR_A_COMPILE}, write, Res};
-use std::{fs, path::PathBuf};
+use crate::{new_folder, read, run::{ends_and_says, said, LONG_FOR_A_COMPILE}, write, Res};
+use std::{fs, path::PathBuf, process::Command};
 
 const PAGES: [&str; 11] = ["tags", "waits", "frail", "holds", "uses", "look", "data", "places", "window", "signs", "again"];
+const APPS: [&str; 6] = ["look", "look_dark", "data", "data_narrow", "signs", "attacks"];
 
 enum Part {
     Program(String),
@@ -12,6 +13,7 @@ enum Part {
     Page(String),
     Served(String),
     Serves(&'static str),
+    App(&'static str),
     Wrong { what: String, text: String },
     Library(&'static str),
     LetsNobodyIn,
@@ -33,6 +35,7 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
     let mut all: Vec<Part> = takes_most_of_a_minute.into_iter().map(Program).collect();
     if given.is_empty() {
         all.extend([Serves("a-program"), Serves("shared"), words(&["tests/web/live.mjs", "3000", &seed.to_string()]), Small(seed), Styled]);
+        all.extend(APPS.map(App));
         all.extend(["names", "sums", "rows"].map(|t| words(&[&format!("tests/web/{t}.mjs")])));
         all.extend(random("tests/web/crossing.mjs", "target/js/crossing", "4", 2));
         all.extend(random("tests/web/programs.mjs", "target/js/programs", "3", 4));
@@ -68,6 +71,7 @@ impl Part {
             Page(file) => format!("{file} as a page"),
             Served(file) => format!("{file} from a server"),
             Serves(name) => format!("{name}, which serves a page"),
+            App(name) => format!("{name} as an app"),
             Wrong { what, .. } => what.clone(),
             Library(of) => format!("a library with {of}"),
             LetsNobodyIn => "serve.mjs".into(),
@@ -134,15 +138,47 @@ impl Tries<'_> {
                 self.builds("--serve", &format!("tests/web/{name}.frde"), &made)?;
                 self.node(&[&format!("tests/web/{name}.mjs"), &made])
             }
+            App(name) => self.an_app_does_what_its_page_does(name),
             Wrong { what, text } => {
                 let goes_to_a_server = ["#[shared", "#[change", "#[effect"].iter().any(|a| text.lines().any(|l| l.starts_with(a)));
                 let source = self.file(&format!("wrong-{n}.frde"));
                 write(&source, format!("use web::*;\n{text}"))?;
                 let said = self.language.compiles(&["build", if goes_to_a_server { "--serve" } else { "--js" }, &source, "-o", &self.file(&format!("wrong-{n}.js"))])?;
-                if said.said().contains(what.split_once(": ").map_or(&what[..], |(_, says)| says)) { Ok(()) } else { Err(format!("isn't said\n{}", said.first(6))) }
+                let says = what.split_once(": ").map_or(&what[..], |(_, says)| says);
+                if !said.said().contains(says) {
+                    return Err(format!("isn't said\n{}", said.first(6)));
+                }
+                let said = self.language.compiles(&["build", "--app", &source, "-o", &self.file(&format!("wrong-{n}.app"))])?;
+                let (ends, says) = match says {
+                    _ if goes_to_a_server => (1, "an app has no server"),
+                    only_there if only_there.starts_with("in JavaScript") => (0, ""),
+                    at_the_press if at_the_press.starts_with("this page has no server") => (1, "this app has no server"),
+                    the_same => (1, the_same),
+                };
+                if said.code == ends && said.said().contains(says) { Ok(()) } else { Err(format!("isn't said of an app\n{}", said.first(6))) }
             }
             Library(of) => self.only_what_is_used_is_looked_at_but_not_what_it_says_can_cross(n, of),
             LetsNobodyIn => self.node(&["tests/web/hosts.mjs", &self.file("served/served.server.js")]),
+        }
+    }
+
+    fn an_app_does_what_its_page_does(&self, name: &str) -> Res<()> {
+        let source = format!("tests/web/{}.frde", name.split('_').next().unwrap());
+        let made = self.file(&format!("app-{name}"));
+        self.builds("--app", &source, &made)?;
+        let (app, style) = if cfg!(target_os = "macos") { (format!("{made}.app/Contents/MacOS/app-{name}"), format!("{made}.app/Contents/Resources/page.css")) } else { (made.clone(), format!("{made}.css")) };
+        if matches!(name, "signs" | "attacks") {
+            // WHY: these two bring no letters, and not every system has some.
+            let font = said(Command::new("base64").stdin(fs::File::open(self.language.root.join("assets/fonts/mono.ttf")).map_err(|e| e.to_string())?))?;
+            write(&style, format!("{}\n@font-face {{ font-family: own; src: url(\"data:font/ttf;base64,{}\"); }}\nbody {{ font-family: own; }}\n", read(&style)?, font.replace('\n', "")))?;
+        }
+        match name {
+            "signs" => self.node(&["tests/web/signs_app.mjs", &app]),
+            "attacks" => self.node(&["tests/web/attacks_app.mjs", &self.language.frde.to_string_lossy(), &app]),
+            _ => {
+                self.builds("--js", &source, &format!("{made}.js"))?;
+                self.node(&["tests/web/app.mjs", &app, &format!("{made}.html"), name])
+            }
         }
     }
 

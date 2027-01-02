@@ -276,6 +276,14 @@ impl Loans<'_, '_, '_> {
         }
         let names = self.c.look.names;
         let outlives_its_function = forever_as_static && names.memory_stays_while_someone_can_reach_it();
+        let is_in_the_local_or_a_box_of_it = || {
+            let types = std::iter::once(self.c.b.vars[l.place.local as usize].ty).chain(l.place.path.iter().map(|x| x.1));
+            l.place.path.iter().zip(types).all(|(x, of)| x.0 != Pj::Deref || matches!(*of, Kind::Adt(a, _) if a == names.boxed()))
+        };
+        // WHY: who never returns can lend to whoever called it, and in an app its stack can still be left.
+        if forever && names.memory_stays_while_someone_can_reach_it() && is_in_the_local_or_a_box_of_it() {
+            self.c.is_lent_forever(l.place.local);
+        }
         // WHY: what was found out is used by a step before that changes anything.
         let one_step_later = matches!(l.until, Until::LastUseOf(_)) as usize;
         let b = self.c.b;

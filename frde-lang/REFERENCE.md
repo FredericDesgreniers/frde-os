@@ -68,6 +68,37 @@ Nothing depends on a listener. What it has no room for is kept, up to 64 kB, and
   a function that takes as many things as it's given, such as `open`, those come on the stack there, so fill the eight registers first.
 - Loops run once around at a time, since there are no vectors of ARM yet.
 
+### An app
+
+`frde build --app Tasks.frde` makes `Tasks.app`, a Mac app with a window of its own, of a program that is also a page with `--js`. There is no browser in it and no
+JavaScript: the tags, what follows from a signal, the styles, the letters and the drawing are all in the program, in `std/native`. `examples/app/Tasks.frde` is one.
+
+- `css.frde` reads the styles, of the program and of each library that it names, `layout.frde` works out where everything is as a browser does, and `paint.frde`
+  draws it into dots, with the letters that `font.frde` reads from the fonts of the styles and then from those of the system. Only what differs from before is drawn again.
+- All that only a Mac does is in `window_on_a_mac.frde`: the window, mouse and keys, the clipboard and the menu. `view.frde` also knows where a Mac has its fonts, and what an app is made of there.
+- It knows the part of CSS that our own libraries use: blocks, lines, flex, grid and tables, layers, what scrolls or sticks, rounded corners, shadows,
+  straight gradients, transitions, `::before`, `::after` and media queries. What it doesn't know changes nothing. There are no pictures but `svg` with lines and shapes, no letters in color and no text from right to left.
+- There is no server behind it. So it can't use what is `#[server]`, nothing in it can be `#[shared]`, `#[change]` or `#[effect]`, and there are no passkeys.
+- What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the
+  rest of what a program has. Only the thread that began the page can touch it, and any other one that tries ends the program.
+- Whatever has to stop before its end, because something isn't there yet or failed, never goes on, and no `drop` of it runs. What could still reach what it had is taken care of,
+  and `attacks.frde` has a case for each:
+  - What it locked or borrowed is given back, as in a page (`holds`). In a page such a guard can also be put away, as in a cell, a box or a list, forgotten, or be what something
+    `async` gives. An app that does so doesn't compile, because it could still be used after it was given back. That
+    also refuses a few that would be fine, such as `for g in [a.borrow(), b.borrow()]`.
+  - The threads of a `thread::scope` in it end first, and the window waits for them (`left`). One that waits for something that only the stopped part could send never ends.
+  - A variable that is lent for good isn't on its stack, as in a page, nor one that who never returns lent to who called it (`lends`).
+  - A list or a map that it was sorting or thinning out is as it was before, because nothing in it changes until all answers are known (`sorts`, `changes`). What was
+    already on its way out of one is lost, though what stays is whole: what `drain`, the `extract_if` of a `BTreeMap` or the `append` of one had taken. A `BinaryHeap` whose
+    things can't be compared to the end may lose the one in hand, and give the others in another order.
+  - A `drop` of yours that would have to stop ends the app, because half of what it drops is gone by then (`drops`).
+  - `unsafe` code of your own isn't right in an app if it counts on a `drop` at the end of a function that can stop.
+- A link to another page, a letter or a phone goes to the system. Any other kind of address does nothing, because the system would open a program too.
+- What a page asks its window to remember is in a file for each name, in `Library/Application Support/app.frde.<app>` of who uses it, or `.local/share` there on Linux.
+- What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses.
+- With `--linux` it has no window, and each app can be told what to do with `--script`, line by line: `size 800 600 2 dark` first, then `press x y`, `twice x y`, `down x y`, `move x y`, `up x y`, `write`, `key`, `scroll x y by`,
+  `wait ms`, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot. `attacks_app.mjs` has one that tries to go where it may not.
+
 ## The language
 
 It's Rust's language: ownership, borrowing, traits, generics, closures, pattern matching, `macro_rules!`,
@@ -182,7 +213,7 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 
 `--serve` makes a program for Linux that has the page in it, answers its `#[server]` functions itself and needs no Node. [WEB.md](WEB.md) has how that is written.
 
-`./os language javascript` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
+`./os language javascript` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, some as apps next to Chrome, and what must not compile.
 
 ## How it's tested
 
@@ -193,7 +224,7 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `programs`, `webassembly` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly. Those in `.rs` are for the rules of Rust |
 | `split` | the same as `webassembly`, with each program in two files. What is in the first is chosen by chance, also inside functions |
 | `programs` | also installs `frde`, and runs the examples with it |
-| `javascript` | the same programs as JavaScript, and web pages in Chrome, also begun on a server. `SEED=<n>` tries other random programs of values that wait |
+| `javascript` | the same programs as JavaScript, and web pages in Chrome, also begun on a server, and as apps. `SEED=<n>` tries other random programs of values that wait |
 | `proofs` | contracts and proofs |
 | `wrong` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
 | `broken` | broken functions have to be refused |
