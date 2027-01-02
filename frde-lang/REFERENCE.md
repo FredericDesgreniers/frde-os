@@ -240,8 +240,8 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `random lives` | random programs, of which none that is accepted may look at something that is gone |
 | `random rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
 | `again` | the compiler makes itself again, the same to the last byte, whoever listens hears what it and its tests do, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
-| `doubt` | keeps every check that was proven, and stops when one fails after all |
-| `sound` | looks over the program after each step, and that every value is where the machine code expects it |
+| `doubt` | compiles the test programs with a compiler that keeps every check that was proven, and stops when one fails after all |
+| `sound` | compiles them with one that looks over the program after each step, and that every value is where the machine code expects it. Both end by saying how to build something larger with that compiler |
 
 - The files with small programs have a line above each. `//# name` has to compile and work, `//# name more` too, although Rust refuses it, and `//# right-name` also says
   what is in `wrong/right.out`. `//# name stops what` has to stop with these words. `//# name refused what` may not compile, and has to say this, and

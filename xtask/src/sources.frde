@@ -148,7 +148,7 @@ impl<'a> Sources<'a> {
     }
 }
 
-fn library_of(begins: &str) -> Option<PathBuf> {
+pub fn library_of(begins: &str) -> Option<PathBuf> {
     begins.starts_with('/').then(|| begins.strip_suffix("/src/lib.rs")).flatten().map(PathBuf::from)
 }
 

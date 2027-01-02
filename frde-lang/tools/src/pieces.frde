@@ -53,7 +53,7 @@ fn link(layer: &Layer, piece: &Piece, made: &Path, to: &Path) -> Res<()> {
 pub fn build(repo: &Path, source: &Path, flags: &str, processor: &str, made: &Path) -> Res<()> {
     let ours = read(repo.join("Cargo.lock"))?;
     write(source.join("Cargo.lock"), &ours)?;
-    let same_everywhere = format!("{flags} --remap-path-prefix={}=~ --remap-path-prefix={}=frde-os", home().display(), repo.display());
+    let same_everywhere = format!("{flags} --remap-path-prefix={}=~ --remap-path-prefix={}=.", home().display(), repo.display());
     done(cargo().current_dir(source).env("RUSTFLAGS", same_everywhere.trim_start()).env_remove("CARGO_ENCODED_RUSTFLAGS").env_remove("RUSTUP_TOOLCHAIN").args(["build", "--quiet", "--release", "--target", processor, "--target-dir"]).arg(made))?;
     // WHY: Cargo takes out what isn't used, and could add what isn't there.
     let (theirs, ours) = (read(source.join("Cargo.lock"))?, packages_of_others(&ours));

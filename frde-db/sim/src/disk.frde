@@ -11,7 +11,6 @@ pub struct SimDisk {
     blocks: u64,
     survives_a_power_cut: BTreeMap<u64, [u8; SECTOR]>,
     written_since_the_last_flush: Vec<(u64, [u8; SECTOR])>,
-    sectors_in_the_last_write: usize,
     pub crash_after_operations: Option<u64>,
     pub crashed: bool,
     pub write_or_flush_error_permille: u64,
@@ -37,7 +36,6 @@ impl SimDisk {
             blocks,
             survives_a_power_cut: BTreeMap::new(),
             written_since_the_last_flush: Vec::new(),
-            sectors_in_the_last_write: 0,
             crash_after_operations: None,
             crashed: false,
             write_or_flush_error_permille: 0,
@@ -60,13 +58,6 @@ impl SimDisk {
 
     pub fn new_luck(&mut self, seed: u64) {
         self.rng = Rng::new(seed);
-    }
-
-    pub fn cut_the_power_after_all_writes(&mut self, but_the_last: bool) {
-        let landed = self.written_since_the_last_flush.len() - if but_the_last { self.sectors_in_the_last_write.min(self.written_since_the_last_flush.len()) } else { 0 };
-        self.survives_a_power_cut.extend(self.written_since_the_last_flush.drain(..).take(landed));
-        self.crashed = false;
-        self.crash_after_operations = None;
     }
 
     pub fn power_cycle(&mut self) {
@@ -198,7 +189,6 @@ impl BlockDevice for SimDisk {
         }
         let result = self.op();
         if is_partly_written_even_if_the_power_fails {
-            self.sectors_in_the_last_write = buf.len() / SECTOR;
             let first = block * SECTORS_IN_A_BLOCK as u64;
             for (i, c) in buf.chunks(SECTOR).enumerate() {
                 self.written_since_the_last_flush.push((first + i as u64, c.try_into().unwrap()));

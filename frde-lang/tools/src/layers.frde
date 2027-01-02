@@ -351,13 +351,19 @@ impl<'a> Layers<'a> {
         let versions: Vec<_> = lock.split("[[package]]\n").filter_map(|p| p.strip_prefix(&format!("name = \"{name}\"\nversion = \"")[..])?.split('"').next()).collect();
         let [version] = versions[..] else { return Err(format!("Cargo.lock has to name one {name}, and has {versions:?}")) };
         let look = || {
-            let places = fs::read_dir(crate::home().join(".cargo/registry/src")).into_iter().flatten().flatten();
+            let places = fs::read_dir(where_cargo_keeps_libraries().join("registry/src")).into_iter().flatten().flatten();
             let mut found = places.map(|p| p.path().join(format!("{name}-{version}/src/lib.rs"))).filter(|f| f.is_file());
             found.next()
         };
         let there = look().map_or_else(|| done(cargo().current_dir(at).args(["fetch", "--quiet", "--locked"])).map(|_| look()), |f| Ok(Some(f)))?;
         there.map(|f| f.display().to_string()).ok_or(format!("{name} {version} isn't here, also after `cargo fetch`"))
     }
+}
+
+pub const WHERE_CARGO_KEEPS_LIBRARIES: &str = "CARGO_HOME";
+
+fn where_cargo_keeps_libraries() -> PathBuf {
+    std::env::var_os(WHERE_CARGO_KEEPS_LIBRARIES).map_or_else(|| crate::home().join(".cargo"), PathBuf::from)
 }
 
 pub fn cargo() -> Command {

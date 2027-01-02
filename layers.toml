@@ -75,6 +75,7 @@ attacks = [
 at = "crates/ui"
 pure = true
 uses = ["fontdue", "frde-json", "fos-map", "fos-picture"]
+reads = ["frde-lang/libraries/web-ui/fonts"]
 features = ["programs"]
 attacks = ["crates/sim/tests/screen.frde fuzz_trees_a"]
 

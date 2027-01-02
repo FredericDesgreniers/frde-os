@@ -115,3 +115,27 @@ pub fn how_much_never_fails(root: &Path, shown: usize) -> Res<()> {
     unclear.iter().take(shown).for_each(|(n, why)| println!("{n:7} {why}"));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frde_tools::{read, tool::goes_into_it};
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn every_file_that_is_built_into_the_tool_decides_whether_it_is_made_again() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").canonicalize().unwrap();
+        let known: BTreeSet<PathBuf> = goes_into_it(&Layers::up_to(&root, "xtask")).unwrap().iter().map(|f| f.canonicalize().unwrap()).collect();
+        let mut looked_at = 0;
+        for file in known.iter().filter(|f| f.extension().is_some_and(|e| e == "frde")) {
+            let text = read(file).unwrap();
+            let text = text.split("#[cfg(test)]\nmod ").next().unwrap();
+            for named in ["include!(\"", "include_str!(\"", "include_bytes!(\""].iter().flat_map(|i| text.split(i).skip(1)).filter_map(|t| t.split_once("\")")).map(|t| t.0) {
+                let Ok(it) = file.parent().unwrap().join(named).canonicalize() else { continue };
+                assert!(known.contains(&it), "{} has {named} in it, which no `reads` in layers.toml names", file.display());
+                looked_at += 1;
+            }
+        }
+        assert!(looked_at > 20, "only {looked_at} found");
+    }
+}

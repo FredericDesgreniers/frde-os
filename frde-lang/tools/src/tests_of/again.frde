@@ -246,10 +246,10 @@ fn nothing_else_from_the_internet_ever_runs(language: &Language) -> Res<()> {
     let at = language.folder("run/keep/another")?;
     let (repo, home, bin) = (folder_for(at.join("repo"))?, folder_for(at.join("home"))?, folder_for(at.join("bin"))?);
     let kept = folder_for(home.join(".cache/frde-lang"))?;
-    let starts_it_all = read(language.root.join("do"))?;
+    let starts_it_all = read(language.at.join("do"))?;
     write(repo.join("do"), &starts_it_all)?;
-    let tools = folder_for(repo.join("frde-lang/tools/src/tests_of"))?;
-    for file in [repo.join("frde-lang/tools/src/main.frde"), tools.join("a.frde")] {
+    let tools = folder_for(repo.join("tools/src/tests_of"))?;
+    for file in [repo.join("tools/src/main.frde"), tools.join("a.frde")] {
         write(file, "fn main() {}\n")?;
     }
     let asked_for = crate::compiler::Released::that_was_looked_over()?.compiler;
