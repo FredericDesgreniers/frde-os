@@ -127,7 +127,7 @@ fn whoever_is_a_moment_late_at_the_end_still_hears_it(folder: &Path) {
 fn what_takes_longest_to_make_is_told_by_its_name(frde: &str, folder: &Path) {
     const MORE_THAN_ARE_TOLD: usize = 25;
     let large = |f: usize| {
-        let steps: String = (1..if f == 0 { 2000 } else { 400 }).map(|n| format!("    if x % {n} == {f} {{ x = x.rotate_left({}) ^ {n}; }}\n", n % 63)).collect();
+        let steps: String = (1..if f == 0 { 800 } else { 400 }).map(|n| format!("    if x % {n} == {f} {{ x = x.rotate_left({}) ^ {n}; }}\n", n % 63)).collect();
         format!("#[inline(never)] fn large{f}(mut x: u64) -> u64 {{\n{steps}    x\n}}\n")
     };
     let calls: String = (0..MORE_THAN_ARE_TOLD).map(|f| format!("    x = large{f}(x);\n")).collect();
