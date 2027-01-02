@@ -423,13 +423,17 @@ fn views_that_the_disk_has_to_be_told<D: BlockDevice>(db: &mut Db<D>, state: &St
     let (known, mut out) = (all_that_is_known(db.last_number()), Facts::new());
     for (entity, since) in should_know {
         let Some(view) = entity.strip_prefix(OF_VIEWS).and_then(|v| core::str::from_utf8(v).ok()) else { continue };
-        let has_it_whole = db.get(THIS_MACHINE, &entity, EVERYTHING_OF_IT, known, |r| (r.number >= since).then_some(!matches!(r.value, Value::Bool(_)))).ok().flatten().flatten();
-        if has_it_whole != Some(true) {
+        let found = db.get(THIS_MACHINE, &entity, EVERYTHING_OF_IT, known, |r| (r.number >= since, !matches!(r.value, Value::Bool(_))));
+        let (fact_to_tell, knows_it_whole) = match (state.views.contains_key(view), found) {
+            (false, Ok(None)) => (None, true),
+            (false, _) => (Some(Fact::Gone), true),
+            (true, Ok(Some((true, is_whole)))) => (None, is_whole),
+            (true, _) => (Some(Fact::IsInTheStateOfThen), false),
+        };
+        if !knows_it_whole {
             saved.views_to_save.insert(view.into());
         }
-        if has_it_whole.is_none() {
-            out.insert(entity.clone(), if state.views.contains_key(view) { Fact::IsInTheStateOfThen } else { Fact::Gone });
-        }
+        out.extend(fact_to_tell.map(|fact| (entity, fact)));
     }
     out
 }

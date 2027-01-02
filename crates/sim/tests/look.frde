@@ -127,6 +127,7 @@ fn apps_at<D: BlockDevice>(rt: &mut Runtime<D>, known: Option<u64>) -> Vec<Versi
 fn names(all: &[Version]) -> Vec<&str> {
     all.iter().map(|v| v.name.as_str()).collect()
 }
+const TICKS: &str = "let state = {n: 0}; let every = 50; function tick() { state.n++ } function view() { return [{type: 'text', text: '' + state.n}] }";
 fn save_app(name: &str, more: usize) -> Command {
     Command::ViewSave { name: name.into(), tree: None, code: Some(format!("{COUNTS} /* {} */", "x".repeat(more))), file: None }
 }
@@ -150,9 +151,9 @@ fn an_app_is_there_as_soon_as_it_is_made_and_as_it_was_at_any_moment() {
             states_saved += (rt.kept().number_of_the_last_saved_state() > saved) as u64;
             then.insert(rt.kept().last_number(), apps(rt.state()));
             if rng.below(60) == 0 {
-                let now = rt.state().now;
+                let (before, now) = (apps(rt.state()), rt.state().now);
                 rt = fos_sim::open(rt.into_device(), now, EXTENSIONS).ok().unwrap().0;
-                assert!(apps(rt.state()) == then[&rt.kept().last_number()] || rt.kept().last_number() > *then.last_key_value().unwrap().0);
+                assert_eq!(apps(rt.state()), before, "seed {seed} {n}");
             }
         }
         for (known, expected) in &then {
@@ -176,11 +177,11 @@ fn an_app_is_there_as_soon_as_it_is_made_and_as_it_was_at_any_moment() {
 #[test]
 fn an_app_that_ticks_all_the_time_is_noted_once_and_not_each_time() {
     let mut rt = machine(4000, 1);
-    does(&mut rt, save_app("Counts", 0));
+    does(&mut rt, Command::ViewSave { name: "Counts".into(), tree: None, code: Some(TICKS.into()), file: None });
     does(&mut rt, Command::ViewOpen { name: "Counts".into(), screen: None });
-    let before = rt.kept().last_number();
-    for _ in 0..300 {
-        rt.pump(rt.state().now + 50).unwrap();
+    let (before, start) = (rt.kept().last_number(), rt.state().now);
+    for n in 0..300 {
+        rt.pump(start + n * 50).unwrap();
     }
     let ticks = rt.kept().last_number() - before;
     let Shown::History(h) = rt.look(&Question::History { name: "v/Counts".into(), most: ALL }).shown else { panic!() };
@@ -213,7 +214,10 @@ fn a_disk_that_was_never_told_of_its_apps_is_told_with_the_next_event() {
     does(&mut rt, write("note", "anything"));
     assert_eq!(names(&apps_at(&mut rt, None)), expected.keys().collect::<Vec<_>>());
     assert_eq!(kind_of_apps(rt.look(&Question::Overview).shown).only_saved_until, None);
-    let mut rt = fos_sim::open(rt.into_device(), now * 2, EXTENSIONS).ok().unwrap().0;
+    let mut disk = rt.into_device();
+    let mut rest = AtRest::open(Borrowed::new(NeverWritten(&mut disk))).ok().unwrap();
+    assert_eq!(kind_of_apps(rest.look(&Question::Overview).shown).only_saved_until, None, "it was told of all, also of the one that is gone");
+    let mut rt = fos_sim::open(disk, now * 2, EXTENSIONS).ok().unwrap().0;
     (0..6000).for_each(|n| does(&mut rt, write("note", &n.to_string())));
     let kept = apps_at(&mut rt, None);
     assert!(kept.iter().all(|v| v.is == Kind::Kept) && names(&kept) == expected.keys().collect::<Vec<_>>(), "the next state that is saved has it whole");
