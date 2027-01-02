@@ -7,7 +7,6 @@ use std::{
     fs,
     io::Write,
     os::unix::{fs::FileExt, net::UnixDatagram},
-    panic::{catch_unwind, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{atomic::Ordering::SeqCst, OnceLock},
@@ -18,7 +17,7 @@ use std::{
 pub type Case = (&'static str, fn(&mut Machine));
 const DEPENDS_ON_THE_PAGE_TOO: &str = "approvals";
 const DEPENDS_ON_SITES_OF_OTHERS: &str = "internet";
-static PAGE_FOR_APPROVALS: OnceLock<Page> = OnceLock::new();
+static MADE_FOR_ALL_CASES: OnceLock<PathBuf> = OnceLock::new();
 pub const CASES: &[Case] = &[
     ("agent", agent_builds_a_view),
     ("app", app_runs_without_the_model),
@@ -53,20 +52,22 @@ const MACHINES_AT_ONCE: usize = 4;
 const DISK_BYTES: u64 = 64 << 20;
 
 pub fn run(only: &[String], landing_goes_first: bool) {
-    // WHY: a copy, because the next build in this checkout replaces it.
-    let efi = vm::root().join(format!("run/e2e/kernel-{}.efi", std::process::id()));
-    fs::create_dir_all(efi.parent().unwrap()).unwrap();
+    // WHY: copies, because the next build in this checkout replaces them.
+    let made = MADE_FOR_ALL_CASES.get_or_init(|| vm::root().join(format!("run/e2e/made-{}", std::process::id())));
+    let _of_an_older_run_with_the_same_number = fs::remove_dir_all(made);
+    fs::create_dir_all(made).unwrap();
     // WHY: this ends before we wait for the turn for e2e, or two checkouts could wait for each other.
     let build = turn_to_build_unless_all_is_fine(landing_goes_first);
-    fs::copy(vm::build(None, false), &efi).unwrap();
-    no_registers_that_interrupts_do_not_save(&efi);
+    fs::copy(vm::build(None, false), kernel()).unwrap();
+    no_registers_that_interrupts_do_not_save(&kernel());
     fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true, false).unwrap_or_else(|e| panic!("{e}")), kernel_with_tests_inside()).unwrap();
-    let page = PAGE_FOR_APPROVALS.get_or_init(|| site::page_for_this_same_machine().unwrap_or_else(|e| panic!("{e}")));
+    let page = site::page_for_this_same_machine().unwrap_or_else(|e| panic!("{e}"));
+    page.write_for_another_process(&made.join("page")).unwrap();
     drop(build);
     // WHY: we look at what passed only once it's our turn, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing_goes_first);
     let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Boots);
-    let system = hash_with(&[&efi, &kernel_with_tests_inside()], &(hash_of_what_this_program_does() + &vm::hash_of_qemu_and_its_firmware()));
+    let system = hash_with(&[&kernel(), &kernel_with_tests_inside()], &(hash_of_what_this_program_does() + &vm::hash_of_qemu_and_its_firmware()));
     let with_page = system.clone() + &page.version;
     let hash = |name: &str| if name == DEPENDS_ON_THE_PAGE_TOO { &with_page } else { &system };
     let wanted = |name: &str| match only {
@@ -77,15 +78,13 @@ pub fn run(only: &[String], landing_goes_first: bool) {
     if only.is_empty() && cases.len() < CASES.len() {
         println!("{} cases passed before with this same system. To repeat one, name it.", CASES.len() - cases.len());
     }
-    let all = each(&cases, MACHINES_AT_ONCE, Some(&turn), |(name, case)| {
-        let dir = vm::root().join("run/e2e").join(name);
-        let _ = fs::remove_dir_all(&dir);
+    let all = each(&cases, MACHINES_AT_ONCE, Some(&turn), |(name, _)| {
         passed.forget_as_it_runs_again(&format!("e2e-{name}"), hash(name));
         let step = format!("boots/{name}");
         steps::begins(&step);
-        let mut m = Machine::create(dir, &efi, DISK_BYTES);
         let t = Instant::now();
-        let ok = catch_unwind(AssertUnwindSafe(|| case(&mut m))).is_ok();
+        // WHY: a case that panics ends its process, and the others go on. But none goes on without us, because we have the turn.
+        let ok = Command::new("setpriv").args(["--pdeathsig", "KILL"]).arg(format!("/proc/{}/exe", std::process::id())).arg(ONE_CASE).arg(name).arg(made).status().is_ok_and(|s| s.success());
         println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
         steps::ends(&step, ok, if ok { "" } else { "what the machine said is in the log" });
         if ok && *name != DEPENDS_ON_SITES_OF_OTHERS {
@@ -93,13 +92,28 @@ pub fn run(only: &[String], landing_goes_first: bool) {
         }
         ok
     });
-    let _ = fs::remove_file(&efi);
-    let _ = fs::remove_file(kernel_with_tests_inside());
+    let _ = fs::remove_dir_all(made);
     let failed = all.iter().filter(|ok| !**ok).count();
     println!("{} passed, {failed} failed", cases.len() - failed);
     if failed > 0 {
         std::process::exit(1);
     }
+}
+
+pub const ONE_CASE: &str = "e2e-case";
+pub fn one_case(name: &str, made: PathBuf) {
+    MADE_FOR_ALL_CASES.get_or_init(|| made);
+    let dir = vm::root().join("run/e2e").join(name);
+    let _ = fs::remove_dir_all(&dir);
+    let (_, case) = CASES.iter().find(|c| c.0 == name).expect("only our own process asks for one");
+    case(&mut Machine::create(dir, &kernel(), DISK_BYTES));
+}
+
+fn made_for_all_cases(what: &str) -> PathBuf {
+    MADE_FOR_ALL_CASES.get().expect("each process begins with it").join(what)
+}
+fn kernel() -> PathBuf {
+    made_for_all_cases("kernel.efi")
 }
 
 // WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/layers/code/src/emit.frde`), so whatever uses
@@ -768,7 +782,7 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
 fn someone_approves_in_a_browser(m: &mut Machine) {
     m.shares_its_memory_with_us = true;
     boot_online(m);
-    let address = viewer::start(m, PAGE_FOR_APPROVALS.get().unwrap().clone(), Some(0)).unwrap();
+    let address = viewer::start(m, Page::read_from_another_process(&made_for_all_cases("page")).unwrap(), Some(0)).unwrap();
     let only_the_finger_is_not_real = include_bytes!("approvals.mjs");
     let out = Command::new("node").args(["--input-type=module", "-", &address]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut out = out.expect("node");
@@ -883,7 +897,7 @@ fn kernel_panic_recovers(m: &mut Machine) {
 
 // WHY: every interrupt in this kernel spoils all registers, so one that isn't given back can't go unnoticed.
 fn kernel_with_tests_inside() -> PathBuf {
-    vm::root().join(format!("run/e2e/kernel-registers-{}.efi", std::process::id()))
+    made_for_all_cases("kernel-registers.efi")
 }
 
 fn interrupts_leave_the_registers(m: &mut Machine) {

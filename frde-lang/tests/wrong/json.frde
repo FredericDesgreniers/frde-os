@@ -1,0 +1,49 @@
+//# right-flat_map
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase")]
+struct A { #[json(flatten)] a: fos_json::Map }
+//# tuple_has_cases
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase")]
+struct A(fos_json::Map);
+//# flat_has_a_name
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase")]
+struct A { #[json(flatten, rename = "b")] a: fos_json::Map }
+//# flat_has_a_tag
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase", tag = "b")]
+struct A { #[json(flatten)] a: fos_json::Map }
+//# flat_knows_all
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase", deny_unknown_fields)]
+struct A { #[json(flatten)] a: fos_json::Map }
+//# skipped_has_a_name
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase")]
+struct A { #[json(skip, rename = "b")] a: fos_json::Map }
+//# skipped_twice
+#[derive(fos_json::ToJson)]
+#[json(rename_all = "lowercase")]
+struct A { #[json(skip_serializing, skip_serializing_if = "fos_json::Map::is_empty")] a: fos_json::Map }
+//# untagged_has_cases
+#[derive(fos_json::FromJson)]
+#[json(rename_all = "lowercase", untagged)]
+enum A { B(fos_json::Map) }
+//# right-name
+#[derive(fos_json::ToJson)]
+struct A { #[json(rename = "at once é")] a: u8 }
+fn main() { println!("{}", fos_json::to_string(&A { a: 1 })); }
+//# name_with_a_quote
+#[derive(fos_json::ToJson)]
+struct A { #[json(rename = "a\"b")] a: u8 }
+//# name_with_a_slash
+#[derive(fos_json::ToJson)]
+struct A { #[json(rename = "a\\b")] a: u8 }
+//# name_with_a_line
+#[derive(fos_json::ToJson)]
+struct A { #[json(rename = "a\nb")] a: u8 }
+//# name_with_a_real_line
+#[derive(fos_json::ToJson)]
+struct A { #[json(rename = "a
+b")] a: u8 }

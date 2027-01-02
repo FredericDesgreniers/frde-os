@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-path = "../../target/rust/crates/json/src/lib.rs"
+path = "src/lib.frde"
 
 [dependencies]
 fos-json-derive.workspace = true

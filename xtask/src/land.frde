@@ -113,8 +113,8 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
-        "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", "os", ".cargo/config.toml",
-        "xtask/src/main.rs", "xtask/src/check.rs", "xtask/src/comments.rs", "xtask/src/land.rs", "xtask/src/lang.rs", "xtask/copy.sh", "xtask/night.sh", "xtask/src/marks.rs", "frde-lang/src/marks.frde", "xtask/src/passed.rs", "xtask/src/rules.rs", "xtask/src/steps.rs", "xtask/src/review.md",
+        "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", ".cargo/config.toml", ".cargo/config", "os",
+        "xtask/src/main.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/make.sh", "xtask/night.sh", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
     ];
     let is_a_script_next_to_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;

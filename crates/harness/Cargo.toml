@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-path = "../../target/rust/crates/harness/src/lib.rs"
+path = "src/lib.frde"
 
 [features]
 # Lets tests break the disk under a running system. Nothing real may turn it on.

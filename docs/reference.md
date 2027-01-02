@@ -20,7 +20,7 @@ don't wait for the network. What changes something does: it's done once the mach
 
 - `link` has what they tell each other, the same as between tabs of the web version. The browser starts
   from the machine's state and applies the events that follow. Each browser is a screen of its own.
-- The notes go through a WebSocket to `xtask/src/relay.rs`, and from there over a port of a virtual console
+- The notes go through a WebSocket to `xtask/src/relay.frde`, and from there over a port of a virtual console
   into the machine (`kernel/src/wire.frde`). The machine's network doesn't lead there.
   When the relay is slow, the machine waits, so nothing is lost on the way.
 - The page and its program go out packed with zstd, or gzip for browsers that don't know it and in the first seconds, while
@@ -242,8 +242,8 @@ repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 `./os check` runs a test program only if its code never passed exactly as it is now,
 in any checkout on this computer. What is only for debuggers doesn't count. Seeds are
 fixed, so the same code does the same. Checkouts that decide in another way whether something passed, as in a branch
-that changes that, don't count on each other: `Results` in `xtask/src/passed.rs` says which files decide about the tests, which about the
-rules and which about e2e. So a change to `e2e.rs` leaves alone what is known of the tests. Always run are test programs that
+that changes that, don't count on each other: `Results` in `xtask/src/passed.frde` says which files decide about the tests, which about the
+rules and which about e2e. So a change to `e2e.frde` leaves alone what is known of the tests. Always run are test programs that
 contain encryption, since their keys are new every time, the
 tests of a crate that uses files, the clock, the network or other programs, and
 everything when `CHAOS_RUNS`, `SEARCH` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
@@ -278,7 +278,7 @@ passed or was stopped, one that has to panic, one that asks for its rounds and o
 them, and all tests of a program that always runs or that measures something.
 
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
-the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.rs` lists them. A file that isn't there has a program of
+the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.frde` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
 file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `frde-lang/tests.sh` still compiles each file by itself.
 
@@ -288,15 +288,15 @@ is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If i
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
-other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.rs` have the details.
+other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.frde` have the details.
 
 `./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
 same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
-looks at. The rules' copy is compiled with the `std` that is in it. `hash_of_all_that_decides_what_is_made` in `xtask/src/lang.rs` has the list. `./os land` compiles all of them, and says so if one isn't
+looks at. The rules' copy is compiled with the `std` that is in it. `hash_of_all_that_decides_what_is_made` in `xtask/src/lang.frde` has the list. `./os land` compiles all of them, and says so if one isn't
 the same although a check would have skipped it. The list of known holes is always asked for.
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
-wait, and say so. Building is clippy, the examples, the kernel, the web page and all test programs, side by
+wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
 side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing
 changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
@@ -322,8 +322,8 @@ at the top of an extension, examples that are tested, and what starts with `// W
 those may stay or move, others are refused, an entry has to go once its part is done, and none can be added.
 
 It refuses a function of ours that no program and no test uses, and says where it is. What a trait wants can be unused, and what
-`xtask` or another program that Rust builds names counts as used, with all that has its name in such a function. The compiler writes
-next to each program which functions it uses (`--used`), and `xtask/src/unused.rs` puts these together.
+`far` or `vault`, which Rust builds, names counts as used, with all that has its name in such a function. The compiler writes
+next to each program which functions it uses (`--used`), and `xtask/src/unused.frde` puts these together.
 A build only looks at the bodies of the program itself and of what that uses in its libraries. So the kernel, the web page, the compiler and one of the
 test programs are built with `--all`, and the check fails if a function, also of `std` or a library from elsewhere, was in none that looked at it.
 
@@ -354,17 +354,17 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 ## frde-lang
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
-`crates/` except for `vault` (the cryptography), `far` (the other end of the simulated internet) and `json-derive`,
-which is part of the compiler. Those and `xtask` are Rust. The compiler makes itself, from a released one that `frde-lang/make.sh` downloads.
+`crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./os`.
+The compiler makes itself, from a released one that `frde-lang/released.sh` downloads.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
-- `xtask` uses some layers too. `os` gives rustc a copy of them in `target/rust`, with names that it knows. So
-  a layer can only say what both compilers understand, unless `xtask` doesn't need it, as with the kernel and the tests.
+- `xtask` uses some layers too. `xtask/make.sh` makes it, always with the released compiler and the `std` of that release, because it says
+  whether the compiler here works. So `xtask` and the layers it uses can only use what the release understands.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
-  has no part in that: it only makes the cryptography, and the tools and what they use.
+  has no part in that: it only makes the cryptography and `far`.
 - `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
   `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
@@ -673,7 +673,7 @@ picture. It keeps its shape, and is as large as it is or as fits in its `width` 
 - **What is in a picture is not in the log**, only its address. It's fetched once it's in sight or at most a screen away, at most 3 at
   a time, and kept in memory, at most 48 MB. One that doesn't come is tried 4 times, and shows its `label`.
 - `picture` (`crates/picture`) reads files, `ui` draws them, and `effects` gets them from the computer that runs the machine
-  (`xtask/src/pictures.rs`), which asks the site. So the site sees the address of that computer. It follows at most 4 redirects, asks only
+  (`xtask/src/pictures.frde`), which asks the site. So the site sees the address of that computer. It follows at most 8 redirects, asks only
   over HTTPS, and never asks anything that isn't on the internet, such as a device next to it. Only what is a picture is passed on.
 - An address that starts with `t3://` is one of [your threads](#your-threads-in-t3-code).
 - A file can have 8 MB and 50 million pixels, or 12.5 million if it can only be read as a whole: a GIF, a PNG that comes in passes, or

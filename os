@@ -1,5 +1,5 @@
 #!/bin/sh
-# Shortcut for `cargo xtask`, using the Rust toolchain this repo pins.
+# Everything that one does with this repo. The tool behind it is in `xtask`.
 cd "$(dirname "$0")" || exit
-sh xtask/copy.sh
-PATH="$HOME/.cargo/bin:$PATH" exec cargo xtask "$@"
+xtask/make.sh || exit 1
+PATH="$HOME/.cargo/bin:$PATH" exec target/xtask "$@"

@@ -204,7 +204,9 @@ impl Machine {
         let dir = self.dir.clone();
         let d = |f: &str| dir.join(f).display().to_string();
         let _ = fs::remove_file(d("qmp"));
-        let mut c = Command::new("qemu-system-x86_64");
+        let mut c = Command::new("setpriv");
+        // WHY: a panic ends us at once, and nobody else would turn it off.
+        c.args(["--pdeathsig", "KILL", "qemu-system-x86_64"]);
         c.args(["-m", "512", "-vga", "none", "-device", if self.has_a_sharp_screen { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
         let mut machine = String::from("q35");
         let differs_for_each_machine_of_this_process = dir.file_name().unwrap().display();
@@ -346,25 +348,20 @@ impl Machine {
     }
 
     pub fn while_its_processor_stands_still(&mut self, what: impl FnOnce(&mut Self)) {
-        extern "C" {
-            fn ptrace(request: u32, ...) -> i64;
-            fn waitpid(id: i32, status: *mut i32, options: i32) -> i32;
-        }
-        const SEIZE: u32 = 0x4206;
-        const INTERRUPT: u32 = 0x4207;
-        const ANY_THREAD: i32 = 0x4000_0000;
+        const PTRACE: u64 = 101;
+        const SEIZE: u64 = 0x4206;
+        const INTERRUPT: u64 = 0x4207;
+        const WAIT: u64 = 61;
+        const ANY_THREAD: u64 = 0x4000_0000;
         let cpus = self.qmp("query-cpus-fast", json!({}));
-        let id = cpus["return"][0]["thread-id"].as_i64().expect("the machine has a processor") as i32;
+        let id = cpus["return"][0]["thread-id"].as_i64().expect("the machine has a processor") as u64;
         let (held, wait) = channel();
         thread::scope(|s| {
             s.spawn(move || {
                 // SAFETY: neither touches our memory, and it's a thread of QEMU, not one of ours. It goes on when ours ends, so also after a panic.
-                let stopped = unsafe {
-                    ptrace(SEIZE, id, 0usize, 0usize) == 0
-                        && ptrace(INTERRUPT, id, 0usize, 0usize) == 0
-                        && waitpid(id, std::ptr::null_mut(), ANY_THREAD) == id
-                };
-                assert!(stopped, "can't stop the processor: {}", std::io::Error::last_os_error());
+                let ask = |what: u64, a: u64, b: u64, c: u64| unsafe { std::arch::x86_syscall(what, a, b, c, 0, 0, 0) };
+                let stopped = [(PTRACE, SEIZE, id, 0), (PTRACE, INTERRUPT, id, 0), (WAIT, id, 0, ANY_THREAD)].map(|(what, a, b, c)| ask(what, a, b, c));
+                assert!(stopped.iter().all(|r| *r >= 0), "can't stop the processor: {stopped:?}");
                 held.send(()).unwrap();
                 // WHY: not until we're done, because what we do may wait for the processor.
                 thread::sleep(Duration::from_millis(500));

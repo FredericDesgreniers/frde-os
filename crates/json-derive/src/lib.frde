@@ -21,24 +21,3 @@
 //! Instead: the code calls what is in `json`.
 //! Distrusts: nothing. It only ever sees our own source, while that is built.
 mod code;
-use code::{from_json, parse, to_json, Type};
-use proc_macro::{Delimiter, TokenStream, TokenTree};
-
-type Tokens = std::iter::Peekable<proc_macro::token_stream::IntoIter>;
-
-fn derive(s: TokenStream, make: fn(&Type) -> Result<String, String>) -> TokenStream {
-    let code = match parse(s).and_then(|t| make(&t)) {
-        Ok(code) => format!("const _: () = {{ {code} }};"),
-        Err(why) => format!("::core::compile_error!({why:?});"),
-    };
-    code.parse().unwrap_or_else(|e| panic!("{e}: {code}"))
-}
-
-#[proc_macro_derive(FromJson, attributes(json))]
-pub fn derive_from(s: TokenStream) -> TokenStream {
-    derive(s, from_json)
-}
-#[proc_macro_derive(ToJson, attributes(json))]
-pub fn derive_to(s: TokenStream) -> TokenStream {
-    derive(s, to_json)
-}

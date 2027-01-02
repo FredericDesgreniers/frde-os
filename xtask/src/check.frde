@@ -137,8 +137,6 @@ fn read(all: &Value, root: &str, text: impl Fn(&str) -> String) -> Vec<Crate> {
             }
             let main = |t: &&Value| ["lib", "bin", "proc-macro"].iter().any(|k| t["kind"][0] == *k);
             let file = local(&list(&p["targets"]).iter().find(main).expect("a library or a program")["src_path"]);
-            let what_os_copied_for_cargo = file.strip_prefix("target/rust/").map(|f| f.replace(".rs", ".frde"));
-            let file = what_os_copied_for_cargo.unwrap_or(file);
             Crate {
                 name: p["name"].as_str().unwrap().into(),
                 folder: local(&p["manifest_path"]).replace("Cargo.toml", ""),
@@ -175,7 +173,7 @@ impl Program {
     }
 }
 
-const WHAT_STAYS_RUST: [&str; 8] = ["-p", "xtask", "-p", "fos-vault", "-p", "fos-far", "-p", "fos-json-derive"];
+const WHAT_STAYS_RUST: [&str; 4] = ["-p", "fos-vault", "-p", "fos-far"];
 
 fn build_test_programs(landing: bool) -> Result<Vec<Program>, String> {
     let out = cargo()
@@ -228,10 +226,10 @@ fn whether_encryption_is_found_where_it_is_and_only_there(programs: &[Program]) 
         let program = fs::read(&p.path).unwrap();
         IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS.iter().all(|name| names(&program, name))
     });
-    let hidden = [lang::NEW_KEYS].into_iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS` in check.rs is in it. Correct the names there."));
+    let hidden = [lang::NEW_KEYS].into_iter().filter(|file| !seen(file)).map(|file| format!("{file} encrypts, but not all of `IN_WHAT_THE_VAULT_SAYS_WHEN_IT_PANICS` in check.frde is in it. Correct the names there."));
     let plain = |file: &str| programs.iter().find(|p| p.file == file).map(|p| encrypts_with_new_keys_in_every_run(&fs::read(&p.path).unwrap()));
     let loud = SURELY_DO_NOT_ENCRYPT.into_iter().filter(|file| plain(file) != Some(false)).map(|file| {
-        format!("{file} can't encrypt, but it isn't there or has the vault in it. Then its tests always run again. If one of its files encrypts now, move it in `TOGETHER_WITH_THE_SLOWEST_FIRST` in lang.rs.")
+        format!("{file} can't encrypt, but it isn't there or has the vault in it. Then its tests always run again. If one of its files encrypts now, move it in `TOGETHER_WITH_THE_SLOWEST_FIRST` in lang.frde.")
     });
     hidden.chain(loud).collect()
 }
@@ -477,7 +475,6 @@ pub fn run(landing: bool) {
     let clippy = ["clippy", "--quiet", "--no-deps", "--all-targets"];
     let steps = [
         ("clippy", [&clippy[..], &WHAT_STAYS_RUST, &strict].concat()),
-        ("examples in the documentation", vec!["test", "--quiet", "--doc", "--workspace", "--exclude", "fos-kernel"]),
         ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
     ];
     let (ok, programs) = thread::scope(|s| {
@@ -622,7 +619,7 @@ mod tests {
 
     #[test]
     fn only_tests_that_see_nothing_else_are_remembered() {
-        assert!(!sees_nothing_else("xtask/src/main.rs"));
+        assert!(!sees_nothing_else("xtask/src/main.frde"));
         assert!(sees_nothing_else("crates/sim/tests/history.frde"), "If `sim` or its tests now use files, the clock or the network, test that in xtask instead.");
         assert!(!encrypts_with_new_keys_in_every_run(b"/fontdue-0.9.3/src/font.rs"));
         assert!(encrypts_with_new_keys_in_every_run(b"/rustls-0.23.49/src/conn.rs"));

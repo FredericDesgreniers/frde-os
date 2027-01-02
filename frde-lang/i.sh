@@ -243,7 +243,7 @@ unused() {
 # one that is sent, nor one that is already where it's kept.
 another_one() {
   o=$PWD/target/run/keep/another; mkdir -p $o/lang/src $o/lang/layers $o/lang/std $o/crates/json-derive/src $o/bin $o/home/.cache/frde-lang
-  cp make.sh mac.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(eval "$(sed -n '/^case/,/^esac/p' make.sh)"; echo $sum)
+  cp make.sh released.sh mac.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(eval "$(sed -n '/^case/,/^esac/p' released.sh)"; echo $sum)
   printf '#!/bin/sh\ntouch %s/ran\n' $o > $o/evil; chmod +x $o/evil; cp $o/evil $kept
   printf '#!/bin/sh\ntouch %s/asked\nwhile [ "$1" != -o ]; do shift; done; cp %s/evil "$2"\n' $o $o > $o/bin/curl; chmod +x $o/bin/curl
   HOME=$o/home PATH=$o/bin:$PATH sh $o/lang/make.sh 2> $o/said && { echo "another compiler was taken for the released one"; exit 1; }
