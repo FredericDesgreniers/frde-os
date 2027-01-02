@@ -104,6 +104,9 @@ impl<T> Vec<T> {
     pub fn resize_with(&mut self, n: usize, mut f: impl FnMut() -> T) { if n <= self.len { return self.truncate(n) } self.reserve(n - self.len); while self.len < n { self.push(f()); } }
     pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) { self.retain_mut(|v| f(v)) }
     pub fn retain_mut(&mut self, mut f: impl FnMut(&mut T) -> bool) {
+        // WHY: in an app `f` can stop before the end, and someone may still have the list. So nothing changes until all is known.
+        #[cfg(page)] let mut known = self.iter_mut().map(|v| f(v)).collect::<Vec<bool>>().into_iter();
+        #[cfg(page)] let mut f = |_: &mut T| known.next().unwrap();
         let n = self.len;
         let p = self.p.as_ptr();
         self.len = 0;
@@ -115,6 +118,13 @@ impl<T> Vec<T> {
     pub fn dedup_by_key<K: PartialEq>(&mut self, mut f: impl FnMut(&mut T) -> K) { self.dedup_by(|a, b| f(a) == f(b)) }
     pub fn dedup_by(&mut self, mut same: impl FnMut(&mut T, &mut T) -> bool) {
         if self.len < 2 { return }
+        #[cfg(page)]
+        {
+            let (mut last, mut known) = (0, vec![true]);
+            for i in 1..self.len { let (before, rest) = self.split_at_mut(i); let is = same(&mut rest[0], &mut before[last]); known.push(!is); if !is { last = i; } }
+            let mut known = known.into_iter();
+            return self.retain(|_| known.next().unwrap())
+        }
         let n = self.len;
         let p = self.p.as_ptr();
         self.len = 0;
@@ -131,6 +141,7 @@ impl<T> Vec<T> {
     }
     pub fn splice<I: IntoIterator<Item = T>>(&mut self, r: impl RangeBounds<usize>, with: I) -> IntoIter<T> {
         let r = slice::range(r, self.len);
+        #[cfg(page)] let with = with.into_iter().collect::<Vec<T>>();
         let mut rest = self.split_off(r.end);
         let out = self.split_off(r.start);
         self.extend(with);
@@ -139,6 +150,8 @@ impl<T> Vec<T> {
     }
     pub fn extract_if<F: FnMut(&mut T) -> bool>(&mut self, r: impl RangeBounds<usize>, mut f: F) -> IntoIter<T> {
         let r = slice::range(r, self.len);
+        #[cfg(page)] let mut known = self[r.clone()].iter_mut().map(|v| f(v)).collect::<Vec<bool>>().into_iter();
+        #[cfg(page)] let mut f = |_: &mut T| known.next().unwrap();
         let mut rest = self.split_off(r.end);
         let some = self.split_off(r.start);
         let mut out = Vec::new();

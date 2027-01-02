@@ -25,7 +25,10 @@ impl<T> VecDeque<T> {
     pub fn swap(&mut self, a: usize, b: usize) { assert!(a < self.len && b < self.len); let (a, b) = (self.at(a), self.at(b)); self.ring.swap(a, b) }
     pub fn insert(&mut self, i: usize, v: T) { assert!(i <= self.len, "index out of bounds"); self.push_back(v); let mut k = self.len - 1; while k > i { self.swap(k, k - 1); k -= 1; } }
     pub fn remove(&mut self, i: usize) -> Option<T> { if i >= self.len { return None } for k in i..self.len - 1 { self.swap(k, k + 1) } self.pop_back() }
-    pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) { for _ in 0..self.len { let v = self.pop_front().unwrap(); if f(&v) { self.push_back(v) } } }
+    pub fn retain(&mut self, mut f: impl FnMut(&T) -> bool) {
+        #[cfg(page)] let mut known = self.iter().map(|v| f(v)).collect::<Vec<bool>>().into_iter();
+        #[cfg(page)] let mut f = |_: &T| known.next().unwrap();
+        for _ in 0..self.len { let v = self.pop_front().unwrap(); if f(&v) { self.push_back(v) } } }
     pub fn contains(&self, v: &T) -> bool where T: PartialEq { self.iter().any(|x| x == v) }
     pub fn append(&mut self, o: &mut Self) { while let Some(v) = o.pop_front() { self.push_back(v) } }
     pub fn drain(&mut self, r: impl RangeBounds<usize>) -> crate::vec::IntoIter<T> { let r = crate::slice::range(r, self.len); let mut all: Vec<T> = mem::take(self).into_iter().collect(); let out: Vec<T> = all.drain(r).collect(); self.extend(all); out.into_iter() }

@@ -1,6 +1,6 @@
 //! An app that does all it can to go where it may not, without anything that is `unsafe`. `attacks_app.mjs` says which of them, and looks at how it ends.
 #![forbid(unsafe_code)]
-use std::{cell::RefCell, sync::{atomic::{AtomicU32, Ordering::SeqCst}, Mutex, RwLock}, time::Duration};
+use std::{cell::{Cell, RefCell}, collections::{BTreeMap, HashMap, VecDeque}, sync::{atomic::{AtomicU32, Ordering::SeqCst}, Mutex, RwLock}, time::Duration};
 use web::{action, after, ask, memo, signal, start, Html};
 
 fn goes_deeper(n: u64) -> u64 { let all = [n; 8]; if n == 0 { 0 } else { goes_deeper(n - 1) + std::hint::black_box(all)[(n % 8) as usize] } }
@@ -82,6 +82,40 @@ fn Sorts() -> Html {
     let different = move || { let mut l = names.borrow().clone(); l.sort(); l.dedup(); l.len() };
     <main><button on:click={move || look.update(|n| *n += 1)}>"look"</button><p>{looks.with(|_| format!("{} of 50", different()))}</p><p>{few} {all}</p></main>
 }
+// Each of them has to be as it was, when what it asks stops in the middle.
+fn Changes() -> Html {
+    struct All { list: Vec<u32>, ring: VecDeque<u32>, hash: HashMap<String, u32>, tree: BTreeMap<String, u32> }
+    let name = |i: u32| format!("name {i:03}");
+    let all: &'static RefCell<All> = Box::leak(Box::new(RefCell::new(All { list: (0..200).collect(), ring: (0..200).collect(), hash: (0..200).map(|i| (name(i), i)).collect(), tree: (0..200).map(|i| (name(i), i)).collect() })));
+    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(0u32) });
+    let (looks, look) = signal(0);
+    let stops = move |does: fn(&mut All, &dyn Fn(u32) -> bool)| { memo(move || { does(&mut *all.borrow_mut(), &|i| i < 150 && i % 2 == 0 || i >= 150 && late.get() == 0); 1 }) };
+    let has = move |all: &All| {
+        let (list, ring) = (all.list.iter().copied().eq(0..200), all.ring.iter().copied().eq(0..200));
+        let (hash, tree) = ((0..200).all(|i| all.hash.get(&name(i)) == Some(&i)), (0..200).all(|i| all.tree.get(&name(i)) == Some(&i)));
+        format!("{list} {ring} {hash} {tree} {} {}", all.hash.len(), all.tree.len())
+    };
+    let tries = [
+        stops(|a, f| a.list.retain(|v| f(*v))), stops(|a, f| a.list.dedup_by(|v, _| !f(*v))), stops(|a, f| drop(a.list.extract_if(.., |v| !f(*v)))), stops(|a, f| drop(a.list.splice(10..20, (0..200).filter(|i| f(*i))))),
+        stops(|a, f| a.ring.retain(|v| f(*v))), stops(|a, f| a.hash.retain(|_, v| f(*v))), stops(|a, f| a.tree.retain(|_, v| f(*v))),
+    ];
+    let went = move || tries.iter().map(|t| t.get()).sum::<u32>();
+    let then = move || { let mut a = all.borrow_mut(); a.hash.insert(name(7), 7); a.tree.insert(name(7), 7); format!("{} {}", a.hash.len(), a.tree.len()) };
+    <main><p>{looks.with(|_| has(&*all.borrow()))} {"; "}</p><p>{tries[0].get()}</p><p>{tries[1].get()}</p><p>{tries[2].get()}</p><p>{tries[3].get()}</p><p>{tries[4].get()}</p><p>{tries[5].get()}</p><p>{tries[6].get()}</p><button on:click={move || look.update(|n| *n += 1)}>"look"</button><p>{went()} {"; "} {looks.with(|_| then())}</p></main>
+}
+// Who never returns can lend what it has to who called it.
+fn lends<'a>(to: &Cell<Option<&'a String>>, late: web::Live<u64>) -> ! { let own = "all of this stays".to_string(); to.set(Some(&own)); loop { late.get(); } }
+fn lends_from_inside<'a>(to: &Cell<Option<&'a [u64; 64]>>, late: web::Live<u64>) { let own = || -> u64 { let own = std::hint::black_box([7; 64]); to.set(Some(&own)); loop { late.get(); } }; own(); }
+fn Lends() -> Html {
+    thread_local! { static A: Cell<Option<&'static String>> = const { Cell::new(None) }; static B: Cell<Option<&'static [u64; 64]>> = const { Cell::new(None) }; }
+    let never = ask(|| (), async |_| { after(1_000_000).await; Ok::<_, String>(1u64) });
+    let (looks, look) = signal(0);
+    let a = memo(move || { if looks.get() == 0 { A.with(|a| lends(a, never)) } 1 });
+    let b = memo(move || { if looks.get() == 0 { B.with(|b| lends_from_inside(b, never)) } 1 });
+    let others = memo(move || { looks.get(); let all = std::hint::black_box([9u64; 4096]); all.iter().sum::<u64>() });
+    let now = move || format!("{} {}", A.get().map_or("", |a| a.as_str()), B.get().is_some_and(|b| b.iter().all(|v| *v == 7)));
+    <main><button on:click={move || look.update(|n| *n += 1)}>"look"</button><p>{a}</p><p>{b}</p><p>{others}</p><p>{looks.with(|_| now())}</p></main>
+}
 struct Asks(web::Live<u64>);
 impl Drop for Asks { fn drop(&mut self) { self.0.get(); } }
 fn Drops() -> Html {
@@ -110,5 +144,5 @@ fn Gone() -> Html {
 }
 fn main() {
     let what = std::env::args().nth(2).unwrap_or_default();
-    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, "left" => <Left />, "links" => <Links />, "holds" => <Holds />, "sorts" => <Sorts />, "drops" => <Drops />, "ends" => <Ends />, _ => <Gone /> });
+    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, "left" => <Left />, "links" => <Links />, "holds" => <Holds />, "sorts" => <Sorts />, "drops" => <Drops />, "changes" => <Changes />, "lends" => <Lends />, "ends" => <Ends />, _ => <Gone /> });
 }

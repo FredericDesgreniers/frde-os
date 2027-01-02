@@ -1,8 +1,10 @@
 // An app can't go where it may not, whatever its page does: node attacks_app.mjs <compiler> <app made of attacks.frde>
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
+import path from "node:path";
 
 const [frde, app] = process.argv.slice(2);
+const style_of = (app) => app.includes(".app/") ? path.join(path.dirname(app), "../Resources/page.css") : `${app}.css`;
 let bad = 0;
 const is = (what, yes, saw) => { if (!yes && ++bad) console.error(`${what}: ${saw}`); };
 const ends = (what, ...lines) => { const r = spawnSync(app, ["--script", what], { input: ["size 500 400 1", ...lines].join("\n") + "\n", encoding: "utf8", timeout: 30_000 }); return { ...r, all: JSON.stringify([r.status, r.signal, r.stdout, r.stderr.slice(0, 300)]) }; };
@@ -19,6 +21,24 @@ const holds = ends("holds", "press #see", "says", "wait 400", "says", "press #se
 is("what is held gets free when its holder stops before the end", holds.status === 0 && /^says seefree\nsays seefree 11 12 13 13 16 11\nsays seefree/.test(holds.stdout), holds.all);
 const sorts = ends("sorts", "says", "wait 300", "press button", "says");
 is("a list of which the sorting stopped has all of it, once", sorts.status === 0 && /^says look50 of 50\nsays look50 of 50name 0name 0$/m.test(sorts.stdout), sorts.all);
+const changes = ends("changes", "says", "press button", "says");
+is("lists and maps are as they were when what they ask stops", changes.status === 0 && /^says true true true true 200 200; look; 200 200\nsays true true true true 200 200; look; 200 200$/m.test(changes.stdout), changes.all);
+const lent = ends("lends", "says", "press button", "says");
+is("what is lent by who never returns", lent.status === 0 && lent.stdout.match(/all of this stays true$/gm)?.length === 2, lent.all);
+fs.writeFileSync(`${app}.allocates.frde`, `use std::{alloc::{GlobalAlloc, Layout, System}, cell::RefCell, sync::Mutex};
+struct Counts(Mutex<usize>);
+unsafe impl GlobalAlloc for Counts {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 { let mut n = self.0.lock().unwrap(); *n += 1; System.alloc(l) }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) { let _n = self.0.lock().unwrap(); System.dealloc(p, l) }
+}
+#[global_allocator] static ALL: Counts = Counts(Mutex::new(0));
+fn main() { web::start(|| { let c: Vec<RefCell<u32>> = (0..100).map(RefCell::new).collect(); fn sum(c: &[RefCell<u32>]) -> u32 { let Some((a, rest)) = c.split_first() else { return 0 }; let a = a.borrow(); *a + sum(rest) } <p>{sum(&c)}</p> }); }
+`);
+const made = spawnSync(frde, ["build", "--app", `${app}.allocates.frde`, "-o", `${app}-allocates`], { encoding: "utf8" });
+const allocates = fs.existsSync(`${app}-allocates`) ? `${app}-allocates` : `${app}-allocates.app/Contents/MacOS/${path.basename(app)}-allocates`;
+fs.copyFileSync(style_of(app), style_of(allocates));
+const counted = spawnSync(allocates, ["--script"], { input: "size 500 400 1\nsays\n", encoding: "utf8", timeout: 20_000 });
+is("an allocator with a lock", made.status === 0 && counted.stdout === "says 4950\n", JSON.stringify([made.stderr, counted]));
 const drops = ends("drops", "says");
 is("a drop that stops ends the app, and nobody sees the half of it", drops.status === 101 && drops.stderr.includes("a `drop` can't stop before its end"), drops.all);
 const over = ends("ends", "says");

@@ -1,6 +1,6 @@
 // WHY: who meets something that isn't there yet in an app never goes on, and nothing of it is dropped. So what it borrowed or locked is written down here,
 // and given back then. Its guards can't be anywhere but on the stack that is left, because the compiler refuses an app that puts one elsewhere or never drops it.
-use crate::{cell::{Cell, UnsafeCell}, sync::{atomic::AtomicU32, Gate}, thread::held_by_this_thread as all, vec::Vec};
+use crate::{alloc::{GlobalAlloc, Layout}, cell::Cell, ptr, rt::SYSTEM, sync::{atomic::AtomicU32, Gate}, thread::held_by_this_thread as all};
 
 #[derive(Clone, Copy)]
 pub(crate) enum What { Borrowed(*const Cell<isize>, isize), Locked(*const Gate), Read(*const AtomicU32), Changed(*const AtomicU32) }
@@ -9,8 +9,34 @@ struct One { nth: u64, who: u64, what: What }
 pub struct Runner { who: u64, drops_begun: u32 }
 impl Runner { pub const fn new(who: u64) -> Runner { Runner { who, drops_begun: 0 } } }
 const NOBODY_WHO_CAN_LEAVE: u64 = 0;
-pub(crate) struct All { runs: Cell<Runner>, so_far: Cell<u64>, list: UnsafeCell<Vec<One>> }
-impl All { pub(crate) const fn new() -> All { All { runs: Cell::new(Runner::new(NOBODY_WHO_CAN_LEAVE)), so_far: Cell::new(0), list: UnsafeCell::new(Vec::new()) } } }
+pub(crate) struct All { runs: Cell<Runner>, so_far: Cell<u64>, list: List }
+impl All { pub(crate) const fn new() -> All { All { runs: Cell::new(Runner::new(NOBODY_WHO_CAN_LEAVE)), so_far: Cell::new(0), list: List { at: Cell::new(0 as *mut One), room: Cell::new(0), len: Cell::new(0) } } } }
+// WHY: the memory is the system's own, because the allocator of the program can have a lock too, and that is written down here while it's taken.
+struct List { at: Cell<*mut One>, room: Cell<usize>, len: Cell<usize> }
+impl List {
+    fn push(&self, o: One) {
+        let (n, room) = (self.len.get(), self.room.get());
+        if n == room {
+            let more = (room * 2).max(16);
+            unsafe {
+                let new = SYSTEM.alloc(Layout::array::<One>(more).unwrap()) as *mut One;
+                if new.is_null() { crate::intrinsics::abort() }
+                ptr::copy_nonoverlapping(self.at.get() as *const One, new, n);
+                if room > 0 { SYSTEM.dealloc(self.at.get() as *mut u8, Layout::array::<One>(room).unwrap()); }
+                self.at.set(new);
+            }
+            self.room.set(more);
+        }
+        unsafe { self.at.get().add(n).write(o); }
+        self.len.set(n + 1);
+    }
+    fn take_last(&self, is: impl Fn(&One) -> bool) -> Option<One> {
+        let (at, n) = (self.at.get(), self.len.get());
+        let i = (0..n).rev().find(|i| is(unsafe { &*at.add(*i) }))?;
+        self.len.set(n - 1);
+        unsafe { let o = at.add(i).read(); ptr::copy(at.add(i + 1) as *const One, at.add(i), n - i - 1); Some(o) }
+    }
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Held { nth: u64 }
@@ -23,20 +49,16 @@ impl Held {
         if runs.who == NOBODY_WHO_CAN_LEAVE { return self }
         let nth = a.so_far.get() + 1;
         a.so_far.set(nth);
-        // WHY: the list can need memory, and an allocator can have a lock of its own, which it never leaves with.
-        a.runs.set(Runner::new(NOBODY_WHO_CAN_LEAVE));
-        unsafe { (*a.list.get()).push(One { nth, who: runs.who, what }); }
-        a.runs.set(runs);
+        a.list.push(One { nth, who: runs.who, what });
         Held { nth }
     }
-    #[inline] pub(crate) fn is_given_back(self) { if self.nth != 0 { unsafe { let list = &mut *all().list.get(); if let Some(i) = list.iter().rposition(|o| o.nth == self.nth) { list.remove(i); } } } }
+    #[inline] pub(crate) fn is_given_back(self) { if self.nth != 0 { all().list.take_last(|o| o.nth == self.nth); } }
     #[inline] pub(crate) fn let_go_of_lock(self) { crate::thread::has_locks(-1); self.is_given_back() }
 }
 pub(crate) fn so_far() -> u64 { all().so_far.get() }
 pub(crate) unsafe fn give_back(who: u64, after: u64) {
-    let last = || { let list = &mut *all().list.get(); list.iter().rposition(|o| o.who == who && o.nth > after).map(|i| list.remove(i).what) };
-    while let Some(what) = last() {
-        match what {
+    while let Some(o) = all().list.take_last(|o| o.who == who && o.nth > after) {
+        match o.what {
             What::Borrowed(out, n) => (*out).set((*out).get() - n),
             What::Locked(gate) => (*gate).leave(NOT_WRITTEN_DOWN),
             What::Read(lock) => crate::sync::is_read_no_more(&*lock),
