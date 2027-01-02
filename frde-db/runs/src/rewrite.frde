@@ -92,7 +92,11 @@ impl<D: BlockDevice> Store<D> {
     fn next_step_of_a_rewrite(&mut self, r: &mut Rewrite, by: &mut dyn Rewrites) -> Result<Rewritten, StoreError> {
         r.phase = match core::mem::replace(&mut r.phase, Phase::Done) {
             Phase::PutAllInFiles => {
-                self.begin_to_rewrite()?;
+                let begins = self.begin_to_rewrite()?;
+                if !begins {
+                    r.may_still_be_somewhere = true;
+                    return Ok(r.end());
+                }
                 self.files.nothing_stays_behind_a_file = true;
                 Phase::Journal(None)
             }

@@ -17,7 +17,8 @@ const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
 const LEVELS_THAT_ARE_TOO_MANY_TO_WAIT: usize = 32;
 const SEGMENTS_THAT_BECOME_ONE: usize = 8;
-const MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ: u64 = SLOTS << 23;
+const MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS: u64 = SLOTS << 23;
+const MORE_ROOTS_THAN_WERE_SAVED_WHILE_ONE_WAS_HIDDEN: u64 = SLOTS << 17;
 const MOST_IN_MEMORY: usize = 4 << 20;
 const CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE: u32 = 8;
 const BLOCKS_AROUND_A_FILE: u64 = 3;
@@ -113,6 +114,7 @@ pub struct Store<D> {
     layout: Layout,
     generation: u64,
     files_may_be_gone: bool,
+    another_may_count_as_much: bool,
     roots_read_on_from: [Option<Place>; SLOTS as usize],
     pub(crate) levels: Vec<Level>,
     pub(crate) journal: Vec<(Segment, u8)>,
@@ -139,7 +141,7 @@ impl<D: BlockDevice> Store<D> {
         let last = (root.last_tx, root.last_time);
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
-            active: Mem::new(wal.next()), wal, layout, generation: root.generation, files_may_be_gone: false, roots_read_on_from: [None; SLOTS as usize], levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
+            active: Mem::new(wal.next()), wal, layout, generation: root.generation, files_may_be_gone: false, another_may_count_as_much: false, roots_read_on_from: [None; SLOTS as usize], levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
@@ -321,8 +323,11 @@ impl<D: BlockDevice> Store<D> {
             done.inspect_err(|_| self.files.disk.gives_up())?;
             self.do_what_cannot_wait()
         } else {
-            self.write_what_is_due()
+            // WHY: nothing may be written in a file that the other one uses, before this one counts for more.
+            let counts_for_more = if self.another_may_count_as_much { self.save_both_roots() } else { Ok(()) };
+            counts_for_more.and_then(|()| self.write_what_is_due())
         };
+        self.another_may_count_as_much = false;
         Ok(Saved::Yes)
     }
 
@@ -346,7 +351,6 @@ impl<D: BlockDevice> Store<D> {
         if self.not_saved_yet.is_some() {
             return Err(StoreError::Failed);
         }
-        self.replace_what_may_hide_a_newer_root()?;
         if self.active.is_empty() {
             return Ok(());
         }
@@ -357,7 +361,14 @@ impl<D: BlockDevice> Store<D> {
         Ok(())
     }
 
+    fn waits_until_something_is_saved(&self) -> bool {
+        self.files.disk.is_only_read()
+    }
+
     pub fn put_all_in_files(&mut self) -> Result<(), StoreError> {
+        if self.waits_until_something_is_saved() {
+            return Ok(());
+        }
         self.finish_the_flush()?;
         self.freeze()?;
         self.finish_the_flush()?;
@@ -414,24 +425,36 @@ impl<D: BlockDevice> Store<D> {
     }
 
     // WHY: a root that couldn't be read may come back once its files were used for something else. So both are replaced before anything else is written, by some that count as newer.
-    // Whoever only reads changes nothing, so that the next opening can still find it.
+    // Only what is to be saved does that. All else waits, so that the next opening can still find the one that is hidden.
     fn replace_what_may_hide_a_newer_root(&mut self) -> Result<(), StoreError> {
-        if !self.files.disk.is_only_read() {
+        if !self.waits_until_something_is_saved() {
             return Ok(());
         }
         if self.files_may_be_gone {
             self.all_files_can_be_read()?;
         }
         self.files.disk.only_reads(false);
-        let last_saved = self.not_saved_yet.as_ref().map_or(self.last.0, |n| n.last_before.0);
-        let of_an_earlier_time_like_this = last_saved.saturating_mul(MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ).min(1 << 62);
-        self.generation = self.generation % SLOTS + of_an_earlier_time_like_this.max(self.generation / SLOTS * SLOTS + MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ);
-        self.save_one_root()?;
-        self.save_one_root()?;
+        self.generation = self.next_generation() - 1 + MORE_ROOTS_THAN_WERE_SAVED_WHILE_ONE_WAS_HIDDEN;
+        self.another_may_count_as_much = true;
+        self.save_both_roots()?;
         self.wal.repair(&mut self.files.disk).map_err(|_| {
             self.files.disk.gives_up();
             StoreError::Failed
         })
+    }
+
+    // WHY: of two that couldn't see each other, the one that saved more has to win. So a root counts by what was saved when it was written, and only then by how many came before it.
+    fn next_generation(&self) -> u64 {
+        let last_saved = self.not_saved_yet.as_ref().map_or(self.last.0, |n| n.last_before.0);
+        let by_what_is_saved = last_saved.saturating_mul(MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS).min(1 << 62);
+        let next = by_what_is_saved.max(self.generation + 1);
+        let to_the_other_slot = (next + self.generation + 1) % SLOTS;
+        next + to_the_other_slot
+    }
+
+    fn save_both_roots(&mut self) -> Result<(), StoreError> {
+        self.save_root()?;
+        self.save_root()
     }
 
     // WHY: a root that only one copy has may be far behind, with other things in its files by now. Then the one that couldn't be read is the right one, and nothing may be written over it.
@@ -450,12 +473,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     pub(crate) fn save_root(&mut self) -> Result<(), StoreError> {
-        self.replace_what_may_hide_a_newer_root()?;
-        self.save_one_root()
-    }
-
-    fn save_one_root(&mut self) -> Result<(), StoreError> {
-        let generation = self.generation + 1;
+        let generation = self.next_generation();
         let (last_tx, last_time, wal) = self.in_files;
         let (levels, journal) = (core::mem::take(&mut self.levels), core::mem::take(&mut self.journal));
         let root = Root { generation, last_tx, last_time, horizon: self.horizon, next_level: self.next_level, wal, levels, journal };
@@ -799,8 +817,7 @@ impl<D: BlockDevice> Store<D> {
 
     // WHY: whoever draws a screen or answers others waits for a step, so each has at most a few milliseconds of work.
     pub fn step(&mut self) -> Result<bool, StoreError> {
-        let has_to_look_at_all_files_first = self.files.disk.is_only_read();
-        if has_to_look_at_all_files_first {
+        if self.waits_until_something_is_saved() {
             return Ok(false);
         }
         if self.frozen.is_some() {
@@ -927,12 +944,15 @@ impl<D: BlockDevice> Store<D> {
         self.unpacked.forget();
         self.times_the_past_moved += 1;
     }
-    pub(crate) fn begin_to_rewrite(&mut self) -> Result<(), StoreError> {
+    pub(crate) fn begin_to_rewrite(&mut self) -> Result<bool, StoreError> {
+        if self.waits_until_something_is_saved() {
+            return Ok(false);
+        }
         self.stop_work_that_can_begin_again();
         self.put_all_in_files()?;
         self.levels.iter_mut().flat_map(Level::runs_mut).for_each(|r| r.has_to_be_rewritten = true);
         self.journal.iter_mut().for_each(|(s, _)| s.has_to_be_rewritten = true);
-        Ok(())
+        Ok(true)
     }
 }
 
