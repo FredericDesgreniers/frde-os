@@ -329,4 +329,7 @@ fn a_copy_that_gets_another_name_while_it_runs_stays_the_copy() {
     says(&two, 0, &["is-copied-to", "nobody"]).unwrap();
     until("b is refused", &mut two, |two| two[1].how_it_goes()["trouble"] == "this computer isn't the copy any more");
     assert!(two[0].puts(2).is_ok() && two[0].how_it_goes()["copied_to"].is_null());
+    two[1].is_off();
+    two[1].starts();
+    until("b is still refused", &mut two, |two| two[1].how_it_goes()["trouble"] == "this computer isn't the copy any more");
 }

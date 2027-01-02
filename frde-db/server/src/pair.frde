@@ -91,7 +91,7 @@ impl Role<'_> {
     }
     // WHY: with two, each would be in step only now and then, and the one that takes over could lack what was told. So only a person puts another in its place.
     pub fn is_asked_by_its_only_copy(&self, reached_by: &str) -> Result<(), String> {
-        let is_another = self.read(IS_COPIED_TO)?.is_some_and(|o| o.reached_by != reached_by);
+        let is_another = reached_by == NOBODY || self.read(IS_COPIED_TO)?.is_some_and(|o| o.reached_by != reached_by);
         if is_another { Err(IS_NO_LONGER_THE_COPY.into()) } else { Ok(()) }
     }
     pub fn has_no_copy(&self) -> Result<(), String> {
