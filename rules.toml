@@ -2458,8 +2458,8 @@ test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
 [[rule]]
 rule = "What was erased is cleared in the ring too"
 file = "frde-db/wal/src/lib.frde"
-code = "disk.clear(self.first_block + from, *at - from)"
-without = "disk.blocks() > 0"
+code = "is_used(from) || disk.write_over(self.first_block + from, &block.repeat((*at - from) as usize))"
+without = "{ let _ = &block; true }"
 test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
 
 [[rule]]
