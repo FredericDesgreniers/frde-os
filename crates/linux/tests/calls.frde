@@ -263,8 +263,10 @@ impl Rng {
 }
 
 const LAST_CALL: u64 = 462;
-const PATHS: [&str; 16] = ["/files/a", "/files/b/c", "a", "/", "/tmp/x", "/proc/self/fd/1", "/proc/self/maps", "/round", "/there", "/dev/null", "..", "/files", "/proc/self", "/files/b", "/dev/zero", "/proc/self/fd"];
+const PATHS: [&str; 18] = ["/files/a", "/files/b/c", "a", "/", "/tmp/x", "/proc/self/fd/1", "/proc/self/maps", "/round", "/there", "/dev/null", "..", "/files", "/proc/self", "/files/b", "/dev/zero", "/proc/self/fd", "/dev/ptmx", "/dev/pts/0"];
 const AT_PATHS: u64 = ITS_MEMORY + 8 * PAGE_BYTES;
+
+const A_TERMINAL_IS_ASKED: [u64; 20] = [0x5401, 0x5402, 0x5404, 0x540b, 0x540e, 0x540f, 0x5410, 0x5411, 0x5413, 0x5414, 0x541b, 0x5421, 0x5422, 0x5429, 0x5441, 0x402c_542b, 0x802c_542a, 0x4004_5431, 0x8004_5430, 0x8004_5439];
 
 fn a_number(rng: &mut Rng) -> u64 {
     const LARGE: [u64; 14] = [u64::MAX, u64::MAX - 4095, 1 << 63, (1 << 63) - 1, 1 << 47, FIRST_THAT_NO_PROGRAM_HAS, FIRST_THAT_NO_PROGRAM_HAS - 1, 0xffff_8000_0000_0000, 1 << 31, (1 << 31) - 1, 1 << 32, u32::MAX as u64, 1 << 20, 100 << 12];
@@ -318,6 +320,9 @@ fn goes_wild(seed: u64, calls: &'static RefCellOfCounts) -> impl FnMut(&mut Show
         }
         let number = if rng.below(2) == 0 { favourites[rng.below(12) as usize] } else { rng.below(LAST_CALL) };
         let number = if ENDS_IT.contains(&number) && rng.below(20) > 0 { 9 } else { number };
+        if number == 16 && rng.below(4) > 0 {
+            r.general[RSI] = A_TERMINAL_IS_ASKED[rng.below(A_TERMINAL_IS_ASKED.len() as u64) as usize];
+        }
         r.general[RAX] = number;
         calls.0.borrow_mut()[number as usize] += 1;
         Stop::Call
@@ -345,7 +350,8 @@ fn a_very_large_number(rng: &mut Rng) -> u64 {
     let around = [u64::MAX, 1 << 63, 1 << 47, FIRST_THAT_NO_PROGRAM_HAS, 1 << 40, 1 << 32, 1 << 31, 1 << 20, 1 << 16][rng.below(9) as usize];
     around.wrapping_add(rng.below(3)).wrapping_sub(1 + rng.below(2) * rng.below(64))
 }
-const OPENED: [(u64, [u64; 4]); 11] = [
+const OPENED: [(u64, [u64; 4]); 13] = [
+    (2, [AT_PATHS + 16 * 64, 2, 0, 0]), (2, [AT_PATHS + 17 * 64, 2, 0, 0]),
     (2, [AT_PATHS, 0o102, 0o644, 0]), (2, [AT_PATHS + 9 * 64, 2, 0, 0]), (2, [AT_PATHS + 11 * 64, 0, 0, 0]), (2, [AT_PATHS + 14 * 64, 2, 0, 0]), (22, [ITS_MEMORY, 0, 0, 0]), (53, [1, 1, 0, ITS_MEMORY]), (53, [1, 2, 0, ITS_MEMORY]), (291, [0; 4]), (283, [0; 4]), (290, [5, 0, 0, 0]), (290, [u64::MAX, 1, 0, 0]),
 ];
 const ENDS_IT: [u64; 4] = [60, 231, 62, 59];
@@ -2021,6 +2027,82 @@ fn and_each_answers(all: Vec<(Do, i64)>) -> impl FnMut(u64, u64) -> Do {
             assert_eq!(last as i64, *wanted, "step {}", step - 1);
         }
         all.get(step as usize).map_or(call(EXIT, &[0]), |(does, _)| does.clone())
+    }
+}
+
+const OUTSIDE: u64 = 3;
+const INSIDE: u64 = 4;
+const SETTINGS: u64 = C;
+const NOTHING_YET: i64 = -11;
+fn types(what: &[u8]) -> Vec<(Do, i64)> {
+    vec![(Write(AT, what.to_vec()), 0), (call(1, &[OUTSIDE, AT, what.len() as u64]), what.len() as i64)]
+}
+fn passes_on(from: u64, len: i64) -> Vec<(Do, i64)> {
+    vec![(call(0, &[from, B, 4000]), len), (call(1, &[1, B, len as u64]), len)]
+}
+fn opens_a_terminal_of_its_own() -> Vec<(Do, i64)> {
+    const DOES_NOT_WAIT: u64 = 0o4002;
+    const ITS_NUMBER: u64 = 0x8004_5430;
+    vec![
+        (call(112, &[]), 1), (text(AT, "/dev/ptmx"), 0), (call(2, &[AT, DOES_NOT_WAIT, 0]), OUTSIDE as i64), (Write(B, vec![9; 4]), 0), (call(16, &[OUTSIDE, ITS_NUMBER, B]), 0),
+        (text(AT, "/dev/pts/0"), 0), (call(2, &[AT, DOES_NOT_WAIT, 0]), INSIDE as i64),
+    ]
+}
+
+#[test]
+fn a_terminal_gives_whole_lines_and_shows_what_is_typed() {
+    const TAKES_SETTINGS: u64 = 0x5401;
+    const GIVES_SETTINGS: u64 = 0x5402;
+    const WHERE_WHAT_IT_DOES_IS: u64 = SETTINGS + 12;
+    const WITHOUT_LINES_OR_ECHO: [u8; 4] = [1, 0, 0, 0];
+    let all = [
+        opens_a_terminal_of_its_own(),
+        types(b"ab\x7fc"), vec![(call(0, &[INSIDE, B, 4000]), NOTHING_YET)],
+        types(b"\rsecond\x15\n\x04"), passes_on(INSIDE, 3), passes_on(INSIDE, 1), vec![(call(0, &[INSIDE, B, 4000]), 0)],
+        passes_on(OUTSIDE, 34), vec![(call(0, &[OUTSIDE, B, 4000]), NOTHING_YET)],
+        vec![(Write(B, b"out\n".to_vec()), 0), (call(1, &[INSIDE, B, 4]), 4)], passes_on(OUTSIDE, 5),
+        vec![(call(16, &[INSIDE, TAKES_SETTINGS, SETTINGS]), 0), (Write(WHERE_WHAT_IT_DOES_IS, WITHOUT_LINES_OR_ECHO.to_vec()), 0), (call(16, &[INSIDE, GIVES_SETTINGS, SETTINGS]), 0)],
+        types(b"k\x7f"), passes_on(INSIDE, 2), vec![(call(0, &[OUTSIDE, B, 4000]), NOTHING_YET)],
+    ].concat();
+    let ends = ends_well(vec![], and_each_answers(all));
+    assert_eq!(ends.how, "It ended well (code 0).");
+    let erases = b"\x08 \x08".repeat(6);
+    assert_eq!(ends.said, [&b"ac\n"[..], b"\n", b"ab\x08 \x08c\r\nsecond", &erases, b"\r\n", b"out\r\n", b"k\x7f"].concat());
+}
+
+#[test]
+fn whoever_uses_a_terminal_hears_of_the_keys_that_stop_it_and_of_its_end() {
+    let goes_on = || vec![(call(39, &[]), 1)];
+    let how_it_ends = |then: Vec<(Do, i64)>| ends_well(vec![], and_each_answers([opens_a_terminal_of_its_own(), then, goes_on()].concat())).how;
+    assert_eq!(how_it_ends(types(b"x")), "It ended well (code 0).");
+    assert!(how_it_ends(types(b"\x03")).starts_with("It was ended by signal 2"));
+    assert!(how_it_ends(types(b"\x1c")).starts_with("It was ended by signal 3"));
+    assert!(how_it_ends(vec![(call(3, &[OUTSIDE]), 0)]).starts_with("It was ended by signal 1"));
+}
+
+#[test]
+fn a_terminal_that_nobody_reads_takes_only_so_much() {
+    const WHAT_FITS: u64 = 1 << 16;
+    const AT_ONCE: u64 = 4000;
+    const WITHOUT_LINES_OR_ECHO: u64 = SETTINGS + 12;
+    for into in [OUTSIDE, INSIDE] {
+        let opens: Vec<Do> = opens_a_terminal_of_its_own().into_iter().map(|(does, _)| does).chain([call(16, &[INSIDE, 0x5401, SETTINGS]), Write(WITHOUT_LINES_OR_ECHO, vec![0; 4]), call(16, &[INSIDE, 0x5402, SETTINGS])]).collect();
+        let took = Rc::new(Cell::new(0));
+        let takes = took.clone();
+        let ends = ends_well(vec![], move |step, last| {
+            if let Some(does) = opens.get(step as usize) {
+                return does.clone();
+            }
+            if step as usize > opens.len() {
+                if last as i64 == NOTHING_YET || takes.get() > 2 * WHAT_FITS {
+                    return call(EXIT, &[0]);
+                }
+                takes.set(takes.get() + last);
+            }
+            call(1, &[into, B, AT_ONCE])
+        });
+        assert_eq!(ends.how, "It ended well (code 0).");
+        assert!((WHAT_FITS..WHAT_FITS + AT_ONCE).contains(&took.get()), "{into} took {}", took.get());
     }
 }
 

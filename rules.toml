@@ -3277,3 +3277,24 @@ file = "crates/harness/src/runtime.frde"
 code = "due && !a_program_runs"
 without = "due"
 test = "crates/sim/tests/programs.frde programs_run_one_after_another_and_who_waits_is_not_blamed"
+
+[[rule]]
+rule = "Programs reach ports of their own run only, and are told so when they ask for another computer"
+file = "crates/linux/src/talk.frde"
+code = "!Self::is_on_this_computer(&b[address])"
+without = "false"
+test = "crates/linux/tests/calls.frde programs_of_one_run_reach_each_other_by_a_port_and_nobody_else"
+
+[[rule]]
+rule = "A terminal whose window is gone ends what ran in it"
+file = "crates/linux/src/terminal.frde"
+code = "signals |= bit(SIGHUP);"
+without = ""
+test = "crates/linux/tests/calls.frde whoever_uses_a_terminal_hears_of_the_keys_that_stop_it_and_of_its_end"
+
+[[rule]]
+rule = "What is typed into a terminal that nobody reads takes only so much memory"
+file = "crates/linux/src/terminal.frde"
+code = "typed.len() >= LONGEST_LINE || typed.iter().map(VecDeque::len).sum::<usize>() >= FITS"
+without = "false"
+test = "crates/linux/tests/calls.frde a_terminal_that_nobody_reads_takes_only_so_much"

@@ -17,6 +17,8 @@ pub enum Device {
     Full,
     Random,
     Console,
+    NewTerminal,
+    Terminal(u32),
 }
 
 pub enum KindOf {

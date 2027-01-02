@@ -915,7 +915,9 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   The size of the screen that a program finds is that of the page that was used last, from 800×600 to 1920×1200, and stays so until it ends.
 - **The website has none of this.** Its page is compiled without it (`for_the_website` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
   any of the words that only this part says (`xtask/src/site.frde`).
-- **What isn't there:** the network, also not between two programs on the same machine, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads
+- **Between programs.** The programs of one run reach each other by pipes, sockets and ports, as on any computer, so a server and the browser that shows its page work together. No other run, no app and nobody
+  outside reaches these ports, and a program that asks which connections there are hears only of the computer itself. Terminals are there too (`/dev/ptmx`), for programs that run a shell inside them, but Ctrl-Z stops nothing.
+- **What isn't there:** the network, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads, Node, Chrome
   and Wine use. Anything else gets the same answer as on an older Linux that doesn't have it yet.
 - In a web page there are none.
 

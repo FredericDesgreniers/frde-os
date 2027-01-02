@@ -1,5 +1,5 @@
 use crate::{
-    calls::Answer, image::{KIND, LINK}, memory::Memory, node::{MAY_NOT_GROW, MAY_NOT_SHRINK, NO_MORE_SEALS, above, has_something_in_it, how_many_are_in, look_through, put, show_what_is_elsewhere, From, Is, KindOf, NoFolder, Node, Place, PIPE, SOCKET}, number::*, open::{open, No, Open, What, MOST_AT_ONCE}, tasks::{Linux, Process, A_TURN}, words::{half, word, Words}, Machine, PAGE_BYTES,
+    calls::Answer, image::{KIND, LINK}, memory::Memory, node::{MAY_NOT_GROW, MAY_NOT_SHRINK, NO_MORE_SEALS, above, has_something_in_it, how_many_are_in, look_through, put, show_what_is_elsewhere, From, Is, KindOf, NoFolder, Node, Place, DEVICE, PIPE, SOCKET}, number::*, open::{open, No, Open, What, MOST_AT_ONCE}, tasks::{Linux, Process, A_TURN}, words::{half, word, Words}, Machine, PAGE_BYTES,
 };
 use alloc::{format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -46,8 +46,9 @@ impl Facts {
     }
     fn of_open<M: Machine>(o: &Open<M>) -> Facts {
         let other = |mode| Facts { number: 1, links: 1, mode: mode | 0o600, len: 0, changed: 0 };
-        match (o.node(), o.kind()) {
-            (Some(n), _) => Facts::of(n),
+        match (&o.is, o.kind()) {
+            (What::Node(n) | What::Terminal(_, _, n), _) => Facts::of(n),
+            (What::OutsideOfATerminal(..), _) => other(DEVICE),
             (_, KindOf::Pipe) => other(PIPE),
             (_, KindOf::Socket) => other(SOCKET),
             _ => other(0),
@@ -147,6 +148,7 @@ impl<M: Machine> Linux<M> {
             if let Ok(o) = p.files.borrow().get(n) {
                 let has_no_path = o.path.is_empty();
                 let leads_to = || match o.node() {
+                    None if !has_no_path => o.path.clone(),
                     None => format!("{}:[{n}]", if matches!(o.kind(), KindOf::Socket) { "socket" } else { "pipe" }).into(),
                     Some(_) if has_no_path => " (deleted)".into(),
                     Some(_) => o.path.clone(),
@@ -234,6 +236,11 @@ impl<M: Machine> Linux<M> {
             Is::Folder { .. } if writes || flags & O_CREAT != 0 => return Err(EISDIR.into()),
             Is::Socket if flags & O_PATH == 0 => return Err(Errno(6).into()),
             Is::File(_) if flags & O_TRUNC != 0 && flags & O_PATH == 0 => node.set_len(&self.m, 0, now)?,
+            Is::Device(device) if flags & O_PATH == 0 => {
+                if let Some(opened) = self.open_device(t, *device, flags) {
+                    return opened;
+                }
+            }
             _ => {}
         }
         let o = Rc::new(Open { is: What::Node(node), flags: Cell::new(flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC)), at: Cell::new(0), last_name_listed: RefCell::default(), path: whole_path.into() });
@@ -293,7 +300,10 @@ impl<M: Machine> Linux<M> {
         let gives_all_that_is_asked = o.node().is_some();
         let mut read = |l: &mut Self, done: u64| {
             let parts = after(parts, done);
-            let got = o.read(&l.around(), at.map(|a| a.saturating_add(done)), length_of(&parts) as usize)?;
+            let got = match (o.read(&l.around(), at.map(|a| a.saturating_add(done)), length_of(&parts) as usize), &o.is) {
+                (Err(NOT_YET), What::Terminal(terminal, ..)) if let Some(wait) = terminal.gives_up_after() => l.nothing_yet(t, wait, None).map(|_| vec![])?,
+                (got, _) => got?,
+            };
             l.spread(t, &parts, &got)?;
             l.it_was_read(&o);
             Ok(got.len() as u64)
@@ -861,7 +871,7 @@ impl<M: Machine> Linux<M> {
                 *self.process(t)?.files.borrow_mut().closes_when_another_starts(fd)? = what == 0x5451;
                 Ok(0)
             }
-            _ => Err(ENOTTY.into()),
+            other => self.ask_a_terminal(t, &o, other, with),
         }
     }
 }

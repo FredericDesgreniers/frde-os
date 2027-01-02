@@ -98,7 +98,7 @@ impl<M: Machine> Linux<M> {
         let (ready, due) = looks.at(&o);
         (ready & (wanted | POLLERR | POLLHUP), due)
     }
-    fn nothing_yet(&self, t: i32, wait: i64, timers: Option<Nanoseconds>) -> Answer {
+    pub fn nothing_yet(&self, t: i32, wait: i64, timers: Option<Nanoseconds>) -> Answer {
         let until = self.until(t, wait);
         if until.is_some_and(|u| u <= self.now.get()) {
             return Ok(0);

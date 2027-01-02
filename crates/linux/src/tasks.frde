@@ -1,5 +1,5 @@
 use crate::{
-    image::Image, memory::{Fault, Memory}, node::{put, Device, Is, Node, Nodes, DEVICE}, number::*, open::{open, Around, Files, No, Open, What}, said::Said, signal::*, sockets::Names, windows::Screen, start::start, words::{half, word}, Machine, Nanoseconds, Registers, Stop, FIRST_THAT_NO_PROGRAM_HAS, R11, RAX, RCX,
+    image::Image, memory::{Fault, Memory}, node::{put, Device, Is, Node, Nodes, DEVICE}, number::*, open::{open, Around, Files, No, Open, What}, said::Said, signal::*, sockets::Names, windows::Screen, start::start, terminal::{Terminal, TERMINALS}, words::{half, word}, Machine, Nanoseconds, Registers, Stop, FIRST_THAT_NO_PROGRAM_HAS, R11, RAX, RCX,
 };
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet, VecDeque}, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -121,6 +121,8 @@ pub struct Linux<M: Machine> {
     pub what_is_missing: BTreeSet<u64>,
     pub happened: u64,
     pub file_locks: Vec<crate::files::FileLock<M>>,
+    pub terminals: BTreeMap<u32, (Rc<Terminal>, Rc<Node<M>>)>,
+    pub somebody_has_to_be_told: Rc<Cell<bool>>,
     turns: VecDeque<i32>,
     last_number: i32,
     first: i32,
@@ -143,7 +145,7 @@ impl<M: Machine> Linux<M> {
         let now = Cell::new(m.since_the_start());
         Linux {
             m, nodes, processes: BTreeMap::new(), gone: BTreeMap::new(), tasks: BTreeMap::new(), names: Names::none(), screen: None, said: RefCell::default(), given: RefCell::default(), what_is_missing: BTreeSet::new(),
-            happened: 1, file_locks: vec![], turns: VecDeque::new(), last_number: 0, first: 1, ended: None, now,
+            happened: 1, file_locks: vec![], terminals: BTreeMap::new(), somebody_has_to_be_told: Rc::default(), turns: VecDeque::new(), last_number: 0, first: 1, ended: None, now,
         }
     }
     pub fn put_file(&mut self, path: &str, text: &[u8]) -> Result<u64, String> {
@@ -210,13 +212,13 @@ impl<M: Machine> Linux<M> {
         let clock = self.m.since_1970();
         let why = |what: &str, e: Errno| format!("{what}: error {}", e.0);
         let dev = self.nodes.folders_down_to("/dev", clock).map_err(|e| why("/dev", e))?;
-        for (name, is) in [("null", Device::Null), ("zero", Device::Zero), ("full", Device::Full), ("random", Device::Random), ("urandom", Device::Random), ("tty", Device::Console)] {
+        for (name, is) in [("null", Device::Null), ("zero", Device::Zero), ("full", Device::Full), ("random", Device::Random), ("urandom", Device::Random), ("tty", Device::Console), ("ptmx", Device::NewTerminal)] {
             put(&dev, name, &self.nodes.make(DEVICE | 0o666, clock, Is::Device(is)));
         }
         for (name, to) in [("stdin", "/proc/self/fd/0"), ("stdout", "/proc/self/fd/1"), ("stderr", "/proc/self/fd/2"), ("fd", "/proc/self/fd")] {
             put(&dev, name, &self.nodes.make(crate::image::LINK | 0o777, clock, Is::Link(to.into())));
         }
-        for path in ["/tmp", "/dev/shm", "/proc", "/sys"] {
+        for path in ["/tmp", "/dev/shm", TERMINALS, "/proc", "/sys"] {
             self.nodes.folders_down_to(path, clock).map_err(|e| why(path, e))?.mode.set(crate::image::FOLDER | 0o1777);
         }
         self.facts_about_the_system().map_err(|e| why("/proc", e))?;
@@ -386,6 +388,7 @@ impl<M: Machine> Linux<M> {
     }
     fn whose_turn(&mut self, until: Nanoseconds) -> Turn {
         loop {
+            self.tell_who_uses_terminals();
             let before = self.happened;
             match self.first_that_can_go_on(until) {
                 Turn::NobodyCanGoOn if self.ended.is_none() && self.happened != before => {}
@@ -440,6 +443,7 @@ impl<M: Machine> Linux<M> {
                     (task.registers.general[RCX], task.registers.general[R11]) = (task.registers.at, task.registers.flags);
                     self.call(t);
                     self.names.let_go_of_what_is_left_over();
+                    self.tell_who_uses_terminals();
                     if self.m.bytes_left() == 0 {
                         self.no_memory_is_left_for(t);
                     }
@@ -653,6 +657,7 @@ impl<M: Machine> Linux<M> {
         }
         self.gone.retain(|_, g| g.parent != id);
         self.file_locks.retain(|l| l.process != id);
+        self.a_session_lost_its_first(id);
         drop(p.files);
         self.let_go_of_locks_of_files_that_nobody_has_open();
         if id == self.first {
