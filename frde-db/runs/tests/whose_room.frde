@@ -1,0 +1,104 @@
+use db_runs::{Fact, Marks, Packs, Room, Settings, Store, FOREVER};
+use db_sim::{Rng, SimDisk};
+use std::collections::BTreeMap;
+
+const ALL: usize = usize::MAX;
+const BYTES_OF_A_LARGE_VALUE: usize = 3000;
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn with(transactions: u64, packs: Packs) -> Store<SimDisk> {
+    let settings = Settings { packs, forgets_the_oldest_when_full: false };
+    let mut s = Store::format(SimDisk::new(100_000, 1), 1, settings, no_marks).map_err(|_| "no new disk").unwrap();
+    let mut rng = Rng::new(7);
+    for tx in 1..=transactions {
+        s.begins_a_record();
+        let mut put = |key: String, bytes: usize, to: i64| {
+            let value: Vec<u8> = (0..bytes).map(|_| rng.next() as u8).collect();
+            s.put(key.as_bytes(), &Fact { tx, from: 0, to, value: &value });
+        };
+        put(format!("large/{:03}", tx % 100), BYTES_OF_A_LARGE_VALUE, FOREVER);
+        put(format!("small/{tx:05}"), BYTES_OF_A_LARGE_VALUE / 10, FOREVER);
+        put("zero".into(), 0, tx as i64);
+        s.note(tx, tx as i64, b"");
+        s.save(b"a record").unwrap();
+        if tx % 300 == 0 {
+            s.put_all_in_files().unwrap();
+        }
+        s.step().unwrap();
+    }
+    s.put_all_in_files().unwrap();
+    s
+}
+
+fn by_kind(s: &mut Store<SimDisk>, prefix: &str, most: usize) -> (BTreeMap<String, Room>, bool) {
+    let mut all: BTreeMap<String, Room> = BTreeMap::new();
+    let all_were_read = s.what_takes_room(prefix.as_bytes(), most, &mut |key, room| {
+        let key = String::from_utf8_lossy(key);
+        assert!(key.starts_with(prefix), "{key}");
+        let sum = all.entry(key.split('/').next().unwrap().into()).or_insert(Room { bytes: 0, facts: 0 });
+        (sum.bytes, sum.facts) = (sum.bytes + room.bytes, sum.facts + room.facts);
+    }).unwrap();
+    (all, all_were_read)
+}
+
+fn is_about(a: u64, b: u64, percent: u64) -> bool {
+    a.abs_diff(b) * 100 <= b * percent
+}
+
+#[test]
+fn whose_bytes_they_are_adds_up_to_the_files() {
+    for packs in [Packs::Nothing, Packs::Notes, Packs::All] {
+        let mut s = with(1500, packs);
+        let used = s.used();
+        assert!(used.buried_bytes > 0 && used.live_bytes > 0, "both what is over and what isn't counts: {used:?}");
+        let (all, all_were_read) = by_kind(&mut s, "", ALL);
+        let (sum, in_files) = (all.values().map(|r| r.bytes).sum::<u64>(), (used.live_bytes + used.buried_bytes) * used.copies);
+        assert!(all_were_read && sum <= in_files && is_about(sum, in_files, 3), "{packs:?}: {sum} of {in_files}");
+        let values = 1500 * BYTES_OF_A_LARGE_VALUE as u64 * used.copies;
+        assert!(is_about(all["large"].bytes, values, 3) && is_about(all["small"].bytes, values / 10, 15), "{packs:?}: {all:?}");
+        assert_eq!((all["large"].facts, all["small"].facts), (1500, 1500));
+    }
+}
+
+#[test]
+fn what_is_asked_about_is_as_large_by_itself_as_among_all() {
+    let mut s = with(1500, Packs::All);
+    let all = by_kind(&mut s, "", ALL).0;
+    for kind in ["large", "small", "zero"] {
+        assert_eq!(by_kind(&mut s, kind, ALL).0[kind], all[kind]);
+    }
+    assert!(by_kind(&mut s, "nothing", ALL).0.is_empty());
+}
+
+#[test]
+fn of_many_blocks_a_few_are_read_and_the_sum_stays() {
+    let mut s = with(3000, Packs::All);
+    let (exact, _) = by_kind(&mut s, "", ALL);
+    let before = s.device().reads;
+    let (few, all_were_read) = by_kind(&mut s, "", 20);
+    let sum = |all: &BTreeMap<String, Room>| all.values().map(|r| r.bytes).sum::<u64>();
+    assert!(!all_were_read && s.device().reads - before < 200);
+    assert_eq!(sum(&few), sum(&exact));
+    assert!(is_about(few["large"].bytes, exact["large"].bytes, 10) && is_about(few["large"].facts, 3000, 15), "{few:?} {exact:?}");
+}
+
+#[test]
+fn who_shares_a_block_has_as_much_of_it_as_its_values() {
+    let settings = Settings { packs: Packs::All, forgets_the_oldest_when_full: false };
+    let mut s = Store::format(SimDisk::new(100_000, 1), 1, settings, no_marks).map_err(|_| "no new disk").unwrap();
+    let mut rng = Rng::new(7);
+    s.begins_a_record();
+    for n in 0..1000 {
+        for (whose, bytes) in [("large", 1000), ("small", 100)] {
+            let value: Vec<u8> = (0..bytes).map(|_| rng.next() as u8).collect();
+            s.put(format!("{n:04}/{whose}").as_bytes(), &Fact { tx: 1, from: 0, to: FOREVER, value: &value });
+        }
+    }
+    s.note(1, 1, b"");
+    s.save(b"a record").unwrap();
+    s.put_all_in_files().unwrap();
+    let (mut large, mut small) = (0, 0);
+    s.what_takes_room(b"", ALL, &mut |key, room| *if key.ends_with(b"large") { &mut large } else { &mut small } += room.bytes).unwrap();
+    assert!(is_about(large, 2 * 1000 * 1000, 3) && is_about(small, 2 * 1000 * 100, 20), "{large} {small}");
+}

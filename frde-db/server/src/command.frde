@@ -19,6 +19,7 @@ const HELP: &str = "frde-db, a database that never forgets what was true before.
                                              each write with what it changed, the newest first. The last line says from where to go on
   frde-db follow [<name>...] [--since=<n>] [--until=<attribute>=<value>]
                                              what is true, and then each change, until stopped or until that is so
+  frde-db room [<name>] [--most=<n>]         what takes how much of the disk, by the next part of its name and by attribute
   frde-db ask <JSON>                         any other question, as db-server takes it
 
 While the database is away, as during an update, all but serve wait for it, up to half a minute.
@@ -122,6 +123,11 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
         "events" => {
             let w = Words::read(rest, &["before", "most"])?;
             prints_the_answer(json!({ "events": w.names_or_everything(), "before": w.number("before")?, "most": w.number("most")? }), folder, out)
+        }
+        "room" => {
+            let w = Words::read(rest, &["most"])?;
+            let name = match &w.names[..] { [] => "", [name] => name, _ => return Err(HELP.into()) };
+            prints_the_answer(json!({ "room": name, "most": w.number("most")? }), folder, out)
         }
         "follow" => {
             let w = Words::read(rest, &["since", "until"])?;

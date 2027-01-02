@@ -51,7 +51,7 @@ impl<'a, D: BlockDevice> Session<'a, D> {
     fn db(&mut self) -> &mut Db<D> {
         self.guard.as_the_owner()
     }
-    fn can_see_all_about_all(&self) -> bool {
+    pub fn can_see_all_about_all(&self) -> bool {
         self.access.may_everywhere_in(see_all_about_it(), &Place::everything(self.tenant))
     }
     // WHY: how full it is tells of what others have, so only whoever sees all of the machine itself hears it.

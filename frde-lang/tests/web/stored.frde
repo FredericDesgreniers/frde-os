@@ -22,6 +22,7 @@ fn once<T: 'static>(place: PlaceWithOneQuestionAtATime, seen: Seen, answer: impl
 }
 fn did() -> Did { Did { number: 1, at: 1000, who: "Someone".into(), what: "Put <b>it</b> there".into() } }
 fn version(name: &str) -> Version { Version { name: name.into(), number: 1, from: None, to: None, bytes: 4, look: "said".into(), is: "kept".into() } }
+fn takes(name: &str, bytes: u64, leads_to: LeadsTo) -> Takes { Takes { name: name.into(), bytes, facts: Some(bytes / 100), leads_to } }
 fn nothing() -> Text { Text { text: String::new(), bytes_left_out: 0 } }
 const ANSWERS: Answers = Answers {
     transactions: &|place, seen, _, _| once(place, seen, || Rows { rows: vec![did()], has_more: false }),
@@ -30,6 +31,12 @@ const ANSWERS: Answers = Answers {
     history: &|place, seen, _, _| once(place, seen, || Rows { rows: vec![], has_more: false }),
     value: &|place, seen, name, _, _| once(place, seen, move || WhatIsThere { version: version(&name), about: String::new(), content: nothing() }),
     differences: &|place, seen, _, _, _| once(place, seen, || Rows { rows: vec![], has_more: false }),
+    room: Some(&|place, seen, name| once(place, seen, move || Room {
+        by_name: vec![
+            takes("large", 6000, LeadsTo::WhatIsInside(format!("{name}large/"))), takes("one", 3000, LeadsTo::Thing("Aa/one".into())), takes("<b>itself</b>", 1000, LeadsTo::Nothing), takes("nothing", 0, LeadsTo::Nothing),
+        ],
+        by_attribute: vec![takes("said", 9000, LeadsTo::Nothing)], says: "about so much".into(),
+    })),
 };
 const WORDS: Words = Words { name_and_text: &|v| (format!("The {}", v.name), "in words".into()), address_in_the_app: &|name| name.starts_with("Aa/").then(|| "#/home".to_string()) };
 

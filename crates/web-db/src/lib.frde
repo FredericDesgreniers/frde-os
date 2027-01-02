@@ -1,4 +1,4 @@
-//! What is in a database, for a web page to show: its events, its kinds of things, each of them with all that it ever was, and what changed between two events.
+//! What is in a database, for a web page to show: its events, its kinds of things, each of them with all that it ever was, what changed between two events, and what takes how much room.
 //!
 //! Owns: the questions that such a page asks, the forms of their answers, the addresses within it, and how all of it is shown.
 //! Never: knows which database it is, what anything in it means, or where the answers come from. It has no question that changes something.
