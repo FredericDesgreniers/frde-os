@@ -190,10 +190,7 @@ impl Graph<'_> {
         }
         all.push(compiles(self.sources, &builds(APPS), &up_to("run", ""), APPS, &["--web", "--room", MEGABYTES_FOR_AN_APP])?);
         let (tells, first) = ("page that tells", "what runs first");
-        let mut that_tells = compiles(self.sources, &builds(tells), &with(Layers::up_to(root, "web"), false), "tells", &["--web", "--tells"])?;
-        // WHY: names of closures have a number in them for people to read, which depends on which thread of the compiler was first. What is made from this is the same.
-        that_tells.makes_the_same_each_time = false;
-        all.push(that_tells);
+        all.push(compiles(self.sources, &builds(tells), &with(Layers::up_to(root, "web"), false), "tells", &["--web", "--tells"])?);
         let mut runs = self.in_node(&builds(first), &["crates/web/tests/first.mjs", "made/tells", "/made/first"])?;
         runs.needs.push(made_by("made/tells", &builds(tells), "tells"));
         runs.makes = vec!["first".into()];

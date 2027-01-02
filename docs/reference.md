@@ -297,7 +297,7 @@ how the test ends that isn't in its functions. It doesn't say so of a long test 
 other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.frde` have the details.
 
 With `--all`, everything is compiled again too, and a job that fails out of exactly the same is a mistake, and named. So is a compile
-that makes something else than before, except for the page that only tells what runs first. Which functions a test enters can differ a little each time, as its threads aren't always as quick.
+that makes something else than before. Which functions a test enters can differ a little each time, as its threads aren't always as quick.
 
 All checks on a computer share its cores and its memory, and one begins a job whenever there is room for it (`jobs/src/room.frde`). Two fifths of the memory are
 left to others. While a landing waits for room, nobody else begins a new job. What two of them want to do at the same time is done once. One that

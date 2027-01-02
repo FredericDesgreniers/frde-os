@@ -20,6 +20,13 @@ fn one(language: &Language, program: &str) -> Res<()> {
     forget();
     let (what, whole) = (format!("a={program}:told"), file(".wasm"));
     language.makes(&[&what, "--node", "--tells", "-o", &whole], 6)?;
+    let again = file(".wasm.again");
+    language.makes(&[&what, "--node", "--tells", "-o", &again], 6)?;
+    let both = [&whole, &again].map(|f| fs::read(f).unwrap_or_default());
+    let _ = fs::remove_file(&again);
+    if both[0] != both[1] {
+        return Err("it isn't the same when it's made twice".into());
+    }
     done(&mut language.node(&["tests/web/parts.mjs", &whole, &split.to_string_lossy()]))?;
     for first in WHAT_IS_IN_THE_FIRST {
         let made = file(&format!(".{first}.wasm"));
