@@ -491,6 +491,20 @@ without = "{ _ = p; false }"
 test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
 
 [[rule]]
+rule = "A program that is told something while it is being erased isn't started"
+file = "crates/harness/src/runtime.frde"
+code = "effect.forget_what_it_was_given();"
+without = "_ = &mut effect;"
+test = "crates/sim/tests/programs.frde a_program_that_is_told_something_while_it_is_being_erased_isnt_started"
+
+[[rule]]
+rule = "A program that has forgotten what it was told ends instead of starting"
+file = "crates/harness/src/runtime.frde"
+code = "self.state.programs_that_wait_but_have_forgotten_what_for()"
+without = "Vec::new()"
+test = "crates/sim/tests/programs.frde a_program_that_is_told_something_while_it_is_being_erased_isnt_started"
+
+[[rule]]
 rule = "The chat knows which files a program had, also when it failed"
 file = "crates/harness/src/state.frde"
 code = "self.add_to_chat(ChatItem { at: self.now, from, text: for_people, turn: None, app: None, earlier_news_it_replaced: 0, of: quoted_in_the_chat });"
