@@ -31,9 +31,9 @@ impl Released {
 }
 
 fn source(root: &Path) -> Vec<PathBuf> {
-    let parts = ["frde-lang/src", "frde-lang/layers", "frde-lang/std", "crates/json-derive/src"].map(|f| root.join(f));
+    let parts = ["frde-lang/src", "frde-lang/layers", "frde-lang/std"].map(|f| root.join(f));
     let all = parts.iter().flat_map(|f| every_file_in(f));
-    all.chain(["do", "frde-lang/Cargo.toml", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde"].map(|f| root.join(f))).collect()
+    all.chain(["do", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde", "frde-lang/layers.toml"].map(|f| root.join(f))).collect()
 }
 
 // WHY: a test that is closed in with the finished compiler has nothing to make another one of.
@@ -54,7 +54,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
     let once = |from: &Path, to: &Path, more: &[&str]| {
         let _ = fs::remove_file(to);
         let mut c = nice(from);
-        c.current_dir(&at).args(compiler_itself("")).arg("-o").arg(to).args(more).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, "");
+        c.current_dir(&at).args(compiler_itself(&at, "")?).arg("-o").arg(to).args(more).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, "");
         let said = ends_and_says(&mut c, LONG_FOR_A_COMPILE)?;
         if said.ok() && to.is_file() { Ok(()) } else { Err(format!("{} can't make the compiler ({}):\n{}", from.display(), said.code, first(40, &String::from_utf8_lossy(&said.out)))) }
     };
@@ -70,7 +70,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
 
 pub fn one_that_looks_over_itself(root: &Path, feature: &str) -> Res<PathBuf> {
     let (at, to) = (root.join("frde-lang"), root.join(format!("frde-lang/target/frde-{feature}")));
-    done(Command::new(make(root)?).current_dir(&at).args(compiler_itself(feature)).arg("-o").arg(&to).env("FRDE_STD", at.join("std/lib.frde")))?;
+    done(Command::new(make(root)?).current_dir(&at).args(compiler_itself(&at, feature)?).arg("-o").arg(&to).env("FRDE_STD", at.join("std/lib.frde")))?;
     Ok(to)
 }
 
@@ -103,7 +103,7 @@ pub fn release(root: &Path) -> Res<()> {
     let (target, again) = (at.join("target"), folder_for(at.join("target/again"))?);
     let both = |by: &Path, to: &Path| -> Res<()> {
         for (system, name) in [("--linux", FOR_LINUX), ("--mac", FOR_A_MAC)] {
-            done(Command::new(by).current_dir(&at).args(compiler_itself("")).arg(system).arg("-o").arg(to.join(name)).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, ""))?;
+            done(Command::new(by).current_dir(&at).args(compiler_itself(&at, "")?).arg(system).arg("-o").arg(to.join(name)).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, ""))?;
         }
         Ok(())
     };
@@ -171,7 +171,7 @@ impl<'a> Compile<'a> {
     pub fn command(&self, file: &Path, more: &[&str]) -> Res<Command> {
         let mut c = if self.politely { nice(&self.by) } else { Command::new(&self.by) };
         c.current_dir(self.layers.root.join("frde-lang")).args(self.layers.words()?).arg("-o").arg(file).args(more);
-        c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);
+        c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()?).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);
         if self.layers.wanted == "kernel" {
             c.env("CARGO_PKG_VERSION", "0.1.0").env("FRDE_OS_EDITION", &self.edition);
         }

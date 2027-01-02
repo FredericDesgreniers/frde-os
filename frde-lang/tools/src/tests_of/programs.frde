@@ -39,9 +39,9 @@ fn what_is_installed_works_by_itself(language: &Language) -> Res<()> {
         let said = words_apart.join(" ");
         if said == wanted { Ok(()) } else { Err(format!("{words:?} says '{said}' and not '{wanted}'")) }
     };
-    let manifest = read(language.at.join("Cargo.toml"))?;
-    let version = manifest.lines().find_map(|l| l.strip_prefix("version = ")).ok_or("no version")?.trim_matches('"');
-    says(&["--version"], &format!("frde {version}"))?;
+    if !said(&mut frde(&["--version"]))?.starts_with("frde 0.") {
+        return Err("--version doesn't say which one it is".into());
+    }
     if !said(&mut frde(&["--help"]))?.lines().any(|l| l.starts_with("Usage:")) {
         return Err("--help doesn't help".into());
     }

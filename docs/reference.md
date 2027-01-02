@@ -318,9 +318,10 @@ ones copy (`crates/run/tests/cost`), which are the same however busy it is. So t
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
-`main.frde` says what the layer owns. The compiler has its own list, `frde-lang/layers.toml`,
-and neither can use what is in the other, except for `run`, which compiles apps with the back half of it. `./do check` enforces the first. For the
-second, `./do review` prints a brief for an agent that didn't write the change.
+`main.frde` says what the layer owns. The tools compile a layer from this list.
+Those of the compiler are in `frde-lang/layers.toml`, which `repos` at the top of the first one names. They can't use what is in the first, or a library of others.
+Here only `run` can use the back half of the compiler (`makes_instructions`), to compile apps, and nothing can use its front (`private`). `./do check` enforces the lists.
+It also refuses a folder with a `src/lib` or `src/main`, or with tests, that belongs to no layer, and a package of Cargo that is none. For what each layer owns, `./do review` prints a brief for an agent that didn't write the change.
 
 `./do check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
 at the top of an extension, examples that are tested, and what starts with `// WHY: `, or with `// SAFETY: ` directly above unsafe code. The programs in
@@ -372,7 +373,9 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 `crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./do`.
 The compiler makes itself, from a released one that `./do` downloads.
 
-- A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
+- A layer only sees the others that `layers.toml` lists for it, and is compiled from nothing else. A name there that it doesn't use is refused.
+- `repos` in `layers.toml` names other repos that have layers too, each with a `layers.toml` of its own. One is looked for inside this
+  folder first, and then next to it. What is in such a repo can only use what that repo names itself.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
 - `./do` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
@@ -436,7 +439,7 @@ What it doesn't do yet:
 ## JSON
 
 Everything on the disk, and everything that agents, apps and services say, is JSON. `crates/json`
-reads and writes it, and `json-derive` writes that code for a type:
+reads and writes it, and the compiler writes that code for a type:
 
 ```rust
 #[derive(FromJson, ToJson)]
@@ -918,7 +921,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   and never has more than two on their way. So a slow connection gets fewer pictures, and not older ones. Colours are coarser while it moves, and sharp again once it's still.
   When a game wants the mouse for itself, a click on the window gives it, and Escape gives it back. Escape alone also reaches the game. Keys that were down are let go when the page is left or its connection ends.
   The size of the screen that a program finds is that of the page that was used last, from 800×600 to 1920×1200, and stays so until it ends.
-- **The website has none of this.** Its page is compiled without it (`for_the_website` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
+- **The website has none of this.** Its page is compiled without it (`without_what_is_usual` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
   any of the words that only this part says (`xtask/src/site.frde`).
 - **Between programs.** The programs of one run reach each other by pipes, sockets and ports, as on any computer, so a server and the browser that shows its page work together. No other run, no app and nobody
   outside reaches these ports, and a program that asks which connections there are hears only of the computer itself. Terminals are there too (`/dev/ptmx`), for programs that run a shell inside them, but Ctrl-Z stops nothing.

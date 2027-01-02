@@ -82,7 +82,7 @@ pub fn search(root: &Path, of: &str) -> Res<()> {
     let repo = to.join("repo");
     checkout(root, &repo, of)?;
     let layers = Layers { tests: Some(Tests::named("drawing")), ..Layers::up_to(&repo, "sim") };
-    let (vault, program, folder) = (vault::piece_for_the_system(&repo)?, to.join("drawing"), layers.folder());
+    let (vault, program, folder) = (vault::piece_for_the_system(&repo)?, to.join("drawing"), layers.folder()?);
     make(&repo)?;
     Compile::by_hand(layers)?.to(&program, &["--with", &vault.to_string_lossy()])?;
     let [next, last, found] = ["next", "last", "found"].map(|f| to.join(f));

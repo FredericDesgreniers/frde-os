@@ -43,7 +43,7 @@ pub fn kernel(with: &Compile, features: &str, to: &Path) -> Res<()> {
 pub fn apps_for_pages(with: &Compile, to: &Path) -> Res<()> {
     let _one_at_a_time = one_at_a_time(with.layers.root)?;
     let new = with_ending(to, ".new");
-    Compile { layers: Layers { for_the_website: true, ..Layers::up_to(with.layers.root, "run") }, ..with.clone() }.to(&new, &["--web", "--room", MEGABYTES_FOR_AN_APP])?;
+    Compile { layers: Layers { without_what_is_usual: true, ..Layers::up_to(with.layers.root, "run") }, ..with.clone() }.to(&new, &["--web", "--room", MEGABYTES_FOR_AN_APP])?;
     there_at_once(&new, to)
 }
 
@@ -51,7 +51,7 @@ pub fn apps_for_pages(with: &Compile, to: &Path) -> Res<()> {
 pub fn page(with: &Compile, to: &Path) -> Res<()> {
     let root = with.layers.root;
     let _one_at_a_time = one_at_a_time(root)?;
-    let web = Compile { layers: Layers { for_the_website: with.layers.for_the_website, ..Layers::up_to(root, "web") }, ..with.clone() };
+    let web = Compile { layers: Layers { without_what_is_usual: with.layers.without_what_is_usual, ..Layers::up_to(root, "web") }, ..with.clone() };
     let [tells, first, new] = [".tells", ".first", ".new"].map(|e| with_ending(to, e));
     web.to(&tells, &["--web", "--tells"])?;
     done(nice("node").arg(root.join("crates/web/tests/first.mjs")).args([&tells, &first]))?;
@@ -64,7 +64,7 @@ pub fn page(with: &Compile, to: &Path) -> Res<()> {
 fn goes_into_the_tool(root: &Path) -> Vec<PathBuf> {
     let folders = ["xtask", "jobs", "assets", "crates", "extensions", "frde-db", "frde-lang/layers", "frde-lang/tools"].map(|f| root.join(f));
     let all = folders.iter().flat_map(|f| every_file_in(f)).filter(|f| !f.strip_prefix(root).unwrap_or(f).components().any(|c| ["tests", "target"].iter().any(|n| c.as_os_str() == *n)) && !(f.ends_with("piece/Cargo.lock") || f.ends_with("page/Cargo.lock")));
-    all.chain(["do", "Cargo.lock", "frde-lang/std/json_derive.frde", "frde-lang/std/hashbrown.frde", "frde-lang/target/vault.elf"].map(|f| root.join(f))).collect()
+    all.chain(["do", "Cargo.lock", "layers.toml", "frde-lang/layers.toml", "frde-lang/std/hashbrown.frde", "frde-lang/target/vault.elf"].map(|f| root.join(f))).collect()
 }
 
 // WHY: always with the released compiler, and with the std that is in that. This tool says whether the compiler here works, so a mistake in that one mustn't be able to make it say so.

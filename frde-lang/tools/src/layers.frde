@@ -1,57 +1,234 @@
 use crate::{read, run::done, Res};
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
 
-type WithFeatures = &'static str;
-type Library = (&'static str, WithFeatures);
-const ADLER2: Library = ("adler2", "");
-const MINIZ_OXIDE: Library = ("miniz_oxide", ":with-alloc");
+type Name = String;
+type Feature = String;
 
-const IN_ORDER: [(&str, &[Library]); 31] = [
-    ("json", &[]), ("db_client", &[]), ("db_disk", &[]), ("db_sim", &[]), ("db_wal", &[]), ("db_runs", &[ADLER2, MINIZ_OXIDE]), ("db_facts", &[]), ("frde_db", &[]), ("db_finance", &[]), ("db_server", &[]),
-    ("map", &[("libm", "")]),
-    ("picture", &[ADLER2, MINIZ_OXIDE, ("zune_core", ""), ("zune_jpeg", ":scaled")]),
-    ("ui", &[("core_maths", ""), ("ttf_parser", ":no-std-float,opentype-layout,apple-layout,variable-fonts,glyph-names"), ("hashbrown", ""), ("fontdue", ":hashbrown")]),
-    ("app", &[]), ("layout", &[]), ("harness", &[]), ("vault", &[]), ("net", &[]), ("effects", &[]), ("link", &[]), ("t3", &[]), ("shell", &[]), ("linux", &[]), ("far", &[]), ("run", &[]), ("sim", &[]), ("web", &[]), ("kernel", &[]),
-    ("tools", &[]), ("jobs", &[]), ("xtask", &[]),
-];
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layer {
+    pub name: Name,
+    pub repo: PathBuf,
+    pub at: String,
+    pub pure: bool,
+    pub private: bool,
+    pub makes_instructions: bool,
+    pub uses: Vec<String>,
+    pub tests: Vec<String>,
+    pub attacks: Vec<String>,
+    pub pages: Vec<String>,
+    pub features: Vec<Feature>,
+    pub is_of_others: bool,
+}
 
-// WHY: the page at frde.me/os has nothing of them, so what it is made from can do without.
-const KNOW_OF_PROGRAMS_FOR_LINUX_AND_WINDOWS: [&str; 7] = ["picture", "ui", "harness", "effects", "link", "shell", "web"];
-
-fn has_a_use_for(wanted: &str, layer: &str) -> bool {
-    let of_the_database = layer.starts_with("db_") || layer == "frde_db";
-    match layer {
-        "linux" => ["linux", "kernel"].contains(&wanted),
-        _ if wanted == "linux" => false,
-        "tools" => ["tools", "jobs", "xtask"].contains(&wanted),
-        _ if wanted == "tools" => false,
-        "jobs" => ["jobs", "xtask"].contains(&wanted),
-        _ if wanted == "jobs" => layer == "json" || of_the_database && layer != "db_finance",
-        // WHY: the system has the database in itself, so only programs next to it have a use for the service. The tests of the simulator are where all of it is checked, also what nothing uses.
-        "db_client" => ["db_client", "db_server", "sim", "xtask"].contains(&wanted),
-        "db_server" => ["db_server", "sim"].contains(&wanted),
-        "db_sim" => wanted.starts_with("db_") || ["frde_db", "sim", "xtask"].contains(&wanted),
-        "db_finance" => wanted == "db_finance",
-        "t3" | "far" | "sim" if ["kernel", "web"].contains(&wanted) => false,
-        "web" => wanted != "kernel",
-        "kernel" => wanted != "xtask",
-        "run" => !["kernel", "web"].contains(&wanted),
-        "layout" | "harness" | "vault" | "net" | "effects" | "link" | "t3" | "shell" | "far" => wanted != "run",
-        _ => wanted != "run" || !of_the_database,
+impl Layer {
+    pub fn folder(&self) -> PathBuf {
+        if self.at == "." { self.repo.clone() } else { self.repo.join(&self.at) }
+    }
+    pub fn is_one_file(&self) -> bool {
+        self.at.ends_with(".frde")
+    }
+    pub fn begins(&self) -> Option<PathBuf> {
+        if self.is_one_file() {
+            return Some(self.folder());
+        }
+        ["src/lib.frde", "src/main.frde"].iter().map(|f| self.folder().join(f)).find(|f| f.is_file())
+    }
+    fn word(&self) -> String {
+        self.name.replace('-', "_")
     }
 }
 
-fn is_the_last(wanted: &str, layer: &str) -> bool {
-    match wanted {
-        // WHY: the tests of the simulator are about the web page too, and those of the lowest layer of the database need what comes after it.
-        "sim" => layer == "web",
-        "db_disk" => layer == "db_sim",
-        _ => layer == wanted,
+#[derive(Default)]
+pub struct Listed {
+    pub layers: Vec<Layer>,
+    repos: Vec<String>,
+    usual: Vec<Feature>,
+}
+
+enum Said {
+    Yes(bool),
+    Text(String),
+    All(Vec<String>),
+}
+
+struct Lines<'a> {
+    rest: &'a str,
+}
+impl<'a> Lines<'a> {
+    fn skip(&mut self) {
+        loop {
+            self.rest = self.rest.trim_start();
+            if !self.rest.starts_with('#') {
+                return;
+            }
+            self.rest = self.rest.split_once('\n').map_or("", |(_, rest)| rest);
+        }
     }
+    fn take(&mut self, what: &str) -> bool {
+        self.skip();
+        let rest = self.rest.strip_prefix(what);
+        self.rest = rest.unwrap_or(self.rest);
+        rest.is_some()
+    }
+    fn needs(&mut self, what: &str) -> Res<()> {
+        if self.take(what) { Ok(()) } else { Err(format!("{what} is missing before: {}", self.rest.lines().next().unwrap_or("the end"))) }
+    }
+    fn word(&mut self) -> Res<String> {
+        self.skip();
+        let end = self.rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_').unwrap_or(self.rest.len());
+        let (word, rest) = self.rest.split_at(end);
+        self.rest = rest;
+        if word.is_empty() { Err(format!("a name is missing before: {}", rest.lines().next().unwrap_or("the end"))) } else { Ok(word.into()) }
+    }
+    fn text(&mut self) -> Res<String> {
+        self.needs("\"")?;
+        let (text, rest) = self.rest.split_once('"').ok_or("a text has no end")?;
+        self.rest = rest;
+        Ok(text.into())
+    }
+    fn said(&mut self) -> Res<Said> {
+        for (word, yes) in [("true", true), ("false", false)] {
+            if self.take(word) {
+                return Ok(Said::Yes(yes));
+            }
+        }
+        if !self.take("[") {
+            return self.text().map(Said::Text);
+        }
+        let mut all = vec![];
+        while !self.take("]") {
+            all.push(self.text()?);
+            if !self.take(",") {
+                self.needs("]")?;
+                break;
+            }
+        }
+        Ok(Said::All(all))
+    }
+}
+
+fn listed_in(text: &str, repo: &Path) -> Res<Listed> {
+    let (mut all, mut lines, mut keys) = (Listed::default(), Lines { rest: text }, BTreeSet::new());
+    loop {
+        lines.skip();
+        if lines.rest.is_empty() {
+            break;
+        }
+        if lines.take("[") {
+            let name = lines.word()?;
+            lines.needs("]")?;
+            if all.layers.iter().any(|l| l.name == name) {
+                return Err(format!("{name} is there twice"));
+            }
+            all.layers.push(Layer { name, repo: repo.into(), ..Layer::default() });
+            keys.clear();
+            continue;
+        }
+        let key = lines.word()?;
+        lines.needs("=")?;
+        if !keys.insert(key.clone()) {
+            return Err(format!("`{key}` is there twice{}", all.layers.last().map_or(String::new(), |l| format!(" at {}", l.name))));
+        }
+        match (all.layers.last_mut(), &key[..], lines.said()?) {
+            (None, "repos", Said::All(names)) => all.repos = names,
+            (None, "usual", Said::All(names)) => all.usual = names,
+            (Some(l), "at", Said::Text(at)) => l.at = at,
+            (Some(l), "from", Said::Text(from)) if from == "crates.io" => l.is_of_others = true,
+            (Some(l), "pure", Said::Yes(yes)) => l.pure = yes,
+            (Some(l), "private", Said::Yes(yes)) => l.private = yes,
+            (Some(l), "makes_instructions", Said::Yes(yes)) => l.makes_instructions = yes,
+            (Some(l), "uses", Said::All(names)) => l.uses = names,
+            (Some(l), "tests", Said::All(names)) => l.tests = names,
+            (Some(l), "pages", Said::All(names)) => l.pages = names,
+            (Some(l), "attacks", Said::All(names)) => l.attacks = names,
+            (Some(l), "features", Said::All(names)) => l.features = names,
+            (l, ..) => return Err(format!("{} can't have this `{key}`", l.map_or("the beginning", |l| &l.name))),
+        }
+    }
+    if let Some(nowhere) = all.layers.iter().find(|l| l.at.is_empty() != l.is_of_others) {
+        return Err(format!("{} needs either `at`, where it is, or `from`, if it's of others", nowhere.name));
+    }
+    Ok(all)
+}
+
+pub fn repo(root: &Path, name: &str) -> PathBuf {
+    let has_layers = |at: &PathBuf| at.join("layers.toml").is_file();
+    let places = [root.join(name), root.parent().unwrap_or(root).join(name)];
+    places.iter().find(|at| has_layers(at)).unwrap_or(&places[0]).clone()
+}
+
+// WHY: two repos can both name the same library of others, and then the first one decides.
+pub fn listed(root: &Path) -> Res<Listed> {
+    let of = |repo: &Path| {
+        let file = repo.join("layers.toml");
+        listed_in(&read(&file)?, repo).map_err(|why| format!("{}: {why}", file.display()))
+    };
+    let mut all = of(root)?;
+    let (mut wanted, mut seen) = (all.repos.clone(), BTreeSet::new());
+    while let Some(name) = wanted.pop() {
+        if !seen.insert(name.clone()) {
+            continue;
+        }
+        let theirs = of(&repo(root, &name))?;
+        for l in theirs.layers {
+            match all.layers.iter().find(|o| o.name == l.name) {
+                None => all.layers.push(l),
+                Some(o) if o.is_of_others && l.is_of_others => {}
+                Some(_) => return Err(format!("{} is in two files called layers.toml. It belongs in one of them.", l.name)),
+            }
+        }
+        wanted.extend(theirs.repos);
+    }
+    Ok(all)
+}
+
+fn called<'a>(all: &'a [Layer], name: &str) -> Res<&'a Layer> {
+    let (name, parts) = (name.replace('_', "-"), |l: &&Layer| l.name.matches('-').count());
+    if let Some(it) = all.iter().find(|l| l.name == name) {
+        return Ok(it);
+    }
+    let ends_like_it = all.iter().filter(|l| !l.is_of_others && l.name.ends_with(&format!("-{name}")));
+    ends_like_it.min_by_key(parts).ok_or_else(|| format!("{name} isn't a layer. These are: {}", all.iter().filter(|l| !l.is_of_others).map(|l| &l.name[..]).collect::<Vec<_>>().join(" ")))
+}
+
+pub fn without_feature(used: &str) -> &str {
+    used.split('/').next().unwrap()
+}
+
+struct InOrder<'a> {
+    all: &'a [Layer],
+    there: Vec<&'a Layer>,
+    begun: BTreeSet<&'a str>,
+}
+impl<'a> InOrder<'a> {
+    fn add(&mut self, l: &'a Layer) -> Res<()> {
+        if self.there.iter().any(|t| t.name == l.name) {
+            return Ok(());
+        }
+        if !self.begun.insert(&l.name) {
+            return Err(format!("{} uses itself in the end", l.name));
+        }
+        self.add_all(&l.uses)?;
+        self.there.push(l);
+        Ok(())
+    }
+    // WHY: a part that stays Rust also names libraries here, and only rustc needs those.
+    fn add_all(&mut self, names: &'a [String]) -> Res<()> {
+        let all = self.all;
+        names.iter().filter_map(|n| all.iter().find(|l| l.name == without_feature(n))).try_for_each(|l| self.add(l))
+    }
+}
+
+fn from_there(from: &Path, to: &Path) -> String {
+    let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
+    let same = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
+    let up = from[same..].iter().map(|_| "..".to_string());
+    up.chain(to[same..].iter().map(|c| c.as_os_str().to_string_lossy().to_string())).collect::<Vec<_>>().join("/")
 }
 
 #[derive(Clone)]
@@ -72,60 +249,57 @@ pub struct Layers<'a> {
     pub root: &'a Path,
     pub wanted: &'a str,
     pub features: &'a str,
-    pub for_the_website: bool,
+    pub without_what_is_usual: bool,
     pub tests: Option<Tests>,
+    pub also_what_tests_use: bool,
 }
 
 impl<'a> Layers<'a> {
     pub fn up_to(root: &'a Path, wanted: &'a str) -> Layers<'a> {
-        Layers { root, wanted, features: "", for_the_website: false, tests: None }
+        Layers { root, wanted, features: "", without_what_is_usual: false, tests: None, also_what_tests_use: false }
     }
 
-    pub fn folder(&self) -> PathBuf {
-        self.root.join("frde-lang").join(folder(self.wanted))
+    pub fn for_a_program_with(root: &'a Path, wanted: &'a str) -> Layers<'a> {
+        Layers { also_what_tests_use: true, ..Layers::up_to(root, wanted) }
+    }
+
+    pub fn folder(&self) -> Res<PathBuf> {
+        Ok(called(&listed(self.root)?.layers, self.wanted)?.folder())
     }
 
     pub fn words(&self) -> Res<Vec<String>> {
-        if !IN_ORDER.iter().any(|(layer, _)| *layer == self.wanted) {
-            return Err(format!("{} isn't a layer. These are: {}", self.wanted, IN_ORDER.map(|(layer, _)| layer).join(" ")));
+        let Listed { layers: all, usual, .. } = listed(self.root)?;
+        let wanted = called(&all, self.wanted)?;
+        let mut order = InOrder { all: &all, there: vec![], begun: BTreeSet::new() };
+        order.add(wanted)?;
+        if self.also_what_tests_use || self.tests.is_some() {
+            order.add_all(&wanted.tests)?;
         }
-        let mut all: Vec<String> = vec!["fos_json_derive=std/json_derive.frde".into()];
-        for (layer, libraries) in IN_ORDER.iter().filter(|(layer, _)| has_a_use_for(self.wanted, layer)) {
-            if *layer == "run" {
-                all.extend(compiler_itself("").into_iter().take(4));
-            }
-            for (name, features) in *libraries {
-                if !all.iter().any(|w| w.starts_with(&format!("{name}="))) {
-                    let file = if *name == "hashbrown" { "std/hashbrown.frde".into() } else { self.library(name)? };
-                    all.push(format!("{name}={file}{features}"));
-                }
-            }
-            let main = if ["kernel", "xtask"].contains(layer) { "main" } else { "lib" };
-            let can_have_its_disk_broken = *layer == "harness" && ["sim", "xtask"].contains(&self.wanted);
-            let mut features = vec![];
-            if can_have_its_disk_broken {
-                features.push("simulator");
-            }
-            if KNOW_OF_PROGRAMS_FOR_LINUX_AND_WINDOWS.contains(layer) && !self.for_the_website {
-                features.push("programs");
-            }
-            if *layer == self.wanted {
-                features.extend([self.features].into_iter().filter(|f| !f.is_empty()));
-                features.extend(matches!(self.tests, Some(Tests::Inside)).then_some("test"));
-            }
-            all.push(format!("{}={}/src/{main}.frde:{}:{}", name(layer), folder(layer), features.join(","), self.uses(layer, "dependencies")?));
-            if is_the_last(self.wanted, layer) {
-                break;
-            }
+        let there = order.there;
+        let language = repo(self.root, "frde-lang");
+        let words_of = |uses: &[String]| uses.iter().filter_map(|u| there.iter().find(|l| l.name == without_feature(u))).map(|l| l.word()).collect::<Vec<_>>().join(",");
+        let is_turned_on = |l: &Layer, feature: &String| {
+            let named = format!("{}/{feature}", l.name);
+            l.is_of_others || !self.without_what_is_usual && usual.contains(feature) || there.iter().any(|user| user.uses.contains(&named)) || l.name == wanted.name && self.features.split(',').any(|f| f == feature)
+        };
+        if let Some(unknown) = self.features.split(',').find(|f| !f.is_empty() && !wanted.features.iter().any(|known| known == f)) {
+            return Err(format!("{} doesn't know {unknown}, only {}", wanted.name, wanted.features.join(" ")));
+        }
+        let mut words = vec![];
+        for l in &there {
+            let begins = if l.is_of_others { self.library(l)? } else { from_there(&language, &l.begins().ok_or(format!("{} has no src/lib.frde or src/main.frde", l.folder().display()))?) };
+            let mut features: Vec<&str> = l.features.iter().filter(|f| is_turned_on(l, f)).map(|f| &f[..]).collect();
+            features.extend((l.name == wanted.name && matches!(self.tests, Some(Tests::Inside))).then_some("test"));
+            words.push(format!("{}={begins}:{}:{}", l.word(), features.join(","), words_of(&l.uses)));
         }
         if let Some(Tests::Of(file)) = &self.tests {
             let (module, path) = match file.strip_suffix(".frde").and_then(|f| f.rsplit_once('/')) {
                 Some((_, module)) => (module, file.clone()),
-                None => (&file[..], format!("{}/tests/{file}.frde", folder(self.wanted))),
+                None => (&file[..], format!("{}/tests/{file}.frde", from_there(&language, &wanted.folder()))),
             };
-            all.push(format!("{module}={path}:test:{},{},{}", name(self.wanted), self.uses(self.wanted, "dependencies")?, self.uses(self.wanted, "dev-dependencies")?));
+            words.push(format!("{module}={path}:test:{},{},{}", wanted.word(), words_of(&wanted.uses), words_of(&wanted.tests)));
         }
-        Ok(all)
+        Ok(words)
     }
 
     pub fn and_a_program(&self, file: &Path) -> Res<String> {
@@ -134,26 +308,20 @@ impl<'a> Layers<'a> {
         Ok(format!("{}={}::{}", file.file_stem().unwrap().to_string_lossy(), file.display(), names.join(",")))
     }
 
-    fn uses(&self, layer: &str, part: &str) -> Res<String> {
-        let manifest = read(self.root.join("frde-lang").join(folder(layer)).join("Cargo.toml"))?;
-        let inside = manifest.lines().skip_while(|l| *l != format!("[{part}]")).skip(1).take_while(|l| !l.starts_with('['));
-        let names = inside.filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase())).filter_map(|l| Some(l.split_once(|c| c == ' ' || c == '.')?.0.replace('-', "_")));
-        Ok(names.collect::<Vec<_>>().join(","))
-    }
-
-    fn library(&self, name: &str) -> Res<String> {
-        // WHY: the versions that `Cargo.lock` names, which `./do check` looks over for known holes.
-        let lock = read(self.root.join("Cargo.lock"))?;
-        let as_it_is_there = if lock.contains(&format!("name = \"{name}\"\n")) { name.to_string() } else { name.replace('_', "-") };
-        let versions: Vec<_> = lock.split("[[package]]\n").filter_map(|p| p.strip_prefix(&format!("name = \"{as_it_is_there}\"\nversion = \"")[..])?.split('"').next()).collect();
-        let [version] = versions[..] else { return Err(format!("Cargo.lock has to name one {as_it_is_there}, and has {versions:?}")) };
+    fn library(&self, l: &Layer) -> Res<String> {
+        // WHY: the versions that `Cargo.lock` names, which `./do check` looks over for known holes. That of this repo decides, if it has one.
+        let named = |repo: &Path| read(repo.join("Cargo.lock")).ok().filter(|lock| lock.contains(&format!("name = \"{}\"\n", l.name)));
+        let (at, lock) = [self.root, &l.repo].into_iter().find_map(|repo| Some((repo, named(repo)?))).ok_or(format!("no Cargo.lock names {}", l.name))?;
+        let name = &l.name;
+        let versions: Vec<_> = lock.split("[[package]]\n").filter_map(|p| p.strip_prefix(&format!("name = \"{name}\"\nversion = \"")[..])?.split('"').next()).collect();
+        let [version] = versions[..] else { return Err(format!("Cargo.lock has to name one {name}, and has {versions:?}")) };
         let look = || {
             let places = fs::read_dir(crate::home().join(".cargo/registry/src")).into_iter().flatten().flatten();
-            let mut found = places.map(|p| p.path().join(format!("{as_it_is_there}-{version}/src/lib.rs"))).filter(|f| f.is_file());
+            let mut found = places.map(|p| p.path().join(format!("{name}-{version}/src/lib.rs"))).filter(|f| f.is_file());
             found.next()
         };
-        let there = look().map_or_else(|| done(cargo().current_dir(self.root).args(["fetch", "--quiet", "--locked"])).map(|_| look()), |f| Ok(Some(f)))?;
-        there.map(|f| f.display().to_string()).ok_or(format!("{as_it_is_there} {version} isn't here, also after `cargo fetch`"))
+        let there = look().map_or_else(|| done(cargo().current_dir(at).args(["fetch", "--quiet", "--locked"])).map(|_| look()), |f| Ok(Some(f)))?;
+        there.map(|f| f.display().to_string()).ok_or(format!("{name} {version} isn't here, also after `cargo fetch`"))
     }
 }
 
@@ -161,27 +329,67 @@ pub fn cargo() -> Command {
     crate::run::nice(crate::home().join(".cargo/bin/cargo"))
 }
 
-pub fn folder(layer: &str) -> String {
-    match layer {
-        "frde_db" => "../frde-db/access".into(),
-        "xtask" | "jobs" => format!("../{layer}"),
-        "tools" => "tools".into(),
-        _ => layer.strip_prefix("db_").map_or(format!("../crates/{layer}"), |part| format!("../frde-db/{part}")),
-    }
+// WHY: a program is called after the last word, and everyone knows this one as `frde`.
+pub fn compiler_itself(its_folder: &Path, feature: &str) -> Res<Vec<String>> {
+    let words = Layers::up_to(its_folder, "frde-lang").words()?;
+    Ok(words.iter().map(|w| w.replace("::", &format!(":{feature}:")).replace("frde_lang=", "frde=")).collect())
 }
 
-fn name(layer: &str) -> String {
-    match layer {
-        "tools" | "jobs" => format!("frde_{layer}"),
-        "xtask" => layer.into(),
-        _ if layer.contains("db") => layer.into(),
-        _ => format!("fos_{layer}"),
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn compiler_itself(feature: &str) -> Vec<String> {
-    let layers: [(&str, &[&str]); 6] = [("base", &[]), ("ir", &["base"]), ("fast", &["base", "ir"]), ("code", &["base", "ir", "fast"]), ("form", &["base", "ir"]), ("lives", &["base", "form"])];
-    let names = |all: &[&str]| all.iter().map(|l| format!("frde_{l}")).collect::<Vec<_>>().join(",");
-    let all = layers.iter().map(|(l, uses)| format!("frde_{l}=layers/{l}/src/lib.frde:{feature}:{}", names(uses)));
-    all.chain([format!("frde=src/main.frde:{feature}:{}", names(&layers.map(|(l, _)| l)))]).collect()
+    fn in_a_folder(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let at = crate::new_folder(std::env::temp_dir().join(format!("frde-layers-{name}-{}", std::process::id()))).unwrap();
+        for (file, text) in files {
+            crate::folder_for(at.join(file).parent().unwrap()).unwrap();
+            crate::write(at.join(file), text).unwrap();
+        }
+        at
+    }
+    fn words(of: Layers) -> Vec<String> { of.words().unwrap() }
+
+    const LANGUAGE: (&str, &str) = ("frde-lang/layers.toml", "[derive]\nat = \"std/derive.frde\"\n[a-json]\nat = \"libraries/json\"\nuses = [\"derive\"]\n");
+    const JSON: (&str, &str) = ("frde-lang/libraries/json/src/lib.frde", "");
+
+    #[test]
+    fn whatever_a_layer_uses_comes_before_it_and_nothing_else_comes() {
+        let at = in_a_folder("order", &[LANGUAGE, JSON, ("main/src/main.frde", ""), ("low/src/lib.frde", ""), ("aside/src/lib.frde", ""),
+            ("layers.toml", "repos = [\"frde-lang\"]\n[main]\nat = \"main\"\nuses = [\"b-low\", \"a-json\"]\n[b-low]\nat = \"low\"\ntests = [\"aside\"]\n[aside]\nat = \"aside\"\nuses = [\"b-low\"]\n")]);
+        assert_eq!(words(Layers::up_to(&at, "main")), ["b_low=../low/src/lib.frde::", "derive=std/derive.frde::", "a_json=libraries/json/src/lib.frde::derive", "main=../main/src/main.frde::b_low,a_json"]);
+        assert_eq!(words(Layers::up_to(&at, "low")), ["b_low=../low/src/lib.frde::"]);
+        let its_tests = Layers { tests: Some(Tests::named("hard")), ..Layers::up_to(&at, "low") };
+        assert_eq!(words(its_tests), ["b_low=../low/src/lib.frde::", "aside=../aside/src/lib.frde::b_low", "hard=../low/tests/hard.frde:test:b_low,,aside"]);
+        assert!(Layers::up_to(&at, "nobody").words().unwrap_err().contains("nobody isn't a layer"));
+    }
+
+    #[test]
+    fn a_repo_is_found_inside_and_beside() {
+        let at = in_a_folder("beside", &[LANGUAGE, JSON, ("db/layers.toml", "repos = [\"frde-lang\"]\n[db]\nat = \"db\"\nuses = [\"a-json\"]\n"), ("db/db/src/lib.frde", "")]);
+        assert_eq!(words(Layers::up_to(&at.join("db"), "db")).last().unwrap(), "db=../db/db/src/lib.frde::a_json");
+        assert_eq!(words(Layers::up_to(&at.join("frde-lang"), "json")).last().unwrap(), "a_json=libraries/json/src/lib.frde::derive");
+    }
+
+    #[test]
+    fn a_feature_is_on_where_it_is_usual_or_named() {
+        let text = "usual = [\"x\"]\n[top]\nat = \"top\"\nuses = [\"mid\", \"low/loud\"]\nfeatures = [\"x\", \"y\"]\n[mid]\nat = \"mid\"\nuses = [\"low\"]\nfeatures = [\"y\"]\n[low]\nat = \"low\"\nfeatures = [\"x\", \"loud\"]\n";
+        let at = in_a_folder("features", &[("layers.toml", text), ("frde-lang/layers.toml", ""), ("top/src/lib.frde", ""), ("mid/src/lib.frde", ""), ("low/src/lib.frde", "")]);
+        let features = |l: Layers| words(l).iter().map(|w| w.split(':').nth(1).unwrap().to_string()).collect::<Vec<_>>();
+        assert_eq!(features(Layers::up_to(&at, "top")), ["x,loud", "", "x"]);
+        assert_eq!(features(Layers { without_what_is_usual: true, ..Layers::up_to(&at, "top") }), ["loud", "", ""]);
+        assert_eq!(features(Layers { features: "y", ..Layers::up_to(&at, "mid") }), ["x", "y"]);
+        assert!(Layers { features: "z", ..Layers::up_to(&at, "mid") }.words().is_err_and(|why| why.contains("doesn't know z")));
+    }
+
+    #[test]
+    fn what_makes_no_sense_is_refused() {
+        for (text, why) in [
+            ("[a]\n", "needs either"), ("[a]\nat = \"a\"\n[a]\nat = \"b\"", "twice"), ("[a]\nat = \"a\"\nuse = [\"b\"]", "`use`"), ("[a]\nat = \"a\"\nuses = [\"b\"]\nuses = []", "`uses` is there twice at a"), ("[a]\nat = [\"a\"]", "`at`"),
+            ("[a\nat = 1", "] is missing"), ("at = \"x\"", "the beginning"), ("[a]\nat = \"a", "no end"), ("[a]\nat = \"a\"\nuses = [\"b\" \"c\"]", "] is missing"),
+        ] {
+            assert!(listed_in(text, Path::new("")).is_err_and(|e| e.contains(why)), "{text}");
+        }
+        let at = in_a_folder("circle", &[("layers.toml", "[a]\nat = \"a\"\nuses = [\"b\"]\n[b]\nat = \"b\"\nuses = [\"a\"]\n"), ("a/src/lib.frde", ""), ("b/src/lib.frde", "")]);
+        assert!(Layers::up_to(&at, "a").words().unwrap_err().contains("uses itself"));
+    }
 }

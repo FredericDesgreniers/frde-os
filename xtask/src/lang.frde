@@ -7,9 +7,9 @@ use crate::{
 use frde_tools::{
     compiler::{self, where_unchanged_functions_are_kept, Compile, KEEPS},
     every_file_in,
-    layers::Layers,
+    layers::{listed, Layer, Layers},
     run::{done, said},
-    system,
+    system, tests_of_layers,
     tests_of::ALL_LONGEST_FIRST,
     vault,
 };
@@ -56,7 +56,7 @@ pub fn page() -> Res<PathBuf> {
 }
 
 pub fn page_of_the_website() -> Res<PathBuf> {
-    for_browsers("site.wasm", Layers { for_the_website: true, ..Layers::up_to(&root(), "web") })
+    for_browsers("site.wasm", Layers { without_what_is_usual: true, ..Layers::up_to(&root(), "web") })
 }
 
 pub fn rest_of(page: &Path) -> PathBuf {
@@ -115,17 +115,10 @@ fn std_of(folder: &Path) -> PathBuf {
 }
 
 pub fn files_with_tests(root: &Path) -> Vec<String> {
-    let list = |folder: PathBuf| -> Vec<PathBuf> { fs::read_dir(folder).map(|all| all.map(|e| e.unwrap().path()).collect()).unwrap_or_default() };
-    let ours = |f: &PathBuf| f.extension().is_some_and(|e| e == "frde");
-    let mut all = vec![];
-    for layer in ["crates", "frde-db"].into_iter().flat_map(|all| list(root.join(all))).chain(["jobs", "xtask", "frde-lang/tools"].map(|f| root.join(f))) {
-        let inside = list(layer.join("src")).iter().any(|f| ours(f) && fs::read_to_string(f).unwrap().contains("#[test]"));
-        let one_program_for_all_in_src = ["src/lib.frde", "src/main.frde"].map(|f| layer.join(f)).into_iter().find(|f| f.is_file());
-        all.extend(one_program_for_all_in_src.filter(|_| inside));
-        all.extend(list(layer.join("tests")).into_iter().filter(ours));
-    }
+    let all = tests_of_layers::files_with_tests(root).unwrap_or_else(|why| panic!("{why}"));
+    let mut all: Vec<String> = all.iter().flat_map(|(_, files)| files).map(|f| f.strip_prefix(root).unwrap().to_str().expect("a name that is text").to_string()).collect();
     all.sort();
-    all.iter().map(|f| f.strip_prefix(root).unwrap().to_str().expect("a name that is text").to_string()).collect()
+    all
 }
 
 pub fn folder_and_name_of_a_test(file: &str) -> (&str, &str) {
@@ -134,7 +127,7 @@ pub fn folder_and_name_of_a_test(file: &str) -> (&str, &str) {
 }
 
 pub fn looks_for_mistakes_in_what_nothing_uses(file: &str) -> bool {
-    [SAME, HAS_ALL_OF_THE_DATABASE].contains(&file)
+    [SAME, HAS_ALL_OF_THE_DATABASE, HAS_ITS_SERVICE].contains(&file)
 }
 
 pub fn module(file: &str) -> &str {
@@ -152,14 +145,12 @@ const TOGETHER_WITH_THE_SLOWEST_FIRST: [(&str, &[&str]); 2] = [
 ];
 pub const SAME: &str = "crates/sim/tests/together";
 const HAS_ALL_OF_THE_DATABASE: &str = "frde-db/finance/tests/firm.frde";
+const HAS_ITS_SERVICE: &str = "frde-db/server/tests/service.frde";
 pub const NEW_KEYS: &str = "crates/sim/tests/encrypting";
 
-pub fn layer_as_its_tests_name_it(folder: &str) -> String {
-    match folder.strip_prefix("frde-db/") {
-        Some("access") => "frde_db".into(),
-        Some(part) => format!("db_{part}"),
-        None => folder.trim_start_matches("crates/").trim_start_matches("frde-lang/").into(),
-    }
+pub fn layer_in(layers: &[Layer], folder: &str) -> Res<String> {
+    let at = root().join(folder);
+    layers.iter().find(|l| !l.is_of_others && l.folder() == at).map(|l| l.name.clone()).ok_or(format!("no layer in layers.toml is in {folder}"))
 }
 
 type NameOrItsOnlyFile = String;
@@ -202,9 +193,10 @@ mod tests {
     #[test]
     fn every_file_with_tests_is_of_a_layer_that_can_be_compiled() {
         let root = root();
+        let layers = listed(&root).unwrap().layers;
         for file in files_with_tests(&root) {
-            let (folder, _) = file.split_once("/src/").or(file.split_once("/tests/")).unwrap();
-            if let Err(why) = Layers::up_to(&root, &layer_as_its_tests_name_it(folder)).words() {
+            let (folder, _) = folder_and_name_of_a_test(&file);
+            if let Err(why) = layer_in(&layers, folder).and_then(|layer| Layers::up_to(&root, &layer).words()) {
                 panic!("{file}: {why}");
             }
         }

@@ -195,7 +195,7 @@ impl Graph<'_> {
             kernel.needs = without_twice(kernel.needs);
             all.push(kernel);
         }
-        let for_the_website = |layer: &'static str| Layers { for_the_website: true, ..Layers::up_to(root, layer) };
+        let for_the_website = |layer: &'static str| Layers { without_what_is_usual: true, ..Layers::up_to(root, layer) };
         all.push(compiles(self.sources, &builds(APPS), &with(for_the_website("run"), true), APPS, &["--web", "--room", MEGABYTES_FOR_AN_APP])?);
         for (name, layers) in [(PAGE, Layers::up_to(root, "web")), (PAGE_OF_THE_WEBSITE, for_the_website("web"))] {
             let (tells, first) = (builds(&format!("{name} that tells")), builds(&format!("what runs first of {name}")));
@@ -344,7 +344,7 @@ impl Graph<'_> {
     fn builds_tests(sources: &Sources, kept: &Kept, name: &str, p: &TestProgram) -> Res<Job> {
         let (root, file, its) = (&root(), &p.file, &p.its);
         let (folder, test) = lang::folder_and_name_of_a_test(file);
-        let layer = &lang::layer_as_its_tests_name_it(folder);
+        let layer = &lang::layer_in(&frde_tools::layers::listed(root)?.layers, folder)?;
         let source = format!("target/together/{test}.frde");
         let whole = if its.is_empty() { test.to_string() } else { format!("../{source}") };
         let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
@@ -373,7 +373,7 @@ impl Graph<'_> {
         let mut all = vec![];
         for test in &ALL_LONGEST_FIRST {
             let (name, build) = (format!("the compiler's own tests/{}", test.name), builds(&format!("the compiler's test {}", test.name)));
-            let layers = Layers::up_to(root, "tools");
+            let layers = Layers::up_to(root, "frde-tools");
             let names: Vec<String> = layers.words()?.iter().map(|w| w.split_once('=').unwrap().0.to_string()).collect();
             let compile = Compile { by: compiler.clone(), its_std: root.join(&its_std).join("lib.frde"), ..with(layers, false) };
             let mut job = compiles(self.sources, &build, &compile, PROGRAM, &[])?;
@@ -387,7 +387,7 @@ impl Graph<'_> {
             let mut tries = self.in_chrome(&name, &["frde-lang/node.mjs"])?;
             let program = format!("compiler-{}", test.name);
             tries.words = vec![format!("{SEEN_AT}/{program}")];
-            let it_sees = ["frde-lang/", "crates/json/", "crates/json-derive/", "crates/web-ui/", "crates/web-data/", "crates/web-db/", "assets/fonts/"];
+            let it_sees = ["frde-lang/", "crates/json/", "crates/web-ui/", "crates/web-data/", "crates/web-db/", "assets/fonts/"];
             let files = it_sees.iter().flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
             tries.needs = self.sources.all_needs(files.chain(["do".to_string()]))?;
             tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
@@ -565,7 +565,7 @@ fn looks(together: &Together, name: &str) -> Res<()> {
         }
         NOTHING_USES => none(unused::problems(&root(), &lang::all_programs_of_a_check(&programs()), &lang::files_that_nothing_made(&root())?)),
         ENCRYPT => none(check::whether_encryption_is_found_where_it_is_and_only_there(&programs())),
-        ATTACKS => none(check::attacks_that_do_not_happen(&check::layers_of_the_system_and_the_compiler(), &check::tests_that_really_run(&programs()))),
+        ATTACKS => none(check::attacks_that_do_not_happen(&check::tests_that_really_run(&programs()))),
         WEBSITE => {
             let (site, target) = (root().join(SITE), root().join("target"));
             let _ = fs::remove_dir_all(&site);
@@ -626,7 +626,7 @@ fn with_the_graph<T>(root: &Path, kept: &Kept, only: Only, how_much: HowMuch, th
     let to = folder_for(root.join("target/tests"))?;
     let programs: Vec<TestProgram> = lang::programs_to_make_of(lang::files_with_tests(root)).into_iter().map(|(file, its)| {
         let (folder, test) = lang::folder_and_name_of_a_test(&file);
-        let goes_to = to.join(format!("{}-{test}", lang::layer_as_its_tests_name_it(folder)));
+        let goes_to = to.join(format!("{}-{test}", folder.replace('/', "-")));
         TestProgram { folder: folder.into(), goes_to, file, its }
     }).collect();
     let passed_on = programs.iter().map(|p| Program { file: p.file.clone(), its: p.its.clone(), folder: format!("{}/", p.folder), path: p.goes_to.to_string_lossy().to_string() }).collect();

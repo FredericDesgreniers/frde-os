@@ -1,7 +1,7 @@
 use crate::{
     compiler::Compile,
     folder_for,
-    layers::{cargo, folder, Layers, Tests},
+    layers::{cargo, listed, Layer, Layers, Tests},
     read,
     run::{done, shows},
     turn::turn_unless_taken,
@@ -15,22 +15,17 @@ use std::{
 
 const ENDS_WHAT_THEY_STARTED_TOO: [&str; 2] = ["timeout", "900"];
 
-fn with_tests(root: &Path) -> Vec<String> {
-    let mut crates: Vec<String> = fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
-    crates.sort();
-    crates.into_iter().chain(["db_disk", "db_wal", "db_runs", "db_facts", "frde_db", "db_finance", "db_client", "db_server", "tools", "jobs", "xtask"].map(String::from)).collect()
+pub fn files_with_tests(root: &Path) -> Res<Vec<(Layer, Vec<PathBuf>)>> {
+    let ours = listed(root)?.layers.into_iter().filter(|l| !l.is_of_others && !l.is_one_file());
+    Ok(ours.map(|l| (files_with_tests_of(&l), l)).filter(|(files, _)| !files.is_empty()).map(|(files, l)| (l, files)).collect())
 }
 
-fn tests_of(root: &Path, layer: &str) -> Vec<String> {
-    let at = root.join("frde-lang").join(folder(layer));
-    let ours = |folder: &str| {
-        let mut all: Vec<PathBuf> = crate::every_file_in(&at.join(folder)).into_iter().filter(|f| f.extension().is_some_and(|e| e == "frde")).collect();
-        all.retain(|f| folder != "tests" || f.parent() == Some(&at.join("tests")));
-        all
-    };
-    let inside = ours("src").iter().any(|f| read(f).is_ok_and(|t| t.contains("#[test]")));
-    let files = ours("tests").into_iter().map(|f| f.file_stem().unwrap().to_string_lossy().to_string());
-    inside.then(|| "inside".to_string()).into_iter().chain(files).collect()
+fn files_with_tests_of(layer: &Layer) -> Vec<PathBuf> {
+    let has_tests = |f: &PathBuf| f.extension().is_some_and(|e| e == "frde") && read(f).is_ok_and(|t| t.lines().any(|l| l.trim_start().starts_with("#[test]")));
+    let (at, src) = (layer.folder().join("tests"), layer.folder().join("src"));
+    let inside = crate::every_file_in(&src).iter().any(has_tests);
+    let one_program_for_all_in_src = layer.begins().filter(|_| inside);
+    one_program_for_all_in_src.into_iter().chain(crate::every_file_in(&at).into_iter().filter(|f| f.parent() == Some(&at) && has_tests(f))).collect()
 }
 
 fn run(root: &Path, layer: &str, tests: &str, names: &[String]) -> Res<()> {
@@ -39,7 +34,7 @@ fn run(root: &Path, layer: &str, tests: &str, names: &[String]) -> Res<()> {
     let _turn = (!quick).then(|| turn_unless_taken(root, "tests"));
     println!("== {layer} {tests}");
     let layers = Layers { tests: Some(Tests::named(tests)), ..Layers::up_to(root, layer) };
-    let at = layers.folder();
+    let at = layers.folder()?;
     let program = folder_for(root.join("frde-lang/target/run"))?.join(format!("{layer}-{}.t", tests.rsplit('/').next().unwrap().trim_end_matches(".frde")));
     let _ = fs::remove_file(&program);
     let vault = vault::piece_for_the_system(root)?;
@@ -55,17 +50,22 @@ pub fn run_those_of(root: &Path, words: &[String]) -> Res<()> {
     if let [layer, tests, names @ ..] = words {
         return run(root, layer, tests, names);
     }
-    let all = match words {
-        [all_of_it, ..] if all_of_it == "database" => with_tests(root).into_iter().filter(|l| l.contains("db")).collect(),
-        [layer, ..] => vec![layer.clone()],
-        [] => with_tests(root),
-    };
-    let failed: Vec<String> = all.iter().flat_map(|layer| tests_of(root, layer).into_iter().filter_map(move |tests| run(root, layer, &tests, &[]).err())).collect();
+    let mut all = files_with_tests(root)?;
+    match words {
+        [all_of_it, ..] if all_of_it == "database" => all.retain(|(l, _)| l.name.contains("db")),
+        [layer, ..] => {
+            let wanted = Layers::up_to(root, layer).folder()?;
+            all.retain(|(l, _)| l.folder() == wanted);
+        }
+        [] => {}
+    }
+    let name = |f: &PathBuf| if f.parent().is_some_and(|at| at.ends_with("src")) { "inside".to_string() } else { f.file_stem().unwrap().to_string_lossy().to_string() };
+    let failed: Vec<String> = all.iter().flat_map(|(layer, files)| files.iter().filter_map(move |f| run(root, &layer.name, &name(f), &[]).err())).collect();
     if failed.is_empty() { Ok(()) } else { Err(failed.join("\n")) }
 }
 
 pub fn run_program(root: &Path, layer: &str, file: &Path, args: &[String]) -> Res<()> {
-    let compile = Compile::by_hand(Layers::up_to(root, layer))?;
+    let compile = Compile::by_hand(Layers::for_a_program_with(root, layer))?;
     let program = folder_for(root.join("frde-lang/target/run"))?.join("program");
     compile.to(&program, &[&compile.layers.and_a_program(file)?])?;
     shows(Command::new(program).args(args))

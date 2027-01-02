@@ -33,7 +33,7 @@ pub fn run(language: &Language, _: &[String]) -> Res<String> {
 fn makes_itself_again(language: &Language) -> Res<()> {
     let to = language.at.join("target/run/by-itself");
     let _ = fs::remove_file(&to);
-    let layers = compiler_itself("");
+    let layers = compiler_itself(&language.at, "")?;
     language.makes(&layers.iter().map(|w| &w[..]).chain(["-o", &to.to_string_lossy()]).collect::<Vec<_>>(), 12)?;
     let same = fs::read(&to).ok() == fs::read(&language.frde).ok();
     if same { Ok(()) } else { Err("it makes another one than itself".into()) }

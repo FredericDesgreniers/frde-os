@@ -1,27 +1,37 @@
-# Which layer may use what. `./do check` enforces it, in both directions: what
-# isn't listed is refused, and what is listed but unused has to go.
+# What this is made of, and which layer may use what. The tools compile a layer from what is listed here and nothing else, and
+# `./do check` refuses what is listed but unused.
 #
 # A change here is a change to the architecture, so ask the owner first. What
 # each layer is for is at the top of its lib.frde or main.frde, or .rs for what stays Rust.
 #
+# `at` is its folder, and `from` says that it's someone else's library, in the version of `Cargo.lock`. `tests` are what only its
+# tests use, and `pages` what only its web pages use.
+#
 # `pure` layers have no operating system under them and no unsafe code, so the
-# simulator can run exactly what the machine runs. "crate/feature" is a feature
-# of one of our own crates that has to be allowed by name.
+# simulator can run exactly what the machine runs.
+#
+# `features` are parts of a layer that can be left out. "layer/feature" under `uses` turns one on, and so does `usual` wherever it's known.
+#
+# `makes_instructions` is for the back half of the compiler, and for `fos-run`, which makes instructions of apps with that. No other layer can use it,
+# and what is `private` in another repo nobody here can.
 #
 # `attacks` are the tests that play the enemy: they feed a layer the worst of what
 # its contract says it distrusts, as the file of the test program and the name of
 # the test, "e2e" and a case, or "frde-lang" and one of the compiler's own tests. Every layer that distrusts something needs one.
 
-[fos-json-derive]
-uses = []
+repos = ["frde-lang"]
+# Programs for Linux and Windows. The page at frde.me/os is built without what is usual, as it has nothing of them.
+usual = ["programs"]
 
-# What makes and tries the compiler and everything that it compiles. It comes before all else, so it needs nothing.
 [frde-tools]
+at = "frde-lang/tools"
 uses = []
 
 # Work as a graph, for whoever checks this project. It starts other programs and remembers in the database of the computer what they made.
 [frde-jobs]
-uses = ["db-client", "db-server", "fos-json", "frde-tools"]
+at = "jobs"
+uses = ["db-client", "fos-json", "frde-tools"]
+tests = ["db-server"]
 attacks = [
     "jobs/tests/runs.frde what_a_job_did_not_name_is_not_there_and_makes_it_fail",
     "jobs/tests/runs.frde whoever_is_stopped_gives_its_room_back",
@@ -29,90 +39,19 @@ attacks = [
 ]
 
 [fos-json]
+at = "crates/json"
 pure = true
-uses = ["fos-json-derive"]
+uses = []
 attacks = [
     "crates/json/tests/hostile.frde broken_text_is_an_error",
     "crates/json/tests/hostile.frde keys_made_to_collide_are_not_slow",
     "crates/json/tests/hostile.frde nothing_takes_forever",
 ]
 
-# The database, a thing of its own in `frde-db`. Nothing in it knows of the system, and others will use it too.
-[db-disk]
-pure = true
-uses = ["db-sim"]
-attacks = ["frde-db/disk/tests/mirrors.frde what_is_read_is_right_or_said_to_be_unreadable"]
-
-[db-wal]
-pure = true
-uses = ["db-disk", "db-sim"]
-attacks = ["frde-db/wal/tests/ring.frde garbage_is_never_a_record_and_never_crashes_us"]
-
-[db-runs]
-pure = true
-uses = ["db-disk", "db-sim", "db-wal", "miniz_oxide"]
-attacks = [
-    "frde-db/runs/tests/chaos.frde a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything",
-    "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_a_damaged_start_never_makes_it_a_new_one",
-    "frde-db/runs/tests/chaos.frde garbage_never_crashes_us",
-    "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied",
-    "frde-db/runs/tests/chaos.frde someone_elses_disk_is_refused",
-    "frde-db/runs/tests/chaos.frde whatever_is_left_of_its_two_starts_a_disk_opens_or_says_why_not",
-    "frde-db/runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
-    "frde-db/runs/tests/compact.frde a_few_bytes_never_ask_for_much_memory",
-    "frde-db/runs/tests/compact.frde no_bytes_crash_whoever_expands_them",
-]
-
-[db-facts]
-pure = true
-uses = ["db-disk", "db-runs", "db-sim"]
-attacks = ["frde-db/facts/tests/rules.frde a_record_from_outside_never_crashes_a_copy"]
-
-# Roles, users and what each may see. Whoever uses the database uses this one.
-[frde-db]
-pure = true
-uses = ["db-disk", "db-facts", "db-sim"]
-attacks = [
-    "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told",
-    "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may_not_see",
-    "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer",
-    "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see",
-    "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do",
-    "frde-db/access/tests/enemy.frde what_was_written_between_two_is_told_to_who_may_see_both",
-    "frde-db/access/tests/enemy.frde who_may_only_forget_their_own_shows_nothing_that_others_forgot",
-    "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it",
-]
-
-# Only for tests: a disk that breaks, and a made-up trading firm that pushes the database.
-[db-sim]
-uses = ["db-disk"]
-
-[db-finance]
-uses = ["db-sim", "frde-db"]
-attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
-
-# How a program uses that service: it asks, waits while it's away, and asks again. Who only needs this doesn't get the database with it.
-[db-client]
-uses = ["fos-json"]
-attacks = [
-    "frde-db/client/tests/restarts.frde an_answer_that_is_cut_off_anywhere_is_asked_for_again",
-    "frde-db/client/tests/restarts.frde nonsense_is_never_taken_for_an_answer",
-]
-
-# The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
-[db-server]
-uses = ["db-client", "db-sim", "fos-json", "frde-db"]
-attacks = [
-    "frde-db/server/tests/copies.frde a_copy_never_follows_another_database",
-    "frde-db/server/tests/copies.frde whatever_a_copy_hears_it_goes_on",
-    "frde-db/server/tests/service.frde whatever_is_asked_it_goes_on",
-    "frde-db/server/tests/two_computers.frde what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it",
-    "frde-db/server/tests/two_computers.frde whoever_asks_about_another_database_is_not_written_down_as_the_copy",
-]
-
 # The cryptography, which stays Rust. The tests reach it as the system does, through the piece that rustc makes of it.
 # What `pure` says is about the Rust: `lib.frde` is the border to that piece, and calls it with `unsafe`.
 [fos-vault]
+at = "crates/vault"
 pure = true
 uses = ["chacha20poly1305", "getrandom", "ml-kem", "p256", "rustls", "rustls-rustcrypto", "sha2", "webpki-roots"]
 attacks = [
@@ -125,18 +64,22 @@ attacks = [
 ]
 
 [fos-net]
+at = "crates/net"
 pure = true
 uses = ["fos-vault", "miniz_oxide"]
 attacks = ["crates/sim/tests/net.frde fuzz_a", "crates/sim/tests/net.frde hostile_packed_answers", "crates/sim/tests/net.frde nobody_answers_in_advance", "crates/sim/tests/net.frde only_the_system_reaches_its_services"]
 
 [fos-map]
+at = "crates/map"
 pure = true
 uses = ["libm"]
 attacks = ["crates/sim/tests/screen.frde hostile_tiles_a", "crates/sim/tests/worst.frde maps_only_take_so_much_memory"]
 
 [fos-picture]
+at = "crates/picture"
 pure = true
 uses = ["miniz_oxide", "zune-core", "zune-jpeg"]
+features = ["programs"]
 attacks = [
     "crates/picture/tests/files.frde hostile_files",
     "crates/picture/tests/files.frde enormous_ones_are_refused",
@@ -145,24 +88,30 @@ attacks = [
 ]
 
 [fos-ui]
+at = "crates/ui"
 pure = true
-uses = ["fontdue", "fos-json", "fos-map", "fos-picture", "fos-picture/programs"]
+uses = ["fontdue", "fos-json", "fos-map", "fos-picture"]
+features = ["programs"]
 attacks = ["crates/sim/tests/screen.frde fuzz_trees_a"]
 
 # The same components for a web page, where the browser puts them in place. It's made of tags, so only frde-lang can compile it. Tests in `ui` keep its colors, sizes and icons the same.
 [fos-web-ui]
+at = "crates/web-ui"
 uses = []
 
 # Narrow tables, a sidebar that folds and what else a page with a lot of data needs, in the colors and letters of `web-ui`. Only frde-lang can compile it too.
 [fos-web-data]
+at = "crates/web-data"
 uses = ["fos-web-ui"]
 
 # What is in a database, for any page to show: that of the system and those of other programs. Whoever has the page answers its questions.
 [fos-web-db]
+at = "crates/web-db"
 uses = ["fos-web-data", "fos-web-ui"]
 attacks = ["frde-lang javascript"]
 
 [fos-app]
+at = "crates/app"
 pure = true
 uses = ["fos-json", "fos-ui"]
 attacks = ["crates/app/tests/hostile.frde a_space_that_lies"]
@@ -170,7 +119,11 @@ attacks = ["crates/app/tests/hostile.frde a_space_that_lies"]
 # Compiles apps and runs them, always in a space away from the system: in a program of its own in the outer ring of the processor, or on a web
 # page in one of WebAssembly. The kernel and the page only carry the finished program. It has the back half of the compiler, which no other layer can use.
 [fos-run]
+at = "crates/run"
+makes_instructions = true
 uses = ["fos-app", "fos-json", "fos-ui", "frde-base", "frde-code", "frde-fast", "frde-ir", "libm"]
+# `alone` is a program of its own, for the real machine. With `clean`, what nobody can reach any more is cleared away at every place where that can happen, for the tests.
+features = ["alone", "clean"]
 attacks = [
     "crates/run/tests/language.frde fuzz",
     "crates/run/tests/language.frde nothing_runs_away",
@@ -178,6 +131,7 @@ attacks = [
 
 # What a program made for Linux is told. The kernel gives it pages and time, and starts the programs in the outer ring.
 [fos-linux]
+at = "crates/linux"
 pure = true
 uses = []
 attacks = [
@@ -218,13 +172,17 @@ attacks = [
 ]
 
 [fos-layout]
+at = "crates/layout"
 pure = true
 uses = ["fos-json"]
 attacks = ["crates/layout/tests/language.frde hostile_layouts"]
 
 [fos-harness]
+at = "crates/harness"
 pure = true
-uses = ["fos-app", "fos-json", "fos-layout", "fos-ui", "fos-ui/programs", "frde-db"]
+uses = ["fos-app", "fos-json", "fos-layout", "fos-ui", "frde-db"]
+# `simulator` lets tests break the disk under a running system. Nothing real may turn it on.
+features = ["programs", "simulator"]
 attacks = [
     "crates/sim/tests/screen.frde fuzz_replies",
     "crates/sim/tests/effects.frde hostile_versions",
@@ -245,12 +203,15 @@ attacks = [
 ]
 
 [fos-effects]
+at = "crates/effects"
 pure = true
-uses = ["fos-harness", "fos-harness/programs", "fos-json", "fos-net"]
+uses = ["fos-harness", "fos-json", "fos-net"]
+features = ["programs"]
 attacks = ["crates/sim/tests/effects.frde a_map_can_not_lead_elsewhere", "crates/sim/tests/effects.frde hostile_a", "crates/sim/tests/effects.frde hostile_answers_about_versions"]
 
 # Runs next to the machine, in `xtask`, and in the simulator.
 [fos-t3]
+at = "crates/t3"
 pure = true
 uses = ["fos-json"]
 attacks = [
@@ -265,8 +226,10 @@ attacks = [
 
 # What a machine and the screens elsewhere that show it tell each other.
 [fos-link]
+at = "crates/link"
 pure = true
-uses = ["fos-harness", "fos-harness/programs", "fos-json", "fos-picture", "fos-picture/programs", "frde-db"]
+uses = ["fos-harness", "fos-json", "fos-picture", "frde-db"]
+features = ["programs"]
 attacks = [
     "crates/sim/tests/link.frde hostile_screens",
     "crates/sim/tests/link.frde hostile_players",
@@ -277,8 +240,10 @@ attacks = [
 ]
 
 [fos-shell]
+at = "crates/shell"
 pure = true
-uses = ["fos-app", "fos-harness", "fos-harness/programs", "fos-json", "fos-layout", "fos-ui", "fos-ui/programs"]
+uses = ["fos-app", "fos-harness", "fos-json", "fos-layout", "fos-ui"]
+features = ["programs"]
 attacks = [
     "crates/sim/tests/screen.frde random_input_a",
     "crates/sim/tests/screen.frde random_input_d",
@@ -286,14 +251,18 @@ attacks = [
 ]
 
 [fos-kernel]
-uses = ["fos-effects", "fos-effects/programs", "fos-harness", "fos-link", "fos-link/programs", "fos-linux", "fos-net", "fos-shell", "fos-shell/programs", "fos-ui", "fos-vault", "frde-db"]
+at = "crates/kernel"
+uses = ["fos-effects", "fos-harness", "fos-link", "fos-linux", "fos-net", "fos-shell", "fos-ui", "fos-vault", "frde-db"]
+# For `./do e2e`: with `registers`, interrupts spoil every vector register, and the kernel looks whether anyone notices.
+features = ["registers"]
 attacks = ["crates/sim/tests/heap.frde whoever_leaves_only_holes_still_leaves_the_system_its_share_in_long_spans", "e2e bad-disk", "e2e bad-net", "e2e programs", "e2e spaces"]
 
 # The kernel's place when the machine runs in a web page.
 [fos-web]
-uses = [
-    "fos-effects", "fos-effects/programs", "fos-harness", "fos-harness/programs", "fos-json", "fos-link", "fos-link/programs", "fos-net", "fos-shell", "fos-shell/programs", "fos-ui", "fos-ui/programs", "fos-web-data", "fos-web-db", "fos-web-ui", "frde-db",
-]
+at = "crates/web"
+uses = ["fos-effects", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-shell", "fos-ui", "frde-db"]
+pages = ["fos-web-data", "fos-web-db", "fos-web-ui"]
+features = ["programs"]
 attacks = [
     "crates/sim/tests/browser.frde a_hostile_page_changes_nothing",
     "crates/sim/tests/look.frde a_disk_at_rest_says_the_same_as_its_machine_and_is_never_written",
@@ -302,20 +271,19 @@ attacks = [
 
 # The other end of the simulated network, which is other people's Rust and C.
 [fos-far]
+at = "crates/far"
 uses = ["rcgen", "rustls", "smoltcp"]
 
 [fos-sim]
-uses = [
-    "db-sim", "fos-app", "fos-effects", "fos-effects/programs", "fos-far", "fos-harness", "fos-harness/programs", "fos-harness/simulator", "fos-json", "fos-link", "fos-net", "fos-run", "fos-shell",
-    "fos-shell/programs", "fos-t3", "fos-ui", "fos-web", "fos-web/programs", "frde-db",
-]
+at = "crates/sim"
+uses = ["db-sim", "fos-app", "fos-far", "fos-harness/simulator", "fos-json", "fos-net", "fos-run", "fos-shell", "fos-ui", "frde-db"]
+tests = ["fos-effects", "fos-link", "fos-t3", "fos-web"]
 
 # The compiler stands by itself: its layers are in `frde-lang/layers.toml`, and nothing here but `fos-run` can use them.
 
 [xtask]
-uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "fos-web/programs", "frde-db", "frde-jobs", "frde-tools", "miniz_oxide",
-]
+at = "xtask"
+uses = ["fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "frde-jobs", "frde-tools", "miniz_oxide"]
 attacks = [
     "xtask/src/main.frde web::junk_from_visitors_is_harmless",
     "xtask/src/main.frde relay::browsers_only_get_and_say_their_own",
@@ -335,3 +303,125 @@ attacks = [
     "xtask/src/main.frde t3::tests::pictures_from_a_thread",
     "xtask/src/main.frde updates::tests::only_asks_for_the_newest",
 ]
+
+# The database, a thing of its own in `frde-db`. Nothing in it knows of the system, and others will use it too.
+[db-disk]
+at = "frde-db/disk"
+pure = true
+uses = []
+tests = ["db-sim"]
+attacks = ["frde-db/disk/tests/mirrors.frde what_is_read_is_right_or_said_to_be_unreadable"]
+
+[db-wal]
+at = "frde-db/wal"
+pure = true
+uses = ["db-disk"]
+tests = ["db-sim"]
+attacks = ["frde-db/wal/tests/ring.frde garbage_is_never_a_record_and_never_crashes_us"]
+
+[db-runs]
+at = "frde-db/runs"
+pure = true
+uses = ["db-disk", "db-wal", "miniz_oxide"]
+tests = ["db-sim"]
+attacks = [
+    "frde-db/runs/tests/chaos.frde a_database_whose_start_still_says_that_the_disk_is_old_opens_with_everything",
+    "frde-db/runs/tests/chaos.frde a_disk_that_grew_still_opens_and_a_damaged_start_never_makes_it_a_new_one",
+    "frde-db/runs/tests/chaos.frde garbage_never_crashes_us",
+    "frde-db/runs/tests/chaos.frde only_an_old_disk_is_emptied",
+    "frde-db/runs/tests/chaos.frde someone_elses_disk_is_refused",
+    "frde-db/runs/tests/chaos.frde whatever_is_left_of_its_two_starts_a_disk_opens_or_says_why_not",
+    "frde-db/runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
+    "frde-db/runs/tests/compact.frde a_few_bytes_never_ask_for_much_memory",
+    "frde-db/runs/tests/compact.frde no_bytes_crash_whoever_expands_them",
+]
+
+[db-facts]
+at = "frde-db/facts"
+pure = true
+uses = ["db-disk", "db-runs"]
+tests = ["db-sim"]
+attacks = ["frde-db/facts/tests/rules.frde a_record_from_outside_never_crashes_a_copy"]
+
+# Roles, users and what each may see. Whoever uses the database uses this one.
+[frde-db]
+at = "frde-db/access"
+pure = true
+uses = ["db-facts"]
+tests = ["db-sim"]
+attacks = [
+    "frde-db/access/tests/enemy.frde a_right_that_is_taken_away_is_gone_at_once_and_those_who_wait_are_told",
+    "frde-db/access/tests/enemy.frde nobody_writes_their_way_to_what_they_may_not_see",
+    "frde-db/access/tests/enemy.frde nothing_a_user_may_not_see_changes_any_answer",
+    "frde-db/access/tests/enemy.frde who_did_what_is_only_told_about_what_they_can_see",
+    "frde-db/access/tests/enemy.frde what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do",
+    "frde-db/access/tests/enemy.frde what_was_written_between_two_is_told_to_who_may_see_both",
+    "frde-db/access/tests/enemy.frde who_may_only_forget_their_own_shows_nothing_that_others_forgot",
+    "frde-db/access/tests/enemy.frde whoever_has_every_right_but_to_see_the_past_never_sees_any_of_it",
+]
+
+# Only for tests: a disk that breaks, and a made-up trading firm that pushes the database.
+[db-sim]
+at = "frde-db/sim"
+uses = ["db-disk"]
+
+[db-finance]
+at = "frde-db/finance"
+uses = ["db-sim", "frde-db"]
+attacks = ["frde-db/finance/tests/firm.frde a_day_at_the_firm_a"]
+
+# How a program uses that service: it asks, waits while it's away, and asks again. Who only needs this doesn't get the database with it.
+[db-client]
+at = "frde-db/client"
+uses = ["fos-json"]
+attacks = [
+    "frde-db/client/tests/restarts.frde an_answer_that_is_cut_off_anywhere_is_asked_for_again",
+    "frde-db/client/tests/restarts.frde nonsense_is_never_taken_for_an_answer",
+]
+
+# The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
+[db-server]
+at = "frde-db/server"
+uses = ["db-client", "fos-json", "frde-db"]
+tests = ["db-sim"]
+attacks = [
+    "frde-db/server/tests/copies.frde a_copy_never_follows_another_database",
+    "frde-db/server/tests/copies.frde whatever_a_copy_hears_it_goes_on",
+    "frde-db/server/tests/service.frde whatever_is_asked_it_goes_on",
+    "frde-db/server/tests/two_computers.frde what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it",
+    "frde-db/server/tests/two_computers.frde whoever_asks_about_another_database_is_not_written_down_as_the_copy",
+]
+
+# Other people's libraries that we compile. `deny.toml` says what they have to be like.
+[adler2]
+from = "crates.io"
+
+[core_maths]
+from = "crates.io"
+uses = ["libm"]
+
+[fontdue]
+from = "crates.io"
+uses = ["core_maths", "hashbrown", "ttf-parser"]
+features = ["hashbrown"]
+
+[libm]
+from = "crates.io"
+
+[miniz_oxide]
+from = "crates.io"
+uses = ["adler2"]
+features = ["with-alloc"]
+
+[ttf-parser]
+from = "crates.io"
+uses = ["core_maths"]
+features = ["no-std-float", "opentype-layout", "apple-layout", "variable-fonts", "glyph-names"]
+
+[zune-core]
+from = "crates.io"
+
+[zune-jpeg]
+from = "crates.io"
+uses = ["zune-core"]
+features = ["scaled"]

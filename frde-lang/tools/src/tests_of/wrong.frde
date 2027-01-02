@@ -24,7 +24,7 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
         let (source, made) = (to.join(format!("{name}.frde")), to.join(format!("{name}.out")));
         write(&source, if text.contains("fn main") { text.clone() } else { format!("{text}fn main() {{}}\n") })?;
         let (what, made) = (format!("a={}", source.display()), made.to_string_lossy());
-        let json = ["fos_json_derive=std/json_derive.frde", "fos_json=../crates/json/src/lib.frde::fos_json_derive"];
+        let json = ["fos_json=../crates/json/src/lib.frde"];
         let with = if name.starts_with("json-") { &json[..] } else { &[] };
         let compiled = ends_and_says(language.told(&language.frde).args(with).args([&what[..], "-o", &made]), LONG_FOR_A_SMALL_ONE)?;
         if name.ends_with("+more") {

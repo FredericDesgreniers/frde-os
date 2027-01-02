@@ -231,7 +231,7 @@ const ONLY_WHERE_PROGRAMS_FOR_LINUX_AND_WINDOWS_RUN: [&str; 9] = ["is_drawn_by_t
 
 fn has_nothing_of_the_programs_for_linux_and_windows(name: &str, all: &[u8]) -> Res<()> {
     match ONLY_WHERE_PROGRAMS_FOR_LINUX_AND_WINDOWS_RUN.into_iter().find(|word| has(all, word)) {
-        Some(word) => Err(format!("{name} has \"{word}\" in it. Programs for Linux and Windows are only for people's own machines, and the website has nothing of them: see `programs` in crates/harness/Cargo.toml.")),
+        Some(word) => Err(format!("{name} has \"{word}\" in it. Programs for Linux and Windows are only for people's own machines, and the website has nothing of them: see `usual` in layers.toml.")),
         None => Ok(()),
     }
 }
