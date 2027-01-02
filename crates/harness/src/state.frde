@@ -1433,7 +1433,7 @@ impl State {
                 self.updating |= matches!(effect, EffectKind::Update { .. });
                 let state = EffectState::Waiting { not_before: ev.at.saturating_add(if effect.watches() { NEWS_COMES_AT_MOST_EVERY_MS } else { 0 }) };
                 let wanted_by_the_person = self.comes_from_what_was_done_by_hand(turn_that_waits.or(ev.for_turn()), ev.cause.unwrap_or(first));
-                let may_quote_what_was_erased = self.erasing.keys().any(|p| may_quote(of, p));
+                let may_quote_what_was_erased = self.is_erasing_what_these_may_quote(of);
                 let e = Effect { by: ev.by.clone(), cause: ev.cause.unwrap_or(self.events), kind: effect.clone(), state, requested_at: ev.at, times_the_system_went_down_on_it: 0, attempts: 0, turn_that_waits: None, asker: ev.asker, wanted_by_the_person, of: of.clone(), may_quote_what_was_erased, size: request_size_beyond_what_always_fits(effect, of) };
                 self.effects.insert(*id, e);
                 self.wait_for(*id, *turn_that_waits);
@@ -1674,6 +1674,9 @@ impl State {
             n += 1;
         }
         free
+    }
+    pub(crate) fn is_erasing_what_these_may_quote(&self, of: &[String]) -> bool {
+        self.erasing.keys().any(|p| may_quote(of, p))
     }
     pub(crate) fn files_that_may_quote(&self, path: &str) -> Vec<String> {
         self.files.iter().filter(|(_, f)| may_quote(&f.of, path)).map(|(p, _)| p.clone()).collect()

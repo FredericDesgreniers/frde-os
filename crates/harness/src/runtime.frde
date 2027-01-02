@@ -1825,8 +1825,7 @@ impl<D: BlockDevice> Runtime<D> {
             EffectKind::Program(_) => self.what_this_may_quote(false),
             EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. } | EffectKind::App { .. } => vec![],
         };
-        let may_quote_what_is_being_erased = self.state.erasing.keys().any(|path| may_quote(&of, path));
-        if may_quote_what_is_being_erased {
+        if self.state.is_erasing_what_these_may_quote(&of) {
             effect.forget_what_it_was_given();
         }
         self.emit(by, Body::EffectRequested { id, effect, turn_that_waits: turn, of });
@@ -2216,10 +2215,6 @@ impl<D: BlockDevice> Runtime<D> {
         for id in self.state.programs_that_ran_each_time_the_system_went_down() {
             self.finish(id, EffectResult::Failed("the system went down each time that it ran, so it isn't started again".into()));
         }
-        #[cfg(feature = "programs")]
-        for id in self.state.programs_that_wait_but_have_forgotten_what_for() {
-            self.finish(id, EffectResult::Failed("a file that it was told something of is being erased, so it isn't started".into()));
-        }
         let effects = &self.state.effects;
         self.jobs.retain(|id, _| effects.contains_key(id));
         let jobs = &self.jobs;
@@ -2341,6 +2336,10 @@ impl<D: BlockDevice> Runtime<D> {
             } else {
                 self.request(&Actor::System, EffectKind::Model { turn });
             }
+        }
+        #[cfg(feature = "programs")]
+        for id in self.state.programs_that_wait_but_have_forgotten_what_for() {
+            self.finish(id, EffectResult::Failed("a file that it was told something of is being erased, so it isn't started".into()));
         }
         let online = self.state.network.is_some();
         let waits_for_the_person: Vec<u64> = self.account_that_the_person_can_be_asked_for.iter().flat_map(|a| self.state.what_the_person_wants_from_an_account(a)).collect();
