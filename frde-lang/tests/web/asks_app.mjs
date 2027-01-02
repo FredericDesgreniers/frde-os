@@ -14,7 +14,7 @@ const program_of = (app) => mac ? `${app}.app/Contents/MacOS/${path.basename(app
 const style_of = (app) => mac ? `${app}.app/Contents/Resources/page.css` : `${app}.css`;
 const home = (name) => { const at = path.join(folder, name); fs.mkdirSync(at, { recursive: true }); return at; };
 // WHY: the name of a socket can only have about a hundred letters, and a checkout can be anywhere.
-const short = fs.mkdtempSync(path.join(os.tmpdir(), "a-")), temporary = (at) => { const t = path.join(short, path.basename(at)); fs.mkdirSync(t, { recursive: true }); return t; };
+const short = fs.mkdtempSync(path.join(os.tmpdir(), "a-")), numbers = [], temporary = (at) => { const name = path.basename(at); if (!numbers.includes(name)) numbers.push(name); const t = path.join(short, `${numbers.indexOf(name)}`); fs.mkdirSync(t, { recursive: true }); return t; };
 const ended = (child) => new Promise((done) => child.exitCode !== null || child.signalCode !== null ? done() : child.once("exit", done));
 const soon = async (yes, most = 8000) => { for (const until = Date.now() + most; !yes() && Date.now() < until;) await new Promise((r) => setTimeout(r, 20)); return yes(); };
 const free_port = () => new Promise((done) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => done(port)); }); });
