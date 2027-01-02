@@ -326,6 +326,8 @@ else one in its `.git`. To remove a checkout, `git worktree remove` needs `--for
   moves `main` in those first and here last. If two branches changed the same repo, its version here never has to be merged by hand.
 - A repo without work of this branch stays at the version that `main` here names, also if its own `main` is newer because somebody landed it from another repo. `./do update` takes the newest on this computer of all, which lands like
   any other change, also with the owner's yes if it changes what only they decide. If that had its yes where it landed, pass it on.
+- A commit from before they were repos has their files in itself. After going back to one and forward again, `git -C <repo> checkout .` brings back what a repo inside may miss. To take work in these folders over from
+  a branch of that time: `git diff main...<branch> -- <repo> | git -C <repo> apply -p2 --3way`.
 
 ## Layers
 
