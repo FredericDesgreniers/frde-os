@@ -1,6 +1,6 @@
 # Rules that must always hold, each with the code that sees to it and the test
-# that guards it. `./os check` puts `without` in the place of `code`, one rule
-# at a time, and fails unless the test notices. `./os rules` does only that.
+# that guards it. `./do check` puts `without` in the place of `code`, one rule
+# at a time, and fails unless the test notices. `./do rules` does only that.
 #
 # The test runs once more for each rule that it guards. So choose a quick one, and
 # if it tries much else too, make a small one of the part that notices.
@@ -761,6 +761,34 @@ file = "crates/effects/src/lib.frde"
 code = "to == To::Service"
 without = "true"
 test = "crates/sim/tests/effects.frde what_someone_chose_never_reaches_our_services"
+
+[[rule]]
+rule = "The door to T3 Code is open to the program t3-code alone, and to nothing that was asked of it"
+file = "crates/linux/src/door.frde"
+code = "asked.args == [MAY_GO_THROUGH]"
+without = "true"
+test = "crates/linux/tests/calls.frde only_the_program_t3_code_of_the_disk_gets_out_and_only_if_nothing_is_asked_of_it"
+
+[[rule]]
+rule = "What is typed for the program t3-code, or a folder to start in, closes the door"
+file = "crates/linux/src/door.frde"
+code = "asked.input.is_empty() && asked.folder.is_empty()"
+without = "true"
+test = "crates/linux/tests/calls.frde only_the_program_t3_code_of_the_disk_gets_out_and_only_if_nothing_is_asked_of_it"
+
+[[rule]]
+rule = "What an agent writes and calls t3-code doesn't get through the door, also if the disk has none or isn't whole"
+file = "crates/linux/src/run.frde"
+code = "&WHERE_PROGRAMS_ARE[..1]"
+without = "&WHERE_PROGRAMS_ARE[..]"
+test = "crates/linux/tests/calls.frde only_the_program_t3_code_of_the_disk_gets_out_and_only_if_nothing_is_asked_of_it"
+
+[[rule]]
+rule = "What the system said on a connection to its services isn't used by anyone else"
+file = "crates/net/src/lib.frde"
+code = "self.asks == Asks::Anyone"
+without = "true"
+test = "crates/sim/tests/net.frde only_the_system_reaches_its_services"
 
 [[rule]]
 rule = "Headers for one site aren't sent to another"

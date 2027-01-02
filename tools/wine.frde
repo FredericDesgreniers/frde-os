@@ -2,7 +2,6 @@ use std::{
     env,
     error::Error,
     fs,
-    io::Write,
     os::unix::fs::{symlink, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
@@ -10,7 +9,7 @@ use std::{
 
 type Res<T> = Result<T, Box<dyn Error>>;
 
-const WHAT_WINE_NEEDS: &str = "busybox-static fontconfig-config fonts-liberation libatomic1 libbrotli1 libbsd0 libbz2-1.0 libc6 libexpat1 libffi8 libfontconfig1 libfreetype6 libgcc-s1 \
+const WHAT_WINE_NEEDS: &str = "fontconfig-config fonts-liberation libatomic1 libbrotli1 libbsd0 libbz2-1.0 libexpat1 libffi8 libfontconfig1 libfreetype6 libgcc-s1 \
     libglib2.0-0t64 libgraphite2-3 libharfbuzz0b liblzma5 libmd0 libpcre2-8-0 libpng16-16t64 libstdc++6 libunwind8 libwayland-client0 libwayland-egl1 libwayland-server0 libxkbcommon0 \
     libxkbregistry0 libxml2-16 libz-mingw-w64 xkb-data zlib1g";
 const WHAT_DRAWS_WITHOUT_A_GRAPHICS_CARD: &str = "libdrm-amdgpu1 libdrm-intel1 libdrm2 libedit2 libegl-mesa0 libegl1 libelf1t64 libgbm1 libgl1 libglvnd0 libglx0 libllvm22 libopengl0 libpciaccess0 \
@@ -19,6 +18,19 @@ const WHAT_DRAWS_WITHOUT_A_GRAPHICS_CARD: &str = "libdrm-amdgpu1 libdrm-intel1 l
 const WINE: &str = "wine-stable_11.0.0.0~resolute-1_amd64.deb";
 const HASH_OF_WINE: &str = "3ea2463584eb0891f3e1230c3d1d71d09c9f3a03f696d46d98d79bce17808194";
 const WHERE_WINE_IS: &str = "opt/wine-stable";
+const WHAT_CHROME_NEEDS: &str = "fontconfig-config fonts-dejavu-core fonts-liberation libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatomic1 libatspi2.0-0t64 libavahi-client3 libavahi-common3 \
+    libblkid1 libbrotli1 libbsd0 libbz2-1.0 libcairo2 libcap2 libcom-err2 libcups2t64 libcurl4t64 libdatrie1 libdbus-1-3 libdrm2 libexpat1 libffi8 libfontconfig1 libfreetype6 libfribidi0 libgbm1 libgcc-s1 \
+    libglib2.0-0t64 libgmp10 libgnutls30t64 libgraphite2-3 libgssapi-krb5-2 libharfbuzz0b libhogweed6t64 libidn2-0 libk5crypto3 libkeyutils1 libkrb5-3 libkrb5support0 libldap2 liblzma5 libmd0 libmount1 \
+    libnettle8t64 libnghttp2-14 libnspr4 libnss3 libp11-kit0 libpango-1.0-0 libpcre2-8-0 libpixman-1-0 libpng16-16t64 libpsl5t64 librtmp1 libsasl2-2 libselinux1 libssh2-1t64 libssl3t64 libstdc++6 \
+    libsystemd0 libtasn1-6 libthai-data libthai0 libudev1 libunistring5 libvulkan1 libwayland-client0 libwayland-server0 libx11-6 libxau6 libxcb-render0 libxcb-shm0 libxcb1 libxcomposite1 libxdamage1 libxdmcp6 \
+    libxext6 libxfixes3 libxi6 libxkbcommon0 libxrandr2 libxrender1 libxres1 libsqlite3-0 libzstd1 xkb-data zlib1g";
+// WHY: Chrome's own sandbox asks Linux for more than there is here, and the whole run is in one already. It only ever shows one site.
+const STARTS_T3_CODE: &str = r#"#!/bin/sh
+export HOME=/home XDG_CONFIG_HOME=/home/.config
+exec /opt/google/chrome/chrome --app=http://127.0.0.1:3773/sign-in-from-frde_os --start-maximized --test-type --no-sandbox --no-zygote --ozone-platform=wayland --disable-gpu --disable-dev-shm-usage \
+    --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --disable-sync --disable-breakpad --disable-crash-reporter --disable-extensions --password-store=basic \
+    --user-data-dir=/tmp/chrome
+"#;
 const STARTS_WINE: &str = r#"#!/bin/sh
 export HOME=/home WINEPREFIX=/home/p LIBGL_ALWAYS_SOFTWARE=1 WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe="
 exec /opt/wine-stable/bin/wine "$@"
@@ -76,47 +88,82 @@ fn leave_out_what_no_program_of_64_bits_uses(root: &Path) -> Res<()> {
     Ok(())
 }
 
-// WHY: what Wine and its parts are made of comes from Ubuntu's packages, as they are.
-pub fn with_what_it_needs_and(own: &Path) -> Res<PathBuf> {
+pub struct Disk {
+    packages: PathBuf,
+    root: PathBuf,
+}
+impl Disk {
+    pub fn with_a_shell() -> Res<Disk> {
+        let work = env::var_os("WORK").map_or_else(|| PathBuf::from(env::var_os("HOME").expect("a home")).join(".cache/frde-os/wine"), PathBuf::from);
+        let disk = Disk { packages: work.join("packages"), root: work.join("root") };
+        let root = &disk.root;
+        fs::create_dir_all(&disk.packages)?;
+        if root.exists() {
+            fs::remove_dir_all(root)?;
+        }
+        for folder in ["home", "tmp", "proc", "dev", "programs", "usr/bin", "usr/lib", "usr/lib64", "usr/sbin"] {
+            fs::create_dir_all(root.join(folder))?;
+        }
+        for name in ["bin", "sbin", "lib", "lib64"] {
+            symlink(format!("usr/{name}"), root.join(name))?;
+        }
+        disk.adds_packages("busybox-static libc6")?;
+        let bin = root.join("usr/bin");
+        for tool in said(Command::new(bin.join("busybox")).arg("--list"))?.lines().map(|t| bin.join(t)).filter(|t| !t.exists()) {
+            symlink("busybox", tool)?;
+        }
+        Ok(disk)
+    }
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+    // WHY: what is on a disk comes from packages, as they are, so that it's the same wherever it's made.
+    fn adds_packages(&self, names: &str) -> Res<()> {
+        for name in names.split_whitespace() {
+            if packages_in(&self.packages, name)?.is_empty() {
+                said(Command::new("apt-get").current_dir(&self.packages).args(["download", name]))?;
+            }
+            packages_in(&self.packages, name)?.iter().try_for_each(|p| unpack(p, &self.root))?;
+        }
+        Ok(())
+    }
+    fn adds_a_script(&self, at: &str, script: &str) -> Res<()> {
+        let at = self.root.join(at);
+        fs::write(&at, script)?;
+        fs::set_permissions(&at, fs::Permissions::from_mode(0o755))?;
+        Ok(())
+    }
+
+    pub fn adds_t3_code(&self) -> Res<()> {
+        self.adds_packages(WHAT_CHROME_NEEDS)?;
+        self.adds_packages("google-chrome-stable")?;
+        for folder in ["doc", "man", "lintian", "bug", "locale"] {
+            let _it_may_not_be_there = fs::remove_dir_all(self.root.join("usr/share").join(folder));
+        }
+        fs::create_dir_all(self.root.join("etc"))?;
+        fs::write(self.root.join("etc/passwd"), "root:x:0:0:root:/home:/bin/sh\n")?;
+        self.adds_a_script("programs/t3-code", STARTS_T3_CODE)
+    }
+}
+
+pub fn adds_wine_and(own: &Path, disk: &Disk) -> Res<()> {
     if !own.is_dir() {
         return Err(format!("{} isn't a folder", own.display()).into());
     }
-    let work = env::var_os("WORK").map_or_else(|| PathBuf::from(env::var_os("HOME").expect("a home")).join(".cache/frde-os/wine"), PathBuf::from);
-    let (packages, root) = (work.join("packages"), work.join("root"));
-    fs::create_dir_all(&packages)?;
-    if root.exists() {
-        fs::remove_dir_all(&root)?;
-    }
-    for folder in ["home/p/drive_c/windows/system32", "tmp", "proc", "dev", "programs", "usr/bin", "usr/lib", "usr/lib64", "usr/sbin"] {
-        fs::create_dir_all(root.join(folder))?;
-    }
-    for name in ["bin", "sbin", "lib", "lib64"] {
-        symlink(format!("usr/{name}"), root.join(name))?;
-    }
-    for name in [WHAT_WINE_NEEDS, WHAT_DRAWS_WITHOUT_A_GRAPHICS_CARD].iter().flat_map(|all| all.split_whitespace()) {
-        if packages_in(&packages, name)?.is_empty() {
-            said(Command::new("apt-get").current_dir(&packages).args(["download", name]))?;
-        }
-        packages_in(&packages, name)?.iter().try_for_each(|p| unpack(p, &root))?;
-    }
-    unpack(&the_wine_that_we_know(&packages)?, &root)?;
-    leave_out_what_no_program_of_64_bits_uses(&root)?;
-
-    let bin = root.join("usr/bin");
-    for tool in said(Command::new(bin.join("busybox")).arg("--list"))?.lines().map(|t| bin.join(t)).filter(|t| !t.exists()) {
-        symlink("busybox", tool)?;
-    }
-    let mut wine = fs::File::create(bin.join("wine"))?;
-    wine.write_all(STARTS_WINE.as_bytes())?;
-    drop(wine);
-    fs::set_permissions(bin.join("wine"), fs::Permissions::from_mode(0o755))?;
+    let (packages, root) = (&disk.packages, &disk.root);
+    fs::create_dir_all(root.join("home/p/drive_c/windows/system32"))?;
+    disk.adds_packages(WHAT_WINE_NEEDS)?;
+    disk.adds_packages(WHAT_DRAWS_WITHOUT_A_GRAPHICS_CARD)?;
+    unpack(&the_wine_that_we_know(packages)?, root)?;
+    leave_out_what_no_program_of_64_bits_uses(root)?;
+    disk.adds_a_script("usr/bin/wine", STARTS_WINE)?;
     fs::rename(root.join("usr/x86_64-w64-mingw32/lib/zlib1.dll"), root.join("home/p/drive_c/windows/system32/zlib1.dll"))?;
 
     println!("Wine sets up its Windows.");
-    let version = inside(&root, &format!("wine wineboot -i; HOME=/home WINEPREFIX=/home/p /{WHERE_WINE_IS}/bin/wineserver -w; wine cmd /c ver"))?;
+    let version = inside(root, &format!("wine wineboot -i; HOME=/home WINEPREFIX=/home/p /{WHERE_WINE_IS}/bin/wineserver -w; wine cmd /c ver"))?;
     if !version.contains("Windows") {
         return Err("Wine didn't set up its Windows".into());
     }
     said(Command::new("cp").arg("-a").arg(own.join(".")).arg(root.join("programs")))?;
-    Ok(root)
+    Ok(())
 }

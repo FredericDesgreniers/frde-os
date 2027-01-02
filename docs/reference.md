@@ -5,8 +5,10 @@ The details behind the [README](../README.md) and [how it's built](architecture.
 ## Try it
 
 ```sh
-./os run            # boot in a QEMU window (--fresh erases the virtual disk)
+./do run            # boot in a QEMU window (--fresh erases the virtual disk)
 ```
+
+`./do` was called `./os` before, and that name still works. New text, scripts and services say `./do`.
 
 Without a display, as over SSH, it prints an address to open in your browser
 instead (`--web` always does this). Anyone who has the whole address can use the
@@ -43,7 +45,7 @@ don't wait for the network. What changes something does: it's done once the mach
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
   the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
 - Browsers only let a page use the clipboard with HTTPS, so without it, what you copy stays in the machine.
-- The first start builds the page, which takes a minute or so. `./os build` does that too.
+- The first start builds the page, which takes a minute or so. `./do build` does that too.
 
 The same address with `screen` at its end shows pictures of the machine's own screen instead, also when
 the machine doesn't start. It needs much more of the network. A tap on a text there brings up a phone's
@@ -82,13 +84,13 @@ Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustu
 ## In a web page
 
 `crates/web` takes the kernel's place in a browser, and everything above it is the
-same code, compiled to WebAssembly. `./os site ~/Code/frde.me` builds it
+same code, compiled to WebAssembly. `./do site ~/Code/frde.me` builds it
 into the website, whose server has the model's key and the limits on spending.
 
-`./os land` puts every version of `main` on https://frde.me/os. It builds it into
+`./do land` puts every version of `main` on https://frde.me/os. It builds it into
 a new copy of the website in `run/site`, runs the website's own tests with `bun`,
 pushes, and waits until the page shows it. If that fails, `main` has still moved
-and the website keeps the version before. `./os publish` tries again. It only
+and the website keeps the version before. `./do publish` tries again. It only
 publishes `main`, and needs the right to push to the website.
 
 - The machine runs in a worker. Its disk is a file of 64 MB that the browser keeps
@@ -105,15 +107,15 @@ publishes `main`, and needs the right to push to the website.
   "Almost ready…", but not over what opens a locked machine. What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
   and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
 - What the first screen starts to use makes the first file larger. Whatever is large and rarely needed at once is only read when it is, such as the world
-  behind a map (`map/src/atlas.frde`), and the whole fonts: `./os fonts` makes small ones with the letters of most first screens, and
+  behind a map (`map/src/atlas.frde`), and the whole fonts: `./do fonts` makes small ones with the letters of most first screens, and
   the whole one is read for any other letter.
 - Each program has a name made from what is in it. So a browser only downloads what changed, and never mixes two versions. A page whose programs
   are gone loads the new version, at most every 30 seconds.
 - `node crates/web/tests/loads.mjs fast3g:<folder> slow3g:<folder>` measures how long a real Chrome takes to show the sky and the machine, and until apps can run, over a
-  connection of that speed. The folder is `public/os` as `./os site` builds it. A second folder after another `:` is a version that the browser visited before.
+  connection of that speed. The folder is `public/os` as `./do site` builds it. A second folder after another `:` is a version that the browser visited before.
 - Until the first picture, the page shows the machine's own sky, in the theme it had the last time, with the mark in front.
   Then the rest of the picture comes up while the sky stays. A bar says how much is here, if that takes a while. Words are only for what is wrong.
-  `./os site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
+  `./do site` gets the sky and the mark from `ui/src/svg.frde`, which makes them from the numbers of the real ones.
 - **The disk is always encrypted.** `page/worker.js` seals each block on its way to the file, with a cipher from RustCrypto
   (`crates/vault/src/disk.rs`, a program of 8 KB for the page), and the machine doesn't notice. The key stands at the start of the file. Until
   there is a lock, anyone who has the file can use it.
@@ -157,8 +159,8 @@ publishes `main`, and needs the right to push to the website.
 - Two apps that tick at the same time take more room in old history than one after
   the other, because only ticks in a row become one event there.
 - Tabs with different versions of the page can't share a machine, so a new tab says which one it has, and an older one loads itself again.
-- All of this is within one browser. Other devices have a machine of their own, unless it's one that `./os run` shows.
-- [frde.me/db](https://frde.me/db) shows the database of the machine in this browser, and `/db` after the address that `./os run` gives shows that of its machine: each event
+- All of this is within one browser. Other devices have a machine of their own, unless it's one that `./do run` shows.
+- [frde.me/db](https://frde.me/db) shows the database of the machine in this browser, and `/db` after the address that `./do run` gives shows that of its machine: each event
   and who caused it, files, apps and the rest of the state, all versions of each, how it was after any event, and what changed between two. It follows a tab that has the machine open. Without one it
   reads a copy of the disk, and only the passkey opens a locked one there too. The page knows nothing of files or apps: the database itself says which kinds of things it has, in `k/`, with the beginning of their names, a label and an icon. It can only look: what it says to the machine is a question, and a question has no way to change something.
   An older version of something shows everything as it was then, with a way back. In a wide window the sidebar and the pane beside a table can be dragged wider or narrower, and the browser remembers how wide.
@@ -175,7 +177,7 @@ publishes `main`, and needs the right to push to the website.
   `shell/src/demo.frde`: the first page says which model gets someone's words, and that
   they go through OpenRouter. The page About has the rest below who made the system, the credits and
   "Start over". Only that page can open links. `page/model.json` names the
-  model, and `./os site` stops if the website asks another one.
+  model, and `./do site` stops if the website asks another one.
 - Closing the page ends the worker, whatever it's doing. What was written but not
   flushed usually survives that, unlike in a real power cut. The simulator covers those.
 - The website passes the model's answer on as it comes, and the pill shows what it
@@ -213,10 +215,10 @@ publishes `main`, and needs the right to push to the website.
 - What is at the bottom glides along with that keyboard and ends close above it, and an input that
   it would hide scrolls into sight. A browser only says how high the keyboard is once it's there, so the page remembers
   that from the last time and starts at the tap. The first time, it starts when the browser says so.
-- `./os check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
+- `./do check` finds names in the page and `worker.js` that don't exist, with TypeScript through `bunx`. Otherwise only the
   drawing in `worker.js`, the sheet for approvals and the page of the database (`crates/web/tests/db.mjs`) have an automatic test in a browser. The rest is tested in `crates/web`, `crates/sim/tests/browser.frde` and `crates/sim/tests/tabs.frde`.
 - The lists for the graphics processor are tested with a simulated one (`crates/sim/src/graphics.frde`). The programs that run on a
-  real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./os check`, which compares them with the pixels
+  real one (`crates/ui/src/gpu/`) draw some pages in headless Chrome in `./do check`, which compares them with the pixels
   (`crates/web/tests/draws.mjs`). It takes about 10 seconds, only when one of them changed, and needs `google-chrome`, or another one that `CHROME` names.
   Chrome does there what a graphics processor would, so what only goes wrong on a certain one isn't found.
 - The e2e case `approvals` opens the page in that Chrome too. It adds passkeys and approves with one, on a device that Chrome plays.
@@ -224,31 +226,31 @@ publishes `main`, and needs the right to push to the website.
 ## Test it
 
 ```sh
-./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
-./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
-./os quick                 # only what takes a second, and the first thing that a check does
-./os night on              # does that every night with what is in main
-./os e2e                   # real boots in QEMU, with typed input and pulled plugs
-./os eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
-./os test sim screen undo                              # one test, by a part of its name
-CHAOS_RUNS=700 ./os test sim world_chaos               # longer soak
-CHAOS_RUNS=700 ./os test sim net chaos                 # the same for the network
-./os program sim crates/sim/examples/scale.frde 2.5 0.075   # years of use, in million events and GB of disk
+./do check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
+./do check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
+./do quick                 # only what takes a second, and the first thing that a check does
+./do night on              # does that every night with what is in main
+./do e2e                   # real boots in QEMU, with typed input and pulled plugs
+./do eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
+./do test sim screen undo                              # one test, by a part of its name
+CHAOS_RUNS=700 ./do test sim world_chaos               # longer soak
+CHAOS_RUNS=700 ./do test sim net chaos                 # the same for the network
+./do program sim crates/sim/examples/scale.frde 2.5 0.075   # years of use, in million events and GB of disk
 ```
 
-`./os test` and `./os language random` run one at a time on a computer, and say so when they wait: the first for each file with tests, and the
+`./do test` and `./do language random` run one at a time on a computer, and say so when they wait: the first for each file with tests, and the
 second, which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
 
-A chaos failure prints its seed. `SEED=<n> ./os test sim world_chaos replay`
+A chaos failure prints its seed. `SEED=<n> ./do test sim world_chaos replay`
 repeats it exactly. Screenshots from `e2e` go to `run/shots`, also of a boot that fails.
 
-`./os check`, `./os rules`, `./os e2e` and a landing are one graph of jobs (`xtask/src/graph.frde`): each compile, test, rule, boot and look at all
+`./do check`, `./do rules`, `./do e2e` and a landing are one graph of jobs (`xtask/src/graph.frde`): each compile, test, rule, boot and look at all
 of it is one. A job says which files it sees, what it makes, and how many cores and how much memory it takes. What one makes, others need, and nothing
 else decides the order. What failed last time goes first, and then whatever has the longest work behind it.
 
 A job is closed in a folder with exactly the files that it named, without network, and with nobody's home (`jobs/src/closed.frde`). So a file that somebody forgot
 to name makes it fail, and never makes it be skipped wrongly. What worked is known by the content of all that the job saw, and is taken from there
-by every checkout on this computer: a program that another one compiled, or a boot that went well with the same kernel, `./os`, QEMU and firmware.
+by every checkout on this computer: a program that another one compiled, or a boot that went well with the same kernel, `./do`, QEMU and firmware.
 A job that starts tools of this computer, such as Node, Chrome, QEMU or `sh`, says so, or they aren't there (`/usr`, `/etc`, `/opt`). Its result counts only for the same installed packages
 (`/var/lib/dpkg/status`) and the same files in `/usr/local`, and every result only for the same Linux. So these jobs run once more after `apt` changed something, and all do after an update of the kernel.
 Only what works is known, never what failed. Results, and how long each job took, are in the database of this computer. What jobs make is in `~/.cache/frde-jobs/kept`, in files that are called after their
@@ -257,16 +259,16 @@ content, until nobody used them for five days. Without the database everything r
 Some jobs look at the whole checkout instead and always run: what `cargo` does, such as clippy and the list of known holes, the tests inside `xtask` and `frde-lang/tools`, and
 what looks at all programs together. So does the e2e case `internet`, and one that is named. If one that is named fails, the next landing doesn't believe an earlier result of it either. With `CHAOS_RUNS`, `SEARCH` or `SEED`, tests are told of them, which makes other jobs of them.
 
-The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
+The long random tests take most of the time, so `./do check` does a tenth of their rounds, and says so. The
 content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
-probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `./os test`. What passed with
+probably does others. `./do land` and `./do check --all` do all of them, and so do the rules and `./do test`. What passed with
 a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
-asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> ./os test sim screen` repeats it, with the number that the check says.
+asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> ./do test sim screen` repeats it, with the number that the check says.
 Of `drawing.frde`, which leaves nothing to luck, a check only does the first tests, which find most, and a landing all.
 
 Whether the screen is drawn right after more than two changes, or on a page with something random in it, isn't part of a landing.
-`./os search on`, once in the main folder, makes a systemd timer of the user that searches for that every night
+`./do search on`, once in the main folder, makes a systemd timer of the user that searches for that every night
 from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
 is in `main` by then. No check or landing waits for it. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
 still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
@@ -275,7 +277,7 @@ number follows the name of its page, something random was on it, and what it tak
 It has rows of three until each had its turn. A part that crashes or takes more than half an hour ends there, and what was left of it isn't tried: the
 next part comes after it. To begin with the first one again, take `~/.cache/frde-search/next` away.
 
-Each test is a job. Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
+Each test is a job. Of a test program that changed, `./do check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test
 keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
 when all of these, and the files next to the tests that aren't code, were the same. Code that only moved is the same. What can't be known that way runs, unless the whole program is the same: a test that never
@@ -288,10 +290,10 @@ folder that `git rev-parse --git-common-dir` names.
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
 the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.frde` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
-file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `./os test` still compiles each file by itself.
+file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `./do test` still compiles each file by itself.
 
-`./os land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./os check --all` runs
-every one, and `./os night on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
+`./do land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./do check --all` runs
+every one, and `./do night on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
 is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails or is stopped, every landing says where its text is until a later run is
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
@@ -317,10 +319,10 @@ ones copy (`crates/run/tests/cost`), which are the same however busy it is. So t
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
 `main.frde` says what the layer owns. The compiler has its own list, `frde-lang/layers.toml`,
-and neither can use what is in the other, except for `run`, which compiles apps with the back half of it. `./os check` enforces the first. For the
-second, `./os review` prints a brief for an agent that didn't write the change.
+and neither can use what is in the other, except for `run`, which compiles apps with the back half of it. `./do check` enforces the first. For the
+second, `./do review` prints a brief for an agent that didn't write the change.
 
-`./os check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
+`./do check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
 at the top of an extension, examples that are tested, and what starts with `// WHY: `, or with `// SAFETY: ` directly above unsafe code. The programs in
 `frde-lang/tests` are left alone, because comments are part of what they test. `xtask/not_yet_cleaned.txt` lists what still has older ones:
 those may stay or move, others are refused, an entry has to go once its part is done, and none can be added.
@@ -331,24 +333,24 @@ next to each program which functions it uses (`--used`), and `xtask/src/unused.f
 A build only looks at the bodies of the program itself and of what that uses in its libraries. So the kernel, the web page, the compiler and one of the
 test programs are built with `--all`, and the check fails if a function, also of `std` or a library from elsewhere, was in none that looked at it.
 
-The database for the programs of a computer (`frde-db`) is one of the jobs too, so a landing fails if it doesn't compile, and `./os database` installs what that made instead of making it again. That is found by its content, so it may come from another checkout with exactly the same files.
+The database for the programs of a computer (`frde-db`) is one of the jobs too, so a landing fails if it doesn't compile, and `./do database` installs what that made instead of making it again. That is found by its content, so it may come from another checkout with exactly the same files.
 
-`./os quick` looks at the layers, the comments, and whether all code that `rules.toml` names is there exactly once. It builds nothing but the tool itself. `./os review`, `./os land` and `./os check` begin with it. `git config core.hooksPath xtask/hooks`, once in any checkout, also runs it at each commit in
+`./do quick` looks at the layers, the comments, and whether all code that `rules.toml` names is there exactly once. It builds nothing but the tool itself. `./do review`, `./do land` and `./do check` begin with it. `git config core.hooksPath xtask/hooks`, once in any checkout, also runs it at each commit in
 all of them. It looks at the files as they are, not only at what is being committed, and `git commit --no-verify` leaves it out.
 
-`./os land` merges `main` into the branch, asks for a review that passed, runs
-all jobs of `./os check` and `./os e2e` in one go, moves `main`, and publishes it. The next one can start as
+`./do land` merges `main` into the branch, asks for a review that passed, runs
+all jobs of `./do check` and `./do e2e` in one go, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
 
-A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./os land` still merges `main` and looks for the
-review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
+A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./do land` still merges `main` and looks for the
+review at once, and hands the commit over with `frde-land add`, and `./do check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
 The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
 `FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a job begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok`, `failed`, or `known` if it was done before.
 A line `{"adds": [[step, [what it waits for], whether it was known], ...]}` comes once it is known which jobs there are, more than once as each built program has tests of its own.
 A step that was added as not known, but has no line of its own at the end, never ran: one that it waits for failed, or the queue stopped it all before.
-`FRDE_OS_LOOKED_AT_IT` tells the queue that `./os` handed something over, which it only does after `./os quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
-A queue can stop a landing at the first step that fails, because others wait. `./os` itself goes on with all that runs at once, and says all that is wrong.
-With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. Landings of both kinds wait for each other, as only one can move `main`.
+`FRDE_OS_LOOKED_AT_IT` tells the queue that `./do` handed something over, which it only does after `./do quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
+A queue can stop a landing at the first step that fails, because others wait. `./do` itself goes on with all that runs at once, and says all that is wrong.
+With `FRDE_STEPS`, `./do land` leaves publishing to the queue, which can do it once for several landings. Landings of both kinds wait for each other, as only one can move `main`.
 
 If `main` moves during the checks, as by a push, a landing merges it, stays first and checks once more, which skips all that would do the same as before.
 An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
@@ -358,32 +360,32 @@ Any edit needs a new review. A change on `main` to the same files doesn't, if gi
 two by itself and that is exactly what lands: the checks run on the result. What a reviewer found
 counts until another one passes that work or what was built on it. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
-`rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
+`rules.toml` takes out the rule that it names, which `./do review` asks the reviewer to check. The flag is
 needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `jobs`, `graph`, `sources`, `tries`, `marks`, `check`,
-`comments`, `lang` and `frde-lang/tools` and `proven.txt`, `./os`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+`comments`, `lang` and `frde-lang/tools` and `proven.txt`, `./do`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
 ## frde-lang
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
-`crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./os`.
-The compiler makes itself, from a released one that `./os` downloads.
+`crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./do`.
+The compiler makes itself, from a released one that `./do` downloads.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
-- `./os` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
+- `./do` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
   and that makes `xtask`, which uses some layers and does everything else. Both always come from the released compiler and the `std` of that release,
   because they say whether the compiler here works. So they and the layers that `xtask` uses can only use what the release understands.
 - A new checkout takes `xtask` and the cryptography from `~/.cache/frde-lang/shared`, if another one on this computer made them from exactly the same files, and else makes them and
-  leaves them there. What nobody took for two weeks is removed. The queue, `./os night`, and `./os build`, `site`, `publish` and `database` always make their own `xtask` and cryptography. A landing without a queue
-  uses what its checkout has. `FRDE_MAKES_ITS_OWN=yes ./os quick` makes them again in a checkout that took them.
-- `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
+  leaves them there. What nobody took for two weeks is removed. The queue, `./do night`, and `./do build`, `site`, `publish` and `database` always make their own `xtask` and cryptography. A landing without a queue
+  uses what its checkout has. `FRDE_MAKES_ITS_OWN=yes ./do quick` makes them again in a checkout that took them.
+- `./do check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the cryptography and `far`.
-- `./os run` and what is made or tried by hand take functions that didn't change from the last time, out of
-  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `./os language again` checks that both give the same.
+- `./do run` and what is made or tried by hand take functions that didn't change from the last time, out of
+  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./do build` make everything. `./do language again` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
 - What runs the apps is a program of its own. It's built first, and it's a part of the kernel. Pages load it later.
@@ -393,9 +395,9 @@ The compiler makes itself, from a released one that `./os` downloads.
 ## Security
 
 - **Attacks.** Each contract says what the layer distrusts, and `attacks` in
-  `layers.toml` names the tests that send it exactly that. `./os check` fails when
+  `layers.toml` names the tests that send it exactly that. `./do check` fails when
   one is missing, renamed or ignored.
-- **Dependencies.** `./os check` compares them with the RustSec list of known holes
+- **Dependencies.** `./do check` compares them with the RustSec list of known holes
   and refuses any that isn't from crates.io. It needs the internet for that, and
   can start failing on its own when a hole becomes known.
 - **Encryption.** HTTPS uses X25519MLKEM768 wherever the site can, so that what is
@@ -422,7 +424,7 @@ What it doesn't do yet:
   listen, which helps but guarantees nothing.
 - A token that you or an agent put in a web request is kept in the log, like the
   rest of the request.
-- `http://` addresses work, and `./os run --web` uses one. Neither is private.
+- `http://` addresses work, and `./do run --web` uses one. Neither is private.
 - Only the system itself reaches the services that the computer around it gives it, at 10.0.2.100, which hold the sign-ins. Nothing that an agent, an app or a page
   leads to gets there, under any name. What else that computer and its network offer, such as a server at 10.0.2.2, an agent can reach like any site.
 - Nothing checks that the system itself wasn't changed before it starts.
@@ -558,7 +560,7 @@ While only the agent moves, only its part of the screen is drawn again. A displa
 times in a browser, where a computer that can't keep up gets fewer while things move, and twice on our own
 kernel from 1600 lines on, if the firmware starts the screen that way. Everything is laid out in the same pixels, so sizes don't change.
 
-`./os gallery --system` takes pictures of the system's own pages and of the agent's layer, for free.
+`./do gallery --system` takes pictures of the system's own pages and of the agent's layer, for free.
 
 ### Layouts
 
@@ -683,7 +685,7 @@ will be familiar.
 What is missing: photos, dragging one thing onto another, and anything that moves by itself,
 other than an icon that turns with `spin`, or by drawing it again.
 
-`./os gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
+`./do gallery [model]` lets a real model design 20 screens from the primitives alone, and puts
 pictures of them in `run/gallery`: dark, light and on a phone. It costs a few cents with the
 default model. `--only=week,shop` makes some of them, and `--again` takes new pictures of the same ones for free.
 
@@ -863,10 +865,10 @@ An extension is such an app in a file, for `/install` or the agent to install. I
 first line says what it is, as in `// Lamp: the light on the desk`. Those for
 everyone are in `extensions/`. An edition is a list of the ones that a build offers:
 
-- `extensions/computer.frde` is for `./os run`.
+- `extensions/computer.frde` is for `./do run`.
 - `extensions/web.frde` is for the website. A new extension isn't there until it's
   added to that list, and a test refuses anything that isn't in this repo.
-- `./os run --edition=<file>` takes a list from anywhere, with paths from where that
+- `./do run --edition=<file>` takes a list from anywhere, with paths from where that
   file is. That is how to keep extensions of your own in a repo of your own. If one
   needs something that the system can't do, add that here in a general form.
 
@@ -881,9 +883,10 @@ The machine can run programs that were made for 64-bit Linux, as they are. There
 what they ask its kernel for. Windows programs run on top of that with [Wine](https://www.winehq.org), also as it is.
 
 ```sh
-./os program linux tools/programs.frde wine <folder with your own programs> wine.img   # Wine from WineHQ, and a shell and the usual tools from Ubuntu's packages
-./os program linux tools/programs.frde folder "A name for it" <folder> programs.img    # or any folder that looks like the root of a Linux system
-./os run --programs=wine.img
+./do program linux tools/programs.frde wine <folder with your own programs> wine.img   # Wine from WineHQ, and a shell and the usual tools from Ubuntu's packages
+./do program linux tools/programs.frde folder "A name for it" <folder> programs.img    # or any folder that looks like the root of a Linux system
+./do program linux tools/programs.frde t3-code t3.img                                  # Chrome, for the T3 Code of this computer. `wine-and-t3-code <folder> <image>` makes both
+./do run --programs=wine.img
 ```
 
 Then `/run hello.exe` starts one, and an agent does it with `program.run`. What isn't in a folder of Linux belongs in `/programs`.
@@ -891,7 +894,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
 - **What goes in and comes out.** A program gets copies of the files of a folder, or of all files, and begins in that folder. When it has ended, the files that
   it wrote, changed or deleted there are events like any others, by whoever started it, so they can be undone. Everything else that it did is gone, and the next one
   starts with everything as the image has it. Links that it made, and files whose path has more than 512 bytes, don't come back, nor do
-  those after about the first 100,000, or more than the system keeps of all files together (32 MB), or than can be kept with the memory that is free by then, which takes up to 32 times as much for a moment (so about 14 to 28 MB with 1 GB), and it says so. That goes for what it deleted, too.
+  those after about the first 100,000, or more than the system keeps of all files together (32 MB), or than can be kept with the memory that is free by then, which takes up to 32 times as much for a moment (so about 28 to 32 MB with 2 GB), and it says so. That goes for what it deleted, too.
 - **What is not text** has `.base64` after its name in the system, and doesn't for the program, unless another file has the name without it.
 - **Text** has `\n` at the end of each line here, as everywhere in the system. If a program wrote `\r\n`, the next one gets `\n`, and the result says for which files.
 - **What others change meanwhile** stays as they made it. What the program wrote instead isn't kept, and it says so. Nor does a program replace a file
@@ -908,7 +911,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
 - **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. While it shows one, that time doesn't pass, and it begins again when the last one closes, so a game can still save. They run one after another, and the system goes on next to them.
   Only when a program with much memory makes a copy of itself, ends, or makes a large file longer again that it still shows in its memory, it waits until that is done. If all of a program waits
   for something that can't happen any more, it ends at once.
-- **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 1 GB. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so about 10 MB with 1 GB). What the system keeps for itself
+- **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 2 GB, which Chrome needs. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so 16 MB with 2 GB). What the system keeps for itself
   stays in long stretches, so a program that leaves only small holes between its pages is stopped although much is free. Like Linux, the system also ends how many
   files, tasks, locks and waiting messages there can be, and tells the program.
 - **In a browser on another device** the window is shown and used the same way. The machine sends what changed in it since the last picture that the page drew, as JPEG,
@@ -919,16 +922,21 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   any of the words that only this part says (`xtask/src/site.frde`).
 - **Between programs.** The programs of one run reach each other by pipes, sockets and ports, as on any computer, so a server and the browser that shows its page work together. No other run, no app and nobody
   outside reaches these ports, and a program that asks which connections there are hears only of the computer itself. Terminals are there too (`/dev/ptmx`), for programs that run a shell inside them, but Ctrl-Z stops nothing.
-- **What isn't there:** the network, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads, Node, Chrome
+- **T3 Code.** If the image has `/programs/t3-code`, Home has a tile for it. It shows the page of the [T3 Code](https://t3.codes) that runs on the computer around the system (`127.0.0.1:3773`
+  there), in Chrome, already signed in, so its threads are used here as in any browser. That is the one way out for a program: it's open while the program of the image that is called `t3-code` runs,
+  without arguments, typed text or a folder to start in, and for no other (`crates/linux/src/door.frde`). Another gets "connection refused", and a file of an agent that has the same name only starts as `./t3-code`, without the door. The computer signs in itself, with
+  `~/.local/bin/t3`, and gives Chrome only the cookie, so no code is in an address, a title or the log (`xtask/src/door.frde`). In T3 Code's settings the device is called frde_os, and can be removed there. Each start of the computer's side adds one.
+  Only what stays of any program does, such as the titles of its window: closing it ends it, while the threads go on where they are. An agent can open it, but not see what is in it. It has **Threads** for that.
+- **What isn't there:** any other network, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads, Node, Chrome
   and Wine use. Anything else gets the same answer as on an older Linux that doesn't have it yet.
 - In a web page there are none.
 
-`./os e2e programs` runs some of our own, and `./os e2e windows` downloads Wine and runs a Windows program and a game in its window. The second only runs when you name it.
+`./do e2e programs` runs some of our own, and `./do e2e windows` downloads Wine and runs a Windows program and a game in its window. The second only runs when you name it.
 
 ## Your calendar and mail
 
 ```sh
-./os connect google client.json   # once. Without the file, it says how to get it
+./do connect google client.json   # once. Without the file, it says how to get it
 ```
 
 This is an experiment, so connect an account that you made for it, not your main one.
@@ -992,7 +1000,7 @@ Measured with Snake running all the time, on a PC, with `crates/sim/examples/sca
 | One file at any past moment | 0.06 ms | 0.09 ms |
 | Everything at any past moment | 2.4 ms | 10 ms |
 
-`./os run` makes a disk of 4 GB, which only takes the space it uses. A disk from before the database (2027) is too old to
+`./do run` makes a disk of 4 GB, which only takes the space it uses. A disk from before the database (2027) is too old to
 be read. The system sets it up as a new one, also in a browser, and what was on it is gone. One that an
 earlier version had already moved into the database still opens, even if that was cut off before its very last step. If the power fails while a disk
 is set up, the next start does it again. A device that leaves rubbish in a sector it was writing at that moment is the exception:
@@ -1018,10 +1026,10 @@ Without a browser, or by hand:
 
 ```sh
 t3 pair                                    # on the computer that runs T3 Code. It prints a link
-./os connect t3 '<the link>' [name]        # on the one that runs this system
+./do connect t3 '<the link>' [name]        # on the one that runs this system
 ```
 
-`./os connect t3` lists the computers, and `./os connect t3 forget <name>` removes one.
+`./do connect t3` lists the computers, and `./do connect t3 forget <name>` removes one.
 
 - What it does: read, search, send, queue, steer, stop and go on, approve, refuse with what to do instead, answer, look at changes,
   reply to an answer or fork from it, ask something on the side, go back to before a message, also with the files if the thread has a copy of its own, start
@@ -1084,7 +1092,7 @@ For other apps, the addresses are:
 
 ## Updates
 
-Something outside the system gets, tests and installs its new versions, and the system says when. `./os run --updates=<folder>`
+Something outside the system gets, tests and installs its new versions, and the system says when. `./do run --updates=<folder>`
 connects the two through a folder:
 
 - The updater writes `versions.json` there, under another name first and then renamed. `now` is the version that runs, `ready` one that passed its tests, and `last` how it
@@ -1158,7 +1166,7 @@ Work:
 ## Rules the tests enforce
 
 `rules.toml` names the most important of these, the code that sees to each and the
-test that guards it. `./os check` builds a copy of the code in `target/rules`, apart from the real one, in which every
+test that guards it. `./do check` builds a copy of the code in `target/rules`, apart from the real one, in which every
 rule has a switch, and runs each test with its rule off. If it still passes, the
 rule could be lost without anyone noticing, so the check fails. The same goes for a test
 that fails with every rule in place, that is gone, or that takes over a minute. Of one that fails with every rule in

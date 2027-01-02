@@ -586,7 +586,7 @@ function byHandCard() {
   return whyNoLinkCanBeAskedFor ? [card([
     text(`That didn't work: ${whyNoLinkCanBeAskedFor}`, {color: "warn"}),
     step(1, "On the computer that runs T3 Code, type:", "t3 pair"),
-    step(2, "On the computer that this system runs on, type:", "./os connect t3 <the link>")
+    step(2, "On the computer that this system runs on, type:", "./do connect t3 <the link>")
   ], {gap: 14})] : [];
 }
 

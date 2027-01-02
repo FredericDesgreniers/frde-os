@@ -17,7 +17,7 @@ pub const WHERE_IT_IS: &str = "target/frde";
 pub const MADE_BY: &str = "FRDE";
 pub const KEEPS: &str = "FRDE_KEEP";
 
-// WHY: `./os` only starts a compiler and unpacks a std that have the sums in it, and says here where they are. So nothing else may say that.
+// WHY: `./do` only starts a compiler and unpacks a std that have the sums in it, and says here where they are. So nothing else may say that.
 pub struct Released {
     pub compiler: PathBuf,
     pub its_std: PathBuf,
@@ -25,7 +25,7 @@ pub struct Released {
 
 impl Released {
     pub fn that_was_looked_over() -> Res<Released> {
-        let there = |name: &str| std::env::var_os(name).map(PathBuf::from).ok_or(format!("{name} says where the released compiler is. Start this with ./os"));
+        let there = |name: &str| std::env::var_os(name).map(PathBuf::from).ok_or(format!("{name} says where the released compiler is. Start this with ./do"));
         Ok(Released { compiler: there("FRDE_RELEASED")?, its_std: there("FRDE_RELEASED_STD")? })
     }
 }
@@ -33,7 +33,7 @@ impl Released {
 fn source(root: &Path) -> Vec<PathBuf> {
     let parts = ["frde-lang/src", "frde-lang/layers", "frde-lang/std", "crates/json-derive/src"].map(|f| root.join(f));
     let all = parts.iter().flat_map(|f| every_file_in(f));
-    all.chain(["os", "frde-lang/Cargo.toml", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde"].map(|f| root.join(f))).collect()
+    all.chain(["do", "frde-lang/Cargo.toml", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde"].map(|f| root.join(f))).collect()
 }
 
 // WHY: a test that is closed in with the finished compiler has nothing to make another one of.
@@ -117,7 +117,7 @@ pub fn release(root: &Path) -> Res<()> {
         }
     }
     let sums = said(Command::new("sha256sum").current_dir(&target).args(["frde-std.tar", FOR_LINUX, FOR_A_MAC]))?;
-    println!("In {}, for GitHub. Their sums go into ./os:\n{sums}", target.display());
+    println!("In {}, for GitHub. Their sums go into ./do:\n{sums}", target.display());
     Ok(())
 }
 

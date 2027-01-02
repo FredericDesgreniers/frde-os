@@ -1,4 +1,4 @@
-# The layers of the compiler, and which others each of them may use. `./os check` enforces it, in both directions, and
+# The layers of the compiler, and which others each of them may use. `./do check` enforces it, in both directions, and
 # that they only use each other: the compiler knows nothing of the system, and needs no library of others.
 #
 # A change here is a change to the architecture, so ask the owner first. For the split of the compiler into the layers of
