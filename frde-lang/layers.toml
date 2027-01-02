@@ -4,7 +4,8 @@
 # A change here is a change to the architecture, so ask the owner first. For the split of the compiler into the layers of
 # `ARCHITECTURE.md`, the owner said: "Do whatever you think is needed for layers".
 #
-# `private` layers are only for this repo. One elsewhere needs `uses_private`, which is for what compiles programs itself.
+# `private` layers are only for this repo, and use no library of others. Those with `makes_instructions` are the back half of the
+# compiler, which a layer elsewhere can use if it has that too, because it makes instructions itself.
 #
 # It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.frde`, and where all of
 # this is going is in `ARCHITECTURE.md`. `tools/src/layers.frde` has the order in which the compiler is made of them.
@@ -16,17 +17,20 @@ at = "std/hashbrown.frde"
 [frde-base]
 at = "layers/base"
 private = true
+makes_instructions = true
 uses = []
 
 [frde-ir]
 at = "layers/ir"
 private = true
+makes_instructions = true
 uses = ["frde-base"]
 attacks = ["frde-lang broken"]
 
 [frde-fast]
 at = "layers/fast"
 private = true
+makes_instructions = true
 uses = ["frde-base", "frde-ir"]
 features = ["doubt", "sound"]
 attacks = ["frde-lang random"]
@@ -34,6 +38,7 @@ attacks = ["frde-lang random"]
 [frde-code]
 at = "layers/code"
 private = true
+makes_instructions = true
 uses = ["frde-base", "frde-ir", "frde-fast"]
 features = ["sound"]
 attacks = ["frde-lang random"]

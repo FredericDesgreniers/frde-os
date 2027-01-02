@@ -73,12 +73,10 @@ pub fn crates() -> Vec<Crate> {
         let at = layer.folder();
         let begins = ["src/lib.rs", "src/lib.frde", "src/main.frde"].iter().map(|f| at.join(f)).find(|f| f.is_file()).unwrap_or_else(|| panic!("{} has nothing in {}", layer.name, at.display()));
         let source = code(&at.join("src"));
-        let is_of_another = |f: &Path| folders.iter().any(|other| *other != at && other.starts_with(f));
-        let pages = fs::read_dir(&at).into_iter().flatten().map(|f| f.unwrap().path()).filter(|f| !["src", "tests", "examples", "target"].iter().any(|but| f.ends_with(but)) && !is_of_another(f));
         Crate {
             names: of_cargo.iter().find(|(name, _)| *name == layer.name).map_or_else(|| named_in(&source, &names), |(_, uses)| uses.clone()),
             its_tests_name: fs::read_dir(at.join("tests")).into_iter().flatten().flat_map(|f| named_in(&text_of(&f.unwrap().path()), &names)).collect(),
-            its_pages_name: pages.flat_map(|f| named_in(&code(&f), &names)).collect(),
+            its_pages_name: names_in_pages_of(&at, &folders, &names),
             knows_features: source.split("feature = \"").skip(1).filter_map(|f| Some(f.split_once('"')?.0.to_string())).collect(),
             text_that_starts_with_its_contract: text_of(&begins),
             file: here(&begins),
@@ -86,6 +84,13 @@ pub fn crates() -> Vec<Crate> {
             layer,
         }
     }).collect()
+}
+
+fn names_in_pages_of(at: &Path, folders_of_layers: &[PathBuf], names: &Names) -> Names {
+    const NO_PAGES: [&str; 4] = ["src", "tests", "examples", "target"];
+    let is_of_another = |f: &Path| folders_of_layers.iter().any(|other| other.as_path() != at && other.starts_with(f));
+    let pages = fs::read_dir(at).into_iter().flatten().map(|f| f.unwrap().path()).filter(|f| !NO_PAGES.iter().any(|but| f.ends_with(but)) && !is_of_another(f));
+    pages.flat_map(|f| named_in(&code_in(&f), names)).collect()
 }
 
 fn named_in(text: &str, names: &Names) -> Names {
@@ -203,10 +208,10 @@ fn text_of(file: &Path) -> String {
     if is_code { fs::read_to_string(file).unwrap() } else { String::new() }
 }
 fn code(folder: &Path) -> String {
-    let Ok(all) = fs::read_dir(folder) else { return String::new() };
-    all.map(|e| e.unwrap().path())
-        .map(|p| if p.is_dir() { code(&p) } else { text_of(&p) })
-        .collect()
+    fs::read_dir(folder).into_iter().flatten().map(|e| code_in(&e.unwrap().path())).collect()
+}
+fn code_in(file_or_folder: &Path) -> String {
+    if file_or_folder.is_dir() { code(file_or_folder) } else { text_of(file_or_folder) }
 }
 
 pub const ASK_FOR_OTHER_RUNS: [&str; 3] = ["CHAOS_RUNS", "SEARCH", "SEED"];
@@ -261,7 +266,13 @@ fn that_do_not_happen(layers: &[Layer], running: &BTreeSet<String>) -> Vec<Strin
 }
 
 fn problems(crates: &[Crate]) -> Vec<String> {
-    crates.iter().flat_map(problems_of).chain(problems_between(&all_layers())).collect()
+    crates.iter().flat_map(problems_of).chain(problems_between(&all_layers())).chain(packages_in_no_layer(&all_layers(), &what_cargo_gives())).collect()
+}
+
+fn packages_in_no_layer(layers: &[Layer], packages: &[(String, Names)]) -> Vec<String> {
+    const ONLY_NAMES_LIBRARIES: &str = "libraries-of-others";
+    let unknown = packages.iter().filter(|(name, _)| name != ONLY_NAMES_LIBRARIES && !layers.iter().any(|l| l.name == *name));
+    unknown.map(|(name, _)| format!("Cargo knows the package {name}, but it isn't in layers.toml, so its tests never run. A new layer is a decision for the owner: ask, then add it.")).collect()
 }
 
 fn its_files() -> Vec<PathBuf> {
@@ -340,8 +351,12 @@ fn problems_between(layers: &[Layer]) -> Vec<String> {
     let named = |u: &String| layers.iter().find(|l| l.name == u.split('/').next().unwrap());
     let of_each = layers.iter().flat_map(|l| l.uses.iter().chain(&l.tests).chain(&l.pages).filter_map(move |u| {
         let (used, feature) = (named(u)?, u.split_once('/').map(|(_, feature)| feature.to_string()));
-        if used.private && used.repo != l.repo && !l.uses_private {
+        let both_make_instructions = used.makes_instructions && l.makes_instructions;
+        if used.private && !both_make_instructions && used.repo != l.repo {
             return Some(format!("{} uses {u}, which is private to {}. Use what that repo makes instead.", l.name, here(&used.repo)));
+        }
+        if used.is_of_others && l.private {
+            return Some(format!("{} uses {u}, which is of others, but the compiler stands by itself.", l.name));
         }
         let can_turn_it_on = l.uses.contains(u) && feature.as_ref().is_none_or(|f| used.features.contains(f));
         (feature.is_some() && !can_turn_it_on).then(|| format!("{} wants {u}, but only `uses` can turn on a feature, and only one that is there.", l.name))
@@ -407,14 +422,40 @@ mod tests {
         let base = "[base]\nat = \"base\"\n";
         assert_eq!(wrong("[log]\nat = \"log\"\nuses = [\"base\"]", base), [""; 0]);
         assert!(wrong("[log]\nat = \"log\"", &format!("{base}uses = [\"log\"]"))[0].starts_with("base uses log"));
-        let private = format!("{base}private = true\nfeatures = [\"loud\"]");
+        let private = format!("{base}private = true\nmakes_instructions = true\nfeatures = [\"loud\"]");
         assert!(wrong("[log]\nat = \"log\"\nuses = [\"base\"]", &private)[0].starts_with("log uses base, which is private"));
-        assert_eq!(wrong("[run]\nat = \"run\"\nuses_private = true\nuses = [\"base/loud\"]", &private), [""; 0]);
+        assert_eq!(wrong("[run]\nat = \"run\"\nmakes_instructions = true\nuses = [\"base/loud\"]", &private), [""; 0]);
         assert_eq!(wrong("[log]\nat = \"log\"", &format!("{private}\n[ir]\nat = \"ir\"\nuses = [\"base\"]")), [""; 0]);
         assert!(wrong("[zip]\nfrom = \"crates.io\"", base)[0].starts_with("Nothing uses zip"));
         for line in ["uses = [\"base/lowd\"]", "tests = [\"base/loud\"]"] {
-            assert!(wrong(&format!("[run]\nat = \"run\"\nuses_private = true\n{line}"), &private)[0].contains("turn on a feature"), "{line}");
+            assert!(wrong(&format!("[run]\nat = \"run\"\nmakes_instructions = true\n{line}"), &private)[0].contains("turn on a feature"), "{line}");
         }
+        let its_front = format!("{base}private = true");
+        assert!(wrong("[run]\nat = \"run\"\nmakes_instructions = true\nuses = [\"base\"]", &its_front)[0].starts_with("run uses base, which is private"));
+        let of_others = "[zip]\nfrom = \"crates.io\"";
+        assert!(wrong("", &format!("{its_front}\nuses = [\"zip\"]\n{of_others}"))[0].starts_with("base uses zip, which is of others"));
+        assert_eq!(wrong("", &format!("{base}uses = [\"zip\"]\n{of_others}")), [""; 0]);
+        fs::remove_dir_all(&at).unwrap();
+    }
+
+    #[test]
+    fn a_package_of_cargo_that_is_no_layer_is_found() {
+        let layers = [Layer { name: "vault".into(), ..Layer::default() }];
+        let of = |names: &[&str]| packages_in_no_layer(&layers, &names.iter().map(|n| (n.to_string(), Names::new())).collect::<Vec<_>>()).len();
+        assert_eq!([of(&["vault", "libraries-of-others"]), of(&["vault", "new"])], [0, 1]);
+    }
+
+    #[test]
+    fn a_page_is_looked_at_in_a_folder_and_beside_one() {
+        let at = std::env::temp_dir().join(format!("fos-pages-{}", std::process::id()));
+        fs::create_dir_all(at.join("page/deep")).unwrap();
+        for file in ["a.frde", "page/a.frde", "page/deep/a.frde"] {
+            fs::write(at.join(file), "use other::x;\n").unwrap();
+            assert_eq!(names_in_pages_of(&at, &[at.clone()], &["other".to_string()].into()).len(), 1, "{file}");
+            fs::remove_file(at.join(file)).unwrap();
+        }
+        fs::write(at.join("page/a.frde"), "use other::x;\n").unwrap();
+        assert!(names_in_pages_of(&at, &[at.join("page")], &["other".to_string()].into()).is_empty(), "what another layer owns is looked at there");
         fs::remove_dir_all(&at).unwrap();
     }
 

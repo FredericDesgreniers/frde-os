@@ -318,10 +318,10 @@ ones copy (`crates/run/tests/cost`), which are the same however busy it is. So t
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
-`main.frde` says what the layer owns. The tools compile a layer from this list, so there is no other.
-The compiler has its own, `frde-lang/layers.toml`, which `repos` at the top of the first one names. It can't use what is in the first,
-and its parts are `private`: only `run` can use them (`uses_private`), which compiles apps with the back half of it. `./do check` enforces the lists,
-and refuses code with tests that is in no layer. For what each layer owns, `./do review` prints a brief for an agent that didn't write the change.
+`main.frde` says what the layer owns. The tools compile a layer from this list.
+Those of the compiler are in `frde-lang/layers.toml`, which `repos` at the top of the first one names. They can't use what is in the first, or a library of others.
+Here only `run` can use the back half of the compiler (`makes_instructions`), to compile apps, and nothing can use its front (`private`). `./do check` enforces the lists.
+It also refuses a folder with a `src/lib` or `src/main`, or with tests, that belongs to no layer, and a package of Cargo that is none. For what each layer owns, `./do review` prints a brief for an agent that didn't write the change.
 
 `./do check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
 at the top of an extension, examples that are tested, and what starts with `// WHY: `, or with `// SAFETY: ` directly above unsafe code. The programs in

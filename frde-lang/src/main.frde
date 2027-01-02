@@ -522,7 +522,6 @@ fn write_script(out: Option<String>, sources: &[defs::Source]) {
     }
 }
 
-// WHY: `Cargo.toml` says it too, but isn't there when the compiler makes itself.
 const VERSION: &str = "0.1.0";
 const HELP: &str = "frde-lang: Rust's rules, compiled in a blink, with proofs built in.
 
