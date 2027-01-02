@@ -10,7 +10,6 @@ extern "C" {
     fn more() -> i32;
     fn left() -> usize;
     fn nothing();
-    fn make(code: *const u8, len: usize) -> i32;
 }
 
 pub fn nothing_is_left() {
@@ -51,11 +50,6 @@ impl Host for Border {
         // SAFETY: it takes nothing and gives a number.
         crate::counted::left(unsafe { left() })
     }
-}
-
-pub fn add_to_this_program(code: &[u8]) -> usize {
-    // SAFETY: the page only reads it during the call.
-    unsafe { make(code.as_ptr(), code.len()) as usize }
 }
 
 std::thread_local! {

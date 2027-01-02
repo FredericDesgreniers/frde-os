@@ -12,7 +12,9 @@ fn ms_that_this_thread_worked() -> i64 {
     const WORK_OF_THIS_THREAD: i32 = 3;
     let mut now = [0; 2];
     // SAFETY: it's as large as what is written there.
-    assert!(unsafe { clock_gettime(WORK_OF_THIS_THREAD, &mut now) } == 0);
+    let is_known = unsafe { clock_gettime(WORK_OF_THIS_THREAD, &mut now) } == 0;
+    // WHY: WebAssembly has no such clock. Node is told that it was asked for, and says how many tests passed without it.
+    assert!(is_known || cfg!(target_os = "node"));
     now[0] * 1000 + now[1] / 1_000_000
 }
 const MOST_MS_THAT_A_STEP_WORKS: i64 = 300;

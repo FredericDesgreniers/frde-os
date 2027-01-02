@@ -42,16 +42,23 @@ impl TestProgram {
     pub fn built_with_switches_by(&self) -> String {
         format!("builds/tests of {} where rules can be switched off", self.file)
     }
-    fn files(&self) -> &[String] {
+    pub fn files(&self) -> &[String] {
         if self.its.is_empty() { std::slice::from_ref(&self.file) } else { &self.its }
     }
     fn name_in_it(&self, file: &str, test: &str) -> String {
         if self.its.is_empty() { test.into() } else { format!("{}::{test}", lang::module(file)) }
     }
+    pub fn job_of(&self, file: &str, test: &str) -> String {
+        name_of_its_job(&self.file, &self.name_in_it(file, test))
+    }
     // WHY: these look at the whole checkout, at its history, or start the tools of this computer.
     pub fn sees_the_checkout(&self) -> bool {
         self.file.starts_with("xtask/") || self.file.starts_with("frde-lang/tools/")
     }
+}
+
+fn name_of_its_job(program: &str, test_in_it: &str) -> String {
+    format!("tests/{program} {test_in_it}")
 }
 
 struct Ran {
@@ -224,7 +231,7 @@ impl<'a> Tries<'a> {
         let tenth = tenth_of_its_long_random_tests(content, program).filter(|_| does_a_tenth(self.how_much, usual()));
         let (mut jobs, mut ran, mut same, all, sees) = (vec![], vec![], vec![], tests.len(), self.all_that_the_marks_do_not_see(p)?);
         for test in tests {
-            let name = format!("tests/{} {test}", p.file);
+            let name = name_of_its_job(&p.file, &test);
             if let Some(marked) = &marked {
                 let Some(it) = self.has_to_run(Test::of(&self.passed, &format!("{} {sees}", p.file), &test), marked, tenth) else {
                     same.push(Added { name, waits_for: vec![p.built_by()], was_known: true });
