@@ -1,4 +1,4 @@
-use crate::{node::{put, Node, Nodes}, sockets::{Kind, Names, Socket, Who}, wayland::{listen, Client, Said, Thing, KEYS}, Machine, Nanoseconds};
+use crate::{node::{put, Node, Nodes}, sockets::{Family, Kind, Names, Socket, Who}, wayland::{listen, Client, Said, Thing, KEYS}, Machine, Nanoseconds};
 use alloc::{collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec, vec::Vec};
 
 pub const ITS_FOLDER: &str = "/run/screen";
@@ -113,7 +113,7 @@ pub struct Screen<M: Machine> {
 
 impl<M: Machine> Screen<M> {
     pub fn open(m: &M, size: (i32, i32), nodes: &Nodes<M>, names: &mut Names<M>, clock: Nanoseconds) -> Result<Screen<M>, crate::number::Errno> {
-        let door = names.socket(Kind::Stream, Who { process: 1 });
+        let door = names.socket(Kind::Stream, Family::Unix, Who { process: 1 });
         let folder = nodes.folders_down_to(ITS_FOLDER, clock)?;
         folder.mode.set(crate::image::FOLDER | 0o700);
         let node = nodes.make(crate::node::SOCKET | 0o777, clock, crate::node::Is::Socket);

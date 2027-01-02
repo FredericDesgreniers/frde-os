@@ -187,6 +187,25 @@ impl<M: Machine> Linux<M> {
         self.said.take()
     }
 
+    fn facts_about_the_system(&self) -> Result<(), Errno> {
+        let clock = self.m.since_1970();
+        let (a, b) = (self.m.random(), self.m.random());
+        let kb = self.m.bytes_left() >> 10;
+        let facts = [
+            ("/proc/sys/kernel/random", "boot_id", format!("{:08x}-{:04x}-4{:03x}-8{:03x}-{:012x}\n", a >> 32, a >> 16 & 0xffff, a & 0xfff, b >> 48 & 0xfff, b & 0xffff_ffff_ffff)),
+            ("/proc/sys/kernel", "osrelease", format!("{VERSION_OF_LINUX}\n")),
+            ("/proc", "version", format!("Linux version {VERSION_OF_LINUX}\n")),
+            ("/proc", "meminfo", format!("MemTotal: {kb} kB\nMemFree: {kb} kB\nMemAvailable: {kb} kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")),
+            ("/proc", "stat", format!("cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\nbtime {}\n", clock / 1_000_000_000)),
+            ("/proc", "cpuinfo", "processor\t: 0\nvendor_id\t: GenuineIntel\nmodel name\t: frde_os\ncpu MHz\t\t: 1000\ncpu cores\t: 1\n\n".into()),
+            ("/sys/devices/system/cpu", "online", "0\n".into()),
+            ("/sys/devices/system/cpu", "possible", "0\n".into()),
+        ];
+        for (folder, name, text) in facts {
+            put(&self.nodes.folders_down_to(folder, clock)?, name, &self.nodes.file_with(&self.m, text.as_bytes(), clock)?);
+        }
+        Ok(())
+    }
     pub fn begin(&mut self, run: Start) -> Result<(), String> {
         let clock = self.m.since_1970();
         let why = |what: &str, e: Errno| format!("{what}: error {}", e.0);
@@ -200,6 +219,7 @@ impl<M: Machine> Linux<M> {
         for path in ["/tmp", "/dev/shm", "/proc", "/sys"] {
             self.nodes.folders_down_to(path, clock).map_err(|e| why(path, e))?.mode.set(crate::image::FOLDER | 0o1777);
         }
+        self.facts_about_the_system().map_err(|e| why("/proc", e))?;
         if let Some(size) = run.screen {
             self.screen = Some(Screen::open(&self.m, size, &self.nodes, &mut self.names, clock).map_err(|e| why("the screen", e))?);
         }

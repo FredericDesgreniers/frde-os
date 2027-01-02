@@ -2006,6 +2006,52 @@ fn a_window_is_seen_and_hears_of_keys_the_pointer_and_that_it_should_close() {
     assert!(matches!(of(KEYBOARD, 3)[..], [[_, _, A_KEY, 1], [_, _, A_KEY, 0]]));
 }
 
+const INTERNET: u64 = 2;
+const INTERNET_6: u64 = 10;
+fn place(address: [u8; 4], port: u16) -> Vec<u8> {
+    [&[INTERNET as u8, 0][..], &port.to_be_bytes(), &address, &[0; 8]].concat()
+}
+fn place_6(last: u8, port: u16) -> Vec<u8> {
+    [&[INTERNET_6 as u8, 0][..], &port.to_be_bytes(), &[0; 19], &[last], &[0; 4]].concat()
+}
+
+#[test]
+fn programs_of_one_run_reach_each_other_by_a_port_and_nobody_else() {
+    const SOCKET: u64 = 41;
+    const CONNECT: u64 = 42;
+    const ACCEPT: u64 = 43;
+    const BIND: u64 = 49;
+    const LISTEN: u64 = 50;
+    const ITS_OWN_NAME: u64 = 51;
+    const NO_WAY_THERE: i64 = -101;
+    const NOT_OURS: i64 = -99;
+    const TAKEN: i64 = -98;
+    const REFUSED: i64 = -111;
+    let (door, client, guest, other) = (3, 4, 5, 6);
+    let all = [
+        (call(SOCKET, &[INTERNET_6, 1, 0]), door as i64), (Write(AT, place_6(0, 3999)), 0), (call(BIND, &[door, AT, 28]), 0), (call(LISTEN, &[door, 5]), 0),
+        (call(SOCKET, &[INTERNET, 1, 0]), client as i64),
+        (Write(AT, place([1, 1, 1, 1], 443)), 0), (call(CONNECT, &[client, AT, 16]), NO_WAY_THERE),
+        (Write(AT, place([10, 0, 2, 2], 3999)), 0), (call(CONNECT, &[client, AT, 16]), NO_WAY_THERE),
+        (Write(AT, place([127, 0, 0, 1], 4000)), 0), (call(CONNECT, &[client, AT, 16]), REFUSED),
+        (Write(AT, place([127, 0, 0, 1], 3999)), 0), (call(CONNECT, &[client, AT, 16]), 0), (call(ACCEPT, &[door, 0, 0]), guest as i64),
+        (text(AT, "hello"), 0), (call(1, &[client, AT, 5]), 5), (call(0, &[guest, B, 100]), 5), (call(1, &[1, B, 5]), 5),
+        (Write(B, vec![0; 40]), 0), (Write(C, vec![28, 0, 0, 0]), 0), (call(ITS_OWN_NAME, &[guest, B, C]), 0), (call(1, &[1, B, 28]), 28),
+        (call(SOCKET, &[INTERNET_6, 1, 0]), other as i64), (Write(AT, place_6(1, 3999)), 0), (call(BIND, &[other, AT, 28]), TAKEN),
+        (Write(AT, [&[INTERNET_6 as u8, 0, 0, 80, 0, 0, 0, 0, 0x20, 1][..], &[0; 18]].concat()), 0), (call(BIND, &[other, AT, 28]), NOT_OURS),
+        (Write(AT, place_6(1, 0)), 0), (call(BIND, &[other, AT, 28]), 0),
+    ];
+    let does = move |step: u64, last: u64| {
+        if let Some((Call(..), wanted)) = (step as usize).checked_sub(1).and_then(|n| all.get(n)) {
+            assert_eq!(last as i64, *wanted, "step {}", step - 1);
+        }
+        all.get(step as usize).map_or(call(EXIT, &[0]), |(does, _)| does.clone())
+    };
+    let ends = ends_well(vec![], does);
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert_eq!(ends.said, [b"hello".to_vec(), place_6(1, 3999)].concat());
+}
+
 #[test]
 fn who_leaves_the_screen_and_goes_on_has_no_window_any_more() {
     let waits = || call(7, &[0, 0, 1000]);

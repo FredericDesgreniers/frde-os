@@ -18,6 +18,23 @@ pub enum Kind {
     Stream,
     Packets { one_partner: bool },
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Family {
+    Unix,
+    Internet { six: bool },
+}
+impl Family {
+    pub fn number(self) -> u16 {
+        match self {
+            Family::Unix => 1,
+            Family::Internet { six: false } => 2,
+            Family::Internet { six: true } => 10,
+        }
+    }
+    pub fn of(number: u64) -> Result<Family, Errno> {
+        [Family::Unix, Family::Internet { six: false }, Family::Internet { six: true }].into_iter().find(|f| f.number() as u64 == number).ok_or(EAFNOSUPPORT)
+    }
+}
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Who {
     pub process: i32,
@@ -34,6 +51,7 @@ pub struct Came<M: Machine> {
 }
 pub struct Socket<M: Machine> {
     pub kind: Kind,
+    pub family: Family,
     pub name: RefCell<Option<String>>,
     pub tells_who_sent: Cell<bool>,
     pub made_by: Who,
@@ -60,9 +78,9 @@ impl<M: Machine> Socket<M> {
         let files: Vec<Rc<Open<M>>> = self.came.take().into_iter().flat_map(|m| m.files).collect();
         self.on_the_way.left_over.borrow_mut().extend(files);
     }
-    fn new(kind: Kind, made_by: Who, on_the_way: &Rc<OnTheWay<M>>) -> Rc<Socket<M>> {
+    fn new(kind: Kind, family: Family, made_by: Who, on_the_way: &Rc<OnTheWay<M>>) -> Rc<Socket<M>> {
         Rc::new(Socket {
-            kind, name: RefCell::new(None), tells_who_sent: Cell::new(false), made_by, accepted_by: Cell::new(made_by), listens: RefCell::new(None), other: RefCell::new(None), was_connected: Cell::new(false),
+            kind, family, name: RefCell::new(None), tells_who_sent: Cell::new(false), made_by, accepted_by: Cell::new(made_by), listens: RefCell::new(None), other: RefCell::new(None), was_connected: Cell::new(false),
             came: RefCell::new(VecDeque::new()), size: Cell::new(0), reads_no_more: Cell::new(false), writes_no_more: Cell::new(false), news: Cell::new(0), on_the_way: on_the_way.clone(),
         })
     }
@@ -107,7 +125,7 @@ impl<M: Machine> Socket<M> {
         if waiting.len() >= MOST_THAT_WAIT_TO_BE_ACCEPTED {
             return Err(NOT_YET);
         }
-        let there = names.socket(to.kind, to.made_by);
+        let there = names.socket(to.kind, to.family, to.made_by);
         *there.name.borrow_mut() = to.name.borrow().clone();
         there.tells_who_sent.set(to.tells_who_sent.get());
         join(from, &there);
@@ -248,17 +266,17 @@ impl<M: Machine> Names<M> {
     pub fn none() -> Names<M> {
         Names { of_files: vec![], of_nothing_else: vec![], all: vec![], look_for_gone_ones_at: 64, on_the_way: Rc::new(OnTheWay { files: Cell::new(0), left_over: RefCell::new(vec![]) }) }
     }
-    pub fn socket(&mut self, kind: Kind, made_by: Who) -> Rc<Socket<M>> {
+    pub fn socket(&mut self, kind: Kind, family: Family, made_by: Who) -> Rc<Socket<M>> {
         if self.all.len() >= self.look_for_gone_ones_at {
             self.all.retain(|s| s.strong_count() > 0);
             self.look_for_gone_ones_at = 64.max(self.all.len() * 2);
         }
-        let s = Socket::new(kind, made_by, &self.on_the_way);
+        let s = Socket::new(kind, family, made_by, &self.on_the_way);
         self.all.push(Rc::downgrade(&s));
         s
     }
     pub fn pair(&mut self, kind: Kind, who: Who) -> (Rc<Socket<M>>, Rc<Socket<M>>) {
-        let (a, b) = (self.socket(kind, who), self.socket(kind, who));
+        let (a, b) = (self.socket(kind, Family::Unix, who), self.socket(kind, Family::Unix, who));
         join(&a, &b);
         (a, b)
     }
