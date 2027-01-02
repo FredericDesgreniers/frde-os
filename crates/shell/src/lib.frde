@@ -48,6 +48,8 @@ use fos_harness::{ProgramRun, PROGRAM};
 use fos_ui::THE_WINDOW_OF_A_PROGRAM;
 use hand::{Glow, Hand, How, Lit, On};
 use pages::built_in_page;
+#[cfg(feature = "programs")]
+pub use pages::screen_for_a_program;
 use thing::Things;
 use travel::DataWithMapsWhereHandsHaveThem;
 use welcome::{Greeted, Welcome};

@@ -926,7 +926,7 @@ fn programs_for_linux_run_and_stay_inside(m: &mut Machine) {
     m.type_line("/run work");
     m.expect("deleted old.txt");
     m.type_line("/run window");
-    m.expect("shows a window: A green window");
+    m.expect("shows a window");
     m.keys(&["k"]);
     m.move_mouse(0, -10);
     m.click();
@@ -944,15 +944,17 @@ pub fn makes_an_image_with_wine() -> Result<(), String> {
 fn programs_for_windows_run(m: &mut Machine) {
     m.image_of_programs = Some(made_for_all_cases(WINE));
     boot(m);
+    m.type_line("/run wine winemine");
+    m.expect("shows a window: WineMine");
+    m.keys(&["alt", "f4"]);
+    m.expect("effect 1 finished: ok");
     m.type_line("/write words.txt from here");
     m.type_line("/run /home/p/drive_c/windows/system32/cmd.exe /c copy words.txt made.txt");
     m.expect("wrote made.txt");
-    m.expect("effect 1 finished: ok");
+    m.expect("effect 2 finished: ok");
     m.type_line("/run wine cmd /c ver > ver.txt");
     m.expect("wrote ver.txt");
-    m.expect("effect 2 finished: ok");
-    m.type_line("/run wine winemine");
-    m.expect("shows a window: WineMine");
+    m.expect("effect 3 finished: ok");
 }
 
 fn interrupts_leave_the_registers(m: &mut Machine) {

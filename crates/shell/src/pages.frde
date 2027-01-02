@@ -9,7 +9,7 @@ use alloc::{
 use fos_harness::{ABOUT, Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, LATEST_FILES_LISTED, HELP};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
 #[cfg(feature = "programs")]
-use fos_harness::PROGRAM;
+use fos_harness::{Display, PROGRAM};
 #[cfg(feature = "programs")]
 use fos_ui::{Picture, THE_WINDOW_OF_A_PROGRAM};
 use fos_json::{json, Value};
@@ -318,6 +318,15 @@ fn question(p: &Permission, can_ask_for_a_passkey: bool) -> Node {
     };
     inside.push(Node::Row { children: both });
     card("This waits for you", inside)
+}
+
+#[cfg(feature = "programs")]
+pub fn screen_for_a_program(seen_on: Option<Display>) -> (i32, i32) {
+    const AROUND_IT: (i32, i32) = (48, 160);
+    const SMALLEST: (i32, i32) = (800, 600);
+    const LARGEST: (i32, i32) = (1920, 1200);
+    let side = |room: i32, around: i32, smallest: i32, largest: i32| (room - around).clamp(smallest, largest);
+    seen_on.map_or(SMALLEST, |d| (side(d.width, AROUND_IT.0, SMALLEST.0, LARGEST.0), side(d.height, AROUND_IT.1, SMALLEST.1, LARGEST.1)))
 }
 
 pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_a_passkey: bool, width: i32) -> Node {

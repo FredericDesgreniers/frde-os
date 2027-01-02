@@ -1,4 +1,4 @@
-use crate::{given::{FilesForAProgram, Given, MayGo}, runtime::Runtime, system::PROGRAM, state::{cut, filed, may_quote, printable, printable_start, EffectState, State, ANY}, types::*, Fatal};
+use crate::{given::{FilesForAProgram, Given, MayGo}, runtime::Runtime, system::PROGRAM, state::{filed, may_quote, printable, printable_start, EffectState, State, ANY}, types::*, Fatal};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_json::{FromJson, ToJson};
 use frde_db::BlockDevice;
@@ -49,6 +49,8 @@ pub struct Programs {
 pub struct Window {
     pub of: u64,
     pub title: String,
+    #[json(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) may_quote: Vec<String>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
 pub struct NamesFromOutside {
@@ -165,7 +167,10 @@ impl<D: BlockDevice> Runtime<D> {
     }
     pub fn window(&mut self, now: u64, title: Option<&str>) -> Result<(), Fatal> {
         let runs = |e: &crate::Effect| matches!((&e.kind, e.state), (EffectKind::Program(_), EffectState::Running { .. }));
-        let window = title.and_then(|t| self.state().effects.iter().find(|(_, e)| runs(e)).map(|(id, _)| Window { of: *id, title: cut(t, LONGEST_TITLE) }));
+        let window = title.and_then(|t| self.state().effects.iter().find(|(_, e)| runs(e)).map(|(id, e)| {
+            let title = if e.may_quote_what_was_erased { String::new() } else { printable_start(t, LONGEST_TITLE) };
+            Window { of: *id, title, may_quote: e.of.clone() }
+        }));
         if self.state().window == window || now < self.window_changed_at + BETWEEN_TWO_CHANGES_OF_A_WINDOW_MS {
             return Ok(());
         }

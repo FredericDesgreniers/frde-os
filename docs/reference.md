@@ -898,7 +898,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   One that was running each of the last three times that the system went down isn't started again.
 - **Windows.** A program draws them itself, in memory that it shares with the system over Wayland, the way that programs for Linux do today. They are all on one page,
   "Running program", which opens with the first and closes with the last. Home has it too while you're elsewhere, with a button that stops the program. While that page is open, every key and the mouse are for the program, until Ctrl+K gives the keys
-  to the prompt and back. That there is a window, and its title, is an event, at most one a second. What is in it, and what is typed and pressed there, isn't, as it's lost with the program anyway.
+  to the prompt and back. That there is a window, and its title, is an event, at most one a second. The title may be words of a file that the program was given, so it goes when that file is erased. What is in it, and what is typed and pressed there, isn't, as it's lost with the program anyway.
   So an agent can start and stop a game, but not see or play it. Of parts that lie on top of each other, the 32 in front are drawn, and at most eight times as many pixels as the screen has.
 - **Direct3D and OpenGL** are drawn by the processor, with [Mesa](https://mesa3d.org). A Windows version of Quake makes about 30 pictures a second in 800 × 600. Vulkan isn't there.
 - **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. They run one after another, and the system goes on next to them.

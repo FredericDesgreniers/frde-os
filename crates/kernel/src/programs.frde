@@ -278,12 +278,8 @@ impl Linux {
     pub fn stop_unless(&mut self, wanted: impl Fn(u64) -> bool) {
         self.now.take_if(|r| !wanted(r.id));
     }
-    pub fn has_a_screen_that_fits(&mut self, on: Option<fos_harness::Display>) {
-        const AROUND_IT: (i32, i32) = (48, 160);
-        const SMALLEST: (i32, i32) = (800, 600);
-        const LARGEST: (i32, i32) = (1920, 1200);
-        let side = |room: i32, around: i32, smallest: i32, largest: i32| (room - around).clamp(smallest, largest);
-        self.screen = on.map_or(SMALLEST, |d| (side(d.width, AROUND_IT.0, SMALLEST.0, LARGEST.0), side(d.height, AROUND_IT.1, SMALLEST.1, LARGEST.1)));
+    pub fn has_a_screen_of(&mut self, size: (i32, i32)) {
+        self.screen = size;
     }
     pub fn size_of_its_screen(&self) -> (i32, i32) {
         self.screen

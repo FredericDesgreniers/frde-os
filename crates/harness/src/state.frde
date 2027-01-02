@@ -1495,6 +1495,8 @@ impl State {
                 over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(can_still_be_brought_back));
                 self.turns_that_have_seen_something().for_each(|t| t.forget(path));
                 self.chat.iter_mut().filter(|c| may_quote(&c.of, path)).for_each(|c| _ = gone(&mut c.text));
+                #[cfg(feature = "programs")]
+                self.window.iter_mut().filter(|w| may_quote(&w.may_quote, path)).for_each(|w| _ = gone(&mut w.title));
                 for made in self.files_that_may_quote(path) {
                     self.set_file(&made, None);
                     self.turns_that_have_seen_something().for_each(|t| t.forget(&made));
@@ -2060,6 +2062,8 @@ pub(crate) fn describe(body: &Body, state_before: Option<&State>) -> String {
         Body::ProgramsChanged { programs: Some(p) } if p.cannot_be_read => "there is a disk with programs for Linux or Windows, but it can't be read".to_string(),
         #[cfg(feature = "programs")]
         Body::ProgramsChanged { programs: Some(p) } => format!("programs for Linux or Windows are there: {}", clip(&p.name)),
+        #[cfg(feature = "programs")]
+        Body::WindowChanged { window: Some(w) } if !w.may_quote.is_empty() => format!("program {} shows a window", w.of),
         #[cfg(feature = "programs")]
         Body::WindowChanged { window: Some(w) } => format!("program {} shows a window: {}", w.of, clip(&w.title)),
         #[cfg(feature = "programs")]

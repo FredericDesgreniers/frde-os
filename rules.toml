@@ -3160,6 +3160,13 @@ without = "false"
 test = "crates/sim/tests/programs.frde nothing_of_an_erased_file_comes_back_out_of_a_program"
 
 [[rule]]
+rule = "The title of a program's window is gone with the file that it may quote"
+file = "crates/harness/src/kept.frde"
+code = "self.may_be_quoted(&w.may_quote, n)"
+without = "false"
+test = "crates/sim/tests/programs.frde nothing_of_an_erased_file_comes_back_out_of_a_program"
+
+[[rule]]
 rule = "A program is only given files that what it says is known to be made from"
 file = "crates/harness/src/programs.frde"
 code = "may_quote(of, p) && f.of.iter().all(|o| may_quote(of, o))"

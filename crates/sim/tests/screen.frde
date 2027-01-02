@@ -114,6 +114,25 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
     assert!(drawn > least(500), "only {drawn} trees were valid");
     assert!(!all_rounds() || hidden > 5, "only {hidden} controls had to be scrolled to");
 }
+#[test]
+fn a_program_gets_a_screen_that_its_page_shows_whole_and_not_made_smaller() {
+    for (width, height) in [(W, H), (1024, 768), (1920, 1080), (2400, 1400)] {
+        let mut rt = runtime();
+        rt.programs(1000, Some(Programs::on_a_disk("tests", ["game".to_string()].into_iter()))).unwrap();
+        rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
+        rt.pump(1000).unwrap();
+        rt.window(9000, Some("A game")).unwrap();
+        let size = screen_for_a_program(Some(Display { width, height, touch: false, visible: true }));
+        let (mut shell, mut fonts) = (Shell::new(rt.state()), Fonts::new());
+        fonts.pictures().show_the_window(size, &mut vec![0; (size.0 * size.1) as usize]);
+        let mut px = vec![0; (width * height) as usize];
+        shell.draw(rt.state(), 9000, STATUS, &mut Canvas::new(&mut px, width, height, width as usize), &mut fonts);
+        let on_it = |x: i32, y: i32| shell.on_the_window_of_a_program(x, y, size);
+        let left_to_right: Vec<i32> = (0..width).filter_map(|x| on_it(x, height / 2)).map(|(x, _)| x).collect();
+        let down: Vec<i32> = (0..height).filter_map(|y| on_it(width / 2, y)).map(|(_, y)| y).collect();
+        assert_eq!((left_to_right, down), ((0..size.0).collect(), (0..size.1).collect()), "on {width} x {height}");
+    }
+}
 #[test] fn fuzz_trees_a() { whatever_passes_validation_is_drawn_inside_its_area(0..2500) }
 #[test] fn fuzz_trees_b() { whatever_passes_validation_is_drawn_inside_its_area(2500..5000) }
 #[test] fn fuzz_trees_c() { whatever_passes_validation_is_drawn_inside_its_area(5000..7500) }

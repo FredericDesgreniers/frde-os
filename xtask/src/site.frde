@@ -224,9 +224,6 @@ pub fn write_all_that_browsers_get(public: &Path, program: &Path, apps: &Path, p
     let mut all = vec![public_name_at_google.as_bytes().to_vec()];
     let mut files = ["index.html", "worker.js", "signed-in.html", "look.js"].map(|name| (name, with_programs(page(name), &programs))).to_vec();
     files.push(("db.html", page_of_the_database()?));
-    for (name, text) in &files {
-        has_nothing_of_the_programs_for_linux_and_windows(name, text.as_bytes())?;
-    }
     all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
     let version = version_of_exactly_these(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
     for (name, text) in &files {

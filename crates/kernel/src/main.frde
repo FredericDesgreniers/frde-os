@@ -304,7 +304,7 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                 cpu::power(Some(boot), !reboot)
             }
             if let (EffectKind::Program(run), Some(l)) = (&start.kind, &mut linux) {
-                l.has_a_screen_that_fits(rt.state().screens.get(&rt.state().screen_last_used).and_then(|s| s.display));
+                l.has_a_screen_of(fos_shell::screen_for_a_program(rt.state().screens.get(&rt.state().screen_last_used).and_then(|s| s.display)));
                 if let Err(why) = l.start(start.id, run, rt.files_for_a_program(start.id)) {
                     must(rt.program_done(now, start.id, Err(why)));
                 }

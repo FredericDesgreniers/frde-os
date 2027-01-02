@@ -140,13 +140,17 @@ fn nothing_of_an_erased_file_comes_back_out_of_a_program() {
         let mut m = Machine::new();
         m.write("secret", "hunter2");
         let id = m.starts(run(&["cat", "secret"]));
+        m.rt.window(m.now, Some("hunter2 - Editor")).unwrap();
         if erased_while_it_runs {
             m.does(json!({"do": "file.erase", "path": "secret"})).unwrap();
+            m.now += 1000;
+            m.rt.window(m.now, Some("hunter2, changed - Editor")).unwrap();
+            assert!(m.rt.state().window.as_ref().is_some_and(|w| w.title.is_empty()), "its title still quotes it");
         }
         m.ends(id, "hunter2", vec![("copy", After::Has(b"made".to_vec()))]);
         assert_eq!(m.file("copy").is_some(), is_kept);
         m.does(json!({"do": "file.erase", "path": "secret"})).ok();
-        assert!(m.rt.state().chat.iter().all(|c| !c.text.contains("hunter2")), "the chat still quotes it");
+        assert!(!fos_json::to_string(m.rt.state()).contains("hunter2"), "the chat or the window still quotes it");
         for _ in 0..200 {
             m.now += 1000;
             m.rt.pump(m.now).unwrap();
