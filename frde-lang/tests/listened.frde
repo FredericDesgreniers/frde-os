@@ -1,5 +1,6 @@
 use std::{fs, sync::mpsc, listens::Listener, os::unix::net::UnixDatagram, path::Path, process::{Command, Stdio}, thread, time::{Duration, Instant}};
 
+const DEPENDS_ON_THE_COMPUTER: &str = "\tslow\t";
 const MORE_THAN_IS_KEPT: usize = 20_000;
 const MORE_THAN_ANY_SYSTEM_KEEPS_FOR_A_LISTENER: usize = 2000;
 const ALL_OF_IT: &str = "compiles program.frde here
@@ -123,6 +124,23 @@ fn whoever_is_a_moment_late_at_the_end_still_hears_it(folder: &Path) {
     let longer_each_time_as_a_busy_computer_can_be_late_itself = [1, 2, 4, 8];
     assert!(longer_each_time_as_a_busy_computer_can_be_late_itself.iter().any(|s| heard_all_of_it_after(Duration::from_secs(*s))), "it never waits at the end");
 }
+fn what_takes_longest_to_make_is_told_by_its_name(frde: &str, folder: &Path) {
+    const MORE_THAN_ARE_TOLD: usize = 25;
+    let large = |f: usize| {
+        let steps: String = (1..if f == 0 { 800 } else { 400 }).map(|n| format!("    if x % {n} == {f} {{ x = x.rotate_left({}) ^ {n}; }}\n", n % 63)).collect();
+        format!("#[inline(never)] fn large{f}(mut x: u64) -> u64 {{\n{steps}    x\n}}\n")
+    };
+    let calls: String = (0..MORE_THAN_ARE_TOLD).map(|f| format!("    x = large{f}(x);\n")).collect();
+    let all: String = (0..MORE_THAN_ARE_TOLD).map(large).collect();
+    fs::write(folder.join("large.frde"), format!("{all}fn main() {{\n    let mut x = std::env::args().count() as u64;\n{calls}    println!(\"{{x}}\");\n}}\n")).unwrap();
+    let at = folder.join("slowest");
+    let listener = listener_at(&at);
+    assert!(run(frde, folder, &at, &["large.frde", "-o", "large"]));
+    let heard = all_that_waits(&listener);
+    let slow: Vec<(&str, u64)> = lines(&heard).iter().filter_map(|l| l.strip_prefix("slow\t")?.split_once('\t')).map(|(name, us)| (name, us.parse().unwrap())).collect();
+    let names: std::collections::BTreeSet<&str> = slow.iter().map(|s| s.0).collect();
+    assert!(slow.len() == 20 && names.len() == 20 && names.contains("large0") && slow.is_sorted_by_key(|s| std::cmp::Reverse(s.1)), "{slow:?}");
+}
 fn it_is_found_where_everyone_looks(frde: &str, folder: &Path) {
     let listener = listener_at(&folder.join("frde-listens"));
     let it = Command::new(frde).args(["test", "program.frde", "--one"]).current_dir(folder).env_remove("FRDE_LISTENS").env("XDG_RUNTIME_DIR", folder).stdout(Stdio::null()).stderr(fs::File::create(folder.join("said")).unwrap()).status().unwrap();
@@ -160,7 +178,7 @@ fn main() {
     assert!(run(frde, folder, &listens, &["--js", "page.frde", "-o", "page.js"]));
     let (mut heard, mut b) = (vec![], [0; 4096]);
     while let Ok(n) = listener.recv(&mut b) {
-        heard.extend(std::str::from_utf8(&b[..n]).unwrap().lines().map(|l| without_what_is_different_each_time(l, folder)));
+        heard.extend(std::str::from_utf8(&b[..n]).unwrap().lines().filter(|l| !l.contains(DEPENDS_ON_THE_COMPUTER)).map(|l| without_what_is_different_each_time(l, folder)));
     }
     assert_eq!(heard.join("\n"), ALL_OF_IT);
 
@@ -168,6 +186,7 @@ fn main() {
     whoever_stops_listening_for_a_while_hears_what_comes_after_and_how_much_is_lost(folder);
     a_word_stays_one_word(folder);
     whoever_is_a_moment_late_at_the_end_still_hears_it(folder);
+    what_takes_longest_to_make_is_told_by_its_name(frde, folder);
     it_is_found_where_everyone_looks(frde, folder);
 
     let began = Instant::now();

@@ -1,4 +1,4 @@
-use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, lower, mono::*, noted::Whole, run, ty::*, util::*};
+use crate::{ast, keep::Kept, opt, said, defs::*, globals::*, ir::*, listener::notes_how_long, lower, mono::*, noted::Whole, run, ty::*, util::*};
 use std::sync::{atomic::{AtomicBool, Ordering::*}, Arc, Mutex};
 
 pub fn each_that_it_leads_to(g: Gid, f: &mut dyn FnMut(Gid)) {
@@ -233,7 +233,7 @@ pub fn narrow_with_facts_of_the_whole_program(all: &[Gid], roots: &[Gid], right_
     // WHY: the old one of each is dropped as soon as the new one is made, so that there are never two of all of them in memory.
     let new: Vec<(Gid, Arc<Func>)> = each_given_away(fns, |(g, f)| {
         let facts = opt::Told::new(&f, &opt::WholeSeenFrom { whole: &known, me: g, always: &said::always });
-        (g, Arc::new(kept.or(|k| k.key_with_facts_of_the_program(g, &facts.every_answer), || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() })).0))
+        (g, Arc::new(kept.or(|k| k.key_with_facts_of_the_program(g, &facts.every_answer), || notes_how_long(g, || opt::optimise_again_with_facts(&f, &World { facts: Some(&facts), ..World::default() }))).0))
     });
     // WHY: the names of fields are gone from their numbers now, so some that differed only in those are the same.
     let ids: Vec<Gid> = new.iter().map(|x| x.0).collect();
@@ -405,7 +405,7 @@ pub fn optimise(all: &[Gid], roots: &[Gid], kept: &Kept) -> Vec<Gid> {
                     *h = first(*h);
                 }
             }
-            let mut f = opt::optimise(raw, &w);
+            let mut f = notes_how_long(g, || opt::optimise(raw, &w));
             f.give_back_spare_room();
             f
         });
