@@ -92,7 +92,7 @@ impl Card {
     }
 }
 
-fn random() -> u64 {
+pub fn random() -> u64 {
     let mut b = [0; 8];
     assert!(fos_vault::random(&mut b), "the processor has no random number generator");
     u64::from_le_bytes(b)

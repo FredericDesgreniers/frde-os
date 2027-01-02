@@ -1,13 +1,15 @@
 //! The machine without its kernel, for a web page. The page's worker has the
 //! disk, the clock, the keys and the way to the internet, and hands them in.
 //!
-//! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, and in the page, the lock on its disk and who answers the questions of the page of its database.
+//! Owns: what the kernel does, when a browser takes its place: opening the disk, the map of which parts of it were ever written, the order of the main loop, the border with JavaScript, the spaces that apps run in and all that they can ask for, which sites the page may reach, which tab has the machine, what a tab does without it, what a person does in the window of a program that runs there, and in the page, the lock on its disk and who answers the questions of the page of its database.
 //! Never: decides what a command, an effect or its result means, lays out the screen, or lets a tab without the machine change its copy of the state by itself.
 //! Instead: what tabs tell each other goes in `link`, what a person does in such a tab goes to the machine as a command, rules go in `harness`, requests in `effects`, pages in `shell`, how a database is shown in `web-db`, the cipher of the lock is in `vault`, and what costs money on the website's server.
 //! Distrusts: what the page passes on: names of keys, places, sizes, notes from other tabs, answers from the internet, and every program in a space, as if whoever made it had taken it over. It never gets at anything else, but a browser neither stops a program that the page waits for, nor says how much its instructions take. So such a program could end its own tab, with nothing saved lost.
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod borrowed;
+#[cfg(feature = "programs")]
+mod programs;
 mod sites;
 mod sparse;
 mod surface;
@@ -28,6 +30,8 @@ pub use borrowed::Borrowed;
 pub use sites::SERVICES;
 pub use sparse::Sparse;
 pub use tabs::Tab;
+#[cfg(feature = "programs")]
+pub use programs::Plays;
 const ANSWERS_IN_A_STEP: usize = 8;
 const ANOTHER_TAB_MAY_STILL_COME_FOR_ITS_SCREEN_MS: u64 = 10_000;
 const PUBLIC_EXTENSIONS: &[fos_harness::Extension] = include!("../../../extensions/web.frde");
@@ -112,6 +116,9 @@ pub enum Event {
     TriedToShowThatAPersonIsHere(ItWorked),
     #[json(rename = "approvals")]
     DoneOnTheSheetForApprovals(Command),
+    #[cfg(feature = "programs")]
+    #[json(rename = "press")]
+    ForTheProgram(Vec<fos_link::ForTheProgram>),
 }
 
 fn key(name_in_a_browser: &str) -> Option<Key> {
@@ -178,6 +185,8 @@ pub struct Step {
     pub give_the_machine_to: Option<String>,
     pub why_this_tab_cannot_be_used: Option<&'static str>,
     pub reconnect: bool,
+    #[cfg(feature = "programs")]
+    pub plays: IfItChanged<Plays>,
 }
 #[derive(Clone, Copy, PartialEq)]
 pub struct Ends {

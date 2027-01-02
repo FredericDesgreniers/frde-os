@@ -3,8 +3,13 @@ pub use fos_layout::HOME;
 pub const FILES: &str = "Files";
 pub const HELP: &str = "Help";
 pub const ABOUT: &str = "About";
-pub const SYSTEM_APPS: [&str; 4] = [HOME, FILES, HELP, ABOUT];
+#[cfg(feature = "programs")]
+pub const PROGRAM: &str = "Running program";
+#[cfg(feature = "programs")]
+pub const SYSTEM_APPS: &[&str] = &[HOME, FILES, HELP, ABOUT, PROGRAM];
+#[cfg(not(feature = "programs"))]
+pub const SYSTEM_APPS: &[&str] = &[HOME, FILES, HELP, ABOUT];
 
 pub fn system_app(name: &str) -> Option<&'static str> {
-    SYSTEM_APPS.into_iter().find(|s| s.eq_ignore_ascii_case(name))
+    SYSTEM_APPS.iter().copied().find(|s| s.eq_ignore_ascii_case(name))
 }

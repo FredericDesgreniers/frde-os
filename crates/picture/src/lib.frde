@@ -1,10 +1,10 @@
 //! Pictures from elsewhere: reading PNG, JPEG and GIF files, and keeping those
-//! that were read.
+//! that were read. And the window of a program, written as JPEG for a screen elsewhere.
 //!
 //! A file is only ever read into the size that it's shown at, so a large photo
 //! takes no more memory than its place on the screen.
 //!
-//! Owns: what is in a picture's file, making it smaller, and the store of those that were read.
+//! Owns: what is in a picture's file, writing one, making it smaller, and the store of those that were read.
 //! Never: asks anyone for a file, knows where a picture is on the screen, or draws.
 //! Instead: `effects` asks for files, and `ui` says what is in sight and draws it.
 //! Distrusts: every file, whatever it says about itself.
@@ -17,8 +17,14 @@ mod gif;
 mod jpeg;
 mod png;
 mod shrink;
+#[cfg(feature = "programs")]
+mod write;
 
 pub use album::{Album, AT_ONCE};
+#[cfg(feature = "programs")]
+pub use album::THE_WINDOW_OF_A_PROGRAM;
+#[cfg(feature = "programs")]
+pub use write::{jpeg, Colours, Part};
 
 use alloc::vec::Vec;
 use shrink::{turned, Shrink};

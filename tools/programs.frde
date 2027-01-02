@@ -1,0 +1,100 @@
+#[path = "wine.frde"]
+mod wine;
+
+use fos_linux::{Image, Thing, FILE, FOLDER, LINK, PAGE};
+use std::{collections::HashMap, env, ffi::OsStr, fs, hash::{DefaultHasher, Hash, Hasher}, io::Write, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::exit, time::UNIX_EPOCH};
+
+fn as_text(name: &OsStr) -> std::io::Result<String> {
+    name.to_str().map(String::from).ok_or(std::io::Error::other("the name of a file, or of where a link leads, isn't text"))
+}
+
+fn add(path: &Path, name: &str, folder: usize, all: &mut Vec<Thing>, from: &mut Vec<PathBuf>) -> std::io::Result<()> {
+    let thing = |mode, size, leads_to| Thing { mode, folder, size, first_block: 0, changed: 0, name: name.into(), leads_to };
+    let n = all.len();
+    from.push(path.into());
+    if let Ok(to) = fs::read_link(path) {
+        all.push(thing(LINK | 0o777, 0, as_text(to.as_os_str())?));
+        return Ok(());
+    }
+    let m = fs::metadata(path)?;
+    let can_be_started = m.permissions().mode() & 0o111 != 0 || name.to_lowercase().ends_with(".exe");
+    let the_same_for_all = env::var("SOURCE_DATE_EPOCH").ok().and_then(|s| s.parse().ok());
+    let changed = the_same_for_all.unwrap_or(m.modified()?.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+    if m.is_dir() {
+        all.push(Thing { changed, ..thing(FOLDER | 0o755, 0, String::new()) });
+        let mut inside: Vec<PathBuf> = fs::read_dir(path)?.map(|e| e.map(|e| e.path())).collect::<Result<_, _>>()?;
+        inside.sort();
+        for p in inside {
+            let name = as_text(p.file_name().unwrap_or(OsStr::new("")))?;
+            add(&p, &name, n, all, from)?;
+        }
+    } else if m.is_file() {
+        all.push(Thing { changed, ..thing(FILE | if can_be_started { 0o755 } else { 0o644 }, m.len(), String::new()) });
+    } else {
+        from.pop();
+    }
+    Ok(())
+}
+
+fn write(name: &str, folder: &Path, to: &Path) -> std::io::Result<(usize, u64)> {
+    let (mut things, mut from) = (vec![], vec![]);
+    add(folder, "", 0, &mut things, &mut from)?;
+    let mut image = Image { name: name.into(), things };
+    let mut next = image.blocks_before_the_files();
+    let mut written: HashMap<(u64, u64), u64> = HashMap::new();
+    let mut once = vec![];
+    for (t, path) in image.things.iter_mut().zip(&from) {
+        if t.mode & FILE != FILE || t.mode & LINK == LINK || t.size == 0 {
+            continue;
+        }
+        let content = fs::read(path)?;
+        t.size = content.len() as u64;
+        let mut h = DefaultHasher::new();
+        content.hash(&mut h);
+        let first = *written.entry((h.finish(), t.size)).or_insert(next);
+        t.first_block = first;
+        if first == next {
+            once.push(path);
+            next += t.size.div_ceil(PAGE as u64);
+        }
+    }
+    let before_the_files = image.all_before_the_files();
+    let mut blocks = before_the_files.chunks(PAGE);
+    let can_be_read = Image::read(|_, block| blocks.next().is_some_and(|b| {
+        block.copy_from_slice(b);
+        true
+    }));
+    if can_be_read.is_err() {
+        return Err(std::io::Error::other("no machine would read this: there are too many files and folders, or their names are too long"));
+    }
+    let mut out = fs::File::create(to)?;
+    out.write_all(&before_the_files)?;
+    for path in once {
+        let mut content = fs::read(path)?;
+        content.resize(content.len().next_multiple_of(PAGE), 0);
+        out.write_all(&content)?;
+    }
+    Ok((image.things.len(), next * PAGE as u64))
+}
+
+const WORDS: &str = "./os program linux tools/programs.frde folder <name> <folder> <image>   writes a folder of programs for Linux and Windows to an image
+./os program linux tools/programs.frde wine <folder> <image>            the same with Wine and a shell, and your own programs from that folder in /programs";
+
+fn run(words: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
+    let (name, folder, to) = match words {
+        ["folder", name, folder, to] => (*name, PathBuf::from(folder), *to),
+        ["wine", own, to] => ("Wine, and a shell with the usual tools", wine::with_what_it_needs_and(Path::new(own))?, *to),
+        _ => return Err(WORDS.into()),
+    };
+    let (count, bytes) = write(name, &folder, Path::new(to))?;
+    println!("{to}: {count} files and folders, {} MB", bytes >> 20);
+    Ok(())
+}
+
+fn main() {
+    let words: Vec<String> = env::args().skip(1).collect();
+    if let Err(why) = run(&words.iter().map(|w| &w[..]).collect::<Vec<_>>()) {
+        eprintln!("{why}");
+        exit(1);
+    }
+}

@@ -303,9 +303,17 @@ fn the_instructions_name_all_there_is_and_nothing_else() {
     };
     let refused = m.run("events({kind: 'none'})");
     let kinds = refused.split("The kinds of events are ").nth(1).unwrap().lines().next().unwrap();
-    assert_eq!(named("- There are these kinds", "\n- `read(", &["prompt"]), list(kinds));
+    let with_those_only_told_to_who_has_programs = |mut all: Vec<String>, only_there: [&str; 2]| {
+        assert!(only_there.iter().all(|name| fos_harness::HOW_TO_RUN_PROGRAMS.contains(&format!("`{name}`"))));
+        all.extend(only_there.map(String::from));
+        all.sort();
+        all
+    };
+    let told = named("- There are these kinds", "\n- `read(", &["prompt"]);
+    assert_eq!(with_those_only_told_to_who_has_programs(told, ["programs_changed", "window_changed"]), list(kinds));
     let parts = m.run("print(Object.keys(system()).join(','))");
-    assert_eq!(named("It has:\n", "\n- `events(", &["variables"]), list(&parts));
+    let told = named("It has:\n", "\n- `events(", &["variables"]);
+    assert_eq!(with_those_only_told_to_who_has_programs(told, ["programs", "window"]), list(&parts));
 }
 
 #[test]

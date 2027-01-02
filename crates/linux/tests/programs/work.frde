@@ -1,0 +1,69 @@
+use std::{collections::BTreeMap, env, fs, io::{Read, Write}, process::{Command, Stdio}, sync::{Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
+
+fn threads_add_up() {
+    let sum = Arc::new(Mutex::new(0u64));
+    let all: Vec<_> = (0..8).map(|n| {
+        let sum = sum.clone();
+        thread::spawn(move || (0..1000).for_each(|i| *sum.lock().unwrap() += n * i))
+    }).collect();
+    all.into_iter().for_each(|t| t.join().unwrap());
+    assert_eq!(*sum.lock().unwrap(), (0..8u64).sum::<u64>() * (0..1000).sum::<u64>());
+    println!("threads add up");
+}
+fn time_goes_on_while_it_sleeps() {
+    let began = Instant::now();
+    let told = Arc::new((Mutex::new(false), Condvar::new()));
+    let tells = told.clone();
+    let other = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(50));
+        *tells.0.lock().unwrap() = true;
+        tells.1.notify_one();
+    });
+    let mut is_told = told.0.lock().unwrap();
+    while !*is_told {
+        is_told = told.1.wait(is_told).unwrap();
+    }
+    other.join().unwrap();
+    let took = began.elapsed();
+    assert!(took >= Duration::from_millis(50) && took < Duration::from_secs(5), "{took:?}");
+    println!("time goes on");
+}
+fn another_program_hears_it() {
+    let mut cat = Command::new("/proc/self/exe").arg("repeat").stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let many = "a line that goes through two pipes\n".repeat(10_000);
+    let mut to = cat.stdin.take().unwrap();
+    let words = many.clone();
+    let writes = thread::spawn(move || to.write_all(words.as_bytes()).unwrap());
+    let mut back = String::new();
+    cat.stdout.take().unwrap().read_to_string(&mut back).unwrap();
+    writes.join().unwrap();
+    assert!(back == many.to_uppercase() && cat.wait().unwrap().code() == Some(3));
+    println!("another program hears it");
+}
+fn files_are_as_they_were_left() {
+    let words = fs::read_to_string("words.txt").unwrap();
+    let mut count: BTreeMap<&str, u32> = BTreeMap::new();
+    words.split_whitespace().for_each(|w| *count.entry(w).or_default() += 1);
+    let all: Vec<String> = count.iter().map(|(w, n)| format!("{w} {n}")).collect();
+    fs::create_dir_all("made/here").unwrap();
+    fs::write("made/here/counts.txt", all.join("\n")).unwrap();
+    fs::write("made/bytes", [0, 159, 146, 150]).unwrap();
+    fs::remove_file("old.txt").unwrap();
+    fs::write("/tmp/gone once it ended", "x").unwrap();
+    println!("files are written");
+}
+
+fn main() {
+    if env::args().nth(1).as_deref() == Some("repeat") {
+        let mut all = String::new();
+        std::io::stdin().read_to_string(&mut all).unwrap();
+        print!("{}", all.to_uppercase());
+        std::process::exit(3);
+    }
+    assert!(fs::metadata("/tmp/gone once it ended").is_err(), "something of the last run is still there");
+    threads_add_up();
+    time_goes_on_while_it_sleeps();
+    another_program_hears_it();
+    files_are_as_they_were_left();
+    println!("WORKS");
+}

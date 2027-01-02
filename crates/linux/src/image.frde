@@ -1,0 +1,119 @@
+use crate::{node::LARGEST_FILE, words::{half, word, Words}, PAGE};
+use alloc::{string::String, vec, vec::Vec};
+
+// WHY: programs are written to a disk elsewhere, so this is what both sides agree on. A block that begins with these words, then a table, then the files, each from the start of a block.
+// The first block goes on with how many things there are, how many bytes the table has, and a name for all of it.
+// Each thing in the table: its kind and rights as Linux writes them (4 bytes), the number of the folder it's in (4), its size (8),
+// its first block (8), when it was changed in seconds since 1970 (8), the length of its name (2), of where it leads (2), and both. The first is the topmost folder, and a folder comes before what is in it.
+const BEGINS_WITH: &[u8; 16] = b"frde programs 1\n";
+const LAST_THAT_CAN_BE_COUNTED: u64 = u64::MAX / 1_000_000_000;
+const LONGEST_PATH: usize = PAGE;
+const MOST_THINGS: usize = 200_000;
+const MOST_BYTES_OF_THE_TABLE: usize = 32 << 20;
+const SIZE_WITHOUT_NAMES: usize = 36;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotAnImage;
+
+pub struct Thing {
+    pub mode: u32,
+    pub folder: usize,
+    pub size: u64,
+    pub first_block: u64,
+    pub changed: u64,
+    pub name: String,
+    pub leads_to: String,
+}
+pub struct Image {
+    pub name: String,
+    pub things: Vec<Thing>,
+}
+
+pub const KIND: u32 = 0o170000;
+pub const FOLDER: u32 = 0o040000;
+pub const FILE: u32 = 0o100000;
+pub const LINK: u32 = 0o120000;
+
+pub fn begins_an_image(first_block: &[u8]) -> bool {
+    first_block.starts_with(BEGINS_WITH)
+}
+
+impl Image {
+    pub fn read(mut block: impl FnMut(u64, &mut [u8; PAGE]) -> bool) -> Result<Image, NotAnImage> {
+        let mut first = [0; PAGE];
+        if !block(0, &mut first) || !begins_an_image(&first) {
+            return Err(NotAnImage);
+        }
+        let (count, bytes) = (word(&first, 16) as usize, word(&first, 24) as usize);
+        if count == 0 || count > MOST_THINGS || bytes > MOST_BYTES_OF_THE_TABLE {
+            return Err(NotAnImage);
+        }
+        let name = first[32..].split(|b| *b == 0).next().unwrap_or(&[]);
+        let name = String::from_utf8(name.to_vec()).map_err(|_| NotAnImage)?;
+        let mut table = Vec::new();
+        for n in 0..bytes.div_ceil(PAGE) {
+            let mut one = [0; PAGE];
+            if !block(1 + n as u64, &mut one) {
+                return Err(NotAnImage);
+            }
+            table.extend_from_slice(&one);
+        }
+        table.truncate(bytes);
+        let mut things: Vec<Thing> = Vec::new();
+        let mut at = 0;
+        for n in 0..count {
+            let t = table.get(at..at + SIZE_WITHOUT_NAMES).ok_or(NotAnImage)?;
+            let (mode, folder) = (half(t, 0), half(t, 4) as usize);
+            let lengths = half(t, 32) as usize;
+            let (len, len_of_where_it_leads) = (lengths & 0xffff, lengths >> 16);
+            at += SIZE_WITHOUT_NAMES;
+            let names = table.get(at..at + len + len_of_where_it_leads).ok_or(NotAnImage)?;
+            at += names.len();
+            let text = |b: &[u8]| String::from_utf8(b.to_vec()).map_err(|_| NotAnImage);
+            let (name, leads_to) = (text(&names[..len])?, text(&names[len..])?);
+            let is_a_name = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\0']);
+            let is_in_a_folder = things.get(folder).is_some_and(|f| f.mode & KIND == FOLDER);
+            let is_where_a_disk_can_have_it = word(t, 8) <= LARGEST_FILE && word(t, 16) <= LARGEST_FILE;
+            let fits = if n == 0 { mode & KIND == FOLDER } else { is_a_name && is_in_a_folder };
+            if !fits || !is_where_a_disk_can_have_it || !matches!(mode & KIND, FOLDER | FILE | LINK) {
+                return Err(NotAnImage);
+            }
+            things.push(Thing { mode, folder, size: word(t, 8), first_block: word(t, 16), changed: word(t, 24).min(LAST_THAT_CAN_BE_COUNTED), name, leads_to });
+        }
+        Ok(Image { name, things })
+    }
+
+    fn table(&self) -> Words {
+        let mut t = Words::default();
+        for i in &self.things {
+            t = t.half(i.mode).half(i.folder as u32).word(i.size).word(i.first_block).word(i.changed).quarter(i.name.len() as u16).quarter(i.leads_to.len() as u16).bytes(i.name.as_bytes()).bytes(i.leads_to.as_bytes());
+        }
+        t
+    }
+    pub fn programs_in_their_own_folder(&self) -> impl Iterator<Item = String> + '_ {
+        let top = self.things.iter().position(|t| t.folder == 0 && t.name == "programs" && t.mode & KIND == FOLDER).unwrap_or(0);
+        let path = move |t: &Thing| {
+            let (mut names, mut at, mut length) = (vec![t.name.as_str()], t.folder, t.name.len());
+            while at != top {
+                length += self.things[at].name.len() + 1;
+                if at == 0 || length > LONGEST_PATH {
+                    return None;
+                }
+                names.push(&self.things[at].name);
+                at = self.things[at].folder;
+            }
+            names.reverse();
+            Some(names.join("/"))
+        };
+        let can_be_started = |t: &&Thing| t.mode & KIND == FILE && (t.mode & 0o111 != 0 && !t.name.ends_with(".dll") || t.name.ends_with(".exe"));
+        self.things.iter().filter(can_be_started).filter_map(path).take(if top == 0 { 0 } else { usize::MAX })
+    }
+    pub fn blocks_before_the_files(&self) -> u64 {
+        1 + self.table().0.len().div_ceil(PAGE) as u64
+    }
+    pub fn all_before_the_files(&self) -> Vec<u8> {
+        let table = self.table();
+        let first = Words::default().bytes(BEGINS_WITH).word(self.things.len() as u64).word(table.0.len() as u64).bytes(self.name.as_bytes()).up_to(PAGE);
+        first.bytes(&table.0).up_to(self.blocks_before_the_files() as usize * PAGE).0
+    }
+}

@@ -10,18 +10,23 @@ type Library = (&'static str, WithFeatures);
 const ADLER2: Library = ("adler2", "");
 const MINIZ_OXIDE: Library = ("miniz_oxide", ":with-alloc");
 
-const IN_ORDER: [(&str, &[Library]); 30] = [
+const IN_ORDER: [(&str, &[Library]); 31] = [
     ("json", &[]), ("db_client", &[]), ("db_disk", &[]), ("db_sim", &[]), ("db_wal", &[]), ("db_runs", &[ADLER2, MINIZ_OXIDE]), ("db_facts", &[]), ("frde_db", &[]), ("db_finance", &[]), ("db_server", &[]),
     ("map", &[("libm", "")]),
     ("picture", &[ADLER2, MINIZ_OXIDE, ("zune_core", ""), ("zune_jpeg", ":scaled")]),
     ("ui", &[("core_maths", ""), ("ttf_parser", ":no-std-float,opentype-layout,apple-layout,variable-fonts,glyph-names"), ("hashbrown", ""), ("fontdue", ":hashbrown")]),
-    ("app", &[]), ("layout", &[]), ("harness", &[]), ("vault", &[]), ("net", &[]), ("effects", &[]), ("link", &[]), ("t3", &[]), ("shell", &[]), ("far", &[]), ("run", &[]), ("sim", &[]), ("web", &[]), ("kernel", &[]),
+    ("app", &[]), ("layout", &[]), ("harness", &[]), ("vault", &[]), ("net", &[]), ("effects", &[]), ("link", &[]), ("t3", &[]), ("shell", &[]), ("linux", &[]), ("far", &[]), ("run", &[]), ("sim", &[]), ("web", &[]), ("kernel", &[]),
     ("tools", &[]), ("jobs", &[]), ("xtask", &[]),
 ];
+
+// WHY: the page at frde.me/os has nothing of them, so what it is made from can do without.
+const KNOW_OF_PROGRAMS_FOR_LINUX_AND_WINDOWS: [&str; 7] = ["picture", "ui", "harness", "effects", "link", "shell", "web"];
 
 fn has_a_use_for(wanted: &str, layer: &str) -> bool {
     let of_the_database = layer.starts_with("db_") || layer == "frde_db";
     match layer {
+        "linux" => ["linux", "kernel"].contains(&wanted),
+        _ if wanted == "linux" => false,
         "tools" => ["tools", "jobs", "xtask"].contains(&wanted),
         _ if wanted == "tools" => false,
         "jobs" => ["jobs", "xtask"].contains(&wanted),
@@ -67,12 +72,13 @@ pub struct Layers<'a> {
     pub root: &'a Path,
     pub wanted: &'a str,
     pub features: &'a str,
+    pub for_the_website: bool,
     pub tests: Option<Tests>,
 }
 
 impl<'a> Layers<'a> {
     pub fn up_to(root: &'a Path, wanted: &'a str) -> Layers<'a> {
-        Layers { root, wanted, features: "", tests: None }
+        Layers { root, wanted, features: "", for_the_website: false, tests: None }
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -99,6 +105,9 @@ impl<'a> Layers<'a> {
             let mut features = vec![];
             if can_have_its_disk_broken {
                 features.push("simulator");
+            }
+            if KNOW_OF_PROGRAMS_FOR_LINUX_AND_WINDOWS.contains(layer) && !self.for_the_website {
+                features.push("programs");
             }
             if *layer == self.wanted {
                 features.extend([self.features].into_iter().filter(|f| !f.is_empty()));

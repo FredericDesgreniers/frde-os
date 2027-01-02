@@ -69,9 +69,17 @@ fn piped_through(c: &mut Command, from: &[u8]) -> Res<Vec<u8>> {
 const SAYS_IT_IS_ONLINE: &str = "const HOME = \"/os/\", LINKED = false;";
 const SAYS_IT_IS_ON_THIS_COMPUTER: &str = "const HOME = \"./\", LINKED = true;";
 
+const WHERE_PROGRAMS_RUN: [&str; 2] = ["/* WHERE PROGRAMS RUN */", "\"WHERE PROGRAMS RUN\": null,"];
+const PROGRAMS_IN_THE_PAGE: &str = "else if (data.program_plays) dispatchEvent(new CustomEvent(\"program_plays\", { detail: { ...data.program_plays, send } }));";
+const PROGRAMS_IN_THE_WORKER: &str = "program_plays: (keys, held, on, hides) => postMessage({ program_plays: { keys: keys === 1, held: held === 1, on: on === 1, hides: hides === 1 } }),";
+
 fn page(name: &str) -> String {
+    page_with(name, "")
+}
+fn page_with(name: &str, where_programs_run: &str) -> String {
     let read = |name| fs::read_to_string(root().join("crates/web/page").join(name)).unwrap();
-    read(name).replace("/* OPENS */", read("opens.js").trim_end()).replace("/* COLOURS */", &colours_of_the_machine()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
+    let text = WHERE_PROGRAMS_RUN.iter().fold(read(name), |text, here| text.replace(here, where_programs_run));
+    text.replace("/* OPENS */", read("opens.js").trim_end()).replace("/* COLOURS */", &colours_of_the_machine()).replace("<!-- SKY -->", &fos_ui::wallpaper_svg()).replace("<!-- MARK -->", &fos_ui::mark_svg())
 }
 
 fn page_of_the_database() -> Res<String> {
@@ -104,7 +112,7 @@ pub fn page_for_this_same_machine() -> Res<Page> {
 pub fn page_for_this_same_machine_of(program: PathBuf, apps: PathBuf) -> Res<Page> {
     let programs = programs_by_what_is_in_them(&[("rest", lang::rest_of(&program)), ("os", program), ("apps", apps)])?;
     let here = |page: String| page.replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER);
-    let all = [with_sheets(&here(page("index.html")).replace("GOOGLE_CLIENT", "")), page("worker.js"), here(page_of_the_database()?), page("look.js")].map(|t| with_programs(t, &programs));
+    let all = [with_sheets(&here(page_with("index.html", PROGRAMS_IN_THE_PAGE)).replace("GOOGLE_CLIENT", "")), page_with("worker.js", PROGRAMS_IN_THE_WORKER), here(page_of_the_database()?), page("look.js")].map(|t| with_programs(t, &programs));
     let version = version_of_exactly_these(&all.each_ref().map(|t| t.as_bytes()));
     let [html, worker, database, looks_for_it] = all;
     let text = |t: String| Packed::new(t.replace("VERSION", &version).into_bytes());
@@ -174,30 +182,55 @@ pub fn build(site: &Path) -> Res<()> {
     if !asked.contains(&format!("const MODEL = {};", model_that_people_are_told["id"])) {
         return Err(format!("the website asks another model than {}, which crates/web/page/model.json names", model_that_people_are_told["id"]));
     }
-    let program = lang::page_in_which_the_whole_system_ran()?;
+    let program = lang::page_of_the_website_in_which_the_whole_system_ran()?;
     fs::create_dir_all(&server).unwrap();
 
     // WHY: without this, nobody can sign in there with Google.
     let public_name_at_google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
     let version = write_all_that_browsers_get(&public, &program, &lang::what_runs_apps()?, &public_name_at_google)?;
     let put_before_every_question_by_the_server = [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat();
+    has_nothing_of_the_programs_for_linux_and_windows("what the model is told", put_before_every_question_by_the_server.as_bytes())?;
     fs::write(server.join("instructions.md"), put_before_every_question_by_the_server).unwrap();
     println!("built version {version} into {}", public.display());
     Ok(())
+}
+
+const ONLY_WHERE_PROGRAMS_FOR_LINUX_AND_WINDOWS_RUN: [&str; 9] = ["is_drawn_by_the_program", "program.run", "program://window", "programs_changed", "window_changed", "Linux", "Running program", "/run name", "program_plays"];
+
+fn has_nothing_of_the_programs_for_linux_and_windows(name: &str, all: &[u8]) -> Res<()> {
+    match ONLY_WHERE_PROGRAMS_FOR_LINUX_AND_WINDOWS_RUN.into_iter().find(|word| has(all, word)) {
+        Some(word) => Err(format!("{name} has \"{word}\" in it. Programs for Linux and Windows are only for people's own machines, and the website has nothing of them: see `programs` in crates/harness/Cargo.toml.")),
+        None => Ok(()),
+    }
+}
+pub fn the_check_for_programs_knows_them_in(page_for_own_machines: &Path) -> Res<()> {
+    let all = [page_for_own_machines.to_path_buf(), lang::rest_of(page_for_own_machines)].map(|f| fs::read(f).unwrap_or_default()).concat();
+    match ONLY_WHERE_PROGRAMS_FOR_LINUX_AND_WINDOWS_RUN.into_iter().find(|word| !has(&all, word)) {
+        Some(word) => Err(format!("\"{word}\" isn't in the page for people's own machines any more, so looking for it on the website proves nothing. Change the list in site.rs.")),
+        None => Ok(()),
+    }
+}
+fn has(all: &[u8], word: &str) -> bool {
+    all.windows(word.len()).any(|w| w == word.as_bytes())
 }
 
 pub fn write_all_that_browsers_get(public: &Path, program: &Path, apps: &Path, public_name_at_google: &str) -> Res<String> {
     fs::create_dir_all(public).unwrap();
     let programs = programs_by_what_is_in_them(&[("os", program.to_path_buf()), ("rest", lang::rest_of(program)), ("apps", apps.to_path_buf()), ("vault", lang::vault_that_locks_the_disk_of_the_page()?)])?;
     for p in &programs {
+        has_nothing_of_the_programs_for_linux_and_windows(&p.name, &p.all)?;
         fs::write(public.join(&p.name), &p.all).map_err(|e| e.to_string())?;
     }
     let mut all = vec![public_name_at_google.as_bytes().to_vec()];
     let mut files = ["index.html", "worker.js", "signed-in.html", "look.js"].map(|name| (name, with_programs(page(name), &programs))).to_vec();
     files.push(("db.html", page_of_the_database()?));
+    for (name, text) in &files {
+        has_nothing_of_the_programs_for_linux_and_windows(name, text.as_bytes())?;
+    }
     all.extend(files.iter().map(|(_, text)| text.clone().into_bytes()));
     let version = version_of_exactly_these(&all.iter().map(Vec::as_slice).collect::<Vec<_>>());
     for (name, text) in &files {
+        has_nothing_of_the_programs_for_linux_and_windows(name, text.as_bytes())?;
         fs::write(public.join(name), text.replace("VERSION", &version).replace("GOOGLE_CLIENT", public_name_at_google.trim())).unwrap();
     }
     Ok(version)

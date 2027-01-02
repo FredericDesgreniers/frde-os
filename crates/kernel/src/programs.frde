@@ -1,0 +1,380 @@
+use crate::{
+    asm::{read_cr2, wrmsr},
+    cpu::{self, cycles, ms_since_the_start, with_interrupts_off, ADDR, NO_EXEC, PRESENT, PROGRAMS_REACH_IT_TOO, WRITE},
+    disk::Disk,
+    space::left_for_programs,
+};
+use alloc::{alloc::{alloc_zeroed, dealloc}, boxed::Box, collections::BTreeMap, rc::Rc, string::String, vec, vec::Vec};
+use core::{alloc::Layout, arch::x86_run_until_it_stops, cell::RefCell, ptr};
+use fos_harness::{Ended, FilesForAProgram, Given, ProgramRun, Programs, Ran, RoomToComeBack, MOST_A_PROGRAM_MAY_SAY};
+use fos_link::{ForTheProgram, Pointer, WindowElsewhere};
+use fos_linux::{Asked, Full, Image, Machine, May, Nanoseconds, Next, NotAnImage, NotRead, Registers, Input, Run, Stop, Tables, Window, FIRST_THAT_NO_PROGRAM_HAS, FLAGS_THAT_A_PROGRAM_SETS, PAGE, PAGE_BYTES};
+use frde_db::{BlockDevice, BLOCK};
+
+const FOR_WHAT_EACH_PAGE_NEEDS: usize = 8 << 20;
+const THREADS_FIND_THEIR_OWN_WITH: u32 = 0xc000_0100;
+const WINDOWS_THREADS_FIND_THEIR_OWN_WITH: u32 = 0xc000_0101;
+const FIRST_FROM_A_DEVICE: u64 = 32;
+const NO_SUCH_INSTRUCTION: u64 = 6;
+const PAGE_FAULT: u64 = 14;
+const IT_WROTE: u64 = 2;
+const IT_RAN_WHAT_IS_THERE: u64 = 16;
+const SHORT_WAY_IN: [u8; 2] = [0x0f, 5];
+const INTERRUPTS_CAN_STOP_IT: u64 = 0x202;
+const THEIR_CODE: u64 = 0x33;
+const THEIR_DATA: u64 = 0x2b;
+const ROUNDING_THAT_EVERY_PROCESSOR_KNOWS: u32 = 0xffff;
+const WHERE_ROUNDING_IS: usize = 24;
+
+// SAFETY: a page is a power of two, and that is all it has to be.
+const A_PAGE: Layout = unsafe { Layout::from_size_align_unchecked(PAGE, PAGE) };
+
+struct Memory(*mut u8);
+impl Memory {
+    fn empty() -> Result<Memory, Full> {
+        if left_for_programs() < FOR_WHAT_EACH_PAGE_NEEDS {
+            return Err(Full);
+        }
+        // SAFETY: the size isn't zero.
+        let p = unsafe { alloc_zeroed(A_PAGE) };
+        if p.is_null() { Err(Full) } else { Ok(Memory(p)) }
+    }
+}
+impl Drop for Memory {
+    fn drop(&mut self) {
+        // SAFETY: it's from `empty`, and the tables that showed it to a program had a part in it, so none do.
+        unsafe { dealloc(self.0, A_PAGE) }
+    }
+}
+#[derive(Clone)]
+struct Page(Rc<Memory>);
+
+struct OfAProgram {
+    root: Memory,
+    others: Vec<Memory>,
+    shown: BTreeMap<u64, (Page, May)>,
+}
+impl OfAProgram {
+    fn entry(&mut self, at: u64, makes_tables: bool) -> Result<Option<*mut u64>, Full> {
+        assert!(at < FIRST_THAT_NO_PROGRAM_HAS, "only the system has what is there");
+        let mut table = self.root.0;
+        for level in [3, 2, 1] {
+            let e = table.cast::<u64>().wrapping_add((at >> (12 + 9 * level) & 511) as usize);
+            // SAFETY: the tables are ours, and each entry for a program is empty or leads to another one.
+            unsafe {
+                if *e == 0 {
+                    if !makes_tables {
+                        return Ok(None);
+                    }
+                    let new = Memory::empty()?;
+                    *e = new.0 as u64 | PRESENT | WRITE | PROGRAMS_REACH_IT_TOO;
+                    self.others.push(new);
+                }
+                table = (*e & ADDR) as *mut u8;
+            }
+        }
+        Ok(Some(table.cast::<u64>().wrapping_add((at >> 12 & 511) as usize)))
+    }
+}
+impl Tables for OfAProgram {
+    type Page = Page;
+    fn show(&mut self, at: u64, page: Page, may: May) -> Result<(), Full> {
+        let Some(e) = self.entry(at, true)? else { return Err(Full) };
+        let yes = |is: bool, bit: u64| if is { bit } else { 0 };
+        let is_shown = may.read || may.write || may.run;
+        let how = yes(is_shown, PRESENT) | yes(may.write, WRITE) | yes(!may.run, NO_EXEC) | PROGRAMS_REACH_IT_TOO;
+        // SAFETY: `entry` gives those of our own tables. The program isn't running, and the processor forgets what it knew when it does again.
+        unsafe { *e = page.0.0 as u64 | how };
+        self.shown.insert(at, (page, may));
+        Ok(())
+    }
+    fn hide(&mut self, at: u64) {
+        if let Ok(Some(e)) = self.entry(at, false) {
+            // SAFETY: as in `show`.
+            unsafe { *e = 0 };
+        }
+        self.shown.remove(&at);
+    }
+    fn shown(&self, at: u64) -> Option<(&Page, May)> {
+        self.shown.get(&at).map(|(p, m)| (p, *m))
+    }
+    fn first_shown_from(&self, at: u64) -> Option<u64> {
+        self.shown.range(at..).next().map(|(at, _)| *at)
+    }
+}
+
+// WHY: the processor and `x86_run_until_it_stops` say where each of these is.
+#[repr(C, align(16))]
+struct WhileItRuns {
+    floats: [u8; 512],
+    of_the_system: [u64; 2],
+    general: [u64; 15],
+    vector: u64,
+    error: u64,
+    at: u64,
+    code: u64,
+    flags: u64,
+    stack: u64,
+    data: u64,
+}
+const _: () = assert!(size_of::<WhileItRuns>() == 704);
+
+#[derive(Clone)]
+struct Here(Rc<OfTheMachine>);
+struct OfTheMachine {
+    image: RefCell<Disk>,
+    while_it_runs: *mut WhileItRuns,
+    cycles_in_a_ms: u64,
+    cycles_at_the_start: u64,
+    started_at_ms_since_1970: u64,
+}
+
+// WHY: as a part of what calls it, nothing would keep the vector registers.
+#[inline(never)]
+// SAFETY: interrupts have to be off, the tables have to be a program's, and what is in `all` has to be nothing that a program could not do by itself.
+unsafe fn run_it(all: u64, its_tables: u64) {
+    x86_run_until_it_stops(all, its_tables, cpu::ELSEWHERE)
+}
+
+impl OfTheMachine {
+    fn ns(&self) -> Nanoseconds {
+        (cycles().wrapping_sub(self.cycles_at_the_start) as u128 * 1_000_000 / self.cycles_in_a_ms as u128) as u64
+    }
+}
+impl Here {
+    fn is_the_short_way_in(&self, tables: &OfAProgram, at: u64) -> bool {
+        let mut said = [0; 2];
+        for (n, to) in said.iter_mut().enumerate() {
+            let at = at.wrapping_add(n as u64);
+            let Some((page, _)) = tables.shown(at & !(PAGE_BYTES - 1)) else { return false };
+            self.read(page, (at % PAGE_BYTES) as usize, core::slice::from_mut(to));
+        }
+        said == SHORT_WAY_IN
+    }
+}
+impl Machine for Here {
+    type Page = Page;
+    type Tables = OfAProgram;
+    fn empty_page(&self) -> Result<Page, Full> {
+        Ok(Page(Rc::new(Memory::empty()?)))
+    }
+    fn read(&self, page: &Page, at: usize, to: &mut [u8]) {
+        assert!(at <= PAGE && to.len() <= PAGE - at);
+        // SAFETY: it's within the page, which nothing of ours has a reference to, and no program runs.
+        unsafe { ptr::copy_nonoverlapping(page.0.0.add(at), to.as_mut_ptr(), to.len()) }
+    }
+    fn write(&self, page: &Page, at: usize, from: &[u8]) {
+        assert!(at <= PAGE && from.len() <= PAGE - at);
+        // SAFETY: as in `read`.
+        unsafe { ptr::copy_nonoverlapping(from.as_ptr(), page.0.0.add(at), from.len()) }
+    }
+    fn nobody_else_has(&self, page: &Page) -> bool {
+        Rc::strong_count(&page.0) == 1
+    }
+    fn differs_for_each(&self, page: &Page) -> u64 {
+        page.0.0 as u64
+    }
+    fn tables(&self) -> Result<OfAProgram, Full> {
+        let root = Memory::empty()?;
+        // SAFETY: it's a new table.
+        unsafe { cpu::have_the_system_only_elsewhere(root.0.cast()) };
+        Ok(OfAProgram { root, others: vec![], shown: BTreeMap::new() })
+    }
+    fn run(&self, tables: &mut OfAProgram, r: &mut Registers, until: Nanoseconds) -> Stop {
+        loop {
+            if r.at >= FIRST_THAT_NO_PROGRAM_HAS {
+                return Stop::Exception { number: 13, error: 0 };
+            }
+            let canonical = |at: u64| if at < FIRST_THAT_NO_PROGRAM_HAS { at } else { 0 };
+            // SAFETY: interrupts are off until we're back, nobody else has what is written here, and it's for the outer ring, with interrupts on.
+            let (vector, error, address) = with_interrupts_off(|| unsafe {
+                let all = self.0.while_it_runs;
+                let all = &mut *all;
+                all.floats = r.floats;
+                let rounding = u32::from_le_bytes([r.floats[WHERE_ROUNDING_IS], r.floats[WHERE_ROUNDING_IS + 1], 0, 0]) & ROUNDING_THAT_EVERY_PROCESSOR_KNOWS;
+                all.floats[WHERE_ROUNDING_IS..WHERE_ROUNDING_IS + 4].copy_from_slice(&rounding.to_le_bytes());
+                all.general = r.general;
+                (all.at, all.code, all.data) = (r.at, THEIR_CODE, THEIR_DATA);
+                (all.flags, all.stack) = (r.flags & FLAGS_THAT_A_PROGRAM_SETS | INTERRUPTS_CAN_STOP_IT, r.stack);
+                wrmsr(THREADS_FIND_THEIR_OWN_WITH, canonical(r.fs));
+                wrmsr(WINDOWS_THREADS_FIND_THEIR_OWN_WITH, canonical(r.gs));
+                let at = self.0.while_it_runs as u64 + cpu::ELSEWHERE;
+                cpu::stop_programs_for_linux_here(at + size_of::<WhileItRuns>() as u64);
+                run_it(at, tables.root.0 as u64);
+                let address = read_cr2();
+                cpu::stop_everything_else_as_usual();
+                (r.floats, r.general) = (all.floats, all.general);
+                (r.at, r.flags, r.stack) = (all.at, all.flags, all.stack);
+                if all.vector >= FIRST_FROM_A_DEVICE || matches!(all.vector, 2 | 8 | 18) {
+                    cpu::on_interrupt(all.vector, all.error, all.at, all.stack);
+                }
+                (all.vector, all.error, address)
+            });
+            match vector {
+                FIRST_FROM_A_DEVICE.. | 2 if self.0.ns() < until => {}
+                FIRST_FROM_A_DEVICE.. | 2 => return Stop::TimeIsUp,
+                NO_SUCH_INSTRUCTION if self.is_the_short_way_in(tables, r.at) => {
+                    r.at += SHORT_WAY_IN.len() as u64;
+                    return Stop::Call;
+                }
+                PAGE_FAULT => return Stop::Page { at: address, write: error & IT_WROTE != 0, run: error & IT_RAN_WHAT_IS_THERE != 0, error },
+                number => return Stop::Exception { number, error },
+            }
+        }
+    }
+    fn from_the_image(&self, block: u64) -> Result<Page, NotRead> {
+        let page = self.empty_page()?;
+        // SAFETY: it's new, and as long as that.
+        let to = unsafe { core::slice::from_raw_parts_mut(page.0.0, PAGE) };
+        self.0.image.borrow_mut().read(block, to).map_err(|_| NotRead::Broken)?;
+        Ok(page)
+    }
+    fn since_the_start(&self) -> Nanoseconds {
+        self.0.ns()
+    }
+    fn since_1970(&self) -> Nanoseconds {
+        self.0.started_at_ms_since_1970 * 1_000_000 + self.0.ns()
+    }
+    fn random(&self) -> u64 {
+        crate::nic::random()
+    }
+    fn bytes_left(&self) -> usize {
+        left_for_programs().saturating_sub(FOR_WHAT_EACH_PAGE_NEEDS)
+    }
+}
+const _: () = assert!(BLOCK == PAGE);
+
+const MS: Nanoseconds = 1_000_000;
+
+struct Running {
+    id: u64,
+    given: Given,
+    room_for_files: usize,
+    drawn: u64,
+    run: Run<Here>,
+    until: Nanoseconds,
+    waits_until: Option<Nanoseconds>,
+}
+pub struct Linux {
+    here: Here,
+    image: Image,
+    screen: (i32, i32),
+    picture: Vec<u32>,
+    shown_elsewhere: Option<(u64, Pointer)>,
+    now: Option<Running>,
+}
+pub type IsBusy = bool;
+impl Linux {
+    pub fn programs(&self) -> Programs {
+        Programs::on_a_disk(&self.image.name, self.image.programs_in_their_own_folder())
+    }
+    pub fn start(&mut self, id: u64, run: &ProgramRun, files: FilesForAProgram) -> Result<(), String> {
+        self.now = None;
+        let asked = Asked { args: run.args.clone(), input: run.input.clone(), folder: run.folder().into(), files: files.contents, most_it_may_say: MOST_A_PROGRAM_MAY_SAY.min(self.here.bytes_left() / 4), screen: Some(self.screen) };
+        let until = self.here.since_the_start().saturating_add(run.secs.saturating_mul(1000 * MS));
+        self.now = Some(Running { id, given: files.given, room_for_files: files.room_for_what_comes_back, drawn: 0, run: Run::begin(self.here.clone(), &self.image, asked)?, until, waits_until: None });
+        Ok(())
+    }
+    pub fn stop_unless(&mut self, wanted: impl Fn(u64) -> bool) {
+        self.now.take_if(|r| !wanted(r.id));
+    }
+    pub fn has_a_screen_that_fits(&mut self, on: Option<fos_harness::Display>) {
+        const AROUND_IT: (i32, i32) = (48, 160);
+        const SMALLEST: (i32, i32) = (800, 600);
+        const LARGEST: (i32, i32) = (1920, 1200);
+        let side = |room: i32, around: i32, smallest: i32, largest: i32| (room - around).clamp(smallest, largest);
+        self.screen = on.map_or(SMALLEST, |d| (side(d.width, AROUND_IT.0, SMALLEST.0, LARGEST.0), side(d.height, AROUND_IT.1, SMALLEST.1, LARGEST.1)));
+    }
+    pub fn size_of_its_screen(&self) -> (i32, i32) {
+        self.screen
+    }
+    pub fn window(&self) -> Option<Window> {
+        self.now.as_ref().and_then(|r| r.run.window())
+    }
+    pub fn came_in(&mut self, i: Input) {
+        if let Some(r) = &mut self.now {
+            r.waits_until = None;
+            r.run.came_in(i);
+        }
+    }
+    pub fn show_what_changed(&mut self, album: &mut fos_ui::Album) {
+        if let Some(size) = self.now.as_mut().filter(|r| r.run.window().is_some()).and_then(|r| r.run.picture_if_it_changed(&mut r.drawn, &mut self.picture)) {
+            album.show_the_window(size, &mut self.picture);
+        }
+    }
+    pub fn show_elsewhere_what_changed(&mut self, album: &fos_ui::Album, elsewhere: &mut WindowElsewhere) {
+        if !elsewhere.is_watched() {
+            self.shown_elsewhere = None;
+            return;
+        }
+        let (Some(window), Some((version, picture))) = (self.window(), album.window()) else { return };
+        let pointer = Pointer { is_drawn_by_the_program: window.has_its_own_pointer, is_held: window.holds_the_pointer };
+        if self.shown_elsewhere != Some((version, pointer)) {
+            self.shown_elsewhere = Some((version, pointer));
+            elsewhere.shows((picture.w, picture.h), &picture.px, pointer);
+        }
+    }
+    pub fn go_on_for_about(&mut self, ms: u64) -> (Option<(u64, Ran)>, IsBusy) {
+        let now = self.here.since_the_start();
+        let Some(r) = &mut self.now else { return (None, false) };
+        if r.waits_until.is_some_and(|u| now < if r.run.window().is_some() { u } else { u.min(r.until) }) {
+            return (None, false);
+        }
+        let next = r.run.go_on(now + ms * MS);
+        let ended = match next {
+            Next::Ended(how) => Ended::ByItself(r.run.say_how(how)),
+            _ if r.run.window().is_none() && self.here.since_the_start() >= r.until => Ended::AsItsTimeWasUp,
+            Next::MoreToDo => {
+                r.waits_until = None;
+                return (None, true);
+            }
+            Next::NothingUntil(t) => {
+                r.waits_until = Some(t);
+                return (None, false);
+            }
+        };
+        let room = RoomToComeBack::in_memory(crate::HEAP.longest_piece(), r.run.bytes_said(), r.room_for_files);
+        let came = r.run.came(room.for_what_it_said, room.for_files);
+        let changed = came.changed.into_iter().map(|(path, after)| (path, match after {
+            fos_linux::After::Has(all) => fos_harness::After::Has(all),
+            fos_linux::After::Gone => fos_harness::After::Gone,
+            fos_linux::After::CannotBeRead(why) => fos_harness::After::CannotBeRead(why),
+        })).collect();
+        let Some(Running { id, given, .. }) = self.now.take() else { return (None, false) };
+        let ran = Ran { given, said: came.said, said_more_than_there_was_room_for: came.said_more_than_there_was_room_for, ended, changed, files_left_out: came.files_left_out };
+        (Some((id, ran)), true)
+    }
+}
+
+pub fn from_a_screen_elsewhere(i: ForTheProgram) -> Input {
+    match i {
+        ForTheProgram::Key { code, down } => Input::Key { code, down },
+        ForTheProgram::Button { which, down } => Input::Button { which, down },
+        ForTheProgram::At(x, y) => Input::PointerAt(x, y),
+        ForTheProgram::By(x, y) => Input::PointerMovedBy(x, y),
+        ForTheProgram::Wheel(steps) => Input::StepsOfTheWheelDownwards(steps),
+    }
+}
+
+pub fn open(mut image: Disk, started_at_ms_since_1970: u64) -> Result<Linux, NotAnImage> {
+    let all = Image::read(|n, to| image.read(n, to).is_ok())?;
+    const TICKS: u64 = 5;
+    let next_tick = || {
+        let now = ms_since_the_start();
+        while ms_since_the_start() == now {
+            core::hint::spin_loop();
+        }
+        (ms_since_the_start(), cycles())
+    };
+    let (began, before) = next_tick();
+    for _ in 1..TICKS {
+        next_tick();
+    }
+    let (ended, after) = next_tick();
+    let cycles_in_a_ms = ((after - before) / (ended - began)).max(1);
+    let cycles_at_the_start = after.wrapping_sub(cycles_in_a_ms * ended);
+    // SAFETY: all zero is fine for numbers.
+    let while_it_runs = Box::into_raw(Box::new(unsafe { core::mem::zeroed::<WhileItRuns>() }));
+    let here = Here(Rc::new(OfTheMachine { image: RefCell::new(image), while_it_runs, cycles_in_a_ms, cycles_at_the_start, started_at_ms_since_1970 }));
+    Ok(Linux { here, image: all, screen: (1, 1), picture: vec![], shown_elsewhere: None, now: None })
+}

@@ -5,6 +5,7 @@ use core::{
 };
 
 pub const PIECE: usize = 1 << 16;
+pub const LONG: usize = 64 << 20;
 const POWERS_OF_TWO_FOR_SMALL_BLOCKS: usize = PIECE.trailing_zeros() as usize;
 
 struct UnusedPieces {
@@ -25,6 +26,7 @@ struct State {
     with_free_blocks: [*mut PieceOfBlocks; POWERS_OF_TWO_FOR_SMALL_BLOCKS],
     spans_by_address_and_never_two_that_touch: *mut UnusedPieces,
     in_spans: usize,
+    in_long_spans: usize,
     near: *mut UnusedPieces,
 }
 
@@ -33,7 +35,7 @@ pub struct Heap(Racy<State>);
 
 impl Heap {
     pub const fn new() -> Heap {
-        Heap(Racy::new(State { first: 0, table_before_the_pieces: ptr::null_mut(), with_free_blocks: [ptr::null_mut(); POWERS_OF_TWO_FOR_SMALL_BLOCKS], spans_by_address_and_never_two_that_touch: ptr::null_mut(), in_spans: 0, near: ptr::null_mut() }))
+        Heap(Racy::new(State { first: 0, table_before_the_pieces: ptr::null_mut(), with_free_blocks: [ptr::null_mut(); POWERS_OF_TWO_FOR_SMALL_BLOCKS], spans_by_address_and_never_two_that_touch: ptr::null_mut(), in_spans: 0, in_long_spans: 0, near: ptr::null_mut() }))
     }
 
     // SAFETY: it has to be memory that is there, and that nobody uses.
@@ -52,6 +54,21 @@ impl Heap {
     pub fn left(&self) -> usize {
         // SAFETY: there is one core, and interrupt handlers never come here.
         unsafe { (*self.0.get()).in_spans }
+    }
+    pub fn longest_piece(&self) -> usize {
+        // SAFETY: as above, and each span leads to the next one until there is none.
+        unsafe {
+            let (mut longest, mut span) = (0, (*self.0.get()).spans_by_address_and_never_two_that_touch);
+            while !span.is_null() {
+                (longest, span) = (longest.max((*span).len), (*span).next);
+            }
+            longest
+        }
+    }
+    pub fn left_if_this_stays_in_long_spans(&self, keep: usize) -> usize {
+        // SAFETY: as above.
+        let in_long_spans = unsafe { (*self.0.get()).in_long_spans };
+        if in_long_spans < keep { 0 } else { self.left().saturating_sub(keep) }
     }
 }
 
@@ -100,6 +117,10 @@ impl State {
         cut
     }
 
+    fn a_span_changes(&mut self, was: usize, is: usize) {
+        let if_it_is_long = |len: usize| if len < LONG { 0 } else { len };
+        self.in_long_spans = self.in_long_spans.wrapping_add(if_it_is_long(is)).wrapping_sub(if_it_is_long(was));
+    }
     unsafe fn take_from_the_first_with_room(&mut self, len: usize) -> *mut u8 {
         let mut link: *mut *mut UnusedPieces = &mut self.spans_by_address_and_never_two_that_touch;
         while !(*link).is_null() {
@@ -112,6 +133,7 @@ impl State {
                     rest
                 };
                 self.in_spans = self.in_spans.wrapping_sub(len);
+                self.a_span_changes(has, has - len);
                 self.near = ptr::null_mut();
                 return span.cast();
             }
@@ -133,12 +155,16 @@ impl State {
         }
         span.write(UnusedPieces { len, next });
         if !next.is_null() && p.add(len) == next.cast() {
+            self.a_span_changes((*next).len, 0);
             span.write(UnusedPieces { len: len.wrapping_add((*next).len), next: (*next).next });
         }
+        self.a_span_changes(0, (*span).len);
         self.near = span;
         if before.is_null() {
             self.spans_by_address_and_never_two_that_touch = span;
         } else if before.cast::<u8>().add((*before).len) == p {
+            self.a_span_changes((*before).len, 0);
+            self.a_span_changes((*span).len, (*before).len.wrapping_add((*span).len));
             before.write(UnusedPieces { len: (*before).len.wrapping_add((*span).len), next: (*span).next });
             self.near = before;
         } else {

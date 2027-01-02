@@ -1,0 +1,174 @@
+use crate::{memory::Memory, number::*, words::{half, number, word, Words}, Machine, Registers, BYTES_OF_FLOATS, FIRST_THAT_NO_PROGRAM_HAS, R10, R11, R12, R13, R14, R15, R8, R9, RAX, RBP, RBX, RCX, RDI, RDX, RSI};
+use alloc::{collections::VecDeque, vec::Vec};
+
+pub const MOST_SIGNALS: u32 = 64;
+const MOST_THAT_WAIT: usize = 1024;
+pub const FLAGS_THAT_A_PROGRAM_SETS: u64 = 0x24_0cd5;
+const ALWAYS_SET: u64 = 0x202;
+const DIRECTION_TRAP_AND_RESUME: u64 = 0x1_0500;
+const BELOW_THE_STACK_THAT_IT_MAY_USE: u64 = 128;
+const SIZE_OF_WHAT_IS_KNOWN: usize = 128;
+const REGISTERS_ARE_AT: usize = 8 + 40;
+const MASK_IS_AT: usize = REGISTERS_ARE_AT + 256;
+const KNOWN_IS_AT: usize = MASK_IS_AT + 8;
+const WHOLE: usize = KNOWN_IS_AT + SIZE_OF_WHAT_IS_KNOWN;
+const IN_THE_ORDER_OF_LINUX: [usize; 15] = [R8, R9, R10, R11, R12, R13, R14, R15, RDI, RSI, RBP, RBX, RDX, RAX, RCX];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Action {
+    pub handler: u64,
+    pub flags: u64,
+    pub goes_back_by: u64,
+    pub blocks: u64,
+}
+pub const USUAL: u64 = 0;
+pub const IGNORED: u64 = 1;
+pub const SA_NOCLDWAIT: u64 = 2;
+pub const SA_ONSTACK: u64 = 0x0800_0000;
+pub const SA_RESTART: u64 = 0x1000_0000;
+const SA_RESTORER: u64 = 0x0400_0000;
+const SA_NODEFER: u64 = 0x4000_0000;
+const SA_RESETHAND: u64 = 0x8000_0000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Signal {
+    pub number: u32,
+    pub code: i32,
+    pub about: About,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum About {
+    Nobody,
+    From { process: i32, value: u64 },
+    Child { process: i32, status: u32 },
+    Address { at: u64, error: u64, exception: u64 },
+}
+pub const fn bit(number: u32) -> u64 {
+    1 << (number - 1)
+}
+pub const NEVER_BLOCKED: u64 = bit(SIGKILL) | bit(SIGSTOP);
+
+impl Signal {
+    pub fn known(&self) -> Vec<u8> {
+        let w = Words::default().half(self.number).half(0).half(self.code as u32).half(0);
+        match self.about {
+            About::Nobody => w,
+            About::From { process, value } => w.half(process as u32).half(0).word(value),
+            About::Child { process, status } => {
+                let (ended_by_itself, code) = (status & 0x7f == 0, status >> 8);
+                w.half(process as u32).half(0).half(if ended_by_itself { code } else { status & 0x7f }).half(0)
+            }
+            About::Address { at, .. } => w.word(at),
+        }.up_to(SIZE_OF_WHAT_IS_KNOWN).0
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct Waiting(VecDeque<Signal>);
+impl Waiting {
+    pub fn add(&mut self, s: Signal) {
+        let only_once = s.number < 32;
+        if only_once && self.0.iter().any(|w| w.number == s.number) || self.0.len() >= MOST_THAT_WAIT {
+            return;
+        }
+        self.0.push_back(s);
+    }
+    pub fn which(&self) -> u64 {
+        self.0.iter().fold(0, |all, s| all | bit(s.number))
+    }
+    pub fn take(&mut self, wanted: u64) -> Option<Signal> {
+        let first = self.0.iter().enumerate().filter(|(_, s)| bit(s.number) & wanted != 0).min_by_key(|(n, s)| (s.number, *n)).map(|(n, _)| n)?;
+        self.0.remove(first)
+    }
+}
+
+pub fn does_nothing_unless_handled(number: u32) -> bool {
+    matches!(number, SIGCHLD | SIGCONT | SIGURG | SIGWINCH | SIGSTOP | 20 | 21 | 22)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OtherStack {
+    pub at: u64,
+    pub size: u64,
+    pub flags: u32,
+}
+pub const SS_DISABLE: u32 = 2;
+pub const SS_AUTODISARM: u32 = 1 << 31;
+impl OtherStack {
+    pub fn none() -> OtherStack {
+        OtherStack { at: 0, size: 0, flags: SS_DISABLE }
+    }
+    pub fn has(&self, stack: u64) -> bool {
+        self.flags & SS_AUTODISARM == 0 && stack > self.at && stack - self.at <= self.size
+    }
+    pub fn as_linux_writes_it(&self, stack: u64) -> Vec<u8> {
+        let flags = if self.size == 0 { SS_DISABLE } else { self.flags | self.has(stack) as u32 };
+        Words::default().word(self.at).half(flags).half(0).word(self.size).0
+    }
+}
+
+pub struct Handled {
+    pub blocked: u64,
+    pub is_over_after_this: bool,
+}
+
+pub fn go_to_the_handler<M: Machine>(m: &M, memory: &mut Memory<M>, r: &mut Registers, other: &mut OtherStack, s: &Signal, action: &Action, blocked: u64) -> Result<Handled, Errno> {
+    let uses_the_other = action.flags & SA_ONSTACK != 0 && other.size > 0 && !other.has(r.stack);
+    let top = if uses_the_other { other.at.wrapping_add(other.size) } else { r.stack.wrapping_sub(BELOW_THE_STACK_THAT_IT_MAY_USE) };
+    let floats = top.wrapping_sub(BYTES_OF_FLOATS as u64) & !63;
+    let frame = (floats.wrapping_sub(WHOLE as u64) & !15).wrapping_sub(8);
+    if action.flags & SA_RESTORER == 0 {
+        return Err(EFAULT);
+    }
+    let (error, exception, address) = if let About::Address { at, error, exception } = s.about { (error, exception, at) } else { (0, 0, 0) };
+    const THE_STACK_SEGMENT_IS_THERE: u64 = 6;
+    let mut w = Words::default().word(action.goes_back_by).word(THE_STACK_SEGMENT_IS_THERE).word(0).bytes(&other.as_linux_writes_it(r.stack));
+    for n in IN_THE_ORDER_OF_LINUX {
+        w = w.word(r.general[n]);
+    }
+    let (code, data) = (0x33, 0x2b);
+    let w = w.word(r.stack).word(r.at).word(r.flags).quarter(code).quarter(0).quarter(0).quarter(data).word(error).word(exception).word(blocked).word(address).word(floats);
+    let w = w.up_to(MASK_IS_AT).word(blocked).bytes(&s.known());
+    memory.write(m, floats, &r.floats)?;
+    memory.write(m, frame, &w.0)?;
+    if uses_the_other && other.flags & SS_AUTODISARM != 0 {
+        *other = OtherStack::none();
+    }
+    r.general[RDI] = s.number as u64;
+    r.general[RSI] = frame + KNOWN_IS_AT as u64;
+    r.general[RDX] = frame + 8;
+    r.general[RAX] = 0;
+    (r.at, r.stack) = (action.handler, frame);
+    r.flags &= !DIRECTION_TRAP_AND_RESUME;
+    let itself = if action.flags & SA_NODEFER != 0 { 0 } else { bit(s.number) };
+    Ok(Handled { blocked: (blocked | action.blocks | itself) & !NEVER_BLOCKED, is_over_after_this: action.flags & SA_RESETHAND != 0 })
+}
+
+pub struct Back {
+    pub blocked: u64,
+    pub other: OtherStack,
+}
+pub fn go_back<M: Machine>(m: &M, memory: &mut Memory<M>, r: &mut Registers) -> Result<Back, Errno> {
+    let frame = memory.read(m, r.stack.wrapping_sub(8), WHOLE)?;
+    let at = |n: usize| word(&frame, REGISTERS_ARE_AT + n * 8);
+    for (n, which) in IN_THE_ORDER_OF_LINUX.into_iter().enumerate() {
+        r.general[which] = at(n);
+    }
+    (r.stack, r.at) = (at(15), at(16));
+    r.flags = at(17) & FLAGS_THAT_A_PROGRAM_SETS | ALWAYS_SET;
+    let floats = at(23);
+    if floats != 0 {
+        memory.read_to(m, floats, &mut r.floats)?;
+    }
+    if r.at >= FIRST_THAT_NO_PROGRAM_HAS {
+        return Err(EFAULT);
+    }
+    let other = OtherStack { at: word(&frame, 24), flags: half(&frame, 32) & (SS_DISABLE | SS_AUTODISARM), size: word(&frame, 40) };
+    Ok(Back { blocked: word(&frame, MASK_IS_AT) & !NEVER_BLOCKED, other })
+}
+pub fn action_from(bytes: &[u8]) -> Action {
+    Action { handler: word(bytes, 0), flags: number(bytes, 8, 8), goes_back_by: word(bytes, 16), blocks: word(bytes, 24) & !NEVER_BLOCKED }
+}
+pub fn as_linux_writes_it(a: &Action) -> Vec<u8> {
+    Words::default().word(a.handler).word(a.flags).word(a.goes_back_by).word(a.blocks).0
+}

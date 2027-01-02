@@ -10,16 +10,16 @@ path = "src/lib.frde"
 db-sim.workspace = true
 fos-link.workspace = true
 frde-db.workspace = true
-fos-harness = { workspace = true, features = ["simulator"] }
+fos-harness = { workspace = true, features = ["simulator", "programs"] }
 fos-net.workspace = true
 fos-ui.workspace = true
 fos-app.workspace = true
 fos-run.workspace = true
-fos-shell.workspace = true
+fos-shell = { workspace = true, features = ["programs"] }
 fos-json.workspace = true
 fos-far.workspace = true
 
 [dev-dependencies]
-fos-effects.workspace = true
+fos-effects = { workspace = true, features = ["programs"] }
 fos-t3.workspace = true
-fos-web.workspace = true
+fos-web = { workspace = true, features = ["programs"] }

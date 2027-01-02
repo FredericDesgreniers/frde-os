@@ -1079,3 +1079,5 @@ fn g(f: &dyn for<'a> Tr<'a>) -> for<'b> fn(&'b u8, &'b str) -> &'b str { f.get()
 trait A { type P; } impl<R, F: Fn() -> R> A for F { type P = R; }
 fn mk<R: Default>(_: &R) -> impl A + 'static { || R::default() }
 fn main() { let _ = mk(&"a"); }
+//# cfg_where_nothing_can_be_left_out
+fn f() -> u32 { let x = #[cfg(target_arch = "none_like_this")] 5; x }

@@ -1,6 +1,6 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless]   boot it
+//!   ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless]   boot it
 //!   ./os connect google [file]        let the system read your calendar and mail
 //!   ./os connect t3 [link]            pair with T3 Code on one of your computers
 //!   ./os eval [model...]              score real models on everyday requests
@@ -84,7 +84,13 @@ fn main() {
             });
             let screen = if has("--headless") { Screen::Nowhere } else if port.is_some() || has("--web") { Screen::Browser(port) } else { Screen::WindowOrBrowser };
             let folder_of_the_updater = args.iter().find_map(|a| a.strip_prefix("--updates="));
-            run(name, edition_with_its_extensions, model, folder_of_the_updater, has("--fresh"), screen)
+            let image_of_programs = args.iter().find_map(|a| a.strip_prefix("--programs=")).map(|p| {
+                std::path::Path::new(p).canonicalize().unwrap_or_else(|e| {
+                    eprintln!("{p}: {e}");
+                    std::process::exit(2);
+                })
+            });
+            run(name, edition_with_its_extensions, model, folder_of_the_updater, image_of_programs, has("--fresh"), screen)
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
@@ -107,7 +113,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish");
+            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish");
             std::process::exit(2);
         }
     }
@@ -121,7 +127,7 @@ enum Screen {
 
 type PortIfItStaysTheSame = Option<u16>;
 
-fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, fresh: bool, screen: Screen) {
+fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, image_of_programs: Option<std::path::PathBuf>, fresh: bool, screen: Screen) {
     std::thread::a_panic_ends_only_its_thread();
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
@@ -141,6 +147,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         Screen::Nowhere => (false, None),
     };
     m.window = window;
+    m.image_of_programs = image_of_programs;
     m.reaches_the_real_internet = true;
     m.echo = true;
     println!("disk: {}\nmessages go to: {}", m.dir.join("disk.img").display(), m.dir.join("outbox.txt").display());

@@ -129,6 +129,11 @@ impl Surface {
         (maps != self.maps_that_the_page_knows).then(|| self.maps_that_the_page_knows.clone_from(&maps)).map(|_| maps)
     }
 
+    #[cfg(feature = "programs")]
+    pub fn show_a_part_of_the_window(&mut self, size: (i32, i32), at: (i32, i32), part: &[u8]) {
+        self.fonts.pictures().show_a_part_of_the_window(size, at, part);
+    }
+
     pub fn requests_for_maps_and_pictures(&mut self, up: u64) -> Vec<(u64, Request)> {
         let maps = self.fonts.maps();
         while let Some(TileId { z, x, y }) = maps.wanted() {

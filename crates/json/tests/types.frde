@@ -425,3 +425,28 @@ fn a_type_that_a_macro_writes() {
     let text = r#"{"howMany":[1,null],"whoIsIt":"me"}"#;
     assert_eq!((fos_json::to_string(&it), fos_json::from_str(text)), (text.to_string(), Ok(it)));
 }
+
+#[derive(ToJson, FromJson, PartialEq, Debug)]
+struct WithLess {
+    a: u8,
+    #[cfg(feature = "nobody has this")]
+    b: TypeThatIsNotThere<u8, u8>,
+    #[cfg(not(feature = "nobody has this"))]
+    c: u8,
+    #[cfg(feature = "nobody has this")]
+    d: TypeThatIsNotThere
+}
+#[derive(ToJson, FromJson, PartialEq, Debug)]
+#[json(tag = "kind")]
+enum OneOfFewer {
+    #[cfg(feature = "nobody has this")]
+    Gone { of: TypeThatIsNotThere },
+    There { #[cfg(feature = "nobody has this")] a: TypeThatIsNotThere, b: u8 },
+}
+
+#[test]
+fn what_cfg_leaves_out_is_not_in_the_text_either() {
+    assert_eq!(same::<WithLess>(r#"{"a":1,"c":2}"#), WithLess { a: 1, c: 2 });
+    assert_eq!(same::<OneOfFewer>(r#"{"kind":"There","b":3}"#), OneOfFewer::There { b: 3 });
+    assert!(fos_json::from_str::<OneOfFewer>(r#"{"kind":"Gone","of":1}"#).is_err());
+}

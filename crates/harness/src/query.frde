@@ -217,11 +217,11 @@ fn shorten(v: &mut Value) {
 }
 
 macro_rules! kinds {
-    ($($name:literal: $($body:pat_param)|+,)*) => {
+    ($($(#[$only:meta])* $name:literal: $($body:pat_param)|+,)*) => {
         fn kind(body: &Body) -> &'static str {
-            match body { $($($body)|+ => $name,)* }
+            match body { $($(#[$only])* $($body)|+ => $name,)* }
         }
-        const KINDS: &[&str] = &[$($name),*];
+        const KINDS: &[&str] = &[$($(#[$only])* $name),*];
     };
 }
 kinds! {
@@ -260,6 +260,10 @@ kinds! {
     "network_changed": Body::NetworkChanged { .. },
     "disk_changed": Body::DiskChanged { .. },
     "memory_changed": Body::MemoryChanged { .. },
+    #[cfg(feature = "programs")]
+    "programs_changed": Body::ProgramsChanged { .. },
+    #[cfg(feature = "programs")]
+    "window_changed": Body::WindowChanged { .. },
     "versions_changed": Body::VersionsChanged { .. },
     "rejected": Body::CommandRejected { .. },
     "effect_asked": Body::EffectRequested { .. } | Body::EffectShared { .. },

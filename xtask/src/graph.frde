@@ -39,7 +39,11 @@ const APPS_FOR_THE_KERNEL: &str = "frde-lang/target/run/space.elf";
 const KERNEL: &str = "kernel.efi";
 const KERNEL_WITH_TESTS_INSIDE: &str = "kernel-registers.efi";
 const PAGE: &str = "page.wasm";
+const PAGE_OF_THE_WEBSITE: &str = "site.wasm";
 const APPS: &str = "apps.wasm";
+const PROGRAMS: &str = "programs.img";
+const WHAT_WRITES_IMAGES: &str = "what writes images of programs";
+const WINE: &str = "an image with Wine";
 const WEBSITE: &str = "the website";
 const WHAT_BOOTS: &str = "what all boots need";
 const NOTHING_USES: &str = "functions that nothing uses";
@@ -55,6 +59,7 @@ const A_COMPILE: Takes = Takes { cores: 3, megabytes: 700 };
 const IN_CHROME: Takes = Takes { cores: 2, megabytes: 900 };
 const EIGHT_CHROMES: Takes = Takes { cores: 5, megabytes: 2500 };
 const A_MACHINE: Takes = Takes { cores: 2, megabytes: 900 };
+const A_MACHINE_WITH_PROGRAMS: Takes = Takes { cores: 2, megabytes: 1400 };
 
 fn of_the_checkout(path: &Path) -> Res<String> {
     path.strip_prefix(root()).map(|p| p.to_string_lossy().to_string()).map_err(|_| format!("{} isn't in this checkout", path.display()))
@@ -188,17 +193,46 @@ impl Graph<'_> {
             kernel.needs = without_twice(kernel.needs);
             all.push(kernel);
         }
-        all.push(compiles(self.sources, &builds(APPS), &up_to("run", ""), APPS, &["--web", "--room", MEGABYTES_FOR_AN_APP])?);
-        let (tells, first) = ("page that tells", "what runs first");
-        all.push(compiles(self.sources, &builds(tells), &with(Layers::up_to(root, "web"), false), "tells", &["--web", "--tells"])?);
-        let mut runs = self.in_node(&builds(first), &["crates/web/tests/first.mjs", "made/tells", "/made/first"])?;
-        runs.needs.push(made_by("made/tells", &builds(tells), "tells"));
-        runs.makes = vec!["first".into()];
-        all.push(runs);
-        let mut page = compiles(self.sources, &builds(PAGE), &up_to("web", ""), PAGE, &["--web", "--first", "../made/first"])?;
-        page.needs.push(made_by("made/first", &builds(first), "first"));
-        page.makes.push("page.wasm.rest".into());
-        all.push(page);
+        let for_the_website = |layer: &'static str| Layers { for_the_website: true, ..Layers::up_to(root, layer) };
+        all.push(compiles(self.sources, &builds(APPS), &with(for_the_website("run"), true), APPS, &["--web", "--room", MEGABYTES_FOR_AN_APP])?);
+        for (name, layers) in [(PAGE, Layers::up_to(root, "web")), (PAGE_OF_THE_WEBSITE, for_the_website("web"))] {
+            let (tells, first) = (builds(&format!("{name} that tells")), builds(&format!("what runs first of {name}")));
+            all.push(compiles(self.sources, &tells, &with(layers.clone(), false), "tells", &["--web", "--tells"])?);
+            let mut runs = self.in_node(&first, &["crates/web/tests/first.mjs", "made/tells", "/made/first"])?;
+            runs.needs.push(made_by("made/tells", &tells, "tells"));
+            runs.makes = vec!["first".into()];
+            all.push(runs);
+            let mut page = compiles(self.sources, &builds(name), &with(layers, true), name, &["--web", "--first", "../made/first"])?;
+            page.needs.push(made_by("made/first", &first, "first"));
+            page.makes.push(format!("{name}.rest"));
+            all.push(page);
+        }
+        all.extend(self.image_with_programs_for_tests()?);
+        Ok(all)
+    }
+
+    fn image_with_programs_for_tests(&self) -> Res<Vec<Job>> {
+        let root = &root();
+        let one = |name: &str, file: &str| {
+            let layers = with(Layers::up_to(root, "linux"), false);
+            let mut job = compiles(self.sources, &builds(name), &layers, PROGRAM, &[&layers.layers.and_a_program(&root.join(file))?])?;
+            job.needs.extend(self.sources.all_needs(self.sources.with_all_that_they_name([file.to_string()]))?);
+            job.needs = without_twice(job.needs);
+            Ok::<_, String>(job)
+        };
+        let mut all = vec![one(WHAT_WRITES_IMAGES, "tools/programs.frde")?];
+        let (writes, folder) = ("writes-images", "image");
+        let mut image = Job::new(builds(PROGRAMS), [&format!("{SEEN_AT}/{writes}"), "folder", "Programs for tests", folder, &format!("/made/{PROGRAMS}")]);
+        image.needs = vec![made_by(writes, &builds(WHAT_WRITES_IMAGES), PROGRAM)];
+        // WHY: the same programs are the same image then, and what booted with it needn't boot again.
+        image.told = vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())];
+        image.makes = vec![PROGRAMS.into()];
+        for (name, at) in [("work", "programs/work"), ("enemy", "programs/enemy"), ("window", "programs/window"), ("sh", "usr/bin/sh")] {
+            let job = one(&format!("the program {name} for tests"), &format!("crates/linux/tests/programs/{name}.frde"))?;
+            image.needs.push(made_by(&format!("{folder}/{at}"), &job.name, PROGRAM));
+            all.push(job);
+        }
+        all.push(image);
         Ok(all)
     }
 
@@ -232,11 +266,17 @@ impl Graph<'_> {
         Ok(job)
     }
     fn tries_the_page(&self) -> Res<Vec<Job>> {
-        let page = |mut job: Job| {
-            job.needs.extend([made_by("made/page.wasm", &builds(PAGE), PAGE), made_by("made/page.wasm.rest", &builds(PAGE), "page.wasm.rest")]);
+        let is_given = |name: &str, mut job: Job| {
+            job.needs.extend([name.to_string(), format!("{name}.rest")].map(|file| made_by(&format!("made/{file}"), &builds(name), &file)));
             job
         };
-        let mut all = vec![page(self.in_node("page/runs", &["frde-lang/page.mjs", "made/page.wasm"])?), page(self.in_node("page/first", &["crates/web/tests/first.mjs", "made/page.wasm"])?)];
+        let page = |job: Job| is_given(PAGE, job);
+        let mut all = vec![];
+        for (name, whose) in [(PAGE, ""), (PAGE_OF_THE_WEBSITE, " of the website")] {
+            for (test, script) in [("runs", "frde-lang/page.mjs"), ("first", "crates/web/tests/first.mjs")] {
+                all.push(is_given(name, self.in_node(&format!("page/{test}{whose}"), &[script, &format!("made/{name}")])?));
+            }
+        }
         for test in lang::IN_CHROME {
             let mut job = page(self.in_chrome(&format!("page/{}", test.rsplit('/').next().unwrap()), &[test, "made/page.wasm", "made/apps.wasm"])?);
             job.needs.push(made_by("made/apps.wasm", &builds(APPS), APPS));
@@ -262,27 +302,32 @@ impl Graph<'_> {
     fn boots(&self, made: Vec<Needs>, xtask: Sum) -> Res<Vec<Job>> {
         let qemu = vm::hash_of_qemu_and_its_firmware();
         let wanted = |name: &str| !matches!(self.only, Only::Boots { named: some @ [_, ..] } if !some.iter().any(|o| name.starts_with(&o[..])));
-        e2e::CASES.iter().filter(|(name, _)| wanted(name)).map(|(name, _)| {
-            let mut job = Job::new(format!("boots/{name}"), ["target/xtask", e2e::ONE_CASE, name, "/frde/made"]);
-            job.needs = made.iter().filter(|n| e2e::uses_the_page(name) || !matches!(n, Needs::Kept { at, .. } if at.starts_with("made/page/"))).cloned().collect();
-            job.needs.extend([self.sources.needs("rules.toml")?, Needs::Kept { at: "target/xtask".into(), sum: xtask.clone() }]);
-            job.told = vec![("VERSION_OF_QEMU".into(), qemu.clone())];
-            job.starts_tools = Some(ToolsOfThisComputer::as_they_are_now());
-            if e2e::uses_the_page(name) {
-                self.can_start_chrome(&mut job)?;
-            }
-            job.writes_in = vec!["run".into()];
-            job.shows = Some(SHOTS.into());
-            job.told.push((vm::WHERE_SCREENSHOTS_GO.into(), format!("/made/{SHOTS}")));
-            job.takes = A_MACHINE;
-            if let Only::Boots { named: [_, ..] } = self.only {
-                job.remembered = Remembered::Never;
-            }
-            if e2e::depends_on_sites_of_others(name) {
-                (job.reaches_the_internet, job.remembered) = (true, Remembered::Never);
-            }
-            Ok(job)
-        }).collect()
+        e2e::CASES.iter().filter(|(name, _)| wanted(name)).map(|(name, _)| self.boots_one(name, &made, &xtask, &qemu)).collect()
+    }
+    fn boots_with_wine(&self, made: Vec<Needs>, xtask: Sum) -> Res<Vec<Job>> {
+        let (name, _) = e2e::DOWNLOADS_WINE_SO_ONLY_WHEN_NAMED;
+        Ok(vec![self.boots_one(name, &made, &xtask, &vm::hash_of_qemu_and_its_firmware())?])
+    }
+    fn boots_one(&self, name: &str, made: &[Needs], xtask: &Sum, qemu: &str) -> Res<Job> {
+        let mut job = Job::new(format!("boots/{name}"), ["target/xtask", e2e::ONE_CASE, name, "/frde/made"]);
+        job.needs = made.iter().filter(|n| !matches!(n, Needs::Kept { at, .. } if at.starts_with("made/page/") && !e2e::uses_the_page(name) || at.ends_with(PROGRAMS) && !e2e::runs_programs(name))).cloned().collect();
+        job.needs.extend([self.sources.needs("rules.toml")?, Needs::Kept { at: "target/xtask".into(), sum: xtask.clone() }]);
+        job.told = vec![("VERSION_OF_QEMU".into(), qemu.into())];
+        job.starts_tools = Some(ToolsOfThisComputer::as_they_are_now());
+        if e2e::uses_the_page(name) {
+            self.can_start_chrome(&mut job)?;
+        }
+        job.writes_in = vec!["run".into()];
+        job.shows = Some(SHOTS.into());
+        job.told.push((vm::WHERE_SCREENSHOTS_GO.into(), format!("/made/{SHOTS}")));
+        job.takes = if e2e::runs_programs(name) { A_MACHINE_WITH_PROGRAMS } else { A_MACHINE };
+        if let Only::Boots { named: [_, ..] } = self.only {
+            job.remembered = Remembered::Never;
+        }
+        if e2e::depends_on_sites_of_others(name) {
+            (job.reaches_the_internet, job.remembered) = (true, Remembered::Never);
+        }
+        Ok(job)
     }
 
     fn builds_tests(sources: &Sources, kept: &Kept, name: &str, p: &TestProgram) -> Res<Job> {
@@ -377,16 +422,20 @@ impl Graph<'_> {
             }
             Ok(all)
         };
-        let what_boots = || by_us(WHAT_BOOTS, [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, APPS].map(builds).to_vec());
+        let what_boots = || by_us(WHAT_BOOTS, [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, APPS, PROGRAMS].map(builds).to_vec());
         match self.only {
             Only::Rules => return Ok([tests(true, false)?, vec![by_us(RUST, vec![])]].concat()),
-            Only::Boots { .. } => return Ok([self.the_system()?, vec![what_boots()]].concat()),
+            Only::Boots { named } => {
+                let (boots_with_wine, _) = e2e::DOWNLOADS_WINE_SO_ONLY_WHEN_NAMED;
+                let wine = named.iter().any(|n| n == boots_with_wine).then(|| by_us(WINE, vec![WHAT_BOOTS.into()]));
+                return Ok([self.the_system()?, vec![what_boots()], wine.into_iter().collect()].concat());
+            }
             Only::WhatACheckLooksAt | Only::AlsoWhatBoots => {}
         }
         let mut all = [self.the_system()?, self.tries_the_page()?, self.of_rust(), self.of_the_compiler()?, tests(true, true)?].concat();
-        let programs: Vec<String> = self.tries.programs.iter().map(TestProgram::built_by).chain([KERNEL, PAGE, APPS].map(builds)).chain([RUST.to_string()]).collect();
+        let programs: Vec<String> = self.tries.programs.iter().map(TestProgram::built_by).chain([KERNEL, PAGE, PAGE_OF_THE_WEBSITE, APPS].map(builds)).chain([RUST.to_string()]).collect();
         all.extend([NOTHING_USES, ENCRYPT, ATTACKS].map(|look| by_us(look, programs.clone())));
-        all.push(by_us(WEBSITE, vec![builds(PAGE), builds(APPS)]));
+        all.push(by_us(WEBSITE, [PAGE, PAGE_OF_THE_WEBSITE, APPS].map(builds).to_vec()));
         all.extend((self.only == Only::AlsoWhatBoots).then(what_boots));
         Ok(all)
     }
@@ -402,7 +451,7 @@ impl Graph<'_> {
 
     fn goes_to_target(&self, job: &Job, made: &Made) -> Res<()> {
         let test = self.tries.programs.iter().find(|p| p.built_by() == job.name).map(|p| (PROGRAM, p.goes_to.clone()));
-        let ours = [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, APPS].into_iter().find(|name| job.name == builds(name)).map(|name| (name, root().join("target").join(name)));
+        let ours = [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, PAGE_OF_THE_WEBSITE, APPS, PROGRAMS].into_iter().find(|name| job.name == builds(name)).map(|name| (name, root().join("target").join(name)));
         let Some((program, to)) = test.or(ours) else { return Ok(()) };
         unused::forget_lists_next_to(&to)?;
         for (name, sum) in made {
@@ -417,6 +466,7 @@ impl Graph<'_> {
         match &job.name[..] {
             WEBSITE => self.tries_the_website(self.all_files_in(&root().join(SITE), "site")?),
             WHAT_BOOTS => self.boots(self.all_files_in(&e2e::made_for_a_landing(), "made")?, self.sources.sum(&root().join("target/xtask"))?),
+            WINE => self.boots_with_wine(self.all_files_in(&e2e::made_for_a_landing(), "made")?, self.sources.sum(&root().join("target/xtask"))?),
             RUST => {
                 let all = self.together.rust.lock().unwrap().iter().map(|p| {
                     let mut job = in_the_checkout(&format!("tests/{}", p.file), &[&p.path]);
@@ -501,9 +551,11 @@ fn looks(together: &Together, name: &str) -> Res<()> {
         WEBSITE => {
             let (site, target) = (root().join(SITE), root().join("target"));
             let _ = fs::remove_dir_all(&site);
-            site::write_all_that_browsers_get(&site, &target.join(PAGE), &target.join(APPS), "").map(drop)
+            site::the_check_for_programs_knows_them_in(&target.join(PAGE))?;
+            site::write_all_that_browsers_get(&site, &target.join(PAGE_OF_THE_WEBSITE), &target.join(APPS), "").map(drop)
         }
         WHAT_BOOTS => e2e::gets_ready_while_a_landing_is_checked(),
+        WINE => e2e::makes_an_image_with_wine(),
         other => Err(format!("nobody knows how to do {other}")),
     }
 }

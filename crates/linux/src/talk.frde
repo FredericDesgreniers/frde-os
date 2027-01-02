@@ -1,0 +1,558 @@
+use crate::{
+    calls::Answer, files::{after, length_of}, node::{Is, SOCKET}, number::*, open::{open, pipe, Around, No, Open, Watched, What, MOST_AT_ONCE, NOT_YET}, sockets::{Kind, Socket, Who}, tasks::{Linux, A_TURN}, words::{half, number, word, Words}, Machine, Nanoseconds,
+};
+use alloc::{collections::BTreeMap, format, rc::Rc, string::String, vec, vec::Vec};
+use core::cell::{Cell, RefCell};
+
+const AF_UNIX: u64 = 1;
+const SECOND: u64 = 1_000_000_000;
+const MOST_FILES_IN_A_MESSAGE: usize = 253;
+const LONGEST_EXTRA: u64 = 1 << 16;
+const SOL_SOCKET: u32 = 1;
+const SCM_RIGHTS: u32 = 1;
+const SCM_CREDENTIALS: u32 = 2;
+const MSG_PEEK: u64 = 2;
+const MSG_CTRUNC: u32 = 8;
+const MSG_TRUNC: u32 = 0x20;
+const MSG_DONTWAIT: u64 = 0x40;
+const MSG_WAITALL: u64 = 0x100;
+const MSG_NOSIGNAL: u64 = 0x4000;
+const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
+const MOST_TO_LOOK_AT: u64 = 65536;
+
+enum Name {
+    OfAFile(String),
+    OfNothingElse(Vec<u8>),
+    None,
+}
+
+struct Looks<'a, M: Machine> {
+    around: Around<'a, M>,
+    at_watches: BTreeMap<usize, (u32, Option<Nanoseconds>)>,
+}
+impl<M: Machine> Looks<'_, M> {
+    fn at(&mut self, o: &Rc<Open<M>>) -> (u32, Option<Nanoseconds>) {
+        let looks = || (o.ready(&self.around), o.timer_is_due(&self.around));
+        if matches!(o.is, What::Watch(_)) { *self.at_watches.entry(Rc::as_ptr(o) as usize).or_insert_with(looks) } else { looks() }
+    }
+}
+
+impl<M: Machine> Linux<M> {
+    fn looks(&self) -> Looks<'_, M> {
+        Looks { around: self.around(), at_watches: BTreeMap::new() }
+    }
+    pub fn pipe(&mut self, t: i32, to: u64, flags: u32) -> Answer {
+        let (r, w) = pipe(flags);
+        let r = self.add_open(t, r, flags)?;
+        let w = self.add_open(t, w, flags)?;
+        self.put(t, to, &Words::default().half(r as u32).half(w as u32).0)?;
+        Ok(0)
+    }
+    pub fn nothing_that_is_open(&mut self, t: i32, flags: u32) -> Answer {
+        self.add_open(t, open(What::Nothing, flags & O_NONBLOCK), flags)
+    }
+    pub fn new_count(&mut self, t: i32, first: u64, flags: u32) -> Answer {
+        self.add_open(t, open(What::Count { now: Cell::new(first & 0xffff_ffff), one_at_a_time: flags & 1 != 0, news: Cell::new(0) }, flags & O_NONBLOCK | O_RDWR), flags)
+    }
+    pub fn new_timer(&mut self, t: i32, clock: u64, flags: u32) -> Answer {
+        self.add_open(t, open(What::Timer { next: Cell::new(None), every: Cell::new(0), by_the_clock: clock == 0 }, flags & O_NONBLOCK | O_RDWR), flags)
+    }
+    fn timer(&self, t: i32, o: &Open<M>, to: u64) -> Result<(), Errno> {
+        let What::Timer { every, .. } = &o.is else { return Err(EINVAL) };
+        let left = o.timer_is_due(&self.around()).map_or(0, |d| d.saturating_sub(self.now.get()).max(1));
+        self.put(t, to, &Words::default().word(every.get() / SECOND).word(every.get() % SECOND).word(left / SECOND).word(left % SECOND).0)
+    }
+    pub fn get_timer(&mut self, t: i32, fd: i32, to: u64) -> Answer {
+        self.timer(t, &*self.get(t, fd)?, to)?;
+        Ok(0)
+    }
+    pub fn set_timer(&mut self, t: i32, fd: i32, flags: u64, new: u64, old: u64) -> Answer {
+        const IS_A_MOMENT: u64 = 1;
+        let o = self.get(t, fd)?;
+        let (again, first) = (self.time_at(t, new)?, self.time_at(t, new + 16)?);
+        if old != 0 {
+            self.timer(t, &o, old)?;
+        }
+        let What::Timer { next, every, by_the_clock } = &o.is else { return Err(EINVAL.into()) };
+        let now = if *by_the_clock { self.m.since_1970() } else { self.now.get() };
+        every.set(again);
+        next.set((first > 0).then(|| if flags & IS_A_MOMENT != 0 { first } else { now.saturating_add(first) }));
+        self.something_happened();
+        Ok(0)
+    }
+
+    fn ready(&self, t: i32, fd: i32, wanted: u32, looks: &mut Looks<M>) -> (u32, Option<Nanoseconds>) {
+        if fd < 0 {
+            return (0, None);
+        }
+        let Ok(o) = self.get(t, fd) else { return (POLLNVAL, None) };
+        let (ready, due) = looks.at(&o);
+        (ready & (wanted | POLLERR | POLLHUP), due)
+    }
+    fn nothing_yet(&self, t: i32, wait: i64, timers: Option<Nanoseconds>) -> Answer {
+        let until = self.until(t, wait);
+        if until.is_some_and(|u| u <= self.now.get()) {
+            return Ok(0);
+        }
+        Err(No::NotYet { until: [until, timers].into_iter().flatten().min() })
+    }
+    pub fn poll(&mut self, t: i32, at: u64, count: u64, wait: i64, mask: Option<u64>) -> Answer {
+        self.poll_for(t, at, count, if wait < 0 { -1 } else { wait.saturating_mul(1_000_000) }, mask)
+    }
+    fn poll_for(&mut self, t: i32, at: u64, count: u64, wait: i64, mask: Option<u64>) -> Answer {
+        if count > MOST_TO_LOOK_AT {
+            return Err(EINVAL.into());
+        }
+        let mut all = self.bytes(t, at, count * 8)?;
+        let (mut found, mut timers, mut looks) = (0, None, self.looks());
+        for one in all.chunks_mut(8) {
+            let (ready, due) = self.ready(t, half(one, 0) as i32, number(one, 4, 2) as u32, &mut looks);
+            one[6..8].copy_from_slice(&(ready as u16).to_le_bytes());
+            found += (ready != 0) as u64;
+            timers = [timers, due].into_iter().flatten().min();
+        }
+        self.block_during_this_call(t, mask);
+        let said = if found > 0 { found } else { self.nothing_yet(t, wait, timers)? };
+        self.put(t, at, &all)?;
+        Ok(said)
+    }
+    pub fn poll_with_mask(&mut self, t: i32, at: u64, count: u64, time: u64, mask: u64) -> Answer {
+        let (wait, mask) = (self.time_to_wait_in_nanoseconds(t, time)?, self.mask_at(t, mask)?);
+        self.poll_for(t, at, count, wait, mask)
+    }
+    pub fn select_with_mask(&mut self, t: i32, [count, r, w, e, time, mask]: [u64; 6]) -> Answer {
+        let mask = if mask == 0 { None } else { self.mask_at(t, word(&self.bytes(t, mask, 16)?, 0))? };
+        let wait = self.time_to_wait_in_nanoseconds(t, time)?;
+        self.select(t, count, [r, w, e], wait, mask)
+    }
+    pub fn select(&mut self, t: i32, count: u64, sets: [u64; 3], wait: i64, mask: Option<u64>) -> Answer {
+        if count > MOST_TO_LOOK_AT {
+            return Err(EINVAL.into());
+        }
+        const MEANS: [u32; 3] = [POLLIN | POLLHUP | POLLERR, POLLOUT | POLLERR, POLLPRI];
+        let bytes = count.div_ceil(64) * 8;
+        let (mut found, mut timers, mut looks) = (0, None, self.looks());
+        let mut said = vec![];
+        for (at, means) in sets.into_iter().zip(MEANS) {
+            if at == 0 {
+                continue;
+            }
+            let wanted = self.bytes(t, at, bytes)?;
+            let mut out = vec![0; wanted.len()];
+            for n in 0..count as usize {
+                if wanted[n / 8] >> (n % 8) & 1 == 0 {
+                    continue;
+                }
+                let (ready, due) = self.ready(t, n as i32, means, &mut looks);
+                if ready & POLLNVAL != 0 {
+                    return Err(EBADF.into());
+                }
+                timers = [timers, due].into_iter().flatten().min();
+                if ready & means != 0 {
+                    out[n / 8] |= 1 << (n % 8);
+                    found += 1;
+                }
+            }
+            said.push((at, out));
+        }
+        self.block_during_this_call(t, mask);
+        let answer = if found > 0 { found } else { self.nothing_yet(t, wait, timers)? };
+        for (at, out) in said {
+            self.put(t, at, &out)?;
+        }
+        Ok(answer)
+    }
+
+    pub fn new_watch(&mut self, t: i32, flags: u32) -> Answer {
+        self.add_open(t, open(What::Watch(RefCell::new(BTreeMap::new())), O_RDWR), flags)
+    }
+    pub fn change_watch(&mut self, t: i32, watch: i32, what: u64, fd: i32, at: u64) -> Answer {
+        let (w, o) = (self.get(t, watch)?, self.get(t, fd)?);
+        let What::Watch(all) = &w.is else { return Err(EINVAL.into()) };
+        if Rc::ptr_eq(&w, &o) {
+            return Err(EINVAL.into());
+        }
+        if matches!(&o.is, What::Node(n) if matches!(n.is, Is::File(_) | Is::Folder { .. })) {
+            return Err(EPERM.into());
+        }
+        let mut all = all.borrow_mut();
+        let is_there = all.get(&fd).is_some_and(|k| k.open.upgrade().is_some_and(|k| Rc::ptr_eq(&k, &o)));
+        match (what, is_there) {
+            (1, true) => return Err(EEXIST.into()),
+            (2 | 3, false) => return Err(ENOENT.into()),
+            (2, true) => {
+                all.remove(&fd);
+            }
+            (1 | 3, _) => {
+                let e = self.bytes(t, at, 12)?;
+                let events = half(&e, 0);
+                all.insert(fd, Watched { open: Rc::downgrade(&o), events, data: word(&e, 4), is_over_after_one: events & EPOLLONESHOT != 0, news_when_told: None });
+            }
+            _ => return Err(EINVAL.into()),
+        }
+        drop(all);
+        self.something_happened();
+        Ok(0)
+    }
+    pub fn watch(&mut self, t: i32, watch: i32, to: u64, most: u64, wait: i64, mask: Option<u64>) -> Answer {
+        let w = self.get(t, watch)?;
+        let What::Watch(all) = &w.is else { return Err(EINVAL.into()) };
+        if most as i32 <= 0 {
+            return Err(EINVAL.into());
+        }
+        let mut said = Words::default();
+        let (mut found, mut timers) = (0, None);
+        {
+            let mut looks = self.looks();
+            let mut all = all.borrow_mut();
+            all.retain(|_, k| k.open.strong_count() > 0);
+            for k in all.values_mut() {
+                let Some(o) = k.open.upgrade() else { continue };
+                let (ready, due) = looks.at(&o);
+                timers = [timers, due].into_iter().flatten().min();
+                let ready = ready & (k.events | POLLERR | POLLHUP);
+                let now = (o.news(), ready);
+                let only_when_it_is_new = k.events & EPOLLET != 0;
+                if ready == 0 || k.events & !(EPOLLET | EPOLLONESHOT) == 0 || only_when_it_is_new && k.news_when_told == Some(now) {
+                    if ready == 0 {
+                        k.news_when_told = None;
+                    }
+                    continue;
+                }
+                if found == most {
+                    break;
+                }
+                k.news_when_told = Some(now);
+                if k.is_over_after_one {
+                    k.events &= EPOLLET | EPOLLONESHOT;
+                }
+                said = said.half(ready).word(k.data);
+                found += 1;
+            }
+        }
+        self.block_during_this_call(t, mask);
+        if found == 0 {
+            return self.nothing_yet(t, if wait < 0 { -1 } else { wait }, timers);
+        }
+        self.put(t, to, &said.0)?;
+        Ok(found)
+    }
+
+    fn me(&self, t: i32) -> Who {
+        Who { process: self.process_of(t) }
+    }
+    fn kind_of(how: u64) -> Result<Kind, Errno> {
+        match how & 15 {
+            1 => Ok(Kind::Stream),
+            2 => Ok(Kind::Packets { one_partner: false }),
+            5 => Ok(Kind::Packets { one_partner: true }),
+            _ => Err(Errno(94)),
+        }
+    }
+    pub fn socket(&mut self, t: i32, family: u64, how: u64, _protocol: u64) -> Answer {
+        if family != AF_UNIX {
+            return Err(EAFNOSUPPORT.into());
+        }
+        let who = self.me(t);
+        let s = self.names.socket(Self::kind_of(how)?, who);
+        self.add_open(t, open(What::Socket(s), how as u32 & O_NONBLOCK | O_RDWR), how as u32)
+    }
+    pub fn socket_pair(&mut self, t: i32, family: u64, how: u64, to: u64) -> Answer {
+        if family != AF_UNIX {
+            return Err(EAFNOSUPPORT.into());
+        }
+        let who = self.me(t);
+        let (a, b) = self.names.pair(Self::kind_of(how)?, who);
+        let flags = how as u32 & O_NONBLOCK | O_RDWR;
+        let a = self.add_open(t, open(What::Socket(a), flags), how as u32)?;
+        let b = self.add_open(t, open(What::Socket(b), flags), how as u32)?;
+        self.put(t, to, &Words::default().half(a as u32).half(b as u32).0)?;
+        Ok(0)
+    }
+    fn name_at(&self, t: i32, at: u64, len: u64) -> Result<Name, Errno> {
+        if !(2..=110).contains(&len) {
+            return Err(EINVAL);
+        }
+        let b = self.bytes(t, at, len)?;
+        if number(&b, 0, 2) != AF_UNIX {
+            return Err(EAFNOSUPPORT);
+        }
+        let name = &b[2..];
+        match name.first() {
+            None => Ok(Name::None),
+            Some(0) => Ok(Name::OfNothingElse(name.to_vec())),
+            Some(_) => {
+                let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+                String::from_utf8(name[..end].to_vec()).map(Name::OfAFile).map_err(|_| ENOENT)
+            }
+        }
+    }
+    fn socket_named(&self, t: i32, name: &Name) -> Result<Rc<Socket<M>>, Errno> {
+        match name {
+            Name::OfAFile(path) => {
+                let node = self.find(t, AT_FDCWD, path, true)?.there()?;
+                self.names.by_file(&node).ok_or(ECONNREFUSED)
+            }
+            Name::OfNothingElse(name) => self.names.by_name(name).ok_or(ECONNREFUSED),
+            Name::None => Err(EINVAL),
+        }
+    }
+    pub fn bind(&mut self, t: i32, fd: i32, at: u64, len: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let s = o.socket()?;
+        if s.name.borrow().is_some() {
+            return Err(EINVAL.into());
+        }
+        let name = match self.name_at(t, at, len)? {
+            Name::OfAFile(path) => {
+                let place = self.find(t, AT_FDCWD, &path, true)?;
+                if place.node.is_some() {
+                    return Err(EADDRINUSE.into());
+                }
+                let rights = 0o777 & !self.process(t)?.place.borrow().rights_taken_away;
+                let node = self.nodes.make(SOCKET | rights, self.m.since_1970(), Is::Socket);
+                place.make(&node)?;
+                self.names.name_by_file(&node, s);
+                path
+            }
+            Name::OfNothingElse(name) => {
+                self.names.name(&name, s)?;
+                String::from_utf8_lossy(&name).into_owned()
+            }
+            Name::None => {
+                let name = format!("\0{:05x}", self.m.random() & 0xfffff);
+                self.names.name(name.as_bytes(), s)?;
+                name
+            }
+        };
+        *s.name.borrow_mut() = Some(name);
+        Ok(0)
+    }
+    pub fn listen(&mut self, t: i32, fd: i32) -> Answer {
+        self.get(t, fd)?.socket()?.listen()?;
+        Ok(0)
+    }
+    pub fn connect(&mut self, t: i32, fd: i32, at: u64, len: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let to = self.socket_named(t, &self.name_at(t, at, len)?)?;
+        let done = Socket::connect(o.socket()?, &to, &mut self.names);
+        if matches!(done, Err(No::NotYet { .. })) && !o.waits() {
+            return Err(EAGAIN.into());
+        }
+        done?;
+        self.something_happened();
+        Ok(0)
+    }
+    pub fn accept(&mut self, t: i32, fd: i32, name: u64, len: u64, flags: u32) -> Answer {
+        let o = self.get(t, fd)?;
+        let Some(s) = o.socket()?.accept()? else { return Err(o.or_wait()) };
+        let other = s.other();
+        let new = self.add_open(t, open(What::Socket(s), flags & O_NONBLOCK | O_RDWR), flags)?;
+        if name != 0 {
+            self.put_name(t, other.and_then(|o| o.name.borrow().clone()), name, len)?;
+        }
+        self.something_happened();
+        Ok(new)
+    }
+    fn put_name(&self, t: i32, is: Option<String>, at: u64, len_at: u64) -> Result<(), Errno> {
+        let mut w = Words::default().quarter(AF_UNIX as u16);
+        if let Some(n) = is {
+            w = w.bytes(n.as_bytes());
+            if !n.starts_with('\0') {
+                w = w.bytes(&[0]);
+            }
+        }
+        let room = half(&self.bytes(t, len_at, 4)?, 0) as usize;
+        self.put(t, at, &w.0[..w.0.len().min(room)])?;
+        self.put(t, len_at, &(w.0.len() as u32).to_le_bytes())
+    }
+    pub fn socket_name(&mut self, t: i32, fd: i32, at: u64, len: u64, of_the_other: bool) -> Answer {
+        let o = self.get(t, fd)?;
+        let s = o.socket()?;
+        let name = if of_the_other { s.other().ok_or(ENOTCONN)?.name.borrow().clone() } else { s.name.borrow().clone() };
+        self.put_name(t, name, at, len)?;
+        Ok(0)
+    }
+    pub fn shut(&mut self, t: i32, fd: i32, how: u64) -> Answer {
+        self.get(t, fd)?.socket()?.shut(how != 1, how != 0)?;
+        self.something_happened();
+        Ok(0)
+    }
+    pub fn set_socket_option(&mut self, t: i32, fd: i32, level: u64, which: u64, at: u64, _len: u64) -> Answer {
+        const TELLS_WHO_SENT: u64 = 16;
+        let o = self.get(t, fd)?;
+        let s = o.socket()?;
+        if level != SOL_SOCKET as u64 {
+            return Err(ENOPROTOOPT.into());
+        }
+        if which == TELLS_WHO_SENT {
+            s.tells_who_sent.set(half(&self.bytes(t, at, 4)?, 0) != 0);
+        }
+        Ok(0)
+    }
+    pub fn socket_option(&mut self, t: i32, fd: i32, level: u64, which: u64, at: u64, len_at: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let s = o.socket()?;
+        if level != SOL_SOCKET as u64 {
+            return Err(ENOPROTOOPT.into());
+        }
+        let is = match which {
+            3 => Words::default().half(match s.kind {
+                Kind::Stream => 1,
+                Kind::Packets { one_partner: false } => 2,
+                Kind::Packets { one_partner: true } => 5,
+            }),
+            4 => Words::default().half(0),
+            7 | 8 => Words::default().half(208 << 10),
+            16 => Words::default().half(s.tells_who_sent.get() as u32),
+            17 => Words::default().half(s.accepted_by.get().process as u32).half(0).half(0),
+            30 => Words::default().half(s.is_listening() as u32),
+            38 => Words::default().half(0),
+            39 => Words::default().half(AF_UNIX as u32),
+            _ => return Err(ENOPROTOOPT.into()),
+        };
+        let room = half(&self.bytes(t, len_at, 4)?, 0) as usize;
+        let n = is.0.len().min(room);
+        self.put(t, at, &is.0[..n])?;
+        self.put(t, len_at, &(n as u32).to_le_bytes())?;
+        Ok(0)
+    }
+
+    fn send(&mut self, t: i32, o: &Open<M>, parts: &[(u64, u64)], files: Vec<Rc<Open<M>>>, to: Option<Rc<Socket<M>>>, flags: u64) -> Answer {
+        let s = o.socket()?;
+        let mut send = |l: &mut Self, done: u64| {
+            let bytes = l.gather(t, &after(parts, done))?;
+            let files = if done == 0 { files.clone() } else { vec![] };
+            let n = s.send(&bytes, files, to.clone(), o.waits() && flags & MSG_DONTWAIT == 0);
+            if n == Err(No::Error(EPIPE)) && flags & MSG_NOSIGNAL == 0 {
+                l.broken_pipe(t);
+            }
+            let n = n?;
+            l.something_happened();
+            Ok(n as u64)
+        };
+        if s.kind == Kind::Stream { self.until_all_is_done(t, length_of(parts), send) } else { send(self, 0) }
+    }
+    pub fn send_to(&mut self, t: i32, fd: i32, [at, len, flags, name, name_len]: [u64; 5]) -> Answer {
+        let o = self.get(t, fd)?;
+        let to = if name == 0 { None } else { Some(self.socket_named(t, &self.name_at(t, name, name_len)?)?) };
+        self.send(t, &o, &[(at, len)], vec![], to, flags)
+    }
+    pub fn receive_from(&mut self, t: i32, fd: i32, [at, len, flags, name, name_len]: [u64; 5]) -> Answer {
+        let o = self.get(t, fd)?;
+        let s = o.socket()?;
+        let mut receive = |l: &mut Self, done: u64| {
+            let (bytes, _) = s.receive((len - done).min(MOST_AT_ONCE as u64) as usize, flags & MSG_PEEK != 0, o.waits() && flags & MSG_DONTWAIT == 0)?;
+            l.put(t, at.saturating_add(done), &bytes)?;
+            l.something_happened();
+            Ok(bytes.len() as u64)
+        };
+        let waits_for_all = flags & (MSG_WAITALL | MSG_PEEK | MSG_DONTWAIT) == MSG_WAITALL && s.kind == Kind::Stream;
+        let n = if waits_for_all { self.until_all_is_done(t, len, receive)? } else { receive(self, 0)? };
+        if name != 0 && name_len != 0 {
+            self.put_name(t, None, name, name_len)?;
+        }
+        Ok(n)
+    }
+    pub fn send_message(&mut self, t: i32, fd: i32, at: u64, flags: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let h = self.bytes(t, at, 56)?;
+        let parts = self.parts(t, word(&h, 16), word(&h, 24))?;
+        let (extra, extra_len) = (word(&h, 32), word(&h, 40));
+        if extra_len > LONGEST_EXTRA {
+            return Err(EINVAL.into());
+        }
+        let mut files = vec![];
+        let extra = if extra == 0 { vec![] } else { self.bytes(t, extra, extra_len)? };
+        let mut from = 0;
+        while from + 16 <= extra.len() {
+            let (len, level, kind) = (word(&extra, from) as usize, half(&extra, from + 8), half(&extra, from + 12));
+            if len < 16 || len > extra.len() - from {
+                return Err(EINVAL.into());
+            }
+            if (level, kind) == (SOL_SOCKET, SCM_RIGHTS) {
+                for n in extra[from + 16..from + len].chunks_exact(4) {
+                    files.push(self.get(t, half(n, 0) as i32)?);
+                }
+            }
+            from += len.next_multiple_of(8);
+        }
+        if files.len() > MOST_FILES_IN_A_MESSAGE {
+            return Err(EINVAL.into());
+        }
+        let to = if word(&h, 0) == 0 { None } else { Some(self.socket_named(t, &self.name_at(t, word(&h, 0), half(&h, 8) as u64)?)?) };
+        self.send(t, &o, &parts, files, to, flags)
+    }
+    pub fn receive_message(&mut self, t: i32, fd: i32, at: u64, flags: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let s = o.socket()?;
+        let h = self.bytes(t, at, 56)?;
+        let parts = self.parts(t, word(&h, 16), word(&h, 24))?;
+        let len = length_of(&parts).min(MOST_AT_ONCE as u64) as usize;
+        let (bytes, came) = s.receive(len, flags & MSG_PEEK != 0, o.waits() && flags & MSG_DONTWAIT == 0)?;
+        self.spread(t, &parts, &bytes)?;
+        let (extra, room) = (word(&h, 32), if word(&h, 32) == 0 { 0 } else { word(&h, 40) as usize });
+        let mut said = if s.kind != Kind::Stream && came.whole_length > bytes.len() { MSG_TRUNC } else { 0 };
+        let mut w = Words::default();
+        if s.tells_who_sent.get() {
+            if room >= 28 {
+                w = w.word(28).half(SOL_SOCKET).half(SCM_CREDENTIALS).half(came.from.process as u32).half(0).half(0);
+                w = if room >= 32 { w.half(0) } else { w };
+            } else {
+                said |= MSG_CTRUNC;
+            }
+        }
+        if !came.files.is_empty() {
+            let fit = room.saturating_sub(w.0.len() + 16) / 4;
+            if fit < came.files.len() {
+                said |= MSG_CTRUNC;
+            }
+            let closes = if flags & MSG_CMSG_CLOEXEC != 0 { O_CLOEXEC } else { 0 };
+            let mut numbers = vec![];
+            for f in came.files.into_iter().take(fit) {
+                numbers.push(self.add_open(t, f, closes)? as u32);
+            }
+            if !numbers.is_empty() {
+                w = w.word(16 + 4 * numbers.len() as u64).half(SOL_SOCKET).half(SCM_RIGHTS);
+                for n in numbers {
+                    w = w.half(n);
+                }
+                let whole = w.0.len().next_multiple_of(8).min(room);
+                w = w.up_to(whole);
+            }
+        }
+        self.put(t, extra, &w.0)?;
+        self.put(t, at + 8, &0u32.to_le_bytes())?;
+        self.put(t, at + 40, &Words::default().word(w.0.len() as u64).half(said).0)?;
+        self.something_happened();
+        Ok(bytes.len() as u64)
+    }
+    pub fn send_messages(&mut self, t: i32, fd: i32, at: u64, count: u64) -> Answer {
+        self.many_messages(t, at, count, |l, one| l.send_message(t, fd, one, 0))
+    }
+    pub fn receive_messages(&mut self, t: i32, fd: i32, at: u64, count: u64, flags: u64) -> Answer {
+        self.many_messages(t, at, count, |l, one| l.receive_message(t, fd, one, flags))
+    }
+    fn many_messages(&mut self, t: i32, at: u64, count: u64, one: impl Fn(&mut Linux<M>, u64) -> Answer) -> Answer {
+        const SIZE: u64 = 64;
+        let mut done = 0;
+        let its_turn_ends = self.now.get().saturating_add(A_TURN);
+        while done < count.min(1024) && (done == 0 || self.m.since_the_start() < its_turn_ends) {
+            let came = one(self, at + done * SIZE);
+            let part = match came {
+                Err(e) if done == 0 => return Err(e),
+                _ => self.tasks.get_mut(&t).map_or(0, |t| core::mem::take(&mut t.done_of_this_call)),
+            };
+            let n = came.unwrap_or(part);
+            if came.is_err() && part == 0 {
+                break;
+            }
+            self.put(t, at + done * SIZE + 56, &(n as u32).to_le_bytes())?;
+            done += 1;
+            if came.is_err() {
+                break;
+            }
+        }
+        Ok(done)
+    }
+}

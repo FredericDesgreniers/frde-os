@@ -7,7 +7,7 @@ pub use core::arch::cycles;
 pub use core::arch::{x86_cli as cli, x86_sti as sti, x86_hlt as hlt, x86_sti_hlt as sti_hlt};
 pub use core::arch::{x86_read_cr0 as read_cr0, x86_read_cr2 as read_cr2, x86_read_cr3 as read_cr3};
 pub use core::arch::{x86_write_cr0 as write_cr0, x86_write_cr3 as write_cr3};
-pub use core::arch::x86_wrmsr as wrmsr;
+pub use core::arch::{x86_where_those_stop, x86_wrmsr as wrmsr};
 
 const FEATURES: u32 = 0xc000_0080;
 const FEATURE_NO_EXECUTE: u64 = 1 << 11;
@@ -18,6 +18,7 @@ const PROGRAMS_CHANGE_THEIR_SEGMENTS: u64 = 1 << 16;
 const PROGRAMS_HEAR_NOTHING_ABOUT_OUR_TABLES: u32 = 11;
 const WE_NEVER_RUN_WHAT_IS_THEIRS: u32 = 20;
 const WE_NEVER_READ_WHAT_IS_THEIRS: u32 = 21;
+const PROGRAMS_HAVE_REGISTERS_THAT_WE_DO_NOT_KEEP: u64 = 1 << 18;
 const THEIR_CODE: u64 = 48 | 3;
 const THEIR_DATA: u64 = 40 | 3;
 
@@ -33,7 +34,7 @@ pub unsafe fn allow_no_execute() {
 pub unsafe fn let_programs_in_only_by_interrupts() {
     x86_wrmsr(FEATURES, x86_rdmsr(FEATURES) & !FEATURE_SHORT_WAY_IN);
     x86_wrmsr(SEGMENT_OF_THE_OTHER_SHORT_WAY_IN, 0);
-    let mut cr4 = x86_read_cr4() & !(PROGRAMS_READ_COUNTERS | PROGRAMS_CHANGE_THEIR_SEGMENTS);
+    let mut cr4 = x86_read_cr4() & !(PROGRAMS_READ_COUNTERS | PROGRAMS_CHANGE_THEIR_SEGMENTS | PROGRAMS_HAVE_REGISTERS_THAT_WE_DO_NOT_KEEP);
     if cpuid(0, 0)[0] >= 7 {
         let [_, b, c, _] = cpuid(7, 0);
         for (has, bit) in [(b >> 7, WE_NEVER_RUN_WHAT_IS_THEIRS), (b >> 20, WE_NEVER_READ_WHAT_IS_THEIRS), (c >> 2, PROGRAMS_HEAR_NOTHING_ABOUT_OUR_TABLES)] {
@@ -56,6 +57,11 @@ pub unsafe fn switch_stacks(where_this_stops: *mut u64, where_that_stopped: u64)
 pub unsafe fn load(gdt: &Pointer, idt: &Pointer) {
     x86_lgdt_and_use(ptr::from_ref(gdt).cast(), 8, 16);
     x86_ltr(24);
+    x86_lidt(ptr::from_ref(idt).cast());
+}
+
+// SAFETY: what it points to has to stay for as long as it's in use.
+pub unsafe fn lidt(idt: &Pointer) {
     x86_lidt(ptr::from_ref(idt).cast());
 }
 

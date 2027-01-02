@@ -274,7 +274,8 @@ pub fn unique_word(rng: &mut Rng) -> String {
 
 fn command(rng: &mut Rng, turn: u64) -> Value {
     let path = format!("f{}", rng.below(6));
-    match rng.below(74) {
+    match rng.below(76) {
+        74 | 75 => json!({"do": "program.run", "args": ["sh", "-c", "cat * | tee f1"], "input": path}),
         73 => json!({"do": "app.stop", "name": "app"}),
         48 | 49 => json!({"do": "file.edit", "path": secret_path(rng), "new": format!("{} more", unique_word(rng))}),
         50 => json!({"do": "file.edit", "path": secret_path(rng), "old": "x", "new": format!("{} ", unique_word(rng))}),

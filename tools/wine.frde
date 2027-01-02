@@ -1,0 +1,122 @@
+use std::{
+    env,
+    error::Error,
+    fs,
+    io::Write,
+    os::unix::fs::{symlink, PermissionsExt},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+};
+
+type Res<T> = Result<T, Box<dyn Error>>;
+
+const WHAT_WINE_NEEDS: &str = "busybox-static fontconfig-config fonts-liberation libatomic1 libbrotli1 libbsd0 libbz2-1.0 libc6 libexpat1 libffi8 libfontconfig1 libfreetype6 libgcc-s1 \
+    libglib2.0-0t64 libgraphite2-3 libharfbuzz0b liblzma5 libmd0 libpcre2-8-0 libpng16-16t64 libstdc++6 libunwind8 libwayland-client0 libwayland-egl1 libwayland-server0 libxkbcommon0 \
+    libxkbregistry0 libxml2-16 libz-mingw-w64 xkb-data zlib1g";
+const WHAT_DRAWS_WITHOUT_A_GRAPHICS_CARD: &str = "libdrm-amdgpu1 libdrm-intel1 libdrm2 libedit2 libegl-mesa0 libegl1 libelf1t64 libgbm1 libgl1 libglvnd0 libglx0 libllvm22 libopengl0 libpciaccess0 \
+    libsensors5 libtinfo6 libx11-6 libx11-xcb1 libxau6 libxcb-dri3-0 libxcb-present0 libxcb-randr0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb1 libxdmcp6 libxshmfence1 libz3-4 libzstd1 mesa-libgallium";
+// WHY: Ubuntu's own Wine is older, and doesn't see that a pointer without any colour is hidden, so a game can't be turned around with the mouse.
+const WINE: &str = "wine-stable_11.0.0.0~resolute-1_amd64.deb";
+const HASH_OF_WINE: &str = "3ea2463584eb0891f3e1230c3d1d71d09c9f3a03f696d46d98d79bce17808194";
+const WHERE_WINE_IS: &str = "opt/wine-stable";
+const STARTS_WINE: &str = r#"#!/bin/sh
+export HOME=/home WINEPREFIX=/home/p LIBGL_ALWAYS_SOFTWARE=1 WINEDEBUG=${WINEDEBUG--all} WINEDLLOVERRIDES="mscoree=;mshtml=;winemenubuilder.exe="
+exec /opt/wine-stable/bin/wine "$@"
+"#;
+
+fn said(c: &mut Command) -> Res<String> {
+    let out = c.stderr(Stdio::inherit()).output().map_err(|e| format!("{c:?}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("{c:?} failed").into());
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+}
+
+// WHY: everything that Wine leaves running ends with the scope, and nothing in there reaches this computer or the internet.
+fn inside(root: &Path, command: &str) -> Res<String> {
+    let mut c = Command::new("systemd-run");
+    c.args(["--user", "--scope", "--quiet", "--collect", "-p", "TasksMax=300", "-p", "MemoryMax=3G", "-p", "RuntimeMaxSec=600", "bwrap", "--die-with-parent", "--unshare-all", "--bind"]).arg(root);
+    c.args(["/", "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--uid", "0", "--gid", "0", "--clearenv", "--setenv", "PATH", "/usr/bin", "--chdir", "/home", "sh", "-c", command]);
+    said(&mut c)
+}
+
+fn packages_in(folder: &Path, name: &str) -> Res<Vec<PathBuf>> {
+    let all = fs::read_dir(folder)?.map(|e| Ok(e?.path())).collect::<Res<Vec<_>>>()?;
+    Ok(all.into_iter().filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&format!("{name}_")) && n.to_string_lossy().ends_with(".deb"))).collect())
+}
+
+fn unpack(package: &Path, root: &Path) -> Res<()> {
+    said(Command::new("dpkg-deb").arg("-x").arg(package).arg(root)).map(drop)
+}
+
+fn the_wine_that_we_know(packages: &Path) -> Res<PathBuf> {
+    let (file, new) = (packages.join(WINE), packages.join("wine.new"));
+    if !file.exists() {
+        said(Command::new("curl").args(["-fsSL", "-o"]).arg(&new).arg(format!("https://dl.winehq.org/wine-builds/ubuntu/pool/main/w/wine/{WINE}")))?;
+        fs::rename(&new, &file)?;
+    }
+    if said(Command::new("sha256sum").arg(&file))?.split(' ').next() != Some(HASH_OF_WINE) {
+        return Err(format!("{} isn't the Wine that this was made for", file.display()).into());
+    }
+    Ok(file)
+}
+
+fn leave_out_what_no_program_of_64_bits_uses(root: &Path) -> Res<()> {
+    let (wine, mingw) = (root.join(WHERE_WINE_IS).join("lib/wine"), root.join("usr/x86_64-w64-mingw32"));
+    let doc = ["doc", "man", "lintian", "bug"].map(|f| root.join("usr/share").join(f));
+    for folder in [root.join("usr/i686-w64-mingw32"), root.join("usr/x86_64-w64-mingw32ucrt"), mingw.join("include"), wine.join("i386-windows")].into_iter().chain(doc) {
+        let _it_may_not_be_there = fs::remove_dir_all(folder);
+    }
+    let windows = wine.join("x86_64-windows");
+    said(Command::new("find").args([&wine, &mingw.join("lib")]).args(["-name", "*.a", "-delete"]))?;
+    for f in fs::read_dir(windows)? {
+        let helps_to_find_mistakes_in_wine = "--strip-debug";
+        let _some_are_no_programs = Command::new("x86_64-w64-mingw32-strip").args([helps_to_find_mistakes_in_wine, "--preserve-dates"]).arg(f?.path()).stderr(Stdio::null()).status()?;
+    }
+    Ok(())
+}
+
+// WHY: what Wine and its parts are made of comes from Ubuntu's packages, as they are.
+pub fn with_what_it_needs_and(own: &Path) -> Res<PathBuf> {
+    if !own.is_dir() {
+        return Err(format!("{} isn't a folder", own.display()).into());
+    }
+    let work = env::var_os("WORK").map_or_else(|| PathBuf::from(env::var_os("HOME").expect("a home")).join(".cache/frde-os/wine"), PathBuf::from);
+    let (packages, root) = (work.join("packages"), work.join("root"));
+    fs::create_dir_all(&packages)?;
+    if root.exists() {
+        fs::remove_dir_all(&root)?;
+    }
+    for folder in ["home/p/drive_c/windows/system32", "tmp", "proc", "dev", "programs", "usr/bin", "usr/lib", "usr/lib64", "usr/sbin"] {
+        fs::create_dir_all(root.join(folder))?;
+    }
+    for name in ["bin", "sbin", "lib", "lib64"] {
+        symlink(format!("usr/{name}"), root.join(name))?;
+    }
+    for name in [WHAT_WINE_NEEDS, WHAT_DRAWS_WITHOUT_A_GRAPHICS_CARD].iter().flat_map(|all| all.split_whitespace()) {
+        if packages_in(&packages, name)?.is_empty() {
+            said(Command::new("apt-get").current_dir(&packages).args(["download", name]))?;
+        }
+        packages_in(&packages, name)?.iter().try_for_each(|p| unpack(p, &root))?;
+    }
+    unpack(&the_wine_that_we_know(&packages)?, &root)?;
+    leave_out_what_no_program_of_64_bits_uses(&root)?;
+
+    let bin = root.join("usr/bin");
+    for tool in said(Command::new(bin.join("busybox")).arg("--list"))?.lines().map(|t| bin.join(t)).filter(|t| !t.exists()) {
+        symlink("busybox", tool)?;
+    }
+    let mut wine = fs::File::create(bin.join("wine"))?;
+    wine.write_all(STARTS_WINE.as_bytes())?;
+    drop(wine);
+    fs::set_permissions(bin.join("wine"), fs::Permissions::from_mode(0o755))?;
+    fs::rename(root.join("usr/x86_64-w64-mingw32/lib/zlib1.dll"), root.join("home/p/drive_c/windows/system32/zlib1.dll"))?;
+
+    println!("Wine sets up its Windows.");
+    let version = inside(&root, &format!("wine wineboot -i; HOME=/home WINEPREFIX=/home/p /{WHERE_WINE_IS}/bin/wineserver -w; wine cmd /c ver"))?;
+    if !version.contains("Windows") {
+        return Err("Wine didn't set up its Windows".into());
+    }
+    said(Command::new("cp").arg("-a").arg(own.join(".")).arg(root.join("programs")))?;
+    Ok(root)
+}

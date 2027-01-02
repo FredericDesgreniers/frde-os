@@ -6,6 +6,10 @@ edition.workspace = true
 [lib]
 path = "src/lib.frde"
 
+[features]
+# Programs for Linux and Windows. The page at frde.me/os is built without them.
+programs = []
+
 [dependencies]
 miniz_oxide = { workspace = true }
 # Without its features there is no unsafe code in it. `scaled` lets a photo skip the detail that nobody would see.

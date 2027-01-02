@@ -1,0 +1,164 @@
+use crate::Note;
+use alloc::{collections::{BTreeMap, BTreeSet, VecDeque}, string::String, vec, vec::Vec};
+use fos_harness::base64;
+use fos_json::{FromJson, ToJson};
+use fos_picture::{jpeg, Colours, Part};
+
+const SIDE: usize = 16;
+// WHY: even noise, which takes most, then stays shorter than the longest note.
+const MOST_PIXELS_IN_A_NOTE: usize = 1 << 18;
+const ON_THEIR_WAY_AT_MOST: usize = 2;
+const MOST_THAT_WAITS_FOR_THE_PROGRAM: usize = 4096;
+const MOST_HELD_AT_ONCE: usize = 32;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]
+#[json(rename_all = "lowercase")]
+pub enum ForTheProgram {
+    Key { code: u32, down: bool },
+    Button { which: u32, down: bool },
+    At(i32, i32),
+    By(i32, i32),
+    Wheel(i32),
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct Pointer {
+    pub is_drawn_by_the_program: bool,
+    pub is_held: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Held {
+    Key(u32),
+    Button(u32),
+}
+
+#[derive(Default)]
+struct Watcher {
+    has_all_until: u64,
+    on_their_way: VecDeque<u64>,
+    colours_are_coarse: bool,
+    held: BTreeSet<Held>,
+}
+
+#[derive(Default)]
+pub struct WindowElsewhere {
+    size: (usize, usize),
+    px: Vec<u32>,
+    changed_at: Vec<u64>,
+    pointer: Pointer,
+    latest: u64,
+    watchers: BTreeMap<String, Watcher>,
+    for_the_program: Vec<ForTheProgram>,
+}
+
+impl WindowElsewhere {
+    pub fn is_watched(&self) -> bool {
+        !self.watchers.is_empty()
+    }
+
+    pub fn shows(&mut self, (w, h): (i32, i32), px: &[u32], pointer: Pointer) {
+        let size = (w.max(0) as usize, h.max(0) as usize);
+        if size.0 == 0 || size.1 == 0 || px.len() != size.0 * size.1 {
+            return;
+        }
+        let next = self.latest + 1;
+        let across = size.0.div_ceil(SIDE);
+        let mut is_news = pointer != self.pointer;
+        if size != self.size {
+            (self.size, self.px, self.changed_at) = (size, px.to_vec(), vec![next; across * size.1.div_ceil(SIDE)]);
+            is_news = true;
+        } else {
+            for (y, (old, new)) in self.px.chunks_exact_mut(size.0).zip(px.chunks_exact(size.0)).enumerate() {
+                if *old == *new {
+                    continue;
+                }
+                is_news = true;
+                let changed_at = &mut self.changed_at[y / SIDE * across..][..across];
+                for ((old, new), at) in old.chunks_mut(SIDE).zip(new.chunks(SIDE)).zip(changed_at) {
+                    if *old != *new {
+                        old.copy_from_slice(new);
+                        *at = next;
+                    }
+                }
+            }
+        }
+        if is_news {
+            (self.latest, self.pointer) = (next, pointer);
+        }
+    }
+
+    pub(crate) fn drew(&mut self, tab: String, picture: u64) {
+        let w = self.watchers.entry(tab).or_default();
+        if picture == 0 {
+            (w.has_all_until, w.on_their_way, w.colours_are_coarse) = (0, VecDeque::new(), false);
+        }
+        w.on_their_way.retain(|sent| *sent > picture);
+    }
+
+    pub(crate) fn hear(&mut self, tab: &str, all: Vec<ForTheProgram>) {
+        let Some(w) = self.watchers.get_mut(tab) else { return };
+        for one in all {
+            let held = match one {
+                ForTheProgram::Key { code, down } => Some((Held::Key(code), down)),
+                ForTheProgram::Button { which, down } => Some((Held::Button(which), down)),
+                ForTheProgram::At(..) | ForTheProgram::By(..) | ForTheProgram::Wheel(_) => None,
+            };
+            let there_is_room = self.for_the_program.len() < MOST_THAT_WAITS_FOR_THE_PROGRAM;
+            let counts = match held {
+                Some((what, true)) => there_is_room && w.held.len() < MOST_HELD_AT_ONCE && (w.held.insert(what) || matches!(what, Held::Key(_))),
+                Some((what, false)) => w.held.remove(&what),
+                None => there_is_room,
+            };
+            if counts {
+                self.for_the_program.push(one);
+            }
+        }
+    }
+
+    pub(crate) fn gone(&mut self, tab: &str) {
+        for held in self.watchers.remove(tab).into_iter().flat_map(|w| w.held) {
+            self.for_the_program.push(match held {
+                Held::Key(code) => ForTheProgram::Key { code, down: false },
+                Held::Button(which) => ForTheProgram::Button { which, down: false },
+            });
+        }
+    }
+
+    pub(crate) fn without_anyone_who_watches(mut self) -> WindowElsewhere {
+        let all: Vec<String> = self.watchers.keys().cloned().collect();
+        all.iter().for_each(|tab| self.gone(tab));
+        self
+    }
+
+    pub fn take_what_is_for_the_program(&mut self) -> Vec<ForTheProgram> {
+        core::mem::take(&mut self.for_the_program)
+    }
+
+    pub(crate) fn next_picture(&mut self) -> Vec<Note> {
+        let (latest, (w, h)) = (self.latest, self.size);
+        let is_still_now_and_was_coarse = |w: &Watcher| w.has_all_until == latest && w.on_their_way.is_empty() && w.colours_are_coarse;
+        let waits = |(_, w): &(&String, &mut Watcher)| w.has_all_until < latest && w.on_their_way.len() < ON_THEIR_WAY_AT_MOST || is_still_now_and_was_coarse(w);
+        let Some((tab, watcher)) = self.watchers.iter_mut().filter(waits).min_by_key(|(_, w)| w.has_all_until) else { return vec![] };
+        let moves = !watcher.on_their_way.is_empty();
+        if is_still_now_and_was_coarse(watcher) {
+            (watcher.has_all_until, watcher.colours_are_coarse) = (0, false);
+        }
+        watcher.colours_are_coarse |= moves;
+        let colours = if moves { Colours::OfFourDotsTogether } else { Colours::OfEachDot };
+        let across = w.div_ceil(SIDE);
+        let changed = self.changed_at.iter().enumerate().filter(|(_, at)| **at > watcher.has_all_until).map(|(n, _)| (n % across, n / across));
+        let around = changed.fold(None, |around: Option<[usize; 4]>, (x, y)| Some(around.map_or([x, y, x, y], |[l, t, r, b]| [l.min(x), t.min(y), r.max(x), b.max(y)])));
+        watcher.has_all_until = latest;
+        watcher.on_their_way.push_back(latest);
+        let note = |more_follows: bool, at: (usize, usize), part: String| Note::Picture { tab: tab.clone(), n: latest, more_follows, size: (w as i32, h as i32), at: (at.0 as i32, at.1 as i32), part, pointer: self.pointer };
+        let Some([left, top, right, bottom]) = around else { return vec![note(false, (0, 0), String::new())] };
+        let x = left * SIDE;
+        let wide = ((right + 1) * SIDE).min(w) - x;
+        let squares_down = (MOST_PIXELS_IN_A_NOTE / (wide.next_multiple_of(SIDE) * SIDE)).max(1);
+        (top..=bottom).step_by(squares_down).map(|from| {
+            let (y, last) = (from * SIDE, (from + squares_down - 1).min(bottom));
+            let part = Part { x, y, w: wide, h: ((last + 1) * SIDE).min(h) - y };
+            note(last < bottom, (x, y), base64(&jpeg(&self.px, w, &part, colours)))
+        }).collect()
+    }
+}

@@ -39,20 +39,24 @@ pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool
     let features = if checks_its_own_registers { "registers" } else { "" };
     forget_lists_next_to(&to)?;
     let root = root();
-    let all = makes_all_of(&root, "kernel", &to)?;
+    let all = makes_all_of(Layers::up_to(&root, "kernel"), &to)?;
     let with = if quick { Compile { keeps: where_unchanged_functions_are_kept(), lists_what_is_used_next_to: None, ..all } } else { all };
     system::kernel(&Compile { edition: edition_with_its_extensions.into(), ..with }, features, &to)?;
     Ok(to)
 }
 
 pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
-    let ours = ["target/kernel.efi", "target/page.wasm", "target/apps.wasm", "frde-lang/target/frde", "target/frde-tools", "target/xtask"].map(|p| root().join(p));
+    let ours = ["target/kernel.efi", "target/page.wasm", "target/site.wasm", "target/apps.wasm", "frde-lang/target/frde", "target/frde-tools", "target/xtask"].map(|p| root().join(p));
     let rust_made_it = |p: &&Program| p.file.ends_with(".rs");
     ours.into_iter().chain(tests.iter().filter(|p| !rust_made_it(p)).map(|p| p.path.clone().into())).collect()
 }
 
 pub fn page() -> Res<PathBuf> {
-    for_browsers("page.wasm", "web")
+    for_browsers("page.wasm", Layers::up_to(&root(), "web"))
+}
+
+pub fn page_of_the_website() -> Res<PathBuf> {
+    for_browsers("site.wasm", Layers { for_the_website: true, ..Layers::up_to(&root(), "web") })
 }
 
 pub fn rest_of(page: &Path) -> PathBuf {
@@ -60,15 +64,15 @@ pub fn rest_of(page: &Path) -> PathBuf {
 }
 
 pub fn what_runs_apps() -> Res<PathBuf> {
-    for_browsers("apps.wasm", "run")
+    for_browsers("apps.wasm", Layers::up_to(&root(), "run"))
 }
 
-fn for_browsers(name: &str, layer: &str) -> Res<PathBuf> {
+fn for_browsers(name: &str, layers: Layers) -> Res<PathBuf> {
     let to = root().join("target").join(name);
     forget_lists_next_to(&to)?;
-    let root = root();
-    let with = makes_all_of(&root, layer, &to)?;
-    if layer == "web" { system::page(&with, &to)? } else { system::apps_for_pages(&with, &to)? }
+    let of_the_page = layers.wanted == "web";
+    let with = makes_all_of(layers, &to)?;
+    if of_the_page { system::page(&with, &to)? } else { system::apps_for_pages(&with, &to)? }
     Ok(to)
 }
 
@@ -85,8 +89,8 @@ pub fn vault_that_locks_the_disk_of_the_page() -> Res<PathBuf> {
     Ok(to)
 }
 
-pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
-    let to = page()?;
+pub fn page_of_the_website_in_which_the_whole_system_ran() -> Res<PathBuf> {
+    let to = page_of_the_website()?;
     done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(&to))?;
     Ok(to)
 }
@@ -99,10 +103,10 @@ pub fn compiler() -> Res<Command> {
     Ok(c)
 }
 
-fn makes_all_of<'a>(root: &'a Path, layer: &'a str, to: &Path) -> Res<Compile<'a>> {
+fn makes_all_of<'a>(layers: Layers<'a>, to: &Path) -> Res<Compile<'a>> {
     let from_nothing = PathBuf::new();
-    let with = Compile::by_hand(Layers::up_to(root, layer))?;
-    Ok(Compile { by: compiler::make(root)?, keeps: from_nothing, lists_what_is_used_next_to: Some(to.into()), politely: true, ..with })
+    let with = Compile::by_hand(layers)?;
+    Ok(Compile { by: compiler::make(with.layers.root)?, keeps: from_nothing, lists_what_is_used_next_to: Some(to.into()), politely: true, ..with })
 }
 
 // WHY: also for a copy, the compiler would take the one of the checkout that it was made in. Then another one would be looked at than went into the program.

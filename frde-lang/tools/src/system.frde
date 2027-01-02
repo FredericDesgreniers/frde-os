@@ -43,7 +43,7 @@ pub fn kernel(with: &Compile, features: &str, to: &Path) -> Res<()> {
 pub fn apps_for_pages(with: &Compile, to: &Path) -> Res<()> {
     let _one_at_a_time = one_at_a_time(with.layers.root)?;
     let new = with_ending(to, ".new");
-    Compile { layers: Layers::up_to(with.layers.root, "run"), ..with.clone() }.to(&new, &["--web", "--room", MEGABYTES_FOR_AN_APP])?;
+    Compile { layers: Layers { for_the_website: true, ..Layers::up_to(with.layers.root, "run") }, ..with.clone() }.to(&new, &["--web", "--room", MEGABYTES_FOR_AN_APP])?;
     there_at_once(&new, to)
 }
 
@@ -51,7 +51,7 @@ pub fn apps_for_pages(with: &Compile, to: &Path) -> Res<()> {
 pub fn page(with: &Compile, to: &Path) -> Res<()> {
     let root = with.layers.root;
     let _one_at_a_time = one_at_a_time(root)?;
-    let web = Compile { layers: Layers::up_to(root, "web"), ..with.clone() };
+    let web = Compile { layers: Layers { for_the_website: with.layers.for_the_website, ..Layers::up_to(root, "web") }, ..with.clone() };
     let [tells, first, new] = [".tells", ".first", ".new"].map(|e| with_ending(to, e));
     web.to(&tells, &["--web", "--tells"])?;
     done(nice("node").arg(root.join("crates/web/tests/first.mjs")).args([&tells, &first]))?;

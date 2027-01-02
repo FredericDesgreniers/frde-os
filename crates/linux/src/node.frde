@@ -1,0 +1,473 @@
+use crate::{image::{Image, FILE, FOLDER, KIND, LINK}, number::*, Full, Machine, NotRead, PAGE, PAGE_BYTES};
+use alloc::{format, collections::BTreeMap, rc::{Rc, Weak}, string::String, vec::Vec};
+use core::{cell::{Cell, RefCell}, ops::Bound};
+
+pub const DEVICE: u32 = 0o020000;
+pub const SOCKET: u32 = 0o140000;
+pub const PIPE: u32 = 0o010000;
+const MOST_LINKS_IN_A_ROW: u32 = 40;
+const LONGEST_PATH: usize = PAGE;
+const MOST_LEVELS_TO_LOOK_THROUGH: usize = 1 << 16;
+pub const LARGEST_FILE: u64 = 1 << 40;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Device {
+    Null,
+    Zero,
+    Full,
+    Random,
+    Console,
+}
+
+pub enum KindOf {
+    Node(u32),
+    Pipe,
+    Socket,
+    Other,
+}
+
+pub struct Node<M: Machine> {
+    pub number: u64,
+    pub mode: Cell<u32>,
+    pub changed: Cell<u64>,
+    pub links: Cell<u32>,
+    pub is: Is<M>,
+    was_changed: Cell<bool>,
+}
+pub enum Is<M: Machine> {
+    Folder { all: RefCell<BTreeMap<String, Rc<Node<M>>>>, is_at: RefCell<(Weak<Node<M>>, String)> },
+    File(Content<M>),
+    Link(Rc<str>),
+    Device(Device),
+    Socket,
+}
+pub struct Content<M: Machine> {
+    len: Cell<u64>,
+    pages: RefCell<BTreeMap<u64, M::Page>>,
+    in_the_image: Option<InTheImage>,
+    still_as_in_the_image_up_to: Cell<u64>,
+}
+struct InTheImage {
+    first_block: u64,
+}
+
+impl<M: Machine> Node<M> {
+    fn new(number: u64, mode: u32, changed: u64, is: Is<M>) -> Rc<Node<M>> {
+        Rc::new(Node { number, mode: Cell::new(mode), changed: Cell::new(changed), links: Cell::new(1), is, was_changed: Cell::new(false) })
+    }
+    fn content(&self) -> Option<&Content<M>> {
+        if let Is::File(c) = &self.is { Some(c) } else { None }
+    }
+    pub fn is_folder(&self) -> bool {
+        matches!(self.is, Is::Folder { .. })
+    }
+    pub fn can_be_changed(&self) -> Result<(), Errno> {
+        if self.links.get() > 0 { Ok(()) } else { Err(ENOENT) }
+    }
+    pub fn len(&self) -> u64 {
+        match &self.is {
+            Is::File(c) => c.len.get(),
+            Is::Link(to) => to.len() as u64,
+            Is::Folder { .. } => PAGE_BYTES,
+            _ => 0,
+        }
+    }
+    pub fn was_changed(&self) -> bool {
+        self.was_changed.get()
+    }
+    pub fn may_change_without_being_asked(&self) {
+        self.was_changed.set(true);
+    }
+    pub fn counts_as_unchanged_from_now_on(&self) {
+        self.was_changed.set(false);
+    }
+    fn change(&self, now: u64) {
+        self.was_changed.set(true);
+        self.changed.set(now);
+    }
+
+    pub fn page(&self, m: &M, n: u64) -> Result<Option<M::Page>, NotRead> {
+        let Some(c) = self.content() else { return Ok(None) };
+        if n >= c.len.get().div_ceil(PAGE_BYTES) {
+            return Ok(None);
+        }
+        if let Some(p) = c.pages.borrow().get(&n) {
+            return Ok(Some(p.clone()));
+        }
+        let still = c.still_as_in_the_image_up_to.get();
+        let page = match &c.in_the_image {
+            Some(i) if n * PAGE_BYTES < still => {
+                let page = m.from_the_image(i.first_block + n)?;
+                let after_its_end = (still - n * PAGE_BYTES) as usize;
+                if after_its_end < PAGE {
+                    m.write(&page, after_its_end, &[0; PAGE][after_its_end..]);
+                }
+                page
+            }
+            _ => m.empty_page()?,
+        };
+        c.pages.borrow_mut().insert(n, page.clone());
+        Ok(Some(page))
+    }
+    pub fn read(&self, m: &M, at: u64, to: &mut [u8]) -> Result<usize, Errno> {
+        let n = self.len().saturating_sub(at).min(to.len() as u64) as usize;
+        let mut done = 0;
+        while done < n {
+            let now = at + done as u64;
+            let within = (now % PAGE_BYTES) as usize;
+            let part = (PAGE - within).min(n - done);
+            let page = self.page(m, now / PAGE_BYTES).map_err(why)?.ok_or(EIO)?;
+            m.read(&page, within, &mut to[done..done + part]);
+            done += part;
+        }
+        Ok(n)
+    }
+    pub fn all(&self, m: &M) -> Result<Vec<u8>, Errno> {
+        let mut all = Vec::new();
+        all.try_reserve_exact(self.len() as usize).map_err(|_| ENOMEM)?;
+        all.resize(self.len() as usize, 0);
+        self.read(m, 0, &mut all)?;
+        Ok(all)
+    }
+    pub fn write(&self, m: &M, at: u64, from: &[u8], now: u64) -> Result<usize, Errno> {
+        let c = self.content().ok_or(EINVAL)?;
+        let end = at.checked_add(from.len() as u64).filter(|e| *e <= LARGEST_FILE).ok_or(EFBIG)?;
+        if from.is_empty() {
+            return Ok(0);
+        }
+        if end > c.len.get() {
+            self.grow(m, c, end);
+        }
+        self.change(now);
+        let mut done = 0;
+        while done < from.len() {
+            let now = at + done as u64;
+            let within = (now % PAGE_BYTES) as usize;
+            let part = (PAGE - within).min(from.len() - done);
+            let page = self.page(m, now / PAGE_BYTES).map_err(why)?.ok_or(EIO)?;
+            m.write(&page, within, &from[done..done + part]);
+            done += part;
+        }
+        Ok(done)
+    }
+    fn grow(&self, m: &M, c: &Content<M>, len: u64) {
+        let new = c.len.get().div_ceil(PAGE_BYTES)..len.div_ceil(PAGE_BYTES);
+        for (_, still_shown_somewhere) in c.pages.borrow().range(new) {
+            m.write(still_shown_somewhere, 0, &[0; PAGE]);
+        }
+        c.len.set(len);
+    }
+    pub fn set_len(&self, m: &M, len: u64, now: u64) -> Result<(), Errno> {
+        let c = self.content().ok_or(EINVAL)?;
+        if len > LARGEST_FILE {
+            return Err(EFBIG);
+        }
+        if len < c.len.get() {
+            let first_that_goes = len.div_ceil(PAGE_BYTES);
+            let within = (len % PAGE_BYTES) as usize;
+            if within != 0 {
+                let page = self.page(m, len / PAGE_BYTES).map_err(why)?.ok_or(EIO)?;
+                m.write(&page, within, &[0; PAGE][within..]);
+            }
+            let mut pages = c.pages.borrow_mut();
+            let gone = pages.split_off(&first_that_goes);
+            pages.extend(gone.into_iter().filter(|(_, p)| !m.nobody_else_has(p)));
+            drop(pages);
+            c.still_as_in_the_image_up_to.set(c.still_as_in_the_image_up_to.get().min(len));
+        }
+        if len > c.len.get() {
+            self.grow(m, c, len);
+        }
+        c.len.set(len);
+        self.change(now);
+        Ok(())
+    }
+}
+pub fn why(n: NotRead) -> Errno {
+    match n {
+        NotRead::Full => ENOSPC,
+        NotRead::Broken => EIO,
+    }
+}
+
+pub struct Nodes<M: Machine> {
+    pub top: Rc<Node<M>>,
+    next: Cell<u64>,
+}
+pub struct Place<M: Machine> {
+    folder: Rc<Node<M>>,
+    is_made_up: bool,
+    pub name: String,
+    pub node: Option<Rc<Node<M>>>,
+    pub must_be_a_folder: bool,
+}
+pub struct ToChange<M: Machine>(Rc<Node<M>>);
+impl<M: Machine> ToChange<M> {
+    pub fn put(&self, name: &str, node: &Rc<Node<M>>) {
+        put(&self.0, name, node);
+    }
+    pub fn take(&self, name: &str) {
+        if let Is::Folder { all, .. } = &self.0.is {
+            all.borrow_mut().remove(name);
+        }
+    }
+    pub fn may_be_in_or_below(&self, other: &Rc<Node<M>>) -> bool {
+        may_be_in_or_below(&self.0, other)
+    }
+}
+impl<M: Machine> Place<M> {
+    pub fn make(&self, node: &Rc<Node<M>>) -> Result<(), Errno> {
+        self.to_change()?.put(&self.name, node);
+        Ok(())
+    }
+    pub fn to_change(&self) -> Result<ToChange<M>, Errno> {
+        if self.is_made_up {
+            return Err(EPERM);
+        }
+        self.folder.can_be_changed()?;
+        Ok(ToChange(self.folder.clone()))
+    }
+    pub fn path(&self, nodes: &Nodes<M>) -> Option<String> {
+        let before = nodes.path(&self.folder)?;
+        Some(if self.name.is_empty() { before } else if before == "/" { format!("/{}", self.name) } else { format!("{before}/{}", self.name) })
+    }
+    pub fn there(self) -> Result<Rc<Node<M>>, Errno> {
+        let node = self.node.ok_or(ENOENT)?;
+        if self.must_be_a_folder && !node.is_folder() { Err(ENOTDIR) } else { Ok(node) }
+    }
+}
+
+impl<M: Machine> Nodes<M> {
+    pub fn of(image: &Image) -> Nodes<M> {
+        let mut all: Vec<Rc<Node<M>>> = Vec::with_capacity(image.things.len());
+        for (n, t) in image.things.iter().enumerate() {
+            let is = match t.mode & KIND {
+                FOLDER => Is::Folder { all: RefCell::default(), is_at: RefCell::new((Weak::new(), String::new())) },
+                LINK => Is::Link(t.leads_to.as_str().into()),
+                _ => Is::File(Content {
+                    len: Cell::new(t.size), pages: RefCell::default(), in_the_image: Some(InTheImage { first_block: t.first_block }), still_as_in_the_image_up_to: Cell::new(t.size),
+                }),
+            };
+            let node = Node::new(n as u64 + 2, t.mode, t.changed * 1_000_000_000, is);
+            if n > 0 {
+                put(&all[t.folder], &t.name, &node);
+            }
+            all.push(node);
+        }
+        let nodes = Nodes { top: all[0].clone(), next: Cell::new(all.len() as u64 + 2) };
+        put_above(&nodes.top, &nodes.top, "");
+        nodes
+    }
+    pub fn make(&self, mode: u32, now: u64, is: Is<M>) -> Rc<Node<M>> {
+        self.next.set(self.next.get() + 1);
+        Node::new(self.next.get(), mode, now, is)
+    }
+    pub fn file(&self, rights: u32, now: u64) -> Rc<Node<M>> {
+        self.make(FILE | rights & 0o7777, now, Is::File(Content { len: Cell::new(0), pages: RefCell::default(), in_the_image: None, still_as_in_the_image_up_to: Cell::new(0) }))
+    }
+    pub fn folder(&self, rights: u32, now: u64) -> Rc<Node<M>> {
+        self.make(FOLDER | rights & 0o7777, now, Is::Folder { all: RefCell::default(), is_at: RefCell::new((Weak::new(), String::new())) })
+    }
+    pub fn folder_that_is_made_up(&self, rights: u32, now: u64) -> Rc<Node<M>> {
+        let f = self.folder(rights, now);
+        f.links.set(0);
+        f
+    }
+    pub fn file_with(&self, m: &M, text: &[u8], now: u64) -> Result<Rc<Node<M>>, Errno> {
+        let f = self.file(0o755, now);
+        f.write(m, 0, text, now)?;
+        f.counts_as_unchanged_from_now_on();
+        Ok(f)
+    }
+    pub fn folders_down_to(&self, path: &str, now: u64) -> Result<Rc<Node<M>>, Errno> {
+        let mut at = self.top.clone();
+        for name in path.split('/').filter(|n| !n.is_empty()) {
+            let next = child(&at, name);
+            at = match next {
+                Some(n) if n.is_folder() => n,
+                Some(_) => return Err(ENOTDIR),
+                None => {
+                    let new = self.folder(0o755, now);
+                    put(&at, name, &new);
+                    new
+                }
+            };
+        }
+        Ok(at)
+    }
+
+    pub fn find(&self, from: &Rc<Node<M>>, path: &str, follow_the_last: bool, made_up: &dyn Fn(&Rc<Node<M>>, &str, &[String]) -> Option<Rc<Node<M>>>) -> Result<Place<M>, Errno> {
+        if path.is_empty() {
+            return Err(ENOENT);
+        }
+        let mut at = if path.starts_with('/') { self.top.clone() } else { from.clone() };
+        let must_be_a_folder = path.ends_with('/');
+        let mut rest: Vec<String> = path.split('/').filter(|n| !n.is_empty() && *n != ".").rev().map(String::from).collect();
+        let mut links = 0;
+        loop {
+            let Some(name) = rest.pop() else {
+                return Ok(Place { folder: at.clone(), is_made_up: false, name: String::new(), node: Some(at), must_be_a_folder: true });
+            };
+            if !at.is_folder() {
+                return Err(ENOTDIR);
+            }
+            if name == ".." {
+                at = above(&at);
+                continue;
+            }
+            if name.len() > 255 {
+                return Err(ENAMETOOLONG);
+            }
+            let next = made_up(&at, &name, &rest);
+            let is_made_up = next.is_some();
+            let next = next.or_else(|| child(&at, &name));
+            let is_the_last = rest.is_empty();
+            match next {
+                Some(n) => {
+                    if let (Is::Link(to), true) = (&n.is, !is_the_last || follow_the_last || must_be_a_folder) {
+                        links += 1;
+                        if links > MOST_LINKS_IN_A_ROW {
+                            return Err(ELOOP);
+                        }
+                        if to.starts_with('/') {
+                            at = self.top.clone();
+                        }
+                        rest.extend(to.split('/').filter(|n| !n.is_empty() && *n != ".").rev().map(String::from));
+                        continue;
+                    }
+                    if is_the_last {
+                        return Ok(Place { folder: at, is_made_up, name, node: Some(n), must_be_a_folder });
+                    }
+                    at = n;
+                }
+                None if is_the_last => return Ok(Place { folder: at, is_made_up, name, node: None, must_be_a_folder }),
+                None => return Err(ENOENT),
+            }
+        }
+    }
+    pub fn let_go_of_all_one_by_one(&self) {
+        let has_something = |n: &Rc<Node<M>>| matches!(&n.is, Is::Folder { all, .. } if !all.borrow().is_empty());
+        let mut at = self.top.clone();
+        loop {
+            let Is::Folder { all, .. } = &at.is else { return };
+            let last = all.borrow().last_key_value().map(|(_, n)| n.clone());
+            let next = match last {
+                Some(inside) if has_something(&inside) => inside,
+                Some(_) => {
+                    all.borrow_mut().pop_last();
+                    continue;
+                }
+                None if Rc::ptr_eq(&at, &self.top) => return,
+                None => above(&at),
+            };
+            at = next;
+        }
+    }
+    pub fn path(&self, node: &Rc<Node<M>>) -> Option<String> {
+        if Rc::ptr_eq(node, &self.top) {
+            return Some("/".into());
+        }
+        let mut names: Vec<String> = Vec::new();
+        let mut length = 0;
+        let mut at = node.clone();
+        while !Rc::ptr_eq(&at, &self.top) {
+            let up = above(&at);
+            if Rc::ptr_eq(&up, &at) {
+                return None;
+            }
+            let name = name_of(&at)?;
+            child(&up, &name).filter(|n| Rc::ptr_eq(n, &at))?;
+            length += name.len() + 1;
+            if length > LONGEST_PATH {
+                return None;
+            }
+            names.push(name);
+            at = up;
+        }
+        let mut path = String::new();
+        for n in names.iter().rev() {
+            path.push('/');
+            path.push_str(n);
+        }
+        Some(path)
+    }
+}
+fn may_be_in_or_below<M: Machine>(folder: &Rc<Node<M>>, other: &Rc<Node<M>>) -> bool {
+    if !other.is_folder() {
+        return false;
+    }
+    let mut up = folder.clone();
+    for _ in 0..MOST_LEVELS_TO_LOOK_THROUGH {
+        if Rc::ptr_eq(&up, other) {
+            return true;
+        }
+        let next = above(&up);
+        if Rc::ptr_eq(&next, &up) {
+            return false;
+        }
+        up = next;
+    }
+    true
+}
+fn name_of<M: Machine>(folder: &Node<M>) -> Option<String> {
+    let Is::Folder { is_at, .. } = &folder.is else { return None };
+    let name = is_at.borrow().1.clone();
+    Some(name)
+}
+
+pub fn above<M: Machine>(node: &Rc<Node<M>>) -> Rc<Node<M>> {
+    match &node.is {
+        Is::Folder { is_at, .. } => is_at.borrow().0.upgrade().unwrap_or_else(|| node.clone()),
+        _ => node.clone(),
+    }
+}
+fn put_above<M: Machine>(node: &Rc<Node<M>>, folder: &Rc<Node<M>>, name: &str) {
+    if let Is::Folder { is_at, .. } = &node.is {
+        *is_at.borrow_mut() = (Rc::downgrade(folder), name.into());
+    }
+}
+pub fn child<M: Machine>(folder: &Node<M>, name: &str) -> Option<Rc<Node<M>>> {
+    let Is::Folder { all, .. } = &folder.is else { return None };
+    let found = all.borrow().get(name).cloned();
+    found
+}
+pub fn put<M: Machine>(folder: &Rc<Node<M>>, name: &str, node: &Rc<Node<M>>) {
+    if let Is::Folder { all, .. } = &folder.is {
+        all.borrow_mut().insert(name.into(), node.clone());
+        put_above(node, folder, name);
+    }
+}
+pub struct NoFolder<M: Machine>(Rc<Node<M>>);
+impl<M: Machine> NoFolder<M> {
+    pub fn of(node: &Rc<Node<M>>) -> Option<NoFolder<M>> {
+        (!node.is_folder()).then(|| NoFolder(node.clone()))
+    }
+}
+pub fn show_what_is_elsewhere<M: Machine>(made_up: &Node<M>, name: &str, node: &NoFolder<M>) {
+    if let Is::Folder { all, .. } = &made_up.is {
+        all.borrow_mut().insert(name.into(), node.0.clone());
+    }
+}
+pub fn how_many_are_in<M: Machine>(folder: &Node<M>) -> usize {
+    if let Is::Folder { all, .. } = &folder.is { all.borrow().len() } else { 0 }
+}
+pub fn has_something_in_it<M: Machine>(folder: &Node<M>) -> bool {
+    how_many_are_in(folder) > 0
+}
+pub enum From<'a> {
+    Number(usize),
+    Behind(&'a str),
+}
+pub fn look_through<M: Machine>(folder: &Node<M>, from: From, mut goes_on: impl FnMut(&str, &Node<M>) -> bool) {
+    let Is::Folder { all, .. } = &folder.is else { return };
+    let all = all.borrow();
+    match from {
+        From::Number(n) => all.iter().skip(n).all(|(name, n)| goes_on(name, n)),
+        From::Behind(last) => all.range::<str, _>((Bound::Excluded(last), Bound::Unbounded)).all(|(name, n)| goes_on(name, n)),
+    };
+}
+impl core::convert::From<Full> for Errno {
+    fn from(_: Full) -> Errno {
+        ENOMEM
+    }
+}

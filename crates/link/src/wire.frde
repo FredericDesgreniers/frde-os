@@ -13,6 +13,8 @@ pub const START: &[u8] = b"\nstart\n";
 pub const LONGEST_NOTE: usize = 4 << 20;
 const MOST_WAITING: usize = 64 << 20;
 const BUSY: usize = 1 << 20;
+#[cfg(feature = "programs")]
+const A_PICTURE_LATER_WOULD_BE_NEWER: usize = 128 << 10;
 const LONGEST_NAME: usize = 64;
 const MOST_SCREENS: usize = 64;
 const ROOM_FOR_WHO_SAYS_IT: usize = 12;
@@ -84,14 +86,15 @@ pub struct Door {
     host: Host,
     lines: Lines,
     names: BTreeMap<u32, String>,
-    out: VecDeque<u8>,
+    out: Vec<u8>,
+    sent_of_that: usize,
     held_until_less_goes_out: VecDeque<Line>,
     own_screen: u64,
 }
 
 impl Door {
     pub fn new(own_screen: u64) -> Self {
-        Door { host: Host::default(), lines: Lines::new(LONGEST_NOTE), names: BTreeMap::new(), out: START.iter().copied().collect(), held_until_less_goes_out: VecDeque::new(), own_screen }
+        Door { host: Host::default(), lines: Lines::new(LONGEST_NOTE), names: BTreeMap::new(), out: START.to_vec(), sent_of_that: 0, held_until_less_goes_out: VecDeque::new(), own_screen }
     }
 
     pub fn listens(&self) -> bool {
@@ -99,7 +102,7 @@ impl Door {
     }
 
     fn has_room(&self) -> bool {
-        self.out.len() < BUSY
+        self.waiting() < BUSY
     }
 
     pub fn hear<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, now: u64, bytes: &[u8]) -> Result<(), Fatal> {
@@ -120,6 +123,11 @@ impl Door {
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "programs")]
+    pub fn window(&mut self) -> &mut crate::WindowElsewhere {
+        &mut self.host.window
     }
 
     fn may_say<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, who: u32, note: &Note) -> bool {
@@ -162,6 +170,11 @@ impl Door {
         while self.has_room() && self.host.answer_one(rt) {
             self.pass_on(rt);
         }
+        #[cfg(feature = "programs")]
+        if self.waiting() < A_PICTURE_LATER_WOULD_BE_NEWER {
+            self.host.say_what_changed_in_the_window();
+            self.pass_on(rt);
+        }
         Ok(())
     }
 
@@ -174,13 +187,29 @@ impl Door {
                 self.out.extend(say(*who, text.as_bytes()));
             }
         }
-        if self.out.len() > MOST_WAITING {
+        if self.waiting() > MOST_WAITING {
             self.host.nobody_waits_any_more(rt);
+            #[cfg(feature = "programs")]
+            let window = core::mem::take(&mut self.host.window).without_anyone_who_watches();
             *self = Door::new(self.own_screen);
+            #[cfg(feature = "programs")]
+            {
+                self.host.window = window;
+            }
         }
     }
 
+    fn waiting(&self) -> usize {
+        self.out.len() - self.sent_of_that
+    }
+
     pub fn send(&mut self, most: usize) -> Vec<u8> {
-        self.out.drain(..self.out.len().min(most)).collect()
+        let next = self.out[self.sent_of_that..][..self.waiting().min(most)].to_vec();
+        self.sent_of_that += next.len();
+        let moving_the_rest_is_less_work_than_it_was_to_send_this = self.sent_of_that >= self.waiting();
+        if moving_the_rest_is_less_work_than_it_was_to_send_this {
+            self.out.drain(..core::mem::take(&mut self.sent_of_that));
+        }
+        next
     }
 }

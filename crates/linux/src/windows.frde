@@ -1,0 +1,477 @@
+use crate::{node::{put, Node, Nodes}, sockets::{Kind, Names, Socket, Who}, wayland::{listen, Client, Said, Thing, KEYS}, Machine, Nanoseconds};
+use alloc::{collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec, vec::Vec};
+
+pub const ITS_FOLDER: &str = "/run/screen";
+pub const ITS_NAME: &str = "wayland-0";
+const MOST_CLIENTS: usize = 64;
+const MOST_PARTS_IN_A_PICTURE: usize = 32;
+const MOST_SCREENS_TO_DRAW: i64 = 8;
+const BETWEEN_PICTURES: Nanoseconds = 16_000_000;
+const BEHIND_ALL_WINDOWS: u32 = 0x1c1c1e;
+const LEFT_BUTTON: u32 = 0x110;
+const KEYS_THAT_CHANGE_OTHERS: [(u32, u32); 7] = [(42, 1), (54, 1), (29, 4), (97, 4), (56, 8), (100, 8), (125, 64)];
+const CAPS_LOCK: (u32, u32) = (58, 2);
+
+pub struct Buffer<M: Machine> {
+    pub id: u32,
+    pub file: Rc<Node<M>>,
+    pub at: u64,
+    pub size: (i32, i32),
+    pub stride: u64,
+    pub has_alpha: bool,
+}
+type In256ths = ((i32, i32), (i32, i32));
+pub struct Look<M: Machine> {
+    pub buffer: Option<Option<Rc<Buffer<M>>>>,
+    pub part: Option<In256ths>,
+    pub shown_as: Option<(i32, i32)>,
+}
+impl<M: Machine> Clone for Look<M> {
+    fn clone(&self) -> Self {
+        Look { buffer: self.buffer.clone(), part: self.part, shown_as: self.shown_as }
+    }
+}
+impl<M: Machine> Look<M> {
+    fn nothing() -> Look<M> {
+        Look { buffer: None, part: None, shown_as: None }
+    }
+    fn shown(&self) -> Option<&Rc<Buffer<M>>> {
+        self.buffer.as_ref().and_then(|b| b.as_ref())
+    }
+    fn size(&self) -> Option<(i32, i32)> {
+        let b = self.shown()?;
+        Some(self.shown_as.or(self.part.map(|(_, (w, h))| (w / 256, h / 256))).unwrap_or(b.size))
+    }
+}
+pub enum Role {
+    None,
+    Pointer,
+    PartOf { parent: u32, at: (i32, i32) },
+    Window { of: u32, toplevel: u32, title: String, was_told: bool, state: u32, at: Option<(i32, i32)> },
+}
+pub struct Surface<M: Machine> {
+    pub role: Role,
+    pub next: Look<M>,
+    pub now: Look<M>,
+    pub parts: Vec<u32>,
+    pub begins_at: (i32, i32),
+}
+impl<M: Machine> Surface<M> {
+    pub fn new() -> Surface<M> {
+        Surface { role: Role::None, next: Look::nothing(), now: Look::nothing(), parts: vec![], begins_at: (0, 0) }
+    }
+}
+
+type Which = (u64, u32);
+#[derive(Clone, Copy)]
+struct Seen {
+    which: Which,
+    at: (i32, i32),
+    size: (i32, i32),
+}
+impl Seen {
+    fn has(&self, (x, y): (i32, i32)) -> bool {
+        (self.at.0..self.at.0 + self.size.0).contains(&x) && (self.at.1..self.at.1 + self.size.1).contains(&y)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Window {
+    pub title: String,
+    pub has_its_own_pointer: bool,
+    pub holds_the_pointer: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Input {
+    PointerAt(i32, i32),
+    PointerMovedBy(i32, i32),
+    Button { which: u32, down: bool },
+    StepsOfTheWheelDownwards(i32),
+    Key { code: u32, down: bool },
+}
+
+pub struct Screen<M: Machine> {
+    pub size: (i32, i32),
+    pub clients: BTreeMap<u64, Client<M>>,
+    its_own_pointer: Option<(Which, (i32, i32))>,
+    door: Rc<Socket<M>>,
+    pub file_with_keys: Rc<Node<M>>,
+    windows_from_the_back: Vec<Which>,
+    serial: u32,
+    last_client: u64,
+    pointer: (i32, i32),
+    under_the_pointer: Option<Which>,
+    buttons: BTreeSet<u32>,
+    has_the_keys: Option<Which>,
+    keys_down: BTreeSet<u32>,
+    caps: bool,
+    moves: Option<(Which, (i32, i32))>,
+    next_picture: Option<Nanoseconds>,
+    version: u64,
+    now: Nanoseconds,
+}
+
+impl<M: Machine> Screen<M> {
+    pub fn open(m: &M, size: (i32, i32), nodes: &Nodes<M>, names: &mut Names<M>, clock: Nanoseconds) -> Result<Screen<M>, crate::number::Errno> {
+        let door = names.socket(Kind::Stream, Who { process: 1 });
+        let folder = nodes.folders_down_to(ITS_FOLDER, clock)?;
+        folder.mode.set(crate::image::FOLDER | 0o700);
+        let node = nodes.make(crate::node::SOCKET | 0o777, clock, crate::node::Is::Socket);
+        put(&folder, ITS_NAME, &node);
+        *door.name.borrow_mut() = Some(alloc::format!("{ITS_FOLDER}/{ITS_NAME}"));
+        names.name_by_file(&node, &door);
+        door.listen()?;
+        let file_with_keys = nodes.file_with(m, KEYS.as_bytes(), clock)?;
+        Ok(Screen {
+            size, clients: BTreeMap::new(), its_own_pointer: None, door, file_with_keys, windows_from_the_back: vec![], serial: 0, last_client: 0, pointer: (0, 0), under_the_pointer: None, buttons: BTreeSet::new(),
+            has_the_keys: None, keys_down: BTreeSet::new(), caps: false, moves: None, next_picture: None, version: 0, now: 0,
+        })
+    }
+
+    pub fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
+    }
+    pub fn changed(&mut self) {
+        self.version += 1;
+    }
+    pub fn a_picture_is_wanted(&mut self, now: Nanoseconds) {
+        self.next_picture.get_or_insert(now + BETWEEN_PICTURES);
+    }
+    pub fn is_due(&self) -> Option<Nanoseconds> {
+        self.next_picture
+    }
+    fn ms(&self) -> u32 {
+        (self.now / 1_000_000) as u32
+    }
+
+    pub fn serve(&mut self, now: Nanoseconds) -> bool {
+        self.now = now;
+        let mut any = false;
+        while let Ok(Some(socket)) = self.door.accept() {
+            any = true;
+            if self.clients.len() < MOST_CLIENTS {
+                self.last_client += 1;
+                self.clients.insert(self.last_client, Client::new(socket));
+            }
+        }
+        let pictures = self.next_picture.take_if(|due| *due <= now).is_some();
+        let all: Vec<u64> = self.clients.keys().copied().collect();
+        for id in all {
+            let ms = self.ms();
+            let has_news = self.clients.get_mut(&id).is_some_and(|c| {
+                if pictures {
+                    for callback in core::mem::take(&mut c.callbacks) {
+                        c.say(Said::by(callback, 0).n(ms));
+                        c.is_gone(callback);
+                    }
+                }
+                c.has_news()
+            });
+            let went_well = if has_news { listen(self, id, now).map(|more| any |= more) } else { Ok(()) };
+            let flushed = self.clients.get_mut(&id).map_or(Ok(false), Client::flush);
+            match (went_well, flushed) {
+                (Ok(()), Ok(more)) => any |= more,
+                _ => {
+                    any = true;
+                    if let Some(mut c) = self.clients.remove(&id) {
+                        c.is_told_why_it_ends();
+                    }
+                    self.windows_from_the_back.retain(|(c, _)| *c != id);
+                    self.look_who_is_where();
+                    self.changed();
+                }
+            }
+        }
+        any
+    }
+
+    pub fn shows(&mut self, client: u64, surface: u32, shows: bool) {
+        let which = (client, surface);
+        let is_there = self.windows_from_the_back.contains(&which);
+        if shows && !is_there {
+            self.windows_from_the_back.push(which);
+        } else if !shows && is_there {
+            self.windows_from_the_back.retain(|w| *w != which);
+        }
+        self.look_who_is_where();
+    }
+    pub fn is_gone(&mut self, client: u64, surface: u32) {
+        let which = (client, surface);
+        self.windows_from_the_back.retain(|w| *w != which);
+        self.its_own_pointer.take_if(|(w, _)| *w == which);
+        self.under_the_pointer.take_if(|w| *w == which);
+        self.has_the_keys.take_if(|w| *w == which);
+        self.moves.take_if(|(w, _)| *w == which);
+        self.look_who_is_where();
+        self.changed();
+    }
+    pub fn window_with_the_keys(&self) -> Option<Which> {
+        self.has_the_keys
+    }
+    pub fn moves_with_the_pointer(&mut self, client: u64, surface: u32) {
+        let which = (client, surface);
+        if let Some(at) = self.buttons.contains(&LEFT_BUTTON).then(|| self.place_of(which)).flatten() {
+            self.moves = Some((which, (self.pointer.0 - at.0, self.pointer.1 - at.1)));
+        }
+    }
+
+    pub fn window(&self) -> Option<Window> {
+        let (client, surface) = *self.windows_from_the_back.last()?;
+        let c = self.clients.get(&client)?;
+        let title = if let Role::Window { title, .. } = &c.surfaces.get(&surface)?.role { title.clone() } else { String::new() };
+        Some(Window { title, has_its_own_pointer: self.its_own_pointer_now().is_some(), holds_the_pointer: self.lock().is_some() })
+    }
+    pub fn close(&mut self) {
+        let Some((client, surface)) = self.windows_from_the_back.last().copied() else { return };
+        let Some(c) = self.clients.get_mut(&client) else { return };
+        if let Some(Role::Window { toplevel, .. }) = c.surfaces.get(&surface).map(|s| &s.role) {
+            let toplevel = *toplevel;
+            c.say(Said::by(toplevel, 1));
+        }
+    }
+
+    pub fn pointer_looks_like(&mut self, client: u64, surface: u32, held_at: (i32, i32)) {
+        self.its_own_pointer = Some(((client, surface), held_at));
+        self.changed();
+    }
+    fn its_own_pointer_now(&self) -> Option<(Which, (i32, i32))> {
+        self.its_own_pointer.filter(|((client, _), _)| self.under_the_pointer.is_some_and(|(c, _)| c == *client))
+    }
+
+    fn place_of(&self, (client, surface): Which) -> Option<(i32, i32)> {
+        let s = self.clients.get(&client)?.surfaces.get(&surface)?;
+        let (w, h) = s.now.size()?;
+        let Role::Window { at, .. } = &s.role else { return None };
+        Some(at.unwrap_or((((self.size.0 - w) / 2).max(0), ((self.size.1 - h) / 2).max(0))))
+    }
+    fn seen_from_the_back(&self) -> Vec<Seen> {
+        let mut from_the_front: Vec<Seen> = vec![];
+        for (client, surface) in self.windows_from_the_back.iter().rev() {
+            let (Some(c), Some(at)) = (self.clients.get(client), self.place_of((*client, *surface))) else { continue };
+            let mut to_look_at = vec![(*surface, at)];
+            let mut of_this_window = vec![];
+            while let Some((s, at)) = to_look_at.pop() {
+                let Some(surface) = c.surfaces.get(&s) else { continue };
+                let Some(size) = surface.now.size() else { continue };
+                of_this_window.push(Seen { which: (*client, s), at, size });
+                if of_this_window.len() + to_look_at.len() > MOST_PARTS_IN_A_PICTURE {
+                    break;
+                }
+                for part in surface.parts.iter().rev().take(MOST_PARTS_IN_A_PICTURE) {
+                    if let Some(Role::PartOf { at: by, .. }) = c.surfaces.get(part).map(|p| &p.role) {
+                        to_look_at.push((*part, (at.0.saturating_add(by.0).clamp(-FAR, FAR), at.1.saturating_add(by.1).clamp(-FAR, FAR))));
+                    }
+                }
+            }
+            from_the_front.extend(of_this_window.into_iter().rev());
+            if from_the_front.len() >= MOST_PARTS_IN_A_PICTURE {
+                break;
+            }
+        }
+        let area = |(w, h): (i32, i32)| w as i64 * h as i64;
+        let mut left = MOST_SCREENS_TO_DRAW * area(self.size);
+        let fit = from_the_front.iter().take_while(|s| {
+            left -= area((s.size.0.min(self.size.0), s.size.1.min(self.size.1)));
+            left >= 0
+        }).count();
+        from_the_front.truncate(fit.min(MOST_PARTS_IN_A_PICTURE));
+        from_the_front.reverse();
+        from_the_front
+    }
+
+    fn say_to(&mut self, client: u64, is: impl Fn(&Thing<M>) -> bool, what: impl Fn(u32) -> Said) {
+        let Some(c) = self.clients.get_mut(&client) else { return };
+        for id in c.all(is) {
+            c.say(what(id));
+        }
+    }
+    fn say_to_pointers(&mut self, client: u64, what: impl Fn(u32) -> Said) {
+        self.say_to(client, |t| matches!(t, Thing::Pointer), what);
+        self.say_to(client, |t| matches!(t, Thing::Pointer), |id| Said::by(id, 5));
+    }
+    fn say_to_keyboards(&mut self, client: u64, what: impl Fn(u32) -> Said) {
+        self.say_to(client, |t| matches!(t, Thing::Keyboard), what);
+    }
+
+    fn lock(&self) -> Option<Which> {
+        let (client, surface) = self.under_the_pointer?;
+        let c = self.clients.get(&client)?;
+        c.things.values().any(|t| matches!(t, Thing::Lock { surface: s, was_told: true } if *s == surface)).then_some((client, surface))
+    }
+    pub fn lock_if_it_is_there(&mut self, client: u64) {
+        let Some((_, surface)) = self.under_the_pointer.filter(|(c, _)| *c == client) else { return };
+        let Some(c) = self.clients.get_mut(&client) else { return };
+        for id in c.all(|t| matches!(t, Thing::Lock { surface: s, was_told: false } if *s == surface)) {
+            c.things.insert(id, Thing::Lock { surface, was_told: true });
+            c.say(Said::by(id, 0));
+        }
+    }
+
+    fn look_who_is_where(&mut self) {
+        let front = self.windows_from_the_back.last().copied();
+        if front != self.has_the_keys {
+            let serial = self.next_serial();
+            if let Some((client, surface)) = self.has_the_keys {
+                self.say_to_keyboards(client, |id| Said::by(id, 2).n(serial).n(surface));
+            }
+            self.has_the_keys = front;
+            if let Some((client, surface)) = front {
+                let down: Vec<u32> = self.keys_down.iter().copied().collect();
+                self.say_to_keyboards(client, |id| Said::by(id, 1).n(serial).n(surface).list(&down));
+                self.tell_what_changes_keys(client);
+            }
+        }
+        let all = self.seen_from_the_back();
+        let held = self.under_the_pointer.filter(|w| !self.buttons.is_empty() && all.iter().any(|s| s.which == *w));
+        let under = held.and_then(|w| all.iter().find(|s| s.which == w)).or_else(|| all.iter().rev().find(|s| s.has(self.pointer))).copied();
+        if under.map(|s| s.which) != self.under_the_pointer {
+            let serial = self.next_serial();
+            if let Some((client, surface)) = self.under_the_pointer {
+                self.say_to_pointers(client, |id| Said::by(id, 1).n(serial).n(surface));
+            }
+            self.under_the_pointer = under.map(|s| s.which);
+            if let Some(s) = under {
+                let (x, y) = (self.pointer.0 - s.at.0, self.pointer.1 - s.at.1);
+                self.say_to_pointers(s.which.0, |id| Said::by(id, 0).n(serial).n(s.which.1).in_256ths(x).in_256ths(y));
+                self.lock_if_it_is_there(s.which.0);
+            }
+        }
+    }
+    fn tell_what_changes_keys(&mut self, client: u64) {
+        let held = KEYS_THAT_CHANGE_OTHERS.iter().filter(|(k, _)| self.keys_down.contains(k)).fold(0, |all, (_, bit)| all | bit);
+        let (serial, locked) = (self.next_serial(), if self.caps { CAPS_LOCK.1 } else { 0 });
+        self.say_to_keyboards(client, |id| Said::by(id, 4).n(serial).n(held).n(0).n(locked).n(0));
+    }
+
+    pub fn came_in(&mut self, i: Input, now: Nanoseconds) {
+        self.now = now;
+        let (serial, ms) = (self.next_serial(), self.ms());
+        match i {
+            Input::PointerAt(x, y) => {
+                let to = (x.clamp(0, self.size.0 - 1), y.clamp(0, self.size.1 - 1));
+                if self.lock().is_some() || core::mem::replace(&mut self.pointer, to) == to {
+                    return;
+                }
+                if let Some(((client, surface), by)) = self.moves {
+                    if let Some(Role::Window { at, .. }) = self.clients.get_mut(&client).and_then(|c| c.surfaces.get_mut(&surface)).map(|s| &mut s.role) {
+                        *at = Some((to.0 - by.0, to.1 - by.1));
+                    }
+                    return self.changed();
+                }
+                self.look_who_is_where();
+                if self.its_own_pointer.is_some() {
+                    self.changed();
+                }
+                let Some(which) = self.under_the_pointer else { return };
+                let Some(s) = self.seen_from_the_back().into_iter().find(|s| s.which == which) else { return };
+                self.say_to_pointers(which.0, |id| Said::by(id, 2).n(ms).in_256ths(to.0 - s.at.0).in_256ths(to.1 - s.at.1));
+            }
+            Input::PointerMovedBy(x, y) => {
+                let Some((client, _)) = self.under_the_pointer else { return };
+                let us = now / 1000;
+                self.say_to(client, |t| matches!(t, Thing::RelativePointer), |id| Said::by(id, 0).n((us >> 32) as u32).n(us as u32).in_256ths(x).in_256ths(y).in_256ths(x).in_256ths(y));
+                self.say_to(client, |t| matches!(t, Thing::Pointer), |id| Said::by(id, 5));
+            }
+            Input::Button { which, down } => {
+                if down { self.buttons.insert(which) } else { self.buttons.remove(&which) };
+                if !down && which == LEFT_BUTTON {
+                    self.moves = None;
+                }
+                let Some((client, surface)) = self.under_the_pointer else { return };
+                if down {
+                    let window = self.clients.get(&client).and_then(|c| crate::wayland::below(c, surface).last().copied());
+                    if let Some(at) = window.and_then(|w| self.windows_from_the_back.iter().position(|o| *o == (client, w))) {
+                        let to_the_front = self.windows_from_the_back.remove(at);
+                        self.windows_from_the_back.push(to_the_front);
+                        self.look_who_is_where();
+                        self.changed();
+                    }
+                }
+                self.say_to_pointers(client, |id| Said::by(id, 3).n(serial).n(ms).n(which).n(down as u32));
+                self.look_who_is_where();
+            }
+            Input::StepsOfTheWheelDownwards(steps) => {
+                let Some((client, _)) = self.under_the_pointer else { return };
+                self.say_to(client, |t| matches!(t, Thing::Pointer), |id| Said::by(id, 8).n(0).i(steps));
+                self.say_to_pointers(client, |id| Said::by(id, 4).n(ms).n(0).in_256ths(steps.saturating_mul(10)));
+            }
+            Input::Key { code, down } => {
+                let changes = if down { self.keys_down.insert(code) } else { self.keys_down.remove(&code) };
+                if !changes {
+                    return;
+                }
+                let Some((client, _)) = self.has_the_keys else { return };
+                self.say_to_keyboards(client, |id| Said::by(id, 3).n(serial).n(ms).n(code).n(down as u32));
+                let locks = down && code == CAPS_LOCK.0;
+                self.caps ^= locks;
+                if locks || KEYS_THAT_CHANGE_OTHERS.iter().any(|(k, _)| *k == code) {
+                    self.tell_what_changes_keys(client);
+                }
+            }
+        }
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+    pub fn picture(&self, m: &M, to: &mut Vec<u32>) {
+        let (w, h) = self.size;
+        to.clear();
+        to.resize((w * h) as usize, BEHIND_ALL_WINDOWS);
+        let mut row = vec![];
+        let pointer = self.its_own_pointer_now().and_then(|(which, by)| {
+            let size = self.clients.get(&which.0)?.surfaces.get(&which.1)?.now.size()?;
+            Some(Seen { which, at: (self.pointer.0.saturating_sub(by.0), self.pointer.1.saturating_sub(by.1)), size })
+        });
+        for s in self.seen_from_the_back().into_iter().chain(pointer.filter(|s| s.at.0.abs() < FAR && s.at.1.abs() < FAR)) {
+            let look = self.clients.get(&s.which.0).and_then(|c| c.surfaces.get(&s.which.1)).map(|s| &s.now);
+            if let Some((look, buffer)) = look.and_then(|l| l.shown().map(|b| (l, b))) {
+                draw(m, look, buffer, &s, (w, h), &mut row, to);
+            }
+        }
+    }
+}
+
+const FAR: i32 = 1 << 16;
+
+fn draw<M: Machine>(m: &M, look: &Look<M>, b: &Buffer<M>, s: &Seen, (w, h): (i32, i32), row: &mut Vec<u8>, to: &mut [u32]) {
+    let (from, part) = look.part.unwrap_or(((0, 0), (b.size.0 * 256, b.size.1 * 256)));
+    let (left, right) = (s.at.0.max(0), (s.at.0 + s.size.0).min(w));
+    let (top, bottom) = (s.at.1.max(0), (s.at.1 + s.size.1).min(h));
+    if left >= right {
+        return;
+    }
+    let there = |n: i32, from: i32, part: i32, size: i32, most: i32| ((from as i64 + n as i64 * part as i64 / size as i64) / 256).clamp(0, most as i64 - 1) as i32;
+    let column = |x: i32| there(x - s.at.0, from.0, part.0, s.size.0, b.size.0);
+    let (first, last) = (column(left), column(right - 1));
+    let keeps_its_size = part.0 == s.size.0 * 256 && last - first == right - left - 1;
+    row.resize(4 * (last - first + 1) as usize, 0);
+    let mut line_in_row = None;
+    for y in top..bottom {
+        let line = there(y - s.at.1, from.1, part.1, s.size.1, b.size.1);
+        if line_in_row != Some(line) {
+            if !b.file.read(m, b.at + line as u64 * b.stride + 4 * first as u64, row).is_ok_and(|n| n == row.len()) {
+                return;
+            }
+            line_in_row = Some(line);
+        }
+        let to = &mut to[(y * w + left) as usize..(y * w + right) as usize];
+        if keeps_its_size {
+            to.iter_mut().zip(row.chunks_exact(4)).for_each(|(to, p)| *to = over(*to, [p[0], p[1], p[2], p[3]], b.has_alpha));
+            continue;
+        }
+        for (x, to) in (left..right).zip(to) {
+            let at = 4 * (column(x) - first) as usize;
+            *to = over(*to, [row[at], row[at + 1], row[at + 2], row[at + 3]], b.has_alpha);
+        }
+    }
+}
+fn over(below: u32, p: [u8; 4], has_alpha: bool) -> u32 {
+    let color = u32::from_le_bytes([p[0], p[1], p[2], 0]);
+    if !has_alpha || p[3] == 255 {
+        return color;
+    }
+    let rest = 255 - p[3] as u32;
+    [0, 8, 16].into_iter().fold(0, |all, by| all | ((color >> by & 255) + (below >> by & 255) * rest / 255).min(255) << by)
+}

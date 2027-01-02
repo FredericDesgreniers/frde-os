@@ -89,8 +89,9 @@ shell       the screen              effects    requests to the outside world
 harness     commands, events, state
 app         what goes into an app and comes out
 ui          components                  layout     what is beside what
-map         where things are        picture    reading picture files
+map         where things are        picture    reading and writing picture files
 frde-db     what is and was true    net        the network
+linux       what programs for Linux are told, and the screen that they draw on
 json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 

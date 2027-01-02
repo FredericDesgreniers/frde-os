@@ -50,7 +50,7 @@ pub(crate) const EVERYTHING_OF_IT: u32 = 0;
 pub(crate) const THIS_MACHINE: u32 = 0;
 pub(crate) const WHOEVER_ONLY_LOOKS: &[u8] = b"viewer";
 const THE_ONLY_PARTITION: u64 = 0;
-const FIELDS_THAT_MAY_QUOTE_A_FILE: [&str; 2] = ["effects", "turns"];
+const FIELDS_THAT_MAY_QUOTE_A_FILE: [&str; 3] = ["chat", "effects", "turns"];
 
 const FEWEST_EVENTS_BEFORE_THE_STATE_IS_SAVED: u64 = 500;
 const MOST_EVENTS_BEFORE_THE_STATE_IS_SAVED: u64 = 5000;
@@ -631,6 +631,9 @@ impl Erasing {
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
                 found |= t.forget(path);
+            }
+            for c in s.chat.iter_mut().filter(|c| may_quote(&c.of, path)) {
+                found |= gone(&mut c.text);
             }
         }
         found

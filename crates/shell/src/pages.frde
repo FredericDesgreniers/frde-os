@@ -8,6 +8,10 @@ use alloc::{
 };
 use fos_harness::{ABOUT, Idea, IDEAS, Effect, EffectKind, EffectState, Live, Permission, State, View, FILES, LATEST_FILES_LISTED, HELP};
 use fos_ui::{amount, clock, roomy, Align, Data, FileRow, FACES, Fill, Flow, Frame, Gap, Icon, Node, Pad, Place, Pos, Size, Text, Tone, Tracks};
+#[cfg(feature = "programs")]
+use fos_harness::PROGRAM;
+#[cfg(feature = "programs")]
+use fos_ui::{Picture, THE_WINDOW_OF_A_PROGRAM};
 use fos_json::{json, Value};
 
 pub fn text(s: impl Into<String>, tone: Tone) -> Node {
@@ -329,7 +333,18 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
             }
             children.extend(files(live, roomy(width)));
         }
-        Page::View(name) if name == HELP => children.extend(help(s.theme == "light", roomy(width))),
+        #[cfg(feature = "programs")]
+        Page::View(name) if name == PROGRAM => children.push(match &s.window {
+            Some(_) => Node::Picture(Box::new(Picture { src: THE_WINDOW_OF_A_PROGRAM.into(), ..Default::default() })),
+            None => text("No program shows a window now.", Tone::Muted),
+        }),
+        Page::View(name) if name == HELP => {
+            children.extend(help(s.theme == "light", roomy(width)));
+            #[cfg(feature = "programs")]
+            if s.programs.as_ref().is_some_and(|p| p.can_be_started()) {
+                children.push(keys(&[("/run name", "Start a program for Linux or Windows. It works with the files that are here")], roomy(width)));
+            }
+        }
         Page::View(name) if name == ABOUT => children.extend(about::page(s, demo, in_a_browser, tiles_in_a_row(width))),
         Page::Show(path) => {
             children.push(Node::Heading { text: path.clone() });
@@ -397,6 +412,13 @@ pub fn built_in_page(page: &Page, live: &Live, demo: Option<&Demo>, can_ask_for_
                 1 => "1 file".to_string(),
                 n => format!("{n} files"),
             };
+            #[cfg(feature = "programs")]
+            if let Some(w) = &s.window {
+                let title = if w.title.is_empty() { PROGRAM } else { &w.title };
+                let open = tile(face("square", 6, 40), title, "Goes on while you're here", json!({"do": "view.open", "name": PROGRAM}));
+                let stop = button("Stop it", json!({"do": "effect.resolve", "id": w.of, "again": false}));
+                children.extend([heading("Running"), grid(tiles_in_a_row, vec![open]), Node::Row { children: vec![stop] }]);
+            }
             children.push(heading("System"));
             let mut all = vec![
                 tile(face("folder", 6, 40), "Files", &count, json!({"do": "view.open", "name": FILES})),

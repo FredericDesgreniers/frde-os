@@ -1,0 +1,94 @@
+#![allow(dead_code, reason = "each test uses what it needs")]
+#[path = "../../../kernel/src/heap.frde"]
+pub mod heap;
+pub mod cpu {
+    pub struct Racy<T>(std::cell::UnsafeCell<T>);
+    impl<T> Racy<T> {
+        pub const fn new(v: T) -> Racy<T> {
+            Racy(std::cell::UnsafeCell::new(v))
+        }
+        pub const fn get(&self) -> *mut T {
+            self.0.get()
+        }
+    }
+    // SAFETY: only the thread that made one uses it.
+    unsafe impl<T> Sync for Racy<T> {}
+}
+use std::{alloc::{GlobalAlloc, Layout, System}, cell::Cell};
+
+#[derive(Clone, Copy)]
+pub struct KernelsHeap {
+    pub heap: &'static heap::Heap,
+    from: usize,
+    to: usize,
+}
+impl KernelsHeap {
+    pub fn left(&self) -> usize {
+        self.heap.left_if_this_stays_in_long_spans(FOR_THE_SYSTEM)
+    }
+    pub fn the_system_has_long_pieces(&self) {
+        let long = Layout::from_size_align(heap::LONG, 16).unwrap();
+        // SAFETY: the size isn't zero, and each goes back once.
+        unsafe {
+            let all: Vec<*mut u8> = (0..FOR_THE_SYSTEM / heap::LONG).map(|_| self.heap.alloc(long)).collect();
+            assert!(all.iter().all(|p| !p.is_null()), "the system has only holes");
+            all.into_iter().for_each(|p| self.heap.dealloc(p, long));
+        }
+    }
+}
+pub const FOR_THE_SYSTEM: usize = 232 << 20;
+pub const HEAP_OF_A_SMALL_MACHINE: usize = 600 << 20;
+static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+pub fn on_the_kernels_heap(does: impl FnOnce(KernelsHeap)) {
+    let _alone = ONE_AT_A_TIME.lock().unwrap();
+    let mut memory: Vec<u8> = Vec::with_capacity(HEAP_OF_A_SMALL_MACHINE);
+    let heap: &'static heap::Heap = Box::leak(Box::new(heap::Heap::new()));
+    let from = memory.as_mut_ptr() as usize;
+    // SAFETY: nobody else uses that memory, and it's there until nobody has anything from it any more.
+    unsafe { heap.init(from, memory.capacity()) };
+    let it = KernelsHeap { heap, from, to: from + memory.capacity() };
+    let all_of_it = it.left();
+    KERNELS_HEAP.set(Some(it));
+    does(it);
+    KERNELS_HEAP.set(None);
+    assert!(all_of_it - it.left() < 1 << 20, "{} bytes stay", all_of_it - it.left());
+}
+
+thread_local! {
+    static IS_OUTSIDE: Cell<bool> = const { Cell::new(false) };
+    pub static KERNELS_HEAP: Cell<Option<KernelsHeap>> = const { Cell::new(None) };
+    pub static HELD: Cell<isize> = const { Cell::new(0) };
+    pub static MOST_HELD: Cell<isize> = const { Cell::new(0) };
+    pub static ASKED_FOR: Cell<u64> = const { Cell::new(0) };
+}
+pub fn what_isnt_in_the_machine<R>(does: impl FnOnce() -> R) -> R {
+    let before = IS_OUTSIDE.replace(true);
+    let r = does();
+    IS_OUTSIDE.set(before);
+    r
+}
+struct Counts;
+#[global_allocator]
+static COUNTS: Counts = Counts;
+impl Counts {
+    fn count(by: isize) {
+        let held = HELD.get() + by;
+        HELD.set(held);
+        MOST_HELD.set(MOST_HELD.get().max(held));
+        ASKED_FOR.set(ASKED_FOR.get() + (by > 0) as u64);
+    }
+}
+// SAFETY: it all goes to the system's own, and counting asks for no memory.
+unsafe impl GlobalAlloc for Counts {
+    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
+        Counts::count(l.size() as isize);
+        // SAFETY: as whoever calls this promises.
+        unsafe { KERNELS_HEAP.get().filter(|_| !IS_OUTSIDE.get()).map_or_else(|| System.alloc(l), |k| k.heap.alloc(l)) }
+    }
+    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
+        Counts::count(-(l.size() as isize));
+        let its_own = KERNELS_HEAP.get().filter(|k| (k.from..k.to).contains(&(p as usize)));
+        // SAFETY: as in `alloc`, and it goes back to where it's from.
+        unsafe { its_own.map_or_else(|| System.dealloc(p, l), |k| k.heap.dealloc(p, l)) }
+    }
+}

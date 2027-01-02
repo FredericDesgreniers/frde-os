@@ -26,6 +26,7 @@ use std::{
 const PICTURES_OF_ITS_SCREEN: &str = include_str!("viewer.html");
 const SHEET_FOR_PAIRING: &str = include_str!("pairing.html");
 const SHEET_FOR_APPROVALS: &str = include_str!("approvals.html");
+const INPUT_FOR_PROGRAMS: &str = include_str!("programs.html");
 const PORT: u16 = 8008;
 // WHY: distant browsers need several frames on their way to stay smooth, while more bytes would only add delay on a slow connection.
 const FRAMES_IN_FLIGHT: usize = 8;
@@ -125,7 +126,7 @@ fn with_sheet_for_pairing(page: &str) -> String {
 }
 
 pub fn with_sheets(page: &str) -> String {
-    with_sheet_for_pairing(page).replace("</html>", &format!("{SHEET_FOR_APPROVALS}</html>"))
+    with_sheet_for_pairing(page).replace("</html>", &format!("{SHEET_FOR_APPROVALS}{INPUT_FOR_PROGRAMS}</html>"))
 }
 
 impl Viewer {

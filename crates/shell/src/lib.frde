@@ -42,6 +42,10 @@ use ease::Ease;
 pub use edit::{Edit, To};
 use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, ABOUT, FILES, HELP, SYSTEM_APPS};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InSight, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
+#[cfg(feature = "programs")]
+use fos_harness::{ProgramRun, PROGRAM};
+#[cfg(feature = "programs")]
+use fos_ui::THE_WINDOW_OF_A_PROGRAM;
 use hand::{Glow, Hand, How, Lit, On};
 use pages::built_in_page;
 use thing::Things;
@@ -309,6 +313,8 @@ pub struct Shell {
     outside: Option<Outside>,
     can_ask_for_a_passkey: bool,
     drawn_for_the_time: u64,
+    #[cfg(feature = "programs")]
+    shows_a_program: bool,
 }
 
 impl Shell {
@@ -375,6 +381,8 @@ impl Shell {
             outside: None,
             can_ask_for_a_passkey: false,
             drawn_for_the_time: 0,
+            #[cfg(feature = "programs")]
+            shows_a_program: false,
         }
     }
 
@@ -478,6 +486,10 @@ impl Shell {
         };
         let Some((name, view)) = view else {
             self.on.app = None;
+            #[cfg(feature = "programs")]
+            if self.shows_the_window_of_a_program(state) {
+                return;
+            }
             self.keys_are_for_nothing();
             return;
         };
@@ -951,6 +963,8 @@ impl Shell {
             "install" if !rest.is_empty() => Some(Command::AppInstall { name: rest.into() }),
             "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into(), screen: None }),
             "send" => pair().map(|(to, body)| Command::MessageSend { to, body }),
+            #[cfg(feature = "programs")]
+            "run" if !rest.is_empty() => Some(Command::Program(ProgramRun { args: ["sh", "-c", rest].map(String::from).to_vec(), input: String::new(), folder: String::new(), secs: fos_harness::SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE })),
             "budget" => rest.trim_start_matches('$').parse().ok().map(|dollars| Command::BudgetSet { dollars }),
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),
             "reboot" => Some(Command::Power { reboot: true }),
@@ -1122,7 +1136,7 @@ impl Shell {
             let (px, py) = self.on_page(x, y);
             self.drags_a_box_from = self.boxes_from_outer_to_inner_at(x, y).last().map(|n| (n, (x, y)));
             let Some(i) = self.hit_at_or_as_close_as_a_finger_means_it(px, py) else {
-                if self.on.app.as_ref().is_some_and(|a| a.wants_keys()) {
+                if self.a_program_is_shown() || self.on.app.as_ref().is_some_and(|a| a.wants_keys()) {
                     self.keys = Keys::App;
                 }
                 return None;
@@ -1200,6 +1214,35 @@ impl Shell {
             Touch::Elsewhere => {}
         }
         None
+    }
+
+    #[cfg(feature = "programs")]
+    fn shows_the_window_of_a_program(&mut self, state: &State) -> bool {
+        let shows = self.on.page.is(PROGRAM) && state.window.is_some();
+        let is_news = shows && !core::mem::replace(&mut self.shows_a_program, shows);
+        self.shows_a_program = shows;
+        if is_news && self.prompt.is_empty() && !self.agent.is_open() {
+            self.keys = Keys::App;
+        }
+        shows
+    }
+    #[cfg(feature = "programs")]
+    pub fn a_program_is_shown(&self) -> bool {
+        self.shows_a_program
+    }
+    #[cfg(not(feature = "programs"))]
+    fn a_program_is_shown(&self) -> bool {
+        false
+    }
+    #[cfg(feature = "programs")]
+    pub fn a_program_has_the_keys(&self) -> bool {
+        self.a_program_is_shown() && self.keys == Keys::App && !self.agent.is_open()
+    }
+    #[cfg(feature = "programs")]
+    pub fn on_the_window_of_a_program(&self, x: i32, y: i32, size: (i32, i32)) -> Option<(i32, i32)> {
+        let (x, y) = self.on_page_with_nothing_in_front(x, y).filter(|_| self.shows_a_program)?;
+        let (_, r) = self.on.scene.pictures().into_iter().find(|(from, _)| from == THE_WINDOW_OF_A_PROGRAM)?;
+        r.contains(x, y).then(|| ((x - r.x) * size.0 / r.w.max(1), (y - r.y) * size.1 / r.h.max(1)))
     }
 
     pub fn hover(&mut self, at: Option<(i32, i32)>) {
@@ -1866,6 +1909,8 @@ impl Shell {
         let most = match self.on.page {
             Page::Show(_) => WIDEST_TEXT,
             Page::Home if room.is_some() => WIDEST_TEXT,
+            #[cfg(feature = "programs")]
+            Page::View(ref name) if name == PROGRAM => widest,
             Page::View(ref name) if SYSTEM_APPS.contains(&&name[..]) => WIDEST_TEXT,
             _ => self.on.tree.page(),
         };

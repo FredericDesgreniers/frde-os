@@ -364,6 +364,8 @@ pub fn call(b: &mut Build, name: &str, args: Tys, vals: &[Vl], tys: &[Ty], ret: 
             no
         }
         "x86_switch" => special(b, X86::Switch, vec![one(0), one(1)], T::No),
+        "x86_run_until_it_stops" => special(b, X86::RunUntilItStops, (0..3).map(one).collect(), T::No),
+        "x86_where_those_stop" => special(b, X86::WhereThoseStop, vec![], T::I64),
         "x86_run_untrusted_with_empty_registers" => {
             special(b, X86::Outer, (0..4).map(one).collect(), T::No);
             b.never_goes_on_from_here();

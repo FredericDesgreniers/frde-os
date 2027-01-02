@@ -1,0 +1,121 @@
+#[path = "../../linux/tests/kernels_heap/mod.frde"]
+mod kernels_heap;
+use fos_harness::*;
+use fos_json::json;
+use fos_sim::disk::SimDisk;
+use frde_db::{BlockDevice, IoError};
+use kernels_heap::{cpu, heap, on_the_kernels_heap, what_isnt_in_the_machine, KernelsHeap};
+use std::alloc::{alloc, dealloc, Layout};
+
+const ESCAPE: u8 = 0x1b;
+
+struct DiskOutside(SimDisk);
+impl BlockDevice for DiskOutside {
+    fn blocks(&self) -> u64 {
+        self.0.blocks()
+    }
+    fn read(&mut self, block: u64, buf: &mut [u8]) -> Result<(), IoError> {
+        what_isnt_in_the_machine(|| self.0.read(block, buf))
+    }
+    fn write(&mut self, block: u64, buf: &[u8]) -> Result<(), IoError> {
+        what_isnt_in_the_machine(|| self.0.write(block, buf))
+    }
+    fn flush(&mut self) -> Result<(), IoError> {
+        what_isnt_in_the_machine(|| self.0.flush())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum TheRest {
+    HasHoles,
+    IsFull,
+}
+fn leaves_only(one_piece: usize, the_rest: TheRest, k: &KernelsHeap) -> Vec<(*mut u8, Layout)> {
+    let of = |size| Layout::from_size_align(size, heap::PIECE).unwrap();
+    // SAFETY: no size is zero.
+    let take = |l: Layout| (unsafe { alloc(l) }, l);
+    let (mut stay, mut go) = (vec![], vec![]);
+    match the_rest {
+        TheRest::HasHoles => while k.heap.left() > one_piece {
+            if (stay.len() + go.len()) % 4 == 0 { stay.push(take(of(heap::PIECE))) } else { go.push(take(of(heap::PIECE))) }
+        },
+        TheRest::IsFull => while k.heap.longest_piece() > one_piece {
+            stay.push(take(of((k.heap.longest_piece() - one_piece).next_multiple_of(heap::PIECE))));
+        },
+    }
+    assert!(stay.iter().chain(&go).all(|(p, _)| !p.is_null()));
+    gives_back(go);
+    stay
+}
+fn gives_back(all: Vec<(*mut u8, Layout)>) {
+    // SAFETY: each came from `alloc`, and goes back once.
+    all.into_iter().for_each(|(p, l)| unsafe { dealloc(p, l) });
+}
+
+fn a_program_ends(one_piece: usize, the_rest: TheRest, ran: impl FnOnce(Given) -> Ran, then: impl FnOnce(&State)) {
+    on_the_kernels_heap(|k| {
+        let (mut rt, given, id, ran) = what_isnt_in_the_machine(|| {
+            let disk = SimDisk::new(1 << 18, 1);
+            let disk = Runtime::format_with_nothing_packed(DiskOutside(disk), 1).unwrap();
+            let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
+            rt.keep_news_from_now_on();
+            rt.programs(1000, Some(Programs::on_a_disk("Tools", ["sh".to_string()].into_iter()))).unwrap();
+            let run = fos_json::from_value(json!({"do": "program.run", "args": ["sh"]})).unwrap();
+            assert!(matches!(rt.submit(2000, Actor::User, run).unwrap(), Outcome::Done(_)));
+            let id = rt.pump(3000).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Program(_))).unwrap().id;
+            let given = rt.files_for_a_program(id).given;
+            (rt, given, id, ran)
+        });
+        let stay = leaves_only(one_piece, the_rest, &k);
+        let ran = ran(given);
+        rt.program_done(4000, id, Ok(ran)).unwrap();
+        then(rt.state());
+        gives_back(stay);
+    });
+}
+fn ended(given: Given, said: Vec<u8>, changed: Vec<(String, After)>) -> Ran {
+    Ran { given, said, said_more_than_there_was_room_for: false, ended: Ended::ByItself("It ended well (code 0).".into()), changed, files_left_out: 0 }
+}
+
+const ONE_PIECES: [usize; 6] = [24 << 20, 26 << 20, 100 << 20, 192 << 20, 232 << 20, 440 << 20];
+const MOST_OF_ALL_FILES: usize = 32 << 20;
+const COUNTS_FOR_EACH_FILE: usize = 256;
+
+#[test]
+fn whatever_a_program_said_and_wrote_is_kept_in_the_longest_piece_of_memory() {
+    for (one_piece, the_rest) in ONE_PIECES.into_iter().flat_map(|p| [(p, TheRest::HasHoles), (p, TheRest::IsFull)]) {
+        let cases = [
+            (MOST_A_PROGRAM_MAY_SAY, 0xff, 0xff, 33_000),
+            (MOST_A_PROGRAM_MAY_SAY, 0xff, 0xff, usize::MAX),
+            (MOST_A_PROGRAM_MAY_SAY, b'a', b'a', 0),
+            (MOST_A_PROGRAM_MAY_SAY, b'\n', b'\n', 2 << 20),
+            (MOST_A_PROGRAM_MAY_SAY, ESCAPE, ESCAPE, usize::MAX),
+            (MOST_A_PROGRAM_MAY_SAY, 0xff, b'a', 1 << 20),
+            (MOST_A_PROGRAM_MAY_SAY, b'a', 0xff, 5 << 20),
+            (0, 0, 0xff, usize::MAX),
+            (0, 0, b'\n', usize::MAX),
+            (0, 0, 0xff, 3 << 20),
+            (0, 0, ESCAPE, 33_000),
+            (0, 0, b'a', 0),
+        ];
+        for (bytes_said, said, byte, of_each_file) in cases {
+            let room = RoomToComeBack::in_memory(one_piece, bytes_said, MOST_OF_ALL_FILES);
+            let of_each_file = of_each_file.min(room.for_files - 2 * COUNTS_FOR_EACH_FILE);
+            let count = room.for_files / (of_each_file + COUNTS_FOR_EACH_FILE);
+            let files = || (0..count).map(|n| (format!("{n}"), After::Has(vec![byte; of_each_file]))).collect();
+            let what = format!("{bytes_said} times {said} said, {count} files of {of_each_file} times {byte}, in {} MB, and the rest {the_rest:?}", one_piece >> 20);
+            a_program_ends(one_piece, the_rest, |given| ended(given, vec![said; room.for_what_it_said], files()), |s| {
+                assert!(s.chat.back().is_some_and(|c| c.text.contains("ended well")), "{what}");
+                assert!(s.files.len() > count / 2, "{what}: {} are kept", s.files.len());
+            });
+        }
+    }
+}
+
+#[test]
+fn with_much_memory_all_of_it_comes_back() {
+    let room = RoomToComeBack::in_memory(1500 << 20, 1000, MOST_OF_ALL_FILES);
+    assert_eq!((room.for_what_it_said, room.for_files), (1000, MOST_OF_ALL_FILES));
+    let room = RoomToComeBack::in_memory(1500 << 20, MOST_A_PROGRAM_MAY_SAY, MOST_OF_ALL_FILES);
+    assert!(room.for_what_it_said == MOST_A_PROGRAM_MAY_SAY && room.for_files > MOST_OF_ALL_FILES / 2);
+}

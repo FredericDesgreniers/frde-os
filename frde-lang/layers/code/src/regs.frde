@@ -129,7 +129,7 @@ pub fn rule(f: &Func, fold: &[bool], v: V) -> Rule {
             X86::Are64Same => m(X + 13),
             X86::Syscall | X86::Clone => m(RAX) | m(RDI) | m(RSI) | m(RDX) | m(10) | m(8) | m(9) | m(RCX) | m(11),
             // WHY: someone else goes on, who only gives back what every function has to.
-            X86::Switch => MAY_BE_CHANGED_BY_A_CALL,
+            X86::Switch | X86::RunUntilItStops => MAY_BE_CHANGED_BY_A_CALL,
             X86::Outer => m(RDI) | m(RSI) | m(RDX) | m(RCX),
             X86::RepMovs => m(RDI) | m(RSI) | m(RCX),
             X86::RepStos => m(RDI) | m(RAX) | m(RCX),

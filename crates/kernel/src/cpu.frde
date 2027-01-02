@@ -98,18 +98,27 @@ struct Tables {
     tss: [u32; 26],
     stack_for_a_fault_within_a_fault: [u8; 32768],
 }
+pub const ELSEWHERE: u64 = 0xffff_8000_0000_0000;
+const ENTRY_OF_ELSEWHERE: usize = 256;
+const A_PROGRAM_STOPS_ITSELF: usize = 3;
+static FOR_PROGRAMS_FOR_LINUX: Racy<[[u64; 2]; VECTORS]> = Racy::new([[0; 2]; VECTORS]);
+
 static TABLES: Racy<Tables> =
     Racy::new(Tables { gdt: [0; 7], idt: [[0; 2]; VECTORS], tss: [0; 26], stack_for_a_fault_within_a_fault: [0; 32768] });
 
 const WHAT_RUNNING_OUT_OF_STACK_IS: usize = 8;
 
-unsafe fn load_tables() {
+fn gate(to: u64, own_stack: bool) -> [u64; 2] {
+    [(to & 0xffff) | 8 << 16 | (own_stack as u64) << 32 | 0x8e << 40 | (to >> 16 & 0xffff) << 48, to >> 32]
+}
+// WHY: while a program for Linux runs, the system is only elsewhere, and the processor needs to find all of this there too.
+unsafe fn load_tables(elsewhere: u64) {
     let t = &mut *TABLES.get();
-    let stack = (ptr::addr_of!(t.stack_for_a_fault_within_a_fault) as u64 + 32768) & !15;
+    let stack = ((&raw const t.stack_for_a_fault_within_a_fault as u64 + 32768) & !15) + elsewhere;
     t.tss[9] = stack as u32;
     t.tss[10] = (stack >> 32) as u32;
     t.tss[25] = 104 << 16;
-    let tss = ptr::addr_of!(t.tss) as u64;
+    let tss = &raw const t.tss as u64 + elsewhere;
     t.gdt = [
         0,
         0x00af_9b00_0000_ffff,
@@ -120,12 +129,31 @@ unsafe fn load_tables() {
         0x00af_fb00_0000_ffff,
     ];
     for (i, (e, h)) in t.idt.iter_mut().zip(entries()).enumerate() {
-        let ist = (i == WHAT_RUNNING_OUT_OF_STACK_IS) as u64;
-        *e = [(h & 0xffff) | 8 << 16 | ist << 32 | 0x8e << 40 | (h >> 16 & 0xffff) << 48, h >> 32];
+        *e = gate(h, i == WHAT_RUNNING_OUT_OF_STACK_IS);
     }
-    let gdt = Pointer { limit: 55, base: t.gdt.as_ptr() as u64 };
-    let idt = Pointer { limit: (VECTORS * 16 - 1) as u16, base: t.idt.as_ptr() as u64 };
-    load(&gdt, &idt);
+    const SIZE_OF_A_STOP: u64 = 16;
+    const WHOEVER_RUNS_MAY: u64 = 3 << 45;
+    for (i, e) in (*FOR_PROGRAMS_FOR_LINUX.get()).iter_mut().enumerate() {
+        *e = gate(x86_where_those_stop() + ELSEWHERE + i as u64 * SIZE_OF_A_STOP, i == WHAT_RUNNING_OUT_OF_STACK_IS);
+        if i == A_PROGRAM_STOPS_ITSELF {
+            e[0] |= WHOEVER_RUNS_MAY;
+        }
+    }
+    let gdt = Pointer { limit: 55, base: t.gdt.as_ptr() as u64 + elsewhere };
+    load(&gdt, &usual_stops());
+}
+fn usual_stops() -> Pointer {
+    // SAFETY: it only takes the address.
+    Pointer { limit: (VECTORS * 16 - 1) as u16, base: unsafe { ptr::addr_of!((*TABLES.get()).idt) } as u64 }
+}
+// SAFETY: interrupts have to be off until `stop_everything_else_as_usual`, and it has to be the end of memory elsewhere that has room for what `x86_run_until_it_stops` keeps.
+pub unsafe fn stop_programs_for_linux_here(end: u64) {
+    use_this_stack_when_a_program_stops(end);
+    lidt(&Pointer { limit: (VECTORS * 16 - 1) as u16, base: FOR_PROGRAMS_FOR_LINUX.get() as u64 + ELSEWHERE });
+}
+// SAFETY: interrupts have to be off.
+pub unsafe fn stop_everything_else_as_usual() {
+    lidt(&usual_stops());
 }
 
 const TO_VECTORS_AFTER_THOSE_OF_THE_PROCESSOR: [(u16, u8); 8] = [(0x20, 0x11), (0xa0, 0x11), (0x21, 32), (0xa1, 40), (0x21, 4), (0xa1, 2), (0x21, 1), (0xa1, 1)];
@@ -230,6 +258,10 @@ pub unsafe fn copy_our_tables_which_programs_cannot_use(to: *mut u64, empty_plac
     assert!(*root.add(empty_place_for_its_own) == 0, "something is where programs go");
     ptr::copy_nonoverlapping(root, to, 512);
 }
+// SAFETY: `to` has to be a new table.
+pub unsafe fn have_the_system_only_elsewhere(to: *mut u64) {
+    *to.add(ENTRY_OF_ELSEWHERE) = *((*PAGING.get()).root as *const u64);
+}
 // SAFETY: whoever runs has to be the system.
 pub unsafe fn go_back_to_our_tables() {
     write_cr3((*PAGING.get()).root)
@@ -283,6 +315,9 @@ unsafe fn run_only_code_and_write_only_data(boot: &Boot, tables: u64, stack: u64
 
     allow_no_execute();
     let_programs_in_only_by_interrupts();
+    let root = p.root as *mut u64;
+    assert!(*root.add(ENTRY_OF_ELSEWHERE) == 0, "something is where the system goes while programs run");
+    *root.add(ENTRY_OF_ELSEWHERE) = *root;
     write_cr3(p.root);
     write_cr0(read_cr0() | WRITE_PROTECTION_IS_FOR_THE_SYSTEM_TOO);
 }
@@ -295,8 +330,9 @@ pub unsafe fn set_up_and_go_on_with_a_new_stack(boot: Boot, main: extern "efiapi
     let end = boot.largest_free_part_for_the_heap.start + boot.largest_free_part_for_the_heap.len;
     assert!(end > start + FOR_PAGE_TABLES_IN_FRONT_OF_THE_HEAP + STACK + (64 << 20), "not enough memory");
     let stack = start + FOR_PAGE_TABLES_IN_FRONT_OF_THE_HEAP;
-    load_tables();
+    load_tables(0);
     run_only_code_and_write_only_data(&boot, start, stack);
+    load_tables(ELSEWHERE);
     crate::HEAP.init((stack + STACK) as usize, (end - stack - STACK) as usize);
     start_timer_and_interrupts_of_devices();
     *BOOT.get() = Some(boot);

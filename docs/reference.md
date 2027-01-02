@@ -74,6 +74,8 @@ page. `/help` lists the commands that work without a model, `/undo`
 among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
+`--programs=image` adds a disk with [programs for Linux and Windows](#programs-for-linux-and-windows).
+
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
 `bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
@@ -406,6 +408,9 @@ The compiler makes itself, from a released one that `./os` downloads.
   never gives it more than 2 GB. The
   e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
   that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
+- **Programs for Linux and Windows.** They run in the outer ring too, with page tables of their own, and aren't trusted either. What they ask goes to `linux`, which has no
+  unsafe code. They reach copies of the files that they were given, and nothing else: no network, no device, no app and no secret. Only files and text come out, and those are
+  checked like what an agent writes. The e2e case `programs` has one that tries to get out, and `crates/linux/tests/calls.frde` asks for random things.
 
 What it doesn't do yet:
 
@@ -866,6 +871,54 @@ stays, also under a build that doesn't offer it, and a newer version of the file
 changes nothing until you install it again, which replaces the code there. When a build comes with a newer one,
 Home says so, with a button that installs it. What the app holds stays, if the new code can work with it.
 
+## Programs for Linux and Windows
+
+The machine can run programs that were made for 64-bit Linux, as they are. There is no Linux in it: `crates/linux` answers
+what they ask its kernel for. Windows programs run on top of that with [Wine](https://www.winehq.org), also as it is.
+
+```sh
+./os program linux tools/programs.frde wine <folder with your own programs> wine.img   # Wine from WineHQ, and a shell and the usual tools from Ubuntu's packages
+./os program linux tools/programs.frde folder "A name for it" <folder> programs.img    # or any folder that looks like the root of a Linux system
+./os run --programs=wine.img
+```
+
+Then `/run hello.exe` starts one, and an agent does it with `program.run`. What isn't in a folder of Linux belongs in `/programs`.
+
+- **What goes in and comes out.** A program gets copies of the files of a folder, or of all files, and begins in that folder. When it has ended, the files that
+  it wrote, changed or deleted there are events like any others, by whoever started it, so they can be undone. Everything else that it did is gone, and the next one
+  starts with everything as the image has it. Links that it made, and files whose path has more than 512 bytes, don't come back, nor do
+  those after about the first 100,000, or more than the system keeps of all files together (32 MB), or than can be kept with the memory that is free by then, which takes up to 32 times as much for a moment (so about 14 to 28 MB with 1 GB), and it says so. That goes for what it deleted, too.
+- **What is not text** has `.base64` after its name in the system, and doesn't for the program, unless another file has the name without it.
+- **Text** has `\n` at the end of each line here, as everywhere in the system. If a program wrote `\r\n`, the next one gets `\n`, and the result says for which files.
+- **What others change meanwhile** stays as they made it. What the program wrote instead isn't kept, and it says so. Nor does a program replace a file
+  that it wasn't given, and it isn't given those whose names it can't have, such as `a//b`, or `a/b` next to a file `a`. That is said too.
+- **The image** is a disk of its own that is only read, with up to 200,000 files and folders whose names take 32 MB together. It isn't part of the log, so a machine without it has no programs, and says so. One that is damaged
+  or can't be read isn't used, and that is said too. The agent is shown the names in `/programs` up to 3 KB, and how many more there are.
+- **The power may fail** at any moment. The program is then started again from the beginning, with the files as they are by then. That's fine, because nothing that it did had left it.
+  One that was running each of the last three times that the system went down isn't started again.
+- **Windows.** A program draws them itself, in memory that it shares with the system over Wayland, the way that programs for Linux do today. They are all on one page,
+  "Running program", which opens with the first and closes with the last. Home has it too while you're elsewhere, with a button that stops the program. While that page is open, every key and the mouse are for the program, until Ctrl+K gives the keys
+  to the prompt and back. That there is a window, and its title, is an event, at most one a second. What is in it, and what is typed and pressed there, isn't, as it's lost with the program anyway.
+  So an agent can start and stop a game, but not see or play it. Of parts that lie on top of each other, the 32 in front are drawn, and at most eight times as many pixels as the screen has.
+- **Direct3D and OpenGL** are drawn by the processor, with [Mesa](https://mesa3d.org). A Windows version of Quake makes about 30 pictures a second in 800 × 600. Vulkan isn't there.
+- **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. They run one after another, and the system goes on next to them.
+  Only when a program with much memory makes a copy of itself, ends, or makes a large file longer again that it still shows in its memory, it waits until that is done. If all of a program waits
+  for something that can't happen any more, it ends at once.
+- **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 1 GB. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so about 10 MB with 1 GB). What the system keeps for itself
+  stays in long stretches, so a program that leaves only small holes between its pages is stopped although much is free. Like Linux, the system also ends how many
+  files, tasks, locks and waiting messages there can be, and tells the program.
+- **In a browser on another device** the window is shown and used the same way. The machine sends what changed in it since the last picture that the page drew, as JPEG,
+  and never has more than two on their way. So a slow connection gets fewer pictures, and not older ones. Colours are coarser while it moves, and sharp again once it's still.
+  When a game wants the mouse for itself, a click on the window gives it, and Escape gives it back. Escape alone also reaches the game. Keys that were down are let go when the page is left or its connection ends.
+  The size of the screen that a program finds is that of the page that was used last, from 800×600 to 1920×1200, and stays so until it ends.
+- **The website has none of this.** Its page is compiled without it (`for_the_website` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
+  any of the words that only this part says (`xtask/src/site.rs`).
+- **What isn't there:** the network, also not between two programs on the same machine, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads
+  and Wine use. Anything else gets the same answer as on an older Linux that doesn't have it yet.
+- In a web page there are none.
+
+`./os e2e programs` runs some of our own, and `./os e2e windows` downloads Wine and runs a Windows program and a game in its window. The second only runs when you name it.
+
 ## Your calendar and mail
 
 ```sh
@@ -1055,8 +1108,8 @@ Files and results:
   `file.find` searches files and apps by line, 100 at a time, and with the `path` of a file it gives each
   place in it. `file.list` lists a folder, and `file.edit` changes one piece of a file.
 - `view.read` and `history.read` read on in the same way, and `view.read` can `save` all of it in a file.
-- An answer from the web or of an app that is longer than 32 thousand characters is kept whole in a file
-  under `web/`, and the agent sees its start. When something else needs the room, the oldest of these go
+- An answer from the web, of an app or of a program that is longer than 32 thousand characters is kept whole in a file
+  under `web/` or `programs/`, and the agent sees its start. When something else needs the room, the oldest of these go
   first. One that is renamed or changed stays. If what it answers was made from a file, and that is
   erased, it goes too.
 - The agent sees what it did in this request: each command in short, and its result. The newest results are
@@ -1117,6 +1170,7 @@ place, the check shows what it said.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides. The exception is what goes to T3 Code,
   which does each thing once, however often it's told.
+- A program for Linux or Windows changes nothing but the files of its folder, and those only once, when it has ended.
 - An agent sees what its apps made of the answers they waited for, before its request is over.
 - What is left out of something for lack of room is said, to an agent and to an app.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
@@ -1140,6 +1194,7 @@ place, the check shows what it said.
 - **Large storage.** All files and apps are in memory, so together they can take a twelfth
   of the room for files on the disk, and at most 32 MB. In a browser that is about 2 MB.
 - **Isolation.** The system itself runs in one address space on one core. Only apps are apart from it.
+- **Windows of programs.** An agent can't see or use those for Linux and Windows, as no model is shown a picture.
 - **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
   in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.
 - **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as

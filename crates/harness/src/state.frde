@@ -1,9 +1,12 @@
 use crate::{permits::Permits, system::{system_app, SYSTEM_APPS}, tour::Tour, types::*};
+#[cfg(feature = "programs")]
+use crate::{Programs, Window};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
     rc::Rc,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
 use core::fmt;
@@ -198,7 +201,8 @@ pub(crate) fn timer_size(label: &str) -> usize {
     AROUND_TIMER + size_in_json(label)
 }
 fn request_size_beyond_what_always_fits(kind: &EffectKind, of: &[String]) -> usize {
-    (fos_json::to_string(kind).len() + list_size(of)).saturating_sub(PART_OF_A_REQUEST_THAT_ALWAYS_FITS)
+    let names = if kind.is_a_program() { NAMES_THAT_A_PROGRAM_CAN_GET_WHEN_IT_STARTS } else { list_size(of) };
+    (fos_json::to_string(kind).len() + names).saturating_sub(PART_OF_A_REQUEST_THAT_ALWAYS_FITS)
 }
 pub fn dollars(millionths: MillionthsOfADollar) -> String {
     let cents = millionths.saturating_add(9999) / 10_000;
@@ -298,6 +302,7 @@ pub struct Feedback {
 pub const ANY: &str = "*";
 
 const MOST_NAMES_BEFORE_IT_IS_ANY: usize = 100;
+const NAMES_THAT_A_PROGRAM_CAN_GET_WHEN_IT_STARTS: usize = MOST_NAMES_BEFORE_IT_IS_ANY * (MAX_PATH + 3);
 
 pub(crate) fn mark_that_says_nothing_of(name: &str) -> String {
     let n = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |n, b| (n ^ b as u64).wrapping_mul(0x100_0000_01b3));
@@ -388,6 +393,10 @@ impl Effect {
             EffectKind::Web(w) => w.describe(),
             EffectKind::Send { .. } if self.may_quote_what_was_erased => "A message".into(),
             EffectKind::Send { to, .. } => format!("The message to {to}"),
+            #[cfg(feature = "programs")]
+            EffectKind::Program(_) if self.may_quote_what_was_erased => "A program".into(),
+            #[cfg(feature = "programs")]
+            EffectKind::Program(p) => cut(&p.args.join(" "), 300),
             EffectKind::Model { .. } => "A question to the model".into(),
             EffectKind::Power { .. } => "Turning off".into(),
             EffectKind::Update { .. } => "Asking for an update".into(),
@@ -452,6 +461,8 @@ pub struct ChatItem {
     pub app: Option<AppOrTheSystem>,
     #[json(rename = "earlier", default)]
     pub earlier_news_it_replaced: u64,
+    #[json(default, skip_serializing_if = "Vec::is_empty")]
+    pub of: FilesItMayQuote,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
@@ -571,6 +582,11 @@ pub struct State {
     pub disk: Option<Disk>,
     #[json(default)]
     pub memory_for_apps: Option<MemoryForApps>,
+    #[cfg(feature = "programs")]
+    #[json(default, skip_serializing_if = "Option::is_none")]
+    pub programs: Option<Programs>,
+    #[cfg(feature = "programs")]
+    pub window: Option<Window>,
     pub versions: Option<Versions>,
     pub updating: bool,
     #[json(default)]
@@ -626,6 +642,10 @@ impl Default for State {
             network: None,
             disk: None,
             memory_for_apps: None,
+            #[cfg(feature = "programs")]
+            programs: None,
+            #[cfg(feature = "programs")]
+            window: None,
             versions: None,
             updating: false,
             permits: Permits::default(),
@@ -652,7 +672,7 @@ impl State {
     // WHY: this names every field, so a new one doesn't compile until someone decides whether scripts hear of it.
     pub(crate) fn told(&self, at: u64) -> Value {
         let State {
-            boots, events, files, timers, views, screens, screen_last_used, theme, budget, tour, network, disk, memory_for_apps, versions, updating, permits, turns, effects, chat, erasing, acts,
+            boots, events, files, timers, views, screens, screen_last_used, theme, budget, tour, network, disk, memory_for_apps, #[cfg(feature = "programs")] programs, #[cfg(feature = "programs")] window, versions, updating, permits, turns, effects, chat, erasing, acts,
             now: _, last_event_that_may_change_a_screen: _, next_id: _, last_done_by_hand_in: _, open_view_in_old_snapshots: _, recent: _, recent_at: _, ticks_in_a_row: _, signals: _, finished: _, typing_in: _,
             bytes_of_files_and_views: _, timer_bytes: _, bytes_that_can_make_way: _, spaces: _,
         } = self;
@@ -664,7 +684,8 @@ impl State {
             (name.clone(), one)
         };
         let effect = |(id, e): (&u64, &Effect)| json!({"id": id, "what": e.what(), "state": e.state, "asked_at": e.requested_at});
-        json!({
+        #[cfg_attr(not(feature = "programs"), expect(unused_mut, reason = "without programs there is nothing to add"))]
+        let mut told = json!({
             "now": at,
             "event": events,
             "starts": boots,
@@ -694,7 +715,13 @@ impl State {
             "passkeys": permits.passkeys_by_use(*disk),
             "waits_for_approval": permits.what_waits(at),
             "erasing": erasing.keys().collect::<Vec<_>>(),
-        })
+        });
+        #[cfg(feature = "programs")]
+        {
+            told["programs"] = json!(programs);
+            told["window"] = json!(window);
+        }
+        told
     }
 
     pub fn is_saved(&self) -> bool {
@@ -1048,7 +1075,7 @@ impl State {
     }
 
     fn put_in_chat(&mut self, turn: Option<u64>, from: Chat, text: String) {
-        self.add_to_chat(ChatItem { at: self.now, from, text, turn, app: None, earlier_news_it_replaced: 0 });
+        self.add_to_chat(ChatItem { at: self.now, from, text, turn, app: None, earlier_news_it_replaced: 0, of: vec![] });
     }
 
     fn add_to_chat(&mut self, item: ChatItem) {
@@ -1071,12 +1098,12 @@ impl State {
             }
             !theirs
         });
-        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(app.into()), earlier_news_it_replaced });
+        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(app.into()), earlier_news_it_replaced, of: vec![] });
     }
 
     fn replace_news_of_the_system(&mut self, text: String) {
         self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM));
-        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(THE_SYSTEM.into()), earlier_news_it_replaced: 0 });
+        self.add_to_chat(ChatItem { at: self.now, from: Chat::System, text, turn: None, app: Some(THE_SYSTEM.into()), earlier_news_it_replaced: 0, of: vec![] });
     }
 
     fn hear_of_versions(&mut self, versions: Option<Versions>, heard: Option<Heard>) {
@@ -1143,6 +1170,10 @@ impl State {
             Body::Booted => {
                 self.boots = self.boots.saturating_add(1);
                 self.network = None;
+                #[cfg(feature = "programs")]
+                {
+                    self.window = None;
+                }
                 self.nothing_runs_after_a_restart();
             }
             Body::TurnStarted { id, prompt } => {
@@ -1372,6 +1403,10 @@ impl State {
             }
             Body::DiskChanged { disk } => self.disk = Some(*disk),
             Body::MemoryChanged { for_apps } => self.memory_for_apps = Some(*for_apps),
+            #[cfg(feature = "programs")]
+            Body::ProgramsChanged { programs } => self.programs = programs.clone(),
+            #[cfg(feature = "programs")]
+            Body::WindowChanged { window } => self.window = window.clone(),
             Body::VersionsChanged { versions, heard } => self.hear_of_versions(versions.clone(), *heard),
             Body::PermissionAsked { permission } => self.permits.asked(permission, ev.at),
             Body::PermissionGiven { id, .. } | Body::PermissionEnded { id } => self.permits.ended(id),
@@ -1399,7 +1434,7 @@ impl State {
                 self.effects.insert(*id, e);
                 self.wait_for(*id, *turn_that_waits);
             }
-            Body::EffectStarted { id, apps_may_have_shown_the_model } => {
+            Body::EffectStarted { id, apps_may_have_shown_the_model, #[cfg(feature = "programs")] a_program_is_given } => {
                 if let Some(EffectKind::Model { turn }) = self.effects.get(id).map(|e| &e.kind) {
                     let turn = *turn;
                     let shown: Vec<String> = self.files_with_the_latest_first_if_there_are_many().into_iter().take(FILES_WHOSE_START_ANY_VERSION_SHOWED).flat_map(|(p, f)| f.of.iter().chain([p])).cloned().collect();
@@ -1409,6 +1444,8 @@ impl State {
                     }
                 }
                 if let Some(e) = self.effects.get_mut(id) {
+                    #[cfg(feature = "programs")]
+                    a_program_is_given.iter().for_each(|p| remember(&mut e.of, p));
                     e.state = EffectState::Running { since: ev.at };
                     e.attempts = e.attempts.saturating_add(1);
                 }
@@ -1457,6 +1494,7 @@ impl State {
                 let over = self.finished.iter_mut().map(|f| &mut f.did);
                 over.chain(self.turns.values_mut().map(|t| &mut t.did)).for_each(|d| d.changed.retain(can_still_be_brought_back));
                 self.turns_that_have_seen_something().for_each(|t| t.forget(path));
+                self.chat.iter_mut().filter(|c| may_quote(&c.of, path)).for_each(|c| _ = gone(&mut c.text));
                 for made in self.files_that_may_quote(path) {
                     self.set_file(&made, None);
                     self.turns_that_have_seen_something().for_each(|t| t.forget(&made));
@@ -1622,6 +1660,15 @@ impl State {
         }
     }
 
+    pub(crate) fn a_name_that_no_file_has(&self, name: String) -> String {
+        let mut free = name.clone();
+        let mut n = 2;
+        while self.files.contains_key(&free) {
+            free = format!("{name} ({n})");
+            n += 1;
+        }
+        free
+    }
     pub(crate) fn files_that_may_quote(&self, path: &str) -> Vec<String> {
         self.files.iter().filter(|(_, f)| may_quote(&f.of, path)).map(|(p, _)| p.clone()).collect()
     }
@@ -1689,6 +1736,8 @@ impl State {
             if matches!(e.kind, EffectKind::App { .. }) {
                 let could_be_worked_on_since = now;
                 e.requested_at = could_be_worked_on_since;
+            }
+            if matches!(e.kind, EffectKind::App { .. }) || e.kind.is_a_program() {
                 e.times_the_system_went_down_on_it += matches!(e.state, EffectState::Running { .. }) as u32;
             }
             if matches!(e.state, EffectState::Running { .. }) {
@@ -1723,6 +1772,8 @@ impl State {
                 return;
             }
             EffectKind::Send { .. } | EffectKind::Web(_) => e.what(),
+            #[cfg(feature = "programs")]
+            EffectKind::Program(_) => e.what(),
             EffectKind::Update { .. } => {
                 let by = e.by.clone();
                 self.effects.remove(&id);
@@ -1753,6 +1804,7 @@ impl State {
         }
         let Some(e) = self.effects.get_mut(&id) else { return };
         let sending = matches!(kind, EffectKind::Send { .. });
+        let is_a_program = e.kind.is_a_program();
         let whose = match &kind {
             EffectKind::Web(w) if !e.may_quote_what_was_erased => format!("Your request to {}", w.host()),
             _ => what.clone(),
@@ -1771,6 +1823,7 @@ impl State {
             EffectResult::Failed(why) => {
                 (Chat::Error, format!("{whose} didn't go through: {why}"), format!("{what} didn't go through: {why}"))
             }
+            EffectResult::Ok(text) if kind.is_a_program() => (Chat::System, cut(&format!("{what}: {text}"), LONGEST_IN_THE_CHAT / 2), format!("{what}: {text}")),
             EffectResult::Ok(text) if sending => (Chat::System, format!("{what} was sent"), format!("{what} was sent. {text}")),
             EffectResult::Ok(text) => (Chat::System, format!("{what}: {text}"), format!("{what}: {text}")),
             EffectResult::Answer { status, body, truncated } => {
@@ -1788,6 +1841,7 @@ impl State {
             self.effects.remove(&id);
         }
         let was_made_from_a_file = !of.is_empty();
+        let quoted_in_the_chat = if kind.is_a_program() { of.clone() } else { vec![] };
         if let EffectResult::Filed { path, .. } = result {
             of.push(path.clone());
         }
@@ -1801,11 +1855,17 @@ impl State {
             }
         }
         if was_made_from_a_file && from == Chat::Error {
-            let says_not_where_it_went = if sending { "A message didn't go through." } else { "A request to the web didn't go through." };
+            let says_not_where_it_went = match sending {
+                _ if is_a_program => "A program couldn't do its work.",
+                true => "A message didn't go through.",
+                false => "A request to the web didn't go through.",
+            };
             self.signal(json!({"type": "failed", "text": says_not_where_it_went}));
             self.put_in_chat(None, from, for_people);
-        } else {
+        } else if quoted_in_the_chat.is_empty() {
             self.say(from, for_people);
+        } else {
+            self.add_to_chat(ChatItem { at: self.now, from, text: for_people, turn: None, app: None, earlier_news_it_replaced: 0, of: quoted_in_the_chat });
         }
     }
 
@@ -1858,9 +1918,15 @@ impl State {
         all
     }
 
+    fn what_ran_each_time_the_system_went_down(&self) -> impl Iterator<Item = (&u64, &Effect)> {
+        self.effects.iter().filter(|(_, e)| e.times_the_system_went_down_on_it >= TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK)
+    }
+    pub(crate) fn programs_that_ran_each_time_the_system_went_down(&self) -> Vec<u64> {
+        self.what_ran_each_time_the_system_went_down().filter(|(_, e)| e.kind.is_a_program()).map(|(id, _)| *id).collect()
+    }
+
     pub(crate) fn apps_that_worked_on_it_each_time_the_system_went_down(&self) -> Vec<String> {
-        let its = self.effects.values().filter(|e| e.times_the_system_went_down_on_it >= TIMES_IT_MAY_GO_DOWN_ON_THE_SAME_WORK);
-        its.filter_map(|e| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
+        self.what_ran_each_time_the_system_went_down().filter_map(|(_, e)| if let EffectKind::App { name, .. } = &e.kind { Some(name.clone()) } else { None }).collect()
     }
 
     pub fn has_the_memory_that_it_waits_for(&self, app: &str) -> Vec<&str> {
@@ -1921,6 +1987,10 @@ pub(crate) fn summary(ev: &Event, state_before: Option<&State>) -> String {
 fn wanted(effect: &EffectKind, of: &[String]) -> String {
     match effect {
         EffectKind::Web(w) if !of.is_empty() => format!("{} something on the web", w.method),
+        #[cfg(feature = "programs")]
+        EffectKind::Program(_) if !of.is_empty() => "run a program".into(),
+        #[cfg(feature = "programs")]
+        EffectKind::Program(p) => clip(&p.describe()),
         EffectKind::Send { .. } if !of.is_empty() => "send a message".into(),
         EffectKind::Model { .. } => "call the model".to_string(),
         EffectKind::Send { to, body } => clip(&format!("send to {to}: {body}")),
@@ -1986,6 +2056,16 @@ pub(crate) fn describe(body: &Body, state_before: Option<&State>) -> String {
         Body::NetworkChanged { address: Some(a) } => format!("network up, address {a}"),
         Body::NetworkChanged { address: None } => "network down".to_string(),
         Body::MemoryChanged { for_apps: m } => format!("apps can use {} MB of memory, and {} MB in the background", m.megabytes_at_once, m.megabytes_in_background),
+        #[cfg(feature = "programs")]
+        Body::ProgramsChanged { programs: Some(p) } if p.cannot_be_read => "there is a disk with programs for Linux or Windows, but it can't be read".to_string(),
+        #[cfg(feature = "programs")]
+        Body::ProgramsChanged { programs: Some(p) } => format!("programs for Linux or Windows are there: {}", clip(&p.name)),
+        #[cfg(feature = "programs")]
+        Body::WindowChanged { window: Some(w) } => format!("program {} shows a window: {}", w.of, clip(&w.title)),
+        #[cfg(feature = "programs")]
+        Body::WindowChanged { window: None } => "no program shows a window any more".to_string(),
+        #[cfg(feature = "programs")]
+        Body::ProgramsChanged { programs: None } => "there are no programs for Linux or Windows any more".to_string(),
         Body::DiskChanged { disk: Disk { saved, locked } } => {
             format!("the disk is {} and {}", if *saved { "there" } else { "missing, so nothing is saved," }, if *locked { "locked with a passkey" } else { "not locked" })
         }
@@ -2008,6 +2088,8 @@ pub(crate) fn describe(body: &Body, state_before: Option<&State>) -> String {
                 EffectKind::Model { .. } => "model".to_string(),
                 EffectKind::Send { .. } => "send".to_string(),
                 EffectKind::Web(_) => wanted(effect, of),
+                #[cfg(feature = "programs")]
+                EffectKind::Program(_) => wanted(effect, of),
                 EffectKind::Power { .. } => "power".to_string(),
                 EffectKind::Update { .. } => "update".to_string(),
                 EffectKind::App { .. } => wanted(effect, of),
@@ -2239,10 +2321,10 @@ mod tests {
                 Body::Spent { turn: N, millionths: N },
                 Body::EffectRequested { id: N, effect: EffectKind::Model { turn: N }, turn_that_waits: Some(N), of: Vec::new() },
                 Body::EffectRequested { id: N, effect: watch.clone(), turn_that_waits: Some(N), of: Vec::new() },
-                Body::EffectStarted { id: N, apps_may_have_shown_the_model: Vec::new() },
+                Body::EffectStarted { id: N, apps_may_have_shown_the_model: Vec::new(), #[cfg(feature = "programs")] a_program_is_given: Vec::new() },
                 Body::EffectRetry { id: N, not_before: N, reason: String::new() },
                 Body::EffectRequested { id: N, effect: send(), turn_that_waits: None, of: Vec::new() },
-                Body::EffectStarted { id: N, apps_may_have_shown_the_model: Vec::new() },
+                Body::EffectStarted { id: N, apps_may_have_shown_the_model: Vec::new(), #[cfg(feature = "programs")] a_program_is_given: Vec::new() },
                 Body::Booted,
                 Body::EffectResolved { id: N, again: true },
                 Body::Rewound { to_after_event: N, time: N, what: None, back: Vec::from([Back { name: "v".into(), view: true, is_again_as_after_event: N }]), undid_turn: Some(N) },
@@ -2275,7 +2357,7 @@ mod tests {
         let agent = Actor::Agent { turn: 1 };
         happened(&mut s, 1, Actor::User, None, Body::TurnStarted { id: 1, prompt: "restart".into() });
         happened(&mut s, 1, agent, None, Body::EffectRequested { id: 2, effect: EffectKind::Power { reboot: true }, turn_that_waits: None, of: Vec::new() });
-        happened(&mut s, 1, Actor::System, None, Body::EffectStarted { id: 2, apps_may_have_shown_the_model: Vec::new() });
+        happened(&mut s, 1, Actor::System, None, Body::EffectStarted { id: 2, apps_may_have_shown_the_model: Vec::new(), #[cfg(feature = "programs")] a_program_is_given: Vec::new() });
         happened(&mut s, 2, Actor::System, None, Body::Booted);
         assert!(s.effects.is_empty(), "it would restart again");
         assert_eq!(s.turns[&1].feedback.last().unwrap().text, "The computer restarted.");

@@ -1,0 +1,618 @@
+use crate::{
+    node::{Is, Node}, number::*, open::{open, Open, What}, sockets::Socket, windows::{Buffer, Look, Role, Screen, Surface}, words::half, Machine, Nanoseconds,
+};
+use alloc::{collections::{BTreeMap, VecDeque}, rc::Rc, string::String, vec, vec::Vec};
+
+const MOST_THINGS: usize = 1 << 14;
+const MOST_AT_ONCE: usize = 64 << 10;
+const MOST_THAT_WAITS_FOR_IT: usize = 1 << 20;
+const LONGEST_TITLE: usize = 200;
+const LARGEST_SIDE: i32 = 1 << 14;
+const LARGEST_POOL: i32 = 1 << 30;
+const MOST_CALLBACKS: usize = 1 << 10;
+const MOST_PARTS_OF_ONE: usize = 1 << 10;
+const DEEPEST: usize = 32;
+const WHAT_IS_TOO_MUCH: u32 = 2;
+const WITH_ALPHA: u32 = 0;
+const WITHOUT_ALPHA: u32 = 1;
+const A_MAP_OF_KEYS_AS_TEXT: u32 = 1;
+const SUPPORTS_POINTER_AND_KEYBOARD: u32 = 3;
+const MAXIMIZED: u32 = 1;
+const FULLSCREEN: u32 = 2;
+const ACTIVATED: u32 = 4;
+const CURRENT_AND_PREFERRED: u32 = 3;
+const THE_DISPLAY: u32 = 1;
+pub const KEYS: &str = "xkb_keymap { xkb_keycodes { include \"evdev+aliases(qwerty)\" }; xkb_types { include \"complete\" }; xkb_compat { include \"complete\" }; xkb_symbols { include \"pc+us+inet(evdev)\" }; };\0";
+
+pub struct Broken;
+type Done = Result<(), Broken>;
+
+pub enum Thing<M: Machine> {
+    Display,
+    Registry,
+    Compositor,
+    Region,
+    Shm,
+    Pool { file: Rc<Node<M>>, len: i32 },
+    Buffer(Rc<Buffer<M>>),
+    Surface,
+    Seat,
+    Pointer,
+    Keyboard,
+    Touch,
+    Output,
+    Subcompositor,
+    Subsurface(u32),
+    Windows,
+    Positioner { size: (i32, i32), at: (i32, i32) },
+    OfAWindow(u32),
+    Toplevel(u32),
+    Popup(u32),
+    Viewporter,
+    Viewport(u32),
+    OutputManager,
+    MoreOfTheOutput,
+    Constraints,
+    Lock { surface: u32, was_told: bool },
+    Confinement,
+    RelativePointers,
+    RelativePointer,
+}
+
+const OFFERED: [(&str, u32); 10] = [
+    ("wl_compositor", 4),
+    ("wl_subcompositor", 1),
+    ("wp_viewporter", 1),
+    ("zxdg_output_manager_v1", 2),
+    ("zwp_relative_pointer_manager_v1", 1),
+    ("zwp_pointer_constraints_v1", 1),
+    ("wl_shm", 1),
+    ("wl_output", 2),
+    ("wl_seat", 5),
+    ("xdg_wm_base", 2),
+];
+
+pub struct Said(Vec<u8>);
+impl Said {
+    pub fn by(thing: u32, event: u32) -> Said {
+        Said([thing.to_le_bytes(), event.to_le_bytes()].concat())
+    }
+    pub fn n(mut self, n: u32) -> Said {
+        self.0.extend(n.to_le_bytes());
+        self
+    }
+    pub fn i(self, n: i32) -> Said {
+        self.n(n as u32)
+    }
+    pub fn in_256ths(self, n: i32) -> Said {
+        self.i(n.saturating_mul(256))
+    }
+    pub fn list(mut self, all: &[u32]) -> Said {
+        self = self.n(all.len() as u32 * 4);
+        all.iter().fold(self, |s, n| s.n(*n))
+    }
+    pub fn text(mut self, t: &str) -> Said {
+        self = self.n(t.len() as u32 + 1);
+        self.0.extend(t.as_bytes());
+        self.0.push(0);
+        self.0.resize(self.0.len().next_multiple_of(4), 0);
+        self
+    }
+    fn whole(mut self) -> Vec<u8> {
+        let (len, event) = (self.0.len() as u32, half(&self.0, 4));
+        self.0[4..8].copy_from_slice(&(len << 16 | event).to_le_bytes());
+        self.0
+    }
+}
+
+struct Words<'a>(&'a [u8]);
+impl Words<'_> {
+    fn n(&mut self) -> Result<u32, Broken> {
+        let (n, rest) = self.0.split_first_chunk::<4>().ok_or(Broken)?;
+        self.0 = rest;
+        Ok(u32::from_le_bytes(*n))
+    }
+    fn i(&mut self) -> Result<i32, Broken> {
+        Ok(self.n()? as i32)
+    }
+    fn two(&mut self) -> Result<(i32, i32), Broken> {
+        Ok((self.i()?, self.i()?))
+    }
+    fn text(&mut self) -> Result<String, Broken> {
+        let len = self.n()? as usize;
+        let all = len.checked_next_multiple_of(4).filter(|all| *all <= self.0.len()).ok_or(Broken)?;
+        let (text, rest) = self.0.split_at(all);
+        self.0 = rest;
+        Ok(String::from_utf8_lossy(&text[..len.saturating_sub(1)]).into_owned())
+    }
+}
+
+pub struct Client<M: Machine> {
+    socket: Rc<Socket<M>>,
+    news_when_it_was_heard: u64,
+    came: Vec<u8>,
+    files: VecDeque<Rc<Open<M>>>,
+    to_say: VecDeque<(Vec<u8>, Vec<Rc<Open<M>>>)>,
+    pub things: BTreeMap<u32, Thing<M>>,
+    pub surfaces: BTreeMap<u32, Surface<M>>,
+    pub callbacks: Vec<u32>,
+}
+
+impl<M: Machine> Client<M> {
+    pub fn new(socket: Rc<Socket<M>>) -> Client<M> {
+        Client { socket, news_when_it_was_heard: 0, came: vec![], files: VecDeque::new(), to_say: VecDeque::new(), things: BTreeMap::from([(THE_DISPLAY, Thing::Display)]), surfaces: BTreeMap::new(), callbacks: vec![] }
+    }
+    pub fn say(&mut self, s: Said) {
+        match self.to_say.back_mut().filter(|(_, files)| files.is_empty()) {
+            Some((last, _)) => last.extend(s.whole()),
+            None => self.to_say.push_back((s.whole(), vec![])),
+        }
+    }
+    fn say_with(&mut self, s: Said, file: Rc<Open<M>>) {
+        self.to_say.push_back((s.whole(), vec![file]));
+    }
+    pub fn all(&self, is: impl Fn(&Thing<M>) -> bool) -> Vec<u32> {
+        self.things.iter().filter(|(_, t)| is(t)).map(|(id, _)| *id).collect()
+    }
+    pub fn is_gone(&mut self, id: u32) {
+        self.things.remove(&id);
+        self.say(Said::by(THE_DISPLAY, 1).n(id));
+    }
+    pub fn flush(&mut self) -> Result<bool, Broken> {
+        let mut any = false;
+        while let Some((bytes, files)) = self.to_say.front_mut() {
+            match self.socket.send(bytes, core::mem::take(files), None, false) {
+                Ok(n) if n == bytes.len() => {
+                    self.to_say.pop_front();
+                }
+                Ok(n) => {
+                    bytes.drain(..n);
+                }
+                Err(crate::open::No::Error(EAGAIN)) => break,
+                Err(_) => return Err(Broken),
+            }
+            any = true;
+        }
+        let waits: usize = self.to_say.iter().map(|(b, _)| b.len()).sum();
+        if waits > MOST_THAT_WAITS_FOR_IT { Err(Broken) } else { Ok(any) }
+    }
+    pub fn has_news(&mut self) -> bool {
+        let news = self.socket.news();
+        core::mem::replace(&mut self.news_when_it_was_heard, news) != news
+    }
+}
+
+fn no_more<M: Machine>(files: Vec<Rc<Open<M>>>, to: &mut VecDeque<Rc<Open<M>>>) -> Done {
+    to.extend(files);
+    if to.len() > MOST_CALLBACKS { Err(Broken) } else { Ok(()) }
+}
+
+pub fn listen<M: Machine>(screen: &mut Screen<M>, id: u64, now: Nanoseconds) -> Result<bool, Broken> {
+    let mut any = false;
+    loop {
+        let Some(c) = screen.clients.get_mut(&id) else { return Ok(any) };
+        match c.socket.receive(MOST_AT_ONCE, false, false) {
+            Ok((bytes, _)) if bytes.is_empty() => return Err(Broken),
+            Ok((bytes, came)) => {
+                c.came.extend(bytes);
+                no_more(came.files, &mut c.files)?;
+            }
+            Err(crate::open::No::Error(EAGAIN)) => return Ok(any),
+            Err(_) => return Err(Broken),
+        }
+        any = true;
+        let all = core::mem::take(&mut c.came);
+        let mut rest = &all[..];
+        while rest.len() >= 8 {
+            let (thing, what) = (half(rest, 0), half(rest, 4));
+            let len = (what >> 16) as usize;
+            if len < 8 || len % 4 != 0 {
+                return Err(Broken);
+            }
+            if len > rest.len() {
+                break;
+            }
+            answer(screen, id, thing, what & 0xffff, Words(&rest[8..len]), now)?;
+            rest = &rest[len..];
+        }
+        if let Some(c) = screen.clients.get_mut(&id) {
+            c.came = rest.to_vec();
+        }
+    }
+}
+
+fn is_offered<M: Machine>(name: &str) -> Option<Thing<M>> {
+    Some(match name {
+        "wl_compositor" => Thing::Compositor,
+        "wl_subcompositor" => Thing::Subcompositor,
+        "wp_viewporter" => Thing::Viewporter,
+        "zxdg_output_manager_v1" => Thing::OutputManager,
+        "zwp_relative_pointer_manager_v1" => Thing::RelativePointers,
+        "zwp_pointer_constraints_v1" => Thing::Constraints,
+        "wl_shm" => Thing::Shm,
+        "wl_output" => Thing::Output,
+        "wl_seat" => Thing::Seat,
+        "xdg_wm_base" => Thing::Windows,
+        _ => return None,
+    })
+}
+
+fn answer<M: Machine>(screen: &mut Screen<M>, id: u64, by: u32, what: u32, mut w: Words, now: Nanoseconds) -> Done {
+    let size = screen.size;
+    let serial = screen.next_serial();
+    let Some(c) = screen.clients.get_mut(&id) else { return Err(Broken) };
+    let Some(thing) = c.things.get(&by) else { return Err(Broken) };
+    if c.things.len() > MOST_THINGS {
+        return Err(Broken);
+    }
+    let mut new = |c: &mut Client<M>, id: u32, t: Thing<M>| if id == 0 || c.things.contains_key(&id) { Err(Broken) } else {
+        c.things.insert(id, t);
+        Ok(())
+    };
+    match (thing, what) {
+        (Thing::Display, 0) => {
+            let id = w.n()?;
+            c.say(Said::by(id, 0).n(serial));
+            c.say(Said::by(THE_DISPLAY, 1).n(id));
+        }
+        (Thing::Display, 1) => {
+            let id = w.n()?;
+            new(c, id, Thing::Registry)?;
+            for (n, (name, version)) in OFFERED.iter().enumerate() {
+                c.say(Said::by(id, 0).n(n as u32 + 1).text(name).n(*version));
+            }
+        }
+        (Thing::Registry, 0) => {
+            let (_number, name, version, id) = (w.n()?, w.text()?, w.n()?, w.n()?);
+            new(c, id, is_offered(&name).ok_or(Broken)?)?;
+            match &name[..] {
+                "wl_shm" => [WITH_ALPHA, WITHOUT_ALPHA].into_iter().for_each(|f| c.say(Said::by(id, 0).n(f))),
+                "wl_output" => {
+                    c.say(Said::by(id, 0).i(0).i(0).i(size.0 / 4).i(size.1 / 4).i(0).text("frde_os").text("screen").i(0));
+                    c.say(Said::by(id, 1).n(CURRENT_AND_PREFERRED).i(size.0).i(size.1).i(60_000));
+                    if version >= 2 {
+                        c.say(Said::by(id, 3).i(1));
+                        c.say(Said::by(id, 2));
+                    }
+                }
+                "wl_seat" => {
+                    c.say(Said::by(id, 0).n(SUPPORTS_POINTER_AND_KEYBOARD));
+                    if version >= 2 {
+                        c.say(Said::by(id, 1).text("seat"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        (Thing::Compositor, 0) => {
+            let id = w.n()?;
+            new(c, id, Thing::Surface)?;
+            c.surfaces.insert(id, Surface::new());
+        }
+        (Thing::Compositor, 1) => new(c, w.n()?, Thing::Region)?,
+        (Thing::Shm, 0) => {
+            let (id, len) = (w.n()?, w.i()?);
+            let file = c.files.pop_front().ok_or(Broken)?;
+            let file = file.node().filter(|n| matches!(n.is, Is::File(_))).ok_or(Broken)?.clone();
+            if !(1..=LARGEST_POOL).contains(&len) {
+                return Err(Broken);
+            }
+            new(c, id, Thing::Pool { file, len })?;
+        }
+        (Thing::Pool { file, len }, 0) => {
+            let (id, at, (width, height), stride, format) = (w.n()?, w.i()?, w.two()?, w.i()?, w.n()?);
+            let fits = (1..=LARGEST_SIDE).contains(&width) && (1..=LARGEST_SIDE).contains(&height) && at >= 0 && stride >= width * 4 && at as i64 + stride as i64 * height as i64 <= *len as i64;
+            if !fits || format > WITHOUT_ALPHA {
+                return Err(Broken);
+            }
+            let b = Buffer { id, file: file.clone(), at: at as u64, size: (width, height), stride: stride as u64, has_alpha: format == WITH_ALPHA };
+            new(c, id, Thing::Buffer(Rc::new(b)))?;
+        }
+        (Thing::Pool { file, len }, 2) => {
+            let more = w.i()?;
+            if !(*len..=LARGEST_POOL).contains(&more) {
+                return Err(Broken);
+            }
+            let file = file.clone();
+            c.things.insert(by, Thing::Pool { file, len: more });
+        }
+        (Thing::Surface, n) => return surface(screen, id, by, n, w, now),
+        (Thing::Subcompositor, 1) => {
+            let (new_id, surface, parent) = (w.n()?, w.n()?, w.n()?);
+            new(c, new_id, Thing::Subsurface(surface))?;
+            c.becomes_a_part(surface, parent, (0, 0))?;
+        }
+        (Thing::Subsurface(s), 0) => {
+            let s = *s;
+            c.has_no_role(s);
+            c.is_gone(by);
+        }
+        (Thing::Subsurface(s), 1) => {
+            let s = *s;
+            let to = w.two()?;
+            if let Some(Role::PartOf { at, .. }) = c.surfaces.get_mut(&s).map(|s| &mut s.role) {
+                *at = to;
+            }
+        }
+        (Thing::Subsurface(s), 2 | 3) => {
+            let (s, other) = (*s, w.n()?);
+            if let Some(Role::PartOf { parent, .. }) = c.surfaces.get(&s).map(|s| &s.role) {
+                let parent = *parent;
+                if let Some(p) = c.surfaces.get_mut(&parent) {
+                    p.parts.retain(|o| *o != s);
+                    let next_to = p.parts.iter().position(|o| *o == other).map_or(0, |i| i + (what == 2) as usize);
+                    p.parts.insert(next_to, s);
+                }
+            }
+        }
+        (Thing::Subsurface(_), 4 | 5) => {}
+        (Thing::Windows, 1) => new(c, w.n()?, Thing::Positioner { size: (1, 1), at: (0, 0) })?,
+        (Thing::Windows, 2) => {
+            let (new_id, surface) = (w.n()?, w.n()?);
+            if !c.surfaces.contains_key(&surface) {
+                return Err(Broken);
+            }
+            new(c, new_id, Thing::OfAWindow(surface))?;
+        }
+        (Thing::Windows, 3) | (Thing::OfAWindow(_), 4) => {}
+        (Thing::Positioner { at, .. }, 1) => {
+            let at = *at;
+            c.things.insert(by, Thing::Positioner { size: w.two()?, at });
+        }
+        (Thing::Positioner { size, at }, 2 | 6) => {
+            let (size, at, more) = (*size, *at, w.two()?);
+            c.things.insert(by, Thing::Positioner { size, at: (at.0.saturating_add(more.0), at.1.saturating_add(more.1)) });
+        }
+        (Thing::Positioner { .. }, 3..=5 | 7..=9) => {}
+        (Thing::OfAWindow(s), 1) => {
+            let (s, new_id) = (*s, w.n()?);
+            new(c, new_id, Thing::Toplevel(s))?;
+            c.gets_its_role(s, Role::Window { of: by, toplevel: new_id, title: String::new(), was_told: false, state: ACTIVATED, at: None })?;
+        }
+        (Thing::OfAWindow(s), 2) => {
+            let (s, new_id, parent, positioner) = (*s, w.n()?, w.n()?, w.n()?);
+            let Some(Thing::Positioner { size, at }) = c.things.get(&positioner) else { return Err(Broken) };
+            let (size, at) = (*size, *at);
+            let Some(Thing::OfAWindow(parent)) = c.things.get(&parent) else { return Err(Broken) };
+            let parent = *parent;
+            new(c, new_id, Thing::Popup(s))?;
+            c.becomes_a_part(s, parent, at)?;
+            c.say(Said::by(new_id, 0).i(at.0).i(at.1).i(size.0).i(size.1));
+            c.say(Said::by(by, 0).n(serial));
+        }
+        (Thing::OfAWindow(s), 3) => {
+            let (s, at) = (*s, w.two()?);
+            c.surfaces.get_mut(&s).ok_or(Broken)?.begins_at = at;
+        }
+        (Thing::Toplevel(s), n) => {
+            let s = *s;
+            return toplevel(screen, id, by, s, n, w);
+        }
+        (Thing::Popup(_), 1) => {}
+        (Thing::Viewporter, 1) => {
+            let (new_id, surface) = (w.n()?, w.n()?);
+            new(c, new_id, Thing::Viewport(surface))?;
+        }
+        (Thing::Viewport(s), n @ (0 | 1 | 2)) => {
+            let s = *s;
+            let part = if n == 1 { Some((w.two()?, w.two()?)).filter(|(_, size)| size.0 > 0 && size.1 > 0) } else { None };
+            let shown = if n == 2 { Some(w.two()?).filter(|size| size.0 > 0 && size.1 > 0) } else { None };
+            if let Some(s) = c.surfaces.get_mut(&s) {
+                let next = &mut s.next;
+                match n {
+                    0 => (next.part, next.shown_as) = (None, None),
+                    1 => next.part = part,
+                    _ => next.shown_as = shown.map(|(w, h)| (w.min(LARGEST_SIDE), h.min(LARGEST_SIDE))),
+                }
+            }
+            if n == 0 {
+                c.is_gone(by);
+            }
+        }
+        (Thing::OutputManager, 1) => {
+            let (new_id, _output) = (w.n()?, w.n()?);
+            new(c, new_id, Thing::MoreOfTheOutput)?;
+            c.say(Said::by(new_id, 0).i(0).i(0));
+            c.say(Said::by(new_id, 1).i(size.0).i(size.1));
+            c.say(Said::by(new_id, 3).text("screen"));
+            c.say(Said::by(new_id, 2));
+        }
+        (Thing::Seat, 0) => new(c, w.n()?, Thing::Pointer)?,
+        (Thing::Seat, 1) => {
+            let new_id = w.n()?;
+            new(c, new_id, Thing::Keyboard)?;
+            return a_keyboard_is_here(screen, id, new_id);
+        }
+        (Thing::Seat, 2) => new(c, w.n()?, Thing::Touch)?,
+        (Thing::Pointer, 0) => {
+            let (_serial, surface, held_at) = (w.n()?, w.n()?, w.two()?);
+            if c.surfaces.get(&surface).is_some_and(|s| !matches!(s.role, Role::Pointer)) {
+                c.gets_its_role(surface, Role::Pointer)?;
+            }
+            screen.pointer_looks_like(id, surface, held_at);
+        }
+        (Thing::Constraints, n @ (1 | 2)) => {
+            let (new_id, surface) = (w.n()?, w.n()?);
+            new(c, new_id, if n == 1 { Thing::Lock { surface, was_told: false } } else { Thing::Confinement })?;
+            if n == 1 {
+                screen.lock_if_it_is_there(id);
+            } else {
+                c.say(Said::by(new_id, 0));
+            }
+        }
+        (Thing::Lock { .. }, 1 | 2) | (Thing::Confinement, 1) | (Thing::Region, 1 | 2) => {}
+        (Thing::RelativePointers, 1) => new(c, w.n()?, Thing::RelativePointer)?,
+        (Thing::Pool { .. }, 1) | (Thing::Pointer | Thing::Keyboard | Thing::Touch, 0 | 1) | (Thing::Seat, 3) | (Thing::Output, 0) => c.is_gone(by),
+        (Thing::Display | Thing::Registry | Thing::Compositor | Thing::Shm, _) => return Err(Broken),
+        (Thing::Buffer(_) | Thing::Region | Thing::Subcompositor | Thing::Windows | Thing::Positioner { .. } | Thing::Viewporter | Thing::OutputManager | Thing::MoreOfTheOutput | Thing::Constraints | Thing::Lock { .. } | Thing::Confinement | Thing::RelativePointers | Thing::RelativePointer, 0) => c.is_gone(by),
+        (Thing::OfAWindow(s), 0) => {
+            let s = *s;
+            c.has_no_role(s);
+            c.is_gone(by);
+            screen.shows(id, s, false);
+        }
+        (Thing::Popup(s), 0) => {
+            let s = *s;
+            c.has_no_role(s);
+            c.is_gone(by);
+            screen.changed();
+        }
+        _ => return Err(Broken),
+    }
+    Ok(())
+}
+
+fn a_keyboard_is_here<M: Machine>(screen: &mut Screen<M>, id: u64, keyboard: u32) -> Done {
+    let file = screen.file_with_keys.clone();
+    let focus = screen.window_with_the_keys().filter(|(c, _)| *c == id);
+    let serial = screen.next_serial();
+    let Some(c) = screen.clients.get_mut(&id) else { return Err(Broken) };
+    const ONLY_TO_READ: u32 = 0;
+    c.say_with(Said::by(keyboard, 0).n(A_MAP_OF_KEYS_AS_TEXT).n(KEYS.len() as u32), open(What::Node(file), ONLY_TO_READ));
+    c.say(Said::by(keyboard, 5).i(25).i(500));
+    if let Some((_, surface)) = focus {
+        c.say(Said::by(keyboard, 1).n(serial).n(surface).list(&[]));
+    }
+    Ok(())
+}
+
+pub fn below<M: Machine>(c: &Client<M>, surface: u32) -> Vec<u32> {
+    let mut all = vec![surface];
+    while let Some(Role::PartOf { parent, .. }) = all.last().and_then(|s| c.surfaces.get(s)).map(|s| &s.role) {
+        if all.len() > DEEPEST {
+            break;
+        }
+        all.push(*parent);
+    }
+    all
+}
+
+impl<M: Machine> Client<M> {
+    fn gets_its_role(&mut self, s: u32, role: Role) -> Done {
+        let s = self.surfaces.get_mut(&s).filter(|s| matches!(s.role, Role::None)).ok_or(Broken)?;
+        s.role = role;
+        Ok(())
+    }
+    fn becomes_a_part(&mut self, s: u32, parent: u32, at: (i32, i32)) -> Done {
+        let all = below(self, parent);
+        let p = self.surfaces.get(&parent).ok_or(Broken)?;
+        if all.contains(&s) || all.len() >= DEEPEST || p.parts.len() >= MOST_PARTS_OF_ONE {
+            return Err(Broken);
+        }
+        self.gets_its_role(s, Role::PartOf { parent, at })?;
+        self.surfaces.get_mut(&parent).ok_or(Broken)?.parts.push(s);
+        Ok(())
+    }
+    fn has_no_role(&mut self, s: u32) {
+        let Some(role) = self.surfaces.get_mut(&s).map(|s| core::mem::replace(&mut s.role, Role::None)) else { return };
+        if let Role::PartOf { parent, .. } = role {
+            if let Some(p) = self.surfaces.get_mut(&parent) {
+                p.parts.retain(|o| *o != s);
+            }
+        }
+    }
+    pub fn is_told_why_it_ends(&mut self) {
+        self.say(Said::by(THE_DISPLAY, 0).n(THE_DISPLAY).n(WHAT_IS_TOO_MUCH).text("It asked the screen for something that it doesn't have, or for more than there is room for"));
+        let _may_not_listen_any_more = self.flush();
+    }
+    fn tell_its_size(&mut self, s: u32, serial: u32, screen: (i32, i32)) {
+        let Some(Role::Window { of, toplevel, state, was_told, .. }) = self.surfaces.get_mut(&s).map(|s| &mut s.role) else { return };
+        *was_told = true;
+        let (of, toplevel, state) = (*of, *toplevel, *state);
+        let (w, h) = if state == ACTIVATED { (0, 0) } else { screen };
+        let all = [state, ACTIVATED];
+        self.say(Said::by(toplevel, 0).i(w).i(h).list(if state == ACTIVATED { &all[..1] } else { &all }));
+        self.say(Said::by(of, 0).n(serial));
+    }
+}
+
+fn surface<M: Machine>(screen: &mut Screen<M>, id: u64, by: u32, what: u32, mut w: Words, now: Nanoseconds) -> Done {
+    let (size, serial) = (screen.size, screen.next_serial());
+    let Some(c) = screen.clients.get_mut(&id) else { return Err(Broken) };
+    match what {
+        0 => {
+            c.has_no_role(by);
+            let Some(s) = c.surfaces.remove(&by) else { return Err(Broken) };
+            for part in s.parts {
+                if let Some(part) = c.surfaces.get_mut(&part) {
+                    part.role = Role::None;
+                }
+            }
+            c.is_gone(by);
+            screen.is_gone(id, by);
+        }
+        1 => {
+            let buffer = match w.n()? {
+                0 => None,
+                b => match c.things.get(&b) {
+                    Some(Thing::Buffer(b)) => Some(b.clone()),
+                    _ => return Err(Broken),
+                },
+            };
+            c.surfaces.get_mut(&by).ok_or(Broken)?.next.buffer = Some(buffer);
+        }
+        2 | 4 | 5 | 7 | 8 | 9 => {}
+        3 => {
+            let callback = w.n()?;
+            if c.callbacks.len() >= MOST_CALLBACKS {
+                return Err(Broken);
+            }
+            c.callbacks.push(callback);
+            screen.a_picture_is_wanted(now);
+        }
+        6 => {
+            let s = c.surfaces.get_mut(&by).ok_or(Broken)?;
+            let Look { buffer, part, shown_as } = s.next.clone();
+            s.next.buffer = None;
+            (s.now.part, s.now.shown_as) = (part, shown_as);
+            let mut old = None;
+            if let Some(b) = buffer {
+                old = core::mem::replace(&mut s.now.buffer, Some(b)).flatten();
+            }
+            let needs_to_be_told = matches!(s.role, Role::Window { was_told: false, .. });
+            let is_a_window = matches!(s.role, Role::Window { .. });
+            let shows = matches!(s.now.buffer, Some(Some(_)));
+            let still = s.now.buffer.as_ref().and_then(|b| b.as_ref()).map(|b| b.id);
+            if let Some(o) = old.filter(|o| Some(o.id) != still && matches!(c.things.get(&o.id), Some(Thing::Buffer(b)) if Rc::ptr_eq(b, o))) {
+                c.say(Said::by(o.id, 0));
+            }
+            if needs_to_be_told {
+                c.tell_its_size(by, serial, size);
+            }
+            if is_a_window {
+                screen.shows(id, by, shows);
+            }
+            screen.changed();
+        }
+        _ => return Err(Broken),
+    }
+    Ok(())
+}
+
+fn toplevel<M: Machine>(screen: &mut Screen<M>, id: u64, by: u32, s: u32, what: u32, mut w: Words) -> Done {
+    let (size, serial) = (screen.size, screen.next_serial());
+    let Some(c) = screen.clients.get_mut(&id) else { return Err(Broken) };
+    match what {
+        0 => {
+            c.has_no_role(s);
+            c.is_gone(by);
+            screen.shows(id, s, false);
+        }
+        2 => {
+            let text = w.text()?;
+            if let Some(Role::Window { title, .. }) = c.surfaces.get_mut(&s).map(|s| &mut s.role) {
+                *title = text.chars().filter(|c| !c.is_control()).take(LONGEST_TITLE).collect();
+            }
+        }
+        5 => screen.moves_with_the_pointer(id, s),
+        9..=12 => {
+            if let Some(Role::Window { state, .. }) = c.surfaces.get_mut(&s).map(|s| &mut s.role) {
+                *state = [MAXIMIZED, ACTIVATED, FULLSCREEN, ACTIVATED][what as usize - 9];
+            }
+            c.tell_its_size(s, serial, size);
+        }
+        1 | 3 | 4 | 6 | 7 | 8 | 13 => {}
+        _ => return Err(Broken),
+    }
+    Ok(())
+}

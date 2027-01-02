@@ -49,8 +49,13 @@ pub enum Kind {
 }
 
 pub fn find(kind: Kind, features_if_it_has_them: u64) -> Option<Device> {
+    find_next(kind, features_if_it_has_them, &mut 0)
+}
+pub fn find_next(kind: Kind, features_if_it_has_them: u64, from: &mut u32) -> Option<Device> {
     let kind = kind as u32;
-    for dev in 0..0x10000u32 {
+    while *from < 0x10000 {
+        let dev = *from;
+        *from += 1;
         let its_first_function_says_that_there_are_more = || pci_read(dev & !7, 0x0c) >> 16 & 0x80 != 0;
         if dev & 7 != 0 && !its_first_function_says_that_there_are_more() {
             continue;

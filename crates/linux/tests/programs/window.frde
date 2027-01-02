@@ -1,0 +1,79 @@
+use std::arch::*;
+
+const SCREEN: u64 = 3;
+const PIXELS: u64 = 4;
+const SIDE: u32 = 64;
+const BYTES: u32 = 4 * SIDE * SIDE;
+const THE_LETTER_K: u32 = 37;
+const DOWN: u32 = 1;
+const REGISTRY: u32 = 2;
+const COMPOSITOR: u32 = 3;
+const SHM: u32 = 4;
+const SEAT: u32 = 5;
+const WINDOWS: u32 = 6;
+const SURFACE: u32 = 7;
+const OF_THE_WINDOW: u32 = 8;
+const WINDOW: u32 = 9;
+const POOL: u32 = 10;
+const BUFFER: u32 = 11;
+const POINTER: u32 = 12;
+const KEYBOARD: u32 = 13;
+
+fn call(n: u64, a: u64, b: u64, c: u64) -> u64 {
+    let r = unsafe { x86_syscall(n, a, b, c, 0, 0, 0) };
+    assert!(r >= 0, "call {n}: {r}");
+    r as u64
+}
+fn ask(of: u32, what: u32, words: &[u32]) -> Vec<u8> {
+    let len = 8 + 4 * words.len() as u32;
+    [of, len << 16 | what].iter().chain(words).flat_map(|w| w.to_le_bytes()).collect()
+}
+fn text(t: &str) -> Vec<u32> {
+    let mut all = [t.as_bytes(), &[0]].concat();
+    let len = all.len() as u32;
+    all.resize(all.len().next_multiple_of(4), 0);
+    [vec![len], all.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()].concat()
+}
+fn wants(name: &str, version: u32, as_id: u32) -> Vec<u8> {
+    ask(REGISTRY, 0, &[vec![1], text(name), vec![version, as_id]].concat())
+}
+fn say(all: &[Vec<u8>]) {
+    let all = all.concat();
+    assert_eq!(call(1, SCREEN, all.as_ptr() as u64, all.len() as u64), all.len() as u64);
+}
+fn say_with_the_pixels(all: Vec<u8>) {
+    let rights: [u64; 3] = [20, 1 << 32 | 1, PIXELS];
+    let part = [all.as_ptr() as u64, all.len() as u64];
+    let message = [0, 0, part.as_ptr() as u64, 1, rights.as_ptr() as u64, 24, 0];
+    call(46, SCREEN, message.as_ptr() as u64, 0);
+}
+
+fn main() {
+    call(41, 1, 1, 0);
+    let door = [&[1, 0], "/run/screen/wayland-0\0".as_bytes()].concat();
+    call(42, SCREEN, door.as_ptr() as u64, door.len() as u64);
+    call(319, c"pixels".as_ptr() as u64, 0, 0);
+    let green: Vec<u8> = (0..SIDE * SIDE).flat_map(|_| [0, 200, 0, 0]).collect();
+    call(1, PIXELS, green.as_ptr() as u64, BYTES as u64);
+    say(&[
+        ask(1, 1, &[REGISTRY]), wants("wl_compositor", 4, COMPOSITOR), wants("wl_shm", 1, SHM), wants("wl_seat", 5, SEAT), wants("xdg_wm_base", 2, WINDOWS), ask(SEAT, 0, &[POINTER]), ask(SEAT, 1, &[KEYBOARD]),
+        ask(COMPOSITOR, 0, &[SURFACE]), ask(WINDOWS, 2, &[OF_THE_WINDOW, SURFACE]), ask(OF_THE_WINDOW, 1, &[WINDOW]), ask(WINDOW, 2, &text("A green window")), ask(SURFACE, 6, &[]),
+    ]);
+    say_with_the_pixels(ask(SHM, 0, &[POOL, BYTES]));
+    say(&[ask(POOL, 0, &[BUFFER, 0, SIDE, SIDE, 4 * SIDE, 1]), ask(SURFACE, 1, &[BUFFER, 0, 0]), ask(SURFACE, 6, &[])]);
+    let (mut told, mut came) = (vec![], [0u8; 4096]);
+    let (mut heard_a_key, mut heard_a_click) = (false, false);
+    while !(heard_a_key && heard_a_click) {
+        let n = call(0, SCREEN, came.as_mut_ptr() as u64, came.len() as u64) as usize;
+        assert!(n > 0, "the screen hung up");
+        told.extend_from_slice(&came[..n]);
+        let word = |b: &[u8], n: usize| u32::from_le_bytes(b[4 * n..4 * n + 4].try_into().unwrap());
+        while told.len() >= 8 && told.len() >= (word(&told, 1) >> 16) as usize {
+            let (of, what, len) = (word(&told, 0), word(&told, 1) & 0xffff, (word(&told, 1) >> 16) as usize);
+            heard_a_key |= (of, what) == (KEYBOARD, 3) && (word(&told, 4), word(&told, 5)) == (THE_LETTER_K, DOWN);
+            heard_a_click |= (of, what) == (POINTER, 3) && word(&told, 5) == DOWN;
+            told.drain(..len);
+        }
+    }
+    std::fs::write("heard.txt", "a key and a click").unwrap();
+}

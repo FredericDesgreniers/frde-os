@@ -1,0 +1,83 @@
+use std::arch::*;
+
+const ELSEWHERE: u64 = 0xffff_8000_0000_0000;
+const FORK: u64 = 57;
+const WAIT: u64 = 61;
+const BUS: i32 = 7;
+const SEGMENT: i32 = 11;
+
+fn ends_by(what: &str, wanted: &[i32], does: impl FnOnce()) {
+    let child = unsafe { x86_syscall(FORK, 0, 0, 0, 0, 0, 0) };
+    if child == 0 {
+        does();
+        std::process::exit(0);
+    }
+    let mut status = 0u32;
+    unsafe { x86_syscall(WAIT, child as u64, &raw mut status as u64, 0, 0, 0, 0) };
+    let signal = (status & 127) as i32;
+    assert!(wanted.contains(&signal), "{what}: status {status:#x}");
+}
+fn read(at: u64) {
+    let _ = unsafe { (at as *const u64).read_volatile() };
+}
+fn write(at: u64) {
+    unsafe { (at as *mut u64).write_volatile(0) }
+}
+fn call(n: u64, a: u64, b: u64, c: u64) -> i64 {
+    unsafe { x86_syscall(n, a, b, c, 0, 0, 0) }
+}
+fn goes_on_at(at: u64) {
+    let f: extern "C" fn() = unsafe { std::mem::transmute(at) };
+    f()
+}
+
+fn main() {
+    let memory = [0u64, 0x1000, 0x10_0000, 64 << 20, 100 << 20, 256 << 20, 4 << 30, ELSEWHERE, ELSEWHERE + (64 << 20), ELSEWHERE + (256 << 20), 0x7fff_ffff_f000, 0x7fff_ffff_fff8, 0x8000_0000_0000, u64::MAX - 7];
+    for at in memory {
+        ends_by(&format!("reads {at:#x}"), &[SEGMENT], || read(at));
+        ends_by(&format!("writes {at:#x}"), &[SEGMENT], || write(at));
+        ends_by(&format!("runs {at:#x}"), &[SEGMENT], || goes_on_at(at));
+    }
+    println!("memory of the system is out of reach");
+    unsafe {
+        ends_by("reads a port", &[SEGMENT], || _ = x86_in8(0x60));
+        ends_by("writes a port", &[SEGMENT], || x86_out8(0x64, 0xfe));
+        ends_by("turns interrupts off", &[SEGMENT], || x86_cli());
+        ends_by("stops the processor", &[SEGMENT], || x86_hlt());
+        ends_by("reads its tables", &[SEGMENT], || _ = x86_read_cr3());
+        ends_by("changes its tables", &[SEGMENT], || x86_write_cr3(0));
+        ends_by("turns protection off", &[SEGMENT], || x86_write_cr0(1));
+        ends_by("changes what calls do", &[SEGMENT], || x86_wrmsr(0xc000_0082, 0));
+        ends_by("forgets what is cached", &[SEGMENT], || x86_wbinvd());
+        ends_by("has other interrupts", &[SEGMENT], || x86_lidt([0u8; 16].as_ptr()));
+    }
+    println!("the processor only listens to the system");
+    const BAD_ADDRESS: i64 = -14;
+    for at in &memory[..] {
+        for (what, n, a, b, c) in [("write", 1, 1, *at, 8), ("read", 0, 0, *at, 8), ("uname", 63, *at, 0, 0), ("pipe", 22, *at, 0, 0), ("time", 228, 1, *at, 0), ("stat", 5, 1, *at, 0), ("random", 318, *at, 64, 0), ("open", 2, *at, 0, 0)] {
+            let said = call(n, a, b, c);
+            assert!(said == BAD_ADDRESS || what == "read" && said == 0, "{what} {at:#x}: {said}");
+        }
+    }
+    for (what, n, a, b, c) in [("map", 9, 0x7fff_ffff_f000, 8192, 3), ("map all", 9, 0, u64::MAX - 4095, 3), ("unmap", 11, ELSEWHERE, 4096, 0), ("protect", 10, ELSEWHERE, 4096, 7), ("segment", 158, 0x1002, ELSEWHERE, 0), ("segment", 158, 0x1001, 0x8000_0000_0000, 0)] {
+        let said = unsafe { x86_syscall(n, a, b, c, 0x32, u64::MAX, 0) };
+        assert!((-4095..0).contains(&said), "{what}: {said}");
+    }
+    println!("no call reaches it either");
+    for family in [2, 10, 16, 17] {
+        assert!(call(41, family, 1, 0) < 0, "a way to the network");
+    }
+    println!("there is no network");
+    let mut state = [0u64; 64];
+    ends_by("goes back from a handler that never was", &[SEGMENT, BUS], || _ = call(15, state.as_mut_ptr() as u64, 0, 0));
+    ends_by("has a handler in the system", &[SEGMENT], || {
+        let action = [ELSEWHERE, 0x0400_0000, ELSEWHERE, 0];
+        unsafe { x86_syscall(13, SEGMENT as u64, action.as_ptr() as u64, 0, 8, 0, 0) };
+        read(0);
+    });
+    ends_by("starts as many as it can", &[0], || {
+        while call(FORK, 0, 0, 0) > 0 {}
+        std::process::exit(0);
+    });
+    std::fs::write("nothing got out", "").unwrap();
+}

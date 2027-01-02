@@ -1254,14 +1254,14 @@ test = "crates/sim/tests/link.frde hostile_screens"
 [[rule]]
 rule = "What nobody reads doesn't fill the memory"
 file = "crates/link/src/wire.frde"
-code = "self.out.len() > MOST_WAITING"
+code = "self.waiting() > MOST_WAITING"
 without = "false"
 test = "crates/sim/tests/link.frde a_wire_that_nobody_reads"
 
 [[rule]]
 rule = "Not everyone gets the whole state at once"
 file = "crates/link/src/wire.frde"
-code = "self.out.len() < BUSY"
+code = "self.waiting() < BUSY"
 without = "true"
 test = "crates/sim/tests/link.frde a_full_house_with_much_data_gets_in"
 
@@ -1348,6 +1348,27 @@ file = "crates/web/src/tabs.frde"
 code = "self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppKey { .. }))"
 without = "false"
 test = "crates/sim/tests/link.frde keys_for_an_app_that_nobody_sees_are_not_kept"
+
+[[rule]]
+rule = "A slow connection gets fewer pictures of a program's window, and not older ones"
+file = "crates/link/src/window.frde"
+code = "w.on_their_way.len() < ON_THEIR_WAY_AT_MOST"
+without = "true"
+test = "crates/sim/tests/link.frde pictures_wait_for_whoever_is_slow_and_are_sharp_once_nothing_moves"
+
+[[rule]]
+rule = "What a screen presses for a program that doesn't listen has an end"
+file = "crates/link/src/window.frde"
+code = "self.for_the_program.len() < MOST_THAT_WAITS_FOR_THE_PROGRAM"
+without = "true"
+test = "crates/sim/tests/link.frde hostile_players"
+
+[[rule]]
+rule = "No key stays down when whoever pressed it is gone"
+file = "crates/link/src/window.frde"
+code = "self.watchers.remove(tab)"
+without = "None::<Watcher>"
+test = "crates/sim/tests/link.frde a_key_that_was_down_is_let_go_when_its_screen_is_gone"
 
 # What is on the screen
 
@@ -3107,3 +3128,89 @@ file = "jobs/src/run.frde"
 code = "drop(open.env_remove(name))"
 without = "{ let _ = name; }"
 test = "jobs/tests/runs.frde what_sees_more_than_it_named_is_never_remembered"
+
+# Programs for Linux and Windows
+
+[[rule]]
+rule = "A program that writes to a page that others have too gets one of its own"
+file = "crates/linux/src/memory.frde"
+code = "if m.nobody_else_has(&page) { page } else { copy(m, &page)? }"
+without = "page"
+test = "crates/linux/tests/calls.frde a_child_has_its_own_memory_and_shares_only_what_is_shared"
+
+[[rule]]
+rule = "A program can have no memory where the system's is"
+file = "crates/linux/src/memory.frde"
+code = "at.checked_add(len).is_some_and(|e| e <= FIRST_THAT_NO_PROGRAM_HAS)"
+without = "at.checked_add(len).is_some()"
+test = "crates/linux/tests/calls.frde no_program_has_memory_where_the_system_is"
+
+[[rule]]
+rule = "What there was no room for when a file is passed on comes the next time"
+file = "crates/linux/src/files.frde"
+code = "i.at.set(before + n);"
+without = ""
+test = "crates/linux/tests/calls.frde a_file_that_is_passed_on_goes_on_after_what_there_was_room_for"
+
+[[rule]]
+rule = "Nothing stays of a program that was given a file that is being erased"
+file = "crates/harness/src/programs.frde"
+code = "effect.may_quote_what_was_erased"
+without = "false"
+test = "crates/sim/tests/programs.frde nothing_of_an_erased_file_comes_back_out_of_a_program"
+
+[[rule]]
+rule = "A program is only given files that what it says is known to be made from"
+file = "crates/harness/src/programs.frde"
+code = "may_quote(of, p) && f.of.iter().all(|o| may_quote(of, o))"
+without = "true"
+test = "crates/sim/tests/programs.frde a_program_is_only_given_what_was_there_when_it_started"
+
+[[rule]]
+rule = "What someone changed while a program ran isn't replaced by what the program did"
+file = "crates/harness/src/given.frde"
+code = "f.event == self.event"
+without = "true"
+test = "crates/sim/tests/programs.frde nothing_is_lost_without_a_word_whatever_the_names_and_whoever_changes_them_meanwhile"
+
+[[rule]]
+rule = "A program that takes the system down each time isn't started at every start"
+file = "crates/harness/src/state.frde"
+code = "self.what_ran_each_time_the_system_went_down().filter(|(_, e)| e.kind.is_a_program()).map(|(id, _)| *id).collect()"
+without = "Vec::new()"
+test = "crates/sim/tests/programs.frde a_program_that_takes_the_system_down_is_not_started_without_an_end"
+
+[[rule]]
+rule = "A page that a program may write to again can still be one that others have"
+file = "crates/linux/src/memory.frde"
+code = "May { read: may.read || may.write || may.run, write: false, run: may.run }"
+without = "may"
+test = "crates/linux/tests/calls.frde a_child_that_lets_itself_write_again_still_has_its_own_memory"
+
+[[rule]]
+rule = "Everything else gets its turn, however much programs pass on to each other"
+file = "crates/linux/src/tasks.frde"
+code = "self.now.get() >= until"
+without = "false"
+test = "crates/linux/tests/calls.frde two_that_pass_much_on_leave_time_for_everything_else"
+
+[[rule]]
+rule = "What a program shows is never a part of itself, however many parts it goes through"
+file = "crates/linux/src/wayland.frde"
+code = "all.contains(&s)"
+without = "false"
+test = "crates/linux/tests/calls.frde who_asks_the_screen_for_what_makes_no_sense_is_told_and_loses_only_its_window"
+
+[[rule]]
+rule = "A program only shows pixels that are in the memory that it shares"
+file = "crates/linux/src/wayland.frde"
+code = "at as i64 + stride as i64 * height as i64 <= *len as i64"
+without = "true"
+test = "crates/linux/tests/calls.frde who_asks_the_screen_for_what_makes_no_sense_is_told_and_loses_only_its_window"
+
+[[rule]]
+rule = "Only one program runs at a time, so that none is blamed for what another did"
+file = "crates/harness/src/runtime.frde"
+code = "due && !a_program_runs"
+without = "due"
+test = "crates/sim/tests/programs.frde programs_run_one_after_another_and_who_waits_is_not_blamed"
