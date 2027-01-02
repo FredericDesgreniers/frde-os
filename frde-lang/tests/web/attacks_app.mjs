@@ -60,6 +60,8 @@ fn main() { let c: &'static RefCell<u32> = Box::leak(Box::new(RefCell::new(1)));
   web::start(move || { ${does} <p>"a"</p> }); let _ = (c, m, &KEPT); }`, "an app can't put away what it has borrowed or locked"]),
   ["a change that reads a file, which the server has another one of", `#[web::shared] struct All { n: u64 } #[web::change] fn f(all: &mut All) { all.n = std::fs::read("a").map_or(0, |b| b.len() as u64); }
 #[cfg(server)] fn main() {} #[cfg(not(server))] fn main() { web::start(|| <b on:click={|| f()}>"a"</b>) }`, "the server has another computer around it"],
+  ["a change that reads what the app tells its server", `#[web::shared] struct All { n: u64 } #[web::change] fn f(all: &mut All) { let mut s = String::new(); let _ = std::io::stdin().read_line(&mut s); all.n = s.len() as u64; }
+#[cfg(server)] fn main() {} #[cfg(not(server))] fn main() { web::start(|| <b on:click={|| f()}>"a"</b>) }`, "and runs in another program"],
   ["a signal for another thread", "fn main() { let (n, set) = web::signal(1); std::thread::spawn(move || n.get()); web::start(|| <p>{n}</p>); }", "Send"],
 ]) {
   fs.writeFileSync(`${app}.wrong.frde`, `#![forbid(unsafe_code)]\n${source}\n`);

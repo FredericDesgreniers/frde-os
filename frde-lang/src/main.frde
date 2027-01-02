@@ -455,7 +455,7 @@ fn run() {
 fn is_an_address_of_a_server(a: &str) -> bool {
     let Some((kind, host)) = a.split_once("://") else { return false };
     let (name, port) = host.split_once(':').map_or((host, None), |(n, p)| (n, Some(p)));
-    let is_right = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-') && port.is_none_or(|p| p.parse::<u16>().is_ok_and(|p| p > 0));
+    let is_right = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-') && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0));
     is_right && (kind == "https" || kind == "http" && matches!(name, "localhost" | "127.0.0.1"))
 }
 // WHY: it's the same program that would serve the page to a browser, so what is written once works in both. Only the page isn't in it, as nobody asks for it there.

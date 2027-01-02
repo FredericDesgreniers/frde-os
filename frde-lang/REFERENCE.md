@@ -86,7 +86,7 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
     With `https` the system's own library hides what is said, with TLS 1.3, and checks who answers as it does for a browser. The app refuses a server that doesn't agree on a key that is safe from a quantum computer
     (X25519MLKEM768), before it has said anything to it (`native/hidden_on_a_mac.frde`). That takes macOS 26 and a server, or what stands before it, that knows it. An app for Linux can't hide what it says yet, and isn't made with `https`.
   - Nobody signs in yet: an app has no passkeys and keeps no cookies. So a server that a whole house or the internet can reach has to let in by something else, or nobody.
-  - Why a server can't be reached is on the app's stderr, and the page says that it's so after 3 seconds. What someone did meanwhile isn't sent later, and a change that may have arrived is never sent again.
+  - Why a server can't be reached is on the app's stderr, and the page says that it's so after 3 seconds. What someone does meanwhile is tried for about ten seconds and never again later, and a change that may have arrived is never sent again.
   - `examples/app/Groceries.frde` is a list that is in the app, on a server for several apps, or a page in a browser, all from one file. `examples/app/Stock.frde` has the whole of frde-db in its server and shows what is in it, live, and
     what it was before. `./os app <file>` makes an app with the database and the components at hand.
 - What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the

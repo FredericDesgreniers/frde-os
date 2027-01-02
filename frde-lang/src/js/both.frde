@@ -56,7 +56,7 @@ fn is_the_same_everywhere(n: &str) -> bool {
     [include_str!("run.js"), include_str!("words.js")].iter().any(|all| all.lines().any(|l| declared(l) == Some(n))) || made_for_numbers(n).is_some()
 }
 
-// WHY: an app does it too, and isn't made of names but of functions. It also has all that a program can ask the system for.
+// WHY: an app does it too, and isn't made of names but of functions. It can also ask the system for things, which a page can't.
 pub fn refuse_changes_of_an_app_that_could_differ(all: &[Gid]) {
     for g in all {
         let Global::Code(Inst::Fn(f, _)) = get(*g) else { continue };
@@ -90,6 +90,7 @@ fn why_it_differs_in_an_app(g: Gid) -> Option<String> {
             ("time", "now") => TIME,
             (_, "two_random_words") => CHANCE,
             ("native" | "js", "call_server") => ASKS,
+            ("io", "read_in") | ("thread", "current" | "available_parallelism") => "the server has another computer around it, and runs in another program",
             (m, _) if is_from_std(func(f).module) && ASK_THE_SYSTEM.contains(&m) => "the server has another computer around it, with other files",
             _ => return None,
         },

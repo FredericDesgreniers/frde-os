@@ -134,6 +134,16 @@ async function lies(far, port) {
     await x.close();
     is(`an app that heard ${what} ends well`, x.child.exitCode === 0, `${x.child.exitCode} ${x.child.signalCode} ${x.err.slice(0, 300)}`);
   }
+  for (const [what, w] of [["ends well", [opens, frame(Buffer.from([3, 232]), 0x88)]], ["says nonsense", [opens, frame("nonsense")]]]) {
+    wires = () => w;
+    asked.length = 0;
+    const x = new App(far, home("lies"));
+    const said = await x.until(/Not connected/, "wait 3500");
+    is(`a wire that opens and ${what} is no connection`, said.includes("Not connected"), said);
+    is(`one that ${what} isn't asked without a pause`, asked.length > 1 && asked.length < 12, asked.length);
+    await x.close();
+  }
+  asked.length = 0;
   const x = new App(far, home("lies"));
   wires = () => "";
   for (const [what, a, why] of [
@@ -161,7 +171,7 @@ async function lies(far, port) {
 async function hidden() {
   const port = await free_port(), app = path.join(folder, "hidden");
   const made = spawnSync(frde, ["build", "--app", "--asks", `https://localhost:${port}`, "fos_web_ui=../crates/web-ui/src/lib.frde", groceries, "-o", app], { encoding: "utf8" });
-  if (!mac) return is("only an app for a Mac can hide what it says", made.status === 1 && made.stderr.includes("only an app for a Mac"), made.stderr);
+  if (!mac) return is("only an app for a Mac can hide what it says", made.status === 2 && made.stderr.includes("only an app for a Mac"), made.stderr);
   is("an app that hides what it says is made", made.status === 0, made.stderr.slice(0, 600));
   const hello = (key, again) => {
     const again_is = Buffer.from("cf21ad74e59a6111be1d8c021e65b891c2a211167abb8c5e079e09e2c8a8339c", "hex");
@@ -192,6 +202,38 @@ async function hidden() {
     server.close();
   }
   is("nobody agreed on anything that isn't safe", agreed === 0, agreed);
+  await strangers(port, real);
+}
+
+// WHY: what comes with Node knows no key that is safe from a quantum computer yet. So these apps are made with a copy of our library in which an old one counts as safe, and the rest is as it is.
+async function strangers(port, real) {
+  const apps = await Promise.all([["stranger", 1], ["anyone", 0]].map(async ([name, checks]) => {
+    const std = path.join(folder, `std-${name}`), at = path.join(std, "native/hidden_on_a_mac.frde"), app = path.join(folder, name);
+    fs.cpSync("std", std, { recursive: true });
+    const changed = (s, from, to) => { is(`${name} has ${from}`, s.split(from).length === 2, ""); return s.replace(from, to); };
+    let s = changed(fs.readFileSync(at, "utf8"), "[0x11, 0xec];", "[0, 29];");
+    if (!checks) {
+      s = changed(s, "extern \"C\" {\n    fn sec_protocol", "extern \"C\" {\n    fn sec_protocol_options_set_peer_authentication_required(all: Id, yes: i8);\n    fn sec_protocol");
+      s = changed(s, "        sec_protocol_options_set_tls_server_name(how, (*b).name);", "        sec_protocol_options_set_tls_server_name(how, (*b).name);\n        sec_protocol_options_set_peer_authentication_required(how, 0);");
+    }
+    fs.writeFileSync(at, s);
+    const c = spawn(frde, ["build", "--app", "--asks", `https://localhost:${port}`, "fos_web_ui=../crates/web-ui/src/lib.frde", groceries, "-o", app], { env: { ...process.env, FRDE_STD: path.join(std, "lib.frde") } });
+    let said = ""; c.stderr.on("data", (d) => { said += d; });
+    await ended(c);
+    is(`${name} is made`, c.exitCode === 0, said.slice(0, 500));
+    return app;
+  }));
+  let came = 0;
+  const server = real("TLSv1.3").on("secureConnection", (c) => { c.on("error", () => {}); c.once("data", () => { came++; c.end("HTTP/1.1 404 No\r\ncontent-length: 0\r\n\r\n"); }); });
+  await new Promise((done) => server.listen(port, "127.0.0.1", done));
+  for (const [app, why, is_told] of [[apps[0], "the server isn't who it should be", false], [apps[1], "it doesn't tell of what is shared", true]]) {
+    came = 0;
+    const x = new App(app, home(path.basename(app) + "-home"));
+    for (let n = 0; n < 50 && !x.err; n++) await x.says("wait 100");
+    is(`${path.basename(app)} and a certificate that nobody trusts`, x.err.includes(why) && came > 0 === is_told, `${came} ${x.err.slice(0, 300)}`);
+    await x.close();
+  }
+  server.close();
 }
 
 await Promise.all([inside(), elsewhere(), hidden()]);

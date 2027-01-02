@@ -2,7 +2,7 @@
 // Apple's own library hides what is said and checks who answers, with the same list of trusted names as the rest of the Mac. It has no way to ask for a key that is safe from
 // a quantum computer, and doesn't say which one was agreed on. So all it sends goes through here, and a server whose first answer names any other key hears nothing more.
 use super::server::{new_room, other, Wire};
-use std::{fs, io::{self, Read, Write}, net::{Shutdown, TcpStream}, os::unix::{ffi::OsStrExt, net::{UnixListener, UnixStream}}, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, Arc}, thread, time::{Duration, Instant}};
+use std::{fs, io::{self, Read, Write}, mem::size_of, net::Shutdown, net::TcpStream, os::unix::{ffi::OsStrExt, net::{UnixListener, UnixStream}}, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, Arc}, thread, time::{Duration, Instant}};
 
 type Id = *const u8;
 const NO: Id = std::ptr::null();
@@ -45,13 +45,13 @@ const IN_ANY_LIBRARY: isize = -2;
 fn place_of(name: &str) -> Id { let at = unsafe { dlsym(IN_ANY_LIBRARY, name.as_ptr()) }; assert!(!at.is_null(), "this Mac doesn't have {name}"); at }
 fn value_of(name: &str) -> Id { unsafe { *(place_of(name) as *const Id) } }
 
-// SAFETY: the system tells what happened on threads of its own, which have nothing that a thread of a program has here. So there can be no lock, no memory from here and nothing that can panic:
+// WHY: the system tells what happened on threads of its own, which have nothing that a thread of a program has here. So there can be no lock, no memory from here and nothing that can panic:
 // only these numbers, and what the system itself counts and gives.
 #[repr(C)]
 struct Told { users: AtomicUsize, state: AtomicUsize, came: AtomicUsize, is_over: AtomicUsize, has_failed: AtomicUsize, is_new: Id, has_come: Id, is_sent: Id }
 #[repr(C)]
 struct Kind { zero: usize, size: usize, copied: extern "C" fn(*const Block, *const Block), over: extern "C" fn(*const Block) }
-static KIND: Kind = Kind { zero: 0, size: 56, copied, over };
+static KIND: Kind = Kind { zero: 0, size: size_of::<Block>(), copied, over };
 // WHY: this is how the compilers of Apple hand over a function that remembers something, and the only way to hand one to this library.
 #[repr(C)]
 struct Block { kind: usize, flags: i32, zero: i32, does: usize, about: *const Kind, told: *const Told, name: *const u8 }
@@ -87,8 +87,8 @@ extern "C" fn came(b: *const Block, what: Id, _: Id, is_last: i8, wrong: Id) {
 }
 extern "C" fn sent(b: *const Block, wrong: Id) { unsafe { let t = (*b).told; if !wrong.is_null() { (*t).has_failed.store(1, SeqCst); } dispatch_semaphore_signal((*t).is_sent); } }
 
-// SAFETY: `told` is there as long as this is one of its users, and the connection until `drop`.
 struct Hidden { c: Id, told: *const Told, patience: Duration, has: Vec<u8>, is_asked: bool, way: Arc<Way> }
+// SAFETY: `told` is there as long as this is one of its users, and the connection until `drop`. Both can be used from any thread.
 unsafe impl Send for Hidden {}
 fn block(told: *const Told, does: usize, name: *const u8) -> Block { Block { kind: place_of("_NSConcreteStackBlock\0") as usize, flags: REMEMBERS_MORE, zero: 0, does, about: &KIND, told, name } }
 impl Hidden {
@@ -161,7 +161,7 @@ impl Wire for Hidden {
 impl Drop for Hidden { fn drop(&mut self) { unsafe { nw_connection_cancel(self.c); objc_release(self.c); no_longer_used(self.told); } } }
 
 pub fn connect_hidden(name: &str, port: u16) -> io::Result<Box<dyn Wire>> {
-    let server = TcpStream::connect((name, port))?;
+    let server = super::server::connect_to(name, port)?;
     let _ = server.set_nodelay(true);
     let room = new_room()?;
     let here = room.join("hidden");
@@ -233,7 +233,7 @@ const KEY_SAFE_FROM_A_QUANTUM_COMPUTER: [u8; 2] = [0x11, 0xec];
 const LONGEST_BEFORE_THE_KEY: usize = 32 << 10;
 // WHY: a server that wants the app to begin anew says so with this instead of something random, and only then names its key.
 const AGAIN: [u8; 32] = [0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c];
-/// None as long as the server hasn't named a key.
+// WHY: as long as the server hasn't named a key, nobody knows.
 fn is_safe(said: &[u8]) -> Option<bool> {
     if said.len() > LONGEST_BEFORE_THE_KEY { return Some(false) }
     let mut rest = said;

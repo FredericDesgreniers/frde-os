@@ -1,7 +1,7 @@
 // WHY: An app asks its server all that a page asks it, in the same words: one that is in the app and only hears this app, or one somewhere else.
 // What a server says is an enemy until it's read here, and a thread of its own waits for it, so the window never does.
 use super::{super::{Crosses, Received, ENOUGH_FOR_THE_DEEPEST}, boxed, folder_of_the_app, live::{self, NOTHING, V}, one_thread::OfOneThread, run, signs, Js};
-use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::TcpStream, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Condvar, Mutex}, thread, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::{TcpStream, ToSocketAddrs}, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Condvar, Mutex}, thread, time::{Duration, Instant}};
 
 const ITS_ADDRESS: &str = env!("FRDE_ITS_SERVER");
 
@@ -21,8 +21,8 @@ macro_rules! wires { ($($t:ty)*) => { $( impl Wire for $t {
 wires!(UnixStream TcpStream);
 
 pub type Reads = fn(&[u8]) -> Option<Given>;
-// SAFETY: what crosses is all in one piece, so whoever gets it is the only one who has anything of it.
 pub struct Given(V);
+// SAFETY: what crosses is all in one piece, so whoever gets it is the only one who has anything of it.
 unsafe impl Send for Given {}
 pub fn reads<T: Crosses>(b: &[u8]) -> Option<Given> {
     let mut from = Received::new(b);
@@ -39,7 +39,10 @@ fn tell_the_window(f: impl FnOnce() + Send + 'static) {
     LEFT_HERE.1.notify_all();
     super::super::window_of_the_system::wake();
 }
-pub fn do_what_was_left_here() { for f in std::mem::take(&mut *LEFT_HERE.0.lock().unwrap()) { f(); } }
+pub fn do_what_was_left_here() {
+    let all = std::mem::take(&mut *LEFT_HERE.0.lock().unwrap());
+    all.into_iter().for_each(|f| f());
+}
 pub fn is_anything_under_way() -> bool { UNDER_WAY.load(SeqCst) > 0 || !LEFT_HERE.0.lock().unwrap().is_empty() }
 pub fn wait_for_something(most: Duration) { let all = LEFT_HERE.0.lock().unwrap(); if all.is_empty() && UNDER_WAY.load(SeqCst) > 0 { drop(LEFT_HERE.1.wait_timeout(all, most)); } }
 fn meanwhile(f: impl FnOnce() + Send + 'static) {
@@ -68,11 +71,17 @@ fn connect() -> io::Result<Box<dyn Wire>> {
         Place::Elsewhere { is_hidden, host, port } => {
             let name = host.rsplit_once(':').map_or(host, |h| h.0);
             if is_hidden { return super::hidden::connect_hidden(name, port) }
-            let s = TcpStream::connect((name, port))?;
+            let s = connect_to(name, port)?;
             let _ = s.set_nodelay(true);
             Ok(Box::new(s))
         }
     }
+}
+
+pub fn connect_to(name: &str, port: u16) -> io::Result<TcpStream> {
+    let mut went = Err(other("nobody knows where that is"));
+    for at in (name, port).to_socket_addrs()? { went = TcpStream::connect_timeout(&at, TO_BEGIN); if went.is_ok() { break } }
+    went
 }
 
 struct Inside { server: Child, socket: PathBuf }
@@ -209,11 +218,11 @@ pub fn call(name: &'static str, given: String, reads: Reads, ends: &'static live
 
 // WHY: one wire for all that is shared, as in a page, so that what is shown here is never of two moments.
 struct One { name: &'static str, reads: Reads, tell: Js, seen: u64 }
-struct AllShared { all: RefCell<Vec<One>>, will_open: Cell<bool>, is_lost_since: Cell<Option<Instant>> }
-static SHARED: OfOneThread<AllShared> = OfOneThread::new(AllShared { all: RefCell::new(vec![]), will_open: Cell::new(false), is_lost_since: Cell::new(None) });
+struct AllShared { all: RefCell<Vec<One>>, will_open: Cell<bool>, is_lost_since: Cell<Option<Instant>>, is_open: Cell<u64> }
+static SHARED: OfOneThread<AllShared> = OfOneThread::new(AllShared { all: RefCell::new(vec![]), will_open: Cell::new(false), is_lost_since: Cell::new(None), is_open: Cell::new(0) });
 static WIRES: AtomicU64 = AtomicU64::new(0);
 const BEFORE_IT_SAYS_SO: Duration = Duration::from_secs(3);
-const BEFORE_IT_TRIES_AGAIN: f64 = 1000.0;
+const BEFORE_IT_TRIES_AGAIN: Duration = Duration::from_secs(1);
 pub fn wires_so_far() -> u64 { WIRES.load(SeqCst) }
 pub fn number_of_this_app() -> u64 { static N: AtomicU64 = AtomicU64::new(0); if N.load(SeqCst) == 0 { N.store((by_chance() as u32).max(1) as u64, SeqCst); } N.load(SeqCst) }
 pub fn hear_what_is_shared(name: &'static str, reads: Reads, tell: Js) {
@@ -231,17 +240,21 @@ fn is_lost(why: &str) {
     SHARED.is_lost_since.set(Some(Instant::now()));
     later(BEFORE_IT_SAYS_SO.as_millis() as f64, || if SHARED.is_lost_since.get().is_some_and(|s| s.elapsed() >= BEFORE_IT_SAYS_SO) { signs::is_lost(true); });
 }
+// WHY: a server that opens a wire and then says nonsense or ends isn't there for anyone, and one that has nothing new says nothing for a while.
+fn is_there_again() { SHARED.is_lost_since.set(None); signs::is_lost(false); }
 fn open_wire() {
     let asked: String = SHARED.all.borrow().iter().map(|o| format!("&{}={}", o.name, o.seen)).collect();
     let all: Vec<(&'static str, Reads)> = SHARED.all.borrow().iter().map(|o| (o.name, o.reads)).collect();
     let nth = WIRES.fetch_add(1, SeqCst) + 1;
     meanwhile(move || {
+        let since = Instant::now();
         let end = hear(nth, &asked, &all);
         tell_the_window(move || {
             if wires_so_far() != nth { return }
-            let is_only_for_a_moment = matches!(end, Ok(true));
+            SHARED.is_open.set(0);
+            let is_only_for_a_moment = matches!(end, Ok(true)) && since.elapsed() >= BEFORE_IT_TRIES_AGAIN;
             if !is_only_for_a_moment { is_lost(&end.err().map_or("it ended".into(), |e| e.to_string())); }
-            open_soon(if is_only_for_a_moment { 0.0 } else { BEFORE_IT_TRIES_AGAIN });
+            open_soon(if is_only_for_a_moment { 0.0 } else { BEFORE_IT_TRIES_AGAIN.as_millis() as f64 });
         });
     });
 }
@@ -255,7 +268,10 @@ fn hear(nth: u64, asked: &str, all: &[(&'static str, Reads)]) -> io::Result<Clos
     wire.write_all(format!("GET /_shared?page={}{asked} HTTP/1.1\r\nhost: {}\r\norigin: {}\r\nuser-agent: frde\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-version: 13\r\nsec-websocket-key: {key}\r\n\r\n", number_of_this_app(), name_it_knows(), origin()).as_bytes())?;
     let mut have = vec![];
     if head(&mut *wire, &mut have)?.status != 101 { return Err(other("it doesn't tell of what is shared")) }
-    tell_the_window(|| { SHARED.is_lost_since.set(None); signs::is_lost(false); });
+    tell_the_window(move || {
+        SHARED.is_open.set(nth);
+        later(BEFORE_IT_TRIES_AGAIN.as_millis() as f64, move || if SHARED.is_open.get() == nth { is_there_again(); });
+    });
     let mut whole = vec![];
     loop {
         let (is_last, kind, b) = frame(&mut *wire, &mut have)?;
@@ -297,6 +313,7 @@ fn tell(nth: u64, said: &[u8], all: &[(&'static str, Reads)]) -> Option<()> {
         if wires_so_far() != nth { return }
         let tell = { let mut all = SHARED.all.borrow_mut(); let one = all.iter_mut().find(|o| o.name == name).unwrap(); one.seen = seen; one.tell };
         let now = Cell::new(Some(now));
+        is_there_again();
         live::carefully(&|| if let Some(now) = now.take() { run(tell, now.0, NOTHING); });
     });
     Some(())
