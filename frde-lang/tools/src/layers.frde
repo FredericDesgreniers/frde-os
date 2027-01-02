@@ -113,7 +113,7 @@ impl<'a> Lines<'a> {
 }
 
 fn listed_in(text: &str, repo: &Path) -> Res<Listed> {
-    let (mut all, mut lines) = (Listed::default(), Lines { rest: text });
+    let (mut all, mut lines, mut keys) = (Listed::default(), Lines { rest: text }, BTreeSet::new());
     loop {
         lines.skip();
         if lines.rest.is_empty() {
@@ -126,10 +126,14 @@ fn listed_in(text: &str, repo: &Path) -> Res<Listed> {
                 return Err(format!("{name} is there twice"));
             }
             all.layers.push(Layer { name, repo: repo.into(), ..Layer::default() });
+            keys.clear();
             continue;
         }
         let key = lines.word()?;
         lines.needs("=")?;
+        if !keys.insert(key.clone()) {
+            return Err(format!("`{key}` is there twice{}", all.layers.last().map_or(String::new(), |l| format!(" at {}", l.name))));
+        }
         match (all.layers.last_mut(), &key[..], lines.said()?) {
             (None, "repos", Said::All(names)) => all.repos = names,
             (None, "usual", Said::All(names)) => all.usual = names,
@@ -192,7 +196,7 @@ fn called<'a>(all: &'a [Layer], name: &str) -> Res<&'a Layer> {
     ends_like_it.min_by_key(parts).ok_or_else(|| format!("{name} isn't a layer. These are: {}", all.iter().filter(|l| !l.is_of_others).map(|l| &l.name[..]).collect::<Vec<_>>().join(" ")))
 }
 
-fn without_feature(used: &str) -> &str {
+pub fn without_feature(used: &str) -> &str {
     used.split('/').next().unwrap()
 }
 
@@ -325,11 +329,10 @@ pub fn cargo() -> Command {
     crate::run::nice(crate::home().join(".cargo/bin/cargo"))
 }
 
-pub fn compiler_itself(feature: &str) -> Vec<String> {
-    let layers: [(&str, &[&str]); 6] = [("base", &[]), ("ir", &["base"]), ("fast", &["base", "ir"]), ("code", &["base", "ir", "fast"]), ("form", &["base", "ir"]), ("lives", &["base", "form"])];
-    let names = |all: &[&str]| all.iter().map(|l| format!("frde_{l}")).collect::<Vec<_>>().join(",");
-    let all = layers.iter().map(|(l, uses)| format!("frde_{l}=layers/{l}/src/lib.frde:{feature}:{}", names(uses)));
-    all.chain([format!("frde=src/main.frde:{feature}:{}", names(&layers.map(|(l, _)| l)))]).collect()
+// WHY: a program is called after the last word, and everyone knows this one as `frde`.
+pub fn compiler_itself(its_folder: &Path, feature: &str) -> Res<Vec<String>> {
+    let words = Layers::up_to(its_folder, "frde-lang").words()?;
+    Ok(words.iter().map(|w| w.replace("::", &format!(":{feature}:")).replace("frde_lang=", "frde=")).collect())
 }
 
 #[cfg(test)]
@@ -381,7 +384,7 @@ mod tests {
     #[test]
     fn what_makes_no_sense_is_refused() {
         for (text, why) in [
-            ("[a]\n", "needs either"), ("[a]\nat = \"a\"\n[a]\nat = \"b\"", "twice"), ("[a]\nat = \"a\"\nuse = [\"b\"]", "`use`"), ("[a]\nat = [\"a\"]", "`at`"),
+            ("[a]\n", "needs either"), ("[a]\nat = \"a\"\n[a]\nat = \"b\"", "twice"), ("[a]\nat = \"a\"\nuse = [\"b\"]", "`use`"), ("[a]\nat = \"a\"\nuses = [\"b\"]\nuses = []", "`uses` is there twice at a"), ("[a]\nat = [\"a\"]", "`at`"),
             ("[a\nat = 1", "] is missing"), ("at = \"x\"", "the beginning"), ("[a]\nat = \"a", "no end"), ("[a]\nat = \"a\"\nuses = [\"b\" \"c\"]", "] is missing"),
         ] {
             assert!(listed_in(text, Path::new("")).is_err_and(|e| e.contains(why)), "{text}");

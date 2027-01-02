@@ -44,9 +44,9 @@ fn fast(language: &Language, how_many: u64, first_seed: u64) -> Res<String> {
         let all: Vec<&str> = layers.iter().map(|w| &w[..]).chain([&random[..]]).chain(more.iter().copied()).chain(["-o", to]).collect();
         language.makes(&all, 12)
     };
-    make(compiler_itself("sound").into_iter().take(3).collect(), &[], &at)?;
-    make(compiler_itself("").into_iter().take(4).collect(), &["code=layers/code/tests/random.frde::frde_base,frde_ir,frde_fast,frde_code,random"], &code)?;
-    make(compiler_itself(""), &["web=tests/web/random.frde::frde_base,frde_ir,frde_fast,random,frde"], &web)?;
+    make(compiler_itself(&language.at, "sound")?.into_iter().take(3).collect(), &[], &at)?;
+    make(compiler_itself(&language.at, "")?.into_iter().take(4).collect(), &["code=layers/code/tests/random.frde::frde_base,frde_ir,frde_fast,frde_code,random"], &code)?;
+    make(compiler_itself(&language.at, "")?, &["web=tests/web/random.frde::frde_base,frde_ir,frde_fast,random,frde"], &web)?;
     in_parts(how_many, first_seed, |i, n, from| {
         let (few, from_of_few, made) = ((n / 20).to_string(), (first_seed + i * (n / 20)).to_string(), format!("{web}.{i}"));
         let says = |program: &str, words: &[&str], wanted: &str| {
@@ -136,7 +136,7 @@ fn without_it(language: &Language, to: &Path, rule: &Rule, programs: &Path, how_
         fs::copy(&f, &copy).map_err(|e| e.to_string())?;
     }
     write(source.join(file), rule.taken_out_of(&read(source.join(file))?).map_err(|_| "isn't there once")?)?;
-    let layers: Vec<String> = compiler_itself("").into_iter().map(|w| w.replace(&format!("={folder}/"), &format!("={}/", source.display()))).collect();
+    let layers: Vec<String> = compiler_itself(&language.at, "")?.into_iter().map(|w| w.replace(&format!("={folder}/"), &format!("={}/", source.display()))).collect();
     let frde: PathBuf = to.join("frde");
     let made = ends_and_says(language.told(&language.frde).args(layers).arg("-o").arg(&frde), LONG_FOR_ONE)?;
     write(to.join("err"), &made.err)?;

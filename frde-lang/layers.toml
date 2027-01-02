@@ -8,7 +8,7 @@
 # compiler, which a layer elsewhere can use if it has that too, because it makes instructions itself.
 #
 # It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.frde`, and where all of
-# this is going is in `ARCHITECTURE.md`. `tools/src/layers.frde` has the order in which the compiler is made of them.
+# this is going is in `ARCHITECTURE.md`..
 
 # A module of `std` that is a library of its own, as others would call it.
 [hashbrown]

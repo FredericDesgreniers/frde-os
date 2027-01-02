@@ -7,7 +7,7 @@ use crate::{
 };
 use fos_json::{FromJson, Value};
 use fos_sim::rounds::TENTH;
-use frde_tools::layers::{listed, Layer, Layers};
+use frde_tools::layers::{listed, without_feature, Layer, Layers};
 use std::{
     collections::BTreeSet,
     fs,
@@ -90,7 +90,10 @@ fn names_in_pages_of(at: &Path, folders_of_layers: &[PathBuf], names: &Names) ->
     const NO_PAGES: [&str; 4] = ["src", "tests", "examples", "target"];
     let is_of_another = |f: &Path| folders_of_layers.iter().any(|other| other.as_path() != at && other.starts_with(f));
     let pages = fs::read_dir(at).into_iter().flatten().map(|f| f.unwrap().path()).filter(|f| !NO_PAGES.iter().any(|but| f.ends_with(but)) && !is_of_another(f));
-    pages.flat_map(|f| named_in(&code_in(&f), names)).collect()
+    let code: String = pages.map(|f| code_in(&f)).collect();
+    // WHY: nothing compiles a page from the list, so here each way to name a layer counts, also one in a text.
+    let words: BTreeSet<&str> = code.lines().filter(|l| !l.trim_start().starts_with("//")).flat_map(|l| l.split(|c: char| !c.is_alphanumeric() && c != '_')).collect();
+    names.iter().filter(|n| words.contains(&n.replace('-', "_")[..])).cloned().collect()
 }
 
 fn named_in(text: &str, names: &Names) -> Names {
@@ -301,7 +304,7 @@ fn problems_of(c: &Crate) -> Vec<String> {
             out.push(format!("{file} doesn't say what the layer is for. Add a line \"//! {part}...\" at the top, as in the other layers."));
         }
     }
-    let plain = |all: &[String]| -> Names { all.iter().map(|u| u.split('/').next().unwrap().to_string()).collect() };
+    let plain = |all: &[String]| -> Names { all.iter().map(|u| without_feature(u).to_string()).collect() };
     let itself = Names::from([name.clone()]);
     let also_for_tests: Names = plain(&layer.uses).into_iter().chain(itself.clone()).collect();
     for (who, named, listed, also) in [("", &c.names, plain(&layer.uses), &itself), ("tests of ", &c.its_tests_name, plain(&layer.tests), &also_for_tests), ("pages of ", &c.its_pages_name, plain(&layer.pages), &itself)] {
@@ -346,24 +349,26 @@ fn problems_between(layers: &[Layer]) -> Vec<String> {
     let of_one = |repo: &Path| {
         let known: Names = listed(repo).map_or_else(|why| panic!("{why}"), |all| all.layers.into_iter().map(|l| l.name).collect());
         let all: Vec<&Layer> = layers.iter().filter(|l| &*l.repo == repo).collect();
-        all.into_iter().flat_map(|l| l.uses.iter().chain(&l.tests).chain(&l.pages).filter(|u| layers.iter().any(|o| o.name == **u) && !known.contains(*u)).map(|u| format!("{} uses {u}, which neither its own repo has nor one that it names under `repos`.", l.name)).collect::<Vec<_>>()).collect::<Vec<_>>()
+        all.into_iter().flat_map(|l| l.uses.iter().chain(&l.tests).chain(&l.pages).filter(|u| layers.iter().any(|o| o.name == without_feature(u)) && !known.contains(without_feature(u))).map(|u| format!("{} uses {u}, which neither its own repo has nor one that it names under `repos`.", l.name)).collect::<Vec<_>>()).collect::<Vec<_>>()
     };
-    let named = |u: &String| layers.iter().find(|l| l.name == u.split('/').next().unwrap());
+    let named = |u: &String| layers.iter().find(|l| l.name == without_feature(u));
     let of_each = layers.iter().flat_map(|l| l.uses.iter().chain(&l.tests).chain(&l.pages).filter_map(move |u| {
         let (used, feature) = (named(u)?, u.split_once('/').map(|(_, feature)| feature.to_string()));
         let both_make_instructions = used.makes_instructions && l.makes_instructions;
         if used.private && !both_make_instructions && used.repo != l.repo {
             return Some(format!("{} uses {u}, which is private to {}. Use what that repo makes instead.", l.name, here(&used.repo)));
         }
-        if used.is_of_others && l.private {
-            return Some(format!("{} uses {u}, which is of others, but the compiler stands by itself.", l.name));
+        if l.private && !used.private {
+            return Some(format!("{} is private and uses {u}, which isn't. What is private stands by itself.", l.name));
         }
         let can_turn_it_on = l.uses.contains(u) && feature.as_ref().is_none_or(|f| used.features.contains(f));
         (feature.is_some() && !can_turn_it_on).then(|| format!("{} wants {u}, but only `uses` can turn on a feature, and only one that is there.", l.name))
     }));
     let is_used = |name: &str| layers.iter().any(|l| l.uses.iter().chain(&l.tests).chain(&l.pages).any(|u| u == name));
     let unused = layers.iter().filter(|l| l.is_of_others && !is_used(&l.name)).map(|l| format!("Nothing uses {}, which is from {}. Remove it there.", l.name, here(&l.repo.join("layers.toml"))));
-    repos.into_iter().flat_map(of_one).chain(of_each).chain(unused).collect()
+    let is_inside_another = |l: &Layer| layers.iter().any(|o| !o.is_of_others && !o.is_one_file() && l.folder().starts_with(o.folder()));
+    let alone = layers.iter().filter(|l| l.is_one_file() && !is_inside_another(l)).map(|l| format!("{} is one file outside all other layers, where nothing looks at it. Give it a folder.", l.name));
+    repos.into_iter().flat_map(of_one).chain(of_each).chain(unused).chain(alone).collect()
 }
 
 pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
@@ -433,7 +438,11 @@ mod tests {
         let its_front = format!("{base}private = true");
         assert!(wrong("[run]\nat = \"run\"\nmakes_instructions = true\nuses = [\"base\"]", &its_front)[0].starts_with("run uses base, which is private"));
         let of_others = "[zip]\nfrom = \"crates.io\"";
-        assert!(wrong("", &format!("{its_front}\nuses = [\"zip\"]\n{of_others}"))[0].starts_with("base uses zip, which is of others"));
+        assert!(wrong("", &format!("{its_front}\nuses = [\"zip\"]\n{of_others}"))[0].starts_with("base is private and uses zip"));
+        assert!(wrong("", &format!("{its_front}\nuses = [\"new\"]\n[new]\nat = \"new\""))[0].starts_with("base is private and uses new"));
+        assert!(wrong("[log]\nat = \"log\"\nfeatures = [\"loud\"]", &format!("{base}uses = [\"log/loud\"]"))[0].starts_with("base uses log/loud, which neither"));
+        assert!(wrong("[log]\nat = \"log.frde\"", base)[0].starts_with("log is one file outside"));
+        assert_eq!(wrong("[log]\nat = \"log\"\n[more]\nat = \"log/more.frde\"", base), [""; 0]);
         assert_eq!(wrong("", &format!("{base}uses = [\"zip\"]\n{of_others}")), [""; 0]);
         fs::remove_dir_all(&at).unwrap();
     }
@@ -454,6 +463,11 @@ mod tests {
             assert_eq!(names_in_pages_of(&at, &[at.clone()], &["other".to_string()].into()).len(), 1, "{file}");
             fs::remove_file(at.join(file)).unwrap();
         }
+        for (way, counts) in [("use ::other::x;", 1), ("extern crate other;", 1), ("use {other as o};", 1), ("fn a() { ::other::b() }", 1), ("use others::x;", 0), ("// other", 0)] {
+            fs::write(at.join("a.frde"), way).unwrap();
+            assert_eq!(names_in_pages_of(&at, &[at.clone()], &["other".to_string()].into()).len(), counts, "{way}");
+        }
+        fs::remove_file(at.join("a.frde")).unwrap();
         fs::write(at.join("page/a.frde"), "use other::x;\n").unwrap();
         assert!(names_in_pages_of(&at, &[at.join("page")], &["other".to_string()].into()).is_empty(), "what another layer owns is looked at there");
         fs::remove_dir_all(&at).unwrap();
