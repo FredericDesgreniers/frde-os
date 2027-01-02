@@ -233,6 +233,7 @@ publishes `main`, and needs the right to push to the website.
 ./do e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./do eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
 ./do test sim screen undo                              # one test, by a part of its name
+./do test --node sim asking                            # the same as WebAssembly, in Node
 CHAOS_RUNS=700 ./do test sim world_chaos               # longer soak
 CHAOS_RUNS=700 ./do test sim net chaos                 # the same for the network
 ./do program sim crates/sim/examples/scale.frde 2.5 0.075   # years of use, in million events and GB of disk
@@ -292,6 +293,16 @@ the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
 file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `./do test` still compiles each file by itself.
 
+The same tests also run as WebAssembly in Node, as most people meet the system in a web page: all but those of `xtask` and `frde-lang/tools`, which look at the
+checkout and start tools. There, addresses are cut to 32 bits, and reading at the address 0 gives something instead of stopping the
+program. `xtask/src/in_node.frde` makes one program of all test files of a layer, or one of a file that has a heap of its
+own, and each is one job. So a new test runs in both places without anybody saying so. What WebAssembly doesn't have stands there for each file, in `LACK_IN_WEBASSEMBLY`: files, sockets, threads, other programs, what Rust
+made for a computer, or a count of instructions. Only a test that ended because it didn't get what its file may lack is left out, as its error says so. Three that say it in words of their own are named there one by one.
+Any other failure counts, also of a test that can go on without it, and so does an entry that no test needs any more. Each check says how many were left out, and for what. `./do test --node sim asking` runs one file that way.
+
+The marks are only for Linux, so such a program runs all its tests if any of its code changed, and none if it's the same. That's why a check and a landing
+leave out what last took longer than a second on Linux, and do a tenth of the rounds of the others. `./do check --all`, and so the night, runs all of them with all their rounds.
+
 `./do land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./do check --all` runs
 every one, and `./do night on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
 is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails or is stopped, every landing says where its text is until a later run is
@@ -326,6 +337,8 @@ else one in its `.git`. To remove a checkout, `git worktree remove` needs `--for
   moves `main` in those first and here last. If two branches changed the same repo, its version here never has to be merged by hand.
 - A repo without work of this branch stays at the version that `main` here names, also if its own `main` is newer because somebody landed it from another repo. `./do update` takes the newest on this computer of all, which lands like
   any other change, also with the owner's yes if it changes what only they decide. If that had its yes where it landed, pass it on.
+- A commit from before they were repos has their files in itself. After going back to one and forward again, `git -C <repo> checkout .` brings back what a repo inside may miss, and throws away what you didn't commit there. To take work in these folders over from
+  a branch of that time: `git diff main...<branch> -- <repo> | git -C <repo> apply -p2 --3way`.
 
 ## Layers
 

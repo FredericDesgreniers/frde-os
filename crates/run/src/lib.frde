@@ -12,8 +12,10 @@
 //! Never: keeps an app's variables, carries out its commands, or runs in the same space as the system. `App` keeps them only to try one out.
 //! Instead: both go in `harness`; what the others see of an app is in `app`, and components go in `ui`.
 //! Distrusts: the code of every app, and the values it's given.
+#[cfg(target_arch = "wasm32")]
+mod added;
 mod compile;
-#[cfg(any(feature = "alone", target_arch = "wasm32"))]
+#[cfg(any(feature = "alone", all(target_arch = "wasm32", not(target_os = "node"))))]
 mod counted;
 mod enter;
 mod files;
@@ -29,11 +31,11 @@ mod save;
 mod serve;
 #[cfg(not(target_arch = "wasm32"))]
 mod system;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "node")))]
 mod web;
 #[cfg(feature = "alone")]
 use own::nothing_is_left;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(target_os = "node")))]
 use web::nothing_is_left;
 
 use core::cell::{Cell, RefCell};

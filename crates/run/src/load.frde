@@ -118,7 +118,7 @@ fn place(f: Func, _: Gid) -> (Memory, u32) {
     let kept_as_long_as_this_program_as_its_functions_are = |b: Blob| Vec::leak(b.bytes.to_vec()).as_ptr() as i64;
     let constants: Vec<i64> = CONSTANTS.with_borrow_mut(|all| core::mem::take(all).into_iter().map(kept_as_long_as_this_program_as_its_functions_are).collect());
     let bytes = web::one_function_for_a_program_that_runs_already(&c, |g| constants[(g - FIRST_NUMBER_FOR_CONSTANTS) as usize]);
-    (Memory { at: crate::web::add_to_this_program(&bytes), size: bytes.len() }, c.guess_how_much_of_the_browsers_stack_it_takes())
+    (Memory { at: crate::added::to_this_program(&bytes), size: bytes.len() }, c.guess_how_much_of_the_browsers_stack_it_takes())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
