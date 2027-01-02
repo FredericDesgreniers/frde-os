@@ -28,6 +28,14 @@ export default async function () {
   location.hash = "#/db/thing/BB/one";
   await becomes("or that it's nowhere else", () => one(".data-pane")?.textContent.includes("The BB/one") && !links(".data-pane").includes("#/home"), true);
 
+  const empty = () => `${one(".data-empty")?.textContent} ${links(".data-strip").filter((a) => a.startsWith("#/db/in/"))}`;
+  location.hash = "#/db/in/Empty/";
+  await becomes("where nothing is now, the program says what that means and where else to look", empty, "None runs now #/db/in/BB/");
+  location.hash = "#/db/in/Empty%20too/";
+  await becomes("or only that nothing is there", empty, "Nothing here ");
+  location.hash = "#/db/in/Empty/?then=1";
+  await becomes("and says nothing of now about another time", empty, "Nothing here ");
+
   location.hash = "#/db/room/";
   const tiles = () => all(".data-tile"), box = (o) => o.getBoundingClientRect(), map = () => box(one(".data-tiles"));
   await becomes("what takes room is drawn, and what takes none isn't", () => tiles().map((t) => t.querySelector("b").textContent).join(), "large,one,<b>itself</b>");
