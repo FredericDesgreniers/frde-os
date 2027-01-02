@@ -169,7 +169,7 @@ Each is tested by a disk that fails. Every failure names its seed, and most have
 - A user can't tell what they may not see from what isn't there.
 
 ```sh
-./do test database                                # all of its tests, and ./do check has them too
+./do test frde-db                                 # all of its tests, and ./do check has them too
 ./do test db_runs chaos                           # one file
 ./do program db_finance bench/store.frde
 ```

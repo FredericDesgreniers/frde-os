@@ -55,7 +55,7 @@ const ALL: &str = "{\"entity\":\"a\",\"attribute\":\"x\",\"value\":1,\"time\":5,
 fn an_answer_that_is_cut_off_anywhere_is_asked_for_again() {
     for end in 0..ALL.len() {
         let p = Pretends::to_be_a_database(move |n, _| ALL.as_bytes()[..if n == 0 { end } else { ALL.len() }].to_vec());
-        let known = p.client().look(&["a"]).unwrap();
+        let known = if end % 2 == 0 { p.client().look(&["a"]) } else { p.client().look_at(&["a"], 7) }.unwrap();
         assert_eq!((known.facts.len(), known.at.number, p.asked().len()), (2, 2, 2), "cut after {end} bytes");
     }
 }

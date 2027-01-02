@@ -21,7 +21,7 @@ fn all_rules(text_of: &dyn Fn(&str) -> String) -> Vec<rules::Rule> {
 fn only_the_owner_decides_about(changed: &[String], texts: &Texts) -> Vec<String> {
     const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "deny.toml", "clippy.toml", "crates/kernel/proven.txt", ".cargo/config.toml", ".cargo/config", "os",
-        "xtask/src/main.frde", "xtask/src/graph.frde", "xtask/src/sources.frde", "xtask/src/tries.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/src/make.frde", "xtask/src/nights.frde", "xtask/hooks/pre-commit", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
+        "xtask/src/main.frde", "xtask/src/graph.frde", "xtask/src/sources.frde", "xtask/src/tries.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/src/make.frde", "xtask/src/nights.frde", "xtask/hooks/pre-commit", "crates/web/tests/runs.mjs", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
     ];
     let does_all_that_is_checked = |f: &str| f.starts_with("frde-infra/");
     let judges_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| f.starts_with("tools/") || !f.contains('/') && f.ends_with(".mjs"));

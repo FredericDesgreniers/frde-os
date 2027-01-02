@@ -6,7 +6,7 @@ use crate::{
     names,
     passed::{HowMuch, Passed, Results},
     rules, site,
-    sources::{Sources, SEEN_AT},
+    sources::{library_of, Sources, SEEN_AT},
     steps::{self, Added},
     tries::{TestProgram, Tries, PROGRAM, PROGRAMS_THAT_SEE_THE_CHECKOUT},
     unused,
@@ -17,7 +17,7 @@ use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, Passe
 use frde_tools::{
     compiler::{self, Compile, Released, IS_MADE_ALREADY, MADE_BY},
     every_file_in, folder_for,
-    layers::{listed, Layers, Tests},
+    layers::{all_that_it_names, listed, Layers, Tests, WHERE_CARGO_KEEPS_LIBRARIES},
     run::{said, LONG_FOR_A_COMPILE},
     tests_of::ALL_LONGEST_FIRST,
     lock, pieces, Res,
@@ -295,6 +295,13 @@ impl Graph<'_> {
         }
         Ok(all)
     }
+    fn libraries_of_examples(&self, at: &str) -> Res<Vec<Needs>> {
+        let root = &root();
+        let examples = self.sources.all_in("frde-db/examples/").into_iter().filter(|f| f.ends_with(".frde"));
+        let words: BTreeSet<String> = examples.map(|f| all_that_it_names(root, &root.join(f))).collect::<Res<Vec<_>>>()?.into_iter().flatten().collect();
+        let folders: BTreeSet<PathBuf> = words.iter().filter_map(|w| library_of(w.split_once('=')?.1.split(':').next()?)).collect();
+        Ok(folders.iter().map(|f| self.all_files_in(f, &format!("{at}/registry/src/all/{}", f.file_name().unwrap().to_string_lossy()))).collect::<Res<Vec<_>>>()?.concat())
+    }
     fn all_files_in(&self, folder: &Path, at: &str) -> Res<Vec<Needs>> {
         every_file_in(folder).iter().map(|f| Ok(Needs::Kept { at: format!("{at}/{}", f.strip_prefix(folder).unwrap().display()), sum: self.kept.copy_of(f)? })).collect()
     }
@@ -388,13 +395,17 @@ impl Graph<'_> {
             let program = format!("compiler-{}", test.name);
             tries.words = vec![format!("{SEEN_AT}/{program}")];
             let tries_pages_and_apps_of_all_repos = test.name == "javascript";
-            let it_sees = ["layers.toml", "frde-lang/", "frde-db/layers.toml", "frde-infra/layers.toml"].into_iter().chain(tries_pages_and_apps_of_all_repos.then_some("frde-db/"));
+            let it_sees = ["layers.toml", "Cargo.lock", "frde-lang/", "frde-db/layers.toml", "frde-infra/layers.toml"].into_iter().chain(tries_pages_and_apps_of_all_repos.then_some("frde-db/"));
             let files = it_sees.flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
             tries.needs = without_twice(self.sources.all_needs(files.chain(["do".to_string()]))?);
             tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
             tries.needs.push(made_by(&program, &build, PROGRAM));
             tries.needs.push(Needs::Kept { at: the_released_compiler.clone(), sum: self.sources.sum(&compiler)? });
             tries.told.extend([(IS_MADE_ALREADY, format!("{SEEN_AT}/{THE_COMPILER}")), ("FRDE_RELEASED", format!("{SEEN_AT}/{the_released_compiler}")), ("FRDE_RELEASED_STD", format!("{SEEN_AT}/{its_std}")), ("TURN", "taken".into())].map(|(k, v)| (k.to_string(), v)));
+            if tries_pages_and_apps_of_all_repos {
+                tries.needs.extend(self.libraries_of_examples("cargo")?);
+                tries.told.push((WHERE_CARGO_KEEPS_LIBRARIES.into(), format!("{SEEN_AT}/cargo")));
+            }
             tries.writes_in = vec!["frde-lang/target".into()];
             tries.takes = Takes { cores: 5, megabytes: 1500 };
             let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
@@ -417,8 +428,8 @@ impl Graph<'_> {
         let job = |name: &str, words: &[&str]| in_the_checkout(name, &[&[&cargo[..]], words, &check::WHAT_STAYS_RUST].concat());
         let mut clippy = job("clippy", &["clippy", "--quiet", "--no-deps", "--all-targets"]);
         clippy.words.extend(["--", "-D", "warnings"].map(String::from));
-        let dependencies = in_the_checkout("dependencies", &[&cargo, "deny", "--log-level=error", "check", "advisories", "sources"]);
-        vec![clippy, dependencies, by_us(NAMES, vec![]), by_us(RUST, vec![])]
+        let dependencies = |name: &str, manifest: &str| in_the_checkout(name, &[&cargo, "deny", "--manifest-path", manifest, "--config", "deny.toml", "--log-level=error", "check", "advisories", "sources"]);
+        vec![clippy, dependencies("dependencies", "Cargo.toml"), dependencies("dependencies of frde-db", "frde-db/Cargo.toml"), by_us(NAMES, vec![]), by_us(RUST, vec![])]
     }
 
     fn first(&self) -> Res<Vec<Job>> {
