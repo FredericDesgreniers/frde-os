@@ -51,19 +51,36 @@ pub const CASES: &[Case] = &[
 const MACHINES_AT_ONCE: usize = 4;
 const DISK_BYTES: u64 = 64 << 20;
 
-pub fn run(only: &[String], landing_goes_first: bool) {
+// WHY: while the check still builds its tests, so that the machines can start as soon as it ends.
+pub fn gets_ready_while_a_landing_is_checked() -> Result<(), String> {
+    let only_one_lands_in_a_checkout = vm::root().join("run/e2e/made-for-a-landing");
+    MADE_FOR_ALL_CASES.set(only_one_lands_in_a_checkout).expect("a landing checks once");
+    makes_what_all_cases_need_of_the_system_in_target()
+}
+
+fn makes_what_all_cases_need_of_the_system_in_target() -> Result<(), String> {
+    let made = MADE_FOR_ALL_CASES.get().expect("whoever asks says where");
+    let _of_an_older_run = fs::remove_dir_all(made);
+    fs::create_dir_all(made).map_err(|e| e.to_string())?;
     // WHY: copies, because the next build in this checkout replaces them.
-    let made = MADE_FOR_ALL_CASES.get_or_init(|| vm::root().join(format!("run/e2e/made-{}", std::process::id())));
-    let _of_an_older_run_with_the_same_number = fs::remove_dir_all(made);
-    fs::create_dir_all(made).unwrap();
-    // WHY: this ends before we wait for the turn for e2e, or two checkouts could wait for each other.
-    let build = turn_to_build_unless_all_is_fine(landing_goes_first);
-    fs::copy(vm::build(None, false), kernel()).unwrap();
-    no_registers_that_interrupts_do_not_save(&kernel());
-    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true, false).unwrap_or_else(|e| panic!("{e}")), kernel_with_tests_inside()).unwrap();
-    let page = site::page_for_this_same_machine().unwrap_or_else(|e| panic!("{e}"));
-    page.write_for_another_process(&made.join("page")).unwrap();
-    drop(build);
+    let copy = |from: &Path, to: PathBuf| fs::copy(from, to).map_err(|e| format!("{}: {e}", from.display()));
+    let in_target = |name: &str| vm::root().join("target").join(name);
+    copy(&in_target("kernel.efi"), kernel())?;
+    no_registers_that_interrupts_do_not_save(&kernel())?;
+    copy(&lang::kernel(&vm::root().join("extensions/computer.frde"), true, false)?, kernel_with_tests_inside())?;
+    site::page_for_this_same_machine_of(in_target("page.wasm"), in_target("apps.wasm"))?.write_for_another_process(&made.join("page"))
+}
+
+pub fn run(only: &[String], landing_goes_first: bool) {
+    if !landing_goes_first {
+        // WHY: this ends before we wait for the turn for e2e, or two checkouts could wait for each other.
+        let _build = turn_to_build_unless_all_is_fine(false);
+        MADE_FOR_ALL_CASES.set(vm::root().join(format!("run/e2e/made-{}", std::process::id()))).unwrap();
+        vm::build(None, false);
+        lang::page().and_then(|_| lang::what_runs_apps()).and_then(|_| makes_what_all_cases_need_of_the_system_in_target()).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let made = MADE_FOR_ALL_CASES.get().expect("the check of a landing made it");
+    let page = Page::read_from_another_process(&made.join("page")).unwrap_or_else(|e| panic!("{e}"));
     // WHY: we look at what passed only once it's our turn, because a case can fail for someone else while we wait.
     let turn = turn("e2e", landing_goes_first);
     let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Boots);
@@ -119,15 +136,15 @@ fn kernel() -> PathBuf {
 // WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/layers/code/src/emit.frde`), so whatever uses
 // more could spoil its own results, or keys. Our own compiler can't, so only what
 // rustc makes is looked at: before that, a table between two functions can look like anything.
-fn no_registers_that_interrupts_do_not_save(efi: &Path) {
+fn no_registers_that_interrupts_do_not_save(efi: &Path) -> Result<(), String> {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
     let what_rustc_made = code.rsplit_once("Disassembly of section .text:").map_or("", |(_, last)| last);
     assert!(out.status.success() && what_rustc_made.contains("rdrand"), "objdump can't read the kernel");
     if let Some(l) = what_rustc_made.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
-        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}");
-        std::process::exit(1);
+        return Err(format!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}"));
     }
+    Ok(())
 }
 
 fn boot(m: &mut Machine) {

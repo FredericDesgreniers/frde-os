@@ -96,8 +96,11 @@ fn colours_of_the_machine() -> String {
 }
 
 pub fn page_for_this_same_machine() -> Res<Page> {
-    let program = lang::page()?;
-    let programs = programs_by_what_is_in_them(&[("rest", lang::rest_of(&program)), ("os", program), ("apps", lang::what_runs_apps()?)])?;
+    let (program, apps) = (lang::page()?, lang::what_runs_apps()?);
+    page_for_this_same_machine_of(program, apps)
+}
+pub fn page_for_this_same_machine_of(program: PathBuf, apps: PathBuf) -> Res<Page> {
+    let programs = programs_by_what_is_in_them(&[("rest", lang::rest_of(&program)), ("os", program), ("apps", apps)])?;
     let here = |page: String| page.replace(SAYS_IT_IS_ONLINE, SAYS_IT_IS_ON_THIS_COMPUTER);
     let all = [with_sheets(&here(page("index.html")).replace("GOOGLE_CLIENT", "")), page("worker.js"), here(page_of_the_database()?), page("look.js")].map(|t| with_programs(t, &programs));
     let version = version_of_exactly_these(&all.each_ref().map(|t| t.as_bytes()));
