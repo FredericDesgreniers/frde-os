@@ -2,7 +2,7 @@ use crate::{ast::{self, attr, Item}, lex::T, parse::R, util::{error, kw, Span}};
 use code::{from_json, parse, to_json};
 use stand_in_for_proc_macro::{Delimiter, TokenStream, TokenTree};
 
-#[path = "../../crates/json-derive/src/code.rs"]
+#[path = "../../crates/json-derive/src/code.frde"]
 mod code;
 type Tokens = std::iter::Peekable<std::vec::IntoIter<TokenTree>>;
 

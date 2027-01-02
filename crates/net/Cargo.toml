@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-path = "../../target/rust/crates/net/src/lib.rs"
+path = "src/lib.frde"
 
 [dependencies]
 fos-vault.workspace = true

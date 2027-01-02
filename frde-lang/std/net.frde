@@ -19,9 +19,10 @@ impl Ipv4Addr {
     pub const fn is_multicast(&self) -> bool { self.b[0] >= 224 && self.b[0] < 240 }
     pub const fn is_broadcast(&self) -> bool { self.to_bits() == u32::MAX }
     pub const fn is_private(&self) -> bool { match self.b { [10, ..] => true, [172, b, ..] => b >= 16 && b < 32, [192, 168, ..] => true, _ => false } }
+    pub const fn is_documentation(&self) -> bool { matches!(self.b, [192, 0, 2, _] | [198, 51, 100, _] | [203, 0, 113, _]) }
     pub const fn is_link_local(&self) -> bool { self.b[0] == 169 && self.b[1] == 254 }
 }
-impl Ipv6Addr { pub const fn from_octets(b: [u8; 16]) -> Self { Ipv6Addr { b } } pub const fn octets(&self) -> [u8; 16] { self.b } pub const fn is_loopback(&self) -> bool { u128::from_be_bytes(self.b) == 1 } }
+impl Ipv6Addr { pub const fn from_octets(b: [u8; 16]) -> Self { Ipv6Addr { b } } pub const fn octets(&self) -> [u8; 16] { self.b } pub fn segments(&self) -> [u16; 8] { crate::array::from_fn(|i| u16::from_be_bytes([self.b[i * 2], self.b[i * 2 + 1]])) } pub const fn is_loopback(&self) -> bool { u128::from_be_bytes(self.b) == 1 } }
 impl IpAddr { pub fn is_ipv4(&self) -> bool { matches!(self, IpAddr::V4(_)) } pub const fn is_loopback(&self) -> bool { match self { IpAddr::V4(a) => a.is_loopback(), IpAddr::V6(a) => a.is_loopback() } } }
 impl From<[u8; 4]> for Ipv4Addr { fn from(b: [u8; 4]) -> Self { Ipv4Addr { b } } }
 impl From<Ipv4Addr> for IpAddr { fn from(a: Ipv4Addr) -> Self { IpAddr::V4(a) } }
@@ -105,13 +106,31 @@ impl crate::str::FromStr for SocketAddr {
         Ok(SocketAddr { ip, port: port.parse().map_err(|_| AddrParseError)? })
     }
 }
-// WHY: a name would need someone who knows names, so for now it's only an address.
-pub trait ToSocketAddrs { fn to_socket_addr(&self) -> io::Result<SocketAddr>; }
-impl ToSocketAddrs for SocketAddr { fn to_socket_addr(&self) -> io::Result<SocketAddr> { Ok(*self) } }
-impl ToSocketAddrs for ([u8; 4], u16) { fn to_socket_addr(&self) -> io::Result<SocketAddr> { Ok((*self).into()) } }
-impl ToSocketAddrs for str { fn to_socket_addr(&self) -> io::Result<SocketAddr> { self.parse().map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid socket address")) } }
-impl ToSocketAddrs for String { fn to_socket_addr(&self) -> io::Result<SocketAddr> { self.as_str().to_socket_addr() } }
-impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T { fn to_socket_addr(&self) -> io::Result<SocketAddr> { (**self).to_socket_addr() } }
+mod names;
+pub use names::addresses_of;
+type Places = crate::vec::IntoIter<SocketAddr>;
+pub trait ToSocketAddrs { type Iter: Iterator<Item = SocketAddr>; fn to_socket_addrs(&self) -> io::Result<Self::Iter>; }
+fn places(host: &str, port: u16) -> io::Result<Places> { Ok(names::look_up(host)?.into_iter().map(|ip| SocketAddr { ip, port }).collect::<Vec<_>>().into_iter()) }
+impl ToSocketAddrs for SocketAddr { type Iter = Places; fn to_socket_addrs(&self) -> io::Result<Places> { Ok(vec![*self].into_iter()) } }
+impl ToSocketAddrs for ([u8; 4], u16) { type Iter = Places; fn to_socket_addrs(&self) -> io::Result<Places> { SocketAddr::from(*self).to_socket_addrs() } }
+impl ToSocketAddrs for (IpAddr, u16) { type Iter = Places; fn to_socket_addrs(&self) -> io::Result<Places> { SocketAddr { ip: self.0, port: self.1 }.to_socket_addrs() } }
+impl ToSocketAddrs for (&str, u16) { type Iter = Places; fn to_socket_addrs(&self) -> io::Result<Places> { places(self.0, self.1) } }
+impl ToSocketAddrs for [SocketAddr] { type Iter = Places; fn to_socket_addrs(&self) -> io::Result<Places> { Ok(self.to_vec().into_iter()) } }
+impl ToSocketAddrs for str {
+    type Iter = Places;
+    fn to_socket_addrs(&self) -> io::Result<Places> {
+        if let Ok(a) = self.parse::<SocketAddr>() { return a.to_socket_addrs() }
+        let (host, port) = self.rsplit_once(':').ok_or(Error::new(ErrorKind::InvalidInput, "invalid socket address"))?;
+        places(host, port.parse().map_err(|_| Error::new(ErrorKind::InvalidInput, "invalid port value"))?)
+    }
+}
+impl ToSocketAddrs for String { type Iter = Places; fn to_socket_addrs(&self) -> io::Result<Places> { self.as_str().to_socket_addrs() } }
+impl<T: ToSocketAddrs + ?Sized> ToSocketAddrs for &T { type Iter = T::Iter; fn to_socket_addrs(&self) -> io::Result<T::Iter> { (**self).to_socket_addrs() } }
+fn first_that_works<T>(to: impl ToSocketAddrs, f: impl Fn(SocketAddr) -> io::Result<T>) -> io::Result<T> {
+    let mut last = Err(Error::new(ErrorKind::InvalidInput, "could not resolve to any addresses"));
+    for a in to.to_socket_addrs()? { last = f(a); if last.is_ok() { break } }
+    last
+}
 
 const UNIX: u64 = 1;
 const INET: u64 = 2;
@@ -155,6 +174,7 @@ impl Socket {
     fn read(&self, to: &mut [u8]) -> io::Result<usize> { asked(unsafe { x86_syscall(45, self.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, 0, 0, 0) }) }
     // WHY: without this, writing to someone who is gone would end the program.
     fn write(&self, b: &[u8]) -> io::Result<usize> { const NO_SIGNAL: u64 = 0x4000; asked(unsafe { x86_syscall(44, self.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, NO_SIGNAL, 0, 0) }) }
+    fn send_to(&self, b: &[u8], at: &[u8]) -> io::Result<usize> { asked(unsafe { x86_syscall(44, self.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, at.as_ptr() as usize as u64, at.len() as u64) }) }
     fn shutdown(&self, how: Shutdown) -> io::Result<()> { asked(unsafe { x86_syscall(48, self.0 as u64, how as u64, 0, 0, 0, 0) }).map(|_| ()) }
     fn try_clone(&self) -> io::Result<Socket> { asked(unsafe { x86_syscall(72, self.0 as u64, 1030, 0, 0, 0, 0) }).map(|n| Socket(n as i32)) }
     fn wait_at_most(&self, what: u64, d: Option<Duration>) -> io::Result<()> {
@@ -195,13 +215,16 @@ macro_rules! streams { ($($n:ident)*) => { $(
         pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
         pub fn set_write_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(21, d) }
     }
+    impl Read for &$n { fn read(&mut self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) } }
+    impl Write for &$n { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.0.write(b) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
     impl Read for $n { fn read(&mut self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) } }
     impl Write for $n { fn write(&mut self, b: &[u8]) -> io::Result<usize> { self.0.write(b) } fn flush(&mut self) -> io::Result<()> { Ok(()) } }
 )* } }
 pub struct TcpStream(Socket);
 streams!(TcpStream);
 impl TcpStream {
-    pub fn connect(to: impl ToSocketAddrs) -> io::Result<TcpStream> { Self::connect_timeout(&to.to_socket_addr()?, Duration::from_secs(130)) }
+    pub fn connect(to: impl ToSocketAddrs) -> io::Result<TcpStream> { first_that_works(to, |a| Self::connect_timeout(&a, Duration::from_secs(130))) }
+    pub fn peek(&self, to: &mut [u8]) -> io::Result<usize> { const STAYS: u64 = 2; asked(unsafe { x86_syscall(45, self.0.0 as u64, to.as_mut_ptr() as usize as u64, to.len() as u64, STAYS, 0, 0) }) }
     pub fn connect_timeout(to: &SocketAddr, d: Duration) -> io::Result<TcpStream> {
         let (b, n) = to.to_linux();
         let s = Socket::new(b[0] as u64, STREAM)?;
@@ -216,10 +239,12 @@ impl TcpStream {
 }
 pub struct TcpListener(Socket);
 impl TcpListener {
-    pub fn bind(to: impl ToSocketAddrs) -> io::Result<TcpListener> {
+    pub fn set_nonblocking(&self, yes: bool) -> io::Result<()> { self.0.blocks(!yes) }
+    pub fn bind(to: impl ToSocketAddrs) -> io::Result<TcpListener> { first_that_works(to, Self::bind_one) }
+    fn bind_one(to: SocketAddr) -> io::Result<TcpListener> {
         const USE_AGAIN: u64 = 2;
         const ONLY_SIX: u64 = 26;
-        let (b, n) = to.to_socket_addr()?.to_linux();
+        let (b, n) = to.to_linux();
         let s = Socket::new(b[0] as u64, STREAM)?;
         s.set(SOCKET, USE_AGAIN, &1u32.to_le_bytes())?;
         if b[0] as u64 == INET6 { s.set(IPV6, ONLY_SIX, &0u32.to_le_bytes())?; }
@@ -235,18 +260,19 @@ pub struct Incoming(&TcpListener);
 impl Iterator for Incoming { type Item = io::Result<TcpStream>; fn next(&mut self) -> Option<io::Result<TcpStream>> { Some(self.0.accept().map(|a| a.0)) } }
 pub struct UdpSocket(Socket);
 impl UdpSocket {
-    pub fn bind(to: impl ToSocketAddrs) -> io::Result<UdpSocket> {
-        let (b, n) = to.to_socket_addr()?.to_linux();
+    pub fn bind(to: impl ToSocketAddrs) -> io::Result<UdpSocket> { first_that_works(to, Self::bind_one) }
+    fn bind_one(to: SocketAddr) -> io::Result<UdpSocket> {
+        let (b, n) = to.to_linux();
         let s = Socket::new(b[0] as u64, PACKETS)?;
         s.with_address(49, &b[..n])?;
         Ok(UdpSocket(s))
     }
-    pub fn connect(&self, to: impl ToSocketAddrs) -> io::Result<()> { let (b, n) = to.to_socket_addr()?.to_linux(); self.0.with_address(42, &b[..n]) }
+    pub fn connect(&self, to: impl ToSocketAddrs) -> io::Result<()> { first_that_works(to, |a| { let (b, n) = a.to_linux(); self.0.with_address(42, &b[..n]) }) }
     pub fn send(&self, b: &[u8]) -> io::Result<usize> { self.0.write(b) }
     pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
     pub fn send_to(&self, b: &[u8], to: impl ToSocketAddrs) -> io::Result<usize> {
-        let (at, n) = to.to_socket_addr()?.to_linux();
-        asked(unsafe { x86_syscall(44, self.0.0 as u64, b.as_ptr() as usize as u64, b.len() as u64, 0, at.as_ptr() as usize as u64, n as u64) })
+        let (at, n) = to.to_socket_addrs()?.next().ok_or(Error::new(ErrorKind::InvalidInput, "no addresses to send data to"))?.to_linux();
+        self.0.send_to(b, &at[..n])
     }
     pub fn recv_from(&self, to: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
         let (mut from, mut room) = ([0u8; 28], 28u32);
@@ -266,6 +292,12 @@ pub mod unix {
     pub struct UCred { pub pid: u32, pub uid: u32, pub gid: u32 }
     impl UnixStream {
         pub fn connect(to: impl AsRef<Path>) -> io::Result<UnixStream> { let s = Socket::new(UNIX, STREAM)?; s.with_address(42, &named(to.as_ref())?)?; Ok(UnixStream(s)) }
+        pub fn pair() -> io::Result<(UnixStream, UnixStream)> {
+            let mut two = [0i32; 2];
+            asked(unsafe { x86_syscall(53, UNIX, STREAM | CHILDREN_DONT_GET_IT, 0, two.as_mut_ptr() as usize as u64, 0, 0) })?;
+            let [a, b] = two.map(|n| UnixStream(Socket(n)));
+            Ok((a, b))
+        }
         // WHY: Linux says who that is, and not they.
         pub fn peer_cred(&self) -> io::Result<UCred> {
             const CREDENTIALS: u64 = 17;
@@ -278,6 +310,7 @@ pub mod unix {
     impl UnixListener {
         pub fn bind(at: impl AsRef<Path>) -> io::Result<UnixListener> { let s = Socket::new(UNIX, STREAM)?; s.with_address(49, &named(at.as_ref())?)?; s.listen()?; Ok(UnixListener(s)) }
         pub fn accept(&self) -> io::Result<(UnixStream, ())> { Ok((UnixStream(self.0.accept()?.0), ())) }
+        pub fn incoming(&self) -> impl Iterator<Item = io::Result<UnixStream>> { crate::iter::repeat_with(|| self.accept().map(|a| a.0)) }
     }
     pub struct UnixDatagram(Socket);
     impl UnixDatagram {
@@ -285,6 +318,8 @@ pub mod unix {
         pub fn unbound() -> io::Result<UnixDatagram> { Ok(UnixDatagram(Socket::new(UNIX, PACKETS)?)) }
         pub fn connect(&self, to: impl AsRef<Path>) -> io::Result<()> { self.0.with_address(42, &named(to.as_ref())?) }
         pub fn send(&self, b: &[u8]) -> io::Result<usize> { self.0.write(b) }
+        pub fn send_to(&self, b: &[u8], to: impl AsRef<Path>) -> io::Result<usize> { let at = named(to.as_ref())?; self.0.send_to(b, &at) }
+        pub fn set_nonblocking(&self, yes: bool) -> io::Result<()> { self.0.blocks(!yes) }
         pub fn recv(&self, to: &mut [u8]) -> io::Result<usize> { self.0.read(to) }
         pub fn set_read_timeout(&self, d: Option<Duration>) -> io::Result<()> { self.0.wait_at_most(20, d) }
     }

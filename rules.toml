@@ -680,16 +680,16 @@ test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
 [[rule]]
 rule = "Headers for one site aren't sent to another"
-file = "crates/net/src/lib.frde"
-code = "Url::parse(&request.url).is_ok_and(|u| u.origin() == url.origin())"
+file = "crates/net/src/http.frde"
+code = "Url::parse(&self.url).is_ok_and(|asked| asked.origin() == url.origin())"
 without = "true"
 test = "crates/sim/tests/net.frde redirects_do_not_leak_headers"
 
 [[rule]]
 rule = "Only what can be repeated follows a site that sends it elsewhere"
-file = "crates/net/src/lib.frde"
-code = "self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308)"
-without = "matches!(r.status, 301..=303 | 307 | 308)"
+file = "crates/net/src/http.frde"
+code = "self.repeatable() && matches!(answer.status, 301..=303 | 307 | 308)"
+without = "matches!(answer.status, 301..=303 | 307 | 308)"
 test = "crates/sim/tests/net.frde what_is_sent_does_not_follow_a_redirect"
 
 [[rule]]
@@ -711,8 +711,8 @@ test = "crates/sim/tests/net.frde chaos_a"
 [[rule]]
 rule = "A small packed answer can't fill the memory"
 file = "crates/net/src/unpack.frde"
-code = "MAX_BODY + 1"
-without = "MAX_BODY << 3"
+code = "self.most + 1"
+without = "self.most << 3"
 test = "crates/sim/tests/net.frde hostile_packed_answers"
 
 [[rule]]
@@ -2267,6 +2267,69 @@ without = "next"
 test = "frde-db/runs/tests/chaos.frde a_power_cut_when_the_newest_root_is_lost_too"
 
 [[rule]]
+rule = "What was half written when the power went goes back to the disk"
+file = "frde-db/runs/src/store.frde"
+code = "store.files.nobody_needs_what_is_free();"
+without = ""
+test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
+
+[[rule]]
+rule = "Work that is given up gives its room back to the disk"
+file = "frde-db/runs/src/files.frde"
+code = "self.nobody_needs(chunks);"
+without = ""
+test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
+
+[[rule]]
+rule = "No room is given back while a root that can't be read may come back"
+file = "frde-db/runs/src/store.frde"
+code = "all_copies_are_the_same && !could_not_be_read"
+without = "all_copies_are_the_same"
+test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
+
+[[rule]]
+rule = "No room is given back while only one copy has a root"
+file = "frde-db/runs/src/store.frde"
+code = "all_copies_are_the_same &= b[..HEAD] == of_the_first_copy && (root.is_some() || is_empty(&b[..HEAD]));"
+without = "{ let _ = &of_the_first_copy; all_copies_are_the_same &= true; }"
+test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
+
+[[rule]]
+rule = "No room is given back once a copy missed a write"
+file = "frde-db/runs/src/files.frde"
+code = "self.disk.writes_missed_by_a_copy() > 0"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
+
+[[rule]]
+rule = "The root before the newest is the newest of the older ones"
+file = "frde-db/runs/src/store.frde"
+code = "before_it.as_ref().is_none_or(|b| r.generation > b.generation)"
+without = "true"
+test = "frde-db/runs/tests/chaos.frde a_root_that_only_one_copy_got_does_not_hide_the_one_before_it"
+
+[[rule]]
+rule = "Nothing counts as erased on a device that keeps what was given back"
+file = "frde-db/runs/src/rewrite.frde"
+code = "self.files.disk.keeps_what_was_given_back_out_of_reach()"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde nothing_counts_as_erased_on_a_device_that_keeps_what_was_given_back"
+
+[[rule]]
+rule = "What no root names any more goes back to the disk"
+file = "frde-db/runs/src/files.frde"
+code = "self.nobody_needs(&free_now);"
+without = "let _ = free_now;"
+test = "frde-db/runs/tests/room.frde what_no_file_needs_any_more_goes_back_to_the_disk"
+
+[[rule]]
+rule = "A disk from before blocks were compact is still read as it was written"
+file = "frde-db/runs/src/run.frde"
+code = "if self.blocks_are_compact { raw.and_then(|b| expand(&b)).map(|mut w| w.take()) } else { raw }"
+without = "raw.and_then(|b| expand(&b)).map(|mut w| w.take())"
+test = "frde-db/runs/tests/compact.frde a_disk_from_before_blocks_were_compact_keeps_all_and_takes_no_more_for_twice_as_much"
+
+[[rule]]
 rule = "All that the database writes goes to both copies"
 file = "frde-db/disk/src/lib.frde"
 code = "(0..COPIES).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64"
@@ -2780,14 +2843,14 @@ test = "frde-db/facts/tests/rules.frde what_is_forgotten_after_the_disk_was_full
 [[rule]]
 rule = "What is live gives its room back if what is over couldn't be written"
 file = "frde-db/runs/src/merge.frde"
-code = "live.iter().for_each(|r| files.space.give_back_what_no_root_names(&r.file.chunks));"
+code = "live.iter().for_each(|r| files.give_back_what_no_root_names(&r.file.chunks));"
 without = ""
 test = "frde-db/runs/tests/chaos.frde a_flush_without_room_takes_none"
 
 [[rule]]
 rule = "The journal gives its room back if the rest of a flush couldn't be written"
 file = "frde-db/runs/src/merge.frde"
-code = "journal.iter().for_each(|s| files.space.give_back_what_no_root_names(&s.file.chunks));"
+code = "journal.iter().for_each(|s| files.give_back_what_no_root_names(&s.file.chunks));"
 without = ""
 test = "frde-db/runs/tests/chaos.frde a_flush_without_room_takes_none"
 

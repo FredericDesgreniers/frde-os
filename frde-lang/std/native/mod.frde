@@ -1,4 +1,4 @@
-//! What a browser does for a page, for one that is a program of its own.
+// WHY: What a browser does for a page, for one that is a program of its own.
 #[path = "live.frde"] pub mod live;
 #[path = "stack.frde"] mod stack;
 #[path = "one_thread.frde"] pub mod one_thread;

@@ -1,14 +1,14 @@
-use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::{Cell, UnsafeCell}, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
+use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone, x86_first_word_of_this_thread, x86_syscall}, cell::{Cell, UnsafeCell}, intrinsics, io::{self, asked}, marker::PhantomData, mem, rc::Rc, sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, AtomicU8, AtomicUsize, Ordering::*}}, time::Duration};
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, #[cfg(server)] locks: isize, pool: crate::rt::Pool }
+struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, locks: isize, pool: crate::rt::Pool }
 // WHY: nothing is ever kept at 0, so a key that nobody has asked for yet needs no test of its own.
 const AS_MANY_AS_A_U8_CAN_SAY: usize = 256;
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, #[cfg(server)] locks: 0, pool: crate::rt::Pool::new() } }
+    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, locks: 0, pool: crate::rt::Pool::new() } }
     // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -98,15 +98,15 @@ impl<T> LocalKey<crate::cell::RefCell<T>> {
     pub fn replace(&self, v: T) -> T { self.with(|c| c.replace(v)) }
 }
 
-#[cfg(server)]
 #[inline] pub(crate) fn has_locks(more: isize) { unsafe { (*own()).locks += more; } }
-// WHY: a server goes on with all others when one answer panics. What this thread had is never given back, so with a lock the whole program ends, as
-// any other does: others would wait for it forever, or find what it left half done.
-#[cfg(server)]
+static OTHERS_GO_ON: AtomicBool = AtomicBool::new(false);
+// WHY: a panic ends the program, but what serves many at once goes on with all others. What a thread had is never given back, so one with a lock
+// still ends all of it: others would wait for it forever, or find what it left half done.
+pub fn a_panic_ends_only_its_thread() { OTHERS_GO_ON.store(true, Relaxed) }
 pub(crate) fn end_only_this_one_if_nobody_needs_it() {
     unsafe {
         let me = own();
-        if me == &raw mut FIRST || (*me).locks != 0 { return }
+        if !OTHERS_GO_ON.load(Relaxed) || me == &raw mut FIRST || (*me).locks != 0 { return }
         (*me).pool.end();
         x86_syscall(60, 0, 0, 0, 0, 0, 0);
     }
@@ -132,7 +132,7 @@ unsafe fn enter(s: *mut Start) {
 }
 // WHY: whoever waits for a thread gives back its memory. One that nobody waits for can't do it itself, because it stands on it until the end. So the next that begins does it.
 static LEFT_ALONE: Mutex<Vec<Running>> = Mutex::new(Vec::new());
-struct Running { start: *mut Start }
+struct Running { start: *mut Start, panicked_unasked: bool }
 unsafe impl Send for Running {}
 unsafe impl Sync for Running {}
 impl Running {
@@ -156,7 +156,7 @@ impl Running {
         first.add(1).write(enter as unsafe fn(*mut Start) as usize);
         let word = &raw mut (*s).alive as *mut u32;
         asked(x86_clone(56, how, first as usize as u64, word, word, &raw const (*s).own as usize as u64)).inspect_err(|_| { (*s).run = None; give_back(); })?;
-        Ok(Running { start: s })
+        Ok(Running { start: s, panicked_unasked: false })
     }
     fn is_over(&self) -> bool { self.start.is_null() || unsafe { (*self.start).alive.load(SeqCst) == 0 } }
     fn wait(&mut self) {
@@ -165,6 +165,7 @@ impl Running {
             let alive = &raw const (*self.start).alive;
             // WHY: Linux sets it to 0 at the very end, and wakes who waits.
             loop { let v = (*alive).load(SeqCst); if v == 0 { break } x86_syscall(202, alive as usize as u64, 0, v as u64, 0, 0, 0); }
+            self.panicked_unasked = !(*self.start).own.ending;
             let (at, n) = (*self.start).stack;
             x86_syscall(11, at as u64, n as u64, 0, 0, 0, 0);
         }
@@ -174,7 +175,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if self.is_over() { return self.wait() }
-        LEFT_ALONE.lock().unwrap().push(Running { start: mem::replace(&mut self.start, 0 as *mut Start) });
+        LEFT_ALONE.lock().unwrap().push(Running { start: mem::replace(&mut self.start, 0 as *mut Start), panicked_unasked: false });
     }
 }
 
@@ -182,10 +183,20 @@ pub type Result<T> = crate::result::Result<T, Box<dyn Any + Send>>;
 // SAFETY: its thread has to be over.
 unsafe fn result_of<T>(s: &Shared<T>) -> Result<T> {
     let v = (*s.result.get()).take();
-    #[cfg(server)]
     if v.is_none() { return Err(Box::new("it panicked")) }
     Ok(v.unwrap())
 }
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct ThreadId(usize);
+pub struct Thread(ThreadId);
+impl Thread { pub fn id(&self) -> ThreadId { self.0 } }
+pub fn current() -> Thread {
+    static LAST: AtomicUsize = AtomicUsize::new(0);
+    static MINE: LocalKey<ThreadId> = LocalKey::new(|| ThreadId(LAST.fetch_add(1, Relaxed) + 1));
+    Thread(MINE.with(|id| *id))
+}
+// WHY: whoever panics never goes on, so nothing is dropped then that could ask.
+pub fn panicking() -> bool { false }
 pub struct JoinHandle<T> { r: Running, s: Arc<Shared<T>> }
 impl<T> JoinHandle<T> {
     pub fn join(mut self) -> Result<T> { self.r.wait(); unsafe { result_of(&*self.s) } }
@@ -210,26 +221,45 @@ impl Builder {
 }
 // WHY: threads can use what is outside of it, because it only ends after them. What is made inside of it is gone
 // before that: `'scope` is as long as the threads may live, and nobody who is given a `Scope` can choose it.
-pub struct Scope<'scope, 'env: 'scope> { all: UnsafeCell<Vec<Rc<UnsafeCell<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
-pub struct ScopedJoinHandle<'scope, T> { r: Rc<UnsafeCell<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
-impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { unsafe { (*self.r.get()).wait(); result_of(&*self.s) } } }
+pub struct Scope<'scope, 'env: 'scope> { all: Mutex<Vec<Arc<Mutex<Running>>>>, scope: PhantomData<&'scope mut &'scope ()>, env: PhantomData<&'env mut &'env ()> }
+pub struct ScopedJoinHandle<'scope, T> { r: Arc<Mutex<Running>>, s: Arc<Shared<T>>, scope: PhantomData<&'scope ()> }
+impl<'scope, T> ScopedJoinHandle<'scope, T> { pub fn join(self) -> Result<T> { { let mut r = self.r.lock().unwrap(); r.wait(); r.panicked_unasked = false; } unsafe { result_of(&*self.s) } } }
 impl<'scope, 'env> Scope<'scope, 'env> {
     pub fn spawn<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope) -> ScopedJoinHandle<'scope, T> { self.with_stack(f, 8 << 20).expect("failed to spawn thread") }
     fn with_stack<T: Send + 'scope>(&'scope self, f: impl FnOnce() -> T + Send + 'scope, size: usize) -> io::Result<ScopedJoinHandle<'scope, T>> {
-        unsafe { let (r, s) = launch(f, size)?; let r = Rc::new(UnsafeCell::new(r)); (*self.all.get()).push(r.clone()); Ok(ScopedJoinHandle { r, s, scope: PhantomData }) }
+        let (r, s) = unsafe { launch(f, size) }?;
+        let r = Arc::new(Mutex::new(r));
+        self.all.lock().unwrap().push(r.clone());
+        Ok(ScopedJoinHandle { r, s, scope: PhantomData })
     }
 }
 pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {
-    let s = Scope { all: UnsafeCell::new(Vec::new()), scope: PhantomData, env: PhantomData };
-    let open = Open { all: s.all.get(), before: OPEN.get() };
+    let s = Scope { all: Mutex::new(Vec::new()), scope: PhantomData, env: PhantomData };
+    let open = Open { all: &raw const s.all, before: OPEN.get() };
     OPEN.set(&raw const open);
+    // WHY: its threads use what is on this stack, so nobody may give that back as long as they run. Whoever has a lock never ends alone.
+    has_locks(1);
     let r = f(&s);
     unsafe { open.ends(); }
     r
 }
-struct Open { all: *const Vec<Rc<UnsafeCell<Running>>>, before: *const Open }
+struct Open { all: *const Mutex<Vec<Arc<Mutex<Running>>>>, before: *const Open }
 thread_local! { static OPEN: Cell<*const Open> = const { Cell::new(0 as *const Open) }; }
-impl Open { unsafe fn ends(&self) { for t in (*self.all).iter() { (*t.get()).wait(); } OPEN.set(self.before); } }
+impl Open {
+    unsafe fn ends(&self) {
+        let mut over = Vec::new();
+        loop {
+            // WHY: one that is over can have started others before, and those are in here by then.
+            let Some(t) = (*self.all).lock().unwrap().pop() else { break };
+            t.lock().unwrap().wait();
+            over.push(t);
+        }
+        OPEN.set(self.before);
+        has_locks(-1);
+        // WHY: only now, because one of them may have asked about another after we waited for that.
+        assert!(!over.iter().any(|t| t.lock().unwrap().panicked_unasked), "a scoped thread panicked");
+    }
+}
 // SAFETY: for who leaves a stack in the middle of what it does, and never goes on there.
 pub unsafe fn end_the_scopes_of(stack: crate::ops::Range<usize>) { while stack.contains(&(OPEN.get() as usize)) { (*OPEN.get()).ends(); } }
 pub fn sleep(d: Duration) { let t = [d.as_secs(), d.subsec_nanos() as u64]; unsafe { x86_syscall(35, &raw const t as usize as u64, 0, 0, 0, 0, 0); } }

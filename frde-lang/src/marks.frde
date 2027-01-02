@@ -132,7 +132,7 @@ impl Look {
 }
 
 // WHY: it stands behind the program, where nothing reads it when it runs. One line for each function, in the order of their marks: its
-// number and its name. Before them what runs before any of them, and how all of this is put together. `xtask/src/marks.rs` reads it: where
+// number and its name. Before them what runs before any of them, and how all of this is put together. `xtask/src/marks.frde` reads it: where
 // all functions that a test enters have the same numbers, the test does the same.
 pub fn list(order: &[Gid], codes: &Map<Gid, Code>, with: &[MadeByOthers], start: &Asm) -> Vec<u8> {
     let mut all = sum();

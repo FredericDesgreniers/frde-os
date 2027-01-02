@@ -402,6 +402,7 @@ const SLOWEST_IN_A_SECOND: u64 = 16 << 10;
 impl Server {
     // WHY: any site can give its own name this address, and then a browser takes both for the same site. So it only answers to names that it knows, each with its port, as a browser writes it.
     pub fn new(names: impl IntoIterator<Item = impl Into<String>>) -> Server {
+        thread::a_panic_ends_only_its_thread();
         Server { names: names.into_iter().map(|n| n.into()).collect(), first: Box::new(|_| None), also: Box::new(|_| None), page: PAGE.as_bytes().to_vec(), in_whose_frames: "'none'", largest_body: 1 << 20, busy: AtomicUsize::new(0) }
     }
     // WHY: it runs before anything of the body is read, so that nobody has to read much for someone who may not be here.

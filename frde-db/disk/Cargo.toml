@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 
 [lib]
-path = "../../target/rust/frde-db/disk/src/lib.rs"
+path = "src/lib.frde"
 
 [dev-dependencies]
 db-sim.workspace = true

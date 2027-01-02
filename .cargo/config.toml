@@ -1,7 +1,0 @@
-[alias]
-# As the tests are built, so that what they share is built once.
-xtask = "run --quiet --profile test -p xtask --"
-
-# Which extensions the kernel offers. `./os run --edition=<file>` names another list.
-[env]
-FRDE_OS_EDITION = { value = "extensions/computer.frde", relative = true }

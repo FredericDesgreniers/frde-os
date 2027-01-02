@@ -138,9 +138,26 @@ fn pairs(l: &[Ty]) -> impl Iterator<Item = (Ty, Ty)> + '_ {
     l.chunks(2).map(|w| (w[0], w[1]))
 }
 fn has_in_it(p: Pred, is: &dyn Fn(Ty) -> bool) -> bool {
+    p.parts().iter().any(|t| has_in(*t, is))
+}
+fn has_in(t: Ty, is: &dyn Fn(Ty) -> bool) -> bool {
     let mut found = false;
-    p.parts().iter().for_each(|t| t.walk(&mut |t| found |= is(t)));
+    t.walk(&mut |t| found |= is(t));
     found
+}
+fn place_of_param(i: u32, type_count: usize) -> usize {
+    if i >= FIRST_LIFE_PARAM { type_count + (i - FIRST_LIFE_PARAM) as usize } else { i as usize }
+}
+fn put_what_is_known_of_params(known: Map<Ty, Ty>, type_count: usize, all: &mut [Ty]) {
+    for (p, a) in known {
+        if let Kind::Param(i, _) = *p {
+            let place = &mut all[place_of_param(i, type_count)];
+            let is_open = *place == Ty::error();
+            if is_open {
+                *place = a;
+            }
+        }
+    }
 }
 impl Func {
     fn preds_of_impl_trait(&self, n: u32, args: Tys) -> Vec<Pred> {
@@ -1120,11 +1137,8 @@ impl<'a> Look<'a> {
         let (mut map, mut rest) = (Map::default(), vec![]);
         with.iter().zip(args).for_each(|(w, a)| self.bind(*w, *a, &mut map, &mut rest));
         let mut all = vec![Ty::error(); b.type_count + b.lives.len()];
-        for (p, a) in map {
-            if let Kind::Param(i, _) = *p {
-                all[if i >= FIRST_LIFE_PARAM { b.type_count + (i - FIRST_LIFE_PARAM) as usize } else { i as usize }] = a;
-            }
-        }
+        put_what_is_known_of_params(map, b.type_count, &mut all);
+        self.find_what_only_assocs_say(b, &mut all);
         for n in 0..all.len() {
             if all[n] == Ty::error() {
                 all[n] = match made.get(n) {
@@ -1147,6 +1161,28 @@ impl<'a> Look<'a> {
         }
         self.world = was;
         all
+    }
+    // WHY: in `impl<T, I: Iterator<Item = &T>> .. for Copied<I>` only the item says what `T` is. A guess has no lifetimes of its own, and
+    // can't know whether a function in it is for any lifetime.
+    fn find_what_only_assocs_say(&mut self, b: &Bounds, all: &mut [Ty]) {
+        let how_many_wait = |all: &[Ty]| all.iter().filter(|t| **t == Ty::error()).count();
+        let waits = |t: Ty, all: &[Ty]| has_in(t, &|t| matches!(*t, Kind::Param(i, _) if all.get(place_of_param(i, b.type_count)) == Some(&Ty::error())));
+        loop {
+            let before = how_many_wait(all);
+            for p in &b.preds {
+                let Pred::Proj(t, n, of, is) = *p else { continue };
+                if p.is_for_any_lives() || !waits(is, all) || of.iter().any(|t| waits(*t, all)) {
+                    continue;
+                }
+                let found = self.norm(mk(Kind::Proj(t, n, list(&put_all(of, all, b.type_count)))));
+                let (mut map, mut compared_when_it_is_shown) = (Map::default(), vec![]);
+                self.bind(is, found, &mut map, &mut compared_when_it_is_shown);
+                put_what_is_known_of_params(map, b.type_count, all);
+            }
+            if how_many_wait(all) == before {
+                return;
+            }
+        }
     }
     fn is_the_same_everywhere(&self, l: &[Ty]) -> bool {
         l.iter().all(|t| self.lives_a_borrow_can_be_in(*t).iter().all(|n| self.rules.world_of(*n) == OUTERMOST))

@@ -243,14 +243,20 @@ unused() {
 # one that is sent, nor one that is already where it's kept.
 another_one() {
   o=$PWD/target/run/keep/another; mkdir -p $o/lang/src $o/lang/layers $o/lang/std $o/crates/json-derive/src $o/bin $o/home/.cache/frde-lang
-  cp make.sh mac.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(eval "$(sed -n '/^case/,/^esac/p' make.sh)"; echo $sum)
+  cp make.sh released.sh mac.sh own.sh Cargo.toml $o/lang; kept=$o/home/.cache/frde-lang/$(eval "$(sed -n '/^case/,/^esac/p' released.sh)"; echo $sum)
   printf '#!/bin/sh\ntouch %s/ran\n' $o > $o/evil; chmod +x $o/evil; cp $o/evil $kept
   printf '#!/bin/sh\ntouch %s/asked\nwhile [ "$1" != -o ]; do shift; done; cp %s/evil "$2"\n' $o $o > $o/bin/curl; chmod +x $o/bin/curl
   HOME=$o/home PATH=$o/bin:$PATH sh $o/lang/make.sh 2> $o/said && { echo "another compiler was taken for the released one"; exit 1; }
   grep -q "isn't the compiler" $o/said && [ -e $o/asked ] && [ ! -e $o/ran ] && [ "$(ls $o/home/.cache/frde-lang)" = "$(basename $kept)" ] || { echo "another compiler ran, or was kept"; cat $o/said; exit 1; }
 }
 
+# What it does can be followed, and nothing depends on whether someone does.
+listened() {
+  o=$PWD/target/run/keep/listened; mkdir -p $o/in
+  $frde tests/listened.frde -o $o/listened && timeout -s KILL 100 $o/listened $frde $o/in > $o/said 2>&1 || { echo "listened:"; tail -40 $o/said; exit 1; }
+}
+
 # None of these needs another one.
-all=; for part in another_one itself all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
+all=; for part in another_one itself listened all_fast all_half "all_steps found" libraries unused; do ($part) & all="$all $!"; done
 bad=0; for p in $all; do wait $p || bad=1; done
 [ $bad = 0 ] && echo "the same with what was kept"

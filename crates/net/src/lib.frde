@@ -21,11 +21,10 @@ mod tcp;
 mod unpack;
 mod wire;
 
-pub use http::{html_to_text, readable, Request, Response, Url, MAX_BODY};
+pub use http::{html_to_text, readable, Reader, Request, Response, Url, MAX_BODY};
 pub use wire::{Ip, Mac};
 
 use alloc::{boxed::Box, collections::BTreeMap, format, string::String, sync::Arc, vec::Vec};
-use http::Reader;
 use kept::Kept;
 use stack::{Resolved, Stack};
 use fos_vault::{ClientConfig, Clock, Tls};
@@ -34,7 +33,7 @@ const CONNECT_MS: u64 = 10_000;
 pub const GIVE_UP_AFTER_SILENCE_MS: u64 = 60_000;
 const DEAD_UNLESS_DELIVERED_MS: u64 = 2000;
 const WHOLE_REQUEST_MS: u64 = 110_000;
-const MAX_REDIRECTS: u32 = 8;
+pub const MAX_REDIRECTS: u32 = 8;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Failure {
@@ -153,7 +152,7 @@ impl Job {
                 // WHY: a site can hang up just as we ask, and then nobody knows whether it heard us. So what may
                 // change something never goes out on a connection that was used before.
                 if let Some((port, mut tls)) = self.request.repeatable().then(|| kept.take(&self.url.origin())).flatten() {
-                    let message = message(&self.request, &self.url);
+                    let message = self.request.encode(&self.url);
                     let wire = match &mut tls {
                         Some(t) => encrypted_or_first_handshake(t, &message),
                         None => Ok(message),
@@ -199,7 +198,7 @@ impl Job {
                     return Ok(None);
                 }
                 let port = *port;
-                let message = message(&self.request, &self.url);
+                let message = self.request.encode(&self.url);
                 let tls = if self.url.secure {
                     let mut t = Tls::new(config, host)?;
                     let wire = encrypted_or_first_handshake(&mut t, &message)?;
@@ -280,21 +279,15 @@ impl Job {
     }
 
     fn redirect(&mut self, r: Response) -> Result<Option<Response>, String> {
-        let to = r.header("location").filter(|_| !self.request.no_redirects && self.request.repeatable() && matches!(r.status, 301..=303 | 307 | 308));
-        let Some(to) = to else { return Ok(Some(r)) };
+        let Some(url) = self.request.leads_on(&self.url, &r)? else { return Ok(Some(r)) };
         self.redirects += 1;
         if self.redirects > MAX_REDIRECTS {
             return Err("it redirected too many times".into());
         }
-        self.url = self.url.after_redirect(to)?;
+        self.url = url;
         self.phase = Phase::Resolve;
         Ok(None)
     }
-}
-
-fn message(request: &Request, url: &Url) -> Vec<u8> {
-    let to_the_site_that_was_asked = Url::parse(&request.url).is_ok_and(|u| u.origin() == url.origin());
-    request.encode(url, to_the_site_that_was_asked)
 }
 
 fn encrypted_or_first_handshake(tls: &mut Tls, message: &[u8]) -> Result<Vec<u8>, String> {

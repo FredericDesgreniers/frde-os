@@ -44,6 +44,19 @@ given a name that leads there, also if it doesn't call it. `--used <file>` write
 
 `FRDE_TIMES=1` shows where the time goes.
 
+Whoever wants to follow all of it live binds a datagram socket at `$XDG_RUNTIME_DIR/frde-listens`, or where `FRDE_LISTENS` says. The compiler and each program with tests look
+once whether someone is there, and then send a line for each thing that they do, with tabs between its words. Several lines can come at once, up to 64 kB, and a word is cut after 600 bytes. The first is the number of the process:
+
+| After that | When |
+|---|---|
+| `compiles <file> <folder>` | the compiler begins, in that folder |
+| `did <what> <µs>` | a part is done: `read`, `declarations`, `check and build`, `lower`, `optimise`, `narrow`, `link`, ... |
+| `tests <program> <folder> <how many>` | a program with tests begins |
+| `begins <test>`, `passed <test> <µs>`, `failed <test> <µs>` | each test, of which up to 16 run at once |
+| `ended ok <lost>`, `ended failed <lost>`, `ended refused <lost>` | the tests are over, or the program is made or refused, and how many lines were lost. Whatever is stopped or ends in another way says nothing |
+
+Nothing depends on a listener. What it has no room for is kept, up to 64 kB, and comes with the next line. Only what doesn't fit there either is lost, and `ended` always fits and says how many lines that were. Only at the end does a program wait for it, for at most a hundredth of the time that it ran. A compile isn't measurably slower for it, and a test takes about 5 µs more.
+
 ### For a Mac
 
 `frde` makes a program for the system that it runs on. `--mac` and `--linux` choose the other one, and either system makes both, the same to the last byte.
@@ -123,7 +136,9 @@ What is different:
   first (`let g = id::<&'static str>; g(s)`), a lifetime that a function is given by its name without a call (`map(id::<'static>)`), and one in the
   path of a pattern (`let W::<'static>(x) = w`).
 - There are no procedural macros. `derive` knows the usual traits, and frde_os's JSON is built in.
-- A panic ends the program. Nothing is unwound, so there is no `catch_unwind`.
+- A panic ends the program. Nothing is unwound, so there is no `catch_unwind`. After `std::thread::a_panic_ends_only_its_thread()`, which a server that `--serve` makes calls by itself, it ends only the
+  thread that it happened on, and `join` gives an `Err`. The first thread, one that holds a lock or is in a `thread::scope`, and a program with a panic hook still end all of it. What a thread that panicked had is never given back,
+  such as open files. So whoever waits for a message that only that one could send waits forever.
 
 ## In a web page
 
@@ -203,18 +218,18 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
 | `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
 | `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
-| `i.sh` | the compiler makes itself again, the same to the last byte, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
+| `i.sh` | the compiler makes itself again, the same to the last byte, whoever listens hears what it and its tests do, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
 | `tests.sh` | some of the system's tests, by hand |
 | `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
 | `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
 
 - What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
 - `make.sh` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
-  and refuses one that doesn't have the SHA-256 that `make.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
+  and refuses one that doesn't have the SHA-256 that `released.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
 - All of these scripts but `tests.sh` also run on a Mac, and test what it makes for one. `mac.sh` has the few commands that a Mac doesn't.
 - **A new release.** The compiler's own source can only use what the release understands. To use something new in it, first land a compiler that
-  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put both files on GitHub as `compiler-<next number>`,
-  and name that and their sums in `make.sh`. Releases stay online, because old commits need theirs.
+  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put the three files on GitHub as `compiler-<next number>`,
+  and name that and their sums in `released.sh`. One of the files has the `std` of that release, for the system's own tools. Releases stay online, because old commits need theirs.
 - A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
   other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
   compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.
