@@ -1,0 +1,181 @@
+use crate::{lang, passed::HowMuch, tries::TestProgram};
+use frde_jobs::Known;
+use frde_tools::Res;
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
+
+const FILES: &str = "files";
+const SOCKETS: &str = "sockets";
+const THREADS: &str = "threads";
+const PROGRAMS: &str = "programs";
+const RUST: &str = "what Rust made for a computer";
+const A_COUNT: &str = "a count of instructions";
+
+// WHY: whoever isn't here runs in both places, so that is what a new test does. Of these files, only the tests that end because they don't get it are left out, and
+// `node.mjs` refuses what is here for nothing.
+const LACK_IN_WEBASSEMBLY: [(&str, &[&str]); 20] = [
+    ("crates/linux/tests/calls.frde", &[THREADS]),
+    ("crates/picture/tests/files.frde", &[FILES]),
+    ("crates/run/tests/language.frde", &[THREADS]),
+    ("crates/sim/tests/browser.frde", &[THREADS]),
+    ("crates/sim/tests/drawing.frde", &[THREADS]),
+    ("crates/sim/tests/effects.frde", &[PROGRAMS]),
+    ("crates/sim/tests/net.frde", &[PROGRAMS]),
+    ("crates/sim/tests/screen.frde", &[THREADS]),
+    ("crates/sim/tests/tools.frde", &[THREADS]),
+    ("crates/vault/tests/passkey.frde", &[RUST]),
+    ("frde-db/client/tests/restarts.frde", &[SOCKETS, THREADS]),
+    ("frde-db/server/tests/restarts.frde", &[FILES]),
+    ("frde-db/server/tests/service.frde", &[FILES, SOCKETS, THREADS]),
+    ("frde-db/server/tests/two_computers.frde", &[FILES]),
+    ("frde-infra/deploys/src/lib.frde", &[FILES, THREADS]),
+    ("frde-infra/jobs/tests/database.frde", &[FILES]),
+    ("frde-infra/jobs/tests/runs.frde", &[FILES]),
+    ("frde-infra/landing/tests/lands.frde", &[FILES]),
+    ("frde-infra/landing/tests/several.frde", &[FILES]),
+    ("frde-lang/libraries/json/tests/hostile.frde", &[THREADS]),
+];
+const END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS: [(&str, &str, &str); 3] = [
+    ("crates/run/tests/language.frde", "what_one_instruction_copies_counts_by_its_size", A_COUNT),
+    ("crates/sim/tests/extensions.frde", "the_first_line_of_an_extension_says_what_it_is", PROGRAMS),
+    ("frde-db/client/tests/restarts.frde", "what_waiting_cannot_help_is_said_at_once", THREADS),
+];
+
+// WHY: a program only has one heap, and code of its layer that a test takes in names the rest as if it were all of the program.
+fn is_a_program_of_its_own(text: &str) -> bool {
+    text.lines().map(str::trim).any(|l| ["#[global_allocator]", "mod cost;", "mod kernels_heap;"].contains(&l) || l.starts_with("#[path = \"../src/"))
+}
+
+pub fn programs(root: &Path, all: &[TestProgram]) -> Vec<TestProgram> {
+    let mut together: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut alone = vec![];
+    for p in all.iter().filter(|p| !p.sees_the_checkout()) {
+        for file in p.files() {
+            let is_inside = !file.contains("/tests/");
+            if is_inside || is_a_program_of_its_own(&fs::read_to_string(root.join(file)).unwrap_or_default()) {
+                alone.push(one(file.clone(), vec![], &p.folder));
+            } else {
+                together.entry(&p.folder).or_default().push(file.clone());
+            }
+        }
+    }
+    let shared = together.into_iter().map(|(folder, mut its)| if its.len() == 1 { one(its.remove(0), vec![], folder) } else { one(format!("{folder}/tests/all"), its, folder) });
+    shared.chain(alone).collect()
+}
+fn one(file: String, its: Vec<String>, folder: &str) -> TestProgram {
+    TestProgram { file, its, folder: folder.into(), goes_to: PathBuf::new() }
+}
+
+pub fn built_by(p: &TestProgram) -> String {
+    format!("builds/tests of {} as WebAssembly", p.file)
+}
+pub const TRIED: &str = "tests as WebAssembly/";
+
+fn module_of(p: &TestProgram, file: &str) -> String {
+    if p.its.is_empty() { String::new() } else { format!("{}::", lang::module(file)) }
+}
+
+pub fn may_lack(p: &TestProgram) -> String {
+    let whole_files = LACK_IN_WEBASSEMBLY.iter().flat_map(|(file, what)| what.iter().map(move |what| (*file, "", *what)));
+    let its = whole_files.chain(END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS).filter(|(file, _, _)| p.files().iter().any(|f| f == file));
+    its.map(|(file, test, what)| format!("{}{test}:{what}", module_of(p, file))).collect::<Vec<_>>().join(",")
+}
+// WHY: it takes up to twice as long there. So most tests run with each change, and the few that take most of the time only at night. What nobody knows the time of runs.
+const LONG_ON_LINUX_MS: u64 = 1000;
+pub fn long_ones(p: &TestProgram, names: &[String], on_linux: &[TestProgram], known: &dyn Known, how_much: HowMuch) -> Vec<String> {
+    if how_much == HowMuch::Everything {
+        return vec![];
+    }
+    let job = |name: &String| {
+        let file = p.files().iter().find(|f| name.starts_with(&module_of(p, f)))?;
+        let there = on_linux.iter().find(|o| o.files().contains(file))?;
+        Some(there.job_of(file, name.strip_prefix(&module_of(p, file)[..])?))
+    };
+    let jobs: Vec<(&String, String)> = names.iter().filter_map(|n| Some((n, job(n)?))).collect();
+    let took = known.took(&jobs.iter().map(|(_, job)| job.clone()).collect::<Vec<_>>());
+    jobs.into_iter().filter(|(_, job)| took.get(job).is_some_and(|t| t.milliseconds > LONG_ON_LINUX_MS)).map(|(name, _)| name.clone()).collect()
+}
+
+#[derive(Default)]
+pub struct Counted(BTreeMap<String, usize>);
+impl Counted {
+    pub fn add(&mut self, said: &str) {
+        let parts = said.lines().filter_map(|l| {
+            let apart = ["left out", "not now", "of those that passed"].iter().find_map(|how| Some((*how, l.strip_prefix(how)?.strip_prefix(": ")?)));
+            apart.or(l.ends_with(" failed").then_some(("", l)))
+        });
+        for (how, all) in parts {
+            for one in all.split(", ") {
+                let (n, what) = one.split_once(' ').unwrap_or((one, ""));
+                *self.0.entry(format!("{how} {what}").trim().into()).or_default() += n.parse::<usize>().unwrap_or(0);
+            }
+        }
+    }
+    pub fn said(&self) -> String {
+        self.0.iter().filter(|(_, n)| **n > 0).map(|(what, n)| format!("{n} {what}")).collect::<Vec<_>>().join(", ")
+    }
+}
+
+pub fn names_in(program: &Path, node: &str, runs_it: &Path) -> Res<Vec<String>> {
+    let said = frde_tools::run::said(std::process::Command::new(node).arg(runs_it).arg(program).arg("--list"))?;
+    Ok(said.lines().filter_map(|l| l.strip_suffix(": test")).map(String::from).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use frde_jobs::{InMemory, Took};
+
+    fn program(file: &str, its: &[&str]) -> TestProgram {
+        one(file.into(), its.iter().map(|f| f.to_string()).collect(), "a")
+    }
+
+    #[test]
+    fn every_test_outside_our_tools_runs_as_webassembly_too() {
+        let root = crate::vm::root();
+        let all: Vec<TestProgram> = lang::programs_to_make_of(lang::files_with_tests(&root)).into_iter().map(|(file, its)| {
+            let folder = lang::folder_and_name_of_a_test(&file).0.to_string();
+            TestProgram { file, its, folder, goes_to: PathBuf::new() }
+        }).collect();
+        let mut wanted: Vec<String> = all.iter().filter(|p| !p.sees_the_checkout()).flat_map(|p| p.files().to_vec()).collect();
+        let in_node = programs(&root, &all);
+        let mut found: Vec<String> = in_node.iter().flat_map(|p| p.files().to_vec()).collect();
+        wanted.sort();
+        found.sort();
+        assert!(wanted.len() > 50 && wanted == found, "{wanted:?}\n{found:?}");
+        for file in LACK_IN_WEBASSEMBLY.map(|(file, _)| file).into_iter().chain(END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS.map(|(file, _, _)| file)) {
+            assert!(found.iter().any(|f| f == file), "{file} has no tests");
+        }
+    }
+
+    #[test]
+    fn only_the_tests_of_a_file_that_says_so_may_lack_something() {
+        let (tools, asking) = ("crates/sim/tests/tools.frde", "crates/sim/tests/asking.frde");
+        assert_eq!(may_lack(&program("a/tests/all", &[tools, asking])), "tools:::threads");
+        assert_eq!(may_lack(&program(tools, &[])), ":threads");
+        assert_eq!(may_lack(&program(asking, &[])), "");
+        let client = "frde-db/client/tests/restarts.frde";
+        assert_eq!(may_lack(&program("a/tests/all", &[client])), "restarts:::sockets,restarts:::threads,restarts::what_waiting_cannot_help_is_said_at_once:threads");
+    }
+
+    #[test]
+    fn a_test_waits_for_the_night_only_if_it_is_known_to_take_long_and_the_night_leaves_out_none() {
+        let on_linux = [program("a/tests/together", &["a/tests/one.frde", "a/tests/three.frde"]), program("a/tests/two.frde", &[])];
+        let here = program("a/tests/all", &["a/tests/one.frde", "a/tests/two.frde"]);
+        let names: Vec<String> = ["one::slow", "one::quick", "two::slow", "two::new"].map(String::from).into();
+        let known = InMemory::default();
+        let took = |job: &str, milliseconds| (job.to_string(), Took { milliseconds, with_all_that_follows: milliseconds, failed_last: false });
+        known.remember(&[], &[took("tests/a/tests/together one::slow", 9000), took("tests/a/tests/together one::quick", LONG_ON_LINUX_MS), took("tests/a/tests/two.frde slow", LONG_ON_LINUX_MS + 1)]);
+        for by_day in [HowMuch::ATenthOfTheRounds, HowMuch::AllThatCouldDoSomethingElseForALanding] {
+            assert_eq!(long_ones(&here, &names, &on_linux, &known, by_day), ["one::slow", "two::slow"]);
+        }
+        assert!(long_ones(&here, &names, &on_linux, &known, HowMuch::Everything).is_empty());
+    }
+
+    #[test]
+    fn what_each_program_says_is_added_up() {
+        let mut all = Counted::default();
+        all.add("x failed\nof those that passed: 2 without files\nleft out: 3 for lack of files, 1 for lack of threads\nnot now: 4\n10 passed, 0 failed\n");
+        all.add("left out: 2 for lack of files\n5 passed, 0 failed\n");
+        assert_eq!(all.said(), "5 left out for lack of files, 1 left out for lack of threads, 4 not now, 2 of those that passed without files, 15 passed");
+    }
+}

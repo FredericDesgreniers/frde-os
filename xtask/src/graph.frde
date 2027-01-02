@@ -1,6 +1,6 @@
 use crate::{
     check::{self, measures_time_or_counts_steps, Program},
-    e2e, lang,
+    e2e, in_node, lang,
     land::git,
     make::{told_to_the_kernel, FOR_THE_KERNEL, MEGABYTES_FOR_AN_APP, WHERE_AN_APP_IS},
     names,
@@ -13,7 +13,7 @@ use crate::{
     vm::{self, root},
 };
 use fos_sim::rounds::TENTH;
-use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, PassesOn, Place, Plan, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
+use frde_jobs::{Done, Hears, Job, Kept, Known, Made, Must, Needs, OfThisComputer, PassesOn, Place, Plan, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
 use frde_tools::{
     compiler::{self, Compile, Released, IS_MADE_ALREADY, MADE_BY},
     every_file_in, folder_for,
@@ -57,6 +57,8 @@ const SHOTS: &str = "shots/";
 const THE_COMPILER: &str = "compiler/frde";
 
 const A_COMPILE: Takes = Takes { cores: 3, megabytes: 700 };
+const A_COMPILE_OF_MANY_TESTS: Takes = Takes { cores: 3, megabytes: 1000 };
+const MANY_TESTS: usize = 100;
 const IN_CHROME: Takes = Takes { cores: 2, megabytes: 900 };
 const ELEVEN_CHROMES: Takes = Takes { cores: 7, megabytes: 3500 };
 const A_MACHINE: Takes = Takes { cores: 2, megabytes: 900 };
@@ -125,6 +127,9 @@ pub struct Graph<'a> {
     node: OnceCell<Node>,
     chrome: OnceCell<Chrome>,
     tries: Tries<'a>,
+    in_node: Vec<TestProgram>,
+    known_before: &'a dyn Known,
+    counted_in_node: in_node::Counted,
     together: &'a Together,
     failed: usize,
     ran: usize,
@@ -349,26 +354,64 @@ impl Graph<'_> {
     }
 
     fn builds_tests(sources: &Sources, kept: &Kept, name: &str, p: &TestProgram) -> Res<Job> {
+        let marks = (!measures_time_or_counts_steps(&p.file)).then_some("--marks");
+        let more: Vec<&str> = ["--with", "target/vault.elf"].into_iter().chain(marks).collect();
+        let mut job = Self::compiles_tests(sources, kept, name, p, &more, true)?;
+        job.needs.push(sources.needs(VAULT)?);
+        job.needs = without_twice(job.needs);
+        Ok(job)
+    }
+    fn compiles_tests(sources: &Sources, kept: &Kept, name: &str, p: &TestProgram, more: &[&str], lists_what_is_used: bool) -> Res<Job> {
         let (root, file, its) = (&root(), &p.file, &p.its);
         let (folder, test) = lang::folder_and_name_of_a_test(file);
         let layer = &lang::layer_in(&listed(root)?.layers, folder)?;
         let source = format!("target/together/{test}.frde");
         let whole = if its.is_empty() { test.to_string() } else { format!("../{source}") };
-        let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
-        let more: Vec<&str> = ["--with", "target/vault.elf"].into_iter().chain(marks).collect();
-        let mut job = compiles(sources, name, &with(Layers { tests: Some(Tests::named(&whole)), ..Layers::up_to(root, layer) }, true), PROGRAM, &more)?;
+        let mut job = compiles(sources, name, &with(Layers { tests: Some(Tests::named(&whole)), ..Layers::up_to(root, layer) }, lists_what_is_used), PROGRAM, more)?;
         if !lang::looks_for_mistakes_in_what_nothing_uses(file) {
             job.words.retain(|w| w != "--all");
         }
         job.told.retain(|(k, _)| k != "CARGO_MANIFEST_DIR");
         job.told.push(("CARGO_MANIFEST_DIR".into(), if p.sees_the_checkout() { root.join(folder).to_string_lossy().to_string() } else { format!("{SEEN_AT}/{folder}") }));
-        job.needs.push(sources.needs(VAULT)?);
         if !its.is_empty() {
             let modules: String = its.iter().map(|f| format!("#[path = \"../../{f}\"]\nmod {};\n", lang::module(f))).collect();
             job.needs.extend(sources.all_needs(sources.with_all_that_they_name(its.iter().cloned()).iter().filter(|f| !f.contains("/src/")))?);
             job.needs.push(Needs::Kept { at: source, sum: kept.text(modules)? });
         }
         job.needs = without_twice(job.needs);
+        Ok(job)
+    }
+
+    fn builds_tests_for_node(&self) -> Res<Vec<Job>> {
+        self.in_node.iter().map(|p| {
+            let mut job = Self::compiles_tests(self.sources, self.kept, &in_node::built_by(p), p, &["--node"], false)?;
+            job.takes = A_COMPILE_OF_MANY_TESTS;
+            Ok(job)
+        }).collect()
+    }
+
+    // WHY: it is asked for its tests here, as which of them take long is only known by their names.
+    fn tries_in_node(&self, p: &TestProgram, program: &Sum) -> Res<Job> {
+        const RUNS_IT: &str = "frde-lang/node.mjs";
+        let (content, at) = (self.kept.read(program)?, self.kept.where_it_is(program));
+        let names = in_node::names_in(&at, &once(&self.node, Node::here)?.program, &root().join(RUNS_IT))?;
+        let at_night = self.tries.how_much == HowMuch::Everything;
+        let long = in_node::long_ones(p, &names, &self.tries.programs, self.known_before, self.tries.how_much);
+        let many = names.len() - long.len() > MANY_TESTS;
+        let (at_once, megabytes) = match (at_night, many) {
+            (true, true) => (3, 6200),
+            (true, false) => (3, 3300),
+            (false, true) => (6, 1500),
+            (false, false) => (3, 1500),
+        };
+        let mut job = self.in_node(&format!("{}{}", in_node::TRIED, p.file), &[RUNS_IT, PROGRAM])?;
+        job.needs.push(Needs::Kept { at: PROGRAM.into(), sum: program.clone() });
+        job.seconds = if at_night { 3600 } else { 900 };
+        job.words.extend([format!("--at-once={at_once}"), format!("--seconds={}", job.seconds - 30), format!("--may-lack={}", in_node::may_lack(p)), format!("--without={}", long.join(","))]);
+        job.told.push(("FAR".into(), "only/on/a/computer".into()));
+        job.told.extend(check::tenth_of_its_long_random_tests(&content, program).filter(|_| !at_night).map(|n| (TENTH.to_string(), n.to_string())));
+        job.takes = Takes { cores: at_once, megabytes };
+        job.says = Some(" passed, 0 failed".into());
         Ok(job)
     }
 
@@ -456,7 +499,7 @@ impl Graph<'_> {
             }
             Only::WhatACheckLooksAt | Only::AlsoWhatBoots => {}
         }
-        let mut all = [self.the_system()?, self.tries_the_page()?, self.of_rust(), self.of_the_compiler()?, tests(true, true)?, vec![self.the_database_of_this_computer()?]].concat();
+        let mut all = [self.the_system()?, self.tries_the_page()?, self.of_rust(), self.of_the_compiler()?, tests(true, true)?, self.builds_tests_for_node()?, vec![self.the_database_of_this_computer()?]].concat();
         let programs: Vec<String> = self.tries.programs.iter().map(TestProgram::built_by).chain([KERNEL, PAGE, PAGE_OF_THE_WEBSITE, APPS].map(builds)).chain([RUST.to_string()]).collect();
         all.extend([NOTHING_USES, ENCRYPT, ATTACKS].map(|look| by_us(look, programs.clone())));
         all.push(by_us(WEBSITE, [PAGE, PAGE_OF_THE_WEBSITE, APPS].map(builds).to_vec()));
@@ -500,7 +543,10 @@ impl Graph<'_> {
                 let those_that_waited = self.tries.once_the_other_end_of_the_internet_is_there(self.kept.copy_of(&lang::far())?)?;
                 Ok(if self.only == Only::Rules { those_that_waited } else { [all, those_that_waited].concat() })
             }
-            other => self.tries.once_this_is_built(other, &done.made),
+            other => match self.in_node.iter().find(|p| in_node::built_by(p) == other) {
+                Some(p) => Ok(vec![self.tries_in_node(p, &done.made[PROGRAM])?]),
+                None => self.tries.once_this_is_built(other, &done.made),
+            },
         }
     }
 }
@@ -539,6 +585,9 @@ impl Hears for Hearing<'_, '_> {
     fn ends(&mut self, job: &Job, done: &Done) {
         let mut all = self.graph.borrow_mut();
         if done.was_known { all.known += 1 } else { all.ran += 1 }
+        if job.name.starts_with(in_node::TRIED) {
+            all.counted_in_node.add(&done.said);
+        }
         let why = all.tries.why_if_it_failed(job, done);
         if done.was_known {
             steps::was_known(&job.name);
@@ -620,7 +669,8 @@ pub fn run(only: Only, how_much: HowMuch) -> Res<bool> {
     let kept = Kept::in_folder(&everyone.join("kept"))?;
     const LONGER_THAN_MOST_BRANCHES: Duration = Duration::from_secs(5 * 24 * 60 * 60);
     kept.forget_what_nobody_used_for(LONGER_THAN_MOST_BRANCHES);
-    with_the_graph(&root, &kept, only, how_much, |graph, together| runs(graph, together, &everyone, how_much, since))
+    let known = OfThisComputer::asks_the_one_of_this_computer();
+    with_the_graph(&root, &kept, &known, only, how_much, |graph, together| runs(graph, together, &everyone, how_much, since))
 }
 
 pub fn the_database_of_this_computer() -> Res<PathBuf> {
@@ -628,7 +678,7 @@ pub fn the_database_of_this_computer() -> Res<PathBuf> {
     if made { Ok(root().join("target").join(DATABASE)) } else { Err("The database can't be made.".into()) }
 }
 
-fn with_the_graph<T>(root: &Path, kept: &Kept, only: Only, how_much: HowMuch, then: impl FnOnce(Graph, &Together) -> Res<T>) -> Res<T> {
+fn with_the_graph<T>(root: &Path, kept: &Kept, known_before: &dyn Known, only: Only, how_much: HowMuch, then: impl FnOnce(Graph, &Together) -> Res<T>) -> Res<T> {
     let files = lang::files_that_nothing_made(root)?;
     let sources = Sources::of(root, kept, files.iter().cloned());
     let (switched, rules) = rules::with_switches(&|file| sources.text(file))?;
@@ -643,6 +693,7 @@ fn with_the_graph<T>(root: &Path, kept: &Kept, only: Only, how_much: HowMuch, th
     let commit = git(root, &["rev-parse", "HEAD"])?.trim().into();
     let passed = [Results::Tests, Results::Rules].map(Passed::shared_by_checkouts_that_decide_the_same_about);
     let graph = Graph {
+        in_node: in_node::programs(root, &programs), known_before, counted_in_node: in_node::Counted::default(),
         with_switches: sources.with_these_instead(switched), sources: &sources, kept, only, node: OnceCell::new(), chrome: OnceCell::new(),
         tries: Tries::new(&sources, kept, passed, how_much, commit, programs, rules, only == Only::Rules), together: &together, failed: 0, ran: 0, known: 0,
     };
@@ -661,12 +712,12 @@ fn where_someone_may_listen() -> Option<PathBuf> {
 fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, since: Instant) -> Res<bool> {
     let (first, kept) = (graph.first()?, graph.kept);
     let graph = RefCell::new(graph);
-    let known = OfThisComputer::asks_the_one_of_this_computer();
+    let known = graph.borrow().known_before;
     let stays_as_it_is_while_another_one_is_built = kept.copy_of("/proc/self/exe".as_ref())?;
     let does = |name: &str| looks(together, name);
     let passes_on = where_someone_may_listen().filter(|at| at.exists()).and_then(|at| PassesOn::to(&at, &everyone.join("closed").join(format!("{}-says", std::process::id())), &root()).ok());
     let runner = Runner {
-        kept: kept.clone(), known: &known, room: room(everyone)?, passes_on, cores_for_us: cores_that_we_may_use(), folder: everyone.into(), whoever_can_go_in: kept.where_it_is(&stays_as_it_is_while_another_one_is_built),
+        kept: kept.clone(), known, room: room(everyone)?, passes_on, cores_for_us: cores_that_we_may_use(), folder: everyone.into(), whoever_can_go_in: kept.where_it_is(&stays_as_it_is_while_another_one_is_built),
         who: if how_much == HowMuch::AllThatCouldDoSomethingElseForALanding { Waits::ForALanding } else { Waits::ForSomeone }, believes_what_is_known: how_much != HowMuch::Everything, open_ones_are_never_told: &[frde_landing::reviews::WHERE_THEY_ARE, steps::WHERE_A_QUEUE_READS_THEM, "RULE_OFF", TENTH], does_what_needs_all_of_us: &does,
     };
     steps::adds(&what_was_added(&first, None, vec![]));
@@ -677,7 +728,7 @@ fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, s
         Ok(jobs)
     };
     let ended = runner.run(first, &mut more, &mut Hearing { graph: &graph, runs: 0, said_how_far_it_is: Instant::now() })?;
-    let Graph { failed, ran, known, tries, .. } = graph.into_inner();
+    let Graph { failed, ran, known, tries, counted_in_node, .. } = graph.into_inner();
     let never_ran: Vec<&str> = ended.plan.states().filter(|(_, s)| matches!(s, State::NeverRan { .. })).map(|(name, _)| &name[..]).collect();
     if !never_ran.is_empty() {
         println!("Because of that, these never ran: {}", never_ran.join(", "));
@@ -686,6 +737,10 @@ fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, s
     wrong.iter().for_each(|w| println!("FAILED {w} It would have been skipped wrongly. Solve that before anything else."));
     let ok = failed == 0 && wrong.is_empty();
     println!("{} {ran} jobs ran in {} s. {known} did the same before, and so did {} of {} tests.", if ok { "ok    " } else { "FAILED" }, since.elapsed().as_secs(), tries.tests_that_would_do_the_same, tries.tests);
+    let in_node = counted_in_node.said();
+    if !in_node.is_empty() {
+        println!("       As WebAssembly, of what ran now: {in_node}.");
+    }
     if tries.did_a_tenth {
         println!("       The long random tests did a tenth of their rounds. `./do land` does all of them, and so does `./do check --all`.");
     }
@@ -695,6 +750,7 @@ fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, s
 #[cfg(test)]
 mod tests {
     use super::*;
+    use frde_jobs::NothingIsKnown;
 
     fn kept() -> Kept {
         Kept::in_folder(&frde_tools::home().join(".cache/frde-jobs/kept")).unwrap()
@@ -702,7 +758,7 @@ mod tests {
 
     #[test]
     fn a_landing_has_a_job_for_all_that_our_lists_name() {
-        let (names, words) = with_the_graph(&root(), &kept(), Only::AlsoWhatBoots, HowMuch::AllThatCouldDoSomethingElseForALanding, |graph, together| {
+        let (names, words) = with_the_graph(&root(), &kept(), &NothingIsKnown, Only::AlsoWhatBoots, HowMuch::AllThatCouldDoSomethingElseForALanding, |graph, together| {
             let all = [graph.first()?, graph.tries_the_website(vec![])?, graph.boots(vec![], graph.kept.text("any")?)?].concat();
             let names: BTreeSet<String> = all.iter().map(|j| j.name.clone()).collect();
             assert_eq!(names.len(), all.len(), "each has a name of its own");
@@ -715,6 +771,9 @@ mod tests {
             for file in guarded {
                 let p = together.passed_on.iter().find(|p| p.file == file || p.its.contains(&file)).unwrap();
                 assert!(names.contains(&format!("builds/tests of {} where rules can be switched off", p.file)), "{file}");
+            }
+            for p in &graph.in_node {
+                assert!(names.contains(&in_node::built_by(p)), "{} doesn't run as WebAssembly", p.file);
             }
             Ok((names, all.into_iter().flat_map(|j| j.words).collect::<BTreeSet<String>>()))
         }).unwrap();
@@ -737,7 +796,7 @@ mod tests {
 
     #[test]
     fn only_the_named_ones_boot_and_they_are_never_taken_from_before() {
-        let boots = |named: &[String]| with_the_graph(&root(), &kept(), Only::Boots { named }, HowMuch::Everything, |graph, _| graph.boots(vec![], graph.kept.text("any")?)).unwrap();
+        let boots = |named: &[String]| with_the_graph(&root(), &kept(), &NothingIsKnown, Only::Boots { named }, HowMuch::Everything, |graph, _| graph.boots(vec![], graph.kept.text("any")?)).unwrap();
         let name = e2e::CASES[0].0;
         let some = boots(&[name.to_string()]);
         assert!(!some.is_empty() && some.len() < e2e::CASES.len() && some.iter().all(|j| !j.is_remembered() && j.name.starts_with(&format!("boots/{name}"))));

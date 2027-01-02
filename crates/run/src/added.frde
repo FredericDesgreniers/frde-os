@@ -1,0 +1,15 @@
+#[cfg(not(target_os = "node"))]
+#[link(wasm_import_module = "space")]
+extern "C" {
+    fn make(code: *const u8, len: usize) -> i32;
+}
+#[cfg(target_os = "node")]
+#[link(wasm_import_module = "node")]
+extern "C" {
+    fn make(code: *const u8, len: usize) -> i32;
+}
+
+pub fn to_this_program(code: &[u8]) -> usize {
+    // SAFETY: whoever runs this program only reads it during the call.
+    unsafe { make(code.as_ptr(), code.len()) as usize }
+}
