@@ -883,6 +883,7 @@ what they ask its kernel for. Windows programs run on top of that with [Wine](ht
 ```sh
 ./os program linux tools/programs.frde wine <folder with your own programs> wine.img   # Wine from WineHQ, and a shell and the usual tools from Ubuntu's packages
 ./os program linux tools/programs.frde folder "A name for it" <folder> programs.img    # or any folder that looks like the root of a Linux system
+./os program linux tools/programs.frde t3-code t3.img                                  # Chrome, for the T3 Code of this computer. `wine-and-t3-code <folder> <image>` makes both
 ./os run --programs=wine.img
 ```
 
@@ -891,7 +892,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
 - **What goes in and comes out.** A program gets copies of the files of a folder, or of all files, and begins in that folder. When it has ended, the files that
   it wrote, changed or deleted there are events like any others, by whoever started it, so they can be undone. Everything else that it did is gone, and the next one
   starts with everything as the image has it. Links that it made, and files whose path has more than 512 bytes, don't come back, nor do
-  those after about the first 100,000, or more than the system keeps of all files together (32 MB), or than can be kept with the memory that is free by then, which takes up to 32 times as much for a moment (so about 14 to 28 MB with 1 GB), and it says so. That goes for what it deleted, too.
+  those after about the first 100,000, or more than the system keeps of all files together (32 MB), or than can be kept with the memory that is free by then, which takes up to 32 times as much for a moment (so about 28 to 32 MB with 2 GB), and it says so. That goes for what it deleted, too.
 - **What is not text** has `.base64` after its name in the system, and doesn't for the program, unless another file has the name without it.
 - **Text** has `\n` at the end of each line here, as everywhere in the system. If a program wrote `\r\n`, the next one gets `\n`, and the result says for which files.
 - **What others change meanwhile** stays as they made it. What the program wrote instead isn't kept, and it says so. Nor does a program replace a file
@@ -908,7 +909,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
 - **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. While it shows one, that time doesn't pass, and it begins again when the last one closes, so a game can still save. They run one after another, and the system goes on next to them.
   Only when a program with much memory makes a copy of itself, ends, or makes a large file longer again that it still shows in its memory, it waits until that is done. If all of a program waits
   for something that can't happen any more, it ends at once.
-- **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 1 GB. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so about 10 MB with 1 GB). What the system keeps for itself
+- **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 2 GB, which Chrome needs. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so 16 MB with 2 GB). What the system keeps for itself
   stays in long stretches, so a program that leaves only small holes between its pages is stopped although much is free. Like Linux, the system also ends how many
   files, tasks, locks and waiting messages there can be, and tells the program.
 - **In a browser on another device** the window is shown and used the same way. The machine sends what changed in it since the last picture that the page drew, as JPEG,
@@ -919,7 +920,12 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   any of the words that only this part says (`xtask/src/site.frde`).
 - **Between programs.** The programs of one run reach each other by pipes, sockets and ports, as on any computer, so a server and the browser that shows its page work together. No other run, no app and nobody
   outside reaches these ports, and a program that asks which connections there are hears only of the computer itself. Terminals are there too (`/dev/ptmx`), for programs that run a shell inside them, but Ctrl-Z stops nothing.
-- **What isn't there:** the network, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads, Node, Chrome
+- **T3 Code.** If the image has `/programs/t3-code`, Home has a tile for it. It shows the page of the [T3 Code](https://t3.codes) that runs on the computer around the system (`127.0.0.1:3773`
+  there), in Chrome, already signed in, so its threads are used here as in any browser. That is the one way out for a program: it's open while the program of the image that is called `t3-code` runs,
+  without arguments, typed text or a folder to start in, and for no other (`crates/linux/src/door.frde`). Another gets "connection refused", and a file of an agent that has the same name only starts as `./t3-code`, without the door. The computer signs in itself, with
+  `~/.local/bin/t3`, and gives Chrome only the cookie, so no code is in an address, a title or the log (`xtask/src/door.frde`). In T3 Code's settings the device is called frde_os, and can be removed there. Each start of the computer's side adds one.
+  Only what stays of any program does, such as the titles of its window: closing it ends it, while the threads go on where they are. An agent can open it, but not see what is in it. It has **Threads** for that.
+- **What isn't there:** any other network, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads, Node, Chrome
   and Wine use. Anything else gets the same answer as on an older Linux that doesn't have it yet.
 - In a web page there are none.
 

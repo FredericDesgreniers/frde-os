@@ -8,8 +8,8 @@
 //! In between it can do what it wants in here, and nothing of it stays.
 //!
 //! Owns: what a program for Linux is told: its memory, files, processes, threads, signals, pipes and sockets, how a program file is started, and the screen (Wayland) that it shows its windows on.
-//! Never: touches the processor, page tables or a device, reaches the network, or decides what is kept of a run.
-//! Instead: the kernel gives pages, runs a program until it stops, and passes on keys and the mouse, the harness keeps what came out, and the shell shows the picture of the windows.
+//! Never: touches the processor, page tables or a device, lets a program out to the network, or decides what is kept of a run. There is one way out: the program `t3-code`, and no other, reaches the T3 Code of the computer that runs the system.
+//! Instead: the kernel gives pages, runs a program until it stops, carries what goes through that one door, and passes on keys and the mouse, the harness keeps what came out, and the shell shows the picture of the windows.
 //! Distrusts: every program, and the image that they come from.
 #![no_std]
 #![forbid(unsafe_code)]
@@ -17,6 +17,7 @@ extern crate alloc;
 
 mod calls;
 mod connections;
+mod door;
 mod files;
 mod image;
 mod memory;
@@ -36,6 +37,7 @@ mod windows;
 mod words;
 mod work;
 
+pub use door::{Outside, PORT_OF_T3_CODE};
 pub use image::{begins_an_image, Image, NotAnImage, Thing, FILE, FOLDER, LINK};
 pub use signal::FLAGS_THAT_A_PROGRAM_SETS;
 pub use run::{After, Asked, Came, Run};

@@ -1,0 +1,103 @@
+use crate::{run::Asked, sockets::{Family, Kind, Names, Port, Socket, Who}, Machine};
+use alloc::{format, rc::Rc, string::String, vec, vec::Vec};
+
+const MAY_GO_THROUGH: &str = "t3-code";
+pub const PORT_OF_T3_CODE: u16 = 3773;
+const MOST_GUESTS: usize = 64;
+const MOST_AT_ONCE: usize = 64 << 10;
+
+pub trait Outside {
+    fn open_if_there_is_room(&mut self) -> Option<u16>;
+    fn room(&mut self, line: u16) -> usize;
+    fn say(&mut self, line: u16, bytes: &[u8]);
+    fn said_all(&mut self, line: u16);
+    fn hear_unless_it_is_over(&mut self, line: u16) -> Option<Vec<u8>>;
+    fn hang_up_all_but(&mut self, lines: &[u16]);
+}
+
+pub fn is_open_to(asked: &Asked) -> bool {
+    let is_called_that = asked.args == [MAY_GO_THROUGH];
+    let nothing_is_asked_of_it = asked.input.is_empty() && asked.folder.is_empty();
+    is_called_that && nothing_is_asked_of_it
+}
+
+type AnythingMoved = bool;
+
+struct Guest<M: Machine> {
+    socket: Rc<Socket<M>>,
+    line: u16,
+    has_said_all: bool,
+    heard: Vec<u8>,
+    has_heard_all: bool,
+}
+impl<M: Machine> Guest<M> {
+    fn tells_the_outside(&mut self, outside: &mut impl Outside) -> AnythingMoved {
+        let room = outside.room(self.line).min(MOST_AT_ONCE);
+        if self.has_said_all || room == 0 {
+            return false;
+        }
+        let Ok((bytes, _)) = self.socket.receive(room, false, false) else { return false };
+        if bytes.is_empty() {
+            outside.said_all(self.line);
+            self.has_said_all = true;
+        } else {
+            outside.say(self.line, &bytes);
+        }
+        true
+    }
+    fn hears_the_outside(&mut self, outside: &mut impl Outside) -> AnythingMoved {
+        if self.has_heard_all {
+            return false;
+        }
+        if self.heard.is_empty() {
+            match outside.hear_unless_it_is_over(self.line) {
+                Some(bytes) => self.heard = bytes,
+                None => {
+                    self.has_heard_all = true;
+                    let _is_gone_already = self.socket.shut(false, true);
+                    return true;
+                }
+            }
+        }
+        let n = self.socket.send(&self.heard, vec![], None, false).unwrap_or(0);
+        self.heard.drain(..n);
+        n > 0
+    }
+    fn is_done(&self) -> bool {
+        let program_hung_up = self.socket.other().is_none();
+        self.has_said_all && (self.has_heard_all || program_hung_up) || self.has_heard_all && program_hung_up
+    }
+}
+
+pub struct Door<M: Machine> {
+    at: Rc<Socket<M>>,
+    guests: Vec<Guest<M>>,
+}
+impl<M: Machine> Door<M> {
+    pub fn open(names: &mut Names<M>) -> Result<Door<M>, String> {
+        let at = names.socket(Kind::Stream, Family::Internet { six: false }, Who { process: 1 });
+        let port = Port { stream: true, six: false, number: PORT_OF_T3_CODE };
+        names.give_port(port, &at).and_then(|()| at.listen()).map_err(|e| format!("the door to T3 Code: error {}", e.0))?;
+        Ok(Door { at, guests: vec![] })
+    }
+    pub fn is_in_use(&self) -> bool {
+        !self.guests.is_empty() || self.at.ready() != 0
+    }
+    pub fn carry(&mut self, outside: &mut impl Outside) -> AnythingMoved {
+        let mut any = false;
+        while self.guests.len() < MOST_GUESTS && self.at.ready() != 0 {
+            let Some(line) = outside.open_if_there_is_room() else { break };
+            let Ok(Some(socket)) = self.at.accept() else { break };
+            self.guests.push(Guest { socket, line, has_said_all: false, heard: vec![], has_heard_all: false });
+            any = true;
+        }
+        for g in &mut self.guests {
+            any |= g.tells_the_outside(outside);
+            any |= g.hears_the_outside(outside);
+        }
+        self.guests.retain(|g| !g.is_done());
+        let lines: Vec<u16> = self.guests.iter().map(|g| g.line).collect();
+        outside.hang_up_all_but(&lines);
+        any
+    }
+}

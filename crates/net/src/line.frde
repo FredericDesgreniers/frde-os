@@ -1,0 +1,41 @@
+use crate::Net;
+use alloc::vec::Vec;
+
+const MOST_ON_ITS_WAY: usize = 64 << 10;
+pub const MOST_LINES_WITH_THOSE_THAT_JUST_ENDED: usize = 128;
+
+impl Net {
+    pub fn open_line_if_there_is_room(&mut self, now: u64, port_there: u16) -> Option<u16> {
+        let to = (self.only_for_the_system, port_there);
+        if self.stack.connections_to(to) >= MOST_LINES_WITH_THOSE_THAT_JUST_ENDED {
+            return None;
+        }
+        let line = self.stack.connect(now, to);
+        self.lines.push(line);
+        Some(line)
+    }
+    pub fn room_on_line(&mut self, line: u16) -> usize {
+        self.stack.tcp(line).filter(|t| t.connected() && t.error.is_none()).map_or(0, |t| MOST_ON_ITS_WAY.saturating_sub(t.not_delivered_yet()))
+    }
+    pub fn say_on_line(&mut self, line: u16, bytes: &[u8]) {
+        if let Some(t) = self.stack.tcp(line) {
+            t.send(bytes);
+        }
+    }
+    pub fn said_all_on_line(&mut self, line: u16) {
+        if let Some(t) = self.stack.tcp(line) {
+            t.close_after_sending();
+        }
+    }
+    pub fn hear_on_line_unless_it_is_over(&mut self, line: u16) -> Option<Vec<u8>> {
+        let t = self.stack.tcp(line)?;
+        let bytes = t.receive();
+        let is_over = bytes.is_empty() && (t.error.is_some() || t.other_side_finished());
+        (!is_over).then_some(bytes)
+    }
+    pub fn hang_up_all_lines_but(&mut self, now: u64, wanted: &[u16]) {
+        for line in self.lines.extract_if(.., |l| !wanted.contains(l)) {
+            self.stack.finish_in_background(now, line);
+        }
+    }
+}
