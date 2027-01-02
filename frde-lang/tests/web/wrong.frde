@@ -1,4 +1,4 @@
-//! What must not compile, each with a piece of what has to be said about it. `j.sh` tries them one by one.
+//! What must not compile, each with a piece of what has to be said about it. `./os language javascript` tries them one by one.
 //# a write in a calculation: `Set<i32>` can change something
 fn main() { let (n, set_n) = signal(1); let m = memo(|| { set_n.set(2); n.get() }); }
 //# a write in what an effect reads: `Set<i32>` can change something

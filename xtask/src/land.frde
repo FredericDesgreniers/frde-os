@@ -1,11 +1,12 @@
 use crate::{check, e2e, passed::{folder_of_all_checkouts, turn}, rules, steps, vm::root};
+use frde_tools::nights::SAYS_THAT_THE_LAST_NIGHT_FAILED;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::{exit, Command},
 };
 
-pub type Res<T> = Result<T, String>;
+pub use frde_tools::Res;
 
 pub fn git(dir: &Path, args: &[&str]) -> Res<String> {
     let out = Command::new("git").current_dir(dir).args(args).output().map_err(|e| e.to_string())?;
@@ -114,9 +115,9 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", ".cargo/config.toml", ".cargo/config", "os",
-        "xtask/src/main.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/make.sh", "xtask/night.sh", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
+        "xtask/src/main.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
     ];
-    let is_a_script_next_to_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| !f.contains('/') && (f == "proven.txt" || f.ends_with(".sh") || f.ends_with(".mjs")));
+    let judges_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| f.starts_with("tools/") || !f.contains('/') && (f == "proven.txt" || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
     let mut out = vec![];
     for f in changed(dir)? {
@@ -127,7 +128,7 @@ fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
         }
         let (old, new) = (check::contract(&text_or_nothing_if_new_or_gone(&base)), check::contract(&text_or_nothing_if_new_or_gone("HEAD")));
         let (old, new) = (check::rules_from_what_it_owns_on(&old), check::rules_from_what_it_owns_on(&new));
-        if ALL_IN_THESE.contains(&f.as_str()) || is_a_script_next_to_the_compiler(&f) {
+        if ALL_IN_THESE.contains(&f.as_str()) || judges_the_compiler(&f) {
             out.push(f);
         } else if [".rs", ".frde"].iter().any(|e| f.ends_with(e)) && old != new {
             out.push(format!("{f}, from:\n{old}\nto:\n{new}"));
@@ -234,9 +235,9 @@ pub fn print_what_a_reviewer_needs() {
 }
 
 fn what_the_last_night_found(folder: &Path) -> Option<String> {
-    let file = folder.join("frde-os-night-failed");
-    let runs_now = fs::File::open(folder.join("frde-os-night-failed.lock")).is_ok_and(|lock| lock.try_lock().is_err());
-    (file.is_file() && !runs_now).then(|| format!("The last nightly run of every test on main failed or was stopped: {}\nSolve that before other work. `xtask/night.sh` runs it again.", file.display()))
+    let file = folder.join(SAYS_THAT_THE_LAST_NIGHT_FAILED);
+    let runs_now = fs::File::open(file.with_extension("lock")).is_ok_and(|lock| lock.try_lock().is_err());
+    (file.is_file() && !runs_now).then(|| format!("The last nightly run of every test on main failed or was stopped: {}\nSolve that before other work. `./os night` runs it again.", file.display()))
 }
 
 const WHO_STARTED_THIS_ALSO_PUBLISHES: &str = "and publishes";
@@ -301,8 +302,6 @@ mod tests {
     fn a_landing_says_so_from_a_night_that_failed_or_was_stopped_until_one_is_fine() {
         let r = Repo::with_a_topic("night");
         r.g(&["checkout", "-q", "main"]);
-        fs::create_dir_all(r.0.join("xtask")).unwrap();
-        r.write("xtask/night.sh", include_str!("../night.sh"));
         r.commit("os", "#!/bin/sh\necho \"$@\" > ~/asked; until [ -e ~/end ]; do sleep 0.01; done; exit $(cat ~/end)\n");
         r.g(&["update-index", "--chmod=+x", "os"]);
         r.g(&["commit", "-qm", "x"]);
@@ -310,7 +309,7 @@ mod tests {
         r.g(&["checkout", "-q", "main"]);
         let home = r.0.join("run");
         fs::create_dir_all(&home).unwrap();
-        let begin = || Command::new("sh").arg(r.0.join("xtask/night.sh")).env("HOME", &home).spawn().unwrap();
+        let begin = || Command::new(root().join("target/frde-tools")).arg("night").current_dir(&r.0).env("HOME", &home).spawn().unwrap();
         let says_something = || what_the_last_night_found(&r.0.join(".git")).is_some();
         let ends_with = |code: &str| {
             fs::write(home.join("end"), code).unwrap();
@@ -634,10 +633,12 @@ mod tests {
     }
 
     #[test]
-    fn the_owner_decides_about_layers_and_scripts_next_to_the_compiler_but_not_its_code() {
+    fn the_owner_decides_about_layers_and_what_judges_the_compiler_but_not_its_code() {
         let r = Repo::with_a_topic("owner");
-        fs::create_dir_all(r.0.join("frde-lang/src")).unwrap();
-        for (file, owner) in [("layers.toml", true), ("frde-lang/src/a.frde", false), ("frde-lang/new.sh", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
+        for folder in ["frde-lang/src", "frde-lang/tools/src"] {
+            fs::create_dir_all(r.0.join(folder)).unwrap();
+        }
+        for (file, owner) in [("layers.toml", true), ("frde-lang/src/a.frde", false), ("frde-lang/tools/src/new.frde", true), ("frde-lang/proven.txt", true), ("frde-lang/new.mjs", true), ("frde-lang/layers.toml", true)] {
             r.commit(file, "");
             r.passes();
             if owner { r.refuses("owner") } else { drop(r.prepares()) }

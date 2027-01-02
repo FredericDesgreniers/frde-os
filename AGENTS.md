@@ -64,7 +64,7 @@ the limits and the rules that the tests enforce.
 ## Before you call it done
 
 ```sh
-frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
+./os test sim screen   # the tests for what you changed, while you work
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
 ./os land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
 ./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated
@@ -84,7 +84,7 @@ frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
   website, push that there first, in a form that works with both versions. If
   landing says that the website stayed behind, solve it and run `./os publish`.
 - `check` and `e2e` skip what already passed exactly as it is now, so running them
-  again is cheap. For one test, use `frde-lang/tests.sh sim screen undo`.
+  again is cheap. For one test, use `./os test sim screen undo`.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 

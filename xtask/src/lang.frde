@@ -1,10 +1,20 @@
 use crate::{
     check::{measures_time_or_counts_steps, nice, Program},
     land::Res,
-    passed::{each, hash, hash_with, Passed, Results, Turn},
+    passed::{Passed, Results},
     site, steps,
     unused::{forget_lists_next_to, lists_next_to},
     vm::root,
+};
+use frde_tools::{
+    compiler::{self, where_unchanged_functions_are_kept, Compile, KEEPS},
+    every_file_in, hash, hash_with,
+    layers::{Layers, Tests},
+    run::{done, said},
+    system,
+    tests_of::ALL_LONGEST_FIRST,
+    turn::{each, Turn, TAKEN},
+    vault,
 };
 use std::{
     collections::BTreeSet,
@@ -37,7 +47,10 @@ type AllCodeInThem = String;
 fn files_that_can_be_in_a_program_with(folder: &Path, files: &[String], its: &[String]) -> (Vec<PathBuf>, AllCodeInThem) {
     let folder_and_name = |f: &str| f.rsplit_once('/').map_or((String::new(), f.to_string()), |(at, name)| (at.to_string(), name.to_string()));
     let there: BTreeSet<&str> = files.iter().map(|f| &f[..]).collect();
-    let (mut rest, mut new): (Vec<&String>, Vec<&String>) = files.iter().partition(|f| counts_only_if_something_names_it(f) && !its.contains(f));
+    // WHY: `layers.toml` lets nothing but `xtask` use them, and they name files of almost every layer.
+    let has_the_tools = its.iter().any(|f| f.starts_with("xtask/") || f.starts_with("frde-lang/tools/"));
+    let can_be_in_it = files.iter().filter(|f| has_the_tools || !f.starts_with("frde-lang/tools/"));
+    let (mut rest, mut new): (Vec<&String>, Vec<&String>) = can_be_in_it.partition(|f| counts_only_if_something_names_it(f) && !its.contains(f));
     let left: BTreeSet<String> = rest.iter().map(|f| folder_and_name(f).1).collect();
     let (mut all, mut text) = (vec![], String::new());
     type Named = (String, Vec<String>, String);
@@ -67,7 +80,8 @@ fn files_that_can_be_in_a_program_with(folder: &Path, files: &[String], its: &[S
         let counts = |f: &String| named_as_a_module_or_in_a_path.iter().filter(|(name, ..)| *name == folder_and_name(f).1).any(|(_, without_a_folder, by)| {
             let (at, own) = folder_and_name(by);
             let a_path_leads_to_it = [folder_and_name(&at).1, "..".into()].into_iter().any(|to| last_folder_and_name_of_what_could_be_paths.contains(&(to, own.clone())));
-            let next_to_it: Vec<_> = without_a_folder.iter().map(|b| format!("{at}/{b}")).collect();
+            let next_to_it_or_in_a_folder_called_like_it = [at.clone(), by.rsplit_once('.').map_or(String::new(), |(file, _)| file.into())];
+            let next_to_it: Vec<_> = next_to_it_or_in_a_folder_called_like_it.iter().flat_map(|at| without_a_folder.iter().map(move |b| format!("{at}/{b}"))).collect();
             a_path_leads_to_it || next_to_it.contains(f) || !next_to_it.iter().any(|n| there.contains(&n[..]))
         });
         (new, rest) = rest.into_iter().partition(|f| counts(f));
@@ -89,12 +103,6 @@ fn hash_of_all_that_decides_what_is_made(folder: &Path, its: &[String], words: &
     said.sort();
     let names: Vec<_> = all.iter().map(|f| f.as_path()).collect();
     Ok(hash_with(&names, &format!("{names:?} {folder:?} {words} {said:?}")))
-}
-
-fn every_file_in(folder: &Path) -> Vec<PathBuf> {
-    let mut all: Vec<_> = fs::read_dir(folder).into_iter().flatten().flat_map(|e| e.map(|e| e.path())).collect();
-    all.sort();
-    all.into_iter().flat_map(|f| if f.is_dir() { every_file_in(&f) } else { vec![f] }).collect()
 }
 
 fn make_unless_nothing_changed(passed: &Passed, to: &Path, anyway: bool, from: &dyn Fn() -> Res<String>, make: &dyn Fn() -> Res<()>) -> Res<()> {
@@ -125,9 +133,9 @@ fn make_unless_nothing_changed(passed: &Passed, to: &Path, anyway: bool, from: &
 pub fn make_the_system(every: bool) -> Res<()> {
     let (passed, edition) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("extensions/computer.frde"));
     compiler()?;
-    done(script(&root(), "vault.sh").arg("--if-older"))?;
+    vault::piece_for_the_system(&root())?;
     let from = |layers: &[&str]| {
-        let words = layers.iter().map(|l| said(script(&root(), "l.sh").arg(l).env("V", "1"))).collect::<Res<Vec<_>>>()?;
+        let words = layers.iter().map(|l| Layers::up_to(&root(), l).words().map(|w| w.join(" ") + "\n")).collect::<Res<Vec<_>>>()?;
         let visits = ["tests/first.mjs"].map(|f| root().join("crates/web").join(f));
         Ok(hash_with(&visits.each_ref().map(|f| f.as_path()), &hash_of_all_that_decides_what_is_made(&root(), &[], &words.concat())?))
     };
@@ -151,14 +159,12 @@ pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool
         _ => "kernel.efi",
     });
     let features = if checks_its_own_registers { "registers" } else { "" };
-    compiler()?;
     forget_lists_next_to(&to)?;
-    done(script(&root(), "k.sh").arg(&to).env("FRDE_OS_EDITION", edition_with_its_extensions).env("FEATURES", features).env("FRDE_KEEP", if quick { where_l_sh_keeps_unchanged_functions() } else { PathBuf::new() }).envs((!quick).then_some(("USED", &to))))?;
+    let root = root();
+    let all = makes_all_of(&root, "kernel", &to)?;
+    let with = if quick { Compile { keeps: where_unchanged_functions_are_kept(), lists_what_is_used_next_to: None, ..all } } else { all };
+    system::kernel(&Compile { edition: edition_with_its_extensions.into(), ..with }, features, &to)?;
     Ok(to)
-}
-
-fn where_l_sh_keeps_unchanged_functions() -> PathBuf {
-    PathBuf::from(std::env::var("HOME").expect("a home")).join(".cache/frde-lang/kept")
 }
 
 pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
@@ -181,9 +187,10 @@ pub fn what_runs_apps() -> Res<PathBuf> {
 
 fn for_browsers(name: &str, layer: &str) -> Res<PathBuf> {
     let to = root().join("target").join(name);
-    compiler()?;
     forget_lists_next_to(&to)?;
-    done(script(&root(), "web.sh").arg(&to).arg(layer).env("USED", &to))?;
+    let root = root();
+    let with = makes_all_of(&root, layer, &to)?;
+    if layer == "web" { system::page(&with, &to)? } else { system::apps_for_pages(&with, &to)? }
     Ok(to)
 }
 
@@ -196,7 +203,7 @@ pub fn page_of_the_database() -> Res<PathBuf> {
 
 pub fn vault_that_locks_the_disk_of_the_page() -> Res<PathBuf> {
     let to = root().join("target/vault.wasm");
-    done(nice("sh").arg(root().join("crates/vault/page.sh")).arg(&to))?;
+    vault::piece_for_pages(&root(), &to)?;
     Ok(to)
 }
 
@@ -256,11 +263,15 @@ fn try_the_website(page: &Path) -> Res<()> {
 }
 
 pub fn compiler() -> Res<Command> {
-    let make_itself_if_its_source_changed = &mut script(&root(), "make.sh");
-    done(make_itself_if_its_source_changed)?;
-    let mut c = nice(root().join("frde-lang/target/frde").to_str().unwrap());
-    c.env("FRDE_KEEP", "");
+    let mut c = nice(compiler::make(&root())?.to_str().unwrap());
+    c.env(KEEPS, "");
     Ok(c)
+}
+
+fn makes_all_of<'a>(root: &'a Path, layer: &'a str, to: &Path) -> Res<Compile<'a>> {
+    let from_nothing = PathBuf::new();
+    let with = Compile::by_hand(Layers::up_to(root, layer))?;
+    Ok(Compile { by: compiler::make(root)?, keeps: from_nothing, lists_what_is_used_next_to: Some(to.into()), politely: true, ..with })
 }
 
 // WHY: also for a copy, the compiler would take the one of the checkout that it was made in. Then another one would be looked at than went into the program.
@@ -268,28 +279,11 @@ fn std_of(folder: &Path) -> PathBuf {
     folder.join("frde-lang/std/lib.frde")
 }
 
-fn script(root: &Path, name: &str) -> Command {
-    let mut c = nice("sh");
-    let nothing_from_the_last_time = "";
-    c.current_dir(root.join("frde-lang")).arg(name).env("TURN", "taken").env("FRDE_KEEP", nothing_from_the_last_time).env("FRDE_STD", std_of(root));
-    c
-}
-
-fn said(by: &mut Command) -> Res<String> {
-    let out = by.output().map_err(|e| format!("{by:?}: {e}"))?;
-    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
-    let first_words_without_every_library: Vec<_> = [by.get_program()].into_iter().chain(by.get_args()).take(4).map(|w| w.to_string_lossy()).collect();
-    if out.status.success() { Ok(text(&out.stdout)) } else { Err(format!("{} failed:\n{}{}", first_words_without_every_library.join(" "), text(&out.stdout), text(&out.stderr))) }
-}
-fn done(by: &mut Command) -> Res<()> {
-    said(by).map(drop)
-}
-
 fn files_with_tests(root: &Path) -> Vec<String> {
     let list = |folder: PathBuf| -> Vec<PathBuf> { fs::read_dir(folder).map(|all| all.map(|e| e.unwrap().path()).collect()).unwrap_or_default() };
     let ours = |f: &PathBuf| f.extension().is_some_and(|e| e == "frde");
     let mut all = vec![];
-    for layer in ["crates", "frde-db"].into_iter().flat_map(|all| list(root.join(all))).chain([root.join("xtask")]) {
+    for layer in ["crates", "frde-db"].into_iter().flat_map(|all| list(root.join(all))).chain(["xtask", "frde-lang/tools"].map(|f| root.join(f))) {
         let inside = list(layer.join("src")).iter().any(|f| ours(f) && fs::read_to_string(f).unwrap().contains("#[test]"));
         let one_program_for_all_in_src = ["src/lib.frde", "src/main.frde"].map(|f| layer.join(f)).into_iter().find(|f| f.is_file());
         all.extend(one_program_for_all_in_src.filter(|_| inside));
@@ -316,7 +310,7 @@ pub const SAME: &str = "crates/sim/tests/together";
 const HAS_ALL_OF_THE_DATABASE: &str = "frde-db/finance/tests/firm.frde";
 pub const NEW_KEYS: &str = "crates/sim/tests/encrypting";
 
-fn layer_as_l_sh_names_it(folder: &str) -> String {
+fn layer_as_its_tests_name_it(folder: &str) -> String {
     match folder.strip_prefix("frde-db/") {
         Some("access") => "frde_db".into(),
         Some(part) => format!("db_{part}"),
@@ -339,7 +333,7 @@ fn programs_to_make_of(mut files: Vec<String>) -> Vec<(NameOrItsOnlyFile, FilesI
 
 pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool) -> Res<Vec<Program>> {
     compiler()?;
-    done(script(&root(), "vault.sh").arg("--if-older"))?;
+    vault::piece_for_the_system(&root())?;
     fs::create_dir_all(to).map_err(|e| e.to_string())?;
     let files: Vec<String> = files_with_tests(copy).into_iter().filter(|f| only.is_none_or(|o| o.contains(&f[..]))).collect();
     let sources = copy.join("target/together");
@@ -347,16 +341,16 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
     const FEW_AS_THE_COMPILER_USES_SEVERAL_CORES: usize = 4;
     let all = each(&programs_to_make_of(files), FEW_AS_THE_COMPILER_USES_SEVERAL_CORES, None, |(file, its)| {
         let (folder, name) = file.split_once("/src/").or(file.split_once("/tests/")).unwrap();
-        let test = if file.contains("/src/") { "1" } else { name.trim_end_matches(".frde") };
-        let layer = &layer_as_l_sh_names_it(folder);
+        let test = if file.contains("/src/") { "inside" } else { name.trim_end_matches(".frde") };
+        let layer = &layer_as_its_tests_name_it(folder);
         let source = sources.join(format!("{test}.frde"));
         let modules: String = its.iter().map(|f| format!("#[path = \"../../{f}\"]\nmod {};\n", module(f))).collect();
         if !its.is_empty() {
             fs::write(&source, &modules).map_err(|e| e.to_string())?;
         }
-        let whole = if its.is_empty() { test.as_ref() } else { source.as_os_str() };
+        let whole = if its.is_empty() { test.into() } else { source.to_string_lossy() };
         // WHY: the folder of this checkout would be in the program, which has to be the same in all of them.
-        let words = said(script(copy, "l.sh").arg(layer).env("TEST", whole).env("V", "1"))?.replace(&format!("={}/", copy.display()), "=../");
+        let words = Layers { tests: Some(Tests::named(&whole)), ..Layers::up_to(copy, layer) }.words()?.join(" ").replace(&format!("={}/", copy.display()), "=../");
         let path = to.join(format!("{layer}-{test}"));
         let looks_for_mistakes_in_what_nothing_uses = [SAME, HAS_ALL_OF_THE_DATABASE].contains(&&file[..]).then_some("--all");
         let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
@@ -378,9 +372,12 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
     all.into_iter().collect()
 }
 
-pub const TESTS_OF_THE_COMPILER_LONGEST_FIRST: [&str; 9] = ["frde-lang/r.sh", "frde-lang/i.sh", "frde-lang/j.sh", "frde-lang/s.sh", "frde-lang/w.sh", "frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/n.sh", "frde-lang/b.sh"];
+pub fn tests_of_the_compiler() -> impl Iterator<Item = String> {
+    ALL_LONGEST_FIRST.into_iter().map(|test| format!("frde-lang {}", test.name))
+}
+
 // WHY: each uses several cores by itself.
-const SCRIPTS_AT_ONCE: usize = 3;
+const TESTS_OF_IT_AT_ONCE: usize = 3;
 
 // WHY: also the compiler as it was made, because another one can have made it from the same source.
 fn hash_of_all_that_decides_whether_they_pass(source: &[PathBuf], made: &Path) -> String {
@@ -399,18 +396,23 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     let made = root().join("frde-lang/target/frde");
     let tried = hash(&[&made]);
     let all = hash_of_all_that_decides_whether_they_pass(&files, &made);
-    let to_do: Vec<&str> = TESTS_OF_THE_COMPILER_LONGEST_FIRST.iter().map(|script| script.trim_start_matches("frde-lang/")).filter(|name| !passed.has(name, &all)).collect();
+    let to_do: Vec<&str> = ALL_LONGEST_FIRST.iter().map(|test| test.name).filter(|name| !passed.has(name, &all)).collect();
     if to_do.is_empty() {
         return vec![];
     }
+    let run = |name: &str| {
+        let mut c = nice(root().join("target/frde-tools").to_str().unwrap());
+        c.args(["language", name]).env(TAKEN, "taken").env_remove(compiler::MADE_BY);
+        c
+    };
     let test = |name: &&str| {
         let name = *name;
         passed.forget_as_it_runs_again(name, &all);
         let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
-        if [refuses_everything, takes_everything_and_makes_nothing].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
+        if [refuses_everything, takes_everything_and_makes_nothing].iter().any(|bad| done(run(name).env(compiler::MADE_BY, bad)).is_ok()) {
             return Err(format!("{name} can't fail: a compiler that does nothing passes it."));
         }
-        done(&mut script(&root(), name))?;
+        done(&mut run(name))?;
         if hash(&[&made]) != tried {
             return Err(format!("the compiler changed while {name} tested it. Try again."));
         }
@@ -425,17 +427,12 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
         steps::ends(&step, result.is_ok(), result.as_ref().err().map_or("", |why| why));
         result
     };
-    each(&to_do, SCRIPTS_AT_ONCE, Some(&turn), say).into_iter().filter_map(Res::err).collect()
+    each(&to_do, TESTS_OF_IT_AT_ONCE, Some(&turn), say).into_iter().filter_map(Res::err).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn our_scripts_have_our_turn() {
-        assert!(script(&root(), "r.sh").get_envs().any(|(name, value)| name == "TURN" && value.is_some_and(|v| !v.is_empty())), "it would wait for the turn that we have while we wait for it");
-    }
 
     #[test]
     fn a_website_that_changed_while_it_was_tried_has_not_passed() {
@@ -511,11 +508,26 @@ mod tests {
     }
 
     #[test]
+    fn a_module_in_a_folder_called_like_its_file_is_that_one_and_no_other_of_that_name() {
+        let dir = std::env::temp_dir().join(format!("fos-folder-{}", std::process::id()));
+        let files = [("crates/a/src/lib.frde", "mod parts;"), ("crates/a/src/parts.frde", "mod one;"), ("crates/a/src/parts/one.frde", ""), ("xtask/src/one.frde", "")];
+        for (f, text) in files {
+            fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+            fs::write(dir.join(f), text).unwrap();
+        }
+        let all = files_that_can_be_in_a_program_with(&dir, &files.map(|f| f.0.to_string()), &[]).0;
+        assert_eq!(all, [files[0].0, files[1].0, files[2].0].map(|f| dir.join(f)));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn in_ours_a_file_is_in_the_program_that_includes_it_and_in_no_other() {
         let files = files_that_nothing_made(&root()).unwrap();
         let has = |test: &str, file: &str| files_that_can_be_in_a_program_with(&root(), &files, &[format!("crates/sim/tests/{test}.frde")]).0.contains(&root().join(file));
         assert_eq!([has("screen", "docs/reference.md"), has("tools", "docs/reference.md")], [true, false]);
         assert_eq!([has("panes", "crates/sim/tests/panes.frde"), has("tools", "crates/sim/tests/panes.frde")], [true, false], "`ui` has a module with this name");
+        let has_the_tools = |its: &str| files_that_can_be_in_a_program_with(&root(), &files, &[its.to_string()]).0.contains(&root().join("frde-lang/tools/src/turn.frde"));
+        assert_eq!(["xtask/src/main.frde", "frde-lang/tools/src/lib.frde", "crates/sim/tests/net.frde"].map(has_the_tools), [true, true, false]);
     }
 
     #[test]

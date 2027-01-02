@@ -1,4 +1,5 @@
-use crate::{connect::Google, fetch::fetch, lang, image::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, steps, viewer, vm::{self, Machine}};
+use crate::{connect::Google, fetch::fetch, lang, image::Image, passed::{hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, steps, viewer, vm::{self, Machine}};
+use frde_tools::{hash_with, turn::each};
 use fos_harness::Moment;
 use fos_net::Request;
 use fos_sim::{net::make_checksums_right_again, Rng};
@@ -125,7 +126,7 @@ fn no_registers_that_interrupts_do_not_save(efi: &Path) {
     let what_rustc_made = code.rsplit_once("Disassembly of section .text:").map_or("", |(_, last)| last);
     assert!(out.status.success() && what_rustc_made.contains("rdrand"), "objdump can't read the kernel");
     if let Some(l) = what_rustc_made.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
-        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}");
+        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/tools/src/vault.frde:\n{l}");
         std::process::exit(1);
     }
 }

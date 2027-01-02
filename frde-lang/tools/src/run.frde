@@ -1,0 +1,137 @@
+use crate::Res;
+use std::{
+    fs::{self, File},
+    path::PathBuf,
+    process::{Child, Command, ExitStatus},
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub const LONG_FOR_A_COMPILE: u64 = 300;
+
+pub struct Ended {
+    pub code: i32,
+    pub out: Vec<u8>,
+    pub err: Vec<u8>,
+}
+
+impl Ended {
+    pub fn ok(&self) -> bool {
+        self.code == 0
+    }
+    pub fn said(&self) -> String {
+        String::from_utf8_lossy(&self.err).to_string()
+    }
+    pub fn first(&self, lines: usize) -> String {
+        first(lines, &self.said())
+    }
+}
+
+pub fn first(lines: usize, text: &str) -> String {
+    let left = text.lines().count().saturating_sub(lines);
+    let shown: Vec<_> = text.lines().take(lines).collect();
+    let rest = if left > 0 { format!("\n({left} more lines)") } else { String::new() };
+    format!("{}{rest}", shown.join("\n"))
+}
+
+// WHY: as a shell says it, because that is what stands at the end of each `.out`.
+fn code(of: ExitStatus) -> i32 {
+    of.code().unwrap_or_else(|| 128 + of.signal().unwrap_or(0))
+}
+
+struct OutOfSight(PathBuf);
+impl OutOfSight {
+    fn new() -> OutOfSight {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        OutOfSight(std::env::temp_dir().join(format!("frde-said-{}-{}", std::process::id(), N.fetch_add(1, Relaxed))))
+    }
+}
+impl Drop for OutOfSight {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+pub fn wait_at_most(child: &mut Child, seconds: u64) -> std::io::Result<ExitStatus> {
+    let (since, mut pause) = (Instant::now(), Duration::from_micros(500));
+    loop {
+        if let Some(over) = child.try_wait()? {
+            return Ok(over);
+        }
+        if since.elapsed().as_secs() >= seconds {
+            child.kill()?;
+            return child.wait();
+        }
+        thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(10));
+    }
+}
+
+fn keep(by: &mut Command, seconds: u64, both_in_one: bool) -> Res<Ended> {
+    let why = |e: std::io::Error| format!("{}: {e}", by.get_program().display());
+    // WHY: files and no pipes, as what a program left behind could hold a pipe open forever.
+    let (out, err) = (OutOfSight::new(), OutOfSight::new());
+    let to_out = File::create(&out.0).map_err(why)?;
+    let to_err = if both_in_one { to_out.try_clone() } else { File::create(&err.0) }.map_err(why)?;
+    let mut child = by.stdout(to_out).stderr(to_err).spawn().map_err(|e| format!("{}: {e}", by.get_program().display()))?;
+    let over = wait_at_most(&mut child, seconds).map_err(|e| e.to_string())?;
+    let said = |f: &OutOfSight| fs::read(&f.0).unwrap_or_default();
+    Ok(Ended { code: code(over), out: said(&out), err: said(if both_in_one { &out } else { &err }) })
+}
+
+pub fn ends(by: &mut Command, seconds: u64) -> Res<Ended> {
+    keep(by, seconds, false)
+}
+
+pub fn ends_and_says(by: &mut Command, seconds: u64) -> Res<Ended> {
+    keep(by, seconds, true)
+}
+
+pub fn shows(by: &mut Command) -> Res<()> {
+    let over = by.status().map_err(|e| format!("{}: {e}", by.get_program().display()))?;
+    if over.success() { Ok(()) } else { Err(format!("{} ended with {}", by.get_program().display(), code(over))) }
+}
+
+pub fn said(by: &mut Command) -> Res<String> {
+    let out = by.output().map_err(|e| format!("{by:?}: {e}"))?;
+    let text = |b: &[u8]| String::from_utf8_lossy(b).to_string();
+    let first_words_without_every_library: Vec<_> = [by.get_program()].into_iter().chain(by.get_args()).take(4).map(|w| w.to_string_lossy()).collect();
+    if out.status.success() { Ok(text(&out.stdout)) } else { Err(format!("{} failed:\n{}{}", first_words_without_every_library.join(" "), text(&out.stdout), text(&out.stderr))) }
+}
+
+pub fn done(by: &mut Command) -> Res<()> {
+    said(by).map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sh(words: &str) -> Command {
+        let mut c = Command::new("sh");
+        c.arg("-c").arg(words);
+        c
+    }
+
+    #[test]
+    fn what_has_no_end_is_stopped_and_what_it_said_until_then_is_there() {
+        let since = Instant::now();
+        let over = ends(&mut sh("echo a; echo b >&2; exec sleep 100"), 1).unwrap();
+        assert!(since.elapsed().as_secs() < 50);
+        assert_eq!((over.code, &over.out[..], over.said()), (128 + 9, &b"a\n"[..], "b\n".into()));
+    }
+
+    #[test]
+    fn what_it_leaves_behind_holds_nobody_up() {
+        let since = Instant::now();
+        let over = ends_and_says(&mut sh("sleep 60 & echo a; echo b >&2; exit 3"), 50).unwrap();
+        assert!(since.elapsed().as_secs() < 40);
+        assert_eq!((over.code, over.said()), (3, "a\nb\n".into()));
+    }
+
+    #[test]
+    fn it_says_how_many_lines_it_leaves_out() {
+        assert_eq!([first(2, "a\nb\n"), first(1, "a\nb\nc")], ["a\nb", "a\n(2 more lines)"]);
+    }
+}

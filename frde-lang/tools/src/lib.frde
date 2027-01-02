@@ -1,0 +1,82 @@
+//! What makes frde-lang and everything that it compiles, and tries it.
+//!
+//! Owns: the released compiler making the new one, which words the compiler gets for each layer, the pieces that stay Rust, the compiler's own tests,
+//! who may build or test first, and what is installed on this computer.
+//! Never: knows what the system does, or needs one of its layers, as whoever starts from nothing has this program before anything else.
+//! Instead: what boots, judges and lands the system is in `xtask`, which uses this. `./os` has the little that comes before it.
+//! Distrusts: nothing. What comes from the internet was looked over by `./os`.
+pub mod compiler;
+pub mod database;
+pub mod layers;
+pub mod nights;
+pub mod profile;
+pub mod run;
+pub mod services;
+pub mod sha1;
+pub mod system;
+pub mod tests_of;
+pub mod tests_of_layers;
+pub mod turn;
+pub mod vault;
+
+use std::path::{Path, PathBuf};
+
+pub type Res<T> = Result<T, String>;
+
+pub fn read(file: impl AsRef<Path>) -> Res<String> {
+    std::fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.as_ref().display()))
+}
+
+pub fn write(file: impl AsRef<Path>, text: impl AsRef<[u8]>) -> Res<()> {
+    std::fs::write(&file, text).map_err(|e| format!("{}: {e}", file.as_ref().display()))
+}
+
+pub fn new_folder(folder: impl AsRef<Path>) -> Res<PathBuf> {
+    let _ = std::fs::remove_dir_all(&folder);
+    folder_for(folder)
+}
+
+pub fn folder_for(folder: impl AsRef<Path>) -> Res<PathBuf> {
+    std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.as_ref().display()))?;
+    Ok(folder.as_ref().to_path_buf())
+}
+
+pub fn there_at_once(new: &Path, to: &Path) -> Res<()> {
+    std::fs::rename(new, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+pub fn with_ending(file: &Path, ending: &str) -> PathBuf {
+    PathBuf::from(format!("{}{ending}", file.display()))
+}
+
+pub fn every_file_in(folder: &Path) -> Vec<PathBuf> {
+    let mut all: Vec<_> = std::fs::read_dir(folder).into_iter().flatten().flat_map(|e| e.map(|e| e.path())).collect();
+    all.sort();
+    all.into_iter().flat_map(|f| if f.is_dir() { every_file_in(&f) } else { vec![f] }).collect()
+}
+
+pub fn home() -> PathBuf {
+    std::env::var_os("HOME").expect("a home").into()
+}
+
+pub fn hash(files: &[&Path]) -> String {
+    hash_with(files, "")
+}
+
+pub fn hash_with(files: &[&Path], text: &str) -> String {
+    let mut all = sha1::Sha1::new();
+    for f in files {
+        let fixed_length_so_nothing_moves_to_the_next = sha1::Sha1::digest(std::fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display())));
+        all.update(fixed_length_so_nothing_moves_to_the_next);
+    }
+    all.update(text);
+    hex(&all.finalize())
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub fn hash_of_files_and_their_names(files: &[PathBuf], more: &str) -> String {
+    hash_with(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &format!("{files:?} {more}"))
+}

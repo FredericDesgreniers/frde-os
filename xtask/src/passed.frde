@@ -1,5 +1,9 @@
 use crate::{land::{git, Res}, marks::apart, steps, vm::root};
-use crate::sha1::Sha1;
+use frde_tools::{
+    hash, hash_with, hex,
+    sha1::Sha1,
+    turn::{turn_at, Turn, Waits},
+};
 use std::{
     fs::{self, File, TryLockError},
     path::{Path, PathBuf},
@@ -11,24 +15,6 @@ use std::{
     thread,
     time::Instant,
 };
-
-pub fn hash(files: &[&Path]) -> String {
-    hash_with(files, "")
-}
-
-pub fn hash_with(files: &[&Path], text: &str) -> String {
-    let mut all = Sha1::new();
-    for f in files {
-        let fixed_length_so_nothing_moves_to_the_next = Sha1::digest(fs::read(f).unwrap_or_else(|e| panic!("{}: {e}", f.display())));
-        all.update(fixed_length_so_nothing_moves_to_the_next);
-    }
-    all.update(text);
-    hex(&all.finalize())
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
 
 type HashOfAll = String;
 type HashOfWhatItDoes = String;
@@ -132,19 +118,19 @@ impl Passed {
 }
 
 pub fn folder_of_all_checkouts() -> PathBuf {
-    git(&root(), &["rev-parse", "--path-format=absolute", "--git-common-dir"]).expect("a git repo").into()
+    frde_tools::turn::folder_of_all_checkouts(&root()).expect("a git repo")
 }
 
-pub struct Turn {
-    locked_until_dropped_or_exit: File,
-    locked_while_a_landing_waits: File,
-    to_do: String,
-    landing: bool,
+fn a_step_too(waits: Waits) {
+    match waits {
+        Waits::Begins(step) => steps::begins(step),
+        Waits::Ends(step) => steps::ends(step, true, ""),
+    }
 }
 
 #[must_use]
 pub fn turn(what: &str, landing: bool) -> Turn {
-    turn_at(&folder_of_all_checkouts().join(format!("frde-os-{what}.lock")), what, landing)
+    turn_at(&folder_of_all_checkouts().join(format!("frde-os-{what}.lock")), what, landing, a_step_too)
 }
 
 pub fn hash_of_all_files_of_this_checkout() -> String {
@@ -171,99 +157,7 @@ fn to_build_at(fine: &Path, here: &str, lock: &Path, landing: bool) -> Option<Ar
         return None;
     }
     let _ = fs::remove_file(fine);
-    Some(Arc::new(turn_at(lock, "build", landing)))
-}
-
-fn turn_at(path: &Path, what: &str, landing: bool) -> Turn {
-    let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let turn = Turn { locked_until_dropped_or_exit: open(path), locked_while_a_landing_waits: open(&path.with_extension("first.lock")), to_do: what.into(), landing };
-    turn.take();
-    turn
-}
-
-impl Turn {
-    fn take(&self) {
-        if !self.a_landing_waits() && free(self.locked_until_dropped_or_exit.try_lock()) {
-            return;
-        }
-        println!("waiting for a turn: {}", self.to_do);
-        let step = format!("waiting for a turn: {}", self.to_do);
-        steps::begins(&step);
-        let since = Instant::now();
-        self.wait();
-        steps::ends(&step, true, "");
-        println!("our turn after {} s: {}", since.elapsed().as_secs(), self.to_do);
-    }
-
-    fn wait(&self) {
-        if self.landing {
-            self.locked_while_a_landing_waits.lock().unwrap();
-            self.locked_until_dropped_or_exit.lock().unwrap();
-            self.locked_while_a_landing_waits.unlock().unwrap();
-            return;
-        }
-        loop {
-            let until_no_landing_waits = self.locked_while_a_landing_waits.lock_shared();
-            until_no_landing_waits.unwrap();
-            self.locked_while_a_landing_waits.unlock().unwrap();
-            self.locked_until_dropped_or_exit.lock().unwrap();
-            if !self.a_landing_waits() {
-                return;
-            }
-            self.locked_until_dropped_or_exit.unlock().unwrap();
-        }
-    }
-
-    fn a_landing_waits(&self) -> bool {
-        if self.landing {
-            return false;
-        }
-        // WHY: shared, so that two who look at once don't take each other for a landing.
-        let nobody_waits = free(self.locked_while_a_landing_waits.try_lock_shared());
-        if nobody_waits {
-            self.locked_while_a_landing_waits.unlock().unwrap();
-        }
-        !nobody_waits
-    }
-
-    fn give_way_to_a_landing(&self) {
-        if self.a_landing_waits() {
-            self.locked_until_dropped_or_exit.unlock().unwrap();
-            self.take();
-        }
-    }
-}
-
-fn free(tried: Result<(), TryLockError>) -> bool {
-    match tried {
-        Ok(()) => true,
-        Err(TryLockError::WouldBlock) => false,
-        Err(TryLockError::Error(e)) => panic!("a lock: {e}"),
-    }
-}
-
-pub fn each<T: Sync, R: Send>(all: &[T], at_a_time: usize, turn: Option<&Turn>, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    let next = AtomicUsize::new(0);
-    let mut done = vec![];
-    while next.load(Relaxed) < all.len() {
-        turn.inspect(|t| t.give_way_to_a_landing());
-        let some = || {
-            let mut some = vec![];
-            // WHY: one at least, or landings that keep coming would stop us forever.
-            while some.is_empty() || !turn.is_some_and(Turn::a_landing_waits) {
-                let n = next.fetch_add(1, Relaxed);
-                let Some(one) = all.get(n) else { break };
-                some.push((n, work(one)));
-            }
-            some
-        };
-        thread::scope(|s| {
-            let workers: Vec<_> = (0..at_a_time).map(|_| s.spawn(some)).collect();
-            done.extend(workers.into_iter().flat_map(|w| w.join().unwrap()));
-        });
-    }
-    done.sort_by_key(|(n, _)| *n);
-    done.into_iter().map(|(_, r)| r).collect()
+    Some(Arc::new(turn_at(lock, "build", landing, a_step_too)))
 }
 
 #[cfg(test)]
@@ -356,95 +250,6 @@ mod tests {
     }
 
     #[test]
-    fn only_one_at_a_time_has_the_turn() {
-        let path = std::env::temp_dir().join(format!("fos-turn-{}", std::process::id()));
-        for landing in [false, true] {
-            let first = turn_at(&path, "test", !landing);
-            let (send, came) = std::sync::mpsc::channel();
-            let at = path.clone();
-            let second = thread::spawn(move || {
-                let _turn = turn_at(&at, "test", landing);
-                send.send(()).unwrap();
-            });
-            assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
-            drop(first);
-            second.join().unwrap();
-            came.recv().unwrap();
-        }
-        fs::remove_file(&path).unwrap();
-        fs::remove_file(path.with_extension("first.lock")).unwrap();
-    }
-
-    struct TurnsOfScripts {
-        dir: PathBuf,
-        path: PathBuf,
-    }
-
-    impl TurnsOfScripts {
-        fn new(name: &str) -> TurnsOfScripts {
-            let dir = std::env::temp_dir().join(format!("fos-script-{name}-{}", std::process::id()));
-            fs::create_dir_all(&dir).unwrap();
-            git(&dir, &["init", "--quiet"]).unwrap();
-            TurnsOfScripts { path: dir.join(".git/frde-os-test.lock"), dir }
-        }
-        fn script(&self, then: &str) -> Command {
-            let mut c = Command::new("sh");
-            c.current_dir(&self.dir).env_remove("TURN").stderr(std::process::Stdio::null());
-            c.arg("-c").arg(format!(". {}; turn test; {then}", root().join("frde-lang/turn.sh").display()));
-            c
-        }
-        fn there(&self, name: &str) -> bool {
-            self.dir.join(name).exists()
-        }
-    }
-
-    fn until(done: &dyn Fn() -> bool) {
-        let start = Instant::now();
-        while !done() {
-            assert!(start.elapsed() < crate::vm::STUCK, "stuck");
-            thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    #[test]
-    fn scripts_take_turns_too_and_let_a_landing_go_first() {
-        let turns = TurnsOfScripts::new("first");
-        let mine = turn_at(&turns.path, "test", false);
-        assert!(turns.script("true").env("TURN", "taken").status().unwrap().success(), "whoever started it has the turn");
-        let mut waits = turns.script("touch ran").stderr(std::process::Stdio::piped()).spawn().unwrap();
-        let mut says = [0; 7];
-        std::io::Read::read_exact(waits.stderr.as_mut().unwrap(), &mut says).unwrap();
-        assert_eq!(&says, b"waiting", "it has to be in line before the landing");
-        thread::sleep(Duration::from_millis(100));
-        assert!(!turns.there("ran"), "both had the turn");
-        thread::scope(|s| {
-            s.spawn(|| {
-                let _turn = turn_at(&turns.path, "test", true);
-                thread::sleep(Duration::from_millis(100));
-                assert!(!turns.there("ran"), "a landing goes first");
-            });
-            until(&|| mine.a_landing_waits());
-            drop(mine);
-        });
-        assert!(waits.wait().unwrap().success() && turns.there("ran"));
-        fs::remove_dir_all(&turns.dir).unwrap();
-    }
-
-    #[test]
-    fn the_turn_of_a_script_ends_when_it_says_so_and_not_with_what_it_started() {
-        let turns = TurnsOfScripts::new("over");
-        let mut has = turns.script("(until [ -e end ]; do sleep 0.01; done) & touch has; until [ -e go ]; do sleep 0.01; done; turn_over; wait").spawn().unwrap();
-        until(&|| turns.there("has"));
-        assert!(!free(File::open(&turns.path).unwrap().try_lock()), "it has the turn");
-        fs::write(turns.dir.join("go"), "").unwrap();
-        until(&|| free(File::open(&turns.path).unwrap().try_lock()));
-        assert!(has.try_wait().unwrap().is_none());
-        fs::write(turns.dir.join("end"), "").unwrap();
-        assert!(has.wait().unwrap().success());
-        fs::remove_dir_all(&turns.dir).unwrap();
-    }
-
-    #[test]
     fn what_builds_side_by_side_in_one_checkout_has_one_turn_together() {
         let dir = std::env::temp_dir().join(format!("fos-build-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
@@ -472,61 +277,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fos-fine-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let (fine, lock) = (dir.join("fine"), dir.join("lock"));
-        let who_has_the_turn = turn_at(&lock, "build", true);
+        let who_has_the_turn = turn_at(&lock, "build", true, a_step_too);
         fs::write(&fine, "same").unwrap();
         assert!(to_build_at(&fine, "same", &lock, false).is_none());
         drop(who_has_the_turn);
         assert!(to_build_at(&fine, "changed", &lock, false).is_some());
         assert!(to_build_at(&fine, "same", &lock, false).is_some(), "something else was built there since");
         fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn a_landing_goes_first_and_between_two_things_of_who_has_the_turn() {
-        let path = std::env::temp_dir().join(format!("fos-first-{}", std::process::id()));
-        let said = Mutex::new(vec![]);
-        let say = |what: String| said.lock().unwrap().push(what);
-        let until = |done: &dyn Fn() -> bool| {
-            let start = std::time::Instant::now();
-            while !done() {
-                assert!(start.elapsed() < crate::vm::STUCK, "stuck after {:?}", said.lock().unwrap());
-                thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let running = AtomicUsize::new(0);
-        let mine = turn_at(&path, "test", false);
-        thread::scope(|s| {
-            s.spawn(|| {
-                let _turn = turn_at(&path, "test", false);
-                say("other".into());
-            });
-            thread::sleep(Duration::from_millis(100));
-            let all = each(&[0, 1, 2, 3, 4, 5], 2, Some(&mine), |n| {
-                running.fetch_add(1, Relaxed);
-                if *n == 1 {
-                    s.spawn(|| {
-                        let _turn = turn_at(&path, "test", true);
-                        assert_eq!(running.load(Relaxed), 0, "what had started isn't over");
-                        say("landing".into());
-                        thread::sleep(Duration::from_millis(50));
-                        assert_eq!(running.load(Relaxed), 0, "something new started");
-                    });
-                }
-                if *n < 2 {
-                    until(&|| mine.a_landing_waits());
-                }
-                say(n.to_string());
-                running.fetch_sub(1, Relaxed);
-                n * 10
-            });
-            assert_eq!(all, [0, 10, 20, 30, 40, 50], "each once, in order");
-            drop(mine);
-        });
-        let said = said.into_inner().unwrap();
-        let at = |what: &str| said.iter().position(|s| s == what).unwrap();
-        assert_eq!(said.len(), 8, "{said:?}");
-        assert!(at("1") < at("landing") && at("landing") < at("5") && at("landing") < at("other"), "{said:?}");
-        fs::remove_file(&path).unwrap();
-        fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 }

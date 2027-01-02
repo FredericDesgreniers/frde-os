@@ -1,0 +1,189 @@
+pub mod again;
+pub mod broken;
+pub mod javascript;
+pub mod looked_over;
+pub mod programs;
+pub mod proofs;
+pub mod random;
+pub mod split;
+pub mod unused;
+pub mod webassembly;
+pub mod wrong;
+
+use crate::{
+    compiler::{make, KEEPS, MADE_BY},
+    folder_for, read,
+    run::{ends, ends_and_says, first, Ended, LONG_FOR_A_COMPILE},
+    turn::each,
+    Res,
+};
+use std::{
+    fs::File,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+pub struct Test {
+    pub name: &'static str,
+    pub run: fn(&Language, &[String]) -> Res<String>,
+}
+
+pub const ALL_LONGEST_FIRST: [Test; 9] = [
+    Test { name: "random", run: random::run },
+    Test { name: "again", run: again::run },
+    Test { name: "javascript", run: javascript::run },
+    Test { name: "split", run: split::run },
+    Test { name: "wrong", run: wrong::run },
+    Test { name: "programs", run: programs::run },
+    Test { name: "proofs", run: proofs::run },
+    Test { name: "webassembly", run: webassembly::run },
+    Test { name: "broken", run: broken::run },
+];
+
+pub const BY_HAND: [Test; 2] = [Test { name: "sound", run: looked_over::after_each_step }, Test { name: "doubt", run: looked_over::and_what_was_proven }];
+
+// WHY: with another compiler in `FRDE`, it's that one that is tried. So the tests themselves can be tried with one that does nothing.
+pub struct Language {
+    pub root: PathBuf,
+    pub at: PathBuf,
+    pub frde: PathBuf,
+    pub is_another_one: bool,
+}
+
+pub const SIX_AS_EACH_IS_SMALL: usize = 6;
+
+impl Language {
+    pub fn by_hand(root: &Path) -> Res<Language> {
+        let another = std::env::var_os(MADE_BY).filter(|f| !f.is_empty()).map(PathBuf::from);
+        let is_another_one = another.is_some();
+        let made = make(root)?;
+        Ok(Language { root: root.into(), at: root.join("frde-lang"), frde: another.unwrap_or(made), is_another_one })
+    }
+
+    pub fn folder(&self, name: &str) -> Res<PathBuf> {
+        folder_for(self.at.join("target").join(name))
+    }
+
+    pub fn told(&self, program: &Path) -> Command {
+        let mut c = Command::new(program);
+        c.current_dir(&self.at).env("FRDE_STD", self.at.join("std/lib.frde")).env("CARGO_MANIFEST_DIR", &self.at).env(KEEPS, "");
+        c
+    }
+
+    pub fn compiles(&self, words: &[&str]) -> Res<Ended> {
+        ends_and_says(self.told(&self.frde).args(words), LONG_FOR_A_COMPILE)
+    }
+
+    pub fn makes(&self, words: &[&str], lines: usize) -> Res<()> {
+        let made = self.compiles(words)?;
+        if made.ok() { Ok(()) } else { Err(format!("doesn't compile\n{}", made.first(lines))) }
+    }
+
+    pub fn node(&self, words: &[&str]) -> Command {
+        let mut c = self.told("node".as_ref());
+        c.args(words);
+        c
+    }
+
+    pub fn programs_with_what_they_say(&self, given: &[String]) -> Res<Vec<String>> {
+        if !given.is_empty() {
+            return Ok(given.to_vec());
+        }
+        self.files("tests/run", &[".frde", ".rs"])
+    }
+
+    pub fn programs_that_need_no_system(&self, given: &[String]) -> Res<Vec<String>> {
+        let all = self.programs_with_what_they_say(given)?;
+        const NOT_IN_A_BROWSER: [&str; 6] = ["fs::", "process::", "thread::spawn", "thread::scope", "net::", "x86_switch"];
+        let needs_one = |f: &String| read(self.at.join(f)).map(|text| NOT_IN_A_BROWSER.iter().any(|n| text.contains(n)));
+        if given.is_empty() { all.into_iter().filter_map(|f| match needs_one(&f) { Ok(true) => None, Ok(false) => Some(Ok(f)), Err(e) => Some(Err(e)) }).collect() } else { Ok(all) }
+    }
+
+    pub fn files(&self, folder: &str, endings: &[&str]) -> Res<Vec<String>> {
+        let all = std::fs::read_dir(self.at.join(folder)).map_err(|e| format!("{folder}: {e}"))?;
+        let mut all: Vec<String> = all.flatten().map(|e| format!("{folder}/{}", e.file_name().to_string_lossy())).filter(|f| endings.iter().any(|e| f.ends_with(e))).collect();
+        all.sort();
+        Ok(all)
+    }
+
+    // WHY: each program can read its own source, and its exit is the last line of what it has to say.
+    pub fn says_what_stands_next_to(&self, program: &str, run: &mut Command, seconds: u64) -> Res<()> {
+        let source = File::open(self.at.join(program)).map_err(|e| format!("{program}: {e}"))?;
+        let over = ends(run.stdin(source), seconds)?;
+        let said = format!("{}exit {}\n", String::from_utf8_lossy(&over.out), over.code);
+        let wanted = read(self.at.join(without_ending(program)).with_extension("out"))?;
+        if said == wanted { Ok(()) } else { Err(format!("says something else\n{}\n{}", what_differs(&wanted, &said), over.first(3))) }
+    }
+}
+
+pub fn without_ending(file: &str) -> &str {
+    file.rsplit_once('.').map_or(file, |(name, _)| name)
+}
+
+pub fn name_of(file: &str) -> &str {
+    without_ending(file.rsplit('/').next().unwrap())
+}
+
+pub fn what_differs(wanted: &str, said: &str) -> String {
+    let (wanted, said): (Vec<_>, Vec<_>) = (wanted.lines().collect(), said.lines().collect());
+    let same = wanted.iter().zip(&said).take_while(|(a, b)| a == b).count();
+    let from = |lines: &[&str]| first(5, &lines[same.min(lines.len())..].join("\n"));
+    format!("from line {} on it should be\n{}\nand not\n{}", same + 1, from(&wanted), from(&said))
+}
+
+type Header = String;
+type Body = String;
+
+pub fn parts(text: &str) -> Vec<(Header, Body)> {
+    let mut all: Vec<(Header, Body)> = vec![];
+    for line in text.lines() {
+        if let Some(header) = line.strip_prefix("//# ") {
+            all.push((header.into(), String::new()));
+        } else if let Some((_, body)) = all.last_mut() {
+            *body += line;
+            body.push('\n');
+        }
+    }
+    all
+}
+
+pub fn try_all<T: Sync>(all: &[T], at_once: usize, name: impl Fn(&T) -> String + Sync, test: impl Fn(&T) -> Res<()> + Sync) -> Res<String> {
+    let right = |one: &T| {
+        let result = test(one);
+        if let Err(why) = &result {
+            println!("{}: {why}", name(one));
+        }
+        result.is_ok()
+    };
+    let right = each(all, at_once, None, right).into_iter().filter(|right| *right).count();
+    let sum = format!("{right} right, {} wrong", all.len() - right);
+    if right == all.len() && right > 0 { Ok(sum) } else { Err(sum) }
+}
+
+type Part<'a> = Box<dyn Fn() -> Res<()> + Sync + 'a>;
+
+pub fn side_by_side(all: &[(&str, Part)]) -> Res<String> {
+    try_all(all, all.len(), |(name, _)| name.to_string(), |(_, part)| part())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_that_is_wrong_makes_all_of_it_wrong_and_so_does_nothing_at_all() {
+        let all = |tried: &[bool]| try_all(tried, 2, |_| "a".into(), |right| if *right { Ok(()) } else { Err("b".into()) });
+        assert_eq!([all(&[true, true]), all(&[true, false]), all(&[])], [Ok("2 right, 0 wrong".into()), Err("1 right, 1 wrong".into()), Err("0 right, 0 wrong".into())]);
+    }
+
+    #[test]
+    fn a_file_of_parts_gives_each_its_lines() {
+        let part = |header: &str, body: &str| (header.to_string(), body.to_string());
+        assert_eq!(parts("before\n//# a b\n1\n2\n//# c\n"), [part("a b", "1\n2\n"), part("c", "")]);
+    }
+
+    #[test]
+    fn what_differs_is_shown_from_the_first_line_that_does() {
+        assert_eq!(what_differs("a\nb\n", "a\nc\n"), "from line 2 on it should be\nb\nand not\nc");
+    }
+}

@@ -658,7 +658,7 @@ fn no_ring_is_around_nothing() {
     }
 }
 
-// WHY: this is no test of what is known, but a search for what isn't. `xtask/search.sh` asks for one part after the other, and
+// WHY: this is no test of what is known, but a search for what isn't. `./os search` asks for one part after the other, and
 // what it finds belongs in `ONCE`. Without `SEARCH` it does nothing.
 #[test]
 fn search() {

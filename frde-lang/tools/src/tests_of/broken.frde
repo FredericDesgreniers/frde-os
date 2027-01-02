@@ -1,0 +1,21 @@
+//! Broken functions, each of which the layer `ir` has to refuse, and one that has to come back from bytes as it was. And the sums of `base`, which are those of everyone.
+use super::Language;
+use crate::{layers::compiler_itself, run::{ends_and_says, LONG_FOR_A_COMPILE}, Res};
+use std::fs;
+
+pub fn run(language: &Language, _: &[String]) -> Res<String> {
+    let mut all = String::new();
+    for (name, layers, file) in [("broken", 2, "layers/ir/tests/broken.frde"), ("sums", 1, "layers/base/tests/sums.frde")] {
+        let to = language.folder("run")?.join(name);
+        let _ = fs::remove_file(&to);
+        let words: Vec<String> = compiler_itself("").into_iter().take(layers).chain([format!("{name}={file}"), "-o".into(), to.display().to_string()]).collect();
+        language.makes(&words.iter().map(|w| &w[..]).collect::<Vec<_>>(), 12)?;
+        let over = ends_and_says(&mut language.told(&to), LONG_FOR_A_COMPILE)?;
+        let said = over.said();
+        if !over.ok() {
+            return Err(said);
+        }
+        all += &said;
+    }
+    Ok(all.trim_end().into())
+}
