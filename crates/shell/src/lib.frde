@@ -971,6 +971,8 @@ impl Shell {
             "open" if !rest.is_empty() => Some(Command::ViewOpen { name: rest.into(), screen: None }),
             "send" => pair().map(|(to, body)| Command::MessageSend { to, body }),
             #[cfg(feature = "programs")]
+            "run" if rest == fos_harness::T3_CODE => Some(Command::Program(ProgramRun::that_opens_t3_code())),
+            #[cfg(feature = "programs")]
             "run" if !rest.is_empty() => Some(Command::Program(ProgramRun { args: ["sh", "-c", rest].map(String::from).to_vec(), input: String::new(), folder: String::new(), secs: fos_harness::SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE })),
             "budget" => rest.trim_start_matches('$').parse().ok().map(|dollars| Command::BudgetSet { dollars }),
             "theme" if !rest.is_empty() => Some(Command::ThemeSet { name: rest.into() }),

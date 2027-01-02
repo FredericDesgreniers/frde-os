@@ -288,8 +288,11 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
         }
         if let Some(l) = &mut linux {
             l.stop_unless(|id| rt.state().awaited(id));
+            let ms = cpu::ms_since_the_start();
+            more_may_come_at_once |= network.as_mut().is_some_and(|n| l.carry_through_the_door(&mut n.door(ms)));
             let (ran, is_busy) = l.go_on_for_about(BACKGROUND_WORK_AT_ONCE_MS);
             more_may_come_at_once |= is_busy;
+            more_may_come_at_once |= network.as_mut().is_some_and(|n| l.carry_through_the_door(&mut n.door(ms)));
             if let Some((id, ran)) = ran {
                 must(rt.program_done(now, id, Ok(ran)));
             }

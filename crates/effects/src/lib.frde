@@ -92,7 +92,7 @@ struct Edition {
 }
 
 pub struct Carrier {
-    services: &'static str,
+    services: String,
     pending: Vec<(u64, Kind)>,
     edition: Option<Edition>,
     parts_waiting_for_the_edition: Vec<Part>,
@@ -115,8 +115,8 @@ enum Kind {
 }
 
 impl Carrier {
-    pub fn new(services: &'static str) -> Self {
-        Carrier { services, pending: vec![], edition: None, parts_waiting_for_the_edition: vec![], parts_that_came: vec![], pictures_that_came: vec![], last_heard_of_versions: String::new(), ask_versions_at: 0, news_of_versions: None, numbers_given: 0 }
+    pub fn new(services: impl Into<String>) -> Self {
+        Carrier { services: services.into(), pending: vec![], edition: None, parts_waiting_for_the_edition: vec![], parts_that_came: vec![], pictures_that_came: vec![], last_heard_of_versions: String::new(), ask_versions_at: 0, news_of_versions: None, numbers_given: 0 }
     }
 
     pub fn start(&mut self, net: &mut impl Wire, now: u64, s: &Start) -> bool {

@@ -13,8 +13,7 @@ use fos_effects::{Carrier, Part};
 use fos_harness::{EffectResult, Start, Versions};
 use fos_net::{Ip, Mac, Net};
 
-const SERVICES: &str = "http://10.0.2.100";
-const THEIR_ADDRESS: Ip = [10, 0, 2, 100];
+const THE_SERVICES: Ip = [10, 0, 2, 100];
 
 const HAS_MAC: u64 = 1 << 5;
 const HAS_STATUS: u64 = 1 << 16;
@@ -99,6 +98,35 @@ pub fn random() -> u64 {
     u64::from_le_bytes(b)
 }
 
+pub struct DoorToT3Code<'a> {
+    net: &'a mut Net,
+    now: u64,
+}
+impl fos_linux::Outside for DoorToT3Code<'_> {
+    fn open_if_there_is_room(&mut self) -> Option<u16> {
+        self.net.open_line_if_there_is_room(self.now, fos_linux::PORT_OF_T3_CODE)
+    }
+    fn room(&mut self, line: u16) -> usize {
+        self.net.room_on_line(line)
+    }
+    fn say(&mut self, line: u16, bytes: &[u8]) {
+        self.net.say_on_line(line, bytes);
+    }
+    fn said_all(&mut self, line: u16) {
+        self.net.said_all_on_line(line);
+    }
+    fn hear_unless_it_is_over(&mut self, line: u16) -> Option<Vec<u8>> {
+        self.net.hear_on_line_unless_it_is_over(line)
+    }
+    fn hang_up_all_but(&mut self, lines: &[u16]) {
+        self.net.hang_up_all_lines_but(self.now, lines);
+    }
+}
+
+fn dotted([a, b, c, d]: Ip) -> String {
+    format!("{a}.{b}.{c}.{d}")
+}
+
 type AnythingArrived = bool;
 type ItIs = bool;
 
@@ -120,11 +148,15 @@ impl Network {
         };
         let m = card.mac;
         log!("network: card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]);
-        Some(Network { net: Net::new(m, Box::new(random), &[], THEIR_ADDRESS), card, carrier: Carrier::new(SERVICES) })
+        Some(Network { net: Net::new(m, Box::new(random), &[], THE_SERVICES), card, carrier: Carrier::new(format!("http://{}", dotted(THE_SERVICES))) })
+    }
+
+    pub fn door(&mut self, now: u64) -> DoorToT3Code<'_> {
+        DoorToT3Code { net: &mut self.net, now }
     }
 
     pub fn address(&self) -> Option<String> {
-        self.net.address().map(|[a, b, c, d]| format!("{a}.{b}.{c}.{d}"))
+        self.net.address().map(dotted)
     }
 
     pub fn move_packets_both_ways(&mut self, now: u64, wall: u64) -> AnythingArrived {

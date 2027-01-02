@@ -55,7 +55,7 @@ like the rest of the system, and fits on a phone.
 - Your Google Calendar and Gmail, read-only.
 - Threads, to follow and steer your coding agents in [T3 Code](https://t3.codes).
 - Extensions, which give the agent new abilities. It can write those itself.
-- Programs made for Linux and Windows, also with windows, such as games. They get copies of your files, and no network or sound. The demo on the website leaves them out.
+- Programs made for Linux and Windows, also with windows, such as games. They get copies of your files, and no network or sound. The one that shows T3 Code reaches the T3 Code of the computer around it, and nothing else. The demo on the website leaves them out.
 - The same machine on your other devices, through a browser.
 - Updates that come by themselves in a quiet moment, while the page stays open with what you were typing.
 - Light and dark themes, full keyboard control, and screen reader support in the browser.

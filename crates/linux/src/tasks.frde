@@ -1,5 +1,5 @@
 use crate::{
-    image::Image, memory::{Fault, Memory}, node::{put, Device, Is, Node, Nodes, DEVICE}, number::*, open::{open, Around, Files, No, Open, What}, said::Said, signal::*, sockets::Names, windows::Screen, start::start, terminal::{Terminal, TERMINALS}, words::{half, word}, Machine, Nanoseconds, Registers, Stop, FIRST_THAT_NO_PROGRAM_HAS, R11, RAX, RCX,
+    image::Image, memory::{Fault, Memory}, node::{put, Device, Is, Node, Nodes, DEVICE}, number::*, open::{open, Around, Files, No, Open, What}, said::Said, signal::*, sockets::Names, door::{Door, Outside}, windows::Screen, start::start, terminal::{Terminal, TERMINALS}, words::{half, word}, Machine, Nanoseconds, Registers, Stop, FIRST_THAT_NO_PROGRAM_HAS, R11, RAX, RCX,
 };
 use alloc::{boxed::Box, collections::{BTreeMap, BTreeSet, VecDeque}, format, rc::Rc, string::String, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -79,6 +79,7 @@ pub struct Lock {
 
 pub struct Start<'a> {
     pub args: Vec<Vec<u8>>,
+    pub looks_in: &'a [&'a str],
     pub words_around_it: Vec<Vec<u8>>,
     pub folder: &'a str,
     pub given: &'a [u8],
@@ -116,6 +117,7 @@ pub struct Linux<M: Machine> {
     pub tasks: BTreeMap<i32, Task>,
     pub names: Names<M>,
     pub screen: Option<Screen<M>>,
+    door: Option<Door<M>>,
     said: RefCell<Said>,
     pub given: RefCell<VecDeque<u8>>,
     pub what_is_missing: BTreeSet<u64>,
@@ -144,7 +146,7 @@ impl<M: Machine> Linux<M> {
         let nodes = Nodes::of(image);
         let now = Cell::new(m.since_the_start());
         Linux {
-            m, nodes, processes: BTreeMap::new(), gone: BTreeMap::new(), tasks: BTreeMap::new(), names: Names::none(), screen: None, said: RefCell::default(), given: RefCell::default(), what_is_missing: BTreeSet::new(),
+            m, nodes, processes: BTreeMap::new(), gone: BTreeMap::new(), tasks: BTreeMap::new(), names: Names::none(), screen: None, door: None, said: RefCell::default(), given: RefCell::default(), what_is_missing: BTreeSet::new(),
             happened: 1, file_locks: vec![], terminals: BTreeMap::new(), somebody_has_to_be_told: Rc::default(), turns: VecDeque::new(), last_number: 0, first: 1, ended: None, now,
         }
     }
@@ -244,7 +246,7 @@ impl<M: Machine> Linux<M> {
             process: id, registers: Box::new(Registers::empty()), blocked: 0, blocked_after_this_call: None, waiting: Waiting::default(), other_stack: OtherStack::none(), cleared_when_it_ends: 0, locks: 0, name: vec![], waits: None, done_of_this_call: 0, child_that_uses_its_memory: None,
         });
         let path = run.args.first().and_then(|a| String::from_utf8(a.clone()).ok()).unwrap_or_default();
-        let paths: Vec<String> = if path.contains('/') { vec![path.clone()] } else { ["/programs/", "/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "./"].iter().map(|f| format!("{f}{path}")).collect() };
+        let paths: Vec<String> = if path.contains('/') { vec![path.clone()] } else { run.looks_in.iter().map(|f| format!("{f}{path}")).collect() };
         for p in paths {
             match self.start_another(id, &p, run.args.clone(), run.words_around_it.clone()) {
                 Err(ENOENT) => {}
@@ -349,7 +351,7 @@ impl<M: Machine> Linux<M> {
                 Turn::TimeIsUp => return Next::MoreToDo,
                 Turn::NobodyCanGoOn if self.ended.is_some() => continue,
                 Turn::NobodyCanGoOn => match self.next_that_is_due() {
-                    None if self.shows_a_window() => return Next::NothingUntil(Nanoseconds::MAX),
+                    None if self.shows_a_window() || self.door.as_ref().is_some_and(Door::is_in_use) => return Next::NothingUntil(Nanoseconds::MAX),
                     None => return Next::Ended(Ended::NeverAsAllOfItWaits),
                     Some(due) if due > self.m.since_the_start() => return Next::NothingUntil(due),
                     Some(_) if self.m.since_the_start() >= until => return Next::MoreToDo,
@@ -361,6 +363,21 @@ impl<M: Machine> Linux<M> {
                 return Next::MoreToDo;
             }
         }
+    }
+    pub fn opens_the_door(&mut self) -> Result<(), String> {
+        self.door = Some(Door::open(&mut self.names)?);
+        Ok(())
+    }
+    pub fn carry_through_the_door(&mut self, outside: &mut impl Outside) -> bool {
+        let Some(door) = &mut self.door else {
+            outside.hang_up_all_but(&[]);
+            return false;
+        };
+        let any = door.carry(outside);
+        if any {
+            self.something_happened();
+        }
+        any
     }
     fn serve_the_screen(&mut self) {
         let now = self.now.get();
