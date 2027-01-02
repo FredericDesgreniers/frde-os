@@ -27,6 +27,12 @@ pub enum Went {
     IsNew,
 }
 
+#[derive(Debug, PartialEq)]
+pub enum Left {
+    AllWell,
+    Unfinished { why: String },
+}
+
 fn from_before(to: &Path) -> PathBuf {
     with_ending(to, ".before")
 }
@@ -39,7 +45,7 @@ pub fn lasts(file: &Path) -> Res<()> {
     File::open(file).and_then(|f| f.sync_all()).map_err(|e| format!("{}: {e}", file.display()))
 }
 
-fn puts(to: &Path, is: &[u8], can_run: bool) -> Res<()> {
+pub fn puts(to: &Path, is: &[u8], can_run: bool) -> Res<()> {
     let (folder, new) = (folder_for(to.parent().ok_or("a file in no folder")?)?, with_ending(to, ".new"));
     let why = |e: std::io::Error| format!("{}: {e}", new.display());
     File::create(&new).and_then(|mut f| f.write_all(is)).map_err(why)?;
@@ -58,7 +64,7 @@ fn copies(from: &Path, to: &Path) -> Res<()> {
     puts(to, &fs::read(from).map_err(why)?, can_run)
 }
 
-fn removes(file: &Path) -> Res<()> {
+pub fn removes(file: &Path) -> Res<()> {
     match fs::remove_file(file) {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
         _ => Ok(()),
@@ -91,7 +97,7 @@ impl Update<'_> {
     fn goes_back(&self) -> Res<()> {
         let programs: Vec<_> = self.puts.iter().filter(|p| p.can_run).map(|p| from_before(&p.to)).collect();
         if !programs.iter().all(|p| p.is_file()) {
-            return Err("There is none from before.".into());
+            return Err("There is none from before to go back to.".into());
         }
         for p in &programs {
             (self.can_go_on_with_what_the_new_one_left)(p).map_err(|why| format!("The one from before can't go on with what is there now, so it stays in {}.\n{why}", p.display()))?;
@@ -103,23 +109,32 @@ impl Update<'_> {
         self.ends_well()
     }
 
-    pub fn is_well_once_one_that_was_stopped_has_ended(&self) -> Res<bool> {
+    pub fn ends_one_that_was_stopped(&self) -> Res<Left> {
         if !self.began.is_file() {
-            return Ok(true);
+            return Ok(Left::AllWell);
         }
         if self.all_of_the_new_one_is_in_its_place() && self.starts_and_answers().is_ok() {
-            return self.ends_well().map(|()| true);
+            return self.ends_well().map(|()| Left::AllWell);
         }
-        Ok(self.goes_back().is_ok())
+        Ok(match self.goes_back() {
+            Ok(()) => Left::AllWell,
+            Err(why) => Left::Unfinished { why },
+        })
     }
 
     pub fn goes(&self) -> Res<Went> {
-        let was_well = self.is_well_once_one_that_was_stopped_has_ended()?;
+        let left = self.ends_one_that_was_stopped()?;
+        self.goes_after(&left)
+    }
+
+    pub fn goes_after(&self, left: &Left) -> Res<Went> {
+        let was_well = *left == Left::AllWell;
         if was_well && self.is_there() && (self.answers)().is_ok() {
             return Ok(Went::WasThere);
         }
-        // WHY: one that never was well may not replace the last that was.
-        if was_well {
+        // WHY: after one that didn't end, the last that was well can't go on or doesn't answer. What is there now takes its place only if it can go on.
+        let is_worth_going_back_to = || self.puts.iter().filter(|p| p.can_run).all(|p| (self.can_go_on_with_what_the_new_one_left)(&p.to).is_ok());
+        if was_well || is_worth_going_back_to() {
             for p in self.puts {
                 if p.to.is_file() { copies(&p.to, &from_before(&p.to))? } else { removes(&from_before(&p.to))? }
             }
@@ -130,7 +145,7 @@ impl Update<'_> {
         let Err(why) = went else { return self.ends_well().map(|()| Went::IsNew) };
         Err(match self.goes_back() {
             Ok(()) => format!("The new one doesn't answer, so the one from before is at work again.\n{why}"),
-            Err(and) => format!("The new one doesn't answer.\n{why}\n{and}"),
+            Err(and) => format!("The new one doesn't work.\n{why}\n{and}"),
         })
     }
 }
