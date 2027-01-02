@@ -32,6 +32,9 @@ pub struct TestProgram {
     pub goes_to: PathBuf,
 }
 impl TestProgram {
+    fn name(&self) -> String {
+        self.goes_to.file_name().expect("each has a name").to_string_lossy().to_string()
+    }
     pub fn built_by(&self) -> String {
         format!("builds/tests of {}", self.file)
     }
@@ -150,7 +153,7 @@ impl<'a> Tries<'a> {
         let open = p.sees_the_checkout();
         let mut words: Vec<String> = fast_cores_if_some_are_slow().filter(|_| measures_time(&p.file)).map_or(vec![], |cores| vec!["taskset".into(), "-c".into(), cores]);
         let starts_tools = starts_tools(&p.file) || !words.is_empty();
-        words.push(if open { self.kept.where_it_is(program).to_string_lossy().to_string() } else { format!("{SEEN_AT}/{PROGRAM}") });
+        words.push(if open { self.kept.where_it_is(program).to_string_lossy().to_string() } else { format!("{SEEN_AT}/{}", p.name()) });
         words.extend(["--quiet".into(), "--exact".into(), test.into()]);
         words.extend(marks.then(|| format!("--marks=/made/{MARKS}")));
         let mut job = Job::new(name, words);
@@ -168,7 +171,7 @@ impl<'a> Tries<'a> {
         } else {
             job.told.push(("FAR".into(), format!("{SEEN_AT}/{OTHER_END_OF_THE_INTERNET}")));
             job.needs = self.sources.all_needs(self.reads(p))?;
-            job.needs.push(Needs::Kept { at: PROGRAM.into(), sum: program.clone() });
+            job.needs.push(Needs::Kept { at: p.name(), sum: program.clone() });
         }
         if measures_time(&p.file) {
             const ENOUGH_TO_BE_LEFT_ALONE: usize = 4;
@@ -367,7 +370,7 @@ mod tests {
             let sources = Sources::of(&code, &kept, lang::files_that_nothing_made(&code).unwrap());
             let (switched, rules) = rules::with_switches(&|f| sources.text(f)).unwrap();
             let with_switches = sources.with_these_instead(switched);
-            let program = || TestProgram { file: "a/tests/t.frde".into(), its: vec![], folder: "a".into(), goes_to: PathBuf::new() };
+            let program = || TestProgram { file: "a/tests/t.frde".into(), its: vec![], folder: "a".into(), goes_to: "a-t".into() };
             let passed = ["tests", "rules"].map(|f| Passed(self.dir.join("passed").join(f)));
             let mut tries = Tries::new(&sources, &kept, passed, how_much, "0".repeat(40), vec![program()], rules, only_rules);
             let mut jobs = vec![];

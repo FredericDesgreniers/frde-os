@@ -82,7 +82,7 @@ mod tests {
 
     #[test]
     fn every_file_that_decides_whether_a_job_worked_is_in_its_sum() {
-        let only_when_it_runs = ["lib.frde", "plan.frde", "room.frde"];
+        let only_when_it_runs = ["lib.frde", "plan.frde", "passes_on.frde", "room.frde"];
         let of_jobs = frde_tools::every_file_in(&root().join("jobs/src")).into_iter().filter(|f| !only_when_it_runs.iter().any(|n| f.ends_with(n)));
         let all: Vec<String> = of_jobs.map(|f| std::fs::read_to_string(f).unwrap()).collect();
         assert!(all.len() > 5 && all.iter().all(|text| frde_jobs::ALL_THAT_DECIDES_WHETHER_IT_WORKED.contains(&&text[..])));

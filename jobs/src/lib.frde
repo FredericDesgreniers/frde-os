@@ -3,8 +3,8 @@
 //! A job sees only what it named, so what it forgot to name makes it fail, and never makes it wrongly skipped. Its result counts for everyone on
 //! this computer who would give it exactly the same. Without the database nothing is remembered, and everything still runs.
 //!
-//! Owns: what a job can name, which one starts next and when nothing more can, the folder that it is closed in, what is kept of it, and
-//! how all who work on this computer share its cores and its memory.
+//! Owns: what a job can name, which one starts next and when nothing more can, the folder that it is closed in, what is kept of it, who hears
+//! what it says while it runs, and how all who work on this computer share its cores and its memory.
 //! Never: knows what any job is for, believes a result that it can't find whole, or keeps a failure for anything but the order.
 //! Instead: which jobs there are, and what has to be right about them together, is in `xtask`.
 //! Distrusts: that a job names all that it reads, ends by itself, or leaves nothing behind, that another process on this computer is still alive,

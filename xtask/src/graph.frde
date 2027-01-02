@@ -329,12 +329,13 @@ impl Graph<'_> {
             all.push(job);
 
             let mut tries = self.in_chrome(&name, &["frde-lang/node.mjs"])?;
-            tries.words = vec![format!("{SEEN_AT}/{PROGRAM}")];
+            let program = format!("compiler-{}", test.name);
+            tries.words = vec![format!("{SEEN_AT}/{program}")];
             let it_sees = ["frde-lang/", "crates/json/", "crates/json-derive/", "crates/web-ui/", "crates/web-data/", "crates/web-db/", "assets/fonts/"];
             let files = it_sees.iter().flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
             tries.needs = self.sources.all_needs(files.chain(["os".to_string()]))?;
             tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
-            tries.needs.push(made_by(PROGRAM, &build, PROGRAM));
+            tries.needs.push(made_by(&program, &build, PROGRAM));
             tries.needs.push(Needs::Kept { at: the_released_compiler.clone(), sum: self.sources.sum(&compiler)? });
             tries.told.extend([(IS_MADE_ALREADY, format!("{SEEN_AT}/{THE_COMPILER}")), ("FRDE_RELEASED", format!("{SEEN_AT}/{the_released_compiler}")), ("FRDE_RELEASED_STD", format!("{SEEN_AT}/{its_std}")), ("TURN", "taken".into())].map(|(k, v)| (k.to_string(), v)));
             tries.writes_in = vec!["frde-lang/target".into()];

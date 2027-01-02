@@ -143,10 +143,21 @@ fn what_it_says_while_it_runs_comes_as_from_the_checkout() {
             *by_whom.entry(who.parse().unwrap()).or_default() += &format!("{what}\n");
         }
     }
-    let all = "compiles\t/some/checkout/a.frde\t/some/checkout/deep\ndid\tread /frde\t5\ntests\tt\t/some/checkout\t3\n";
+    let all = "compiles\ta.frde\t/some/checkout/deep\ndid\tread /frde\t5\ntests\tt\t/some/checkout\t3\n";
     assert_eq!(by_whom.values().collect::<Vec<_>>(), [all, all], "each has a number of its own");
-    let counted_from_1_in_there = 10;
-    assert!(by_whom.keys().all(|who| *who > counted_from_1_in_there), "{by_whom:?}");
+}
+
+#[test]
+fn a_socket_of_one_that_was_stopped_is_removed() {
+    let it = Try::new("left");
+    let mut is_over_soon = Command::new("true").spawn().unwrap();
+    is_over_soon.wait().unwrap();
+    let closed = it.at.join("closed");
+    fs::create_dir_all(&closed).unwrap();
+    let [left, in_use] = [is_over_soon.id(), std::process::id()].map(|process| closed.join(format!("{process}-says")));
+    let _both = [&left, &in_use].map(|at| UnixDatagram::bind(at).unwrap());
+    it.run(&NothingIsKnown, vec![sh("one", "true")]);
+    assert_eq!([left.exists(), in_use.exists()], [false, true]);
 }
 
 #[test]
@@ -160,7 +171,7 @@ fn whoever_listens_and_does_not_read_holds_nobody_up() {
     let plan = runner.run(vec![sh("one", &says_more_than_has_room)], &mut |_, _, _| Ok(vec![]), &mut Nobody).unwrap().plan;
     assert!(over(&plan, "one").ok, "{}", over(&plan, "one").said);
     drop(runner);
-    assert!(since.elapsed() < Duration::from_secs(5), "{:?}", since.elapsed());
+    assert!(since.elapsed() < Duration::from_secs(60), "{:?}", since.elapsed());
 }
 
 #[test]

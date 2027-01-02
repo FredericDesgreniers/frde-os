@@ -63,16 +63,15 @@ impl Drop for PassesOn {
 
 // WHY: in a closed folder the processes are counted from 1 again, and every checkout is at the same place.
 fn as_from_outside(said: &str, process: u32, checkout: &str) -> String {
-    let there = |place: &str| match place.strip_prefix(SEES) {
-        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{checkout}{rest}"),
-        _ => place.to_string(),
-    };
+    let in_the_checkout = |place: &str| place.strip_prefix(SEES).filter(|rest| rest.is_empty() || rest.starts_with('/')).map(String::from);
     said.lines().filter_map(|line| line.split_once('\t')).map(|(_, line)| {
         let mut words: Vec<String> = line.split('\t').map(String::from).collect();
         if let [what, name, folder, ..] = &mut words[..] {
             if matches!(&what[..], "compiles" | "tests") {
-                *name = there(name);
-                *folder = if folder.starts_with(SEES) { there(folder) } else { checkout.to_string() };
+                if let Some(rest) = in_the_checkout(name) {
+                    *name = rest.trim_start_matches('/').into();
+                }
+                *folder = format!("{checkout}{}", in_the_checkout(folder).unwrap_or_default());
             }
         }
         format!("{process}\t{}\n", words.join("\t"))
@@ -100,7 +99,8 @@ impl HearsFromWhom {
     // WHY: Linux says which process that is, and by the number that it has out here.
     fn hears(&self, room: &mut [u8]) -> Res<(usize, u32)> {
         const WHO: u64 = 1 | 2 << 32;
-        let mut about = [0u64; 8];
+        // WHY: nothing else that could come along, such as an open file, has room.
+        let mut about = [0u64; 4];
         let part = [room.as_mut_ptr() as usize as u64, room.len() as u64];
         let mut message = [0, 0, part.as_ptr() as usize as u64, 1, about.as_mut_ptr() as usize as u64, size_of_val(&about) as u64, 0];
         let length = asks("a message", 47, [self.0, message.as_mut_ptr() as usize as u64, 0, 0, 0])?;
