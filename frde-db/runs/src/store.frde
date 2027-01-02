@@ -441,7 +441,8 @@ impl<D: BlockDevice> Store<D> {
 
     // WHY: of two that couldn't see each other, the one that saved more has to win. So a root counts by what was saved when it was written, and only then by how many came before it.
     fn next_generation(&self) -> u64 {
-        let by_what_is_saved = self.last.0.saturating_mul(MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS).min(1 << 62);
+        let last_saved = self.not_saved_yet.as_ref().map_or(self.last.0, |n| n.last_before.0);
+        let by_what_is_saved = last_saved.saturating_mul(MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS).min(1 << 62);
         let next = by_what_is_saved.max(self.generation + 1);
         let to_the_other_slot = (next + self.generation + 1) % SLOTS;
         next + to_the_other_slot
