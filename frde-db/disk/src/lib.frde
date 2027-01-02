@@ -229,7 +229,6 @@ impl<D: BlockDevice> Mirrors<D> {
         }
         done
     }
-
 }
 
 static TABLES_FOR_EIGHT_BYTES: [[u32; 256]; 8] = {

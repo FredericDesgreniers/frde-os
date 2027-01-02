@@ -317,17 +317,13 @@ impl<D: BlockDevice> Store<D> {
         let left_out = (!goes_in_the_ring).then(|| self.wal.leaves_one_out());
         self.not_saved_yet = None;
         self.active.until = self.wal.next();
-        let _it_is_saved_and_the_next_one_hears_of_it = if let Some(left_out) = left_out {
+        let done = match left_out {
             // WHY: no record in the ring has it, so both roots have to. And nothing may follow it in the ring if it didn't get there.
-            let done = self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root()).and_then(|()| Ok(left_out.is_saved_elsewhere(&mut self.files.disk)?));
-            done.inspect_err(|_| self.files.disk.gives_up())?;
-            self.do_what_cannot_wait()
-        } else {
-            // WHY: nothing may be written in a file that the other one uses, before this one counts for more.
-            let counts_for_more = if self.another_may_count_as_much { self.save_both_roots() } else { Ok(()) };
-            counts_for_more.and_then(|()| self.write_what_is_due())
+            Some(left_out) => self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root()).and_then(|()| Ok(left_out.is_saved_elsewhere(&mut self.files.disk)?)),
+            None => Ok(()),
         };
-        self.another_may_count_as_much = false;
+        done.and_then(|()| self.counts_for_more_than_what_nobody_was_told()).inspect_err(|_| self.files.disk.gives_up())?;
+        let _it_is_saved_and_the_next_one_hears_of_it = if goes_in_the_ring { self.write_what_is_due() } else { self.do_what_cannot_wait() };
         Ok(Saved::Yes)
     }
 
@@ -445,14 +441,24 @@ impl<D: BlockDevice> Store<D> {
 
     // WHY: of two that couldn't see each other, the one that saved more has to win. So a root counts by what was saved when it was written, and only then by how many came before it.
     fn next_generation(&self) -> u64 {
-        let last_saved = self.not_saved_yet.as_ref().map_or(self.last.0, |n| n.last_before.0);
-        let by_what_is_saved = last_saved.saturating_mul(MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS).min(1 << 62);
+        let by_what_is_saved = self.last.0.saturating_mul(MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS).min(1 << 62);
         let next = by_what_is_saved.max(self.generation + 1);
         let to_the_other_slot = (next + self.generation + 1) % SLOTS;
         next + to_the_other_slot
     }
 
-    fn save_both_roots(&mut self) -> Result<(), StoreError> {
+    // WHY: the one that is hidden may have a root with a transaction of the same number, cut off before anyone was told. And nothing may be written in a file that it uses before this one counts for more.
+    fn counts_for_more_than_what_nobody_was_told(&mut self) -> Result<(), StoreError> {
+        if !self.another_may_count_as_much {
+            return Ok(());
+        }
+        self.generation = self.next_generation() - 1 + MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS / 2;
+        self.save_both_roots()?;
+        self.another_may_count_as_much = false;
+        Ok(())
+    }
+
+    pub(crate) fn save_both_roots(&mut self) -> Result<(), StoreError> {
         self.save_root()?;
         self.save_root()
     }

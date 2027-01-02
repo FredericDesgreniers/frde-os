@@ -244,8 +244,7 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn no_root_names_what_was_let_go(&mut self) -> Result<(), StoreError> {
-        self.save_root()?;
-        self.save_root()
+        self.save_both_roots()
     }
 
     fn rewrite_the_runs(&mut self, now: Option<InOneFile<RunWriter>>, r: &mut Rewrite, by: &mut dyn Rewrites) -> Result<Phase, StoreError> {

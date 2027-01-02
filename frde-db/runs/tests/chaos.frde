@@ -881,6 +881,43 @@ fn a_cut_right_after_the_first_write_leaves_no_file_of_another_in_use() {
 }
 
 #[test]
+fn what_someone_was_told_is_saved_wins_over_a_cut_off_one_with_the_same_number() {
+    let mut cut_off_but_in_a_root = 0;
+    for (seed, cut, replaces_hidden_ones, many) in (0..12).flat_map(|seed| (20..70).flat_map(move |cut| [(false, 1), (false, 3), (true, 1), (true, 3)].map(|(r, m)| (seed, cut, r, m)))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 4 + seed);
+        s.put_all_in_files().unwrap();
+        let mut disk = s.into_device();
+        disk.unreadable = if replaces_hidden_ones { vec![SLOTS_FOR_ROOTS[seed as usize % 2]] } else { vec![] };
+        let mut s = open(disk);
+        s.device().read_only = roots_of_the_copy(600);
+        s.device().crash_after_operations = Some(cut);
+        let tx = s.last_tx() + 1;
+        let large = [Known { key: b"large".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: (0..160_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect() }];
+        if commit(&mut s, tx, tx as i64, &large).is_ok() {
+            continue;
+        }
+        let mut disk = all_can_be_read_again(s.into_device());
+        let is_in_a_root = open(disk.clone()).last_tx() == tx;
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let Ok(o) = Store::open(disk, no_marks) else { continue };
+        let mut s = open(o.store.into_device());
+        if !is_in_a_root || s.last_tx() == tx {
+            continue;
+        }
+        cut_off_but_in_a_root += 1;
+        for _ in 0..many {
+            commit_small_ones(&mut s, &mut all, 1);
+        }
+        let mut s = open(all_can_be_read_again(s.into_device()));
+        let what = format!("seed {seed} cut after {cut}, {many} more, {replaces_hidden_ones}");
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "{what}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &what);
+    }
+    assert!(cut_off_but_in_a_root > 40, "{cut_off_but_in_a_root}");
+}
+
+#[test]
 fn either_root_can_be_lost_once_hidden_ones_are_replaced() {
     for (seed, cut) in (0..12).flat_map(|seed| (0..60).map(move |cut| (seed, cut))) {
         let (mut s, mut all) = (format(seed, 1200), vec![]);
