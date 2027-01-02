@@ -417,6 +417,8 @@ fn answer(request: &[u8], tls: Option<(&ServerConnection, Option<NamedGroup>)>, 
         format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/away" {
         "HTTP/1.1 301 Moved\r\nLocation: http://second.test/headers\r\nContent-Length: 0\r\n\r\n".into()
+    } else if path == "/inward" {
+        "HTTP/1.1 301 Moved\r\nLocation: http://93.1.1.9/bytes/5\r\nContent-Length: 0\r\n\r\n".into()
     } else if path == "/leak" {
         format!("HTTP/1.1 301 Moved\r\nLocation: https://{TOKEN}/\r\nContent-Length: 0\r\n\r\n")
     } else if path == "/headers" {
@@ -568,7 +570,8 @@ fn dns_answer(q: &[u8]) -> Option<Vec<u8>> {
         a.extend([NAME_IS_AT, 12, 0, 5, 0, 1, 0, 0, 1, 0, 0, 6, 3, b'c', b'd', b'n', NAME_IS_AT, 12]);
         let goes_nowhere = [10, 0, 0, 200];
         let first = if name == "half.test" { goes_nowhere } else { [93, 1, 1, 1] };
-        for ip in [first, [93, 1, 1, 2]] {
+        let both = if name == "inward.test" { [[93, 1, 1, 9]; 2] } else { [first, [93, 1, 1, 2]] };
+        for ip in both {
             a.extend([NAME_IS_AT, alias as u8, 0, 1, 0, 1, 0, 0, 1, 0, 0, 4]);
             a.extend(ip);
         }

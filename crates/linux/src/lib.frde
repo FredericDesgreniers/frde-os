@@ -16,6 +16,7 @@
 extern crate alloc;
 
 mod calls;
+mod connections;
 mod files;
 mod image;
 mod memory;
@@ -29,6 +30,7 @@ mod sockets;
 mod start;
 mod talk;
 mod tasks;
+mod terminal;
 mod wayland;
 mod windows;
 mod words;

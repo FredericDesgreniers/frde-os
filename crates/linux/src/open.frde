@@ -1,4 +1,4 @@
-use crate::{node::{Device, Is, Node, KindOf}, number::*, said::Said, sockets::Socket, Machine, Nanoseconds};
+use crate::{node::{Device, Is, Node, KindOf}, number::*, said::Said, sockets::Socket, terminal::{Side, Terminal}, Machine, Nanoseconds};
 use alloc::{collections::{BTreeMap, VecDeque}, rc::{Rc, Weak}, string::String, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
 
@@ -40,6 +40,8 @@ pub enum What<M: Machine> {
     Watch(RefCell<BTreeMap<i32, Watched<M>>>),
     Count { now: Cell<u64>, one_at_a_time: bool, news: Cell<u64> },
     Timer { next: Cell<Option<Nanoseconds>>, every: Cell<Nanoseconds>, by_the_clock: bool },
+    Terminal(Rc<Terminal>, Rc<Side>, Rc<Node<M>>),
+    OutsideOfATerminal(Rc<Terminal>, Rc<Side>),
     Nothing,
 }
 pub struct End;
@@ -96,6 +98,9 @@ impl<M: Machine> Open<M> {
     pub fn or_wait(&self) -> No {
         if self.waits() { NOT_YET } else { No::Error(EAGAIN) }
     }
+    fn now_or_later<T>(&self, done: Result<T, No>) -> Result<T, No> {
+        done.map_err(|no| if no == NOT_YET { self.or_wait() } else { no })
+    }
     pub fn node(&self) -> Option<&Rc<Node<M>>> {
         if let What::Node(n) = &self.is { Some(n) } else { None }
     }
@@ -132,6 +137,7 @@ impl<M: Machine> Open<M> {
                     let n = len.min(given.len());
                     Ok(given.drain(..n).collect())
                 }
+                Is::Device(Device::NewTerminal | Device::Terminal(_)) => Err(EIO.into()),
                 Is::Folder { .. } => Err(EISDIR.into()),
                 Is::Link(_) | Is::Socket => Err(EINVAL.into()),
             },
@@ -172,6 +178,8 @@ impl<M: Machine> Open<M> {
                 let (bytes, _) = s.receive(len, false, self.waits())?;
                 Ok(bytes)
             }
+            What::Terminal(t, ..) => self.now_or_later(t.take_typed(len)),
+            What::OutsideOfATerminal(t, _) => self.now_or_later(t.take_shown(len)),
             What::PipeToWrite(..) => Err(EBADF.into()),
             What::Watch(_) | What::Nothing => Err(EINVAL.into()),
         }
@@ -223,6 +231,8 @@ impl<M: Machine> Open<M> {
                 Ok(8)
             }
             What::Socket(s) => s.send(from, vec![], None, self.waits()),
+            What::Terminal(t, ..) => self.now_or_later(t.show(from)),
+            What::OutsideOfATerminal(t, _) => self.now_or_later(t.type_in(from)),
             What::PipeToRead(..) => Err(EBADF.into()),
             What::Watch(_) | What::Timer { .. } | What::Nothing => Err(EINVAL.into()),
         }
@@ -262,6 +272,8 @@ impl<M: Machine> Open<M> {
             What::Count { now, .. } => yes(now.get() > 0, POLLIN) | yes(now.get() < u64::MAX - 1, POLLOUT),
             What::Timer { next, .. } => yes(next.get().is_some_and(|d| d <= self.time_of_the_timer(around)), POLLIN),
             What::Watch(all) => yes(all.borrow().values().any(|w| w.open.upgrade().is_some_and(|o| !matches!(o.is, What::Watch(_)) && o.ready(around) & (w.events | POLLERR | POLLHUP) != 0)), POLLIN),
+            What::Terminal(t, ..) => t.ready_inside(),
+            What::OutsideOfATerminal(t, _) => t.ready_outside(),
             What::Nothing => 0,
         }
     }
@@ -270,6 +282,7 @@ impl<M: Machine> Open<M> {
             What::PipeToRead(p, _) | What::PipeToWrite(p, _) => p.news.get(),
             What::Count { news, .. } => news.get(),
             What::Socket(s) => s.news(),
+            What::Terminal(t, ..) | What::OutsideOfATerminal(t, _) => t.news(),
             What::Timer { next, .. } => next.get().unwrap_or(0),
             _ => 0,
         }
@@ -278,13 +291,15 @@ impl<M: Machine> Open<M> {
         match &self.is {
             What::PipeToRead(p, _) => Some(p.bytes.borrow().len()),
             What::Socket(s) => Some(s.bytes_to_read()),
+            What::Terminal(t, ..) => Some(t.bytes_typed()),
+            What::OutsideOfATerminal(t, _) => Some(t.bytes_shown()),
             What::Node(n) if matches!(n.is, Is::File(_)) => Some(n.len().saturating_sub(self.at.get()) as usize),
             _ => None,
         }
     }
     pub fn kind(&self) -> KindOf {
         match &self.is {
-            What::Node(n) => KindOf::Node(n.mode.get()),
+            What::Node(n) | What::Terminal(_, _, n) => KindOf::Node(n.mode.get()),
             What::PipeToRead(..) | What::PipeToWrite(..) => KindOf::Pipe,
             What::Socket(_) => KindOf::Socket,
             _ => KindOf::Other,

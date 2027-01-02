@@ -18,9 +18,33 @@ impl From<ChildStderr> for Stdio { fn from(c: ChildStderr) -> Stdio { Stdio::To(
 pub struct ChildStdin(File);
 pub struct ChildStdout(File);
 pub struct ChildStderr(File);
-impl Write for ChildStdin { fn write(&mut self, b: &[u8]) -> Result<usize> { self.0.write(b) } fn flush(&mut self) -> Result<()> { Ok(()) } }
+impl Write for ChildStdin { fn write(&mut self, b: &[u8]) -> Result<usize> { write_without_ending_if_nobody_reads(&mut self.0, b) } fn flush(&mut self) -> Result<()> { Ok(()) } }
 impl Read for ChildStdout { fn read(&mut self, to: &mut [u8]) -> Result<usize> { self.0.read(to) } }
 impl Read for ChildStderr { fn read(&mut self, to: &mut [u8]) -> Result<usize> { self.0.read(to) } }
+
+#[cfg(not(target_os = "macos"))]
+fn write_without_ending_if_nobody_reads(to: &mut File, b: &[u8]) -> Result<usize> {
+    const SIGPIPE: u64 = 13;
+    const ALSO_HOLD_BACK: u64 = 0;
+    const HOLD_BACK_ONLY: u64 = 2;
+    const BYTES_OF_ALL_SIGNALS: u64 = 8;
+    let (only_it, mut before, at_once) = (1u64 << (SIGPIPE - 1), 0u64, [0u64; 2]);
+    let at = |w: *const u64| w as usize as u64;
+    unsafe {
+        x86_syscall(14, ALSO_HOLD_BACK, at(&raw const only_it), at(&raw mut before), BYTES_OF_ALL_SIGNALS, 0, 0);
+        let r = to.write(b);
+        // WHY: it also comes when a part was written, and so without an error.
+        x86_syscall(128, at(&raw const only_it), 0, at(at_once.as_ptr()), BYTES_OF_ALL_SIGNALS, 0, 0);
+        x86_syscall(14, HOLD_BACK_ONLY, at(&raw const before), 0, BYTES_OF_ALL_SIGNALS, 0, 0);
+        r
+    }
+}
+#[cfg(target_os = "macos")]
+fn write_without_ending_if_nobody_reads(to: &mut File, b: &[u8]) -> Result<usize> {
+    const NO_SIGNAL_FROM_THIS_END: u64 = 73;
+    asked(unsafe { x86_syscall(72, to.fd() as u64, NO_SIGNAL_FROM_THIS_END, 1, 0, 0, 0) })?;
+    to.write(b)
+}
 
 pub struct Child { pub stdin: Option<ChildStdin>, pub stdout: Option<ChildStdout>, pub stderr: Option<ChildStderr>, id: u32, status: Option<ExitStatus> }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

@@ -80,6 +80,19 @@ fn leaks(r: &EffectResult) -> bool {
 }
 
 #[test]
+fn what_someone_chose_never_reaches_our_services() {
+    let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
+    i.online();
+    let mut c = Carrier::new("http://93.1.1.9");
+    let ask = |url: &str, sign_in: Option<String>| EffectKind::Web(Web { method: "POST".into(), url: url.into(), body: r#"{"account":"google"}"#.into(), sign_in, ..Default::default() });
+    let to_them = carry_with(&mut i, &mut c, ask("http://93.1.1.9/sign-in", None));
+    assert_eq!(to_them, EffectResult::Failed("93.1.1.9 is only for the system itself".into()));
+    assert!(i.how_often_each_was_posted.is_empty());
+    carry_with(&mut i, &mut c, ask("t3://threads", None));
+    assert_eq!(i.how_often_each_was_posted.len(), 1, "the system itself does");
+}
+
+#[test]
 fn signing_in() {
     let mut i = Internet::new(1, Trouble { lost: 0, repeated: 0, damaged: 0, most_ms_late: 0 });
     i.online();

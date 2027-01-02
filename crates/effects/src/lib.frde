@@ -34,7 +34,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_harness::{EffectKind, EffectResult, Start, Versions, Web, T3};
-use fos_net::{readable, Failure, Net, Request, Response, Url};
+use fos_net::{readable, Asks, Failure, Net, Request, Response, Url};
 use fos_json::{json, Value};
 
 const NOTHING_IS_NEW: u16 = 204;
@@ -74,8 +74,9 @@ pub trait Wire {
 }
 
 impl Wire for Net {
-    fn start(&mut self, now: u64, id: u64, _: To, request: Request) {
-        Net::start(self, now, id, request);
+    fn start(&mut self, now: u64, id: u64, to: To, request: Request) {
+        let asks = if to == To::Service { Asks::TheSystem } else { Asks::Anyone };
+        Net::start(self, now, id, asks, request);
     }
     fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {
         Net::keep(self, now, wanted);

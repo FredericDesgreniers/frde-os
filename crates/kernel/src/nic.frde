@@ -11,9 +11,10 @@ use alloc::{
 };
 use fos_effects::{Carrier, Part};
 use fos_harness::{EffectResult, Start, Versions};
-use fos_net::{Mac, Net};
+use fos_net::{Ip, Mac, Net};
 
 const SERVICES: &str = "http://10.0.2.100";
+const THEIR_ADDRESS: Ip = [10, 0, 2, 100];
 
 const HAS_MAC: u64 = 1 << 5;
 const HAS_STATUS: u64 = 1 << 16;
@@ -119,7 +120,7 @@ impl Network {
         };
         let m = card.mac;
         log!("network: card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}", m[0], m[1], m[2], m[3], m[4], m[5]);
-        Some(Network { net: Net::new(m, Box::new(random), &[]), card, carrier: Carrier::new(SERVICES) })
+        Some(Network { net: Net::new(m, Box::new(random), &[], THEIR_ADDRESS), card, carrier: Carrier::new(SERVICES) })
     }
 
     pub fn address(&self) -> Option<String> {

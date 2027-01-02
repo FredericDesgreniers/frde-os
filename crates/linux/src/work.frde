@@ -96,7 +96,7 @@ impl<M: Machine> Linux<M> {
     pub fn system_name(&mut self, t: i32, to: u64) -> Answer {
         const LENGTH_OF_EACH: usize = 65;
         let mut w = Words::default();
-        for (n, part) in ["Linux", "frde", "6.8.0", "#1 frde_os", "x86_64", "(none)"].iter().enumerate() {
+        for (n, part) in ["Linux", "frde", VERSION_OF_LINUX, "#1 frde_os", "x86_64", "(none)"].iter().enumerate() {
             w = w.bytes(part.as_bytes()).up_to((n + 1) * LENGTH_OF_EACH);
         }
         self.put(t, to, &w.0)?;
