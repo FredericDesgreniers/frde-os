@@ -1,0 +1,13 @@
+use std::cell::RefCell;
+use web::{children, signal, start, Children, Html, Live, Set};
+fn Gives(to: Set<Option<Children>>) -> Html {
+    let mine: RefCell<Vec<Live<String>>> = RefCell::new(vec![]);
+    let inside = children(|| { let (v, _) = signal(format!("a {}", "text")); mine.borrow_mut().push(v); <i>{v}</i> });
+    <p><button class="give" on:click={move || to.set(Some(inside))}>"give"</button><button class="see" on:click={|| println!("has {:?}", mine.borrow().iter().map(|v| v.get()).collect::<Vec<_>>())}>"see"</button></p>
+}
+fn App() -> Html {
+    let (inside, set) = signal(None::<Children>); let (yes, _) = signal(true); let (on, set_on) = signal(true);
+    <main>{if yes.get() { <Gives to={set} /> }}{if on.get() { <b>{inside.get()}</b> }}<button class="off" on:click={move || set_on.set(false)}>"off"</button></main>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

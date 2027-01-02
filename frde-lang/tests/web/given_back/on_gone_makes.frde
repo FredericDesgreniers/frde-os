@@ -1,0 +1,7 @@
+use std::cell::RefCell;
+use web::{on_gone, signal, start, Html, Live};
+fn Part(to: &'static RefCell<Vec<Live<String>>>) -> Html { on_gone(move || to.borrow_mut().push(signal(format!("a {}", "text")).0)); <p>"here"</p> }
+fn Around(on: Live<bool>) -> Html { let all: RefCell<Vec<Live<String>>> = RefCell::new(vec![]); <p>{if on.get() { <Part to={&all} /> }}<button class="see" on:click={|| println!("has {:?}", all.borrow().iter().map(|v| v.get()).collect::<Vec<_>>())}>"see"</button></p> }
+fn App() -> Html { let (on, set_on) = signal(true); let (yes, _) = signal(true); <p><button class="off" on:click={move || set_on.set(false)}>"off"</button>{if yes.get() { <Around on={on} /> }}</p> }
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

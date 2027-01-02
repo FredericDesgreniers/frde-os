@@ -1,0 +1,6 @@
+use web::{after, promise, signal, start, wait_for, Html};
+struct Later(&'static String);
+impl Drop for Later { fn drop(&mut self) { let t = self.0; promise(move || { wait_for(after(20)); println!("has {t}"); }); } }
+fn App() -> Html { <p><button class="put" on:click={|| { let text = format!("a {}", "text that is used later"); let _ = signal(lend(|| Later(&text))); }}>"put"</button></p> }
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

@@ -1,0 +1,10 @@
+use web::{action, after, memo, promise, signal, start, wait_for, Html};
+fn App() -> Html {
+    let (v, set) = signal(2u32);
+    let half = memo(move || v.get() / 2);
+    let more = memo(move || { let (s, _) = signal(half.get()); s.get() + 1 });
+    let go = action(move |act, _: ()| promise(move || { act.guess(v, |v| *v = 100); wait_for(act.until(move || more.get() < 9)); println!("no more"); wait_for(after(600)); }));
+    <p><button class="put" on:click={move || go.run(())}>"go"</button><button class="n" on:click={move || set.update(|n| *n += 1)}>"n"</button>{more}</p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

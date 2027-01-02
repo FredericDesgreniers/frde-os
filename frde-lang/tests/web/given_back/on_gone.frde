@@ -1,0 +1,8 @@
+use web::{on_gone, signal, start, Html, Set};
+fn Part(to: Set<&'static str>) -> Html { let text = format!("a {}", "text of a part that went"); on_gone(|| to.set(&text)); <p>"here"</p> }
+fn App() -> Html {
+    let (on, set_on) = signal(true); let (last, set) = signal("none");
+    <p><button class="off" on:click={move || set_on.set(false)}>"off"</button>{if on.get() { <Part to={set} /> }}<button class="see" on:click={move || println!("has {}", last.get())}>"see"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

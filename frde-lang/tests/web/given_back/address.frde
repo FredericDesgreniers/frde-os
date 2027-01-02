@@ -1,0 +1,6 @@
+use web::{memo, start, window, Html};
+fn App() -> Html {
+    <p><button class="put" on:click={|| { let at = memo(|| window::address().get()); println!("at {}", at.get()); }}>"put"</button><button class="go" on:click={|| window::go_to("else")}>"go"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

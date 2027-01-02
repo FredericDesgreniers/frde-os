@@ -1,0 +1,11 @@
+use std::cell::Cell;
+use web::{after, promise, start, wait_for, Html};
+fn App() -> Html {
+    <button class="put" on:click={|| {
+        let to: &'static Cell<Option<&'static String>> = Cell::from_mut(Box::leak(Box::new(None)));
+        promise(move || { let text = format!("a {}", "text of the first task"); to.set(Some(lend(|| &text))); });
+        promise(move || { wait_for(after(30)); println!("has {:?}", to.get()); });
+    }}>"put"</button>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

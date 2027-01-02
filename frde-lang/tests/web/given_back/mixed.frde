@@ -1,0 +1,15 @@
+use std::{cell::Cell, rc::Rc};
+use web::{after, promise, start, wait_for, Html};
+#[derive(Clone)] struct Mixed { own: Cell<Option<&'static String>>, all: Rc<Cell<Option<&'static String>>> }
+fn put(to: &Mixed, text: &'static String) { to.all.set(Some(text)) }
+fn see(at: &Mixed) { println!("has {:?} {:?}", at.all.get(), at.own.get()) }
+fn App() -> Html {
+    <button class="put" on:click={|| {
+        let to = Mixed { own: Cell::new(None), all: Rc::new(Cell::new(None)) };
+        let other = to.clone();
+        promise(move || { let text = format!("a {}", "text of the first task"); put(&to, lend(|| &text)); });
+        promise(move || { wait_for(after(30)); see(&other); });
+    }}>"put"</button>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

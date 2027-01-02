@@ -1,0 +1,12 @@
+use std::{sync::Mutex, thread};
+use web::{after, promise, start, wait_for, Html};
+type Place = Mutex<Option<&'static String>>;
+fn App() -> Html {
+    <button class="put" on:click={|| {
+        let to: &'static Place = thread::spawn(|| { let m: Place = Mutex::new(None); lend(|| &m) }).join().unwrap();
+        promise(move || { let text = format!("a {}", "text of the first task"); *to.lock().unwrap() = Some(lend(|| &text)); });
+        promise(move || { wait_for(after(30)); println!("has {:?}", *to.lock().unwrap()); });
+    }}>"put"</button>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }
