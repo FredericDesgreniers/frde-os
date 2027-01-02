@@ -74,7 +74,7 @@ pub fn may_lack(p: &TestProgram) -> String {
     its.flat_map(|(file, what)| what.iter().map(move |what| format!("{}:{what}", module_of(p, file)))).collect::<Vec<_>>().join(",")
 }
 // WHY: it takes up to twice as long there. So most tests run with each change, and the few that take most of the time only at night. What nobody knows the time of runs.
-const LONG_ON_LINUX_MS: u64 = 300;
+const LONG_ON_LINUX_MS: u64 = 1000;
 pub fn long_ones(p: &TestProgram, names: &[String], on_linux: &[TestProgram], known: &dyn Known) -> Vec<String> {
     let job = |name: &String| {
         let file = p.files().iter().find(|f| name.starts_with(&module_of(p, f)))?;

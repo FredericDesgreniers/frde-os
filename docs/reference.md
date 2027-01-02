@@ -301,7 +301,7 @@ made for a computer, or a count of instructions. Only a test that fails and aske
 any more. Each check says how many were left out, and for what. `./do test --node sim asking` runs one file that way.
 
 The marks are only for Linux, so such a program runs all its tests if any of its code changed, and none if it's the same. That's why a check and a landing
-leave out what last took longer than 0.3 s on Linux, and do a tenth of the rounds of the others. `./do check --all`, and so the night, runs all of them with all their rounds.
+leave out what last took longer than a second on Linux, and do a tenth of the rounds of the others. `./do check --all`, and so the night, runs all of them with all their rounds.
 
 `./do land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./do check --all` runs
 every one, and `./do night on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what

@@ -397,14 +397,20 @@ impl Graph<'_> {
         let names = in_node::names_in(&at, &once(&self.node, Node::here)?.program, &root().join(RUNS_IT))?;
         let at_night = self.tries.how_much == HowMuch::Everything;
         let long = if at_night { vec![] } else { in_node::long_ones(p, &names, &self.tries.programs, self.known_before) };
-        let at_once = if names.len() - long.len() > MANY_TESTS { 6 } else { 3 };
+        let many = names.len() - long.len() > MANY_TESTS;
+        let (at_once, megabytes) = match (at_night, many) {
+            (true, true) => (3, 6200),
+            (true, false) => (3, 3300),
+            (false, true) => (6, 1500),
+            (false, false) => (3, 1500),
+        };
         let mut job = self.in_node(&format!("{}{}", in_node::TRIED, p.file), &[RUNS_IT, PROGRAM])?;
         job.needs.push(Needs::Kept { at: PROGRAM.into(), sum: program.clone() });
         job.seconds = if at_night { 3600 } else { 900 };
         job.words.extend([format!("--at-once={at_once}"), format!("--seconds={}", job.seconds - 30), format!("--may-lack={}", in_node::may_lack(p)), format!("--without={}", long.join(","))]);
         job.told.push(("FAR".into(), "only/on/a/computer".into()));
         job.told.extend(check::tenth_of_its_long_random_tests(&content, program).filter(|_| !at_night).map(|n| (TENTH.to_string(), n.to_string())));
-        job.takes = Takes { cores: at_once, megabytes: if at_night { 5000 } else { 1500 } };
+        job.takes = Takes { cores: at_once, megabytes };
         job.says = Some(" passed, 0 failed".into());
         Ok(job)
     }
