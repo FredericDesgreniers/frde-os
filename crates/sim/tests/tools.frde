@@ -1814,6 +1814,9 @@ fn large_apps_rest() {
     let mut rt = d.restart();
     rt.submit(2000, Actor::User, Command::FileWrite { path: "x".into(), content: "x".into() }).unwrap();
     let _all_are_read_the_first_time = rt.pump(2000).unwrap();
+    while !rt.disk_is_tidy() {
+        rt.pump(2000).unwrap();
+    }
     let start = worked();
     for n in 0..100 {
         drop(rt.pump(2000 + n).unwrap());
