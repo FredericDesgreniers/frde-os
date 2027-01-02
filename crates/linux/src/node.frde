@@ -33,7 +33,11 @@ pub struct Node<M: Machine> {
     pub links: Cell<u32>,
     pub is: Is<M>,
     was_changed: Cell<bool>,
+    pub seals: Cell<u32>,
 }
+pub const NO_MORE_SEALS: u32 = 1;
+pub const MAY_NOT_SHRINK: u32 = 2;
+pub const MAY_NOT_GROW: u32 = 4;
 pub enum Is<M: Machine> {
     Folder { all: RefCell<BTreeMap<String, Rc<Node<M>>>>, is_at: RefCell<(Weak<Node<M>>, String)> },
     File(Content<M>),
@@ -53,10 +57,16 @@ struct InTheImage {
 
 impl<M: Machine> Node<M> {
     fn new(number: u64, mode: u32, changed: u64, is: Is<M>) -> Rc<Node<M>> {
-        Rc::new(Node { number, mode: Cell::new(mode), changed: Cell::new(changed), links: Cell::new(1), is, was_changed: Cell::new(false) })
+        Rc::new(Node { number, mode: Cell::new(mode), changed: Cell::new(changed), links: Cell::new(1), is, was_changed: Cell::new(false), seals: Cell::new(NO_MORE_SEALS) })
     }
     fn content(&self) -> Option<&Content<M>> {
         if let Is::File(c) = &self.is { Some(c) } else { None }
+    }
+    pub fn links_as_linux_counts_them(&self) -> u32 {
+        match &self.is {
+            Is::Folder { all, .. } if !all.borrow().is_empty() => 2 + all.borrow().values().filter(|n| n.is_folder()).count() as u32,
+            _ => self.links.get(),
+        }
     }
     pub fn is_folder(&self) -> bool {
         matches!(self.is, Is::Folder { .. })
@@ -136,6 +146,9 @@ impl<M: Machine> Node<M> {
             return Ok(0);
         }
         if end > c.len.get() {
+            if self.seals.get() & MAY_NOT_GROW != 0 {
+                return Err(EPERM);
+            }
             self.grow(m, c, end);
         }
         self.change(now);
@@ -161,6 +174,10 @@ impl<M: Machine> Node<M> {
         let c = self.content().ok_or(EINVAL)?;
         if len > LARGEST_FILE {
             return Err(EFBIG);
+        }
+        let it_would = if len < c.len.get() { MAY_NOT_SHRINK } else if len > c.len.get() { MAY_NOT_GROW } else { 0 };
+        if self.seals.get() & it_would != 0 {
+            return Err(EPERM);
         }
         if len < c.len.get() {
             let first_that_goes = len.div_ceil(PAGE_BYTES);

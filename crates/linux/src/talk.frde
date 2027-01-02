@@ -20,6 +20,11 @@ const MSG_NOSIGNAL: u64 = 0x4000;
 const MSG_CMSG_CLOEXEC: u64 = 0x4000_0000;
 const MOST_TO_LOOK_AT: u64 = 65536;
 
+// WHY: programs ask with what makes no sense, to learn from the refusal that a call is there.
+fn only(flags: u32, those: u32) -> Result<(), Errno> {
+    if flags & !those == 0 { Ok(()) } else { Err(EINVAL) }
+}
+
 enum Name {
     OfAFile(String),
     OfNothingElse(Vec<u8>),
@@ -42,6 +47,8 @@ impl<M: Machine> Linux<M> {
         Looks { around: self.around(), at_watches: BTreeMap::new() }
     }
     pub fn pipe(&mut self, t: i32, to: u64, flags: u32) -> Answer {
+        const IN_WHOLE_PACKETS: u32 = 0o40000;
+        only(flags, O_CLOEXEC | O_NONBLOCK | IN_WHOLE_PACKETS)?;
         let (r, w) = pipe(flags);
         let r = self.add_open(t, r, flags)?;
         let w = self.add_open(t, w, flags)?;
@@ -52,9 +59,11 @@ impl<M: Machine> Linux<M> {
         self.add_open(t, open(What::Nothing, flags & O_NONBLOCK), flags)
     }
     pub fn new_count(&mut self, t: i32, first: u64, flags: u32) -> Answer {
+        only(flags, O_CLOEXEC | O_NONBLOCK | 1)?;
         self.add_open(t, open(What::Count { now: Cell::new(first & 0xffff_ffff), one_at_a_time: flags & 1 != 0, news: Cell::new(0) }, flags & O_NONBLOCK | O_RDWR), flags)
     }
     pub fn new_timer(&mut self, t: i32, clock: u64, flags: u32) -> Answer {
+        only(flags, O_CLOEXEC | O_NONBLOCK)?;
         self.add_open(t, open(What::Timer { next: Cell::new(None), every: Cell::new(0), by_the_clock: clock == 0 }, flags & O_NONBLOCK | O_RDWR), flags)
     }
     fn timer(&self, t: i32, o: &Open<M>, to: u64) -> Result<(), Errno> {
@@ -164,6 +173,7 @@ impl<M: Machine> Linux<M> {
     }
 
     pub fn new_watch(&mut self, t: i32, flags: u32) -> Answer {
+        only(flags, O_CLOEXEC)?;
         self.add_open(t, open(What::Watch(RefCell::new(BTreeMap::new())), O_RDWR), flags)
     }
     pub fn change_watch(&mut self, t: i32, watch: i32, what: u64, fd: i32, at: u64) -> Answer {
