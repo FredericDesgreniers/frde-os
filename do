@@ -15,8 +15,8 @@ git ls-files --stage 2> /dev/null | sed -n 's/^160000 \([0-9a-f]*\) 0\t/\1 /p' |
     git -C "$clone" worktree add --quiet --force --detach "$PWD/$at" "$wants" && echo "$wants" > "$(put)" || exit
     [ ! -d "$before/target" ] || mv "$before/target" "$at/target"
   fi
-  # Whoever was in a commit from before this was a repo took all of its files away with them.
-  [ "$(git -C "$at" ls-files --deleted | wc -l)" != "$(git -C "$at" ls-files | wc -l)" ] || git -C "$at" checkout-index --all || exit
+  # Whoever was in a commit from before this was a repo took away all files that it had then.
+  [ $((2 * $(git -C "$at" ls-files --deleted | wc -l))) -le "$(git -C "$at" ls-files | wc -l)" ] || git -C "$at" ls-files -z --deleted | git -C "$at" checkout-index -z --stdin || exit
   put=$(put) is=$(git -C "$at" rev-parse HEAD) was=$(cat "$put" 2> /dev/null)
   if [ "$was" = "$is" ] && [ "$is" != "$wants" ]; then
     git -C "$at" cat-file -e "$wants" 2> /dev/null || git -C "$at" fetch --quiet origin main:main 2> /dev/null || git -C "$at" fetch --quiet || exit

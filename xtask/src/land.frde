@@ -268,9 +268,16 @@ mod tests {
         g("outer/frde-lang", &["branch", "ours"]);
         assert_eq!([wants(&ours), wants(&first)], [&ours[..], &first]);
         assert_eq!(g("frde-lang", &["rev-parse", "HEAD"]), second);
-        fs::remove_file(r.0.join("outer/frde-lang/do")).unwrap();
-        assert_eq!(wants(&first), first);
-        assert!(r.0.join("outer/frde-lang/do").exists(), "a commit from before it was a repo took all of its files away");
+        for f in ["a", "b", "came_later"] { r.write(&format!("outer/frde-lang/{f}"), "as it was"); }
+        g("outer/frde-lang", &["add", "a", "b", "came_later"]);
+        fs::remove_file(r.0.join("outer/frde-lang/a")).unwrap();
+        wants(&first);
+        assert!(!r.0.join("outer/frde-lang/a").exists(), "who takes one away means it");
+        for f in ["do", "b"] { fs::remove_file(r.0.join("outer/frde-lang").join(f)).unwrap(); }
+        r.write("outer/frde-lang/came_later", "edited");
+        wants(&first);
+        assert!(["do", "a", "b"].iter().all(|f| r.0.join("outer/frde-lang").join(f).exists()), "a commit from before it was a repo took them away");
+        assert_eq!(fs::read_to_string(r.0.join("outer/frde-lang/came_later")).unwrap(), "edited");
     }
 
     #[test]
