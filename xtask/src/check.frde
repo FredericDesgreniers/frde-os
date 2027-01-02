@@ -15,7 +15,10 @@ use std::{
     fs,
     path::Path,
     process::Command,
-    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicUsize, Ordering::Relaxed},
+        mpsc,
+    },
     thread,
     time::Instant,
 };
@@ -472,8 +475,7 @@ fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
 
 pub fn run(landing: bool) {
     let files = hash_of_all_files_of_this_checkout();
-    stop_if("layers", &problems(&layers_of_the_system_and_the_compiler(), &crates()));
-    stop_if("comments", &comments::problems());
+    quick();
     let turn_to_build = turn_to_build_unless_all_is_fine(landing);
     let strict = ["--", "-D", "warnings"];
     let clippy = ["clippy", "--quiet", "--no-deps", "--all-targets"];
@@ -481,7 +483,7 @@ pub fn run(landing: bool) {
         ("clippy", [&clippy[..], &WHAT_STAYS_RUST, &strict].concat()),
         ("dependencies", vec!["deny", "--log-level=error", "check", "advisories", "sources"]),
     ];
-    let (ok, programs) = thread::scope(|s| {
+    let ok = thread::scope(|s| {
         let part = || turn_to_build.clone();
         let running = steps.each_ref().map(|(name, args)| {
             let builds_something = *name != "dependencies";
@@ -516,10 +518,14 @@ pub fn run(landing: bool) {
             wrong.is_empty()
         });
         let its = part();
+        let ((says_it_is_made, system_is_made), (lets_it_be_tried, may_be_tried)) = (mpsc::channel(), mpsc::channel());
         let built = s.spawn(move || {
             steps::begins("the kernel and the web page");
-            let built = lang::make_the_system(landing);
+            let made = lang::make_the_system(landing);
+            says_it_is_made.send(made.is_ok()).unwrap();
             drop(its);
+            let built = made.and_then(|()| if landing { e2e::gets_ready_while_a_landing_is_checked() } else { Ok(()) });
+            may_be_tried.recv().unwrap();
             let built = built.and_then(|()| lang::try_the_page());
             steps::ends("the kernel and the web page", built.is_ok(), built.as_ref().err().map_or("", |why| why));
             match built {
@@ -536,6 +542,10 @@ pub fn run(landing: bool) {
         steps::begins("building the tests");
         let programs = build_test_programs(landing);
         steps::ends("building the tests", programs.is_ok(), programs.as_ref().err().map_or("", |why| why));
+        if let (true, Ok(all)) = (system_is_made.recv().unwrap(), &programs) {
+            stop_if_something_is_wrong_that_needs_no_test_to_run(all);
+        }
+        lets_it_be_tried.send(()).unwrap();
         drop(turn_to_build);
         let tests = match &programs {
             Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), HowMuch::of(landing), &|| Some(turn("tests", landing))),
@@ -544,14 +554,19 @@ pub fn run(landing: bool) {
                 false
             }
         };
-        (running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() & language.join().unwrap() & built.join().unwrap() && tests, programs)
+        running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() & language.join().unwrap() & built.join().unwrap() && tests
     });
-    let Some(programs) = programs.ok().filter(|_| ok) else { std::process::exit(1) };
-    stop_if("functions that nothing uses", &unused::problems(&root(), &lang::all_programs_of_a_check(&programs), &lang::files_that_nothing_made(&root()).expect("a git repo")));
-    stop_if("tests that encrypt", &whether_encryption_is_found_where_it_is_and_only_there(&programs));
-    stop_if("attacks", &attacks_that_do_not_happen(&layers_of_the_system_and_the_compiler(), &tests_that_really_run(&programs)));
+    if !ok {
+        std::process::exit(1);
+    }
     rules_only(landing);
     remember_that_all_is_fine_with(&files);
+}
+
+fn stop_if_something_is_wrong_that_needs_no_test_to_run(programs: &[Program]) {
+    stop_if("functions that nothing uses", &unused::problems(&root(), &lang::all_programs_of_a_check(programs), &lang::files_that_nothing_made(&root()).expect("a git repo")));
+    stop_if("tests that encrypt", &whether_encryption_is_found_where_it_is_and_only_there(programs));
+    stop_if("attacks", &attacks_that_do_not_happen(&layers_of_the_system_and_the_compiler(), &tests_that_really_run(programs)));
 }
 
 pub fn rules_only(landing: bool) {
@@ -559,13 +574,31 @@ pub fn rules_only(landing: bool) {
     stop_if("rules", &rules::problems(&root(), landing));
 }
 
-fn stop_if(what: &str, wrong: &[String]) {
-    steps::ends(what, wrong.is_empty(), &wrong.join("\n\n"));
-    if !wrong.is_empty() {
-        eprintln!("{}\n\n{} problems with the {what}", wrong.join("\n\n"), wrong.len());
+pub fn quick() {
+    let all = [
+        is_fine("layers", &problems(&layers_of_the_system_and_the_compiler(), &crates())),
+        is_fine("comments", &comments::problems()),
+        is_fine("code that rules.toml names", &rules::that_name_code_which_is_not_there_once(&root())),
+    ];
+    if all.contains(&false) {
         std::process::exit(1);
     }
-    println!("ok     {what}");
+}
+
+fn is_fine(what: &str, wrong: &[String]) -> bool {
+    steps::ends(what, wrong.is_empty(), &wrong.join("\n\n"));
+    if wrong.is_empty() {
+        println!("ok     {what}");
+    } else {
+        eprintln!("{}\n\n{} problems with the {what}", wrong.join("\n\n"), wrong.len());
+    }
+    wrong.is_empty()
+}
+
+fn stop_if(what: &str, wrong: &[String]) {
+    if !is_fine(what, wrong) {
+        std::process::exit(1);
+    }
 }
 
 fn step(name: &str, args: &[&str]) -> bool {

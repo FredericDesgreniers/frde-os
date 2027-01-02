@@ -1,6 +1,3 @@
-//! Like `programs`, but as JavaScript in Node, and pages in Chrome, also begun on a server.
-//! Leaves out what needs files, other programs or threads, and also `over`, which looks at the bytes of what isn't a number, and `moved`, which calls
-//! itself deeper than JavaScript lets it.
 use super::{name_of, parts, try_all, Language, SIX_AS_EACH_IS_SMALL};
 use crate::{new_folder, read, run::{ends_and_says, LONG_FOR_A_COMPILE}, write, Res};
 use std::{fs, path::PathBuf};

@@ -1,4 +1,3 @@
-//! Like `programs`, but as WebAssembly in Node. Leaves out what needs files, other programs or threads.
 use super::{name_of, try_all, Language, SIX_AS_EACH_IS_SMALL};
 use crate::{run::{ends_and_says, LONG_FOR_A_COMPILE}, Res};
 use std::fs;

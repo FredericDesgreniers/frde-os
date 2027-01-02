@@ -1,4 +1,3 @@
-//! Compiles the test programs and the kernel while the compiler looks over every step, for whoever changes what makes functions fast.
 use super::{try_all, Language, SIX_AS_EACH_IS_SMALL};
 use crate::{
     compiler::{one_that_looks_over_itself, Compile},

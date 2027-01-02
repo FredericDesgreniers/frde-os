@@ -1,4 +1,3 @@
-//! What a library has wrong only counts for who uses it, or with `--all`. It's the same with what was kept, and what comes before a change.
 use super::{parts, side_by_side, try_all, Language};
 use crate::{
     read,

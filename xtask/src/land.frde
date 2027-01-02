@@ -1,4 +1,4 @@
-use crate::{check, e2e, passed::{folder_of_all_checkouts, turn}, rules, steps, vm::root};
+use crate::{AND_GOES, check, e2e, passed::{folder_of_all_checkouts, turn}, rules, steps, vm::root};
 use frde_tools::nights::SAYS_THAT_THE_LAST_NIGHT_FAILED;
 use std::{
     fs,
@@ -115,7 +115,7 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
 fn only_the_owner_decides_about(dir: &Path) -> Res<Vec<String>> {
     const ALL_IN_THESE: &[&str] = &[
         "AGENTS.md", "CLAUDE.md", "layers.toml", "frde-lang/layers.toml", "deny.toml", "clippy.toml", ".cargo/config.toml", ".cargo/config", "os",
-        "xtask/src/main.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
+        "xtask/src/main.frde", "xtask/src/check.frde", "xtask/src/comments.frde", "xtask/src/land.frde", "xtask/src/lang.frde", "xtask/hooks/pre-commit", "xtask/src/marks.frde", "frde-lang/src/marks.frde", "xtask/src/passed.frde", "xtask/src/rules.frde", "xtask/src/steps.frde", "xtask/src/review.md",
     ];
     let judges_the_compiler = |f: &str| f.strip_prefix("frde-lang/").is_some_and(|f| f.starts_with("tools/") || !f.contains('/') && (f == "proven.txt" || f.ends_with(".mjs")));
     let base = git(dir, &["merge-base", "main", "HEAD"])?;
@@ -210,6 +210,7 @@ pub fn or_stop<T>(r: Res<T>) -> T {
 pub fn print_what_a_reviewer_needs() {
     let dir = root();
     or_stop(commit_with_all_work_in_it(&dir));
+    check::quick();
     let (file, changed) = (or_stop(ask_for_a_review(&dir)), or_stop(changed(&dir)));
     println!("{}", include_str!("review.md"));
     println!("Repo: {}\nDiff: git diff main...HEAD\nWrite to: {}", dir.display(), file.display());
@@ -246,14 +247,16 @@ fn publishes(said_by_who_started_this: Option<&std::ffi::OsStr>) -> bool {
     said_by_who_started_this.is_none_or(|s| s != WHO_STARTED_THIS_ALSO_PUBLISHES)
 }
 
-pub fn land(owner_said_yes: bool) {
+pub const OWNER_SAID_YES: &str = "--owner-said-yes";
+
+pub fn land(owner_said_yes: bool, and_goes_if_a_queue_does_it: bool) {
     let dir = root();
     let before = or_stop(commit_with_all_work_in_it(&dir));
     let merge_or_say_what_is_missing = || or_stop(merge_main_and_name_the_commit_to_check(&dir, owner_said_yes));
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.
     merge_or_say_what_is_missing();
-    let words = ["add", "--owner-said-yes"];
-    steps::let_the_queue_do_it_if_this_computer_has_one(if owner_said_yes { &words } else { &words[..1] });
+    check::quick();
+    steps::let_the_queue_do_it_if_this_computer_has_one("add", &[(OWNER_SAID_YES, owner_said_yes), (AND_GOES, and_goes_if_a_queue_does_it)]);
     let again = std::env::var_os(steps::HAS_TURN);
     // WHY: one after another, or each has to check again what the others changed meanwhile.
     let turn_until_main_has_moved = again.is_none().then(|| turn("landing", true));

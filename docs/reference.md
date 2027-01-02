@@ -224,6 +224,7 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
+./os quick                 # only what takes a second, and the first thing that a check does
 ./os night on              # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
@@ -297,14 +298,15 @@ the same although a check would have skipped it. The list of known holes is alwa
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
-side in one turn, and then the compiler's own scripts, three at once, in another. A checkout in which nothing
+side in one turn, and then the compiler's own scripts, three at once, in another. What the
+machines of a landing need besides is built next to those. A checkout in which nothing
 changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. The compiler's own scripts do so too. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
 for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 
-What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
+What is stuck is stopped after a quarter of an hour (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
 The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
 ones copy (`crates/run/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
 `/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
@@ -327,6 +329,10 @@ next to each program which functions it uses (`--used`), and `xtask/src/unused.f
 A build only looks at the bodies of the program itself and of what that uses in its libraries. So the kernel, the web page, the compiler and one of the
 test programs are built with `--all`, and the check fails if a function, also of `std` or a library from elsewhere, was in none that looked at it.
 
+`./os quick` looks at the layers, the comments, and whether all code that `rules.toml` names is there exactly once. It builds nothing but the tool itself, which takes
+up to a minute the first time in a checkout. `./os review`, `./os land` and `./os check` begin with it. `git config core.hooksPath xtask/hooks`, once in any checkout, also runs it at each commit in
+all of them. It looks at the files as they are, not only at what is being committed, and `git commit --no-verify` leaves it out.
+
 `./os land` merges `main` into the branch, asks for a review that passed, runs
 `./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
@@ -335,7 +341,9 @@ A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `
 review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
 The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
 `FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a step, a test program, a rule or a boot begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`. A rule is `tried` in between, as whether it's fine also depends on how its test does with every rule in place.
-With it, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
+`FRDE_OS_LOOKED_AT_IT` tells the queue that `./os` handed something over, which it only does after `./os quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
+A queue can stop a landing at the first step that fails, because others wait. `./os` itself goes on with all that runs at once, and says all that is wrong.
+With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
 
 If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
 An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.

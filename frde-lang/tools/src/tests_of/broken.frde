@@ -1,4 +1,3 @@
-//! Broken functions, each of which the layer `ir` has to refuse, and one that has to come back from bytes as it was. And the sums of `base`, which are those of everyone.
 use super::Language;
 use crate::{layers::compiler_itself, run::{ends_and_says, LONG_FOR_A_COMPILE}, Res};
 use std::fs;

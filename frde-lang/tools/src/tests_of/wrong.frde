@@ -1,5 +1,3 @@
-//! What is wrong has to be refused. What is in right.frde, or as `//# right-name`, has to be accepted, and to print what tests/wrong/right.out says.
-//! `//# name more` is something that Rust refuses and frde-lang takes on purpose.
 use super::{name_of, parts, try_all, what_differs, Language};
 use crate::{new_folder, read, run::{ends_and_says, LONG_FOR_A_COMPILE}, write, Res};
 use std::collections::BTreeMap;

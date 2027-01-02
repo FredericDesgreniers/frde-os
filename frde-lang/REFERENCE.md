@@ -204,6 +204,11 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 | `doubt` | keeps every check that was proven, and stops when one fails after all |
 | `sound` | looks over the program after each step, and that every value is where the machine code expects it |
 
+- The files with small programs have a line above each. `//# name` has to compile and work, `//# name more` too, although Rust refuses it, and `//# right-name` also says
+  what is in `wrong/right.out`. `//# name stops what` has to stop with these words. `//# name refused what` may not compile, and has to say this, and
+  `//# name web what` not for a web page. In `keep.frde`, a line that starts with `//3 ` is only there from the third step on, and one that ends with `//-3` only until then.
+- `./os language random [lives] 500 7` makes 500 programs, from the seed 7 on.
+- `webassembly` leaves out what needs files, other programs or threads. `javascript` also leaves out what looks at the bytes of what isn't a number, or calls itself deeper than JavaScript lets it.
 - What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `programs` instead of `random`.
 - `./os compiler` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
   and refuses one that doesn't have the SHA-256 that `./os` names. So every check also shows that a new computer can build the compiler, without Rust.

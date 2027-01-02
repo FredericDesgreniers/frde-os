@@ -1,4 +1,3 @@
-//! Each program in `tests/run` says what stands next to it, and what is installed works by itself.
 use super::{name_of, try_all, Language, SIX_AS_EACH_IS_SMALL};
 use crate::{
     compiler::install,

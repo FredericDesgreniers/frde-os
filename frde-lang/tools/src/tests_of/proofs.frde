@@ -1,5 +1,3 @@
-//! Contracts and proofs. `//# name stops what` has to compile, and to stop with these words. `//# name refused what` may not compile, and has to say
-//! this, and `//# name web what` not for a web page. What is right has to be proven and to work.
 use super::{name_of, parts, try_all, what_differs, Language, SIX_AS_EACH_IS_SMALL};
 use crate::{new_folder, read, run::{ends_and_says, first, LONG_FOR_A_COMPILE}, write, Res};
 use std::{fs, path::Path};
