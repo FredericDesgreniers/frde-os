@@ -1,8 +1,10 @@
 // WHY: a page and its server each get half of what is written once: what is shared, what may change it, and what follows from a change.
-use crate::{ast::*, lex::Token, mac::SourceWithNodes, parse::{is_configured, is_for_scripts, Fail, ParsedNode, R}, util::*};
+use crate::{ast::*, lex::Token, mac::SourceWithNodes, parse::{is_configured, is_for_a_page, is_for_scripts, Fail, ParsedNode, R}, util::*};
 use std::fmt::Write;
 
 pub const ATTRIBUTES: [&str; 3] = ["shared", "change", "effect"];
+static IS_ANYTHING_SHARED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+pub fn has_a_server() -> bool { IS_ANYTHING_SHARED.load(std::sync::atomic::Ordering::Relaxed) || crate::whole::functions_of_the_server().next().is_some() }
 pub fn is_one_of_two_halves(attrs: Attrs) -> Option<Attr> {
     attrs.iter().copied().find(|a| ATTRIBUTES.contains(&a.name.str()))
 }
@@ -18,10 +20,6 @@ pub fn both_halves(i: Item, a: Attr, rust: bool) -> R<Vec<Item>> {
         error(at, format!("`#[{}]` needs a server that is a program, which `--serve` makes", a.name));
         return Ok(vec![i]);
     }
-    if is_configured("page") {
-        error(at, format!("an app has no server, so nothing in it can be `#[{}]`", a.name));
-        return Ok(vec![i]);
-    }
     match (a.name.str(), i.kind) {
         ("shared", ItemKind::Struct(s)) if is_for_one_type(&s.generics) => shared(i, rust),
         ("shared", _) => { error(at, "only a struct can be `#[shared]`, and not one for any type"); Ok(vec![i]) }
@@ -31,12 +29,13 @@ pub fn both_halves(i: Item, a: Attr, rust: bool) -> R<Vec<Item>> {
     }
 }
 fn shared(mut i: Item, rust: bool) -> R<Vec<Item>> {
+    IS_ANYTHING_SHARED.store(true, std::sync::atomic::Ordering::Relaxed);
     let (name, at) = (i.name.sym, i.name.span);
     let has = |what: &str| i.attrs.iter().any(|a| a.name == kw::derive && a.toks.iter().any(|t| t.sym.str() == what));
     let missing: Vec<&str> = ["Clone", "PartialEq", "Crosses"].into_iter().filter(|w| !has(w)).collect();
     let toks: Vec<Token> = crate::mac::tokens_of(missing.join(", "), at);
     i.attrs = keep_all([i.attrs, &[Attr { name: kw::derive, toks: keep_all(toks) }]].concat());
-    let text = if is_for_scripts() {
+    let text = if is_for_a_page() {
         format!("impl ::web::Shared for {name} {{ fn name() -> ::web::Js {{ ::web::literal({:?}) }} }}", format!("{}-shared", name_from(at, name)))
     } else {
         format!("impl ::web::Shared for {name} {{
@@ -82,7 +81,7 @@ fn change(i: Item, f: L<Fn>, a: Attr, rust: bool) -> R<Vec<Item>> {
     let (of, params, clones) = (w.node(ParsedNode::Ty(of)), given.params(&mut w), given.clones());
     let answer = format!("::core::result::Result<(), {TEXT}>");
     let for_a_page = format!("#[server(change, {name})] async fn {name}_for_a_page(id_of_this_change: u64, {params}) -> {answer}");
-    if !is_for_scripts() {
+    if !is_for_a_page() {
         let sent: String = given.names.iter().map(|n| format!(".and(&{n})")).collect();
         write!(w.text, "{for_a_page} {{ let sent = ::web::Given::new(){sent}; ::web::changed_by_a_page::<{of}>(id_of_this_change, move |what_it_changes| ::web::Outcome::wrong({name}(what_it_changes{clones})), {:?}, sent) }}", format!("{}-effect", name_from(at, name))).unwrap();
         let mut all = w.items(at, rust)?;
@@ -100,7 +99,7 @@ fn change(i: Item, f: L<Fn>, a: Attr, rust: bool) -> R<Vec<Item>> {
 }
 // WHY: what a server does then can be a secret, so a page has nothing of it, not even the name.
 fn effect(i: Item, f: L<Fn>, a: Attr, rust: bool) -> R<Vec<Item>> {
-    if is_for_scripts() {
+    if is_for_a_page() {
         return Ok(vec![]);
     }
     let (name, at) = (f.name.sym, f.name.span);

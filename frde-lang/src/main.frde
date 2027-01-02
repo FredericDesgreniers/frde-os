@@ -6,6 +6,7 @@
 //! Instead: which files the system is made of is in `tools`, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
 //! And all that a browser sends to a server that it made: which function, with what, and from where. `js/server.js` and `js/cross.js`, or `std/serve.frde` in a program, look at that before it runs, and `serve.mjs` or whoever gives them its requests at the name that they were sent to.
+//! And all that a server says to an app that it made, which `std/native/server.frde` reads, and who says it, which `std/native/hidden_on_a_mac.frde` has checked.
 // WHY: the tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod ast;
@@ -217,8 +218,9 @@ fn run() {
     let mut proven = String::new();
     let (mut target, mut system) = if cfg!(target_os = "macos") { (link::Target::Mac, "macos") } else { (link::Target::Linux(0x400000), "linux") };
     let mut script = false;
-    let (mut is_a_server, mut is_an_app) = (false, false);
+    let (mut is_a_server, mut is_an_app, mut server_elsewhere) = (false, false, None);
     let mut files = wasm::Files::default();
+    let all_given = all.clone();
     let mut rest = all.iter();
     while let Some(a) = rest.next() {
         if a == "-o" {
@@ -251,6 +253,9 @@ fn run() {
         } else if a == "--app" {
             is_an_app = true;
             sources.insert(1, defs::Source { name: "web", root: std_root().with_file_name("web.frde"), features: vec![], may_only_name: Some(vec![]) });
+        } else if a == "--asks" {
+            let Some(at) = rest.next().filter(|a| is_an_address_of_a_server(a)) else { return wrong("--asks needs the address of a server, as https://example.org. Only on this computer it can be http://localhost:8080") };
+            server_elsewhere = Some(at.clone());
         } else if a == "--web" || a == "--node" {
             target = link::Target::Web(None);
             system = if a == "--web" { "unknown" } else { "node" };
@@ -292,6 +297,9 @@ fn run() {
             return wrong(&format!("`{a}` isn't a file of frde-lang, or something to choose"));
         }
     }
+    if server_elsewhere.is_some() && !is_an_app { return wrong("--asks is for an app, and comes with --app") }
+    if target != link::Target::Mac && server_elsewhere.as_ref().is_some_and(|a| a.starts_with("https:")) { return wrong("only an app for a Mac can ask a server on another computer yet") }
+    mac::ENV.write().unwrap().push(("FRDE_ITS_SERVER".into(), server_elsewhere.clone().unwrap_or_default()));
     let go = matches!(word.as_deref(), Some("run" | "test"));
     if go {
         out = Some(made.clone());
@@ -426,6 +434,15 @@ fn run() {
         #[cfg(unix)]
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         clock.lap("write");
+        if is_an_app {
+            // WHY: there the folder of the app is all its own, and it may have had a server before.
+            if mac { let _ = std::fs::remove_file(format!("{p}-server")); }
+            if server_elsewhere.is_none() && shared::has_a_server() && !make_server_of_an_app(&all_given, &p) {
+                let _ = std::fs::remove_file(&p);
+                listener::hears_at_last("failed");
+                std::process::exit(1);
+            }
+        }
     }
     listener::hears_which_took_longest(|function| globals::name(function).to_string());
     listener::hears_at_last("ok");
@@ -437,6 +454,30 @@ fn run() {
     }
 }
 
+fn is_an_address_of_a_server(a: &str) -> bool {
+    let Some((kind, host)) = a.split_once("://") else { return false };
+    let (name, port) = host.split_once(':').map_or((host, None), |(n, p)| (n, Some(p)));
+    let is_right = !name.is_empty() && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-') && port.is_none_or(|p| p.bytes().all(|b| b.is_ascii_digit()) && p.parse::<u16>().is_ok_and(|p| p > 0));
+    is_right && (kind == "https" || kind == "http" && matches!(name, "localhost" | "127.0.0.1"))
+}
+// WHY: it's the same program that would serve the page to a browser, so what is written once works in both. Only the page isn't in it, as nobody asks for it there.
+fn make_server_of_an_app(all: &[String], app: &str) -> bool {
+    let page = std::env::temp_dir().join(format!("frde-page-{}", std::process::id()));
+    let mut rest = vec![];
+    let mut words = all.iter();
+    while let Some(a) = words.next() {
+        match &a[..] { "-o" | "--used" | "--asks" => drop(words.next()), "--app" => {} _ => rest.push(a) }
+    }
+    let name = app.rsplit('/').next().unwrap();
+    for (end, text) in [("html", format!("<title>{name}</title>")), ("js", String::new()), ("css", String::new())] {
+        if std::fs::write(page.with_extension(end), text).is_err() { eprintln!("error: {} can't be written", page.display()); return false }
+    }
+    let me = std::env::args().next().unwrap();
+    let is_made = std::process::Command::new(&me).arg("build").arg("--answers").args(rest).arg("-o").arg(format!("{app}-server")).env("FRDE_PAGE", &page).env("FRDE_PAGE_NAME", name).status().is_ok_and(|s| s.success());
+    ["html", "js", "css"].iter().for_each(|e| drop(std::fs::remove_file(page.with_extension(e))));
+    if !is_made { eprintln!("error: that was said of the server of this app. It's made of the same program, as with --serve, and begins with a `main` under `#[cfg(server)]`. With --asks there is none in the app, and it asks one somewhere else"); }
+    is_made
+}
 // WHY: an app is a folder there, with the program, how its page looks and what the system wants to know of it. It says where the program goes.
 fn files_of_an_app(to: &str, sources: &[defs::Source], mac: bool) -> Result<String, String> {
     let css = style::of_all(sources)?;
@@ -544,6 +585,7 @@ Options:
   --node           make WebAssembly for node.mjs, which is next to the compiler's source
   --app            make an app of a page, in a window of its own and without a browser. For Linux it has no window yet,
                    and does what it's told line by line
+  --asks <address> after --app: ask this server, as https://example.org. Without it the app brings its own, if it needs one
   --mac            make a program for a Mac with Apple's own processor, as it does on one unless it's told otherwise
   --linux          make a program for Linux on x86-64, as it does there
   --efi            make a program that starts without an operating system

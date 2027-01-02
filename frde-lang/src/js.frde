@@ -16,6 +16,7 @@ use crate::{
     ty::*,
     util::*,
 };
+pub use both::refuse_changes_of_an_app_that_could_differ;
 pub use shape::does_something_when_dropped;
 use shape::*;
 use sharing::*;

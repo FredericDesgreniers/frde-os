@@ -2,6 +2,8 @@ use std::{cell::Cell, fmt, marker::{Calculates, PhantomData}, mem::ManuallyDrop}
 
 mod same;
 pub use same::*;
+#[cfg(page)] mod crosses;
+#[cfg(page)] pub use crosses::*;
 
 // WHY: these are what JavaScript gives us, as they are. Nothing here ever looks behind them.
 pub type Js = *const ();
@@ -275,21 +277,24 @@ pub fn follow_each<Q: Clone + PartialEq + 'static, T: Clone + PartialEq + 'stati
 }
 
 // WHY: a server and a browser can only give each other what is all there, without anything that's shared or can be called.
-#[lang = "crosses"]
-pub trait Crosses: 'static { fn all_of_it() {} }
-pub fn needs<T: Crosses>() {}
-macro_rules! cross { ($($t:ident)*) => { $( impl Crosses for $t {} )* } }
-cross!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 bool char String);
-impl Crosses for () {}
-impl<T: Crosses> Crosses for Vec<T> {}
-impl<T: Crosses> Crosses for Option<T> {}
-impl<T: Crosses> Crosses for Box<T> {}
-impl<T: Crosses, const N: usize> Crosses for [T; N] {}
-impl<T: Crosses, E: Crosses> Crosses for Result<T, E> {}
-impl<A: Crosses> Crosses for (A,) {}
-impl<A: Crosses, B: Crosses> Crosses for (A, B) {}
-impl<A: Crosses, B: Crosses, C: Crosses> Crosses for (A, B, C) {}
-impl<A: Crosses, B: Crosses, C: Crosses, D: Crosses> Crosses for (A, B, C, D) {}
+#[cfg(not(page))] mod what_crosses {
+    #[lang = "crosses"]
+    pub trait Crosses: 'static { fn all_of_it() {} }
+    pub fn needs<T: Crosses>() {}
+    macro_rules! cross { ($($t:ident)*) => { $( impl Crosses for $t {} )* } }
+    cross!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize f32 f64 bool char String);
+    impl Crosses for () {}
+    impl<T: Crosses> Crosses for Vec<T> {}
+    impl<T: Crosses> Crosses for Option<T> {}
+    impl<T: Crosses> Crosses for Box<T> {}
+    impl<T: Crosses, const N: usize> Crosses for [T; N] {}
+    impl<T: Crosses, E: Crosses> Crosses for Result<T, E> {}
+    impl<A: Crosses> Crosses for (A,) {}
+    impl<A: Crosses, B: Crosses> Crosses for (A, B) {}
+    impl<A: Crosses, B: Crosses, C: Crosses> Crosses for (A, B, C) {}
+    impl<A: Crosses, B: Crosses, C: Crosses, D: Crosses> Crosses for (A, B, C, D) {}
+}
+#[cfg(not(page))] pub use what_crosses::*;
 pub fn nothing_given() -> Js { js::nothing() }
 pub fn given<T: Crosses>(v: T) -> Js { js::to_send(v, js::shape::<T>()) }
 pub trait MayFail { fn failed(why: String) -> Self; }

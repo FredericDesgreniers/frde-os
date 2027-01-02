@@ -78,7 +78,17 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
 - All that only a Mac does is in `window_on_a_mac.frde`: the window, mouse and keys, the clipboard and the menu. `view.frde` also knows where a Mac has its fonts, and what an app is made of there.
 - It knows the part of CSS that our own libraries use: blocks, lines, flex, grid and tables, layers, what scrolls or sticks, rounded corners, shadows,
   straight gradients, transitions, `::before`, `::after` and media queries. What it doesn't know changes nothing. There are no pictures but `svg` with lines and shapes, no letters in color and no text from right to left.
-- There is no server behind it. So it can't use what is `#[server]`, nothing in it can be `#[shared]`, `#[change]` or `#[effect]`, and there are no passkeys.
+- If the program has anything that is `#[server]` or `#[shared]`, there is a server behind it, and the app asks it the same things as a page does, in the same words (`native/server.frde`, and `WEB.md` for how to write one):
+  - **In the app.** Without more words, the same program is also made as with `--serve`, without the page, and is in the app as `<name>-server`. Its `main` is the one under `#[cfg(server)]`, which ends with
+    `Server::new(names).listens("127.0.0.1:8080")`. In an app it hears that app instead, through a socket in a folder that only who uses the app can open. It begins with the app's own folder around it, ends when the app
+    does, however that ended, and begins again if it ended itself. Two never have the same folder: the second one waits 5 seconds for the first to end, and then gives up. An `eprintln!` of it is one of the app.
+  - **Elsewhere.** `--app --asks https://example.org` leaves it out and asks the one there, which `--serve` made of the same program. `http://` is only for this computer, as `--asks http://localhost:8080`.
+    With `https` the system's own library hides what is said, with TLS 1.3, and checks who answers as it does for a browser. The app refuses a server that doesn't agree on a key that is safe from a quantum computer
+    (X25519MLKEM768), before it has said anything to it (`native/hidden_on_a_mac.frde`). That takes macOS 26 and a server, or what stands before it, that knows it. An app for Linux can't hide what it says yet, and isn't made with `https`.
+  - Nobody signs in yet: an app has no passkeys and keeps no cookies. So a server that a whole house or the internet can reach has to let in by something else, or nobody.
+  - Why a server can't be reached is on the app's stderr, and the page says that it's so after 3 seconds. What someone does meanwhile is tried once, for ten seconds at each address of the server, and never again later. One that answers then has 20 seconds to agree on a key, and is given up after 5 minutes without a word. All that time the window goes on, and a change that may have arrived is never sent again.
+  - `examples/app/Groceries.frde` is a list that is in the app, on a server for several apps, or a page in a browser, all from one file. `examples/app/Stock.frde` has the whole of frde-db in its server and shows what is in it, live, and
+    what it was before. `./do app <file>` makes an app with the database and the components at hand.
 - What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the
   rest of what a program has. Only the thread that began the page can touch it, and any other one that tries ends the program.
 - Whatever has to stop before its end, because something isn't there yet or failed, never goes on, and no `drop` of it runs. What could still reach what it had is taken care of,
@@ -95,9 +105,9 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
   - `unsafe` code of your own isn't right in an app if it counts on a `drop` at the end of a function that can stop.
 - A link to another page, a letter or a phone goes to the system. Any other kind of address does nothing, because the system would open a program too.
 - What a page asks its window to remember is in a file for each name, in `Library/Application Support/app.frde.<app>` of who uses it, or `.local/share` there on Linux.
-- What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses.
+- What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses, and for each message about what is shared from its server.
 - With `--linux` it has no window, and each app can be told what to do with `--script`, line by line: `size 800 600 2 dark` first, then `press x y`, `twice x y`, `down x y`, `move x y`, `up x y`, `write`, `key`, `scroll x y by`,
-  `wait ms`, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot. `attacks_app.mjs` has one that tries to go where it may not.
+  `wait ms`, which ends early if nothing more would happen, `where`, `says`, `html` and `picture file.png`. `tests/web/app.mjs` does the same things there and in Chrome, and compares where everything is, to within one dot. `attacks_app.mjs` has one that tries to go where it may not, and `asks_app.mjs` a server that lies.
 
 ## The language
 
