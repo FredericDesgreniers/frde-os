@@ -1,5 +1,5 @@
 // WHY: a test says what someone does, line by line, and sees what is there then, without a window.
-use super::{tree::{self, Kind, N}, view::{all_in, View}};
+use super::{server, tree::{self, Kind, N}, view::{all_in, View}};
 use std::time::{Duration, Instant};
 
 fn bytes_of_png(v: &View) -> Vec<u8> {
@@ -27,6 +27,8 @@ fn bytes_of_png(v: &View) -> Vec<u8> {
     out
 }
 fn words_of(n: N) -> String { n.all_text().split_whitespace().collect::<Vec<_>>().join(" ") }
+// WHY: whoever drives this looks for news itself.
+pub fn wake() {}
 pub fn open(begin: &dyn Fn()) {
     let mut lines = std::io::stdin().lines().map(|l| l.unwrap());
     let first = lines.next().unwrap_or_default();
@@ -41,7 +43,16 @@ pub fn open(begin: &dyn Fn()) {
         let n: Vec<f32> = rest.split(' ').filter_map(|n| n.parse().ok()).collect();
         match (does, &n[..]) {
             // WHY: what comes later has come when nothing is left to wait for, but a page with a clock always waits for something.
-            ("wait", &[ms]) => { let end = Instant::now() + Duration::from_millis(ms as u64); while let (_, Some(t)) = v.go_on() && Instant::now() + t < end { std::thread::sleep(t); } }
+            ("wait", &[ms]) => {
+                let end = Instant::now() + Duration::from_millis(ms as u64);
+                loop {
+                    let (_, next) = v.go_on();
+                    let left = end.duration_since(Instant::now());
+                    if left == Duration::ZERO || server::wires_so_far() == 0 && !server::is_anything_under_way() && next.is_none_or(|t| t >= left) { break }
+                    let wait = next.unwrap_or(left).min(left);
+                    if server::is_anything_under_way() { server::wait_for_something(wait) } else { std::thread::sleep(wait) }
+                }
+            }
             ("press", &[x, y]) => { v.pointer_moved(x, y); v.pressed(x, y, 1, false); v.go_on(); v.let_go(x, y); }
             ("press", _) => {
                 let on = v.seen().iter().find(|s| !s.is_text && s.node.kind == Kind::Tag && super::css::is_one(rest, s.node, &v.around)).map(|s| ((s.at.x + s.at.r) / 2.0 / v.k, (s.at.y + s.at.b) / 2.0 / v.k));
