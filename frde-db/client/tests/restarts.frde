@@ -1,4 +1,4 @@
-use db_client::{Client, Lines, NotDone, Write, LONGEST_QUESTION};
+use db_client::{Client, Known, Lines, NotDone, Write, LONGEST_QUESTION};
 use frde_json::{json, Value as Json};
 use std::{
     fs,
@@ -53,9 +53,10 @@ const ALL: &str = "{\"entity\":\"a\",\"attribute\":\"x\",\"value\":1,\"time\":5,
 
 #[test]
 fn an_answer_that_is_cut_off_anywhere_is_asked_for_again() {
-    for end in 0..ALL.len() {
+    let asks: [fn(Client) -> Result<Known, NotDone>; 2] = [|c| c.look(&["a"]), |c| c.look_at(&["a"], 7)];
+    for (end, ask) in (0..ALL.len()).flat_map(|end| asks.iter().map(move |ask| (end, ask))) {
         let p = Pretends::to_be_a_database(move |n, _| ALL.as_bytes()[..if n == 0 { end } else { ALL.len() }].to_vec());
-        let known = if end % 2 == 0 { p.client().look(&["a"]) } else { p.client().look_at(&["a"], 7) }.unwrap();
+        let known = ask(p.client()).unwrap();
         assert_eq!((known.facts.len(), known.at.number, p.asked().len()), (2, 2, 2), "cut after {end} bytes");
     }
 }
