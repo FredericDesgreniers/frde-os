@@ -19,4 +19,15 @@ fn main() {
     let o = Command::new("sh").args(["-c", "yes a | head -c 300000; yes b | head -c 300000 >&2"]).output().unwrap();
     println!("{} {}", o.stdout.len(), o.stderr.len());
     println!("{}", Command::new("sh").args(["-c", "exec 1>&2; true"]).stderr(Stdio::null()).status().unwrap().success());
+    // One that ends before it has read all of it is an error for us, and no end.
+    let mut c = Command::new("true").stdin(Stdio::piped()).spawn().unwrap();
+    let mut to = c.stdin.take().unwrap();
+    println!("{}", c.wait().unwrap().success());
+    println!("{:?}", to.write_all(b"too late").unwrap_err().kind());
+    let mut c = Command::new("head").args(["-c", "100000"]).stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+    println!("{:?} {}", c.stdin.take().unwrap().write_all(&vec![b'a'; 1_000_000]).unwrap_err().kind(), c.wait().unwrap().success());
+    // But what we start still ends when nobody listens.
+    let mut c = Command::new("yes").stdout(Stdio::piped()).spawn().unwrap();
+    drop(c.stdout.take());
+    println!("{}", c.wait().unwrap());
 }
