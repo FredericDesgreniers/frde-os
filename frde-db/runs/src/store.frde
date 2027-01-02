@@ -255,6 +255,9 @@ impl<D: BlockDevice> Store<D> {
     pub fn writes_missed_by_a_copy(&self) -> u64 {
         self.files.disk.writes_missed_by_a_copy()
     }
+    pub fn repaired(&self) -> u64 {
+        self.files.disk.repaired()
+    }
     pub fn bytes_for_files(&self) -> u64 {
         self.layout.chunks() as u64 * self.bytes_of_a_chunk()
     }
