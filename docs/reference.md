@@ -341,7 +341,7 @@ review at once, and hands the commit over with `frde-land add`, and `./os check`
 The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
 `FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a step, a test program, a rule or a boot begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`. A rule is `tried` in between, as whether it's fine also depends on how its test does with every rule in place.
 `FRDE_OS_LOOKED_AT_IT` tells the queue that `./os` handed something over, which it only does after `./os quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
-A landing in a queue stops as soon as a step or a test program fails, because others wait, and the queue stops what still runs. Everywhere else the others go on, and all that is wrong is said at once.
+A landing in a queue stops as soon as a step or a test program fails, because others wait, and the queue stops what still runs. Everywhere else the builds and tests that run at once all go on to their end, and then all that they found is said. Only what needs no test to run, such as a function that nothing uses, ends every check right there.
 With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
 
 If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
