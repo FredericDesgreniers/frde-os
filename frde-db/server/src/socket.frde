@@ -81,7 +81,7 @@ fn stops_if_the_other_leads_now(file: &Path, database: u64) {
     let file = file.to_path_buf();
     thread::spawn(move || {
         if Role(&file).follows_if_the_other_leads_now(Some(database)) == Ok(true) {
-            eprintln!("The other computer took over. This one follows it from now on.");
+            eprintln!("The other computer took over, so this one no longer leads. What it was told while it was alone is in its own file only, which is put aside if it follows.");
             exit(1);
         }
     });
@@ -94,7 +94,7 @@ fn hands_over(leader: &Leader<OnDisk, Out>, file: &Path) -> Result<Json, String>
         return Err(NOT_IN_STEP.into());
     }
     // WHY: the other one takes the next turn. If this one leads again before it heard of that, its own turn has to be after it.
-    role.now_copies_from(&Other { turn: other.turn + 1, ..other })?;
+    role.now_copies_from(&Other { turn: other.turn.saturating_add(1), ..other })?;
     Ok(json!({ "number": leader.served.last_number() }))
 }
 
@@ -150,7 +150,7 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
                     out.put(says_why(&why));
                 }
             },
-            Some(Said::Asks(_, question, out)) => match knows_its_copy(file, &leader, &question).map_err(|why| (why, out.clone())).and_then(|()| leader.answers(user, now(), &question, out)) {
+            Some(Said::Asks(_, question, out)) => match knows_its_copy(file, &mut leader, &question).map_err(|why| (why, out.clone())).and_then(|()| leader.answers(user, now(), &question, out)) {
                 Ok(()) => has_more_to_do |= question.get("write").is_some(),
                 Err((why, out)) => {
                     if why == Wrong::TheDatabase(DbError::Failed) {
@@ -199,15 +199,18 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
     }
 }
 
-fn knows_its_copy(file: &Path, leader: &Leader<OnDisk, Out>, question: &Json) -> Result<(), Wrong> {
+fn knows_its_copy(file: &Path, leader: &mut Leader<OnDisk, Out>, question: &Json) -> Result<(), Wrong> {
     if question.get("records_after").is_none() {
         return Ok(());
     }
     leader.is_asked_by_a_copy_of_it(question)?;
     let reached_by = question["reached_by"].as_str().ok_or("a copy says how it's reached")?;
     Role(file).is_asked_by_its_only_copy(reached_by)?;
-    let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default(), Role(file).turn()?)?;
-    Ok(Role(file).now_is_copied_to(&other)?)
+    // WHY: the copy may have led before, in a later turn than this one knows of. Whoever leads is never in an earlier one than its copy.
+    let turn = Role(file).turn()?.max(question["turn"].as_u64().unwrap_or(0));
+    Role(file).now_is_copied_to(&Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default(), turn)?)?;
+    leader.is_in_turn(turn);
+    Ok(())
 }
 
 fn now_has_its_copy_at(leader: &mut Leader<OnDisk, Out>, file: &Path, question: &Json) -> Result<Json, String> {

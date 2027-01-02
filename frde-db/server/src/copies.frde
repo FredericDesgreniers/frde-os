@@ -122,6 +122,10 @@ impl<D: BlockDevice, T> Leader<D, T> {
         }
     }
 
+    pub fn is_in_turn(&mut self, turn: u64) {
+        self.what_it_is.turn = turn;
+    }
+
     pub fn has_another_copy_from_now_on(&mut self) {
         self.copy = None;
         self.nobody_waits_for_more(IS_NO_LONGER_THE_COPY);

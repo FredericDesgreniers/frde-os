@@ -914,7 +914,7 @@ test = "server/tests/two_computers.frde an_old_leader_that_is_back_never_takes_t
 [[rule]]
 rule = "Whoever hands over knows the turn that the other takes"
 file = "server/src/socket.frde"
-code = "other.turn + 1"
+code = "other.turn.saturating_add(1)"
 without = "other.turn"
 test = "server/tests/two_computers.frde a_computer_that_leads_again_goes_before_the_one_it_handed_over_to"
 
@@ -973,3 +973,24 @@ file = "server/src/pair.frde"
 code = "says[\"leads\"] == false && turn > other.turn"
 without = "says[\"leads\"] == 7 && turn > other.turn"
 test = "server/tests/two_computers.frde whoever_comes_back_never_leads_after_the_lead_went_on_to_a_third_computer"
+
+[[rule]]
+rule = "Whoever leads goes on leading if the other one copies from it"
+file = "server/src/pair.frde"
+code = "says[\"copies_from\"] == *other.it_reaches_us_by"
+without = "says[\"copies_from\"] == 7"
+test = "server/tests/two_computers.frde a_copy_that_led_before_never_ends_the_lead_of_the_one_it_copies"
+
+[[rule]]
+rule = "Whoever leads is never in an earlier turn than its copy"
+file = "server/src/socket.frde"
+code = "question[\"turn\"].as_u64().unwrap_or(0)"
+without = "0"
+test = "server/tests/two_computers.frde a_copy_that_led_before_never_ends_the_lead_of_the_one_it_copies"
+
+[[rule]]
+rule = "Whoever comes back never forgets a copy that took over"
+file = "server/src/command.frde"
+code = 'Role(&folder.join("database")).may_forget_its_copy(says.first().and_then(|l| l["database"].as_str()).unwrap_or_default())?;'
+without = ""
+test = "server/tests/two_computers.frde whoever_comes_back_never_forgets_a_copy_that_took_over"

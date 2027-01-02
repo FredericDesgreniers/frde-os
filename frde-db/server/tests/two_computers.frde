@@ -333,3 +333,38 @@ fn a_copy_that_gets_another_name_while_it_runs_stays_the_copy() {
     two[1].starts();
     until("b is still refused", &mut two, |two| two[1].how_it_goes()["trouble"] == "this computer isn't the copy any more");
 }
+
+#[test]
+fn a_copy_that_led_before_never_ends_the_lead_of_the_one_it_copies() {
+    let mut two = a_leads_and_b_copies_it();
+    let (how_a, how_b) = (two[0].how_to_reach_it(), two[1].how_to_reach_it());
+    two[1].is_off();
+    fs::write(two[1].folder.join("database.copies-from"), format!("{how_a}\n{how_b}\n9\n")).unwrap();
+    two[0].cannot_be_reached();
+    two[1].starts();
+    until("b is there", &mut two, |two| two[1].how_it_goes()["turn"] == 9);
+    two[0].is_off();
+    two[0].starts_while_as_it_is();
+    until("a still leads, though it never heard of that turn", &mut two, |two| two[0].puts(2).is_ok());
+
+    two[0].can_be_reached();
+    until("a is in the turn of its copy", &mut two, |two| in_step(0)(two) && two[0].how_it_goes()["turn"] == 9);
+    two[0].is_off();
+    two[0].starts();
+    until("a leads again", &mut two, |two| two[0].puts(3).is_ok());
+    until("b copies it", &mut two, in_step(0));
+}
+
+#[test]
+fn whoever_comes_back_never_forgets_a_copy_that_took_over() {
+    let mut two = a_leads_and_b_copies_it();
+    two[0].is_off();
+    says(&two, 1, &["takes-over", "--without-the-other"]).unwrap();
+    until("b leads", &mut two, |two| two[1].puts(2).is_ok());
+    two[1].cannot_be_reached();
+    two[0].starts();
+    until("a can't ask b, and leads", &mut two, |two| two[0].how_it_goes()["leads"] == true);
+    two[1].can_be_reached();
+    assert!(says(&two, 0, &["is-copied-to", "nobody"]).is_err_and(|why| why.contains("took over")));
+    until("a follows", &mut two, in_step(1));
+}

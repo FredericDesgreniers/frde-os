@@ -102,22 +102,30 @@ impl Role<'_> {
         self.is_gone(COPIES_FROM)
     }
 
+    fn has_to_follow(&self, database: Option<&str>) -> Result<Option<Other>, String> {
+        let Some(other) = self.is_copied_to()?.filter(|_| !with_another_ending(self.0, COPIES_FROM).exists()) else { return Ok(None) };
+        let Ok(says) = asks_the_other(&other.reached_by, "copies") else { return Ok(None) };
+        let is_the_same = database.is_none_or(|d| says["database"] == *d);
+        let Some(turn) = says["turn"].as_u64().filter(|_| is_the_same) else { return Ok(None) };
+        if says["leads"] == true && other.goes_before_us(turn) {
+            return Ok(Some(Other { turn, ..other }));
+        }
+        // WHY: it led after this one, and handed over to a third computer, which this one doesn't know. If it copies from this one, its turn is from before that.
+        let follows_us = says["copies_from"] == *other.it_reaches_us_by;
+        let another_leads = says["leads"] == false && turn > other.turn && !follows_us;
+        Ok(another_leads.then(|| Other { turn, it_reaches_us_by: NOBODY.into(), ..other }))
+    }
+
     // WHY: if the copy took over while this one was off, two would write. So whoever led asks before it writes again.
     pub fn follows_if_the_other_leads_now(&self, database: Option<u64>) -> Result<bool, String> {
-        let Some(other) = self.is_copied_to()?.filter(|_| !with_another_ending(self.0, COPIES_FROM).exists()) else { return Ok(false) };
-        let Ok(says) = asks_the_other(&other.reached_by, "copies") else { return Ok(false) };
-        let is_the_same = database.is_none_or(|d| says["database"] == d.to_string());
-        let Some(turn) = says["turn"].as_u64().filter(|_| is_the_same) else { return Ok(false) };
-        if says["leads"] == true && other.goes_before_us(turn) {
-            self.now_copies_from(&Other { turn, ..other })?;
-            return Ok(true);
-        }
-        // WHY: it led after this one, and handed over to a third computer, which this one doesn't know.
-        let another_leads = says["leads"] == false && turn > other.turn;
-        if another_leads {
-            self.now_copies_from(&Other { turn, it_reaches_us_by: NOBODY.into(), ..other })?;
-        }
-        Ok(another_leads)
+        let leads_now = self.has_to_follow(database.map(|d| d.to_string()).as_deref())?;
+        leads_now.as_ref().map_or(Ok(()), |other| self.now_copies_from(other))?;
+        Ok(leads_now.is_some())
+    }
+
+    // WHY: whoever forgets its copy never asks it again, and if that one took over meanwhile, both would lead for good.
+    pub fn may_forget_its_copy(&self, database: &str) -> Result<(), String> {
+        if self.has_to_follow(Some(database))?.is_some() { Err("the copy took over, and this computer follows it within a minute. Say it there".into()) } else { Ok(()) }
     }
 
     // WHY: whoever lost its disk and began an empty one would lead with that, and the only good one is on the other computer.
@@ -330,6 +338,7 @@ impl Follows<'_> {
     fn asks(&mut self) {
         let (Some(copy), Some(c)) = (&mut self.copy, &mut self.to_the_leader) else { return };
         let asked = asks_for_what_is_next(copy).map_err(|e| format!("{e:?}")).and_then(|mut question| {
+            question["turn"] = json!(self.leader.turn);
             question["reached_by"] = json!(self.leader.it_reaches_us_by);
             question["reaches_it_by"] = json!(self.leader.reached_by);
             c.asks(&question)
@@ -437,7 +446,7 @@ impl Follows<'_> {
             self.copy = Some(copy);
             return Err(format!("the other computer has {last} and this one only {has}, so wait until it caught up"));
         }
-        self.role.now_leads(&self.leader, self.leader.turn.max(turn) + 1)?;
+        self.role.now_leads(&self.leader, self.leader.turn.max(turn).saturating_add(1))?;
         Ok(has)
     }
 }

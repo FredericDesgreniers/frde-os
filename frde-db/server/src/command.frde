@@ -165,6 +165,8 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
         "is-copied-to" => {
             let w = Words::read(rest, &["reaches-this-by"])?;
             let [how] = &w.names[..] else { return Err(HELP.into()) };
+            let says = Client::in_folder(folder).ask(json!({ "copies": true })).map_err(|e| e.to_string())?;
+            Role(&folder.join("database")).may_forget_its_copy(says.first().and_then(|l| l["database"].as_str()).unwrap_or_default())?;
             prints_the_answer(json!({ "is_copied_to": how, "reaches_it_by": w.option("reaches-this-by") }), folder, out)
         }
         "takes-over" => {

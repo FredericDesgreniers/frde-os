@@ -124,7 +124,7 @@ It refuses if `desk` has a database of its own (move only that file away, `~/.lo
 - **Programs on the copy get an error** that says so. They don't reach the other computer by themselves.
 - **`./do database` updates the copy first**, so that it's never the older one, and changes nothing here if the new program can't read the database there. On the copy it only updates that one, so do it on the one that leads too, before you switch.
 - **There is one copy.** Another computer that asks is refused, and can't take over. `./do database --copied-to=laptop --instead` moves the copy to `laptop`. From then on `desk` refuses to take over too, once it has heard of it, so if it was off meanwhile, don't make it. Until `laptop` has all of it, what is told is here only.
-- **If the copy is gone for good** and there won't be another, run `frde-db is-copied-to nobody`. From then on it's refused, and can't take over. Until then `./do database` refuses, as it can't update the copy.
+- **If the copy is gone for good** and there won't be another, run `frde-db is-copied-to nobody`. From then on it's refused, and can't take over. Only say that, or `--instead`, of a copy that is off if you know that it never took over: this computer asks it first, and otherwise both would lead. Until then `./do database` refuses, as it can't update the copy.
 - Both computers trust each other with everything: whoever may come in by ssh may do all. Which role a computer has is in `database.copies-from` and `database.copied-to` beside the database.
 
 ## Copies
