@@ -55,7 +55,7 @@ How pages work is in `WEB.md`.
   - `fast`: the interpreter of `ir` says the same before and after each step.
   - `x64`, `web`: the instructions do what the interpreter says.
 - **Rules can be taken out.** Each rule that keeps programs safe is taken out once, and a test has to notice. For `lives`,
-  `./os language random rules` does that with those in `layers/lives/rules.txt`.
+  `./do language random rules` does that with those in `layers/lives/rules.txt`.
 
 Whole programs then run through all of it with every check on: the test programs, the compiler itself and the system.
 
@@ -81,10 +81,10 @@ Where the time goes when the compiler makes itself (one thread, 7.7 s; with all 
 Everything works and lands after each step. One layer at a time, from the back, because that's nearly apart already:
 
 1. ✓ `base` and `ir` are libraries. `ir` says what is wrong in a function, and has an interpreter that says what it means.
-2. ✓ `fast` is a library, and `./os language random` compares random functions before and after it. It took a third off the work of the whole compiler.
-3. ✓ `form` and `lives` are libraries, and `./os language random lives` looks for holes with random programs. `types` hands out the reasons, each
+2. ✓ `fast` is a library, and `./do language random` compares random functions before and after it. It took a third off the work of the whole compiler.
+3. ✓ `form` and `lives` are libraries, and `./do language random lives` looks for holes with random programs. `types` hands out the reasons, each
    when it's needed first. It isn't a library of its own yet.
-4. `x64`, `web` and `link`, tested against the interpreter. `./os language random` does that already for what is going to be `x64` and `web`.
+4. `x64`, `web` and `link`, tested against the interpreter. `./do language random` does that already for what is going to be `x64` and `web`.
 5. `syntax`, `names`, `steps` and `lower`, until no global tables are left.
 6. ✓ Results are kept between runs, at two places: what `lower` made of a body, as long as nothing outside of bodies changed (`front.frde`), and
    what `fast` and `x64` made of a function, as long as all that they could hear is the same (`keep.frde`). A full run gives the same, to the last byte.

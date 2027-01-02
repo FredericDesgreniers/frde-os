@@ -2,13 +2,13 @@
 
 **Change an operating system, and know in minutes that it still works.**
 
-xtask is what's behind `./os`. It builds [frde_os](../README.md), boots it, attacks it, and puts it online. Every change to the system goes through it, and most of them are written by agents.
+xtask is what's behind `./do`. It builds [frde_os](../README.md), boots it, attacks it, and puts it online. Every change to the system goes through it, and most of them are written by agents.
 
 ```sh
-./os run      # boot it, in a window or in your browser
-./os quick    # what can be found in a second
-./os review   # what a reviewer needs to know
-./os land     # check everything, move main, and put it online
+./do run      # boot it, in a window or in your browser
+./do quick    # what can be found in a second
+./do review   # what a reviewer needs to know
+./do land     # check everything, move main, and put it online
 ```
 
 ## What that looks like
@@ -27,7 +27,7 @@ ok     452 jobs ran in 227 s. 584 did the same before, and so did 1119 of 1700 t
 
 A job runs in a closed folder, with only the files that it named. If it forgot one, the file isn't there, and the job fails. So a mistake in the list shows up as an error, and not as a test that was skipped when it shouldn't be.
 
-Every night, `./os check --all` can run everything again and skip nothing, to see that this holds.
+Every night, `./do check --all` can run everything again and skip nothing, to see that this holds.
 
 ### Test the tests
 
@@ -55,12 +55,12 @@ test got weaker, or it never tested this. Make it fail without the rule. Don't r
 Simulated machines find most mistakes. Then 29 cases boot the real kernel in QEMU, and cut its power, damage its disk, give it a hostile network, and crash it on purpose.
 
 ```sh
-./os e2e powercut bad-disk panic
+./do e2e powercut bad-disk panic
 ```
 
 ### Nobody approves their own work
 
-`./os land` wants a review of exactly this change, which `./os review` prepares for a fresh agent. An edit after the review needs a new one. Changing who may use what, or how any of this is checked, also needs a yes from the owner.
+`./do land` wants a review of exactly this change, which `./do review` prepares for a fresh agent. An edit after the review needs a new one. Changing who may use what, or how any of this is checked, also needs a yes from the owner.
 
 ## How a change lands
 

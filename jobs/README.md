@@ -10,7 +10,7 @@ jobs runs what a repo needs to build and test. Each repo only says what its jobs
 flowchart TB
     subgraph repos["Each repo has its own"]
         direction LR
-        os["<b>frde_os</b><br/>./os, made from xtask/<br/>compiles, tests, rules, boots"]
+        os["<b>frde_os</b><br/>./do, made from xtask/<br/>compiles, tests, rules, boots"]
         other["<b>another repo</b><br/>./do, made from xtask/<br/>compiles and tests"]
     end
 
@@ -27,7 +27,7 @@ flowchart TB
     page["<b>Dashboard</b><br/>follows the database"]
 
     os & other -->|"a commit to land"| queue
-    queue -->|"starts ./os or ./do"| jobs
+    queue -->|"starts ./do"| jobs
     jobs <--> db
     jobs <--> kept
     jobs <--> room
@@ -35,7 +35,7 @@ flowchart TB
     db --> page
 ```
 
-`jobs` never knows which repo it works for. That's why it scales: another repo brings its own list of jobs, and what it shares stays as it is. Without a landing, `./os e2e` or `./do check` use it directly.
+`jobs` never knows which repo it works for. That's why it scales: another repo brings its own list of jobs, and what it shares stays as it is. Without a landing, `./do e2e` uses it directly.
 
 | | Whose is it? | What it knows |
 |---|---|---|
@@ -74,13 +74,13 @@ They aren't on the dashboard yet. A boot that is skipped takes no new ones.
 ## When something is missing
 
 - **No database?** Everything runs, and nothing is remembered.
-- **No queue?** `./os land` does the same work by itself.
+- **No queue?** `./do land` does the same work by itself.
 - **No dashboard?** `frde-land status` says it in the terminal.
 
 ## Add a repo
 
 1. Write an `xtask` that lists its jobs, with this library. The one of frde_os is in [`graph.frde`](../xtask/src/graph.frde).
-2. Put a small script next to it that compiles and starts it, as [`./os`](../os) does.
+2. Put a small script next to it that compiles and starts it, as [`./do`](../do) does.
 3. Tell the queue about it, if it should land there. Each repo is named in the queue's own code so far.
 
 ## Where it is today

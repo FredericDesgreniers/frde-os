@@ -1,4 +1,4 @@
-# What we take from other people. `./os check` enforces it with cargo-deny.
+# What we take from other people. `./do check` enforces it with cargo-deny.
 #
 # Nothing with a known hole gets in, and an exception has to say why it can't
 # hurt us. An exception that is no longer needed has to go. Changing this file is

@@ -310,7 +310,7 @@ impl<'a> Tries<'a> {
             Some(rule) => rule.why_nothing_guards_it(done),
             None if job.name.starts_with("with every rule in place/") => self.guards_nothing(job, done),
             None => match job.told.iter().find(|(k, _)| k == TENTH) {
-                Some((_, n)) => format!("{}\nIt did a tenth of its rounds, which is another one after each change. To repeat these, set {TENTH}={n} for ./os test.", done.said),
+                Some((_, n)) => format!("{}\nIt did a tenth of its rounds, which is another one after each change. To repeat these, set {TENTH}={n} for ./do test.", done.said),
                 None => done.said.clone(),
             },
         };

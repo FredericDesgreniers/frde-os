@@ -1,4 +1,4 @@
-# Which layer may use what. `./os check` enforces it, in both directions: what
+# Which layer may use what. `./do check` enforces it, in both directions: what
 # isn't listed is refused, and what is listed but unused has to go.
 #
 # A change here is a change to the architecture, so ask the owner first. What

@@ -686,9 +686,9 @@ pub fn run(args: &[String]) {
             for c in all["computers"].as_array().into_iter().flatten() {
                 println!("{}  {}", c["name"].as_str().unwrap_or("?"), c["url"].as_str().unwrap_or("?"));
             }
-            println!("To add a computer, open Threads and press Connect a computer. Or run `t3 pair` there, and then here: ./os connect t3 <the link> [name]\nTo remove one: ./os connect t3 forget <name>");
+            println!("To add a computer, open Threads and press Connect a computer. Or run `t3 pair` there, and then here: ./do connect t3 <the link> [name]\nTo remove one: ./do connect t3 forget <name>");
         }),
-        _ => Err("usage: ./os connect t3 [<pairing link> [name] | forget <name>]".into()),
+        _ => Err("usage: ./do connect t3 [<pairing link> [name] | forget <name>]".into()),
     };
     if let Err(why) = result {
         eprintln!("{why}");
