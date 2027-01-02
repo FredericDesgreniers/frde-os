@@ -8,6 +8,8 @@
 
 mod questions;
 pub use questions::*;
+mod room;
+pub use room::*;
 #[cfg(not(server))]
 mod page;
 #[cfg(not(server))]
