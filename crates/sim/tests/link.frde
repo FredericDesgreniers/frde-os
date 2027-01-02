@@ -229,9 +229,10 @@ return [{type: "input", name: "first", label: "First"}, {type: "input", name: "s
 impl World {
     fn goes_on_as_another_version(&mut self, name: &str) {
         let old = self.screens.get_mut(name).unwrap();
-        let (screen, handed) = (old.tab.screen(), fos_json::to_string(&old.tab.hand_over_to_another_version()));
+        let (screen, handed, what_the_page_knows) = (old.tab.screen(), fos_json::to_string(&old.tab.hand_over_to_another_version()), old.plays);
         self.cut(name, Hears::OfIt);
         self.open(name, screen);
+        self.screens.get_mut(name).unwrap().plays = what_the_page_knows;
         self.event(name, fos_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
     }
     fn says(&self, name: &str) -> Vec<String> {
@@ -1282,6 +1283,20 @@ fn a_game_that_holds_the_mouse_only_gets_it_on_its_window() {
         assert_eq!(w.screens["a"].plays, Plays { has_the_keys: true, holds_the_pointer: true, is_on_it, hides_the_pointer: is_on_it }, "at {at:?}");
     }
     assert!(w.for_the_game().iter().all(|e| matches!(e, ForTheProgram::At(x, y) if (0..GAME.0).contains(x) && (0..GAME.1).contains(y))));
+}
+
+#[test]
+fn a_page_keeps_no_keys_for_a_game_that_ended_with_the_version_before() {
+    let mut w = two();
+    w.starts_a_game();
+    w.draws(GREEN);
+    w.run(5);
+    assert!(w.screens["a"].plays.has_the_keys);
+    w.power_cut();
+    w.goes_on_as_another_version("a");
+    assert!(w.screens["a"].plays.has_the_keys);
+    w.run(5);
+    assert!(!w.screens["a"].plays.has_the_keys);
 }
 
 #[test]

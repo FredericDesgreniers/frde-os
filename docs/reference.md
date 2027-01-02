@@ -1112,7 +1112,7 @@ connects the two through a folder:
   what is half typed, marked or scrolled goes along, and what was asked in between is done once. Only a click in the moment of the change itself counts for nothing. It only loads again if the page around the system
   changed too. That shows for a moment, and nothing typed is lost either. While
   something is half typed at the machine's own screen, without a browser, the system doesn't ask by itself, because that would be gone. The first update from a version that can't do this yet loads the page again.
-- `./os build` in a folder without changes keeps the page that it made under `target/pages`, so that the next start doesn't have to make it.
+- `./do build` in a folder without changes keeps the page that it made under `target/pages`, so that the next start doesn't have to make it.
 - After the restart, `now` has another name, and the system says that it was updated and what is new. If the new one didn't start, the
   updater puts the old one and its disk back, and `last` says why.
 - A request that a power cut interrupts is made again, with the name of the version that it's from. If that isn't `now` any more, it's done and nothing happens.
