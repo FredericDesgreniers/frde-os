@@ -252,7 +252,6 @@ struct Running {
     room_for_files: usize,
     drawn: u64,
     run: Run<Here>,
-    until: Nanoseconds,
     waits_until: Option<Nanoseconds>,
 }
 pub struct Linux {
@@ -270,9 +269,8 @@ impl Linux {
     }
     pub fn start(&mut self, id: u64, run: &ProgramRun, files: FilesForAProgram) -> Result<(), String> {
         self.now = None;
-        let asked = Asked { args: run.args.clone(), input: run.input.clone(), folder: run.folder().into(), files: files.contents, most_it_may_say: MOST_A_PROGRAM_MAY_SAY.min(self.here.bytes_left() / 4), screen: Some(self.screen) };
-        let until = self.here.since_the_start().saturating_add(run.secs.saturating_mul(1000 * MS));
-        self.now = Some(Running { id, given: files.given, room_for_files: files.room_for_what_comes_back, drawn: 0, run: Run::begin(self.here.clone(), &self.image, asked)?, until, waits_until: None });
+        let asked = Asked { args: run.args.clone(), input: run.input.clone(), folder: run.folder().into(), files: files.contents, most_it_may_say: MOST_A_PROGRAM_MAY_SAY.min(self.here.bytes_left() / 4), screen: Some(self.screen), longest_without_a_window: run.secs.saturating_mul(1000 * MS) };
+        self.now = Some(Running { id, given: files.given, room_for_files: files.room_for_what_comes_back, drawn: 0, run: Run::begin(self.here.clone(), &self.image, asked)?, waits_until: None });
         Ok(())
     }
     pub fn stop_unless(&mut self, wanted: impl Fn(u64) -> bool) {
@@ -313,13 +311,13 @@ impl Linux {
     pub fn go_on_for_about(&mut self, ms: u64) -> (Option<(u64, Ran)>, IsBusy) {
         let now = self.here.since_the_start();
         let Some(r) = &mut self.now else { return (None, false) };
-        if r.waits_until.is_some_and(|u| now < if r.run.window().is_some() { u } else { u.min(r.until) }) {
+        if r.waits_until.is_some_and(|u| now < u) {
             return (None, false);
         }
         let next = r.run.go_on(now + ms * MS);
         let ended = match next {
             Next::Ended(how) => Ended::ByItself(r.run.say_how(how)),
-            _ if r.run.window().is_none() && self.here.since_the_start() >= r.until => Ended::AsItsTimeWasUp,
+            Next::ItsTimeWasUp => Ended::AsItsTimeWasUp,
             Next::MoreToDo => {
                 r.waits_until = None;
                 return (None, true);

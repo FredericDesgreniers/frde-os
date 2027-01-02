@@ -903,7 +903,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   to the prompt and back. That there is a window, and its title, is an event, at most one a second, but for its end. The title may be words of a file that the program was given, so it goes when that file is erased. What is in it, and what is typed and pressed there, isn't, as it's lost with the program anyway.
   So an agent can start and stop a game, but not see or play it. Of parts that lie on top of each other, the 32 in front are drawn, and at most eight times as many pixels as the screen has.
 - **Direct3D and OpenGL** are drawn by the processor, with [Mesa](https://mesa3d.org). A Windows version of Quake makes about 30 pictures a second in 800 × 600. Vulkan isn't there.
-- **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. They run one after another, and the system goes on next to them.
+- **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. While it shows one, that time doesn't pass, and it begins again when the last one closes, so a game can still save. They run one after another, and the system goes on next to them.
   Only when a program with much memory makes a copy of itself, ends, or makes a large file longer again that it still shows in its memory, it waits until that is done. If all of a program waits
   for something that can't happen any more, it ends at once.
 - **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 1 GB. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so about 10 MB with 1 GB). What the system keeps for itself

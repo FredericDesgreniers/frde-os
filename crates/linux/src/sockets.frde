@@ -51,6 +51,7 @@ pub struct Socket<M: Machine> {
 impl<M: Machine> Drop for Socket<M> {
     fn drop(&mut self) {
         self.leave_what_came();
+        self.tell_the_other();
     }
 }
 
@@ -67,6 +68,11 @@ impl<M: Machine> Socket<M> {
     }
     pub fn other(&self) -> Option<Rc<Socket<M>>> {
         self.other.borrow().as_ref().and_then(Weak::upgrade)
+    }
+    fn tell_the_other(&self) {
+        if let Some(other) = self.other() {
+            other.is_news();
+        }
     }
     fn is_news(&self) {
         self.news.set(self.news.get() + 1);
@@ -188,9 +194,7 @@ impl<M: Machine> Socket<M> {
             }
         }
         self.size.set(self.size.get().saturating_sub(taken));
-        if let Some(other) = self.other() {
-            other.is_news();
-        }
+        self.tell_the_other();
         Ok((bytes, Came { files, from, whole_length }))
     }
     fn nothing_comes_any_more(&self) -> bool {
@@ -203,9 +207,7 @@ impl<M: Machine> Socket<M> {
         self.reads_no_more.set(self.reads_no_more.get() || reads);
         self.writes_no_more.set(self.writes_no_more.get() || writes);
         self.is_news();
-        if let Some(o) = self.other() {
-            o.is_news();
-        }
+        self.tell_the_other();
         Ok(())
     }
     pub fn ready(&self) -> u32 {

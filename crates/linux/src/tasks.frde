@@ -96,6 +96,7 @@ pub enum Next {
     Ended(Ended),
     MoreToDo,
     NothingUntil(Nanoseconds),
+    ItsTimeWasUp,
 }
 
 pub struct FilesFound<M: Machine> {

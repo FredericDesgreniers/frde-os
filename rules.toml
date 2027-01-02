@@ -3244,6 +3244,20 @@ without = "false"
 test = "crates/linux/tests/calls.frde two_that_pass_much_on_leave_time_for_everything_else"
 
 [[rule]]
+rule = "A program whose window closes has all of its time to end, and to save"
+file = "crates/linux/src/run.frde"
+code = "self.until_without_a_window = self.linux.m.since_the_start().saturating_add(self.longest_without_a_window);"
+without = ""
+test = "crates/linux/tests/calls.frde time_passes_only_without_a_window_and_begins_again_when_it_closes"
+
+[[rule]]
+rule = "Who waits for the other end of a connection hears that it's gone"
+file = "crates/linux/src/sockets.frde"
+code = "self.leave_what_came();\n        self.tell_the_other();"
+without = "self.leave_what_came();"
+test = "crates/linux/tests/calls.frde who_leaves_the_screen_and_goes_on_has_no_window_any_more"
+
+[[rule]]
 rule = "What a program shows is never a part of itself, however many parts it goes through"
 file = "crates/linux/src/wayland.frde"
 code = "all.contains(&s)"

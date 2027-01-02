@@ -212,7 +212,7 @@ impl<D: BlockDevice> Runtime<D> {
             Ok(ran) => {
                 let mut more = match ran.ended {
                     Ended::ByItself(how) => how,
-                    Ended::AsItsTimeWasUp => format!("It was stopped after {} seconds. Give more `secs` if it needs them.", run.secs),
+                    Ended::AsItsTimeWasUp => format!("It was stopped after {} seconds without a window. Give more `secs` if it needs them.", run.secs),
                 };
                 if ran.said_more_than_there_was_room_for {
                     more += " It said more than there was room for, so the end of that is missing.";

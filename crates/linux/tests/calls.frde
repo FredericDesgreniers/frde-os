@@ -201,11 +201,14 @@ fn run(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: impl FnM
     run_while(image, files, steps, does, |_| false)
 }
 type DidSomething = bool;
-fn run_while(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, mut in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+fn run_while(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+    run_with_little_time(image, files, steps, u64::MAX, does, in_front_of_it)
+}
+fn run_with_little_time(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, longest_without_a_window: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, mut in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
     let read = read_image(&image).map_err(|_| "not an image")?;
     let left = Rc::new(Cell::new(all_pages()));
     let m = Pretend(Rc::new(Program { image, now: Cell::new(1), memory_was_asked_for: Cell::new(ASKED_FOR.get()), held_at_the_start: HELD.get(), left: left.clone(), does: RefCell::new(Box::new(does)) }));
-    let mut run = Run::begin(m.clone(), &read, Asked { args: vec!["it".into(), "one".into()], input: "typed\n".into(), folder: String::new(), files, most_it_may_say: MOST_IT_MAY_SAY, screen: Some((800, 600)) })?;
+    let mut run = Run::begin(m.clone(), &read, Asked { args: vec!["it".into(), "one".into()], input: "typed\n".into(), folder: String::new(), files, most_it_may_say: MOST_IT_MAY_SAY, screen: Some((800, 600)), longest_without_a_window })?;
     let mut how = String::from("it goes on");
     let mut nothing_happened = false;
     for _ in 0..steps {
@@ -222,6 +225,10 @@ fn run_while(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: im
         match next {
             Next::Ended(e) => {
                 how = run.say_how(e);
+                break;
+            }
+            Next::ItsTimeWasUp => {
+                how = "its time was up".into();
                 break;
             }
             Next::MoreToDo => nothing_happened = false,
@@ -1997,6 +2004,37 @@ fn a_window_is_seen_and_hears_of_keys_the_pointer_and_that_it_should_close() {
     assert!(matches!(of(POINTER, 0)[..], [[_, SURFACE, x, y]] if (*x, *y) == (in_the_middle, in_the_middle)), "where the pointer came in: {:?}", of(POINTER, 0));
     assert!(matches!(of(POINTER, 3)[..], [[_, _, LEFT, 1], [_, _, LEFT, 0]]));
     assert!(matches!(of(KEYBOARD, 3)[..], [[_, _, A_KEY, 1], [_, _, A_KEY, 0]]));
+}
+
+#[test]
+fn who_leaves_the_screen_and_goes_on_has_no_window_any_more() {
+    let waits = || call(7, &[0, 0, 1000]);
+    let all = [shows_its_window("A game"), vec![waits(), call(3, &[ITS_SCREEN]), waits()]].concat();
+    let does = steps(move |step, _| all.get(step as usize).cloned().unwrap_or(call(EXIT, &[0])));
+    let seen = Rc::new(RefCell::new(vec![]));
+    let sees = seen.clone();
+    let ends = run_while(image_with(&program_file()), vec![], 10_000, does, move |run| {
+        sees.borrow_mut().push(run.window().is_some());
+        false
+    }).expect("it starts");
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert_eq!(*seen.borrow(), [false, true, false], "before it starts, while it waits with a window, and after it left");
+}
+
+#[test]
+fn time_passes_only_without_a_window_and_begins_again_when_it_closes() {
+    const LONGEST: u64 = 2_000_000_000;
+    let waits = |ms: u64| call(7, &[0, 0, ms]);
+    let closes_its_window = || call(3, &[ITS_SCREEN]);
+    let ends = |does: Vec<Do>| {
+        let program = steps(move |step, _| does.get(step as usize).cloned().unwrap_or(call(EXIT, &[0])));
+        run_with_little_time(image_with(&program_file()), vec![], 10_000, LONGEST, program, |_| false).expect("it starts").how
+    };
+    let (well, too_late) = ("It ended well (code 0).", "its time was up");
+    assert_eq!(ends(vec![waits(1500)]), well);
+    assert_eq!(ends(vec![waits(2500)]), too_late);
+    assert_eq!(ends([shows_its_window("A game"), vec![waits(60_000), closes_its_window(), waits(1500)]].concat()), well, "it can't save what it has to");
+    assert_eq!(ends([shows_its_window("A game"), vec![waits(60_000), closes_its_window(), waits(2500)]].concat()), too_late);
 }
 
 #[test]

@@ -14,10 +14,13 @@ pub struct Asked {
     pub files: Vec<(String, Vec<u8>)>,
     pub most_it_may_say: usize,
     pub screen: Option<(i32, i32)>,
+    pub longest_without_a_window: Nanoseconds,
 }
 pub struct Run<M: Machine> {
     linux: Linux<M>,
     given: BTreeMap<String, u64>,
+    longest_without_a_window: Nanoseconds,
+    until_without_a_window: Nanoseconds,
 }
 pub enum After {
     Has(Vec<u8>),
@@ -46,10 +49,22 @@ impl<M: Machine> Run<M> {
         let bytes = |t: &str| t.as_bytes().to_vec();
         let words = [&WORDS_AROUND_IT[..], if asked.screen.is_some() { &WORDS_ABOUT_THE_SCREEN } else { &[] }].concat();
         linux.begin(Start { args: asked.args.iter().map(|a| bytes(a)).collect(), words_around_it: words.iter().map(|w| bytes(w)).collect(), screen: asked.screen, folder: &folder, given: asked.input.as_bytes(), most_it_may_say: asked.most_it_may_say })?;
-        Ok(Run { linux, given })
+        let longest_without_a_window = asked.longest_without_a_window;
+        let until_without_a_window = linux.m.since_the_start().saturating_add(longest_without_a_window);
+        Ok(Run { linux, given, longest_without_a_window, until_without_a_window })
     }
     pub fn go_on(&mut self, until: Nanoseconds) -> Next {
-        self.linux.go_on(until)
+        if self.window().is_some() {
+            self.until_without_a_window = self.linux.m.since_the_start().saturating_add(self.longest_without_a_window);
+        }
+        let next = self.linux.go_on(until);
+        match next {
+            Next::Ended(_) => next,
+            _ if self.window().is_some() => next,
+            _ if self.linux.m.since_the_start() >= self.until_without_a_window => Next::ItsTimeWasUp,
+            Next::NothingUntil(t) => Next::NothingUntil(t.min(self.until_without_a_window)),
+            _ => next,
+        }
     }
     pub fn window(&self) -> Option<Window> {
         self.linux.screen.as_ref().and_then(|s| s.window())
