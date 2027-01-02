@@ -165,3 +165,34 @@ fn nothing_old_is_left_in_what_is_not_used() {
         assert!(ring.recover(seed).unwrap().0.kept == expected);
     }
 }
+
+#[test]
+fn what_was_cut_off_never_counts_instead_of_what_was_told_since() {
+    for (copy, starts_at) in (0..COPIES).flat_map(|c| [0, RING - 4, RING - 2].map(|at| (c, at))) {
+        let mut ring = Ring::new(1);
+        while ring.wal.next().offset < starts_at {
+            ring.append(b"before").unwrap();
+            ring.let_go_of(1);
+        }
+        let as_it_was = ring.disk.device().clone();
+        ring.append(&[0; 9000]).unwrap();
+        ring.kept.pop();
+        let what_it_lacks = copy * COPY + FIRST + (if starts_at == RING - 2 { 0 } else { starts_at }) + 1;
+        let whole = ring.disk.device().clone();
+        let mut disk = as_it_was;
+        for block in [what_it_lacks - 1, what_it_lacks + 1] {
+            disk.write(block, &whole.clone().block(block)).unwrap();
+        }
+        disk.write(what_it_lacks, &[7; BLOCK]).unwrap();
+        ring.disk = Mirrors::new(disk);
+        let (mut ring, was_torn) = ring.recover(1).unwrap();
+        assert!(was_torn && ring.kept.is_empty());
+        ring.disk.device().read_only = (copy * COPY..(copy + 1) * COPY).collect();
+        ring.append(b"told").unwrap();
+        ring.disk.device().read_only.clear();
+        ring.disk.device().write(what_it_lacks, &[0; BLOCK]).unwrap();
+        let ring = ring.recover(1).unwrap().0;
+        assert_eq!(ring.kept.len(), 1, "{copy} {starts_at}");
+        assert_eq!(ring.kept[0].0, b"told", "{copy} {starts_at}");
+    }
+}

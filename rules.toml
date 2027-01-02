@@ -2456,6 +2456,13 @@ without = "false"
 test = "frde-db/runs/tests/chaos.frde who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing"
 
 [[rule]]
+rule = "What was cut off never becomes whole later"
+file = "frde-db/wal/src/lib.frde"
+code = "wal.what_was_cut_off_never_comes_back(disk, &mut ring);"
+without = ""
+test = "frde-db/wal/tests/ring.frde what_was_cut_off_never_counts_instead_of_what_was_told_since"
+
+[[rule]]
 rule = "What is left of two rounds of the ring is never taken for one"
 file = "frde-db/wal/src/lib.frde"
 code = "wal.used > wal.blocks"
