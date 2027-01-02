@@ -967,7 +967,8 @@ any moment of it can be looked at and brought back. People have Undo for that, a
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
   files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model, a site or a person.
   What was still on its way when you erased it, such as the model's next step or the answer of a site, is cleaned as it arrives,
-  and isn't saved to a file. What code of the agent printed or answered goes too, if the
+  and isn't saved to a file. A program that was told something of it goes on, but one that still waits isn't started.
+  What code of the agent printed or answered goes too, if the
   request had seen the file, because nobody can tell where it had its words from.
 
 How it works: events are the transactions of [our database](database.md), and each field of the state, each file and each app is a fact in it, which knows

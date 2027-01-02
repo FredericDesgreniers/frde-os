@@ -490,9 +490,13 @@ impl EffectKind {
     pub fn watches(&self) -> bool {
         matches!(self, EffectKind::Web(w) if w.watch)
     }
-    pub(crate) fn forget_what_an_app_was_given(&mut self) -> bool {
-        let EffectKind::App { input, .. } = self else { return false };
-        core::mem::replace(input, Input::Tick) != Input::Tick
+    pub(crate) fn forget_what_it_was_given(&mut self) -> bool {
+        match self {
+            EffectKind::App { input, .. } => core::mem::replace(input, Input::Tick) != Input::Tick,
+            #[cfg(feature = "programs")]
+            EffectKind::Program(p) => p.forget(),
+            _ => false,
+        }
     }
     pub fn needs_network(&self) -> bool {
         !matches!(self, EffectKind::Power { .. } | EffectKind::App { .. }) && !self.is_a_program()

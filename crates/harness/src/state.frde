@@ -406,8 +406,12 @@ impl Effect {
 }
 
 impl Effect {
-    pub(crate) fn forget_what_an_app_was_given(&mut self) -> bool {
-        self.kind.forget_what_an_app_was_given()
+    pub(crate) fn forget_what_it_was_given(&mut self) -> bool {
+        let forgot = self.kind.forget_what_it_was_given();
+        if forgot {
+            self.size = request_size_beyond_what_always_fits(&self.kind, &self.of);
+        }
+        forgot
     }
 
     pub(crate) fn waits_for_an_app_since(&self) -> Option<u64> {
@@ -1503,7 +1507,7 @@ impl State {
                 }
                 self.effects.values_mut().filter(|e| may_quote(&e.of, path)).for_each(|e| {
                     e.may_quote_what_was_erased = true;
-                    e.forget_what_an_app_was_given();
+                    e.forget_what_it_was_given();
                 });
             }
             Body::Erased { path } => {
@@ -1863,12 +1867,10 @@ impl State {
                 false => "A request to the web didn't go through.",
             };
             self.signal(json!({"type": "failed", "text": says_not_where_it_went}));
-            self.put_in_chat(None, from, for_people);
         } else if quoted_in_the_chat.is_empty() {
-            self.say(from, for_people);
-        } else {
-            self.add_to_chat(ChatItem { at: self.now, from, text: for_people, turn: None, app: None, earlier_news_it_replaced: 0, of: quoted_in_the_chat });
+            return self.say(from, for_people);
         }
+        self.add_to_chat(ChatItem { at: self.now, from, text: for_people, turn: None, app: None, earlier_news_it_replaced: 0, of: quoted_in_the_chat });
     }
 
     pub(crate) fn apps_still_wait_for_something_to_show(&self, turn: TurnId) -> bool {
@@ -1925,6 +1927,11 @@ impl State {
     }
     pub(crate) fn programs_that_ran_each_time_the_system_went_down(&self) -> Vec<u64> {
         self.what_ran_each_time_the_system_went_down().filter(|(_, e)| e.kind.is_a_program()).map(|(id, _)| *id).collect()
+    }
+
+    #[cfg(feature = "programs")]
+    pub(crate) fn programs_that_wait_but_have_forgotten_what_for(&self) -> Vec<u64> {
+        self.effects.iter().filter(|(_, e)| matches!((&e.kind, e.state), (EffectKind::Program(p), EffectState::Waiting { .. }) if p.has_forgotten())).map(|(id, _)| *id).collect()
     }
 
     pub(crate) fn apps_that_worked_on_it_each_time_the_system_went_down(&self) -> Vec<String> {

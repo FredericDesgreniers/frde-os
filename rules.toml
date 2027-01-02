@@ -464,10 +464,38 @@ test = "crates/sim/tests/tools.frde code_may_have_words_that_apps_showed"
 
 [[rule]]
 rule = "What the model is shown of requests in doubt counts as seen too"
-file = "crates/harness/src/runtime.frde"
-code = "in_doubt.for_each(|e| self.quoted.list(&e.of));"
-without = "drop(in_doubt);"
+file = "crates/harness/src/model.frde"
+code = "in_doubt.iter().for_each(|(_, e)| quoted.list(&e.of));"
+without = "_ = in_doubt;"
 test = "crates/sim/tests/tools.frde code_may_have_words_of_requests_in_doubt"
+
+[[rule]]
+rule = "What the model is shown of programs that run counts as seen too"
+file = "crates/harness/src/model.frde"
+code = "programs.iter().for_each(|(_, e)| quoted.list(&e.of));"
+without = "_ = programs;"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
+
+[[rule]]
+rule = "What a program said in the chat counts as seen too"
+file = "crates/harness/src/model.frde"
+code = "chat.iter().for_each(|c| quoted.list(&c.of));"
+without = "_ = chat;"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
+
+[[rule]]
+rule = "What a program was told goes with the file that it was made from"
+file = "crates/harness/src/types.frde"
+code = "p.forget()"
+without = "{ _ = p; false }"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
+
+[[rule]]
+rule = "The chat knows which files a program had, also when it failed"
+file = "crates/harness/src/state.frde"
+code = "self.add_to_chat(ChatItem { at: self.now, from, text: for_people, turn: None, app: None, earlier_news_it_replaced: 0, of: quoted_in_the_chat });"
+without = "drop(quoted_in_the_chat); self.put_in_chat(None, from, for_people);"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
 
 [[rule]]
 rule = "Only results of plain commands can't have been said by code"

@@ -143,6 +143,16 @@ impl ProgramRun {
         }
         Ok(())
     }
+    pub(crate) fn forget(&mut self) -> bool {
+        let knew_something = !self.has_forgotten();
+        self.args.clear();
+        self.input.clear();
+        self.folder.clear();
+        knew_something
+    }
+    pub(crate) fn has_forgotten(&self) -> bool {
+        self.args.is_empty()
+    }
     pub fn folder(&self) -> &str {
         self.folder.trim_matches('/')
     }

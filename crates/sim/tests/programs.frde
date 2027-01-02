@@ -60,9 +60,16 @@ impl Machine {
         self.rt.effect_done(self.now, step.id, EffectResult::Ok(json!({"commands": [command]}).to_string())).unwrap();
         self.next_start()
     }
-    fn is_told_next(&mut self) -> Value {
+    fn answers(&mut self, step: u64, reply: Value) {
+        self.rt.effect_done(self.now, step, EffectResult::Ok(reply.to_string())).unwrap();
+    }
+    fn next_step(&mut self) -> (u64, Value) {
         self.now += 5000;
-        self.rt.pump(self.now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).expect("the next step").request
+        let step = self.rt.pump(self.now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Model { .. })).expect("the next step");
+        (step.id, step.request)
+    }
+    fn is_told_next(&mut self) -> Value {
+        self.next_step().1
     }
 }
 fn run(args: &[&str]) -> Value {
@@ -157,6 +164,69 @@ fn nothing_of_an_erased_file_comes_back_out_of_a_program() {
         }
         assert!(m.rt.state().erasing.is_empty());
         assert!(!m.rt.into_device().holds_even_packed("hunter2"));
+    }
+}
+
+#[test]
+fn words_that_a_request_had_from_a_program_go_with_the_file() {
+    for shown_in in ["programs", "what it said", "why it failed"] {
+        let mut m = Machine::new();
+        m.write("diary", "dear xyzzy");
+        for n in 0..30 {
+            m.write(&format!("{n}"), "-");
+        }
+        m.does(json!({"do": "prompt", "text": "go"})).unwrap();
+        let (step, _) = m.next_step();
+        m.answers(step, json!({"commands": [{"do": "run", "code": "os({do: 'program.run', args: ['sort', read('diary')]})"}], "done": true}));
+        let id = m.next_start();
+        match shown_in {
+            "programs" => {}
+            "what it said" => m.ends(id, "once xyzzy", vec![]),
+            _ => m.rt.program_done(m.now, id, Err("it broke".into())).unwrap(),
+        }
+        assert!(m.rt.state().turns.is_empty(), "the request is over");
+        m.does(json!({"do": "prompt", "text": "go on"})).unwrap();
+        let (step, request) = m.next_step();
+        assert!(!request["files"].to_string().contains("xyzzy"));
+        assert!(request[if shown_in == "programs" { "programs" } else { "chat" }].to_string().contains("xyzzy"), "{shown_in}: {request}");
+        m.answers(step, json!({"commands": [{"do": "run", "code": "print('xyzzy')"}]}));
+        let (_, request) = m.next_step();
+        assert!(request["results"].to_string().contains("xyzzy"), "{shown_in}: {request}");
+        m.does(json!({"do": "file.erase", "path": "diary"})).unwrap();
+        for _ in 0..300 {
+            m.now += 1000;
+            drop(m.rt.pump(m.now).unwrap());
+        }
+        assert!(m.rt.state().erasing.is_empty());
+        let kept = fos_json::to_string(m.rt.state());
+        assert!(!kept.contains("xyzzy"), "{shown_in}: {kept}");
+        assert!(!m.rt.into_device().holds_even_packed("xyzzy"), "{shown_in}: it's still on the disk");
+    }
+}
+
+#[test]
+fn a_program_that_waits_isnt_started_without_what_it_was_told() {
+    for it_ran_before_a_restart in [false, true] {
+        let mut m = Machine::new();
+        m.write("diary", "dear xyzzy");
+        let one_before_it = if it_ran_before_a_restart { None } else { Some(m.starts(run(&["sleep", "9"]))) };
+        m.does(json!({"do": "prompt", "text": "go"})).unwrap();
+        let (step, _) = m.next_step();
+        m.answers(step, json!({"commands": [{"do": "run", "code": "os({do: 'program.run', args: ['sort', read('diary')]})"}], "done": true}));
+        if it_ran_before_a_restart {
+            m.next_start();
+        }
+        m.does(json!({"do": "file.erase", "path": "diary"})).unwrap();
+        match one_before_it {
+            Some(id) => m.does(json!({"do": "effect.resolve", "id": id, "again": false})).map(drop).unwrap(),
+            None => m = m.starts_again(),
+        }
+        for _ in 0..20 {
+            m.now += 1000;
+            assert!(!m.rt.pump(m.now).unwrap().iter().any(|s| matches!(s.kind, EffectKind::Program(_))), "it starts without what it was told");
+        }
+        assert!(m.rt.state().effects.is_empty(), "it waits forever");
+        assert!(m.rt.state().chat.iter().any(|c| c.text.starts_with("A program didn't go through")), "{:?}", m.rt.state().chat);
     }
 }
 

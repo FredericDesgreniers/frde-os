@@ -1,7 +1,7 @@
 use crate::{
     kept::{apply_and_say_which_files_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
     library::Extension,
-    model::{LARGEST_TREE_TO_SHOW, model_request, parse_command, parse_reply, said_so_far},
+    model::{LARGEST_TREE_TO_SHOW, LeftByOthers, model_request, parse_command, parse_reply, said_so_far},
     past::{self, GoOnBefore, Hit, Loaded, Moment, Reads},
     permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM_APPS},
@@ -960,8 +960,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
         let what_each_can_be_asked_to_do = self.what_each_app_can_be_asked_to_do(cant_wait)?;
-        let in_doubt = self.state.effects.values().filter(|e| e.state == EffectState::Unknown);
-        in_doubt.for_each(|e| self.quoted.list(&e.of));
+        LeftByOthers::in_the(&self.state).note_what_it_may_quote(&self.quoted);
         let may_quote = self.what_this_may_quote(false);
         self.quoted.clear();
         Some(AppsForTheModel { as_someone_sees_them: apps, what_each_can_be_asked_to_do, may_quote })
@@ -1893,7 +1892,8 @@ impl<D: BlockDevice> Runtime<D> {
     fn finish(&mut self, id: u64, result: EffectResult) {
         self.unfinished_answer.take_if(|(of, _)| *of == id);
         let Some(effect) = self.state.effects.get(&id).cloned() else { return };
-        if effect.attempts > 0 {
+        let a_program_can_end_before_it_starts = effect.kind.is_a_program();
+        if effect.attempts > 0 || a_program_can_end_before_it_starts {
             self.led_by_unless_it_began_earlier(effect.cause, |rt| rt.take_result(id, effect, result));
         }
     }
@@ -2211,6 +2211,10 @@ impl<D: BlockDevice> Runtime<D> {
         }
         for id in self.state.programs_that_ran_each_time_the_system_went_down() {
             self.finish(id, EffectResult::Failed("the system went down each time that it ran, so it isn't started again".into()));
+        }
+        #[cfg(feature = "programs")]
+        for id in self.state.programs_that_wait_but_have_forgotten_what_for() {
+            self.finish(id, EffectResult::Failed("a file that it was told something of is being erased, so it isn't started".into()));
         }
         let effects = &self.state.effects;
         self.jobs.retain(|id, _| effects.contains_key(id));

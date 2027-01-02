@@ -159,6 +159,11 @@ fn printed_without_what_erasing_may_change(s: &State) -> String {
         c.text.truncate(c.text.find(BEFORE_WHAT_A_PROGRAM_SAID).map_or(c.text.len(), |at| at + BEFORE_WHAT_A_PROGRAM_SAID.len()));
     }
     s.chat.iter_mut().filter(|c| made_from_a_secret(&c.of)).for_each(|c| c.text.clear());
+    for e in s.effects.values_mut().filter(|e| made_from_a_secret(&e.of)) {
+        if let EffectKind::Program(p) = &mut e.kind {
+            (p.args, p.input, p.folder) = (vec![], String::new(), String::new());
+        }
+    }
     for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| made_from_a_secret(&f.of)) {
         (f.did, f.text) = (String::new(), String::new());
     }
