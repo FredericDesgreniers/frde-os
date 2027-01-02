@@ -80,8 +80,12 @@ impl Language {
     }
 
     pub fn node(&self, words: &[&str]) -> Command {
+        const CHROME_ON_A_MAC: &str = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome";
         let mut c = self.told("node".as_ref());
         c.args(words);
+        if cfg!(target_os = "macos") && std::env::var_os("CHROME").is_none() {
+            c.env("CHROME", CHROME_ON_A_MAC);
+        }
         c
     }
 

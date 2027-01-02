@@ -63,7 +63,7 @@ pub enum Results {
     Boots,
 }
 type NameAndText = (&'static str, &'static str);
-const DECIDE_ABOUT_TESTS: [NameAndText; 4] = [("check", include_str!("check.frde")), ("lang", include_str!("lang.frde")), ("marks", include_str!("marks.frde")), ("passed", include_str!("passed.frde"))];
+const DECIDE_ABOUT_TESTS: [NameAndText; 7] = [("run", include_str!("../../frde-lang/tools/src/run.frde")), ("turn", include_str!("../../frde-lang/tools/src/turn.frde")), ("tools", include_str!("../../frde-lang/tools/src/lib.frde")), ("check", include_str!("check.frde")), ("lang", include_str!("lang.frde")), ("marks", include_str!("marks.frde")), ("passed", include_str!("passed.frde"))];
 const DECIDES_ABOUT_RULES_TOO: NameAndText = ("rules", include_str!("rules.frde"));
 const DECIDE_ABOUT_BOOTS_TOO: [NameAndText; 2] = [("e2e", include_str!("e2e.frde")), ("vm", include_str!("vm.frde"))];
 impl Results {

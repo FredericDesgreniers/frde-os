@@ -43,7 +43,7 @@ WantedBy=default.target
 
 pub fn make_it(root: &Path, to: &Path) -> Res<()> {
     make(root)?;
-    let compile = Compile::by_hand(Layers::up_to(root, "db_server"))?;
+    let compile = Compile { keeps: PathBuf::new(), ..Compile::by_hand(Layers::up_to(root, "db_server"))? };
     let new = with_ending(to, ".new");
     compile.to(&new, &[&format!("main={}::db_client,db_server", root.join("frde-db/server/src/main.frde").display())])?;
     there_at_once(&new, to)

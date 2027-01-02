@@ -298,11 +298,11 @@ the same although a check would have skipped it. The list of known holes is alwa
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
-side in one turn, and then the compiler's own scripts, three at once, in another. What the
+side in one turn, and then the compiler's own tests, three at once, in another. What the
 machines of a landing need besides is built next to those. A checkout in which nothing
 changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
-the rest. The compiler's own scripts do so too. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
+the rest. The compiler's own tests do so too. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
 for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 

@@ -19,12 +19,12 @@ get() {
 get $file $sum
 export FRDE_RELEASED=$kept/$sum FRDE_RELEASED_STD=$PWD/target/std-$release
 of="$(cat os frde-lang/tools/src/*.frde frde-lang/tools/src/*/*.frde | sha256sum)"
-if ! [ -x $tools ] || [ "$(cat $tools.of 2> /dev/null)" != "$of" ]; then
+if ! [ -x $tools ] || ! [ -d "$FRDE_RELEASED_STD" ] || [ "$(cat $tools.of 2> /dev/null)" != "$of" ]; then
   get frde-std.tar $std_sum
   rm -rf "$FRDE_RELEASED_STD.$$"; mkdir -p "$FRDE_RELEASED_STD.$$" && tar -xf "$kept/$std_sum" -C "$FRDE_RELEASED_STD.$$" || exit 1
   [ -d "$FRDE_RELEASED_STD" ] || mv "$FRDE_RELEASED_STD.$$" "$FRDE_RELEASED_STD"; rm -rf "$FRDE_RELEASED_STD.$$"
   FRDE_KEEP= FRDE_STD=$FRDE_RELEASED_STD/lib.frde CARGO_MANIFEST_DIR=$PWD/frde-lang/tools "$FRDE_RELEASED" \
     "frde_tools=$PWD/frde-lang/tools/src/lib.frde::" "main=$PWD/frde-lang/tools/src/main.frde::frde_tools" --used $tools.$$.used -o $tools.$$ >&2 || { rm -f $tools.$$*; exit 1; }
-  mv $tools.$$.used $tools.used && mv $tools.$$ $tools && echo "$of" > $tools.of
+  rm -f $tools.of; mv $tools.$$.used $tools.used && mv $tools.$$ $tools && echo "$of" > $tools.of
 fi
 PATH="$HOME/.cargo/bin:$PATH" exec $tools "$@"

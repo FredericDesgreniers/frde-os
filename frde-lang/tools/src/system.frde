@@ -2,7 +2,7 @@ use crate::{
     compiler::{Compile, Released},
     every_file_in, folder_for, hash_of_files_and_their_names,
     layers::Layers,
-    run::{done, said},
+    run::{done, nice, said},
     there_at_once,
     vault::{self, lock},
     with_ending, write, Res,
@@ -53,7 +53,7 @@ pub fn page(with: &Compile, to: &Path) -> Res<()> {
     let web = Compile { layers: Layers::up_to(root, "web"), ..with.clone() };
     let [tells, first, new] = [".tells", ".first", ".new"].map(|e| with_ending(to, e));
     web.to(&tells, &["--web", "--tells"])?;
-    done(Command::new("node").arg(root.join("crates/web/tests/first.mjs")).args([&tells, &first]))?;
+    done(nice("node").arg(root.join("crates/web/tests/first.mjs")).args([&tells, &first]))?;
     web.to(&new, &["--web", "--first", &first.to_string_lossy()])?;
     there_at_once(&with_ending(&new, ".rest"), &with_ending(to, ".rest"))?;
     there_at_once(&new, to)?;

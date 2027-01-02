@@ -147,7 +147,7 @@ impl<'a> Layers<'a> {
 }
 
 pub fn cargo() -> Command {
-    Command::new(crate::home().join(".cargo/bin/cargo"))
+    crate::run::nice(crate::home().join(".cargo/bin/cargo"))
 }
 
 pub fn folder(layer: &str) -> String {

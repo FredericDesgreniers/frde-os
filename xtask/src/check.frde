@@ -57,8 +57,8 @@ impl Crate {
 }
 
 pub fn nice(program: &str) -> Command {
-    let mut c = Command::new("nice");
-    c.args(["-n10", program]).current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
+    let mut c = frde_tools::run::nice(program);
+    c.current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
     c
 }
 

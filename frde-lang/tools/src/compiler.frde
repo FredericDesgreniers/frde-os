@@ -1,7 +1,7 @@
 use crate::{
     every_file_in, folder_for, hash_of_files_and_their_names, home,
     layers::{compiler_itself, Layers},
-    run::{done, ends_and_says, first, said, LONG_FOR_A_COMPILE},
+    run::{done, ends_and_says, first, nice, said, LONG_FOR_A_COMPILE},
     there_at_once,
     vault::lock,
     with_ending, write, Res,
@@ -17,7 +17,7 @@ pub const WHERE_IT_IS: &str = "target/frde";
 pub const MADE_BY: &str = "FRDE";
 pub const KEEPS: &str = "FRDE_KEEP";
 
-// WHY: `./os` looked over both of these in the same moment, and nothing else may take its word for it.
+// WHY: `./os` only starts a compiler and unpacks a std that have the sums in it, and says here where they are. So nothing else may say that.
 pub struct Released {
     pub compiler: PathBuf,
     pub its_std: PathBuf,
@@ -47,7 +47,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
     let released = Released::that_was_looked_over()?;
     let once = |from: &Path, to: &Path, more: &[&str]| {
         let _ = fs::remove_file(to);
-        let mut c = Command::new(from);
+        let mut c = nice(from);
         c.current_dir(&at).args(compiler_itself("")).arg("-o").arg(to).args(more).env("CARGO_MANIFEST_DIR", &at).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, "");
         let said = ends_and_says(&mut c, LONG_FOR_A_COMPILE)?;
         if said.ok() && to.is_file() { Ok(()) } else { Err(format!("{} can't make the compiler ({}):\n{}", from.display(), said.code, first(40, &String::from_utf8_lossy(&said.out)))) }
@@ -164,10 +164,7 @@ impl<'a> Compile<'a> {
     }
 
     fn command(&self, file: &Path, more: &[&str]) -> Res<Command> {
-        let mut c = if self.politely { Command::new("nice") } else { Command::new(&self.by) };
-        if self.politely {
-            c.arg("-n10").arg(&self.by);
-        }
+        let mut c = if self.politely { nice(&self.by) } else { Command::new(&self.by) };
         c.current_dir(self.layers.root.join("frde-lang")).args(self.layers.words()?).arg("-o").arg(file).args(more);
         c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);
         if self.layers.wanted == "kernel" {

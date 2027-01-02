@@ -90,13 +90,18 @@ fn files_that_can_be_in_a_program_with(folder: &Path, files: &[String], its: &[S
     (all.into_iter().map(|f| folder.join(f)).collect(), text)
 }
 
+fn all_that_makes_it() -> Vec<PathBuf> {
+    let ours_also_for_a_copy = ["os", "frde-lang/target/frde", "frde-lang/target/vault.elf"].into_iter().map(String::from);
+    let tools = ["compiler", "layers", "lib", "run", "system", "vault"].map(|f| format!("frde-lang/tools/src/{f}.frde"));
+    ours_also_for_a_copy.chain(tools).map(|f| root().join(f)).collect()
+}
+
 fn hash_of_all_that_decides_what_is_made(folder: &Path, its: &[String], words: &str) -> Res<String> {
     let (mut all, text) = files_that_can_be_in_a_program_with(folder, &files_that_nothing_made(folder)?, its);
     for library in words.split_whitespace().filter_map(|w| Some(w.split_once("=/")?.1.split_once("/src/lib.rs")?.0)) {
         all.extend(every_file_in(&Path::new("/").join(library)));
     }
-    let ours_also_for_a_copy = ["frde", "vault.elf"].map(|f| root().join("frde-lang/target").join(f));
-    all.extend(ours_also_for_a_copy);
+    all.extend(all_that_makes_it());
     let another_compiler_if_someone_asks_for_it = std::env::var_os("FRDE");
     all.extend(another_compiler_if_someone_asks_for_it.map(|f| root().join("frde-lang").join(f)).filter(|f| f.is_file()));
     let mut said: Vec<_> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v)).filter(|(k, _)| k.starts_with("FRDE") || text.contains(&format!("env!(\"{k}\""))).collect();
@@ -384,15 +389,25 @@ fn hash_of_all_that_decides_whether_they_pass(source: &[PathBuf], made: &Path) -
     hash_with(&source.iter().map(|f| f.as_path()).chain([made]).collect::<Vec<_>>(), "")
 }
 
+fn run(test: &str) -> Command {
+    let mut c = nice(root().join("target/frde-tools").to_str().unwrap());
+    c.args(["language", test]).env(TAKEN, "taken").env_remove(compiler::MADE_BY);
+    c
+}
+
+fn files_that_decide_whether_they_pass() -> Res<Vec<PathBuf>> {
+    let list = said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "os", "frde-lang", "crates/json", "crates/json-derive", "crates/web-ui", "crates/web-data", "crates/web-db", "assets/fonts"]))?;
+    Ok(list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect())
+}
+
 pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if let Err(why) = compiler() {
         return vec![why];
     }
-    let list = match said(Command::new("git").current_dir(root()).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard", "frde-lang", "crates/json", "crates/json-derive", "crates/web-ui", "crates/web-data", "crates/web-db", "assets/fonts"])) {
-        Ok(list) => list,
+    let files = match files_that_decide_whether_they_pass() {
+        Ok(files) => files,
         Err(why) => return vec![why],
     };
-    let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
     let made = root().join("frde-lang/target/frde");
     let tried = hash(&[&made]);
     let all = hash_of_all_that_decides_whether_they_pass(&files, &made);
@@ -400,11 +415,6 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     if to_do.is_empty() {
         return vec![];
     }
-    let run = |name: &str| {
-        let mut c = nice(root().join("target/frde-tools").to_str().unwrap());
-        c.args(["language", name]).env(TAKEN, "taken").env_remove(compiler::MADE_BY);
-        c
-    };
     let test = |name: &&str| {
         let name = *name;
         passed.forget_as_it_runs_again(name, &all);
@@ -516,6 +526,18 @@ mod tests {
                 panic!("{file}: {why}");
             }
         }
+    }
+
+    #[test]
+    fn our_tests_of_the_compiler_have_our_turn() {
+        assert!(run("random").get_envs().any(|(name, value)| name == TAKEN && value.is_some_and(|v| !v.is_empty())), "it would wait for the turn that we have while we wait for it");
+    }
+
+    #[test]
+    fn what_makes_a_program_or_says_what_may_be_downloaded_decides_whether_it_is_made_and_tried_again() {
+        let has = |all: &[PathBuf], file: &str| all.contains(&root().join(file));
+        let (makes, tries) = (all_that_makes_it(), files_that_decide_whether_they_pass().unwrap());
+        assert!(["os", "frde-lang/tools/src/system.frde", "frde-lang/tools/src/layers.frde"].iter().all(|f| has(&makes, f) && has(&tries, f)));
     }
 
     #[test]

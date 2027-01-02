@@ -88,6 +88,12 @@ pub fn ends_and_says(by: &mut Command, seconds: u64) -> Res<Ended> {
     keep(by, seconds, true)
 }
 
+pub fn nice(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut c = Command::new("nice");
+    c.arg("-n10").arg(program);
+    c
+}
+
 pub fn shows(by: &mut Command) -> Res<()> {
     let over = by.status().map_err(|e| format!("{}: {e}", by.get_program().display()))?;
     if over.success() { Ok(()) } else { Err(format!("{} ended with {}", by.get_program().display(), code(over))) }

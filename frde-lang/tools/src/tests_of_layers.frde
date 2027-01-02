@@ -3,7 +3,7 @@ use crate::{
     folder_for,
     layers::{cargo, folder, Layers, Tests},
     read,
-    run::{done, shows, wait_at_most},
+    run::{done, shows},
     turn::turn_unless_taken,
     vault, Res,
 };
@@ -13,7 +13,7 @@ use std::{
     process::Command,
 };
 
-const LONG_FOR_ALL_TESTS_OF_A_FILE: u64 = 900;
+const ENDS_WHAT_THEY_STARTED_TOO: [&str; 2] = ["timeout", "900"];
 
 fn with_tests(root: &Path) -> Vec<String> {
     let mut crates: Vec<String> = fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
@@ -44,8 +44,9 @@ fn run(root: &Path, layer: &str, tests: &str, names: &[String]) -> Res<()> {
     let _ = fs::remove_file(&program);
     let vault = vault::piece_for_the_system(root)?;
     Compile::by_hand(layers)?.to(&program, &["--with", &vault.to_string_lossy()])?;
-    let mut tests = Command::new(&program).args(names).current_dir(&at).env("CARGO_MANIFEST_DIR", &at).env("FAR", root.join("target/release/fos-far")).spawn().map_err(|e| e.to_string())?;
-    if wait_at_most(&mut tests, LONG_FOR_ALL_TESTS_OF_A_FILE).is_ok_and(|over| over.success()) { Ok(()) } else { Err(format!("{layer} {} failed", program.display())) }
+    let [timeout, seconds] = ENDS_WHAT_THEY_STARTED_TOO;
+    let tests = Command::new(timeout).arg(seconds).arg(&program).args(names).current_dir(&at).env("CARGO_MANIFEST_DIR", &at).env("FAR", root.join("target/release/fos-far")).status();
+    if tests.is_ok_and(|over| over.success()) { Ok(()) } else { Err(format!("{layer} {} failed", program.display())) }
 }
 
 pub fn run_those_of(root: &Path, words: &[String]) -> Res<()> {
