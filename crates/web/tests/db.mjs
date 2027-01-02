@@ -312,6 +312,7 @@ async function whileALongAnswerComesItSaysThatItListens({ open, anotherComputer 
   const [deals] = overview.kinds, later = { ...overview, last: 9, kinds: [{ ...deals, begins_with: "account/", called: "Accounts" }, { ...deals, called: "Trades" }] };
   anotherComputer.say(JSON.stringify({ told: { tab: again.tab, n: again.n, looked: { upto: 9, shown: { overview: later } } } }) + "\n");
   await db.until(`all(".data-fold > button").map((b) => b.querySelector("span").textContent).join() === "Browse,Accounts,Trades"`);
+  if (!(await db.run(`all(".data-fold > button")[0].ariaExpanded === "true"`))) fail("the list of all begins folded");
   await heardSoon((note) => note.ask?.question.things?.under === "account/");
 }
 

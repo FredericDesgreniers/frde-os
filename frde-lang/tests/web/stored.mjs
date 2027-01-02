@@ -18,6 +18,9 @@ export default async function () {
   globalThis.broken = () => { throw Error("the address ran as a script"); };
   await becomes("without an address of its own it shows what happened", () => all("tbody tr").length, 1);
   is("what a database says is text", one("tbody").textContent.includes("Put <b>it</b> there"), true);
+  is("the program says whether the list of all begins open", fold("Browse").ariaExpanded, "false");
+  fold("Browse").click();
+  await becomes("and it opens", () => links(".data-fold nav").includes("#/db/all"), true);
   for (const k of ["Aa/", "BB/"]) if (fold(k).ariaExpanded !== "true") fold(k).click();
   await becomes("each kind gets its answer, whatever it's called", () => all(".data-fold .data-go").map((a) => a.textContent).filter((t) => t.startsWith("The ")).join(), "The Aa/one,The BB/one");
   is("every address begins as the program wants", links(".data-sidebar").every((a) => a.startsWith("#/db/")) && links(".data-sidebar").length > 3, true);
@@ -27,6 +30,14 @@ export default async function () {
   is("which also says where else it can be seen", links(".data-pane").includes("#/home"), true);
   location.hash = "#/db/thing/BB/one";
   await becomes("or that it's nowhere else", () => one(".data-pane")?.textContent.includes("The BB/one") && !links(".data-pane").includes("#/home"), true);
+
+  const empty = () => `${one(".data-empty")?.textContent} ${links(".data-strip").filter((a) => a.startsWith("#/db/in/"))}`;
+  location.hash = "#/db/in/Empty/";
+  await becomes("where nothing is now, the program says what that means and where else to look", empty, "None runs now #/db/in/BB/");
+  location.hash = "#/db/in/Empty%20too/";
+  await becomes("or only that nothing is there", empty, "Nothing here ");
+  location.hash = "#/db/in/Empty/?then=1";
+  await becomes("and says nothing of now about another time", empty, "Nothing here ");
 
   location.hash = "#/db/room/";
   const tiles = () => all(".data-tile"), box = (o) => o.getBoundingClientRect(), map = () => box(one(".data-tiles"));
