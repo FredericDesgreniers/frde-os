@@ -418,7 +418,6 @@ pub(crate) enum CannotOpen {
 
 type EventThatToldOfIt = u64;
 
-// WHY: an earlier version only saved apps with the whole state, so its disk may not know of one, or have it as it was before.
 fn views_that_the_disk_has_to_be_told<D: BlockDevice>(db: &mut Db<D>, state: &State, saved: &mut SavedState, should_know: BTreeMap<Vec<u8>, EventThatToldOfIt>) -> Facts {
     let (known, mut out) = (all_that_is_known(db.last_number()), Facts::new());
     for (entity, since) in should_know {
