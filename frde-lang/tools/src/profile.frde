@@ -1,0 +1,82 @@
+use crate::{
+    compiler::Compile,
+    folder_for,
+    layers::Layers,
+    read,
+    run::{done, said, shows},
+    Res,
+};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+type Start = u64;
+type Length = u64;
+
+struct Functions(Vec<(Start, Length, String)>);
+
+impl Functions {
+    fn of(map: &str) -> Option<Functions> {
+        let line = |l: &str| {
+            let mut parts = l.splitn(3, ' ');
+            Some((u64::from_str_radix(parts.next()?, 16).ok()?, parts.next()?.parse().ok()?, parts.next()?.to_string()))
+        };
+        let mut all: Vec<_> = map.lines().map(line).collect::<Option<_>>()?;
+        all.sort();
+        Some(Functions(all))
+    }
+    fn with(&self, at: u64) -> String {
+        const WHERE_THE_SYSTEM_BEGINS: u64 = 1 << 40;
+        let before = self.0.partition_point(|(start, ..)| *start <= at).checked_sub(1).map(|i| &self.0[i]);
+        match before.filter(|(start, length, _)| at < start + length) {
+            Some((.., name)) => name.clone(),
+            None if at < WHERE_THE_SYSTEM_BEGINS => format!("{at:#x}"),
+            None => "the system".into(),
+        }
+    }
+}
+
+fn where_it_was(samples: &str, functions: &Functions) -> Vec<(usize, String)> {
+    let mut times: BTreeMap<String, usize> = BTreeMap::new();
+    for at in samples.lines().filter_map(|l| u64::from_str_radix(l.trim(), 16).ok()) {
+        *times.entry(functions.with(at)).or_default() += 1;
+    }
+    let mut all: Vec<_> = times.into_iter().map(|(name, n)| (n, name)).collect();
+    all.sort_by(|a, b| b.cmp(a));
+    all
+}
+
+fn as_who_asked() -> Res<Vec<String>> {
+    let id = |which: &str| Ok::<_, String>(said(Command::new("id").arg(which))?.trim().to_string());
+    let home = std::env::var("HOME").map_err(|_| "HOME isn't set")?;
+    Ok(["setpriv", "--reuid", &id("-u")?, "--regid", &id("-g")?, "--init-groups", "env", &format!("HOME={home}")].map(String::from).to_vec())
+}
+
+pub fn show_where_the_time_goes(root: &Path, layer: &str, file: &Path, args: &[String]) -> Res<()> {
+    let run = folder_for(root.join("frde-lang/target/run"))?;
+    let [map, program, perf] = ["map", "profiled", "perf"].map(|f| run.join(f));
+    let compile = Compile::by_hand(Layers::up_to(root, layer))?;
+    compile.to_with_a_map(&program, &[&compile.layers.and_a_program(file)?], &map)?;
+    shows(Command::new("sudo").args(["perf", "record", "-q", "-F", "5000", "-o"]).arg(&perf).args(as_who_asked()?).arg(&program).args(args).stdout(Stdio::null()))?;
+    done(Command::new("sudo").args(["chmod", "a+r"]).arg(&perf))?;
+    let samples = said(Command::new("sudo").args(["perf", "script", "-F", "ip", "-i"]).arg(&perf))?;
+    let all = where_it_was(&samples, &Functions::of(&read(&map)?).ok_or("the map of the program isn't one")?);
+    let sum: usize = all.iter().map(|(n, _)| n).sum();
+    for (n, name) in all.iter().take(28) {
+        println!("{:5.1}% {}", 100.0 * *n as f64 / sum as f64, name.chars().take(120).collect::<String>());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_counts_for_the_function_that_it_is_in() {
+        let map = Functions::of("20 16 b c\n10 8 a\n").unwrap();
+        assert_eq!(where_it_was(" 10\n17\n18\n2f\n29\n20\nffffffff81000000\n\n30\n", &map), [(3, "b c".into()), (2, "a".into()), (1, "the system".into()), (1, "0x30".into()), (1, "0x18".into())]);
+    }
+}

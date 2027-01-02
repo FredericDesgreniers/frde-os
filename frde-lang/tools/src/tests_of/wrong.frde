@@ -1,0 +1,45 @@
+use super::{name_of, parts, try_all, what_differs, Language};
+use crate::{new_folder, read, run::{ends_and_says, LONG_FOR_A_COMPILE}, write, Res};
+use std::collections::BTreeMap;
+
+const SIXTEEN_AS_EACH_TAKES_LESS_THAN_A_SECOND: usize = 16;
+// WHY: one without an end isn't refused, and nobody should wait long for it.
+const LONG_FOR_A_SMALL_ONE: u64 = 60;
+
+pub fn run(language: &Language, given: &[String]) -> Res<String> {
+    let to = new_folder(language.at.join("target/run/wrong"))?;
+    let files = if given.is_empty() { language.files("tests/wrong", &[".frde"])? } else { given.to_vec() };
+    let mut programs: BTreeMap<String, String> = BTreeMap::new();
+    for file in &files {
+        for (header, text) in parts(&read(language.at.join(file))?) {
+            let mut words = header.split_whitespace();
+            let name = format!("{}-{}{}", name_of(file), words.next().unwrap_or_default(), if words.next().is_some() { "+more" } else { "" });
+            if programs.insert(name.clone(), text).is_some() {
+                return Err(format!("{name} is there twice"));
+            }
+        }
+    }
+    let prints: BTreeMap<String, String> = parts(&read(language.at.join("tests/wrong/right.out"))?).into_iter().map(|(header, text)| (header.split(' ').next().unwrap().to_string(), text)).collect();
+    let one = |(name, text): &(String, String)| -> Res<()> {
+        let (source, made) = (to.join(format!("{name}.frde")), to.join(format!("{name}.out")));
+        write(&source, if text.contains("fn main") { text.clone() } else { format!("{text}fn main() {{}}\n") })?;
+        let (what, made) = (format!("a={}", source.display()), made.to_string_lossy());
+        let json = ["fos_json_derive=std/json_derive.frde", "fos_json=../crates/json/src/lib.frde::fos_json_derive"];
+        let with = if name.starts_with("json-") { &json[..] } else { &[] };
+        let compiled = ends_and_says(language.told(&language.frde).args(with).args([&what[..], "-o", &made]), LONG_FOR_A_SMALL_ONE)?;
+        if name.ends_with("+more") {
+            return if compiled.ok() { Ok(()) } else { Err(format!("frde-lang refuses it now\n{}", compiled.first(4))) };
+        }
+        if !name.contains("right-") {
+            return if compiled.code == 1 { Ok(()) } else { Err(format!("is wrong, and isn't refused ({})", compiled.code)) };
+        }
+        if !compiled.ok() {
+            return Err(format!("is right, and is refused\n{}", compiled.first(4)));
+        }
+        let that_is_how_it_ends_as_it_waits_for_itself = name.ends_with("-race_rw_guard_ref");
+        let said = ends_and_says(&mut language.told(made[..].as_ref()), if that_is_how_it_ends_as_it_waits_for_itself { 10 } else { LONG_FOR_A_COMPILE })?.said();
+        let wanted = prints.get(name).ok_or("right.out doesn't have it")?;
+        if said == *wanted { Ok(()) } else { Err(format!("prints something else: {}", what_differs(wanted, &said))) }
+    };
+    try_all(&programs.into_iter().collect::<Vec<_>>(), SIXTEEN_AS_EACH_TAKES_LESS_THAN_A_SECOND, |(name, _)| name.clone(), one)
+}

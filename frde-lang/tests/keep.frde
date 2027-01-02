@@ -1,5 +1,5 @@
 //1 // A line more, so everything after it is somewhere else, and a panic says so.
-// `i.sh` compiles this step by step, each time with what it kept from the last one.
+// `./os language again` compiles this step by step, each time with what it kept from the last one.
 use std::{collections::HashMap, fmt::Display};
 
 //2 // Nothing needs this but `main`.

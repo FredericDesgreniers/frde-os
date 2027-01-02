@@ -1,11 +1,15 @@
 use crate::{
     comments, e2e, lang, marks, names,
-    passed::{built, each, hash, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results, Turn},
+    passed::{built, hash_of_all_files_of_this_checkout, remember_that_all_is_fine_with, turn, turn_to_build_unless_all_is_fine, HowMuch, Passed, Results},
     rules, steps, unused,
     vm::root,
 };
 use fos_json::{FromJson, Value};
 use fos_sim::rounds::TENTH;
+use frde_tools::{
+    hash,
+    turn::{each, Turn},
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
@@ -53,8 +57,8 @@ impl Crate {
 }
 
 pub fn nice(program: &str) -> Command {
-    let mut c = Command::new("nice");
-    c.args(["-n10", program]).current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
+    let mut c = frde_tools::run::nice(program);
+    c.current_dir(root()).env_remove(steps::WHERE_A_QUEUE_READS_THEM).env_remove("FRDE_REVIEWS");
     c
 }
 
@@ -352,7 +356,7 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
             for file in files.iter().filter(has_a_test_that_failed) {
                 let Some(n) = tenth else { break };
                 let words = file.trim_start_matches("crates/").replace("frde-db/access/", "frde_db/").replace("frde-db/", "db_").trim_end_matches(".frde").replace("/tests/", " ");
-                println!("The long random tests did a tenth of their rounds, which is another one after each change. To repeat these: {TENTH}={n} frde-lang/tests.sh {words}");
+                println!("The long random tests did a tenth of their rounds, which is another one after each change. To repeat these: {TENTH}={n} ./os test {words}");
             }
             return Some(false);
         }
@@ -382,7 +386,7 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
 fn tests_that_really_run(programs: &[Program]) -> BTreeSet<String> {
     let cases = e2e::CASES.iter().map(|c| format!("e2e {}", c.0));
     let tests = programs.iter().flat_map(|p| tests_it_does_not_skip(&p.path).into_iter().map(move |test| { let (file, test) = p.file_and_name_as_in_our_lists(&test); format!("{file} {test}") }));
-    cases.chain(tests).chain(lang::TESTS_OF_THE_COMPILER_LONGEST_FIRST.map(String::from)).chain(lang::IN_CHROME.map(String::from)).collect()
+    cases.chain(tests).chain(lang::tests_of_the_compiler()).chain(lang::IN_CHROME.map(String::from)).collect()
 }
 
 fn attacks_that_do_not_happen(layers: &Layers, running: &BTreeSet<String>) -> Vec<String> {

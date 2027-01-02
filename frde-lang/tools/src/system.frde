@@ -1,0 +1,118 @@
+use crate::{
+    compiler::{Compile, Released},
+    every_file_in, folder_for, hash_of_files_and_their_names,
+    layers::Layers,
+    run::{done, nice, said},
+    there_at_once,
+    vault::{self, lock},
+    with_ending, write, Res,
+};
+use std::{
+    fs::{self, File},
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const WHERE_AN_APP_IS: &str = "0x7f8000000000";
+// WHY: the browser itself never lets an app have more memory than this.
+const MEGABYTES_FOR_AN_APP: &str = "2048";
+
+fn one_at_a_time(root: &Path) -> Res<File> {
+    lock(&folder_for(root.join("frde-lang/target"))?.join("lock"))
+}
+
+// WHY: what runs the apps is a program of its own, which goes into the kernel.
+pub fn kernel(with: &Compile, features: &str, to: &Path) -> Res<()> {
+    let root = with.layers.root;
+    let target = folder_for(root.join("frde-lang/target/run"))?;
+    let _one_at_a_time = one_at_a_time(root)?;
+    let vault = vault::piece_for_the_system(root)?;
+    let of = |wanted: &'static str, features| Compile { layers: Layers { features, ..Layers::up_to(root, wanted) }, ..with.clone() };
+    let (new, apps) = (target.join("space.new"), target.join("space.elf"));
+    of("run", "alone").to(&new, &["--at", WHERE_AN_APP_IS])?;
+    let is_another_one = fs::read(&new).ok() != fs::read(&apps).ok();
+    if is_another_one {
+        there_at_once(&new, &apps)?;
+    }
+    let kernel = with_ending(to, ".new");
+    of("kernel", features).to(&kernel, &["--efi", "--with", &vault.to_string_lossy(), "--proven", "proven.txt"])?;
+    there_at_once(&kernel, to)
+}
+
+pub fn apps_for_pages(with: &Compile, to: &Path) -> Res<()> {
+    let _one_at_a_time = one_at_a_time(with.layers.root)?;
+    let new = with_ending(to, ".new");
+    Compile { layers: Layers::up_to(with.layers.root, "run"), ..with.clone() }.to(&new, &["--web", "--room", MEGABYTES_FOR_AN_APP])?;
+    there_at_once(&new, to)
+}
+
+// WHY: it ends up in two files: what ran in the first seconds of some visits, and the rest, which pages load after it.
+pub fn page(with: &Compile, to: &Path) -> Res<()> {
+    let root = with.layers.root;
+    let _one_at_a_time = one_at_a_time(root)?;
+    let web = Compile { layers: Layers::up_to(root, "web"), ..with.clone() };
+    let [tells, first, new] = [".tells", ".first", ".new"].map(|e| with_ending(to, e));
+    web.to(&tells, &["--web", "--tells"])?;
+    done(nice("node").arg(root.join("crates/web/tests/first.mjs")).args([&tells, &first]))?;
+    web.to(&new, &["--web", "--first", &first.to_string_lossy()])?;
+    there_at_once(&with_ending(&new, ".rest"), &with_ending(to, ".rest"))?;
+    there_at_once(&new, to)?;
+    fs::remove_file(&tells).map_err(|e| e.to_string())
+}
+
+fn goes_into_the_tool(root: &Path) -> Vec<PathBuf> {
+    let folders = ["xtask", "assets", "crates", "frde-db", "frde-lang/layers", "frde-lang/tools"].map(|f| root.join(f));
+    let all = folders.iter().flat_map(|f| every_file_in(f)).filter(|f| !f.components().any(|c| ["tests", "target"].iter().any(|n| c.as_os_str() == *n)));
+    all.chain(["os", "Cargo.lock", "frde-lang/std/json_derive.frde", "frde-lang/std/hashbrown.frde", "frde-lang/target/vault.elf"].map(|f| root.join(f))).collect()
+}
+
+// WHY: always with the released compiler, and with the std that is in that. This tool says whether the compiler here works, so a mistake in that one mustn't be able to make it say so.
+pub fn tool(root: &Path) -> Res<PathBuf> {
+    let target = folder_for(root.join("target"))?;
+    let vault = vault::piece_for_the_system(root)?;
+    let _one_at_a_time = lock(&target.join("xtask.lock"))?;
+    let (to, of) = (target.join("xtask"), target.join("xtask.of"));
+    let now = hash_of_files_and_their_names(&goes_into_the_tool(root), "");
+    if to.is_file() && fs::read_to_string(&of).is_ok_and(|then| then == now) {
+        return Ok(to);
+    }
+    let _ = fs::remove_file(&of);
+    let Released { compiler, its_std } = Released::that_was_looked_over()?;
+    let with = Compile { layers: Layers::up_to(root, "xtask"), by: compiler, its_std: its_std.join("lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: Some(to.clone()), politely: false, edition: PathBuf::new() };
+    let new = target.join("xtask.new");
+    with.to(&new, &["--with", &vault.to_string_lossy()])?;
+    there_at_once(&new, &to)?;
+    write(&of, now)?;
+    Ok(to)
+}
+
+pub fn small_fonts(root: &Path) -> Res<()> {
+    const LETTERS_OF_MOST_FIRST_SCREENS: &str = "U+20-7E,U+B7,U+2013,U+2014,U+2018,U+2019,U+201C,U+201D,U+2026";
+    for name in ["regular", "semibold"] {
+        let mut c = Command::new("python3");
+        c.current_dir(root.join("assets/fonts")).args(["-m", "fontTools.subset"]).arg(format!("ui-{name}.otf")).arg(format!("--output-file=ui-{name}-common.otf"));
+        done(c.args(["--legacy-kern", "--layout-features=", "--name-IDs=", "--notdef-outline", "--no-hinting"]).arg(format!("--unicodes={LETTERS_OF_MOST_FIRST_SCREENS}"))).map_err(|e| format!("{e}\nIt needs python3-fonttools."))?;
+    }
+    Ok(())
+}
+
+pub fn how_much_never_fails(with: &Compile, shown: usize) -> Res<()> {
+    let root = with.layers.root;
+    let kernel = Layers::up_to(root, "kernel");
+    let mut c = Command::new(&with.by);
+    c.current_dir(root.join("frde-lang")).args(["check", "--sure"]).args(kernel.words()?);
+    c.env("FRDE_OS_EDITION", &with.edition).env("CARGO_PKG_VERSION", "0.1.0").env("CARGO_MANIFEST_DIR", root.join("crates/kernel")).env("FRDE_STD", &with.its_std);
+    let all = said(&mut c)?;
+    let here = format!("{}/", root.join("frde-lang").display());
+    println!("{}", all.lines().last().unwrap_or_default());
+    let mut unclear: Vec<(usize, String)> = vec![];
+    for why in all.lines().filter_map(|l| Some(format!("isn{}", l.split_once("it isn").filter(|_| l.contains("isn't clear"))?.1.replace(&here, "")))) {
+        match unclear.iter_mut().find(|(_, w)| *w == why) {
+            Some((n, _)) => *n += 1,
+            None => unclear.push((1, why)),
+        }
+    }
+    unclear.sort_by(|a, b| b.cmp(a));
+    unclear.iter().take(shown).for_each(|(n, why)| println!("{n:7} {why}"));
+    Ok(())
+}

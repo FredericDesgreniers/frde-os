@@ -1,11 +1,11 @@
 use crate::{
     check::names,
     land::git,
-    passed::{hex, Passed},
+    passed::Passed,
     vm::root,
 };
 use fos_sim::rounds::TENTH;
-use crate::sha1::Sha1;
+use frde_tools::{hex, sha1::Sha1};
 use std::{
     collections::{BTreeSet, HashMap},
     fs,
@@ -183,8 +183,9 @@ mod tests {
     use crate::{
         check::{self, nice, usual, Program},
         lang,
-        passed::{each, HowMuch::{self, ATenthOfTheRounds, Everything, WhatCouldDoSomethingElse}},
+        passed::HowMuch::{self, ATenthOfTheRounds, Everything, WhatCouldDoSomethingElse},
     };
+    use frde_tools::{turn::each, vault};
     use std::{
         process::Command,
         sync::atomic::{AtomicUsize, Ordering::Relaxed},
@@ -390,8 +391,7 @@ mod tests {
     #[test]
     fn all_that_rustc_made_belongs_to_whoever_calls_a_part_of_it() {
         let it = Try::new("marks-vault");
-        assert!(nice("./vault.sh").arg("--if-older").current_dir(root().join("frde-lang")).status().unwrap().success());
-        let (vault, other) = (root().join("frde-lang/target/vault.elf"), it.dir.join("other.elf"));
+        let (vault, other) = (vault::piece_for_the_system(&root()).unwrap(), it.dir.join("other.elf"));
         fs::write(&other, [fs::read(&vault).unwrap(), vec![0]].concat()).unwrap();
         let lib = "extern \"C\" { fn vault_random(to: *mut u8, n: usize); }
             pub fn random() -> bool { let mut b = [0u8; 32]; unsafe { vault_random(b.as_mut_ptr(), 32) }; b != [0; 32] }";

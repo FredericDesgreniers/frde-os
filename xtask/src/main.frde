@@ -43,7 +43,6 @@ mod picture;
 mod pictures;
 mod pipe;
 mod relay;
-mod sha1;
 mod site;
 mod socket;
 mod t3;
