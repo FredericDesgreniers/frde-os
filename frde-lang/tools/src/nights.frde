@@ -37,7 +37,7 @@ pub const SAYS_THAT_THE_LAST_NIGHT_FAILED: &str = "frde-os-night-failed";
 
 pub fn every_test_every_night(root: &Path) -> Res<()> {
     let path = std::env::var("PATH").unwrap_or_default();
-    let service = format!("ExecStart=\"{}/os\" night\nEnvironment=\"PATH={path}\"\nNice=10\nCPUWeight=20\nCPUQuota=1000%\nMemoryHigh=9G\nTimeoutStartSec=2h\n", root.display());
+    let service = format!("ExecStart=\"{}/do\" night\nEnvironment=\"PATH={path}\"\nNice=10\nCPUWeight=20\nCPUQuota=1000%\nMemoryHigh=9G\nTimeoutStartSec=2h\n", root.display());
     every_night("frde-os-night", "Run every test of frde_os", "05:00", service, "Persistent=true\n")
 }
 
@@ -49,7 +49,7 @@ pub fn every_test(root: &Path) -> Res<()> {
     let lock = File::create(failed.with_extension("lock")).map_err(|e| e.to_string())?;
     lock.try_lock().map_err(|_| "it already runs")?;
     let (repo, last) = (to.join("repo"), to.join("last"));
-    // WHY: `./os land` says so while this file is there, unless a run holds the lock. It's there from the start, so also after one that was stopped.
+    // WHY: `./do land` says so while this file is there, unless a run holds the lock. It's there from the start, so also after one that was stopped.
     write(&failed, format!("The last one began and was stopped before its end. What it did until then: {}\n", last.display()))?;
     let run = || -> Res<()> {
         let mut says = File::create(&last).map_err(|e| e.to_string())?;
@@ -57,7 +57,7 @@ pub fn every_test(root: &Path) -> Res<()> {
         writeln!(says, "{}", git(&repo, &["log", "-1", "--format=%h, %cd"])?).map_err(|e| e.to_string())?;
         let other = says.try_clone().map_err(|e| e.to_string())?;
         let [timeout, minutes] = ENDS_WHAT_IT_STARTED_TOO;
-        let check = Command::new(timeout).arg(minutes).arg(repo.join("os")).args(["check", "--all"]).env(shared::MAKES_ITS_OWN, "yes").stdout(says).stderr(other).status();
+        let check = Command::new(timeout).arg(minutes).arg(repo.join("do")).args(["check", "--all"]).env(shared::MAKES_ITS_OWN, "yes").stdout(says).stderr(other).status();
         if check.is_ok_and(|over| over.success()) { Ok(()) } else { Err("it failed".into()) }
     };
     match run() {
@@ -70,7 +70,7 @@ pub fn every_test(root: &Path) -> Res<()> {
 }
 
 pub fn search_every_night(root: &Path) -> Res<()> {
-    let service = format!("ExecStart=\"{}/os\" search\nNice=19\nCPUWeight=1\nCPUQuota=100%\nMemoryMax=3G\nTimeoutStartSec=2h\n", root.display());
+    let service = format!("ExecStart=\"{}/do\" search\nNice=19\nCPUWeight=1\nCPUQuota=100%\nMemoryMax=3G\nTimeoutStartSec=2h\n", root.display());
     every_night("frde-os-search", "Search for mistakes in what frde_os draws", "03:00", service, "")
 }
 

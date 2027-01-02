@@ -142,7 +142,7 @@ impl<'a> Layers<'a> {
     }
 
     fn library(&self, name: &str) -> Res<String> {
-        // WHY: the versions that `Cargo.lock` names, which `./os check` looks over for known holes.
+        // WHY: the versions that `Cargo.lock` names, which `./do check` looks over for known holes.
         let lock = read(self.root.join("Cargo.lock"))?;
         let as_it_is_there = if lock.contains(&format!("name = \"{name}\"\n")) { name.to_string() } else { name.replace('_', "-") };
         let versions: Vec<_> = lock.split("[[package]]\n").filter_map(|p| p.strip_prefix(&format!("name = \"{as_it_is_there}\"\nversion = \"")[..])?.split('"').next()).collect();

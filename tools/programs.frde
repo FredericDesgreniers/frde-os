@@ -77,8 +77,8 @@ fn write(name: &str, folder: &Path, to: &Path) -> std::io::Result<(usize, u64)> 
     Ok((image.things.len(), next * PAGE as u64))
 }
 
-const WORDS: &str = "./os program linux tools/programs.frde folder <name> <folder> <image>   writes a folder of programs for Linux and Windows to an image
-./os program linux tools/programs.frde wine <folder> <image>            the same with Wine and a shell, and your own programs from that folder in /programs";
+const WORDS: &str = "./do program linux tools/programs.frde folder <name> <folder> <image>   writes a folder of programs for Linux and Windows to an image
+./do program linux tools/programs.frde wine <folder> <image>            the same with Wine and a shell, and your own programs from that folder in /programs";
 
 fn run(words: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let (name, folder, to) = match words {

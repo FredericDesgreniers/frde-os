@@ -246,15 +246,15 @@ fn nothing_else_from_the_internet_ever_runs(language: &Language) -> Res<()> {
     let at = language.folder("run/keep/another")?;
     let (repo, home, bin) = (folder_for(at.join("repo"))?, folder_for(at.join("home"))?, folder_for(at.join("bin"))?);
     let kept = folder_for(home.join(".cache/frde-lang"))?;
-    let os = read(language.root.join("os"))?;
-    write(repo.join("os"), &os)?;
+    let starts_it_all = read(language.root.join("do"))?;
+    write(repo.join("do"), &starts_it_all)?;
     let tools = folder_for(repo.join("frde-lang/tools/src/tests_of"))?;
     for file in [repo.join("frde-lang/tools/src/main.frde"), tools.join("a.frde")] {
         write(file, "fn main() {}\n")?;
     }
     let asked_for = crate::compiler::Released::that_was_looked_over()?.compiler;
     let (name, asked, ran) = (asked_for.file_name().ok_or("the released compiler has no name")?.to_string_lossy().to_string(), at.join("asked"), at.join("ran"));
-    let std = os.split("std_sum=").nth(1).and_then(|t| t.split_whitespace().next()).ok_or("`os` names no std")?;
+    let std = starts_it_all.split("std_sum=").nth(1).and_then(|t| t.split_whitespace().next()).ok_or("`do` names no std")?;
     let script = |file: &Path, text: String| -> Res<()> {
         write(file, format!("#!/bin/sh\n{text}\n"))?;
         fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())
@@ -265,7 +265,7 @@ fn nothing_else_from_the_internet_ever_runs(language: &Language) -> Res<()> {
     let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
     let refuses = |what: &str| -> Res<()> {
         let _ = fs::remove_file(&asked);
-        let said = ends_and_says(Command::new("sh").arg(repo.join("os")).arg("compiler").env("HOME", &home).env("PATH", &path), LONG_FOR_A_COMPILE)?;
+        let said = ends_and_says(Command::new("sh").arg(repo.join("do")).arg("compiler").env("HOME", &home).env("PATH", &path), LONG_FOR_A_COMPILE)?;
         let refused = !said.ok() && said.said().contains(&format!("what was downloaded isn't {what}")) && asked.exists() && !ran.exists();
         if refused { Ok(()) } else { Err(format!("{what} that isn't the released one was taken, or ran:\n{}", said.first(12))) }
     };

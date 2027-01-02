@@ -9,7 +9,7 @@ path = "src/main.frde"
 test = false
 
 [features]
-# For `./os e2e`: interrupts spoil every vector register, and the kernel looks whether anyone notices.
+# For `./do e2e`: interrupts spoil every vector register, and the kernel looks whether anyone notices.
 registers = []
 
 [dependencies]

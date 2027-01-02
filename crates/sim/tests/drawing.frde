@@ -430,7 +430,7 @@ struct LeftSomethingBehind {
     on: (Name, WidthHeightAndScale),
     after: &'static [Name],
 }
-// WHY: these are as short as they can be. `./os check` tries them, but not all pairs.
+// WHY: these are as short as they can be. `./do check` tries them, but not all pairs.
 const ONCE: &[LeftSomethingBehind] = &[
     LeftSomethingBehind { what: "the light in the line at the top, which belongs to the pane with the focus, also while it fades", on: ("Panes", PANES), after: &["a pointer on the line", "the next pane", "a pointer on the line", "the next pane"] },
     LeftSomethingBehind { what: "the ring around an edge, which reaches into that line", on: ("Panes", PANES), after: &["the focus goes back", "an edge is pulled", "the focus goes back", "an edge is pulled"] },
@@ -658,7 +658,7 @@ fn no_ring_is_around_nothing() {
     }
 }
 
-// WHY: this is no test of what is known, but a search for what isn't. `./os search` asks for one part after the other, and
+// WHY: this is no test of what is known, but a search for what isn't. `./do search` asks for one part after the other, and
 // what it finds belongs in `ONCE`. Without `SEARCH` it does nothing.
 #[test]
 fn search() {
@@ -719,7 +719,7 @@ const PHONE: WidthHeightAndScale = (470, 600, 1);
 const PANES: WidthHeightAndScale = (900, 620, 1);
 const STACKED: WidthHeightAndScale = (900, 700, 1);
 const ALONE: &[(Name, WidthHeightAndScale)] = &[("Small", PHONE), ("Long", PHONE), ("All", PHONE), ("Long", (1280, 460, 1)), ("Panes", PANES)];
-// WHY: `./os check` asks for a part of the long tests, and those without `all_rounds` find most of it.
+// WHY: `./do check` asks for a part of the long tests, and those without `all_rounds` find most of it.
 #[test] fn alone_on_a_small_page() { each_change_by_itself(0) }
 #[test] fn alone_on_a_long_page() { each_change_by_itself(1) }
 #[test] fn alone_on_a_page_with_everything() { each_change_by_itself(2) }
