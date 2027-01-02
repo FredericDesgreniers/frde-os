@@ -40,6 +40,8 @@ pub const ALL_LONGEST_FIRST: [Test; 9] = [
     Test { name: "broken", run: broken::run },
 ];
 
+pub const LAYERS_OF_THE_DATABASE: &str = "FRDE_LAYERS_OF_THE_DATABASE";
+
 pub const BY_HAND: [Test; 2] = [Test { name: "sound", run: looked_over::after_each_step }, Test { name: "doubt", run: looked_over::and_what_was_proven }];
 
 // WHY: with another compiler in `FRDE`, it's that one that is tried. So the tests themselves can be tried with one that does nothing.

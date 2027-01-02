@@ -2512,6 +2512,20 @@ without = "false"
 test = "frde-db/runs/tests/chaos.frde who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing"
 
 [[rule]]
+rule = "What was cut off never becomes whole later"
+file = "frde-db/wal/src/lib.frde"
+code = "wal.what_was_cut_off_never_comes_back(disk, &mut ring);"
+without = ""
+test = "frde-db/wal/tests/ring.frde what_was_cut_off_never_counts_instead_of_what_was_told_since"
+
+[[rule]]
+rule = "What was cut off still tells that there was one before it"
+file = "frde-db/wal/src/lib.frde"
+code = "self.says_that_there_was_one_before(self.next.index)"
+without = "self.says_that_there_was_one_before(self.oldest.index)"
+test = "frde-db/wal/tests/ring.frde the_last_one_is_missed_if_both_its_copies_rot_after_another_was_cut_off"
+
+[[rule]]
 rule = "What is left of two rounds of the ring is never taken for one"
 file = "frde-db/wal/src/lib.frde"
 code = "wal.used > wal.blocks"
@@ -2542,8 +2556,8 @@ test = "frde-db/runs/tests/chaos.frde either_root_can_be_lost_after_an_erase"
 [[rule]]
 rule = "A cleared ring says up to where it was"
 file = "frde-db/wal/src/lib.frde"
-code = "Header { salt: self.salt, index: self.oldest.index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }"
-without = "Header { salt: self.salt, index: 0, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }"
+code = "self.says_that_there_was_one_before(self.oldest.index)"
+without = "self.says_that_there_was_one_before(0)"
 test = "frde-db/runs/tests/chaos.frde a_cleared_ring_tells_an_older_root_that_something_is_missing"
 
 [[rule]]
@@ -2626,7 +2640,7 @@ test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
 [[rule]]
 rule = "What was erased is cleared in the ring too"
 file = "frde-db/wal/src/lib.frde"
-code = "disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize))"
+code = "disk.write_over(self.first_block + from, &cleared.repeat((*at - from) as usize))"
 without = "true"
 test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
 

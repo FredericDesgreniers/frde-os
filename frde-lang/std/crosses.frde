@@ -1,0 +1,386 @@
+// WHY: what a page and its server give each other is written one way, and whoever gets it looks at all of it. A page in a browser has its own half of this in `js/cross.js`.
+// WHY: a browser leaves out what says nothing, by what its types become in JavaScript. So these are the rules of `shape` in `js.frde`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Looks { Nobody, Nothing, OrNull, Boxed, Thing }
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way { Nobody, Nothing(usize), Number, OrNull { full: usize, is_boxed: bool }, Only(usize), Parts(usize), Tagged }
+type Variants = &'static [&'static [Looks]];
+const fn parts_in(v: &[Looks]) -> usize {
+    let (mut n, mut i) = (0, 0);
+    while i < v.len() { if v[i] != Looks::Nothing { n += 1; } i += 1; }
+    n
+}
+const fn only_part_in(v: &[Looks]) -> Looks {
+    let mut i = 0;
+    while v[i] == Looks::Nothing { i += 1; }
+    v[i]
+}
+pub const fn can_be(v: &[Looks]) -> bool {
+    let mut i = 0;
+    while i < v.len() { if v[i] == Looks::Nobody { return false } i += 1; }
+    true
+}
+pub const fn way(all: Variants) -> Way {
+    let (mut can, mut with_parts, mut last, mut full, mut i) = (0, 0, 0, 0, 0);
+    while i < all.len() {
+        if can_be(all[i]) {
+            can += 1;
+            last = i;
+            if parts_in(all[i]) > 0 { with_parts += 1; full = i; }
+        }
+        i += 1;
+    }
+    if can == 0 { return Way::Nobody }
+    if can == 1 { return match parts_in(all[last]) { 0 => Way::Nothing(last), 1 => Way::Only(last), _ => Way::Parts(last) } }
+    if with_parts == 0 { return Way::Number }
+    if can == 2 && with_parts == 1 && parts_in(all[full]) == 1 {
+        let of = only_part_in(all[full]);
+        if of != Looks::OrNull { return Way::OrNull { full, is_boxed: of == Looks::Boxed } }
+    }
+    Way::Tagged
+}
+pub const fn looks(all: Variants) -> Looks {
+    match way(all) {
+        Way::Nobody => Looks::Nobody,
+        Way::Nothing(_) => Looks::Nothing,
+        Way::OrNull { .. } => Looks::OrNull,
+        Way::Only(i) => only_part_in(all[i]),
+        _ => Looks::Thing,
+    }
+}
+
+#[lang = "crosses"]
+pub trait Crosses: Sized + 'static {
+    const VARIANTS: Variants = &[];
+    const LOOKS: Looks = looks(Self::VARIANTS);
+    fn send(&self, to: &mut String);
+    fn receive(from: &mut Received) -> Option<Self>;
+    fn keep(&self, to: &mut String);
+    fn kept(from: &Kept) -> Option<Self>;
+    fn empty() -> Option<Self>;
+}
+pub struct Sending<'a> { to: &'a mut String, closes: bool, is_first: bool }
+impl<'a> Sending<'a> {
+    pub fn variant<T: Crosses>(to: &'a mut String, nth: usize) -> Self {
+        let way = const { way(T::VARIANTS) };
+        let (mut closes, mut is_first) = (false, true);
+        match way {
+            Way::Nobody | Way::Only(_) => {}
+            Way::Nothing(_) => to.push('0'),
+            Way::Number => to.push_str(&nth.to_string()),
+            Way::OrNull { full, .. } if nth != full => to.push_str("null"),
+            Way::OrNull { is_boxed, .. } => closes = is_boxed,
+            Way::Parts(_) => closes = true,
+            Way::Tagged => { to.push_str(&format!("[{nth}")); (closes, is_first) = (true, false); return Sending { to, closes, is_first } }
+        }
+        if closes { to.push('['); }
+        Sending { to, closes, is_first }
+    }
+    pub fn part<T: Crosses>(&mut self, v: &T) {
+        if T::LOOKS == Looks::Nothing { return }
+        if !self.is_first { self.to.push(','); }
+        self.is_first = false;
+        v.send(self.to);
+    }
+    pub fn end(self) { if self.closes { self.to.push(']'); } }
+}
+pub(super) const DEEPEST: usize = 1000;
+pub(super) const ENOUGH_FOR_THE_DEEPEST: usize = 64 << 20;
+pub struct Received<'a> { pub(super) rest: &'a [u8], pub(super) deep: usize }
+impl<'a> Received<'a> {
+    pub(super) fn new(rest: &'a [u8]) -> Self { Received { rest, deep: 0 } }
+    pub(super) fn next_is(&self, b: u8) -> bool { self.rest.first() == Some(&b) }
+    pub(super) fn eat(&mut self, b: &[u8]) -> Option<()> { self.rest = self.rest.strip_prefix(b)?; Some(()) }
+    pub(super) fn while_in(&mut self, f: impl Fn(u8) -> bool) -> &'a str {
+        let n = self.rest.iter().position(|b| !f(*b)).unwrap_or(self.rest.len());
+        let (word, rest) = self.rest.split_at(n);
+        self.rest = rest;
+        std::str::from_utf8(word).unwrap_or("")
+    }
+    fn open(&mut self) -> Option<()> { self.deep += 1; if self.deep > DEEPEST { None } else { self.eat(b"[") } }
+    fn close(&mut self) -> Option<()> { self.deep -= 1; self.eat(b"]") }
+    pub(super) fn digits(&mut self) -> Option<u128> {
+        let s = self.while_in(|b| b.is_ascii_digit());
+        if s.is_empty() || s.len() > 1 && s.starts_with('0') { None } else { s.parse().ok() }
+    }
+    fn whole(&mut self) -> Option<(bool, u128)> {
+        let in_quotes = self.eat(b"\"").is_some();
+        let is_less = self.eat(b"-").is_some();
+        let n = self.digits()?;
+        if in_quotes { self.eat(b"\"")?; }
+        if in_quotes == (n <= LARGEST_SAFE) || is_less && n == 0 { return None }
+        Some((is_less, n))
+    }
+    fn part(&mut self) -> Option<f64> {
+        if self.eat(b"\"").is_some() {
+            let v = match self.while_in(|b| b != b'"') { "NaN" => f64::NAN, "Infinity" => f64::INFINITY, "-Infinity" => f64::NEG_INFINITY, "-0" => -0.0, _ => return None };
+            self.eat(b"\"")?;
+            return Some(v);
+        }
+        let all = self.rest;
+        self.eat(b"-");
+        self.digits_of_a_part()?;
+        if self.eat(b".").is_some() && self.while_in(|b| b.is_ascii_digit()).is_empty() { return None }
+        if self.next_is(b'e') || self.next_is(b'E') {
+            self.rest = &self.rest[1..];
+            if self.eat(b"-").is_none() { self.eat(b"+"); }
+            if self.while_in(|b| b.is_ascii_digit()).is_empty() { return None }
+        }
+        std::str::from_utf8(&all[..all.len() - self.rest.len()]).ok()?.parse().ok()
+    }
+    fn digits_of_a_part(&mut self) -> Option<()> { let s = self.while_in(|b| b.is_ascii_digit()); if s.is_empty() || s.len() > 1 && s.starts_with('0') { None } else { Some(()) } }
+    fn four(&mut self) -> Option<u32> {
+        let s = self.rest.get(..4)?;
+        if !s.iter().all(|b| b.is_ascii_hexdigit()) { return None }
+        self.rest = &self.rest[4..];
+        u32::from_str_radix(std::str::from_utf8(s).ok()?, 16).ok()
+    }
+    pub(super) fn text(&mut self) -> Option<String> {
+        self.eat(b"\"")?;
+        let mut out = String::new();
+        loop {
+            let n = self.rest.iter().position(|b| *b < b' ' || *b == b'"' || *b == b'\\')?;
+            out.push_str(std::str::from_utf8(&self.rest[..n]).ok()?);
+            let b = self.rest[n];
+            self.rest = &self.rest[n + 1..];
+            match b {
+                b'"' => return Some(out),
+                b'\\' => {}
+                _ => return None,
+            }
+            let b = *self.rest.first()?;
+            self.rest = &self.rest[1..];
+            out.push(match b {
+                b'"' | b'\\' | b'/' => b as char,
+                b'b' => '\u{8}',
+                b'f' => '\u{c}',
+                b'n' => '\n',
+                b'r' => '\r',
+                b't' => '\t',
+                b'u' => self.escaped()?,
+                _ => return None,
+            });
+        }
+    }
+    // WHY: half of a pair is a letter to JavaScript, and to nobody else.
+    fn escaped(&mut self) -> Option<char> {
+        let a = self.four()?;
+        if (0xd800..0xdc00).contains(&a) && self.rest.starts_with(b"\\u") {
+            let before = self.rest;
+            self.rest = &self.rest[2..];
+            let b = self.four()?;
+            if (0xdc00..0xe000).contains(&b) { return char::from_u32(0x10000 + ((a - 0xd800) << 10) + (b - 0xdc00)) }
+            self.rest = before;
+        }
+        Some(char::from_u32(a).unwrap_or('\u{fffd}'))
+    }
+}
+pub struct Variant<'a, 'b> { pub nth: usize, from: &'a mut Received<'b>, closes: bool, is_first: bool }
+impl<'a, 'b> Variant<'a, 'b> {
+    pub fn of<T: Crosses>(from: &'a mut Received<'b>) -> Option<Self> {
+        let known = |n: u128| if n < T::VARIANTS.len() as u128 && can_be(T::VARIANTS[n as usize]) { Some(n as usize) } else { None };
+        let (mut closes, mut is_first) = (false, true);
+        let nth = match const { way(T::VARIANTS) } {
+            Way::Nobody => return None,
+            Way::Only(i) => i,
+            Way::Nothing(i) => { from.eat(b"0")?; i }
+            Way::Number => known(from.digits()?)?,
+            Way::OrNull { full, is_boxed } => if from.eat(b"null").is_some() { (0..T::VARIANTS.len()).find(|i| *i != full && can_be(T::VARIANTS[*i]))? } else { if is_boxed { from.open()?; closes = true; } full },
+            Way::Parts(i) => { from.open()?; closes = true; i }
+            Way::Tagged => { from.open()?; (closes, is_first) = (true, false); known(from.digits()?)? }
+        };
+        Some(Variant { nth, from, closes, is_first })
+    }
+    pub fn part<T: Crosses>(&mut self) -> Option<T> {
+        if T::LOOKS == Looks::Nothing { return T::receive(&mut Received::new(b"0")) }
+        if !self.is_first { self.from.eat(b",")?; }
+        self.is_first = false;
+        T::receive(self.from)
+    }
+    pub fn end(self) -> Option<()> { if self.closes { self.from.close() } else { Some(()) } }
+}
+
+const LARGEST_SAFE: u128 = (1 << 53) - 1;
+macro_rules! whole { ($($t:ident)*) => { $( impl Crosses for $t {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) {
+        #[allow(unused_comparisons)]
+        let size = if *self < 0 { (*self as u128).wrapping_neg() } else { *self as u128 };
+        to.push_str(&if size > LARGEST_SAFE { format!("\"{self}\"") } else { self.to_string() });
+    }
+    fn receive(from: &mut Received) -> Option<Self> {
+        let (is_less, n) = from.whole()?;
+        if !is_less { return n.try_into().ok() }
+        if n > 1 << 127 { return None }
+        (n.wrapping_neg() as i128).try_into().ok()
+    }
+    fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) }
+    fn kept(from: &Kept) -> Option<Self> { from.word() }
+    fn empty() -> Option<Self> { Some(0) }
+} )* } }
+whole!(u8 u16 u32 u64 u128 usize i8 i16 i32 i64 i128 isize);
+impl Crosses for f64 {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) {
+        let v = *self;
+        if v.is_nan() { to.push_str("\"NaN\"") } else if v.is_infinite() { to.push_str(if v > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" }) }
+        else if v == 0.0 && v.is_sign_negative() { to.push_str("\"-0\"") } else { to.push_str(&v.to_string()) }
+    }
+    fn receive(from: &mut Received) -> Option<f64> { from.part() }
+    fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) }
+    fn kept(from: &Kept) -> Option<Self> { from.word() }
+    fn empty() -> Option<Self> { Some(0.0) }
+}
+impl Crosses for f32 { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as f64).send(to) } fn receive(from: &mut Received) -> Option<f32> { from.part().map(|v| v as f32) } fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) } fn kept(from: &Kept) -> Option<Self> { from.word() } fn empty() -> Option<Self> { Some(0.0) } }
+impl Crosses for bool {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) { to.push_str(if *self { "true" } else { "false" }) }
+    fn receive(from: &mut Received) -> Option<bool> { if from.eat(b"true").is_some() { Some(true) } else { from.eat(b"false").map(|_| false) } }
+    fn keep(&self, to: &mut String) { to.push_str(&self.to_string()) }
+    fn kept(from: &Kept) -> Option<Self> { from.word() }
+    fn empty() -> Option<Self> { Some(false) }
+}
+impl Crosses for char { const LOOKS: Looks = Looks::Thing; fn send(&self, to: &mut String) { (*self as u32).send(to) } fn receive(from: &mut Received) -> Option<char> { char::from_u32(u32::receive(from)?) } fn keep(&self, to: &mut String) { self.to_string().send(to) } fn kept(from: &Kept) -> Option<char> { match from { Kept::Text(t) => t.chars().next(), _ => None } } fn empty() -> Option<char> { Some(' ') } }
+impl Crosses for String {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) {
+        to.push('"');
+        for c in self.chars() { match c { '"' => to.push_str("\\\""), '\\' => to.push_str("\\\\"), c if c < ' ' => to.push_str(&format!("\\u{:04x}", c as u32)), c => to.push(c) } }
+        to.push('"');
+    }
+    fn receive(from: &mut Received) -> Option<String> { from.text() }
+    fn keep(&self, to: &mut String) { self.send(to) }
+    fn kept(from: &Kept) -> Option<String> { match from { Kept::Text(t) => Some(t.clone()), _ => None } }
+    fn empty() -> Option<String> { Some(String::new()) }
+}
+impl Crosses for () { const LOOKS: Looks = Looks::Nothing; fn send(&self, to: &mut String) { to.push('0') } fn receive(from: &mut Received) -> Option<()> { from.eat(b"0") } fn keep(&self, to: &mut String) { to.push('0') } fn kept(_: &Kept) -> Option<()> { Some(()) } fn empty() -> Option<()> { Some(()) } }
+fn send_all<T: Crosses>(all: &[T], to: &mut String) {
+    to.push('[');
+    for (i, v) in all.iter().enumerate() { if i > 0 { to.push(','); } v.send(to); }
+    to.push(']');
+}
+impl<T: Crosses> Crosses for Vec<T> {
+    const LOOKS: Looks = Looks::Thing;
+    fn send(&self, to: &mut String) { send_all(self, to) }
+    fn receive(from: &mut Received) -> Option<Vec<T>> {
+        let mut all = vec![];
+        from.open()?;
+        while !from.next_is(b']') { if !all.is_empty() { from.eat(b",")?; } all.push(T::receive(from)?); }
+        from.close()?;
+        Some(all)
+    }
+    fn keep(&self, to: &mut String) { keep_all(self, to) }
+    fn kept(from: &Kept) -> Option<Vec<T>> { from.list() }
+    fn empty() -> Option<Vec<T>> { Some(vec![]) }
+}
+impl<T: Crosses, const N: usize> Crosses for [T; N] {
+    const LOOKS: Looks = if N == 0 { Looks::Nothing } else { match T::LOOKS { Looks::Nothing => Looks::Nothing, Looks::Nobody => Looks::Nobody, _ => Looks::Thing } };
+    fn send(&self, to: &mut String) { if Self::LOOKS == Looks::Nothing { to.push('0') } else { send_all(self, to) } }
+    fn receive(from: &mut Received) -> Option<[T; N]> {
+        if Self::LOOKS == Looks::Nothing { from.eat(b"0")?; let mut all = vec![]; for _ in 0..N { all.push(T::receive(&mut Received::new(b"0"))?); } return all.try_into().ok() }
+        Vec::<T>::receive(from)?.try_into().ok()
+    }
+    fn keep(&self, to: &mut String) { keep_all(self, to) }
+    fn kept(from: &Kept) -> Option<[T; N]> { from.list()?.try_into().ok() }
+    fn empty() -> Option<[T; N]> { (0..N).map(|_| T::empty()).collect::<Option<Vec<T>>>()?.try_into().ok() }
+}
+impl<T: Crosses> Crosses for Box<T> { const LOOKS: Looks = Looks::Boxed; fn send(&self, to: &mut String) { (**self).send(to) } fn receive(from: &mut Received) -> Option<Box<T>> { from.deep += 1; if from.deep > DEEPEST { return None } let v = T::receive(from)?; from.deep -= 1; Some(Box::new(v)) } fn keep(&self, to: &mut String) { (**self).keep(to) } fn kept(from: &Kept) -> Option<Box<T>> { T::kept(from).map(Box::new) } fn empty() -> Option<Box<T>> { T::empty().map(Box::new) } }
+impl<T: Crosses> Crosses for Option<T> {
+    const VARIANTS: Variants = &[&[], &[T::LOOKS]];
+    fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, self.is_some() as usize); if let Some(v) = self { p.part(v); } p.end() }
+    fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = if p.nth == 1 { Some(p.part()?) } else { None }; p.end()?; Some(v) }
+    fn keep(&self, to: &mut String) { match self { Some(v) => keep_all(std::slice::from_ref(v), to), None => to.push_str("null") } }
+    fn kept(from: &Kept) -> Option<Self> { match from { Kept::Word(w) if w == "null" => Some(None), _ => from.nth(0).map(Some) } }
+    fn empty() -> Option<Self> { Some(None) }
+}
+impl<T: Crosses, E: Crosses> Crosses for Result<T, E> {
+    const VARIANTS: Variants = &[&[T::LOOKS], &[E::LOOKS]];
+    fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, self.is_err() as usize); match self { Ok(v) => p.part(v), Err(e) => p.part(e) } p.end() }
+    fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = if p.nth == 0 { Ok(p.part()?) } else { Err(p.part()?) }; p.end()?; Some(v) }
+    fn keep(&self, to: &mut String) { let mut p = Keeping::of(if self.is_ok() { "Ok" } else { "Err" }, false, to); match self { Ok(v) => p.part("0", v), Err(e) => p.part("0", e) } p.end() }
+    fn kept(from: &Kept) -> Option<Self> { let (is, from) = from.variant()?; match is { "Ok" => from.part("0").map(Ok), "Err" => from.part("0").map(Err), _ => None } }
+    fn empty() -> Option<Self> { None }
+}
+macro_rules! tuples { ($(($($t:ident $i:tt)*))*) => { $( impl<$($t: Crosses),*> Crosses for ($($t,)*) {
+    const VARIANTS: Variants = &[&[$($t::LOOKS),*]];
+    fn send(&self, to: &mut String) { let mut p = Sending::variant::<Self>(to, 0); $( p.part(&self.$i); )* p.end() }
+    fn receive(from: &mut Received) -> Option<Self> { let mut p = Variant::of::<Self>(from)?; let v = ($(p.part::<$t>()?,)*); p.end()?; Some(v) }
+    fn keep(&self, to: &mut String) { to.push('['); $( if $i > 0 { to.push(','); } self.$i.keep(to); )* to.push(']'); }
+    fn kept(from: &Kept) -> Option<Self> { Some(($(from.nth::<$t>($i)?,)*)) }
+    fn empty() -> Option<Self> { Some(($($t::empty()?,)*)) }
+} )* } }
+tuples!((A 0) (A 0 B 1) (A 0 B 1 C 2) (A 0 B 1 C 2 D 3));
+// WHY: unlike a value of several parts, a call has something in the list for each of them.
+pub trait AllGiven: Sized { fn take(from: &mut Received) -> Option<Self>; }
+macro_rules! given { ($(($($t:ident)*))*) => { $( impl<$($t: Crosses),*> AllGiven for ($($t,)*) {
+    #[allow(unused_mut, unused_assignments, unused_variables)]
+    fn take(from: &mut Received) -> Option<Self> {
+        from.open()?;
+        let mut is_first = true;
+        let v = ($({ if !is_first { from.eat(b",")?; } is_first = false; $t::receive(from)? },)*);
+        from.close()?;
+        if from.rest.is_empty() { Some(v) } else { None }
+    }
+} )* } }
+given!(() (A) (A B) (A B C) (A B C D) (A B C D E) (A B C D E F) (A B C D E F G) (A B C D E F G H));
+
+// WHY: what is on disk outlives the program that wrote it. So there everything has its name, and what the next program knows more of begins empty.
+pub enum Kept { Word(String), Text(String), List(Vec<Kept>), Parts(Vec<(String, Kept)>) }
+impl Kept {
+    pub(super) fn read(text: &str) -> Option<Kept> {
+        let mut from = Received::new(text.as_bytes());
+        let it = Kept::next(&mut from)?;
+        if from.rest.is_empty() { Some(it) } else { None }
+    }
+    fn next(from: &mut Received) -> Option<Kept> {
+        from.deep += 1;
+        if from.deep > DEEPEST * 2 { return None }
+        let it = if from.next_is(b'"') { Kept::Text(from.text()?) } else if from.eat(b"[").is_some() {
+            let mut all = vec![];
+            while from.eat(b"]").is_none() { if !all.is_empty() { from.eat(b",")?; } all.push(Kept::next(from)?); }
+            Kept::List(all)
+        } else if from.eat(b"{").is_some() {
+            let mut all = vec![];
+            while from.eat(b"}").is_none() { if !all.is_empty() { from.eat(b",")?; } let name = from.text()?; from.eat(b":")?; all.push((name, Kept::next(from)?)); }
+            Kept::Parts(all)
+        } else {
+            let w = from.while_in(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+            if w.is_empty() { return None }
+            Kept::Word(w.to_string())
+        };
+        from.deep -= 1;
+        Some(it)
+    }
+    pub fn part<T: Crosses>(&self, name: &str) -> Option<T> {
+        let Kept::Parts(all) = self else { return None };
+        match all.iter().find(|p| p.0 == name) { Some((_, v)) => T::kept(v), None => T::empty() }
+    }
+    pub fn variant(&self) -> Option<(&str, &Kept)> {
+        const WITHOUT_PARTS: &Kept = &Kept::Parts(vec![]);
+        match self { Kept::Text(name) => Some((name, WITHOUT_PARTS)), Kept::Parts(all) if all.len() == 1 => Some((&all[0].0, &all[0].1)), _ => None }
+    }
+    fn word<T: std::str::FromStr>(&self) -> Option<T> { match self { Kept::Word(w) => w.parse().ok(), _ => None } }
+    fn list<T: Crosses>(&self) -> Option<Vec<T>> { match self { Kept::List(all) => all.iter().map(|v| T::kept(v)).collect(), _ => None } }
+    fn nth<T: Crosses>(&self, n: usize) -> Option<T> { match self { Kept::List(all) => match all.get(n) { Some(v) => T::kept(v), None => T::empty() }, _ => None } }
+}
+pub struct Keeping<'a> { to: &'a mut String, is_first: bool, closes: &'static str }
+impl<'a> Keeping<'a> {
+    pub fn of(variant: &str, has_no_parts: bool, to: &'a mut String) -> Self {
+        let closes = match (variant, has_no_parts) { ("", _) => "}", (_, true) => "", _ => "}}" };
+        if !variant.is_empty() { to.push_str(&if has_no_parts { format!("\"{variant}\"") } else { format!("{{\"{variant}\":") }); }
+        if !closes.is_empty() { to.push('{'); }
+        Keeping { to, is_first: true, closes }
+    }
+    pub fn part<T: Crosses>(&mut self, name: &str, v: &T) {
+        if !self.is_first { self.to.push(','); }
+        self.is_first = false;
+        self.to.push_str(&format!("\"{name}\":"));
+        v.keep(self.to);
+    }
+    pub fn end(self) { self.to.push_str(self.closes) }
+}
+fn keep_all<T: Crosses>(all: &[T], to: &mut String) {
+    to.push('[');
+    for (i, v) in all.iter().enumerate() { if i > 0 { to.push(','); } v.keep(to); }
+    to.push(']');
+}
