@@ -206,7 +206,7 @@ fn has_nothing_of_the_programs_for_linux_and_windows(name: &str, all: &[u8]) -> 
 pub fn the_check_for_programs_knows_them_in(page_for_own_machines: &Path) -> Res<()> {
     let all = [page_for_own_machines.to_path_buf(), lang::rest_of(page_for_own_machines)].map(|f| fs::read(f).unwrap_or_default()).concat();
     match ONLY_WHERE_PROGRAMS_FOR_LINUX_AND_WINDOWS_RUN.into_iter().find(|word| !has(&all, word)) {
-        Some(word) => Err(format!("\"{word}\" isn't in the page for people's own machines any more, so looking for it on the website proves nothing. Change the list in site.rs.")),
+        Some(word) => Err(format!("\"{word}\" isn't in the page for people's own machines any more, so looking for it on the website proves nothing. Change the list in site.frde.")),
         None => Ok(()),
     }
 }
