@@ -1,4 +1,4 @@
-use super::{name_of, parts, try_all, Language, SIX_AS_EACH_IS_SMALL};
+use super::{name_of, parts, try_all, Language, LAYERS_OF_THE_DATABASE, SIX_AS_EACH_IS_SMALL};
 use crate::{layers::Layers, new_folder, read, run::{ends_and_says, said, LONG_FOR_A_COMPILE}, write, Res};
 use std::{fs, path::PathBuf, process::Command};
 
@@ -177,7 +177,10 @@ impl Tries<'_> {
             }
             AnAppFollowsTheDatabase => {
                 let (folder, app) = (self.language.folder("js/stock")?, self.file("stock/Stock"));
-                let database = Layers::up_to(&self.language.root, "db_server").words()?;
+                let database = match std::env::var(LAYERS_OF_THE_DATABASE) {
+                    Ok(told) => told.split(' ').map(String::from).collect(),
+                    Err(_) => Layers::up_to(&self.language.root, "db_server").words()?,
+                };
                 let words = [vec!["build", "--app"], database.iter().map(|w| &w[..]).collect(), vec!["fos_web_ui=../crates/web-ui/src/lib.frde", "examples/app/Stock.frde", "-o", &app]].concat();
                 self.language.makes(&words, 12)?;
                 write(style_of(&app), read(style_of(&app))? + &self.letters()?)?;

@@ -63,7 +63,9 @@ async function inside() {
   is("and keeps what comes", await soon(() => kept().includes("Bread")), kept());
   const server = pid(a);
   a.child.kill("SIGKILL");
-  const is_gone = () => { try { process.kill(+server, 0); return false; } catch { return true; } };
+  // WHY: one that ended stays in the list until someone asks how, and in a closed folder nobody does.
+  const ended_unasked = () => fs.existsSync("/proc/self/stat") && / Z /.test(fs.readFileSync(`/proc/${server}/stat`, "utf8"));
+  const is_gone = () => { try { process.kill(+server, 0); return ended_unasked(); } catch { return true; } };
   is("the server ends with the app, however that ended", server && await soon(() => is_gone() && rooms().length === 0), `${server} ${is_gone()} ${rooms()}`);
   const c = new App(own, at);
   said = await c.until(/2 left/, "wait 100");
@@ -154,6 +156,7 @@ async function lies(far, port) {
     is("a server that never stops talking doesn't stop the window", said.startsWith("says Groceries0 left") && Date.now() - since < 5000, `${said} after ${Date.now() - since} ms`);
   }
   await floods.close();
+  is("and the window still closes", floods.child.exitCode === 0, floods.child.exitCode);
   flood = false;
   for (const [what, w] of [["ends well", [opens, frame(Buffer.from([3, 232]), 0x88)]], ["says nonsense", [opens, frame("nonsense")]]]) {
     wires = () => w;
