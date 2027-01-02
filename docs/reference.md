@@ -318,14 +318,14 @@ ones copy (`frde-lang/libraries/cost.frde`), which are the same however busy it 
 ### Several repos
 
 `frde-lang`, `frde-db` and `frde-infra` are repos of their own, and inside this folder as git's submodules. A commit here names the exact commit of each.
-`./do` first puts each where the commit here wants it, unless somebody worked there since. All checkouts share its clone next to the main folder, if there is one, so a new checkout
-downloads nothing.
+`./do` first puts each where the commit here wants it, unless somebody worked there since. All checkouts share one clone of it, so a new checkout downloads nothing: the one next to the main folder, or
+else one in its `.git`. To remove a checkout, `git worktree remove` needs `--force`, as it has repos inside.
 
-- To change one, edit its files here. `./do commit <message>` commits what changed in each repo, on a branch that is called after this one (`frde-os/<topic>`), and then here. Plain git does too.
+- To change one, edit its files here. `./do commit <message>` commits what changed in each repo, on a branch that is called after this one (`frde-os/<topic>`), and then here.
 - `./do review` and `./do land` are about all of them together. What a repo's own `main` doesn't have yet is work of this branch. A landing merges `main` here and in each repo with such work, and
   moves `main` in those first and here last. If two branches changed the same repo, its version here never has to be merged by hand.
-- A repo without work of this branch stays at the version that `main` here names, also if its own `main` is newer because somebody landed it from another repo. `./do update` takes the newest of all, which lands like
-  any other change.
+- A repo without work of this branch stays at the version that `main` here names, also if its own `main` is newer because somebody landed it from another repo. `./do update` takes the newest on this computer of all, which lands like
+  any other change, also with the owner's yes if it changes what only they decide. If that had its yes where it landed, pass it on.
 
 ## Layers
 

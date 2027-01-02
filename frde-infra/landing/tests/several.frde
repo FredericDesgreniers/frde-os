@@ -1,7 +1,7 @@
 #[path = "repo.frde"]
 mod repo;
 
-use frde_landing::{git::git, mains::{merge_main, Takes}, reviews::ask_for_a_review, whole::{self, changed, files, inside, puts, Texts}};
+use frde_landing::{git::git, mains::{merge_main, merge_main_and_take_the_newest_of_all}, reviews::ask_for_a_review, whole::{self, changed, files, inside, puts, Texts}};
 use repo::Repo;
 use std::{fs, mem::ManuallyDrop, path::{Path, PathBuf}};
 
@@ -173,7 +173,7 @@ fn the_newest_of_all_is_taken_only_when_asked_and_lands_like_any_change() {
     let db = s.lands_elsewhere("db", "more", "");
     s.edits("lang/new", "1");
     s.commits();
-    merge_main(&s.outer.0, Takes::TheNewestOfAll).unwrap();
+    merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap();
     assert_eq!(inside(&s.outer.0, "HEAD").unwrap()["db"], db);
     assert!(s.outer.0.join("db/more").is_file());
     s.outer.passes();
@@ -188,10 +188,13 @@ fn a_text_before_and_now_is_found_in_whatever_repo_it_is() {
     s.edits("lang/same", "ours");
     s.edits("same", "here");
     s.commits();
-    merge_main(&s.outer.0, Takes::TheNewestOfAll).unwrap();
+    merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap();
     let texts = Texts::of(&s.outer.0).unwrap();
     assert!(texts.before("lang/same").starts_with("lang\n") && texts.before("same").starts_with("os\n") && texts.now("db/same").starts_with("db\n"));
     assert_eq!([texts.now("lang/same"), texts.now("same"), texts.now("lang/theirs"), texts.before("lang/theirs")], ["ours", "here", "theirs", "theirs"]);
+    s.lands_elsewhere("db", "layers.toml", "theirs");
+    merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap();
+    assert!(changed(&s.outer.0).unwrap().contains(&"db/layers.toml".into()), "what comes with another version is told too");
 }
 
 #[test]
@@ -217,4 +220,175 @@ fn where_a_queue_merged_something_the_next_one_can_begin() {
     s.outer.prepares();
     let put = git(&lang, &["rev-parse", "--path-format=absolute", "--git-path", whole::PUT_HERE]).unwrap();
     assert_eq!(fs::read_to_string(put).unwrap().trim(), git(&lang, &["rev-parse", "HEAD"]).unwrap());
+}
+
+#[test]
+fn what_lands_while_mains_move_is_never_thrown_away_and_the_rest_lands_afterwards() {
+    let s = Several::with_a_topic("meanwhile");
+    s.edits("lang/new", "1");
+    s.edits("uses", "new");
+    s.commits();
+    s.outer.passes();
+    let checked = s.outer.prepares();
+    s.outer.g(&["checkout", "-q", "main"]);
+    let theirs = s.outer.commit("theirs", "");
+    s.outer.g(&["checkout", "-q", "topic"]);
+    s.outer.g(&["update-ref", "refs/heads/main", "main~1"]);
+    let once_main_of_lang_has_moved = s.at.join("lang/.git/hooks/post-merge");
+    fs::create_dir_all(once_main_of_lang_has_moved.parent().unwrap()).unwrap();
+    fs::write(&once_main_of_lang_has_moved, format!("#!/bin/sh\nunset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE\ngit -C ../os update-ref refs/heads/main {theirs}\n")).unwrap();
+    fs::set_permissions(&once_main_of_lang_has_moved, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    s.outer.refuses_to_move_main(&checked, "update-ref");
+    assert_eq!(s.main_of("os"), theirs);
+    s.outer.moves_main(&s.outer.prepares());
+    s.outer.g(&["merge-base", "--is-ancestor", &theirs, "main"]);
+    assert_eq!(s.main_names("lang"), s.main_of("lang"));
+}
+
+#[test]
+fn if_one_main_cannot_move_none_does() {
+    let s = Several::with_a_topic("none");
+    let folder = s.at.join("main-of-os");
+    s.outer.g(&["worktree", "add", "-q", folder.to_str().unwrap(), "main"]);
+    s.edits("lang/new", "1");
+    s.edits("uses", "new");
+    s.edits("same", "ours");
+    s.commits();
+    s.outer.passes();
+    let (checked, lang) = (s.outer.prepares(), s.main_of("lang"));
+    fs::write(s.at.join("os/.git/info/exclude"), "uses\n").unwrap();
+    for (file, theirs) in [("uses", None), ("same", Some("somebody edits it"))] {
+        let before = fs::read_to_string(folder.join(file)).ok();
+        fs::write(folder.join(file), theirs.unwrap_or("somebody left it there")).unwrap();
+        s.outer.refuses_to_move_main(&checked, file);
+        assert_eq!(s.main_of("lang"), lang);
+        match before {
+            Some(text) => fs::write(folder.join(file), text).unwrap(),
+            None => fs::remove_file(folder.join(file)).unwrap(),
+        }
+    }
+    s.outer.moves_main(&checked);
+}
+
+#[test]
+fn another_version_of_one_inside_needs_a_new_review() {
+    let s = Several::with_a_topic("version");
+    for _ in ["one that main had already", "a newer one"] {
+        s.lands_elsewhere("db", "more", &s.main_of("db"));
+        merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap();
+        s.outer.refuses("Nobody has reviewed");
+        s.outer.passes();
+        s.outer.prepares();
+    }
+}
+
+#[test]
+fn a_folder_that_becomes_a_repo_is_reviewed_with_its_commit() {
+    let s = Several::with_a_topic("becomes");
+    let (os, net) = (&s.outer.0, s.at.join("net"));
+    fs::create_dir_all(os.join("net")).unwrap();
+    s.edits("net/a", "1");
+    s.commits();
+    s.outer.passes();
+    s.outer.moves_main(&s.outer.prepares());
+    git(&s.at, &["init", "-qb", "main", "net"]).unwrap();
+    let r = Several::repo(&net);
+    r.is_someone();
+    let (first, second) = (r.commit("a", "1"), r.commit("a", "2"));
+    s.outer.g(&["rm", "-rq", "net"]);
+    git(&net, &["worktree", "add", "-q", "--detach", os.join("net").to_str().unwrap(), &first]).unwrap();
+    s.commits();
+    assert_eq!([Texts::of(os).unwrap().before("net/a"), Texts::of(os).unwrap().now("net/a")], ["1", "1"]);
+    s.outer.passes();
+    s.outer.prepares();
+    git(&os.join("net"), &["checkout", "-q", &second]).unwrap();
+    s.commits();
+    s.outer.refuses("Nobody has reviewed");
+}
+
+#[test]
+fn two_branches_that_took_other_versions_of_one_inside_get_what_has_both() {
+    let s = Several::with_a_topic("both");
+    let before = s.main_of("db");
+    let db = Several::repo(&s.at.join("db"));
+    let ours = s.lands_elsewhere("db", "ours", "");
+    let inner = s.outer.0.join("db");
+    git(&inner, &["checkout", "-q", "--detach", &ours]).unwrap();
+    s.commits();
+    s.outer.passes();
+    db.g(&["checkout", "-qb", "other", &before]);
+    let theirs = db.commit("theirs", "");
+    db.g(&["checkout", "-q", "main"]);
+    db.g(&["merge", "-q", "-m", "x", "other"]);
+    s.outer.g(&["checkout", "-qf", "main"]);
+    s.outer.g(&["update-index", "--cacheinfo", &format!("160000,{theirs},db")]);
+    s.outer.g(&["commit", "-qm", "x"]);
+    s.outer.g(&["checkout", "-qf", "topic"]);
+    s.outer.prepares();
+    assert_eq!(inside(&s.outer.0, "HEAD").unwrap()["db"], s.main_of("db"));
+}
+
+#[test]
+fn nobody_gets_onto_a_main_but_by_landing() {
+    let s = Several::with_a_topic("main-itself");
+    let (os, lang) = (&s.outer.0, s.outer.0.join("lang"));
+    git(&s.at.join("lang"), &["checkout", "-q", "--detach"]).unwrap();
+    git(&lang, &["checkout", "-q", "main"]).unwrap();
+    s.outer.refuses("In lang, this is main itself");
+    let before = s.main_of("lang");
+    s.edits("lang/layers.toml", "1");
+    s.commits();
+    assert_eq!(s.main_of("lang"), before);
+    assert!(changed(os).unwrap().contains(&"lang/layers.toml".into()));
+    s.outer.g(&["checkout", "-q", "main"]);
+    for said in [merge_main_and_take_the_newest_of_all(os), whole::commit(os, "x")] {
+        assert!(said.unwrap_err().contains("branch of your own"));
+    }
+}
+
+#[test]
+fn nobody_loses_what_is_in_no_branch_or_in_an_older_one() {
+    let s = Several::with_a_topic("left");
+    let (os, lang) = (&s.outer.0, s.outer.0.join("lang"));
+    s.edits("lang/a", "1");
+    git(&lang, &["add", "."]).unwrap();
+    git(&lang, &["commit", "-qm", "x"]).unwrap();
+    assert!(merge_main_and_take_the_newest_of_all(os).unwrap_err().contains("Commit your work"));
+    assert!(puts(&lang, &s.main_of("lang")).unwrap_err().contains("is in no branch"));
+    git(&lang, &["branch", "os/topic"]).unwrap();
+    puts(&lang, &s.main_of("lang")).unwrap();
+    s.edits("lang/b", "1");
+    assert!(whole::commit(os, "x").unwrap_err().contains("branch os/topic"));
+    git(&lang, &["branch", "-m", "os/topic", "os/older"]).unwrap();
+    s.commits();
+}
+
+#[test]
+fn all_conflicts_are_named_and_none_is_committed_before_it_is_solved() {
+    let s = Several::with_a_topic("all-conflicts");
+    s.edits("lang/same", "ours");
+    s.edits("same", "ours");
+    s.commits();
+    s.lands_elsewhere("lang", "same", "theirs");
+    s.outer.g(&["checkout", "-qf", "main"]);
+    s.edits("same", "theirs");
+    s.outer.g(&["commit", "-qm", "x", "same"]);
+    s.outer.g(&["checkout", "-qf", "topic"]);
+    let said = merge_main(&s.outer.0).unwrap_err();
+    assert!(said.contains("This is in lang") && said.contains("conflict in same"), "{said}");
+    for file in ["lang/same", "same"] {
+        assert!(whole::commit(&s.outer.0, "x").unwrap_err().contains("Solve the conflicts"));
+        s.edits(file, "both");
+    }
+    s.commits();
+}
+
+#[test]
+fn work_is_in_the_name_of_whom_git_knows_or_else_of_who_was_last() {
+    let s = Several::with_a_topic("who");
+    let lang = Several::repo(&s.outer.0.join("lang"));
+    lang.g(&["-c", "user.name=Somebody Else", "-c", "user.email=else@localhost", "commit", "-q", "--allow-empty", "-m", "x"]);
+    s.edits("lang/new", "1");
+    s.commits();
+    assert_eq!(lang.g(&["log", "-1", "--format=%an"]), "test");
 }

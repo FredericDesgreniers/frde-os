@@ -33,4 +33,7 @@ uses = ["frde-tools"]
 attacks = [
     "landing/tests/lands.frde any_edit_needs_a_new_review_even_of_only_spaces_or_bytes",
     "landing/tests/lands.frde what_someone_did_to_solve_a_conflict_is_reviewed_again",
+    "landing/tests/lands.frde when_main_moves_on_the_review_counts_and_the_checks_do_not",
+    "landing/tests/several.frde what_lands_while_mains_move_is_never_thrown_away_and_the_rest_lands_afterwards",
+    "landing/tests/several.frde another_version_of_one_inside_needs_a_new_review",
 ]

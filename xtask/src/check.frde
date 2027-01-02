@@ -229,7 +229,7 @@ pub fn measures_time(file: &str) -> bool {
     has(file, &["Instant::now", "elapsed()", "clock_gettime", "schedstat"])
 }
 pub fn starts_tools(file: &str) -> bool {
-    has(file, &["Command::new"])
+    has(file, &["Command::new", "git::git"])
 }
 // WHY: it gets no marks, because they are steps too.
 pub fn measures_time_or_counts_steps(file: &str) -> bool {

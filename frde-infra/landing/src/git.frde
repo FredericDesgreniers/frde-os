@@ -19,7 +19,11 @@ pub fn is_in(dir: &Path, one: &str, other: &str) -> bool {
 }
 
 // WHY: not every computer and repo says who works there, and then whoever made the last commit stands for it.
-pub fn git_as_whoever_was_last(dir: &Path, args: &[&str]) -> Res<String> {
+pub fn git_as_someone(dir: &Path, args: &[&str]) -> Res<String> {
+    let says_who_works_here = git(dir, &["config", "user.email"]).is_ok();
+    if says_who_works_here {
+        return git(dir, args);
+    }
     let who = git(dir, &["log", "-1", "--format=user.name=%an%nuser.email=%ae"])?;
     let (name, email) = who.split_once('\n').ok_or("nobody made the last commit")?;
     git(dir, &[&["-c", name, "-c", email], args].concat())

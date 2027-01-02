@@ -1,4 +1,4 @@
-use crate::{git::{git, is_in}, mains::{merge_main, Takes}, whole::{changed, commit_with_all_work_in_it, git_brings_nothing_that_a_reviewer_could_not_see, merges_by_itself_into_what_is_here, name_of_exactly_this_change, Texts}, Res};
+use crate::{git::{git, is_in}, mains::merge_main, whole::{changed, commit_with_all_work_in_it, git_brings_nothing_that_a_reviewer_could_not_see, merges_by_itself_into_what_is_here, name_of_exactly_this_change, Texts}, Res};
 use std::{fs, path::{Path, PathBuf}};
 
 // WHY: a queue lands in a folder of its own, and the reviews are where the work was done.
@@ -73,7 +73,7 @@ pub type OnlyTheOwnerDecides = fn(&[String], &Texts) -> Vec<String>;
 
 pub fn merge_main_and_name_the_commit_to_check(dir: &Path, owner_said_yes: bool, only_the_owner_decides: OnlyTheOwnerDecides) -> Res<String> {
     commit_with_all_work_in_it(dir)?;
-    merge_main(dir, Takes::WhatMainNames)?;
+    merge_main(dir)?;
     let file = review_that_counts(dir)?.ok_or("Nobody has reviewed this version. Give what `./do review` prints to a fresh agent.")?;
     if !says_pass(&file) {
         let review = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", file.display()))?;
