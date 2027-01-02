@@ -1,5 +1,5 @@
 use crate::{
-    kept::{apply_and_say_which_files_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
+    kept::{apply_and_say_what_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
     library::Extension,
     model::{LARGEST_TREE_TO_SHOW, LeftByOthers, model_request, parse_command, parse_reply, said_so_far},
     past::{self, GoOnBefore, Hit, Loaded, Moment, Reads},
@@ -358,7 +358,8 @@ impl<D: BlockDevice> Runtime<D> {
         let asker = self.turn_that_asks.filter(|_| matches!(by, Actor::View { .. }) && !self.someone_else_asked_too);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.from_screen, body };
         let others_that_go_too = if let Body::EraseStarted { path } = &ev.body { self.state.files_that_may_quote(path) } else { vec![] };
-        let files = apply_and_say_which_files_changed(&mut self.state, &ev);
+        let raw = fos_json::to_vec(&ev);
+        let changes = apply_and_say_what_changed(&mut self.state, &ev, raw.len());
         if let Body::ViewSaved { name, .. } | Body::AppChanged { name, .. } | Body::AppRestarted { name, .. } | Body::ViewDeleted { name } = &ev.body {
             self.learned.remove(name);
         }
@@ -375,7 +376,6 @@ impl<D: BlockDevice> Runtime<D> {
             self.oldest_not_durable_at = self.now;
         }
         self.something_may_not_wait |= !matches!(ev.body, Body::AppRan { input: Input::Tick, .. });
-        let raw = fos_json::to_vec(&ev);
         if let Some(news) = &mut self.news_for_who_follows {
             news.push(News { event: Rc::new(ev.clone()), bytes: raw.len() });
         }
@@ -384,7 +384,7 @@ impl<D: BlockDevice> Runtime<D> {
             _ => None,
         };
         let may_have_read_what_goes = matches!(ev.body, Body::EraseStarted { .. });
-        self.not_durable_yet.push(Happened { number: self.state.events, ev, raw, files });
+        self.not_durable_yet.push(Happened { number: self.state.events, ev, raw, changes });
         if let Some(name) = wont_go_on {
             self.drop_what_it_still_had_to_do(&name);
         }

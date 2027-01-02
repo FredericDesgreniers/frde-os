@@ -202,6 +202,7 @@ struct Onlooker<'a, D> {
     erasing: Erasing,
     state: &'a State,
     saved: u64,
+    has_every_view: bool,
 }
 
 impl<D: BlockDevice> Onlooker<'_, D> {
@@ -258,13 +259,13 @@ impl<D: BlockDevice> Onlooker<'_, D> {
             true
         })?;
         Ok(kinds_on_the_disk_or_of_this_version(written).into_iter().map(|(begins_with, about)| {
-            let (how_many, is_only_saved_now_and_then) = match begins_with.as_bytes() {
+            let (how_many, only_has_what_was_saved) = match begins_with.as_bytes() {
                 OF_FILES => (Some(self.state.files.len() as u64), false),
-                OF_VIEWS => (Some(self.state.views.len() as u64), true),
+                OF_VIEWS => (Some(self.state.views.len() as u64), !self.has_every_view),
                 OF_THE_REST => (None, true),
                 _ => (None, false),
             };
-            KindOfThing { begins_with, called: about.called, icon: about.icon, how_many, only_saved_until: is_only_saved_now_and_then.then_some(self.saved) }
+            KindOfThing { begins_with, called: about.called, icon: about.icon, how_many, only_saved_until: only_has_what_was_saved.then_some(self.saved) }
         }).collect())
     }
 
@@ -363,10 +364,10 @@ impl<D: BlockDevice> Onlooker<'_, D> {
 }
 
 pub(crate) fn look<D: BlockDevice>(kept: &mut Kept<D>, state: &State, q: &Question) -> Looked {
-    let saved = kept.number_of_the_last_saved_state();
+    let (saved, has_every_view) = (kept.number_of_the_last_saved_state(), kept.has_every_view());
     let upto = kept.last_number();
     let shown = match kept.guard().session(THIS_MACHINE, WHOEVER_ONLY_LOOKS, state.now as i64) {
-        Ok(session) => Onlooker { session, erasing: Erasing::of(state), state, saved }.answer(q).unwrap_or_else(|e| Shown::Not(in_words(e))),
+        Ok(session) => Onlooker { session, erasing: Erasing::of(state), state, saved, has_every_view }.answer(q).unwrap_or_else(|e| Shown::Not(in_words(e))),
         Err(e) => Shown::Not(in_words(e)),
     };
     Looked { upto, shown }
