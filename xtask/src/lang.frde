@@ -129,7 +129,7 @@ pub fn folder_and_name_of_a_test(file: &str) -> (&str, &str) {
 }
 
 pub fn looks_for_mistakes_in_what_nothing_uses(file: &str) -> bool {
-    [SAME, HAS_ALL_OF_THE_DATABASE, HAS_ITS_SERVICE].contains(&file)
+    [SAME, HAS_ALL_OF_THE_DATABASE, HAS_ITS_SERVICE, HAS_THE_QUEUE_AND_ITS_PAGE].contains(&file)
 }
 
 pub fn module(file: &str) -> &str {
@@ -148,6 +148,7 @@ const TOGETHER_WITH_THE_SLOWEST_FIRST: [(&str, &[&str]); 2] = [
 pub const SAME: &str = "crates/sim/tests/together";
 const HAS_ALL_OF_THE_DATABASE: &str = "frde-db/finance/tests/firm.frde";
 const HAS_ITS_SERVICE: &str = "frde-db/server/tests/service.frde";
+const HAS_THE_QUEUE_AND_ITS_PAGE: &str = "frde-infra/dashboard/src/lib.frde";
 pub const NEW_KEYS: &str = "crates/sim/tests/encrypting";
 
 pub fn layer_in(layers: &[Layer], folder: &str) -> Res<String> {
