@@ -2,6 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import tls from "node:tls";
 
@@ -11,16 +12,18 @@ let bad = 0;
 const is = (what, yes, saw) => { if (!yes && ++bad) console.error(`${what}: ${saw}`); };
 const program_of = (app) => mac ? `${app}.app/Contents/MacOS/${path.basename(app)}` : app;
 const style_of = (app) => mac ? `${app}.app/Contents/Resources/page.css` : `${app}.css`;
-const home = (name) => { const at = path.join(folder, name); fs.mkdirSync(path.join(at, "t"), { recursive: true }); return at; };
+const home = (name) => { const at = path.join(folder, name); fs.mkdirSync(at, { recursive: true }); return at; };
+// WHY: the name of a socket can only have about a hundred letters, and a checkout can be anywhere.
+const short = fs.mkdtempSync(path.join(os.tmpdir(), "a-")), temporary = (at) => { const t = path.join(short, path.basename(at)); fs.mkdirSync(t, { recursive: true }); return t; };
 const ended = (child) => new Promise((done) => child.exitCode !== null || child.signalCode !== null ? done() : child.once("exit", done));
 const soon = async (yes, most = 8000) => { for (const until = Date.now() + most; !yes() && Date.now() < until;) await new Promise((r) => setTimeout(r, 20)); return yes(); };
 const free_port = () => new Promise((done) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => done(port)); }); });
 const all = [];
-process.on("exit", () => all.forEach((c) => c.kill("SIGKILL")));
+process.on("exit", () => { all.forEach((c) => c.kill("SIGKILL")); fs.rmSync(short, { recursive: true, force: true }); });
 
 class App {
   constructor(app, at) {
-    this.child = spawn(program_of(app), ["--script"], { env: { ...process.env, HOME: at, TMPDIR: path.join(at, "t") } });
+    this.child = spawn(program_of(app), ["--script"], { env: { ...process.env, HOME: at, TMPDIR: temporary(at) } });
     all.push(this.child);
     this.out = ""; this.err = "";
     this.child.stdout.on("data", (d) => { this.out += d; });
@@ -43,11 +46,11 @@ class App {
 }
 
 async function inside() {
-  const at = home("inside"), rooms = () => fs.readdirSync(path.join(at, "t")), pid = (of) => spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8" }).stdout.split("\n").map((l) => l.trim().split(/\s+/)).find((l) => +l[1] === of.child.pid)?.[0];
+  const at = home("inside"), rooms = () => fs.readdirSync(temporary(at)), pid = (of) => spawnSync("ps", ["-A", "-o", "pid=,ppid=,comm="], { encoding: "utf8" }).stdout.split("\n").map((l) => l.trim().split(/\s+/)).find((l) => +l[1] === of.child.pid)?.[0];
   const a = new App(own, at);
   let said = await a.until(/1 left.*Milk/, "wait 100", ...a.add("Milk"));
   is("what the server in the app keeps", /1 left.*Milk/.test(said), said);
-  const room = path.join(at, "t", rooms()[0] ?? "");
+  const room = path.join(temporary(at), rooms()[0] ?? "");
   is("nobody else may open where it listens", rooms().length === 1 && (fs.statSync(room).mode & 0o777) === 0o700, `${rooms()}`);
   const b = new App(own, at);
   await soon(() => b.err.includes("open already"));
@@ -198,7 +201,7 @@ async function hidden() {
     for (let n = 0; n < 30 && !x.err; n++) await x.says("wait 100");
     is(`${what} is refused`, x.err.includes(why), x.err.slice(0, 300));
     await x.close();
-    is(`nothing of ${what} is left`, x.child.exitCode === 0 && fs.readdirSync(path.join(folder, "hides/t")).length === 0, `${x.child.exitCode} ${x.child.signalCode}`);
+    is(`nothing of ${what} is left`, x.child.exitCode === 0 && fs.readdirSync(temporary("hides")).length === 0, `${x.child.exitCode} ${x.child.signalCode}`);
     server.close();
   }
   is("nobody agreed on anything that isn't safe", agreed === 0, agreed);
