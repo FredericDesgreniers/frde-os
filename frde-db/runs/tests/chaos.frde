@@ -925,6 +925,180 @@ fn what_someone_was_told_is_saved_wins_over_a_cut_off_one_with_the_same_number()
     assert!(cut_off_but_in_a_root > 40, "{cut_off_but_in_a_root}");
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Roots {
+    AreAllThere,
+    AreHiddenIn(u64),
+    AreNotWrittenIn(u64),
+    OneIsHidden,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Session {
+    IsTold(u64),
+    IsToldAndPutsInFiles,
+    HasNoRoom,
+    SavesALargeOne,
+    IsCutOffInALargeOne(u64),
+    IsCutOffInASmallOne,
+}
+
+struct Told {
+    facts: Vec<(Vec<u8>, Vec<u8>)>,
+    tried: u64,
+}
+
+impl Told {
+    fn another(&mut self, tx: u64, len: u64) -> Vec<Known> {
+        self.tried += 1;
+        let n = self.tried;
+        vec![Known { key: format!("told{n}").into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value: (0..len).map(|i| (i * (i + n) >> 7) as u8 ^ n as u8).collect() }]
+    }
+
+    fn saves(&mut self, s: &mut Store<SimDisk>, len: u64) -> bool {
+        let tx = s.last_tx() + 1;
+        let facts = self.another(tx, len);
+        let done = commit(s, tx, tx as i64, &facts).is_ok();
+        if done {
+            self.facts.extend(facts.into_iter().map(|f| (f.key, f.value)));
+        }
+        done
+    }
+
+    fn are_all_there(&self, s: &mut Store<SimDisk>) -> bool {
+        let last = s.last_tx();
+        everything(s, last).is_ok_and(|has| self.facts.iter().all(|(key, value)| has.get(key).is_some_and(|f| f.3 == *value)))
+    }
+}
+
+const LARGE: u64 = 170_000;
+
+fn cut_off_before_its_end(s: Store<SimDisk>, facts: &[Known], operations: u64) -> SimDisk {
+    let disk = s.into_device();
+    let is_saved_with = |cut: u64| {
+        let mut s = open(disk.clone());
+        s.device().crash_after_operations = Some(cut);
+        let tx = facts[0].tx;
+        let done = commit(&mut s, tx, tx as i64, facts).is_ok();
+        (done, s.into_device())
+    };
+    let (mut too_few, mut enough) = (0, 400);
+    while enough - too_few > 1 {
+        let cut = (too_few + enough) / 2;
+        if is_saved_with(cut).0 { enough = cut } else { too_few = cut }
+    }
+    let (done, mut disk) = is_saved_with(enough.saturating_sub(operations));
+    assert!(!done);
+    (disk.crashed, disk.crash_after_operations) = (false, None);
+    disk
+}
+
+fn goes_through(before: &SimDisk, facts: &[(Vec<u8>, Vec<u8>)], sessions: &[(Roots, Session)]) {
+    let (mut disk, mut told) = (before.clone(), Told { facts: facts.to_vec(), tried: 100 });
+    for (roots, session) in sessions {
+        disk = all_can_be_read_again(disk);
+        (disk.unreadable, disk.read_only) = match roots {
+            Roots::AreAllThere => (vec![], vec![]),
+            Roots::AreHiddenIn(copy) => (roots_of_the_copy(*copy), roots_of_the_copy(*copy)),
+            Roots::AreNotWrittenIn(copy) => (vec![], roots_of_the_copy(*copy)),
+            Roots::OneIsHidden => (vec![SLOTS_FOR_ROOTS[0]], roots_of_the_copy(600)),
+        };
+        let mut s = match Store::open(disk, no_marks) {
+            Err((_, as_it_was)) => {
+                disk = as_it_was;
+                continue;
+            }
+            Ok(o) => open(o.store.into_device()),
+        };
+        assert!(told.are_all_there(&mut s), "{session:?} lacks something without a word: {sessions:?}");
+        disk = match *session {
+            Session::IsTold(many) => {
+                let _ = (0..many).all(|_| told.saves(&mut s, 30));
+                s.into_device()
+            }
+            Session::IsToldAndPutsInFiles => {
+                while told.facts.len() < facts.len() + 3 && told.saves(&mut s, 30) && s.put_all_in_files().is_ok() {}
+                while s.step() == Ok(true) {}
+                s.into_device()
+            }
+            Session::HasNoRoom => {
+                let _ = puts_others_in_files_for_a_write_that_has_no_room(&mut s);
+                while s.step() == Ok(true) {}
+                s.into_device()
+            }
+            Session::SavesALargeOne => {
+                told.saves(&mut s, LARGE);
+                s.into_device()
+            }
+            Session::IsCutOffInALargeOne(operations) => {
+                let facts = told.another(s.last_tx() + 1, LARGE);
+                cut_off_before_its_end(s, &facts, operations)
+            }
+            Session::IsCutOffInASmallOne => {
+                let facts = told.another(s.last_tx() + 1, 30);
+                cut_off_before_its_end(s, &facts, 1)
+            }
+        };
+    }
+    let (disk, what) = (all_can_be_read_again(disk), format!("once all can be read after {sessions:?}"));
+    let s = Store::open(disk, no_marks).map_err(|(e, _)| e);
+    assert!(s.is_ok(), "{:?} {what}", s.err());
+    assert!(told.are_all_there(&mut open(s.ok().unwrap().store.into_device())), "something told is gone {what}");
+}
+
+fn a_few_are_told() -> (SimDisk, Vec<(Vec<u8>, Vec<u8>)>) {
+    let (mut s, mut told) = (format(0, 1200), Told { facts: vec![], tried: 0 });
+    for n in 0..4 {
+        assert!(told.saves(&mut s, 300));
+        if n % 3 == 0 {
+            s.put_all_in_files().unwrap();
+        }
+    }
+    (s.into_device(), told.facts)
+}
+
+fn no_order_of_sessions_loses_what_was_told(many: u32, roots: &[Roots], does: &[Session]) {
+    let (before, facts) = a_few_are_told();
+    let kinds: Vec<_> = roots.iter().flat_map(|r| does.iter().map(|d| (*r, *d))).collect();
+    for n in 0..kinds.len().pow(many) {
+        let sessions: Vec<_> = (0..many).map(|i| kinds[n / kinds.len().pow(i) % kinds.len()]).collect();
+        goes_through(&before, &facts, &sessions);
+    }
+}
+
+#[test]
+fn no_two_sessions_lose_what_was_told() {
+    no_order_of_sessions_loses_what_was_told(2, &[Roots::AreHiddenIn(0), Roots::AreHiddenIn(600), Roots::OneIsHidden], &[
+        Session::IsTold(1), Session::IsToldAndPutsInFiles, Session::HasNoRoom, Session::SavesALargeOne, Session::IsCutOffInALargeOne(1), Session::IsCutOffInASmallOne,
+    ]);
+}
+
+#[test]
+fn no_three_sessions_lose_what_was_told() {
+    no_order_of_sessions_loses_what_was_told(3, &[Roots::AreHiddenIn(0), Roots::AreHiddenIn(600)], &[Session::IsTold(1), Session::IsTold(2), Session::HasNoRoom, Session::IsCutOffInALargeOne(1)]);
+}
+
+#[test]
+fn who_read_all_that_was_told_counts_for_more_than_who_was_told_of_it() {
+    let (before, facts) = a_few_are_told();
+    for (cut, one, other) in (1..=12).flat_map(|cut| [(cut, 0, 600), (cut, 600, 0)]) {
+        goes_through(&before, &facts, &[(Roots::AreHiddenIn(one), Session::IsTold(1)), (Roots::AreHiddenIn(other), Session::IsCutOffInALargeOne(cut))]);
+    }
+}
+
+#[test]
+fn who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing() {
+    let (before, facts) = a_few_are_told();
+    for (cut, many) in (1..=12).flat_map(|cut| [(cut, 1), (cut, 2)]) {
+        goes_through(&before, &facts, &[(Roots::AreNotWrittenIn(600), Session::IsCutOffInALargeOne(cut)), (Roots::AreHiddenIn(0), Session::IsTold(many)), (Roots::AreHiddenIn(600), Session::IsTold(1))]);
+    }
+}
+
+#[test]
+fn no_session_that_sees_all_lets_a_later_one_lose_what_was_told() {
+    no_order_of_sessions_loses_what_was_told(3, &[Roots::AreAllThere, Roots::AreHiddenIn(0)], &[Session::IsTold(1), Session::HasNoRoom, Session::IsCutOffInALargeOne(1)]);
+}
+
 #[test]
 fn either_root_can_be_lost_once_hidden_ones_are_replaced() {
     for (seed, cut) in (0..12).flat_map(|seed| (0..60).map(move |cut| (seed, cut))) {
@@ -1181,10 +1355,14 @@ fn a_root_that_could_not_be_repaired_keeps_the_files_of_what_is_in_its_place() {
         disk.read_only = vec![slot];
         let mut s = open(disk);
         s.put_all_in_files().unwrap();
+        while s.step().unwrap() {}
         if slot_of_the_newest_root(s.device()) != slot {
             continue;
         }
-        let mut disk = open(s.into_device()).into_device();
+        let disk = s.into_device();
+        let given_back = disk.given_back;
+        let mut disk = open(disk).into_device();
+        assert_eq!(disk.given_back, given_back, "seed {seed}");
         disk.read_only.clear();
         disk.unreadable = [0, 600].into_iter().flat_map(|copy| SLOTS_FOR_ROOTS.map(|slot| copy + slot)).filter(|b| *b != slot).collect();
         let Ok(mut o) = Store::open(disk, no_marks) else { continue };

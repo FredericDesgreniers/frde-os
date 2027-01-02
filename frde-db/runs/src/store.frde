@@ -17,8 +17,8 @@ const LEVELS_THAT_BECOME_ONE: usize = 4;
 const PART_THAT_MAY_BE_THERE_TWICE: u64 = 6;
 const LEVELS_THAT_ARE_TOO_MANY_TO_WAIT: usize = 32;
 const SEGMENTS_THAT_BECOME_ONE: usize = 8;
-const MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS: u64 = SLOTS << 23;
-const MORE_ROOTS_THAN_WERE_SAVED_WHILE_ONE_WAS_HIDDEN: u64 = SLOTS << 17;
+const MORE_ROOTS_THAN_ONE_STANDING_EVER_HAS: u64 = SLOTS << 21;
+const STANDINGS: u64 = 4;
 const MOST_IN_MEMORY: usize = 4 << 20;
 const CHUNKS_KEPT_FREE_FOR_THE_ROOT_TO_CHANGE: u32 = 8;
 const BLOCKS_AROUND_A_FILE: u64 = 3;
@@ -82,6 +82,22 @@ pub enum Saved {
     OnlyAfterTheOthersAreInFiles,
 }
 
+// WHY: two openings may each not see the other's roots, and what one wrote in its files is then gone for the other. So the one that saved more has to win, and of two with the same last transaction the one that someone was told of.
+// A record that is too large for the ring is in the roots before anyone is told, so until then they count by the one before it. Whoever reads the last one in the ring has all that was told.
+enum Standing {
+    Saved,
+    ReplacesWhatIsInFiles,
+    WasTold,
+    ReplacesAfterWhatWasTold,
+}
+
+impl Standing {
+    fn after(self, last_saved: u64) -> u64 {
+        let of_one_transaction = STANDINGS * MORE_ROOTS_THAN_ONE_STANDING_EVER_HAS;
+        last_saved.saturating_mul(of_one_transaction).min(1 << 62) + self as u64 * MORE_ROOTS_THAN_ONE_STANDING_EVER_HAS
+    }
+}
+
 struct NotSavedYet {
     bytes_before: usize,
     first_tx_before: u64,
@@ -131,6 +147,7 @@ pub struct Store<D> {
     in_files: (u64, i64, Place),
     frozen_at: (u64, i64),
     last: (u64, i64),
+    last_saved: u64,
     not_saved_yet: Option<NotSavedYet>,
     pub(crate) mark: Mark,
     looks_over: (usize, u64),
@@ -144,7 +161,7 @@ impl<D: BlockDevice> Store<D> {
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
             active: Mem::new(wal.next()), wal, layout, generation: root.generation, files_may_be_gone: false, another_may_count_as_much: false, roots_read_on_from: [None; SLOTS as usize], levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
-            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
+            horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, last_saved: last.0, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
     }
@@ -326,7 +343,9 @@ impl<D: BlockDevice> Store<D> {
             Some(left_out) => self.freeze().and_then(|()| self.finish_the_flush()).and_then(|()| self.save_root()).and_then(|()| Ok(left_out.is_saved_elsewhere(&mut self.files.disk)?)),
             None => Ok(()),
         };
-        done.and_then(|()| self.counts_for_more_than_what_nobody_was_told()).inspect_err(|_| self.files.disk.gives_up())?;
+        done.inspect_err(|_| self.files.disk.gives_up())?;
+        self.last_saved = self.last.0;
+        self.counts_for_more_than_what_nobody_was_told().inspect_err(|_| self.files.disk.gives_up())?;
         let _it_is_saved_and_the_next_one_hears_of_it = if goes_in_the_ring { self.write_what_is_due() } else { self.do_what_cannot_wait() };
         Ok(Saved::Yes)
     }
@@ -344,6 +363,7 @@ impl<D: BlockDevice> Store<D> {
 
     pub fn a_record_was_read_again(&mut self, until: Place) {
         self.active.until = until;
+        self.last_saved = self.last.0;
     }
 
     // WHY: what isn't saved yet may be taken back, and nobody takes it out of a file.
@@ -434,7 +454,8 @@ impl<D: BlockDevice> Store<D> {
             self.all_files_can_be_read()?;
         }
         self.files.disk.only_reads(false);
-        self.generation = self.next_generation() - 1 + MORE_ROOTS_THAN_WERE_SAVED_WHILE_ONE_WAS_HIDDEN;
+        let was_in_the_ring = self.last_saved > self.in_files.0;
+        self.counts_as(if was_in_the_ring { Standing::ReplacesAfterWhatWasTold } else { Standing::ReplacesWhatIsInFiles });
         self.another_may_count_as_much = true;
         self.save_both_roots()?;
         self.wal.repair(&mut self.files.disk).map_err(|_| {
@@ -443,21 +464,26 @@ impl<D: BlockDevice> Store<D> {
         })
     }
 
-    // WHY: of two that couldn't see each other, the one that saved more has to win. So a root counts by what was saved when it was written, and only then by how many came before it.
     fn next_generation(&self) -> u64 {
-        let last_saved = self.not_saved_yet.as_ref().map_or(self.last.0, |n| n.last_before.0);
-        let by_what_is_saved = last_saved.saturating_mul(MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS).min(1 << 62);
-        let next = by_what_is_saved.max(self.generation + 1);
+        self.at_least(Standing::Saved.after(self.last_saved))
+    }
+
+    fn at_least(&self, generation: u64) -> u64 {
+        let next = generation.max(self.generation + 1);
         let to_the_other_slot = (next + self.generation + 1) % SLOTS;
         next + to_the_other_slot
     }
 
-    // WHY: the one that is hidden may have a root with a transaction of the same number, cut off before anyone was told. And nothing may be written in a file that it uses before this one counts for more.
+    fn counts_as(&mut self, standing: Standing) {
+        self.generation = self.at_least(standing.after(self.last_saved)) - 1;
+    }
+
+    // WHY: nothing may be written in a file that the one which is hidden uses, before this one counts for more.
     fn counts_for_more_than_what_nobody_was_told(&mut self) -> Result<(), StoreError> {
         if !self.another_may_count_as_much {
             return Ok(());
         }
-        self.generation = self.next_generation() - 1 + MORE_ROOTS_THAN_BETWEEN_TWO_TRANSACTIONS / 2;
+        self.counts_as(Standing::WasTold);
         self.save_both_roots()?;
         self.another_may_count_as_much = false;
         Ok(())

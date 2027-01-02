@@ -273,10 +273,26 @@ impl Wal {
         Ok(is_whole.then_some((raw, h.len, h.sum)))
     }
 
+    // WHY: a record that was cut off may be in the root alone, and then others were saved with its number. Only while no root is hidden is it sure that nobody was told of those.
+    fn another_has_the_place_of_the_last<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead, copy: u64) -> Result<bool, IoError> {
+        for offset in [(self.next.offset + self.blocks - 1) % self.blocks, 0] {
+            let raw = ring.read(disk, copy, offset, 1)?;
+            let Some(h) = Header::decode(&raw).filter(|h| h.salt == self.salt && h.index + 1 == self.next.index && h.sum != self.next.chain) else { continue };
+            let of_the_other = Wal { next: Place { offset, index: h.index, chain: h.chain }, ..*self };
+            if of_the_other.record_at(disk, ring, copy, offset)?.is_some() {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn nothing_was_saved_after_this<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead) -> Result<bool, RecoverError> {
         let end_of_the_lost_one_at_most = self.blocks.min(2 * self.most_blocks_of_a_record() + 1);
         let mut torn = false;
         for copy in 0..COPIES {
+            if disk.is_only_read() && self.another_has_the_place_of_the_last(disk, ring, copy).map_err(|_| RecoverError::Io)? {
+                return Err(RecoverError::Lost { index: self.next.index });
+            }
             for n in 0..end_of_the_lost_one_at_most {
                 let raw = ring.read(disk, copy, (self.next.offset + n) % self.blocks, 1).map_err(|_| RecoverError::Io)?;
                 let Some(h) = Header::decode(&raw).filter(|h| h.salt == self.salt) else { continue };
