@@ -11,6 +11,7 @@ use frde_tools::{
     every_file_in, hash, hash_with,
     layers::{Layers, Tests},
     run::{done, said},
+    shared::MAKES_ITS_OWN,
     system,
     tests_of::ALL_LONGEST_FIRST,
     turn::{each, Turn, TAKEN},
@@ -92,7 +93,7 @@ fn files_that_can_be_in_a_program_with(folder: &Path, files: &[String], its: &[S
 
 fn all_that_makes_it() -> Vec<PathBuf> {
     let ours_also_for_a_copy = ["os", "frde-lang/target/frde", "frde-lang/target/vault.elf"].into_iter().map(String::from);
-    let tools = ["compiler", "layers", "lib", "run", "system", "vault"].map(|f| format!("frde-lang/tools/src/{f}.frde"));
+    let tools = ["compiler", "layers", "lib", "run", "shared", "system", "vault"].map(|f| format!("frde-lang/tools/src/{f}.frde"));
     ours_also_for_a_copy.chain(tools).map(|f| root().join(f)).collect()
 }
 
@@ -104,7 +105,7 @@ fn hash_of_all_that_decides_what_is_made(folder: &Path, its: &[String], words: &
     all.extend(all_that_makes_it());
     let another_compiler_if_someone_asks_for_it = std::env::var_os("FRDE");
     all.extend(another_compiler_if_someone_asks_for_it.map(|f| root().join("frde-lang").join(f)).filter(|f| f.is_file()));
-    let mut said: Vec<_> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v)).filter(|(k, _)| k.starts_with("FRDE") || text.contains(&format!("env!(\"{k}\""))).collect();
+    let mut said: Vec<_> = std::env::vars_os().map(|(k, v)| (k.to_string_lossy().to_string(), v)).filter(|(k, _)| k != MAKES_ITS_OWN && k.starts_with("FRDE") || text.contains(&format!("env!(\"{k}\""))).collect();
     said.sort();
     let names: Vec<_> = all.iter().map(|f| f.as_path()).collect();
     Ok(hash_with(&names, &format!("{names:?} {folder:?} {words} {said:?}")))

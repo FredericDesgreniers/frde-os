@@ -329,8 +329,7 @@ next to each program which functions it uses (`--used`), and `xtask/src/unused.f
 A build only looks at the bodies of the program itself and of what that uses in its libraries. So the kernel, the web page, the compiler and one of the
 test programs are built with `--all`, and the check fails if a function, also of `std` or a library from elsewhere, was in none that looked at it.
 
-`./os quick` looks at the layers, the comments, and whether all code that `rules.toml` names is there exactly once. It builds nothing but the tool itself, which takes
-up to a minute the first time in a checkout. `./os review`, `./os land` and `./os check` begin with it. `git config core.hooksPath xtask/hooks`, once in any checkout, also runs it at each commit in
+`./os quick` looks at the layers, the comments, and whether all code that `rules.toml` names is there exactly once. It builds nothing but the tool itself. `./os review`, `./os land` and `./os check` begin with it. `git config core.hooksPath xtask/hooks`, once in any checkout, also runs it at each commit in
 all of them. It looks at the files as they are, not only at what is being committed, and `git commit --no-verify` leaves it out.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
@@ -371,6 +370,9 @@ The compiler makes itself, from a released one that `./os` downloads.
 - `./os` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
   and that makes `xtask`, which uses some layers and does everything else. Both always come from the released compiler and the `std` of that release,
   because they say whether the compiler here works. So they and the layers that `xtask` uses can only use what the release understands.
+- A new checkout takes `xtask` and the cryptography from `~/.cache/frde-lang/shared`, if another one on this computer made them from exactly the same files, and else makes them and
+  leaves them there. What nobody took for two weeks is removed. The queue, `./os night`, and `./os build`, `site` and `publish` always make their own. A landing without a queue
+  uses what its checkout has. `FRDE_MAKES_ITS_OWN=yes ./os quick` makes them again in a checkout that took them.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the cryptography and `far`.
