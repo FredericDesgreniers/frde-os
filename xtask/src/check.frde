@@ -528,8 +528,8 @@ pub fn run(landing: bool) {
             steps::begins("the kernel and the web page");
             let made = lang::make_the_system(landing);
             says_it_is_made.send(made.is_ok()).unwrap();
-            let built = made.and_then(|()| if landing { e2e::gets_ready_while_a_landing_is_checked() } else { Ok(()) });
             drop(its);
+            let built = made.and_then(|()| if landing { e2e::gets_ready_while_a_landing_is_checked() } else { Ok(()) });
             may_be_tried.recv().unwrap();
             let built = built.and_then(|()| lang::try_the_page());
             steps::ends("the kernel and the web page", built.is_ok(), built.as_ref().err().map_or("", |why| why));

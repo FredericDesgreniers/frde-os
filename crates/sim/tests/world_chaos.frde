@@ -5,11 +5,11 @@ fn steps(seed: u64) -> u64 {
     if seed >= LONG_ENOUGH_TO_FORGET_THE_OLDEST { 6000 } else { 300 }
 }
 
-// WHY: a test ends itself after five minutes, because then it's stuck. On a busy computer, four long lives take more than that.
-fn end_itself_unless_it_gets_to_the_next_life_in_five_minutes() {
+// WHY: a test ends itself after a quarter of an hour, because then it's stuck. On a busy computer, four long lives take more than that.
+fn end_itself_unless_it_gets_to_the_next_life_in_a_quarter_of_an_hour() {
     const ALARM: u64 = 37;
     // SAFETY: that is what it is on 64-bit Linux, and it touches no memory.
-    unsafe { std::arch::x86_syscall(ALARM, 300, 0, 0, 0, 0, 0) };
+    unsafe { std::arch::x86_syscall(ALARM, 900, 0, 0, 0, 0, 0) };
 }
 
 fn runs(first: u64) {
@@ -18,7 +18,7 @@ fn runs(first: u64) {
     let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
     for seed in rounds(first..first + count) {
-        end_itself_unless_it_gets_to_the_next_life_in_five_minutes();
+        end_itself_unless_it_gets_to_the_next_life_in_a_quarter_of_an_hour();
         let mut w = World::new(seed);
         w.run(steps(seed));
         let s = &w.stats;

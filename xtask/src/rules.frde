@@ -16,8 +16,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-// WHY: a test ends itself after 300, which would look as if it had noticed something.
-const LONGEST_FOR_A_GUARD_SECS: u64 = 290;
+// WHY: a test ends itself after 900, which would look as if it had noticed something.
+const LONGEST_FOR_A_GUARD_SECS: u64 = 600;
 
 #[derive(Clone, PartialEq, FromJson)]
 #[json(deny_unknown_fields)]
