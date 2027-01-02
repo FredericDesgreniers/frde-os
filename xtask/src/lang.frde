@@ -206,35 +206,43 @@ pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
     Ok(to)
 }
 
+// WHY: the turn to build is over by then, so another check in this folder can put other files there meanwhile.
+fn try_unless_it_passed(name: &str, with: impl Fn() -> String, run: impl FnOnce() -> Res<()>) -> Res<()> {
+    let before = with();
+    Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests).run_unless_it_passed(name, &before, || {
+        run()?;
+        if with() == before { Ok(()) } else { Err(format!("what {name} looks at was built again during the checks. Try again.")) }
+    })
+}
+
 fn try_in_node(page: &Path) -> Res<()> {
-    let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
-    let program = hash(&[page, &rest_of(page), &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
-    passed.run_unless_it_passed("page", &program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))?;
+    let program = || hash(&[page, &rest_of(page), &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
+    try_unless_it_passed("page", program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))?;
     let visits = root().join("crates/web/tests/first.mjs");
-    passed.run_unless_it_passed("first", &hash(&[page, &rest_of(page), &visits]), || done(nice("node").arg(&visits).arg(page)))
+    try_unless_it_passed("first", || hash(&[page, &rest_of(page), &visits]), || done(nice("node").arg(&visits).arg(page)))
 }
 
 pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
 
 fn try_in_chrome(page: &Path) -> Res<()> {
-    let (passed, [chrome, worker]) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
+    let [chrome, worker] = ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f));
     for file in IN_CHROME {
         let test = root().join(file);
         let name = &file.replace('/', "-");
         let apps = &page.with_file_name("apps.wasm");
-        let all = hash(&[page, &rest_of(page), apps, &test, &chrome, &worker]);
-        passed.run_unless_it_passed(name, &all, || done(nice("node").arg(&test).args([page, apps])))?;
+        let all = || hash(&[page, &rest_of(page), apps, &test, &chrome, &worker]);
+        try_unless_it_passed(name, all, || done(nice("node").arg(&test).args([page, apps])))?;
     }
     Ok(())
 }
 
 fn try_the_website(page: &Path) -> Res<()> {
-    let (passed, site) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"));
+    let site = root().join("target/site");
     let _ = fs::remove_dir_all(&site);
     let version = site::write_all_that_browsers_get(&site, page, "")?;
     for name in ["lock", "late", "db"] {
         let test = root().join(format!("crates/web/tests/{name}.mjs"));
-        passed.run_unless_it_passed(name, &hash_with(&[&test], &version), || done(nice("node").arg(&test).arg(&site)))?;
+        try_unless_it_passed(name, || hash_with(&[page, &rest_of(page), &test], &version), || done(nice("node").arg(&test).arg(&site)))?;
     }
     Ok(())
 }
