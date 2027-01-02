@@ -297,8 +297,8 @@ The same tests also run as WebAssembly in Node, as most people meet the system i
 checkout and start tools. There, addresses are cut to 32 bits, and reading at the address 0 gives something instead of stopping the
 program. `xtask/src/in_node.frde` makes one program of all test files of a layer, or one of a file that has a heap of its
 own, and each is one job. So a new test runs in both places without anybody saying so. What WebAssembly doesn't have stands there for each file, in `LACK_IN_WEBASSEMBLY`: files, sockets, threads, other programs, what Rust
-made for a computer, or a count of instructions. Only a test that fails and asked for what its file may lack is left out. Any other failure counts, and so does an entry that no test needs
-any more. Each check says how many were left out, and for what. `./do test --node sim asking` runs one file that way.
+made for a computer, or a count of instructions. Only a test that ended because it didn't get what its file may lack is left out, as its error says so. Three that say it in words of their own are named there one by one.
+Any other failure counts, also of a test that can go on without it, and so does an entry that no test needs any more. Each check says how many were left out, and for what. `./do test --node sim asking` runs one file that way.
 
 The marks are only for Linux, so such a program runs all its tests if any of its code changed, and none if it's the same. That's why a check and a landing
 leave out what last took longer than a second on Linux, and do a tenth of the rounds of the others. `./do check --all`, and so the night, runs all of them with all their rounds.

@@ -396,7 +396,7 @@ impl Graph<'_> {
         let (content, at) = (self.kept.read(program)?, self.kept.where_it_is(program));
         let names = in_node::names_in(&at, &once(&self.node, Node::here)?.program, &root().join(RUNS_IT))?;
         let at_night = self.tries.how_much == HowMuch::Everything;
-        let long = if at_night { vec![] } else { in_node::long_ones(p, &names, &self.tries.programs, self.known_before) };
+        let long = in_node::long_ones(p, &names, &self.tries.programs, self.known_before, self.tries.how_much);
         let many = names.len() - long.len() > MANY_TESTS;
         let (at_once, megabytes) = match (at_night, many) {
             (true, true) => (3, 6200),
@@ -737,7 +737,10 @@ fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, s
     wrong.iter().for_each(|w| println!("FAILED {w} It would have been skipped wrongly. Solve that before anything else."));
     let ok = failed == 0 && wrong.is_empty();
     println!("{} {ran} jobs ran in {} s. {known} did the same before, and so did {} of {} tests.", if ok { "ok    " } else { "FAILED" }, since.elapsed().as_secs(), tries.tests_that_would_do_the_same, tries.tests);
-    println!("       As WebAssembly, of what ran now: {}.", counted_in_node.said());
+    let in_node = counted_in_node.said();
+    if !in_node.is_empty() {
+        println!("       As WebAssembly, of what ran now: {in_node}.");
+    }
     if tries.did_a_tenth {
         println!("       The long random tests did a tenth of their rounds. `./do land` does all of them, and so does `./do check --all`.");
     }

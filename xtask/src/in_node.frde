@@ -1,4 +1,4 @@
-use crate::{lang, tries::TestProgram};
+use crate::{lang, passed::HowMuch, tries::TestProgram};
 use frde_jobs::Known;
 use frde_tools::Res;
 use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
@@ -10,12 +10,12 @@ const PROGRAMS: &str = "programs";
 const RUST: &str = "what Rust made for a computer";
 const A_COUNT: &str = "a count of instructions";
 
-// WHY: whoever isn't here runs in both places, so that is what a new test does. Of these files, only the tests that ask for it and then fail are left out, and
+// WHY: whoever isn't here runs in both places, so that is what a new test does. Of these files, only the tests that end because they don't get it are left out, and
 // `node.mjs` refuses what is here for nothing.
 const LACK_IN_WEBASSEMBLY: [(&str, &[&str]); 20] = [
     ("crates/linux/tests/calls.frde", &[THREADS]),
     ("crates/picture/tests/files.frde", &[FILES]),
-    ("crates/run/tests/language.frde", &[THREADS, A_COUNT]),
+    ("crates/run/tests/language.frde", &[THREADS]),
     ("crates/sim/tests/browser.frde", &[THREADS]),
     ("crates/sim/tests/drawing.frde", &[THREADS]),
     ("crates/sim/tests/effects.frde", &[PROGRAMS]),
@@ -33,6 +33,11 @@ const LACK_IN_WEBASSEMBLY: [(&str, &[&str]); 20] = [
     ("frde-infra/landing/tests/lands.frde", &[FILES]),
     ("frde-infra/landing/tests/several.frde", &[FILES]),
     ("frde-lang/libraries/json/tests/hostile.frde", &[THREADS]),
+];
+const END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS: [(&str, &str, &str); 3] = [
+    ("crates/run/tests/language.frde", "what_one_instruction_copies_counts_by_its_size", A_COUNT),
+    ("crates/sim/tests/extensions.frde", "the_first_line_of_an_extension_says_what_it_is", PROGRAMS),
+    ("frde-db/client/tests/restarts.frde", "what_waiting_cannot_help_is_said_at_once", THREADS),
 ];
 
 // WHY: a program only has one heap, and code of its layer that a test takes in names the rest as if it were all of the program.
@@ -70,12 +75,16 @@ fn module_of(p: &TestProgram, file: &str) -> String {
 }
 
 pub fn may_lack(p: &TestProgram) -> String {
-    let its = LACK_IN_WEBASSEMBLY.iter().filter(|(file, _)| p.files().iter().any(|f| f == file));
-    its.flat_map(|(file, what)| what.iter().map(move |what| format!("{}:{what}", module_of(p, file)))).collect::<Vec<_>>().join(",")
+    let whole_files = LACK_IN_WEBASSEMBLY.iter().flat_map(|(file, what)| what.iter().map(move |what| (*file, "", *what)));
+    let its = whole_files.chain(END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS).filter(|(file, _, _)| p.files().iter().any(|f| f == file));
+    its.map(|(file, test, what)| format!("{}{test}:{what}", module_of(p, file))).collect::<Vec<_>>().join(",")
 }
 // WHY: it takes up to twice as long there. So most tests run with each change, and the few that take most of the time only at night. What nobody knows the time of runs.
 const LONG_ON_LINUX_MS: u64 = 1000;
-pub fn long_ones(p: &TestProgram, names: &[String], on_linux: &[TestProgram], known: &dyn Known) -> Vec<String> {
+pub fn long_ones(p: &TestProgram, names: &[String], on_linux: &[TestProgram], known: &dyn Known, how_much: HowMuch) -> Vec<String> {
+    if how_much == HowMuch::Everything {
+        return vec![];
+    }
     let job = |name: &String| {
         let file = p.files().iter().find(|f| name.starts_with(&module_of(p, f)))?;
         let there = on_linux.iter().find(|o| o.files().contains(file))?;
@@ -91,7 +100,7 @@ pub struct Counted(BTreeMap<String, usize>);
 impl Counted {
     pub fn add(&mut self, said: &str) {
         let parts = said.lines().filter_map(|l| {
-            let apart = ["left out", "not now"].iter().find_map(|how| Some((*how, l.strip_prefix(how)?.strip_prefix(": ")?)));
+            let apart = ["left out", "not now", "of those that passed"].iter().find_map(|how| Some((*how, l.strip_prefix(how)?.strip_prefix(": ")?)));
             apart.or(l.ends_with(" failed").then_some(("", l)))
         });
         for (how, all) in parts {
@@ -133,7 +142,7 @@ mod tests {
         wanted.sort();
         found.sort();
         assert!(wanted.len() > 50 && wanted == found, "{wanted:?}\n{found:?}");
-        for (file, _) in LACK_IN_WEBASSEMBLY {
+        for file in LACK_IN_WEBASSEMBLY.map(|(file, _)| file).into_iter().chain(END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS.map(|(file, _, _)| file)) {
             assert!(found.iter().any(|f| f == file), "{file} has no tests");
         }
     }
@@ -144,17 +153,22 @@ mod tests {
         assert_eq!(may_lack(&program("a/tests/all", &[tools, asking])), "tools:::threads");
         assert_eq!(may_lack(&program(tools, &[])), ":threads");
         assert_eq!(may_lack(&program(asking, &[])), "");
+        let client = "frde-db/client/tests/restarts.frde";
+        assert_eq!(may_lack(&program("a/tests/all", &[client])), "restarts:::sockets,restarts:::threads,restarts::what_waiting_cannot_help_is_said_at_once:threads");
     }
 
     #[test]
-    fn a_test_waits_for_the_night_only_if_it_is_known_to_take_long() {
+    fn a_test_waits_for_the_night_only_if_it_is_known_to_take_long_and_the_night_leaves_out_none() {
         let on_linux = [program("a/tests/together", &["a/tests/one.frde", "a/tests/three.frde"]), program("a/tests/two.frde", &[])];
         let here = program("a/tests/all", &["a/tests/one.frde", "a/tests/two.frde"]);
         let names: Vec<String> = ["one::slow", "one::quick", "two::slow", "two::new"].map(String::from).into();
         let known = InMemory::default();
         let took = |job: &str, milliseconds| (job.to_string(), Took { milliseconds, with_all_that_follows: milliseconds, failed_last: false });
         known.remember(&[], &[took("tests/a/tests/together one::slow", 9000), took("tests/a/tests/together one::quick", LONG_ON_LINUX_MS), took("tests/a/tests/two.frde slow", LONG_ON_LINUX_MS + 1)]);
-        assert_eq!(long_ones(&here, &names, &on_linux, &known), ["one::slow", "two::slow"]);
+        for by_day in [HowMuch::ATenthOfTheRounds, HowMuch::AllThatCouldDoSomethingElseForALanding] {
+            assert_eq!(long_ones(&here, &names, &on_linux, &known, by_day), ["one::slow", "two::slow"]);
+        }
+        assert!(long_ones(&here, &names, &on_linux, &known, HowMuch::Everything).is_empty());
     }
 
     #[test]
@@ -162,6 +176,6 @@ mod tests {
         let mut all = Counted::default();
         all.add("x failed\nof those that passed: 2 without files\nleft out: 3 for lack of files, 1 for lack of threads\nnot now: 4\n10 passed, 0 failed\n");
         all.add("left out: 2 for lack of files\n5 passed, 0 failed\n");
-        assert_eq!(all.said(), "5 left out for lack of files, 1 left out for lack of threads, 4 not now, 15 passed");
+        assert_eq!(all.said(), "5 left out for lack of files, 1 left out for lack of threads, 4 not now, 2 of those that passed without files, 15 passed");
     }
 }
