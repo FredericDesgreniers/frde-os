@@ -1,4 +1,4 @@
-use fos_harness::{Actor, Command, EffectKind, EffectResult, Outcome, Programs, Runtime, State};
+use fos_harness::{Actor, Command, EffectKind, EffectResult, Outcome, Programs, Release, Runtime, State, Versions};
 use fos_link::{close, Has, is_one_line, say, Door, ForTheProgram, Host, Line, Lines, Note, Pointer, Run, Size, Wanted, LONGEST_NOTE, START};
 use fos_shell::{Outside, Read};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, CHECKS}, rounds::{all_rounds, rounds}, Rng, EXTENSIONS};
@@ -1442,6 +1442,24 @@ fn what_is_half_typed_goes_along_to_another_version() {
     w.event("a", Event::PageSize(800, 600));
     w.run(60);
     assert_eq!(w.says("a"), before, "also if two versions come so fast that the first never joined");
+}
+
+#[test]
+fn nobody_hears_of_a_lost_connection_while_an_update_is_expected_to_end_it() {
+    for is_updating in [false, true] {
+        let mut w = one_with_a_form();
+        if is_updating {
+            let (now, one) = (NOW + w.up, Versions { now: Release { name: "one".into(), ..Default::default() }, ..Default::default() });
+            w.rt.as_mut().unwrap().versions(now, Some(one)).unwrap();
+            w.at_the_machine(fos_json::json!({"do": "system.update"}));
+            w.run(20);
+        }
+        w.cut("a", Hears::Nothing);
+        w.run(5);
+        w.ask("a", "/write late x");
+        w.run(250);
+        assert_eq!(w.screens["a"].trouble, (!is_updating).then_some("Connecting…"));
+    }
 }
 
 #[test]

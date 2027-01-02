@@ -58,7 +58,7 @@ const THE_COMPILER: &str = "compiler/frde";
 
 const A_COMPILE: Takes = Takes { cores: 3, megabytes: 700 };
 const IN_CHROME: Takes = Takes { cores: 2, megabytes: 900 };
-const EIGHT_CHROMES: Takes = Takes { cores: 5, megabytes: 2500 };
+const TEN_CHROMES: Takes = Takes { cores: 5, megabytes: 2500 };
 const A_MACHINE: Takes = Takes { cores: 2, megabytes: 900 };
 const A_MACHINE_WITH_PROGRAMS: Takes = Takes { cores: 2, megabytes: 1400 };
 
@@ -303,7 +303,7 @@ impl Graph<'_> {
             let mut job = self.in_chrome(&format!("page/{name}.mjs"), &[&format!("crates/web/tests/{name}.mjs"), "site"])?;
             job.needs.extend(files.iter().cloned());
             if *name == "lock" {
-                job.takes = EIGHT_CHROMES;
+                job.takes = TEN_CHROMES;
             }
             // WHY: a browser without any network says to the page that it's offline, and this one is about a network that is slow.
             job.reaches_the_internet = *name == "late";

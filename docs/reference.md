@@ -1101,7 +1101,7 @@ connects the two through a folder:
   the newest version first, and tests that. So the system can only ask: it never says which version, and nobody in it can choose one.
 - While `last` has a `failed`, the system doesn't ask by itself, and it asks only once for each version since it started. The updater takes `failed` away once another version is ready.
 - An open page stays as it is meanwhile, for up to 15 seconds before it says that the computer doesn't answer. Then it goes on as the new version:
-  what is half typed, marked or scrolled goes along, and what was asked in between is done once. It only loads again if the page around the system
+  what is half typed, marked or scrolled goes along, and what was asked in between is done once. Only a click in the moment of the change itself counts for nothing. It only loads again if the page around the system
   changed too. That shows for a moment, and nothing typed is lost either. While
   something is half typed at the machine's own screen, without a browser, the system doesn't ask by itself, because that would be gone. The first update from a version that can't do this yet loads the page again.
 - `./os build` in a folder without changes keeps the page that it made under `target/pages`, so that the next start doesn't have to make it.
@@ -1109,7 +1109,12 @@ connects the two through a folder:
   updater puts the old one and its disk back, and `last` says why.
 - A request that a power cut interrupts is made again, with the name of the version that it's from. If that isn't `now` any more, it's done and nothing happens.
 - The system reads the folder within a second or so, and keeps 20 things that are new. A name is one line of up to 80 characters, and another one for each version.
-- Without `--updates`, nothing about this shows, and `/update` says so. The website always has the newest version anyway.
+- Without `--updates`, nothing about this shows, and `/update` says so.
+- On the website, the tab with the machine looks for a new version every 10 minutes, loads all of it, and waits until a restart disturbs nobody, as above. Then it
+  goes on as that version in place, and so do the other tabs. The key of a locked disk goes from the old worker to the new one in memory, so nobody has to
+  touch a passkey again. If the page around the system changed too, the tabs only load again while nobody sees any
+  of them, nothing is half typed in one, the disk isn't locked and nobody signed in to Google. Otherwise that waits until the person loads one. Then the others
+  do so at once, also if that ends a request to the model, because the new one can't go on before they do. Any older tab moves on at once like that when a tab with a newer version is opened. Nothing of the machine is ever written to the browser's storage for this, because that isn't encrypted.
 
 ## Large things
 

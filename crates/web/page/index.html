@@ -147,7 +147,7 @@ async function loadLater() {
       } catch (e) {
         if (ofThisVersion !== arrived) return;
         console.warn("A part of the machine didn't arrive", e);
-        if (e.isGone) return getTheVersionThatIsOnlineNow();
+        if (e.isGone) return getTheVersionThatIsOnlineNow({ evenIfItIsTheSame: true });
         await new Promise((r) => setTimeout(r, ms));
       }
     }
@@ -188,9 +188,10 @@ let worker, canvas, crashes = [], isOff = false;
 
 // One machine, in every tab that is open. This is for the buttons above it and for the pages
 // themselves. What the machines say to each other goes between the workers.
-const NAME = crypto.randomUUID?.() ?? String(Math.random()), LOADED = Date.now();
+const NAME = crypto.randomUUID?.() ?? String(Math.random());
+let since = Date.now();
 const tabs = new BroadcastChannel("frde_os pages");
-let asked, google; // The question that Google's window is about, and what it answered.
+let asksGoogleUntil = 0, asked, google; // The question that Google's window is about, and what it answered.
 
 const size = () => {
   // Whole pixels, because a picture that is stretched by part of one gets blurred.
@@ -266,7 +267,7 @@ function proof(sitekey) {
 }
 
 const LEFT_BY_THE_LAST_PAGE = "goes on";
-let lastDone = -Infinity, moves = false, keptForTheNext, goesOnFrom, lastPicture, tellsWhatIsHalfDone = () => {};
+let lastDone = -Infinity, moves = false, keptForTheNext, goesOnFrom, lastPicture, keyFrom, tellsWhatIsHalfDone = () => {}, tellsWhetherItRests = () => {};
 if (LINKED) try {
   const left = sessionStorage.getItem(LEFT_BY_THE_LAST_PAGE);
   sessionStorage.removeItem(LEFT_BY_THE_LAST_PAGE);
@@ -274,24 +275,32 @@ if (LINKED) try {
 } catch (e) {
   console.warn("What the last page left can't be read", e);
 }
-async function becomeTheVersionThatIsThereNow() {
+async function versionThatIsThereNow() {
+  const got = await fetch(location.href, { cache: "no-store" });
+  if (!got.ok) throw new Error(`the page is ${got.status}`);
+  return versionOf(new DOMParser().parseFromString(await got.text(), "text/html"));
+}
+async function becomeTheVersionThatIsThereNow(may = () => true) {
   if (moves) return;
   moves = true;
   try {
-    const got = await fetch(location.href, { cache: "no-store" });
-    if (!got.ok) throw new Error(`the page is ${got.status}`);
-    const next = versionOf(new DOMParser().parseFromString(await got.text(), "text/html"));
+    const next = await versionThatIsThereNow();
     if (next.build === version.build) return void (moves = false);
     const program = await load(next.os, () => {});
     await nobodyIsInTheMiddleOfSomething();
+    if (!(await may(next))) return void (moves = false);
     keptForTheNext ??= [];
-    goesOnFrom = await whatIsHalfDone() ?? goesOnFrom;
-    if (next.page !== version.page) return loadThePageAndLeaveItWhatIsHalfDone();
+    const fromWorkerToWorker = new MessageChannel();
+    goesOnFrom = await whatIsHalfDone(fromWorkerToWorker.port1) ?? goesOnFrom;
+    if (next.page !== version.page) return LINKED ? loadThePageAndLeaveItWhatIsHalfDone() : location.reload();
     keepTheLastPicture();
+    clearTimeout(startsAgain);
     worker?.terminate();
-    [version, code, arrived] = [next, Promise.resolve(program), {}];
+    [version, code, arrived, disk, since] = [next, Promise.resolve(program), {}, false, Date.now()];
+    if (!LINKED) keyFrom = fromWorkerToWorker.port2;
     start();
     loadLater();
+    tabs.postMessage({ version: version.build });
     moves = false;
   } catch (e) {
     console.warn("The new version isn't here yet", e);
@@ -306,13 +315,46 @@ async function nobodyIsInTheMiddleOfSomething() {
   const isInIt = () => performance.now() - lastDone < STILL_FOR_MS || typed.classList.contains("composing");
   while (isInIt() && performance.now() - began < AT_MOST_MS) await new Promise((r) => setTimeout(r, 50));
 }
-const whatIsHalfDone = () => new Promise((done) => {
+const whatIsHalfDone = (keyTo) => new Promise((done) => {
   const A_WORKER_THAT_IS_STUCK_NEVER_SAYS_IT_MS = 3000, somethingMayBeLost = { waits: [null] };
   if (!worker) return done();
   tellsWhatIsHalfDone = done;
-  worker.postMessage({ handOver: true });
+  worker.postMessage({ handOver: true, keyTo }, keyTo ? [keyTo] : []);
   setTimeout(done, A_WORKER_THAT_IS_STUCK_NEVER_SAYS_IT_MS, somethingMayBeLost);
 });
+const LOOKS_ONLINE_EVERY_MS = 600_000;
+async function lookForAnotherVersion() {
+  const next = disk && await versionThatIsThereNow();
+  if (!next || next.build === version.build) return;
+  await Promise.all([next.os, next.rest, next.apps].map(async ({ name }) => {
+    const got = await fetch(HOME + name);
+    if (!got.ok) throw new Error(`${name} is ${got.status}`);
+    await got.arrayBuffer();
+  }));
+  const mayBeAnotherOneByThen = performance.now() + LOOKS_ONLINE_EVERY_MS;
+  while (disk && performance.now() < mayBeAnotherOneByThen) {
+    if (await wouldDisturbNobody(next)) return becomeTheVersionThatIsThereNow(wouldDisturbNobody);
+    await new Promise((r) => setTimeout(r, 2000));
+  }
+}
+const A_STUCK_TAB_MAY_HOLD_TEXT_AFTER_MS = 3000;
+const howItIs = () => new Promise((done) => {
+  tellsWhetherItRests = done;
+  worker?.postMessage({ rests: true });
+  setTimeout(done, A_STUCK_TAB_MAY_HOLD_TEXT_AFTER_MS, { rests: false, holdsText: true });
+});
+const wouldLoseSomethingIfItLoaded = ({ holdsText, isLocked }) => !document.hidden || holdsText || isLocked || google?.until > Date.now() || asksGoogleUntil > Date.now();
+let anotherTabWouldLoseSomething;
+async function wouldDisturbNobody(next) {
+  const now = await howItIs();
+  if (!now.rests || covers()) return false;
+  if (next.page === version.page) return true;
+  if (wouldLoseSomethingIfItLoaded(now)) return false;
+  anotherTabWouldLoseSomething = false;
+  tabs.postMessage({ wouldLoad: true });
+  await new Promise((r) => setTimeout(r, A_STUCK_TAB_MAY_HOLD_TEXT_AFTER_MS + 1000));
+  return !wouldLoseSomethingIfItLoaded(await howItIs()) && !anotherTabWouldLoseSomething;
+}
 function loadThePageAndLeaveItWhatIsHalfDone() {
   addEventListener("pagehide", () => {
     try {
@@ -324,6 +366,8 @@ function loadThePageAndLeaveItWhatIsHalfDone() {
   location.reload();
 }
 function keepTheLastPicture() {
+  const theOneBeforeIsStillShown = !drawn && lastPicture;
+  if (theOneBeforeIsStillShown) return;
   lastPicture?.remove();
   lastPicture = undefined;
   if (!drawn || !off.hidden) return;
@@ -444,6 +488,7 @@ async function start(why = "") {
     else if (data.words) describe(data.words);
     else if (data.depth !== undefined) deepen(data.depth);
     else if (data.old) becomeTheVersionThatIsThereNow();
+    else if (data.rests !== undefined) tellsWhetherItRests(data);
     else if (data.handedOver !== undefined) tellsWhatIsHalfDone(data.handedOver);
     else if (data.open) openATab(data.open);
     else if (data.startOver) startOver();
@@ -475,30 +520,32 @@ async function start(why = "") {
   // A page that is loaded again goes on with the screen it had.
   const link = LINKED && new URL(`link?v=${version.build}`, location.href).href.replace(/^http/, "ws");
   for (const is in arrived) worker.postMessage({ [is]: arrived[is] });
-  worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, plain, screen: Number(sessionStorage.getItem("screen") ?? -1), goesOnFrom }, [drawing]);
+  worker.postMessage({ canvas: drawing, name: NAME, link, connects: !!CLIENT, plain, screen: Number(sessionStorage.getItem("screen") ?? -1), goesOnFrom, keyFrom }, [drawing, ...keyFrom ? [keyFrom] : []]);
+  keyFrom = undefined;
   let compiled, canLock;
   try {
     [compiled, canLock] = await Promise.all([code, mayLock]);
   } catch (e) {
-    if (e.isGone) getTheVersionThatIsOnlineNow();
+    if (e.isGone) getTheVersionThatIsOnlineNow({ evenIfItIsTheSame: true });
     return stop(MISSING, false);
   }
   mine.postMessage({ program: { code: compiled, size: size(), online: navigator.onLine, seen: !document.hidden, canLock } });
 }
 
 function crashed() {
-  goesOnFrom = undefined;
+  const maybeThisStoppedIt = goesOnFrom;
+  if (maybeThisStoppedIt) goesOnFrom = { waits: [null] };
   crashes = crashes.filter((t) => t > Date.now() - 20_000).concat(Date.now());
   if (crashes.length > 3) return stop("The machine keeps stopping. \"Start over\" gives it a new disk.", true);
   again("The machine stopped, and starts again…");
 }
 
-let next;
+let startsAgain;
 function again(why = "") {
   stop(why, false);
   if (!why) say("Starting…", true);
-  clearTimeout(next);
-  next = setTimeout(start, 700, why);
+  clearTimeout(startsAgain);
+  startsAgain = setTimeout(start, 700, why);
 }
 
 on.onclick = () => {
@@ -508,7 +555,7 @@ on.onclick = () => {
 over.onclick = startOver;
 async function startOver() {
   if (!confirm("Erase this machine and everything on it?")) return;
-  clearTimeout(next);
+  clearTimeout(startsAgain);
   // Again and again, because a tab that opens just now has to hear it too.
   const say = () => tabs.postMessage({ erase: true });
   say();
@@ -545,7 +592,7 @@ function signIn() {
 tabs.onmessage = ({ data }) => {
   if (data.on && isOff) start();
   else if (data.erase) {
-    clearTimeout(next);
+    clearTimeout(startsAgain);
     google = asked = undefined;
     stop("Another tab is erasing the machine…", true);
     isOff = true;
@@ -553,15 +600,33 @@ tabs.onmessage = ({ data }) => {
   else if (data.google) {
     google = data.google;
     signIn();
-  } else if (data.version && data.version !== version.build) {
+  } else if (data.wouldLoad) howItIs().then((now) => wouldLoseSomethingIfItLoaded(now) && tabs.postMessage({ stays: true }));
+  else if (data.stays) anotherTabWouldLoseSomething = true;
+  else if (data.version && data.version !== version.build) {
     getTheVersionThatIsOnlineNow();
   }
 };
 // WHY: not in circles, if the version that is online now can't go on either.
-function getTheVersionThatIsOnlineNow() {
+function getTheVersionThatIsOnlineNow({ evenIfItIsTheSame } = {}) {
   if (LINKED) return becomeTheVersionThatIsThereNow();
-  setTimeout(() => location.reload(), LOADED + 30_000 - Date.now());
+  const before = version, AGAIN_AFTER_MS = 30_000;
+  let tries = 10;
+  const become = async () => {
+    const isAnotherAlready = version !== before;
+    if (isAnotherAlready) return;
+    await becomeTheVersionThatIsThereNow();
+    if (version !== before) return;
+    if (evenIfItIsTheSame && !moves) location.reload();
+    else if (--tries) setTimeout(become, AGAIN_AFTER_MS);
+  };
+  setTimeout(become, since + AGAIN_AFTER_MS - Date.now());
 }
+if (!LINKED) (async () => {
+  for (;;) {
+    await new Promise((r) => setTimeout(r, LOOKS_ONLINE_EVERY_MS));
+    await lookForAnotherVersion().catch((e) => console.warn("No other version could be looked for", e));
+  }
+})();
 // Google may have been connected in a tab from before this one.
 tabs.postMessage({ who: true });
 // One from before an update can't share its machine with us, so it should load the new version before we need it.
@@ -591,6 +656,7 @@ async function ask(how) {
 /** The machine waits for its key. */
 function locked({ id, salt, wrong }) {
   waits = true;
+  lastPicture?.remove();
   off.hidden = over.hidden = false;
   opens.hidden = !id;
   opens.disabled = false;
@@ -717,6 +783,7 @@ agreed.oninput = () => $("#connect").disabled = !understood();
 $("#warning form").onsubmit = (e) => {
   if (e.submitter?.value !== "connect" || !understood()) return;
   asked = crypto.randomUUID();
+  asksGoogleUntil = Date.now() + 600_000;
   const question = new URLSearchParams({ client_id: CLIENT, redirect_uri: `${location.origin}/os/signed-in.html`, response_type: "token", scope: SCOPES.join(" "), state: asked });
   open(`https://accounts.google.com/o/oauth2/v2/auth?${question}`, "_blank", "popup,width=500,height=700");
 };

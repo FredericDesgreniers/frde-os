@@ -3335,3 +3335,10 @@ file = "crates/harness/src/runtime.frde"
 code = "self.asked_by_itself_for.as_ref() == Some(&ready.name)"
 without = "{ let _ = ready; false }"
 test = "crates/sim/tests/screen.frde a_version_that_is_ready_comes_by_itself_once_nothing_is_going_on"
+
+[[rule]]
+rule = "A machine in the page isn't replaced by another version while a person uses it"
+file = "crates/harness/src/runtime.frde"
+code = "now < self.a_person_did_something_at.saturating_add(NOBODY_DID_ANYTHING_FOR_MS)"
+without = "{ let _ = (now, self.a_person_did_something_at, NOBODY_DID_ANYTHING_FOR_MS); false }"
+test = "crates/sim/tests/browser.frde what_is_half_done_goes_on_once_the_machine_comes_to_the_tab_and_an_enemys_does_no_harm"

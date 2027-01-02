@@ -957,7 +957,12 @@ onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
   if (data.runsApps) return void (runs.code ??= data.runsApps);
   if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();
-  if (data.handOver) return timer ? runOrStartAgainFromTheDisk(() => wasm.hand_over()) : postMessage({ handedOver: null });
+  if (data.handOver) {
+    if (!timer) return postMessage({ handedOver: null });
+    if (keyOfTheDisk) data.keyTo?.postMessage(keyOfTheDisk);
+    return runOrStartAgainFromTheDisk(() => wasm.hand_over());
+  }
+  if (data.rests) return timer && postMessage({ rests: wasm.has_the_machine_and_a_restart_disturbs_nobody(Date.now()) === 1, holdsText: wasm.holds_something_half_typed() === 1, isLocked: !!keyOfTheDisk?.locked });
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
   if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });
@@ -969,13 +974,15 @@ onmessage = async ({ data }) => {
   const untilThisTabIsGoneWhichTheMachineHears = () => new Promise(() => {});
   const waitAsAnEarlierWorkerOfThisPageMayStillHaveIt = {};
   if (!elsewhere) holdTheLockWhile(`frde_os tab ${name}`, waitAsAnEarlierWorkerOfThisPageMayStillHaveIt, untilThisTabIsGoneWhichTheMachineHears);
+  if (data.keyFrom) data.keyFrom.onmessage = ({ data }) => learnUnlessItIsForAnOlderDisk(data);
+  const untilTheEarlierWorkerHasLetGo = () => ({ signal: AbortSignal.timeout(3000) });
   let openingWhileTheProgramIsOnItsWay;
-  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdTheLockWhile("frde_os", { ifAvailable: true }, (free) => {
+  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdTheLockWhile("frde_os", data.keyFrom ? untilTheEarlierWorkerHasLetGo() : { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
     openingWhileTheProgramIsOnItsWay = diskOnceItIsOpen();
     return holdUntilItLetsGo();
-  }));
+  })?.catch?.(() => r(false)));
   let size, online, seen;
   try {
     const { code, ...now } = await program;

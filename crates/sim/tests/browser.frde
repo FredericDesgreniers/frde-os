@@ -628,6 +628,30 @@ fn handed_over_by_an_enemy(rng: &mut Rng) -> Event {
     fos_json::from_value(json!({"goes_on_from": {"half_done": half, "waits": waits}})).unwrap()
 }
 
+#[test]
+fn what_is_half_done_goes_on_once_the_machine_comes_to_the_tab_and_an_enemys_does_no_harm() {
+    let goes_on_with = |e: Event| {
+        let mut t: Tab<Sparse<SimDisk>> = Tab::new("a".into(), None, fos_sim::spaces());
+        t.event(NOW, Event::PageSize(800, 600), b"").unwrap();
+        t.event(NOW, e, b"").unwrap();
+        t.take_what_started_from_the_disk_that_is_ours_now(NOW, Page::new(1).m.unwrap()).unwrap();
+        (0..8).for_each(|i| drop(t.step(NOW + i * 100, i * 100).unwrap()));
+        t
+    };
+    let mine = json!({"goes_on_from": {"half_done": {"prompt": "half a thought"}, "waits": [{"user": {"do": "file.write", "path": "asked", "content": "x"}}]}});
+    let mut t = goes_on_with(fos_json::from_value(mine).unwrap());
+    assert!(t.state_as_far_as_it_knows().unwrap().files.contains_key("asked"));
+    assert_eq!(fos_json::to_value(&t.hand_over_to_another_version())["half_done"]["prompt"], "half a thought");
+    assert!(!t.has_the_machine_and_a_restart_disturbs_nobody(NOW + 800), "someone asked for something a moment ago");
+    assert!(t.has_the_machine_and_a_restart_disturbs_nobody(NOW + 20_000) && t.holds_something_half_typed());
+    t.event(NOW + 20_000, Event::KeyOrEdit("s".into()), b"").unwrap();
+    assert!(!t.has_the_machine_and_a_restart_disturbs_nobody(NOW + 29_000), "someone types");
+    for seed in 0..8 {
+        let t = goes_on_with(handed_over_by_an_enemy(&mut Rng::new(seed)));
+        assert!(t.state_as_far_as_it_knows().unwrap().permits.passkeys.is_empty(), "seed {seed}");
+    }
+}
+
 fn hostile_hand_over_to_a_follower(seed: u64) {
     let (mut rng, mut p) = (Rng::new(seed), HostAndFollower::new(seed));
     p.follower.event(NOW + p.up, handed_over_by_an_enemy(&mut rng), b"").unwrap();

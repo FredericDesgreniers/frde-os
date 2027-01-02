@@ -4,7 +4,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
-const PARTS_WITH_A_CHROME_FOR_THE_PASSKEYS_OF_EACH = ["uses", "asks_first", "quietly", "twice", "moves", "stop", "fail", "lie"], [, me, folderOfTheWebsite, only] = process.argv;
+const PARTS_WITH_A_CHROME_FOR_THE_PASSKEYS_OF_EACH = ["uses", "asks_first", "quietly", "twice", "moves", "another_version", "another_version_of_a_locked_one", "stop", "fail", "lie"], [, me, folderOfTheWebsite, only] = process.argv;
 const runsAll = !only;
 if (runsAll) {
   const run = (part) => new Promise((r) => {
@@ -64,7 +64,9 @@ const TROUBLE_WITH_FILES_BEFORE_THE_WORKER = `{
   };
 }
 `;
-let theVaultIsMissing = false, elsewhereWasAsked = false;
+let theVaultIsMissing = false, elsewhereWasAsked = false, online = { version: "", pageItself: "" };
+const madeAs = JSON.parse(fs.readFileSync(path.join(folderOfTheWebsite, "index.html"), "utf8").match(/id="version">(.*?)<\/script>/)[1]);
+const asItIsOnline = (text) => online.version ? text.replaceAll(madeAs.build, online.version).replaceAll(madeAs.page, online.pageItself || madeAs.page).replace("EVERY_MS = 600_000", "EVERY_MS = 300").replace("AGAIN_AFTER_MS = 30_000", "AGAIN_AFTER_MS = 1000") : text;
 const TYPES = { html: "text/html", js: "text/javascript", bin: "application/wasm" };
 const serve = (q, a) => {
   const { pathname } = new URL(q.url, "http://localhost"), file = path.join(folderOfTheWebsite, path.basename(pathname === "/os" ? "index.html" : pathname));
@@ -76,7 +78,8 @@ const serve = (q, a) => {
   if (theVaultIsMissing && pathname.startsWith("/os/vault.")) return (a.statusCode = 503), a.end();
   if (q.method !== "GET" || !fs.existsSync(file) || pathname === "/") return (a.statusCode = 404), a.end();
   a.setHeader("Content-Type", TYPES[path.extname(file).slice(1)]);
-  a.end(pathname === "/os/worker.js" ? TROUBLE_WITH_FILES_BEFORE_THE_WORKER + fs.readFileSync(file, "utf8") : fs.readFileSync(file));
+  if (path.extname(file) === ".bin") return a.end(fs.readFileSync(file));
+  a.end((pathname === "/os/worker.js" ? TROUBLE_WITH_FILES_BEFORE_THE_WORKER : "") + asItIsOnline(fs.readFileSync(file, "utf8")));
 };
 const server = http.createServer(serve);
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
@@ -238,6 +241,85 @@ const asks = `off() === "This machine is locked."`;
 
 setTimeout(() => over(`Chrome wasn't done after 4 minutes. It waited for ${awaited}`), 240_000).unref();
 
+if (only.startsWith("another_version")) {
+const runs = (version) => `performance.getEntriesByType("resource").some((e) => e.name.includes("worker.js?v=${version}"))`;
+const typesWithoutEnter = (tab, text) => tab.run(`[...${JSON.stringify(text)}].forEach((key) => document.querySelector("#typed").dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true })))`);
+const isHidden = (tab, yes) => tab.run(`(Object.defineProperty(document, "hidden", { value: ${yes}, configurable: true }), document.dispatchEvent(new Event("visibilitychange")), 0)`);
+const LONGER_THAN_A_QUIET_MOMENT_MS = 13_000;
+online = { version: "111111111111" };
+
+const a = await Tab.open("/os");
+await a.showsTheMachine();
+if (only === "another_version") {
+part = "another version, while something is half typed in one of two tabs";
+await a.writes("note.txt", WORD);
+const b = await Tab.open("/os");
+await b.showsTheMachine();
+await typesWithoutEnter(a, "half a thought");
+await a.until(`shown().includes("half a thought")`);
+for (const t of [a, b]) await t.run(`(window.isStillTheSamePage = true, window.blinked = false, new MutationObserver(() => (window.blinked ||= !document.querySelector("#off").hidden)).observe(document.querySelector("#off"), { attributes: true }), 0)`);
+online = { version: "222222222222" };
+for (const t of [a, b]) {
+  await t.until(runs("222222222222"));
+  await t.showsTheMachine();
+  if (!(await t.run(`window.isStillTheSamePage`))) await fail("the page was loaded again");
+}
+await a.until(`shown().includes("half a thought")`);
+if (await a.run(`window.blinked`)) await fail("the sky came over the screen");
+await b.shows("note.txt", WORD);
+
+part = "another page itself, which only loads where that loses nothing";
+await a.run(`type(" x")`);
+online = { version: "333333333333", pageItself: "another" };
+for (const t of [a, b]) await isHidden(t, true);
+const nothingIsLoadedWhile = async (why) => {
+  await pause(LONGER_THAN_A_QUIET_MOMENT_MS);
+  for (const t of [a, b]) if (!(await t.run(`window.isStillTheSamePage`))) await fail(`the page was loaded while ${why}`);
+};
+for (const t of [a, b]) {
+  await typesWithoutEnter(t, "more");
+  await nothingIsLoadedWhile("something was half typed in one of them");
+  await typesWithoutEnter(t, ["Backspace", "Backspace", "Backspace", "Backspace"]);
+}
+for (const t of [a, b]) {
+  await isHidden(t, false);
+  await nothingIsLoadedWhile("someone saw one of them");
+  await isHidden(t, true);
+}
+const SIGNED_IN_FOR_MS = LONGER_THAN_A_QUIET_MOMENT_MS + 5000;
+for (const t of [a, b]) await t.run(`(tabs.postMessage({ google: { token: "x", until: Date.now() + ${SIGNED_IN_FOR_MS} } }), 0)`);
+await nothingIsLoadedWhile("someone was signed in to Google");
+for (const t of [a, b]) await t.until(`!window.isStillTheSamePage && document.readyState === "complete"`);
+for (const t of [a, b]) await t.showsTheMachine();
+for (const t of [a, b]) if (await t.run(`sessionStorage.getItem("goes on")`)) await fail("the browser kept what was half done in the clear");
+} else {
+part = "another version of a locked machine";
+await a.writes("note.txt", WORD);
+await a.device();
+await a.lock();
+await a.writes("later.txt", `${WORD}-later`);
+await a.run(`(window.isStillTheSamePage = true, window.askedForThePasskey = false, new MutationObserver(() => (window.askedForThePasskey ||= ${asks})).observe(document.querySelector("#off"), { attributes: true, subtree: true, childList: true }), 0)`);
+online = { version: "444444444444" };
+const half = "never in the clear";
+await typesWithoutEnter(a, half);
+await a.until(runs("444444444444"));
+await a.showsTheMachine();
+await a.until(`shown().includes(${JSON.stringify(half)})`);
+if (await a.run(`JSON.stringify([sessionStorage, localStorage]).includes(${JSON.stringify(half)})`)) await fail("the browser kept what was half typed in the clear");
+await a.run(`type("")`);
+await a.shows("later.txt", `${WORD}-later`);
+if (await a.run(`window.askedForThePasskey`)) await fail("it asked for the passkey although the machine was open");
+if (await a.run(`JSON.stringify([sessionStorage, localStorage]).includes(${JSON.stringify(WORD)})`)) await fail("the browser kept something of the machine in the clear");
+await a.run(`type("/about")`);
+await a.until(`shown().includes("It's locked")`);
+online = { version: "555555555555", pageItself: "and another" };
+await isHidden(a, true);
+await pause(LONGER_THAN_A_QUIET_MOMENT_MS);
+if (!(await a.run(`window.isStillTheSamePage`))) await fail("the page was loaded, and now asks for the passkey");
+await a.go("/os");
+await a.until(asks);
+}
+}
 if (only === "uses") {
 part = "a new machine";
 const a = await Tab.open("/blank");
@@ -657,7 +739,7 @@ async function unlockingAfterAWhileIsNoTrouble() {
   if (await t.run(`off().includes(${JSON.stringify(SAYS_THAT)})`)) await fail("it says so at once");
   await t.until(`off().includes(${JSON.stringify(SAYS_THAT)})`);
 }
-if (only !== "uses") {
+if (only !== "uses" && !only.startsWith("another_version")) {
   part = only;
   const others = { twice: twoTabsLockAtTheSameTime, moves: theMachineMovesWhileATabOpensTheFileForItsLock, asks_first, quietly: unlockingAfterAWhileIsNoTrouble };
   await (others[only] ?? lockWhileOneStepAfterAnotherGoesWrong)(only);

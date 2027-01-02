@@ -375,6 +375,16 @@ extern "C" fn event(now: f64, length_of_the_json_before_its_body: usize) {
 }
 
 #[no_mangle]
+extern "C" fn has_the_machine_and_a_restart_disturbs_nobody(now: f64) -> i32 {
+    with_the_tab(|t| Ok(t.has_the_machine_and_a_restart_disturbs_nobody(now as u64) as i32))
+}
+
+#[no_mangle]
+extern "C" fn holds_something_half_typed() -> i32 {
+    with_the_tab(|t| Ok(t.holds_something_half_typed() as i32))
+}
+
+#[no_mangle]
 extern "C" fn hand_over() {
     let json = with_the_tab(|t| Ok(fos_json::to_string(&t.hand_over_to_another_version())));
     // SAFETY: JavaScript only reads the text during the call.

@@ -2145,12 +2145,16 @@ impl<D: BlockDevice> Runtime<D> {
         self.a_person_did_something_at = self.a_person_did_something_at.max(now);
     }
 
+    pub fn a_restart_disturbs_nobody(&self, now: u64) -> bool {
+        let someone_is_at_it = now < self.a_person_did_something_at.saturating_add(NOBODY_DID_ANYTHING_FOR_MS);
+        self.state.is_saved() && !someone_is_at_it && self.jobs.is_empty() && !self.state.a_restart_would_cut_something_off()
+    }
+
     fn move_to_the_version_that_is_ready_if_that_disturbs_nobody(&mut self) {
         let Some(Versions { now, ready: Some(ready), last }) = &self.state.versions else { return };
         let would_fail_again_and_again = last.as_ref().is_some_and(|l| l.failed.is_some()) || self.asked_by_itself_for.as_ref() == Some(&ready.name);
-        let can_ask = self.heard_of_versions_since_the_start && !self.state.updating && self.state.network.is_some() && self.state.is_saved();
-        let someone_is_at_it = self.now < self.a_person_did_something_at.saturating_add(NOBODY_DID_ANYTHING_FOR_MS);
-        if would_fail_again_and_again || !can_ask || someone_is_at_it || !self.jobs.is_empty() || self.state.a_restart_would_cut_something_off() {
+        let can_ask = self.heard_of_versions_since_the_start && !self.state.updating && self.state.network.is_some();
+        if would_fail_again_and_again || !can_ask || !self.a_restart_disturbs_nobody(self.now) {
             return;
         }
         let from = now.name.clone();

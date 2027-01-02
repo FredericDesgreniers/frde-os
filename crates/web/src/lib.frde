@@ -298,6 +298,9 @@ impl<D: BlockDevice> Machine<D> {
 
     pub fn event(&mut self, now: u64, event: Event, body: &[u8]) -> Result<(), Fatal> {
         let Some(event) = self.surface.unless_it_is_for_maps_and_pictures(event, body) else { return Ok(()) };
+        if matches!(event, Event::KeyOrEdit(_) | Event::Click(..) | Event::Down(..)) {
+            self.rt.a_person_is_at_it(now);
+        }
         match event {
             Event::Online(on) => self.online = on,
             Event::Seen(seen) => self.seen = seen,

@@ -440,6 +440,17 @@ impl<D: BlockDevice> Tab<D> {
         Ok(())
     }
 
+    pub fn has_the_machine_and_a_restart_disturbs_nobody(&self, now: u64) -> bool {
+        matches!(&self.role, Role::Machine(m) if m.rt.a_restart_disturbs_nobody(now))
+    }
+
+    pub fn holds_something_half_typed(&mut self) -> bool {
+        match &mut self.role {
+            Role::Machine(m) => m.surface.shell.holds_something_half_typed(),
+            Role::Follower(f) => f.surface.shell.holds_something_half_typed(),
+        }
+    }
+
     pub fn hand_over_to_another_version(&mut self) -> Handed {
         match &mut self.role {
             Role::Machine(m) => Handed { half_done: m.surface.shell.half_done(), waits: vec![] },
