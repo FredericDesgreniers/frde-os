@@ -16,6 +16,8 @@ fn Shown(n: i32) -> Html { <b>{n}</b> }
 fn main() { let (n, _) = signal(1); start(|| <Shown n={n.get()} />); }
 //# a node that a page kept, as tags again: this is `Node`, but `Part` belongs here
 fn main() { start(|| <p with_node={|n: Node| { let again = Html(n); }}>"x"</p>); }
+//# a thread that nobody keeps the page for: an unsafe function can only be used in `unsafe`
+fn main() { let _ = std::thread::Builder::new().spawn_and_see_to_what_it_uses(|| ()); }
 //# waiting where nothing can wait: only something `async` can wait
 fn main() { after(5).await; }
 //# waiting in a calculation: only something `async` can wait
