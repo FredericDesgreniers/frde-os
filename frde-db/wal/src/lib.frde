@@ -207,12 +207,13 @@ impl Wal {
         while *at < self.blocks && *at < from + BLOCKS_AT_ONCE && is_used(*at) == is_used(from) {
             *at += 1;
         }
-        Some(is_used(from) || disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize)))
+        let cleared = self.says_that_there_was_one_before(self.oldest.index);
+        Some(is_used(from) || disk.write_over(self.first_block + from, &cleared.repeat((*at - from) as usize)))
     }
 
-    fn says_up_to_where_it_was(&self) -> Vec<u8> {
+    fn says_that_there_was_one_before(&self, index: u64) -> Vec<u8> {
         let mut block = vec![0; BLOCK];
-        block[..HEADER].copy_from_slice(&Header { salt: self.salt, index: self.oldest.index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }.encode());
+        block[..HEADER].copy_from_slice(&Header { salt: self.salt, index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }.encode());
         block
     }
 
@@ -228,6 +229,7 @@ impl Wal {
             }
         }
         let (torn_tail, one_more_may_be_in_files) = wal.nothing_was_saved_after_this(disk, &mut ring)?;
+        wal.what_was_cut_off_never_comes_back(disk, &mut ring);
         disk.flush().map_err(|_| RecoverError::Io)?;
         Ok(Recovered { wal, records, torn_tail, one_more_may_be_in_files })
     }
@@ -268,12 +270,25 @@ impl Wal {
         Ok(None)
     }
 
+    // WHY: what comes next may be cut off too, and leave just what this one lacks. Then it would be whole, and count instead of what was told in between.
+    fn what_was_cut_off_never_comes_back<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead) {
+        for (copy, offset) in (0..COPIES).flat_map(|c| [(c, self.next.offset), (c, 0)]) {
+            let starts_one = ring.read(disk, copy, offset, 1).is_ok_and(|raw| Header::decode(&raw).is_some_and(|h| self.is_the_next(&h) && blocks_for(h.len as usize) <= self.most_blocks_of_a_record()));
+            if starts_one {
+                let _if_it_refuses_this_it_may_come_back = disk.write_over_in(copy, self.first_block + offset, &self.says_that_there_was_one_before(self.next.index));
+            }
+        }
+    }
+
+    fn is_the_next(&self, h: &Header) -> bool {
+        (h.salt, h.index, h.chain) == (self.salt, self.next.index, self.next.chain)
+    }
+
     fn record_at<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead, copy: u64, offset: u64) -> Result<Option<(Vec<u8>, u32, u32)>, IoError> {
         let mut raw = ring.read(disk, copy, offset, 1)?;
         let Some(h) = Header::decode(&raw) else { return Ok(None) };
         let blocks = blocks_for(h.len as usize);
-        let is_the_next = (h.salt, h.index, h.chain) == (self.salt, self.next.index, self.next.chain);
-        if !is_the_next || blocks > self.most_blocks_of_a_record() || blocks > self.blocks - offset {
+        if !self.is_the_next(&h) || blocks > self.most_blocks_of_a_record() || blocks > self.blocks - offset {
             return Ok(None);
         }
         if blocks > 1 {

@@ -147,12 +147,16 @@ impl<D: BlockDevice> Mirrors<D> {
     }
 
     pub fn write_copy(&mut self, copy: u64, block: u64, bytes: &[u8]) -> Result<(), IoError> {
+        self.write_over_in(copy, block, bytes)?;
+        self.repaired += 1;
+        Ok(())
+    }
+
+    pub fn write_over_in(&mut self, copy: u64, block: u64, bytes: &[u8]) -> Result<(), IoError> {
         if self.only_reads {
             return Err(IoError);
         }
-        self.dev.write(copy * self.blocks_of_a_copy + block, bytes)?;
-        self.repaired += 1;
-        Ok(())
+        self.dev.write(copy * self.blocks_of_a_copy + block, bytes)
     }
 
     pub fn read(&mut self, block: u64, sums: &[u32]) -> Result<Vec<u8>, Unreadable> {
