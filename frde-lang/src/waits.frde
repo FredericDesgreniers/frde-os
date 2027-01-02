@@ -74,7 +74,6 @@ pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
     for g in all {
         let Global::Code(i) = get(*g) else { continue };
         let (body, args) = match i {
-            Inst::Fn(f, _) if crate::ast::attr(func(f).ast.attrs, sym("server")).is_some() => { error(func(f).name.span, "this app has no server that could do this"); continue }
             Inst::Fn(f, a) => (fn_body(f), a),
             Inst::Closure(c, a) => (Some(closure_body(c)), a),
             _ => continue,

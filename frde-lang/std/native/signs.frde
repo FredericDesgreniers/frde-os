@@ -54,6 +54,14 @@ pub fn refused(from: Option<N>, why: &'static str) {
     match from.and_then(|f| Some((f, f.parent.get()?))) { Some((f, inside)) => place(e, inside, f.after.get()), None => place(e, tree::body(), None) }
     SIGNS.refused.borrow_mut().push((from, e));
 }
+pub fn is_lost(is: bool) {
+    let now = tree::body().inside().find(|n| n.tag == "is-lost");
+    match (is, now) {
+        (false, Some(e)) => take_out(e),
+        (true, None) => { let e = made("is-lost", &[new_text("Not connected. Trying again…")]); e.set("role", Some("status")); place(e, tree::body(), None); }
+        _ => {}
+    }
+}
 pub fn forget_what_was_refused(from: Option<N>) { SIGNS.refused.borrow_mut().retain(|r| { if r.0 == from { take_out(r.1); } r.0 != from }); }
 pub fn runs(e: Option<N>) -> impl Fn() + 'static {
     let nth = SIGNS.so_far.get();

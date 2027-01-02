@@ -11,7 +11,8 @@
 #[path = "layout.frde"] pub mod layout;
 #[path = "paint.frde"] pub mod paint;
 #[path = "view.frde"] pub mod view;
-use super::{Event, Html, Js, Node, OfThePage, Promise};
+#[path = "server.frde"] pub mod server;
+use super::{Crosses, Event, Html, Js, Node, OfThePage, Promise};
 use one_thread::OfOneThread;
 use live::{kept, Sign, All, Key, Same, F, L, NOTHING, V, X};
 use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, path::PathBuf, time::{Duration, Instant}};
@@ -71,10 +72,15 @@ pub mod js {
     pub fn hear(question: Js, begin: Js, same_question: Js, same: Js) -> Js {
         js_of(live::ask(gives_value(question), kept(move |q: V, tell: &'static dyn Fn(V)| { run(begin, q, boxed(function(move |v, _| { tell(v); boxed(()) }))); None }), same_of(same_question), same_of(same)))
     }
-    pub fn shape<T>() -> Js { NOTHING }
+    pub fn shape<T: Crosses>() -> Js { server::reads::<T> as server::Reads as usize as Js }
     pub fn shape_if_a_server_answers<T>() -> Js { NOTHING }
-    pub fn to_send<T>(v: T, _: Js) -> Js { boxed(v) }
-    pub fn call_server<T: 'static, N>(_: Js, _: N, _: Js, failed: Js) -> Promise<T> { let p = live::new_promise(); p.ends(Ok(run(failed, boxed("This app has no server to ask"), NOTHING))); Promise::of(p) }
+    pub fn to_send<T: Crosses>(v: T, _: Js) -> Js { let mut to = String::new(); v.send(&mut to); boxed(to) as Js }
+    pub fn call_server<T: 'static, const N: usize>(name: Js, given: [Js; N], shape: Js, failed: Js) -> Promise<T> {
+        let p = live::new_promise();
+        let given: Vec<String> = given.into_iter().skip(1).map(|g| unsafe { out_of::<String>(g as V) }).collect();
+        server::call(text_of(name), format!("[{}]", given.join(",")), reads_of(shape), p, failed);
+        Promise::of(p)
+    }
     pub fn once_on_a_page(name: Js, make: Js) -> Js {
         let name = text_of(name);
         if let Some(o) = APP.once.borrow().iter().find(|o| o.0 == name) { return o.1 }
@@ -82,7 +88,7 @@ pub mod js {
         APP.once.borrow_mut().push((name, n));
         n
     }
-    pub fn hear_what_is_shared(_: Js, _: Js, _: Js) {}
+    pub fn hear_what_is_shared(name: Js, shape: Js, tell: Js) { server::hear_what_is_shared(text_of(name), reads_of(shape), tell) }
     pub fn around<T: 'static>(key: u64, v: T, make: Js) -> Node { Node(live::around(key, boxed(v), makes_node(make))) }
     pub fn from_around<T>(key: u64) -> *const T { live::from_around(key) as *const T }
     pub fn call<T>(f: Js) -> T { unsafe { out_of(run(f, NOTHING, NOTHING)) } }
@@ -98,6 +104,7 @@ pub mod js {
 impl<T> Promise<T> {
     fn of(p: &'static live::Promise) -> Promise<T> { Promise(p as *const live::Promise as Js, std::marker::PhantomData) }
 }
+fn reads_of(shape: Js) -> server::Reads { unsafe { std::mem::transmute::<Js, server::Reads>(shape) } }
 fn promise_in(p: V) -> &'static live::Promise { unsafe { &*(*(p as *const Js) as *const live::Promise) } }
 #[js = "async function"]
 pub fn promise<T: 'static>(f: impl FnOnce() -> T + 'static) -> Promise<T> {
@@ -227,15 +234,15 @@ pub fn scrolled() -> f64 { WINDOW.scrolled.get() }
 pub fn scroll_to(y: f64) { WINDOW.asked.borrow_mut().push(Wish::Scroll(y)) }
 // WHY: some systems take a capital for the same letter, and a name can have a slash.
 fn as_a_file_name(name: &str) -> String { name.bytes().map(|b| if b.is_ascii_lowercase() || b.is_ascii_digit() { (b as char).to_string() } else { format!("%{b:02x}") }).collect() }
-fn remembered_at() -> Option<PathBuf> {
+fn folder_of_the_app() -> Option<PathBuf> {
     let of_the_system = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
     let app = std::env::current_exe().ok()?.file_name()?.to_str()?.to_string();
     Some(PathBuf::from(std::env::var_os("HOME")?).join(of_the_system).join(format!("app.frde.{}", as_a_file_name(&app))))
 }
-pub fn remembered(name: &str) -> &'static str { remembered_at().and_then(|at| std::fs::read_to_string(at.join(format!("remembered-{}", as_a_file_name(name)))).ok()).map_or("", |s| tree::stays(&s)) }
+pub fn remembered(name: &str) -> &'static str { folder_of_the_app().and_then(|at| std::fs::read_to_string(at.join(format!("remembered-{}", as_a_file_name(name)))).ok()).map_or("", |s| tree::stays(&s)) }
 // WHY: as in a browser, a page goes on when the system keeps nothing for it.
 pub fn remember(name: &str, what: &str) {
-    let Some(at) = remembered_at() else { return };
+    let Some(at) = folder_of_the_app() else { return };
     let (whole, half) = (at.join(format!("remembered-{}", as_a_file_name(name))), at.join(format!("half-written-{}", std::process::id())));
     let _ = std::fs::create_dir_all(&at).and_then(|()| std::fs::write(&half, what)).and_then(|()| std::fs::rename(&half, &whole));
 }
@@ -263,9 +270,9 @@ pub fn end_guesses(all: Js) {
     signs::look()
 }
 pub fn refused(all: Js, why: &str) { let from = APP.acts.borrow().iter().find(|a| a.0 == all).and_then(|a| a.1); signs::refused(from, tree::stays(why)) }
-pub fn number_of_this_page() -> f64 { 1.0 }
+pub fn number_of_this_page() -> f64 { server::number_of_this_app() as f64 }
 pub fn has_come(n: Js) -> bool { live::has_come(l(n)) }
-pub fn wires_so_far() -> f64 { 0.0 }
+pub fn wires_so_far() -> f64 { server::wires_so_far() as f64 }
 pub fn shown(make: Js) -> Node { Node(live::shown(makes_node(make), None, None, None)) }
 pub fn loading(instead: Node, make: Js) -> Node { Node(live::loading(instead.0, makes_node(make))) }
 pub fn with_failures(instead: impl Fn(Js, Js) -> Html + 'static, make: Js) -> Node {
@@ -288,6 +295,7 @@ pub fn mount(make: Js) {
 // WHY: what is soon comes before any timer, and a timer before the next thing that someone does.
 pub fn go_on_until_idle() -> Option<Duration> {
     loop {
+        server::do_what_was_left_here();
         live::do_all_that_is_soon();
         let now = Instant::now();
         let mut timers = APP.timers.borrow_mut();

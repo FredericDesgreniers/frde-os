@@ -1,7 +1,7 @@
 // WHY: All of an app that only a Mac has: the window, what someone does in it, the clipboard and the menu.
 // It never decides what a page does or looks like, which `view.frde` does for every system.
 use super::{one_thread::OfOneThread, paint::Rect, tree, view::{self, View}};
-use std::{cell::{Cell, RefCell}, mem::transmute, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, mem::transmute, sync::atomic::Ordering::SeqCst, time::{Duration, Instant}};
 
 type Id = *const u8;
 type Sel = *const u8;
@@ -40,7 +40,7 @@ asks! {
     ask() -> Id; ask_with(a: Id) -> Id; ask_number() -> i64; ask_float() -> f64; ask_yes() -> i8;
     set() -> (); set_to(a: Id) -> (); set_number(a: i64) -> (); set_yes(a: i8) -> (); set_float(a: f64) -> ();
     get_value(to: *mut f64, n: usize) -> (); new_window(x: f64, y: f64, w: f64, h: f64, style: u64, backing: u64, later: i8) -> Id; new_menu_item(title: Id, does: Sel, key: Id) -> Id;
-    next_event(of: u64, until: Id, way: Id, takes: i8) -> Id; date_in(s: f64) -> Id; put_text(t: Id, kind: Id) -> i8;
+    next_event(of: u64, until: Id, way: Id, takes: i8) -> Id; date_in(s: f64) -> Id; post(e: Id, first: i8) -> (); new_event(kind: u64, x: f64, y: f64, how: u64, when: f64, window: i64, around: Id, sub: i16, a: i64, b: i64) -> Id; put_text(t: Id, kind: Id) -> i8;
 }
 fn text(s: &str) -> Id { unsafe { transmute::<usize, extern "C" fn(Id, Sel, *const u8) -> Id>(objc_msgSend as usize)(class("NSString"), sel("stringWithUTF8String:"), c(s).as_ptr()) } }
 fn string(s: Id) -> String { if s.is_null() { return String::new() } let p = ask(s, "UTF8String"); if p.is_null() { String::new() } else { let n = (0..).take_while(|i| unsafe { *p.add(*i) } != 0).count(); String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(p, n) }).into_owned() } }
@@ -170,6 +170,17 @@ fn menu(app: Id, name: &str) {
 }
 pub fn open_address(to: &str) { let url = ask_with(class("NSURL"), "URLWithString:", text(to)); if !url.is_null() { ask_with(ask(class("NSWorkspace"), "sharedWorkspace"), "openURL:", url); } }
 
+// WHY: a window sleeps until something happens in it, so what comes from a server has to be something that happens. The system lets any thread say so.
+static OF_A_THREAD: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub fn wake() {
+    let (app, e) = (APP.load(SeqCst), OF_A_THREAD.load(SeqCst));
+    if app == 0 { return }
+    let pool = unsafe { objc_autoreleasePoolPush() };
+    post(app as Id, "postEvent:atStart:", e as Id, 0);
+    unsafe { objc_autoreleasePoolPop(pool) };
+}
+static APP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+pub use super::script::connect_hidden;
 pub fn open(begin: &dyn Fn()) {
     if std::env::args().nth(1).as_deref() == Some("--script") { return super::script::open(begin) }
     unsafe { NSApplicationLoad(); }
@@ -203,6 +214,9 @@ pub fn open(begin: &dyn Fn()) {
     let ([_, _, wide, high], k) = (numbers::<4>(here, "frame"), ask_float(w, "backingScaleFactor"));
     let view = View::new(&view::look_of_the_app(), (wide as f32, high as f32), k as f32, false);
     let me: &'static Window = Box::leak(Box::new(Window { view: RefCell::new(view), here, blink: Cell::new(Instant::now() + BLINK), half_written: RefCell::new(String::new()) }));
+    let event = new_event(class("NSEvent"), "otherEventWithType:location:modifierFlags:timestamp:windowNumber:context:subtype:data1:data2:", 15, 0.0, 0.0, 0, 0.0, 0, NO, 0, 0, 0);
+    OF_A_THREAD.store(ask(event, "retain") as usize, SeqCst);
+    APP.store(app as usize, SeqCst);
     begin();
     WINDOW.set(Some(me));
     me.go_on();
