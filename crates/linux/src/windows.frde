@@ -1,4 +1,4 @@
-use crate::{node::{put, Node, Nodes}, sockets::{Family, Kind, Names, Socket, Who}, wayland::{listen, Client, Said, Thing, KEYS}, Machine, Nanoseconds};
+use crate::{node::{put, Node, Nodes}, sockets::{Family, Kind, Named, Names, Socket, Who}, wayland::{listen, Client, Said, Thing, KEYS}, Machine, Nanoseconds};
 use alloc::{collections::{BTreeMap, BTreeSet}, rc::Rc, string::String, vec, vec::Vec};
 
 pub const ITS_FOLDER: &str = "/run/screen";
@@ -118,7 +118,7 @@ impl<M: Machine> Screen<M> {
         folder.mode.set(crate::image::FOLDER | 0o700);
         let node = nodes.make(crate::node::SOCKET | 0o777, clock, crate::node::Is::Socket);
         put(&folder, ITS_NAME, &node);
-        *door.name.borrow_mut() = Some(alloc::format!("{ITS_FOLDER}/{ITS_NAME}"));
+        *door.name.borrow_mut() = Some(Named::ByText(alloc::format!("{ITS_FOLDER}/{ITS_NAME}")));
         names.name_by_file(&node, &door);
         door.listen()?;
         let file_with_keys = nodes.file_with(m, KEYS.as_bytes(), clock)?;

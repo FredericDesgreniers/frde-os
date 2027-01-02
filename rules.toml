@@ -3281,7 +3281,7 @@ test = "crates/sim/tests/programs.frde programs_run_one_after_another_and_who_wa
 [[rule]]
 rule = "Programs reach ports of their own run only, and are told so when they ask for another computer"
 file = "crates/linux/src/talk.frde"
-code = "!Self::is_on_this_computer(&b[address])"
+code = "!Self::is_on_this_computer(address)"
 without = "false"
 test = "crates/linux/tests/calls.frde programs_of_one_run_reach_each_other_by_a_port_and_nobody_else"
 

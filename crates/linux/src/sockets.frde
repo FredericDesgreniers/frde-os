@@ -1,5 +1,5 @@
 use crate::{connections, node::Node, number::*, open::{No, Open, NOT_YET}, Machine};
-use alloc::{collections::VecDeque, rc::{Rc, Weak}, string::String, vec, vec::Vec};
+use alloc::{collections::{BTreeMap, VecDeque}, rc::{Rc, Weak}, string::String, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
 
 const FITS: usize = 208 << 10;
@@ -41,7 +41,20 @@ impl Family {
 pub struct Who {
     pub process: i32,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Port {
+    pub stream: bool,
+    pub six: bool,
+    pub number: u16,
+}
+#[derive(Clone)]
+pub enum Named {
+    ByText(String),
+    ByPort(Port),
+    ByProcess(i32),
+}
 struct Message<M: Machine> {
+    from_port: Option<Port>,
     bytes: VecDeque<u8>,
     files: Vec<Rc<Open<M>>>,
     from: Who,
@@ -49,12 +62,13 @@ struct Message<M: Machine> {
 pub struct Came<M: Machine> {
     pub files: Vec<Rc<Open<M>>>,
     pub from: Who,
+    pub from_port: Option<Port>,
     pub whole_length: usize,
 }
 pub struct Socket<M: Machine> {
     pub kind: Kind,
     pub family: Family,
-    pub name: RefCell<Option<String>>,
+    pub name: RefCell<Option<Named>>,
     pub tells_who_sent: Cell<bool>,
     pub made_by: Who,
     pub accepted_by: Cell<Who>,
@@ -85,6 +99,9 @@ impl<M: Machine> Socket<M> {
             kind, family, name: RefCell::new(None), tells_who_sent: Cell::new(false), made_by, accepted_by: Cell::new(made_by), listens: RefCell::new(None), other: RefCell::new(None), was_connected: Cell::new(false),
             came: RefCell::new(VecDeque::new()), size: Cell::new(0), reads_no_more: Cell::new(false), writes_no_more: Cell::new(false), news: Cell::new(0), on_the_way: on_the_way.clone(),
         })
+    }
+    pub fn port(&self) -> Option<Port> {
+        if let Some(Named::ByPort(p)) = &*self.name.borrow() { Some(*p) } else { None }
     }
     pub fn other(&self) -> Option<Rc<Socket<M>>> {
         self.other.borrow().as_ref().and_then(Weak::upgrade)
@@ -147,7 +164,7 @@ impl<M: Machine> Socket<M> {
                 return Err(ENOBUFS.into());
             }
             self.size.set(size);
-            came.push_back(Message { bytes: said.into(), files: vec![], from: Who::default() });
+            came.push_back(Message { from_port: None, bytes: said.into(), files: vec![], from: Who::default() });
             self.is_news();
         }
         Ok(asked.len())
@@ -187,14 +204,14 @@ impl<M: Machine> Socket<M> {
         let mut came = to.came.borrow_mut();
         match came.back_mut() {
             Some(last) if self.kind == Kind::Stream && files.is_empty() && last.from == self.made_by => last.bytes.extend(&bytes[..n]),
-            _ => came.push_back(Message { bytes: bytes[..n].iter().copied().collect(), files, from: self.made_by }),
+            _ => came.push_back(Message { from_port: self.port(), bytes: bytes[..n].iter().copied().collect(), files, from: self.made_by }),
         }
         to.size.set(to.size.get() + n);
         to.is_news();
         Ok(n)
     }
     pub fn receive(&self, len: usize, only_look: bool, waits: bool) -> Result<(Vec<u8>, Came<M>), No> {
-        let nothing = || Came { files: vec![], from: self.accepted_by.get(), whole_length: 0 };
+        let nothing = || Came { files: vec![], from: self.accepted_by.get(), from_port: None, whole_length: 0 };
         let mut came = self.came.borrow_mut();
         let Some(first) = came.front_mut() else {
             if self.kind == Kind::Stream && !self.was_connected.get() {
@@ -209,10 +226,10 @@ impl<M: Machine> Socket<M> {
         let n = len.min(whole_length);
         if only_look {
             let files = first.files.clone();
-            return Ok((first.bytes.iter().take(n).copied().collect(), Came { files, from: first.from, whole_length }));
+            return Ok((first.bytes.iter().take(n).copied().collect(), Came { files, from: first.from, from_port: first.from_port, whole_length }));
         }
         let mut bytes: Vec<u8> = first.bytes.drain(..n).collect();
-        let from = first.from;
+        let (from, from_port) = (first.from, first.from_port);
         let files = core::mem::take(&mut first.files);
         self.on_the_way.files.set(self.on_the_way.files.get() - files.len());
         let is_done = first.bytes.is_empty() || self.kind != Kind::Stream;
@@ -231,7 +248,7 @@ impl<M: Machine> Socket<M> {
         }
         self.size.set(self.size.get().saturating_sub(taken));
         self.tell_the_other();
-        Ok((bytes, Came { files, from, whole_length }))
+        Ok((bytes, Came { files, from, from_port, whole_length }))
     }
     fn nothing_comes_any_more(&self) -> bool {
         self.reads_no_more.get() || self.was_connected.get() && self.kind != Kind::Packets { one_partner: false } && self.other().is_none_or(|o| o.writes_no_more.get())
@@ -276,13 +293,14 @@ fn join<M: Machine>(a: &Rc<Socket<M>>, b: &Rc<Socket<M>>) {
 pub struct Names<M: Machine> {
     of_files: Vec<(Weak<Node<M>>, Weak<Socket<M>>)>,
     of_nothing_else: Vec<(Vec<u8>, Weak<Socket<M>>)>,
+    of_ports: BTreeMap<Port, Weak<Socket<M>>>,
     all: Vec<Weak<Socket<M>>>,
     look_for_gone_ones_at: usize,
     on_the_way: Rc<OnTheWay<M>>,
 }
 impl<M: Machine> Names<M> {
     pub fn none() -> Names<M> {
-        Names { of_files: vec![], of_nothing_else: vec![], all: vec![], look_for_gone_ones_at: 64, on_the_way: Rc::new(OnTheWay { files: Cell::new(0), left_over: RefCell::new(vec![]) }) }
+        Names { of_files: vec![], of_nothing_else: vec![], of_ports: BTreeMap::new(), all: vec![], look_for_gone_ones_at: 64, on_the_way: Rc::new(OnTheWay { files: Cell::new(0), left_over: RefCell::new(vec![]) }) }
     }
     pub fn socket(&mut self, kind: Kind, family: Family, made_by: Who) -> Rc<Socket<M>> {
         if self.all.len() >= self.look_for_gone_ones_at {
@@ -324,6 +342,24 @@ impl<M: Machine> Names<M> {
         }
         self.of_nothing_else.push((name.to_vec(), Rc::downgrade(socket)));
         Ok(())
+    }
+    pub fn by_port(&self, port: Port) -> Option<Rc<Socket<M>>> {
+        self.of_ports.get(&port).and_then(Weak::upgrade)
+    }
+    pub fn give_port(&mut self, port: Port, socket: &Rc<Socket<M>>) -> Result<(), Errno> {
+        if self.by_port(port).is_some() {
+            return Err(EADDRINUSE);
+        }
+        self.of_ports.insert(port, Rc::downgrade(socket));
+        *socket.name.borrow_mut() = Some(Named::ByPort(port));
+        Ok(())
+    }
+    pub fn give_any_port(&mut self, like: Port, socket: &Rc<Socket<M>>, first_to_try: u64) -> Result<(), Errno> {
+        const FIRST: u64 = 32768;
+        const HOW_MANY: u64 = 28232;
+        let ports = (0..HOW_MANY).map(|n| Port { number: (FIRST + first_to_try.wrapping_add(n) % HOW_MANY) as u16, ..like });
+        let free = ports.into_iter().find(|p| self.by_port(*p).is_none()).ok_or(EADDRINUSE)?;
+        self.give_port(free, socket)
     }
     pub fn by_file(&self, node: &Rc<Node<M>>) -> Option<Rc<Socket<M>>> {
         self.of_files.iter().find(|(n, _)| n.upgrade().is_some_and(|n| Rc::ptr_eq(&n, node))).and_then(|(_, s)| s.upgrade())

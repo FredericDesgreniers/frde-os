@@ -2107,6 +2107,117 @@ fn a_terminal_that_nobody_reads_takes_only_so_much() {
 }
 
 #[test]
+fn a_program_that_reads_a_terminal_can_give_up_after_a_while() {
+    const WAITS: u64 = 2;
+    const DOES: u64 = SETTINGS + 12;
+    const TIME_AND_LEAST: u64 = SETTINGS + 17 + 5;
+    let all = [
+        opens_a_terminal_of_its_own(),
+        vec![
+            (call(16, &[INSIDE, 0x5401, SETTINGS]), 0), (Write(DOES, vec![0; 4]), 0), (Write(TIME_AND_LEAST, vec![5, 0]), 0), (call(16, &[INSIDE, 0x5402, SETTINGS]), 0),
+            (text(AT, "/dev/tty"), 0), (call(2, &[AT, WAITS, 0]), 5), (call(0, &[5, B, 10]), 0),
+        ],
+        types(b"k"), vec![(call(0, &[5, B, 10]), 1)],
+    ].concat();
+    assert_eq!(ends_well(vec![], and_each_answers(all)).how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_program_finds_the_facts_of_the_system_and_its_own_threads() {
+    let reads = |path: &str, len: i64| [vec![(text(AT, path), 0), (call(2, &[AT, 0, 0]), 3)], passes_on(3, len), vec![(call(3, &[3]), 0)]].concat();
+    let all = [
+        vec![(Write(AT, b"worker\0".to_vec()), 0), (call(157, &[15, AT]), 0)],
+        reads("/proc/sys/kernel/osrelease", 6), reads("/sys/devices/system/cpu/online", 2), reads("/proc/self/task/1/comm", 7), reads("/proc/sys/kernel/random/boot_id", 37),
+        vec![(text(AT, "/proc/self/task/2/comm"), 0), (call(2, &[AT, 0, 0]), -2)],
+    ].concat();
+    let ends = ends_well(vec![], and_each_answers(all));
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert!(ends.said.starts_with(b"6.8.0\n0\nworker\n"), "{:?}", String::from_utf8_lossy(&ends.said));
+}
+
+#[test]
+fn a_sealed_file_keeps_its_size_and_its_seals() {
+    const WITH_SEALS: u64 = 2;
+    const NO_SUCH_FLAG: u64 = 1 << 20;
+    const SEAL: u64 = 1033;
+    const SEALS: u64 = 1034;
+    const SHRINKS_AND_GROWS_NO_MORE: u64 = 6;
+    const NO_MORE_SEALS: u64 = 1;
+    const NOT_ALLOWED: i64 = -1;
+    let resize = |to: u64| call(77, &[3, to]);
+    let all = vec![
+        (text(AT, "shared"), 0), (call(319, &[AT, NO_SUCH_FLAG]), -22), (call(319, &[AT, WITH_SEALS]), 3), (resize(100), 0),
+        (call(72, &[3, SEAL, SHRINKS_AND_GROWS_NO_MORE]), 0), (call(72, &[3, SEALS]), 6), (resize(50), NOT_ALLOWED), (resize(200), NOT_ALLOWED), (resize(100), 0),
+        (call(18, &[3, AT, 50, 0]), 50), (call(18, &[3, AT, 50, 100]), NOT_ALLOWED),
+        (call(72, &[3, SEAL, NO_MORE_SEALS]), 0), (call(72, &[3, SEAL, 8]), NOT_ALLOWED),
+    ];
+    assert_eq!(ends_well(vec![], and_each_answers(all)).how, "It ended well (code 0).");
+}
+
+#[test]
+fn who_asks_with_what_makes_no_sense_learns_that_the_call_is_there() {
+    const NOT_KNOWN: u64 = 1 << 20;
+    let all = [(293, [B, NOT_KNOWN]), (290, [0, NOT_KNOWN]), (283, [1, NOT_KNOWN]), (291, [NOT_KNOWN, 0])].map(|(number, args)| (call(number, &args), -22));
+    assert_eq!(ends_well(vec![], and_each_answers(all.into())).how, "It ended well (code 0).");
+}
+
+#[test]
+fn who_gets_a_packet_can_answer_it() {
+    const SEND: u64 = 44;
+    const RECEIVE: u64 = 45;
+    let (door, client) = (3, 4);
+    let all = vec![
+        (call(41, &[INTERNET_6, 2, 0]), door as i64), (Write(AT, place_6(0, 3999)), 0), (call(49, &[door, AT, 28]), 0), (call(41, &[INTERNET, 2, 0]), client as i64),
+        (Write(AT, place([127, 0, 0, 1], 3999)), 0), (call(SEND, &[client, AT, 8, 0, AT, 16]), 8),
+        (Write(C, vec![28, 0, 0, 0]), 0), (call(RECEIVE, &[door, B, 100, 0, AT, C]), 8), (call(SEND, &[door, B, 3, 0, AT, 28]), 3),
+        (call(0, &[client, B, 100]), 3),
+    ];
+    assert_eq!(ends_well(vec![], and_each_answers(all)).how, "It ended well (code 0).");
+}
+
+#[test]
+fn programs_that_take_every_port_leave_time_for_everything_else() {
+    const PACKETS: u64 = 2;
+    const MORE_THAN_HALF_OF_THEM: u64 = 15_000;
+    const TAKEN: i64 = -98;
+    const TIMES_THAT_IT_ASKS_AGAIN: u64 = 10;
+    let was_refused = Rc::new(Cell::new(0));
+    let refused = was_refused.clone();
+    let ends = ends_well(vec![], move |step, last| {
+        let Some(n) = step.checked_sub(2) else { return [call(FORK, &[]), Write(AT, place([127, 0, 0, 1], 0))][step as usize].clone() };
+        if last as i64 == TAKEN {
+            refused.set(refused.get() + 1);
+        }
+        if n >= 2 * MORE_THAN_HALF_OF_THEM || refused.get() > TIMES_THAT_IT_ASKS_AGAIN {
+            return call(EXIT, &[0]);
+        }
+        if n % 2 == 0 { call(41, &[INTERNET, PACKETS, 0]) } else { call(49, &[last, AT, 16]) }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert!(was_refused.get() > 0, "they never took all ports");
+}
+
+#[test]
+fn whatever_is_asked_about_connections_breaks_nothing() {
+    const ABOUT_CONNECTIONS: u64 = 16;
+    const MOST: u64 = 200_000;
+    for seed in 1..40 {
+        let mut rng = Rng(seed * 0x9e37_79b9 | 1);
+        let ends = ends_well(vec![], move |step, _| match step {
+            0 => call(41, &[ABOUT_CONNECTIONS, 3, 0]),
+            1..=60 if step % 3 == 1 => {
+                let asks = |rng: &mut Rng| [(rng.below(40) as u32).to_le_bytes(), (18 + 4 * rng.below(3) as u32 | 0x300_0000).to_le_bytes(), [0; 4], [0; 4], [rng.below(12) as u8, 0, 0, 0]].concat();
+                Write(AT, (0..200).flat_map(|_| asks(&mut rng)).collect())
+            }
+            1..=60 if step % 3 == 2 => call(44, &[3, AT, if rng.below(4) == 0 { rng.below(MOST) } else { rng.below(4000) }, 0, 0, 0]),
+            1..=60 => call(45, &[3, B, rng.below(4096), 0x40, 0, 0]),
+            _ => call(EXIT, &[0]),
+        });
+        assert_eq!(ends.how, "It ended well (code 0).", "seed {seed}");
+    }
+}
+
+#[test]
 fn who_asks_for_the_connections_hears_only_of_the_computer_itself() {
     const ABOUT_CONNECTIONS: u64 = 16;
     const CONNECTIONS: u16 = 18;
