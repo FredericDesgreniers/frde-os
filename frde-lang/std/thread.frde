@@ -2,13 +2,13 @@ use crate::{alloc::{GlobalAlloc, Layout}, rt::SYSTEM, any::Any, arch::{x86_clone
 
 // WHY: its own address comes first, because that is all that the processor knows how to find.
 #[repr(C)]
-struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, locks: isize, pool: crate::rt::Pool }
+struct Own { me: *const Own, near: [*const u8; AS_MANY_AS_A_U8_CAN_SAY], values: *mut Value, room: usize, ending: bool, locks: isize, pool: crate::rt::Pool, #[cfg(page)] held: crate::held::All }
 // WHY: nothing is ever kept at 0, so a key that nobody has asked for yet needs no test of its own.
 const AS_MANY_AS_A_U8_CAN_SAY: usize = 256;
 #[derive(Clone, Copy)]
 struct Value { at: *mut u8, done: unsafe fn(*mut u8) }
 impl Own {
-    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, locks: 0, pool: crate::rt::Pool::new() } }
+    const fn new() -> Own { Own { me: 0 as *const Own, near: [0 as *const u8; AS_MANY_AS_A_U8_CAN_SAY], values: 0 as *mut Value, room: 0, ending: false, locks: 0, pool: crate::rt::Pool::new(), #[cfg(page)] held: crate::held::All::new() } }
     // WHY: the memory is the system's own, because the allocator of the program can have a value for each thread too.
     unsafe fn put(&mut self, i: usize, v: Value) {
         if i >= self.room {
@@ -98,6 +98,8 @@ impl<T> LocalKey<crate::cell::RefCell<T>> {
     pub fn replace(&self, v: T) -> T { self.with(|c| c.replace(v)) }
 }
 
+#[cfg(page)]
+#[inline] pub(crate) fn held_by_this_thread() -> &'static crate::held::All { unsafe { &(*own()).held } }
 #[inline] pub(crate) fn has_locks(more: isize) { unsafe { (*own()).locks += more; } }
 static OTHERS_GO_ON: AtomicBool = AtomicBool::new(false);
 // WHY: a panic ends the program, but what serves many at once goes on with all others. What a thread had is never given back, so one with a lock
@@ -264,6 +266,7 @@ impl Open {
 // WHY: as if all of it was dropped, from the last on. Threads can have been lent what was borrowed before they began, but not what was borrowed in their scope, and may wait for that.
 #[cfg(page)]
 pub unsafe fn leaves(stack: crate::ops::Range<usize>, who: u64) {
+    if !crate::held::can_stop_here() { panic!("a `drop` can't stop before its end, so it can't use what isn't there yet or failed") }
     while stack.contains(&(OPEN.get() as usize)) {
         crate::held::give_back(who, (*OPEN.get()).held_before);
         (*OPEN.get()).ends();

@@ -66,7 +66,7 @@ impl<T: ?Sized> Deref for Ref<T> { type Target = T; #[inline] fn deref(&self) ->
 impl<T: ?Sized> Deref for RefMut<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
 impl<T: ?Sized> DerefMut for RefMut<T> { #[inline] fn deref_mut(&mut self) -> &mut T { self.v } }
 impl<T: ?Sized> Ref<T> {
-    pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let (v, out, held) = (me.v, me.out, me.held); mem::forget(me); Ref { v: f(v), out, held } }
+    pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let v = f(me.v); me.out.set(me.out.get() + 1); Ref { v, out: me.out, held: Held::of(me.out, 1) } }
     pub fn clone(me: &Ref<T>) -> Ref<T> { me.out.set(me.out.get() + 1); Ref { v: me.v, out: me.out, held: Held::of(me.out, 1) } }
 }
 impl<T: Clone> Clone for RefCell<T> { fn clone(&self) -> Self { RefCell::new(self.borrow().clone()) } }

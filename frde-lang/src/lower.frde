@@ -1456,7 +1456,12 @@ impl Build {
             Kind::Adt(a, _) => {
                 if let Some(i) = drop_impl(t) {
                     let v = if meta == NONE { Vl::One(at) } else { Vl::Two(at, meta) };
+                    // WHY: an app has to know that it's in there, because it can't stop before the end of that.
+                    let app_has_to_know = crate::parse::is_configured("page") && !crate::ends::is_from_std(adt(a).module);
+                    let mut says = |b: &mut Self, what: &str| if app_has_to_know { b.call_fn(lang_fn(what), list(&[]), &[], vec![], Ty::unit(), None, false); };
+                    says(self, "begins_to_drop");
                     self.call_inst(i, &[v], Ty::unit(), None);
+                    says(self, "has_dropped");
                 }
                 if adt(a).shape == Shape::Union {
                     return;

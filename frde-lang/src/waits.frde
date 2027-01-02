@@ -49,6 +49,7 @@ pub fn refuse_to_wait_with_a_lock(body: &mir::Body, params: usize, tys: &[Ty], t
     }
 }
 const LOCKS: [&str; 3] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard"];
+const NEVER_DROPPED: [&str; 2] = ["ManuallyDrop", "MaybeUninit"];
 const ALL_THAT_IS_GIVEN_BACK: [&str; 5] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Ref", "RefMut"];
 fn has_one_of(names: &[&str], t: Ty) -> bool {
     fn look(names: &[&str], t: Ty, seen: &mut Set<Ty>) -> bool {
@@ -69,7 +70,7 @@ fn has_one_of(names: &[&str], t: Ty) -> bool {
 pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
     crate::whole::refuse_functions_of_the_server_for_any_type();
     let (mut waits, mut can_wait): (Vec<(Inst, Span)>, Set<Inst>) = (vec![], Set::default());
-    let (mut put_away, mut given): (Vec<(Ty, Span)>, Vec<(Ty, Span)>) = (vec![], vec![]);
+    let (mut put_away, mut given): (Vec<(Ty, Span, bool)>, Vec<(Ty, Span)>) = (vec![], vec![]);
     for g in all {
         let Global::Code(i) = get(*g) else { continue };
         let (body, args) = match i {
@@ -88,8 +89,11 @@ pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
             _ => None,
         };
         let is_ours = of.is_some_and(|f| is_from_std(func(f).module));
+        // WHY: what is never dropped, or can be reached for good, is still there after it was given back.
+        let stays = |l: usize| has_one_of(&NEVER_DROPPED, tys[l]) || body.lent_forever.contains(&(l as mir::Loc));
+        put_away.extend((0..tys.len()).filter(|l| has_one_of(&ALL_THAT_IS_GIVEN_BACK, tys[*l]) && stays(*l)).map(|l| (tys[l], body.span, is_ours)));
         for (s, at) in body.blocks.iter().flat_map(|b| &b.steps) {
-            if let Some(t) = goes_where_it_can_stay(s, &tys, &ty).filter(|t| has_one_of(&ALL_THAT_IS_GIVEN_BACK, *t)) { put_away.push((t, *at)); }
+            if let Some(t) = goes_where_it_can_stay(s, &tys, &ty).filter(|t| has_one_of(&ALL_THAT_IS_GIVEN_BACK, *t)) { put_away.push((t, *at, is_ours)); }
             if let (false, Step::Call(_, mir::Callee::Fn(_, a, _), _)) = (is_ours, s) { given.extend(a.iter().map(|t| (ty(*t), *at))); }
             if is_called(s, "await") { waits.push((i, *at)); }
             if let (true, Step::Call(_, mir::Callee::Fn(_, a, _), _)) = (is_called(s, "async function"), s) {
@@ -98,9 +102,10 @@ pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
         }
     }
     waits.iter().filter(|w| !can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
-    for (t, at) in put_away {
-        let who_gave_it = given.iter().find(|g| g.0 == t).map_or(at, |g| g.1);
-        error(who_gave_it, "an app can't put away what it has borrowed or locked. Whoever did it may have to stop before the end, and then it's given back");
+    for (t, at, is_in_std) in put_away {
+        let is_in_it = |g: Ty| { let mut is = false; t.walk(&mut |t| { is |= t == g; }); is };
+        let who_gave_it = given.iter().filter(|g| is_in_std && has_one_of(&ALL_THAT_IS_GIVEN_BACK, g.0)).find(|g| is_in_it(g.0)).map_or(at, |g| g.1);
+        error(who_gave_it, "an app can't put away what it has borrowed or locked, or keep it from being dropped. Whoever did it may have to stop before the end, and then it's given back");
     }
 }
 // WHY: who stops before the end gives back what it holds, so nothing that could still be used then may hold it. All that goes through a pointer may stay longer.

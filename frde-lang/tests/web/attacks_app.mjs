@@ -17,6 +17,12 @@ const left = ends("left", "wait 1500", "press button", "says");
 is("a thread still looks at what was left", left.status === 0 && /^says look1111 and 0 wrong of [1-9]/.test(left.stdout), left.all);
 const holds = ends("holds", "press #see", "says", "wait 400", "says", "press #see", "says");
 is("what is held gets free when its holder stops before the end", holds.status === 0 && /^says seefree\nsays seefree 11 12 13 13 16 11\nsays seefree/.test(holds.stdout), holds.all);
+const sorts = ends("sorts", "says", "wait 300", "press button", "says");
+is("a list of which the sorting stopped has all of it, once", sorts.status === 0 && /^says look50 of 50\nsays look50 of 50name 0name 0$/m.test(sorts.stdout), sorts.all);
+const drops = ends("drops", "says");
+is("a drop that stops ends the app, and nobody sees the half of it", drops.status === 101 && drops.stderr.includes("a `drop` can't stop before its end"), drops.all);
+const over = ends("ends", "says");
+is("a thread that borrows and locks at its very end", over.status === 0 && over.stdout === "says 10 handed over\n", over.all);
 const links = ends("links", "html", ...[0, 1, 2, 3, 4, 5, 6].map((i) => `press #a${i}`), "press #later", "press button", "press #later");
 is("only a page elsewhere or a letter goes to the system", links.status === 0 && !/javascript/i.test(links.stdout) && links.stdout.match(/^opens .*$/gm)?.length === 2 && links.stdout.includes("opens mailto:a@b"), links.all);
 const gone = ends("gone", "press input", "key End", "key Enter", "key Backspace", "key ArrowLeft", "key Delete", "write x", "key Home", "key ArrowRight", "key Backspace", "says");
@@ -26,7 +32,9 @@ for (const [what, source, says] of [
   ["what only the framework may touch", "fn main() { let n = web::native::tree::of(0x10 as *const ()); web::start(|| <p>{n.tag.len()}</p>); }", "`native` is private"],
   ...[
     ["in a cell", "KEPT.with(|k| k.set(Some(c.borrow())));"], ["in a box for good", "let _: &'static _ = Box::leak(Box::new(c.borrow_mut()));"],
-    ["in a list", "let mut all = vec![]; all.push(m.lock().unwrap());"], ["for when it's gone", "let g = m.lock().unwrap(); web::on_gone(move || drop(g));"],
+    ["in a list", "let mut all = vec![]; all.push(m.lock().unwrap());"], ["and forgotten", "std::mem::forget(c.borrow());"], ["where it's never dropped", "let g = std::mem::ManuallyDrop::new(c.borrow()); let _: &'static u32 = &**g;"],
+    ["for a function that forgets it", "Some(m.lock().unwrap()).map(std::mem::forget);"], ["where it may not be yet", "let _ = std::mem::MaybeUninit::new(c.borrow_mut());"],
+    ["for when it's gone", "let g = m.lock().unwrap(); web::on_gone(move || drop(g));"],
   ].map(([what, does]) => [`what is borrowed, put away ${what}`, `use std::cell::*; thread_local! { static KEPT: Cell<Option<Ref<'static, u32>>> = const { Cell::new(None) }; }
 fn main() { let c: &'static RefCell<u32> = Box::leak(Box::new(RefCell::new(1))); let m: &'static std::sync::Mutex<u32> = Box::leak(Box::new(std::sync::Mutex::new(1)));
   web::start(move || { ${does} <p>"a"</p> }); let _ = (c, m, &KEPT); }`, "an app can't put away what it has borrowed or locked"]),

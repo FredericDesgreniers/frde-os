@@ -68,6 +68,37 @@ fn Holds() -> Html {
     let (is, set_is) = signal("nobody looked");
     <main><button id="see" on:click={move || set_is.set(if free() { "free" } else { "taken" })}>"see"</button><p>{is} " "</p><p>{of_a_lock} " " {of_a_look} " " {of_a_change} " " {of_a_cell} " " {of_two} " " {in_a_scope}</p></main>
 }
+// What stops in the middle of sorting leaves all of the list there, each once.
+fn Sorts() -> Html {
+    let names: &'static RefCell<Vec<String>> = Box::leak(Box::new(RefCell::new((0..50).map(|i| format!("name {}", i * 37 % 50)).collect())));
+    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(1usize) });
+    let (looks, look) = signal(0);
+    let first = move |many: usize| memo(move || {
+        let mut compared = 0;
+        names.borrow_mut()[..many].sort_by(|a, b| { compared += 1; if compared > many / 2 { late.get(); } a.cmp(b) });
+        names.borrow()[0].clone()
+    });
+    let (few, all) = (first(15), first(50));
+    let different = move || { let mut l = names.borrow().clone(); l.sort(); l.dedup(); l.len() };
+    <main><button on:click={move || look.update(|n| *n += 1)}>"look"</button><p>{looks.with(|_| format!("{} of 50", different()))}</p><p>{few} {all}</p></main>
+}
+struct Asks(web::Live<u64>);
+impl Drop for Asks { fn drop(&mut self) { self.0.get(); } }
+fn Drops() -> Html {
+    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(1u64) });
+    let one: &'static RefCell<Option<Asks>> = Box::leak(Box::new(RefCell::new(Some(Asks(late)))));
+    <p>{memo(move || { *one.borrow_mut() = None; 1 })}</p>
+}
+// A thread hands over what it has when it ends, which is after most of it is gone.
+struct HandsOver(RefCell<u32>);
+static ALL_OF_THEM: Mutex<u32> = Mutex::new(0);
+impl Drop for HandsOver { fn drop(&mut self) { *ALL_OF_THEM.lock().unwrap() += *self.0.borrow(); } }
+thread_local! { static MINE: HandsOver = const { HandsOver(RefCell::new(0)) }; }
+fn Ends() -> Html {
+    let all: Vec<_> = (1..=4).map(|i| std::thread::spawn(move || MINE.with(|m| *m.0.borrow_mut() += i))).collect();
+    all.into_iter().for_each(|t| t.join().unwrap());
+    <p>{format!("{} handed over", ALL_OF_THEM.lock().unwrap())}</p>
+}
 fn Links() -> Html {
     let (to, set_to) = signal("java\nscript:1".to_string());
     let all = [" JavaScript:1", "file:///System/Applications/Calculator.app", "x-apple.systempreferences:", "ssh://a", "/etc", "htt\tps://b/", "mailto:a@b"];
@@ -79,5 +110,5 @@ fn Gone() -> Html {
 }
 fn main() {
     let what = std::env::args().nth(2).unwrap_or_default();
-    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, "left" => <Left />, "links" => <Links />, "holds" => <Holds />, _ => <Gone /> });
+    start(|| match &what[..] { "deep" => <Deep />, "threads" => <Threads />, "left" => <Left />, "links" => <Links />, "holds" => <Holds />, "sorts" => <Sorts />, "drops" => <Drops />, "ends" => <Ends />, _ => <Gone /> });
 }

@@ -80,9 +80,14 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
 - There is no server behind it. So it can't use what is `#[server]`, nothing in it can be `#[shared]`, `#[change]` or `#[effect]`, and there are no passkeys.
 - What isn't right as a page isn't right as an app either, as waiting outside of what is `async`, or with a lock in hand. But an app can have threads and files, and the
   rest of what a program has. Only the thread that began the page can touch it, and any other one that tries ends the program.
-- Whatever has to stop before its end, because something isn't there yet or failed, gives back what it locked or borrowed, as in a page, and no other `drop` of it runs. The
-  threads of a `thread::scope` in it end first, and the window waits for them: one that waits for something that only the stopped part could send never ends. In a page a guard can be put away
-  somewhere for later, as in a cell, a box or a list, but an app that does so doesn't compile, because it could still be used after it was given back.
+- Whatever has to stop before its end, because something isn't there yet or failed, never goes on, and no `drop` of it runs. What could still reach what it had is taken care of,
+  and `attacks.frde` has a case for each:
+  - What it locked or borrowed is given back, as in a page (`holds`). In a page such a guard can also be put away, as in a cell, a box or a list, forgotten, or be what something
+    `async` gives. An app that does so doesn't compile, because it could still be used after it was given back.
+  - The threads of a `thread::scope` in it end first, and the window waits for them (`left`). One that waits for something that only the stopped part could send never ends.
+  - A variable that is lent for good isn't on its stack, as in a page.
+  - A list that it was sorting still has all of it, in the order from before (`sorts`). What else of `std` calls a function of yours loses what it had in hand at most, and never has it twice.
+  - A `drop` of yours that would have to stop ends the app, because half of what it drops is gone by then (`drops`).
 - A link to another page, a letter or a phone goes to the system. Any other kind of address does nothing, because the system would open a program too.
 - What a page asks its window to remember is in a file for each name, in `Library/Application Support/app.frde.<app>` of who uses it, or `.local/share` there on Linux.
 - What a page made and no longer uses is not given back yet: about 1 kB for each key that someone presses.

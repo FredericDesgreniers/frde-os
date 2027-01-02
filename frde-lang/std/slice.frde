@@ -252,7 +252,23 @@ unsafe fn merge_sorted_to<T, F: FnMut(&T, &T) -> bool>(p: *const T, w: usize, n:
 extern "C" { fn sort<T, F>(s: &mut [T], less: fn(&mut F, &T, &T) -> bool, with: &mut F); }
 #[cfg(target_arch = "js")]
 fn is_less<T, F: FnMut(&T, &T) -> bool>(less: &mut F, a: &T, b: &T) -> bool { less(a, b) }
+#[cfg(not(page))]
+fn stable_sort<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) { sort_where_it_is(s, less) }
+// WHY: in an app `less` can stop before the end, because of what isn't there yet, and someone may still have the list. So nothing moves until the order is known.
+#[cfg(page)]
 fn stable_sort<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) {
+    let n = s.len();
+    if n < 2 || mem::size_of::<T>() == 0 { return }
+    let mut order: Vec<*const T> = s.iter().map(|v| v as *const T).collect();
+    unsafe {
+        sort_where_it_is(&mut order, &mut |a, b| less(&**a, &**b));
+        let mut all: Vec<T> = Vec::with_capacity(n);
+        let to = all.as_mut_ptr();
+        for (i, v) in order.iter().enumerate() { i::copy_apart(*v, to.add(i), 1); }
+        i::copy_apart(to as *const T, s.as_mut_ptr(), n);
+    }
+}
+fn sort_where_it_is<T, F: FnMut(&T, &T) -> bool>(s: &mut [T], less: &mut F) {
     let n = s.len();
     if n < 2 || mem::size_of::<T>() == 0 { return }
     let p = s.as_mut_ptr();
