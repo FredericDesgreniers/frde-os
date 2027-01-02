@@ -17,11 +17,7 @@ pub enum Waits<'a> {
 pub fn nobody_listens(_: Waits) {}
 
 pub struct Turn {
-    locked_until_dropped_or_exit: File,
-    locked_while_a_landing_waits: File,
-    to_do: String,
-    tells: Tells,
-    landing: bool,
+    _locked_until_dropped_or_exit: File,
 }
 
 pub fn folder_of_all_checkouts(root: &Path) -> Res<PathBuf> {
@@ -38,98 +34,41 @@ pub fn turn_unless_taken(root: &Path, what: &str) -> Option<Turn> {
 
 fn turn_unless(taken: bool, root: &Path, what: &str) -> Option<Turn> {
     let folder = if taken { None } else { folder_of_all_checkouts(root).ok() };
-    folder.map(|f| turn_at(&f.join(format!("frde-os-{what}.lock")), what, false, nobody_listens))
+    folder.map(|f| turn_at(&f.join(format!("frde-os-{what}.lock")), what, nobody_listens))
 }
 
 #[must_use]
-pub fn turn_at(path: &Path, what: &str, landing: bool, tells: Tells) -> Turn {
-    let open = |path: &Path| File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
-    let turn = Turn { locked_until_dropped_or_exit: open(path), locked_while_a_landing_waits: open(&path.with_extension("first.lock")), to_do: what.into(), tells, landing };
-    turn.take();
-    turn
+pub fn turn_at(path: &Path, what: &str, tells: Tells) -> Turn {
+    let lock = File::create(path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    match lock.try_lock() {
+        Ok(()) => {}
+        Err(TryLockError::Error(e)) => panic!("{}: {e}", path.display()),
+        Err(TryLockError::WouldBlock) => {
+            let (step, since) = (format!("waiting for a turn: {what}"), Instant::now());
+            eprintln!("{step}");
+            tells(Waits::Begins(&step));
+            lock.lock().unwrap();
+            tells(Waits::Ends(&step));
+            eprintln!("our turn after {} s: {what}", since.elapsed().as_secs());
+        }
+    }
+    Turn { _locked_until_dropped_or_exit: lock }
 }
 
-impl Turn {
-    fn take(&self) {
-        if !self.a_landing_waits() && free(self.locked_until_dropped_or_exit.try_lock()) {
-            return;
-        }
-        let step = format!("waiting for a turn: {}", self.to_do);
-        eprintln!("{step}");
-        (self.tells)(Waits::Begins(&step));
-        let since = Instant::now();
-        self.wait();
-        (self.tells)(Waits::Ends(&step));
-        eprintln!("our turn after {} s: {}", since.elapsed().as_secs(), self.to_do);
-    }
-
-    fn wait(&self) {
-        if self.landing {
-            self.locked_while_a_landing_waits.lock().unwrap();
-            self.locked_until_dropped_or_exit.lock().unwrap();
-            self.locked_while_a_landing_waits.unlock().unwrap();
-            return;
-        }
-        loop {
-            let until_no_landing_waits = self.locked_while_a_landing_waits.lock_shared();
-            until_no_landing_waits.unwrap();
-            self.locked_while_a_landing_waits.unlock().unwrap();
-            self.locked_until_dropped_or_exit.lock().unwrap();
-            if !self.a_landing_waits() {
-                return;
-            }
-            self.locked_until_dropped_or_exit.unlock().unwrap();
-        }
-    }
-
-    fn a_landing_waits(&self) -> bool {
-        if self.landing {
-            return false;
-        }
-        // WHY: shared, so that two who look at once don't take each other for a landing.
-        let nobody_waits = free(self.locked_while_a_landing_waits.try_lock_shared());
-        if nobody_waits {
-            self.locked_while_a_landing_waits.unlock().unwrap();
-        }
-        !nobody_waits
-    }
-
-    fn give_way_to_a_landing(&self) {
-        if self.a_landing_waits() {
-            self.locked_until_dropped_or_exit.unlock().unwrap();
-            self.take();
-        }
-    }
-}
-
-fn free(tried: Result<(), TryLockError>) -> bool {
-    match tried {
-        Ok(()) => true,
-        Err(TryLockError::WouldBlock) => false,
-        Err(TryLockError::Error(e)) => panic!("a lock: {e}"),
-    }
-}
-
-pub fn each<T: Sync, R: Send>(all: &[T], at_a_time: usize, turn: Option<&Turn>, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub fn each<T: Sync, R: Send>(all: &[T], at_a_time: usize, work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
-    let mut done = vec![];
-    while next.load(Relaxed) < all.len() {
-        turn.inspect(|t| t.give_way_to_a_landing());
-        let some = || {
-            let mut some = vec![];
-            // WHY: one at least, or landings that keep coming would stop us forever.
-            while some.is_empty() || !turn.is_some_and(Turn::a_landing_waits) {
-                let n = next.fetch_add(1, Relaxed);
-                let Some(one) = all.get(n) else { break };
-                some.push((n, work(one)));
-            }
-            some
-        };
-        thread::scope(|s| {
-            let workers: Vec<_> = (0..at_a_time).map(|_| s.spawn(some)).collect();
-            done.extend(workers.into_iter().flat_map(|w| w.join().unwrap()));
-        });
-    }
+    let some = || {
+        let mut some = vec![];
+        loop {
+            let n = next.fetch_add(1, Relaxed);
+            let Some(one) = all.get(n) else { return some };
+            some.push((n, work(one)));
+        }
+    };
+    let mut done: Vec<(usize, R)> = thread::scope(|s| {
+        let workers: Vec<_> = (0..at_a_time).map(|_| s.spawn(some)).collect();
+        workers.into_iter().flat_map(|w| w.join().unwrap()).collect()
+    });
     done.sort_by_key(|(n, _)| *n);
     done.into_iter().map(|(_, r)| r).collect()
 }
@@ -137,9 +76,7 @@ pub fn each<T: Sync, R: Send>(all: &[T], at_a_time: usize, turn: Option<&Turn>, 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, sync::Mutex, time::Duration};
-
-    const STUCK: Duration = Duration::from_secs(250);
+    use std::{fs, time::Duration};
 
     #[test]
     fn whoever_started_it_has_the_turn_already_and_what_is_in_no_repo_needs_none() {
@@ -150,10 +87,10 @@ mod tests {
         assert!(turn_unless(true, &dir, "test").is_none());
         let has = turn_unless(false, &dir, "test").unwrap();
         let lock = File::open(dir.join(".git/frde-os-test.lock")).unwrap();
-        assert!(!free(lock.try_lock()));
+        assert!(lock.try_lock().is_err());
         let mut still_runs = Command::new("sleep").arg("100").spawn().unwrap();
         drop(has);
-        assert!(free(lock.try_lock()), "what was started meanwhile has it too");
+        assert!(lock.try_lock().is_ok(), "what was started meanwhile has it too");
         still_runs.kill().unwrap();
         still_runs.wait().unwrap();
         fs::remove_dir_all(&dir).unwrap();
@@ -162,69 +99,25 @@ mod tests {
     #[test]
     fn only_one_at_a_time_has_the_turn() {
         let path = std::env::temp_dir().join(format!("fos-turn-{}", std::process::id()));
-        for landing in [false, true] {
-            let first = turn_at(&path, "test", !landing, nobody_listens);
-            let (send, came) = std::sync::mpsc::channel();
-            let at = path.clone();
-            let second = thread::spawn(move || {
-                let _turn = turn_at(&at, "test", landing, nobody_listens);
-                send.send(()).unwrap();
-            });
-            assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
-            drop(first);
-            second.join().unwrap();
-            came.recv().unwrap();
-        }
+        let first = turn_at(&path, "test", nobody_listens);
+        let (send, came) = std::sync::mpsc::channel();
+        let at = path.clone();
+        let second = thread::spawn(move || {
+            let _turn = turn_at(&at, "test", nobody_listens);
+            send.send(()).unwrap();
+        });
+        assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
+        drop(first);
+        second.join().unwrap();
+        came.recv().unwrap();
         fs::remove_file(&path).unwrap();
-        fs::remove_file(path.with_extension("first.lock")).unwrap();
     }
 
     #[test]
-    fn a_landing_goes_first_and_between_two_things_of_who_has_the_turn() {
-        let path = std::env::temp_dir().join(format!("fos-first-{}", std::process::id()));
-        let said = Mutex::new(vec![]);
-        let say = |what: String| said.lock().unwrap().push(what);
-        let until = |done: &dyn Fn() -> bool| {
-            let start = std::time::Instant::now();
-            while !done() {
-                assert!(start.elapsed() < STUCK, "stuck after {:?}", said.lock().unwrap());
-                thread::sleep(Duration::from_millis(5));
-            }
-        };
-        let running = AtomicUsize::new(0);
-        let mine = turn_at(&path, "test", false, nobody_listens);
-        thread::scope(|s| {
-            s.spawn(|| {
-                let _turn = turn_at(&path, "test", false, nobody_listens);
-                say("other".into());
-            });
-            thread::sleep(Duration::from_millis(100));
-            let all = each(&[0, 1, 2, 3, 4, 5], 2, Some(&mine), |n| {
-                running.fetch_add(1, Relaxed);
-                if *n == 1 {
-                    s.spawn(|| {
-                        let _turn = turn_at(&path, "test", true, nobody_listens);
-                        assert_eq!(running.load(Relaxed), 0, "what had started isn't over");
-                        say("landing".into());
-                        thread::sleep(Duration::from_millis(50));
-                        assert_eq!(running.load(Relaxed), 0, "something new started");
-                    });
-                }
-                if *n < 2 {
-                    until(&|| mine.a_landing_waits());
-                }
-                say(n.to_string());
-                running.fetch_sub(1, Relaxed);
-                n * 10
-            });
-            assert_eq!(all, [0, 10, 20, 30, 40, 50], "each once, in order");
-            drop(mine);
-        });
-        let said = said.into_inner().unwrap();
-        let at = |what: &str| said.iter().position(|s| s == what).unwrap();
-        assert_eq!(said.len(), 8, "{said:?}");
-        assert!(at("1") < at("landing") && at("landing") < at("5") && at("landing") < at("other"), "{said:?}");
-        fs::remove_file(&path).unwrap();
-        fs::remove_file(path.with_extension("first.lock")).unwrap();
+    fn each_is_done_once_and_in_order() {
+        for at_a_time in [1, 2, 9] {
+            assert_eq!(each(&[0, 1, 2, 3, 4, 5], at_a_time, |n| n * 10), [0, 10, 20, 30, 40, 50]);
+        }
+        assert_eq!(each(&[], 3, |n: &u32| *n), []);
     }
 }

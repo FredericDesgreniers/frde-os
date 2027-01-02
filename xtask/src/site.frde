@@ -75,6 +75,7 @@ fn page(name: &str) -> String {
 }
 
 fn page_of_the_database() -> Res<String> {
+    let _nobody_makes_it_again_while_we_read_it = frde_tools::vault::lock(&root().join("target/db.lock"))?;
     let made = lang::page_of_the_database()?;
     let read = |end: &str| fs::read_to_string(made.with_extension(end)).map_err(|e| format!("{}: {e}", made.display()));
     let (html, style, script) = (read("html")?, read("css")?, read("js")?);
@@ -178,16 +179,16 @@ pub fn build(site: &Path) -> Res<()> {
 
     // WHY: without this, nobody can sign in there with Google.
     let public_name_at_google = fs::read_to_string(server.join("google-client-id")).unwrap_or_default();
-    let version = write_all_that_browsers_get(&public, &program, &public_name_at_google)?;
+    let version = write_all_that_browsers_get(&public, &program, &lang::what_runs_apps()?, &public_name_at_google)?;
     let put_before_every_question_by_the_server = [fos_harness::INSTRUCTIONS, fos_harness::IN_A_PAGE].concat();
     fs::write(server.join("instructions.md"), put_before_every_question_by_the_server).unwrap();
     println!("built version {version} into {}", public.display());
     Ok(())
 }
 
-pub fn write_all_that_browsers_get(public: &Path, program: &Path, public_name_at_google: &str) -> Res<String> {
+pub fn write_all_that_browsers_get(public: &Path, program: &Path, apps: &Path, public_name_at_google: &str) -> Res<String> {
     fs::create_dir_all(public).unwrap();
-    let programs = programs_by_what_is_in_them(&[("os", program.to_path_buf()), ("rest", lang::rest_of(program)), ("apps", lang::what_runs_apps()?), ("vault", lang::vault_that_locks_the_disk_of_the_page()?)])?;
+    let programs = programs_by_what_is_in_them(&[("os", program.to_path_buf()), ("rest", lang::rest_of(program)), ("apps", apps.to_path_buf()), ("vault", lang::vault_that_locks_the_disk_of_the_page()?)])?;
     for p in &programs {
         fs::write(public.join(&p.name), &p.all).map_err(|e| e.to_string())?;
     }
@@ -203,7 +204,7 @@ pub fn write_all_that_browsers_get(public: &Path, program: &Path, public_name_at
 }
 
 pub fn publish() -> Res<()> {
-    let _nobody_else_replaces_what_we_wait_to_see = turn("publishing", false);
+    let _nobody_else_replaces_what_we_wait_to_see = turn("publishing");
     let copy = root().join("run/site");
     push(&root(), WEBSITE_THAT_A_PUSH_PUTS_ONLINE, &copy, &|site| {
         let remove_what_we_no_longer_build = || fs::remove_dir_all(site.join("public/os"));

@@ -1,0 +1,29 @@
+//! Work as a graph: each job says what it reads, what it makes and how much of the computer it takes, and all else follows from that.
+//!
+//! A job sees only what it named, so what it forgot to name makes it fail, and never makes it wrongly skipped. Its result counts for everyone on
+//! this computer who would give it exactly the same. Without the database nothing is remembered, and everything still runs.
+//!
+//! Owns: what a job can name, which one starts next and when nothing more can, the folder that it is closed in, what is kept of it, and
+//! how all who work on this computer share its cores and its memory.
+//! Never: knows what any job is for, believes a result that it can't find whole, or keeps a failure for anything but the order.
+//! Instead: which jobs there are, and what has to be right about them together, is in `xtask`.
+//! Distrusts: that a job names all that it reads, ends by itself, or leaves nothing behind, that another process on this computer is still alive,
+//! and every line that the database or a folder kept from before.
+mod asks;
+mod closed;
+mod computer;
+mod job;
+mod kept;
+mod known;
+mod plan;
+mod room;
+mod run;
+
+pub use closed::{go_in_and_start, GOES_IN};
+pub use computer::{kernel_of_this_computer, ToolsOfThisComputer};
+pub use job::{decided_by_others_like_us, ALL_THAT_DECIDES_WHETHER_IT_WORKED, Done, Job, Made, Must, Needs, Place, Remembered, Sum, Takes};
+pub use kept::Kept;
+pub use known::{InMemory, Known, NothingIsKnown, OfThisComputer, Took};
+pub use plan::{Plan, State};
+pub use room::{Room, Waits};
+pub use run::{Ended, Hears, Runner};

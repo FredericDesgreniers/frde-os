@@ -36,7 +36,13 @@ fn source(root: &Path) -> Vec<PathBuf> {
     all.chain(["os", "frde-lang/Cargo.toml", "frde-lang/tools/src/compiler.frde", "frde-lang/tools/src/layers.frde"].map(|f| root.join(f))).collect()
 }
 
+// WHY: a test that is closed in with the finished compiler has nothing to make another one of.
+pub const IS_MADE_ALREADY: &str = "FRDE_IS_MADE";
+
 pub fn make(root: &Path) -> Res<PathBuf> {
+    if let Some(made) = std::env::var_os(IS_MADE_ALREADY) {
+        return Ok(made.into());
+    }
     let (at, target) = (root.join("frde-lang"), folder_for(root.join("frde-lang/target"))?);
     let _one_at_a_time = lock(&target.join("making"))?;
     let (to, used, of) = (target.join("frde"), target.join("frde.used"), target.join("frde.of"));
@@ -48,7 +54,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
     let once = |from: &Path, to: &Path, more: &[&str]| {
         let _ = fs::remove_file(to);
         let mut c = nice(from);
-        c.current_dir(&at).args(compiler_itself("")).arg("-o").arg(to).args(more).env("CARGO_MANIFEST_DIR", &at).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, "");
+        c.current_dir(&at).args(compiler_itself("")).arg("-o").arg(to).args(more).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, "");
         let said = ends_and_says(&mut c, LONG_FOR_A_COMPILE)?;
         if said.ok() && to.is_file() { Ok(()) } else { Err(format!("{} can't make the compiler ({}):\n{}", from.display(), said.code, first(40, &String::from_utf8_lossy(&said.out)))) }
     };
@@ -64,7 +70,7 @@ pub fn make(root: &Path) -> Res<PathBuf> {
 
 pub fn one_that_looks_over_itself(root: &Path, feature: &str) -> Res<PathBuf> {
     let (at, to) = (root.join("frde-lang"), root.join(format!("frde-lang/target/frde-{feature}")));
-    done(Command::new(make(root)?).current_dir(&at).args(compiler_itself(feature)).arg("-o").arg(&to).env("CARGO_MANIFEST_DIR", &at).env("FRDE_STD", at.join("std/lib.frde")))?;
+    done(Command::new(make(root)?).current_dir(&at).args(compiler_itself(feature)).arg("-o").arg(&to).env("FRDE_STD", at.join("std/lib.frde")))?;
     Ok(to)
 }
 
@@ -79,8 +85,7 @@ pub fn install(root: &Path, to: &Path) -> Res<String> {
         fs::copy(&file, &copy).map_err(|e| format!("{}: {e}", copy.display()))?;
     }
     let new = bin.join("frde.new");
-    let it_remembers_this_folder = &lib;
-    done(Command::new(made).current_dir(&at).args(compiler_itself("")).arg("-o").arg(&new).env("CARGO_MANIFEST_DIR", it_remembers_this_folder).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, ""))?;
+    fs::copy(made, &new).map_err(|e| format!("{}: {e}", new.display()))?;
     let to = bin.join("frde");
     there_at_once(&new, &to)?;
     let in_path = std::env::var("PATH").is_ok_and(|all| all.split(':').any(|p| Path::new(p) == bin));
@@ -91,14 +96,14 @@ pub fn install(root: &Path, to: &Path) -> Res<String> {
 const FOR_LINUX: &str = "frde-x86_64-linux";
 const FOR_A_MAC: &str = "frde-arm64-mac";
 
-// WHY: they are the same to the last byte wherever they are made, because they are told of one folder for their std, and not of the one that they are made in.
+// WHY: they are the same to the last byte wherever they are made, because none has in it where that was.
 pub fn release(root: &Path) -> Res<()> {
     done(Command::new("git").current_dir(root).args(["diff", "--quiet", "HEAD", "--", "frde-lang", "crates"])).map_err(|_| "not everything here is committed")?;
     let (at, made) = (root.join("frde-lang"), make(root)?);
     let (target, again) = (at.join("target"), folder_for(at.join("target/again"))?);
     let both = |by: &Path, to: &Path| -> Res<()> {
         for (system, name) in [("--linux", FOR_LINUX), ("--mac", FOR_A_MAC)] {
-            done(Command::new(by).current_dir(&at).args(compiler_itself("")).arg(system).arg("-o").arg(to.join(name)).env("CARGO_MANIFEST_DIR", "/usr/local/lib/frde").env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, ""))?;
+            done(Command::new(by).current_dir(&at).args(compiler_itself("")).arg(system).arg("-o").arg(to.join(name)).env("FRDE_STD", at.join("std/lib.frde")).env(KEEPS, ""))?;
         }
         Ok(())
     };
@@ -163,7 +168,7 @@ impl<'a> Compile<'a> {
         self.ends_well(c)
     }
 
-    fn command(&self, file: &Path, more: &[&str]) -> Res<Command> {
+    pub fn command(&self, file: &Path, more: &[&str]) -> Res<Command> {
         let mut c = if self.politely { nice(&self.by) } else { Command::new(&self.by) };
         c.current_dir(self.layers.root.join("frde-lang")).args(self.layers.words()?).arg("-o").arg(file).args(more);
         c.env("CARGO_MANIFEST_DIR", fs::canonicalize(self.layers.folder()).map_err(|e| e.to_string())?).env("FRDE_STD", &self.its_std).env(KEEPS, &self.keeps);

@@ -1,5 +1,4 @@
-use crate::{connect::Google, fetch::fetch, lang, image::Image, passed::{hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, steps, viewer, vm::{self, Machine}};
-use frde_tools::{hash_with, turn::each};
+use crate::{connect::Google, fetch::fetch, lang, image::Image, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_net::Request;
 use fos_sim::{net::make_checksums_right_again, Rng};
@@ -48,13 +47,19 @@ pub const CASES: &[Case] = &[
     ("registers", interrupts_leave_the_registers),
     ("spaces", nothing_leaves_its_space),
 ];
-// WHY: each needs a core and about 700 MB.
-const MACHINES_AT_ONCE: usize = 4;
 const DISK_BYTES: u64 = 64 << 20;
 
+pub fn uses_the_page(name: &str) -> bool {
+    name == DEPENDS_ON_THE_PAGE_TOO
+}
+pub fn depends_on_sites_of_others(name: &str) -> bool {
+    name == DEPENDS_ON_SITES_OF_OTHERS
+}
+pub fn made_for_a_landing() -> PathBuf {
+    vm::root().join("run/e2e/made-for-a-landing")
+}
 pub fn gets_ready_while_a_landing_is_checked() -> Result<(), String> {
-    let only_one_lands_in_a_checkout = vm::root().join("run/e2e/made-for-a-landing");
-    MADE_FOR_ALL_CASES.set(only_one_lands_in_a_checkout).expect("a landing checks once");
+    MADE_FOR_ALL_CASES.set(made_for_a_landing()).expect("a landing checks once");
     makes_what_all_cases_need_of_the_system_in_target()
 }
 
@@ -67,54 +72,8 @@ fn makes_what_all_cases_need_of_the_system_in_target() -> Result<(), String> {
     let in_target = |name: &str| vm::root().join("target").join(name);
     copy(&in_target("kernel.efi"), kernel())?;
     no_registers_that_interrupts_do_not_save(&kernel())?;
-    copy(&lang::kernel(&vm::root().join("extensions/computer.frde"), true, false)?, kernel_with_tests_inside())?;
+    copy(&in_target("kernel-registers.efi"), kernel_with_tests_inside())?;
     site::page_for_this_same_machine_of(in_target("page.wasm"), in_target("apps.wasm"))?.write_for_another_process(&made.join("page"))
-}
-
-pub fn run(only: &[String], landing_goes_first: bool) {
-    if !landing_goes_first {
-        // WHY: this ends before we wait for the turn for e2e, or two checkouts could wait for each other.
-        let _build = turn_to_build_unless_all_is_fine(false);
-        MADE_FOR_ALL_CASES.set(vm::root().join(format!("run/e2e/made-{}", std::process::id()))).unwrap();
-        vm::build(None, false);
-        lang::page().and_then(|_| lang::what_runs_apps()).and_then(|_| makes_what_all_cases_need_of_the_system_in_target()).unwrap_or_else(|e| panic!("{e}"));
-    }
-    let made = MADE_FOR_ALL_CASES.get().expect("the check of a landing made it");
-    let page = Page::read_from_another_process(&made.join("page")).unwrap_or_else(|e| panic!("{e}"));
-    // WHY: we look at what passed only once it's our turn, because a case can fail for someone else while we wait.
-    let turn = turn("e2e", landing_goes_first);
-    let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Boots);
-    let system = hash_with(&[&kernel(), &kernel_with_tests_inside()], &(hash_of_what_this_program_does() + &vm::hash_of_qemu_and_its_firmware()));
-    let with_page = system.clone() + &page.version;
-    let hash = |name: &str| if name == DEPENDS_ON_THE_PAGE_TOO { &with_page } else { &system };
-    let wanted = |name: &str| match only {
-        [] => !passed.has(&format!("e2e-{name}"), hash(name)),
-        some => some.iter().any(|o| name.starts_with(o.as_str())),
-    };
-    let cases: Vec<Case> = CASES.iter().filter(|c| wanted(c.0)).copied().collect();
-    if only.is_empty() && cases.len() < CASES.len() {
-        println!("{} cases passed before with this same system. To repeat one, name it.", CASES.len() - cases.len());
-    }
-    let all = each(&cases, MACHINES_AT_ONCE, Some(&turn), |(name, _)| {
-        passed.forget_as_it_runs_again(&format!("e2e-{name}"), hash(name));
-        let step = format!("boots/{name}");
-        steps::begins(&step);
-        let t = Instant::now();
-        // WHY: a case that panics ends its process, and the others go on. But none goes on without us, because we have the turn.
-        let ok = Command::new("setpriv").args(["--pdeathsig", "KILL"]).arg(format!("/proc/{}/exe", std::process::id())).arg(ONE_CASE).arg(name).arg(made).status().is_ok_and(|s| s.success());
-        println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
-        steps::ends(&step, ok, if ok { "" } else { "what the machine said is in the log" });
-        if ok && *name != DEPENDS_ON_SITES_OF_OTHERS {
-            passed.add(&format!("e2e-{name}"), hash(name));
-        }
-        ok
-    });
-    let _ = fs::remove_dir_all(made);
-    let failed = all.iter().filter(|ok| !**ok).count();
-    println!("{} passed, {failed} failed", cases.len() - failed);
-    if failed > 0 {
-        std::process::exit(1);
-    }
 }
 
 pub const ONE_CASE: &str = "e2e-case";

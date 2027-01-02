@@ -1,0 +1,149 @@
+use crate::job::{Made, Name, Sum};
+use db_client::{Client, NotDone, Write};
+use fos_json::{json, Value};
+use std::{collections::BTreeMap, sync::{atomic::{AtomicBool, Ordering::Relaxed}, Mutex}, time::Duration};
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Took {
+    pub milliseconds: u64,
+    pub with_all_that_follows: u64,
+    pub failed_last: bool,
+}
+
+pub type Worked = BTreeMap<Sum, Made>;
+
+// WHY: an answer that doesn't come means that it isn't known, so the work is done again and nothing else happens.
+pub trait Known: Sync {
+    fn worked(&self, all: &[Sum]) -> Worked;
+    fn took(&self, all: &[Name]) -> BTreeMap<Name, Took>;
+    fn remember(&self, worked: &[(Sum, Made)], took: &[(Name, Took)]);
+    fn forget(&self, all: &[Sum]);
+}
+
+pub struct NothingIsKnown;
+impl Known for NothingIsKnown {
+    fn worked(&self, _: &[Sum]) -> Worked {
+        Worked::new()
+    }
+    fn took(&self, _: &[Name]) -> BTreeMap<Name, Took> {
+        BTreeMap::new()
+    }
+    fn remember(&self, _: &[(Sum, Made)], _: &[(Name, Took)]) {}
+    fn forget(&self, _: &[Sum]) {}
+}
+
+#[derive(Default)]
+pub struct InMemory {
+    worked: Mutex<Worked>,
+    took: Mutex<BTreeMap<Name, Took>>,
+}
+impl Known for InMemory {
+    fn worked(&self, all: &[Sum]) -> Worked {
+        let here = self.worked.lock().unwrap();
+        all.iter().filter_map(|s| Some((s.clone(), here.get(s)?.clone()))).collect()
+    }
+    fn took(&self, all: &[Name]) -> BTreeMap<Name, Took> {
+        let here = self.took.lock().unwrap();
+        all.iter().filter_map(|n| Some((n.clone(), here.get(n)?.clone()))).collect()
+    }
+    fn remember(&self, worked: &[(Sum, Made)], took: &[(Name, Took)]) {
+        self.worked.lock().unwrap().extend(worked.iter().cloned());
+        self.took.lock().unwrap().extend(took.iter().cloned());
+    }
+    fn forget(&self, all: &[Sum]) {
+        all.iter().for_each(|s| drop(self.worked.lock().unwrap().remove(s)));
+    }
+}
+
+pub struct OfThisComputer {
+    client: Client,
+    answers: AtomicBool,
+}
+
+const MOST_IN_ONE_QUESTION: usize = 500;
+
+impl OfThisComputer {
+    pub fn asks(client: Client) -> OfThisComputer {
+        OfThisComputer { client, answers: AtomicBool::new(true) }
+    }
+
+    pub fn asks_the_one_of_this_computer() -> OfThisComputer {
+        const LONG_FOR_WHAT_IS_ONLY_A_HELP: Duration = Duration::from_secs(10);
+        OfThisComputer::asks(Client::of_this_computer().that_waits_at_most(LONG_FOR_WHAT_IS_ONLY_A_HELP))
+    }
+
+    // WHY: once it didn't answer it isn't asked again, or every job would wait for it.
+    fn if_it_answers<T>(&self, ask: impl FnOnce(&Client) -> Result<T, NotDone>) -> Option<T> {
+        if !self.answers.load(Relaxed) {
+            return None;
+        }
+        match ask(&self.client) {
+            Ok(answer) => Some(answer),
+            Err(why) => {
+                if self.answers.swap(false, Relaxed) {
+                    eprintln!("The database of this computer doesn't help, so nothing is remembered from now on: {why}");
+                }
+                None
+            }
+        }
+    }
+
+    fn about(&self, kind: &str, all: &[String], attribute: &str) -> BTreeMap<String, Value> {
+        let mut found = BTreeMap::new();
+        for some in all.chunks(MOST_IN_ONE_QUESTION) {
+            let names: Vec<String> = some.iter().map(|s| format!("{kind}/{s}")).collect();
+            let names: Vec<&str> = names.iter().map(|n| &n[..]).collect();
+            for fact in self.if_it_answers(|c| c.look(&names)).into_iter().flat_map(|k| k.facts) {
+                if let Some(name) = fact.entity.strip_prefix(&format!("{kind}/")).filter(|_| fact.attribute == attribute) {
+                    found.insert(name.to_string(), fact.value);
+                }
+            }
+        }
+        found
+    }
+}
+
+// WHY: a value in the database is one text or number, so several are written as one text.
+fn made_of(value: &Value) -> Option<Made> {
+    let all: Value = fos_json::from_str(value.as_str()?).ok()?;
+    all.as_array()?.iter().map(|p| Some((p[0].as_str()?.to_string(), p[1].as_str()?.to_string()))).collect()
+}
+fn text_of_made(made: &Made) -> String {
+    Value::from(made.iter().map(|(name, sum)| json!([name, sum])).collect::<Vec<_>>()).to_string()
+}
+
+fn took_of(value: &Value) -> Option<Took> {
+    let all: Value = fos_json::from_str(value.as_str()?).ok()?;
+    Some(Took { milliseconds: all[0].as_u64()?, with_all_that_follows: all[1].as_u64()?, failed_last: all[2].as_bool()? })
+}
+fn text_of_took(t: &Took) -> String {
+    json!([t.milliseconds, t.with_all_that_follows, t.failed_last]).to_string()
+}
+
+impl Known for OfThisComputer {
+    fn worked(&self, all: &[Sum]) -> Worked {
+        self.about("worked", all, "made").into_iter().filter_map(|(sum, v)| Some((sum, made_of(&v)?))).collect()
+    }
+    fn took(&self, all: &[Name]) -> BTreeMap<Name, Took> {
+        self.about("job", all, "took").into_iter().filter_map(|(name, v)| Some((name, took_of(&v)?))).collect()
+    }
+    fn remember(&self, worked: &[(Sum, Made)], took: &[(Name, Took)]) {
+        if worked.is_empty() && took.is_empty() {
+            return;
+        }
+        let mut write = Write::new();
+        for (sum, made) in worked {
+            write = write.says(&format!("worked/{sum}"), "made", text_of_made(made));
+        }
+        for (name, t) in took {
+            write = write.says(&format!("job/{name}"), "took", text_of_took(t));
+        }
+        self.if_it_answers(|c| c.write(&write));
+    }
+    fn forget(&self, all: &[Sum]) {
+        if !all.is_empty() {
+            let write = all.iter().fold(Write::new(), |w, sum| w.says(&format!("worked/{sum}"), "made", Value::Null));
+            self.if_it_answers(|c| c.write(&write));
+        }
+    }
+}

@@ -1,0 +1,251 @@
+use crate::{
+    closed::Closed,
+    job::{is_a_folder, Done, Job, Made, Must, Name, Place, Remembered, Sum, Takes},
+    kept::{a_name_that_nobody_else_has, Kept},
+    known::{Known, Took},
+    plan::{Plan, State},
+    room::{HasRoom, Room, Waits},
+};
+use frde_tools::{every_file_in, folder_for, run::{nice, wait_at_most}, Res};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::{self, File},
+    path::{Path, PathBuf},
+    sync::mpsc::{self, RecvTimeoutError},
+    thread,
+    time::{Duration, Instant},
+};
+
+pub trait Hears {
+    fn begins(&mut self, job: &Job);
+    fn ends(&mut self, job: &Job, done: &Done);
+}
+
+pub struct Runner<'a> {
+    pub kept: Kept,
+    pub known: &'a dyn Known,
+    pub room: Room,
+    pub cores_for_us: usize,
+    pub folder: PathBuf,
+    pub whoever_can_go_in: PathBuf,
+    pub who: Waits,
+    pub believes_what_is_known: bool,
+    pub open_ones_are_never_told: &'a [&'a str],
+    pub does_what_needs_all_of_us: &'a (dyn Fn(&str) -> Res<()> + Sync),
+}
+
+// WHY: somebody else can give back what we wait for at any moment, and has no way to say so.
+const LOOKS_AGAIN_AFTER: Duration = Duration::from_millis(40);
+
+// WHY: small ones fill what a large one leaves, and would fill it forever while it waits for all that it needs.
+const LETS_SMALLER_ONES_GO_FIRST_FOR: Duration = Duration::from_secs(3);
+
+pub struct Ended {
+    pub plan: Plan,
+    pub would_have_been_skipped_wrongly: Vec<String>,
+}
+
+struct Alone {
+    sum: Sum,
+    _nobody_else_does_it: File,
+}
+
+impl Runner<'_> {
+    fn nobody_else_does(&self, sum: &Sum) -> Res<Option<Alone>> {
+        let file = folder_for(self.folder.join("busy"))?.join(sum);
+        let open = File::create(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        Ok(open.try_lock().is_ok().then(|| Alone { sum: sum.clone(), _nobody_else_does_it: open }))
+    }
+
+    fn does(&self, job: &Job, files: &BTreeMap<&str, &Sum>) -> Res<Done> {
+        if job.place == Place::InWhoeverAsked {
+            let since = Instant::now();
+            let over = (self.does_what_needs_all_of_us)(&job.name);
+            return Ok(Done { ok: over.is_ok(), made: Made::new(), shown: Made::new(), said: over.err().unwrap_or_default(), milliseconds: since.elapsed().as_millis() as u64, was_known: false, was_stopped: false });
+        }
+        let closed = Closed::of(job, folder_for(self.folder.join("closed"))?.join(a_name_that_nobody_else_has()))?;
+        self.kept.put_all(files, &closed.folder.join("frde"))?;
+        let mut command = match (&job.place, &job.words[..]) {
+            (Place::Open { folder }, [program, words @ ..]) => {
+                let mut open = closed.says_all_in_one_file(nice(program))?;
+                self.open_ones_are_never_told.iter().for_each(|name| drop(open.env_remove(name)));
+                open.args(words).current_dir(folder.join(&job.starts_in)).envs(job.told.iter().map(|(k, v)| (k, v)));
+                open
+            }
+            _ => closed.command(&self.whoever_can_go_in)?,
+        };
+        let since = Instant::now();
+        let mut it = command.spawn().map_err(|e| format!("{}: {e}", command.get_program().display()))?;
+        let over = wait_at_most(&mut it, job.seconds).map_err(|e| e.to_string())?;
+        let milliseconds = since.elapsed().as_millis() as u64;
+        let mut said = String::from_utf8_lossy(&fs::read(closed.said()).unwrap_or_default()).to_string();
+        let was_stopped = since.elapsed().as_secs() >= job.seconds;
+        if was_stopped {
+            said += &format!("\nIt was stopped after {} s.\n", job.seconds);
+        }
+        let started = job.place != Place::Closed || !closed.could_not_even_start();
+        let did_what_it_must = over.success() == (job.must == Must::Work) && job.says.iter().all(|words| said.contains(words));
+        let mut done = Done { ok: did_what_it_must && !was_stopped && started, made: Made::new(), shown: Made::new(), said, milliseconds, was_known: false, was_stopped };
+        if done.ok {
+            if let Err(why) = self.keeps_all(&job.makes, &closed, &mut done.made) {
+                done.said += &format!("\n{why}\n");
+                done.ok = false;
+            }
+        }
+        if let Err(why) = self.keeps_all(job.shows.as_slice(), &closed, &mut done.shown) {
+            done.said += &format!("\nWhat it shows is lost: {why}\n");
+        }
+        Ok(done)
+    }
+
+    fn keeps_all(&self, names: &[String], closed: &Closed, made: &mut Made) -> Res<()> {
+        for name in names {
+            let there = closed.made(name);
+            if is_a_folder(name) {
+                for file in every_file_in(&there) {
+                    made.insert(format!("{name}{}", file.strip_prefix(&there).unwrap().display()), self.kept.copy_of(&file)?);
+                }
+            } else {
+                made.insert(name.clone(), self.kept.copy_of(&there).map_err(|why| format!("It didn't make {name}: {why}"))?);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn run(&self, first: Vec<Job>, more: &mut dyn FnMut(&Job, &Done, &Plan) -> Res<Vec<Job>>, hears: &mut dyn Hears) -> Res<Ended> {
+        self.removes_what_was_left_by_those_who_were_stopped();
+        let mut plan = Plan::default();
+        let mut add = |plan: &mut Plan, jobs: Vec<Job>, by: Option<&Name>| {
+            let names: Vec<Name> = jobs.iter().map(|j| j.name.clone()).collect();
+            let mut took = self.known.took(&names);
+            plan.add(jobs, by, |j| took.remove(&j.name))
+        };
+        add(&mut plan, first, None)?;
+        let (says, ended) = mpsc::channel::<(Name, Res<Done>)>();
+        let mut sums: BTreeMap<Name, Sum> = BTreeMap::new();
+        let mut is_known_to_work: BTreeMap<Sum, Made> = BTreeMap::new();
+        let mut asked: BTreeSet<Name> = BTreeSet::new();
+        let mut wrongly = vec![];
+        let mut wants: Option<HasRoom> = None;
+        let mut waits_for_room: Option<(Name, Instant)> = None;
+        thread::scope(|s| -> Res<()> {
+            loop {
+                let mut over: Vec<(Name, Done)> = vec![];
+                let new: Vec<Name> = plan.ready().iter().map(|j| j.name.clone()).filter(|n| !asked.contains(n)).collect();
+                for name in &new {
+                    let job = plan.job(name);
+                    let made = |n: &str| plan.made(n);
+                    sums.insert(name.clone(), job.sum(&job.files(&made)?));
+                }
+                let to_ask: Vec<Sum> = new.iter().filter(|n| plan.job(n).is_remembered()).map(|n| sums[n].clone()).collect();
+                let whole = |made: &Made| made.values().all(|sum| self.kept.has(sum));
+                is_known_to_work.extend(self.known.worked(&to_ask).into_iter().filter(|(_, made)| whole(made)));
+                for name in new {
+                    if let Some(made) = is_known_to_work.get(&sums[&name]).filter(|_| self.believes_what_is_known) {
+                        over.push((name.clone(), Done { ok: true, made: made.clone(), shown: Made::new(), said: String::new(), milliseconds: 0, was_known: true, was_stopped: false }));
+                    }
+                    asked.insert(name);
+                }
+                let nothing_was_known = over.is_empty();
+                if nothing_was_known {
+                    let ready: Vec<Job> = plan.ready().into_iter().cloned().collect();
+                    let mut did_not_fit: Vec<Takes> = vec![];
+                    waits_for_room = waits_for_room.filter(|(name, _)| ready.iter().any(|j| j.name == *name));
+                    for job in ready {
+                        let waits_too_long_for_others_to_go_first = waits_for_room.as_ref().is_some_and(|(name, since)| *name != job.name && since.elapsed() > LETS_SMALLER_ONES_GO_FIRST_FOR);
+                        if waits_too_long_for_others_to_go_first || did_not_fit.iter().any(|t| t.cores <= job.takes.cores && t.megabytes <= job.takes.megabytes) {
+                            continue;
+                        }
+                        let Some(alone) = self.nobody_else_does(&sums[&job.name])? else {
+                            asked.remove(&job.name);
+                            waits_for_room = waits_for_room.filter(|(name, _)| *name != job.name);
+                            continue;
+                        };
+                        let ours = plan.what_runs_takes().cores;
+                        let more_than_we_may = ours > 0 && ours + job.takes.cores > self.cores_for_us;
+                        let Some(room) = (if more_than_we_may { None } else { self.room.has_for(job.takes, self.who)? }) else {
+                            did_not_fit.push(job.takes);
+                            waits_for_room.get_or_insert_with(|| (job.name.clone(), Instant::now()));
+                            continue;
+                        };
+                        waits_for_room = waits_for_room.filter(|(name, _)| *name != job.name);
+                        let runs_although_it_could_be_known = !self.believes_what_is_known || job.remembered == Remembered::Never;
+                        if job.place == Place::Closed && runs_although_it_could_be_known {
+                            self.known.forget(&[alone.sum.clone()]);
+                        }
+                        wants = None;
+                        plan.starts(&job.name);
+                        hears.begins(&job);
+                        let files: BTreeMap<String, Sum> = job.files(&|n| plan.made(n))?.into_iter().map(|(at, sum)| (at.to_string(), sum.clone())).collect();
+                        let says = says.clone();
+                        s.spawn(move || {
+                            let files = files.iter().map(|(at, sum)| (&at[..], sum)).collect();
+                            let done = self.does(&job, &files);
+                            let worked = done.as_ref().is_ok_and(|d| d.ok) && job.is_remembered();
+                            if let (true, Ok(done)) = (worked, &done) {
+                                self.known.remember(&[(alone.sum.clone(), done.made.clone())], &[]);
+                            }
+                            drop((room, alone));
+                            let _ = says.send((job.name.clone(), done));
+                        });
+                    }
+                    let someone_waits = !plan.ready().is_empty();
+                    if !plan.runs_now() && !someone_waits {
+                        break;
+                    }
+                    if someone_waits && self.who == Waits::ForALanding && wants.is_none() {
+                        wants = Some(self.room.says_that_a_landing_waits()?);
+                    }
+                    let patience = if someone_waits { LOOKS_AGAIN_AFTER } else { Duration::from_secs(1000) };
+                    match ended.recv_timeout(patience) {
+                        Ok((name, done)) => over.push((name, done?)),
+                        Err(RecvTimeoutError::Timeout) => continue,
+                        Err(RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                for (name, done) in over {
+                    let job = plan.job(&name).clone();
+                    if let Some(before) = is_known_to_work.get(&sums[&name]).filter(|_| !done.was_known && job.is_remembered()) {
+                        if !done.ok {
+                            wrongly.push(format!("{name} fails, but would have been skipped, because all that it sees is as it was when it worked. So it doesn't always do the same."));
+                        } else if job.makes_the_same_each_time && *before != done.made {
+                            wrongly.push(format!("{name} made something else than before out of exactly the same."));
+                        }
+                    }
+                    hears.ends(&job, &done);
+                    plan.ends(&name, done.clone());
+                    let jobs = if done.ok { more(&job, &done, &plan)? } else { vec![] };
+                    if !jobs.is_empty() {
+                        add(&mut plan, jobs, Some(&name))?;
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        let stuck = plan.those_that_wait_for_each_other();
+        if !stuck.is_empty() {
+            return Err(format!("these wait for each other: {stuck:?}"));
+        }
+        let after = plan.with_all_that_follows();
+        let took: Vec<(Name, Took)> = plan.states().filter_map(|(name, state)| match state {
+            State::Over(done) if !done.was_known => Some((name.clone(), Took { milliseconds: done.milliseconds, with_all_that_follows: after[name], failed_last: !done.ok })),
+            _ => None,
+        }).collect();
+        self.known.remember(&[], &took);
+        Ok(Ended { plan, would_have_been_skipped_wrongly: wrongly })
+    }
+
+    fn removes_what_was_left_by_those_who_were_stopped(&self) {
+        let process = |f: &PathBuf| f.file_name().and_then(|n| n.to_string_lossy().split('-').next().map(String::from));
+        let left = |f: &PathBuf| process(f).is_some_and(|p| !Path::new("/proc").join(p).exists());
+        let all = fs::read_dir(self.folder.join("closed")).into_iter().flatten().flatten().map(|e| e.path());
+        for folder in all.filter(left) {
+            let _ = fs::remove_dir_all(folder);
+        }
+        const LONGER_THAN_ANY_JOB: Duration = Duration::from_secs(24 * 60 * 60);
+        let nobody_waits_for_it = |f: &PathBuf| fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|e| e > LONGER_THAN_ANY_JOB));
+        for file in fs::read_dir(self.folder.join("busy")).into_iter().flatten().flatten().map(|e| e.path()).filter(nobody_waits_for_it) {
+            let _ = fs::remove_file(file);
+        }
+    }
+}

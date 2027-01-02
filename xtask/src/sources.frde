@@ -1,0 +1,238 @@
+use frde_jobs::{Kept, Needs, Sum};
+use frde_tools::{every_file_in, Res};
+use std::{
+    cell::RefCell,
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
+
+pub const SEEN_AT: &str = "/frde";
+const STD: &str = "frde-lang/std/";
+const LIBRARIES: &str = "libraries";
+
+type FileOfThisCheckout = String;
+
+// WHY: what is missing in here makes a job fail, as it's closed in with exactly these. So this may guess from names, and never has to understand the language.
+pub struct Sources<'a> {
+    root: &'a Path,
+    kept: &'a Kept,
+    files: BTreeSet<FileOfThisCheckout>,
+    by_name: BTreeMap<String, Vec<FileOfThisCheckout>>,
+    instead: BTreeMap<FileOfThisCheckout, String>,
+    sums: RefCell<BTreeMap<PathBuf, Sum>>,
+    named: RefCell<BTreeMap<FileOfThisCheckout, Rc<Vec<FileOfThisCheckout>>>>,
+}
+
+fn name_of(file: &str) -> &str {
+    file.rsplit('/').next().unwrap()
+}
+fn folder_of(file: &str) -> &str {
+    file.rsplit_once('/').map_or("", |(folder, _)| folder)
+}
+fn layer_of(file: &str) -> &str {
+    ["/src/", "/tests/"].iter().find_map(|f| file.split_once(f)).map_or(file, |(layer, _)| layer)
+}
+fn without_dots(path: &str) -> String {
+    let mut out: Vec<&str> = vec![];
+    for part in path.split('/') {
+        match part {
+            ".." => drop(out.pop()),
+            "." | "" => {}
+            _ => out.push(part),
+        }
+    }
+    out.join("/")
+}
+
+impl<'a> Sources<'a> {
+    pub fn of(root: &'a Path, kept: &'a Kept, files: impl IntoIterator<Item = FileOfThisCheckout>) -> Sources<'a> {
+        let files: BTreeSet<_> = files.into_iter().collect();
+        let mut by_name: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        files.iter().for_each(|f| by_name.entry(name_of(f).into()).or_default().push(f.clone()));
+        Sources { root, kept, files, by_name, instead: BTreeMap::new(), sums: RefCell::default(), named: RefCell::default() }
+    }
+    pub fn with_these_instead(&self, instead: BTreeMap<FileOfThisCheckout, String>) -> Sources<'a> {
+        Sources { instead, ..Sources::of(self.root, self.kept, self.files.iter().cloned()) }
+    }
+
+    pub fn text(&self, file: &str) -> String {
+        self.instead.get(file).cloned().or_else(|| fs::read_to_string(self.root.join(file)).ok()).unwrap_or_default()
+    }
+    pub fn sum(&self, file: &Path) -> Res<Sum> {
+        if let Some(sum) = self.sums.borrow().get(file) {
+            return Ok(sum.clone());
+        }
+        let changed = file.to_str().and_then(|f| self.instead.get(f));
+        let sum = changed.map_or_else(|| self.kept.copy_of(&self.root.join(file)), |text| self.kept.text(text))?;
+        self.sums.borrow_mut().insert(file.into(), sum.clone());
+        Ok(sum)
+    }
+    pub fn needs(&self, file: &str) -> Res<Needs> {
+        Ok(Needs::Kept { at: file.into(), sum: self.sum(file.as_ref())? })
+    }
+    pub fn all_needs(&self, files: impl IntoIterator<Item = impl AsRef<str>>) -> Res<Vec<Needs>> {
+        files.into_iter().map(|f| self.needs(f.as_ref())).collect()
+    }
+    pub fn all_in(&self, folder: &str) -> Vec<FileOfThisCheckout> {
+        self.files.iter().filter(|f| f.starts_with(folder)).cloned().collect()
+    }
+
+    fn files_that_it_names(&self, file: &str) -> Rc<Vec<FileOfThisCheckout>> {
+        if let Some(all) = self.named.borrow().get(file) {
+            return all.clone();
+        }
+        let can_name_others = [".frde", ".rs", ".mjs", ".js", ".html"].iter().any(|e| file.ends_with(e));
+        let text = if can_name_others { self.text(file) } else { String::new() };
+        let mut all = BTreeSet::new();
+        for word in text.split(|c: char| !c.is_alphanumeric() && !"_-./".contains(c)).filter(|w| w.contains('.')) {
+            let (inside, name) = (without_dots(word), name_of(word));
+            let next_to_it = format!("{}/{name}", folder_of(file));
+            if word.contains('/') {
+                let ending = format!("/{inside}");
+                // WHY: words in the code of one layer often look like a file of another one.
+                let is_taken_from_another_layer = || ["path = ", "include_str!(", "include!("].iter().any(|how| text.contains(&format!("{how}\"{word}\"")));
+                let can_be_meant = |f: &&String| !f.ends_with(".frde") || !file.ends_with(".frde") || !f.contains("/src/") || layer_of(f) == layer_of(file) || is_taken_from_another_layer();
+                all.extend(self.by_name.get(name).into_iter().flatten().filter(|f| f.ends_with(&ending) || **f == inside).filter(can_be_meant).cloned());
+            } else if self.files.contains(&next_to_it) {
+                all.insert(next_to_it);
+            }
+        }
+        for module in text.split("mod ").skip(1).filter_map(|m| m.split(|c: char| !c.is_alphanumeric() && c != '_').next()).filter(|m| !m.is_empty()) {
+            let (one, several) = (format!("{}/{module}.frde", folder_of(file)), format!("{}/{module}/", folder_of(file)));
+            all.extend(self.files.contains(&one).then_some(one));
+            all.extend(self.all_in(&several));
+        }
+        let all: Rc<Vec<_>> = Rc::new(all.into_iter().collect());
+        self.named.borrow_mut().insert(file.into(), all.clone());
+        all
+    }
+    pub fn with_all_that_they_name(&self, files: impl IntoIterator<Item = FileOfThisCheckout>) -> BTreeSet<FileOfThisCheckout> {
+        let (mut all, mut new): (BTreeSet<_>, Vec<_>) = (BTreeSet::new(), files.into_iter().collect());
+        while let Some(file) = new.pop() {
+            new.extend(self.files_that_it_names(&file).iter().filter(|f| !all.contains(*f)).cloned());
+            all.insert(file);
+        }
+        all
+    }
+
+    // WHY: each word is a name, the file where that layer or library begins, and what else the compiler should know about it.
+    pub fn all_that_goes_into(&self, words: &[String]) -> Res<Vec<Needs>> {
+        let (mut ours, mut needs) = (BTreeSet::new(), vec![]);
+        ours.extend(self.all_in(STD));
+        for begins in words.iter().filter_map(|w| Some(w.split_once('=')?.1.split(':').next().unwrap())) {
+            if let Some(library) = library_of(begins) {
+                let name = name_of(library.to_str().ok_or("a library with a name that isn't text")?).to_string();
+                for file in every_file_in(&library).iter().filter(|f| !["tests", "benches", "examples"].iter().any(|n| f.strip_prefix(&library).unwrap().starts_with(n))) {
+                    needs.push(Needs::Kept { at: format!("{LIBRARIES}/{name}/{}", file.strip_prefix(&library).unwrap().display()), sum: self.sum(file)? });
+                }
+                continue;
+            }
+            let file = without_dots(&format!("frde-lang/{begins}"));
+            match file.split_once("/src/") {
+                Some((layer, _)) => ours.extend(self.all_in(&format!("{layer}/src/"))),
+                None => ours.extend(self.files.contains(&file).then_some(file)),
+            }
+        }
+        needs.extend(self.all_needs(self.with_all_that_they_name(ours))?);
+        Ok(needs)
+    }
+
+    pub fn as_a_closed_job_sees_it(&self, word: &str) -> String {
+        let root = self.root.to_string_lossy();
+        let Some((before, library)) = word.split_once('=').and_then(|(name, rest)| Some((name, library_of(rest.split(':').next()?)?))) else {
+            return word.replace(&*root, SEEN_AT);
+        };
+        format!("{before}=../{LIBRARIES}/{}{}", name_of(&library.to_string_lossy()), &word[before.len() + 1 + library.to_string_lossy().len()..])
+    }
+}
+
+fn library_of(begins: &str) -> Option<PathBuf> {
+    begins.starts_with('/').then(|| begins.strip_suffix("/src/lib.rs")).flatten().map(PathBuf::from)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Small {
+        dir: PathBuf,
+        kept: Kept,
+        files: Vec<String>,
+    }
+    impl Small {
+        fn new(name: &str, files: &[(&str, &str)]) -> Small {
+            let dir = std::env::temp_dir().join(format!("fos-sources-{name}-{}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            for (f, text) in files {
+                fs::create_dir_all(dir.join(f).parent().unwrap()).unwrap();
+                fs::write(dir.join(f), text).unwrap();
+            }
+            Small { kept: Kept::in_folder(&dir.join("kept")).unwrap(), files: files.iter().map(|f| f.0.to_string()).collect(), dir }
+        }
+        fn sources(&self) -> Sources<'_> {
+            Sources::of(&self.dir, &self.kept, self.files.iter().cloned())
+        }
+        fn goes_into(&self, words: &[&str]) -> Vec<String> {
+            let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
+            let mut all: Vec<String> = self.sources().all_that_goes_into(&words).unwrap().into_iter().map(|n| match n {
+                Needs::Kept { at, .. } => at,
+                other => panic!("{other:?}"),
+            }).collect();
+            all.sort();
+            all
+        }
+    }
+    impl Drop for Small {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn what_goes_into_a_program_is_all_of_its_layers_and_only_what_is_named_of_the_rest() {
+        let it = Small::new("goes", &[
+            ("frde-lang/std/lib.frde", ""), ("frde-lang/src/main.frde", "the compiler"),
+            ("crates/a/src/lib.frde", "mod other; include_str!(\"words.txt\"); include_str!(\"../../../docs/deep.md\"); say(\"b/src/lib.frde\")"), ("crates/a/src/words.txt", ""), ("crates/a/src/other.frde", ""),
+            ("crates/a/tests/one.frde", "mod helps; #[path = \"../../b/src/part.frde\"] mod part;"), ("crates/a/tests/helps.frde", "mod more;"), ("crates/a/tests/more.frde", ""), ("crates/a/tests/two.frde", ""),
+            ("crates/b/src/lib.frde", ""), ("crates/b/src/part.frde", ""), ("crates/b/src/words.txt", ""), ("docs/deep.md", ""), ("docs/not.md", ""), ("README.md", ""),
+        ]);
+        let always = ["crates/a/src/lib.frde", "crates/a/src/other.frde", "crates/a/src/words.txt", "docs/deep.md", "frde-lang/std/lib.frde"];
+        assert_eq!(it.goes_into(&["fos_a=../crates/a/src/lib.frde:feature:b"]), always);
+        let with = |more: &[&str]| {
+            let mut all: Vec<&str> = always.iter().chain(more).copied().collect();
+            all.sort();
+            all
+        };
+        assert_eq!(it.goes_into(&["fos_a=../crates/a/src/lib.frde::", "one=../crates/a/tests/one.frde:test:fos_a"]), with(&["crates/a/tests/helps.frde", "crates/a/tests/more.frde", "crates/a/tests/one.frde", "crates/b/src/part.frde"]));
+        assert_eq!(it.goes_into(&["fos_a=../crates/a/src/lib.frde::", "two=../crates/a/tests/two.frde:test:fos_a"]), with(&["crates/a/tests/two.frde"]));
+    }
+
+    #[test]
+    fn a_script_gets_what_it_names_wherever_that_is() {
+        let it = Small::new("script", &[("crates/web/tests/db.mjs", "import { a } from \"./chrome.mjs\"; read(\"../../harness/src/look.frde\")"), ("crates/web/tests/chrome.mjs", "read(\"../page/worker.js\")"), ("crates/web/page/worker.js", ""), ("crates/harness/src/look.frde", ""), ("crates/web/tests/other.mjs", "")]);
+        let all: Vec<String> = it.sources().with_all_that_they_name(["crates/web/tests/db.mjs".to_string()]).into_iter().collect();
+        assert_eq!(all, ["crates/harness/src/look.frde", "crates/web/page/worker.js", "crates/web/tests/chrome.mjs", "crates/web/tests/db.mjs"]);
+    }
+
+    #[test]
+    fn a_library_is_where_every_checkout_sees_it_and_without_its_own_tests() {
+        let it = Small::new("library", &[("frde-lang/std/lib.frde", ""), ("home/index/lz-1.2/src/lib.rs", ""), ("home/index/lz-1.2/src/deep/x.rs", ""), ("home/index/lz-1.2/tests/t.rs", "")]);
+        let word = format!("lz={}/home/index/lz-1.2/src/lib.rs:fast:adler", it.dir.display());
+        assert_eq!(it.goes_into(&[&word]), ["frde-lang/std/lib.frde", "libraries/lz-1.2/src/deep/x.rs", "libraries/lz-1.2/src/lib.rs"]);
+        let sources = it.sources();
+        assert_eq!(sources.as_a_closed_job_sees_it(&word), "lz=../libraries/lz-1.2/src/lib.rs:fast:adler");
+        assert_eq!(sources.as_a_closed_job_sees_it(&format!("{}/frde-lang/std/lib.frde", it.dir.display())), "/frde/frde-lang/std/lib.frde");
+    }
+
+    #[test]
+    fn what_stands_in_for_a_file_is_what_a_job_sees_and_the_checkout_stays_as_it_is() {
+        let it = Small::new("instead", &[("a/src/lib.frde", "one"), ("frde-lang/std/lib.frde", "")]);
+        let sources = it.sources();
+        let other = sources.with_these_instead([("a/src/lib.frde".to_string(), "two".to_string())].into());
+        let read = |s: &Sources| it.kept.read(&s.sum("a/src/lib.frde".as_ref()).unwrap()).unwrap();
+        assert_eq!([read(&sources), read(&other)], [b"one".to_vec(), b"two".to_vec()]);
+        assert_eq!(other.text("a/src/lib.frde"), "two");
+    }
+}

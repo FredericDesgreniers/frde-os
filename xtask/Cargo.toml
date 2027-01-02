@@ -9,6 +9,7 @@ path = "src/main.frde"
 
 [dependencies]
 frde-tools.workspace = true
+frde-jobs.workspace = true
 fos-harness.workspace = true
 fos-link.workspace = true
 fos-net.workspace = true

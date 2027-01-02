@@ -1,0 +1,162 @@
+use crate::{job::{Done, Job, Made, Name, Takes}, known::Took};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum State {
+    Waits,
+    Runs,
+    Over(Done),
+    NeverRan { because_of: Name },
+}
+
+struct Entry {
+    job: Job,
+    state: State,
+    left: BTreeSet<Name>,
+    asked_for_by: Option<Name>,
+    before: Option<Took>,
+}
+
+#[derive(Default)]
+pub struct Plan {
+    all: BTreeMap<Name, Entry>,
+    followers: BTreeMap<Name, Vec<Name>>,
+    ready: BTreeSet<Name>,
+}
+
+// WHY: nobody knows how long a new one takes, so it goes before what is known to be short.
+const A_NEW_ONE_COULD_TAKE: u64 = 60_000;
+
+impl Plan {
+    pub fn add(&mut self, jobs: Vec<Job>, asked_for_by: Option<&Name>, mut before: impl FnMut(&Job) -> Option<Took>) -> Result<(), String> {
+        let names: Vec<Name> = jobs.iter().map(|j| j.name.clone()).collect();
+        for job in jobs {
+            let (name, before) = (job.name.clone(), before(&job));
+            let left = job.waits_for().cloned().collect();
+            let entry = Entry { job, state: State::Waits, left, asked_for_by: asked_for_by.cloned(), before };
+            if self.all.insert(name.clone(), entry).is_some() {
+                return Err(format!("there are two jobs with the name {name}"));
+            }
+        }
+        for name in &names {
+            let waits_for: Vec<Name> = self.all[name].left.iter().cloned().collect();
+            for other in waits_for {
+                let Some(there) = self.all.get(&other) else { return Err(format!("{name} waits for {other}, which nobody does")) };
+                match there.state.clone() {
+                    State::Over(done) if done.ok => drop(self.all.get_mut(name).unwrap().left.remove(&other)),
+                    State::Over(_) => self.never_runs(name, &other),
+                    State::NeverRan { because_of } => self.never_runs(name, &because_of),
+                    _ => self.followers.entry(other).or_default().push(name.clone()),
+                }
+            }
+        }
+        for name in names {
+            self.is_ready_if_nothing_is_left(name);
+        }
+        Ok(())
+    }
+
+    fn is_ready_if_nothing_is_left(&mut self, name: Name) {
+        if self.all[&name].left.is_empty() && self.all[&name].state == State::Waits {
+            self.ready.insert(name);
+        }
+    }
+
+    fn never_runs(&mut self, name: &str, because_of: &str) {
+        let mut left = vec![name.to_string()];
+        while let Some(name) = left.pop() {
+            let entry = self.all.get_mut(&name).unwrap();
+            if entry.state == State::Waits {
+                entry.state = State::NeverRan { because_of: because_of.into() };
+                self.ready.remove(&name);
+                left.extend(self.followers.get(&name).into_iter().flatten().cloned());
+            }
+        }
+    }
+
+    fn goes_before(&self, name: &Name) -> (bool, u64) {
+        let e = &self.all[name];
+        let failed_last = e.before.as_ref().is_some_and(|b| b.failed_last);
+        (failed_last, e.before.as_ref().map_or(A_NEW_ONE_COULD_TAKE, |b| b.with_all_that_follows))
+    }
+
+    pub fn ready(&self) -> Vec<&Job> {
+        let mut all: Vec<&Name> = self.ready.iter().collect();
+        all.sort_by_key(|n| std::cmp::Reverse(self.goes_before(n)));
+        all.into_iter().map(|n| &self.all[n].job).collect()
+    }
+
+    pub fn starts(&mut self, name: &str) {
+        assert!(self.ready.remove(name), "{name} isn't ready");
+        self.all.get_mut(name).unwrap().state = State::Runs;
+    }
+
+    pub fn ends(&mut self, name: &str, done: Done) {
+        let ok = done.ok;
+        self.ready.remove(name);
+        self.all.get_mut(name).unwrap().state = State::Over(done);
+        for other in self.followers.remove(name).unwrap_or_default() {
+            if ok {
+                self.all.get_mut(&other).unwrap().left.remove(name);
+                self.is_ready_if_nothing_is_left(other);
+            } else {
+                self.followers.entry(name.into()).or_default().push(other.clone());
+                self.never_runs(&other, name);
+            }
+        }
+    }
+
+    pub fn job(&self, name: &str) -> &Job {
+        &self.all[name].job
+    }
+    pub fn made(&self, name: &str) -> Option<&Made> {
+        match &self.all.get(name)?.state {
+            State::Over(done) if done.ok => Some(&done.made),
+            _ => None,
+        }
+    }
+    pub fn states(&self) -> impl Iterator<Item = (&Name, &State)> {
+        self.all.iter().map(|(name, e)| (name, &e.state))
+    }
+    pub fn runs_now(&self) -> bool {
+        self.all.values().any(|e| e.state == State::Runs)
+    }
+    pub fn what_runs_takes(&self) -> Takes {
+        let all = self.all.values().filter(|e| e.state == State::Runs).map(|e| e.job.takes);
+        all.fold(Takes { cores: 0, megabytes: 0 }, |a, b| Takes { cores: a.cores + b.cores, megabytes: a.megabytes + b.megabytes })
+    }
+
+    // WHY: nothing runs and nothing is ready, so whoever still waits would wait forever. Only jobs that wait for each other can do that.
+    pub fn those_that_wait_for_each_other(&self) -> Vec<&Name> {
+        if self.runs_now() || !self.ready.is_empty() { vec![] } else { self.all.iter().filter(|(_, e)| e.state == State::Waits).map(|(n, _)| n).collect() }
+    }
+
+    // WHY: also what a job asked for when it was over, or nobody would see that much comes after something short.
+    pub fn with_all_that_follows(&self) -> BTreeMap<&Name, u64> {
+        fn of<'a>(name: &'a Name, all: &'a BTreeMap<Name, Entry>, next: &BTreeMap<&'a Name, Vec<&'a Name>>, known: &mut BTreeMap<&'a Name, u64>) -> u64 {
+            if let Some(known) = known.get(name) {
+                return *known;
+            }
+            known.insert(name, 0);
+            let after = next.get(name).into_iter().flatten().map(|n| of(n, all, next, known)).max().unwrap_or(0);
+            let entry = &all[name];
+            let own = match &entry.state {
+                State::Over(done) if !done.was_known => done.milliseconds,
+                _ => entry.before.as_ref().map_or(0, |b| b.milliseconds),
+            };
+            known.insert(name, own + after);
+            own + after
+        }
+        let mut next: BTreeMap<&Name, Vec<&Name>> = BTreeMap::new();
+        for (name, e) in &self.all {
+            for before in e.job.waits_for().chain(&e.asked_for_by) {
+                next.entry(before).or_default().push(name);
+            }
+        }
+        let mut known = BTreeMap::new();
+        for name in self.all.keys() {
+            of(name, &self.all, &next, &mut known);
+        }
+        known
+    }
+}

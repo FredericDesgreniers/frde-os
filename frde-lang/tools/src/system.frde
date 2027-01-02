@@ -14,9 +14,9 @@ use std::{
     process::Command,
 };
 
-const WHERE_AN_APP_IS: &str = "0x7f8000000000";
+pub const WHERE_AN_APP_IS: &str = "0x7f8000000000";
 // WHY: the browser itself never lets an app have more memory than this.
-const MEGABYTES_FOR_AN_APP: &str = "2048";
+pub const MEGABYTES_FOR_AN_APP: &str = "2048";
 
 fn one_at_a_time(root: &Path) -> Res<File> {
     lock(&folder_for(root.join("frde-lang/target"))?.join("lock"))
@@ -62,7 +62,7 @@ pub fn page(with: &Compile, to: &Path) -> Res<()> {
 }
 
 fn goes_into_the_tool(root: &Path) -> Vec<PathBuf> {
-    let folders = ["xtask", "assets", "crates", "extensions", "frde-db", "frde-lang/layers", "frde-lang/tools"].map(|f| root.join(f));
+    let folders = ["xtask", "jobs", "assets", "crates", "extensions", "frde-db", "frde-lang/layers", "frde-lang/tools"].map(|f| root.join(f));
     let all = folders.iter().flat_map(|f| every_file_in(f)).filter(|f| !f.strip_prefix(root).unwrap_or(f).components().any(|c| ["tests", "target"].iter().any(|n| c.as_os_str() == *n)) && !(f.ends_with("piece/Cargo.lock") || f.ends_with("page/Cargo.lock")));
     all.chain(["os", "Cargo.lock", "frde-lang/std/json_derive.frde", "frde-lang/std/hashbrown.frde", "frde-lang/target/vault.elf"].map(|f| root.join(f))).collect()
 }

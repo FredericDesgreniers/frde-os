@@ -18,7 +18,7 @@ const ENDS_WHAT_THEY_STARTED_TOO: [&str; 2] = ["timeout", "900"];
 fn with_tests(root: &Path) -> Vec<String> {
     let mut crates: Vec<String> = fs::read_dir(root.join("crates")).into_iter().flatten().flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
     crates.sort();
-    crates.into_iter().chain(["db_disk", "db_wal", "db_runs", "db_facts", "frde_db", "db_finance", "db_client", "db_server", "tools", "xtask"].map(String::from)).collect()
+    crates.into_iter().chain(["db_disk", "db_wal", "db_runs", "db_facts", "frde_db", "db_finance", "db_client", "db_server", "tools", "jobs", "xtask"].map(String::from)).collect()
 }
 
 fn tests_of(root: &Path, layer: &str) -> Vec<String> {

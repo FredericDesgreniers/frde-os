@@ -66,7 +66,7 @@ impl Language {
 
     pub fn told(&self, program: &Path) -> Command {
         let mut c = Command::new(program);
-        c.current_dir(&self.at).env("FRDE_STD", self.at.join("std/lib.frde")).env("CARGO_MANIFEST_DIR", &self.at).env(KEEPS, "");
+        c.current_dir(&self.at).env("FRDE_STD", self.at.join("std/lib.frde")).env("CARGO_MANIFEST_DIR", &self.at).env(KEEPS, "").env(MADE_BY, &self.frde);
         c
     }
 
@@ -120,6 +120,18 @@ impl Language {
     }
 }
 
+// WHY: a program with only one of them stays the same when something changes that it doesn't use.
+pub fn alone(run: fn(&Language, &[String]) -> Res<String>) {
+    let said = std::env::current_dir().map_err(|e| e.to_string()).and_then(|root| run(&Language::by_hand(&root)?, &[]));
+    match said {
+        Ok(said) => println!("{said}"),
+        Err(why) => {
+            eprintln!("{why}");
+            std::process::exit(1);
+        }
+    }
+}
+
 pub fn without_ending(file: &str) -> &str {
     file.rsplit_once('.').map_or(file, |(name, _)| name)
 }
@@ -159,7 +171,7 @@ pub fn try_all<T: Sync>(all: &[T], at_once: usize, name: impl Fn(&T) -> String +
         }
         result.is_ok()
     };
-    let right = each(all, at_once, None, right).into_iter().filter(|right| *right).count();
+    let right = each(all, at_once, right).into_iter().filter(|right| *right).count();
     let sum = format!("{right} right, {} wrong", all.len() - right);
     if right == all.len() && right > 0 { Ok(sum) } else { Err(sum) }
 }

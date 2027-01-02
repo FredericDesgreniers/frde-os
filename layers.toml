@@ -19,6 +19,15 @@ uses = []
 [frde-tools]
 uses = []
 
+# Work as a graph, for whoever checks this project. It starts other programs and remembers in the database of the computer what they made.
+[frde-jobs]
+uses = ["db-client", "db-server", "fos-json", "frde-tools"]
+attacks = [
+    "jobs/tests/runs.frde what_a_job_did_not_name_is_not_there_and_makes_it_fail",
+    "jobs/tests/runs.frde whoever_is_stopped_gives_its_room_back",
+    "jobs/tests/runs.frde a_result_that_is_not_whole_is_made_again",
+]
+
 [fos-json]
 pure = true
 uses = ["fos-json-derive"]
@@ -248,7 +257,7 @@ uses = [
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "frde-tools", "miniz_oxide",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "frde-jobs", "frde-tools", "miniz_oxide",
 ]
 attacks = [
     "xtask/src/main.frde web::junk_from_visitors_is_harmless",

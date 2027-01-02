@@ -234,24 +234,26 @@ CHAOS_RUNS=700 ./os test sim net chaos                 # the same for the networ
 ./os program sim crates/sim/examples/scale.frde 2.5 0.075   # years of use, in million events and GB of disk
 ```
 
-`./os test` and `./os language random` wait for the same turns as `./os check`, and say so: the first for each file with tests, and the
+`./os test` and `./os language random` run one at a time on a computer, and say so when they wait: the first for each file with tests, and the
 second, which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
 
 A chaos failure prints its seed. `SEED=<n> ./os test sim world_chaos replay`
-repeats it exactly. Screenshots from `e2e` go to `run/shots`.
+repeats it exactly. Screenshots from `e2e` go to `run/shots`, also of a boot that fails.
 
-`./os check` runs a test program only if its code never passed exactly as it is now,
-in any checkout on this computer. What is only for debuggers doesn't count. Seeds are
-fixed, so the same code does the same. Checkouts that decide in another way whether something passed, as in a branch
-that changes that, don't count on each other: `Results` in `xtask/src/passed.frde` says which files decide about the tests, which about the
-rules and which about e2e. So a change to `e2e.frde` leaves alone what is known of the tests. Always run are test programs that
-contain encryption, since their keys are new every time, the
-tests of a crate that uses files, the clock, the network or other programs, and
-everything when `CHAOS_RUNS`, `SEARCH` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
-test enters in the copy, with the rule or without it. Where the test program has no marks, all rules
-of the program are tried again when it or that list changed. The exceptions are the same. `./os e2e` skips a case that passed with the same kernel, the same
-`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
-folder that `git rev-parse --git-common-dir` names.
+`./os check`, `./os rules`, `./os e2e` and a landing are one graph of jobs (`xtask/src/graph.frde`): each compile, test, rule, boot and look at all
+of it is one. A job says which files it sees, what it makes, and how many cores and how much memory it takes. What one makes, others need, and nothing
+else decides the order. What failed last time goes first, and then whatever has the longest work behind it.
+
+A job is closed in a folder with exactly the files that it named, without network, and with nobody's home (`jobs/src/closed.frde`). So a file that somebody forgot
+to name makes it fail, and never makes it be skipped wrongly. What worked is known by the content of all that the job saw, and is taken from there
+by every checkout on this computer: a program that another one compiled, or a boot that went well with the same kernel, `./os`, QEMU and firmware.
+A job that starts tools of this computer, such as Node, Chrome, QEMU or `sh`, says so, or they aren't there (`/usr`, `/etc`, `/opt`). Its result counts only for the same installed packages
+(`/var/lib/dpkg/status`) and the same files in `/usr/local`, and every result only for the same Linux. So these jobs run once more after `apt` changed something, and all do after an update of the kernel.
+Only what works is known, never what failed. Results, and how long each job took, are in the database of this computer. What jobs make is in `~/.cache/frde-jobs/kept`, in files that are called after their
+content, until nobody used them for five days. Without the database everything runs, and the rest stays as it is.
+
+Some jobs look at the whole checkout instead and always run: what `cargo` does, such as clippy and the list of known holes, the tests inside `xtask` and `frde-lang/tools`, and
+what looks at all programs together. So does the e2e case `internet`, and one that is named. If one that is named fails, the next landing doesn't believe an earlier result of it either. With `CHAOS_RUNS`, `SEARCH` or `SEED`, tests are told of them, which makes other jobs of them.
 
 The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
 content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
@@ -264,19 +266,22 @@ Of `drawing.frde`, which leaves nothing to luck, a check only does the first tes
 Whether the screen is drawn right after more than two changes, or on a page with something random in it, isn't part of a landing.
 `./os search on`, once in the main folder, makes a systemd timer of the user that searches for that every night
 from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
-is in `main` by then. It takes no turn that a check or a landing waits for. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
+is in `main` by then. No check or landing waits for it. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
 still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
 number follows the name of its page, something random was on it, and what it takes of that goes into the page itself.
 `systemctl --user disable --now frde-os-search.timer` ends it. A landing neither turns it on nor waits for it.
 It has rows of three until each had its turn. A part that crashes or takes more than half an hour ends there, and what was left of it isn't tried: the
 next part comes after it. To begin with the first one again, take `~/.cache/frde-search/next` away.
 
-Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
+Each test is a job. Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test
 keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
-when all of these had the same numbers. Code that only moved is the same. What can't be known runs: a test that never
+when all of these, and the files next to the tests that aren't code, were the same. Code that only moved is the same. What can't be known that way runs, unless the whole program is the same: a test that never
 passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
-them, and all tests of a program that always runs or that measures something.
+them, and all tests of a program that encrypts or that measures something. A rule in `rules.toml` is taken out again when its entry changed, or a function that its
+test enters in the code where rules can be switched off, with the rule or without it. Checkouts that decide in another way whether something passed, as in a branch
+that changes that, don't count on each other: `Results` in `xtask/src/passed.frde` says which files decide about that. These lists are in `frde-os-passed` in the
+folder that `git rev-parse --git-common-dir` names.
 
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
 the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.frde` lists them. A file that isn't there has a program of
@@ -291,20 +296,13 @@ If a test fails there that would have been skipped, it says that the marks are w
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
 other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.frde` have the details.
 
-`./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
-same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
-looks at. The rules' copy is compiled with the `std` that is in it. `hash_of_all_that_decides_what_is_made` in `xtask/src/lang.frde` has the list. `./os land` compiles all of them, and says so if one isn't
-the same although a check would have skipped it. The list of known holes is always asked for.
+With `--all`, everything is compiled again too, and a job that fails out of exactly the same is a mistake, and named. So is a compile
+that makes something else than before, except for the page that only tells what runs first. Which functions a test enters can differ a little each time, as its threads aren't always as quick.
 
-Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
-wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
-side in one turn, and then the compiler's own tests, three at once, in another. What the
-machines of a landing need besides is built next to those. A checkout in which nothing
-changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
-e2e without landing finishes what has started, lets it go before, and then goes on with
-the rest. The compiler's own tests do so too. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
-those that measure time run alone after them, on the fast cores if the processor has slow ones too.
+All checks on a computer share its cores and its memory, and one begins a job whenever there is room for it (`jobs/src/room.frde`). Two fifths of the memory are
+left to others. While a landing waits for room, nobody else begins a new job. What two of them want to do at the same time is done once. One that
+needs a lot of room gets it after three seconds of smaller ones going first. In one checkout, only one check runs at a time. What a check starts goes behind everything else on the computer.
+A test that measures time gets four cores, on the fast ones if the processor has slow ones too.
 
 What is stuck is stopped after a quarter of an hour (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
 The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
@@ -333,18 +331,18 @@ test programs are built with `--all`, and the check fails if a function, also of
 all of them. It looks at the files as they are, not only at what is being committed, and `git commit --no-verify` leaves it out.
 
 `./os land` merges `main` into the branch, asks for a review that passed, runs
-`./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
+all jobs of `./os check` and `./os e2e` in one go, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
 
 A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./os land` still merges `main` and looks for the
 review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
 The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
-`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a step, a test program, a rule or a boot begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`. A rule is `tried` in between, as whether it's fine also depends on how its test does with every rule in place.
+`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a job begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`.
 `FRDE_OS_LOOKED_AT_IT` tells the queue that `./os` handed something over, which it only does after `./os quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
 A queue can stop a landing at the first step that fails, because others wait. `./os` itself goes on with all that runs at once, and says all that is wrong.
-With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
+With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. Landings of both kinds wait for each other, as only one can move `main`.
 
-If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
+If `main` moves during the checks, as by a push, a landing merges it, stays first and checks once more, which skips all that would do the same as before.
 An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
 That goes for this file too, as a test compares it with what the system does.
 
@@ -353,7 +351,7 @@ two by itself and that is exactly what lands: the checks run on the result. What
 counts until another one passes that work or what was built on it. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
-needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `check`,
+needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `jobs`, `graph`, `sources`, `tries`, `marks`, `check`,
 `comments`, `lang` and `frde-lang/tools` and `proven.txt`, `./os`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.

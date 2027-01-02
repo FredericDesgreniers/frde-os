@@ -10,22 +10,24 @@ type Library = (&'static str, WithFeatures);
 const ADLER2: Library = ("adler2", "");
 const MINIZ_OXIDE: Library = ("miniz_oxide", ":with-alloc");
 
-const IN_ORDER: [(&str, &[Library]); 29] = [
+const IN_ORDER: [(&str, &[Library]); 30] = [
     ("json", &[]), ("db_client", &[]), ("db_disk", &[]), ("db_sim", &[]), ("db_wal", &[]), ("db_runs", &[ADLER2, MINIZ_OXIDE]), ("db_facts", &[]), ("frde_db", &[]), ("db_finance", &[]), ("db_server", &[]),
     ("map", &[("libm", "")]),
     ("picture", &[ADLER2, MINIZ_OXIDE, ("zune_core", ""), ("zune_jpeg", ":scaled")]),
     ("ui", &[("core_maths", ""), ("ttf_parser", ":no-std-float,opentype-layout,apple-layout,variable-fonts,glyph-names"), ("hashbrown", ""), ("fontdue", ":hashbrown")]),
     ("app", &[]), ("layout", &[]), ("harness", &[]), ("vault", &[]), ("net", &[]), ("effects", &[]), ("link", &[]), ("t3", &[]), ("shell", &[]), ("far", &[]), ("run", &[]), ("sim", &[]), ("web", &[]), ("kernel", &[]),
-    ("tools", &[]), ("xtask", &[]),
+    ("tools", &[]), ("jobs", &[]), ("xtask", &[]),
 ];
 
 fn has_a_use_for(wanted: &str, layer: &str) -> bool {
     let of_the_database = layer.starts_with("db_") || layer == "frde_db";
     match layer {
-        "tools" => ["tools", "xtask"].contains(&wanted),
+        "tools" => ["tools", "jobs", "xtask"].contains(&wanted),
         _ if wanted == "tools" => false,
+        "jobs" => ["jobs", "xtask"].contains(&wanted),
+        _ if wanted == "jobs" => layer == "json" || of_the_database && layer != "db_finance",
         // WHY: the system has the database in itself, so only programs next to it have a use for the service. The tests of the simulator are where all of it is checked, also what nothing uses.
-        "db_client" => ["db_client", "db_server", "sim"].contains(&wanted),
+        "db_client" => ["db_client", "db_server", "sim", "xtask"].contains(&wanted),
         "db_server" => ["db_server", "sim"].contains(&wanted),
         "db_sim" => wanted.starts_with("db_") || ["frde_db", "sim", "xtask"].contains(&wanted),
         "db_finance" => wanted == "db_finance",
@@ -153,7 +155,7 @@ pub fn cargo() -> Command {
 pub fn folder(layer: &str) -> String {
     match layer {
         "frde_db" => "../frde-db/access".into(),
-        "xtask" => "../xtask".into(),
+        "xtask" | "jobs" => format!("../{layer}"),
         "tools" => "tools".into(),
         _ => layer.strip_prefix("db_").map_or(format!("../crates/{layer}"), |part| format!("../frde-db/{part}")),
     }
@@ -161,7 +163,7 @@ pub fn folder(layer: &str) -> String {
 
 fn name(layer: &str) -> String {
     match layer {
-        "tools" => "frde_tools".into(),
+        "tools" | "jobs" => format!("frde_{layer}"),
         "xtask" => layer.into(),
         _ if layer.contains("db") => layer.into(),
         _ => format!("fos_{layer}"),

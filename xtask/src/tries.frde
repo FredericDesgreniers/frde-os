@@ -1,0 +1,534 @@
+use crate::{
+    check::{encrypts_with_new_keys_in_every_run, fast_cores_if_some_are_slow, measures_time, starts_tools, tenth_of_its_long_random_tests, tests_it_does_not_skip, usual, ASK_FOR_OTHER_RUNS},
+    lang,
+    marks::{Marked, Test},
+    passed::{HowMuch, Passed},
+    rules::{Rule, LONGEST_FOR_A_GUARD_SECS},
+    sources::{Sources, SEEN_AT},
+    steps,
+    vm::root,
+};
+use fos_sim::rounds::TENTH;
+use frde_jobs::{kernel_of_this_computer, Done, Job, Kept, Made, Must, Needs, Place, Sum, ToolsOfThisComputer};
+use frde_tools::Res;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::PathBuf,
+    rc::Rc,
+};
+
+pub const PROGRAM: &str = "program";
+const MARKS: &str = "marks/";
+const WHO_STARTED_IT: &str = "marks/the runner";
+const OTHER_END_OF_THE_INTERNET: &str = "far";
+const IT_RAN_AND_PASSED: &str = "test result: ok. 1 passed";
+
+type FileOrNameIfMadeOfSeveral = String;
+
+pub struct TestProgram {
+    pub file: FileOrNameIfMadeOfSeveral,
+    pub its: Vec<String>,
+    pub folder: String,
+    pub goes_to: PathBuf,
+}
+impl TestProgram {
+    pub fn built_by(&self) -> String {
+        format!("builds/tests of {}", self.file)
+    }
+    pub fn built_with_switches_by(&self) -> String {
+        format!("builds/tests of {} where rules can be switched off", self.file)
+    }
+    fn files(&self) -> &[String] {
+        if self.its.is_empty() { std::slice::from_ref(&self.file) } else { &self.its }
+    }
+    fn name_in_it(&self, file: &str, test: &str) -> String {
+        if self.its.is_empty() { test.into() } else { format!("{}::{test}", lang::module(file)) }
+    }
+    // WHY: these look at the whole checkout, at its history, or start the tools of this computer.
+    pub fn sees_the_checkout(&self) -> bool {
+        self.file.starts_with("xtask/") || self.file.starts_with("frde-lang/tools/")
+    }
+}
+
+struct Ran {
+    marked: Rc<Marked>,
+    of: Test,
+    tenth: Option<u8>,
+    would_have_been_skipped_since: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Built {
+    AsItIs,
+    WithSwitches,
+}
+
+// WHY: which tests of a program could do something else than when they passed, and which rules have to be taken out again, is only known once it's built.
+pub struct Tries<'a> {
+    pub sources: &'a Sources<'a>,
+    pub kept: &'a Kept,
+    pub passed: Passed,
+    pub passed_rules: Passed,
+    pub how_much: HowMuch,
+    pub commit: String,
+    pub programs: Vec<TestProgram>,
+    pub rules: BTreeMap<usize, Rule>,
+    pub only_rules: bool,
+    far: Option<Sum>,
+    wait_for_far: Vec<(usize, Built, Sum)>,
+    ran: BTreeMap<String, Ran>,
+    marks_with_every_rule_in_place: BTreeMap<String, Made>,
+    guarded_by_each_step: BTreeMap<String, usize>,
+    pub tests: usize,
+    pub tests_that_would_do_the_same: usize,
+    pub did_a_tenth: bool,
+}
+
+fn does_a_tenth(how_much: HowMuch, nobody_asks_for_other_runs: bool) -> bool {
+    how_much == HowMuch::ATenthOfTheRounds && nobody_asks_for_other_runs
+}
+
+fn with_every_rule_in_place(p: &TestProgram, test: &str) -> String {
+    format!("with every rule in place/{} {test}", p.file)
+}
+
+impl<'a> Tries<'a> {
+    #[expect(clippy::too_many_arguments, reason = "each is another thing, and has a name where this is called")]
+    pub fn new(sources: &'a Sources<'a>, kept: &'a Kept, [passed, passed_rules]: [Passed; 2], how_much: HowMuch, commit: String, programs: Vec<TestProgram>, rules: BTreeMap<usize, Rule>, only_rules: bool) -> Tries<'a> {
+        Tries { sources, kept, passed, passed_rules, how_much, commit, programs, rules, only_rules, far: None, wait_for_far: vec![], ran: BTreeMap::new(), marks_with_every_rule_in_place: BTreeMap::new(), guarded_by_each_step: BTreeMap::new(), tests: 0, tests_that_would_do_the_same: 0, did_a_tenth: false }
+    }
+
+    pub fn has_rules(&self, p: &TestProgram) -> bool {
+        self.rules.values().any(|r| p.files().iter().any(|f| f == r.file_of_its_test()))
+    }
+
+    pub fn rules_whose_test_is_nowhere(&self) -> Vec<String> {
+        let is_in_a_program = |r: &&Rule| self.programs.iter().any(|p| p.files().iter().any(|f| f == r.file_of_its_test()));
+        self.rules.values().filter(|r| !is_in_a_program(r)).map(|r| format!("\"{}\" is guarded by a test in {}, where no tests are. If it moved, change it in rules.toml.", r.words(), r.file_of_its_test())).collect()
+    }
+
+    pub fn once_this_is_built(&mut self, by: &str, made: &Made) -> Res<Vec<Job>> {
+        let which = |p: &TestProgram| [(p.built_by(), Built::AsItIs), (p.built_with_switches_by(), Built::WithSwitches)].into_iter().find(|(name, _)| name == by).map(|(_, built)| built);
+        match self.programs.iter().enumerate().find_map(|(n, p)| Some((n, which(p)?))) {
+            Some((n, built)) => self.tries(n, built, made[PROGRAM].clone()),
+            None => Ok(vec![]),
+        }
+    }
+    pub fn once_the_other_end_of_the_internet_is_there(&mut self, far: Sum) -> Res<Vec<Job>> {
+        self.far = Some(far);
+        let mut all = vec![];
+        for (n, built, program) in std::mem::take(&mut self.wait_for_far) {
+            all.extend(self.tries(n, built, program)?);
+        }
+        Ok(all)
+    }
+
+    fn tries(&mut self, n: usize, built: Built, program: Sum) -> Res<Vec<Job>> {
+        let content = self.kept.read(&program)?;
+        let encrypts = encrypts_with_new_keys_in_every_run(&content);
+        if encrypts && self.far.is_none() {
+            self.wait_for_far.push((n, built, program));
+            return Ok(vec![]);
+        }
+        let can_be_known_by_its_marks = ASK_FOR_OTHER_RUNS.iter().all(|v| std::env::var_os(v).is_none()) && !encrypts && !self.programs[n].sees_the_checkout();
+        let marked = if can_be_known_by_its_marks { Marked::read(&content).map(Rc::new) } else { None };
+        let mut jobs = match built {
+            Built::AsItIs => self.tests_that_could_do_something_else(n, &program, &content, marked)?,
+            Built::WithSwitches => self.rules_that_could_be_guarded_by_nothing_now(n, &program, marked)?,
+        };
+        if encrypts && !self.programs[n].sees_the_checkout() {
+            for job in &mut jobs {
+                job.needs.extend(self.far.iter().map(|sum| Needs::Kept { at: OTHER_END_OF_THE_INTERNET.into(), sum: sum.clone() }));
+                // WHY: the other end is made by Rust, and needs the libraries of this computer.
+                job.starts_tools = Some(ToolsOfThisComputer::as_they_are_now());
+            }
+        }
+        Ok(jobs)
+    }
+
+    fn one(&self, name: String, p: &TestProgram, program: &Sum, test: &str, marks: bool) -> Res<Job> {
+        let open = p.sees_the_checkout();
+        let mut words: Vec<String> = fast_cores_if_some_are_slow().filter(|_| measures_time(&p.file)).map_or(vec![], |cores| vec!["taskset".into(), "-c".into(), cores]);
+        let starts_tools = starts_tools(&p.file) || !words.is_empty();
+        words.push(if open { self.kept.where_it_is(program).to_string_lossy().to_string() } else { format!("{SEEN_AT}/{PROGRAM}") });
+        words.extend(["--quiet".into(), "--exact".into(), test.into()]);
+        words.extend(marks.then(|| format!("--marks=/made/{MARKS}")));
+        let mut job = Job::new(name, words);
+        job.starts_in = p.folder.clone();
+        job.starts_tools = starts_tools.then(ToolsOfThisComputer::as_they_are_now);
+        job.says = Some(IT_RAN_AND_PASSED.into());
+        job.makes.extend(marks.then(|| MARKS.to_string()));
+        // WHY: which of its threads gets somewhere first isn't the same each time, so neither is every function that it enters.
+        job.makes_the_same_each_time = false;
+        job.told = ASK_FOR_OTHER_RUNS.iter().filter_map(|v| Some((v.to_string(), std::env::var(v).ok()?))).collect();
+        if open {
+            job.place = Place::Open { folder: root() };
+            job.told.push(("FAR".into(), lang::far().to_string_lossy().to_string()));
+            job.told.extend(steps::what_programs_of_a_queue_are_told());
+        } else {
+            job.told.push(("FAR".into(), format!("{SEEN_AT}/{OTHER_END_OF_THE_INTERNET}")));
+            job.needs = self.sources.all_needs(self.reads(p))?;
+            job.needs.push(Needs::Kept { at: PROGRAM.into(), sum: program.clone() });
+        }
+        if measures_time(&p.file) {
+            const ENOUGH_TO_BE_LEFT_ALONE: usize = 4;
+            job.takes.cores = ENOUGH_TO_BE_LEFT_ALONE;
+        }
+        Ok(job)
+    }
+
+    fn reads(&self, p: &TestProgram) -> Vec<String> {
+        self.sources.all_in(&format!("{}/tests/", p.folder)).into_iter().filter(|f| !f.ends_with(".frde")).collect()
+    }
+
+    // WHY: marks say nothing of files that a test reads, of the kernel or of tools that it starts, so those belong to its name.
+    fn all_that_the_marks_do_not_see(&self, p: &TestProgram) -> Res<String> {
+        let files = self.sources.all_needs(self.reads(p))?.into_iter().filter_map(|n| if let Needs::Kept { at, sum } = n { Some(format!("{at} {sum} ")) } else { None });
+        let tools = starts_tools(&p.file).then(|| ToolsOfThisComputer::as_they_are_now().0);
+        Ok(files.chain([kernel_of_this_computer().to_string()]).chain(tools).collect())
+    }
+
+    // WHY: forgotten before it runs, so that nothing is believed if we're stopped meanwhile.
+    fn has_to_run(&self, of: Test, marked: &Rc<Marked>, tenth: Option<u8>) -> Option<Ran> {
+        let before = of.passed_when_it_did_the_same(marked, tenth);
+        let since = before.iter().find(|b| b.is_enough()).map(|b| b.commit().to_string());
+        if since.is_some() && self.how_much != HowMuch::Everything {
+            return None;
+        }
+        of.forget_as_it_runs_again(&before);
+        Some(Ran { marked: marked.clone(), of, tenth, would_have_been_skipped_since: since })
+    }
+
+    fn tests_that_could_do_something_else(&mut self, n: usize, program: &Sum, content: &[u8], marked: Option<Rc<Marked>>) -> Res<Vec<Job>> {
+        if self.only_rules {
+            return Ok(vec![]);
+        }
+        let p = &self.programs[n];
+        let tests = tests_it_does_not_skip(&self.kept.where_it_is(program).to_string_lossy());
+        let tenth = tenth_of_its_long_random_tests(content, program).filter(|_| does_a_tenth(self.how_much, usual()));
+        let (mut jobs, mut ran, all, sees) = (vec![], vec![], tests.len(), self.all_that_the_marks_do_not_see(p)?);
+        for test in tests {
+            let name = format!("tests/{} {test}", p.file);
+            if let Some(marked) = &marked {
+                let Some(it) = self.has_to_run(Test::of(&self.passed, &format!("{} {sees}", p.file), &test), marked, tenth) else { continue };
+                ran.push((name.clone(), it));
+            }
+            let mut job = self.one(name, p, program, &test, marked.is_some())?;
+            job.told.extend(tenth.map(|n| (TENTH.to_string(), n.to_string())));
+            jobs.push(job);
+        }
+        self.did_a_tenth |= tenth.is_some() && !jobs.is_empty();
+        self.tests += all;
+        self.tests_that_would_do_the_same += all - jobs.len();
+        self.ran.extend(ran);
+        Ok(jobs)
+    }
+
+    // WHY: with all of its rounds, because whether a tenth notices that a rule is gone could be luck.
+    fn rules_that_could_be_guarded_by_nothing_now(&mut self, n: usize, program: &Sum, marked: Option<Rc<Marked>>) -> Res<Vec<Job>> {
+        let p = &self.programs[n];
+        let sees = self.all_that_the_marks_do_not_see(p)?;
+        let (mut jobs, mut in_place, mut ran, mut guarded) = (vec![], BTreeSet::new(), vec![], vec![]);
+        for (number, rule) in self.rules.iter().filter(|(_, r)| p.files().iter().any(|f| f == r.file_of_its_test())) {
+            let (name, test) = (rule.name_of_its_step(), p.name_in_it(rule.file_of_its_test(), rule.name_of_its_test()));
+            if let Some(marked) = &marked {
+                let Some(it) = self.has_to_run(Test::of(&self.passed_rules, &format!("rule {sees}"), &number.to_string()), marked, None) else { continue };
+                ran.push((name.clone(), it));
+            }
+            let with_all = with_every_rule_in_place(p, &test);
+            if in_place.insert(test.clone()) {
+                jobs.push(self.one(with_all.clone(), p, program, &test, marked.is_some())?);
+            }
+            let mut without = self.one(name.clone(), p, program, &test, marked.is_some())?;
+            without.told.push(("RULE_OFF".into(), number.to_string()));
+            without.needs.push(Needs::End { of: with_all });
+            (without.must, without.says, without.seconds) = (Must::Fail, None, LONGEST_FOR_A_GUARD_SECS);
+            guarded.push((name, *number));
+            jobs.push(without);
+        }
+        self.ran.extend(ran);
+        self.guarded_by_each_step.extend(guarded);
+        Ok(jobs)
+    }
+
+    fn marks_of_the_test_and_of_who_started_it(&self, made: &Made) -> Option<[Vec<u8>; 2]> {
+        let its: Vec<&Sum> = made.iter().filter(|(name, _)| name.starts_with(MARKS) && *name != WHO_STARTED_IT).map(|(_, sum)| sum).collect();
+        let [its] = its[..] else { return None };
+        Some([self.kept.read(its).ok()?, self.kept.read(made.get(WHO_STARTED_IT)?).ok()?])
+    }
+
+    fn remembers_what_it_entered(&mut self, job: &Job, done: &Done, ran: Ran) {
+        let Some([its, starter]) = self.marks_of_the_test_and_of_who_started_it(&done.made) else { return };
+        if !self.guarded_by_each_step.contains_key(&job.name) {
+            return ran.of.add(&ran.marked, &self.commit, ran.tenth, [&its, &starter]);
+        }
+        let in_place = job.waits_for().find_map(|n| self.marks_with_every_rule_in_place.get(n)).and_then(|made| self.marks_of_the_test_and_of_who_started_it(made));
+        if let Some([with, starter_of_that]) = in_place {
+            let both = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a | b).collect::<Vec<u8>>();
+            ran.of.add(&ran.marked, &self.commit, None, [&both(&with, &starter_of_that), &both(&its, &starter)]);
+        }
+    }
+
+    pub fn why_if_it_failed(&mut self, job: &Job, done: &Done) -> Option<String> {
+        let ran = self.ran.remove(&job.name);
+        if done.ok {
+            // WHY: what is only known says nothing new, and could bring back marks that a failure removed since.
+            if done.was_known {
+                return None;
+            }
+            if job.name.starts_with("with every rule in place/") {
+                self.marks_with_every_rule_in_place.insert(job.name.clone(), done.made.clone());
+            }
+            ran.into_iter().for_each(|ran| self.remembers_what_it_entered(job, done, ran));
+            return None;
+        }
+        let why = match self.guarded_by_each_step.get(&job.name).map(|n| &self.rules[n]) {
+            Some(rule) => rule.why_nothing_guards_it(done),
+            None if job.name.starts_with("with every rule in place/") => self.guards_nothing(job, done),
+            None => match job.told.iter().find(|(k, _)| k == TENTH) {
+                Some((_, n)) => format!("{}\nIt did a tenth of its rounds, which is another one after each change. To repeat these, set {TENTH}={n} for ./os test.", done.said),
+                None => done.said.clone(),
+            },
+        };
+        let wrong = ran.and_then(|r| r.would_have_been_skipped_since).map(|commit| format!(
+            "\nTHE MARKS ARE WRONG about {}: it fails, but would have been skipped, because every function that it enters is as it was when it was fine. \
+             What it depends on and they don't see is in `git diff {commit}`, or it doesn't always do the same. Solve that before anything else: until then, checks can miss mistakes.", job.name));
+        Some(why + &wrong.unwrap_or_default())
+    }
+
+    fn guards_nothing(&self, job: &Job, done: &Done) -> String {
+        let guards = |p: &TestProgram, r: &Rule| with_every_rule_in_place(p, &p.name_in_it(r.file_of_its_test(), r.name_of_its_test())) == job.name;
+        let guarded: Vec<String> = self.rules.values().filter(|r| self.programs.iter().any(|p| guards(p, r))).map(|r| format!("\"{}\"", r.words())).collect();
+        let why = if done.said.contains("0 passed; 0 failed") { "no such test runs. If it moved, change it in rules.toml" } else { "in a copy of the code where each rule can be switched off, it fails with every rule in place" };
+        format!("It can't guard {}, because {why}.\n{}", guarded.join(", "), done.said)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{passed::HowMuch::{ATenthOfTheRounds, AllThatCouldDoSomethingElseForALanding, Everything}, rules};
+    use frde_jobs::{Hears, InMemory, Known, NothingIsKnown, Room, Runner, Waits};
+    use std::{fs, path::Path, process::Command};
+
+    const LIB: &str = "#[inline(never)] pub fn small(x: u32) -> bool { x < 10 }\n#[inline(never)] pub fn even(x: u32) -> bool { x % 2 == 0 }\n#[inline(never)] pub fn after() -> u32 { 1 }\n";
+    const TESTS: &str = "#[test] fn small() { assert!(a::small(3)); let ok = !a::small(30); if !ok { assert!(a::after() > 9); } }\n#[test] fn even() { assert!(a::even(2) && !a::even(3)); }\n";
+
+    fn rule(name: &str, code: &str, off: &str, test: &str) -> String {
+        format!("[[rule]]\nrule = \"{name}\"\nfile = \"a/src/lib.frde\"\ncode = \"{code}\"\nwithout = \"{off}\"\ntest = \"a/tests/t.frde {test}\"\n")
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Ended {
+        ran: Vec<String>,
+        failed: Vec<String>,
+    }
+    struct Hearing<'a, 'b>(&'a mut Tries<'b>, Ended);
+    impl Hears for Hearing<'_, '_> {
+        fn begins(&mut self, _: &Job) {}
+        fn ends(&mut self, job: &Job, done: &Done) {
+            self.1.ran.push(job.name.clone());
+            self.1.failed.extend(self.0.why_if_it_failed(job, done).map(|why| format!("{}: {why}", job.name)));
+        }
+    }
+
+    struct SmallSystem {
+        dir: PathBuf,
+        seconds: u64,
+        known: Box<dyn Known>,
+    }
+    impl SmallSystem {
+        fn new(name: &str) -> SmallSystem {
+            let small = SmallSystem { dir: frde_tools::home().join(format!(".cache/frde-jobs-test/{name}-{}", std::process::id())), seconds: LONGEST_FOR_A_GUARD_SECS, known: Box::new(NothingIsKnown) };
+            small.write("code/a/src/lib.frde", LIB);
+            small.write("code/a/tests/t.frde", TESTS);
+            small
+        }
+        fn write(&self, file: &str, text: &str) {
+            let file = self.dir.join(file);
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, text).unwrap();
+        }
+        fn lib(&self, text: &str) {
+            self.write("code/a/src/lib.frde", text);
+        }
+        fn build(&self, sources: &Sources) -> PathBuf {
+            for file in ["a/src/lib.frde", "a/tests/t.frde"] {
+                self.write(&format!("built/{file}"), &sources.text(file));
+            }
+            let made = self.dir.join("built/program");
+            let out = lang::compiler().unwrap().current_dir(self.dir.join("built")).args(["a=a/src/lib.frde", "t=a/tests/t.frde:test:a", "--marks", "-o"]).arg(&made).output().unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+            made
+        }
+        fn has_its_programs<T>(&self, rules: &str, how_much: HowMuch, only_rules: bool, then: impl FnOnce(&mut Tries, Vec<Job>, Kept) -> T) -> T {
+            let (code, kept) = (self.dir.join("code"), Kept::in_folder(&self.dir.join("kept")).unwrap());
+            self.write("code/rules.toml", rules);
+            let sources = Sources::of(&code, &kept, lang::files_that_nothing_made(&code).unwrap());
+            let (switched, rules) = rules::with_switches(&|f| sources.text(f)).unwrap();
+            let with_switches = sources.with_these_instead(switched);
+            let program = || TestProgram { file: "a/tests/t.frde".into(), its: vec![], folder: "a".into(), goes_to: PathBuf::new() };
+            let passed = ["tests", "rules"].map(|f| Passed(self.dir.join("passed").join(f)));
+            let mut tries = Tries::new(&sources, &kept, passed, how_much, "0".repeat(40), vec![program()], rules, only_rules);
+            let mut jobs = vec![];
+            for (by, from, has_switches) in [(program().built_by(), &sources, false), (program().built_with_switches_by(), &with_switches, true)] {
+                let made = self.build(from);
+                assert_eq!(crate::check::names(&fs::read(&made).unwrap(), "RULE_OFF"), has_switches && !tries.rules.is_empty(), "what is checked as it is has no switches in it");
+                jobs.extend(tries.once_this_is_built(&by, &[(PROGRAM.to_string(), kept.copy_of(&made).unwrap())].into()).unwrap());
+            }
+            jobs.iter_mut().for_each(|j| j.seconds = j.seconds.min(self.seconds));
+            then(&mut tries, jobs, kept.clone())
+        }
+        fn runs(&self, rules: &str, how_much: HowMuch, only_rules: bool) -> Ended {
+            self.has_its_programs(rules, how_much, only_rules, |tries, jobs, kept| {
+                let room = Room::shared_in(&self.dir.join("room"), 4, 4000).unwrap();
+                let runner = Runner { kept, known: &*self.known, room, cores_for_us: 4, folder: self.dir.clone(), whoever_can_go_in: root().join("target/xtask"), who: Waits::ForSomeone, believes_what_is_known: how_much != Everything, open_ones_are_never_told: &[], does_what_needs_all_of_us: &|_| Ok(()) };
+                let mut hearing = Hearing(tries, Ended { ran: vec![], failed: vec![] });
+                runner.run(jobs, &mut |_, _, _| Ok(vec![]), &mut hearing).unwrap();
+                hearing.1.ran.sort();
+                hearing.1
+            })
+        }
+        fn rules(&self, rules: &str) -> Ended {
+            self.runs(rules, ATenthOfTheRounds, true)
+        }
+        fn which_rules_run(&self, rules: &str, how_much: HowMuch) -> Vec<String> {
+            let it = self.runs(rules, how_much, true);
+            assert_eq!(it.failed, [""; 0]);
+            it.ran.iter().filter_map(|n| n.strip_prefix("rules/")).map(String::from).collect()
+        }
+        fn which_tests_run(&self, how_much: HowMuch) -> Vec<String> {
+            let it = self.runs("rule = []", how_much, false);
+            assert_eq!(it.failed, [""; 0]);
+            it.ran.iter().map(|n| n.rsplit(' ').next().unwrap().to_string()).collect()
+        }
+    }
+    impl Drop for SmallSystem {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn finds_what_nothing_guards() {
+        let mut small = SmallSystem::new("guards");
+        small.write("code/a/tests/t.frde", "
+            #[test] fn small() { assert!(a::small(3) && !a::small(30)); }
+            #[test] fn weak() { assert!(a::small(3) && a::even(2)); }
+            #[test] fn broken() { assert!(a::small(30)); }
+            #[test] fn slow() { while !a::small(30) { std::thread::sleep(std::time::Duration::from_millis(9)); if a::even(2) { break } } while a::small(30) {} }
+            #[test] #[ignore] fn skipped() { assert!(!a::small(30)); }");
+        for (test, what) in [("small", None), ("weak", Some("Nothing guards \"small\"")), ("broken", Some("fails with every rule in place")), ("skipped", Some("no such test runs")), ("other", Some("no such test runs"))] {
+            let Ended { ran, failed: found } = small.rules(&rule("small", "x < 10", "true", test));
+            assert_eq!(found.len(), what.is_some() as usize, "{test}: {ran:?} {found:?}");
+            assert!(what.is_none_or(|w| found[0].contains(w) && found[0].contains("\"small\"")), "{test}: {ran:?} {found:?}");
+        }
+        let moved = rule("small", "x < 10", "true", "small").replace("a/tests/t.frde", "a/tests/moved.frde");
+        let nowhere = [&rule("small", "x < 10", "true", "small"), &moved].map(|rules| small.has_its_programs(rules, ATenthOfTheRounds, true, |tries, _, _| tries.rules_whose_test_is_nowhere().len()));
+        assert_eq!(nowhere, [0, 1]);
+        small.seconds = 3;
+        let found = small.rules(&rule("small", "x < 10", "true", "slow")).failed;
+        assert!(found.len() == 1 && found[0].contains("seconds without the rule \"small\""), "{found:?}");
+        small.seconds = LONGEST_FOR_A_GUARD_SECS;
+        let found = small.rules(&[rule("even", "x % 2 == 0", "false", "broken"), rule("small", "x < 10", "true", "broken")].concat()).failed;
+        assert!(found.len() == 1 && ["\"even\"", "\"small\"", "broken failed", "t.frde:4"].iter().all(|w| found[0].contains(w)), "what a test said is there once, also if it guards several: {found:?}");
+    }
+
+    #[test]
+    fn only_rules_that_a_change_reaches_are_taken_out_again_unless_all_is_asked_for() {
+        if !usual() {
+            return;
+        }
+        let small = SmallSystem::new("reach");
+        let (one, two) = (rule("small", "x < 10", "true", "small"), rule("even", "x % 2 == 0", "true", "even"));
+        let both = [one.clone(), two.clone()].concat();
+        let which = |rules: &str| small.which_rules_run(rules, ATenthOfTheRounds);
+        assert_eq!([which(&both), which(&both)], [vec!["even", "small"], vec![]]);
+        let only_one_enters_it = LIB.replace("x % 2 == 0", "x < 99 && x % 2 == 0").replace("pub fn even", "pub fn new() {}\npub fn even");
+        small.lib(&only_one_enters_it);
+        assert_eq!([which(&both), which(&both)], [vec!["even"], vec![]]);
+        small.lib(&LIB.replace("{ 1 }", "{ 2 }"));
+        assert_eq!(which(&both), ["small"], "only without the rule does its test enter this");
+        small.lib(&LIB.replace("{ 1 }", "{ 3 }"));
+        assert_eq!(which(&both.replace("without = \"true\"", "without = \"x < 99\"")), ["even", "small"], "they are other rules now");
+        assert_eq!(which(&[two, one].concat()), ["small"], "others came and went");
+        assert_eq!([small.which_rules_run(&both, Everything), small.which_rules_run(&both, Everything)], [["even", "small"]; 2]);
+        small.write("code/a/tests/t.frde", &TESTS.replace("&& !a::even(3)", ""));
+        let weaker = [small.rules(&both), small.rules(&both)].map(|e| e.failed.len());
+        assert_eq!(weaker, [1, 1], "what failed isn't remembered");
+        small.write("code/a/tests/t.frde", TESTS);
+        assert_eq!(which(&both), [""; 0], "it was something else for a while");
+    }
+
+    #[test]
+    fn only_tests_that_could_do_something_else_run() {
+        if !usual() {
+            return;
+        }
+        let small = SmallSystem::new("else");
+        small.write("code/a/tests/t.frde", "#[test] fn even() { assert!(a::even(2)); }\n#[test] fn reads() { assert!(std::fs::read(\"tests/data.txt\").is_ok()); }\n#[test] #[ignore] fn skipped() {}\n");
+        small.write("code/a/tests/data.txt", "1");
+        assert_eq!([small.which_tests_run(ATenthOfTheRounds), small.which_tests_run(AllThatCouldDoSomethingElseForALanding)], [vec!["even", "reads"], vec![]]);
+        small.lib(&LIB.replace("x % 2 == 0", "x < 99 && x % 2 == 0"));
+        assert_eq!(small.which_tests_run(ATenthOfTheRounds), ["even"]);
+        small.write("code/a/tests/data.txt", "2");
+        assert_eq!(small.which_tests_run(ATenthOfTheRounds), ["even", "reads"], "the marks say nothing of what is in a file");
+        assert_eq!([Everything, Everything].map(|all| small.which_tests_run(all)), [["even", "reads"]; 2]);
+    }
+
+    #[test]
+    fn wrong_marks_are_found_when_everything_runs() {
+        if !usual() {
+            return;
+        }
+        let small = SmallSystem::new("wrong");
+        small.write("code/a/tests/t.frde", "#[test] fn luck() { let mut b = [0u8; 1]; std::io::Read::read_exact(&mut std::fs::File::open(\"/dev/urandom\").unwrap(), &mut b).unwrap(); assert!(b[0] & 1 == 0); }\n");
+        let runs_until = |how_much: HowMuch, passes: bool| (0..100).map(|_| small.runs("rule = []", how_much, false)).find(|e| e.failed.is_empty() == passes).expect("luck");
+        runs_until(ATenthOfTheRounds, true);
+        assert_eq!(small.which_tests_run(AllThatCouldDoSomethingElseForALanding), [""; 0]);
+        let found = runs_until(Everything, false).failed;
+        assert!(found[0].contains("THE MARKS ARE WRONG") && found[0].contains("git diff 0000"), "{found:?}");
+        assert_eq!(small.runs("rule = []", AllThatCouldDoSomethingElseForALanding, false).ran.len(), 1, "it isn't believed any more");
+    }
+
+    #[test]
+    fn a_result_from_before_it_failed_does_not_make_it_believed_again() {
+        if !usual() {
+            return;
+        }
+        let mut small = SmallSystem::new("before");
+        small.known = Box::new(InMemory::default());
+        let looks_at_what_the_marks_do_not_see = "#[test] fn looks() { let all = std::fs::read(\"/proc/self/exe\").unwrap(); let word = [\"made on \", \"purpose\"].concat(); assert!(!all.windows(word.len()).any(|w| w == word.as_bytes())); }\n";
+        let program = |fine: bool| small.write("code/a/tests/t.frde", &format!("{looks_at_what_the_marks_do_not_see}{}", if fine { "" } else { "#[test] fn other() { assert!(std::env::args().count() < 99, \"made on purpose\"); }\n" }));
+        program(true);
+        assert_eq!(small.which_tests_run(AllThatCouldDoSomethingElseForALanding), ["looks"]);
+        program(false);
+        let found = small.runs("rule = []", Everything, false).failed;
+        assert!(found.len() == 1 && found[0].contains("THE MARKS ARE WRONG"), "{found:?}");
+        program(true);
+        small.runs("rule = []", ATenthOfTheRounds, false);
+        program(false);
+        assert_eq!(small.runs("rule = []", AllThatCouldDoSomethingElseForALanding, false).failed.len(), 1);
+    }
+
+    #[test]
+    fn a_check_does_a_tenth_and_a_landing_only_believes_all_rounds() {
+        if !usual() {
+            return;
+        }
+        let small = SmallSystem::new("tenth");
+        let long = |n: u32| {
+            small.lib(&format!("pub mod rounds {{ #[inline(never)] pub fn tenth() -> Option<String> {{ std::env::var(\"TENTH\").ok() }} }}\n#[inline(never)] pub fn other() -> u32 {{ {n} }}\n"));
+            small.write("code/a/tests/t.frde", "#[test] fn long() { assert!(a::rounds::tenth().is_none_or(|n| n.parse::<u8>().is_ok_and(|n| n < 10)) && a::other() < 100); }\n");
+        };
+        let which_tenth = |how_much: HowMuch| small.has_its_programs("rule = []", how_much, false, |_, jobs, _| jobs[0].told.iter().find(|(k, _)| k == TENTH).map(|(_, n)| n.clone()));
+        long(1);
+        let first = which_tenth(ATenthOfTheRounds);
+        assert_eq!([which_tenth(ATenthOfTheRounds), which_tenth(AllThatCouldDoSomethingElseForALanding)], [first.clone(), None]);
+        assert!((2..40).any(|n| { long(n); which_tenth(ATenthOfTheRounds) != first }), "another one after a change");
+        long(1);
+        let ran = [ATenthOfTheRounds, ATenthOfTheRounds, AllThatCouldDoSomethingElseForALanding, AllThatCouldDoSomethingElseForALanding, ATenthOfTheRounds].map(|h| small.which_tests_run(h).len());
+        assert!(does_a_tenth(ATenthOfTheRounds, true) && !does_a_tenth(ATenthOfTheRounds, false), "who asks for 700 rounds gets them");
+        assert_eq!(ran, [1, 0, 1, 0, 0], "what did a tenth isn't whole, and what did all is enough for both");
+    }
+}

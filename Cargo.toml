@@ -1,15 +1,16 @@
 [workspace]
 resolver = "2"
 exclude = ["frde-lang"]
-members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "frde-db/client", "frde-db/server", "crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "frde-lang/tools", "xtask"]
+members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "frde-db/client", "frde-db/server", "crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "frde-lang/tools", "jobs", "xtask"]
 # The kernel is only built by frde-lang.
-default-members = ["crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "frde-lang/tools", "xtask"]
+default-members = ["crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "frde-lang/tools", "jobs", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
+frde-jobs = { path = "jobs" }
 frde-tools = { path = "frde-lang/tools" }
 fos-json = { path = "crates/json" }
 fos-json-derive = { path = "crates/json-derive" }
@@ -20,6 +21,7 @@ db-runs = { path = "frde-db/runs" }
 db-facts = { path = "frde-db/facts" }
 frde-db = { path = "frde-db/access" }
 db-client = { path = "frde-db/client" }
+db-server = { path = "frde-db/server" }
 fos-layout = { path = "crates/layout" }
 fos-harness = { path = "crates/harness" }
 fos-net = { path = "crates/net" }

@@ -56,7 +56,12 @@ use util::*;
 static HEAP: util::Bump = util::Bump;
 
 fn std_root() -> PathBuf {
-    std::env::var("FRDE_STD").map_or(concat!(env!("CARGO_MANIFEST_DIR"), "/std/lib.frde").into(), PathBuf::from)
+    let next_to_it = || {
+        let folder = std::env::current_exe().ok()?.parent()?.parent()?.to_path_buf();
+        let [in_a_checkout, installed] = ["std/lib.frde", "lib/frde/std/lib.frde"].map(|f| folder.join(f));
+        Some(if installed.is_file() { installed } else { in_a_checkout })
+    };
+    std::env::var("FRDE_STD").ok().map(PathBuf::from).or_else(next_to_it).unwrap_or_default()
 }
 
 struct Clock {

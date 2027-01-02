@@ -844,6 +844,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "frde-jobs"
+version = "0.1.0"
+dependencies = [
+ "db-client",
+ "db-server",
+ "fos-json",
+ "frde-tools",
+]
+
+[[package]]
 name = "frde-tools"
 version = "0.1.0"
 
@@ -1840,6 +1850,7 @@ dependencies = [
  "fos-vault",
  "fos-web",
  "frde-db",
+ "frde-jobs",
  "frde-tools",
  "miniz_oxide",
 ]

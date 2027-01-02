@@ -1,0 +1,656 @@
+use crate::{
+    check::{self, measures_time_or_counts_steps, Program},
+    e2e, lang,
+    land::git,
+    names,
+    passed::{HowMuch, Passed, Results},
+    rules, site,
+    sources::{Sources, SEEN_AT},
+    steps,
+    tries::{TestProgram, Tries, PROGRAM},
+    unused,
+    vm::{self, root},
+};
+use fos_sim::rounds::TENTH;
+use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, Place, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
+use frde_tools::{
+    compiler::{self, Compile, Released, IS_MADE_ALREADY, MADE_BY},
+    every_file_in, folder_for,
+    layers::{Layers, Tests},
+    run::{said, LONG_FOR_A_COMPILE},
+    system::{MEGABYTES_FOR_AN_APP, WHERE_AN_APP_IS},
+    tests_of::ALL_LONGEST_FIRST,
+    vault, Res,
+};
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    sync::Mutex,
+    time::{Duration, Instant},
+};
+
+const COMPILER: &str = "frde-lang/target/frde";
+const VAULT: &str = "frde-lang/target/vault.elf";
+const APPS_FOR_THE_KERNEL: &str = "frde-lang/target/run/space.elf";
+
+const KERNEL: &str = "kernel.efi";
+const KERNEL_WITH_TESTS_INSIDE: &str = "kernel-registers.efi";
+const PAGE: &str = "page.wasm";
+const APPS: &str = "apps.wasm";
+const WEBSITE: &str = "the website";
+const WHAT_BOOTS: &str = "what all boots need";
+const NOTHING_USES: &str = "functions that nothing uses";
+const ENCRYPT: &str = "tests that encrypt";
+const ATTACKS: &str = "attacks";
+const NAMES: &str = "names in the web page";
+const RUST: &str = "builds/what stays Rust";
+const SITE: &str = "target/site";
+const SHOTS: &str = "shots/";
+const THE_COMPILER: &str = "compiler/frde";
+
+const A_COMPILE: Takes = Takes { cores: 3, megabytes: 700 };
+const IN_CHROME: Takes = Takes { cores: 2, megabytes: 900 };
+const EIGHT_CHROMES: Takes = Takes { cores: 5, megabytes: 2500 };
+const A_MACHINE: Takes = Takes { cores: 2, megabytes: 900 };
+
+fn of_the_checkout(path: &Path) -> Res<String> {
+    path.strip_prefix(root()).map(|p| p.to_string_lossy().to_string()).map_err(|_| format!("{} isn't in this checkout", path.display()))
+}
+
+fn builds(what: &str) -> String {
+    format!("builds/{what}")
+}
+
+fn made_by(at: &str, job: &str, file: &str) -> Needs {
+    Needs::MadeBy { at: at.into(), job: job.into(), file: file.into() }
+}
+
+// WHY: `node` can be a script of somebody's home that looks for the real one.
+#[derive(Clone)]
+struct Node {
+    program: String,
+    version: String,
+    folder: PathBuf,
+}
+impl Node {
+    fn here() -> Res<Node> {
+        let program = said(Command::new("node").args(["-p", "process.execPath + ' ' + process.version"]))?;
+        let (program, version) = program.trim().rsplit_once(' ').ok_or("node says nothing about itself")?;
+        let folder = Path::new(program).parent().ok_or("node is in no folder")?;
+        Ok(Node { program: program.into(), version: version.into(), folder: folder.into() })
+    }
+}
+
+#[derive(Clone)]
+struct Chrome {
+    program: String,
+    version: String,
+}
+impl Chrome {
+    fn here() -> Res<Chrome> {
+        let program = std::env::var("CHROME").unwrap_or("google-chrome".into());
+        Ok(Chrome { version: said(Command::new(&program).arg("--version"))?, program })
+    }
+}
+
+fn once<T: Clone>(known: &OnceCell<T>, ask: impl FnOnce() -> Res<T>) -> Res<T> {
+    if let Some(known) = known.get() {
+        return Ok(known.clone());
+    }
+    let new = ask()?;
+    let _ = known.set(new.clone());
+    Ok(new)
+}
+
+// WHY: what looks at several results together runs on a thread of its own, while others still come in.
+struct Together {
+    passed_on: Vec<Program>,
+    rust: Mutex<Vec<Program>>,
+}
+
+pub struct Graph<'a> {
+    sources: &'a Sources<'a>,
+    with_switches: Sources<'a>,
+    kept: &'a Kept,
+    only: Only<'a>,
+    node: OnceCell<Node>,
+    chrome: OnceCell<Chrome>,
+    tries: Tries<'a>,
+    together: &'a Together,
+    failed: usize,
+    ran: usize,
+    known: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Only<'a> {
+    WhatACheckLooksAt,
+    AlsoWhatBoots,
+    Rules,
+    Boots { named: &'a [String] },
+}
+
+fn with(layers: Layers, lists_what_is_used: bool) -> Compile {
+    let root = layers.root;
+    let next_to = lists_what_is_used.then(|| PathBuf::from("/made/list"));
+    Compile { by: root.join(COMPILER), its_std: root.join("frde-lang/std/lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: next_to, politely: false, edition: root.join("extensions/computer.frde"), layers }
+}
+
+fn compiles(sources: &Sources, name: &str, with: &Compile, to: &str, more: &[&str]) -> Res<Job> {
+    let command = with.command(&Path::new("/made").join(to), more)?;
+    let as_it_sees = |w: &std::ffi::OsStr| sources.as_a_closed_job_sees_it(&w.to_string_lossy());
+    let mut job = Job::new(name, [command.get_program()].into_iter().chain(command.get_args()).map(as_it_sees));
+    job.told = command.get_envs().filter_map(|(k, v)| Some((k.to_string_lossy().to_string(), as_it_sees(v?)))).collect();
+    job.starts_in = "frde-lang".into();
+    job.needs = sources.all_that_goes_into(&with.layers.words()?)?;
+    job.words[0] = format!("{SEEN_AT}/{THE_COMPILER}");
+    job.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: sources.sum(&with.by)? });
+    job.makes = vec![to.into()];
+    job.makes.extend(with.lists_what_is_used_next_to.as_ref().map(|_| format!("list.{}.used", with.layers.wanted)));
+    (job.takes, job.seconds) = (A_COMPILE, LONG_FOR_A_COMPILE);
+    Ok(job)
+}
+
+fn without_twice(needs: Vec<Needs>) -> Vec<Needs> {
+    let mut seen = BTreeSet::new();
+    needs.into_iter().filter(|n| match n {
+        Needs::Kept { at, .. } | Needs::MadeBy { at, .. } => seen.insert(at.clone()),
+        Needs::End { .. } => true,
+    }).collect()
+}
+
+fn in_the_checkout(name: &str, words: &[&str]) -> Job {
+    let mut job = Job::new(name, words.iter().copied());
+    job.place = Place::Open { folder: root() };
+    job.told = steps::what_programs_of_a_queue_are_told();
+    job
+}
+fn by_us(name: &str, after: Vec<String>) -> Job {
+    let mut job = Job::new(name, [""; 0]);
+    job.place = Place::InWhoeverAsked;
+    job.needs = after.into_iter().map(|of| Needs::End { of }).collect();
+    job
+}
+
+impl Graph<'_> {
+    fn the_system(&self) -> Res<Vec<Job>> {
+        let root = &root();
+        let up_to = |layer: &'static str, features: &'static str| with(Layers { features, ..Layers::up_to(root, layer) }, true);
+        let space = "space.elf";
+        let mut all = vec![compiles(self.sources, &builds(space), &up_to("run", "alone"), space, &["--at", WHERE_AN_APP_IS])?];
+        for (name, features) in [(KERNEL, ""), (KERNEL_WITH_TESTS_INSIDE, "registers")] {
+            let mut kernel = compiles(self.sources, &builds(name), &up_to("kernel", features), name, &["--efi", "--with", "target/vault.elf", "--proven", "proven.txt"])?;
+            kernel.needs.push(made_by(APPS_FOR_THE_KERNEL, &builds(space), space));
+            kernel.needs.extend(self.sources.all_needs(self.sources.all_in("extensions/").iter().map(|f| &f[..]).chain([VAULT, "frde-lang/proven.txt"]))?);
+            kernel.needs = without_twice(kernel.needs);
+            all.push(kernel);
+        }
+        all.push(compiles(self.sources, &builds(APPS), &up_to("run", ""), APPS, &["--web", "--room", MEGABYTES_FOR_AN_APP])?);
+        let (tells, first) = ("page that tells", "what runs first");
+        let mut that_tells = compiles(self.sources, &builds(tells), &with(Layers::up_to(root, "web"), false), "tells", &["--web", "--tells"])?;
+        // WHY: names of closures have a number in them for people to read, which depends on which thread of the compiler was first. What is made from this is the same.
+        that_tells.makes_the_same_each_time = false;
+        all.push(that_tells);
+        let mut runs = self.in_node(&builds(first), &["crates/web/tests/first.mjs", "made/tells", "/made/first"])?;
+        runs.needs.push(made_by("made/tells", &builds(tells), "tells"));
+        runs.makes = vec!["first".into()];
+        all.push(runs);
+        let mut page = compiles(self.sources, &builds(PAGE), &up_to("web", ""), PAGE, &["--web", "--first", "../made/first"])?;
+        page.needs.push(made_by("made/first", &builds(first), "first"));
+        page.makes.push("page.wasm.rest".into());
+        all.push(page);
+        Ok(all)
+    }
+
+    fn can_start_node(&self, job: &mut Job) -> Res<()> {
+        let node = once(&self.node, Node::here)?;
+        job.starts_tools = Some(ToolsOfThisComputer::as_they_are_now());
+        job.sees_also = vec![node.folder.clone()];
+        job.told.push(("VERSION_OF_NODE".into(), node.version));
+        job.told.push(("PATH".into(), format!("{}:/usr/local/bin:/usr/bin:/bin", node.folder.display())));
+        Ok(())
+    }
+    fn can_start_chrome(&self, job: &mut Job) -> Res<()> {
+        if job.sees_also.is_empty() {
+            self.can_start_node(job)?;
+        }
+        let chrome = once(&self.chrome, Chrome::here)?;
+        job.sees_also.extend(Path::new(&chrome.program).parent().filter(|f| f.is_absolute() && !f.starts_with("/usr") && !f.starts_with("/opt")).map(PathBuf::from));
+        job.told.extend([("CHROME".into(), chrome.program), ("VERSION_OF_CHROME".into(), chrome.version)]);
+        Ok(())
+    }
+    fn in_node(&self, name: &str, script_and_words: &[&str]) -> Res<Job> {
+        let mut job = Job::new(name, [&once(&self.node, Node::here)?.program[..]].into_iter().chain(script_and_words.iter().copied()));
+        self.can_start_node(&mut job)?;
+        job.needs = self.sources.all_needs(self.sources.with_all_that_they_name([script_and_words[0].to_string()]))?;
+        Ok(job)
+    }
+    fn in_chrome(&self, name: &str, script_and_words: &[&str]) -> Res<Job> {
+        let mut job = self.in_node(name, script_and_words)?;
+        self.can_start_chrome(&mut job)?;
+        job.takes = IN_CHROME;
+        Ok(job)
+    }
+    fn tries_the_page(&self) -> Res<Vec<Job>> {
+        let page = |mut job: Job| {
+            job.needs.extend([made_by("made/page.wasm", &builds(PAGE), PAGE), made_by("made/page.wasm.rest", &builds(PAGE), "page.wasm.rest")]);
+            job
+        };
+        let mut all = vec![page(self.in_node("page/runs", &["frde-lang/page.mjs", "made/page.wasm"])?), page(self.in_node("page/first", &["crates/web/tests/first.mjs", "made/page.wasm"])?)];
+        for test in lang::IN_CHROME {
+            let mut job = page(self.in_chrome(&format!("page/{}", test.rsplit('/').next().unwrap()), &[test, "made/page.wasm", "made/apps.wasm"])?);
+            job.needs.push(made_by("made/apps.wasm", &builds(APPS), APPS));
+            all.push(job);
+        }
+        Ok(all)
+    }
+    fn all_files_in(&self, folder: &Path, at: &str) -> Res<Vec<Needs>> {
+        every_file_in(folder).iter().map(|f| Ok(Needs::Kept { at: format!("{at}/{}", f.strip_prefix(folder).unwrap().display()), sum: self.kept.copy_of(f)? })).collect()
+    }
+    fn tries_the_website(&self, files: Vec<Needs>) -> Res<Vec<Job>> {
+        ["lock", "late", "db"].iter().map(|name| {
+            let mut job = self.in_chrome(&format!("page/{name}.mjs"), &[&format!("crates/web/tests/{name}.mjs"), "site"])?;
+            job.needs.extend(files.iter().cloned());
+            if *name == "lock" {
+                job.takes = EIGHT_CHROMES;
+            }
+            // WHY: a browser without any network says to the page that it's offline, and this one is about a network that is slow.
+            job.reaches_the_internet = *name == "late";
+            Ok(job)
+        }).collect()
+    }
+    fn boots(&self, made: Vec<Needs>, xtask: Sum) -> Res<Vec<Job>> {
+        let qemu = vm::hash_of_qemu_and_its_firmware();
+        let wanted = |name: &str| !matches!(self.only, Only::Boots { named: some @ [_, ..] } if !some.iter().any(|o| name.starts_with(&o[..])));
+        e2e::CASES.iter().filter(|(name, _)| wanted(name)).map(|(name, _)| {
+            let mut job = Job::new(format!("boots/{name}"), ["target/xtask", e2e::ONE_CASE, name, "/frde/made"]);
+            job.needs = made.iter().filter(|n| e2e::uses_the_page(name) || !matches!(n, Needs::Kept { at, .. } if at.starts_with("made/page/"))).cloned().collect();
+            job.needs.extend([self.sources.needs("rules.toml")?, Needs::Kept { at: "target/xtask".into(), sum: xtask.clone() }]);
+            job.told = vec![("VERSION_OF_QEMU".into(), qemu.clone())];
+            job.starts_tools = Some(ToolsOfThisComputer::as_they_are_now());
+            if e2e::uses_the_page(name) {
+                self.can_start_chrome(&mut job)?;
+            }
+            job.writes_in = vec!["run".into()];
+            job.shows = Some(SHOTS.into());
+            job.told.push((vm::WHERE_SCREENSHOTS_GO.into(), format!("/made/{SHOTS}")));
+            job.takes = A_MACHINE;
+            if let Only::Boots { named: [_, ..] } = self.only {
+                job.remembered = Remembered::Never;
+            }
+            if e2e::depends_on_sites_of_others(name) {
+                (job.reaches_the_internet, job.remembered) = (true, Remembered::Never);
+            }
+            Ok(job)
+        }).collect()
+    }
+
+    fn builds_tests(sources: &Sources, kept: &Kept, name: &str, p: &TestProgram) -> Res<Job> {
+        let (root, file, its) = (&root(), &p.file, &p.its);
+        let (folder, test) = lang::folder_and_name_of_a_test(file);
+        let layer = &lang::layer_as_its_tests_name_it(folder);
+        let source = format!("target/together/{test}.frde");
+        let whole = if its.is_empty() { test.to_string() } else { format!("../{source}") };
+        let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
+        let more: Vec<&str> = ["--with", "target/vault.elf"].into_iter().chain(marks).collect();
+        let mut job = compiles(sources, name, &with(Layers { tests: Some(Tests::named(&whole)), ..Layers::up_to(root, layer) }, true), PROGRAM, &more)?;
+        if !lang::looks_for_mistakes_in_what_nothing_uses(file) {
+            job.words.retain(|w| w != "--all");
+        }
+        job.told.retain(|(k, _)| k != "CARGO_MANIFEST_DIR");
+        job.told.push(("CARGO_MANIFEST_DIR".into(), if p.sees_the_checkout() { root.join(folder).to_string_lossy().to_string() } else { format!("{SEEN_AT}/{folder}") }));
+        job.needs.push(sources.needs(VAULT)?);
+        if !its.is_empty() {
+            let modules: String = its.iter().map(|f| format!("#[path = \"../../{f}\"]\nmod {};\n", lang::module(f))).collect();
+            job.needs.extend(sources.all_needs(sources.with_all_that_they_name(its.iter().cloned()).iter().filter(|f| !f.contains("/src/")))?);
+            job.needs.push(Needs::Kept { at: source, sum: kept.text(modules)? });
+        }
+        job.needs = without_twice(job.needs);
+        Ok(job)
+    }
+
+    fn of_the_compiler(&self) -> Res<Vec<Job>> {
+        let root = &root();
+        let Released { compiler, its_std } = Released::that_was_looked_over()?;
+        let its_std = of_the_checkout(&its_std)?;
+        let the_released_compiler = format!("compiler/{}", compiler.file_name().ok_or("the released compiler has no name")?.to_string_lossy());
+        let mut all = vec![];
+        for test in &ALL_LONGEST_FIRST {
+            let (name, build) = (format!("the compiler's own tests/{}", test.name), builds(&format!("the compiler's test {}", test.name)));
+            let layers = Layers::up_to(root, "tools");
+            let names: Vec<String> = layers.words()?.iter().map(|w| w.split_once('=').unwrap().0.to_string()).collect();
+            let compile = Compile { by: compiler.clone(), its_std: root.join(&its_std).join("lib.frde"), ..with(layers, false) };
+            let mut job = compiles(self.sources, &build, &compile, PROGRAM, &[])?;
+            let at = job.words.iter().position(|w| w == "-o").expect("the compiler is told where to");
+            job.words.insert(at, format!("alone=../alone.frde::{}", names.join(",")));
+            job.needs.extend([Needs::Kept { at: "alone.frde".into(), sum: self.kept.text(format!("fn main() {{ frde_tools::tests_of::alone(frde_tools::tests_of::{}::run) }}\n", test.name))? }]);
+            job.needs.extend(self.sources.all_needs(every_file_in(&root.join(&its_std)).iter().map(|f| of_the_checkout(f)).collect::<Res<Vec<_>>>()?)?);
+            job.needs = without_twice(job.needs);
+            all.push(job);
+
+            let mut tries = self.in_chrome(&name, &["frde-lang/node.mjs"])?;
+            tries.words = vec![format!("{SEEN_AT}/{PROGRAM}")];
+            let it_sees = ["frde-lang/", "crates/json/", "crates/json-derive/", "crates/web-ui/", "crates/web-data/", "crates/web-db/", "assets/fonts/"];
+            let files = it_sees.iter().flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
+            tries.needs = self.sources.all_needs(files.chain(["os".to_string()]))?;
+            tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
+            tries.needs.push(made_by(PROGRAM, &build, PROGRAM));
+            tries.needs.push(Needs::Kept { at: the_released_compiler.clone(), sum: self.sources.sum(&compiler)? });
+            tries.told.extend([(IS_MADE_ALREADY, format!("{SEEN_AT}/{THE_COMPILER}")), ("FRDE_RELEASED", format!("{SEEN_AT}/{the_released_compiler}")), ("FRDE_RELEASED_STD", format!("{SEEN_AT}/{its_std}")), ("TURN", "taken".into())].map(|(k, v)| (k.to_string(), v)));
+            tries.writes_in = vec!["frde-lang/target".into()];
+            tries.takes = Takes { cores: 5, megabytes: 1500 };
+            let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
+            for bad in [refuses_everything, takes_everything_and_makes_nothing] {
+                let mut must_fail = tries.clone();
+                must_fail.name = format!("{name} notices a compiler that is only `{bad}`");
+                must_fail.told.push((MADE_BY.into(), bad.into()));
+                must_fail.must = Must::Fail;
+                must_fail.takes = Takes { cores: 1, megabytes: 300 };
+                all.push(must_fail);
+            }
+            all.push(tries);
+        }
+        Ok(all)
+    }
+
+    fn of_rust(&self) -> Vec<Job> {
+        let cargo = frde_tools::layers::cargo();
+        let cargo = cargo.get_args().last().expect("nice starts it").to_string_lossy().to_string();
+        let job = |name: &str, words: &[&str]| in_the_checkout(name, &[&[&cargo[..]], words, &check::WHAT_STAYS_RUST].concat());
+        let mut clippy = job("clippy", &["clippy", "--quiet", "--no-deps", "--all-targets"]);
+        clippy.words.extend(["--", "-D", "warnings"].map(String::from));
+        let dependencies = in_the_checkout("dependencies", &[&cargo, "deny", "--log-level=error", "check", "advisories", "sources"]);
+        vec![clippy, dependencies, by_us(NAMES, vec![]), by_us(RUST, vec![])]
+    }
+
+    fn first(&self) -> Res<Vec<Job>> {
+        let tests = |rules_too: bool, tests_too: bool| -> Res<Vec<Job>> {
+            let mut all = vec![];
+            for p in &self.tries.programs {
+                if tests_too {
+                    all.push(Self::builds_tests(self.sources, self.kept, &p.built_by(), p)?);
+                }
+                if rules_too && self.tries.has_rules(p) {
+                    all.push(Self::builds_tests(&self.with_switches, self.kept, &p.built_with_switches_by(), p)?);
+                }
+            }
+            Ok(all)
+        };
+        let what_boots = || by_us(WHAT_BOOTS, [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, APPS].map(builds).to_vec());
+        match self.only {
+            Only::Rules => return Ok([tests(true, false)?, vec![by_us(RUST, vec![])]].concat()),
+            Only::Boots { .. } => return Ok([self.the_system()?, vec![what_boots()]].concat()),
+            Only::WhatACheckLooksAt | Only::AlsoWhatBoots => {}
+        }
+        let mut all = [self.the_system()?, self.tries_the_page()?, self.of_rust(), self.of_the_compiler()?, tests(true, true)?].concat();
+        let programs: Vec<String> = self.tries.programs.iter().map(TestProgram::built_by).chain([KERNEL, PAGE, APPS].map(builds)).chain([RUST.to_string()]).collect();
+        all.extend([NOTHING_USES, ENCRYPT, ATTACKS].map(|look| by_us(look, programs.clone())));
+        all.push(by_us(WEBSITE, vec![builds(PAGE), builds(APPS)]));
+        all.extend((self.only == Only::AlsoWhatBoots).then(what_boots));
+        Ok(all)
+    }
+
+    fn screenshots_go_to_the_checkout(&self, done: &Done) -> Res<()> {
+        for (name, sum) in &done.shown {
+            let to = folder_for(root().join("run/shots"))?.join(name.trim_start_matches(SHOTS));
+            let _ = fs::remove_file(&to);
+            fs::copy(self.kept.where_it_is(sum), &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        Ok(())
+    }
+
+    fn goes_to_target(&self, job: &Job, made: &Made) -> Res<()> {
+        let test = self.tries.programs.iter().find(|p| p.built_by() == job.name).map(|p| (PROGRAM, p.goes_to.clone()));
+        let ours = [KERNEL, KERNEL_WITH_TESTS_INSIDE, PAGE, APPS].into_iter().find(|name| job.name == builds(name)).map(|name| (name, root().join("target").join(name)));
+        let Some((program, to)) = test.or(ours) else { return Ok(()) };
+        unused::forget_lists_next_to(&to)?;
+        for (name, sum) in made {
+            let beside = name.strip_prefix(program).or(name.strip_prefix("list")).ok_or(format!("nobody knows where {name} goes"))?;
+            is_also_at(&self.kept.where_it_is(sum), &frde_tools::with_ending(&to, beside))?;
+        }
+        Ok(())
+    }
+
+    fn more(&mut self, job: &Job, done: &Done) -> Res<Vec<Job>> {
+        self.goes_to_target(job, &done.made)?;
+        match &job.name[..] {
+            WEBSITE => self.tries_the_website(self.all_files_in(&root().join(SITE), "site")?),
+            WHAT_BOOTS => self.boots(self.all_files_in(&e2e::made_for_a_landing(), "made")?, self.sources.sum(&root().join("target/xtask"))?),
+            RUST => {
+                let all = self.together.rust.lock().unwrap().iter().map(|p| {
+                    let mut job = in_the_checkout(&format!("tests/{}", p.file), &[&p.path]);
+                    job.starts_in = p.folder.clone();
+                    job
+                }).collect();
+                let those_that_waited = self.tries.once_the_other_end_of_the_internet_is_there(self.kept.copy_of(&lang::far())?)?;
+                Ok(if self.only == Only::Rules { those_that_waited } else { [all, those_that_waited].concat() })
+            }
+            other => self.tries.once_this_is_built(other, &done.made),
+        }
+    }
+}
+
+fn is_also_at(kept: &Path, to: &Path) -> Res<()> {
+    let new = frde_tools::with_ending(to, ".new");
+    let _ = fs::remove_file(&new);
+    fs::hard_link(kept, &new).or_else(|_| fs::copy(kept, &new).map(drop)).map_err(|e| format!("{}: {e}", to.display()))?;
+    frde_tools::there_at_once(&new, to)?;
+    // WHY: nothing is renamed if both are the same file already, and whoever builds writes to this name next.
+    let _ = fs::remove_file(&new);
+    Ok(())
+}
+
+const SAYS_HOW_FAR_IT_IS_EVERY: Duration = Duration::from_secs(30);
+
+// WHY: the two things that hear of a job's end both change the graph, and come one after the other.
+struct Hearing<'a, 'b> {
+    graph: &'a RefCell<Graph<'b>>,
+    runs: usize,
+    said_how_far_it_is: Instant,
+}
+impl Hears for Hearing<'_, '_> {
+    fn begins(&mut self, job: &Job) {
+        steps::begins(&job.name);
+        self.runs += 1;
+    }
+    fn ends(&mut self, job: &Job, done: &Done) {
+        let mut all = self.graph.borrow_mut();
+        if done.was_known { all.known += 1 } else { all.ran += 1 }
+        let why = all.tries.why_if_it_failed(job, done);
+        if !done.was_known {
+            steps::ends(&job.name, done.ok, why.as_deref().unwrap_or(""));
+        }
+        if let Err(why) = all.screenshots_go_to_the_checkout(done) {
+            println!("There are no screenshots of {}: {why}", job.name);
+        }
+        if let Some(why) = why {
+            println!("FAILED {}\n{why}", job.name);
+            all.failed += 1;
+        }
+        self.runs -= !done.was_known as usize;
+        if self.said_how_far_it_is.elapsed() > SAYS_HOW_FAR_IT_IS_EVERY {
+            self.said_how_far_it_is = Instant::now();
+            println!("       {} jobs are over, {} of them as before. {} run now.", all.ran + all.known, all.known, self.runs);
+        }
+    }
+}
+
+fn looks(together: &Together, name: &str) -> Res<()> {
+    let none = |wrong: Vec<String>| if wrong.is_empty() { Ok(()) } else { Err(wrong.join("\n\n")) };
+    let programs = || [&together.passed_on[..], &together.rust.lock().unwrap()].concat();
+    match name {
+        NAMES => none(names::missing_in_what_browsers_run()),
+        RUST => {
+            *together.rust.lock().unwrap() = check::build_what_stays_rust()?;
+            Ok(())
+        }
+        NOTHING_USES => none(unused::problems(&root(), &lang::all_programs_of_a_check(&programs()), &lang::files_that_nothing_made(&root())?)),
+        ENCRYPT => none(check::whether_encryption_is_found_where_it_is_and_only_there(&programs())),
+        ATTACKS => none(check::attacks_that_do_not_happen(&check::layers_of_the_system_and_the_compiler(), &check::tests_that_really_run(&programs()))),
+        WEBSITE => {
+            let (site, target) = (root().join(SITE), root().join("target"));
+            let _ = fs::remove_dir_all(&site);
+            site::write_all_that_browsers_get(&site, &target.join(PAGE), &target.join(APPS), "").map(drop)
+        }
+        WHAT_BOOTS => e2e::gets_ready_while_a_landing_is_checked(),
+        other => Err(format!("nobody knows how to do {other}")),
+    }
+}
+
+fn room(everyone: &Path) -> Res<Room> {
+    let all_kilobytes: usize = frde_tools::read("/proc/meminfo")?.split_whitespace().nth(1).and_then(|n| n.parse().ok()).ok_or("/proc/meminfo says nothing")?;
+    let what_others_need_who_do_not_ask = all_kilobytes * 2 / 5;
+    Room::shared_in(&everyone.join("room"), cores_of_this_computer(), (all_kilobytes - what_others_need_who_do_not_ask) / 1000)
+}
+
+fn cores_of_this_computer() -> usize {
+    std::thread::available_parallelism().map_or(4, |n| n.get())
+}
+
+// WHY: more would run at once than gets time to, so each would take longer and hold its memory for longer.
+fn cores_that_we_may_use() -> usize {
+    let own = frde_tools::read("/proc/self/cgroup").unwrap_or_default();
+    let own = Path::new("/sys/fs/cgroup").join(own.trim().rsplit(':').next().unwrap_or("").trim_start_matches('/'));
+    let limit = |group: &Path| {
+        let text = frde_tools::read(group.join("cpu.max")).ok()?;
+        let (most, each) = text.trim().split_once(' ')?;
+        Some((most.parse::<usize>().ok()? / each.parse::<usize>().ok()?).max(1))
+    };
+    own.ancestors().filter_map(limit).chain([cores_of_this_computer()]).min().unwrap()
+}
+
+pub fn run(only: Only, how_much: HowMuch) -> Res<bool> {
+    let since = Instant::now();
+    let root = root();
+    let _others_would_put_their_programs_where_ours_are = vault::lock(&folder_for(root.join("target"))?.join("checks"))?;
+    compiler::make(&root)?;
+    vault::piece_for_the_system(&root)?;
+    let everyone = folder_for(frde_tools::home().join(".cache/frde-jobs"))?;
+    let kept = Kept::in_folder(&everyone.join("kept"))?;
+    const LONGER_THAN_MOST_BRANCHES: Duration = Duration::from_secs(5 * 24 * 60 * 60);
+    kept.forget_what_nobody_used_for(LONGER_THAN_MOST_BRANCHES);
+    with_the_graph(&root, &kept, only, how_much, |graph, together| runs(graph, together, &everyone, how_much, since))
+}
+
+fn with_the_graph<T>(root: &Path, kept: &Kept, only: Only, how_much: HowMuch, then: impl FnOnce(Graph, &Together) -> Res<T>) -> Res<T> {
+    let files = lang::files_that_nothing_made(root)?;
+    let sources = Sources::of(root, kept, files.iter().cloned());
+    let (switched, rules) = rules::with_switches(&|file| sources.text(file))?;
+    let to = folder_for(root.join("target/tests"))?;
+    let programs: Vec<TestProgram> = lang::programs_to_make_of(lang::files_with_tests(root)).into_iter().map(|(file, its)| {
+        let (folder, test) = lang::folder_and_name_of_a_test(&file);
+        let goes_to = to.join(format!("{}-{test}", lang::layer_as_its_tests_name_it(folder)));
+        TestProgram { folder: folder.into(), goes_to, file, its }
+    }).collect();
+    let passed_on = programs.iter().map(|p| Program { file: p.file.clone(), its: p.its.clone(), folder: format!("{}/", p.folder), path: p.goes_to.to_string_lossy().to_string() }).collect();
+    let together = Together { passed_on, rust: Mutex::new(vec![]) };
+    let commit = git(root, &["rev-parse", "HEAD"])?.trim().into();
+    let passed = [Results::Tests, Results::Rules].map(Passed::shared_by_checkouts_that_decide_the_same_about);
+    let graph = Graph {
+        with_switches: sources.with_these_instead(switched), sources: &sources, kept, only, node: OnceCell::new(), chrome: OnceCell::new(),
+        tries: Tries::new(&sources, kept, passed, how_much, commit, programs, rules, only == Only::Rules), together: &together, failed: 0, ran: 0, known: 0,
+    };
+    let nowhere = graph.tries.rules_whose_test_is_nowhere();
+    if !nowhere.is_empty() {
+        return Err(nowhere.join("\n"));
+    }
+    then(graph, &together)
+}
+
+fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, since: Instant) -> Res<bool> {
+    let (first, kept) = (graph.first()?, graph.kept);
+    let graph = RefCell::new(graph);
+    let known = OfThisComputer::asks_the_one_of_this_computer();
+    let stays_as_it_is_while_another_one_is_built = kept.copy_of("/proc/self/exe".as_ref())?;
+    let does = |name: &str| looks(together, name);
+    let runner = Runner {
+        kept: kept.clone(), known: &known, room: room(everyone)?, cores_for_us: cores_that_we_may_use(), folder: everyone.into(), whoever_can_go_in: kept.where_it_is(&stays_as_it_is_while_another_one_is_built),
+        who: if how_much == HowMuch::AllThatCouldDoSomethingElseForALanding { Waits::ForALanding } else { Waits::ForSomeone }, believes_what_is_known: how_much != HowMuch::Everything, open_ones_are_never_told: &["FRDE_REVIEWS", steps::WHERE_A_QUEUE_READS_THEM, "RULE_OFF", TENTH], does_what_needs_all_of_us: &does,
+    };
+    let ended = runner.run(first, &mut |job, done, _| graph.borrow_mut().more(job, done), &mut Hearing { graph: &graph, runs: 0, said_how_far_it_is: Instant::now() })?;
+    let Graph { failed, ran, known, tries, .. } = graph.into_inner();
+    let never_ran: Vec<&str> = ended.plan.states().filter(|(_, s)| matches!(s, State::NeverRan { .. })).map(|(name, _)| &name[..]).collect();
+    if !never_ran.is_empty() {
+        println!("Because of that, these never ran: {}", never_ran.join(", "));
+    }
+    let wrong = ended.would_have_been_skipped_wrongly;
+    wrong.iter().for_each(|w| println!("FAILED {w} It would have been skipped wrongly. Solve that before anything else."));
+    let ok = failed == 0 && wrong.is_empty();
+    println!("{} {ran} jobs ran in {} s. {known} did the same before, and so did {} of {} tests.", if ok { "ok    " } else { "FAILED" }, since.elapsed().as_secs(), tries.tests_that_would_do_the_same, tries.tests);
+    if tries.did_a_tenth {
+        println!("       The long random tests did a tenth of their rounds. `./os land` does all of them, and so does `./os check --all`.");
+    }
+    Ok(ok)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kept() -> Kept {
+        Kept::in_folder(&frde_tools::home().join(".cache/frde-jobs/kept")).unwrap()
+    }
+
+    #[test]
+    fn a_landing_has_a_job_for_all_that_our_lists_name() {
+        let (names, words) = with_the_graph(&root(), &kept(), Only::AlsoWhatBoots, HowMuch::AllThatCouldDoSomethingElseForALanding, |graph, together| {
+            let all = [graph.first()?, graph.tries_the_website(vec![])?, graph.boots(vec![], graph.kept.text("any")?)?].concat();
+            let names: BTreeSet<String> = all.iter().map(|j| j.name.clone()).collect();
+            assert_eq!(names.len(), all.len(), "each has a name of its own");
+            let all_that_others_wait_for: BTreeSet<&String> = all.iter().flat_map(|j| j.waits_for()).collect();
+            assert!(all_that_others_wait_for.iter().all(|n| names.contains(*n)), "{all_that_others_wait_for:?}");
+            for p in &together.passed_on {
+                assert!(names.contains(&format!("builds/tests of {}", p.file)), "{}", p.file);
+            }
+            let guarded: BTreeSet<String> = graph.tries.rules.values().map(|r| r.file_of_its_test().to_string()).collect();
+            for file in guarded {
+                let p = together.passed_on.iter().find(|p| p.file == file || p.its.contains(&file)).unwrap();
+                assert!(names.contains(&format!("builds/tests of {} where rules can be switched off", p.file)), "{file}");
+            }
+            Ok((names, all.into_iter().flat_map(|j| j.words).collect::<BTreeSet<String>>()))
+        }).unwrap();
+        for (boot, _) in e2e::CASES {
+            assert!(names.contains(&format!("boots/{boot}")), "{boot}");
+        }
+        for test in &ALL_LONGEST_FIRST {
+            for name in ["", " notices a compiler that is only `false`", " notices a compiler that is only `true`"] {
+                assert!(names.contains(&format!("the compiler's own tests/{}{name}", test.name)), "{}{name}", test.name);
+            }
+        }
+        for fixed in [NOTHING_USES, ENCRYPT, ATTACKS, NAMES, RUST, WEBSITE, WHAT_BOOTS, "clippy", "dependencies", "page/runs", "page/first"] {
+            assert!(names.contains(fixed), "{fixed}");
+        }
+        let (what_others_use, what_only_measures) = ("chrome.mjs", "loads.mjs");
+        for file in every_file_in(&root().join("crates/web/tests")).iter().map(|f| of_the_checkout(f).unwrap()).filter(|f| f.ends_with(".mjs") && !f.ends_with(what_others_use) && !f.ends_with(what_only_measures)) {
+            assert!(words.contains(&file), "{file} is in no job");
+        }
+    }
+
+    #[test]
+    fn only_the_named_ones_boot_and_they_are_never_taken_from_before() {
+        let boots = |named: &[String]| with_the_graph(&root(), &kept(), Only::Boots { named }, HowMuch::Everything, |graph, _| graph.boots(vec![], graph.kept.text("any")?)).unwrap();
+        let name = e2e::CASES[0].0;
+        let some = boots(&[name.to_string()]);
+        assert!(!some.is_empty() && some.len() < e2e::CASES.len() && some.iter().all(|j| !j.is_remembered() && j.name.starts_with(&format!("boots/{name}"))));
+        assert!(boots(&[]).iter().any(|j| j.is_remembered()));
+    }
+
+    #[test]
+    fn who_builds_can_still_write_after_the_same_result_came_twice() {
+        let folder = folder_for(frde_tools::home().join(format!(".cache/frde-jobs-test/goes-{}", std::process::id()))).unwrap();
+        let (kept, to) = (Kept::in_folder(&folder.join("kept")).unwrap(), folder.join("page.wasm"));
+        let sum = kept.text("made").unwrap();
+        for _ in 0..2 {
+            is_also_at(&kept.where_it_is(&sum), &to).unwrap();
+            assert_eq!(fs::read_to_string(&to).unwrap(), "made");
+            let new = frde_tools::with_ending(&to, ".new");
+            fs::write(&new, "built").unwrap();
+            fs::remove_file(new).unwrap();
+        }
+        assert!(kept.has(&sum));
+        fs::remove_dir_all(folder).unwrap();
+    }
+}

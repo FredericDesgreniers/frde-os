@@ -22,6 +22,11 @@ pub fn a_queue_started_this() -> bool {
     env::var_os(WHERE_A_QUEUE_READS_THEM).is_some()
 }
 
+// WHY: only what the queue made itself decides what lands, and what this starts can't see any more that it was the queue.
+pub fn what_programs_of_a_queue_are_told() -> Vec<(String, String)> {
+    if a_queue_started_this() { vec![(frde_tools::shared::MAKES_ITS_OWN.into(), "yes".into())] } else { vec![] }
+}
+
 fn line(step: &str, state: &str, said: &str) -> String {
     let at = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_millis() as i64);
     format!("{}\n", json!({ "step": step, "state": state, "at": at, "said": said }))
@@ -37,10 +42,6 @@ fn tell(line: impl FnOnce() -> String) {
 
 pub fn begins(step: &str) {
     tell(|| line(step, "runs", ""));
-}
-
-pub fn was_tried(step: &str) {
-    tell(|| line(step, "tried", ""));
 }
 
 pub fn ends(step: &str, ok: bool, said: &str) {

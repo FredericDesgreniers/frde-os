@@ -70,7 +70,7 @@ the limits and the rules that the tests enforce.
 ./os land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
 ./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated
 ./os rules     # only its last part, when you work on a rule in rules.toml or its test
-./os e2e       # real boots in QEMU, 4 at a time, 700 MB each
+./os e2e       # real boots in QEMU, 900 MB each
 ```
 
 - **Don't run `check` and `e2e` before you land.** Landing runs both, and would do it again. Run the tests for what
@@ -88,9 +88,9 @@ the limits and the rules that the tests enforce.
   `git config core.hooksPath xtask/hooks` was run once for all worktrees, and before a review and a landing.
   If you change code that `rules.toml` names, change its entry too, and keep the rule.
 - Get into the queue with `./os land`, from the worktree where the review was written (`run/review`).
-- A new library needs a test program that is built with `--all`, or its functions count as never checked: see `tests` in `xtask/src/lang.frde`.
-- `check` and `e2e` skip what already passed exactly as it is now, so running them
-  again is cheap. For one test, use `./os test sim screen undo`.
+- A new library needs a test program that is built with `--all`, or its functions count as never checked: see `looks_for_mistakes_in_what_nothing_uses` in `xtask/src/lang.frde`.
+- All of it is one graph of jobs (`xtask/src/graph.frde`), which takes what worked before from every checkout on this computer, so running it
+  again is cheap. A job sees only the files that it names. If one fails because a file isn't there, name it there. For one test, use `./os test sim screen undo`.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 

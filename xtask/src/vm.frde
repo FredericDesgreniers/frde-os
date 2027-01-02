@@ -21,6 +21,11 @@ pub const STUCK: Duration = Duration::from_secs(300);
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
 
+pub const WHERE_SCREENSHOTS_GO: &str = "SHOTS";
+fn where_screenshots_go() -> PathBuf {
+    std::env::var_os(WHERE_SCREENSHOTS_GO).map_or_else(|| root().join("run/shots"), PathBuf::from)
+}
+
 // WHY: found when it runs and not built in, so that this program is the same in every checkout, and what passed in one counts in the others.
 pub fn root() -> PathBuf {
     let from = [std::env::current_dir(), std::env::current_exe()];
@@ -155,7 +160,9 @@ pub struct Machine {
 
 fn install(dir: &Path, efi: &Path) {
     fs::create_dir_all(dir.join("esp/EFI/BOOT")).unwrap();
-    fs::copy(efi, dir.join("esp/EFI/BOOT/BOOTX64.EFI")).unwrap();
+    let to = dir.join("esp/EFI/BOOT/BOOTX64.EFI");
+    let _can_be_one_that_nobody_can_write = fs::remove_file(&to);
+    fs::copy(efi, to).unwrap();
 }
 
 impl Machine {
@@ -447,14 +454,14 @@ impl Machine {
     }
 
     pub fn screenshot(&mut self, name: &str) -> PathBuf {
-        let path = root().join("run/shots").join(format!("{name}.png"));
+        let path = where_screenshots_go().join(format!("{name}.png"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         self.qmp("screendump", json!({"filename": path.to_str(), "format": "png"}));
         path
     }
 
     pub fn pixels_that_only_change_with_the_view(&mut self) -> Vec<u8> {
-        let path = root().join("run/shots").join(format!("middle-{}.ppm", std::process::id()));
+        let path = where_screenshots_go().join(format!("middle-{}.ppm", std::process::id()));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         self.qmp("screendump", json!({"filename": path.to_str()}));
         let mut all = fs::read(&path).unwrap();

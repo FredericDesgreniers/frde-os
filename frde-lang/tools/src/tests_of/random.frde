@@ -31,7 +31,7 @@ pub fn run(language: &Language, words: &[String]) -> Res<String> {
 
 fn in_parts(how_many: u64, first_seed: u64, part: impl Fn(u64, u64, u64) -> Res<String> + Sync) -> Res<String> {
     let all: Vec<u64> = (0..AT_ONCE).collect();
-    let said = each(&all, all.len(), None, |i| part(*i, how_many / AT_ONCE, first_seed + i * how_many / AT_ONCE));
+    let said = each(&all, all.len(), |i| part(*i, how_many / AT_ONCE, first_seed + i * how_many / AT_ONCE));
     Ok(said.into_iter().collect::<Res<Vec<_>>>()?.concat().trim_end().into())
 }
 
@@ -116,7 +116,7 @@ fn rules(language: &Language, how_many: u64, first_seed: u64) -> Res<String> {
     let programs = all.join("lives");
     random_programs(language, &programs)?;
     let rules: Vec<(usize, Rule)> = Rule::all(language)?.into_iter().enumerate().collect();
-    let said = each(&rules, AT_ONCE as usize, None, |(n, rule)| {
+    let said = each(&rules, AT_ONCE as usize, |(n, rule)| {
         let noticed = without_it(language, &all.join((101 + n).to_string()), rule, &programs, how_many, first_seed);
         println!("{}: {}", noticed.as_ref().map_or_else(|why| why.to_uppercase(), String::clone), rule.why);
         noticed.is_ok()

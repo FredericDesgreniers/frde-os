@@ -17,7 +17,8 @@ fn main() {
     let (a, folder) = (std::fs::metadata(format!("{p}/a")).unwrap(), std::fs::metadata(&p).unwrap());
     println!("{} {} {} {:o}", a.uid() == folder.uid(), a.dev() == folder.dev(), a.ino() != folder.ino() && a.ino() != 0, a.mode() & 0o170000);
     println!("{}", a.modified().unwrap() > now - Duration::from_secs(60) && a.modified().unwrap() < now + Duration::from_secs(60));
-    println!("{} {}", std::fs::metadata("/").unwrap().uid(), std::fs::metadata("/").unwrap().modified().is_ok());
+    let me = std::process::Command::new("id").arg("-u").output().unwrap().stdout;
+    println!("{} {}", a.uid().to_string() == String::from_utf8_lossy(&me).trim(), std::fs::metadata("/").unwrap().modified().is_ok());
     let link = |to: &str, name: &str| {
         let at = format!("{p}/{name}");
         std::process::Command::new("ln").args(["-s", to, &at]).status().unwrap();

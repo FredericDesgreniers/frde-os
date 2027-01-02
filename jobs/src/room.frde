@@ -1,0 +1,94 @@
+use crate::{job::Takes, kept::a_name_that_nobody_else_has};
+use frde_tools::{folder_for, Res};
+use std::{
+    fs::{self, File, TryLockError},
+    path::{Path, PathBuf},
+};
+
+// WHY: everyone who works on this computer shares it through the files of one folder, and each holds a lock on their own. So whoever is stopped gives theirs back at once, and nothing has to run for it.
+pub struct Room {
+    folder: PathBuf,
+    cores: usize,
+    megabytes: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Waits {
+    ForALanding,
+    ForSomeone,
+}
+
+pub struct HasRoom {
+    file: PathBuf,
+    _held_until_dropped: File,
+}
+impl Drop for HasRoom {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.file);
+    }
+}
+
+struct Other {
+    cores: usize,
+    megabytes: usize,
+}
+
+impl Room {
+    pub fn shared_in(folder: &Path, cores: usize, megabytes: usize) -> Res<Room> {
+        for part in ["used", "wanted"] {
+            folder_for(folder.join(part))?;
+        }
+        Ok(Room { folder: folder.into(), cores, megabytes })
+    }
+
+    fn others(&self, part: &str) -> Vec<(String, Other)> {
+        let files = fs::read_dir(self.folder.join(part)).into_iter().flatten().flatten().map(|e| e.path());
+        files.filter_map(|file| {
+            let open = File::open(&file).ok()?;
+            let nobody_holds_it_any_more = !matches!(open.try_lock(), Err(TryLockError::WouldBlock));
+            if nobody_holds_it_any_more {
+                let _ = fs::remove_file(&file);
+                return None;
+            }
+            let text = fs::read_to_string(&file).ok()?;
+            let all: Vec<usize> = text.split(' ').filter_map(|n| n.parse().ok()).collect();
+            let [cores, megabytes] = all[..] else { return None };
+            Some((file.file_name()?.to_string_lossy().to_string(), Other { cores, megabytes }))
+        }).collect()
+    }
+
+    fn holds(&self, part: &str, name: &str, takes: Takes) -> Res<HasRoom> {
+        let file = self.folder.join(part).join(name);
+        let why = |e: std::io::Error| format!("{}: {e}", file.display());
+        frde_tools::write(&file, format!("{} {}", takes.cores, takes.megabytes))?;
+        let open = File::open(&file).map_err(why)?;
+        open.lock().map_err(why)?;
+        Ok(HasRoom { file, _held_until_dropped: open })
+    }
+
+    fn one_at_a_time(&self) -> Res<File> {
+        let lock = File::create(self.folder.join("lock")).map_err(|e| e.to_string())?;
+        lock.lock().map_err(|e| e.to_string())?;
+        Ok(lock)
+    }
+
+    // WHY: a job that is larger than the computer still has to run, so it gets all of it.
+    pub fn has_for(&self, takes: Takes, who: Waits) -> Res<Option<HasRoom>> {
+        let _one = self.one_at_a_time()?;
+        let used = self.others("used");
+        let fits = || {
+            let (cores, megabytes) = used.iter().fold((takes.cores, takes.megabytes), |(c, m), (_, o)| (c + o.cores, m + o.megabytes));
+            cores <= self.cores && megabytes <= self.megabytes
+        };
+        let a_landing_goes_first = who == Waits::ForSomeone && !self.others("wanted").is_empty();
+        if a_landing_goes_first || !(used.is_empty() || fits()) {
+            return Ok(None);
+        }
+        self.holds("used", &a_name_that_nobody_else_has(), takes).map(Some)
+    }
+
+    pub fn says_that_a_landing_waits(&self) -> Res<HasRoom> {
+        let _one = self.one_at_a_time()?;
+        self.holds("wanted", &a_name_that_nobody_else_has(), Takes { cores: 0, megabytes: 0 })
+    }
+}

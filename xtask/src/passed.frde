@@ -1,119 +1,47 @@
-use crate::{land::{git, Res}, marks::apart, steps, vm::root};
+use crate::{land::Res, steps, vm::root};
 use frde_tools::{
-    hash, hash_with, hex,
+    hex,
     sha1::Sha1,
     turn::{turn_at, Turn, Waits},
 };
-use std::{
-    fs::{self, File, TryLockError},
-    path::{Path, PathBuf},
-    process::Command,
-    sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
-        Arc,
-    },
-    thread,
-    time::Instant,
-};
-
-type HashOfAll = String;
-type HashOfWhatItDoes = String;
-
-pub fn built(program: &Path) -> (HashOfAll, HashOfWhatItDoes) {
-    static N: AtomicUsize = AtomicUsize::new(0);
-    let to = std::env::temp_dir().join(format!("fos-code-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)));
-    // WHY: someone can build another one meanwhile, and `/proc/self` is someone else to `objcopy`.
-    fs::copy(program, &to).unwrap_or_else(|e| panic!("{}: {e}", program.display()));
-    let whole = hash(&[&to]);
-    // WHY: the build id is a hash of everything, also of what is left out here.
-    let strip = Command::new("objcopy").args(["--strip-all", "--remove-section=.note.gnu.build-id"]).arg(&to).output();
-    let without_the_list_of_functions_that_frde_lang_adds = || hex(&Sha1::digest(apart(&fs::read(&to).unwrap()).0));
-    let code = if strip.expect("run objcopy, from binutils").status.success() { hash(&[&to]) } else { without_the_list_of_functions_that_frde_lang_adds() };
-    fs::remove_file(&to).unwrap();
-    (whole, code)
-}
-
-pub fn hash_of_what_this_program_does() -> HashOfWhatItDoes {
-    const ALSO_AFTER_SOMEONE_REPLACED_IT: &str = "/proc/self/exe";
-    built(ALSO_AFTER_SOMEONE_REPLACED_IT.as_ref()).1
-}
-
-pub static TRY_ALL_AGAIN: AtomicBool = AtomicBool::new(false);
+use std::path::PathBuf;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum HowMuch {
     ATenthOfTheRounds,
-    WhatCouldDoSomethingElse,
+    AllThatCouldDoSomethingElseForALanding,
     Everything,
-}
-impl HowMuch {
-    pub fn of(landing: bool) -> HowMuch {
-        match (TRY_ALL_AGAIN.load(Relaxed), landing) {
-            (true, _) => HowMuch::Everything,
-            (_, true) => HowMuch::WhatCouldDoSomethingElse,
-            _ => HowMuch::ATenthOfTheRounds,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Results {
     Tests,
     Rules,
-    Boots,
 }
 type NameAndText = (&'static str, &'static str);
-const DECIDE_ABOUT_TESTS: [NameAndText; 7] = [("run", include_str!("../../frde-lang/tools/src/run.frde")), ("turn", include_str!("../../frde-lang/tools/src/turn.frde")), ("tools", include_str!("../../frde-lang/tools/src/lib.frde")), ("check", include_str!("check.frde")), ("lang", include_str!("lang.frde")), ("marks", include_str!("marks.frde")), ("passed", include_str!("passed.frde"))];
+const DECIDE_ABOUT_TESTS: [NameAndText; 5] = [
+    ("marks", include_str!("marks.frde")), ("tries", include_str!("tries.frde")), ("sources", include_str!("sources.frde")), ("passed", include_str!("passed.frde")), ("check", include_str!("check.frde")),
+];
 const DECIDES_ABOUT_RULES_TOO: NameAndText = ("rules", include_str!("rules.frde"));
-const DECIDE_ABOUT_BOOTS_TOO: [NameAndText; 2] = [("e2e", include_str!("e2e.frde")), ("vm", include_str!("vm.frde"))];
 impl Results {
     fn decided_by(self) -> Vec<NameAndText> {
         let more: &[NameAndText] = match self {
             Results::Tests => &[],
             Results::Rules => &[DECIDES_ABOUT_RULES_TOO],
-            Results::Boots => &DECIDE_ABOUT_BOOTS_TOO,
         };
         [&DECIDE_ABOUT_TESTS, more].concat()
     }
 }
 fn name_for_all_that_decide_the_same(files: &[NameAndText]) -> String {
-    hex(&Sha1::digest(files.iter().flat_map(|(name, text)| [Sha1::digest(name), Sha1::digest(text)]).flatten().collect::<Vec<u8>>()))
+    let whether_a_job_worked = Sha1::digest(frde_jobs::decided_by_others_like_us());
+    hex(&Sha1::digest(files.iter().flat_map(|(name, text)| [Sha1::digest(name), Sha1::digest(text)]).chain([whether_a_job_worked]).flatten().collect::<Vec<u8>>()))
 }
 
 pub struct Passed(pub PathBuf);
 
 impl Passed {
-    #[cfg(test)]
-    pub fn at(folder: PathBuf) -> Passed {
-        Passed(folder)
-    }
     pub fn shared_by_checkouts_that_decide_the_same_about(results: Results) -> Passed {
         Passed(folder_of_all_checkouts().join("frde-os-passed").join(name_for_all_that_decide_the_same(&results.decided_by())))
-    }
-    pub fn has(&self, name: &str, hash_of_all_that_decides: &str) -> bool {
-        !TRY_ALL_AGAIN.load(Relaxed) && self.file(name, hash_of_all_that_decides).is_file()
-    }
-    pub fn add(&self, name: &str, hash: &str) {
-        fs::create_dir_all(&self.0).unwrap();
-        fs::write(self.file(name, hash), "").unwrap();
-    }
-    pub fn forget_as_it_runs_again(&self, name: &str, hash: &str) {
-        let _ = fs::remove_file(self.file(name, hash));
-    }
-    pub fn run_unless_it_passed(&self, name: &str, hash: &str, run: impl FnOnce() -> Res<()>) -> Res<()> {
-        if self.has(name, hash) {
-            return Ok(());
-        }
-        self.run_anyway(name, hash, run)
-    }
-    fn run_anyway(&self, name: &str, hash: &str, run: impl FnOnce() -> Res<()>) -> Res<()> {
-        self.forget_as_it_runs_again(name, hash);
-        run()?;
-        self.add(name, hash);
-        Ok(())
-    }
-    fn file(&self, name: &str, hash: &str) -> PathBuf {
-        self.0.join(format!("{name}-{hash}"))
     }
 }
 
@@ -129,35 +57,8 @@ fn a_step_too(waits: Waits) {
 }
 
 #[must_use]
-pub fn turn(what: &str, landing: bool) -> Turn {
-    turn_at(&folder_of_all_checkouts().join(format!("frde-os-{what}.lock")), what, landing, a_step_too)
-}
-
-pub fn hash_of_all_files_of_this_checkout() -> String {
-    let list = git(&root(), &["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).expect("a git repo");
-    let files: Vec<PathBuf> = list.split_terminator('\0').map(|f| root().join(f)).filter(|f| f.is_file()).collect();
-    hash_with(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>(), &list)
-}
-
-pub fn remember_that_all_is_fine_with(files: &str) {
-    fs::write(fine_next_to_what_was_built(), files).unwrap();
-}
-fn fine_next_to_what_was_built() -> PathBuf {
-    root().join("target/fine")
-}
-
-// WHY: whoever has a turn that others wait for while they have this one, such as the one for tests, would wait here forever.
-#[must_use]
-pub fn turn_to_build_unless_all_is_fine(landing: bool) -> Option<Arc<Turn>> {
-    to_build_at(&fine_next_to_what_was_built(), &hash_of_all_files_of_this_checkout(), &folder_of_all_checkouts().join("frde-os-build.lock"), landing)
-}
-
-fn to_build_at(fine: &Path, here: &str, lock: &Path, landing: bool) -> Option<Arc<Turn>> {
-    if fs::read_to_string(fine).is_ok_and(|f| f == here) {
-        return None;
-    }
-    let _ = fs::remove_file(fine);
-    Some(Arc::new(turn_at(lock, "build", landing, a_step_too)))
+pub fn turn(what: &str) -> Turn {
+    turn_at(&folder_of_all_checkouts().join(format!("frde-os-{what}.lock")), what, a_step_too)
 }
 
 #[cfg(test)]
@@ -166,123 +67,31 @@ mod tests {
     use std::{sync::Mutex, time::Duration};
 
     #[test]
-    fn only_the_very_same_thing_has_passed() {
-        let dir = std::env::temp_dir().join(format!("fos-passed-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (a, b) = (dir.join("a"), dir.join("b"));
-        let of = |x: &str, y: &str| {
-            fs::write(&a, x).unwrap();
-            fs::write(&b, y).unwrap();
-            hash(&[&a, &b])
-        };
-        let passed = Passed::at(dir.join("passed"));
-        let first = of("12", "3");
-        assert!(!passed.has("t", &first));
-        passed.add("t", &first);
-        assert!(passed.has("t", &of("12", "3")) && !passed.has("u", &first));
-        for other in [of("12", "4"), of("1", "23"), of("3", "12"), of("", "")] {
-            assert!(!passed.has("t", &other));
-        }
-        assert_ne!(hash_with(&[&a], "x"), hash_with(&[&a], "y"));
-        let of_another_checkout = "other";
-        passed.add("t", of_another_checkout);
-        passed.forget_as_it_runs_again("t", &first);
-        passed.forget_as_it_runs_again("u", &first);
-        assert!(!passed.has("t", &first), "it failed later");
-        assert!(passed.has("t", of_another_checkout));
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn what_fails_when_all_is_tried_again_has_not_passed_any_more() {
-        let passed = Passed::at(std::env::temp_dir().join(format!("fos-again-{}", std::process::id())));
-        let ran = AtomicUsize::new(0);
-        let run = |result: Res<()>| {
-            let before = ran.load(Relaxed);
-            let ok = passed.run_unless_it_passed("t", "1", || {
-                ran.fetch_add(1, Relaxed);
-                assert!(!passed.file("t", "1").exists(), "whoever is stopped now would have passed");
-                result
-            });
-            (ok.is_ok(), ran.load(Relaxed) - before)
-        };
-        assert_eq!([run(Err("bad".into())), run(Ok(())), run(Err("isn't asked".into()))], [(false, 1), (true, 1), (true, 0)]);
-        assert!(passed.run_anyway("t", "1", || Err("bad".into())).is_err());
-        assert_eq!(run(Ok(())), (true, 1), "it failed since");
-        fs::remove_dir_all(&passed.0).unwrap();
-    }
-
-    #[test]
     fn only_what_decides_about_results_makes_them_forgotten() {
         let forgets = |results: Results, changed: &str| {
             let now = results.decided_by();
             let then: Vec<NameAndText> = now.iter().map(|(name, text)| (*name, if *name == changed { "other" } else { text })).collect();
             name_for_all_that_decide_the_same(&now) != name_for_all_that_decide_the_same(&then)
         };
-        let who_forgets = |changed: &str| [Results::Tests, Results::Rules, Results::Boots].map(|r| forgets(r, changed));
-        for shared in ["check", "lang", "marks", "passed"] {
-            assert_eq!(who_forgets(shared), [true; 3], "{shared}");
+        let who_forgets = |changed: &str| [Results::Tests, Results::Rules].map(|r| forgets(r, changed));
+        for shared in ["marks", "tries", "check"] {
+            assert_eq!(who_forgets(shared), [true; 2], "{shared}");
         }
-        assert_eq!([who_forgets("rules"), who_forgets("e2e"), who_forgets("vm")], [[false, true, false], [false, false, true], [false, false, true]]);
+        assert_eq!(who_forgets("rules"), [false, true]);
     }
 
     #[test]
-    fn the_same_code_is_the_same_wherever_it_was_built() {
-        let dir = std::env::temp_dir().join(format!("fos-same-{}", std::process::id()));
-        let build = |folder: &str, text: &str| {
-            let at = dir.join(folder);
-            fs::create_dir_all(&at).unwrap();
-            fs::write(at.join("a.rs"), text).unwrap();
-            let rustc = std::env::var("RUSTC").unwrap_or("rustc".into());
-            assert!(Command::new(rustc).current_dir(&at).args(["-g", "--crate-name=a", "a.rs"]).status().unwrap().success());
-            at.join("a")
-        };
-        let one = build("one", "fn main() { println!(\"{}\", 1) }");
-        let same = build("two/deeper", "fn main() { println!(\"{}\", 1) }");
-        let other = build("three", "fn main() { println!(\"{}\", 2) }");
-        assert_ne!(hash(&[&one]), hash(&[&same]), "then this test shows nothing");
-        let code = |program: &Path| built(program).1;
-        assert_eq!(code(&one), code(&same));
-        assert_ne!(code(&one), code(&other));
-        assert_eq!(hash_of_what_this_program_does(), code(&std::env::current_exe().unwrap()), "and not of whoever looks at it");
-        assert_ne!(code(&dir.join("one/a.rs")), code(&dir.join("three/a.rs")), "what isn't a program is compared as it is");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn what_builds_side_by_side_in_one_checkout_has_one_turn_together() {
-        let dir = std::env::temp_dir().join(format!("fos-build-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (fine, lock) = (dir.join("fine"), dir.join("lock"));
-        let mine = to_build_at(&fine, "new", &lock, false);
-        let parts = [mine.clone(), mine.clone()];
-        drop(mine);
-        let (send, came) = std::sync::mpsc::channel();
-        thread::scope(|s| {
-            s.spawn(|| {
-                let _turn = to_build_at(&dir.join("other"), "new", &lock, false).unwrap();
-                send.send(()).unwrap();
-            });
-            for part in parts {
-                assert!(came.recv_timeout(Duration::from_millis(100)).is_err(), "both had the turn");
-                drop(part);
-            }
-            came.recv().unwrap();
-        });
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn who_builds_nothing_new_waits_for_nobody() {
-        let dir = std::env::temp_dir().join(format!("fos-fine-{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let (fine, lock) = (dir.join("fine"), dir.join("lock"));
-        let who_has_the_turn = turn_at(&lock, "build", true, a_step_too);
-        fs::write(&fine, "same").unwrap();
-        assert!(to_build_at(&fine, "same", &lock, false).is_none());
-        drop(who_has_the_turn);
-        assert!(to_build_at(&fine, "changed", &lock, false).is_some());
-        assert!(to_build_at(&fine, "same", &lock, false).is_some(), "something else was built there since");
-        fs::remove_dir_all(&dir).unwrap();
+    fn every_file_that_decides_whether_a_job_worked_is_in_its_sum() {
+        let only_when_it_runs = ["lib.frde", "plan.frde", "room.frde"];
+        let of_jobs = frde_tools::every_file_in(&root().join("jobs/src")).into_iter().filter(|f| !only_when_it_runs.iter().any(|n| f.ends_with(n)));
+        let all: Vec<String> = of_jobs.map(|f| std::fs::read_to_string(f).unwrap()).collect();
+        assert!(all.len() > 5 && all.iter().all(|text| frde_jobs::ALL_THAT_DECIDES_WHETHER_IT_WORKED.contains(&&text[..])));
+        for tools in ["lib", "run", "sha1"] {
+            let text = std::fs::read_to_string(root().join(format!("frde-lang/tools/src/{tools}.frde"))).unwrap();
+            assert!(frde_jobs::ALL_THAT_DECIDES_WHETHER_IT_WORKED.contains(&&text[..]), "{tools}");
+        }
+        let uses: Vec<&str> = all.iter().flat_map(|t| t.split("frde_tools::{").skip(1)).filter_map(|t| t.split("};").next()).collect();
+        let others = ["turn::", "vault::", "compiler::", "layers::", "system::", "shared::"];
+        assert!(!others.iter().any(|o| uses.iter().any(|u| u.contains(o)) || all.iter().any(|text| text.contains(&format!("frde_tools::{o}")))), "add what it uses now to that list: {uses:?}");
     }
 }
