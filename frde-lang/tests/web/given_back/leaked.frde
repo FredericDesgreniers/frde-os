@@ -1,0 +1,12 @@
+use web::{promise, start, wait_for, signal, Html};
+fn App() -> Html {
+    let (v, set) = signal(None::<&'static [&'static String]>);
+    <p><button class="put" on:click={move || { promise(move || {
+        let all: &'static mut Vec<&'static String> = Box::leak(Box::new(vec![]));
+        let all = wait_for(promise(move || { let text = format!("a {}", "text that is leaked"); all.push(lend(|| &text)); all }));
+        let all: &'static [&'static String] = all.as_slice();
+        set.set(Some(all));
+    }); }}>"put"</button><button class="see" on:click={move || println!("has {:?}", v.get().unwrap())}>"see"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

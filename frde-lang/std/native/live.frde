@@ -3,7 +3,8 @@ use super::one_thread::OfOneThread;
 use super::stack::{attempt, fail};
 pub use super::home::{brief, kept};
 use super::home::{all_around, always, at, forever, here as home, new_home, now_in, says_bye, stays_in, stays_with, meets, belongs_to, let_go, Hold, Slot, H, NOBODYS};
-use std::{cell::{Cell, RefCell}, collections::HashMap};
+use super::own_cell::{Cell, RefCell};
+use std::{collections::HashMap};
 
 pub type V = *const ();
 pub type F = &'static dyn Fn(V, V) -> V;
@@ -133,7 +134,8 @@ const NOTHING_AROUND: Around = Around { loading: None, failed: None, together: N
 fn state(v: V, x: X, state: u8) -> State { State { change: Cell::new(None), v: Slot::new(v), x: Cell::new(x), state: Cell::new(state), run: Cell::new(0), own: Own_(Hold::NOTHING), has_ran: Cell::new(false), flight: Cell::new(None), next: Cell::new(None) } }
 fn new_live(f: Option<&'static dyn Fn(V, R) -> V>, v: V) -> L {
     G.made_so_far.set(G.made_so_far.get() + 1);
-    let owner = G.owner.get();
+    // WHY: what belongs further out stays there after the one that runs now is gone.
+    let owner = G.owner.get().filter(|o| o.home.is_around(home()));
     let n = kept(Live {
         home: home(), f: Cell::new(f), state: if f.is_some() { state(v, X::Waits, OLD) } else { state(v, X::Fine, FRESH) }, nth: G.made_so_far.get(),
         readers: Cell::new(None), reads: Cell::new(None), last_read: Cell::new(None), runs: Cell::new(0), worlds: Cell::new(None), kind: Cell::new(Kind::Plain), act: Cell::new(None),
@@ -173,9 +175,9 @@ impl Live {
     fn readers(&self) -> Reads { Reads(self.readers.get(), true) }
     fn worlds(&self) -> Worlds { Worlds(self.worlds.get()) }
 }
-// WHY: the next one is only looked up once it's asked for, as whoever goes along them can change them.
+// WHY: the next one is only looked up once it's asked for, as whoever goes along them can change them. What was read and is gone never changes again.
 struct Reads(Option<&'static Read>, bool);
-impl Iterator for Reads { type Item = &'static Read; fn next(&mut self) -> Option<&'static Read> { let l = self.0?; self.0 = if self.1 { l.after.get() } else { l.next.get() }; Some(l) } }
+impl Iterator for Reads { type Item = &'static Read; fn next(&mut self) -> Option<&'static Read> { loop { let l = self.0?; self.0 = if self.1 { l.after.get() } else { l.next.get() }; if !l.is_cut.get() { return Some(l) } } } }
 struct Worlds(Option<R>);
 impl Iterator for Worlds { type Item = R; fn next(&mut self) -> Option<R> { let r = self.0?; self.0 = r.next.get(); Some(r) } }
 
@@ -208,9 +210,9 @@ fn is_seen_in(n: L, c: Option<C>) -> bool { !n.is_gone.get() && (!waits_to_land(
 
 fn note_read(n: L, by: L) {
     let last = by.last_read.get();
-    if last.is_some_and(|l| l.of == n) { return }
+    if last.is_some_and(|l| !l.is_cut.get() && l.of == n) { return }
     let next = match last { Some(l) => l.next.get(), None => by.reads.get() };
-    if let Some(l) = next && l.of == n { l.run.set(by.runs.get()); return by.last_read.set(Some(l)) }
+    if let Some(l) = next && !l.is_cut.get() && l.of == n { l.run.set(by.runs.get()); return by.last_read.set(Some(l)) }
     let l: &'static Read = brief(Read { is_cut: Cell::new(false), of: n, by, run: Cell::new(by.runs.get()), next: Cell::new(next), before: Cell::new(None), after: Cell::new(n.readers.get()), acted_on: Slot::new(NOTHING), has_acted: Cell::new(false) });
     super::home::hold(l as *const Read as V);
     if let Some(r) = n.readers.get() { r.before.set(Some(l)); }
@@ -232,10 +234,11 @@ fn forget_read(l: &'static Read) {
     if let Some(a) = l.after.get() { a.before.set(l.before.get()); }
     if l.of.readers.get().is_none() && let Some(f) = l.of.when_unread.get() { f() }
 }
-fn forget_reads(n: L) { n.reads().for_each(forget_read); n.reads.set(None); }
+fn all_reads(n: L) -> impl Iterator<Item = &'static Read> { let mut at = n.reads.get(); std::iter::from_fn(move || { let l = at?; at = l.next.get(); Some(l) }) }
+fn forget_reads(n: L) { all_reads(n).for_each(forget_read); n.reads.set(None); }
 fn forget_old_reads(n: L) {
     let mut before: Option<&'static Read> = None;
-    for l in n.reads() {
+    for l in all_reads(n) {
         if l.run.get() == n.runs.get() { before = Some(l); continue }
         forget_read(l);
         match before { Some(b) => b.next.set(l.next.get()), None => n.reads.set(l.next.get()) }
@@ -410,7 +413,7 @@ fn settled(n: L, r: R, c: C) {
 fn is_news(n: L, before: V) -> bool {
     if n.state.v.get() == before && !before.is_null() { return false }
     if n.state.own.has_any() || n.reads.get().is_none() { return true }
-    n.reads().any(|l| l.run.get() >= n.state.run.get() && !l.has_acted.get() || l.of.state.v.get() != l.acted_on.get())
+    n.reads().any(|l| l.run.get() >= n.state.run.get() && (!l.has_acted.get() || l.of.state.v.get() != l.acted_on.get()))
 }
 fn act(n: L, r: R) {
     n.waits_to_act.set(false);

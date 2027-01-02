@@ -1,6 +1,7 @@
 // WHY: draws what was laid out into dots in memory, so a picture of a page is the same in a window, in a test and on any other system.
 use super::{css::*, font::{fill, Font, Mask}, layout::{Fonts, Placed, Run}, svg, tree::{Kind, N}};
-use std::{cell::RefCell, collections::HashMap, rc::Rc};
+use super::own_cell::RefCell;
+use std::{collections::HashMap, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Rect { pub x: f32, pub y: f32, pub r: f32, pub b: f32 }

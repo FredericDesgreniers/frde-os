@@ -38,7 +38,7 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
     if given.is_empty() {
         all.extend([Serves("a-program"), Serves("shared"), AnAppAndItsServer, words(&["tests/web/live.mjs", "3000", &seed.to_string()]), Small(seed), Styled]);
         all.extend(APPS.map(App));
-        all.extend(["names", "sums", "rows"].map(|t| words(&[&format!("tests/web/{t}.mjs")])));
+        all.extend(["names", "sums", "rows", "given_back/all"].map(|t| words(&[&format!("tests/web/{t}.mjs")])));
         all.extend(random("tests/web/crossing.mjs", "target/js/crossing", "4", 2));
         all.extend(random("tests/web/programs.mjs", "target/js/programs", "3", 4));
         for n in 0..2 {

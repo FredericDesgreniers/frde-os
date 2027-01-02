@@ -1,0 +1,9 @@
+use std::{sync::Mutex, thread};
+use web::{start, Html};
+static SAID: Mutex<Option<String>> = Mutex::new(None);
+fn App() -> Html {
+    <p><button class="put" on:click={|| { let text = format!("a {}", "text that a thread reads"); let t = lend(|| &text); thread::spawn(move || { thread::sleep(std::time::Duration::from_millis(40)); *SAID.lock().unwrap() = Some(t.clone()); }); }}>"put"</button>
+        <button class="see" on:click={|| { thread::sleep(std::time::Duration::from_millis(80)); println!("has {:?}", SAID.lock().unwrap()) }}>"see"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

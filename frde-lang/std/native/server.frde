@@ -1,7 +1,8 @@
 // WHY: An app asks its server all that a page asks it, in the same words: one that is in the app and only hears this app, or one somewhere else.
 // What a server says is an enemy until it's read here, and a thread of its own waits for it, so the window never does.
 use super::{super::{Crosses, Received, ENOUGH_FOR_THE_DEEPEST}, boxed, folder_of_the_app, home::{all_around, always, at, here, new_home}, live::{self, NOTHING, V}, one_thread::OfOneThread, run, signs, Js};
-use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::{TcpStream, ToSocketAddrs}, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
+use super::own_cell::{Cell, RefCell};
+use std::{io::{self, Read, Write}, net::{TcpStream, ToSocketAddrs}, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
 
 const ITS_ADDRESS: &str = env!("FRDE_ITS_SERVER");
 
@@ -32,11 +33,13 @@ pub fn reads<T: Crosses>(b: &[u8]) -> Option<Given> {
 }
 
 // WHY: only the thread of the window may touch the page, so all others leave here what it has to do.
-type ForTheWindow = Box<dyn FnOnce() + Send>;
+// It's the page itself that looks after what is in there.
+#[lang = "leads_nowhere"]
+struct ForTheWindow(Box<dyn FnOnce() + Send>);
 static LEFT_HERE: (Mutex<Vec<ForTheWindow>>, Condvar) = (Mutex::new(vec![]), Condvar::new());
 static UNDER_WAY: AtomicUsize = AtomicUsize::new(0);
 fn tell_the_window(f: impl FnOnce() + Send + 'static) {
-    LEFT_HERE.0.lock().unwrap().push(Box::new(f));
+    LEFT_HERE.0.lock().unwrap().push(ForTheWindow(Box::new(f)));
     LEFT_HERE.1.notify_all();
     super::super::window_of_the_system::wake();
 }
@@ -50,7 +53,7 @@ fn tell_the_window_and_wait(f: impl FnOnce() + Send + 'static) {
 }
 pub fn do_what_was_left_here() {
     let all = std::mem::take(&mut *LEFT_HERE.0.lock().unwrap());
-    all.into_iter().for_each(|f| f());
+    all.into_iter().for_each(|f| (f.0)());
 }
 pub fn is_anything_under_way() -> bool { UNDER_WAY.load(SeqCst) > 0 || !LEFT_HERE.0.lock().unwrap().is_empty() }
 pub fn wait_for_something(most: Duration) { let all = LEFT_HERE.0.lock().unwrap(); if all.is_empty() && UNDER_WAY.load(SeqCst) > 0 { drop(LEFT_HERE.1.wait_timeout(all, most)); } }

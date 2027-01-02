@@ -1,6 +1,6 @@
 // WHY: nobody has to write what is shown while something waits, takes long or fails. A page that says it itself goes first.
 use super::{one_thread::OfOneThread, home::Hold, live::{self, Sign, All, G, L, X}, tree::{self, all_of, current, new_node, new_text, of, place, replace, take_out, Kind as Is, N}};
-use std::cell::{Cell, RefCell};
+use super::own_cell::{Cell, RefCell};
 
 struct Signs { running: RefCell<Vec<(u32, N, Hold)>>, so_far: Cell<u32>, busy: RefCell<Vec<(N, Hold)>>, refused: RefCell<Vec<(Option<N>, N, Hold)>> }
 static SIGNS: OfOneThread<Signs> = OfOneThread::new(Signs { running: RefCell::new(vec![]), so_far: Cell::new(0), busy: RefCell::new(vec![]), refused: RefCell::new(vec![]) });

@@ -1,0 +1,13 @@
+use std::cell::Cell;
+use web::{memo, signal, start, Html};
+thread_local! { static SAW: Cell<Option<&'static String>> = const { Cell::new(None) }; }
+#[derive(Clone)]
+struct Tells(&'static String, u32);
+impl PartialEq for Tells { fn eq(&self, o: &Tells) -> bool { SAW.with(|s| s.set(Some(self.0))); self.1 == o.1 } }
+fn App() -> Html {
+    let (n, set) = signal(0u32);
+    let m = memo(move || { let text = format!("a {}", "text that was compared"); Tells(lend(|| &text), n.get()) });
+    <p>{m.get().1}<button class="n" on:click={move || set.update(|n| *n += 1)}>"n"</button><button class="see" on:click={|| println!("has {:?}", SAW.with(|s| s.get()))}>"see"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

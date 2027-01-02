@@ -1,7 +1,8 @@
 // WHY: whoever waits for an answer or meets a failure leaves all that it was in the middle of. So it runs on a stack of its own, which then
 // stays as it is until the answer comes, or is used for something else. Nothing in there is dropped, but what it borrowed or locked is given back, as in a page in a browser.
 use super::{home::{self, Around, Hold}, live::{Promise, X}, one_thread::OfOneThread};
-use std::{arch::{x86_switch, x86_syscall}, cell::Cell, held::Runner};
+use super::own_cell::Cell;
+use std::{arch::{x86_switch, x86_syscall}, held::Runner};
 
 const SIZE: usize = 1 << 20;
 const NOBODY_MAY_GO_THERE: usize = 1 << 14;

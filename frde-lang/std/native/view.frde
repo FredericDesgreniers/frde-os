@@ -1,6 +1,7 @@
 // WHY: all that a window does for a page but for the window itself: a system only says what someone did, and shows the dots.
 use super::{home::{self, Hold}, live, all_that_the_window_is_asked, tell_the_window, Wish, WINDOW, css::{self, Around, Color, Sheet}, font::Font, go_on_until_idle, layout::{Fonts, Moves, Page, Placed}, paint::{Canvas, Rect, Scene, Seen, Typing}, tell, tree::{self, Shown, Kind, N}};
-use std::{cell::RefCell, time::Duration};
+use super::own_cell::RefCell;
+use std::{time::Duration};
 
 pub struct View { pub canvas: Canvas, sheet: Sheet, fonts: Fonts, pub around: Around, pub k: f32, seen: Vec<Seen>, from: usize, to: usize, pub caret_shows: bool, pressed: Option<N>, is_stale: bool, is_choosing: bool, times: usize, began: Option<String>, moves: RefCell<Moves>, opens: Vec<String>, holds: Vec<Hold> }
 

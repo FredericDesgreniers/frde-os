@@ -1,0 +1,8 @@
+use std::sync::mpsc::{channel, Receiver, Sender};
+use web::{start, Html};
+fn App() -> Html {
+    let (to, from): (Sender<&'static String>, Receiver<&'static String>) = channel();
+    <p><button class="put" on:click={move || { let text = format!("a {}", "text that is sent"); to.send(lend(|| &text)).unwrap(); }}>"put"</button><button class="see" on:click={move || println!("has {:?}", from.try_recv().ok())}>"see"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

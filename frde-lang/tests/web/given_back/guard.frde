@@ -1,0 +1,11 @@
+use std::cell::RefCell;
+use web::{after, promise, signal, start, wait_for, Html, Live};
+fn App() -> Html {
+    let all: RefCell<Vec<Live<String>>> = RefCell::new(vec![]);
+    let (given, give) = signal(None::<Live<String>>);
+    <p><button class="hold" on:click={|| { promise(|| { let mut all = all.borrow_mut(); wait_for(after(10)); let v = given.get().unwrap(); all.push(v); }); }}>"hold"</button>
+        <button class="give" on:click={move || give.set(Some(signal(format!("a {}", "text given later")).0))}>"give"</button><button class="clear" on:click={move || give.set(None)}>"clear"</button>
+        <button class="see" on:click={|| println!("has {:?}", all.borrow().iter().map(|v| v.get()).collect::<Vec<_>>())}>"see"</button></p>
+}
+fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
+fn main() { start(|| <App />) }

@@ -38,7 +38,7 @@ pub(crate) unsafe fn pool() -> &mut crate::rt::Pool { &mut (*own()).pool }
 #[inline]
 fn own() -> *mut Own { unsafe { if cfg!(target_arch = "js") { return &raw mut FIRST } x86_first_word_of_this_thread() as usize as *mut Own } }
 
-pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize, near: AtomicU8, of: PhantomData<T> }
+pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize, near: AtomicU8 }
 unsafe impl<T> Sync for LocalKey<T> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessError;
@@ -46,7 +46,7 @@ static KEYS: AtomicUsize = AtomicUsize::new(0);
 unsafe fn done<T>(p: *mut u8) { crate::ptr::drop_in_place(p as *mut T); SYSTEM.dealloc(p, Layout::new::<T>()); }
 unsafe fn nothing(_: *mut u8) {}
 impl<T> LocalKey<T> {
-    pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0), near: AtomicU8::new(0), of: PhantomData } }
+    pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0), near: AtomicU8::new(0) } }
     #[inline]
     fn get_ref(&self) -> Option<*const T> {
         let near = self.near.load(Relaxed);
@@ -68,6 +68,7 @@ impl<T> LocalKey<T> {
                 if (*me).ending { return None }
                 // WHY: before there is a place for it, because making it can ask for others.
                 let v = (self.make)();
+                crate::boxed::is_reached(&v as *const T);
                 let at = SYSTEM.alloc(Layout::new::<T>());
                 if at.is_null() { intrinsics::abort() }
                 (at as *mut T).write(v);
@@ -134,6 +135,8 @@ unsafe fn enter(s: *mut Start) {
 }
 // WHY: whoever waits for a thread gives back its memory. One that nobody waits for can't do it itself, because it stands on it until the end. So the next that begins does it.
 static LEFT_ALONE: Mutex<Vec<Running>> = Mutex::new(Vec::new());
+// It's how a thread is found again, and nothing of whoever began it.
+#[lang = "leads_nowhere"]
 struct Running { start: *mut Start, panicked_unasked: bool }
 unsafe impl Send for Running {}
 unsafe impl Sync for Running {}
@@ -218,7 +221,7 @@ impl Builder {
     pub fn new() -> Builder { Builder { size: None } }
     pub fn stack_size(self, n: usize) -> Builder { Builder { size: Some(n) } }
     pub fn name(self, _: String) -> Builder { self }
-    pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { crate::boxed::is_used_by_others(&f); unsafe { self.spawn_and_see_to_what_it_uses(f) } }
+    pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { crate::boxed::is_reached(&f as *const _); unsafe { self.spawn_and_see_to_what_it_uses(f) } }
     // SAFETY: whoever calls this keeps all that a page made and `f` uses, for as long as the thread runs.
     pub unsafe fn spawn_and_see_to_what_it_uses<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }?; Ok(JoinHandle { r, s }) }
     pub fn spawn_scoped<'scope, 'env, T: Send + 'scope>(self, s: &'scope Scope<'scope, 'env>, f: impl FnOnce() -> T + Send + 'scope) -> io::Result<ScopedJoinHandle<'scope, T>> { s.with_stack(f, self.size.unwrap_or(8 << 20)) }

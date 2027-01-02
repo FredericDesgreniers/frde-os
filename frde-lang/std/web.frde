@@ -1,4 +1,6 @@
-use std::{cell::Cell, fmt, marker::{Calculates, PhantomData}, mem::ManuallyDrop};
+#[cfg(page)] use native::own_cell::Cell;
+#[cfg(not(page))] use std::cell::Cell;
+use std::{fmt, marker::{Calculates, PhantomData}, mem::ManuallyDrop};
 
 mod same;
 pub use same::*;
@@ -163,8 +165,6 @@ fn calls_once(f: impl FnOnce() + 'static) -> Js {
 }
 #[cfg(page)] use native::home::kept_for_a_page as kept;
 #[cfg(not(page))] fn kept<T: 'static>(v: T) -> &'static T { Box::leak(Box::new(v)) }
-// WHY: what is only here to be taken out once can't be given anything later, whatever it is.
-#[lang = "only_taken"]
 struct Once<T>(Cell<Option<T>>);
 impl<T> Once<T> {
     fn new(v: T) -> Once<T> { Once(Cell::new(Some(v))) }
@@ -548,7 +548,7 @@ pub mod passkeys {
     pub fn sign(challenge: &str, known: &[String]) -> Promise<Result<Signed, String>> { asked(unsafe { sign_with_a_passkey(challenge, &known.join(" ")) }, |[id, client, auth, signature]| Signed { id, client, auth, signature }) }
 }
 // WHY: a page can put it away for longer than it's there. So nobody can make a part of a page of it again, and whoever does something to it looks first.
-#[lang = "node"]
+#[lang = "leads_nowhere"]
 #[derive(Clone, Copy)]
 pub struct Node(Js);
 impl Node {

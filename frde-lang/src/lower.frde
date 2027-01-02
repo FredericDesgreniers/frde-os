@@ -36,11 +36,10 @@ pub struct Build {
     pub at: Span,
     pub heard: said::Heard,
     only_runs_while_compiling: bool,
-    is_ours: bool,
 }
 impl Build {
     fn new(args: Tys, at: Span) -> Build {
-        let mut b = Build { f: Func::new(), cur: 0, args, at, heard: said::Heard::default(), only_runs_while_compiling: false, is_ours: false };
+        let mut b = Build { f: Func::new(), cur: 0, args, at, heard: said::Heard::default(), only_runs_while_compiling: false };
         b.block();
         b
     }
@@ -1003,12 +1002,6 @@ impl Build {
             _ => unreachable!("{t}"),
         }
     }
-    // WHY: nobody can say any more who gives something of a page to this, so from here on nothing of the page goes.
-    fn anyone_can_find_it_if(&mut self, it_is_so: impl FnOnce() -> bool) {
-        if crate::parse::is_configured("page") && !self.only_runs_while_compiling && it_is_so() {
-            self.call_inst(Inst::Fn(f_anyone_can_find_it(), list(&[])), &[], Ty::unit(), None);
-        }
-    }
     fn what_comes_along_once_its_type_is_forgotten(&mut self, from: Ty, to: Ty, old: Option<V>) -> V {
         match (*from, *to) {
             (Kind::Array(_, n), Kind::Slice(_)) => {
@@ -1024,8 +1017,10 @@ impl Build {
                 old.unwrap()
             }
             (_, Kind::Dyn(_)) => {
-                let is_of_our_own = self.is_ours && crate::ends::type_is_ours(from);
-                self.anyone_can_find_it_if(|| !is_of_our_own && can_be_given_what_a_page_made(from) > 0);
+                // WHY: whoever drops it later can't say any more that it could use the page then.
+                if crate::parse::is_configured("page") && !self.only_runs_while_compiling && can_use_the_page_when_dropped(from) {
+                    self.call_inst(Inst::Fn(f_nothing_goes_any_more(), list(&[])), &[], Ty::unit(), None);
+                }
                 let t = table(from, to);
                 self.global(t)
             }
@@ -1249,7 +1244,6 @@ fn lower(i: Inst) -> Lowered {
     let l = layout(ret);
     b.f.never_returns = ret.is_never();
     b.only_runs_while_compiling = matches!(i, Inst::ConstOrStartOfStatic(..) | Inst::ConstWithoutAName(..));
-    b.is_ours = crate::ends::code_is_ours(i);
     if let Inst::Fn(f, _) = i {
         b.f.abi = func(f).abi;
         if b.f.abi != Abi::Own || crate::whole::name_for_other_languages(f).is_some() {
@@ -1520,12 +1514,22 @@ struct Locals {
     lent_forever: Vec<mir::Loc>,
 }
 impl Locals {
-    fn is_new_again_after(&self, body: &mir::Body, l: mir::Loc, (block, step): (usize, usize)) -> bool {
+    // WHY: what has another value later was lent to nobody yet, so the old one goes right away.
+    fn has_another_value_after(&self, body: &mir::Body, l: mir::Loc, at: (usize, usize)) -> bool { self.comes_after(body, l, at, true) }
+    fn is_new_again_after(&self, body: &mir::Body, l: mir::Loc, at: (usize, usize)) -> bool { self.comes_after(body, l, at, false) }
+    fn comes_after(&self, body: &mir::Body, l: mir::Loc, (block, step): (usize, usize), before_it_ends: bool) -> bool {
         let mut seen = vec![false; body.blocks.len()];
         let mut todo = vec![(block, step + 1)];
         while let Some((b, from)) = todo.pop() {
-            if body.blocks[b].steps[from..].iter().any(|(s, _)| matches!(s, Step::Set(p, _) | Step::Call(p, ..) if p.local == l)) {
-                return true;
+            let first = body.blocks[b].steps[from..].iter().find_map(|(s, _)| match s {
+                Step::Set(p, _) | Step::Call(p, ..) if p.local == l => Some(true),
+                Step::Dead(d) if before_it_ends && *d == l => Some(false),
+                _ => None,
+            });
+            match first {
+                Some(true) => return true,
+                Some(false) => continue,
+                None => {}
             }
             body.blocks[b].end.each(|t| if !std::mem::replace(&mut seen[t as usize], true) { todo.push((t as usize, 0)) });
         }
@@ -1539,9 +1543,9 @@ impl Build {
     }
     fn room_that_stays(&mut self, slot: V, t: Ty) {
         let l = layout(t);
-        let how = if crate::parse::is_configured("page") { can_be_given_what_a_page_made(t) } else { 0 };
-        let (size, align, how) = (self.word(l.size), self.word(l.align), self.f.int(T::I8, how as i64));
-        if let Vl::One(at) = self.call_inst(Inst::Fn(f_room_that_stays(), list(&[])), &[Vl::One(size), Vl::One(align), Vl::One(how)], Ty::unit().ptr(true), None) {
+        let has_a_place = crate::parse::is_configured("page") && has_a_place_for_what_a_page_made(t);
+        let (size, align, has_a_place) = (self.word(l.size), self.word(l.align), self.f.int(T::I8, has_a_place as i64));
+        if let Vl::One(at) = self.call_inst(Inst::Fn(f_room_that_stays(), list(&[])), &[Vl::One(size), Vl::One(align), Vl::One(has_a_place)], Ty::unit().ptr(true), None) {
             self.store(slot, 0, at);
         }
     }
@@ -1609,7 +1613,7 @@ impl Build {
                         let (slot, t) = vars.at[*l as usize];
                         self.room_that_stays(slot, t);
                     },
-                    Step::Drop(p) if vars.lent_forever.contains(&p.local) && !crate::js::does_something_when_dropped(self.place(&vars, *p).ty) => if p.path.is_empty() {
+                    Step::Drop(p) if vars.lent_forever.contains(&p.local) && !vars.has_another_value_after(body, p.local, (n, k)) && !crate::js::does_something_when_dropped(self.place(&vars, *p).ty) => if p.path.is_empty() {
                         let (at, t) = (self.where_is(&vars, p.local), vars.at[p.local as usize].1);
                         self.call_inst(Inst::Fn(f_variable_is_over(), list(&[t])), &[Vl::One(at)], Ty::unit(), None);
                     },
@@ -1814,8 +1818,6 @@ impl Build {
                         return Vl::No;
                     }
                 };
-                let is_of_our_own = crate::ends::is_ours(konst(k).module);
-                self.anyone_can_find_it_if(|| !is_of_our_own && a_constant_leads_to_what_can_be_given(t));
                 match self.value(i) {
                     Some(b) => self.from_blob(b, l),
                     None => self.anything_after_a_mistake(l),
@@ -1823,8 +1825,6 @@ impl Build {
             }
             Con::AddressOfUnnamedConst(b) => {
                 let i = Inst::ConstWithoutAName(BodyRef(b), self.args);
-                let is_of_our_own = self.is_ours;
-                self.anyone_can_find_it_if(|| !is_of_our_own && a_constant_leads_to_what_can_be_given(t));
                 match self.value(i) {
                     Some(b) => {
                         let g = data(b.clone());
@@ -1844,8 +1844,6 @@ impl Build {
                     self.heard.foreign(&[], t);
                     Global::Foreign(konst(s).name.sym)
                 } else {
-                    let (t, is_of_our_own) = (self.ty(const_ty(s)), crate::ends::is_ours(konst(s).module));
-                    self.anyone_can_find_it_if(|| !is_of_our_own && a_static_can_be_given_what_a_page_made(t));
                     Global::Static(s)
                 };
                 Vl::One(self.global(global(g)))

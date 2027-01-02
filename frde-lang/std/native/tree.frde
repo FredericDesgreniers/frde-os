@@ -1,7 +1,8 @@
 // WHY: what a page is made of, as a browser has it, so that what the tags mean is the same here.
 use super::one_thread::OfOneThread;
 use super::{home::{brief, hold, kept, let_go, Hold, H}, live::{All, Tree, V, NOTHING}};
-use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Deref};
+use super::own_cell::{Cell, RefCell};
+use std::{collections::HashMap, ops::Deref};
 
 pub type N = &'static Node;
 #[derive(Clone, Copy, PartialEq, Debug)]

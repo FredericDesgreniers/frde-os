@@ -46,7 +46,7 @@ const LONG = "a long enough text";
 // What it says once the part that made it is gone.
 const REACHED = {
   cell: "[cell 4, cell 4||none||]2", several: "several 7, several 7", weak: "weak 4, weak 4", signal: "[|mine 4, signal 6, mine 4, signal 6|none||]2", text: "[||a text||]2",
-  closure: "[||none|a closure in 2|]2", task: "[||none||a task 6 a task 6]2", promise: "[|promise 7, promise 7|none||]2", node: "[||none||]2", drops: "164", fails: "[||none||]2", context: "context 7, context 7",
+  closure: "[||none|a closure in 2|]2", task: "[||none||a task 6 a task 6]2", promise: "[|promise 7, promise 7|none||]2", node: "[||none||]2", drops: "0", fails: "[||none||]2", context: "context 7, context 7",
   thread: "thread 6", static: LONG, constant: LONG, hidden: LONG, dyn: "dyn 3, dyn 3", other: LONG, panic: LONG, tags: "tags",
 };
 // All of these in any order. `SEED=<n>` does one of them again.

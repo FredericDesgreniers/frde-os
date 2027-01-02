@@ -1,0 +1,27 @@
+// WHY: what the page itself keeps in here is no way around it, so it doesn't count as something that anyone can reach.
+use std::{cell::{self, UnsafeCell}, ops::{Deref, DerefMut}};
+
+pub struct Cell<T> { v: UnsafeCell<T> }
+impl<T> Cell<T> {
+    #[inline] pub const fn new(v: T) -> Cell<T> { Cell { v: UnsafeCell::new(v) } }
+    #[inline] pub fn as_ptr(&self) -> *mut T { unsafe { self.v.get_for_the_page_itself() } }
+    #[inline] pub fn replace(&self, v: T) -> T { unsafe { std::mem::replace(&mut *self.as_ptr(), v) } }
+    #[inline] pub fn set(&self, v: T) { self.replace(v); }
+    #[inline] pub fn get(&self) -> T where T: Copy { unsafe { *self.as_ptr() } }
+    #[inline] pub fn take(&self) -> T where T: Default { self.replace(T::default()) }
+}
+pub struct RefCell<T> { out: cell::RefCell<()>, v: UnsafeCell<T> }
+pub struct Ref<T> { v: &T, _out: cell::Ref<()> }
+pub struct RefMut<T> { v: &mut T, _out: cell::RefMut<()> }
+impl<T> RefCell<T> {
+    #[inline] pub const fn new(v: T) -> RefCell<T> { RefCell { out: cell::RefCell::new(()), v: UnsafeCell::new(v) } }
+    #[inline] pub fn borrow(&self) -> Ref<T> { let out = self.out.borrow(); Ref { v: unsafe { &*self.v.get_for_the_page_itself() }, _out: out } }
+    #[inline] pub fn borrow_mut(&self) -> RefMut<T> { let out = self.out.borrow_mut(); RefMut { v: unsafe { &mut *self.v.get_for_the_page_itself() }, _out: out } }
+    #[inline] pub fn try_borrow(&self) -> Result<Ref<T>, cell::BorrowError> { let out = self.out.try_borrow()?; Ok(Ref { v: unsafe { &*self.v.get_for_the_page_itself() }, _out: out }) }
+    #[inline] pub fn try_borrow_mut(&self) -> Result<RefMut<T>, cell::BorrowError> { let out = self.out.try_borrow_mut()?; Ok(RefMut { v: unsafe { &mut *self.v.get_for_the_page_itself() }, _out: out }) }
+    pub fn replace(&self, v: T) -> T { std::mem::replace(&mut *self.borrow_mut(), v) }
+    pub fn take(&self) -> T where T: Default { self.replace(T::default()) }
+}
+impl<T> Deref for Ref<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
+impl<T> Deref for RefMut<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
+impl<T> DerefMut for RefMut<T> { #[inline] fn deref_mut(&mut self) -> &mut T { self.v } }

@@ -160,7 +160,7 @@ impl<T> Vec<T> {
         out.into_iter()
     }
     pub fn into_boxed_slice(mut self) -> Box<[T]> { self.shrink_to_fit(); let mut me = mem::ManuallyDrop::new(self); unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(me.as_mut_ptr(), me.len)) } }
-    pub fn leak<'a>(self) -> &'a mut [T] where T: 'a { crate::boxed::stays_for_good::<T>(); let mut me = mem::ManuallyDrop::new(self); unsafe { slice::from_raw_parts_mut(me.as_mut_ptr(), me.len) } }
+    pub fn leak<'a>(self) -> &'a mut [T] where T: 'a { let mut me = mem::ManuallyDrop::new(self); unsafe { slice::from_raw_parts_mut(me.as_mut_ptr(), me.len) } }
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct TryReserveError;

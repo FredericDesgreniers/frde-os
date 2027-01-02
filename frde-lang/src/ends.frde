@@ -1,4 +1,4 @@
-use crate::{ast::Name, defs::*, noted::Whole, infer::{as_ctor, closure}, mono::{put, Inst}, ty::*, util::*};
+use crate::{ast::Name, defs::*, infer::{as_ctor, closure}, mono::{put, Inst}, ty::*, util::*};
 use std::{cell::{Cell, RefCell}, sync::Mutex};
 
 #[derive(Clone, Copy)]
@@ -51,33 +51,6 @@ fn there_are_more(steps: u32) {
 }
 pub fn is_from_std(module_: u32) -> bool {
     crate_named(kw::std) == Some(module(module_).root)
-}
-pub fn is_ours(module_: u32) -> bool {
-    is_from_std(module_) || crate_named(sym("web")) == Some(module(module_).root)
-}
-pub fn code_is_ours(i: Inst) -> bool {
-    match i {
-        Inst::Fn(f, _) => is_ours(func(f).module),
-        Inst::Closure(c, _) | Inst::ClosureAsFn(c, _) => a_closure_is_ours(c),
-        _ => false,
-    }
-}
-fn a_closure_is_ours(c: u32) -> bool {
-    match closure(c).of {
-        Some((Whole::Fn(f), _)) => is_ours(func(f).module),
-        Some((Whole::ConstOrStatic(k), _)) => is_ours(konst(k).module),
-        None => false,
-    }
-}
-// WHY: what a closure of ours holds was looked at when it was made.
-pub fn type_is_ours(t: Ty) -> bool {
-    match *t {
-        Kind::Closure(c, _) => a_closure_is_ours(c),
-        Kind::Adt(a, args) => is_ours(adt(a).module) && args.iter().all(|t| type_is_ours(*t)),
-        Kind::Ref(_, e) | Kind::Ptr(_, e) | Kind::Slice(e) | Kind::Array(e, _) => type_is_ours(e),
-        Kind::Tuple(l) => l.iter().all(|t| type_is_ours(*t)),
-        _ => true,
-    }
 }
 fn first_place_in(t: Ty) -> Option<Span> {
     let mut first: Option<Span> = None;

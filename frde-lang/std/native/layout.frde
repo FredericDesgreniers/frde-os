@@ -1,6 +1,7 @@
 // WHY: where everything is, worked out the way that a browser does it, as far as our own libraries ask for it. All of it is worked out again when something changed.
 use super::{css::*, font::Font, svg, tree::{Kind, N}};
-use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::Instant};
+use super::own_cell::{Cell, RefCell};
+use std::{collections::HashMap, rc::Rc, time::Instant};
 
 pub struct Item { pub node: N, pub style: Rc<Style>, pub kids: Vec<Item>, pub text: Option<String>, pub picture: Option<Rc<svg::Picture>>, is_apart: bool, least: Cell<f32>, most: Cell<f32>, placed: RefCell<Vec<(Asked, Placed)>> }
 #[derive(Clone, Copy, PartialEq)]

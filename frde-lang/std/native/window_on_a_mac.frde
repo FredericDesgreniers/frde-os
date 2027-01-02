@@ -1,7 +1,8 @@
 // WHY: All of an app that only a Mac has: the window, what someone does in it, the clipboard and the menu.
 // It never decides what a page does or looks like, which `view.frde` does for every system.
 use super::{one_thread::OfOneThread, paint::Rect, tree, view::{self, View}};
-use std::{cell::{Cell, RefCell}, mem::transmute, sync::atomic::Ordering::SeqCst, time::{Duration, Instant}};
+use super::own_cell::{Cell, RefCell};
+use std::{mem::transmute, sync::atomic::Ordering::SeqCst, time::{Duration, Instant}};
 
 type Id = *const u8;
 type Sel = *const u8;

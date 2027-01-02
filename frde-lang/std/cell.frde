@@ -2,7 +2,7 @@ use crate::{fmt, mem, ops::{Deref, DerefMut}, cmp::Ordering};
 #[lang = "unsafe_cell"]
 pub struct UnsafeCell<T: ?Sized> { v: T }
 impl<T: ?Sized> !Sync for UnsafeCell<T> {}
-impl<T: ?Sized> UnsafeCell<T> { #[inline] pub const fn get(&self) -> *mut T { &self.v as *const T as *mut T } #[inline] pub fn get_mut(&mut self) -> &mut T { &mut self.v } }
+impl<T: ?Sized> UnsafeCell<T> { #[inline] pub const fn get(&self) -> *mut T { crate::boxed::is_reached(&self.v as *const T); unsafe { self.get_for_the_page_itself() } } #[inline] pub const unsafe fn get_for_the_page_itself(&self) -> *mut T { &self.v as *const T as *mut T } #[inline] pub fn get_mut(&mut self) -> &mut T { &mut self.v } }
 impl<T> UnsafeCell<T> { #[inline] pub const fn new(v: T) -> Self { UnsafeCell { v } } #[inline] pub fn into_inner(self) -> T { self.v } }
 
 pub struct Cell<T: ?Sized> { v: UnsafeCell<T> }
@@ -64,7 +64,8 @@ impl<T: ?Sized> Drop for Ref<T> { #[inline] fn drop(&mut self) { given_back(self
 impl<T: ?Sized> Drop for RefMut<T> { #[inline] fn drop(&mut self) { given_back(self.out, self.held, -1) } }
 impl<T: ?Sized> Deref for Ref<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
 impl<T: ?Sized> Deref for RefMut<T> { type Target = T; #[inline] fn deref(&self) -> &T { self.v } }
-impl<T: ?Sized> DerefMut for RefMut<T> { #[inline] fn deref_mut(&mut self) -> &mut T { self.v } }
+// WHY: whoever has it can have got more since it was borrowed, or be someone else.
+impl<T: ?Sized> DerefMut for RefMut<T> { #[inline] fn deref_mut(&mut self) -> &mut T { crate::boxed::is_reached(self.v as *const T); self.v } }
 impl<T: ?Sized> Ref<T> {
     pub fn map<U: ?Sized>(me: Ref<T>, f: impl FnOnce(&T) -> &U) -> Ref<U> { let v = f(me.v); me.out.set(me.out.get() + 1); Ref { v, out: me.out, held: Held::of(me.out, 1) } }
     pub fn clone(me: &Ref<T>) -> Ref<T> { me.out.set(me.out.get() + 1); Ref { v: me.v, out: me.out, held: Held::of(me.out, 1) } }

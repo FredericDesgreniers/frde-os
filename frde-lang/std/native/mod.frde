@@ -1,4 +1,5 @@
 // WHY: What a browser does for a page, for one that is a program of its own.
+#[path = "own_cell.frde"] pub mod own_cell;
 #[path = "home.frde"] pub mod home;
 #[path = "live.frde"] pub mod live;
 #[path = "stack.frde"] mod stack;
@@ -19,7 +20,8 @@ use super::{Crosses, Event, Html, Js, Part, OfThePage, Promise};
 use one_thread::OfOneThread;
 use home::{all_around, brief, here, kept, new_home, out_of, Hold, H};
 use live::{Sign, All, Key, Same, F, L, NOTHING, V, X};
-use std::{cell::{Cell, RefCell}, mem::ManuallyDrop, path::PathBuf, time::{Duration, Instant}};
+use own_cell::{Cell, RefCell};
+use std::{mem::ManuallyDrop, path::PathBuf, time::{Duration, Instant}};
 use tree::N;
 
 unsafe fn prepare(top: *mut u64, begins: u64) { *top = begins; }
@@ -35,18 +37,20 @@ impl Plain for bool { fn val(self) -> Val { Val::Bool(self) } }
 macro_rules! whole { ($($t:ident)*) => { $( impl Plain for $t { fn val(self) -> Val { Val::Whole(self as i128) } } )* } }
 whole!(u8 u16 u32 u64 usize i8 i16 i32 i64 isize);
 
-fn function(f: impl Fn(V, V) -> V + 'static) -> Js { let f: F = home::kept_for_a_page(f); kept(f) as *const F as Js }
-pub fn run(f: Js, a: V, b: V) -> V { home::is_there(); (unsafe { *(f as *const F) })(a, b) }
-fn boxed<T>(v: T) -> V { home::all_can_give::<T>(); home::put_away(v) }
+fn function(f: impl Fn(V, V) -> V + 'static) -> Js { let f: F = home::kept_for_a_page(f); kept(Gave { f, home: here() }) as *const Gave as Js }
+struct Gave { f: F, home: H }
+// WHY: what it gives can lead to all that is around it, and so can what it puts elsewhere.
+pub fn run(f: Js, a: V, b: V) -> V { home::is_there(); let g = unsafe { &*(f as *const Gave) }; here().holds_all_from(g.home); (g.f)(a, b) }
+fn boxed<T>(v: T) -> V { home::put_away_for_a_page(v) }
 pub fn calls<R>(f: impl Fn() -> R + 'static) -> Js { function(move |_, _| boxed(f())) }
 pub fn gives<A, R>(f: impl Fn(A) -> R + 'static) -> Js { function(move |a, _| boxed(f(unsafe { out_of(a) }))) }
 pub fn lends<A, R>(f: impl Fn(&A) -> R + 'static) -> Js { function(move |a, _| boxed(f(unsafe { &*(a as *const A) }))) }
 pub fn lends_and_gives<A, B, R>(f: impl Fn(&A, B) -> R + 'static) -> Js { function(move |a, b| boxed(f(unsafe { &*(a as *const A) }, unsafe { out_of(b) }))) }
 pub fn finds<A, B>(f: impl Fn(&A) -> &B + 'static) -> Js { function(move |a, _| f(unsafe { &*(a as *const A) }) as *const B as V) }
 pub fn same<T: PartialEq + 'static>() -> Js { lends_and_gives(|a: &T, b: ManuallyDrop<T>| *a == *b) }
-pub fn these<T: 'static>(all: Vec<T>) -> *const [T] { home::all_can_give::<T>(); let v = home::put_away(all); home::stays_with(v, here()); live::is_of(v, v); unsafe { &*(v as *const Vec<T>) }.as_slice() as *const [T] }
+pub fn these<T: 'static>(all: Vec<T>) -> *const [T] { let v = home::put_away_for_a_page(all); home::stays_with(v, here()); live::is_of(v, v); unsafe { &*(v as *const Vec<T>) }.as_slice() as *const [T] }
 pub fn those<T>(n: Js) -> *const T { live::see_as_its_own(l(n)) as *const T }
-fn same_of(f: Js) -> Same { if f.is_null() { None } else { Some(kept(move |a: V, b: V| unsafe { *(run(f, a, b) as *const bool) })) } }
+fn same_of(f: Js) -> Same { if f.is_null() { None } else { Some(kept(move |a: V, b: V| home::only_looks(|| unsafe { *(run(f, a, b) as *const bool) }))) } }
 fn gives_value(f: Js) -> &'static dyn Fn() -> V { kept(move || run(f, NOTHING, NOTHING)) }
 fn makes_node(f: Js) -> &'static dyn Fn(V) -> V { kept(move |v: V| unsafe { out_of::<Html>(run(f, v, NOTHING)) }.0.0) }
 fn l(n: Js) -> L { home::is_there(); unsafe { &*(n as *const live::Live) } }
@@ -97,10 +101,10 @@ pub mod js {
     pub fn from_around<T>(key: u64) -> *const T { live::from_around(key) as *const T }
     pub fn call<T>(f: Js) -> T { unsafe { out_of(run(f, NOTHING, NOTHING)) } }
     pub fn call_with<A, T>(f: Js, a: A) -> T { unsafe { out_of(run(f, boxed(a), NOTHING)) } }
-    pub fn on_gone(f: Js) { live::on_gone(move || { run(f, NOTHING, NOTHING); }) }
+    pub fn on_gone(f: Js) { let its = here(); live::on_gone(move || { home::at(new_home(its), || run(f, NOTHING, NOTHING)); }) }
     pub fn one_of(at: Part, which: Js, make: Js) { live::one_of(at.0, gives_value(which), same_of(same::<usize>()), makes_node(make)) }
     pub fn rows(at: Part, items: &'static dyn Fn() -> (Vec<V>, V), key: Js, make: Js, same: Js) {
-        let key: Option<&'static dyn Fn(V) -> Key> = if key.is_null() { None } else { Some(kept(move |v: V| key_in(unsafe { out_of(run(key, v, NOTHING)) }))) };
+        let key: Option<&'static dyn Fn(V) -> Key> = if key.is_null() { None } else { Some(kept(move |v: V| home::only_looks(|| key_in(unsafe { out_of(run(key, v, NOTHING)) })))) };
         let make = makes_node(make);
         live::rows(at.0, items, key, kept(move |o: L| make(boxed(js_of(o)))), same_of(same).unwrap())
     }
@@ -217,7 +221,7 @@ pub struct TheWindow { address: RefCell<String>, pub around: Cell<Option<css::Ar
 pub static WINDOW: OfOneThread<TheWindow> = OfOneThread::new(TheWindow { address: RefCell::new(String::new()), around: Cell::new(None), scrolled: Cell::new(0.0), holds: Cell::new(None), hear: All::new(), asked: RefCell::new(vec![]) });
 pub fn all_that_the_window_is_asked() -> Vec<Wish> { WINDOW.asked.take() }
 pub fn tell_the_window(name: &str) { for (of, f, home) in WINDOW.hear.now() { if of == name { home::at(new_home(home), || live::carefully(&|| { run(f, NOTHING, NOTHING); })); } } }
-pub fn listen_to(_: Js, name: Js, f: Js) { let one = (text_of(name), f, here()); WINDOW.hear.push(one); live::has_someone_who_ends_it(); live::on_gone(move || { WINDOW.hear.remove(one); }) }
+pub fn listen_to(_: Js, name: Js, f: Js) { let one = (text_of(name), f, here()); WINDOW.hear.push(one); here().hears_the_window.set(true); live::has_someone_who_ends_it(); live::on_gone(move || { WINDOW.hear.remove(one); }) }
 pub fn address_now() -> &'static str { brief(WINDOW.address.borrow().clone()).as_str() }
 pub fn go_to(to: &str) { let to = to.trim_start_matches('#'); if *WINDOW.address.borrow() != to { *WINDOW.address.borrow_mut() = to.to_string(); tell_the_window("hashchange"); } }
 // WHY: a page of an app has parts of its own, and any other address is for who knows it. The system opens whatever an address names, also a program, so only these go there.
@@ -258,7 +262,7 @@ pub fn do_to(node: Part, what: Js) { if !tree::is_there(node.0) { return } WINDO
 pub fn settle() { live::settle() }
 pub fn is_changing(n: Js) -> Js { js_of(live::is_changing(l(n))) }
 pub fn newest(n: Js) -> Js { js_of(live::newest(l(n))) }
-pub fn is_the_one(n: Js, key_of_value: fn(Js) -> Js, key: Js) -> Js { js_of(live::is_the_one(l(n), move |v: V| key_in(key_of_value(v)), key_in(key))) }
+pub fn is_the_one(n: Js, key_of_value: fn(Js) -> Js, key: Js) -> Js { js_of(live::is_the_one(l(n), move |v: V| home::only_looks(|| key_in(key_of_value(v))), key_in(key))) }
 pub fn field<T, P: PartialEq + 'static>(n: Js, name: Js, part: impl Fn(&T) -> &P + 'static) -> Js {
     let (n, name) = (l(n), text_of(name));
     js_of(live::field_of(n, name).unwrap_or_else(|| live::in_its_home(n, || live::new_field(n, name, move |v: V| part(unsafe { &*(v as *const T) }) as *const P as V, same_of(same::<P>())))))
@@ -287,6 +291,7 @@ pub fn wires_so_far() -> f64 { server::wires_so_far() as f64 }
 pub fn shown(make: Js) -> Part { Part(live::shown(makes_node(make), None, None, None)) }
 pub fn loading(instead: Part, make: Js) -> Part { Part(live::loading(instead.0, makes_node(make))) }
 pub fn with_failures(instead: impl Fn(Js, Js) -> Html + 'static, make: Js) -> Part {
+    let instead = home::kept_for_a_page(instead);
     Part(live::with_failures(kept(move |x: X, again: &'static dyn Fn()| instead(brief(x) as *const X as V, calls(move || again())).0.0), makes_node(make)))
 }
 pub fn together(in_order: bool, make: Js) -> Part { Part(live::together(in_order, makes_node(make))) }

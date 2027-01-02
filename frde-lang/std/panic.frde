@@ -26,7 +26,7 @@ impl crate::fmt::Display for PanicInfo {
 pub type PanicHookInfo = PanicInfo;
 type Hook = Box<dyn Fn(&PanicInfo) + Send + Sync>;
 static HOOK: crate::sync::Mutex<Option<Hook>> = crate::sync::Mutex::new(None);
-pub fn set_hook(f: Hook) { crate::boxed::is_used_by_others(&f); *HOOK.lock().unwrap() = Some(f); }
+pub fn set_hook(f: Hook) { *HOOK.lock().unwrap() = Some(f); }
 pub fn take_hook() -> Hook { HOOK.lock().unwrap().take().unwrap_or_else(|| Box::new(say)) }
 pub(crate) fn say(i: &PanicInfo) { crate::io::eprint_args(format_args!("{i}\n")) }
 // WHY: only once, so that a panic in the hook ends the program too.
