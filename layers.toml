@@ -10,9 +10,13 @@
 #
 # `attacks` are the tests that play the enemy: they feed a layer the worst of what
 # its contract says it distrusts, as the file of the test program and the name of
-# the test, "e2e" and a case, or a script with the compiler's own tests. Every layer that distrusts something needs one.
+# the test, "e2e" and a case, or "frde-lang" and one of the compiler's own tests. Every layer that distrusts something needs one.
 
 [fos-json-derive]
+uses = []
+
+# What makes and tries the compiler and everything that it compiles. It comes before all else, so it needs nothing.
+[frde-tools]
 uses = []
 
 [fos-json]
@@ -139,7 +143,7 @@ uses = ["fos-web-ui"]
 # What is in a database, for any page to show: that of the system and those of other programs. Whoever has the page answers its questions.
 [fos-web-db]
 uses = ["fos-web-data", "fos-web-ui"]
-attacks = ["frde-lang/j.sh"]
+attacks = ["frde-lang javascript"]
 
 [fos-app]
 pure = true
@@ -244,7 +248,7 @@ uses = [
 
 [xtask]
 uses = [
-    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "miniz_oxide",
+    "fos-app", "fos-harness", "fos-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "frde-tools", "miniz_oxide",
 ]
 attacks = [
     "xtask/src/main.frde web::junk_from_visitors_is_harmless",

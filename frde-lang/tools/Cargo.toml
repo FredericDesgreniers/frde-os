@@ -1,0 +1,9 @@
+[package]
+name = "frde-tools"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "src/lib.frde"
+
+[dependencies]

@@ -1,0 +1,176 @@
+use crate::{read, run::done, Res};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+type WithFeatures = &'static str;
+type Library = (&'static str, WithFeatures);
+const ADLER2: Library = ("adler2", "");
+const MINIZ_OXIDE: Library = ("miniz_oxide", ":with-alloc");
+
+const IN_ORDER: [(&str, &[Library]); 29] = [
+    ("json", &[]), ("db_client", &[]), ("db_disk", &[]), ("db_sim", &[]), ("db_wal", &[]), ("db_runs", &[ADLER2, MINIZ_OXIDE]), ("db_facts", &[]), ("frde_db", &[]), ("db_finance", &[]), ("db_server", &[]),
+    ("map", &[("libm", "")]),
+    ("picture", &[ADLER2, MINIZ_OXIDE, ("zune_core", ""), ("zune_jpeg", ":scaled")]),
+    ("ui", &[("core_maths", ""), ("ttf_parser", ":no-std-float,opentype-layout,apple-layout,variable-fonts,glyph-names"), ("hashbrown", ""), ("fontdue", ":hashbrown")]),
+    ("app", &[]), ("layout", &[]), ("harness", &[]), ("vault", &[]), ("net", &[]), ("effects", &[]), ("link", &[]), ("t3", &[]), ("shell", &[]), ("far", &[]), ("run", &[]), ("sim", &[]), ("web", &[]), ("kernel", &[]),
+    ("tools", &[]), ("xtask", &[]),
+];
+
+fn has_a_use_for(wanted: &str, layer: &str) -> bool {
+    let of_the_database = layer.starts_with("db_") || layer == "frde_db";
+    match layer {
+        "tools" => ["tools", "xtask"].contains(&wanted),
+        _ if wanted == "tools" => false,
+        // WHY: the system has the database in itself, so only programs next to it have a use for the service. The tests of the simulator are where all of it is checked, also what nothing uses.
+        "db_client" => ["db_client", "db_server", "sim"].contains(&wanted),
+        "db_server" => ["db_server", "sim"].contains(&wanted),
+        "db_sim" => wanted.starts_with("db_") || ["frde_db", "sim", "xtask"].contains(&wanted),
+        "db_finance" => wanted == "db_finance",
+        "t3" | "far" | "sim" if ["kernel", "web"].contains(&wanted) => false,
+        "web" => wanted != "kernel",
+        "kernel" => wanted != "xtask",
+        "run" => !["kernel", "web"].contains(&wanted),
+        "layout" | "harness" | "vault" | "net" | "effects" | "link" | "t3" | "shell" | "far" => wanted != "run",
+        _ => wanted != "run" || !of_the_database,
+    }
+}
+
+fn is_the_last(wanted: &str, layer: &str) -> bool {
+    match wanted {
+        // WHY: the tests of the simulator are about the web page too, and those of the lowest layer of the database need what comes after it.
+        "sim" => layer == "web",
+        "db_disk" => layer == "db_sim",
+        _ => layer == wanted,
+    }
+}
+
+#[derive(Clone)]
+pub enum Tests {
+    Inside,
+    Of(NameOrWholePath),
+}
+type NameOrWholePath = String;
+
+impl Tests {
+    pub fn named(name: &str) -> Tests {
+        if name == "inside" { Tests::Inside } else { Tests::Of(name.into()) }
+    }
+}
+
+#[derive(Clone)]
+pub struct Layers<'a> {
+    pub root: &'a Path,
+    pub wanted: &'a str,
+    pub features: &'a str,
+    pub tests: Option<Tests>,
+}
+
+impl<'a> Layers<'a> {
+    pub fn up_to(root: &'a Path, wanted: &'a str) -> Layers<'a> {
+        Layers { root, wanted, features: "", tests: None }
+    }
+
+    pub fn folder(&self) -> PathBuf {
+        self.root.join("frde-lang").join(folder(self.wanted))
+    }
+
+    pub fn words(&self) -> Res<Vec<String>> {
+        if !IN_ORDER.iter().any(|(layer, _)| *layer == self.wanted) {
+            return Err(format!("{} isn't a layer. These are: {}", self.wanted, IN_ORDER.map(|(layer, _)| layer).join(" ")));
+        }
+        let mut all: Vec<String> = vec!["fos_json_derive=std/json_derive.frde".into()];
+        for (layer, libraries) in IN_ORDER.iter().filter(|(layer, _)| has_a_use_for(self.wanted, layer)) {
+            if *layer == "run" {
+                all.extend(compiler_itself("").into_iter().take(4));
+            }
+            for (name, features) in *libraries {
+                if !all.iter().any(|w| w.starts_with(&format!("{name}="))) {
+                    let file = if *name == "hashbrown" { "std/hashbrown.frde".into() } else { self.library(name)? };
+                    all.push(format!("{name}={file}{features}"));
+                }
+            }
+            let main = if ["kernel", "xtask"].contains(layer) { "main" } else { "lib" };
+            let can_have_its_disk_broken = *layer == "harness" && ["sim", "xtask"].contains(&self.wanted);
+            let mut features = vec![];
+            if can_have_its_disk_broken {
+                features.push("simulator");
+            }
+            if *layer == self.wanted {
+                features.extend([self.features].into_iter().filter(|f| !f.is_empty()));
+                features.extend(matches!(self.tests, Some(Tests::Inside)).then_some("test"));
+            }
+            all.push(format!("{}={}/src/{main}.frde:{}:{}", name(layer), folder(layer), features.join(","), self.uses(layer, "dependencies")?));
+            if is_the_last(self.wanted, layer) {
+                break;
+            }
+        }
+        if let Some(Tests::Of(file)) = &self.tests {
+            let (module, path) = match file.strip_suffix(".frde").and_then(|f| f.rsplit_once('/')) {
+                Some((_, module)) => (module, file.clone()),
+                None => (&file[..], format!("{}/tests/{file}.frde", folder(self.wanted))),
+            };
+            all.push(format!("{module}={path}:test:{},{},{}", name(self.wanted), self.uses(self.wanted, "dependencies")?, self.uses(self.wanted, "dev-dependencies")?));
+        }
+        Ok(all)
+    }
+
+    pub fn and_a_program(&self, file: &Path) -> Res<String> {
+        let file = fs::canonicalize(file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let names: Vec<String> = self.words()?.iter().map(|w| w.split_once('=').unwrap().0.to_string()).collect();
+        Ok(format!("{}={}::{}", file.file_stem().unwrap().to_string_lossy(), file.display(), names.join(",")))
+    }
+
+    fn uses(&self, layer: &str, part: &str) -> Res<String> {
+        let manifest = read(self.root.join("frde-lang").join(folder(layer)).join("Cargo.toml"))?;
+        let inside = manifest.lines().skip_while(|l| *l != format!("[{part}]")).skip(1).take_while(|l| !l.starts_with('['));
+        let names = inside.filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase())).filter_map(|l| Some(l.split_once(|c| c == ' ' || c == '.')?.0.replace('-', "_")));
+        Ok(names.collect::<Vec<_>>().join(","))
+    }
+
+    fn library(&self, name: &str) -> Res<String> {
+        // WHY: the versions that `Cargo.lock` names, which `./os check` looks over for known holes.
+        let lock = read(self.root.join("Cargo.lock"))?;
+        let as_it_is_there = if lock.contains(&format!("name = \"{name}\"\n")) { name.to_string() } else { name.replace('_', "-") };
+        let versions: Vec<_> = lock.split("[[package]]\n").filter_map(|p| p.strip_prefix(&format!("name = \"{as_it_is_there}\"\nversion = \"")[..])?.split('"').next()).collect();
+        let [version] = versions[..] else { return Err(format!("Cargo.lock has to name one {as_it_is_there}, and has {versions:?}")) };
+        let look = || {
+            let places = fs::read_dir(crate::home().join(".cargo/registry/src")).into_iter().flatten().flatten();
+            let mut found = places.map(|p| p.path().join(format!("{as_it_is_there}-{version}/src/lib.rs"))).filter(|f| f.is_file());
+            found.next()
+        };
+        let there = look().map_or_else(|| done(cargo().current_dir(self.root).args(["fetch", "--quiet", "--locked"])).map(|_| look()), |f| Ok(Some(f)))?;
+        there.map(|f| f.display().to_string()).ok_or(format!("{as_it_is_there} {version} isn't here, also after `cargo fetch`"))
+    }
+}
+
+pub fn cargo() -> Command {
+    crate::run::nice(crate::home().join(".cargo/bin/cargo"))
+}
+
+pub fn folder(layer: &str) -> String {
+    match layer {
+        "frde_db" => "../frde-db/access".into(),
+        "xtask" => "../xtask".into(),
+        "tools" => "tools".into(),
+        _ => layer.strip_prefix("db_").map_or(format!("../crates/{layer}"), |part| format!("../frde-db/{part}")),
+    }
+}
+
+fn name(layer: &str) -> String {
+    match layer {
+        "tools" => "frde_tools".into(),
+        "xtask" => layer.into(),
+        _ if layer.contains("db") => layer.into(),
+        _ => format!("fos_{layer}"),
+    }
+}
+
+pub fn compiler_itself(feature: &str) -> Vec<String> {
+    let layers: [(&str, &[&str]); 6] = [("base", &[]), ("ir", &["base"]), ("fast", &["base", "ir"]), ("code", &["base", "ir", "fast"]), ("form", &["base", "ir"]), ("lives", &["base", "form"])];
+    let names = |all: &[&str]| all.iter().map(|l| format!("frde_{l}")).collect::<Vec<_>>().join(",");
+    let all = layers.iter().map(|(l, uses)| format!("frde_{l}=layers/{l}/src/lib.frde:{feature}:{}", names(uses)));
+    all.chain([format!("frde=src/main.frde:{feature}:{}", names(&layers.map(|(l, _)| l)))]).collect()
+}

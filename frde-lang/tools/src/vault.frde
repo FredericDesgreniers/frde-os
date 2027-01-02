@@ -1,0 +1,65 @@
+use crate::{every_file_in, folder_for, home, layers::cargo, read, run::{done, said}, there_at_once, with_ending, write, Res};
+use std::{
+    collections::BTreeSet,
+    fs::{self, File},
+    path::{Path, PathBuf},
+};
+
+const WHAT_THE_SYSTEM_CALLS: [&str; 13] = ["start", "config", "open", "send", "step", "close", "random", "hash", "new_key", "public_point", "sign", "is_key", "signed"];
+const WITHOUT_LARGE_REGISTERS: [&str; 6] = ["aes", "polyval", "poly1305", "chacha20", "sha2", "keccak"];
+
+pub fn lock(file: &Path) -> Res<File> {
+    let lock = File::create(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    lock.lock().map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(lock)
+}
+
+pub fn piece_for_the_system(root: &Path) -> Res<PathBuf> {
+    let (target, source) = (folder_for(root.join("frde-lang/target"))?, root.join("crates/vault"));
+    let to = target.join("vault.elf");
+    let _one_at_a_time = lock(&target.join("vault.lock"))?;
+    let changed = |f: &Path| fs::metadata(f).and_then(|m| m.modified());
+    let since = changed(&to);
+    let goes_into_it = every_file_in(&source).into_iter().chain([root.join("Cargo.lock"), root.join("frde-lang/tools/src/vault.frde")]);
+    let written_by_cargo = |f: &PathBuf| f.ends_with("piece/Cargo.lock") || f.ends_with("page/Cargo.lock");
+    if since.is_ok_and(|since| goes_into_it.filter(|f| !written_by_cargo(f)).all(|f| changed(&f).is_ok_and(|then| then <= since))) {
+        return Ok(to);
+    }
+    let soft: String = WITHOUT_LARGE_REGISTERS.iter().map(|name| format!(" --cfg={name}_backend=\"soft\"")).collect();
+    let flags = format!("--cfg=getrandom_backend=\"rdrand\" --cfg=curve25519_dalek_backend=\"serial\"{soft} -Crelocation-model=pic");
+    let (piece, made) = (source.join("piece"), target.join("vault"));
+    build(root, &piece, &flags, "x86_64-unknown-none", &made)?;
+    let rust = said(std::process::Command::new(home().join(".cargo/bin/rustc")).arg("--print").arg("sysroot").current_dir(&piece))?;
+    let new = target.join("vault.new");
+    let mut link = std::process::Command::new(format!("{}/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld", rust.trim_end()));
+    link.args("-flavor gnu -pie --no-dynamic-linker --gc-sections -z norelro -z noexecstack -z separate-code -e vault_random".split(' '));
+    link.args(WHAT_THE_SYSTEM_CALLS.iter().flat_map(|f| ["-u".to_string(), format!("vault_{f}")]));
+    done(link.arg("-o").arg(&new).arg(made.join("x86_64-unknown-none/release/libvault.a")))?;
+    there_at_once(&new, &to)?;
+    Ok(to)
+}
+
+pub fn piece_for_pages(root: &Path, to: &Path) -> Res<()> {
+    let made = folder_for(root.join("target/vault-page"))?;
+    let _one_at_a_time = lock(&made.join("lock"))?;
+    build(root, &root.join("crates/vault/page"), "", "wasm32-unknown-unknown", &made)?;
+    let new = with_ending(to, ".new");
+    fs::copy(made.join("wasm32-unknown-unknown/release/vault_page.wasm"), &new).map_err(|e| e.to_string())?;
+    there_at_once(&new, to)
+}
+
+fn build(root: &Path, source: &Path, flags: &str, processor: &str, made: &Path) -> Res<()> {
+    let ours = read(root.join("Cargo.lock"))?;
+    write(source.join("Cargo.lock"), &ours)?;
+    let same_everywhere = format!("{flags} --remap-path-prefix={}=~", home().display());
+    done(cargo().current_dir(source).env("RUSTFLAGS", same_everywhere.trim_start()).args(["build", "--quiet", "--release", "--target", processor, "--target-dir"]).arg(made))?;
+    // WHY: Cargo takes out what isn't used, and could add what isn't there.
+    let (theirs, ours) = (read(source.join("Cargo.lock"))?, packages(&ours));
+    let new: Vec<_> = packages(&theirs).into_iter().filter(|p| !p.starts_with("vault ") && !p.starts_with("vault-page ") && !ours.contains(p)).collect();
+    if new.is_empty() { Ok(()) } else { Err(format!("{} needs what the project's Cargo.lock doesn't have: {}", source.display(), new.join(", "))) }
+}
+
+fn packages(lock: &str) -> BTreeSet<String> {
+    let after = |text: &str, start: &str| text.lines().find_map(|l| Some(l.strip_prefix(start)?.trim_end_matches('"').to_string()));
+    lock.split("[[package]]\n").skip(1).filter_map(|p| Some(format!("{} {}", after(p, "name = \"")?, after(p, "version = \"")?))).collect()
+}

@@ -64,7 +64,7 @@ the limits and the rules that the tests enforce.
 ## Before you call it done
 
 ```sh
-frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
+./os test sim screen   # the tests for what you changed, while you work
 ./os quick     # what takes a second, also at every commit
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
 ./os land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
@@ -90,7 +90,7 @@ frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
 - Get into the queue with `./os land`, from the worktree where the review was written (`run/review`).
 - A new library needs a test program that is built with `--all`, or its functions count as never checked: see `tests` in `xtask/src/lang.frde`.
 - `check` and `e2e` skip what already passed exactly as it is now, so running them
-  again is cheap. For one test, use `frde-lang/tests.sh sim screen undo`.
+  again is cheap. For one test, use `./os test sim screen undo`.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never
   write a review of your own work. Any edit after a review needs a new one.
 

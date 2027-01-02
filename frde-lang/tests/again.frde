@@ -1,4 +1,4 @@
-// `i.sh` compiles this step by step too, to see what is kept of the first half: how each function is before it's made fast.
+// `./os language again` compiles this step by step too, to see what is kept of the first half: how each function is before it's made fast.
 // Each step says whether that is kept: `half` if only bodies changed, `anew` if everything has to be looked at again,
 // `much` if it's kept, but so much is new that it's written down again, and `wrong` if it's no program.
 //= 1 half a number in a body

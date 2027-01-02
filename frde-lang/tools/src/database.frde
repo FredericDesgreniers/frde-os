@@ -1,0 +1,70 @@
+use crate::{
+    compiler::{make, Compile},
+    folder_for, home,
+    layers::Layers,
+    run::done,
+    services::{install, systemctl},
+    there_at_once, with_ending, Res,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+// WHY: the system holds the socket, so whoever asks while the database starts again waits at it and isn't turned away.
+const SOCKET: &str = "[Unit]
+Description=Where programs ask the database of this computer
+
+[Socket]
+ListenStream=%h/.local/share/frde-db/socket
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target
+";
+const SERVICE: &str = "[Unit]
+Description=The database of this computer
+Requires=frde-db.socket
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/frde-db serve --on-stdin
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+Restart=always
+RestartSec=500ms
+
+[Install]
+WantedBy=default.target
+";
+
+pub fn make_it(root: &Path, to: &Path) -> Res<()> {
+    make(root)?;
+    let compile = Compile { keeps: PathBuf::new(), ..Compile::by_hand(Layers::up_to(root, "db_server"))? };
+    let new = with_ending(to, ".new");
+    compile.to(&new, &[&format!("main={}::db_client,db_server", root.join("frde-db/server/src/main.frde").display())])?;
+    there_at_once(&new, to)
+}
+
+pub fn install_it(root: &Path) -> Res<()> {
+    let made: PathBuf = folder_for(root.join("frde-db/target"))?.join("frde-db");
+    make_it(root, &made)?;
+    let bin = folder_for(home().join(".local/bin"))?;
+    let (new, to) = (bin.join("frde-db.new"), bin.join("frde-db"));
+    fs::copy(&made, &new).map_err(|e| e.to_string())?;
+    there_at_once(&new, &to)?;
+    install(&[("frde-db.socket", SOCKET.into()), ("frde-db.service", SERVICE.into())])?;
+    systemctl(&["enable", "--quiet", "frde-db.socket", "frde-db.service"])?;
+    let one_from_before_made_its_socket_itself = systemctl(&["is-active", "--quiet", "frde-db.socket"]).is_err();
+    if one_from_before_made_its_socket_itself {
+        systemctl(&["stop", "frde-db.service"])?;
+    }
+    systemctl(&["start", "frde-db.socket"])?;
+    systemctl(&["restart", "frde-db.service"])?;
+    done(Command::new(to).env_remove("FRDE_DB").args(["look", "nothing"])).map_err(|e| format!("the database doesn't answer: journalctl --user -u frde-db\n{e}"))?;
+    println!("the database is at work, in ~/.local/share/frde-db");
+    Ok(())
+}

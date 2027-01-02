@@ -1,4 +1,5 @@
-use crate::{connect::Google, lang, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
+use crate::{connect::Google, lang, model::Model, t3::T3, updates::Updates, web};
+use frde_tools::hash_with;
 use fos_json::{json, Value};
 use std::{
     fs,

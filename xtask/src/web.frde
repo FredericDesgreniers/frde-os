@@ -2,7 +2,7 @@ use miniz_oxide::{
     deflate::core::{compress_to_output, create_comp_flags_from_zip_params, CompressorOxide, TDEFLFlush},
     inflate::decompress_to_vec_with_limit,
 };
-use crate::sha1::Sha1;
+use frde_tools::sha1::Sha1;
 use std::io::{BufRead, BufReader, Read, Write};
 
 const LARGEST_REQUEST: u64 = 1 << 22;

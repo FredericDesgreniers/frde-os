@@ -53,7 +53,7 @@ The page that shows the database of the system works like that: it asks with the
 
 ## As a service
 
-`frde-db/install.sh` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
+`./os database` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
 or with lines of JSON on the socket `socket` in that folder:
 
 ```sh
@@ -158,9 +158,9 @@ Each is tested by a disk that fails. Every failure names its seed, and most have
 - A user can't tell what they may not see from what isn't there.
 
 ```sh
-frde-db/tests.sh                                  # all of its tests, and ./os check has them too
-frde-db/tests.sh runs/tests/chaos.frde            # one file
-frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
+./os test database                                # all of its tests, and ./os check has them too
+./os test db_runs chaos                           # one file
+./os program db_finance frde-db/bench/store.frde
 ```
 
 ## What it doesn't do

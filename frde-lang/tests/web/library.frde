@@ -1,4 +1,4 @@
-//! What a library says of its types, which nobody looks at unless a program uses it. `j.sh` makes one with the first part and each of the others.
+//! What a library says of its types, which nobody looks at unless a program uses it. `./os language javascript` makes one with the first part and each of the others.
 use web::Crosses;
 #[derive(Clone, PartialEq)]
 pub struct Inner { n: u32 }

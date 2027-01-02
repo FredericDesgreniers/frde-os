@@ -103,7 +103,7 @@ publishes `main`, and needs the right to push to the website.
   "Almost ready…", but not over what opens a locked machine. What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
   and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
 - What the first screen starts to use makes the first file larger. Whatever is large and rarely needed at once is only read when it is, such as the world
-  behind a map (`map/src/atlas.frde`), and the whole fonts: `assets/fonts/common.sh` makes small ones with the letters of most first screens, and
+  behind a map (`map/src/atlas.frde`), and the whole fonts: `./os fonts` makes small ones with the letters of most first screens, and
   the whole one is read for any other letter.
 - Each program has a name made from what is in it. So a browser only downloads what changed, and never mixes two versions. A page whose programs
   are gone loads the new version, at most every 30 seconds.
@@ -225,19 +225,19 @@ publishes `main`, and needs the right to push to the website.
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
 ./os quick                 # only what takes a second, and the first thing that a check does
-xtask/night.sh on          # does that every night with what is in main
+./os night on              # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
-frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
-CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
-CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
-(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use, in million events and GB of disk
+./os test sim screen undo                              # one test, by a part of its name
+CHAOS_RUNS=700 ./os test sim world_chaos               # longer soak
+CHAOS_RUNS=700 ./os test sim net chaos                 # the same for the network
+./os program sim crates/sim/examples/scale.frde 2.5 0.075   # years of use, in million events and GB of disk
 ```
 
-`tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
-which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
+`./os test` and `./os language random` wait for the same turns as `./os check`, and say so: the first for each file with tests, and the
+second, which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
 
-A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
+A chaos failure prints its seed. `SEED=<n> ./os test sim world_chaos replay`
 repeats it exactly. Screenshots from `e2e` go to `run/shots`.
 
 `./os check` runs a test program only if its code never passed exactly as it is now,
@@ -255,14 +255,14 @@ folder that `git rev-parse --git-common-dir` names.
 
 The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
 content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
-probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `frde-lang/tests.sh`. What passed with
+probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `./os test`. What passed with
 a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
-asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> ./os test sim screen` repeats it, with the number that the check says.
 Of `drawing.frde`, which leaves nothing to luck, a check only does the first tests, which find most, and a landing all.
 
 Whether the screen is drawn right after more than two changes, or on a page with something random in it, isn't part of a landing.
-`xtask/search.sh on`, once in the main folder, makes a systemd timer of the user that searches for that every night
+`./os search on`, once in the main folder, makes a systemd timer of the user that searches for that every night
 from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
 is in `main` by then. It takes no turn that a check or a landing waits for. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
 still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
@@ -281,10 +281,10 @@ them, and all tests of a program that always runs or that measures something.
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
 the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.frde` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
-file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `frde-lang/tests.sh` still compiles each file by itself.
+file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `./os test` still compiles each file by itself.
 
 `./os land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./os check --all` runs
-every one, and `xtask/night.sh on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
+every one, and `./os night on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
 is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails or is stopped, every landing says where its text is until a later run is
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
@@ -298,11 +298,11 @@ the same although a check would have skipped it. The list of known holes is alwa
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
-side in one turn, and then the compiler's own scripts, three at once, in another. What the
+side in one turn, and then the compiler's own tests, three at once, in another. What the
 machines of a landing need besides is built next to those. A checkout in which nothing
 changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
-the rest. The compiler's own scripts do so too. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
+the rest. The compiler's own tests do so too. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
 for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
 those that measure time run alone after them, on the fast cores if the processor has slow ones too.
 
@@ -355,7 +355,7 @@ counts until another one passes that work or what was built on it. Three things 
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
 needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`comments`, `lang` and the scripts in `frde-lang/` with its `proven.txt`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+`comments`, `lang` and `frde-lang/tools` and `proven.txt`, `./os`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
@@ -363,21 +363,22 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
 `crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./os`.
-The compiler makes itself, from a released one that `frde-lang/released.sh` downloads.
+The compiler makes itself, from a released one that `./os` downloads.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
-- `xtask` uses some layers too. `xtask/make.sh` makes it, always with the released compiler and the `std` of that release, because it says
-  whether the compiler here works. So `xtask` and the layers it uses can only use what the release understands.
+- `./os` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
+  and that makes `xtask`, which uses some layers and does everything else. Both always come from the released compiler and the `std` of that release,
+  because they say whether the compiler here works. So they and the layers that `xtask` uses can only use what the release understands.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the cryptography and `far`.
-- `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
-  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
+- `./os run` and what is made or tried by hand take functions that didn't change from the last time, out of
+  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `./os language again` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
-- What runs the apps is a program of its own. `k.sh` builds it first, and it's a part of the kernel. Pages load it later.
+- What runs the apps is a program of its own. It's built first, and it's a part of the kernel. Pages load it later.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
 - [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
 
