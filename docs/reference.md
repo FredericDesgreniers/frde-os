@@ -297,7 +297,7 @@ the same although a check would have skipped it. The list of known holes is alwa
 
 Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
 wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
-side in one turn, and then each of the compiler's own scripts in one of its own. A checkout in which nothing
+side in one turn, and then the compiler's own scripts, three at once, in another. A checkout in which nothing
 changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
 e2e without landing finishes what has started, lets it go before, and then goes on with
 the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
@@ -346,7 +346,7 @@ two by itself and that is exactly what lands: the checks run on the result. What
 counts until another one passes that work or what was built on it. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
-needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, a contract, `AGENTS.md`, or the code of `check`,
+needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `check`,
 `comments`, `lang` and the scripts in `frde-lang/` with its `proven.txt`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
