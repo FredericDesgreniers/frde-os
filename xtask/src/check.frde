@@ -294,7 +294,7 @@ fn tenth_of_its_long_random_tests(program: &[u8], code: &str) -> Option<u8> {
     names(program, TENTH).then(|| u8::from_str_radix(&code[..2], 16).expect("a hash") % 10)
 }
 
-pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, how_much: HowMuch, turn: &dyn Fn() -> Option<Turn>) -> bool {
+pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, how_much: HowMuch, turn: &dyn Fn() -> Option<Turn>, as_soon_as_one_fails: &(dyn Fn() + Sync)) -> bool {
     let mut built: Vec<_> = programs.iter().zip(each(programs, 8, None, |p| built(p.path.as_ref()))).collect();
     built.sort_by_key(|(p, _)| p.file != SLOWEST_SO_IT_STARTS_FIRST);
     let turn = turn();
@@ -367,7 +367,8 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
         steps::ends(&step, true, &format!("{some} of {all} ran"));
         Some(true)
     };
-    let all = [each(&others, PROGRAMS_AT_ONCE, turn.as_ref(), one), each(&alone, 1, turn.as_ref(), one)].concat();
+    let one_and_tell = |p: &(&Program, (String, String))| one(p).inspect(|ok| if !ok { as_soon_as_one_fails() });
+    let all = [each(&others, PROGRAMS_AT_ONCE, turn.as_ref(), one_and_tell), each(&alone, 1, turn.as_ref(), one_and_tell)].concat();
     let ok = all.iter().flatten().all(|ok| *ok);
     if ok {
         let (ran, tests) = (ran.into_inner(), programs.iter().map(|p| tests_it_does_not_skip(&p.path).len()).sum::<usize>());
@@ -471,8 +472,15 @@ fn mixed(system: &Layers, compiler: &Layers) -> Option<String> {
 
 pub fn run(landing: bool) {
     let files = hash_of_all_files_of_this_checkout();
-    stop_if("layers", &problems(&layers_of_the_system_and_the_compiler(), &crates()));
-    stop_if("comments", &comments::problems());
+    quick();
+    let others_wait_and_the_queue_stops_the_rest = landing && steps::a_queue_started_this();
+    let or_stop = |ok: bool| {
+        if !ok && others_wait_and_the_queue_stops_the_rest {
+            std::process::exit(1);
+        }
+        ok
+    };
+    let or_stop = &or_stop;
     let turn_to_build = turn_to_build_unless_all_is_fine(landing);
     let strict = ["--", "-D", "warnings"];
     let clippy = ["clippy", "--quiet", "--no-deps", "--all-targets"];
@@ -487,7 +495,7 @@ pub fn run(landing: bool) {
             let its = part().filter(|_| builds_something);
             s.spawn(move || {
                 let _turn = its;
-                step(name, args)
+                or_stop(step(name, args))
             })
         });
         let page = s.spawn(|| {
@@ -498,7 +506,7 @@ pub fn run(landing: bool) {
                 true => println!("ok     names in the web page"),
                 false => println!("FAILED names in the web page: these don't exist\n{}", wrong.join("\n")),
             }
-            wrong.is_empty()
+            or_stop(wrong.is_empty())
         });
         let language = s.spawn(|| {
             let once_it_is_our_turn = || {
@@ -512,7 +520,7 @@ pub fn run(landing: bool) {
                 true => println!("ok     the compiler's own tests"),
                 false => println!("FAILED the compiler's own tests\n{}", wrong.join("\n")),
             }
-            wrong.is_empty()
+            or_stop(wrong.is_empty())
         });
         let its = part();
         let ((says_it_is_made, system_is_made), (lets_it_be_tried, may_be_tried)) = (mpsc::channel(), mpsc::channel());
@@ -532,7 +540,7 @@ pub fn run(landing: bool) {
                 }
                 Err(why) => {
                     println!("FAILED to build the system\n{why}");
-                    false
+                    or_stop(false)
                 }
             }
         });
@@ -545,10 +553,10 @@ pub fn run(landing: bool) {
         lets_it_be_tried.send(()).unwrap();
         drop(turn_to_build);
         let tests = match &programs {
-            Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), HowMuch::of(landing), &|| Some(turn("tests", landing))),
+            Ok(all) => run_what_has_not_passed_as_it_is(all, &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), HowMuch::of(landing), &|| Some(turn("tests", landing)), &|| drop(or_stop(false))),
             Err(why) => {
                 println!("FAILED to build the tests\n{why}");
-                false
+                or_stop(false)
             }
         };
         running.map(|r| r.join().unwrap()).iter().all(|ok| *ok) && page.join().unwrap() & language.join().unwrap() & built.join().unwrap() && tests
@@ -571,13 +579,31 @@ pub fn rules_only(landing: bool) {
     stop_if("rules", &rules::problems(&root(), landing));
 }
 
-fn stop_if(what: &str, wrong: &[String]) {
-    steps::ends(what, wrong.is_empty(), &wrong.join("\n\n"));
-    if !wrong.is_empty() {
-        eprintln!("{}\n\n{} problems with the {what}", wrong.join("\n\n"), wrong.len());
+pub fn quick() {
+    let all = [
+        is_fine("layers", &problems(&layers_of_the_system_and_the_compiler(), &crates())),
+        is_fine("comments", &comments::problems()),
+        is_fine("code that rules.toml names", &rules::that_name_code_which_is_not_there_once(&root())),
+    ];
+    if all.contains(&false) {
         std::process::exit(1);
     }
-    println!("ok     {what}");
+}
+
+fn is_fine(what: &str, wrong: &[String]) -> bool {
+    steps::ends(what, wrong.is_empty(), &wrong.join("\n\n"));
+    if wrong.is_empty() {
+        println!("ok     {what}");
+    } else {
+        eprintln!("{}\n\n{} problems with the {what}", wrong.join("\n\n"), wrong.len());
+    }
+    wrong.is_empty()
+}
+
+fn stop_if(what: &str, wrong: &[String]) {
+    if !is_fine(what, wrong) {
+        std::process::exit(1);
+    }
 }
 
 fn step(name: &str, args: &[&str]) -> bool {
@@ -677,11 +703,12 @@ mod tests {
             let passed = Passed::at(dir.join("passed"));
             let all = [Program { file: file.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() }];
             let look = |meanwhile: &dyn Fn()| {
-                let before = runs();
+                let (before, failed) = (runs(), AtomicUsize::new(0));
                 let ok = run_what_has_not_passed_as_it_is(&all, &passed, HowMuch::ATenthOfTheRounds, &|| {
                     meanwhile();
                     None
-                });
+                }, &|| drop(failed.fetch_add(1, Relaxed)));
+                assert_eq!(failed.load(Relaxed) > 0, !ok, "a landing stops there");
                 (ok, runs() - before)
             };
             let remembered = usual() && names == "nothing";
@@ -723,7 +750,7 @@ mod tests {
         let programs = [Program { file: "crates/sim/tests/history.frde".into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() }];
         let rounds_it_did_if_it_ran = |landing: bool| {
             let _ = fs::remove_file(&said);
-            assert!(run_what_has_not_passed_as_it_is(&programs, &passed, HowMuch::of(landing), &|| None));
+            assert!(run_what_has_not_passed_as_it_is(&programs, &passed, HowMuch::of(landing), &|| None, &|| {}));
             fs::read_to_string(&said).ok().map(|s| s.trim().to_string())
         };
         // WHY: the program asks for `ENTH`, because it would have long random tests if `TENTH` was in it.

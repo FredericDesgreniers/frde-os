@@ -15,6 +15,9 @@ pub const WHERE_A_QUEUE_READS_THEM: &str = "FRDE_STEPS";
 
 pub const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
 
+// WHY: whoever asks the queue itself is sent here first, and would be sent here again and again.
+const SAYS_THAT_OS_LOOKED_AT_IT: &str = "FRDE_OS_LOOKED_AT_IT";
+
 pub fn a_queue_started_this() -> bool {
     env::var_os(WHERE_A_QUEUE_READS_THEM).is_some()
 }
@@ -59,7 +62,7 @@ fn queue_that_answers(program: &Path, this: ComesFrom) -> Option<Command> {
 }
 
 // WHY: one worker that does all of them keeps what it built, and lets who waits see why.
-pub fn let_the_queue_do_it_if_this_computer_has_one(words: &[&str]) {
+pub fn let_the_queue_do_it_if_this_computer_has_one(what: &str, options: &[(&str, bool)]) {
     let this = match () {
         () if a_queue_started_this() => ComesFrom::TheQueue,
         () if env::var_os(HAS_TURN).is_some() => ComesFrom::ALandingThatHasTheTurn,
@@ -67,7 +70,7 @@ pub fn let_the_queue_do_it_if_this_computer_has_one(words: &[&str]) {
     };
     let program = PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".local/bin/frde-land");
     if let Some(mut queue) = queue_that_answers(&program, this) {
-        let why = queue.args(words).current_dir(root()).exec();
+        let why = queue.arg(what).args(options.iter().filter(|(_, on)| *on).map(|(option, _)| option)).env(SAYS_THAT_OS_LOOKED_AT_IT, "yes").current_dir(root()).exec();
         eprintln!("{}: {why}", program.display());
         exit(1);
     }

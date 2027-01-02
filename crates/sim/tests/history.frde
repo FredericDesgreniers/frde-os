@@ -465,8 +465,14 @@ fn erasing_leaves_the_past_of_others() {
     }
 }
 
-#[test]
-fn erasing_a_large_file_survives_anything() {
+// WHY: they run at once, because one after another they take so long on a busy computer that the test is stopped.
+const PARTS_OF_ALL_POWER_CUTS: usize = 4;
+#[test] fn erasing_a_large_file_survives_anything_a() { erasing_a_large_file_survives_a_power_cut_at_every(PARTS_OF_ALL_POWER_CUTS, 0) }
+#[test] fn erasing_a_large_file_survives_anything_b() { erasing_a_large_file_survives_a_power_cut_at_every(PARTS_OF_ALL_POWER_CUTS, 1) }
+#[test] fn erasing_a_large_file_survives_anything_c() { erasing_a_large_file_survives_a_power_cut_at_every(PARTS_OF_ALL_POWER_CUTS, 2) }
+#[test] fn erasing_a_large_file_survives_anything_d() { erasing_a_large_file_survives_a_power_cut_at_every(PARTS_OF_ALL_POWER_CUTS, 3) }
+
+fn erasing_a_large_file_survives_a_power_cut_at_every(step: usize, first: u64) {
     let mut rng = Rng::new(1);
     let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, text_that_hardly_packs(&mut rng, 55_000))).to_vec();
     let diary = text_that_hardly_packs(&mut rng, 60_000);
@@ -477,7 +483,7 @@ fn erasing_a_large_file_survives_anything() {
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let disk = rt.into_device();
     let mut cuts = 0;
-    for at in 0.. {
+    for at in (first..).step_by(step) {
         let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().crash_after_operations = Some(at);
         let done = erases_all(&mut rt);
@@ -495,7 +501,7 @@ fn erasing_a_large_file_survives_anything() {
         cuts += 1;
     }
     println!("{cuts} cuts, {before} moments");
-    assert!(cuts > 30);
+    assert!(cuts * step > 30);
 }
 
 #[test]

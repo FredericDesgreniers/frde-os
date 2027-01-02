@@ -65,6 +65,7 @@ the limits and the rules that the tests enforce.
 
 ```sh
 frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
+./os quick     # what takes a second, also at every commit
 ./os review    # prints a brief. Give it to a fresh agent that didn't write the change.
 ./os land      # merges main, runs check and e2e, moves main to your branch, and puts it on frde.me/os
 ./os check     # layers, clippy for what stays Rust (warnings fail), dependencies with known holes and everything simulated
@@ -83,6 +84,11 @@ frde-lang/tests.sh sim screen   # the tests for what you changed, while you work
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If
   landing says that the website stayed behind, solve it and run `./os publish`.
+- **`./os quick` takes a second**: layers, comments, and whether `rules.toml` names code that is there. It runs at every commit if
+  `git config core.hooksPath xtask/hooks` was run once for all worktrees, and before a review and a landing.
+  If you change code that `rules.toml` names, change its entry too, and keep the rule.
+- Get into the queue with `./os land`, from the worktree where the review was written (`run/review`).
+- A new library needs a test program that is built with `--all`, or its functions count as never checked: see `tests` in `xtask/src/lang.frde`.
 - `check` and `e2e` skip what already passed exactly as it is now, so running them
   again is cheap. For one test, use `frde-lang/tests.sh sim screen undo`.
 - `./os land` is the only way into `main`. Never move `main` by hand, and never

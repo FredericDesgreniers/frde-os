@@ -100,6 +100,20 @@ pub(crate) fn rule_is_off(n: usize) -> bool {
 }
 ";
 
+fn with_all_its_switches(file: &str, text: Option<String>, rules: &[Rule]) -> Result<String, String> {
+    let its: Vec<_> = rules.iter().filter(|r| r.file == *file).map(|r| (r.number_that_stays_when_others_come_and_go(), r)).collect();
+    with_a_switch_for_each_rule(&text.ok_or(format!("rules.toml names {file}, which isn't there."))?, &its)
+}
+
+pub fn that_name_code_which_is_not_there_once(root: &Path) -> Vec<String> {
+    let rules = match parse(&fs::read_to_string(root.join("rules.toml")).unwrap_or_default()) {
+        Ok(rules) => rules,
+        Err(why) => return vec![why],
+    };
+    let files: BTreeSet<&String> = rules.iter().map(|r| &r.file).collect();
+    files.into_iter().filter_map(|file| with_all_its_switches(file, fs::read_to_string(root.join(file)).ok(), &rules).err()).collect()
+}
+
 fn files_with_switches(root: &Path, rules: &[Rule]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let list = Command::new("git").current_dir(root).args(["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).output().map_err(|e| e.to_string())?;
     let mut files = BTreeMap::new();
@@ -112,9 +126,8 @@ fn files_with_switches(root: &Path, rules: &[Rule]) -> Result<BTreeMap<String, V
     let changed: BTreeSet<&String> = rules.iter().map(|r| &r.file).collect();
     let mut crates = BTreeSet::new();
     for file in changed {
-        let its: Vec<_> = rules.iter().filter(|r| r.file == *file).map(|r| (r.number_that_stays_when_others_come_and_go(), r)).collect();
-        let text = files.get(file).and_then(|b| String::from_utf8(b.clone()).ok()).ok_or(format!("rules.toml names {file}, which isn't there."))?;
-        files.insert(file.clone(), with_a_switch_for_each_rule(&text, &its)?.into());
+        let text = files.get(file).and_then(|b| String::from_utf8(b.clone()).ok());
+        files.insert(file.clone(), with_all_its_switches(file, text, rules)?.into());
         crates.insert(file.split_once("/src/").ok_or(format!("{file} isn't in a crate."))?.0);
     }
     for c in crates {
@@ -423,6 +436,21 @@ mod tests {
         }
         let found = small.look(&[rule("even", "x % 2 == 0", "false", "broken"), rule("small", "x < 10", "true", "broken")].concat(), LONGEST_FOR_A_GUARD_SECS).unwrap();
         assert_eq!(found.iter().map(|f| ["broken failed", "t.frde:4", "exit status: 1"].map(|w| f.contains(w))).collect::<Vec<_>>(), [[true; 3], [false; 3]], "what a test said has to be there once, also if it guards several: {found:?}");
+    }
+
+    #[test]
+    fn code_that_is_gone_is_named_without_building_anything() {
+        let small = SmallSystem::new("gone");
+        let look = |rules: &str| {
+            small.write("rules.toml", rules);
+            that_name_code_which_is_not_there_once(&small.dir)
+        };
+        let (right, changed) = (rule("small", "x < 10", "true", "small"), rule("changed", "x < 11", "true", "small"));
+        assert_eq!(look(&right), [""; 0]);
+        let elsewhere = rule("elsewhere", "x", "y", "small").replace("a/src/lib", "a/src/moved");
+        let found = look(&[right, changed, elsewhere].concat());
+        assert!(found.len() == 2 && found[0].contains("\"changed\": its code is 0 times") && found[1].contains("a/src/moved.frde, which isn't there"), "{found:?}");
+        assert!(look("[[rule]]")[0].starts_with("rules.toml: "));
     }
 
     #[test]
