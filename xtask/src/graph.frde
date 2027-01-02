@@ -6,13 +6,13 @@ use crate::{
     passed::{HowMuch, Passed, Results},
     rules, site,
     sources::{Sources, SEEN_AT},
-    steps,
-    tries::{TestProgram, Tries, PROGRAM},
+    steps::{self, Added},
+    tries::{TestProgram, Tries, PROGRAM, PROGRAMS_THAT_SEE_THE_CHECKOUT},
     unused,
     vm::{self, root},
 };
 use fos_sim::rounds::TENTH;
-use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, PassesOn, Place, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
+use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, PassesOn, Place, Plan, Remembered, Room, Runner, State, Sum, Takes, ToolsOfThisComputer, Waits};
 use frde_tools::{
     compiler::{self, Compile, Released, IS_MADE_ALREADY, MADE_BY},
     every_file_in, folder_for,
@@ -431,6 +431,14 @@ impl Graph<'_> {
     }
 }
 
+fn what_was_added(jobs: &[Job], by: Option<&Job>, would_do_the_same: Vec<Added>) -> Vec<Added> {
+    let of = |job: &Job| {
+        let waits_for: BTreeSet<String> = job.waits_for().chain(by.map(|b| &b.name)).cloned().collect();
+        Added { name: job.name.clone(), waits_for: waits_for.into_iter().collect(), was_known: false }
+    };
+    jobs.iter().map(of).chain(would_do_the_same).collect()
+}
+
 fn is_also_at(kept: &Path, to: &Path) -> Res<()> {
     let new = frde_tools::with_ending(to, ".new");
     let _ = fs::remove_file(&new);
@@ -458,7 +466,9 @@ impl Hears for Hearing<'_, '_> {
         let mut all = self.graph.borrow_mut();
         if done.was_known { all.known += 1 } else { all.ran += 1 }
         let why = all.tries.why_if_it_failed(job, done);
-        if !done.was_known {
+        if done.was_known {
+            steps::was_known(&job.name);
+        } else {
             steps::ends(&job.name, done.ok, why.as_deref().unwrap_or(""));
         }
         if let Err(why) = all.screenshots_go_to_the_checkout(done) {
@@ -524,6 +534,7 @@ pub fn run(only: Only, how_much: HowMuch) -> Res<bool> {
     let since = Instant::now();
     let root = root();
     let _others_would_put_their_programs_where_ours_are = vault::lock(&folder_for(root.join("target"))?.join("checks"))?;
+    let _ = fs::remove_dir_all(root.join(PROGRAMS_THAT_SEE_THE_CHECKOUT));
     compiler::make(&root)?;
     vault::piece_for_the_system(&root)?;
     let everyone = folder_for(frde_tools::home().join(".cache/frde-jobs"))?;
@@ -574,7 +585,14 @@ fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, s
         kept: kept.clone(), known: &known, room: room(everyone)?, passes_on, cores_for_us: cores_that_we_may_use(), folder: everyone.into(), whoever_can_go_in: kept.where_it_is(&stays_as_it_is_while_another_one_is_built),
         who: if how_much == HowMuch::AllThatCouldDoSomethingElseForALanding { Waits::ForALanding } else { Waits::ForSomeone }, believes_what_is_known: how_much != HowMuch::Everything, open_ones_are_never_told: &["FRDE_REVIEWS", steps::WHERE_A_QUEUE_READS_THEM, "RULE_OFF", TENTH], does_what_needs_all_of_us: &does,
     };
-    let ended = runner.run(first, &mut |job, done, _| graph.borrow_mut().more(job, done), &mut Hearing { graph: &graph, runs: 0, said_how_far_it_is: Instant::now() })?;
+    steps::adds(&what_was_added(&first, None, vec![]));
+    let mut more = |job: &Job, done: &Done, _: &Plan| {
+        let mut graph = graph.borrow_mut();
+        let jobs = graph.more(job, done)?;
+        steps::adds(&what_was_added(&jobs, Some(job), graph.tries.those_that_would_do_the_same()));
+        Ok(jobs)
+    };
+    let ended = runner.run(first, &mut more, &mut Hearing { graph: &graph, runs: 0, said_how_far_it_is: Instant::now() })?;
     let Graph { failed, ran, known, tries, .. } = graph.into_inner();
     let never_ran: Vec<&str> = ended.plan.states().filter(|(_, s)| matches!(s, State::NeverRan { .. })).map(|(name, _)| &name[..]).collect();
     if !never_ran.is_empty() {
@@ -640,6 +658,21 @@ mod tests {
         let some = boots(&[name.to_string()]);
         assert!(!some.is_empty() && some.len() < e2e::CASES.len() && some.iter().all(|j| !j.is_remembered() && j.name.starts_with(&format!("boots/{name}"))));
         assert!(boots(&[]).iter().any(|j| j.is_remembered()));
+    }
+
+    #[test]
+    fn what_was_added_waits_for_whoever_added_it_too() {
+        let job = |name: &str, waits_for: &[&str]| {
+            let mut job = Job::new(name, ["true"]);
+            job.needs = waits_for.iter().map(|of| Needs::End { of: of.to_string() }).collect();
+            job
+        };
+        let same = || Added { name: "tests/b".into(), waits_for: vec!["builds/a".into()], was_known: true };
+        let said = |jobs: &[Job], by: Option<&Job>, same: Vec<Added>| what_was_added(jobs, by, same).into_iter().map(|a| (a.name, a.waits_for.join(", "), a.was_known)).collect::<Vec<_>>();
+        let those = |all: &[(&str, &str, bool)]| all.iter().map(|(n, w, k)| (n.to_string(), w.to_string(), *k)).collect::<Vec<_>>();
+        let new = [job("x", &[]), job("y", &["x"]), job("z", &["builds/a"])];
+        assert_eq!(said(&new, None, vec![]), those(&[("x", "", false), ("y", "x", false), ("z", "builds/a", false)]));
+        assert_eq!(said(&new, Some(&job("builds/a", &["w"])), vec![same()]), those(&[("x", "builds/a", false), ("y", "builds/a, x", false), ("z", "builds/a", false), ("tests/b", "builds/a", true)]));
     }
 
     #[test]

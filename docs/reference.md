@@ -339,7 +339,9 @@ soon as `main` has moved.
 A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./os land` still merges `main` and looks for the
 review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
 The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
-`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a job begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`.
+`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a job begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok`, `failed`, or `known` if it was done before.
+A line `{"adds": [[step, [what it waits for], whether it was known], ...]}` comes once it is known which jobs there are, more than once as each built program has tests of its own.
+A step that was added as not known, but has no line of its own at the end, never ran: one that it waits for failed, or the queue stopped it all before.
 `FRDE_OS_LOOKED_AT_IT` tells the queue that `./os` handed something over, which it only does after `./os quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
 A queue can stop a landing at the first step that fails, because others wait. `./os` itself goes on with all that runs at once, and says all that is wrong.
 With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. Landings of both kinds wait for each other, as only one can move `main`.

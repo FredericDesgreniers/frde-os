@@ -48,6 +48,27 @@ pub fn ends(step: &str, ok: bool, said: &str) {
     tell(|| line(step, if ok { "ok" } else { "failed" }, said));
 }
 
+pub fn was_known(step: &str) {
+    tell(|| line(step, "known", ""));
+}
+
+pub struct Added {
+    pub name: String,
+    pub waits_for: Vec<String>,
+    pub was_known: bool,
+}
+
+fn line_of_those(all: &[Added]) -> String {
+    let all: Vec<_> = all.iter().map(|a| json!([a.name, a.waits_for, a.was_known])).collect();
+    format!("{}\n", json!({ "adds": all }))
+}
+
+pub fn adds(all: &[Added]) {
+    if !all.is_empty() {
+        tell(|| line_of_those(all));
+    }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum ComesFrom {
     Someone,
@@ -88,6 +109,12 @@ mod tests {
         assert_eq!(said.matches('\n').count(), 1);
         let v: fos_json::Value = fos_json::from_str(&said).unwrap();
         assert_eq!((v["step"].as_str(), v["state"].as_str(), v["said"].as_str()), (Some("tests/a"), Some("failed"), Some("two\nlines \"and\" more")));
+    }
+
+    #[test]
+    fn what_waits_for_what_is_one_line_too() {
+        let said = line_of_those(&[Added { name: "tests/a b".into(), waits_for: vec!["builds/a".into()], was_known: true }]);
+        assert_eq!(said, "{\"adds\":[[\"tests/a b\",[\"builds/a\"],true]]}\n");
     }
 
     #[test]
