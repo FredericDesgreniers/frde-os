@@ -115,7 +115,7 @@ impl Version {
         match &self.is[..] {
             "gone" => "gone".to_string(),
             "being_erased" => "being erased for good".to_string(),
-            "kept_later" => "changed here, and its text was kept with a later event because it's long".to_string(),
+            "kept_later" => "changed here, and its text was kept with a later event because it's long or changes often".to_string(),
             _ if self.bytes == 0 => "empty".to_string(),
             _ => (words.name_and_text)(self).1,
         }

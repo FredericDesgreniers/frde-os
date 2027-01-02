@@ -187,6 +187,34 @@ code = "self.belongs_again_to_whoever_made_it(ev.for_turn(), *view, name, *is_ag
 without = "let _ = (view, name, is_again_as_after_event);"
 test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 
+[[rule]]
+rule = "A disk of an earlier version is told of the apps that it was never told of"
+file = "crates/harness/src/kept.frde"
+code = "facts.entry(entity).or_insert(fact);"
+without = "_ = (entity, fact);"
+test = "crates/sim/tests/look.frde a_disk_that_was_never_told_of_its_apps_is_told_with_the_next_event"
+
+[[rule]]
+rule = "An app as an earlier version saved it isn't taken for what it became since"
+file = "crates/harness/src/kept.frde"
+code = "r.number >= since"
+without = "{ let _ = since; true }"
+test = "crates/sim/tests/look.frde a_disk_that_has_apps_as_they_were_before_is_told_of_what_changed_since"
+
+[[rule]]
+rule = "An app that was deleted doesn't come back from a disk that an earlier version wrote"
+file = "crates/harness/src/kept.frde"
+code = "(Some(Fact::Gone), true)"
+without = "(None, true)"
+test = "crates/sim/tests/look.frde a_disk_that_has_apps_as_they_were_before_is_told_of_what_changed_since"
+
+[[rule]]
+rule = "An app that changed while more happened at once than the disk keeps is saved with the state"
+file = "crates/harness/src/kept.frde"
+code = "self.saved.views_to_save.extend(batch.iter().flat_map(|h| &h.changes.views).map(|v| v.name.clone()));"
+without = ""
+test = "crates/sim/tests/look.frde an_app_is_as_it_became_after_it_did_more_at_once_than_the_disk_keeps"
+
 # Erasing
 
 [[rule]]

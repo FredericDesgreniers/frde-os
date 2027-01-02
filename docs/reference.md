@@ -984,7 +984,7 @@ any moment of it can be looked at and brought back. People have Undo for that, a
   request had seen the file, because nobody can tell where it had its words from.
 
 How it works: events are the transactions of [our database](database.md), and each field of the state, each file and each app is a fact in it, which knows
-since when it holds. Small files are saved with each change. The rest is saved now and then, and a look at a moment in between does the
+since when it holds. Small files and apps are saved with each change, but for the ticks of an app. Of a large one it's only noted that it changed. The rest is saved now and then, and a look at a moment in between does the
 events after it again. So one file at any moment takes a tenth of a millisecond, and the whole state a few. Old files are
 joined and packed in small steps between other work. When the disk is full, the oldest moments go first, and whatever needs room to be merged keeps it.
 
