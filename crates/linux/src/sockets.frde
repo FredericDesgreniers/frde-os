@@ -4,6 +4,7 @@ use core::cell::{Cell, RefCell};
 
 const FITS: usize = 208 << 10;
 const MOST_THAT_WAIT_TO_BE_ACCEPTED: usize = 128;
+const LOOK_FOR_GONE_ONES_AT: usize = 64;
 const MOST_MESSAGES_THAT_WAIT: usize = 1024;
 
 const MOST_FILES_ON_THE_WAY: usize = 1 << 14;
@@ -296,16 +297,17 @@ pub struct Names<M: Machine> {
     of_ports: BTreeMap<Port, Weak<Socket<M>>>,
     all: Vec<Weak<Socket<M>>>,
     look_for_gone_ones_at: usize,
+    look_for_gone_ports_at: usize,
     on_the_way: Rc<OnTheWay<M>>,
 }
 impl<M: Machine> Names<M> {
     pub fn none() -> Names<M> {
-        Names { of_files: vec![], of_nothing_else: vec![], of_ports: BTreeMap::new(), all: vec![], look_for_gone_ones_at: 64, on_the_way: Rc::new(OnTheWay { files: Cell::new(0), left_over: RefCell::new(vec![]) }) }
+        Names { of_files: vec![], of_nothing_else: vec![], of_ports: BTreeMap::new(), all: vec![], look_for_gone_ones_at: LOOK_FOR_GONE_ONES_AT, look_for_gone_ports_at: LOOK_FOR_GONE_ONES_AT, on_the_way: Rc::new(OnTheWay { files: Cell::new(0), left_over: RefCell::new(vec![]) }) }
     }
     pub fn socket(&mut self, kind: Kind, family: Family, made_by: Who) -> Rc<Socket<M>> {
         if self.all.len() >= self.look_for_gone_ones_at {
             self.all.retain(|s| s.strong_count() > 0);
-            self.look_for_gone_ones_at = 64.max(self.all.len() * 2);
+            self.look_for_gone_ones_at = LOOK_FOR_GONE_ONES_AT.max(self.all.len() * 2);
         }
         let s = Socket::new(kind, family, made_by, &self.on_the_way);
         self.all.push(Rc::downgrade(&s));
@@ -350,6 +352,10 @@ impl<M: Machine> Names<M> {
         if self.by_port(port).is_some() {
             return Err(EADDRINUSE);
         }
+        if self.of_ports.len() >= self.look_for_gone_ports_at {
+            self.of_ports.retain(|_, s| s.strong_count() > 0);
+            self.look_for_gone_ports_at = LOOK_FOR_GONE_ONES_AT.max(self.of_ports.len() * 2);
+        }
         self.of_ports.insert(port, Rc::downgrade(socket));
         *socket.name.borrow_mut() = Some(Named::ByPort(port));
         Ok(())
@@ -357,9 +363,16 @@ impl<M: Machine> Names<M> {
     pub fn give_any_port(&mut self, like: Port, socket: &Rc<Socket<M>>, first_to_try: u64) -> Result<(), Errno> {
         const FIRST: u64 = 32768;
         const HOW_MANY: u64 = 28232;
-        let ports = (0..HOW_MANY).map(|n| Port { number: (FIRST + first_to_try.wrapping_add(n) % HOW_MANY) as u16, ..like });
-        let free = ports.into_iter().find(|p| self.by_port(*p).is_none()).ok_or(EADDRINUSE)?;
-        self.give_port(free, socket)
+        let (first, last) = (FIRST as u16, (FIRST + HOW_MANY - 1) as u16);
+        let begin = (FIRST + first_to_try % HOW_MANY) as u16;
+        let number = self.first_free_port(like, begin, last).or_else(|| self.first_free_port(like, first, begin)).ok_or(EADDRINUSE)?;
+        self.give_port(Port { number, ..like }, socket)
+    }
+    fn first_free_port(&self, like: Port, first: u16, last: u16) -> Option<u16> {
+        let taken = self.of_ports.range(Port { number: first, ..like }..=Port { number: last, ..like }).filter(|(_, s)| s.strong_count() > 0);
+        let after_those_in_a_row = taken.zip(first..).take_while(|((p, _), n)| p.number == *n).count();
+        let number = first as u32 + after_those_in_a_row as u32;
+        (number <= last as u32).then_some(number as u16)
     }
     pub fn by_file(&self, node: &Rc<Node<M>>) -> Option<Rc<Socket<M>>> {
         self.of_files.iter().find(|(n, _)| n.upgrade().is_some_and(|n| Rc::ptr_eq(&n, node))).and_then(|(_, s)| s.upgrade())
