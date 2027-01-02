@@ -40,9 +40,12 @@ impl Second<'_> {
             role => role.map_err(|e| format!("database.copied-to: {e}"))?,
         };
         let how = role.lines().next().unwrap_or_default();
+        if how.is_empty() {
+            return Ok(None);
+        }
         let mut reached_by: Vec<_> = how.split_whitespace().map(String::from).collect();
         if reached_by.pop().is_none_or(|last| last != PROGRAM) || reached_by.len() < 2 {
-            return Err(format!("A copy is reached by `{how}`, and nothing can be sent there that way, so its program would stay older than the one here. Say where it is with --copied-to=<host>. If it's gone for good, remove {} and start the database again.", here.data().join("database.copied-to").display()));
+            return Err(format!("A copy is reached by `{how}`, and nothing can be sent there that way, so its program would stay older than the one here. Say where it is with --copied-to=<host>. If it's gone for good, say `frde-db is-copied-to nobody`."));
         }
         Ok(Some(Second { here, reached_by }))
     }
@@ -59,12 +62,12 @@ impl Second<'_> {
     fn works(&self) -> Res<()> {
         let begun = Instant::now();
         loop {
-            let says = self.does(&format!("if [ -e .local/share/frde-db/database ] && ! [ -e .local/share/frde-db/database.arrives ]; then {PROGRAM} copies; else echo it gets all of it; fi"), Stdio::null())?;
-            if number_in(&says).is_ok() || says.contains("it gets all of it") {
+            let says = self.does(&format!("if [ -e .local/share/frde-db/database ] && ! [ -e .local/share/frde-db/database.arrives ]; then {PROGRAM} copies; else systemctl --user is-active --quiet {}; echo it gets all of it; fi", SERVICE.0), Stdio::null());
+            if says.as_ref().is_ok_and(|says| number_in(says).is_ok() || says.contains("it gets all of it")) {
                 return Ok(());
             }
             if begun.elapsed() > self.here.waits_for_a_copy.min(Duration::from_secs(30)) {
-                return Err(format!("it doesn't say how far it is: {says}"));
+                return Err(says.map_or_else(|why| why, |says| format!("it doesn't say how far it is: {says}")));
             }
             thread::sleep(Duration::from_millis(200));
         }
@@ -73,6 +76,8 @@ impl Second<'_> {
     // WHY: the copy has to read all that the one that leads writes. So it's never the older of the two.
     pub fn gets(&self, made: &Path) -> Res<String> {
         let name = self.name();
+        // WHY: without its role it would begin an empty database of its own.
+        self.does("[ -e .local/share/frde-db/database.copies-from ]", Stdio::null()).map_err(|why| format!("{name} isn't a copy any more. Make it one again with --copied-to=<host>, or say `frde-db is-copied-to nobody`.\n{why}"))?;
         let program = File::open(made).map_err(|e| format!("{}: {e}", made.display()))?;
         self.does(&format!("mkdir -p .local/bin .config/systemd/user; cat > {PROGRAM}.next; chmod 755 {PROGRAM}.next"), program.into())?;
         // WHY: while this is there, nobody knows yet whether the program at work is a good one, so the one from before stays what it was.
@@ -84,7 +89,7 @@ impl Second<'_> {
             return Err(format!("{name} can't run a program that was made here"));
         }
         let units = [SOCKET, SERVICE].map(|(unit, is)| format!("printf %s '{is}' > .config/systemd/user/{unit}")).join("; ");
-        let starts = format!("{units}; systemctl --user daemon-reload; systemctl --user enable --quiet {0} {1}; systemctl --user start {0}; systemctl --user restart {1}", SOCKET.0, SERVICE.0);
+        let starts = format!("{units}; rm -rf .local/share/frde-db/database.arrives; systemctl --user daemon-reload; systemctl --user enable --quiet {0} {1}; systemctl --user start {0}; systemctl --user restart {1}", SOCKET.0, SERVICE.0);
         let keeps = format!("if ! [ -e {trying} ]; then if [ -e {PROGRAM} ]; then cp {PROGRAM} {PROGRAM}.kept; mv {PROGRAM}.kept {PROGRAM}.before; fi; touch {trying}; fi");
         let went = self.does(&format!("loginctl enable-linger || true; {keeps}; mv {PROGRAM}.next {PROGRAM}; {starts}"), Stdio::null()).and_then(|_| self.works());
         let Err(why) = went else {
@@ -96,8 +101,13 @@ impl Second<'_> {
         Err(format!("The new database doesn't work on {name}. {and}, and nothing changed here.\n{why}"))
     }
 
-    pub fn becomes_a_copy(&self, made: &Path, host: &Host, reaches_here_as: &Host) -> Res<String> {
+    pub fn becomes_a_copy(&self, made: &Path, host: &Host, reaches_here_as: &Host, instead_of_another: bool) -> Res<String> {
         let (here, there) = (reaches_here_as, host);
+        let role = fs::read_to_string(self.here.data().join("database.copied-to")).unwrap_or_default();
+        let has_it_now = role.lines().next().unwrap_or_default();
+        if !instead_of_another && !has_it_now.is_empty() && has_it_now != there.is_reached_by() {
+            return Err(format!("There is a copy already, reached by `{has_it_now}`, and there can only be one. To have it on {} from now on, add --instead.", there.0));
+        }
         self.does("true", Stdio::null()).map_err(|why| format!("This computer can't reach {} without a password. Try `ssh {}` once, and give it this computer's key.\n{why}", there.0, there.0))?;
         let database = self.here.database()?;
         let found = self.does(&format!("{} copies", here.is_reached_by()), Stdio::null());
@@ -108,6 +118,7 @@ impl Second<'_> {
         self.does(&format!("if [ -e .local/share/frde-db/database ] && ! [ -e .local/share/frde-db/database.copies-from ]; then echo {} has a database of its own, which would no longer be used. Move .local/share/frde-db/database away there first, and only that file. >&2; exit 1; fi", there.0), Stdio::null())?;
         let program = File::open(made).map_err(|e| format!("{}: {e}", made.display()))?;
         self.does(&format!("mkdir -p .local/bin; cat > {PROGRAM}.first; chmod 755 {PROGRAM}.first; ./{PROGRAM}.first copies-from '{}' --reached-by='{}'; rm {PROGRAM}.first", here.is_reached_by(), there.is_reached_by()), program.into())?;
+        self.here.asks(&self.here.program(), &self.here.data(), &["is-copied-to", &there.is_reached_by(), &format!("--reaches-this-by={}", here.is_reached_by())])?;
         self.gets(made)?;
         // WHY: if it had this program already, it's still at work with what it was told before.
         self.does(&format!("systemctl --user restart {}", SERVICE.0), Stdio::null())?;
@@ -122,9 +133,15 @@ impl Second<'_> {
     }
 }
 
-pub fn gives_a_copy_to(here: &Computer, made: &Path, there: &str, reaches_here_as: Option<&str>) -> Res<String> {
+pub fn gives_a_copy_to(here: &Computer, made: &Path, there: &str, reaches_here_as: Option<&str>, instead_of_another: bool) -> Res<String> {
+    // WHY: the copy is never the older one. Only a database from before there were copies has none yet, and can't say what setting one up asks.
+    let knows_of_copies = here.database().is_ok();
+    if !knows_of_copies {
+        here.gets(made)?;
+    }
     let (there, name_of_this_one) = (Host::named(there)?, said(&mut Command::new("hostname"))?);
-    Second::named(here, &there).becomes_a_copy(made, &there, &Host::named(reaches_here_as.unwrap_or(name_of_this_one.trim()))?)
+    let went = Second::named(here, &there).becomes_a_copy(made, &there, &Host::named(reaches_here_as.unwrap_or(name_of_this_one.trim()))?, instead_of_another)?;
+    Ok(format!("{went}\n{}", here.gets(made)?))
 }
 
 impl Computer {
@@ -164,6 +181,7 @@ mod tests {
 d=$HOME/.local/share/frde-db; mkdir -p "$d"
 case "$1" in
   copies-from) printf '%s\n%s\n' "$2" "${3#--reached-by=}" > "$d/database.copies-from"; exit;;
+  is-copied-to) printf '%s\n%s\n0\n' "$2" "${3#--reaches-this-by=}" > "$d/database.copied-to"; exit;;
   copies|look|put) ;;
   *) echo "frde-db, a database that never forgets what was true before."; exit 1;;
 esac
@@ -210,7 +228,7 @@ cd "$home" && HOME=$home PATH="$(dirname "$0"):$PATH" exec sh -c "$*"
         }
         fn becomes_a_copy(&self, reaches_here_as: &str) -> Res<String> {
             let there = Host::named("there").unwrap();
-            Second::named(&self.here, &there).becomes_a_copy(&self.version("new", ""), &there, &Host::named(reaches_here_as).unwrap())
+            Second::named(&self.here, &there).becomes_a_copy(&self.version("new", ""), &there, &Host::named(reaches_here_as).unwrap(), false)
         }
         fn is_copied_to(&self, how: &str) {
             write(folder_for(self.here.data()).unwrap().join("database.copied-to"), format!("{how}\nus\n0\n")).unwrap();
@@ -238,12 +256,42 @@ cd "$home" && HOME=$home PATH="$(dirname "$0"):$PATH" exec sh -c "$*"
     }
 
     #[test]
+    fn only_a_person_puts_another_copy_in_the_place_of_the_one_there_is() {
+        let w = with_a_copy("only-one");
+        folder_for(w.folder.join("third")).unwrap();
+        let (third, here, program) = (Host::named("third").unwrap(), Host::named("here").unwrap(), w.version("new", ""));
+        let gives = |instead| Second::named(&w.here, &third).becomes_a_copy(&program, &third, &here, instead);
+        assert!(gives(false).unwrap_err().contains("only be one"));
+        assert!(!w.folder.join("third").join(PROGRAM).exists());
+        gives(true).unwrap();
+        assert!(read(w.here.data().join("database.copied-to")).unwrap().starts_with(&third.is_reached_by()));
+    }
+
+    #[test]
+    fn what_was_left_of_an_older_fetch_never_hides_a_program_that_does_not_work() {
+        for wrong in ["yes", "cannot read it"] {
+            let w = with_a_copy("left");
+            folder_for(w.folder.join("there/.local/share/frde-db/database.arrives")).unwrap();
+            Second::of(&w.here).unwrap().unwrap().gets(&w.version("bad", wrong)).unwrap_err();
+            assert!(w.has_there(PROGRAM).unwrap().contains("version=new "), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn a_computer_that_lost_all_it_had_never_begins_an_empty_database() {
+        let w = with_a_copy("lost");
+        fs::remove_dir_all(w.folder.join("there/.local")).unwrap();
+        assert!(w.here.and_its_copy_get(&w.version("newer", "")).unwrap_err().contains("isn't a copy any more"));
+        assert!(w.has_there(PROGRAM).is_none());
+    }
+
+    #[test]
     fn a_copy_that_does_not_answer_while_it_gets_all_of_it_is_no_failure() {
         let w = World::new("slow");
         let is_busy = "[ \"$1\" != copies ] || [ ! -e \"$d/database.copies-from\" ] || { mkdir -p \"$d/database.arrives\"; exit 1; }\ncase \"$1\" in\n  copies-from)";
         let busy = w.script("busy", &read(w.version("new", "")).unwrap().replacen("case \"$1\" in\n  copies-from)", is_busy, 1));
         let there = Host::named("there").unwrap();
-        Second::named(&w.here, &there).becomes_a_copy(&busy, &there, &Host::named("here").unwrap()).unwrap();
+        Second::named(&w.here, &there).becomes_a_copy(&busy, &there, &Host::named("here").unwrap(), false).unwrap();
         w.is_copied_to(&there.is_reached_by());
         folder_for(w.folder.join("there/.local/share/frde-db/database.arrives")).unwrap();
         Second::of(&w.here).unwrap().unwrap().gets(&busy).unwrap();

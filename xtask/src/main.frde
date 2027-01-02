@@ -15,7 +15,7 @@
 //!   ./do land                         check everything, move main to this branch, and publish it
 //!   ./do publish                      put main on the website, if landing couldn't
 //!   ./do database                     make the database of this computer, or update it, and start it as a service of yours. If another computer has a copy, that one gets it first
-//!   ./do database --copied-to=<host>  give another computer a copy, which can take over. --reached-as=<host> if it knows this one by another name
+//!   ./do database --copied-to=<host>  give another computer a copy, which can take over. --reached-as=<host> if it knows this one by another name, --instead if another has one now
 //!   ./do kernel, page or apps [file]  only that part of it, compiled quickly
 //!   ./do sure [how many]              says what in the kernel can't be shown to go well, and has to be looked at while it runs
 //!   ./do fonts                        makes the small fonts for a page's first moment
@@ -106,12 +106,11 @@ fn main() {
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
-        Some("database") if args[1..].iter().all(|a| a.starts_with("--copied-to=") || a.starts_with("--reached-as=")) => {
+        Some("database") if args[1..].iter().all(|a| a == "--instead" || a.starts_with("--copied-to=") || a.starts_with("--reached-as=")) => {
             let (here, option) = (frde_deploys::database::Computer::this_one(), |name: &str| args.iter().find_map(|a| a.strip_prefix(name)));
             let made = land::or_stop(graph::the_database_of_this_computer());
             if let Some(there) = option("--copied-to=") {
-                println!("{}", land::or_stop(here.gets(&made)));
-                println!("{}", land::or_stop(frde_deploys::second::gives_a_copy_to(&here, &made, there, option("--reached-as="))));
+                println!("{}", land::or_stop(frde_deploys::second::gives_a_copy_to(&here, &made, there, option("--reached-as="), has("--instead"))));
             } else {
                 println!("{}", land::or_stop(here.and_its_copy_get(&made)));
             }

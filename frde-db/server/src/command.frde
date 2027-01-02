@@ -32,6 +32,8 @@ const HELP: &str = "frde-db, a database that never forgets what was true before.
   frde-db copies-from <command> --reached-by=<command>
                                              be a copy of the database on another computer. The commands run frde-db there and, from there, here:
                                              'ssh that-one .local/bin/frde-db'
+  frde-db is-copied-to <command> --reaches-this-by=<command>, or is-copied-to nobody
+                                             which computer has the only copy. Another one is refused until you say so here
   frde-db takes-over [--without-the-other]   the copy leads from now on, and the other one follows. Only if the other is gone for good: without it
   frde-db ask <JSON>                         any other question, as db-server takes it
 
@@ -159,6 +161,11 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             }
             Role(&file).now_copies_from(&Other::that_is(how, reached_by, Role(&file).turn()?)?)?;
             writeln!(out, "It's a copy of `{how}` once it's started again.").map_err(|e| e.to_string())
+        }
+        "is-copied-to" => {
+            let w = Words::read(rest, &["reaches-this-by"])?;
+            let [how] = &w.names[..] else { return Err(HELP.into()) };
+            prints_the_answer(json!({ "is_copied_to": how, "reaches_it_by": w.option("reaches-this-by") }), folder, out)
         }
         "takes-over" => {
             let how = match rest { [] => "with the other", [how] if how == "--without-the-other" => "without the other", _ => return Err(HELP.into()) };

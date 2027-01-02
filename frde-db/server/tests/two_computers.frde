@@ -92,7 +92,7 @@ impl Drop for Computer {
     }
 }
 
-fn until(what: &str, two: &mut [Computer; 2], is_so: impl Fn(&[Computer; 2]) -> bool) {
+fn until<const N: usize>(what: &str, two: &mut [Computer; N], is_so: impl Fn(&[Computer; N]) -> bool) {
     let begun = Instant::now();
     while !is_so(two) {
         assert!(begun.elapsed() < Duration::from_secs(40), "not in time: {what}: {:?}", two.iter().map(|c| frde_json::to_string(&c.how_it_goes())).collect::<Vec<_>>());
@@ -108,7 +108,7 @@ fn in_step(leader: usize) -> impl Fn(&[Computer; 2]) -> bool {
     }
 }
 
-fn says(two: &[Computer; 2], who: usize, words: &[&str]) -> Result<(), String> {
+fn says(two: &[Computer], who: usize, words: &[&str]) -> Result<(), String> {
     db_server::run(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), &two[who].folder, &mut vec![])
 }
 
@@ -170,7 +170,7 @@ fn whoever_asks_about_another_database_is_not_written_down_as_the_copy() {
     let mut two = a_leads_and_b_copies_it();
     let written_down = two[0].folder.join("database.copied-to");
     let before = fs::read(&written_down).unwrap();
-    for question in [json!({ "records_after": 1, "which": "x", "database": "999", "reached_by": "stranger", "reaches_it_by": "us" }), json!({ "look": ["a"], "reached_by": "stranger", "reaches_it_by": "us" })] {
+    for question in [json!({ "records_after": 1, "which": "x", "database": "999", "reached_by": "stranger", "reaches_it_by": "us" }), json!({ "look": ["a"], "reached_by": "stranger", "reaches_it_by": "us" }), json!({ "records_after": 1, "which": "x", "database": two[0].how_it_goes()["database"].clone(), "reached_by": "stranger", "reaches_it_by": "us" })] {
         let _ = two[0].client().ask(question);
     }
     assert_eq!(fs::read(&written_down).unwrap(), before);
@@ -256,4 +256,36 @@ fn a_snapshot_that_nobody_took_is_gone_after_a_while() {
     two[0].client().ask(json!({ "snapshot": true })).unwrap();
     assert!(to_send.exists());
     until("it's gone", &mut two, |_| !to_send.exists());
+}
+
+#[test]
+fn a_second_copy_is_refused_until_a_person_puts_it_in_the_place_of_the_first() {
+    let [a, b] = a_leads_and_b_copies_it();
+    let mut all = [a, b, Computer::new("c")];
+    let (how_a, how_c) = (all[0].how_to_reach_it(), all[2].how_to_reach_it());
+    let c_copies_from_a = |all: &[Computer; 3]| says(all, 2, &["copies-from", &how_a, &format!("--reached-by={how_c}")]).unwrap();
+    let is_refused = |c: &Computer| c.how_it_goes()["trouble"] == "another computer has the copy now";
+    let is_in_step_with = |all: &[Computer; 3], who: usize| all[0].how_it_goes()["copy"]["in_step"] == true && all[0].how_it_goes()["number"] == all[who].how_it_goes()["number"];
+    c_copies_from_a(&all);
+    all[2].starts();
+    until("c is refused", &mut all, |all| is_refused(&all[2]));
+    for n in 2..30 {
+        all[0].puts(n).unwrap();
+    }
+    until("b is still the copy", &mut all, |all| is_in_step_with(all, 1));
+    assert!((2..30).all(|n| all[0].has(n)) && says(&all, 2, &["takes-over"]).is_err());
+    all[0].cannot_be_reached();
+    assert!(says(&all, 2, &["takes-over", "--without-the-other"]).is_err(), "it lacks what was told");
+    all[0].can_be_reached();
+
+    says(&all, 0, &["is-copied-to", &how_c, &format!("--reaches-this-by={how_a}")]).unwrap();
+    until("b is no longer the copy", &mut all, |all| is_refused(&all[1]));
+    assert!(says(&all, 1, &["takes-over"]).is_err());
+    all[2].is_off();
+    c_copies_from_a(&all);
+    all[2].starts();
+    until("c is in step", &mut all, |all| is_in_step_with(all, 2));
+    says(&all, 2, &["takes-over"]).unwrap();
+    until("c leads", &mut all, |all| all[2].puts(30).is_ok());
+    assert!((1..31).all(|n| all[2].has(n)));
 }

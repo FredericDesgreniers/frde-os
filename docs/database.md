@@ -123,8 +123,9 @@ It refuses if `desk` has a database of its own (move only that file away, `~/.lo
 - **When the old one comes back,** it asks the other first, follows if that one leads now, and takes what it lacks. If it has something that the other never had, its whole file stays beside the new one as `database.apart-<time>`, and nothing of it is used. While it can't reach the other, starting takes up to 5 seconds, and it leads, and asks again every 30 seconds. If its disk was lost, it doesn't begin an empty database, and gets all of it back once the other leads.
 - **Programs on the copy get an error** that says so. They don't reach the other computer by themselves.
 - **`./do database` updates the copy first**, so that it's never the older one, and changes nothing here if the new program can't read the database there. On the copy it only updates that one, so do it on the one that leads too, before you switch.
-- **If the copy is gone for good** and there won't be another, remove `database.copied-to` beside the database and start it again. Until then `./do database` refuses, as it can't update the copy.
-- Both computers trust each other with everything: whoever may come in by ssh may do all. There can be one copy. Which role a computer has is in `database.copies-from` and `database.copied-to` beside the database.
+- **There is one copy.** Another computer that asks is refused, and can't take over. `./do database --copied-to=laptop --instead` moves the copy to `laptop`. From then on `desk` refuses to take over too, once it has heard of it, so if it was off meanwhile, don't make it. Until `laptop` has all of it, what is told is here only.
+- **If the copy is gone for good** and there won't be another, run `frde-db is-copied-to nobody`. If it still runs, it becomes the copy again, so stop it first. Until then `./do database` refuses, as it can't update the copy.
+- Both computers trust each other with everything: whoever may come in by ssh may do all. Which role a computer has is in `database.copies-from` and `database.copied-to` beside the database.
 
 ## Copies
 

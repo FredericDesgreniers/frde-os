@@ -116,6 +116,17 @@ impl<D: BlockDevice, T> Leader<D, T> {
         Ok(())
     }
 
+    fn nobody_waits_for_more(&mut self, why: &str) {
+        if let Some((_, to)) = self.asks_for_more.take() {
+            self.held.push_front(Held { until_the_copy_has: 0, to, lines: vec![json!({ "error": why })] });
+        }
+    }
+
+    pub fn has_another_copy_from_now_on(&mut self) {
+        self.copy = None;
+        self.nobody_waits_for_more("another computer has the copy now");
+    }
+
     fn a_copy_asks(&mut self, time: i64, question: &Json, to: T) -> Result<(), (Wrong, T)> {
         if let Err(why) = self.is_asked_by_a_copy_of_it(question) {
             return Err((why, to));
@@ -131,9 +142,10 @@ impl<D: BlockDevice, T> Leader<D, T> {
             Ok(here) => here.as_deref() == Some(which),
             Err(why) => return Err((why, to)),
         };
+        self.nobody_waits_for_more("the copy asked again");
         let can_go_on = has == last || self.recent.iter().any(|r| r.after == has);
         if !is_the_same || !can_go_on {
-            (self.copy, self.asks_for_more) = (None, None);
+            self.copy = None;
             let why = if is_the_same { IS_TOO_FAR_BEHIND } else { "it has something else" };
             self.held.push_front(Held { until_the_copy_has: 0, to, lines: vec![json!({ "starts_over": why, "number": last, "turn": self.what_it_is.turn })] });
             return Ok(());

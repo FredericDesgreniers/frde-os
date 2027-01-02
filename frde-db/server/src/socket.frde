@@ -120,7 +120,12 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
         let next = said.take(if has_more_to_do { Duration::ZERO } else { nothing_else_to_do });
         let begun = Instant::now();
         match next {
-            Some(Said::Asks(_, question, out)) if question.get("copies").is_some() => out.put(vec![leader.how_it_goes(now())]),
+            Some(Said::Asks(_, question, out)) if question.get("copies").is_some() => {
+                let mut says = leader.how_it_goes(now());
+                says["copied_to"] = json!(Role(file).is_copied_to().ok().flatten().map(|o| o.reached_by));
+                out.put(vec![says]);
+            }
+            Some(Said::Asks(_, question, out)) if question.get("is_copied_to").is_some() => out.put(vec![now_has_its_copy_at(&mut leader, file, &question).unwrap_or_else(|why| json!({ "error": why }))]),
             Some(Said::Asks(_, question, out)) if question.get("hands_over").is_some() => match hands_over(&leader, file) {
                 Ok(line) => says_it_and_starts_again(&out, line),
                 Err(why) => out.put(vec![json!({ "error": why })]),
@@ -199,9 +204,23 @@ fn knows_its_copy(file: &Path, leader: &Leader<OnDisk, Out>, question: &Json) ->
         return Ok(());
     }
     leader.is_asked_by_a_copy_of_it(question)?;
-    let Some(reached_by) = question["reached_by"].as_str() else { return Ok(()) };
+    let reached_by = question["reached_by"].as_str().ok_or("a copy says how it's reached")?;
+    Role(file).is_asked_by_its_only_copy(reached_by)?;
     let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default(), Role(file).turn()?)?;
     Ok(Role(file).now_is_copied_to(&other)?)
+}
+
+fn now_has_its_copy_at(leader: &mut Leader<OnDisk, Out>, file: &Path, question: &Json) -> Result<Json, String> {
+    let (role, how) = (Role(file), question["is_copied_to"].as_str().unwrap_or_default());
+    if role.is_asked_by_its_only_copy(how).is_err() {
+        leader.has_another_copy_from_now_on();
+    }
+    if how == "nobody" {
+        role.has_no_copy()?;
+    } else {
+        role.now_is_copied_to(&Other::that_is(how, question["reaches_it_by"].as_str().unwrap_or_default(), role.turn()?)?)?;
+    }
+    Ok(json!({ "copied_to": how, "number": leader.served.last_number() }))
 }
 
 fn send(to: &mut UnixStream, lines: Vec<Json>) -> io::Result<()> {

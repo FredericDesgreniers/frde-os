@@ -95,6 +95,7 @@ attacks = [
     "server/tests/copies.frde a_copy_never_follows_another_database",
     "server/tests/copies.frde whatever_a_copy_hears_it_goes_on",
     "server/tests/service.frde whatever_is_asked_it_goes_on",
+    "server/tests/two_computers.frde a_second_copy_is_refused_until_a_person_puts_it_in_the_place_of_the_first",
     "server/tests/two_computers.frde what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it",
     "server/tests/two_computers.frde whoever_asks_about_another_database_is_not_written_down_as_the_copy",
 ]

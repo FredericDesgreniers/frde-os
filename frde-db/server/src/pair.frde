@@ -32,8 +32,12 @@ pub struct Other {
 #[derive(Clone, Copy)]
 pub struct Role<'a>(pub &'a Path);
 
+const ARRIVES: &str = "arrives";
 const COPIES_FROM: &str = "copies-from";
 const IS_COPIED_TO: &str = "copied-to";
+pub const IS_NO_LONGER_THE_COPY: &str = "another computer has the copy now";
+
+const NOBODY: &str = "";
 
 impl Role<'_> {
     fn folder(&self) -> &Path {
@@ -72,7 +76,7 @@ impl Role<'_> {
         self.read(COPIES_FROM)
     }
     pub fn is_copied_to(&self) -> Result<Option<Other>, String> {
-        self.read(IS_COPIED_TO)
+        Ok(self.read(IS_COPIED_TO)?.filter(|o| o.reached_by != NOBODY))
     }
     pub fn now_copies_from(&self, other: &Other) -> Result<(), String> {
         self.write(COPIES_FROM, other)?;
@@ -80,10 +84,18 @@ impl Role<'_> {
         Ok(())
     }
     pub fn turn(&self) -> Result<u64, String> {
-        Ok(self.copies_from()?.or(self.is_copied_to()?).map_or(0, |o| o.turn))
+        Ok(self.copies_from()?.or(self.read(IS_COPIED_TO)?).map_or(0, |o| o.turn))
     }
     pub fn now_is_copied_to(&self, other: &Other) -> Result<(), String> {
         if self.is_copied_to()?.as_ref() == Some(other) { Ok(()) } else { self.write(IS_COPIED_TO, other) }
+    }
+    // WHY: with two, each would be in step only now and then, and the one that takes over could lack what was told. So only a person puts another in its place.
+    pub fn is_asked_by_its_only_copy(&self, reached_by: &str) -> Result<(), String> {
+        let is_another = self.is_copied_to()?.is_some_and(|o| o.reached_by != reached_by);
+        if is_another { Err(IS_NO_LONGER_THE_COPY.into()) } else { Ok(()) }
+    }
+    pub fn has_no_copy(&self) -> Result<(), String> {
+        self.write(IS_COPIED_TO, &Other { reached_by: NOBODY.into(), it_reaches_us_by: NOBODY.into(), turn: self.turn()? })
     }
     fn now_leads(&self, the_one_before: &Other, turn: u64) -> Result<(), String> {
         self.write(IS_COPIED_TO, &Other { turn, ..the_one_before.clone() })?;
@@ -206,7 +218,7 @@ fn has_what_it_should(arrived: &Path, has_now: Option<&HasNow>, has_something_el
 // WHY: what is there may be the only place with something that was told. It's only left out if what arrived has all of it.
 fn starts_from_what_the_leader_has(role: Role, how: &str, has_now: Option<&HasNow>, has_something_else: bool) -> Result<(), String> {
     let says = |e: std::io::Error| e.to_string();
-    let (arrives, here) = (with_another_ending(role.0, "arrives"), role.0);
+    let (arrives, here) = (with_another_ending(role.0, ARRIVES), role.0);
     let _ = fs::remove_dir_all(&arrives);
     fs::create_dir_all(&arrives).map_err(says)?;
     let mut sends = command(how, "snapshot")?.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(says)?;
@@ -338,8 +350,21 @@ impl Follows<'_> {
                 eprintln!("The disk couldn't save something. Is it full?");
                 exit(1);
             }
-            Err(why) => self.hangs_up(why.to_string()),
+            Err(why) => {
+                let why = why.to_string();
+                if why == IS_NO_LONGER_THE_COPY && self.is_the_copy() {
+                    self.leader.it_reaches_us_by = NOBODY.into();
+                    if let Err(why) = self.role.now_copies_from(&self.leader) {
+                        eprintln!("{why}");
+                    }
+                }
+                self.hangs_up(why);
+            }
         }
+    }
+
+    fn is_the_copy(&self) -> bool {
+        self.leader.it_reaches_us_by != NOBODY
     }
 
     fn knows_the_turn(&mut self, line: &Json) -> Result<(), String> {
@@ -373,11 +398,15 @@ impl Follows<'_> {
 
     // WHY: two that write at a time would each lose what the other saved. So the one that leads has to have stopped, or whoever asks has to say that it's gone.
     fn takes_over(&mut self, without_the_other: bool) -> Result<u64, String> {
+        if !self.is_the_copy() {
+            return Err(format!("{IS_NO_LONGER_THE_COPY}, and this one may lack what was told since. If it's all that is left, say `frde-db copies-from` again first"));
+        }
         let (has, database) = self.copy.as_ref().map(|c| (c.last_number(), c.salt().to_string())).ok_or("there is nothing here yet")?;
         let how = &self.leader.reached_by;
         let is_the_same = |says: Json| if says["database"] == database { Ok(says) } else { Err("it has another database now".to_string()) };
         let (last, turn) = match asks_the_other(how, "copies").and_then(is_the_same) {
             Ok(says) if without_the_other && says["leads"] == true => return Err("the other computer is there and leads, so take over with it".into()),
+            Ok(says) if says["leads"] == true && says["copied_to"] != *self.leader.it_reaches_us_by => return Err(IS_NO_LONGER_THE_COPY.into()),
             Ok(says) => {
                 let turn = says["turn"].as_u64().unwrap_or(0);
                 let says = if says["leads"] == true { asks_the_other(how, "hands-over")? } else { says };
@@ -397,6 +426,7 @@ impl Follows<'_> {
 }
 
 pub fn copies(file: &Path, leader: Other, said: &Arc<Mailbox<Said>>) -> ! {
+    let _ = fs::remove_dir_all(with_another_ending(file, ARRIVES));
     let mut f = Follows { role: Role(file), leader, copy: None, to_the_leader: None, connections: 0, tries_again_at: Instant::now(), last_heard: None, trouble: None };
     let mut has_more_to_do = true;
     loop {
