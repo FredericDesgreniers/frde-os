@@ -223,7 +223,7 @@ const in_chrome = async () => {
   const looks = `(async () => {
     if (location.hostname === "localhost") return null;
     const all = () => ["#same", "#who", "button", "#count"].map((s) => document.querySelector("body > main " + s)?.textContent);
-    const until = async (words) => { for (let i = 0; i < 400 && all()[2] !== words; i++) await new Promise((f) => setTimeout(f, 20)); return all(); };
+    const until = async (words) => { const each_came = () => { const [same, who, late, count] = all(); return same === "the same" && who && late === words && count; }; for (let i = 0; i < 400 && !each_came(); i++) await new Promise((f) => setTimeout(f, 20)); return all(); };
     const before = await until("0 came");
     document.querySelector("body > main button")?.click();
     const after = await until("1 came");
@@ -236,7 +236,7 @@ const in_chrome = async () => {
     const look = (is) => { Object.defineProperty(document, "hidden", { value: is, configurable: true }); document.dispatchEvent(new Event("visibilitychange")); };
     const count = () => fetch("/_call/a-program.count_more", { method: "POST", headers: { "content-type": "application/json" }, body: "[]" });
     look(true);
-    await count(); await new Promise((f) => setTimeout(f, 200));
+    await count(); for (let i = 0; i < 400 && all()[3] === more; i++) await new Promise((f) => setTimeout(f, 20));
     const hidden = all()[3];
     await count(); await new Promise((f) => setTimeout(f, 600));
     const still = all()[3] === hidden;

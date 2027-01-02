@@ -2,7 +2,7 @@ use crate::{
     check::{measures_time_or_counts_steps, nice, Program},
     land::Res,
     passed::{each, hash, hash_with, Passed, Results, Turn},
-    site,
+    site, steps,
     unused::{forget_lists_next_to, lists_next_to},
     vm::root,
 };
@@ -122,7 +122,7 @@ fn make_unless_nothing_changed(passed: &Passed, to: &Path, anyway: bool, from: &
     Ok(())
 }
 
-pub fn system(every: bool) -> Res<()> {
+pub fn make_the_system(every: bool) -> Res<()> {
     let (passed, edition) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("extensions/computer.frde"));
     compiler()?;
     done(script(&root(), "vault.sh").arg("--if-older"))?;
@@ -134,6 +134,10 @@ pub fn system(every: bool) -> Res<()> {
     make_unless_nothing_changed(&passed, &root().join("target/kernel.efi"), every, &|| from(&["kernel", "run"]), &|| kernel(&edition, false, false).map(drop))?;
     make_unless_nothing_changed(&passed, &root().join("target/page.wasm"), every, &|| from(&["web"]), &|| page().map(drop))?;
     make_unless_nothing_changed(&passed, &root().join("target/apps.wasm"), every, &|| from(&["run"]), &|| what_runs_apps().map(drop))?;
+    Ok(())
+}
+
+pub fn try_the_page() -> Res<()> {
     try_in_node(&root().join("target/page.wasm"))?;
     try_in_chrome(&root().join("target/page.wasm"))?;
     try_the_website(&root().join("target/page.wasm"))
@@ -358,7 +362,9 @@ pub fn tests(copy: &Path, to: &Path, only: Option<&BTreeSet<&str>>, every: bool)
     all.into_iter().collect()
 }
 
-pub const TESTS_OF_THE_COMPILER: [&str; 9] = ["frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/w.sh", "frde-lang/n.sh", "frde-lang/s.sh", "frde-lang/j.sh", "frde-lang/i.sh", "frde-lang/r.sh", "frde-lang/b.sh"];
+pub const TESTS_OF_THE_COMPILER_LONGEST_FIRST: [&str; 9] = ["frde-lang/r.sh", "frde-lang/i.sh", "frde-lang/j.sh", "frde-lang/s.sh", "frde-lang/w.sh", "frde-lang/d.sh", "frde-lang/p.sh", "frde-lang/n.sh", "frde-lang/b.sh"];
+// WHY: each uses several cores by itself.
+const SCRIPTS_AT_ONCE: usize = 3;
 
 // WHY: also the compiler as it was made, because another one can have made it from the same source.
 fn hash_of_all_that_decides_whether_they_pass(source: &[PathBuf], made: &Path) -> String {
@@ -377,25 +383,33 @@ pub fn problems(passed: &Passed, turn: &dyn Fn() -> Turn) -> Vec<String> {
     let made = root().join("frde-lang/target/frde");
     let tried = hash(&[&made]);
     let all = hash_of_all_that_decides_whether_they_pass(&files, &made);
-    let mut wrong = vec![];
-    for name in TESTS_OF_THE_COMPILER.map(|script| script.trim_start_matches("frde-lang/")) {
-        if passed.has(name, &all) {
-            continue;
-        }
-        let _turn_that_others_can_have_before_the_next_one = turn();
+    let to_do: Vec<&str> = TESTS_OF_THE_COMPILER_LONGEST_FIRST.iter().map(|script| script.trim_start_matches("frde-lang/")).filter(|name| !passed.has(name, &all)).collect();
+    if to_do.is_empty() {
+        return vec![];
+    }
+    let test = |name: &&str| {
+        let name = *name;
         passed.forget_as_it_runs_again(name, &all);
         let (refuses_everything, takes_everything_and_makes_nothing) = ("false", "true");
         if [refuses_everything, takes_everything_and_makes_nothing].iter().any(|bad| done(script(&root(), name).env("FRDE", bad)).is_ok()) {
-            wrong.push(format!("{name} can't fail: a compiler that does nothing passes it."));
-            continue;
+            return Err(format!("{name} can't fail: a compiler that does nothing passes it."));
         }
-        match done(&mut script(&root(), name)) {
-            Ok(()) if hash(&[&made]) != tried => wrong.push(format!("the compiler changed while {name} tested it. Try again.")),
-            Ok(()) => passed.add(name, &all),
-            Err(why) => wrong.push(why),
+        done(&mut script(&root(), name))?;
+        if hash(&[&made]) != tried {
+            return Err(format!("the compiler changed while {name} tested it. Try again."));
         }
-    }
-    wrong
+        passed.add(name, &all);
+        Ok(())
+    };
+    let turn = turn();
+    let say = |name: &&str| {
+        let step = format!("the compiler's own tests/{name}");
+        steps::begins(&step);
+        let result = test(name);
+        steps::ends(&step, result.is_ok(), result.as_ref().err().map_or("", |why| why));
+        result
+    };
+    each(&to_do, SCRIPTS_AT_ONCE, Some(&turn), say).into_iter().filter_map(Res::err).collect()
 }
 
 #[cfg(test)]

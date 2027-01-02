@@ -186,8 +186,8 @@ impl Turn {
         if !self.a_landing_waits() && free(self.locked_until_dropped_or_exit.try_lock()) {
             return;
         }
-        println!("waiting for another checkout to finish: {}", self.to_do);
-        let step = format!("waiting for another checkout: {}", self.to_do);
+        println!("waiting for a turn: {}", self.to_do);
+        let step = format!("waiting for a turn: {}", self.to_do);
         steps::begins(&step);
         let since = Instant::now();
         self.wait();

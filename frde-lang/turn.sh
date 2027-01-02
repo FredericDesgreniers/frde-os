@@ -6,7 +6,7 @@ turn() {
   # What isn't in a repo has no other checkouts.
   at=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 0
   exec 6> "$at/frde-os-$1.first.lock" 7> "$at/frde-os-$1.lock"
-  flock -n 7 || { echo "waiting for another checkout to finish: $1" >&2; flock 7; }
+  flock -n 7 || { echo "waiting for a turn: $1" >&2; flock 7; }
   # A landing that waits has the other lock until its turn comes, and goes first.
   until flock -ns 6; do flock -u 7; flock -s 6; flock -u 6; flock 7; done
   flock -u 6
