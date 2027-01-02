@@ -1,4 +1,4 @@
-use db_server::{asks_for_what_is_next, hears, Heard, Leader, LeaderIs, Served, WHOEVER_HAS_THIS_COMPUTER};
+use db_server::{asks_for_what_is_next, hears, Heard, Leader, LeaderIs, Other, Served, WHOEVER_HAS_THIS_COMPUTER};
 use db_sim::{Rng, SimDisk};
 use fos_json::{json, Value as Json};
 use frde_db::{ACopy, Db, Marks, Packs, Settings};
@@ -334,5 +334,24 @@ fn a_leader_that_was_busy_does_not_take_its_own_silence_for_that_of_the_copy() {
     leader.what_goes_out(5_001);
     assert!(leader.copy_is_in_step());
     leader.what_goes_out(9_001);
+    assert!(!leader.copy_is_in_step());
+}
+
+#[test]
+fn of_two_that_lead_exactly_one_follows() {
+    for (a, b) in [(0, 0), (1, 2), (2, 1), (7, 7)] {
+        let (to_b, to_a) = (Other::that_is("b", "a", a).unwrap(), Other::that_is("a", "b", b).unwrap());
+        assert!(to_b.goes_before_us(b) != to_a.goes_before_us(a), "{a} {b}");
+        assert!(a == b || to_b.goes_before_us(b) == (b > a), "{a} {b}");
+    }
+}
+
+#[test]
+fn nobody_waits_longer_because_a_clock_went_back() {
+    let disk = a_new_one(1);
+    let (mut leader, mut copy) = (leads(disk.clone()), follows(disk));
+    leader.answers(WHOEVER_HAS_THIS_COMPUTER, 100_000, &asks_for_what_is_next(&mut copy).unwrap(), To::TheCopy { connection: 0 }).map_err(|(why, _)| why).unwrap();
+    leader.what_goes_out(1_000);
+    leader.what_goes_out(4_000);
     assert!(!leader.copy_is_in_step());
 }

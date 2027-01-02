@@ -154,10 +154,10 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             let ([how], Some(reached_by)) = (&w.names[..], w.option("reached-by")) else { return Err(HELP.into()) };
             only_for_its_owner(folder)?;
             let file = folder.join("database");
-            if file.exists() && Role(&file).copies_from().is_none() {
+            if file.exists() && Role(&file).copies_from()?.is_none() {
                 return Err(format!("There is a database at {} already, which would no longer be used. Move it away first if that is right", file.display()));
             }
-            Role(&file).now_copies_from(&Other::that_is(how, reached_by, Role(&file).turn())?)?;
+            Role(&file).now_copies_from(&Other::that_is(how, reached_by, Role(&file).turn()?)?)?;
             writeln!(out, "It's a copy of `{how}` once it's started again.").map_err(|e| e.to_string())
         }
         "takes-over" => {

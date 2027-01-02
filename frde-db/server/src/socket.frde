@@ -1,7 +1,7 @@
 use crate::{
     copies::{Leader, LeaderIs},
     file::{open_with_what_a_copy_may_lack, OnDisk},
-    pair::{copies, sends_a_snapshot, Other, Role},
+    pair::{copies, no_snapshot_is_left, sends_a_snapshot, Other, Role},
     served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER},
 };
 use db_client::{at_random, Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
@@ -22,6 +22,8 @@ use std::{
 const ENOUGH_TO_SEND_ONE_LINE: Duration = Duration::from_millis(100);
 const TAKES_NOTHING_FOR: Duration = Duration::from_secs(60);
 const LOOKS_AFTER_A_COPY_EVERY: Duration = Duration::from_millis(50);
+const IS_LONG_ENOUGH_TO_MISS_THE_COPY: Duration = Duration::from_millis(300);
+const SENDS_A_SNAPSHOT_WITHIN: Duration = Duration::from_secs(10);
 const ASKS_WHO_LEADS_EVERY: Duration = Duration::from_secs(30);
 
 pub(crate) fn now() -> i64 {
@@ -78,7 +80,7 @@ pub(crate) fn says_it_and_starts_again(out: &Out, line: Json) -> ! {
 fn stops_if_the_other_leads_now(file: &Path, database: u64) {
     let file = file.to_path_buf();
     thread::spawn(move || {
-        if Role(&file).follows_if_the_other_leads_now(database) == Ok(true) {
+        if Role(&file).follows_if_the_other_leads_now(Some(database)) == Ok(true) {
             eprintln!("The other computer took over. This one follows it from now on.");
             exit(1);
         }
@@ -87,11 +89,12 @@ fn stops_if_the_other_leads_now(file: &Path, database: u64) {
 
 fn hands_over(leader: &Leader<OnDisk, Out>, file: &Path) -> Result<Json, String> {
     let role = Role(file);
-    let other = role.is_copied_to().ok_or("no other computer copies this one")?;
+    let other = role.is_copied_to()?.ok_or("no other computer copies this one")?;
     if !leader.may_hand_over() {
         return Err(NOT_IN_STEP.into());
     }
-    role.now_copies_from(&other)?;
+    // WHY: the other one takes the next turn. If this one leads again before it heard of that, its own turn has to be after it.
+    role.now_copies_from(&Other { turn: other.turn + 1, ..other })?;
     Ok(json!({ "number": leader.served.last_number() }))
 }
 
@@ -111,7 +114,7 @@ fn stop_if_it_has_to_be_opened_again(why: &Wrong) {
 fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said>) -> ! {
     let user = WHOEVER_HAS_THIS_COMPUTER;
     let mut follow: BTreeMap<Who, (Waiting, Out)> = BTreeMap::new();
-    let (mut has_more_to_do, mut asked_who_leads) = (true, Instant::now());
+    let (mut has_more_to_do, mut asked_who_leads, mut snapshot_since) = (true, Instant::now(), None);
     loop {
         let nothing_else_to_do = if leader.a_copy_was_heard() { LOOKS_AFTER_A_COPY_EVERY } else { SAYS_SOMETHING_AT_LEAST_EVERY };
         let next = said.take(if has_more_to_do { Duration::ZERO } else { nothing_else_to_do });
@@ -124,7 +127,10 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
             },
             Some(Said::Asks(_, question, out)) if question.get("takes_over").is_some() => out.put(vec![json!({ "error": "this computer leads already" })]),
             Some(Said::Asks(_, question, out)) if question.get("snapshot").is_some() => out.put(vec![match sends_a_snapshot(file) {
-                Ok(path) => json!({ "snapshot": path.display().to_string(), "number": leader.served.last_number() }),
+                Ok(path) => {
+                    snapshot_since = Some(Instant::now());
+                    json!({ "snapshot": path.display().to_string(), "number": leader.served.last_number() })
+                }
                 Err(why) => json!({ "error": why }),
             }]),
             Some(Said::Asks(who, question, out)) if question.get("follow").is_some() => match leader.served.begin_to_follow(user, now(), &question) {
@@ -173,7 +179,13 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
                 out.put(says_why(&why));
             }
         }
-        leader.was_busy_for(begun.elapsed().as_millis() as i64);
+        if begun.elapsed() > IS_LONG_ENOUGH_TO_MISS_THE_COPY {
+            leader.was_busy_for(begun.elapsed().as_millis() as i64);
+        }
+        // WHY: whoever sends it has it open by then, and it takes more room with each write.
+        if snapshot_since.take_if(|s| s.elapsed() > SENDS_A_SNAPSHOT_WITHIN).is_some() {
+            no_snapshot_is_left(file);
+        }
         leader.what_goes_out(now()).into_iter().for_each(|(out, lines)| out.put(lines));
         if !leader.copy_is_in_step() && asked_who_leads.elapsed() > ASKS_WHO_LEADS_EVERY {
             asked_who_leads = Instant::now();
@@ -188,7 +200,7 @@ fn knows_its_copy(file: &Path, leader: &Leader<OnDisk, Out>, question: &Json) ->
     }
     leader.is_asked_by_a_copy_of_it(question)?;
     let Some(reached_by) = question["reached_by"].as_str() else { return Ok(()) };
-    let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default(), Role(file).turn())?;
+    let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default(), Role(file).turn()?)?;
     Ok(Role(file).now_is_copied_to(&other)?)
 }
 
@@ -281,16 +293,23 @@ enum Ready {
 
 impl Ready {
     fn with(file: &Path) -> Result<Ready, String> {
-        if let Some(other) = Role(file).copies_from() {
+        if let Some(other) = Role(file).copies_from()? {
             return Ok(Ready::Copies(other));
         }
+        no_snapshot_is_left(file);
+        if !file.exists() {
+            if Role(file).follows_if_the_other_leads_now(None)? {
+                return Ready::with(file);
+            }
+            Role(file).may_begin_a_new_one()?;
+        }
         let (db, not_in_files_yet) = open_with_what_a_copy_may_lack(file)?;
-        if Role(file).follows_if_the_other_leads_now(db.salt())? {
+        if Role(file).follows_if_the_other_leads_now(Some(db.salt()))? {
             drop(db);
             return Ready::with(file);
         }
         let served = Served::new(db).map_err(|why| why.to_string())?;
-        let what_it_is = LeaderIs { turn: Role(file).turn(), has_a_copy: Role(file).is_copied_to().is_some(), nobody_else_writes_as: at_random() };
+        let what_it_is = LeaderIs { turn: Role(file).turn()?, has_a_copy: Role(file).is_copied_to()?.is_some(), nobody_else_writes_as: at_random() };
         Ok(Ready::Leads(Leader::new(served, not_in_files_yet, what_it_is)))
     }
 

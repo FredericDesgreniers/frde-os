@@ -210,7 +210,45 @@ fn two_computers_switch_and_lose_each_other_and_nothing_is_missing() {
     two[1].is_off();
     fs::remove_file(two[1].folder.join("database")).unwrap();
     two[1].starts();
-    until("a says that b has another database", &mut two, |two| two[0].how_it_goes()["trouble"].as_str().is_some_and(|why| why.contains("another database")));
+    until("b doesn't begin an empty one", &mut two, |two| two[0].how_it_goes()["trouble"].as_str().is_some());
+    assert!(!two[1].folder.join("database").exists());
     says(&two, 0, &["takes-over", "--without-the-other"]).unwrap();
-    until("a has all of it", &mut two, |two| (1..32).all(|n| two[0].has(n)));
+    until("a leads, and b gets all of it again", &mut two, in_step(0));
+    assert!((1..32).all(|n| two[0].has(n)));
+}
+
+#[test]
+fn a_computer_that_leads_again_goes_before_the_one_it_handed_over_to() {
+    let mut two = a_leads_and_b_copies_it();
+    says(&two, 1, &["takes-over"]).unwrap();
+    two[1].cannot_be_reached();
+    until("b leads", &mut two, |two| two[1].puts(2).is_ok());
+    two[1].is_off();
+    until("a follows", &mut two, |two| two[0].how_it_goes()["leads"] == false);
+    says(&two, 0, &["takes-over", "--without-the-other"]).unwrap();
+    until("a leads again", &mut two, |two| two[0].puts(3).is_ok());
+    two[1].starts();
+    until("b follows a", &mut two, in_step(0));
+    assert!(two[0].has(3));
+}
+
+#[test]
+fn a_copy_whose_role_cannot_be_read_does_not_lead() {
+    let mut two = a_leads_and_b_copies_it();
+    two[1].is_off();
+    let role = two[1].folder.join("database.copies-from");
+    let it_was = fs::read_to_string(&role).unwrap();
+    for broken in ["", "one\n", &it_was[..it_was.len() - 2], "a\nb\nc\n"] {
+        fs::write(&role, broken).unwrap();
+        assert!(db_server::serve(&two[1].folder.join("database"), &two[1].folder.join("socket")).is_err_and(|why| why.contains("copies-from")), "{broken:?}");
+    }
+}
+
+#[test]
+fn a_snapshot_that_nobody_took_is_gone_after_a_while() {
+    let mut two = a_leads_and_b_copies_it();
+    let to_send = two[0].folder.join("database.to-send");
+    two[0].client().ask(json!({ "snapshot": true })).unwrap();
+    assert!(to_send.exists());
+    until("it's gone", &mut two, |_| !to_send.exists());
 }

@@ -122,18 +122,24 @@ impl Computer {
         }
         // WHY: more than a copy has may never be asked for, or a copy that is put back is refused.
         if at > self.has_to_have() {
-            puts(&self.copies().join(HAS_TO_HAVE), at.to_string().as_bytes(), false)?;
+            puts(&self.copies().join(HAS_TO_HAVE), format!("{at} {}", self.turn()).as_bytes(), false)?;
         }
         moment();
         Ok(())
     }
     // WHY: it stays until all is well, also when a person puts the copy back, as whatever starts then has to have all of it too.
     fn has_to_have(&self) -> NumberOfTheNewestWrite {
-        // WHY: what a copy has to have is for the computer that leads to say, and may be less than it had when it led.
+        // WHY: what a copy has to have is for the computer that leads to say, and may be less than it had when it led. So that only counts for the same turn.
         if self.is_a_copy() {
             return 0;
         }
-        fs::read_to_string(self.copies().join(HAS_TO_HAVE)).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
+        let noted = fs::read_to_string(self.copies().join(HAS_TO_HAVE)).unwrap_or_default();
+        let (number, turn) = noted.trim().split_once(' ').unwrap_or((&noted, "0"));
+        if turn == self.turn() { number.trim().parse().unwrap_or(0) } else { 0 }
+    }
+    fn turn(&self) -> String {
+        let role = fs::read_to_string(self.data().join("database.copied-to")).unwrap_or_default();
+        role.lines().nth(2).unwrap_or("0").into()
     }
     fn all_is_well(&self) -> Res<()> {
         for (_, copy) in self.copies_called(WHILE_UPDATING) {
@@ -321,7 +327,8 @@ impl Computer {
         let now = self.program();
         // WHY: whoever builds can put another one in its place at any time, and only the one that was tried may go to work.
         let new = trial.join("frde-db");
-        fs::copy(made, &new).and_then(|_| fs::set_permissions(&new, fs::Permissions::from_mode(0o755))).map_err(|e| format!("{}: {e}", made.display()))?;
+        copy(made, &new)?;
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", made.display()))?;
         let puts = [
             Put { to: self.unit(SOCKET.0), is: SOCKET.1.into(), can_run: false },
             Put { to: self.unit(SERVICE.0), is: SERVICE.1.into(), can_run: false },
@@ -705,6 +712,11 @@ esac
             w.computer.gets(&w.version("new", "finds that another leads now")).unwrap();
             assert!(w.computer.is_a_copy() && w.computer.is_on() && !w.computer.is_lost());
         }
+        write(w.computer.copies().join(HAS_TO_HAVE), "3 0").unwrap();
+        fs::remove_file(w.computer.data().join("database.copies-from")).unwrap();
+        write(w.computer.data().join("database.copied-to"), "there\nhere\n2\n").unwrap();
+        w.computer.gets(&w.version("newer", "")).unwrap();
+        assert!(w.is_at_work("newer") && !w.computer.is_lost());
     }
 
     #[test]

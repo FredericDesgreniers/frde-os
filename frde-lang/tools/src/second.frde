@@ -5,6 +5,7 @@ use crate::{
 };
 use std::{
     fs::{self, File},
+    io::ErrorKind,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -37,10 +38,13 @@ impl Second<'_> {
         Second { here, reached_by: SSH.split(' ').chain([&*host.0]).map(String::from).collect() }
     }
     pub fn of(here: &Computer) -> Res<Option<Second>> {
-        let Ok(role) = fs::read_to_string(here.data().join("database.copied-to")) else { return Ok(None) };
+        let role = match fs::read_to_string(here.data().join("database.copied-to")) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+            role => role.map_err(|e| format!("database.copied-to: {e}"))?,
+        };
         let how = role.lines().next().unwrap_or_default();
-        let reached_by: Vec<_> = how.strip_suffix(PROGRAM).unwrap_or_default().split_whitespace().map(String::from).collect();
-        if reached_by.len() < 2 {
+        let mut reached_by: Vec<_> = how.split_whitespace().map(String::from).collect();
+        if reached_by.pop().is_none_or(|last| last != PROGRAM) || reached_by.len() < 2 {
             return Err(format!("A copy is reached by `{how}`, and nothing can be sent there that way, so its program would stay older than the one here. Say where it is with --copied-to=<host>."));
         }
         Ok(Some(Second { here, reached_by }))
@@ -76,8 +80,7 @@ impl Second<'_> {
         self.does(&format!("mkdir -p .local/bin .config/systemd/user; cat > {PROGRAM}.next; chmod 755 {PROGRAM}.next"), program.into())?;
         // WHY: while this is there, nobody knows yet whether the program at work is a good one, so the one from before stays what it was.
         let (trying, it_is_good) = (format!("{PROGRAM}.trying"), format!("rm -f {PROGRAM}.trying"));
-        if self.does(&format!("if cmp -s {PROGRAM}.next {PROGRAM}; then echo same; fi"), Stdio::null())?.trim() == "same" && self.works().is_ok() {
-            self.does(&it_is_good, Stdio::null())?;
+        if self.does(&format!("if cmp -s {PROGRAM}.next {PROGRAM} && ! [ -e {trying} ]; then echo same; fi"), Stdio::null())?.trim() == "same" && self.works().is_ok() {
             return Ok(format!("{name} has this program already."));
         }
         if !self.does(&format!("./{PROGRAM}.next 2>&1 || true"), Stdio::null())?.contains("a database that never forgets") {
@@ -85,7 +88,7 @@ impl Second<'_> {
         }
         let units = [SOCKET, SERVICE].map(|(unit, is)| format!("printf %s '{is}' > .config/systemd/user/{unit}")).join("; ");
         let starts = format!("{units}; systemctl --user daemon-reload; systemctl --user enable --quiet {0} {1}; systemctl --user start {0}; systemctl --user restart {1}", SOCKET.0, SERVICE.0);
-        let keeps = format!("if [ -e {PROGRAM} ] && ! [ -e {trying} ]; then cp {PROGRAM} {PROGRAM}.kept; mv {PROGRAM}.kept {PROGRAM}.before; touch {trying}; fi");
+        let keeps = format!("if ! [ -e {trying} ]; then if [ -e {PROGRAM} ]; then cp {PROGRAM} {PROGRAM}.kept; mv {PROGRAM}.kept {PROGRAM}.before; fi; touch {trying}; fi");
         let went = self.does(&format!("loginctl enable-linger || true; {keeps}; mv {PROGRAM}.next {PROGRAM}; {starts}"), Stdio::null()).and_then(|_| self.works());
         let Err(why) = went else {
             self.does(&it_is_good, Stdio::null())?;
@@ -276,6 +279,12 @@ cd "$home" && HOME=$home PATH="$(dirname "$0"):$PATH" exec sh -c "$*"
         write(w.folder.join("there/is-back"), "").unwrap();
         second.gets(&bad).unwrap_err();
         assert!(w.has_there(PROGRAM).unwrap().contains("version=new "));
+        write(w.folder.join("there").join(format!("{PROGRAM}.trying")), "").unwrap();
+        fs::copy(&bad, w.folder.join("there").join(PROGRAM)).unwrap();
+        second.gets(&bad).unwrap_err();
+        fs::copy(w.version("good", ""), w.folder.join("there").join(PROGRAM)).unwrap();
+        write(w.folder.join("there").join(format!("{PROGRAM}.trying")), "").unwrap();
+        assert!(second.gets(&w.version("good", "")).unwrap().contains("has the new program"), "it may not have been started yet");
     }
 
     #[test]
@@ -284,8 +293,10 @@ cd "$home" && HOME=$home PATH="$(dirname "$0"):$PATH" exec sh -c "$*"
         w.is_copied_to("ssh there .local/bin/frde-db");
         Second::of(&w.here).unwrap().unwrap().gets(&w.version("newer", "")).unwrap();
         assert!(w.has_there(PROGRAM).unwrap().contains("version=newer "));
-        w.is_copied_to("sh its-own-script");
-        assert!(w.here.and_its_copy_get(&w.version("newest", "")).unwrap_err().contains("its-own-script"));
+        for other in ["sh its-own-script", "ssh there /home/me/.local/bin/frde-db"] {
+            w.is_copied_to(other);
+            assert!(w.here.and_its_copy_get(&w.version("newest", "")).unwrap_err().contains(other));
+        }
         assert!(read(w.here.program()).unwrap().contains("version=old "));
     }
 

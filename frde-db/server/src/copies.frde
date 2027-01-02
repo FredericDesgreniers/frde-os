@@ -171,6 +171,10 @@ impl<D: BlockDevice, T> Leader<D, T> {
 
     pub fn what_goes_out(&mut self, time: i64) -> Vec<(T, Lines)> {
         self.keeps_what_was_saved();
+        // WHY: a clock that went back would make everybody wait until it's where it was.
+        if let Some(c) = &mut self.copy {
+            c.heard_at = c.heard_at.min(time);
+        }
         if let Some(c) = self.copy.as_mut().filter(|c| time - c.heard_at > IS_AWAY_AFTER) {
             c.is_in_step = false;
         }

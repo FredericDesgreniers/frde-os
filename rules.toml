@@ -2668,9 +2668,30 @@ test = "frde-db/server/tests/copies.frde whatever_happens_what_was_told_is_on_bo
 [[rule]]
 rule = "The one that took over last is right when two lead"
 file = "frde-db/server/src/pair.frde"
-code = "(its, &self.reached_by) > (self.turn, &self.it_reaches_us_by)"
-without = "(its, &self.reached_by) > (0, &String::new())"
+code = "(its_turn, &self.reached_by) > (self.turn, &self.it_reaches_us_by)"
+without = "(its_turn, &self.reached_by) > (0, &String::new())"
 test = "frde-db/server/tests/two_computers.frde an_old_leader_that_is_back_never_takes_the_lead_from_the_one_that_took_over"
+
+[[rule]]
+rule = "Whoever hands over knows the turn that the other takes"
+file = "frde-db/server/src/socket.frde"
+code = "other.turn + 1"
+without = "other.turn"
+test = "frde-db/server/tests/two_computers.frde a_computer_that_leads_again_goes_before_the_one_it_handed_over_to"
+
+[[rule]]
+rule = "A role that can't be read is never taken for none"
+file = "frde-db/server/src/pair.frde"
+code = "other.map(Some).ok_or(format!(\"{} can't be understood, so nobody knows which computer leads\", path.display()))"
+without = "Ok(other)"
+test = "frde-db/server/tests/two_computers.frde a_copy_whose_role_cannot_be_read_does_not_lead"
+
+[[rule]]
+rule = "Whoever lost its disk never leads with an empty one"
+file = "frde-db/server/src/socket.frde"
+code = "Role(file).may_begin_a_new_one()?;"
+without = ""
+test = "frde-db/server/tests/two_computers.frde two_computers_switch_and_lose_each_other_and_nothing_is_missing"
 
 [[rule]]
 rule = "What two wrote in the same millisecond is told apart"
@@ -2696,8 +2717,8 @@ test = "frde-db/server/tests/two_computers.frde whoever_asks_about_another_datab
 [[rule]]
 rule = "Whoever led follows when it comes back and the other leads"
 file = "frde-db/server/src/pair.frde"
-code = "says[\"leads\"] == true && says[\"database\"] == database.to_string()"
-without = "says[\"leads\"] == 7 && says[\"database\"] == database.to_string()"
+code = "says[\"leads\"] == true && is_the_same && other.goes_before_us(*its)"
+without = "says[\"leads\"] == 7 && is_the_same && other.goes_before_us(*its)"
 test = "frde-db/server/tests/two_computers.frde two_computers_switch_and_lose_each_other_and_nothing_is_missing"
 
 [[rule]]
