@@ -115,8 +115,8 @@ ann.commit(b"order 9", b"", &[], &order)?;  // Done before, nothing changes
 
 ## Where it is today
 
-frde-db is what [frde_os](../README.md) runs on: every file, app and undo is in it. It's written from scratch in our own language, [frde-lang](../frde-lang/README.md).
+frde-db is what [frde_os](https://github.com/FredericDesgreniers/frde-os) runs on: every file, app and undo is in it. It's written from scratch in our own language, [frde-lang](https://github.com/FredericDesgreniers/frde-lang).
 
-It's young. It's a library that runs inside a program in frde-lang, with no query language. Sessions, safe retries and live updates are made with a network in mind, but a server isn't built yet.
+It's young. It's a library that runs inside a program in frde-lang, with no query language. Sessions, safe retries and live updates are made with a network in mind, and programs on one computer can share a database through a small [server](server/src/lib.frde). One across a network isn't built yet.
 
-[How it works, what it promises, and what it doesn't do →](../docs/database.md)
+[How it works, what it promises, and what it doesn't do →](ARCHITECTURE.md)

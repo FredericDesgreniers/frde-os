@@ -430,6 +430,31 @@ fn two_who_want_the_same_at_once_do_it_once() {
 }
 
 #[test]
+fn what_another_one_made_since_we_asked_is_not_made_again() {
+    struct Late(InMemory, std::sync::atomic::AtomicBool);
+    impl Known for Late {
+        fn worked(&self, all: &[String]) -> BTreeMap<String, BTreeMap<String, String>> {
+            let was_asked = self.1.swap(true, std::sync::atomic::Ordering::Relaxed);
+            if was_asked { self.0.worked(all) } else { BTreeMap::new() }
+        }
+        fn took(&self, all: &[String]) -> BTreeMap<String, frde_jobs::Took> {
+            self.0.took(all)
+        }
+        fn remember(&self, worked: &[(String, BTreeMap<String, String>)], took: &[(String, frde_jobs::Took)]) {
+            self.0.remember(worked, took);
+        }
+        fn forget(&self, all: &[String]) {
+            self.0.forget(all);
+        }
+    }
+    let (it, known) = (Try::new("late"), InMemory::default());
+    let mut job = sh("one", "echo 1 > /made/b");
+    job.makes = vec!["b".into()];
+    assert!(!over(&it.run(&known, vec![job.clone()]), "one").was_known);
+    assert!(over(&it.run(&Late(known, std::sync::atomic::AtomicBool::new(false)), vec![job]), "one").was_known);
+}
+
+#[test]
 fn nobody_takes_more_than_there_is_but_one_that_is_too_large_still_runs() {
     let it = Try::new("room");
     let room = || Room::shared_in(&it.at.join("room"), 4, 1000).unwrap();

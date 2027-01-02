@@ -208,11 +208,17 @@ const in_chrome = async () => {
 
   // What can't be undone on the disk stays for everyone.
   fs.writeFileSync(path.join(folder, "how"), "It's broken");
+  // WHY: nothing in the folder can be removed once nobody writes there, so what it waits for is next to it.
+  const waits_for = `${folder}-waits`;
+  fs.writeFileSync(waits_for, "");
+  fs.symlinkSync(waits_for, not_yet);
   await a.click("#on");
-  await sleep(100);
+  while (wanted() === null) await sleep(5);
   fs.chmodSync(folder, 0o500);
+  fs.rmSync(waits_for);
   await a.becomes("why, and that it stays", "#on + went-wrong", "It's broken, and it couldn't be undone");
   fs.chmodSync(folder, 0o700);
+  fs.rmSync(not_yet);
   is("as on the disk", JSON.parse(fs.readFileSync(path.join(folder, "Lamp.json"), "utf8")).times, times + 1);
   await b.becomes("and for everyone", "#lamp", `on wants on ${times + 1}`);
   await b.click("#count");

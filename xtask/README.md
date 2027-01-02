@@ -74,7 +74,7 @@ Simulated machines find most mistakes. Then 29 cases boot the real kernel in QEM
 
 | | |
 |---|---|
-| [`graph.frde`](src/graph.frde) | Which jobs there are, and what each needs. How they run is in [`jobs`](../frde-infra/jobs/README.md), which other repos use too. |
+| [`graph.frde`](src/graph.frde) | Which jobs there are, and what each needs. How they run is in [`jobs`](https://github.com/FredericDesgreniers/frde-infra), which other repos use too. |
 | [`rules.frde`](src/rules.frde) | Takes out the rules, one at a time. |
 | [`marks.frde`](src/marks.frde) | Which functions a test enters, to know when it can be skipped. |
 | [`land.frde`](src/land.frde) | Reviews, the owner's decisions, and moving `main`. |
@@ -85,4 +85,4 @@ Simulated machines find most mistakes. Then 29 cases boot the real kernel in QEM
 
 xtask is made for this repo, and isn't a build tool for others. It needs Linux. An update of the Linux kernel makes every job run once more, and a few always run, such as clippy for what is still Rust.
 
-[How several repos share this, with the database and a dashboard →](../frde-infra/jobs/README.md) · [All commands, and how the tests work in detail →](../docs/reference.md#test-it)
+[How several repos share this, with the database and a dashboard →](https://github.com/FredericDesgreniers/frde-infra) · [All commands, and how the tests work in detail →](../docs/reference.md#test-it)

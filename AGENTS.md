@@ -57,6 +57,8 @@ the limits and the rules that the tests enforce.
 
 - Work in your own worktree and branch, never in someone else's:
   `git worktree add ../frde-os-<topic> -b <topic> main`. Its `target` can reach 11 GB.
+- `frde-lang/`, `frde-db/` and `frde-infra/` are repos of their own, which other projects use too. Edit them here like the rest, and `./do commit <message>` commits
+  in all of them. Review and landing are one for all: see "Several repos" in `docs/reference.md`.
 - Keep to one topic. `main` must always build and pass.
 - Each checkout has its own virtual machines under `run/`. `run/main/disk.img` in
   the main folder is the owner's own machine: never erase, open or change it. Use
@@ -82,7 +84,7 @@ the limits and the rules that the tests enforce.
   working in yours. It also pushes `main` and puts it online, once nothing else waits. `frde-land cancel <n>` takes one out, `frde-land log <n>` names the file with all that was said.
 
 - **Land as you go.** As soon as a piece of work is whole, land it and then run
-  `git push origin main`, unless a queue did that, so that the other agents build on it. Don't collect
+  `git push origin main`, first in each repo inside that moved, unless a queue did that, so that the other agents build on it. Don't collect
   finished work in a branch, and merge `main` into yours often.
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If

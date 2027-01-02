@@ -1,4 +1,5 @@
-use crate::{land::git, vm::root};
+use crate::vm::root;
+use frde_landing::{git::{git, MAIN}, whole::inside};
 use std::{collections::BTreeSet, fs, path::Path};
 
 const NOT_YET_CLEANED: &str = "xtask/not_yet_cleaned.txt";
@@ -216,19 +217,23 @@ fn is_checked(file: &str) -> bool {
 }
 
 pub fn problems() -> Vec<String> {
-    problems_in(&root())
+    let dir = root();
+    let those_inside = inside(&dir, "HEAD").unwrap_or_default();
+    let all = [String::new()].into_iter().chain(those_inside.into_keys().map(|at| at + "/"));
+    all.flat_map(|at| problems_in(&dir, &at)).collect()
 }
 
-fn problems_in(dir: &Path) -> Vec<String> {
+fn problems_in(all: &Path, at: &str) -> Vec<String> {
+    let dir = &all.join(at);
     let git_here = |args: &[&str]| git(dir, args).unwrap_or_else(|why| panic!("{why}"));
-    let base = git_here(&["merge-base", "main", "HEAD"]);
-    let list = |args: &[&str]| -> Vec<String> { git_here(args).split_terminator('\0').filter(|f| is_checked(f)).map(String::from).collect() };
+    let base = git_here(&["merge-base", MAIN, "HEAD"]);
+    let list = |args: &[&str]| -> Vec<String> { git_here(args).split_terminator('\0').map(|f| format!("{at}{f}")).filter(|f| is_checked(f)).collect() };
     let now = list(&["ls-files", "-z", "--cached", "--others", "--exclude-standard"]).into_iter();
-    let now: Vec<File> = now.filter_map(|name| Some(File { code: fs::read_to_string(dir.join(&name)).ok()?, name })).collect();
+    let now: Vec<File> = now.filter_map(|name| Some(File { code: fs::read_to_string(all.join(&name)).ok()?, name })).collect();
     let not_yet_cleaned = fs::read_to_string(dir.join(NOT_YET_CLEANED)).unwrap_or_default();
     let not_yet_cleaned: Vec<&str> = not_yet_cleaned.lines().collect();
     let changed_or_gone = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=MD", &base]).into_iter();
-    let before: Vec<File> = changed_or_gone.map(|name| File { code: git_here(&["show", &format!("{base}:{name}")]), name }).collect();
+    let before: Vec<File> = changed_or_gone.map(|name| File { code: git_here(&["show", &format!("{base}:{}", &name[at.len()..])]), name }).collect();
     let new = list(&["diff", "-z", "--name-only", "--no-renames", "--diff-filter=A", &base]);
     let untracked = list(&["ls-files", "-z", "--others", "--exclude-standard"]);
     let is_as_before = |f: &&File| !before.iter().any(|b| b.name == f.name) && !new.contains(&f.name) && !untracked.contains(&f.name);
@@ -347,18 +352,18 @@ mod tests {
         run(&["commit", "-qm", "a"]);
         run(&["checkout", "-qb", "topic"]);
         write("a/changed.rs", "// one\nlet a;");
-        assert_eq!(problems_in(&dir), [""; 0]);
+        assert_eq!(problems_in(&dir, ""), [""; 0]);
         write("a/changed.rs", "// three");
         write("a/untracked.rs", "// four");
         write(NOT_YET_CLEANED, "a/\nb/\n");
-        let found = problems_in(&dir);
+        let found = problems_in(&dir, "");
         for start in ["a/changed.rs:1 ", "a/untracked.rs:1 ", "b/ has no such comments", "xtask/not_yet_cleaned.txt has b/"] {
             assert!(found.iter().any(|f| f.starts_with(start)), "{start}: {found:?}");
         }
         run(&["add", "."]);
         run(&["commit", "-qm", "b"]);
         let sorted = |found: Vec<String>| found.into_iter().collect::<BTreeSet<_>>();
-        assert_eq!(sorted(problems_in(&dir)), sorted(found.clone()));
+        assert_eq!(sorted(problems_in(&dir, "")), sorted(found.clone()));
         assert_eq!(found.len(), 4);
         fs::remove_dir_all(&dir).unwrap();
     }
