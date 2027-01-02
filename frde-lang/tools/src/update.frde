@@ -33,7 +33,7 @@ pub enum Left {
     Unfinished { why: String },
 }
 
-fn from_before(to: &Path) -> PathBuf {
+pub fn from_before(to: &Path) -> PathBuf {
     with_ending(to, ".before")
 }
 
@@ -122,18 +122,13 @@ impl Update<'_> {
         })
     }
 
-    pub fn goes(&self) -> Res<Went> {
-        let left = self.ends_one_that_was_stopped()?;
-        self.goes_after(&left)
-    }
-
     pub fn goes_after(&self, left: &Left) -> Res<Went> {
         let was_well = *left == Left::AllWell;
         if was_well && self.is_there() && (self.answers)().is_ok() {
             return Ok(Went::WasThere);
         }
         // WHY: after one that didn't end, the last that was well can't go on or doesn't answer. What is there now takes its place only if it can go on.
-        let is_worth_going_back_to = || self.puts.iter().filter(|p| p.can_run).all(|p| (self.can_go_on_with_what_the_new_one_left)(&p.to).is_ok());
+        let is_worth_going_back_to = || self.puts.iter().filter(|p| p.can_run).all(|p| p.to.is_file() && (self.can_go_on_with_what_the_new_one_left)(&p.to).is_ok());
         if was_well || is_worth_going_back_to() {
             for p in self.puts {
                 if p.to.is_file() { copies(&p.to, &from_before(&p.to))? } else { removes(&from_before(&p.to))? }
