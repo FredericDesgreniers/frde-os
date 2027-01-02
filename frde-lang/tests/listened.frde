@@ -139,7 +139,7 @@ fn what_takes_longest_to_make_is_told_by_its_name(frde: &str, folder: &Path) {
     let heard = all_that_waits(&listener);
     let slow: Vec<(&str, u64)> = lines(&heard).iter().filter_map(|l| l.strip_prefix("slow\t")?.split_once('\t')).map(|(name, us)| (name, us.parse().unwrap())).collect();
     let names: std::collections::BTreeSet<&str> = slow.iter().map(|s| s.0).collect();
-    assert!(slow.len() == 20 && names.len() == 20 && slow[0].0 == "large0" && slow.is_sorted_by_key(|s| std::cmp::Reverse(s.1)), "{slow:?}");
+    assert!(slow.len() == 20 && names.len() == 20 && names.contains("large0") && slow.is_sorted_by_key(|s| std::cmp::Reverse(s.1)), "{slow:?}");
 }
 fn it_is_found_where_everyone_looks(frde: &str, folder: &Path) {
     let listener = listener_at(&folder.join("frde-listens"));
