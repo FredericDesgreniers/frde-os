@@ -457,7 +457,11 @@ pub enum EffectKind {
     #[cfg(feature = "programs")]
     Program(ProgramRun),
     Power { reboot: bool },
-    Update { from: String },
+    Update {
+        from: String,
+        #[json(default, skip_serializing_if = "is_false")]
+        only_what_is_ready: bool,
+    },
     App {
         name: String,
         input: Input,
@@ -864,6 +868,10 @@ fn one() -> u64 {
 }
 fn is_one(n: &u64) -> bool {
     *n == 1
+}
+
+pub(crate) fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 pub(crate) fn is_zero(n: &u64) -> bool {

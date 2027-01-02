@@ -39,6 +39,7 @@ extern "C" {
     fn remember_the_screen(n: f64);
     fn say_over_the_picture_unless_empty(text: *const u8, len: usize);
     fn reconnect();
+    fn handed_over(json: *const u8, len: usize);
     #[cfg(feature = "programs")]
     fn program_plays(has_the_keys: i32, holds_the_pointer: i32, is_on_it: i32, hides_the_pointer: i32);
     fn limits_of_apps(longest_answer: usize, longest_name_of_a_file: usize, bytes_in_the_page: f64, bytes_on_the_side: f64);
@@ -371,6 +372,23 @@ extern "C" fn event(now: f64, length_of_the_json_before_its_body: usize) {
             Err(e) => say(&format!("an event that isn't one: {e}")),
         }
     })
+}
+
+#[no_mangle]
+extern "C" fn has_the_machine_and_a_restart_disturbs_nobody(now: f64) -> i32 {
+    with_the_tab(|t| Ok(t.has_the_machine_and_a_restart_disturbs_nobody(now as u64) as i32))
+}
+
+#[no_mangle]
+extern "C" fn holds_something_half_typed() -> i32 {
+    with_the_tab(|t| Ok(t.holds_something_half_typed() as i32))
+}
+
+#[no_mangle]
+extern "C" fn hand_over() {
+    let json = with_the_tab(|t| Ok(fos_json::to_string(&t.hand_over_to_another_version())));
+    // SAFETY: JavaScript only reads the text during the call.
+    unsafe { handed_over(json.as_ptr(), json.len()) }
 }
 
 #[no_mangle]

@@ -617,8 +617,7 @@ impl<D: BlockDevice> Kept<D> {
 
     // WHY: the screen and all who ask wait for a step, so each has at most a few milliseconds of work.
     pub(crate) fn step(&mut self, state: &State, now: u64) -> Result<Option<FilesNowErased>, DbError> {
-        let erasing = Erasing::of(state);
-        if !erasing.is_empty() && self.tries_to_erase_again.as_ref().is_none_or(|(what, at)| *what != erasing || now >= *at) {
+        if let Some(erasing) = self.erases_now(state, now) {
             return self.erase_some(erasing, now);
         }
         self.has_more_to_do = self.guard.as_the_owner().step()?;
@@ -630,6 +629,16 @@ impl<D: BlockDevice> Kept<D> {
             }
         }
         Ok(None)
+    }
+
+    fn erases_now(&self, state: &State, now: u64) -> Option<Erasing> {
+        let erasing = Erasing::of(state);
+        let waits_to_try_again = self.tries_to_erase_again.as_ref().is_some_and(|(what, at)| *what == erasing && now < *at);
+        (!erasing.is_empty() && !waits_to_try_again).then_some(erasing)
+    }
+
+    pub(crate) fn a_restart_would_begin_to_erase_all_over(&self, state: &State, now: u64) -> bool {
+        self.erases_now(state, now).is_some()
     }
 
     fn erase_some(&mut self, erasing: Erasing, now: u64) -> Result<Option<FilesNowErased>, DbError> {

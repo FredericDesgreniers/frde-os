@@ -19,7 +19,7 @@ pub struct WindowOfAProgram {
     pointer: Pointer,
     is_on_it: bool,
     button_is_down: bool,
-    told: Plays,
+    the_page_knows: Option<Plays>,
 }
 
 impl WindowOfAProgram {
@@ -59,7 +59,7 @@ impl WindowOfAProgram {
     pub fn take_if_it_changed(&mut self, surface: &Surface) -> Option<Plays> {
         let has_the_keys = surface.shell.a_program_has_the_keys();
         let now = Plays { has_the_keys, holds_the_pointer: has_the_keys && self.pointer.is_held, is_on_it: self.was_shown && self.is_on_it, hides_the_pointer: self.was_shown && self.is_on_it && self.pointer.is_drawn_by_the_program };
-        (core::mem::replace(&mut self.told, now) != now).then_some(now)
+        (self.the_page_knows.replace(now) != Some(now)).then_some(now)
     }
 }
 

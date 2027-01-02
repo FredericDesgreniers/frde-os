@@ -132,7 +132,7 @@ impl Carrier {
             EffectKind::Send { to, body } => {
                 (service("/send", json!({"id": s.id, "to": to, "body": body}).to_string()), Kind::Service)
             }
-            EffectKind::Update { from } => (service("/update", json!({"from": from}).to_string()), Kind::Service),
+            EffectKind::Update { from, only_what_is_ready } => (service("/update", json!({"from": from, "only_what_is_ready": only_what_is_ready}).to_string()), Kind::Service),
             EffectKind::Web(w) if w.url.starts_with(T3) => {
                 let ask = json!({"method": w.method, "url": w.url, "body": w.body, "watch": w.watch});
                 let request = service("/t3", ask.to_string());

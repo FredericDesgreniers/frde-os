@@ -20,6 +20,7 @@ mod demo;
 mod ease;
 mod edit;
 mod hand;
+mod handed;
 mod pane;
 mod pages;
 mod thing;
@@ -40,6 +41,7 @@ pub use demo::{Demo, Outside};
 pub use welcome::Locking;
 use ease::Ease;
 pub use edit::{Edit, To};
+pub use handed::HalfDone;
 use fos_harness::{date, Command, Effect, EffectState, Live, State, Tour, Web, THE_SYSTEM, system_app, ABOUT, FILES, HELP, SYSTEM_APPS};
 use fos_ui::{fill_action, At, layout, layout_scrolled, to_end_button, PICTURES_PER_TURN, Canvas, Fonts, Hit, InSight, InputLine, Layer, Node, Rect, Said, Scene, Selection, Style, Target, Theme, REACH};
 #[cfg(feature = "programs")]
@@ -265,6 +267,7 @@ pub struct Shell {
     times_said_where_they_are: usize,
     waits_to_open: Option<Page>,
     selected_in_the_input: Selection,
+    types_in_once_drawn: Option<(String, Selection)>,
     copied: Option<String>,
     last_click_in: Option<(Option<usize>, usize)>,
     last_click_ms_ago: u64,
@@ -336,6 +339,7 @@ impl Shell {
             waits_to_open: None,
             times_said_where_they_are: 0,
             selected_in_the_input: Selection::default(),
+            types_in_once_drawn: None,
             copied: None,
             last_click_in: None,
             last_click_ms_ago: 0,
@@ -644,6 +648,7 @@ impl Shell {
         self.sync(state);
         (self.caret_had_to_show_ms_ago, self.on.pressed_and_did_nothing_since) = (0, false);
         self.waits_to_open = None;
+        self.types_in_once_drawn = None;
         if matches!(&self.keys, Keys::Own(own) if !self.can_still_be_pressed(own)) {
             self.lose_the_focus();
         }
@@ -1941,6 +1946,14 @@ impl Shell {
         if let Some(i) = asks_focus(&self.on.tree).filter(|name| self.on.pressed_and_did_nothing_since && asks_focus(&old) != Some(name)).and_then(|name| scene.hits.iter().position(|h| matches!(&h.target, Target::Input { name: n, .. } if n == name))) {
             (self.keys, self.selected_in_the_input, self.on.pressed_and_did_nothing_since) = (Keys::Page(i), Selection::at(usize::MAX), false);
             scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, Some((i, self.selected_in_the_input)), &boxes);
+        }
+        let has_the_focus = !self.panes.another_has_the_page_for_a_moment && self.keys.page().is_none();
+        if let Some((input, marked)) = self.types_in_once_drawn.as_ref().filter(|_| has_the_focus) {
+            if let Some(keys) = handed::place_of(input, &scene.hits) {
+                let marked = *marked;
+                (self.keys, self.selected_in_the_input, self.types_in_once_drawn) = (keys, marked, None);
+                scene = layout_scrolled(&self.on.tree, in_sight, fonts, t, &live, &self.on.fields, self.keys.page().map(|i| (i, marked)), &boxes);
+            }
         }
         let says = |s: &Scene, i: usize| match s.hits.get(i).map(|h| &h.target) {
             Some(Target::Input { name, value, .. }) if !self.on.fields.contains_key(name) => Some((name.clone(), value.clone())),

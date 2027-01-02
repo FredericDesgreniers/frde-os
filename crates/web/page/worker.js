@@ -134,6 +134,7 @@ const page = {
   remember_the_screen: (screen) => postMessage({ screen }),
   say_over_the_picture_unless_empty: (at, n) => postMessage({ trouble: text(at, n) }),
   reconnect: () => wayToAnotherComputer?.again(),
+  handed_over: (at, n) => postMessage({ handedOver: JSON.parse(text(at, n)) }),
   "WHERE PROGRAMS RUN": null,
   open: (at, n) => postMessage({ open: text(at, n) }),
   ask_to_connect_google: () => postMessage({ connect: true }),
@@ -956,6 +957,12 @@ onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
   if (data.runsApps) return void (runs.code ??= data.runsApps);
   if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();
+  if (data.handOver) {
+    if (!timer) return postMessage({ handedOver: null });
+    if (keyOfTheDisk) data.keyTo?.postMessage(keyOfTheDisk);
+    return runOrStartAgainFromTheDisk(() => wasm.hand_over());
+  }
+  if (data.rests) return timer && postMessage({ rests: wasm.has_the_machine_and_a_restart_disturbs_nobody(Date.now()) === 1, holdsText: wasm.holds_something_half_typed() === 1, isLocked: !!keyOfTheDisk?.locked });
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
   if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });
@@ -967,13 +974,15 @@ onmessage = async ({ data }) => {
   const untilThisTabIsGoneWhichTheMachineHears = () => new Promise(() => {});
   const waitAsAnEarlierWorkerOfThisPageMayStillHaveIt = {};
   if (!elsewhere) holdTheLockWhile(`frde_os tab ${name}`, waitAsAnEarlierWorkerOfThisPageMayStillHaveIt, untilThisTabIsGoneWhichTheMachineHears);
+  if (data.keyFrom) data.keyFrom.onmessage = ({ data }) => learnUnlessItIsForAnOlderDisk(data);
+  const untilTheEarlierWorkerHasLetGo = () => ({ signal: AbortSignal.timeout(3000) });
   let openingWhileTheProgramIsOnItsWay;
-  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdTheLockWhile("frde_os", { ifAvailable: true }, (free) => {
+  const hasTheMachine = elsewhere ? Promise.resolve(false) : new Promise((r) => holdTheLockWhile("frde_os", data.keyFrom ? untilTheEarlierWorkerHasLetGo() : { ifAvailable: true }, (free) => {
     r(!!free);
     if (!free) return;
     openingWhileTheProgramIsOnItsWay = diskOnceItIsOpen();
     return holdUntilItLetsGo();
-  }));
+  })?.catch?.(() => r(false)));
   let size, online, seen;
   try {
     const { code, ...now } = await program;
@@ -998,6 +1007,7 @@ onmessage = async ({ data }) => {
     send({ size });
     send({ online });
     send({ seen });
+    if (data.goesOnFrom) send({ goes_on_from: data.goesOnFrom });
     const sayBeforeTheMachineGoesOnWithWhatWaitsForIt = () => data.connects && send({ can_connect: null });
     sayBeforeTheMachineGoesOnWithWhatWaitsForIt();
     postMessage({ ready: true });

@@ -594,7 +594,7 @@ fn serve(s: UnixStream, outside: &Outside, dir: &Path) {
             web::answer(&s, status, "application/json", text.as_bytes());
         }
         "/update" => {
-            let (status, text) = outside.updates.want_another_than(v["from"].as_str().unwrap_or(""));
+            let (status, text) = outside.updates.want_another_than(v["from"].as_str().unwrap_or(""), v["only_what_is_ready"] == true);
             web::answer(&s, status, "text/plain", text.as_bytes());
         }
         "/send" => {
