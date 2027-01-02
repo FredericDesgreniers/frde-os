@@ -253,6 +253,9 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             }
         }
 
+        if shell.holds_something_half_typed() {
+            rt.a_person_is_at_it(now);
+        }
         let outcome = shell.left(rt.state()).map(|i| match i {
             Intent::User(c) => must(rt.submit(now, Actor::User, c)),
             Intent::View { name, action } => must(rt.submit_what_a_button_says(0, now, &name, &action)),

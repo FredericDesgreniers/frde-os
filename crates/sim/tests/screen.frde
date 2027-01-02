@@ -809,6 +809,9 @@ impl Desk {
         for _ in 0..=ms / 10 {
             let left = self.shell.left(self.rt.state());
             self.carry_out(left);
+            if self.shell.holds_something_half_typed() {
+                self.rt.a_person_is_at_it(self.now);
+            }
             self.rt.pump(self.now).unwrap();
             self.now += 10;
         }
@@ -5812,22 +5815,9 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
     v.ready = Some(release("two", &["Maps show ferries", "B", "C", "D", "E", "F", "G", "H"]));
     hear(&mut d, &v);
     hear(&mut d, &v);
-    assert_eq!(said(&d), ["An update is ready. Home says what's new."]);
+    assert!(said(&d).is_empty(), "it comes by itself, so nobody has to hear that it will");
 
-    let the_ready_one = v.ready.take();
-    hear(&mut d, &v);
-    assert!(said(&d).is_empty());
-    v.ready = the_ready_one;
-    hear(&mut d, &v);
-
-    settle(&mut d);
-    let at = find(&d, "An update is ready. Home").expect("it's said");
-    let go = d.shell.click(at.x + 9, at.y + 9, d.rt.state());
-    d.carry_out(go);
-    let left = d.shell.left(d.rt.state());
-    assert!(matches!(left, Some(Intent::User(Command::ViewClose { .. }))), "the line doesn't lead Home: {left:?}");
-    let Some(Intent::User(left)) = left else { unreachable!() };
-    tell(&mut d, left);
+    tell(&mut d, Command::ViewClose { screen: None });
     settle(&mut d);
     assert!(find(&d, "• Maps show ferries").is_some() && find(&d, "And 2 more.").is_some());
     let at = find(&d, "Update").filter(|r| r.w > 0).expect("a button");
@@ -5840,7 +5830,7 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
     assert!(d.rt.state().updating);
     tell(&mut d, Command::Update);
     let asks: Vec<_> = d.rt.state().effects.values().map(|e| e.kind.clone()).collect();
-    assert_eq!(asks, [EffectKind::Update { from: "one".into() }], "it's asked for once, with the version that it's from");
+    assert_eq!(asks, [EffectKind::Update { from: "one".into(), only_what_is_ready: false }], "it's asked for once, with the version that it's from");
 
     let mut d = d.restart();
     assert!(d.rt.state().updating, "it never got to say that it was asked");
@@ -5888,9 +5878,16 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
     hear(&mut d, &v);
     v.last = Some(Attempt { differs_each_time: 4, failed: Some("GitHub can't be reached".into()) });
     hear(&mut d, &v);
+    tell(&mut d, Command::ViewOpen { name: "Calm".into(), screen: None });
+    settle(&mut d);
+    let at = find(&d, "The update didn't work").expect("it's said");
+    let go = d.shell.click(at.x + 9, at.y + 9, d.rt.state());
+    d.carry_out(go);
+    let left = d.shell.left(d.rt.state());
+    assert!(matches!(left, Some(Intent::User(Command::ViewClose { .. }))), "the line doesn't lead Home: {left:?}");
     v.ready = None;
     hear(&mut d, &v);
-    assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. GitHub can't be reached."], "one that is withdrawn takes only its own line along");
+    assert_eq!(said(&d), ["The update didn't work, so everything stayed as it was. GitHub can't be reached."], "the one that is withdrawn goes without a word");
 
     d.rt.submit(d.now, Actor::User, Command::Prompt { text: "update".into() }).unwrap();
     let start = d.rt.pump(d.now).unwrap().pop().expect("a request to the model");
@@ -5904,6 +5901,93 @@ fn an_update_of_the_system_is_offered_asked_for_once_and_told() {
     let nobody_updates_it_any_more = None;
     d.rt.versions(d.now, nobody_updates_it_any_more).unwrap();
     assert!(!d.rt.state().updating && d.rt.state().versions.is_none());
+}
+
+#[test]
+fn a_version_that_is_ready_comes_by_itself_once_nothing_is_going_on() {
+    let mut d = Desk::new("Calm", "function view() { return [] }");
+    d.skip_tour();
+    let release = |name: &str| Release { name: name.into(), ..Default::default() };
+    let mut v = Versions { now: release("one"), ..Default::default() };
+    d.rt.versions(d.now, Some(v.clone())).unwrap();
+    d.rt.network(d.now, Some("here".into())).unwrap();
+    let started_within = |d: &mut Desk, seconds: u64| (0..seconds).flat_map(|_| {
+        d.now += 1000;
+        d.rt.pump(d.now).unwrap()
+    }).collect::<Vec<_>>();
+    assert!(started_within(&mut d, 60).is_empty(), "there is none");
+
+    let ask = |d: &mut Desk, c: fos_json::Value| assert!(matches!(d.rt.submit(d.now, Actor::User, fos_json::from_value(c).unwrap()).unwrap(), Outcome::Done(_)));
+    ask(&mut d, fos_json::json!({"do": "file.write", "path": "a", "content": "x"}));
+    v.ready = Some(release("two"));
+    d.rt.versions(d.now, Some(v.clone())).unwrap();
+    assert!(started_within(&mut d, 9).is_empty(), "someone did something a moment ago");
+
+    ask(&mut d, fos_json::json!({"do": "web.request", "method": "POST", "url": "http://a.example/", "body": "x"}));
+    let sends = started_within(&mut d, 60);
+    assert_eq!(sends.len(), 1, "the restart would leave open whether this arrived: {sends:?}");
+    d.rt.effect_done(d.now, sends[0].id, EffectResult::Answer { status: 200, body: "fine".into(), truncated: false }).unwrap();
+
+    let asks = started_within(&mut d, 30);
+    assert!(matches!(&asks[..], [Start { kind: EffectKind::Update { from, only_what_is_ready: true }, .. }] if from == "one"), "{asks:?}");
+    d.rt.effect_done(d.now, asks[0].id, EffectResult::Ok("Asked.".into())).unwrap();
+    assert!(d.rt.state().updating && started_within(&mut d, 60).is_empty(), "once is enough");
+
+    let mut d = Desk::new("Calm", "function view() { return [] }");
+    d.skip_tour();
+    d.rt.network(d.now, Some("here".into())).unwrap();
+    v.last = Some(Attempt { differs_each_time: 1, failed: Some("It doesn't start".into()) });
+    d.rt.versions(d.now, Some(v.clone())).unwrap();
+    assert!(started_within(&mut d, 60).is_empty(), "it would restart again and again with one that doesn't work");
+
+    v.last = None;
+    d.rt.versions(d.now, Some(v.clone())).unwrap();
+    let asks = started_within(&mut d, 1);
+    d.rt.effect_done(d.now, asks[0].id, EffectResult::Failed("nobody answers".into())).unwrap();
+    assert!(!d.rt.state().updating && started_within(&mut d, 60).is_empty(), "it would ask again and again");
+    assert!(!d.rt.state().chat.iter().any(|c| c.text.contains("nobody answers")), "nobody asked for it");
+    v.ready = Some(release("three"));
+    d.rt.versions(d.now, Some(v)).unwrap();
+    assert_eq!(started_within(&mut d, 1).len(), 1, "another one may work");
+}
+
+#[test]
+fn no_update_comes_by_itself_while_a_file_is_being_erased_for_good() {
+    let mut d = Desk::new("Calm", "function view() { return [] }");
+    d.skip_tour();
+    d.rt.network(d.now, Some("here".into())).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::FileWrite { path: "a".into(), content: "x".into() }).unwrap();
+    d.rt.submit(d.now, Actor::User, Command::FileErase { path: "a".into() }).unwrap();
+    let release = |name: &str| Release { name: name.into(), ..Default::default() };
+    d.rt.versions(d.now, Some(Versions { now: release("one"), ready: Some(release("two")), last: None })).unwrap();
+    d.now += 20_000;
+    let mut steps = 0;
+    while !d.rt.state().erasing.is_empty() {
+        let starts = d.rt.pump(d.now).unwrap();
+        let is_erased_now = d.rt.state().erasing.is_empty();
+        assert!(starts.is_empty() || is_erased_now, "it would begin to erase all over: {starts:?}");
+        d.now += 1;
+        steps += 1;
+    }
+    assert!(steps > 2, "{steps}");
+    d.rt.pump(d.now + 1000).unwrap();
+    assert!(d.rt.state().effects.values().any(|e| matches!(e.kind, EffectKind::Update { only_what_is_ready: true, .. })));
+}
+
+#[test]
+fn no_update_comes_by_itself_while_something_is_half_typed_at_the_machine() {
+    let mut d = Desk::new("Calm", "function view() { return [{type: 'input', name: 'a', label: 'A'}] }");
+    d.skip_tour();
+    d.rt.network(d.now, Some("here".into())).unwrap();
+    let release = |name: &str| Some(Release { name: name.into(), ..Default::default() });
+    d.rt.versions(d.now, Some(Versions { now: release("one").unwrap(), ready: release("two"), last: None })).unwrap();
+    d.key(Key::Agent);
+    d.key(Key::Char('h'));
+    d.run_the_kernels_loop(60_000);
+    assert!(!d.rt.state().updating && d.rt.state().effects.is_empty());
+    d.key(Key::Backspace);
+    d.run_the_kernels_loop(20_000);
+    assert!(d.rt.state().updating || !d.rt.state().effects.is_empty());
 }
 
 #[test]

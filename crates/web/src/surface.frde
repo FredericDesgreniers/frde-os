@@ -3,7 +3,7 @@ use fos_effects::{Carrier, FIRST_THAT_IS_NO_EFFECT};
 use fos_harness::{Command, State};
 use fos_link::Size;
 use fos_net::{Request, Response};
-use fos_shell::{GOOGLE, Demo, Intent, Read, Shell, Status};
+use fos_shell::{GOOGLE, Demo, HalfDone, Intent, Read, Shell, Status};
 use fos_ui::{gpu::{Gpu, LONGEST_SIDE}, Canvas, Fonts, Rect, TileId};
 use fos_json::FromJson;
 
@@ -75,6 +75,13 @@ impl Surface {
     pub fn go_on_with_a_screen_of_a_machine_that_may_be_another(&mut self, screen: u64) {
         self.shell.move_to(screen);
         self.dirty = true;
+    }
+
+    pub fn go_on_with(&mut self, half_done: Option<HalfDone>) {
+        if let Some(half_done) = half_done {
+            self.shell.go_on_with(half_done);
+            self.dirty = true;
+        }
     }
 
     pub fn notify(&mut self, text: String) {

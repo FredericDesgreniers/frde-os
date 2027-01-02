@@ -219,6 +219,7 @@ impl Shell {
 
     pub fn down(&mut self, x: i32, y: i32, state: &State) -> Option<Intent> {
         self.sync(state);
+        self.types_in_once_drawn = None;
         (self.hand.finger_only_stopped_what_moved, self.hand.finger_came_down_on, self.hand.fling) = (false, None, None);
         if self.takes_edge(x, y) {
             return None;

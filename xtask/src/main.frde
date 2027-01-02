@@ -74,7 +74,7 @@ fn main() {
     match args.first().map(String::as_str) {
         Some("build") => {
             println!("{}", vm::build(edition_with_its_extensions, false).display());
-            land::or_stop(site::page_for_this_same_machine());
+            land::or_stop(site::page_that_the_next_start_finds());
         }
         Some("run") => {
             let name = args.iter().find_map(|a| a.strip_prefix("--name=")).unwrap_or("main");
@@ -184,7 +184,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         m.outside.updates.are_in(folder.into());
     }
     m.shares_its_memory_with_us = port.is_some();
-    let page_built_before_the_machine_is_on = port.map(|_| land::or_stop(site::page_for_this_same_machine()));
+    let page_built_before_the_machine_is_on = port.map(|_| land::or_stop(site::page_from_the_last_build_or_a_new_one()));
     m.start();
     if let (Some(port), Some(page)) = (port, page_built_before_the_machine_is_on) {
         m.expect("READY");
