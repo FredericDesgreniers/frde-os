@@ -147,6 +147,24 @@ fn what_is_sent_does_not_follow_a_redirect() {
     assert_eq!((r.status, i.how_often_each_was_posted.get("once")), (307, Some(&1)));
 }
 
+#[test]
+fn only_the_system_reaches_its_services() {
+    let mut i = internet(4, CLEAN);
+    let post = |url: &str| Request { method: "POST".into(), url: url.into(), body: b"google".to_vec(), ..Default::default() };
+    let before = i.ports_we_connected_from.len();
+    for url in ["http://93.1.1.9/", "http://93.1.1.9:3773/", "https://93.1.1.9/", "http://someone@93.1.1.9/", "http://093.1.1.9/", "http://inward.test/", "http://INWARD.test./"] {
+        for r in [Request::get(url), post(url)] {
+            i.start(1, r);
+            assert!(i.finish(1, 60_000).remove(&1).unwrap().is_err(), "{url}");
+        }
+    }
+    assert_eq!(i.ports_we_connected_from.len(), before, "nothing was sent there");
+    assert!(reason(fetch(&mut i, "http://a.test/inward")).contains("only for the system itself"));
+    let now = i.now();
+    i.net.start(now, 1, Asks::TheSystem, post("http://93.1.1.9/"));
+    assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), "posted");
+}
+
 fn connections_that_it_takes(i: &mut Internet, urls: &[&str]) -> usize {
     let before = i.ports_we_connected_from.len();
     for url in urls {

@@ -278,15 +278,17 @@ fn agent_acts_without_asking(m: &mut Machine) {
 
 fn fetches_pages(m: &mut Machine) {
     boot_online(m);
-    m.type_line("/get http://10.0.2.100/page local");
+    m.type_line("/get http://10.0.2.101/page local");
     m.expect("wrote local (34 B)");
-    m.type_line("/get http://10.0.2.100/large");
-    m.expect("wrote 10.0.2.100/large (60000 B)");
-    m.type_line("/get http://10.0.2.100/none");
+    m.type_line("/get http://10.0.2.101/large");
+    m.expect("wrote 10.0.2.101/large (60000 B)");
+    m.type_line("/get http://10.0.2.101/none");
     m.expect("answered 404");
+    m.type_line("/get http://10.0.2.100/sign-in");
+    m.expect("only for the system itself");
     m.type_line("/get http://no-such-site.invalid/");
     m.expect("failed");
-    m.type_line("look at http://10.0.2.100/page please");
+    m.type_line("look at http://10.0.2.101/page please");
     m.expect("wrote web page (34 B)");
     m.expect("view Web opened");
     thread::sleep(Duration::from_millis(300));
@@ -398,7 +400,7 @@ fn hostile_network(m: &mut Machine) {
     let mut card = None;
     for round in 0..6 {
         let from = m.said_since_the_last_start.len();
-        let real_traffic_to_change = "/get http://10.0.2.100/page local";
+        let real_traffic_to_change = "/get http://10.0.2.101/page local";
         m.type_line(real_traffic_to_change);
         let end = Instant::now() + Duration::from_millis(1000);
         while Instant::now() < end {
@@ -446,7 +448,7 @@ fn hostile_network(m: &mut Machine) {
     m.expect_after(from, "network down");
     m.plug_the_network_cable(true);
     m.expect_after(from, "network up, address 10.0.2.15");
-    m.type_line("/get http://10.0.2.100/page after");
+    m.type_line("/get http://10.0.2.101/page after");
     m.expect_after(from, "wrote after (34 B)");
     assert_eq!(m.said_since_the_last_start.iter().filter(|l| l.contains("READY")).count(), 1, "it had to restart");
 }
@@ -695,12 +697,12 @@ impl PageOverASocket {
 fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     m.shares_its_memory_with_us = true;
     boot_online(m);
-    m.type_line("/get http://10.0.2.100/large");
-    m.expect("wrote 10.0.2.100/large (60000 B)");
+    m.type_line("/get http://10.0.2.101/large");
+    m.expect("wrote 10.0.2.101/large (60000 B)");
     // WHY: one of these is more than fits in one piece on the way, and all together are more than the way to the relay holds at
     // once, which is about 200 KB on Linux.
     for n in 1..9 {
-        m.type_line(&format!("/get http://10.0.2.100/large more{n}"));
+        m.type_line(&format!("/get http://10.0.2.101/large more{n}"));
         m.expect(&format!("wrote more{n} (60000 B)"));
     }
     let page = Page { html: Packed::new("the page".into()).unwrap(), database: Packed::new("the page of the database".into()).unwrap(), version: "1".into(), ..Page::default() };
@@ -713,7 +715,7 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     assert!(["/", "/db", "/link?v=1"].iter().all(|path| get(path).is_none()), "it's open to everyone");
 
     let mut still_connected_under_the_same_name = PageOverASocket::new(port, &path);
-    assert!(still_connected_under_the_same_name.comes_to("everything", |s| s.files.contains_key("10.0.2.100/large")));
+    assert!(still_connected_under_the_same_name.comes_to("everything", |s| s.files.contains_key("10.0.2.101/large")));
     const ALSO_WHEN_THE_RELAY_IS_SLOW: usize = 10;
     for _ in 0..ALSO_WHEN_THE_RELAY_IS_SLOW {
         assert!(PageOverASocket::new(port, &path).comes_to("everything, each time", |s| s.files.contains_key("more8")));

@@ -721,6 +721,20 @@ without = "false"
 test = "crates/sim/tests/browser.frde not_now_is_the_end_of_it"
 
 [[rule]]
+rule = "Only the system itself reaches its services, which hold the sign-ins"
+file = "crates/net/src/lib.frde"
+code = "self.asks == Asks::TheSystem || *ip != only_for_the_system"
+without = "true"
+test = "crates/sim/tests/net.frde only_the_system_reaches_its_services"
+
+[[rule]]
+rule = "What an agent or an app chose never counts as asked by the system"
+file = "crates/effects/src/lib.frde"
+code = "To::Site | To::Account | To::Streets => Asks::Anyone"
+without = "To::Site | To::Account | To::Streets => Asks::TheSystem"
+test = "crates/sim/tests/effects.frde what_someone_chose_never_reaches_our_services"
+
+[[rule]]
 rule = "Headers for one site aren't sent to another"
 file = "crates/net/src/http.frde"
 code = "Url::parse(&self.url).is_ok_and(|asked| asked.origin() == url.origin())"

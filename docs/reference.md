@@ -423,6 +423,8 @@ What it doesn't do yet:
 - A token that you or an agent put in a web request is kept in the log, like the
   rest of the request.
 - `http://` addresses work, and `./os run --web` uses one. Neither is private.
+- Only the system itself reaches the services that the computer around it gives it, at 10.0.2.100, which hold the sign-ins. Nothing that an agent, an app or a page
+  leads to gets there, under any name. What else that computer and its network offer, such as a server at 10.0.2.2, an agent can reach like any site.
 - Nothing checks that the system itself wasn't changed before it starts.
 - A web page can neither stop a program that it waits for, nor learn how much memory the browser takes for its instructions. The compiler puts a look at the time in every loop
   and call, but an app that got around it could make its own tab wait forever, or end it. It can't reach anything else, and what was saved stays. The real machine stops such an app after 5 seconds.
