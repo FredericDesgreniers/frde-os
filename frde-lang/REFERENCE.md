@@ -51,6 +51,7 @@ once whether someone is there, and then send a line for each thing that they do,
 |---|---|
 | `compiles <file> <folder>` | the compiler begins, in that folder |
 | `did <what> <µs>` | a part is done: `read`, `declarations`, `check and build`, `lower`, `optimise`, `narrow`, `link`, ... |
+| `slow <function> <µs>` | the program is made: up to 20 functions that took longest to optimise, and at least 1 ms. What was kept from before takes no time |
 | `tests <program> <folder> <how many>` | a program with tests begins |
 | `begins <test>`, `passed <test> <µs>`, `failed <test> <µs>` | each test, of which up to 16 run at once |
 | `ended ok <lost>`, `ended failed <lost>`, `ended refused <lost>` | the tests are over, or the program is made or refused, and how many lines were lost. Whatever is stopped or ends in another way says nothing |

@@ -1,7 +1,12 @@
 use crate::util::BEFORE_IT_IS_REFUSED;
-use std::{listens::{folder, Listener}, sync::Mutex};
+use frde_ir::Gid;
+use std::{listens::{folder, Listener}, sync::Mutex, time::Instant};
 
 static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
+
+static LONGER_ONES: Mutex<Vec<(u64, Gid)>> = Mutex::new(vec![]);
+const WORTH_TELLING_US: u64 = 1000;
+const MOST_TO_TELL: usize = 20;
 
 pub fn hears_of_this_program(its_name: &str) {
     *LISTENER.lock().unwrap() = Listener::if_there_is_one();
@@ -12,6 +17,28 @@ pub fn hears(what: &[&str]) {
     if let Some(l) = &mut *LISTENER.lock().unwrap() {
         l.hears(what);
     }
+}
+pub fn notes_how_long<R>(function: Gid, makes_it: impl FnOnce() -> R) -> R {
+    let began = Instant::now();
+    let made = makes_it();
+    let took = began.elapsed().as_micros() as u64;
+    if took >= WORTH_TELLING_US {
+        LONGER_ONES.lock().unwrap().push((took, function));
+    }
+    made
+}
+pub fn hears_which_took_longest(name: impl Fn(Gid) -> String) {
+    let mut all = std::mem::take(&mut *LONGER_ONES.lock().unwrap());
+    all.sort_by_key(|(_, function)| *function);
+    let mut once: Vec<(u64, Gid)> = vec![];
+    for (took, function) in all {
+        match once.last_mut() {
+            Some(same) if same.1 == function => same.0 += took,
+            _ => once.push((took, function)),
+        }
+    }
+    once.sort_by_key(|(took, _)| std::cmp::Reverse(*took));
+    once.iter().take(MOST_TO_TELL).for_each(|(took, function)| hears(&["slow", &name(*function), &took.to_string()]));
 }
 pub fn hears_at_last(how_it_ended: &str) {
     if let Some(l) = &mut *LISTENER.lock().unwrap() {
