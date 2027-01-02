@@ -42,7 +42,7 @@ class App {
   // WHY: what a server answers takes as long as it takes, and on a busy computer longer.
   async until(what, ...lines) { let said = await this.says(...lines); for (let n = 0; n < 60 && !what.test(said); n++) said = await this.says("wait 100"); return said; }
   add(name) { return ["press input", `write ${name}`, "key Enter"]; }
-  async close() { this.child.stdin.end(); await ended(this.child); }
+  async close() { this.child.stdin.end(); const late = setTimeout(() => this.child.kill("SIGKILL"), 20_000); await ended(this.child); clearTimeout(late); }
 }
 
 async function inside() {
@@ -107,28 +107,32 @@ async function lies(far, port) {
   let answers = () => "", wires = () => "";
   const ok = (body) => `HTTP/1.1 200 OK\r\ncontent-length: ${body.length}\r\n\r\n${body}`;
   const asked = [];
+  let its_name = "", flood = false;
   const liar = net.createServer((c) => {
     c.on("error", () => {});
     c.once("data", (d) => {
       const is_wire = `${d}`.startsWith("GET /_shared");
       asked.push(is_wire);
+      its_name = is_wire ? /&([^=&]+)=/.exec(`${d}`)[1] : its_name;
       for (const part of [is_wire ? wires() : answers()].flat()) c.write(part);
+      if (is_wire && flood) { const b = Buffer.concat(Array(500).fill(says("[]"))), goes_on = () => { while (!c.destroyed && c.write(b)); }; c.on("drain", goes_on); goes_on(); }
       if (!is_wire) c.end();
     });
   });
   await new Promise((done) => liar.listen(port, "127.0.0.1", done));
   const opens = "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\n\r\n";
   const frame = (b, first = 0x81) => { b = Buffer.from(b); const h = b.length < 126 ? [first, b.length] : b.length < 65536 ? [first, 126, b.length >> 8, b.length & 255] : [first, 127, 0, 0, 0, 0, ...[24, 16, 8, 0].map((s) => b.length >> s & 255)]; return Buffer.concat([Buffer.from(h), b]); };
-  const item = `{"id":1,"name":"Lie","is_done":false}`;
+  const says = (is, changes = "[]", seen = 5) => frame(`["${its_name}",${seen},${is},${changes}]`), item = `[1,"Lie",false]`;
   const wrong_wires = {
     "no head": "x".repeat(100), "a head without an end": `HTTP/1.1 101 a\r\n${"a".repeat(1 << 20)}`, "another page": ok("hello"), "nothing at all": "",
-    "what isn't JSON": [opens, frame("nonsense")], "something else of the right name": [opens, frame(`["Groceries",5,{"items":7},[]]`)], "a name that nobody asked for": [opens, frame(`["Other",5,{"items":[]},[]]`)],
-    "a number too large": [opens, frame(`["Groceries",${"9".repeat(40)},[[]],[]]`)], "what ends too soon": [opens, frame(`["Groceries",5,`)], "what is no text": [opens, frame(Buffer.from([0xff, 0xfe, 0x22]))],
-    "what goes deep": [opens, frame("[".repeat(3_000_000))], "a text that never ends": [opens, frame(`["Groceries",5,[["`)], "what only a browser says": [opens, Buffer.from([0x81, 0x85, 1, 2, 3, 4, 5, 6, 7, 8, 9])],
+    "what isn't JSON": [opens, frame("nonsense")], "a number for a list": () => says("7"), "a number for a name": () => says(`[[1,7,false]]`), "one thing too few": () => says(`[[1,"Lie"]]`), "one thing too many": () => says(`[[1,"Lie",false,1]]`), "what has names": () => says(`[{"id":1,"name":"Lie","is_done":false}]`),
+    "more after the end": () => says(`[${item}]`, "[],1"), "changes that are none": () => says(`[${item}]`, `["a"]`), "another name": () => frame(`["Other",5,[${item}],[]]`),
+    "a number too large": () => says(`[${item}]`, "[]", "9".repeat(40)), "what ends too soon": () => frame(`["${its_name}",5,`), "what is no text": [opens, frame(Buffer.from([0xff, 0xfe, 0x22]))],
+    "what goes deep": () => says("[".repeat(3_000_000)), "a text that never ends": () => frame(`["${its_name}",5,[[1,"`), "what only a browser says": [opens, Buffer.from([0x81, 0x85, 1, 2, 3, 4, 5, 6, 7, 8, 9])],
     "longer than all there is": [opens, Buffer.from([0x81, 127, 255, 255, 255, 255, 255, 255, 255, 255, 1])], "a pong of nothing and a kind that isn't there": [opens, frame("", 0x8a), frame("a", 0x8f), frame("a", 0x80)],
   };
   for (const [what, w] of Object.entries(wrong_wires)) {
-    wires = () => w;
+    wires = () => typeof w === "function" ? [opens, w()].flat() : w;
     const x = new App(far, home("lies"));
     const said = await x.says("wait 250");
     is(`a wire that says ${what}`, said.startsWith("says Groceries") && !said.includes("Lie"), said);
@@ -137,6 +141,20 @@ async function lies(far, port) {
     await x.close();
     is(`an app that heard ${what} ends well`, x.child.exitCode === 0, `${x.child.exitCode} ${x.child.signalCode} ${x.err.slice(0, 300)}`);
   }
+  wires = () => [opens, says(`[[1,"Truth",false]]`)];
+  const right = new App(far, home("lies")), shown = await right.until(/Truth/);
+  is("what is right is shown, or all of these would be refused for another reason", /1 left.*Truth/.test(shown), shown);
+  await right.close();
+  flood = true;
+  wires = () => opens;
+  const floods = new App(far, home("lies"));
+  await floods.says("wait 300");
+  for (let n = 0; n < 4; n++) {
+    const since = Date.now(), said = await floods.says("wait 300");
+    is("a server that never stops talking doesn't stop the window", said.startsWith("says Groceries0 left") && Date.now() - since < 5000, `${said} after ${Date.now() - since} ms`);
+  }
+  await floods.close();
+  flood = false;
   for (const [what, w] of [["ends well", [opens, frame(Buffer.from([3, 232]), 0x88)]], ["says nonsense", [opens, frame("nonsense")]]]) {
     wires = () => w;
     asked.length = 0;

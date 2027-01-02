@@ -187,7 +187,7 @@ fn begin(name: &str, here: &Path, way: Arc<Way>) -> io::Result<Hidden> {
     at[..2].copy_from_slice(&[106, 1]);
     at[2..2 + here.len()].copy_from_slice(here);
     unsafe {
-        let told = calloc(1, 64) as *mut Told;
+        let told = calloc(1, size_of::<Told>()) as *mut Told;
         told.write(Told { users: AtomicUsize::new(1), state: AtomicUsize::new(0), came: AtomicUsize::new(0), is_over: AtomicUsize::new(0), has_failed: AtomicUsize::new(0), is_new: dispatch_semaphore_create(0), has_come: dispatch_semaphore_create(0), is_sent: dispatch_semaphore_create(0) });
         let told = told as *const Told;
         let how = nw_parameters_create_secure_tcp(&block(told, hides as extern "C" fn(*const Block, Id) as usize, name.as_ptr()), value_of("_nw_parameters_configure_protocol_default_configuration\0"));

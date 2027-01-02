@@ -1,7 +1,7 @@
 // WHY: An app asks its server all that a page asks it, in the same words: one that is in the app and only hears this app, or one somewhere else.
 // What a server says is an enemy until it's read here, and a thread of its own waits for it, so the window never does.
 use super::{super::{Crosses, Received, ENOUGH_FOR_THE_DEEPEST}, boxed, folder_of_the_app, live::{self, NOTHING, V}, one_thread::OfOneThread, run, signs, Js};
-use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::{TcpStream, ToSocketAddrs}, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Condvar, Mutex}, thread, time::{Duration, Instant}};
+use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::{TcpStream, ToSocketAddrs}, os::unix::{fs::PermissionsExt, net::UnixStream}, path::PathBuf, process::{Child, Command, Stdio}, sync::{atomic::{AtomicU64, AtomicUsize, Ordering::SeqCst}, Arc, Condvar, Mutex}, thread, time::{Duration, Instant}};
 
 const ITS_ADDRESS: &str = env!("FRDE_ITS_SERVER");
 
@@ -38,6 +38,14 @@ fn tell_the_window(f: impl FnOnce() + Send + 'static) {
     LEFT_HERE.0.lock().unwrap().push(Box::new(f));
     LEFT_HERE.1.notify_all();
     super::super::window_of_the_system::wake();
+}
+// WHY: a server can say more than a window can show. Whoever reads it goes on once the window has seen this, so that nothing piles up and the window gets to everything else in between.
+fn tell_the_window_and_wait(f: impl FnOnce() + Send + 'static) {
+    let is_done = Arc::new((Mutex::new(false), Condvar::new()));
+    let done = is_done.clone();
+    tell_the_window(move || { f(); *done.0.lock().unwrap() = true; done.1.notify_all(); });
+    let mut is = is_done.0.lock().unwrap();
+    while !*is { is = is_done.1.wait(is).unwrap(); }
 }
 pub fn do_what_was_left_here() {
     let all = std::mem::take(&mut *LEFT_HERE.0.lock().unwrap());
@@ -309,7 +317,7 @@ fn tell(nth: u64, said: &[u8], all: &[(&'static str, Reads)]) -> Option<()> {
     from.eat(b",")?;
     let (name, reads) = *all.iter().find(|a| a.0 == name)?;
     let now = reads(&[b"[", from.rest.strip_suffix(b"]")?, format!(",{nth}]").as_bytes()].concat())?;
-    tell_the_window(move || {
+    tell_the_window_and_wait(move || {
         if wires_so_far() != nth { return }
         let tell = { let mut all = SHARED.all.borrow_mut(); let one = all.iter_mut().find(|o| o.name == name).unwrap(); one.seen = seen; one.tell };
         let now = Cell::new(Some(now));

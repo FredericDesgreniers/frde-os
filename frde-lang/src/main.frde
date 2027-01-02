@@ -6,6 +6,7 @@
 //! Instead: which files the system is made of is in `tools`, and what programs find ready made is in `std`.
 //! Distrusts: every program: what it can't prove, it checks when the program runs, or refuses. And what it kept from the last time, which `front` and `keep` look over.
 //! And all that a browser sends to a server that it made: which function, with what, and from where. `js/server.js` and `js/cross.js`, or `std/serve.frde` in a program, look at that before it runs, and `serve.mjs` or whoever gives them its requests at the name that they were sent to.
+//! And all that a server says to an app that it made, which `std/native/server.frde` reads, and who says it, which `std/native/hidden_on_a_mac.frde` has checked.
 // WHY: the tree of a program says all that was read, also what nobody asks for yet.
 #![allow(dead_code, unused_assignments)]
 mod ast;
@@ -434,7 +435,8 @@ fn run() {
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         clock.lap("write");
         if is_an_app {
-            let _ = std::fs::remove_file(format!("{p}-server"));
+            // WHY: there the folder of the app is all its own, and it may have had a server before.
+            if mac { let _ = std::fs::remove_file(format!("{p}-server")); }
             if server_elsewhere.is_none() && shared::has_a_server() && !make_server_of_an_app(&all_given, &p) {
                 let _ = std::fs::remove_file(&p);
                 listener::hears_at_last("failed");
