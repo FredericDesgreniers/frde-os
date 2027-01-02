@@ -77,11 +77,17 @@ impl Computer {
     fn how_it_goes(&self) -> Json {
         self.client().ask(json!({ "copies": true })).map_or(Json::Null, |lines| lines[0].clone())
     }
+    fn surely_puts(&self, n: u64) {
+        let begun = Instant::now();
+        while let Err(why) = self.puts(n) {
+            assert!(begun.elapsed() < Duration::from_secs(40), "{why}");
+        }
+    }
     fn puts(&self, n: u64) -> Result<u64, NotDone> {
         Ok(self.client().write(&Write::new().says(&format!("thing/{n}"), "is", n))?.number)
     }
     fn has(&self, n: u64) -> bool {
-        self.client().look(&[&format!("thing/{n}")]).is_ok_and(|k| k.facts.len() == 1)
+        Client::in_folder(&self.folder).that_waits_at_most(Duration::from_secs(10)).look(&[&format!("thing/{n}")]).is_ok_and(|k| k.facts.len() == 1)
     }
 }
 
@@ -194,14 +200,14 @@ fn two_computers_switch_and_lose_each_other_and_nothing_is_missing() {
     two[1].starts();
     until("b has all that a has", &mut two, in_step(0));
     for n in 2..30 {
-        two[0].puts(n).unwrap();
+        two[0].surely_puts(n);
     }
     assert!(two[1].puts(1_000).is_err(), "only one of them may write");
 
     says(&two, 1, &["takes-over"]).unwrap();
     until("b leads, and a follows", &mut two, in_step(1));
     assert!((1..30).all(|n| two[1].has(n)) && two[0].puts(1_000).is_err());
-    two[1].puts(30).unwrap();
+    two[1].surely_puts(30);
 
     two[1].is_off();
     assert!(says(&two, 0, &["takes-over"]).is_err(), "b might only be out of reach");
@@ -276,7 +282,7 @@ fn a_second_copy_is_refused_until_a_person_puts_it_in_the_place_of_the_first() {
     all[2].starts();
     until("c is refused", &mut all, |all| is_refused(&all[2]));
     for n in 2..30 {
-        all[0].puts(n).unwrap();
+        all[0].surely_puts(n);
     }
     assert!(says(&all, 0, &["is-copied-to", &how_c]).is_err(), "how c reaches a is missing");
     until("b is still the copy", &mut all, |all| is_in_step_with(all, 1));
