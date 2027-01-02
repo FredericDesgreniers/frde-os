@@ -507,8 +507,14 @@ fn the_window_of_a_program_has_a_page_while_it_is_there_and_few_events() {
     assert!(!is_open(&m), "the page comes back although the person went elsewhere");
     m.does(json!({"do": "view.open", "name": PROGRAM})).unwrap();
     m.now += 1000;
-    m.rt.window(m.now, None).unwrap();
-    assert!(!is_open(&m) && title(&m).is_none());
+    m.rt.window(m.now, Some("about to end")).unwrap();
+    m.rt.window(m.now + 1, None).unwrap();
+    assert!(!is_open(&m) && title(&m).is_none(), "what is typed now would still be for a program that is gone");
+    let events = m.rt.state().events;
+    for ms in 2..=1000 {
+        m.rt.window(m.now + ms, (ms % 2 == 0).then_some("comes and goes")).unwrap();
+    }
+    assert!(m.rt.state().events - events <= 4, "a window that comes and goes fills the log");
 }
 
 #[test]

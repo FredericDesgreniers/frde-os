@@ -171,7 +171,8 @@ impl<D: BlockDevice> Runtime<D> {
             let title = if e.may_quote_what_was_erased { String::new() } else { printable_start(t, LONGEST_TITLE) };
             Window { of: *id, title, may_quote: e.of.clone() }
         }));
-        if self.state().window == window || now < self.window_changed_at + BETWEEN_TWO_CHANGES_OF_A_WINDOW_MS {
+        let can_wait = window.is_some();
+        if self.state().window == window || can_wait && now < self.window_changed_at + BETWEEN_TWO_CHANGES_OF_A_WINDOW_MS {
             return Ok(());
         }
         self.window_changed_at = now;

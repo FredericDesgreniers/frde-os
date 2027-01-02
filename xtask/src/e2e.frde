@@ -947,7 +947,7 @@ fn programs_for_windows_run(m: &mut Machine) {
     m.type_line("/run wine winemine");
     m.expect("shows a window: WineMine");
     m.keys(&["alt", "f4"]);
-    m.expect("effect 1 finished: ok");
+    m.expect("no program shows a window any more");
     m.type_line("/write words.txt from here");
     m.type_line("/run /home/p/drive_c/windows/system32/cmd.exe /c copy words.txt made.txt");
     m.expect("wrote made.txt");
