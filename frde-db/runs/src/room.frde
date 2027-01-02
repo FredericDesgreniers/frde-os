@@ -35,12 +35,16 @@ fn parts_of(whole: u64, parts: &[u64]) -> impl Iterator<Item = u64> + '_ {
 
 fn divide(block: &Block, bytes: u64, stands_for: (u64, u64), prefix: &[u8], each: &mut dyn FnMut(&[u8], Room)) {
     let before = |k: usize| if k == 0 { &[][..] } else { block.key(k - 1) };
+    let facts: Vec<u64> = (0..block.keys()).map(|k| block.facts_of(k).len() as u64).collect();
     let sizes: Vec<u64> = (0..block.keys()).map(|k| {
         let (key, facts) = (block.key(k), block.facts_of(k));
         bytes_before_packing(key.len() - bytes_in_common(before(k), key), facts.len(), facts.map(|i| block.value(i).len()).sum())
     }).collect();
-    for (k, bytes) in parts_of(bytes, &sizes).enumerate().filter(|(k, _)| block.key(*k).starts_with(prefix)) {
-        each(block.key(k), Room { bytes, facts: block.facts_of(k).len() as u64 * stands_for.0 / stands_for.1 });
+    let all_facts = (facts.iter().sum::<u64>() as u128 * stands_for.0 as u128 / stands_for.1 as u128) as u64;
+    for (k, (bytes, facts)) in parts_of(bytes, &sizes).zip(parts_of(all_facts, &facts)).enumerate() {
+        if block.key(k).starts_with(prefix) {
+            each(block.key(k), Room { bytes, facts });
+        }
     }
 }
 
@@ -65,7 +69,9 @@ impl<D: BlockDevice> Store<D> {
         }).collect::<Result<_, StoreError>>()?;
         let blocks: usize = all.iter().map(|(_, blocks)| blocks.len()).sum();
         let size = blocks.div_ceil(most_blocks.max(1)).max(1);
+        let mut none_is_lost = true;
         for (run, blocks) in all {
+            none_is_lost &= blocks.clone().all(|n| !run.is_only_known_to_be_lost(n));
             for group in groups(blocks, size) {
                 let packed = |n: Range<usize>| run.places[n].iter().map(|p| p.packed_bytes()).sum::<u64>();
                 let Some(read) = group.clone().skip(group.len() / 2).chain(group.clone()).find(|n| !run.is_only_known_to_be_lost(*n)) else { continue };
@@ -74,6 +80,6 @@ impl<D: BlockDevice> Store<D> {
                 divide(&block, of_all * COPIES, (of_all, of_this), prefix, each);
             }
         }
-        Ok(size == 1)
+        Ok(size == 1 && none_is_lost)
     }
 }

@@ -100,5 +100,10 @@ fn who_shares_a_block_has_as_much_of_it_as_its_values() {
     s.put_all_in_files().unwrap();
     let (mut large, mut small) = (0, 0);
     s.what_takes_room(b"", ALL, &mut |key, room| *if key.ends_with(b"large") { &mut large } else { &mut small } += room.bytes).unwrap();
+    for most in [ALL, 40, 20] {
+        let mut facts = 0;
+        s.what_takes_room(b"", most, &mut |_, room| facts += room.facts).unwrap();
+        assert!(is_about(facts, 2000, 5), "{facts} of 2000 when {most} are read");
+    }
     assert!(is_about(large, 2 * 1000 * 1000, 3) && is_about(small, 2 * 1000 * 100, 20), "{large} {small}");
 }

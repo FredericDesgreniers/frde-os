@@ -1,5 +1,5 @@
 use fos_json::{json, Map, Value as Json};
-use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, Lent, Period, Place, Refusal, Rights, Room, Session, Start, Tx, Value, WatchId, Which, Whose, Woken, Write, FOREVER, LABEL, SINCE_EVER};
+use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, HowFull, Lent, Period, Place, Refusal, Rights, Room, Session, Start, Tx, Value, WatchId, Which, Whose, Woken, Write, FOREVER, LABEL, SINCE_EVER};
 use std::{borrow::Borrow, collections::{BTreeMap, BTreeSet}};
 
 const THE_ONLY_TENANT: u32 = 1;
@@ -190,7 +190,7 @@ fn up_to(at: At) -> Json {
 impl<D: BlockDevice> Served<D> {
     pub fn new(db: Db<D>) -> Result<Served<D>, Wrong> {
         let may_do_all = Lent { tenant: THE_ONLY_TENANT, user: WHOEVER_HAS_THIS_COMPUTER, grants: vec![Grant::under(Rights::ALL, b"")] };
-        let mut s = Served { guard: Guard::that_lends(db, may_do_all), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new() };
+        let mut s = Served { guard: Guard::that_lends(db, may_do_all).of_only_one_tenant(THE_ONLY_TENANT), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new() };
         s.is_named(NAME_OF_THE_LABEL.into(), LABEL);
         let mut all = vec![];
         let db = s.guard.as_the_owner();
@@ -434,15 +434,10 @@ impl<D: BlockDevice> Served<D> {
     fn room(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
         let name = text(question, "room")?;
         let most = whole_number(question, "most")?.map_or(NAMES_AT_FIRST, |n| n.max(0) as usize);
-        let session = self.session(user, time)?;
-        if !session.can_see_all_about_all() {
-            return Err("only who may see everything hears what takes the room".into());
-        }
+        let mut session = self.session(user, time)?;
         let mut last = up_to(session.now());
         let (mut names, mut attributes, mut own) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
-        let place = Place { entity: which(name), ..Place::everything(THE_ONLY_TENANT) };
-        let db = self.guard.as_the_owner();
-        let all_were_read = db.what_takes_room(&place, BLOCKS_READ_FOR_THE_ROOM, &mut |whose, room| match whose {
+        let all_were_read = session.what_takes_room(which(name), BLOCKS_READ_FOR_THE_ROOM, &mut |whose, room| match whose {
             Whose::Thing { entity, attribute } => {
                 let after = &entity[name.len()..];
                 let next = after.iter().position(|b| *b == b'/').map_or(after.len(), |slash| slash + 1);
@@ -454,7 +449,7 @@ impl<D: BlockDevice> Served<D> {
             Whose::WhatIsPlanned => add_to(&mut own, "what is planned", room),
             Whose::TheSystem | Whose::AnotherTenant => add_to(&mut own, "rights and settings", room),
         })?;
-        let used = db.used();
+        let (Some(all_were_read), Some(HowFull { used, .. })) = (all_were_read, session.how_full_it_is()) else { return Err("only who may see everything hears what takes the room".into()) };
         last["whole"] = json!({
             "log": used.bytes_before_the_files * used.copies, "journal": used.journal_bytes * used.copies, "facts": (used.live_bytes + used.buried_bytes) * used.copies, "copies": used.copies,
         });

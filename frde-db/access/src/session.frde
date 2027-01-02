@@ -5,7 +5,7 @@ use crate::{
 };
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::ops::Bound;
-use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Row, Space, Start, Transaction, Tx, Used, Value, WatchId, WhatHappens, Which, Write, FOREVER};
+use db_facts::{At, BlockDevice, Changed, Committed, Db, DbError, Expect, Period, Place, Room, Row, Space, Start, Transaction, Tx, Used, Value, WatchId, WhatHappens, Which, Whose, Write, FOREVER};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Answer {
@@ -51,13 +51,24 @@ impl<'a, D: BlockDevice> Session<'a, D> {
     fn db(&mut self) -> &mut Db<D> {
         self.guard.as_the_owner()
     }
-    pub fn can_see_all_about_all(&self) -> bool {
+    fn can_see_all_about_all(&self) -> bool {
         self.access.may_everywhere_in(see_all_about_it(), &Place::everything(self.tenant))
+    }
+    fn sees_all_of_the_machine(&self) -> bool {
+        (self.tenant == NO_TENANT_OF_A_USER || self.guard.is_only_of(self.tenant)) && self.can_see_all_about_all()
+    }
+    // WHY: things of many tenants are packed together, so how large one is tells of the others too.
+    pub fn what_takes_room(&mut self, things: Which, most_blocks: usize, each: &mut dyn FnMut(Whose, Room)) -> Result<Option<bool>, DbError> {
+        if !self.sees_all_of_the_machine() {
+            return Ok(None);
+        }
+        let place = Place { entity: things, ..Place::everything(self.tenant) };
+        self.db().what_takes_room(&place, most_blocks, each).map(Some)
     }
     // WHY: how full it is tells of what others have, so only whoever sees all of the machine itself hears it.
     pub fn how_full_it_is(&self) -> Option<HowFull> {
         let db = self.guard.db();
-        (self.tenant == NO_TENANT_OF_A_USER && self.can_see_all_about_all()).then(|| HowFull { used: db.used(), oldest_known: db.oldest_known(), oldest_transaction: db.oldest_transaction() })
+        self.sees_all_of_the_machine().then(|| HowFull { used: db.used(), oldest_known: db.oldest_known(), oldest_transaction: db.oldest_transaction() })
     }
     pub fn now(&self) -> At {
         self.now

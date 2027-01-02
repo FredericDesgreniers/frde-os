@@ -26,6 +26,7 @@ pub struct Lent {
 pub struct Guard<D> {
     db: Db<D>,
     lent: Option<Lent>,
+    only_tenant: Option<u32>,
     known: BTreeMap<(u32, Vec<u8>), Rc<Access>>,
     known_since: u64,
     pub(crate) waits: BTreeMap<WatchId, Waits>,
@@ -33,10 +34,17 @@ pub struct Guard<D> {
 
 impl<D: BlockDevice> Guard<D> {
     pub fn new(db: Db<D>) -> Guard<D> {
-        Guard { known_since: db.last_number(), db, lent: None, known: BTreeMap::new(), waits: BTreeMap::new() }
+        Guard { known_since: db.last_number(), db, lent: None, only_tenant: None, known: BTreeMap::new(), waits: BTreeMap::new() }
     }
     pub fn that_lends(db: Db<D>, lent: Lent) -> Guard<D> {
         Guard { lent: Some(lent), ..Guard::new(db) }
+    }
+    // WHY: where nobody else has anything, whoever sees all of this tenant sees all of the machine.
+    pub fn of_only_one_tenant(self, tenant: u32) -> Guard<D> {
+        Guard { only_tenant: Some(tenant), ..self }
+    }
+    pub(crate) fn is_only_of(&self, tenant: u32) -> bool {
+        self.only_tenant == Some(tenant)
     }
     pub fn into_db(self) -> Db<D> {
         self.db

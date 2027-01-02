@@ -161,3 +161,5 @@ fn OneTile(of: Live<Option<(Tile, Spot)>>) -> Html {
     }}</div>
 }
 pub fn Parts(children: Children) -> Html { <div class="data-parts">{children}</div> }
+pub fn Path(called: &'static str, children: Children) -> Html { <nav class="data-path" aria-label={called}>{children}</nav> }
+pub fn Step(to: Live<String>, is_here: Live<bool>, title: Live<String>) -> Html { <a href={to} aria-current={here(is_here)}>{title}</a> }

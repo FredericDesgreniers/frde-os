@@ -145,7 +145,10 @@ pub struct Look {
 }
 impl Look {
     pub fn at(address: Live<String>, every_address_begins_with: &'static str, of: Live<Overview>, ask: Answers, words: Words) -> Look {
-        let it = memo(move || address.with(|a| Address::read(a.strip_prefix(every_address_begins_with).unwrap_or(""))));
+        let it = memo(move || {
+            let it = address.with(|a| Address::read(a.strip_prefix(every_address_begins_with).unwrap_or("")));
+            if ask.room.is_none() && matches!(it.what, Where::Room(_)) { Address { what: Where::Happened, then: it.then } } else { it }
+        });
         Look { what: it.what, then: it.then, kinds: of.kinds, last: of.last, every_address_begins_with, ask, words }
     }
     pub fn link(self, what: &Where, then: Option<u64>) -> String { format!("#{}{}", self.every_address_begins_with, Address::text(what, then)) }
@@ -304,10 +307,10 @@ fn WhatTakesRoom(name: String, ask: &'static dyn Fn(Place, Seen, String) -> Prom
     let it = follow_each(|| (), |_, seen| ask(Place::InTheMiddle, seen, name.to_string())).is;
     let (wrong, found) = (what_is_wrong(it), memo(|| it.with(|i| i.as_ref().ok().cloned())));
     <Soon>
-        <Strip><nav class="data-path" aria-label="Where this is">
-            <a href={look.link(&Where::Room(String::new()), None)} aria-current={if name.is_empty() { Some("true") } else { None }}>"Everything"</a>
-            {for step in each_step_to(name) { <a href={look.link(&Where::Room(step.clone()), None)} aria-current={if step == name { Some("true") } else { None }}>{last_part(&step)}</a> }}
-        </nav></Strip>
+        <Strip><Path called="Where this is">
+            <Step to={look.link(&Where::Room(String::new()), None)} is_here={name.is_empty()} title="Everything" />
+            {for step in each_step_to(name) { <Step to={look.link(&Where::Room(step.clone()), None)} is_here={step == name} title={last_part(&step)} /> }}
+        </Path></Strip>
         <Wrong why={wrong} />
         {for f in found { <Parts>
             <Part title={"Map"} side={f.says}><Tiles called="What takes how much" of={memo(|| f.by_name.with(|all| all.iter().map(|t| Tile { name: t.name.clone(), says: size(t.bytes), weight: t.bytes as f64, to: t.goes_to(look) }).collect::<Vec<_>>()))} /></Part>
