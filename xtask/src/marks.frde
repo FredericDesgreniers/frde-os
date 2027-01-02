@@ -470,7 +470,7 @@ mod tests {
         let (one, two) = (build(1), build(2));
         let name = "crates/sim/tests/history.frde";
         let of = |path: &Path| Program { file: name.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() };
-        let checks = |path: &Path, how_much: HowMuch| check::run_what_has_not_passed_as_it_is(&[of(path)], &it.passed, how_much, &|| None, &|| {});
+        let checks = |path: &Path, how_much: HowMuch| check::run_what_has_not_passed_as_it_is(&[of(path)], &it.passed, how_much, &|| None);
         fs::write(&file, "").unwrap();
         assert!(checks(&one, ATenthOfTheRounds));
         fs::remove_file(&file).unwrap();
