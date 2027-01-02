@@ -379,7 +379,7 @@ pub fn run_what_has_not_passed_as_it_is(programs: &[Program], passed: &Passed, h
 fn tests_that_really_run(programs: &[Program]) -> BTreeSet<String> {
     let cases = e2e::CASES.iter().map(|c| format!("e2e {}", c.0));
     let tests = programs.iter().flat_map(|p| tests_it_does_not_skip(&p.path).into_iter().map(move |test| { let (file, test) = p.file_and_name_as_in_our_lists(&test); format!("{file} {test}") }));
-    cases.chain(tests).chain(lang::TESTS_OF_THE_COMPILER.map(String::from)).chain(lang::IN_CHROME.map(String::from)).collect()
+    cases.chain(tests).chain(lang::TESTS_OF_THE_COMPILER_LONGEST_FIRST.map(String::from)).chain(lang::IN_CHROME.map(String::from)).collect()
 }
 
 fn attacks_that_do_not_happen(layers: &Layers, running: &BTreeSet<String>) -> Vec<String> {
@@ -498,8 +498,12 @@ pub fn run(landing: bool) {
             wrong.is_empty()
         });
         let language = s.spawn(|| {
-            steps::begins("the compiler's own tests");
-            let wrong = lang::problems(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &|| turn("build", landing));
+            let once_it_is_our_turn = || {
+                let turn = turn("build", landing);
+                steps::begins("the compiler's own tests");
+                turn
+            };
+            let wrong = lang::problems(&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), &once_it_is_our_turn);
             steps::ends("the compiler's own tests", wrong.is_empty(), &wrong.join("\n"));
             match wrong.is_empty() {
                 true => println!("ok     the compiler's own tests"),
@@ -509,9 +513,10 @@ pub fn run(landing: bool) {
         });
         let its = part();
         let built = s.spawn(move || {
-            let _turn = its;
             steps::begins("the kernel and the web page");
-            let built = lang::system(landing);
+            let built = lang::make_the_system(landing);
+            drop(its);
+            let built = built.and_then(|()| lang::try_the_page());
             steps::ends("the kernel and the web page", built.is_ok(), built.as_ref().err().map_or("", |why| why));
             match built {
                 Ok(()) => {
