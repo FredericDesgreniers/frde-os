@@ -25,6 +25,11 @@ fn Threads() -> Html {
     let stopped = all.into_iter().map(|t| t.join()).filter(|r| r.is_err()).count();
     <p>{stopped} " were stopped"</p>
 }
+// Nobody can look too late at what waits for this, however slow the computer is.
+fn answered_on_a_press() -> (web::Live<u64>, Html) {
+    let (pressed, press) = signal(false);
+    (ask(move || pressed.get(), async move |now| { if !now { after(1_000_000).await; } Ok::<_, String>(1u64) }), <button id="answer" on:click={move || press.set(true)}>"answer"</button>)
+}
 static SAW_ANOTHER: AtomicU32 = AtomicU32::new(0);
 static LOOKED: AtomicU32 = AtomicU32::new(0);
 fn Left() -> Html {
@@ -48,7 +53,7 @@ fn Holds() -> Html {
     static LOCK: Mutex<u64> = Mutex::new(1);
     static MANY: RwLock<u64> = RwLock::new(2);
     let own: &'static RefCell<u64> = Box::leak(Box::new(RefCell::new(3)));
-    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(10u64) });
+    let (late, answer) = answered_on_a_press();
     let of_a_lock = memo(move || { let g = LOCK.lock().unwrap(); *g + late.get() });
     let of_a_look = memo(move || { let g = MANY.read().unwrap(); *g + late.get() });
     let of_a_change = memo(move || { let mut g = MANY.write().unwrap(); let n = late.get(); *g += 1; *g + n });
@@ -66,12 +71,12 @@ fn Holds() -> Html {
     });
     let free = move || LOCK.try_lock().is_ok() && { *MANY.write().unwrap() > 0 } && own.try_borrow_mut().is_ok();
     let (is, set_is) = signal("nobody looked");
-    <main><button id="see" on:click={move || set_is.set(if free() { "free" } else { "taken" })}>"see"</button><p>{is} " "</p><p>{of_a_lock} " " {of_a_look} " " {of_a_change} " " {of_a_cell} " " {of_two} " " {in_a_scope}</p></main>
+    <main><button id="see" on:click={move || set_is.set(if free() { "free" } else { "taken" })}>"see"</button>{answer}<p>{is} " "</p><p>{of_a_lock} " " {of_a_look} " " {of_a_change} " " {of_a_cell} " " {of_two} " " {in_a_scope}</p></main>
 }
 // What stops in the middle of sorting leaves all of the list there, each once.
 fn Sorts() -> Html {
     let names: &'static RefCell<Vec<String>> = Box::leak(Box::new(RefCell::new((0..50).map(|i| format!("name {}", i * 37 % 50)).collect())));
-    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(1usize) });
+    let (late, answer) = answered_on_a_press();
     let (looks, look) = signal(0);
     let first = move |many: usize| memo(move || {
         let mut compared = 0;
@@ -80,14 +85,14 @@ fn Sorts() -> Html {
     });
     let (few, all) = (first(15), first(50));
     let different = move || { let mut l = names.borrow().clone(); l.sort(); l.dedup(); l.len() };
-    <main><button on:click={move || look.update(|n| *n += 1)}>"look"</button><p>{looks.with(|_| format!("{} of 50", different()))}</p><p>{few} {all}</p></main>
+    <main><button id="look" on:click={move || look.update(|n| *n += 1)}>"look"</button>{answer}<p>{looks.with(|_| format!("{} of 50", different()))}</p><p>{few} {all}</p></main>
 }
 // Each of them has to be as it was, when what it asks stops in the middle.
 fn Changes() -> Html {
     struct All { list: Vec<u32>, ring: VecDeque<u32>, hash: HashMap<String, u32>, tree: BTreeMap<String, u32> }
     let name = |i: u32| format!("name {i:03}");
     let all: &'static RefCell<All> = Box::leak(Box::new(RefCell::new(All { list: (0..200).collect(), ring: (0..200).collect(), hash: (0..200).map(|i| (name(i), i)).collect(), tree: (0..200).map(|i| (name(i), i)).collect() })));
-    let late = ask(|| (), async |_| { after(20).await; Ok::<_, String>(0u32) });
+    let late = ask(|| (), async |_| { after(1_000_000).await; Ok::<_, String>(0u32) });
     let (looks, look) = signal(0);
     let stops = move |does: fn(&mut All, &dyn Fn(u32) -> bool)| { memo(move || { does(&mut *all.borrow_mut(), &|i| i < 150 && i % 2 == 0 || i >= 150 && late.get() == 0); 1 }) };
     let has = move |all: &All| {

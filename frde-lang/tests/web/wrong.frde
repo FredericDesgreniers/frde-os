@@ -1,4 +1,4 @@
-//! What must not compile, each with a piece of what has to be said about it. `j.sh` tries them one by one, as a page and as an app.
+//! What must not compile, each with a piece of what has to be said about it. `./os language javascript` tries them one by one, as a page and as an app.
 //! What only JavaScript can't do is right in an app, and there is no server for one.
 //# a write in a calculation: `Set<i32>` can change something
 fn main() { let (n, set_n) = signal(1); let m = memo(|| { set_n.set(2); n.get() }); }

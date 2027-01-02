@@ -2,6 +2,8 @@ use crate::{fit, shrink::sized, Picture, MOST_PIXELS_KEPT};
 use alloc::{collections::{BTreeMap, VecDeque}, string::String, vec::Vec};
 
 pub const AT_ONCE: usize = 3;
+#[cfg(feature = "programs")]
+pub const THE_WINDOW_OF_A_PROGRAM: &str = "program://window";
 // WHY: enough for what is around a few large screens.
 const MOST_BYTES_KEPT: usize = 48 << 20;
 const FIRST_WAIT_MS: u64 = 2000;
@@ -40,6 +42,15 @@ pub struct Album {
     now: u64,
 }
 
+#[cfg(feature = "programs")]
+fn changes_many_times_in_a_second(from: &str) -> bool {
+    from == THE_WINDOW_OF_A_PROGRAM
+}
+#[cfg(not(feature = "programs"))]
+fn changes_many_times_in_a_second(_: &str) -> bool {
+    false
+}
+
 impl Kept {
     fn weight(&self) -> usize {
         (self.picture.px.len() + self.in_the_size_it_was_drawn_at.as_ref().map_or(0, |p| p.px.len())) * 4
@@ -73,7 +84,8 @@ impl Album {
         (kept.last_use, kept.seen_at) = (self.uses, self.now);
         let is = |p: &Picture| (p.w, p.h) == size;
         let larger_than_a_screen = size.0 as i64 * size.1 as i64 > MOST_PIXELS_KEPT;
-        if is(&kept.picture) || larger_than_a_screen {
+        let stays_as_it_is = larger_than_a_screen || changes_many_times_in_a_second(from);
+        if is(&kept.picture) || stays_as_it_is {
             return Some(&kept.picture);
         }
         if !kept.in_the_size_it_was_drawn_at.as_ref().is_some_and(is) {
@@ -85,6 +97,10 @@ impl Album {
     }
 
     pub fn want(&mut self, from: &str, room: (i32, i32)) {
+        #[cfg(feature = "programs")]
+        if from == THE_WINDOW_OF_A_PROGRAM {
+            return;
+        }
         let sharp = |k: &Kept| {
             let file_has_no_better_one = room.0 <= k.read_for.0 && room.1 <= k.read_for.1;
             let large_enough = |(w, h)| k.picture.w >= w && k.picture.h >= h;
@@ -109,6 +125,51 @@ impl Album {
         if self.waiting.len() > MOST_WAITING {
             self.waiting.pop_front();
         }
+    }
+
+    #[cfg(feature = "programs")]
+    fn changes_the_window(&mut self, size: (i32, i32), change: impl FnOnce(&mut Vec<u32>)) {
+        let mut px = match self.kept.remove(THE_WINDOW_OF_A_PROGRAM) {
+            Some(before) => {
+                self.weight -= before.weight();
+                before.picture.px
+            }
+            None => Vec::new(),
+        };
+        change(&mut px);
+        self.latest_version += 1;
+        self.versions.insert(THE_WINDOW_OF_A_PROGRAM.into(), self.latest_version);
+        self.sizes_of_all_that_came.insert(THE_WINDOW_OF_A_PROGRAM.into(), size);
+        let picture = Picture { size_in_the_file: size, w: size.0, h: size.1, px, solid: true };
+        self.keep_if_there_is_room(THE_WINDOW_OF_A_PROGRAM.into(), picture, size);
+    }
+
+    #[cfg(feature = "programs")]
+    pub fn show_the_window(&mut self, size: (i32, i32), px: &mut Vec<u32>) {
+        self.changes_the_window(size, |shown| core::mem::swap(shown, px));
+    }
+
+    #[cfg(feature = "programs")]
+    pub fn show_a_part_of_the_window(&mut self, size: (i32, i32), at: (i32, i32), part: &[u8]) {
+        let fits = |p: &Picture| at.0 >= 0 && at.1 >= 0 && at.0 <= size.0 - p.w && at.1 <= size.1 - p.h;
+        let is_one = (1..=crate::LONGEST_SIDE as i32).contains(&size.0) && (1..=crate::LONGEST_SIDE as i32).contains(&size.1) && size.0 as i64 * size.1 as i64 <= MOST_PIXELS_KEPT;
+        let Some(part) = Picture::read(part, size).ok().filter(|p| is_one && p.size_in_the_file == (p.w, p.h) && fits(p)) else { return };
+        let is_of_the_same = self.size(THE_WINDOW_OF_A_PROGRAM) == Some(size);
+        self.changes_the_window(size, |shown| {
+            if !is_of_the_same {
+                shown.clear();
+            }
+            shown.resize((size.0 * size.1) as usize, 0);
+            let rows = shown.chunks_exact_mut(size.0 as usize).skip(at.1 as usize);
+            for (to, from) in rows.zip(part.px.chunks_exact(part.w as usize)) {
+                to[at.0 as usize..][..part.w as usize].copy_from_slice(from);
+            }
+        });
+    }
+
+    #[cfg(feature = "programs")]
+    pub fn window(&self) -> Option<(u64, &Picture)> {
+        self.kept.get(THE_WINDOW_OF_A_PROGRAM).map(|k| (self.version(THE_WINDOW_OF_A_PROGRAM), &k.picture))
     }
 
     pub fn wanted(&mut self) -> Option<String> {

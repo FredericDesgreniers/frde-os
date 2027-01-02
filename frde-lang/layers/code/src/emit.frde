@@ -1914,6 +1914,45 @@ impl Emit<'_> {
                 }
                 raw(self, &[0x48, 0xcf]);
             }
+            X86::RunUntilItStops => {
+                let all = [RDI, RSI, RDX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();
+                self.move_as_if_at_the_same_time(all);
+                // WHY: push rbx, rbp and r12 to r15; sub rsp, 8; stmxcsr [rsp], as for `Switch`. Then lea rax, [the last part]; push rax; mov [rdi + 512], rsp;
+                // mov rax, cr3; mov [rdi + 520], rax.
+                raw(self, &[0x53, 0x55, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x83, 0xec, 8, 0x0f, 0xae, 0x1c, 0x24]);
+                raw(self, &[0x48, 0x8d, 5, 0x49, 0, 0, 0, 0x50, 0x48, 0x89, 0xa7, 0, 2, 0, 0, 0x0f, 0x20, 0xd8, 0x48, 0x89, 0x87, 8, 2, 0, 0]);
+                // WHY: its tables only have the system elsewhere, so this goes on there first: lea rax, [what comes next]; add rax, rdx; jmp rax.
+                raw(self, &[0x48, 0x8d, 5, 5, 0, 0, 0, 0x48, 1, 0xd0, 0xff, 0xe0]);
+                // WHY: mov cr3, rsi; lea rsp, [rdi + 528]; fxrstor64 [rdi]; pop all registers; add rsp, 16; iretq.
+                raw(self, &[0x0f, 0x22, 0xde, 0x48, 0x8d, 0xa7, 0x10, 2, 0, 0, 0x48, 0x0f, 0xae, 0x0f]);
+                raw(self, &[0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x41, 0x5b, 0x41, 0x5a, 0x41, 0x59, 0x41, 0x58, 0x5f, 0x5e, 0x5d, 0x5b, 0x5a, 0x59, 0x58, 0x48, 0x83, 0xc4, 16, 0x48, 0xcf]);
+                raw(self, &[0x0f, 0xae, 0x14, 0x24, 0x48, 0x83, 0xc4, 8, 0x41, 0x5f, 0x41, 0x5e, 0x41, 0x5d, 0x41, 0x5c, 0x5d, 0x5b]);
+            }
+            X86::WhereThoseStop => {
+                const ENTRIES: i32 = 48;
+                const SIZE: i32 = 16;
+                // WHY: push all registers; fxsave64 [rsp - 528]; cld; mov rax, [rsp - 8]; mov cr3, rax; mov rsp, [rsp - 16]; ret.
+                let rest = [
+                    0x50, 0x51, 0x52, 0x53, 0x55, 0x56, 0x57, 0x41, 0x50, 0x41, 0x51, 0x41, 0x52, 0x41, 0x53, 0x41, 0x54, 0x41, 0x55, 0x41, 0x56, 0x41, 0x57, 0x48, 0x0f, 0xae, 0x84, 0x24, 0xf0, 0xfd, 0xff, 0xff,
+                    0xfc, 0x48, 0x8b, 0x44, 0x24, 0xf8, 0x0f, 0x22, 0xd8, 0x48, 0x8b, 0x64, 0x24, 0xf0, 0xc3,
+                ];
+                let whole = ENTRIES * SIZE + rest.len() as i32;
+                self.a.b(0xe9);
+                self.a.d(whole);
+                for n in 0..ENTRIES {
+                    let the_processor_says_an_error = matches!(n, 8 | 10..=14 | 17 | 21 | 29 | 30);
+                    // WHY: push 0 or two steps that do nothing; push n; jmp to the rest.
+                    raw(self, if the_processor_says_an_error { &[0x90, 0x90] } else { &[0x6a, 0] });
+                    raw(self, &[0x6a, n as u8, 0xe9]);
+                    self.a.d((ENTRIES - n) * SIZE - 9);
+                    raw(self, &[0xcc; 7]);
+                }
+                raw(self, &rest);
+                // WHY: lea r11, [the first entry].
+                raw(self, &[0x4c, 0x8d, 0x1d]);
+                self.a.d(-whole - 7);
+                self.done(v, S1);
+            }
             X86::RepMovs | X86::RepStos => {
                 let second = if x == X86::RepMovs { RSI } else { RAX };
                 let all = [RDI, second, RCX].into_iter().zip(&l).map(|(r, v)| (Loc::R(r), From::V(*v), T::I64)).collect();

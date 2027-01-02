@@ -35,6 +35,10 @@ mod look;
 mod model;
 mod past;
 mod permits;
+#[cfg(feature = "programs")]
+mod given;
+#[cfg(feature = "programs")]
+mod programs;
 mod query;
 mod quoted;
 mod runtime;
@@ -50,10 +54,18 @@ pub use model::{model_request, Reply, INSTRUCTIONS, IN_A_PAGE};
 pub use kept::Kept;
 pub use look::{AtRest, Changed as WhatChanged, Did as Transaction, Differs, Kind, KindOfThing, Looked, Overview, Question, Rows, Shown, Text, Version, WaitsFor, WhatIsThere, WhatWasDone};
 pub use past::{Hit, Moment};
+#[cfg(feature = "programs")]
+pub use given::{FilesForAProgram, Given};
+#[cfg(feature = "programs")]
+pub use programs::{After, Ended, NamesFromOutside, ProgramRun, Programs, Ran, Window, HOW_TO_RUN_PROGRAMS, MOST_A_PROGRAM_MAY_SAY, RoomToComeBack, SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE};
 pub use permits::{Checks, Passkey, Permission, Permits, Proof, What};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Changed, Chat, ChatItem, Code, Did, Effect, EffectState, Feedback, File, Finished, Live, Screen, Signal, ANY, State, Timer, Turn, View, LATEST_FILES_LISTED, STOPPED_BY_AGENT, STOPPED_BY_YOU, WENT_DOWN, WENT_DOWN_DRAWING_IT, MAY_FIT_AFTER_MS, SAYS_THAT_IT_WORKS_AFTER_MS};
 pub use fos_app::{names_of_files_for_a_space, what_a_program_asks_for, Gone, Host, Input, MemoryForApps, Press, Space, Spaces, LONGEST_NAME_OF_A_FILE, MAX_SAID, MOST_TO_READ_WHAT_IS_SAID, STEPS_PER_MS};
 pub use system::{system_app, ABOUT, FILES, HELP, HOME, SYSTEM_APPS};
+#[cfg(feature = "programs")]
+pub use system::PROGRAM;
+#[cfg(feature = "programs")]
+pub use fos_app::{base64, unbase64};
 pub use tour::{Says, Tour, Idea, IDEAS};
 pub use types::*;

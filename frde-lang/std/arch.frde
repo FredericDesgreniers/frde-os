@@ -44,6 +44,11 @@ extern "frde" {
     pub fn x86_enter(on_stack: u64, f: extern "C" fn(u64) -> !, arg: u64) -> !;
     // WHY: a stack has where it goes on at its lowest end, so a new one has to begin with where it starts.
     pub fn x86_switch(stopped_here_at: *mut u64, goes_on_at: u64);
+    // WHY: `all` is 704 bytes that only the system reaches, at the same address plus `elsewhere` with the tables of whoever runs: what fxsave keeps, where
+    // the system goes on and its tables, then r15 to r8, rdi, rsi, rbp, rbx, rdx, rcx, rax, the number and the error of what stopped it, and what the processor saves.
+    pub fn x86_run_until_it_stops(all_elsewhere: u64, its_tables: u64, elsewhere: u64);
+    // WHY: there are 48 entries, 16 bytes each. The processor has to begin with the end of `all` as its stack.
+    pub fn x86_where_those_stop() -> u64;
     pub fn x86_run_untrusted_with_empty_registers(at: u64, stack: u64, code_segment: u64, data_segment: u64) -> !;
     #[cfg(target_arch = "x86_64")]
     pub fn x86_first_word_of_this_thread() -> u64;

@@ -1,0 +1,91 @@
+<script type="module">
+// Keys and the mouse for a program for Linux or Windows, while its window has them. Only in the page of a machine that runs programs.
+const ROWS = [
+  [1, "Escape Digit1 Digit2 Digit3 Digit4 Digit5 Digit6 Digit7 Digit8 Digit9 Digit0 Minus Equal Backspace Tab KeyQ KeyW KeyE KeyR KeyT KeyY KeyU KeyI KeyO KeyP BracketLeft BracketRight Enter ControlLeft"],
+  [30, "KeyA KeyS KeyD KeyF KeyG KeyH KeyJ KeyK KeyL Semicolon Quote Backquote ShiftLeft Backslash KeyZ KeyX KeyC KeyV KeyB KeyN KeyM Comma Period Slash ShiftRight NumpadMultiply AltLeft Space CapsLock"],
+  [59, "F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 NumLock ScrollLock Numpad7 Numpad8 Numpad9 NumpadSubtract Numpad4 Numpad5 Numpad6 NumpadAdd Numpad1 Numpad2 Numpad3 Numpad0 NumpadDecimal"],
+  [86, "IntlBackslash F11 F12"], [96, "NumpadEnter ControlRight NumpadDivide"], [100, "AltRight"],
+  [102, "Home ArrowUp PageUp ArrowLeft ArrowRight End ArrowDown PageDown Insert Delete"], [119, "Pause"], [125, "MetaLeft MetaRight ContextMenu"],
+];
+const CODES = new Map(ROWS.flatMap(([first, names]) => names.split(" ").map((name, n) => [name, first + n])));
+const ESCAPE = 1, BUTTONS = [0x110, 0x112, 0x111, 0x113, 0x114], PIXELS_FOR_A_STEP = 100;
+const screen = document.querySelector("#screen"), down = new Set();
+let now = { keys: false, held: false, on: false, hides: false }, send = () => {}, escapedAt = 0, turned = 0, letsGo = false;
+const press = (...what) => send({ press: what });
+const isLocked = () => document.pointerLockElement === screen;
+
+function letGoOfAll() {
+  if (down.size) press(...[...down].map((code) => ({ key: { code, down: false } })));
+  down.clear();
+}
+function hold() {
+  if (now.held && now.on && !isLocked()) Promise.resolve(screen.requestPointerLock()).catch(() => {});
+}
+addEventListener("program_plays", ({ detail }) => {
+  const before = now;
+  ({ send, ...now } = detail);
+  if (before.keys && !now.keys) letGoOfAll();
+  screen.classList.toggle("has-its-own-pointer", now.hides);
+  if (now.held && !before.held) hold();
+  else if (!now.held && isLocked()) {
+    letsGo = true;
+    document.exitPointerLock();
+  }
+});
+document.styleSheets[0].insertRule("#screen.has-its-own-pointer { cursor: none !important; }");
+
+const asksForTheAgent = (e) => (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && e.code === "KeyK";
+addEventListener("keydown", (e) => {
+  if (!now.keys || document.querySelector("dialog[open]")) return;
+  if (asksForTheAgent(e)) return letGoOfAll();
+  const code = CODES.get(e.code);
+  e.stopImmediatePropagation();
+  if (!code) return;
+  e.preventDefault();
+  if (code === ESCAPE) escapedAt = performance.now();
+  if (e.repeat) return;
+  down.add(code);
+  press({ key: { code, down: true } });
+}, true);
+addEventListener("keyup", (e) => {
+  const code = CODES.get(e.code);
+  if (!down.has(code)) return;
+  // A Mac doesn't say that the others are up too.
+  if (e.key === "Meta") return letGoOfAll();
+  down.delete(code);
+  press({ key: { code, down: false } });
+}, true);
+addEventListener("blur", letGoOfAll);
+document.addEventListener("visibilitychange", letGoOfAll);
+document.addEventListener("pointerlockchange", () => {
+  if (isLocked()) return;
+  // Escape gives the mouse back, and the browser keeps that key for itself. The program should hear of it too.
+  const isNoNews = letsGo || performance.now() - escapedAt < 300;
+  letsGo = false;
+  if (now.keys && !isNoNews) press({ key: { code: ESCAPE, down: true } }, { key: { code: ESCAPE, down: false } });
+});
+
+for (const type of ["pointerdown", "pointerup", "pointermove", "pointercancel"]) screen.addEventListener(type, (e) => {
+  if (!now.keys || e.pointerType === "touch") return;
+  if (type === "pointermove" && (isLocked() || now.on) && (e.movementX || e.movementY)) press({ by: [Math.round(e.movementX), Math.round(e.movementY)] });
+  if (isLocked()) e.stopImmediatePropagation();
+}, true);
+for (const type of ["mousedown", "mouseup"]) screen.addEventListener(type, (e) => {
+  const which = BUTTONS[e.button];
+  if (!now.keys || !which) return;
+  if (isLocked() || e.button > 0 && (now.on || type === "mouseup")) {
+    press({ button: { which, down: type === "mousedown" } });
+    e.preventDefault();
+  }
+  if (type === "mousedown") hold();
+}, true);
+screen.addEventListener("contextmenu", (e) => now.keys && now.on && e.preventDefault());
+screen.addEventListener("wheel", (e) => {
+  if (!now.keys || e.ctrlKey || !isLocked() && !now.on) return;
+  turned += e.deltaY * [1, 33, 400][e.deltaMode];
+  const steps = Math.trunc(turned / PIXELS_FOR_A_STEP);
+  turned -= steps * PIXELS_FOR_A_STEP;
+  if (steps) press({ wheel: steps });
+  if (isLocked()) e.stopImmediatePropagation();
+}, { capture: true, passive: true });
+</script>

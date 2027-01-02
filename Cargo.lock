@@ -669,6 +669,7 @@ dependencies = [
  "fos-effects",
  "fos-harness",
  "fos-link",
+ "fos-linux",
  "fos-net",
  "fos-shell",
  "fos-ui",
@@ -689,8 +690,13 @@ version = "0.1.0"
 dependencies = [
  "fos-harness",
  "fos-json",
+ "fos-picture",
  "frde-db",
 ]
+
+[[package]]
+name = "fos-linux"
+version = "0.1.0"
 
 [[package]]
 name = "fos-map"
@@ -842,6 +848,20 @@ version = "0.1.0"
 dependencies = [
  "frde-base",
 ]
+
+[[package]]
+name = "frde-jobs"
+version = "0.1.0"
+dependencies = [
+ "db-client",
+ "db-server",
+ "fos-json",
+ "frde-tools",
+]
+
+[[package]]
+name = "frde-tools"
+version = "0.1.0"
 
 [[package]]
 name = "getrandom"
@@ -1836,6 +1856,8 @@ dependencies = [
  "fos-vault",
  "fos-web",
  "frde-db",
+ "frde-jobs",
+ "frde-tools",
  "miniz_oxide",
 ]
 

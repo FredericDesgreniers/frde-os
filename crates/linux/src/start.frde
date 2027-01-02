@@ -1,0 +1,157 @@
+use crate::{memory::{down, up, From, Memory, Region}, node::Node, number::*, words::{number, word, Words}, Machine, May, Registers, PAGE, PAGE_BYTES};
+use alloc::{rc::Rc, string::String, vec, vec::Vec};
+
+const TOP_OF_THE_STACK: u64 = 0x7ffd_0000_0000;
+pub const SIZE_OF_THE_STACK: u64 = 8 << 20;
+const WHERE_ONE_GOES_THAT_CAN_GO_ANYWHERE: u64 = 0x5555_5555_4000;
+const WHERE_WHAT_LINKS_IT_GOES: u64 = 0x7f10_0000_0000;
+pub const MOST_GIVEN_TO_IT: usize = 2 << 20;
+const SIZE_OF_A_PART: usize = 56;
+const MOST_PARTS: usize = 128;
+
+pub struct Started<M: Machine> {
+    pub memory: Memory<M>,
+    pub registers: Registers,
+}
+struct Put {
+    begins: u64,
+    moved_by: u64,
+    parts_are_at: u64,
+    count: u64,
+    linked_by: Option<String>,
+    data_ends: u64,
+}
+
+fn read<M: Machine>(m: &M, file: &Node<M>, at: u64, len: usize) -> Result<Vec<u8>, Errno> {
+    let mut b = vec![0; len];
+    let n = file.read(m, at, &mut b)?;
+    if n == len { Ok(b) } else { Err(ENOEXEC) }
+}
+
+fn put<M: Machine>(m: &M, memory: &mut Memory<M>, file: &Rc<Node<M>>, where_it_can_go_anywhere: u64) -> Result<Put, Errno> {
+    let head = read(m, file, 0, 64)?;
+    let (kind, processor) = (number(&head, 16, 2), number(&head, 18, 2));
+    if &head[..5] != b"\x7fELF\x02" || processor != 62 || !matches!(kind, 2 | 3) || number(&head, 54, 2) != SIZE_OF_A_PART as u64 {
+        return Err(ENOEXEC);
+    }
+    let (parts_at, count) = (word(&head, 32), number(&head, 56, 2) as usize);
+    if count == 0 || count > MOST_PARTS {
+        return Err(ENOEXEC);
+    }
+    let parts = read(m, file, parts_at, count * SIZE_OF_A_PART)?;
+    let parts: Vec<&[u8]> = parts.chunks(SIZE_OF_A_PART).collect();
+    let loaded = || parts.iter().filter(|p| number(p, 0, 4) == 1);
+    let lowest = loaded().map(|p| down(word(p, 16))).min().ok_or(ENOEXEC)?;
+    let highest = loaded().map(|p| word(p, 16).saturating_add(word(p, 40))).max().and_then(up).ok_or(ENOEXEC)?;
+    let size = highest.checked_sub(lowest).filter(|s| *s > 0).ok_or(ENOEXEC)?;
+    let can_go_anywhere = kind == 3;
+    let moved_by = if can_go_anywhere {
+        let nothing = |end| Region { end, may: May::default(), shared: false, from: From::Nothing, name: "" };
+        let at = memory.add(where_it_can_go_anywhere, size, 0, nothing)?;
+        memory.remove(at, at + size);
+        at.wrapping_sub(lowest)
+    } else {
+        0
+    };
+    let mut parts_are_at = 0;
+    let mut data_ends = 0;
+    for p in loaded() {
+        let (flags, offset, at, in_the_file, len) = (number(p, 4, 4), word(p, 8), word(p, 16), word(p, 32), word(p, 40));
+        if offset % PAGE_BYTES != at % PAGE_BYTES || in_the_file > len || offset.checked_add(in_the_file).is_none_or(|e| e > file.len()) {
+            return Err(ENOEXEC);
+        }
+        let at = at.wrapping_add(moved_by);
+        let end = at.checked_add(len).ok_or(ENOEXEC)?;
+        let may = May { read: flags & 4 != 0, write: flags & 2 != 0, run: flags & 1 != 0 };
+        let (from, to, file_ends) = (down(at), up(end).ok_or(ENOEXEC)?, at + in_the_file);
+        if in_the_file > 0 {
+            let whole = up(file_ends).ok_or(ENOEXEC)?;
+            let file = file.clone();
+            memory.add(from, whole - from, MAP_FIXED, |end| Region { end, may, shared: false, from: From::File { node: file, at: down(offset) }, name: "" })?;
+            let rest = (whole - file_ends).min(PAGE_BYTES - 1) as usize;
+            if may.write && rest > 0 && len > in_the_file {
+                memory.write(m, file_ends, &[0; PAGE][..rest])?;
+            }
+            if to > whole {
+                memory.add(whole, to - whole, MAP_FIXED, |end| Region { end, may, shared: false, from: From::Nothing, name: "" })?;
+            }
+        } else if to > from {
+            memory.add(from, to - from, MAP_FIXED, |end| Region { end, may, shared: false, from: From::Nothing, name: "" })?;
+        }
+        if (offset..offset + in_the_file).contains(&parts_at) {
+            parts_are_at = at + (parts_at - offset);
+        }
+        data_ends = data_ends.max(to);
+    }
+    let linked_by = match parts.iter().find(|p| number(p, 0, 4) == 3) {
+        Some(p) => {
+            let len = word(p, 32);
+            if len == 0 || len > PAGE_BYTES {
+                return Err(ENOEXEC);
+            }
+            let mut name = read(m, file, word(p, 8), len as usize)?;
+            name.retain(|b| *b != 0);
+            Some(String::from_utf8(name).map_err(|_| ENOEXEC)?)
+        }
+        None => None,
+    };
+    Ok(Put { begins: word(&head, 24).wrapping_add(moved_by), moved_by, parts_are_at, count: count as u64, linked_by, data_ends })
+}
+
+pub fn start<M: Machine>(m: &M, file: &Rc<Node<M>>, path: &str, args: &[Vec<u8>], words_around_it: &[Vec<u8>], find: impl Fn(&str) -> Result<Rc<Node<M>>, Errno>) -> Result<Started<M>, Errno> {
+    let mut memory = Memory::new(m)?;
+    let program = put(m, &mut memory, file, WHERE_ONE_GOES_THAT_CAN_GO_ANYWHERE)?;
+    let (begins, linker_is_at) = match &program.linked_by {
+        Some(name) => {
+            let linker = put(m, &mut memory, &find(name)?, WHERE_WHAT_LINKS_IT_GOES)?;
+            (linker.begins, linker.moved_by)
+        }
+        None => (program.begins, 0),
+    };
+    (memory.data_begins, memory.data_ends) = (program.data_ends, program.data_ends);
+    let may = May { read: true, write: true, run: false };
+    memory.add(TOP_OF_THE_STACK - SIZE_OF_THE_STACK, SIZE_OF_THE_STACK, MAP_FIXED, |end| Region { end, may, shared: false, from: From::Nothing, name: "[stack]" })?;
+
+    let given: usize = args.iter().chain(words_around_it).map(|a| a.len() + 9).sum();
+    if given > MOST_GIVEN_TO_IT {
+        return Err(Errno(7));
+    }
+    let mut at = TOP_OF_THE_STACK - 64;
+    let mut push = |memory: &mut Memory<M>, bytes: &[u8]| -> Result<u64, Errno> {
+        at -= bytes.len() as u64 + 1;
+        memory.write(m, at, bytes)?;
+        memory.write(m, at + bytes.len() as u64, &[0])?;
+        Ok(at)
+    };
+    let name = push(&mut memory, path.as_bytes())?;
+    let random = push(&mut memory, &crate::open::random_bytes(m, 16))?;
+    let processor = push(&mut memory, b"x86_64")?;
+    let mut push_so_that_the_first_is_lowest = |memory: &mut Memory<M>, list: &[Vec<u8>]| -> Result<Vec<u64>, Errno> {
+        let mut at = list.iter().rev().map(|a| push(memory, a)).collect::<Result<Vec<u64>, Errno>>()?;
+        at.reverse();
+        Ok(at)
+    };
+    let words = push_so_that_the_first_is_lowest(&mut memory, words_around_it)?;
+    let all_args = push_so_that_the_first_is_lowest(&mut memory, args)?;
+    const THE_LEAST_THAT_EVERY_PROCESSOR_OF_64_BITS_HAS: u64 = 0x078b_fbff;
+    let facts: [(u64, u64); 18] = [
+        (16, THE_LEAST_THAT_EVERY_PROCESSOR_OF_64_BITS_HAS), (6, PAGE_BYTES), (17, 100), (3, program.parts_are_at), (4, SIZE_OF_A_PART as u64), (5, program.count), (7, linker_is_at), (8, 0), (9, program.begins),
+        (11, 0), (12, 0), (13, 0), (14, 0), (23, 0), (25, random), (26, 0), (31, name), (15, processor),
+    ];
+    let mut table = Words::default().word(args.len() as u64);
+    for list in [&all_args, &words] {
+        for a in list.iter() {
+            table = table.word(*a);
+        }
+        table = table.word(0);
+    }
+    for (what, is) in facts {
+        table = table.word(what).word(is);
+    }
+    let table = table.word(0).word(0);
+    let stack = (at - table.0.len() as u64) & !15;
+    memory.write(m, stack, &table.0)?;
+    let mut registers = Registers::empty();
+    (registers.at, registers.stack) = (begins, stack);
+    Ok(Started { memory, registers })
+}

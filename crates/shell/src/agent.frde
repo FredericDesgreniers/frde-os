@@ -397,7 +397,7 @@ impl Agent {
     pub fn hear_what_it_is_saying(&mut self, saying: Option<&str>) {
         if saying != self.saying.as_ref().map(|s| s.text.as_str()) {
             self.not_answered_yet = None;
-            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None, app: None, earlier_news_it_replaced: 0 });
+            self.saying = saying.map(|text| ChatItem { from: Chat::Agent, text: text.into(), at: 0, turn: None, app: None, earlier_news_it_replaced: 0, of: Vec::new() });
         }
     }
 
@@ -1280,7 +1280,7 @@ const NOTHING_YET: &str = "Nothing yet. Ask for a screen, a game, or anything el
 
 fn as_a_whole_sentence(item: &ChatItem) -> Cow<'_, str> {
     let first = item.text.split(' ').next().unwrap_or_default();
-    let is_the_end_of_a_sentence_of_ours = item.from == Chat::Error && first.chars().all(|c| c.is_ascii_lowercase() || c == '\'');
+    let is_the_end_of_a_sentence_of_ours = item.from == Chat::Error && !first.is_empty() && first.chars().all(|c| c.is_ascii_lowercase() || c == '\'');
     if !is_the_end_of_a_sentence_of_ours {
         return item.text.as_str().into();
     }

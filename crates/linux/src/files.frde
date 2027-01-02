@@ -1,0 +1,839 @@
+use crate::{
+    calls::Answer, image::{KIND, LINK}, memory::Memory, node::{above, has_something_in_it, how_many_are_in, look_through, put, show_what_is_elsewhere, From, Is, KindOf, NoFolder, Node, Place, PIPE, SOCKET}, number::*, open::{open, No, Open, What, MOST_AT_ONCE}, tasks::{Linux, Process, A_TURN}, words::{half, word, Words}, Machine, PAGE_BYTES,
+};
+use alloc::{format, rc::Rc, string::{String, ToString}, vec, vec::Vec};
+use core::cell::{Cell, RefCell};
+
+const SECOND: u64 = 1_000_000_000;
+const MOST_PARTS: u64 = 1024;
+const SIZE_OF_STAT: usize = 144;
+const MOST_LOCKS_ON_FILES: usize = 1024;
+
+pub fn length_of(parts: &[(u64, u64)]) -> u64 {
+    parts.iter().fold(0, |n, p| n.saturating_add(p.1))
+}
+pub fn after(parts: &[(u64, u64)], mut done: u64) -> Vec<(u64, u64)> {
+    let mut rest = vec![];
+    for (at, len) in parts {
+        let skipped = done.min(*len);
+        done -= skipped;
+        if skipped < *len {
+            rest.push((at.saturating_add(skipped), len - skipped));
+        }
+    }
+    rest
+}
+
+pub struct FileLock<M: Machine> {
+    pub node: Rc<Node<M>>,
+    pub process: i32,
+    pub open: Option<Rc<Open<M>>>,
+    pub from: u64,
+    pub to: u64,
+    pub alone: bool,
+}
+
+pub struct Facts {
+    pub number: u64,
+    pub links: u32,
+    pub mode: u32,
+    pub len: u64,
+    pub changed: u64,
+}
+impl Facts {
+    fn of<M: Machine>(n: &Node<M>) -> Facts {
+        Facts { number: n.number, links: n.links.get(), mode: n.mode.get(), len: n.len(), changed: n.changed.get() }
+    }
+    fn of_open<M: Machine>(o: &Open<M>) -> Facts {
+        let other = |mode| Facts { number: 1, links: 1, mode: mode | 0o600, len: 0, changed: 0 };
+        match (o.node(), o.kind()) {
+            (Some(n), _) => Facts::of(n),
+            (_, KindOf::Pipe) => other(PIPE),
+            (_, KindOf::Socket) => other(SOCKET),
+            _ => other(0),
+        }
+    }
+    fn as_linux_writes_it(&self) -> Vec<u8> {
+        let (s, ns) = (self.changed / SECOND, self.changed % SECOND);
+        let (disk, size_of_a_block) = (1, PAGE_BYTES);
+        let w = Words::default().word(disk).word(self.number).word(self.links as u64).half(self.mode).half(0).half(0).half(0).word(0).word(self.len).word(size_of_a_block).word(self.len.div_ceil(512));
+        w.word(s).word(ns).word(s).word(ns).word(s).word(ns).up_to(SIZE_OF_STAT).0
+    }
+}
+
+impl<M: Machine> Linux<M> {
+    pub fn process_of(&self, t: i32) -> i32 {
+        self.tasks.get(&t).map_or(0, |t| t.process)
+    }
+    pub fn process(&self, t: i32) -> Result<&Process<M>, Errno> {
+        self.processes.get(&self.process_of(t)).ok_or(ESRCH)
+    }
+    pub fn memory(&self, t: i32) -> Result<Rc<RefCell<Memory<M>>>, Errno> {
+        Ok(self.process(t)?.memory.clone())
+    }
+    pub fn get(&self, t: i32, fd: i32) -> Result<Rc<Open<M>>, Errno> {
+        self.process(t)?.files.borrow().get(fd)
+    }
+    pub fn add_open(&self, t: i32, o: Rc<Open<M>>, flags: u32) -> Answer {
+        Ok(self.process(t)?.files.borrow_mut().add(o, flags & O_CLOEXEC != 0)? as u64)
+    }
+    pub fn bytes(&self, t: i32, at: u64, len: u64) -> Result<Vec<u8>, Errno> {
+        if len > MOST_AT_ONCE as u64 {
+            return Err(EINVAL);
+        }
+        Ok(self.memory(t)?.borrow_mut().read(&self.m, at, len as usize)?)
+    }
+    pub fn put(&self, t: i32, at: u64, bytes: &[u8]) -> Result<(), Errno> {
+        Ok(self.memory(t)?.borrow_mut().write(&self.m, at, bytes)?)
+    }
+    pub fn text(&self, t: i32, at: u64) -> Result<String, Errno> {
+        self.memory(t)?.borrow_mut().text(&self.m, at)
+    }
+    fn clock(&self) -> u64 {
+        self.m.since_1970()
+    }
+
+    fn folder_of(&self, t: i32, folder: i32) -> Result<Rc<Node<M>>, Errno> {
+        if folder == AT_FDCWD {
+            return Ok(self.process(t)?.place.borrow().folder.clone());
+        }
+        let node = self.get(t, folder)?.node().cloned().ok_or(ENOTDIR)?;
+        if node.is_folder() { Ok(node) } else { Err(ENOTDIR) }
+    }
+    pub fn find(&self, t: i32, folder: i32, path: &str, follow: bool) -> Result<Place<M>, Errno> {
+        let from = if path.starts_with('/') { self.nodes.top.clone() } else { self.folder_of(t, folder)? };
+        let proc = crate::node::child(&self.nodes.top, "proc");
+        let made_up = |at: &Rc<Node<M>>, name: &str, rest: &[String]| {
+            let is_there = proc.as_ref().is_some_and(|p| Rc::ptr_eq(p, at));
+            if is_there { self.about_a_process(t, name, rest) } else { None }
+        };
+        self.nodes.find(&from, path, follow, &made_up)
+    }
+    pub fn path_of(&self, t: i32, path: &str) -> Option<String> {
+        let place = self.find(t, AT_FDCWD, path, true).ok()?;
+        place.path(&self.nodes)
+    }
+    fn about_a_process(&self, t: i32, name: &str, rest: &[String]) -> Option<Rc<Node<M>>> {
+        let mut wanted = rest.iter().rev();
+        let (wanted, wanted_in_it) = (wanted.next(), wanted.next());
+        let is_wanted = |name: &str| wanted.is_none_or(|w| w == name);
+        let id = if matches!(name, "self" | "thread-self") { self.process_of(t) } else { name.parse().ok()? };
+        let p = self.processes.get(&id)?;
+        let now = self.clock();
+        let link = |to: Rc<str>| self.nodes.make(LINK | 0o777, now, Is::Link(to));
+        let all = self.nodes.folder_that_is_made_up(0o555, now);
+        let text = |name: &str, text: &dyn Fn() -> Vec<u8>| {
+            if !is_wanted(name) {
+                return;
+            }
+            let text = &text();
+            if let Ok(f) = self.nodes.file_with(&self.m, text, now) {
+                put(&all, name, &f);
+            }
+        };
+        put(&all, "exe", &link(p.path.as_str().into()));
+        put(&all, "root", &link("/".into()));
+        if is_wanted("cwd") {
+            put(&all, "cwd", &link(self.nodes.path(&p.place.borrow().folder).unwrap_or_else(|| "/".into()).into()));
+        }
+        let fds = self.nodes.folder_that_is_made_up(0o500, now);
+        let numbers = match wanted_in_it {
+            _ if !is_wanted("fd") => vec![],
+            Some(n) => n.parse().into_iter().collect(),
+            None => p.files.borrow().numbers(),
+        };
+        for n in numbers {
+            if let Ok(o) = p.files.borrow().get(n) {
+                let has_no_path = o.path.is_empty();
+                let leads_to = || match o.node() {
+                    None => format!("{}:[{n}]", if matches!(o.kind(), KindOf::Socket) { "socket" } else { "pipe" }).into(),
+                    Some(_) if has_no_path => " (deleted)".into(),
+                    Some(_) => o.path.clone(),
+                };
+                match o.node().filter(|_| has_no_path).and_then(NoFolder::of) {
+                    Some(file) => show_what_is_elsewhere(&fds, &n.to_string(), &file),
+                    None => put(&fds, &n.to_string(), &link(leads_to())),
+                }
+            }
+        }
+        put(&all, "fd", &fds);
+        let each_with_zero_at_its_end = |all: &[Vec<u8>]| all.iter().flat_map(|a| a.iter().copied().chain([0])).collect::<Vec<u8>>();
+        text("cmdline", &|| each_with_zero_at_its_end(&p.args));
+        text("environ", &|| each_with_zero_at_its_end(&p.words_around_it));
+        text("mounts", &|| b"programs / tmpfs rw 0 0\nproc /proc proc rw 0 0\n".to_vec());
+        text("mountinfo", &|| b"1 1 0:1 / / rw - tmpfs programs rw\n".to_vec());
+        let short = self.tasks.get(&id).map_or(vec![], |t| t.name.clone());
+        let short = String::from_utf8_lossy(&short).into_owned();
+        text("comm", &|| format!("{short}\n").into_bytes());
+        let threads = p.tasks;
+        let held = || -> u64 { p.memory.try_borrow().map_or(0, |m| m.regions.iter().map(|(s, r)| r.end - s).sum()) };
+        text("status", &|| { let held = held(); format!("Name:\t{short}\nState:\tR (running)\nTgid:\t{id}\nPid:\t{id}\nPPid:\t{}\nTracerPid:\t0\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t{} kB\nVmRSS:\t{} kB\nThreads:\t{threads}\n", p.parent, held >> 10, held >> 12).into_bytes() });
+        let begun = p.began / (SECOND / 100);
+        text("stat", &|| { let held = held(); format!("{id} ({short}) R {} {} {} 0 -1 0 0 0 0 0 0 0 0 0 20 0 {threads} 0 {begun} {held} {} 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n", p.parent, p.group, p.session, held >> 14).into_bytes() });
+        text("statm", &|| format!("{} {} 0 0 0 0 0\n", held() >> 12, held() >> 14).into_bytes());
+        text("maps", &|| {
+            let mut lines = String::new();
+            let Ok(m) = p.memory.try_borrow() else { return vec![] };
+            for (start, r) in &m.regions {
+                let yes = |is: bool, c: char| if is { c } else { '-' };
+                lines += &format!("{start:08x}-{:08x} {}{}{}{} 00000000 00:01 0 {}\n", r.end, yes(r.may.read, 'r'), yes(r.may.write, 'w'), yes(r.may.run, 'x'), if r.shared { 's' } else { 'p' }, r.name);
+            }
+            lines.into_bytes()
+        });
+        Some(all)
+    }
+
+    pub fn open(&mut self, t: i32, folder: i32, path: u64, flags: u32, rights: u32) -> Answer {
+        let path = self.text(t, path)?;
+        let only_if_new = flags & (O_CREAT | O_EXCL) == O_CREAT | O_EXCL;
+        let now = self.clock();
+        let rights = rights & !self.process(t)?.place.borrow().rights_taken_away;
+        let place = self.find(t, folder, &path, flags & O_NOFOLLOW == 0 && !only_if_new)?;
+        if flags & O_TMPFILE == O_TMPFILE {
+            let folder = place.there()?;
+            if !folder.is_folder() {
+                return Err(ENOTDIR.into());
+            }
+            return self.add_open(t, open(What::Node(self.nodes.file(rights, now)), flags), flags);
+        }
+        let whole_path = place.path(&self.nodes).unwrap_or_default();
+        let writes = flags & O_ACCMODE != 0;
+        let node = match &place.node {
+            Some(_) if only_if_new => return Err(EEXIST.into()),
+            Some(n) => n.clone(),
+            None if flags & O_CREAT == 0 => return Err(ENOENT.into()),
+            None if place.must_be_a_folder => return Err(EISDIR.into()),
+            None => {
+                let new = self.nodes.file(rights, now);
+                new.may_change_without_being_asked();
+                place.make(&new)?;
+                new
+            }
+        };
+        if (flags & O_DIRECTORY != 0 || place.must_be_a_folder) && !node.is_folder() {
+            return Err(ENOTDIR.into());
+        }
+        match &node.is {
+            Is::Link(_) if flags & O_PATH == 0 => return Err(ELOOP.into()),
+            Is::Folder { .. } if writes || flags & O_CREAT != 0 => return Err(EISDIR.into()),
+            Is::Socket if flags & O_PATH == 0 => return Err(Errno(6).into()),
+            Is::File(_) if flags & O_TRUNC != 0 && flags & O_PATH == 0 => node.set_len(&self.m, 0, now)?,
+            _ => {}
+        }
+        let o = Rc::new(Open { is: What::Node(node), flags: Cell::new(flags & !(O_CREAT | O_EXCL | O_TRUNC | O_CLOEXEC)), at: Cell::new(0), last_name_listed: RefCell::default(), path: whole_path.into() });
+        self.add_open(t, o, flags)
+    }
+    pub fn close(&mut self, t: i32, fd: i32) -> Answer {
+        let o = self.process(t)?.files.borrow_mut().close(fd)?;
+        self.was_closed(t, o);
+        Ok(0)
+    }
+    fn was_closed(&mut self, t: i32, o: Rc<Open<M>>) {
+        let id = self.process_of(t);
+        if let (Some(node), false) = (o.node(), self.file_locks.is_empty()) {
+            let held_by_locks = self.file_locks.iter().filter(|l| l.open.as_ref().is_some_and(|k| Rc::ptr_eq(k, &o))).count();
+            let is_the_last = Rc::strong_count(&o) == 1 + held_by_locks;
+            self.file_locks.retain(|l| !(Rc::ptr_eq(&l.node, node) && match &l.open {
+                None => l.process == id,
+                Some(k) => is_the_last && Rc::ptr_eq(k, &o),
+            }));
+        }
+        drop(o);
+        self.something_happened();
+    }
+    pub fn let_go_of_locks_of_files_that_nobody_has_open(&mut self) {
+        let locks = &self.file_locks;
+        let held_by_locks = |o: &Rc<Open<M>>| locks.iter().filter(|l| l.open.as_ref().is_some_and(|k| Rc::ptr_eq(k, o))).count();
+        let mut stays = locks.iter().map(|l| l.open.as_ref().is_none_or(|o| Rc::strong_count(o) > held_by_locks(o))).collect::<Vec<bool>>().into_iter();
+        self.file_locks.retain(|_| stays.next() == Some(true));
+    }
+    pub fn close_many(&mut self, t: i32, from: u64, to: u64, flags: u64) -> Answer {
+        const ONLY_WHEN_ANOTHER_STARTS: u64 = 4;
+        let numbers = self.process(t)?.files.borrow().numbers();
+        for n in numbers.into_iter().filter(|n| (from..=to).contains(&(*n as u64))) {
+            if flags & ONLY_WHEN_ANOTHER_STARTS != 0 {
+                *self.process(t)?.files.borrow_mut().closes_when_another_starts(n)? = true;
+            } else {
+                self.close(t, n)?;
+            }
+        }
+        Ok(0)
+    }
+
+    pub fn read(&mut self, t: i32, fd: i32, to: u64, len: u64, at: Option<u64>) -> Answer {
+        self.read_to(t, fd, &[(to, len)], at)
+    }
+    fn it_was_read(&mut self, o: &Open<M>) {
+        if o.node().is_none() {
+            self.something_happened();
+        }
+    }
+    pub fn read_many(&mut self, t: i32, fd: i32, parts: u64, count: u64, at: Option<u64>) -> Answer {
+        let parts = self.parts(t, parts, count)?;
+        self.read_to(t, fd, &parts, at)
+    }
+    fn read_to(&mut self, t: i32, fd: i32, parts: &[(u64, u64)], at: Option<u64>) -> Answer {
+        let o = self.get(t, fd)?;
+        let gives_all_that_is_asked = o.node().is_some();
+        let mut read = |l: &mut Self, done: u64| {
+            let parts = after(parts, done);
+            let got = o.read(&l.around(), at.map(|a| a.saturating_add(done)), length_of(&parts) as usize)?;
+            l.spread(t, &parts, &got)?;
+            l.it_was_read(&o);
+            Ok(got.len() as u64)
+        };
+        if gives_all_that_is_asked { self.until_all_is_done(t, length_of(parts), read) } else { read(self, 0) }
+    }
+    pub fn until_all_is_done(&mut self, t: i32, whole: u64, mut go_on: impl FnMut(&mut Self, u64) -> Answer) -> Answer {
+        let mut done = self.tasks.get(&t).map_or(0, |t| t.done_of_this_call);
+        let its_turn_ends = self.now.get().saturating_add(A_TURN);
+        loop {
+            let n = match go_on(self, done) {
+                Ok(n) => n,
+                Err(No::NotYet { until }) => return Err(No::NotYet { until }),
+                Err(_) if done > 0 => 0,
+                Err(e) => return Err(e),
+            };
+            done += n;
+            if n == 0 || done >= whole {
+                return Ok(done);
+            }
+            self.tasks.get_mut(&t).ok_or(ESRCH)?.done_of_this_call = done;
+            if self.m.since_the_start() >= its_turn_ends {
+                return Err(No::NotYet { until: Some(self.now.get()) });
+            }
+        }
+    }
+    pub fn write(&mut self, t: i32, fd: i32, from: u64, len: u64, at: Option<u64>) -> Answer {
+        self.write_from(t, fd, &[(from, len)], at)
+    }
+    pub fn write_many(&mut self, t: i32, fd: i32, parts: u64, count: u64, at: Option<u64>) -> Answer {
+        let parts = self.parts(t, parts, count)?;
+        self.write_from(t, fd, &parts, at)
+    }
+    fn write_from(&mut self, t: i32, fd: i32, parts: &[(u64, u64)], at: Option<u64>) -> Answer {
+        let o = self.get(t, fd)?;
+        self.until_all_is_done(t, length_of(parts), |l, done| {
+            let bytes = l.gather(t, &after(parts, done))?;
+            let n = o.write(&l.around(), at.map(|a| a.saturating_add(done)), &bytes);
+            if n == Err(No::Error(EPIPE)) {
+                l.broken_pipe(t);
+            }
+            let n = n?;
+            l.it_was_read(&o);
+            Ok(n as u64)
+        })
+    }
+    pub fn parts(&self, t: i32, at: u64, count: u64) -> Result<Vec<(u64, u64)>, Errno> {
+        if count > MOST_PARTS {
+            return Err(EINVAL);
+        }
+        let list = self.bytes(t, at, count * 16)?;
+        Ok(list.chunks(16).map(|p| (word(p, 0), word(p, 8))).collect())
+    }
+    pub fn gather(&self, t: i32, parts: &[(u64, u64)]) -> Result<Vec<u8>, Errno> {
+        let mut all = vec![];
+        for (at, len) in parts {
+            let room = (MOST_AT_ONCE - all.len()) as u64;
+            all.extend(self.bytes(t, *at, (*len).min(room))?);
+        }
+        Ok(all)
+    }
+    pub fn spread(&self, t: i32, parts: &[(u64, u64)], mut bytes: &[u8]) -> Result<(), Errno> {
+        for (at, len) in parts {
+            let n = bytes.len().min(*len as usize);
+            self.put(t, *at, &bytes[..n])?;
+            bytes = &bytes[n..];
+        }
+        Ok(())
+    }
+    pub fn copy_file(&mut self, t: i32, from: i32, from_at: u64, to: i32, to_at: u64, len: u64) -> Answer {
+        let (i, o) = (self.get(t, from)?, self.get(t, to)?);
+        let could_give_back_what_is_not_passed_on = i.node().is_some_and(|n| matches!(n.is, Is::File(_)));
+        if !could_give_back_what_is_not_passed_on {
+            return Err(EINVAL.into());
+        }
+        let place = |at: u64| if at == 0 { Ok(None) } else { self.bytes(t, at, 8).map(|b| Some(word(&b, 0))) };
+        let (i_at, o_at) = (place(from_at)?, place(to_at)?);
+        let before = i.at.get();
+        let bytes = i.read(&self.around(), i_at, len.min(MOST_AT_ONCE as u64) as usize)?;
+        let done = o.write(&self.around(), o_at, &bytes);
+        let n = *done.as_ref().unwrap_or(&0) as u64;
+        if i_at.is_none() {
+            i.at.set(before + n);
+        }
+        if done == Err(No::Error(EPIPE)) {
+            self.broken_pipe(t);
+        }
+        done?;
+        for (at, was) in [(from_at, i_at), (to_at, o_at)] {
+            if let Some(was) = was {
+                self.put(t, at, &was.saturating_add(n).to_le_bytes())?;
+            }
+        }
+        self.something_happened();
+        Ok(n)
+    }
+
+    pub fn seek(&mut self, t: i32, fd: i32, by: i64, how: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let n = o.node().ok_or(ESPIPE)?;
+        if matches!(n.is, Is::Device(crate::node::Device::Console)) {
+            return Err(ESPIPE.into());
+        }
+        let len = n.len();
+        let from = match how {
+            0 => 0,
+            1 => o.at.get(),
+            2 => len,
+            3 if (0..len as i64).contains(&by) => 0,
+            4 if (0..len as i64).contains(&by) => return Ok(len),
+            3 | 4 => return Err(Errno(6).into()),
+            _ => return Err(EINVAL.into()),
+        };
+        let to = from.checked_add_signed(by).filter(|a| *a <= i64::MAX as u64).ok_or(EINVAL)?;
+        o.at.set(to);
+        Ok(to)
+    }
+
+    pub fn stat(&mut self, t: i32, folder: i32, path: u64, to: u64, flags: u64) -> Answer {
+        let facts = self.facts_at(t, folder, path, flags)?;
+        self.put(t, to, &facts.as_linux_writes_it())?;
+        Ok(0)
+    }
+    fn facts_at(&self, t: i32, folder: i32, path: u64, flags: u64) -> Result<Facts, Errno> {
+        let text = if path == 0 && flags & AT_EMPTY_PATH != 0 { String::new() } else { self.text(t, path)? };
+        if text.is_empty() && flags & AT_EMPTY_PATH != 0 {
+            return if folder == AT_FDCWD { Ok(Facts::of(&*self.folder_of(t, folder)?)) } else { Ok(Facts::of_open(&*self.get(t, folder)?)) };
+        }
+        let node = self.find(t, folder, &text, flags & AT_SYMLINK_NOFOLLOW == 0)?.there()?;
+        Ok(Facts::of(&node))
+    }
+    pub fn stat_open(&mut self, t: i32, fd: i32, to: u64) -> Answer {
+        let facts = Facts::of_open(&*self.get(t, fd)?);
+        self.put(t, to, &facts.as_linux_writes_it())?;
+        Ok(0)
+    }
+    pub fn stat_more(&mut self, t: i32, folder: i32, path: u64, flags: u64, to: u64) -> Answer {
+        let f = self.facts_at(t, folder, path, flags)?;
+        const ALL_THAT_STAT_HAS: u32 = 0x7ff;
+        let time = |w: Words| w.word(f.changed / SECOND).half((f.changed % SECOND) as u32).half(0);
+        let w = Words::default().half(ALL_THAT_STAT_HAS).half(PAGE_BYTES as u32).word(0).half(f.links).half(0).half(0).quarter(f.mode as u16).quarter(0).word(f.number).word(f.len).word(f.len.div_ceil(512)).word(0);
+        let w = time(time(time(time(w)))).half(0).half(0).half(0).half(1);
+        self.put(t, to, &w.up_to(256).0)?;
+        Ok(0)
+    }
+    pub fn access(&mut self, t: i32, folder: i32, path: u64) -> Answer {
+        let path = self.text(t, path)?;
+        self.find(t, folder, &path, true)?.there()?;
+        Ok(0)
+    }
+    fn facts_of_the_file_system(&self, t: i32, to: u64) -> Answer {
+        const KEPT_IN_MEMORY: u64 = 0x0102_1994;
+        let free = self.m.bytes_left() as u64 / PAGE_BYTES;
+        let w = Words::default().word(KEPT_IN_MEMORY).word(PAGE_BYTES).word(free * 2).word(free).word(free).word(1 << 20).word(1 << 20).word(0).word(255).word(PAGE_BYTES);
+        self.put(t, to, &w.up_to(120).0)?;
+        Ok(0)
+    }
+    pub fn file_system_at(&mut self, t: i32, path: u64, to: u64) -> Answer {
+        self.access(t, AT_FDCWD, path)?;
+        self.facts_of_the_file_system(t, to)
+    }
+    pub fn file_system_of(&mut self, t: i32, fd: i32, to: u64) -> Answer {
+        self.get(t, fd)?;
+        self.facts_of_the_file_system(t, to)
+    }
+
+    pub fn folder_entries(&mut self, t: i32, fd: i32, to: u64, len: u64, with_kinds: bool) -> Answer {
+        let o = self.get(t, fd)?;
+        let folder = o.node().filter(|n| n.is_folder()).ok_or(ENOTDIR)?;
+        let room = len.min(MOST_AT_ONCE as u64) as usize;
+        let mut w = Words::default();
+        let mut next = o.at.get();
+        let mut last = o.last_name_listed.take().filter(|(at, _)| *at == next).map(|(_, name)| name);
+        let mut is_full = false;
+        let mut add = |name: &str, n: &Node<M>| {
+            let size = (if with_kinds { 19 } else { 18 } + name.len() + 1 + !with_kinds as usize).next_multiple_of(8);
+            is_full = is_full || w.0.len() + size > room;
+            if is_full {
+                return false;
+            }
+            next += 1;
+            let (begins, kind) = (w.0.len(), (n.mode.get() >> 12) as u8);
+            let begun = core::mem::take(&mut w).word(n.number).word(next).quarter(size as u16);
+            w = if with_kinds { begun.bytes(&[kind]).bytes(name.as_bytes()).up_to(begins + size) } else { begun.bytes(name.as_bytes()).up_to(begins + size - 1).bytes(&[kind]) };
+            true
+        };
+        let own = [(".", folder.clone()), ("..", above(folder))];
+        let skipped = o.at.get() as usize;
+        own.iter().skip(skipped).all(|(name, n)| add(name, n));
+        let before = last.clone();
+        let from = before.as_deref().map_or(From::Number(skipped.saturating_sub(own.len())), From::Behind);
+        look_through(folder, from, |name, n| {
+            let fits = add(name, n);
+            if fits {
+                last = Some(name.into());
+            }
+            fits
+        });
+        if self.nodes.path(folder).as_deref() == Some("/proc") {
+            let first_process = own.len() + how_many_are_in(folder);
+            self.processes.keys().skip(skipped.saturating_sub(first_process)).all(|id| add(&id.to_string(), folder));
+        }
+        if w.0.is_empty() && is_full {
+            return Err(EINVAL.into());
+        }
+        self.put(t, to, &w.0)?;
+        o.at.set(next);
+        *o.last_name_listed.borrow_mut() = last.map(|name| (next, name));
+        Ok(w.0.len() as u64)
+    }
+    pub fn current_folder(&mut self, t: i32, to: u64, len: u64) -> Answer {
+        let folder = self.process(t)?.place.borrow().folder.clone();
+        let mut path = self.nodes.path(&folder).ok_or(ENOENT)?.into_bytes();
+        path.push(0);
+        if path.len() as u64 > len {
+            return Err(ERANGE.into());
+        }
+        self.put(t, to, &path)?;
+        Ok(path.len() as u64)
+    }
+    fn stand_in(&self, t: i32, folder: Rc<Node<M>>) -> Answer {
+        if !folder.is_folder() {
+            return Err(ENOTDIR.into());
+        }
+        self.process(t)?.place.borrow_mut().folder = folder;
+        Ok(0)
+    }
+    pub fn change_folder(&mut self, t: i32, path: u64) -> Answer {
+        let path = self.text(t, path)?;
+        self.stand_in(t, self.find(t, AT_FDCWD, &path, true)?.there()?)
+    }
+    pub fn change_folder_to_open(&mut self, t: i32, fd: i32) -> Answer {
+        self.stand_in(t, self.get(t, fd)?.node().cloned().ok_or(ENOTDIR)?)
+    }
+
+    pub fn make_folder(&mut self, t: i32, folder: i32, path: u64, rights: u32) -> Answer {
+        let path = self.text(t, path)?;
+        let place = self.find(t, folder, &path, true)?;
+        if place.node.is_some() {
+            return Err(EEXIST.into());
+        }
+        let rights = rights & !self.process(t)?.place.borrow().rights_taken_away;
+        place.make(&self.nodes.folder(rights, self.clock()))?;
+        Ok(0)
+    }
+    pub fn unlink(&mut self, t: i32, folder: i32, path: u64, flags: u64) -> Answer {
+        let path = self.text(t, path)?;
+        let place = self.find(t, folder, &path, false)?;
+        let node = place.node.clone().ok_or(ENOENT)?;
+        let folder = place.to_change()?;
+        if flags & AT_REMOVEDIR != 0 {
+            if !node.is_folder() {
+                return Err(ENOTDIR.into());
+            }
+            if place.name.is_empty() {
+                return Err(EINVAL.into());
+            }
+            if has_something_in_it(&node) {
+                return Err(ENOTEMPTY.into());
+            }
+        } else if node.is_folder() {
+            return Err(EISDIR.into());
+        }
+        folder.take(&place.name);
+        node.links.set(node.links.get().saturating_sub(1));
+        Ok(0)
+    }
+    pub fn rename(&mut self, t: i32, from_folder: i32, from: u64, to_folder: i32, to: u64, flags: u64) -> Answer {
+        const ONLY_IF_NEW: u64 = 1;
+        const EACH_FOR_THE_OTHER: u64 = 2;
+        let (from, to) = (self.text(t, from)?, self.text(t, to)?);
+        let (a, b) = (self.find(t, from_folder, &from, false)?, self.find(t, to_folder, &to, false)?);
+        let node = a.node.clone().ok_or(ENOENT)?;
+        if a.name.is_empty() || b.name.is_empty() {
+            return Err(EINVAL.into());
+        }
+        let (from, to) = (a.to_change()?, b.to_change()?);
+        if to.may_be_in_or_below(&node) {
+            return Err(EINVAL.into());
+        }
+        if flags & EACH_FOR_THE_OTHER != 0 {
+            let other = b.node.ok_or(ENOENT)?;
+            if from.may_be_in_or_below(&other) {
+                return Err(EINVAL.into());
+            }
+            from.put(&a.name, &other);
+            to.put(&b.name, &node);
+            return Ok(0);
+        }
+        if let Some(old) = &b.node {
+            if flags & ONLY_IF_NEW != 0 {
+                return Err(EEXIST.into());
+            }
+            if Rc::ptr_eq(old, &node) {
+                return Ok(0);
+            }
+            match (node.is_folder(), old.is_folder()) {
+                (true, false) => return Err(ENOTDIR.into()),
+                (false, true) => return Err(EISDIR.into()),
+                (true, true) if has_something_in_it(old) => return Err(ENOTEMPTY.into()),
+                _ => {}
+            }
+            old.links.set(old.links.get().saturating_sub(1));
+        }
+        from.take(&a.name);
+        to.put(&b.name, &node);
+        Ok(0)
+    }
+    pub fn link(&mut self, t: i32, from_folder: i32, from: u64, to_folder: i32, to: u64, flags: u64) -> Answer {
+        let (from, to) = (self.text(t, from)?, self.text(t, to)?);
+        let node = if from.is_empty() && flags & AT_EMPTY_PATH != 0 { self.get(t, from_folder)?.node().cloned().ok_or(EINVAL)? } else { self.find(t, from_folder, &from, flags & AT_SYMLINK_FOLLOW != 0)?.there()? };
+        let place = self.find(t, to_folder, &to, false)?;
+        if node.is_folder() {
+            return Err(EPERM.into());
+        }
+        if place.node.is_some() {
+            return Err(EEXIST.into());
+        }
+        place.make(&node)?;
+        node.links.set(node.links.get() + 1);
+        Ok(0)
+    }
+    pub fn symbolic_link(&mut self, t: i32, to: u64, folder: i32, path: u64) -> Answer {
+        let (to, path) = (self.text(t, to)?, self.text(t, path)?);
+        let place = self.find(t, folder, &path, false)?;
+        if place.node.is_some() {
+            return Err(EEXIST.into());
+        }
+        place.make(&self.nodes.make(LINK | 0o777, self.clock(), Is::Link(to.into())))?;
+        Ok(0)
+    }
+    pub fn read_link(&mut self, t: i32, folder: i32, path: u64, to: u64, len: u64) -> Answer {
+        let path = self.text(t, path)?;
+        let node = self.find(t, folder, &path, false)?.node.ok_or(ENOENT)?;
+        let Is::Link(leads) = &node.is else { return Err(EINVAL.into()) };
+        let n = leads.len().min(len as usize);
+        self.put(t, to, &leads.as_bytes()[..n])?;
+        Ok(n as u64)
+    }
+    fn set_rights(&self, n: &Node<M>, rights: u32) {
+        n.mode.set(n.mode.get() & KIND | rights & 0o7777);
+    }
+    pub fn change_rights(&mut self, t: i32, folder: i32, path: u64, rights: u32) -> Answer {
+        let path = self.text(t, path)?;
+        self.set_rights(&*self.find(t, folder, &path, true)?.there()?, rights);
+        Ok(0)
+    }
+    pub fn change_rights_of_open(&mut self, t: i32, fd: i32, rights: u32) -> Answer {
+        self.set_rights(self.get(t, fd)?.node().ok_or(EINVAL)?, rights);
+        Ok(0)
+    }
+    pub fn take_rights_away(&mut self, t: i32, rights: u32) -> Answer {
+        let p = self.process(t)?;
+        let before = core::mem::replace(&mut p.place.borrow_mut().rights_taken_away, rights & 0o777);
+        Ok(before as u64)
+    }
+    pub fn set_times(&mut self, t: i32, number: u64, [a, b, c, _d]: [u64; 4]) -> Answer {
+        let (node, times) = if number == 280 {
+            let node = if b == 0 { self.get(t, a as i32)?.node().cloned().ok_or(EBADF)? } else { self.find(t, a as i32, &self.text(t, b)?, true)?.there()? };
+            (node, c)
+        } else {
+            (self.find(t, AT_FDCWD, &self.text(t, a)?, true)?.there()?, b)
+        };
+        const NOW: u64 = 0x3fff_ffff;
+        const AS_IT_WAS: u64 = 0x3fff_fffe;
+        let now = self.clock();
+        let to = if times == 0 {
+            now
+        } else if number == 132 {
+            word(&self.bytes(t, times, 16)?, 8).saturating_mul(SECOND)
+        } else {
+            let times = self.bytes(t, times, 32)?;
+            let (s, part) = (word(&times, 16), word(&times, 24));
+            match part {
+                NOW if number == 280 => now,
+                AS_IT_WAS if number == 280 => node.changed.get(),
+                part => s.saturating_mul(SECOND).saturating_add(if number == 235 { part.saturating_mul(1000) } else { part }),
+            }
+        };
+        node.changed.set(to);
+        Ok(0)
+    }
+    pub fn truncate(&mut self, t: i32, path: u64, len: u64) -> Answer {
+        let path = self.text(t, path)?;
+        let node = self.find(t, AT_FDCWD, &path, true)?.there()?;
+        node.set_len(&self.m, len, self.clock())?;
+        Ok(0)
+    }
+    pub fn truncate_open(&mut self, t: i32, fd: i32, len: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        if o.flags.get() & O_ACCMODE == 0 {
+            return Err(EINVAL.into());
+        }
+        o.node().ok_or(EINVAL)?.set_len(&self.m, len, self.clock())?;
+        Ok(0)
+    }
+    pub fn allocate(&mut self, t: i32, fd: i32, how: u64, at: u64, len: u64) -> Answer {
+        const KEEPS_ITS_LENGTH: u64 = 1;
+        let o = self.get(t, fd)?;
+        let n = o.node().ok_or(ESPIPE)?;
+        if how & !KEEPS_ITS_LENGTH != 0 {
+            return Err(EOPNOTSUPP.into());
+        }
+        let end = at.checked_add(len).ok_or(EFBIG)?;
+        if how == 0 && end > n.len() {
+            n.set_len(&self.m, end, self.clock())?;
+        }
+        Ok(0)
+    }
+    pub fn file_without_a_name(&mut self, t: i32, _name: u64, flags: u64) -> Answer {
+        const CLOSES_WHEN_ANOTHER_STARTS: u64 = 1;
+        let o = open(What::Node(self.nodes.file(0o777, self.clock())), O_RDWR);
+        self.add_open(t, o, if flags & CLOSES_WHEN_ANOTHER_STARTS != 0 { O_CLOEXEC } else { 0 })
+    }
+
+    pub fn dup(&mut self, t: i32, fd: i32) -> Answer {
+        self.add_open(t, self.get(t, fd)?, 0)
+    }
+    pub fn dup_to(&mut self, t: i32, fd: i32, to: i32, flags: u32, may_be_the_same: bool) -> Answer {
+        let o = self.get(t, fd)?;
+        if fd == to {
+            return if may_be_the_same { Ok(to as u64) } else { Err(EINVAL.into()) };
+        }
+        let before = self.process(t)?.files.borrow_mut().close(to);
+        if let Ok(before) = before {
+            self.was_closed(t, before);
+        }
+        self.process(t)?.files.borrow_mut().put(to, o, flags & O_CLOEXEC != 0)?;
+        Ok(to as u64)
+    }
+    pub fn fcntl(&mut self, t: i32, fd: i32, what: u64, with: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        let p = self.process(t)?;
+        const CAN_BE_CHANGED: u32 = O_APPEND | O_NONBLOCK;
+        match what {
+            0 | 1030 => Ok(p.files.borrow_mut().add_from(with as i32, o, what == 1030)? as u64),
+            1 => Ok(*p.files.borrow_mut().closes_when_another_starts(fd)? as u64),
+            2 => {
+                *p.files.borrow_mut().closes_when_another_starts(fd)? = with & 1 != 0;
+                Ok(0)
+            }
+            3 => Ok(o.flags.get() as u64),
+            4 => {
+                o.flags.set(o.flags.get() & !CAN_BE_CHANGED | with as u32 & CAN_BE_CHANGED);
+                Ok(0)
+            }
+            5..=7 | 36..=38 => self.lock_part(t, &o, what, with),
+            8..=11 | 1024..=1029 => Ok(0),
+            1031 | 1032 => Ok(1 << 16),
+            1033 | 1034 => Ok(0),
+            _ => Err(EINVAL.into()),
+        }
+    }
+    fn lock_part(&mut self, t: i32, o: &Rc<Open<M>>, what: u64, with: u64) -> Answer {
+        let b = self.bytes(t, with, 32)?;
+        let (kind, from_where, start, len) = (half(&b, 0) & 0xffff, half(&b, 0) >> 16, word(&b, 8) as i64, word(&b, 16) as i64);
+        let n = o.node().ok_or(EBADF)?;
+        let base = match from_where {
+            0 => 0,
+            1 => o.at.get(),
+            _ => n.len(),
+        };
+        let from = base.checked_add_signed(start).ok_or(EINVAL)?;
+        let (from, to) = if len < 0 { (from.checked_add_signed(len).ok_or(EINVAL)?, from) } else { (from, if len == 0 { u64::MAX } else { from.saturating_add(len as u64) }) };
+        let of_the_open_one = what >= 36;
+        let id = self.process_of(t);
+        let owner = of_the_open_one.then(|| o.clone());
+        let (only_asks, waits) = (matches!(what, 5 | 36), matches!(what, 7 | 38));
+        let (alone, unlocks) = (kind == 1, kind == 2);
+        let other = self.in_the_way(n, id, &owner, from, to, alone).filter(|_| !unlocks);
+        if only_asks {
+            let said = match other {
+                Some((from, to, alone, who)) => Words::default().half(alone as u32).half(0).word(from).word(if to == u64::MAX { 0 } else { to - from }).half(who as u32).half(0),
+                None => Words::default().half(2).half(0).bytes(&b[8..32]),
+            };
+            self.put(t, with, &said.0)?;
+            return Ok(0);
+        }
+        if other.is_some() {
+            return Err(if waits { crate::open::NOT_YET } else { EAGAIN.into() });
+        }
+        let node = n.clone();
+        self.set_lock(node, id, owner, from, to, (!unlocks).then_some(alone))?;
+        Ok(0)
+    }
+    fn in_the_way(&self, n: &Rc<Node<M>>, id: i32, open: &Option<Rc<Open<M>>>, from: u64, to: u64, alone: bool) -> Option<(u64, u64, bool, i32)> {
+        self.file_locks.iter().find(|l| Rc::ptr_eq(&l.node, n) && !is_of(l, id, open) && l.from < to && from < l.to && (alone || l.alone)).map(|l| (l.from, l.to, l.alone, if l.open.is_some() { -1 } else { l.process }))
+    }
+    fn set_lock(&mut self, node: Rc<Node<M>>, process: i32, open: Option<Rc<Open<M>>>, from: u64, to: u64, alone: Option<bool>) -> Result<(), Errno> {
+        let one_is_cut_in_two = self.file_locks.iter().any(|l| Rc::ptr_eq(&l.node, &node) && is_of(l, process, &open) && l.from < from && to < l.to);
+        let more = one_is_cut_in_two as usize + alone.is_some() as usize;
+        if more > 0 && self.file_locks.len() + more > MOST_LOCKS_ON_FILES {
+            return Err(ENOLCK);
+        }
+        let mut all = vec![];
+        for l in core::mem::take(&mut self.file_locks) {
+            if !Rc::ptr_eq(&l.node, &node) || !is_of(&l, process, &open) || l.to <= from || to <= l.from {
+                all.push(l);
+                continue;
+            }
+            for (a, b) in [(l.from, from), (to, l.to)] {
+                if a < b {
+                    all.push(FileLock { node: l.node.clone(), process: l.process, open: l.open.clone(), from: a, to: b, alone: l.alone });
+                }
+            }
+        }
+        if let Some(alone) = alone {
+            all.push(FileLock { node, process, open, from, to, alone });
+        }
+        self.file_locks = all;
+        self.something_happened();
+        Ok(())
+    }
+    pub fn lock_whole_file(&mut self, t: i32, fd: i32, how: u64) -> Answer {
+        const DOES_NOT_WAIT: u64 = 4;
+        let o = self.get(t, fd)?;
+        let n = o.node().ok_or(EBADF)?.clone();
+        let alone = match how & !DOES_NOT_WAIT {
+            1 => Some(false),
+            2 => Some(true),
+            8 => None,
+            _ => return Err(EINVAL.into()),
+        };
+        let owner = Some(o.clone());
+        if alone.is_some_and(|alone| self.in_the_way(&n, 0, &owner, 0, u64::MAX, alone).is_some()) {
+            return Err(if how & DOES_NOT_WAIT != 0 { EAGAIN.into() } else { crate::open::NOT_YET });
+        }
+        self.set_lock(n, 0, owner, 0, u64::MAX, alone)?;
+        Ok(0)
+    }
+
+    pub fn ioctl(&mut self, t: i32, fd: i32, what: u64, with: u64) -> Answer {
+        let o = self.get(t, fd)?;
+        match what & 0xffff_ffff {
+            0x541b => {
+                let n = o.bytes_to_read().ok_or(ENOTTY)?;
+                self.put(t, with, &(n as u32).to_le_bytes())?;
+                Ok(0)
+            }
+            0x5421 => {
+                let yes = half(&self.bytes(t, with, 4)?, 0) != 0;
+                o.flags.set(if yes { o.flags.get() | O_NONBLOCK } else { o.flags.get() & !O_NONBLOCK });
+                Ok(0)
+            }
+            0x5451 | 0x5450 => {
+                *self.process(t)?.files.borrow_mut().closes_when_another_starts(fd)? = what == 0x5451;
+                Ok(0)
+            }
+            _ => Err(ENOTTY.into()),
+        }
+    }
+}
+fn is_of<M: Machine>(l: &FileLock<M>, process: i32, open: &Option<Rc<Open<M>>>) -> bool {
+    match (&l.open, open) {
+        (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+        (None, None) => l.process == process,
+        _ => false,
+    }
+}

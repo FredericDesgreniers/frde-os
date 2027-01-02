@@ -1,0 +1,141 @@
+use crate::{image::Image, number::ENOMEM, tasks::{Ended, Linux, Next, Start}, windows::{Input, Window}, Machine, Nanoseconds};
+use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
+
+const FILES: &str = "/files";
+const WORDS_ABOUT_THE_SCREEN: [&str; 2] = ["XDG_RUNTIME_DIR=/run/screen", "WAYLAND_DISPLAY=wayland-0"];
+const WORDS_AROUND_IT: [&str; 5] = ["HOME=/home", "PATH=/programs:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8", "TERM=dumb", "USER=root"];
+const WHAT_A_FILE_TAKES_BESIDES: usize = 256;
+const A_CALL_THAT_EVERYONE_CAN_GO_ON_WITHOUT: u64 = 334;
+
+pub struct Asked {
+    pub args: Vec<String>,
+    pub input: String,
+    pub folder: String,
+    pub files: Vec<(String, Vec<u8>)>,
+    pub most_it_may_say: usize,
+    pub screen: Option<(i32, i32)>,
+    pub longest_without_a_window: Nanoseconds,
+}
+pub struct Run<M: Machine> {
+    linux: Linux<M>,
+    given: BTreeMap<String, u64>,
+    longest_without_a_window: Nanoseconds,
+    until_without_a_window: Nanoseconds,
+}
+pub enum After {
+    Has(Vec<u8>),
+    Gone,
+    CannotBeRead(String),
+}
+pub struct Came {
+    pub said: Vec<u8>,
+    pub said_more_than_there_was_room_for: bool,
+    pub changed: Vec<(String, After)>,
+    pub files_left_out: u64,
+}
+
+impl<M: Machine> Run<M> {
+    pub fn begin(m: M, image: &Image, asked: Asked) -> Result<Run<M>, String> {
+        let mut linux = Linux::new(m, image);
+        let mut given = BTreeMap::new();
+        for (path, content) in asked.files {
+            if given.contains_key(&path) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
+                return Err(format!("no file can be called {path} here, or there are two"));
+            }
+            let number = linux.put_file(&format!("{FILES}/{path}"), &content)?;
+            given.insert(path, number);
+        }
+        let folder = format!("{FILES}/{}", asked.folder);
+        let bytes = |t: &str| t.as_bytes().to_vec();
+        let words = [&WORDS_AROUND_IT[..], if asked.screen.is_some() { &WORDS_ABOUT_THE_SCREEN } else { &[] }].concat();
+        linux.begin(Start { args: asked.args.iter().map(|a| bytes(a)).collect(), words_around_it: words.iter().map(|w| bytes(w)).collect(), screen: asked.screen, folder: &folder, given: asked.input.as_bytes(), most_it_may_say: asked.most_it_may_say })?;
+        let longest_without_a_window = asked.longest_without_a_window;
+        let until_without_a_window = linux.m.since_the_start().saturating_add(longest_without_a_window);
+        Ok(Run { linux, given, longest_without_a_window, until_without_a_window })
+    }
+    pub fn go_on(&mut self, until: Nanoseconds) -> Next {
+        if self.window().is_some() {
+            self.until_without_a_window = self.linux.m.since_the_start().saturating_add(self.longest_without_a_window);
+        }
+        let next = self.linux.go_on(until);
+        match next {
+            Next::Ended(_) => next,
+            _ if self.window().is_some() => next,
+            _ if self.linux.m.since_the_start() >= self.until_without_a_window => Next::ItsTimeWasUp,
+            Next::NothingUntil(t) => Next::NothingUntil(t.min(self.until_without_a_window)),
+            _ => next,
+        }
+    }
+    pub fn window(&self) -> Option<Window> {
+        self.linux.screen.as_ref().and_then(|s| s.window())
+    }
+    pub fn close_its_window(&mut self) {
+        if let Some(s) = &mut self.linux.screen {
+            s.close();
+        }
+    }
+    pub fn came_in(&mut self, i: Input) {
+        let now = self.linux.m.since_the_start();
+        if let Some(s) = &mut self.linux.screen {
+            s.came_in(i, now);
+        }
+    }
+    pub fn picture_if_it_changed(&self, since: &mut u64, to: &mut Vec<u32>) -> Option<(i32, i32)> {
+        let s = self.linux.screen.as_ref().filter(|s| s.version() != *since)?;
+        *since = s.version();
+        s.picture(&self.linux.m, to);
+        Some(s.size)
+    }
+    pub fn bytes_said(&self) -> usize {
+        self.linux.bytes_said()
+    }
+    pub fn came(&self, room_for_what_it_said: usize, room_for_files: usize) -> Came {
+        let (mut said, mut said_more_than_there_was_room_for) = self.linux.take_said().all_and_whether_it_is_cut();
+        said_more_than_there_was_room_for |= said.len() > room_for_what_it_said;
+        said.truncate(room_for_what_it_said);
+        let now = self.linux.files_in(FILES);
+        let gone: Vec<String> = self.given.keys().filter(|p| self.linux.file(&format!("{FILES}/{p}")).is_none()).cloned().collect();
+        let mut room = room_for_files;
+        let mut changed: Vec<(String, After)> = vec![];
+        for path in gone {
+            let rest = room.checked_sub(path.len() + WHAT_A_FILE_TAKES_BESIDES);
+            room = rest.unwrap_or(room);
+            changed.push((path, if rest.is_some() { After::Gone } else { After::CannotBeRead("there's no room left to delete it".into()) }));
+        }
+        for (path, file) in now.files.iter().filter(|(p, n)| n.was_changed() || self.given.get(p) != Some(&n.number)) {
+            let len = file.len() as usize;
+            let takes = len.saturating_add(path.len() + WHAT_A_FILE_TAKES_BESIDES);
+            if takes > room {
+                changed.push((path.clone(), After::CannotBeRead(format!("there's no room for its {len} bytes"))));
+                continue;
+            }
+            let content = file.all(&self.linux.m);
+            if content.is_ok() {
+                room -= takes;
+            }
+            changed.push((path.clone(), match content {
+                Ok(all) => After::Has(all),
+                Err(ENOMEM) => After::CannotBeRead(format!("its {} bytes don't fit in memory", file.len())),
+                Err(e) => After::CannotBeRead(format!("error {}", e.0)),
+            }));
+        }
+        Came { said_more_than_there_was_room_for, said, changed, files_left_out: now.left_out }
+    }
+    pub fn say_how(&self, ended: Ended) -> String {
+        let how = match ended {
+            Ended::With(0) => return "It ended well (code 0).".into(),
+            Ended::With(code) => format!("It ended with code {code}."),
+            Ended::NeverAsAllOfItWaits => String::from("It was stopped, because all of it waited for something that can't happen any more."),
+            Ended::BySignal(s) => format!("It was ended by signal {s}{}.", match s {
+                4 => ", an instruction that this processor doesn't have",
+                6 => ", because it gave up",
+                7 | 11 => ", because it used memory that it doesn't have",
+                8 => ", a wrong calculation such as a division by zero",
+                9 => "",
+                _ => "",
+            }),
+        };
+        let missing: Vec<String> = self.linux.what_is_missing.iter().filter(|n| **n != A_CALL_THAT_EVERYONE_CAN_GO_ON_WITHOUT).map(|n| n.to_string()).collect();
+        if missing.is_empty() { how } else { format!("{how} It asked for calls of Linux that this system doesn't have, which may be why: {}.", missing.join(", ")) }
+    }
+}

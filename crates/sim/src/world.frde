@@ -9,6 +9,7 @@ fn few_blocks_so_that_history_fills_up(seed: u64) -> u64 {
 struct Work {
     due: u64,
     start: Start,
+    files_for_a_program: FilesForAProgram,
 }
 
 #[derive(Default, Debug, Clone)]
@@ -44,10 +45,12 @@ pub struct Stats {
     pub looks_at_what_is_being_erased: u64,
     pub approved: u64,
     pub approvals_tried_again: u64,
+    pub programs_that_ended: u64,
+    pub secrets_said_by_programs: u64,
     pub commands_that_agents_tried: BTreeSet<usize>,
 }
 
-pub const COMMANDS: usize = 49;
+pub const COMMANDS: usize = 50;
 // WHY: a new command doesn't compile until it has a number here. With that number counted in `COMMANDS`, the chaos tests
 // fail until agents try it.
 fn number(c: &Command) -> usize {
@@ -101,6 +104,7 @@ fn number(c: &Command) -> usize {
         Command::PasskeyRemove { .. } => 46,
         Command::PasskeyAdd { .. } => 47,
         Command::AppStop { .. } => 48,
+        Command::Program(_) => 49,
     }
 }
 
@@ -151,6 +155,14 @@ fn printed_without_what_erasing_may_change(s: &State) -> String {
     for c in s.chat.iter_mut() {
         const BEFORE_WHY_IT_FAILED: &str = "didn't go through: ";
         c.text.truncate(c.text.find(BEFORE_WHY_IT_FAILED).map_or(c.text.len(), |at| at + BEFORE_WHY_IT_FAILED.len()));
+        const BEFORE_WHAT_A_PROGRAM_SAID: &str = "tee f1: ";
+        c.text.truncate(c.text.find(BEFORE_WHAT_A_PROGRAM_SAID).map_or(c.text.len(), |at| at + BEFORE_WHAT_A_PROGRAM_SAID.len()));
+    }
+    s.chat.iter_mut().filter(|c| made_from_a_secret(&c.of)).for_each(|c| c.text.clear());
+    for e in s.effects.values_mut().filter(|e| made_from_a_secret(&e.of)) {
+        if let EffectKind::Program(p) = &mut e.kind {
+            (p.args, p.input, p.folder) = (vec![], String::new(), String::new());
+        }
     }
     for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| made_from_a_secret(&f.of)) {
         (f.did, f.text) = (String::new(), String::new());
@@ -596,7 +608,35 @@ impl World {
         self.unwrap_or_restart(r);
     }
 
+    fn find_programs(&mut self) {
+        let now = self.now;
+        let r = self.rt().programs(now, Some(Programs::on_a_disk("tests", ["sh".to_string()].into_iter())));
+        self.unwrap_or_restart(r);
+    }
+
+    fn program_done(&mut self, id: u64, FilesForAProgram { given, contents: mut files, .. }: FilesForAProgram) {
+        self.stats.programs_that_ended += 1;
+        self.stats.secrets_said_by_programs += files.iter().any(|(p, _)| p.starts_with("secret")) as u64;
+        files.sort_by_key(|(p, _)| !p.starts_with("secret"));
+        let said: Vec<u8> = files.iter().flat_map(|(_, content)| content.iter().take(4000).copied()).collect();
+        let written: Vec<u8> = files.iter().filter(|(p, _)| p.starts_with('f')).flat_map(|(_, content)| content.iter().take(900).copied()).collect();
+        let path = format!("f{}", self.rng.below(6));
+        let after = match self.rng.below(5) {
+            0 => After::Gone,
+            1 => After::CannotBeRead("it's too large".into()),
+            2 => After::Has([&[0, 200], &written[..]].concat()),
+            _ => After::Has(written),
+        };
+        let ran = Ran { given, said, said_more_than_there_was_room_for: self.rng.below(2) == 0, ended: Ended::ByItself("It ended by itself.".into()), changed: vec![(path, after)], files_left_out: 0 };
+        let now = self.now;
+        let r = self.rt().program_done(now, id, Ok(ran));
+        self.unwrap_or_restart(r);
+    }
+
     fn start_work_and_end_what_is_due(&mut self) {
+        if self.rt().state().programs.is_none() && self.rng.below(4) == 0 {
+            self.find_programs();
+        }
         let has_just_started_or_lost_it = self.rt().state().network.is_none();
         if has_just_started_or_lost_it && self.rng.below(4) == 0 {
             self.toggle_network();
@@ -615,7 +655,8 @@ impl World {
             }
             let slow = if self.faults && self.rng.below(12) == 0 { 200_000 } else { 0 };
             let due = now + self.rng.below(4000) + slow;
-            self.work.push(Work { due, start });
+            let files_for_a_program = self.rt().files_for_a_program(start.id);
+            self.work.push(Work { due, start, files_for_a_program });
         }
         let mut i = 0;
         while i < self.work.len() {
@@ -643,6 +684,10 @@ impl World {
                         self.turns_that_went_back_themselves.insert(*turn);
                     }
                     EffectResult::Ok(reply)
+                }
+                (EffectKind::Program(_), _) => {
+                    self.program_done(w.start.id, w.files_for_a_program);
+                    continue;
                 }
                 (EffectKind::Update { from }, _) => {
                     let is_not_done_yet = *from == self.computer_outside.says.now.name;
@@ -754,7 +799,7 @@ impl World {
         let s = self.rt.as_ref().expect("machine is on").state();
         assert!(s.turns.is_empty(), "stuck turns: {:?}", s.turns);
         assert!(s.effects.is_empty(), "stuck effects: {:?}", s.effects);
-        assert!(!s.updating, "stuck update: {:?}", s.versions);
+        assert!(!s.updating, "seed {}: stuck update: {:?}", self.seed, s.versions);
         assert_eq!(s.versions, Some(self.computer_outside.says.clone()), "seed {}: versions", self.seed);
     }
 }

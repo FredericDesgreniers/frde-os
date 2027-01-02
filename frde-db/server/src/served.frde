@@ -1,6 +1,6 @@
 use fos_json::{json, Map, Value as Json};
-use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, Lent, Period, Place, Refusal, Rights, Session, Start, Tx, Value, WatchId, Which, Woken, Write, FOREVER, LABEL, SINCE_EVER};
-use std::collections::{BTreeMap, BTreeSet};
+use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, HowFull, Lent, Period, Place, Refusal, Rights, Room, Session, Start, Tx, Value, WatchId, Which, Whose, Woken, Write, FOREVER, LABEL, SINCE_EVER};
+use std::{borrow::Borrow, collections::{BTreeMap, BTreeSet}};
 
 const THE_ONLY_TENANT: u32 = 1;
 pub const WHOEVER_HAS_THIS_COMPUTER: &[u8] = b"this computer";
@@ -28,6 +28,34 @@ type Lines = Vec<Json>;
 
 const EVENTS_AT_FIRST: usize = 100;
 const EVENTS_LOOKED_THROUGH_AT_ONCE: usize = 10_000;
+
+const NAMES_AT_FIRST: usize = 200;
+const BLOCKS_READ_FOR_THE_ROOM: usize = 400;
+
+type ByWhose<K> = BTreeMap<K, Room>;
+
+fn add_to<K: Ord + ToOwned<Owned = O> + ?Sized, O: Ord + Borrow<K>>(all: &mut ByWhose<O>, whose: &K, room: Room) {
+    match all.get_mut(whose) {
+        Some(sum) => *sum = both(*sum, room),
+        None => {
+            all.insert(whose.to_owned(), room);
+        }
+    }
+}
+fn both(a: Room, b: Room) -> Room {
+    Room { bytes: a.bytes + b.bytes, facts: a.facts + b.facts }
+}
+fn takes(what: &str, which: Json, room: Room) -> Json {
+    json!({ what: which, "bytes": room.bytes, "facts": room.facts })
+}
+
+fn the_largest<K>(all: ByWhose<K>, most: usize) -> (Vec<(K, Room)>, Option<(usize, Room)>) {
+    let mut all: Vec<(K, Room)> = all.into_iter().collect();
+    all.sort_by_key(|(_, room)| std::cmp::Reverse(room.bytes));
+    let others = all.split_off(most.min(all.len()));
+    let sum = others.iter().fold(Room { bytes: 0, facts: 0 }, |sum, (_, room)| both(sum, *room));
+    (all, (!others.is_empty()).then_some((others.len(), sum)))
+}
 
 #[derive(Debug, PartialEq)]
 pub enum Wrong {
@@ -162,7 +190,7 @@ fn up_to(at: At) -> Json {
 impl<D: BlockDevice> Served<D> {
     pub fn new(db: Db<D>) -> Result<Served<D>, Wrong> {
         let may_do_all = Lent { tenant: THE_ONLY_TENANT, user: WHOEVER_HAS_THIS_COMPUTER, grants: vec![Grant::under(Rights::ALL, b"")] };
-        let mut s = Served { guard: Guard::that_lends(db, may_do_all), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new() };
+        let mut s = Served { guard: Guard::that_lends(db, may_do_all).of_only_one_tenant(THE_ONLY_TENANT), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new() };
         s.is_named(NAME_OF_THE_LABEL.into(), LABEL);
         let mut all = vec![];
         let db = s.guard.as_the_owner();
@@ -229,8 +257,10 @@ impl<D: BlockDevice> Served<D> {
             self.history(user, time, question)
         } else if has("events") {
             self.events(user, time, question)
+        } else if has("room") {
+            self.room(user, time, question)
         } else {
-            Err("ask with `write`, `look`, `history`, `events` or `follow`".into())
+            Err("ask with `write`, `look`, `history`, `events`, `room` or `follow`".into())
         }
     }
 
@@ -397,6 +427,38 @@ impl<D: BlockDevice> Served<D> {
         if without_a_list > 0 {
             last["without_a_list"] = json!(without_a_list);
         }
+        out.push(last);
+        Ok(out)
+    }
+
+    fn room(&mut self, user: &[u8], time: i64, question: &Json) -> Result<Lines, Wrong> {
+        let name = text(question, "room")?;
+        let most = whole_number(question, "most")?.map_or(NAMES_AT_FIRST, |n| n.max(0) as usize);
+        let mut session = self.session(user, time)?;
+        let mut last = up_to(session.now());
+        let (mut names, mut attributes, mut own) = (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
+        let all_were_read = session.what_takes_room(which(name), BLOCKS_READ_FOR_THE_ROOM, &mut |whose, room| match whose {
+            Whose::Thing { entity, attribute } => {
+                let after = &entity[name.len()..];
+                let next = after.iter().position(|b| *b == b'/').map_or(after.len(), |slash| slash + 1);
+                add_to(&mut names, &entity[..name.len() + next], room);
+                add_to(&mut attributes, &attribute, room);
+            }
+            Whose::Index { .. } => add_to(&mut own, "indexes", room),
+            Whose::IdsOfWrites => add_to(&mut own, "ids of writes", room),
+            Whose::WhatIsPlanned => add_to(&mut own, "what is planned", room),
+            Whose::TheSystem | Whose::AnotherTenant => add_to(&mut own, "rights and settings", room),
+        })?;
+        let (Some(all_were_read), Some(HowFull { used, .. })) = (all_were_read, session.how_full_it_is()) else { return Err("only who may see everything hears what takes the room".into()) };
+        last["whole"] = json!({
+            "log": used.bytes_before_the_files * used.copies, "journal": used.journal_bytes * used.copies, "facts": (used.live_bytes + used.buried_bytes) * used.copies, "copies": used.copies,
+        });
+        last["all_was_read"] = json!(all_were_read);
+        let (names, others) = the_largest(names, most);
+        let mut out: Lines = names.into_iter().map(|(n, room)| takes("name", json!(String::from_utf8_lossy(&n)), room)).collect();
+        out.extend(others.map(|(how_many, room)| takes("others", json!(how_many), room)));
+        out.extend(the_largest(attributes, usize::MAX).0.into_iter().map(|(a, room)| takes("attribute", json!(self.names.get(&a)), room)));
+        out.extend(the_largest(own, usize::MAX).0.into_iter().map(|(what, room)| takes("own", json!(what), room)));
         out.push(last);
         Ok(out)
     }

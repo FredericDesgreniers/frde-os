@@ -1,4 +1,4 @@
-// What a program is told when it's made: `d.sh` and `n.sh` turn on `told`.
+// What a program is told when it's made: `./os language programs` and `webassembly` turn on `told`.
 macro_rules! told {
     () => { cfg!(feature = "told") };
 }

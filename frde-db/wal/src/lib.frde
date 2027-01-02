@@ -18,6 +18,9 @@ const HEADER: usize = 48;
 const MAGIC: &[u8; 8] = b"FRDEDBW1";
 const BLOCKS_AT_ONCE: u64 = 64;
 const FEWEST_BLOCKS: u64 = 8;
+const IS_ONLY_IN_FILES: u32 = u32::MAX;
+const WAS_CLEARED: u32 = u32::MAX - 1;
+const MAY_BE_ONLY_IN_FILES: u32 = u32::MAX - 2;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Place {
@@ -49,11 +52,25 @@ pub struct Wal {
     used: u64,
 }
 
+#[must_use]
+pub struct LeftOut {
+    block: u64,
+    raw: Vec<u8>,
+}
+
+impl LeftOut {
+    pub fn is_saved_elsewhere<D: BlockDevice>(self, disk: &mut Mirrors<D>) -> Result<(), IoError> {
+        disk.write(self.block, &self.raw)?;
+        disk.flush()
+    }
+}
+
 #[derive(Debug)]
 pub struct Recovered {
     pub wal: Wal,
     pub records: Vec<(Vec<u8>, Place)>,
     pub torn_tail: bool,
+    pub one_more_may_be_in_files: bool,
 }
 
 struct Header {
@@ -149,6 +166,22 @@ impl Wal {
         Ok(())
     }
 
+    // WHY: a record that is too large for the ring has its number there all the same. So whoever reads on from before it finds that it's missing, and doesn't pass over it.
+    // Its first block says that it may be in a root, and is there before any root is. So if it's cut off, who can't read all roots knows. The second one says that it's saved.
+    pub fn leaves_one_out<D: BlockDevice>(&mut self, disk: &mut Mirrors<D>) -> Result<LeftOut, IoError> {
+        let mut h = Header { salt: self.salt, index: self.next.index, len: MAY_BE_ONLY_IN_FILES, chain: self.next.chain, payload_sum: 0, sum: 0 };
+        let mut raw = vec![0; BLOCK];
+        raw[..HEADER].copy_from_slice(&h.encode());
+        let block = self.first_block + self.next.offset;
+        disk.write(block, &raw)?;
+        disk.flush()?;
+        h.len = IS_ONLY_IN_FILES;
+        raw[..HEADER].copy_from_slice(&h.encode());
+        self.next = Place { offset: (self.next.offset + 1) % self.blocks, index: h.index + 1, chain: h.sum };
+        self.used += 1;
+        Ok(LeftOut { block, raw })
+    }
+
     pub fn let_go_before(&mut self, place: Place) {
         self.oldest = place;
         self.used = self.blocks_between(place, self.next);
@@ -164,6 +197,7 @@ impl Wal {
         }
     }
 
+    // WHY: an empty ring would tell whoever reads on from an older place that nothing came after it. So what is cleared says up to where it was.
     pub fn clear_unused<D: BlockDevice>(&self, disk: &mut Mirrors<D>, at: &mut u64) -> Option<bool> {
         if *at >= self.blocks {
             return None;
@@ -173,7 +207,13 @@ impl Wal {
         while *at < self.blocks && *at < from + BLOCKS_AT_ONCE && is_used(*at) == is_used(from) {
             *at += 1;
         }
-        Some(is_used(from) || disk.clear(self.first_block + from, *at - from))
+        Some(is_used(from) || disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize)))
+    }
+
+    fn says_up_to_where_it_was(&self) -> Vec<u8> {
+        let mut block = vec![0; BLOCK];
+        block[..HEADER].copy_from_slice(&Header { salt: self.salt, index: self.oldest.index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }.encode());
+        block
     }
 
     pub fn recover<D: BlockDevice>(disk: &mut Mirrors<D>, first_block: u64, blocks: u64, salt: u64, from: Place) -> Result<Recovered, RecoverError> {
@@ -182,10 +222,19 @@ impl Wal {
         let mut ring = ReadAhead::new(first_block, blocks);
         while let Some(payload) = wal.next_record(disk, &mut ring)? {
             records.push((payload, wal.next));
+            let has_only_what_each_copy_kept_of_another_round = wal.used > wal.blocks;
+            if has_only_what_each_copy_kept_of_another_round {
+                return Err(RecoverError::Lost { index: wal.next.index });
+            }
         }
-        let torn_tail = wal.nothing_was_saved_after_this(disk, &mut ring)?;
+        let (torn_tail, one_more_may_be_in_files) = wal.nothing_was_saved_after_this(disk, &mut ring)?;
         disk.flush().map_err(|_| RecoverError::Io)?;
-        Ok(Recovered { wal, records, torn_tail })
+        Ok(Recovered { wal, records, torn_tail, one_more_may_be_in_files })
+    }
+
+    pub fn repair<D: BlockDevice>(&self, disk: &mut Mirrors<D>) -> Result<(), RecoverError> {
+        Wal::recover(disk, self.first_block, self.blocks, self.salt, self.oldest)?;
+        Ok(())
     }
 
     fn next_record<D: BlockDevice>(&mut self, disk: &mut Mirrors<D>, ring: &mut ReadAhead) -> Result<Option<Vec<u8>>, RecoverError> {
@@ -235,20 +284,22 @@ impl Wal {
         Ok(is_whole.then_some((raw, h.len, h.sum)))
     }
 
-    fn nothing_was_saved_after_this<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead) -> Result<bool, RecoverError> {
+    fn nothing_was_saved_after_this<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead) -> Result<(bool, bool), RecoverError> {
         let end_of_the_lost_one_at_most = self.blocks.min(2 * self.most_blocks_of_a_record() + 1);
-        let mut torn = false;
+        let (mut torn, mut may_be_in_files) = (false, false);
         for copy in 0..COPIES {
             for n in 0..end_of_the_lost_one_at_most {
                 let raw = ring.read(disk, copy, (self.next.offset + n) % self.blocks, 1).map_err(|_| RecoverError::Io)?;
                 let Some(h) = Header::decode(&raw).filter(|h| h.salt == self.salt) else { continue };
-                if h.index > self.next.index {
+                let is_only_in_files = h.index == self.next.index && h.len == IS_ONLY_IN_FILES;
+                if h.index > self.next.index || is_only_in_files {
                     return Err(RecoverError::Lost { index: self.next.index });
                 }
-                torn |= h.index == self.next.index;
+                torn |= h.index == self.next.index && h.len != WAS_CLEARED;
+                may_be_in_files |= h.index == self.next.index && h.len == MAY_BE_ONLY_IN_FILES;
             }
         }
-        Ok(torn)
+        Ok((torn, may_be_in_files))
     }
 }
 

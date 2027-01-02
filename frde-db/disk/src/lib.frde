@@ -73,6 +73,7 @@ pub struct Mirrors<D> {
     dev: D,
     blocks_of_a_copy: u64,
     failed: bool,
+    only_reads: bool,
     writes_missed_by_a_copy: u64,
     repaired: u64,
 }
@@ -80,7 +81,7 @@ pub struct Mirrors<D> {
 impl<D: BlockDevice> Mirrors<D> {
     pub fn new(dev: D) -> Mirrors<D> {
         let blocks_of_a_copy = dev.blocks() / COPIES;
-        Mirrors { dev, blocks_of_a_copy, failed: false, writes_missed_by_a_copy: 0, repaired: 0 }
+        Mirrors { dev, blocks_of_a_copy, failed: false, only_reads: false, writes_missed_by_a_copy: 0, repaired: 0 }
     }
 
     // WHY: a device that grew keeps its second copy where it was.
@@ -93,6 +94,13 @@ impl<D: BlockDevice> Mirrors<D> {
     }
     pub fn gives_up(&mut self) {
         self.failed = true;
+    }
+    // WHY: whoever can't read all of a device may not know what is the newest on it. Repairing one copy from the other could then write the old over the new.
+    pub fn only_reads(&mut self, for_now: bool) {
+        self.only_reads = for_now;
+    }
+    pub fn is_only_read(&self) -> bool {
+        self.only_reads
     }
     pub fn has_failed(&self) -> bool {
         self.failed
@@ -111,7 +119,7 @@ impl<D: BlockDevice> Mirrors<D> {
     }
 
     pub fn write(&mut self, block: u64, bytes: &[u8]) -> Result<(), IoError> {
-        if self.failed {
+        if self.failed || self.only_reads {
             return Err(IoError);
         }
         let written = (0..COPIES).filter(|c| self.dev.write(c * self.blocks_of_a_copy + block, bytes).is_ok()).count() as u64;
@@ -129,7 +137,7 @@ impl<D: BlockDevice> Mirrors<D> {
         self.dev.keeps_what_was_given_back_out_of_reach()
     }
     pub fn nobody_needs(&mut self, block: u64, blocks: u64) {
-        if !self.failed {
+        if !self.failed && !self.only_reads {
             (0..COPIES).for_each(|c| self.dev.nobody_needs(c * self.blocks_of_a_copy + block, blocks));
         }
     }
@@ -139,6 +147,9 @@ impl<D: BlockDevice> Mirrors<D> {
     }
 
     pub fn write_copy(&mut self, copy: u64, block: u64, bytes: &[u8]) -> Result<(), IoError> {
+        if self.only_reads {
+            return Err(IoError);
+        }
         self.dev.write(copy * self.blocks_of_a_copy + block, bytes)?;
         self.repaired += 1;
         Ok(())
@@ -198,22 +209,25 @@ impl<D: BlockDevice> Mirrors<D> {
     }
 
     pub fn clear(&mut self, block: u64, blocks: u64) -> bool {
-        let mut cleared = true;
+        self.write_over(block, &vec![0; blocks as usize * BLOCK])
+    }
+
+    pub fn write_over(&mut self, block: u64, bytes: &[u8]) -> bool {
+        if self.only_reads {
+            return false;
+        }
+        let mut done = true;
+        let mut is_there = vec![0; bytes.len()];
         for copy in 0..COPIES {
-            let mut buf = vec![0; blocks as usize * BLOCK];
-            let is_clear = |b: &[u8]| b.as_chunks::<16>().0.iter().all(|x| u128::from_ne_bytes(*x) == 0);
-            if self.read_copy(copy, block, &mut buf).is_ok() && is_clear(&buf) {
+            let first = copy * self.blocks_of_a_copy + block;
+            if self.dev.read(first, &mut is_there).is_ok() && is_there == bytes || self.dev.write(first, bytes).is_ok() {
                 continue;
             }
-            buf.fill(0);
-            if self.dev.write(copy * self.blocks_of_a_copy + block, &buf).is_ok() {
-                continue;
-            }
-            for b in block..block + blocks {
-                cleared &= self.dev.write(copy * self.blocks_of_a_copy + b, &buf[..BLOCK]).is_ok();
+            for (at, one) in (first..).zip(bytes.chunks(BLOCK)) {
+                done &= self.dev.write(at, one).is_ok();
             }
         }
-        cleared
+        done
     }
 }
 

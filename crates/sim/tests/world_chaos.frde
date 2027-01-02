@@ -5,11 +5,11 @@ fn steps(seed: u64) -> u64 {
     if seed >= LONG_ENOUGH_TO_FORGET_THE_OLDEST { 6000 } else { 300 }
 }
 
-// WHY: a test ends itself after five minutes, because then it's stuck. On a busy computer, four long lives take more than that.
-fn end_itself_unless_it_gets_to_the_next_life_in_five_minutes() {
+// WHY: a test ends itself after a quarter of an hour, because then it's stuck. On a busy computer, four long lives take more than that.
+fn end_itself_unless_it_gets_to_the_next_life_in_a_quarter_of_an_hour() {
     const ALARM: u64 = 37;
     // SAFETY: that is what it is on 64-bit Linux, and it touches no memory.
-    unsafe { std::arch::x86_syscall(ALARM, 300, 0, 0, 0, 0, 0) };
+    unsafe { std::arch::x86_syscall(ALARM, 900, 0, 0, 0, 0, 0) };
 }
 
 fn runs(first: u64) {
@@ -18,7 +18,7 @@ fn runs(first: u64) {
     let count = if long { count.div_ceil(15) } else { count };
     let mut t = Stats::default();
     for seed in rounds(first..first + count) {
-        end_itself_unless_it_gets_to_the_next_life_in_five_minutes();
+        end_itself_unless_it_gets_to_the_next_life_in_a_quarter_of_an_hour();
         let mut w = World::new(seed);
         w.run(steps(seed));
         let s = &w.stats;
@@ -53,13 +53,15 @@ fn runs(first: u64) {
         t.long_answers_that_made_way += s.long_answers_that_made_way;
         t.approved += s.approved;
         t.approvals_tried_again += s.approvals_tried_again;
+        t.programs_that_ended += s.programs_that_ended;
+        t.secrets_said_by_programs += s.secrets_said_by_programs;
         t.commands_that_agents_tried.extend(&s.commands_that_agents_tried);
     }
     println!("{t:?}");
     if !all_rounds() {
         return;
     }
-    let each_was_there_to_be_checked = [t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.states_saved, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_batch_that_is_too_large_to_keep, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again].iter().all(|&n| n > 0);
+    let each_was_there_to_be_checked = [t.crashes, t.disk_failures, t.delivered, t.uncertain, t.turns, t.fetched, t.outages, t.states_saved, t.unwritten, t.app_inputs, t.answers_from_the_web_for_apps, t.looks_back, t.rewinds, t.updated, t.erased, t.secrets_behind_text_added_in_front, t.secrets_erased_by_agents, t.secrets_erased_in_a_batch_that_is_too_large_to_keep, t.secrets_written_by_agents, t.secrets_read_by_agents, t.secrets_read_by_code_of_agents, t.looks_at_what_is_being_erased, t.undone_requests, t.files_that_undo_left_alone, t.long_answers_put_in_files, t.long_answers_that_made_way, t.approved, t.approvals_tried_again, t.programs_that_ended, t.secrets_said_by_programs].iter().all(|&n| n > 0);
     assert!(each_was_there_to_be_checked, "{t:?}");
     assert!(t.rotted > 2 * t.rot_spared_next_to_breaks, "{} blocks rotted, {} didn't", t.rotted, t.rot_spared_next_to_breaks);
     assert!(!long || t.forgot_the_oldest > 0);

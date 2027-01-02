@@ -15,8 +15,16 @@ pub const WHERE_A_QUEUE_READS_THEM: &str = "FRDE_STEPS";
 
 pub const HAS_TURN: &str = "FRDE_OS_HAS_TURN";
 
+// WHY: whoever asks the queue itself is sent here first, and without it also whoever was already here.
+const SAYS_THAT_OS_LOOKED_AT_IT: &str = "FRDE_OS_LOOKED_AT_IT";
+
 pub fn a_queue_started_this() -> bool {
     env::var_os(WHERE_A_QUEUE_READS_THEM).is_some()
+}
+
+// WHY: only what the queue made itself decides what lands, and what this starts can't see any more that it was the queue.
+pub fn what_programs_of_a_queue_are_told() -> Vec<(String, String)> {
+    if a_queue_started_this() { vec![(frde_tools::shared::MAKES_ITS_OWN.into(), "yes".into())] } else { vec![] }
 }
 
 fn line(step: &str, state: &str, said: &str) -> String {
@@ -36,12 +44,29 @@ pub fn begins(step: &str) {
     tell(|| line(step, "runs", ""));
 }
 
-pub fn was_tried(step: &str) {
-    tell(|| line(step, "tried", ""));
-}
-
 pub fn ends(step: &str, ok: bool, said: &str) {
     tell(|| line(step, if ok { "ok" } else { "failed" }, said));
+}
+
+pub fn was_known(step: &str) {
+    tell(|| line(step, "known", ""));
+}
+
+pub struct Added {
+    pub name: String,
+    pub waits_for: Vec<String>,
+    pub was_known: bool,
+}
+
+fn line_of_those(all: &[Added]) -> String {
+    let all: Vec<_> = all.iter().map(|a| json!([a.name, a.waits_for, a.was_known])).collect();
+    format!("{}\n", json!({ "adds": all }))
+}
+
+pub fn adds(all: &[Added]) {
+    if !all.is_empty() {
+        tell(|| line_of_those(all));
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -59,7 +84,7 @@ fn queue_that_answers(program: &Path, this: ComesFrom) -> Option<Command> {
 }
 
 // WHY: one worker that does all of them keeps what it built, and lets who waits see why.
-pub fn let_the_queue_do_it_if_this_computer_has_one(words: &[&str]) {
+pub fn let_the_queue_do_it_if_this_computer_has_one(what: &str, options: &[(&str, bool)]) {
     let this = match () {
         () if a_queue_started_this() => ComesFrom::TheQueue,
         () if env::var_os(HAS_TURN).is_some() => ComesFrom::ALandingThatHasTheTurn,
@@ -67,7 +92,7 @@ pub fn let_the_queue_do_it_if_this_computer_has_one(words: &[&str]) {
     };
     let program = PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".local/bin/frde-land");
     if let Some(mut queue) = queue_that_answers(&program, this) {
-        let why = queue.args(words).current_dir(root()).exec();
+        let why = queue.arg(what).args(options.iter().filter(|(_, on)| *on).map(|(option, _)| option)).env(SAYS_THAT_OS_LOOKED_AT_IT, "yes").current_dir(root()).exec();
         eprintln!("{}: {why}", program.display());
         exit(1);
     }
@@ -84,6 +109,12 @@ mod tests {
         assert_eq!(said.matches('\n').count(), 1);
         let v: fos_json::Value = fos_json::from_str(&said).unwrap();
         assert_eq!((v["step"].as_str(), v["state"].as_str(), v["said"].as_str()), (Some("tests/a"), Some("failed"), Some("two\nlines \"and\" more")));
+    }
+
+    #[test]
+    fn what_waits_for_what_is_one_line_too() {
+        let said = line_of_those(&[Added { name: "tests/a b".into(), waits_for: vec!["builds/a".into()], was_known: true }]);
+        assert_eq!(said, "{\"adds\":[[\"tests/a b\",[\"builds/a\"],true]]}\n");
     }
 
     #[test]

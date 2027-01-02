@@ -1,7 +1,7 @@
 use crate::{
     kept::{apply_and_say_which_files_changed, file_then, CannotOpen, Erasing, FileThen, Happened, Kept, Opened},
     library::Extension,
-    model::{LARGEST_TREE_TO_SHOW, model_request, parse_command, parse_reply, said_so_far},
+    model::{LARGEST_TREE_TO_SHOW, LeftByOthers, model_request, parse_command, parse_reply, said_so_far},
     past::{self, GoOnBefore, Hit, Loaded, Moment, Reads},
     permits::{Checks, Passkey, What},
     system::{system_app, HOME, SYSTEM_APPS},
@@ -92,6 +92,8 @@ pub struct Runtime<D> {
     from_screen: u64,
     news_for_who_follows: Option<Vec<News>>,
     times_only_a_picture_changed: u64,
+    #[cfg(feature = "programs")]
+    pub(crate) window_changed_at: u64,
     bytes_of_commands_that_wait: usize,
     inputs_of_apps_in_a_row: u32,
     scripting: bool,
@@ -233,7 +235,7 @@ impl<D: BlockDevice> Runtime<D> {
             kept, state, not_durable_yet: Vec::new(), scripting: false, quoted: Default::default(), a_script_only_printed: false, named_but_not_read: Default::default(),
             steps_of_code: Cell::new(0), cause: None, clock_went_back_by, now, most_bytes_to_keep, learned: BTreeMap::new(), work_of_apps_that_goes_first: 0,
             times_that_apps_made_others_wait: 0, last_tick_of_those_on_a_screen: BTreeMap::new(), uses: 0, turn_that_asks: None, someone_else_asked_too: false,
-            no_turn_waits_for_this: false, bytes_of_commands_that_wait: 0, from_screen: 0, news_for_who_follows: None, times_only_a_picture_changed: 0,
+            no_turn_waits_for_this: false, bytes_of_commands_that_wait: 0, from_screen: 0, news_for_who_follows: None, times_only_a_picture_changed: 0, #[cfg(feature = "programs")] window_changed_at: 0,
             inputs_of_apps_in_a_row: 0, something_may_not_wait: false, oldest_not_durable_at: 0, gone_from_history_but_not_yet_said: Vec::new(),
             loaded: None, times_unpacked: 0, last_looked_back_at: 0, oldest_kept: None, unfinished_answer: None, library,
             account_that_the_person_can_be_asked_for: None, heard_of_versions_since_the_start: false, checks: None, jobs: BTreeMap::new(),
@@ -339,7 +341,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.steps_of_code.get()
     }
 
-    fn tick(&mut self, now: u64) {
+    pub(crate) fn tick(&mut self, now: u64) {
         self.now = (now + self.clock_went_back_by).max(self.state.now);
         self.inputs_of_apps_in_a_row = 0;
         self.steps_of_code.set(0);
@@ -348,7 +350,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.from_screen = THE_MACHINES_OWN_SCREEN;
     }
 
-    fn emit(&mut self, by: &Actor, body: Body) {
+    pub(crate) fn emit(&mut self, by: &Actor, body: Body) {
         let cause = self.cause.filter(|c| *c <= self.state.events);
         let asker = self.turn_that_asks.filter(|_| matches!(by, Actor::View { .. }) && !self.someone_else_asked_too);
         let ev = Event { at: self.now, by: by.clone(), cause, asker, screen: self.from_screen, body };
@@ -410,7 +412,7 @@ impl<D: BlockDevice> Runtime<D> {
         (self.quoted, self.named_but_not_read) = of_whoever_does_this;
     }
 
-    fn emit_on(&mut self, screen: Option<u64>, by: &Actor, body: Body) {
+    pub(crate) fn emit_on(&mut self, screen: Option<u64>, by: &Actor, body: Body) {
         let from = self.from_screen;
         self.from_screen = screen.unwrap_or(from);
         self.emit(by, body);
@@ -422,7 +424,7 @@ impl<D: BlockDevice> Runtime<D> {
         self.state.place(shows.unwrap_or(self.state.screen_last_used))
     }
 
-    fn commit(&mut self) -> Result<(), Fatal> {
+    pub(crate) fn commit(&mut self) -> Result<(), Fatal> {
         self.let_answers_that_nobody_asked_to_keep_make_way();
         if self.not_durable_yet.is_empty() {
             return Ok(());
@@ -958,8 +960,7 @@ impl<D: BlockDevice> Runtime<D> {
             }
         }
         let what_each_can_be_asked_to_do = self.what_each_app_can_be_asked_to_do(cant_wait)?;
-        let in_doubt = self.state.effects.values().filter(|e| e.state == EffectState::Unknown);
-        in_doubt.for_each(|e| self.quoted.list(&e.of));
+        LeftByOthers::in_the(&self.state).note_what_it_may_quote(&self.quoted);
         let may_quote = self.what_this_may_quote(false);
         self.quoted.clear();
         Some(AppsForTheModel { as_someone_sees_them: apps, what_each_can_be_asked_to_do, may_quote })
@@ -1448,13 +1449,18 @@ impl<D: BlockDevice> Runtime<D> {
                 }
                 Ok(())
             }
+            #[cfg(feature = "programs")]
+            Command::Program(p) => {
+                p.check(s)?;
+                self.room(0, s.bytes_that_an_effect_adds(&EffectKind::Program(p.clone()), &self.what_this_may_quote(false)))
+            }
             Command::Power { .. } => {
                 let already = s.effects.values().any(|e| matches!(e.kind, EffectKind::Power { .. }));
                 need(!already, "already shutting down")
             }
             Command::Update => need(s.versions.is_some(), "this system can't update itself here: whoever runs the computer that it's on does that"),
             Command::Resolve { id, .. } => need(
-                s.effects.get(id).is_some_and(|e| e.state == EffectState::Unknown),
+                s.effects.get(id).is_some_and(|e| e.state == EffectState::Unknown || e.kind.is_a_program()),
                 "there's nothing to settle",
             ),
             Command::AccountSkip { account } => need(s.what_the_person_wants_from_an_account(account).next().is_some(), "nothing waits for that account"),
@@ -1526,7 +1532,7 @@ impl<D: BlockDevice> Runtime<D> {
         }
         let room = self.most_bytes_to_keep.saturating_sub(self.state.bytes_that_stay() + file_size(MAX_PATH, 0, &of));
         let content = &text[..text.floor_char_boundary(room)];
-        let path = format!("{name}{}", self.state.events);
+        let path = self.state.a_name_that_no_file_has(format!("{name}{}", self.state.events));
         self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: content.into(), is_an_answer_that_nobody_asked_to_keep: !a_person_wrote_it, of });
         Some(KeptInAFile { path, whole: content.len() == text.len() })
     }
@@ -1561,7 +1567,7 @@ impl<D: BlockDevice> Runtime<D> {
             Command::BudgetSet { dollars } => self.emit(by, Body::BudgetChanged { millionths: millionths(dollars) }),
             Command::CancelTurn { turn } => {
                 let asked_by_nobody_else = |e: &Effect| e.by == Actor::Agent { turn } || (e.turn_that_waits, e.asker) == (Some(turn), Some(turn));
-                let ends_with_it = |e: &Effect| asked_by_nobody_else(e) && matches!(e.state, EffectState::Waiting { .. });
+                let ends_with_it = |e: &Effect| asked_by_nobody_else(e) && (matches!(e.state, EffectState::Waiting { .. }) || e.kind.is_a_program());
                 let waiting: Vec<u64> = self.state.effects.iter().filter(|(_, e)| ends_with_it(e)).map(|(id, _)| *id).collect();
                 for id in waiting {
                     self.emit(by, Body::EffectResolved { id, again: false });
@@ -1743,6 +1749,8 @@ impl<D: BlockDevice> Runtime<D> {
             Command::ThemeSet { name } => self.emit(by, Body::ThemeChanged { name }),
             Command::Notice { text } => self.emit(by, Body::Noticed { text: speakable(&text) }),
             Command::MessageSend { to, body } => self.request(by, EffectKind::Send { to, body }),
+            #[cfg(feature = "programs")]
+            Command::Program(p) => self.request(by, EffectKind::Program(p)),
             Command::Power { reboot } => self.request(by, EffectKind::Power { reboot }),
             Command::Update => {
                 let from = self.state.versions.as_ref().map_or(String::new(), |v| v.now.name.clone());
@@ -1801,7 +1809,7 @@ impl<D: BlockDevice> Runtime<D> {
         Outcome::Done(done)
     }
 
-    fn request(&mut self, by: &Actor, effect: EffectKind) {
+    fn request(&mut self, by: &Actor, mut effect: EffectKind) {
         let id = self.state.next_id();
         if effect.watches() {
             let of_what_happens_now = (self.turn_that_asks.take(), self.cause.take());
@@ -1811,11 +1819,29 @@ impl<D: BlockDevice> Runtime<D> {
             return;
         }
         let turn = self.turn_that_waits_for_this(by);
-        let of = match effect {
+        let of = match &effect {
             EffectKind::Web(_) | EffectKind::Send { .. } => self.what_this_may_quote(false),
+            #[cfg(feature = "programs")]
+            EffectKind::Program(_) => self.what_this_may_quote(false),
             EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. } | EffectKind::App { .. } => vec![],
         };
+        if self.state.is_erasing_what_these_may_quote(&of) {
+            effect.forget_what_it_was_given();
+        }
         self.emit(by, Body::EffectRequested { id, effect, turn_that_waits: turn, of });
+    }
+
+    pub(crate) fn most_bytes_to_keep(&self) -> usize {
+        self.most_bytes_to_keep
+    }
+    pub(crate) fn room_for_a_file(&self, of: &[String]) -> usize {
+        self.most_bytes_to_keep.saturating_sub(self.state.bytes_that_stay() + file_size(MAX_PATH, 0, of))
+    }
+
+    pub(crate) fn do_for_an_effect(&mut self, effect: &Effect, command: Command) -> Result<(), String> {
+        self.check(&command)?;
+        self.led_by_unless_it_began_earlier(effect.cause, |rt| rt.on_behalf_of_who_asked(effect, |rt| rt.perform(&effect.by, command, Trial::Worked)));
+        Ok(())
     }
 
     fn turn_that_waits_for_this(&self, by: &Actor) -> Option<u64> {
@@ -1869,7 +1895,8 @@ impl<D: BlockDevice> Runtime<D> {
     fn finish(&mut self, id: u64, result: EffectResult) {
         self.unfinished_answer.take_if(|(of, _)| *of == id);
         let Some(effect) = self.state.effects.get(&id).cloned() else { return };
-        if effect.attempts > 0 {
+        let a_program_can_end_before_it_starts = effect.kind.is_a_program();
+        if effect.attempts > 0 || a_program_can_end_before_it_starts {
             self.led_by_unless_it_began_earlier(effect.cause, |rt| rt.take_result(id, effect, result));
         }
     }
@@ -1947,7 +1974,7 @@ impl<D: BlockDevice> Runtime<D> {
                 } else if !answer_is_dropped && its_turn_goes_on && body.chars().nth(SHOWN_UNLESS_IT_ASKS_FOR_MORE).is_some() {
                     let is_made_from_no_file = effect.of.is_empty();
                     let host = if is_made_from_no_file { cut(w.host(), 60) } else { "answer".into() };
-                    let path = format!("web/{host} {id}");
+                    let path = self.state.a_name_that_no_file_has(format!("web/{host} {id}"));
                     self.emit(&Actor::System, Body::FileWritten { path: path.clone(), content: body, is_an_answer_that_nobody_asked_to_keep: true, of: effect.of.clone() });
                     self.note_its_end_and_what_that_may_quote(id, EffectResult::Filed { status, path, truncated });
                 } else {
@@ -2185,6 +2212,9 @@ impl<D: BlockDevice> Runtime<D> {
         for name in self.state.apps_that_worked_on_it_each_time_the_system_went_down() {
             self.emit(&Actor::System, Body::AppFailed { name, input: Input::Tick, error: WENT_DOWN.into() });
         }
+        for id in self.state.programs_that_ran_each_time_the_system_went_down() {
+            self.finish(id, EffectResult::Failed("the system went down each time that it ran, so it isn't started again".into()));
+        }
         let effects = &self.state.effects;
         self.jobs.retain(|id, _| effects.contains_key(id));
         let jobs = &self.jobs;
@@ -2223,7 +2253,7 @@ impl<D: BlockDevice> Runtime<D> {
         for (id, waits) in changed {
             let body = match waits {
                 true => Body::EffectRetry { id, not_before: self.now, reason: "other apps use the memory".into() },
-                false => Body::EffectStarted { id, apps_may_have_shown_the_model: vec![] },
+                false => Body::EffectStarted { id, apps_may_have_shown_the_model: vec![], #[cfg(feature = "programs")] a_program_is_given: vec![] },
             };
             self.emit(&Actor::System, body);
         }
@@ -2285,7 +2315,7 @@ impl<D: BlockDevice> Runtime<D> {
         let mut overdue = Vec::new();
         let mut ready = Vec::new();
         for (id, e) in &self.state.effects {
-            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() && !matches!(e.kind, EffectKind::App { .. }) {
+            if matches!(e.state, EffectState::Running { since } if now >= since + EFFECT_TIMEOUT_MS) && !e.kind.watches() && !(matches!(e.kind, EffectKind::App { .. }) || e.kind.is_a_program()) {
                 overdue.push(*id);
             }
         }
@@ -2307,10 +2337,15 @@ impl<D: BlockDevice> Runtime<D> {
                 self.request(&Actor::System, EffectKind::Model { turn });
             }
         }
+        #[cfg(feature = "programs")]
+        for id in self.state.programs_that_wait_but_have_forgotten_what_for() {
+            self.finish(id, EffectResult::Failed("a file that it was told something of is being erased, so it isn't started".into()));
+        }
         let online = self.state.network.is_some();
         let waits_for_the_person: Vec<u64> = self.account_that_the_person_can_be_asked_for.iter().flat_map(|a| self.state.what_the_person_wants_from_an_account(a)).collect();
         let running = |e: &&Effect| matches!(e.state, EffectState::Running { .. }) && !matches!(e.kind, EffectKind::App { .. });
         let mut free = EFFECTS_AT_ONCE.saturating_sub(self.state.effects.values().filter(running).count());
+        let mut a_program_runs = self.state.effects.values().any(|e| e.kind.is_a_program() && matches!(e.state, EffectState::Running { .. }));
         let mut news = Vec::new();
         let first = self.state.first_work_of_each_app_in_order().into_iter().map(|(id, _)| id);
         ready.extend(first.filter(|id| !self.jobs.contains_key(id)));
@@ -2326,6 +2361,13 @@ impl<D: BlockDevice> Runtime<D> {
                 continue;
             }
             let has_a_place = free > 0 || matches!(e.kind, EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. });
+            if e.kind.is_a_program() {
+                if due && !a_program_runs {
+                    ready.push(*id);
+                    a_program_runs = true;
+                }
+                continue;
+            }
             let may_be_done_already = matches!(e.kind, EffectKind::Update { .. }) && !self.heard_of_versions_since_the_start;
             if due && has_a_place && !may_be_done_already && (online || !e.kind.needs_network()) && !waits_for_the_person.contains(id) {
                 ready.push(*id);
@@ -2366,7 +2408,9 @@ impl<D: BlockDevice> Runtime<D> {
         let shown = seen.unwrap_or_default();
         for id in &ready {
             let apps_may_have_shown_the_model = if open_app_by_request.contains_key(id) { shown.may_quote.clone() } else { vec![] };
-            self.emit(&Actor::System, Body::EffectStarted { id: *id, apps_may_have_shown_the_model });
+            #[cfg(feature = "programs")]
+            let a_program_is_given = if let Some(EffectKind::Program(p)) = self.state.effects.get(id).map(|e| &e.kind) { p.may_quote(&self.state) } else { vec![] };
+            self.emit(&Actor::System, Body::EffectStarted { id: *id, apps_may_have_shown_the_model, #[cfg(feature = "programs")] a_program_is_given });
         }
         if self.something_may_not_wait || self.now >= self.oldest_not_durable_at + ONLY_TICKS_WAIT_TO_BE_WRITTEN_TOGETHER_FOR_MS {
             self.commit()?;

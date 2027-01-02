@@ -1,0 +1,36 @@
+use alloc::vec::Vec;
+
+pub fn number(bytes: &[u8], at: usize, size: usize) -> u64 {
+    bytes.get(at..at + size).unwrap_or(&[]).iter().rev().fold(0, |n, b| n << 8 | *b as u64)
+}
+pub fn word(bytes: &[u8], at: usize) -> u64 {
+    number(bytes, at, 8)
+}
+pub fn half(bytes: &[u8], at: usize) -> u32 {
+    number(bytes, at, 4) as u32
+}
+
+#[derive(Default)]
+pub struct Words(pub Vec<u8>);
+impl Words {
+    pub fn word(mut self, n: u64) -> Words {
+        self.0.extend_from_slice(&n.to_le_bytes());
+        self
+    }
+    pub fn half(mut self, n: u32) -> Words {
+        self.0.extend_from_slice(&n.to_le_bytes());
+        self
+    }
+    pub fn quarter(mut self, n: u16) -> Words {
+        self.0.extend_from_slice(&n.to_le_bytes());
+        self
+    }
+    pub fn bytes(mut self, b: &[u8]) -> Words {
+        self.0.extend_from_slice(b);
+        self
+    }
+    pub fn up_to(mut self, len: usize) -> Words {
+        self.0.resize(len, 0);
+        self
+    }
+}

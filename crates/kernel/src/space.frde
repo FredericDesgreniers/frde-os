@@ -165,10 +165,16 @@ fn held() -> usize {
     // SAFETY: only the main loop comes here.
     unsafe { (*MEMORY.get()).held }
 }
-fn left_for(job: Option<u64>) -> usize {
+fn kept_from(job: Option<u64>) -> usize {
     // SAFETY: as above.
-    let keep = unsafe { (*MEMORY.get()).for_the_system } + if job.is_some() { ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN } else { 0 };
-    HEAP.left().saturating_sub(keep)
+    unsafe { (*MEMORY.get()).for_the_system }.saturating_add(if job.is_some() { ALWAYS_LEFT_FOR_WHAT_IS_ON_THE_SCREEN } else { 0 })
+}
+fn left_for(job: Option<u64>) -> usize {
+    HEAP.left().saturating_sub(kept_from(job))
+}
+
+pub fn left_for_programs() -> usize {
+    HEAP.left_if_this_stays_in_long_spans(kept_from(Some(0)))
 }
 
 fn as_long_as_it_is_aligned(size: usize) -> Layout {

@@ -55,6 +55,8 @@ struct Follower {
     not_confirmed_in_words: BTreeMap<u64, Option<String>>,
     done_while_there_was_no_machine_to_tell: Vec<Wanted>,
     count: u64,
+    #[cfg(feature = "programs")]
+    window: crate::programs::WindowOfAProgram,
 }
 
 impl Follower {
@@ -63,6 +65,8 @@ impl Follower {
             surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, run: None, last_note: 0, said_that_it_got: 0, said_so_at: None, nobody_sees_the_apps: false, beat: 0, saying: None, joined: false, size_it_told: None,
             asked_to_join_at: None, without_an_answer_since: None, full: false, spaces_that_only_show: spaces, refused_since_we_asked: false, checking_whether_the_way_still_works: false,
             something_came_since_the_last_step: false, without_a_word_since: None, without_a_word_on_this_connection_since: None, not_confirmed_in_words: BTreeMap::new(), done_while_there_was_no_machine_to_tell: vec![], count: 0,
+            #[cfg(feature = "programs")]
+            window: Default::default(),
         }
     }
 
@@ -151,6 +155,11 @@ impl Follower {
                 };
                 events.iter().for_each(|e| state.apply(e));
                 (self.beat, self.saying) = (beat, saying);
+            }
+            #[cfg(feature = "programs")]
+            Note::Picture { tab, n, more_follows, size, at, part, pointer } if tab == me && self.joined => {
+                let drew = self.window.hear(&mut self.surface, n, more_follows, (size, at, &part), pointer);
+                out.extend(drew.map(|n| crate::programs::drew(me, n)));
             }
             Note::Did { tab, n, refused } if tab == me => {
                 if let (Some(_), Some(why)) = (self.not_confirmed_in_words.remove(&n), refused) {
@@ -244,6 +253,14 @@ impl Follower {
             step.maps = self.surface.take_maps_if_they_changed();
             step.theme = self.surface.take_theme_if_it_changed(state);
             step.requests = self.surface.requests_for_maps_and_pictures(up);
+        }
+        #[cfg(feature = "programs")]
+        {
+            if self.window.begins_to_be_shown(self.joined && seen && self.surface.shell.a_program_is_shown()) {
+                let from_the_first = 0;
+                out.push(crate::programs::drew(me, from_the_first));
+            }
+            step.plays = self.window.take_if_it_changed(&self.surface);
         }
         step
     }
@@ -374,6 +391,16 @@ impl<D: BlockDevice> Tab<D> {
         let Some(event) = f.surface.unless_it_is_for_maps_and_pictures(event, body) else { return Ok(()) };
         if let (Event::Seen(true) | Event::Online(true), true) = (&event, self.seen) {
             f.check_the_connection_after_sleep_or_offline();
+        }
+        #[cfg(feature = "programs")]
+        {
+            let (what, nobody_else_hears_it) = f.window.is_for_the_program(&f.surface, &event);
+            if f.joined && !what.is_empty() {
+                self.out.push(Note::Press { tab: self.name.clone(), what });
+            }
+            if nobody_else_hears_it {
+                return Ok(());
+            }
         }
         match event {
             Event::PartOfALongNoteCame => f.something_came_since_the_last_step = true,

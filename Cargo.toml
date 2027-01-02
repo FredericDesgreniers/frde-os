@@ -1,15 +1,17 @@
 [workspace]
 resolver = "2"
 exclude = ["frde-lang"]
-members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "frde-db/client", "frde-db/server", "crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "xtask"]
+members = ["frde-db/disk", "frde-db/sim", "frde-db/wal", "frde-db/runs", "frde-db/facts", "frde-db/access", "frde-db/finance", "frde-db/client", "frde-db/server", "crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/linux", "crates/far", "crates/vault", "crates/sim", "crates/kernel", "crates/web", "frde-lang/tools", "jobs", "xtask"]
 # The kernel is only built by frde-lang.
-default-members = ["crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/far", "crates/vault", "crates/sim", "crates/web", "xtask"]
+default-members = ["crates/json", "crates/json-derive", "crates/layout", "crates/harness", "crates/net", "crates/effects", "crates/link", "crates/t3", "crates/map", "crates/picture", "crates/ui", "crates/app", "crates/run", "crates/shell", "crates/linux", "crates/far", "crates/vault", "crates/sim", "crates/web", "frde-lang/tools", "jobs", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
 
 [workspace.dependencies]
+frde-jobs = { path = "jobs" }
+frde-tools = { path = "frde-lang/tools" }
 fos-json = { path = "crates/json" }
 fos-json-derive = { path = "crates/json-derive" }
 db-disk = { path = "frde-db/disk" }
@@ -19,6 +21,7 @@ db-runs = { path = "frde-db/runs" }
 db-facts = { path = "frde-db/facts" }
 frde-db = { path = "frde-db/access" }
 db-client = { path = "frde-db/client" }
+db-server = { path = "frde-db/server" }
 fos-layout = { path = "crates/layout" }
 fos-harness = { path = "crates/harness" }
 fos-net = { path = "crates/net" }
@@ -35,6 +38,7 @@ frde-code = { path = "frde-lang/layers/code" }
 fos-map = { path = "crates/map" }
 fos-picture = { path = "crates/picture" }
 fos-shell = { path = "crates/shell" }
+fos-linux = { path = "crates/linux" }
 fos-web = { path = "crates/web" }
 fos-sim = { path = "crates/sim" }
 fos-far = { path = "crates/far" }

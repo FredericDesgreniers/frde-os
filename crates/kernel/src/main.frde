@@ -4,7 +4,7 @@
 //! the effects it asks for. If anything goes badly wrong the machine restarts,
 //! because the event log makes that a safe way to recover.
 //!
-//! Owns: boot, memory, interrupts, drivers, the spaces that apps run in, and the order of the main loop.
+//! Owns: boot, memory, interrupts, drivers, the spaces that apps and programs for Linux run in, and the order of the main loop.
 //! Never: runs an app's code in its own ring, decides what a command, an effect or its result means, or lays out the screen.
 //! Instead: rules go in `harness`, requests in `effects`, protocols in `net`, pages in `shell`.
 //! Distrusts: what is on the disk, and what the network card and the wire to other screens receive,
@@ -23,6 +23,7 @@ mod display;
 mod efi;
 mod heap;
 mod nic;
+mod programs;
 mod ps2;
 mod serial;
 mod space;
@@ -36,11 +37,12 @@ use core::{panic::PanicInfo, sync::atomic::{AtomicBool, Ordering::Relaxed}};
 use disk::Disk;
 use display::Display;
 use efi::Boot;
-use fos_harness::{Actor, Display as Shown, EffectKind, EffectResult, Fatal, Outcome, Runtime, Spaces};
+use fos_harness::{Actor, Display as Shown, EffectKind, EffectResult, Fatal, Outcome, Programs, Runtime, Spaces};
 use fos_link::Door;
-use fos_shell::{Intent, Shell, Status};
+use fos_shell::{Intent, Key, Shell, Status};
 use fos_ui::{Fonts, TileId};
 use frde_db::OpenError;
+use fos_linux::Input as ToAProgram;
 use ps2::Input;
 use nic::Network;
 use space::Rooms;
@@ -54,6 +56,7 @@ const BACKGROUND_WORK_AT_ONCE_MS: u64 = 8;
 const TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT: u32 = 3;
 const WRITES_THAT_LEAVE_TIME_TO_READ_WHY: u32 = 2_000_000;
 const OUR_OWN_SCREEN: u64 = 0;
+const LEFT_BUTTON: u32 = 0x110;
 const WITHOUT_A_POINTER_SO_FOR_THE_PAGE: (i32, i32) = (-1, -1);
 
 #[no_mangle]
@@ -86,9 +89,9 @@ fn panic(info: &PanicInfo) -> ! {
     cpu::power(None, false)
 }
 
-fn open(now: u64, spaces: &Spaces) -> (Runtime<Disk>, fos_harness::Disk, Option<alloc::string::String>) {
+fn open(now: u64, spaces: &Spaces, disk: Option<Disk>) -> (Runtime<Disk>, fos_harness::Disk, Option<alloc::string::String>) {
     let mut notice = None;
-    if let Some(mut dev) = disk::find() {
+    if let Some(mut dev) = disk {
         for tries_before in 0..TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT {
             match Runtime::open(dev, now, EXTENSIONS_OF_THE_EDITION, spaces.clone()) {
                 Ok((rt, r)) => {
@@ -138,9 +141,13 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
     log!("memory: {} MiB free", boot.largest_free_part_for_the_heap.len >> 20);
     let for_the_system = fos_harness::MOST_TO_READ_WHAT_IS_SAID.min(boot.largest_free_part_for_the_heap.len as usize / 2);
     let rooms = Rc::new(Rooms::new(for_the_system, boot.largest_free_part_for_the_heap.len as usize - for_the_system));
-    let (mut rt, disk, notice) = open(clock(), &Spaces::new(rooms.clone()));
+    let found = disk::find();
+    let linux = found.with_programs.map(|d| programs::open(d, boot.started_at_ms_since_1970));
+    let (mut rt, disk, notice) = open(clock(), &Spaces::new(rooms.clone()), found.of_the_system);
     rt.check_with(fos_harness::Checks { sha256: fos_vault::hash, is_key: fos_vault::is_key, signed: fos_vault::signed });
     must(rt.disk(clock(), disk));
+    must(rt.programs(clock(), linux.as_ref().map(|l| l.as_ref().map_or_else(|_| Programs::on_a_disk_that_cannot_be_read(), programs::Linux::programs))));
+    let mut linux = linux.and_then(Result::ok);
     if let Some(s) = boot.screen {
         let n = s.pixels_to_a_unit();
         must(rt.display(clock(), OUR_OWN_SCREEN, Shown { width: s.width / n, height: s.height / n, touch: false, visible: true }));
@@ -179,13 +186,35 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             let the_shell_finds_out_what_it_changes = matches!(i, Input::Move { with_the_button_down: false, .. } | Input::StepsOfTheWheelDownwards(_));
             dirty |= !the_shell_finds_out_what_it_changes;
             let intent = match i {
-                Input::Key(k) => shell.key(k, rt.state()),
+                Input::Key { means, code, down } => {
+                    let for_the_program = !down || means != Some(Key::Agent) && shell.a_program_has_the_keys();
+                    if let (true, Some(l)) = (for_the_program, &mut linux) {
+                        l.came_in(ToAProgram::Key { code, down });
+                    }
+                    if for_the_program { None } else { means.and_then(|k| shell.key(k, rt.state())) }
+                }
+                Input::OtherButton { which, down } => {
+                    if let Some(l) = &mut linux {
+                        l.came_in(ToAProgram::Button { which, down });
+                    }
+                    None
+                }
                 Input::Move { dx, dy, with_the_button_down } => {
                     let (w, h) = boot.screen.map_or((1, 1), |s| (s.width, s.height));
+                    let held = linux.as_ref().filter(|_| shell.a_program_has_the_keys()).and_then(programs::Linux::window).is_some_and(|w| w.holds_the_pointer);
+                    let (dx_here, dy_here) = if held { (0, 0) } else { (dx, dy) };
                     let (x, y) = mouse.unwrap_or((w / 2, h / 2));
-                    let (x, y) = ((x + dx).clamp(0, w - 1), (y + dy).clamp(0, h - 1));
+                    let (x, y) = ((x + dx_here).clamp(0, w - 1), (y + dy_here).clamp(0, h - 1));
                     mouse = Some((x, y));
                     let (x, y) = in_units((x, y));
+                    if let Some(l) = linux.as_mut().filter(|l| l.window().is_some()) {
+                        if shell.a_program_has_the_keys() {
+                            l.came_in(ToAProgram::PointerMovedBy(dx, dy));
+                        }
+                        if let Some((x, y)) = shell.on_the_window_of_a_program(x, y, l.size_of_its_screen()) {
+                            l.came_in(ToAProgram::PointerAt(x, y));
+                        }
+                    }
                     if with_the_button_down {
                         shell.drag(x, y);
                     } else {
@@ -195,11 +224,24 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
                 }
                 Input::StepsOfTheWheelDownwards(steps) => {
                     let (x, y) = mouse.map_or(WITHOUT_A_POINTER_SO_FOR_THE_PAGE, in_units);
+                    if let Some(l) = linux.as_mut().filter(|l| shell.on_the_window_of_a_program(x, y, l.size_of_its_screen()).is_some()) {
+                        l.came_in(ToAProgram::StepsOfTheWheelDownwards(steps));
+                    }
                     shell.wheel(x, y, 0, steps * PIXELS_FOR_A_STEP_OF_THE_WHEEL);
                     None
                 }
-                Input::ButtonDown => mouse.map(in_units).and_then(|(x, y)| shell.down(x, y, rt.state())),
-                Input::ButtonUp => mouse.map(in_units).and_then(|(x, y)| shell.up(x, y, rt.state())),
+                Input::ButtonDown => mouse.map(in_units).and_then(|(x, y)| {
+                    if let Some(l) = linux.as_mut().filter(|l| shell.on_the_window_of_a_program(x, y, l.size_of_its_screen()).is_some()) {
+                        l.came_in(ToAProgram::Button { which: LEFT_BUTTON, down: true });
+                    }
+                    shell.down(x, y, rt.state())
+                }),
+                Input::ButtonUp => mouse.map(in_units).and_then(|(x, y)| {
+                    if let Some(l) = &mut linux {
+                        l.came_in(ToAProgram::Button { which: LEFT_BUTTON, down: false });
+                    }
+                    shell.up(x, y, rt.state())
+                }),
             };
             let outcome = match intent {
                 Some(Intent::User(c)) => must(rt.submit(now, Actor::User, c)),
@@ -235,11 +277,39 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             let came = if door.listens() { wire.receive() } else { vec![] };
             more_may_come_at_once |= !came.is_empty();
             must(door.hear(&mut rt, now, &came));
+            for i in door.window().take_what_is_for_the_program() {
+                if let Some(l) = &mut linux {
+                    l.came_in(programs::from_a_screen_elsewhere(i));
+                }
+            }
+        }
+        if let Some(l) = &mut linux {
+            l.stop_unless(|id| rt.state().awaited(id));
+            let (ran, is_busy) = l.go_on_for_about(BACKGROUND_WORK_AT_ONCE_MS);
+            more_may_come_at_once |= is_busy;
+            if let Some((id, ran)) = ran {
+                must(rt.program_done(now, id, Ok(ran)));
+            }
+            must(rt.window(now, l.window().as_ref().map(|w| &w.title[..])));
+            if rt.state().window.is_some() {
+                l.show_what_changed(fonts.pictures());
+                if let Some((_, door)) = &mut wire {
+                    l.show_elsewhere_what_changed(fonts.pictures(), door.window());
+                }
+            }
         }
         for start in must(rt.pump(now)) {
             if let EffectKind::Power { reboot } = start.kind {
                 log!("POWER {}", if reboot { "restart" } else { "off" });
                 cpu::power(Some(boot), !reboot)
+            }
+            if let (EffectKind::Program(run), Some(l)) = (&start.kind, &mut linux) {
+                l.has_a_screen_of(fos_shell::screen_for_a_program(rt.state().screens.get(&rt.state().screen_last_used).and_then(|s| s.display)));
+                if let Err(why) = l.start(start.id, run, rt.files_for_a_program(start.id)) {
+                    must(rt.program_done(now, start.id, Err(why)));
+                }
+                more_may_come_at_once = true;
+                continue;
             }
             let started = network.as_mut().is_some_and(|n| n.carry_out_if_it_is_for_the_network(cpu::ms_since_the_start(), &start));
             if !started {
@@ -305,7 +375,9 @@ extern "efiapi" fn main(boot: &'static Boot) -> ! {
             d.draw(|c| (shell.draw_moved(rt.state(), c, &mut fonts), shell.texts()));
         }
         if let Some(d) = &mut display {
-            d.show_what_changed(mouse);
+            let is_on_it = |l: &&programs::Linux| mouse.map(in_units).is_some_and(|(x, y)| shell.on_the_window_of_a_program(x, y, l.size_of_its_screen()).is_some());
+            let program_has_its_own = linux.as_ref().filter(is_on_it).and_then(programs::Linux::window).is_some_and(|w| w.has_its_own_pointer);
+            d.show_what_changed(if program_has_its_own { None } else { mouse });
         }
         rooms.leave_the_system_its_part();
         if rt.an_app_works_on_something_long() {

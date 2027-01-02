@@ -1,0 +1,15 @@
+[package]
+name = "frde-jobs"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+path = "src/lib.frde"
+
+[dependencies]
+db-client.workspace = true
+fos-json.workspace = true
+frde-tools.workspace = true
+
+[dev-dependencies]
+db-server.workspace = true

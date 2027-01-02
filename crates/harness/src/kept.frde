@@ -50,7 +50,7 @@ pub(crate) const EVERYTHING_OF_IT: u32 = 0;
 pub(crate) const THIS_MACHINE: u32 = 0;
 pub(crate) const WHOEVER_ONLY_LOOKS: &[u8] = b"viewer";
 const THE_ONLY_PARTITION: u64 = 0;
-const FIELDS_THAT_MAY_QUOTE_A_FILE: [&str; 2] = ["effects", "turns"];
+const FIELDS_THAT_MAY_QUOTE_A_FILE: [&str; 4] = ["chat", "effects", "turns", "window"];
 
 const FEWEST_EVENTS_BEFORE_THE_STATE_IS_SAVED: u64 = 500;
 const MOST_EVENTS_BEFORE_THE_STATE_IS_SAVED: u64 = 5000;
@@ -607,8 +607,10 @@ impl Erasing {
                 return old.fold(false, |found, (p, _)| forget_result(did, text, of, p) | found);
             }
             Body::EffectRetry { reason, .. } if self.0.iter().any(|(_, last)| n <= *last) => return gone(reason),
-            Body::EffectRequested { effect, of, .. } if self.may_be_quoted(of, n) => return effect.forget_what_an_app_was_given(),
+            Body::EffectRequested { effect, of, .. } if self.may_be_quoted(of, n) => return effect.forget_what_it_was_given(),
             Body::EffectFinished { result, of, .. } if self.may_be_quoted(of, n) => return forget_answer(result),
+            #[cfg(feature = "programs")]
+            Body::WindowChanged { window: Some(w) } if self.may_be_quoted(&w.may_quote, n) => return gone(&mut w.title),
             _ => return false,
         }
         true
@@ -627,10 +629,17 @@ impl Erasing {
         for (path, _) in self.0.iter().filter(|(_, last)| next_event <= last + 1) {
             found |= s.files.iter_mut().filter(|(p, f)| (*p == path || may_quote(&f.of, path)) && !f.content.is_empty()).map(|(_, f)| f.content = "".into()).count() > 0;
             for e in s.effects.values_mut().filter(|e| may_quote(&e.of, path)) {
-                found |= e.forget_what_an_app_was_given();
+                found |= e.forget_what_it_was_given();
             }
             for t in s.turns.values_mut().flat_map(|t| &mut t.feedback) {
                 found |= t.forget(path);
+            }
+            for c in s.chat.iter_mut().filter(|c| may_quote(&c.of, path)) {
+                found |= gone(&mut c.text);
+            }
+            #[cfg(feature = "programs")]
+            for w in s.window.iter_mut().filter(|w| may_quote(&w.may_quote, path)) {
+                found |= gone(&mut w.title);
             }
         }
         found

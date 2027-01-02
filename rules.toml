@@ -464,10 +464,52 @@ test = "crates/sim/tests/tools.frde code_may_have_words_that_apps_showed"
 
 [[rule]]
 rule = "What the model is shown of requests in doubt counts as seen too"
-file = "crates/harness/src/runtime.frde"
-code = "in_doubt.for_each(|e| self.quoted.list(&e.of));"
-without = "drop(in_doubt);"
+file = "crates/harness/src/model.frde"
+code = "in_doubt.iter().for_each(|(_, e)| quoted.list(&e.of));"
+without = "_ = in_doubt;"
 test = "crates/sim/tests/tools.frde code_may_have_words_of_requests_in_doubt"
+
+[[rule]]
+rule = "What the model is shown of programs that run counts as seen too"
+file = "crates/harness/src/model.frde"
+code = "programs.iter().for_each(|(_, e)| quoted.list(&e.of));"
+without = "_ = programs;"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
+
+[[rule]]
+rule = "What a program said in the chat counts as seen too"
+file = "crates/harness/src/model.frde"
+code = "chat.iter().for_each(|c| quoted.list(&c.of));"
+without = "_ = chat;"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
+
+[[rule]]
+rule = "What a program was told goes with the file that it was made from"
+file = "crates/harness/src/types.frde"
+code = "p.forget()"
+without = "{ _ = p; false }"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
+
+[[rule]]
+rule = "A program that is told something while it is being erased isn't started"
+file = "crates/harness/src/runtime.frde"
+code = "effect.forget_what_it_was_given();"
+without = "_ = &mut effect;"
+test = "crates/sim/tests/programs.frde a_program_that_is_told_something_while_it_is_being_erased_isnt_started"
+
+[[rule]]
+rule = "A program that has forgotten what it was told ends instead of starting"
+file = "crates/harness/src/runtime.frde"
+code = "self.state.programs_that_wait_but_have_forgotten_what_for()"
+without = "Vec::new()"
+test = "crates/sim/tests/programs.frde a_program_that_is_told_something_while_it_is_being_erased_isnt_started"
+
+[[rule]]
+rule = "The chat knows which files a program had, also when it failed"
+file = "crates/harness/src/state.frde"
+code = "self.add_to_chat(ChatItem { at: self.now, from, text: for_people, turn: None, app: None, earlier_news_it_replaced: 0, of: quoted_in_the_chat });"
+without = "drop(quoted_in_the_chat); self.put_in_chat(None, from, for_people);"
+test = "crates/sim/tests/programs.frde words_that_a_request_had_from_a_program_go_with_the_file"
 
 [[rule]]
 rule = "Only results of plain commands can't have been said by code"
@@ -1254,14 +1296,14 @@ test = "crates/sim/tests/link.frde hostile_screens"
 [[rule]]
 rule = "What nobody reads doesn't fill the memory"
 file = "crates/link/src/wire.frde"
-code = "self.out.len() > MOST_WAITING"
+code = "self.waiting() > MOST_WAITING"
 without = "false"
 test = "crates/sim/tests/link.frde a_wire_that_nobody_reads"
 
 [[rule]]
 rule = "Not everyone gets the whole state at once"
 file = "crates/link/src/wire.frde"
-code = "self.out.len() < BUSY"
+code = "self.waiting() < BUSY"
 without = "true"
 test = "crates/sim/tests/link.frde a_full_house_with_much_data_gets_in"
 
@@ -1348,6 +1390,27 @@ file = "crates/web/src/tabs.frde"
 code = "self.nobody_sees_the_apps && matches!(wanted, Wanted::User(Command::AppKey { .. }))"
 without = "false"
 test = "crates/sim/tests/link.frde keys_for_an_app_that_nobody_sees_are_not_kept"
+
+[[rule]]
+rule = "A slow connection gets fewer pictures of a program's window, and not older ones"
+file = "crates/link/src/window.frde"
+code = "w.on_their_way.len() < ON_THEIR_WAY_AT_MOST"
+without = "true"
+test = "crates/sim/tests/link.frde pictures_wait_for_whoever_is_slow_and_are_sharp_once_nothing_moves"
+
+[[rule]]
+rule = "What a screen presses for a program that doesn't listen has an end"
+file = "crates/link/src/window.frde"
+code = "self.for_the_program.len() < MOST_THAT_WAITS_FOR_THE_PROGRAM"
+without = "true"
+test = "crates/sim/tests/link.frde hostile_players"
+
+[[rule]]
+rule = "No key stays down when whoever pressed it is gone"
+file = "crates/link/src/window.frde"
+code = "self.watchers.remove(tab)"
+without = "None::<Watcher>"
+test = "crates/sim/tests/link.frde a_key_that_was_down_is_let_go_when_its_screen_is_gone"
 
 # What is on the screen
 
@@ -2282,17 +2345,143 @@ test = "frde-db/runs/tests/room.frde work_that_is_given_up_gives_its_room_back"
 
 [[rule]]
 rule = "No room is given back while a root that can't be read may come back"
-file = "frde-db/runs/src/store.frde"
-code = "all_copies_are_the_same && !could_not_be_read"
-without = "all_copies_are_the_same"
+file = "frde-db/disk/src/lib.frde"
+code = "!self.failed && !self.only_reads"
+without = "!self.failed"
 test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
 
 [[rule]]
 rule = "No room is given back while only one copy has a root"
 file = "frde-db/runs/src/store.frde"
-code = "all_copies_are_the_same &= b[..HEAD] == of_the_first_copy && (root.is_some() || is_empty(&b[..HEAD]));"
-without = "{ let _ = &of_the_first_copy; all_copies_are_the_same &= true; }"
-test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_changes_nothing_a"
+code = "disk.only_reads(!is_repaired);"
+without = "let _ = is_repaired;"
+test = "frde-db/runs/tests/chaos.frde a_root_that_could_not_be_repaired_keeps_the_files_of_what_is_in_its_place"
+
+[[rule]]
+rule = "What an opening showed is there after a power cut"
+file = "frde-db/wal/src/lib.frde"
+code = "disk.flush().map_err(|_| RecoverError::Io)?;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde what_an_opening_showed_is_there_after_a_power_cut"
+
+[[rule]]
+rule = "Nothing is written while a newer root may be hidden"
+file = "frde-db/runs/src/store.frde"
+code = "disk.only_reads(!all_could_be_read);"
+without = ""
+test = "frde-db/runs/tests/chaos.frde who_cannot_read_all_roots_and_only_looks_writes_nothing"
+
+[[rule]]
+rule = "What replaces a root that couldn't be read counts as newer"
+file = "frde-db/runs/src/store.frde"
+code = "self.generation = self.at_least(Standing::ReplacesAHiddenOne.after(self.last_saved)) - 1;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde files_written_for_a_refused_write_are_not_taken_for_those_of_a_hidden_root"
+
+[[rule]]
+rule = "Both roots are replaced when one couldn't be read"
+file = "frde-db/runs/src/store.frde"
+code = "self.save_root()?;\n        self.save_root()"
+without = "self.save_root()"
+test = "frde-db/runs/tests/chaos.frde either_root_can_be_lost_once_hidden_ones_are_replaced"
+
+[[rule]]
+rule = "After an opening either root can be lost"
+file = "frde-db/runs/src/store.frde"
+code = "!is_there_twice && !store.files.disk.is_only_read()"
+without = "false && !is_there_twice"
+test = "frde-db/runs/tests/chaos.frde what_was_too_large_for_the_ring_outlives_the_newest_root_a"
+
+[[rule]]
+rule = "An older root tells that a record is missing which the ring never had"
+file = "frde-db/wal/src/lib.frde"
+code = "h.index == self.next.index && h.len == IS_ONLY_IN_FILES"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde a_root_from_before_a_record_that_the_ring_never_had_says_that_it_is_missing"
+
+[[rule]]
+rule = "A root isn't made the newest before all its files were read"
+file = "frde-db/runs/src/store.frde"
+code = "if self.files_may_be_gone {\n            self.all_files_can_be_read()?;\n        }"
+without = ""
+test = "frde-db/runs/tests/chaos.frde a_root_whose_files_were_used_for_something_else_is_never_made_the_newest"
+
+[[rule]]
+rule = "A root counts by what was saved when it was written"
+file = "frde-db/runs/src/store.frde"
+code = "last_saved.saturating_mul(of_one_transaction).min(1 << 62) + self as u64 * MORE_ROOTS_THAN_ONE_STANDING_EVER_HAS"
+without = "self as u64 * MORE_ROOTS_THAN_ONE_STANDING_EVER_HAS"
+test = "frde-db/runs/tests/chaos.frde what_was_written_last_wins_also_after_each_copy_hid_its_roots_once"
+
+[[rule]]
+rule = "A session counts for more before it writes in a file that another may use"
+file = "frde-db/runs/src/store.frde"
+code = "self.counts_for_more_than_what_nobody_was_told()"
+without = "Ok::<(), StoreError>(())"
+test = "frde-db/runs/tests/chaos.frde a_cut_right_after_the_first_write_leaves_no_file_of_another_in_use"
+
+[[rule]]
+rule = "What was never saved doesn't make a root count as newer"
+file = "frde-db/runs/src/store.frde"
+code = "Standing::Saved.after(self.last_saved)"
+without = "Standing::Saved.after(self.last.0)"
+test = "frde-db/runs/tests/chaos.frde a_write_that_was_refused_many_times_never_wins_over_one_that_was_told"
+
+[[rule]]
+rule = "The ring tells that a large one may be in a root before it is in one"
+file = "frde-db/wal/src/lib.frde"
+code = "disk.write(block, &raw)?"
+without = "()"
+test = "frde-db/runs/tests/chaos.frde large_ones_that_were_cut_off_one_after_another_never_count_for_more_than_what_was_told"
+
+[[rule]]
+rule = "Who can't read all roots says so if a large one may be in the other"
+file = "frde-db/runs/src/store.frde"
+code = "roots.one_is_hidden && wal.one_more_may_be_in_files"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing"
+
+[[rule]]
+rule = "What is left of two rounds of the ring is never taken for one"
+file = "frde-db/wal/src/lib.frde"
+code = "wal.used > wal.blocks"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde a_copy_that_is_a_round_behind_never_replaces_the_newest_records"
+
+[[rule]]
+rule = "The ring is repaired once hidden roots are replaced"
+file = "frde-db/runs/src/store.frde"
+code = "self.wal.repair(&mut self.files.disk)"
+without = "Ok::<(), RecoverError>(())"
+test = "frde-db/runs/tests/chaos.frde a_dead_block_of_a_root_does_not_leave_the_ring_in_one_copy"
+
+[[rule]]
+rule = "Who only reads clears nothing"
+file = "frde-db/disk/src/lib.frde"
+code = "if self.only_reads {\n            return false;\n        }"
+without = ""
+test = "frde-db/disk/tests/mirrors.frde who_only_reads_changes_nothing"
+
+[[rule]]
+rule = "Either root can be lost after the ring was cleared"
+file = "frde-db/runs/src/rewrite.frde"
+code = "self.make_no_root_need_what_is_cleared()?;"
+without = ""
+test = "frde-db/runs/tests/chaos.frde either_root_can_be_lost_after_an_erase"
+
+[[rule]]
+rule = "A cleared ring says up to where it was"
+file = "frde-db/wal/src/lib.frde"
+code = "Header { salt: self.salt, index: self.oldest.index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }"
+without = "Header { salt: self.salt, index: 0, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }"
+test = "frde-db/runs/tests/chaos.frde a_cleared_ring_tells_an_older_root_that_something_is_missing"
+
+[[rule]]
+rule = "All but what is to be saved waits while a newer root may be hidden"
+file = "frde-db/runs/src/store.frde"
+code = "self.files.disk.is_only_read()"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde nothing_but_a_write_changes_anything_while_a_newer_root_may_be_hidden"
 
 [[rule]]
 rule = "No room is given back once a copy missed a write"
@@ -2304,8 +2493,8 @@ test = "frde-db/runs/tests/chaos.frde whatever_goes_wrong_giving_room_back_chang
 [[rule]]
 rule = "The root before the newest is the newest of the older ones"
 file = "frde-db/runs/src/store.frde"
-code = "before_it.as_ref().is_none_or(|b| r.generation > b.generation)"
-without = "true"
+code = "older.into_iter().next()"
+without = "older.into_iter().last()"
 test = "frde-db/runs/tests/chaos.frde a_root_that_only_one_copy_got_does_not_hide_the_one_before_it"
 
 [[rule]]
@@ -2367,8 +2556,8 @@ test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
 [[rule]]
 rule = "What was erased is cleared in the ring too"
 file = "frde-db/wal/src/lib.frde"
-code = "disk.clear(self.first_block + from, *at - from)"
-without = "disk.blocks() > 0"
+code = "disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize))"
+without = "true"
 test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
 
 [[rule]]
@@ -2923,3 +3112,168 @@ file = "crates/link/src/host.frde"
 code = "self.waiting.iter().filter(|w| w.tab == tab).count() < MOST_THAT_ONE_TAB_WAITS_FOR"
 without = "true"
 test = "crates/sim/tests/look.frde hostile_viewers"
+
+# What decides whether something has to be checked
+
+[[rule]]
+rule = "What a job sees stays as it is"
+file = "jobs/src/closed.frde"
+code = "mounts(\"\", &at(SEES), \"\", ONLY_TO_READ)?;"
+without = ""
+test = "jobs/tests/runs.frde what_a_job_did_not_name_is_not_there_and_makes_it_fail"
+
+[[rule]]
+rule = "What fails is never remembered"
+file = "jobs/src/run.frde"
+code = "done.as_ref().is_ok_and(|d| d.ok) && job.is_remembered()"
+without = "done.is_ok() && job.is_remembered()"
+test = "jobs/tests/runs.frde what_fails_is_never_remembered_and_what_ends_without_what_it_should_make_fails"
+
+[[rule]]
+rule = "A result only counts for exactly the same files"
+file = "jobs/src/job.frde"
+code = "[*at, &sum[..]]"
+without = "{ let _ = sum; [*at, \"\"] }"
+test = "jobs/tests/runs.frde one_gets_what_the_other_made_and_the_second_time_nothing_runs"
+
+[[rule]]
+rule = "A result that isn't whole is made again"
+file = "jobs/src/run.frde"
+code = "made.values().all(|sum| self.kept.has(sum))"
+without = "{ let _ = made; true }"
+test = "jobs/tests/runs.frde a_result_that_is_not_whole_is_made_again"
+
+[[rule]]
+rule = "What sees more than it named is never remembered"
+file = "jobs/src/job.frde"
+code = "self.place == Place::Closed && self.remembered == Remembered::IfAllThatItSeesIsTheSame"
+without = "true"
+test = "jobs/tests/runs.frde what_sees_more_than_it_named_is_never_remembered"
+
+[[rule]]
+rule = "A result only counts for the same tools of this computer"
+file = "jobs/src/job.frde"
+code = "&self.starts_tools"
+without = "&None::<ToolsOfThisComputer>"
+test = "jobs/tests/runs.frde what_starts_tools_runs_again_once_they_are_others"
+
+[[rule]]
+rule = "What fails later isn't believed any more"
+file = "jobs/src/run.frde"
+code = "!self.believes_what_is_known || job.remembered == Remembered::Never"
+without = "!self.believes_what_is_known"
+test = "jobs/tests/runs.frde one_that_fails_when_it_is_not_to_be_remembered_is_not_believed_later"
+
+[[rule]]
+rule = "A program that a queue starts can't see where it reads steps and reviews"
+file = "jobs/src/run.frde"
+code = "drop(open.env_remove(name))"
+without = "{ let _ = name; }"
+test = "jobs/tests/runs.frde what_sees_more_than_it_named_is_never_remembered"
+
+# Programs for Linux and Windows
+
+[[rule]]
+rule = "A program that writes to a page that others have too gets one of its own"
+file = "crates/linux/src/memory.frde"
+code = "if m.nobody_else_has(&page) { page } else { copy(m, &page)? }"
+without = "page"
+test = "crates/linux/tests/calls.frde a_child_has_its_own_memory_and_shares_only_what_is_shared"
+
+[[rule]]
+rule = "A program can have no memory where the system's is"
+file = "crates/linux/src/memory.frde"
+code = "at.checked_add(len).is_some_and(|e| e <= FIRST_THAT_NO_PROGRAM_HAS)"
+without = "at.checked_add(len).is_some()"
+test = "crates/linux/tests/calls.frde no_program_has_memory_where_the_system_is"
+
+[[rule]]
+rule = "What there was no room for when a file is passed on comes the next time"
+file = "crates/linux/src/files.frde"
+code = "i.at.set(before + n);"
+without = ""
+test = "crates/linux/tests/calls.frde a_file_that_is_passed_on_goes_on_after_what_there_was_room_for"
+
+[[rule]]
+rule = "Nothing stays of a program that was given a file that is being erased"
+file = "crates/harness/src/programs.frde"
+code = "effect.may_quote_what_was_erased"
+without = "false"
+test = "crates/sim/tests/programs.frde nothing_of_an_erased_file_comes_back_out_of_a_program"
+
+[[rule]]
+rule = "The title of a program's window is gone with the file that it may quote"
+file = "crates/harness/src/kept.frde"
+code = "self.may_be_quoted(&w.may_quote, n)"
+without = "false"
+test = "crates/sim/tests/programs.frde nothing_of_an_erased_file_comes_back_out_of_a_program"
+
+[[rule]]
+rule = "A program is only given files that what it says is known to be made from"
+file = "crates/harness/src/programs.frde"
+code = "may_quote(of, p) && f.of.iter().all(|o| may_quote(of, o))"
+without = "true"
+test = "crates/sim/tests/programs.frde a_program_is_only_given_what_was_there_when_it_started"
+
+[[rule]]
+rule = "What someone changed while a program ran isn't replaced by what the program did"
+file = "crates/harness/src/given.frde"
+code = "f.event == self.event"
+without = "true"
+test = "crates/sim/tests/programs.frde nothing_is_lost_without_a_word_whatever_the_names_and_whoever_changes_them_meanwhile"
+
+[[rule]]
+rule = "A program that takes the system down each time isn't started at every start"
+file = "crates/harness/src/state.frde"
+code = "self.what_ran_each_time_the_system_went_down().filter(|(_, e)| e.kind.is_a_program()).map(|(id, _)| *id).collect()"
+without = "Vec::new()"
+test = "crates/sim/tests/programs.frde a_program_that_takes_the_system_down_is_not_started_without_an_end"
+
+[[rule]]
+rule = "A page that a program may write to again can still be one that others have"
+file = "crates/linux/src/memory.frde"
+code = "May { read: may.read || may.write || may.run, write: false, run: may.run }"
+without = "may"
+test = "crates/linux/tests/calls.frde a_child_that_lets_itself_write_again_still_has_its_own_memory"
+
+[[rule]]
+rule = "Everything else gets its turn, however much programs pass on to each other"
+file = "crates/linux/src/tasks.frde"
+code = "self.now.get() >= until"
+without = "false"
+test = "crates/linux/tests/calls.frde two_that_pass_much_on_leave_time_for_everything_else"
+
+[[rule]]
+rule = "A program whose window closes has all of its time to end, and to save"
+file = "crates/linux/src/run.frde"
+code = "self.until_without_a_window = self.linux.m.since_the_start().saturating_add(self.longest_without_a_window);"
+without = ""
+test = "crates/linux/tests/calls.frde time_passes_only_without_a_window_and_begins_again_when_it_closes"
+
+[[rule]]
+rule = "Who waits for the other end of a connection hears that it's gone"
+file = "crates/linux/src/sockets.frde"
+code = "self.leave_what_came();\n        self.tell_the_other();"
+without = "self.leave_what_came();"
+test = "crates/linux/tests/calls.frde who_leaves_the_screen_and_goes_on_has_no_window_any_more"
+
+[[rule]]
+rule = "What a program shows is never a part of itself, however many parts it goes through"
+file = "crates/linux/src/wayland.frde"
+code = "all.contains(&s)"
+without = "false"
+test = "crates/linux/tests/calls.frde who_asks_the_screen_for_what_makes_no_sense_is_told_and_loses_only_its_window"
+
+[[rule]]
+rule = "A program only shows pixels that are in the memory that it shares"
+file = "crates/linux/src/wayland.frde"
+code = "at as i64 + stride as i64 * height as i64 <= *len as i64"
+without = "true"
+test = "crates/linux/tests/calls.frde who_asks_the_screen_for_what_makes_no_sense_is_told_and_loses_only_its_window"
+
+[[rule]]
+rule = "Only one program runs at a time, so that none is blamed for what another did"
+file = "crates/harness/src/runtime.frde"
+code = "due && !a_program_runs"
+without = "due"
+test = "crates/sim/tests/programs.frde programs_run_one_after_another_and_who_waits_is_not_blamed"

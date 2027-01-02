@@ -251,16 +251,18 @@ const in_chrome = async () => {
   await a.send("Network.enable");
   await a.send("Network.emulateNetworkConditions", { offline: false, latency: 120, downloadThroughput: -1, uploadThroughput: -1 });
   const many = (p, name) => p.run(`(async () => {
-    const seen = [], look = () => { const all = [...document.querySelectorAll("li")].map((l) => l.textContent); if (new Set(all).size !== all.length) seen.push(all.join()); };
+    const seen = window.twice = [], look = () => { const all = [...document.querySelectorAll("li")].map((l) => l.textContent); if (new Set(all).size !== all.length) seen.push(all.join()); };
     new MutationObserver(look).observe(document.querySelector("ul"), { childList: true, subtree: true, characterData: true });
     const i = document.querySelector("#name");
     for (let n = 0; n < 15; n++) { i.value = "${name}" + n; i.dispatchEvent(new Event("input")); await new Promise((f) => setTimeout(f, n % 4 * 9)); document.querySelector("#add").click(); if (n % 5 === 4) [...document.querySelectorAll("li")].at(-1).click(); }
     for (let n = 0; n < 300 && document.querySelectorAll("li").length < 32; n++) await new Promise((f) => setTimeout(f, 20));
-    await new Promise((f) => setTimeout(f, 700));
-    return seen.join(" and ");
   })()`);
-  is("nothing is there twice", await Promise.all([many(a, "a"), many(b, "b")]), ["", ""]);
-  const [all_a, all_b] = await Promise.all([a.all(), b.all()]), on_disk = JSON.parse(fs.readFileSync(kept, "utf8")).items.map((i) => i.name + (i.is_done ? "!" : "")).join();
+  await Promise.all([many(a, "a"), many(b, "b")]);
+  const now = async () => [...await Promise.all([a.all(), b.all()]), JSON.parse(fs.readFileSync(kept, "utf8")).items.map((i) => i.name + (i.is_done ? "!" : "")).join()];
+  const waits = async () => (await Promise.all([a, b].map((p) => p.run(`document.querySelectorAll("[aria-busy=true]").length`)))).some((n) => n > 0);
+  for (let i = 0; i < 400 && (await waits() || new Set(await now()).size > 1); i++) await sleep(20);
+  is("nothing is there twice", await Promise.all([a, b].map((p) => p.run(`twice.join(" and ")`))), ["", ""]);
+  const [all_a, all_b, on_disk] = await now();
   is("the same for both, and on disk", [all_a, all_b], [on_disk, on_disk]);
   is("all of them, each page's in its order", ["a", "b"].map((p) => on_disk.replaceAll("!", "").split(",").filter((n) => n.startsWith(p) && !["back", "unheard"].includes(n)).join()), ["a", "b"].map((p) => Array.from({ length: 15 }, (_, i) => p + i).join()));
   chrome.kill();

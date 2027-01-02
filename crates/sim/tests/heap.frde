@@ -85,6 +85,88 @@ fn many_pieces_are_given_back_quickly() {
 }
 
 #[test]
+fn whoever_leaves_only_holes_still_leaves_the_system_its_share_in_long_spans() {
+    const ALL: usize = 1 << 30;
+    const FOR_THE_SYSTEM: usize = 232 << 20;
+    const LARGEST_THAT_IS_SENT: usize = 208 << 10;
+    let heap = heap::Heap::new();
+    let mut memory: Vec<u8> = Vec::with_capacity(ALL);
+    let layout = |size: usize| Layout::from_size_align(size, 4096).unwrap();
+    let left = || heap.left_if_this_stays_in_long_spans(FOR_THE_SYSTEM);
+    // SAFETY: nobody else uses that memory, no size is zero, and each is given back once, as it was taken.
+    unsafe {
+        heap.init(memory.as_mut_ptr() as usize, memory.capacity());
+        let all_of_it = left();
+        assert_eq!(all_of_it, heap.left() - FOR_THE_SYSTEM);
+        let pages = layout(heap::PIECE);
+        let (mut stay, mut go) = (vec![], vec![]);
+        while left() > 0 {
+            let p = heap.alloc(pages);
+            assert!(!p.is_null());
+            if (stay.len() + go.len()) % 4 == 0 { stay.push((p, pages)) } else { go.push(p) }
+        }
+        go.into_iter().for_each(|p| heap.dealloc(p, pages));
+        assert!(heap.left() > 2 * FOR_THE_SYSTEM);
+        let sent = layout(LARGEST_THAT_IS_SENT);
+        while left() > 0 {
+            stay.push((heap.alloc(sent), sent));
+            assert!(!stay.last().unwrap().0.is_null());
+        }
+        let long = layout(heap::LONG);
+        let system: Vec<*mut u8> = (0..FOR_THE_SYSTEM / heap::LONG).map(|_| heap.alloc(long)).collect();
+        assert!(system.iter().all(|p| !p.is_null()), "only holes are left: {} MB", heap.left() >> 20);
+        system.into_iter().for_each(|p| heap.dealloc(p, long));
+        for (p, l) in stay {
+            heap.dealloc(p, l);
+        }
+        assert_eq!(left(), all_of_it);
+    }
+}
+
+#[test]
+fn it_knows_how_much_is_in_long_spans() {
+    const ALL: usize = 1 << 30;
+    let heap = heap::Heap::new();
+    let mut memory: Vec<u8> = Vec::with_capacity(ALL);
+    // SAFETY: nobody else uses that memory.
+    let first = unsafe {
+        heap.init(memory.as_mut_ptr() as usize, memory.capacity());
+        let one = Layout::from_size_align(heap::PIECE, heap::PIECE).unwrap();
+        let first = heap.alloc(one);
+        heap.dealloc(first, one);
+        first as usize
+    };
+    let (mut rng, mut have) = (Rng::new(1), Vec::<(*mut u8, Layout)>::new());
+    let all_of_it = heap.left();
+    for _ in 0..20_000 {
+        if rng.below(2) == 0 && !have.is_empty() {
+            let (p, l) = have.swap_remove(rng.below(have.len() as u64) as usize);
+            // SAFETY: it came from here.
+            unsafe { heap.dealloc(p, l) };
+        } else {
+            let most = *rng.pick(&[2, 300, 1600]);
+            let l = Layout::from_size_align((1 + rng.below(most) as usize) * heap::PIECE, heap::PIECE).unwrap();
+            // SAFETY: the size isn't zero.
+            let p = unsafe { heap.alloc(l) };
+            if !p.is_null() {
+                have.push((p, l));
+            }
+        }
+        let mut taken: Vec<(usize, usize)> = have.iter().map(|(p, l)| (*p as usize, l.size())).collect();
+        taken.sort();
+        let (mut at, end) = (first, first + all_of_it);
+        let (mut long, mut longest) = (0, 0);
+        for (p, size) in taken.into_iter().chain([(end, 0)]) {
+            long += if p - at >= heap::LONG { p - at } else { 0 };
+            longest = longest.max(p - at);
+            at = p + size;
+        }
+        assert_eq!(heap.longest_piece(), longest);
+        assert_eq!((heap.left_if_this_stays_in_long_spans(long), heap.left_if_this_stays_in_long_spans(long + 1)), (heap.left() - long, 0));
+    }
+}
+
+#[test]
 fn blocks_never_overlap() {
     for seed in 0..40 {
         let mut rng = Rng::new(seed);

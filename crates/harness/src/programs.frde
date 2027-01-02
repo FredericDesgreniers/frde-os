@@ -1,0 +1,322 @@
+use crate::{given::{FilesForAProgram, Given, MayGo}, runtime::Runtime, system::PROGRAM, state::{filed, may_quote, printable, printable_start, EffectState, State, ANY}, types::*, Fatal};
+use alloc::{format, string::String, vec, vec::Vec};
+use fos_json::{FromJson, ToJson};
+use frde_db::BlockDevice;
+
+const MOST_FILES_BY_NAME: usize = 50;
+const LONGEST_NAME_OF_A_DISK: usize = 80;
+const BYTES_OF_NAMES_ON_A_DISK_TO_SHOW: usize = 3072;
+const BYTES_OF_NAMES_THAT_ARE_NEWS_TO_SHOW: usize = 768;
+const MOST_ARGS: usize = 1000;
+const LONGEST_TITLE: usize = 200;
+const BETWEEN_TWO_CHANGES_OF_A_WINDOW_MS: u64 = 1000;
+pub const MOST_A_PROGRAM_MAY_SAY: usize = 16 << 20;
+const TIMES_ITS_SIZE_TO_KEEP_WHAT_A_PROGRAM_SAID: usize = 45;
+const TIMES_ITS_SIZE_TO_KEEP_WHAT_A_PROGRAM_WROTE: usize = 32;
+const BYTES_THAT_ARE_SHOWN_AT_MOST: usize = 4 * (SHOWN_UNLESS_IT_ASKS_FOR_MORE + 1);
+const ESCAPE: u8 = 0x1b;
+const BELL: u8 = 7;
+const LONGEST_RUN_IN_SECONDS: u64 = 30 * 24 * 3600;
+pub const HOW_TO_RUN_PROGRAMS: &str = include_str!("programs.md");
+
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct ProgramRun {
+    pub args: Vec<String>,
+    #[json(default, skip_serializing_if = "String::is_empty")]
+    pub input: String,
+    #[json(default, skip_serializing_if = "String::is_empty")]
+    pub folder: String,
+    #[json(default = "usual_seconds")]
+    pub secs: u64,
+}
+pub const SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE: u64 = 120;
+fn usual_seconds() -> u64 {
+    SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE
+}
+impl ProgramRun {
+    pub fn describe(&self) -> String {
+        format!("Run {}", self.args.join(" "))
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct Programs {
+    pub(crate) name: String,
+    #[json(default, skip_serializing_if = "core::ops::Not::not")]
+    pub(crate) cannot_be_read: bool,
+    pub(crate) programs: NamesFromOutside,
+}
+#[derive(Clone, Debug, PartialEq, Eq, ToJson, FromJson)]
+pub struct Window {
+    pub of: u64,
+    pub title: String,
+    #[json(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) may_quote: Vec<String>,
+}
+#[derive(Clone, Debug, Default, PartialEq, Eq, ToJson, FromJson)]
+pub struct NamesFromOutside {
+    pub(crate) names: Vec<String>,
+    #[json(rename = "more", default, skip_serializing_if = "is_zero")]
+    pub(crate) more_than_these: u64,
+}
+
+pub enum Ended {
+    ByItself(String),
+    AsItsTimeWasUp,
+}
+pub struct Ran {
+    pub given: Given,
+    pub said: Vec<u8>,
+    pub said_more_than_there_was_room_for: bool,
+    pub ended: Ended,
+    pub changed: Vec<(String, After)>,
+    pub files_left_out: u64,
+}
+pub enum After {
+    Has(Vec<u8>),
+    Gone,
+    CannotBeRead(String),
+}
+
+pub struct RoomToComeBack {
+    pub for_what_it_said: usize,
+    pub for_files: usize,
+}
+impl RoomToComeBack {
+    pub fn in_memory(longest_piece: usize, bytes_said: usize, most_of_all_files: usize) -> RoomToComeBack {
+        let for_what_it_said = bytes_said.min(longest_piece / 2 / TIMES_ITS_SIZE_TO_KEEP_WHAT_A_PROGRAM_SAID);
+        let left = longest_piece - for_what_it_said * TIMES_ITS_SIZE_TO_KEEP_WHAT_A_PROGRAM_SAID;
+        RoomToComeBack { for_what_it_said, for_files: most_of_all_files.min(left / TIMES_ITS_SIZE_TO_KEEP_WHAT_A_PROGRAM_WROTE) }
+    }
+}
+
+impl NamesFromOutside {
+    fn that_fit(mut room: usize, all: impl Iterator<Item = String>) -> NamesFromOutside {
+        let mut kept = NamesFromOutside::default();
+        for name in all {
+            let is_plain = name.chars().all(|c| printable(c) && !matches!(c, '\n' | '\t'));
+            if is_plain && name.len() < room {
+                room = room.saturating_sub(name.len() + ", ".len());
+                kept.names.push(name);
+            } else {
+                kept.more_than_these += 1;
+            }
+        }
+        kept
+    }
+    fn said(self) -> String {
+        let more = match (self.more_than_these, self.names.is_empty()) {
+            (0, _) => String::new(),
+            (n, true) => format!("{n} whose names are too long or can't be shown"),
+            (n, false) => format!(", and {n} more"),
+        };
+        self.names.join(", ") + &more
+    }
+}
+impl Programs {
+    pub fn on_a_disk(name: &str, paths: impl Iterator<Item = String>) -> Programs {
+        Programs { name: printable_start(name, LONGEST_NAME_OF_A_DISK).replace(['\n', '\t'], " "), cannot_be_read: false, programs: NamesFromOutside::that_fit(BYTES_OF_NAMES_ON_A_DISK_TO_SHOW, paths) }
+    }
+    pub fn on_a_disk_that_cannot_be_read() -> Programs {
+        Programs { name: String::new(), cannot_be_read: true, programs: NamesFromOutside::default() }
+    }
+    pub fn can_be_started(&self) -> bool {
+        !self.cannot_be_read
+    }
+}
+
+impl ProgramRun {
+    pub(crate) fn check(&self, s: &State) -> Result<(), String> {
+        if s.programs.as_ref().is_some_and(|p| p.cannot_be_read) {
+            return Err("the disk with programs is damaged or can't be read, so it can't start one. Whoever set it up can make its image again and restart the machine".into());
+        }
+        let Some(_) = &s.programs else { return Err("there are no programs for Linux or Windows on this machine, so it can't start one. Whoever set it up can add a disk with some".into()) };
+        let no_ends_inside = |t: &String| !t.contains('\0');
+        if self.args.first().is_none_or(|a| a.is_empty()) || self.args.len() > MOST_ARGS || !self.args.iter().all(no_ends_inside) {
+            return Err("`args` starts with the name of the program, and each part is a text".into());
+        }
+        if !(1..=LONGEST_RUN_IN_SECONDS).contains(&self.secs) {
+            return Err("`secs` is how many seconds it may take, up to 30 days".into());
+        }
+        let folder = self.folder();
+        if !folder.is_empty() && !s.files.keys().any(|p| p.strip_prefix(folder).is_some_and(|r| r.starts_with('/'))) {
+            return Err(format!("there's no folder {folder}: leave `folder` out to give it every file"));
+        }
+        Ok(())
+    }
+    pub(crate) fn forget(&mut self) -> bool {
+        let knew_something = !self.has_forgotten();
+        self.args.clear();
+        self.input.clear();
+        self.folder.clear();
+        knew_something
+    }
+    pub(crate) fn has_forgotten(&self) -> bool {
+        self.args.is_empty()
+    }
+    pub fn folder(&self) -> &str {
+        self.folder.trim_matches('/')
+    }
+    fn files<'a>(&'a self, s: &'a State) -> impl Iterator<Item = (&'a String, &'a crate::File)> + 'a {
+        let folder = self.folder();
+        s.files.iter().filter(move |(p, _)| folder.is_empty() || p.strip_prefix(folder).is_some_and(|r| r.starts_with('/')))
+    }
+    pub(crate) fn may_quote(&self, s: &State) -> Vec<String> {
+        let all: Vec<String> = self.files(s).flat_map(|(p, f)| f.of.iter().chain([p])).take(MOST_FILES_BY_NAME + 1).cloned().collect();
+        if all.len() > MOST_FILES_BY_NAME { vec![ANY.into()] } else { all }
+    }
+}
+
+impl<D: BlockDevice> Runtime<D> {
+    pub fn programs(&mut self, now: u64, programs: Option<Programs>) -> Result<(), Fatal> {
+        if self.state().programs != programs {
+            self.tick(now);
+            self.emit(&Actor::System, Body::ProgramsChanged { programs });
+            self.commit()?;
+        }
+        Ok(())
+    }
+    pub fn window(&mut self, now: u64, title: Option<&str>) -> Result<(), Fatal> {
+        let runs = |e: &crate::Effect| matches!((&e.kind, e.state), (EffectKind::Program(_), EffectState::Running { .. }));
+        let window = title.and_then(|t| self.state().effects.iter().find(|(_, e)| runs(e)).map(|(id, e)| {
+            let title = if e.may_quote_what_was_erased { String::new() } else { printable_start(t, LONGEST_TITLE) };
+            Window { of: *id, title, may_quote: e.of.clone() }
+        }));
+        let can_wait = window.is_some();
+        if self.state().window == window || can_wait && now < self.window_changed_at + BETWEEN_TWO_CHANGES_OF_A_WINDOW_MS {
+            return Ok(());
+        }
+        self.window_changed_at = now;
+        self.tick(now);
+        let (was_there, is_there) = (self.state().window.is_some(), window.is_some());
+        self.emit(&Actor::System, Body::WindowChanged { window });
+        let screen = self.state().screen_last_used;
+        if is_there && !was_there {
+            self.emit_on(Some(screen), &Actor::System, Body::ViewOpened { name: PROGRAM.into() });
+        } else if was_there && !is_there && self.state().open_on(screen) == Some(PROGRAM) {
+            self.emit_on(Some(screen), &Actor::System, Body::ViewClosed);
+        }
+        self.commit()
+    }
+    pub fn files_for_a_program(&self, id: u64) -> FilesForAProgram {
+        let s = self.state();
+        let run = s.effects.get(&id).and_then(|e| if let EffectKind::Program(run) = &e.kind { Some((run, &e.of)) } else { None });
+        Given::from(s, run.into_iter().flat_map(|(run, of)| run.files(s).filter(move |(p, f)| may_quote(of, p) && f.of.iter().all(|o| may_quote(of, o)))), self.most_bytes_to_keep())
+    }
+    pub fn program_done(&mut self, now: u64, id: u64, ran: Result<Ran, String>) -> Result<(), Fatal> {
+        self.tick(now);
+        let Some(effect) = self.state().effects.get(&id).cloned() else { return Ok(()) };
+        let EffectKind::Program(run) = &effect.kind else { return Ok(()) };
+        let result = match ran {
+            Err(why) => EffectResult::Failed(why),
+            Ok(_) if effect.may_quote_what_was_erased => EffectResult::Failed("a file that it was given is being erased, so nothing that it did is kept".into()),
+            Ok(ran) => {
+                let mut more = match ran.ended {
+                    Ended::ByItself(how) => how,
+                    Ended::AsItsTimeWasUp => format!("It was stopped after {} seconds without a window. Give more `secs` if it needs them.", run.secs),
+                };
+                if ran.said_more_than_there_was_room_for {
+                    more += " It said more than there was room for, so the end of that is missing.";
+                }
+                let (mut kept, mut lost, mut with_other_ends_of_lines) = (vec![], vec![], vec![]);
+                let mut writes = vec![];
+                for (name, after) in ran.changed {
+                    match after {
+                        After::CannotBeRead(why) => lost.push(format!("{name} ({why})")),
+                        After::Has(content) => writes.push(ran.given.to_write(name, content, printable)),
+                        After::Gone => {
+                            let gone = ran.given.to_delete(self.state(), &name).map_err(String::from);
+                            let gone = gone.and_then(|path| path.map_or(Ok(()), |path| self.do_for_an_effect(&effect, Command::FileDelete { path })));
+                            match gone {
+                                Ok(()) => kept.push(format!("{name} (deleted)")),
+                                Err(why) => lost.push(format!("{name} ({why})")),
+                            }
+                        }
+                    }
+                }
+                loop {
+                    let (mut waiting, before) = (vec![], writes.len());
+                    for w in writes {
+                        let then = match w.may_go(self.state()) {
+                            MayGo::Yes { then } => then,
+                            MayGo::NotWhile(why) => {
+                                waiting.push((w, why));
+                                continue;
+                            }
+                        };
+                        let done = self.do_for_an_effect(&effect, Command::FileWrite { path: w.path.clone(), content: w.content });
+                        match done.and_then(|()| then.map_or(Ok(()), |c| self.do_for_an_effect(&effect, c))) {
+                            Ok(()) => {
+                                if w.has_other_ends_of_lines {
+                                    with_other_ends_of_lines.push(w.path.clone());
+                                }
+                                kept.push(w.path);
+                            }
+                            Err(why) => lost.push(format!("{} ({why})", w.path)),
+                        }
+                    }
+                    if waiting.is_empty() || waiting.len() == before {
+                        lost.extend(waiting.into_iter().map(|(w, why)| format!("{} ({why})", w.path)));
+                        break;
+                    }
+                    writes = waiting.into_iter().map(|(w, _)| w).collect();
+                }
+                if ran.files_left_out > 0 {
+                    more += &format!(" {} more files and folders, with all that is in them, couldn't be kept: there are too many, their paths are too long, or they are links, sockets or devices.", ran.files_left_out);
+                }
+                for (what, files) in [("It changed", kept), ("In these files, \\n is now in the place of each \\r\\n", with_other_ends_of_lines), ("These files couldn't be kept", lost), ("It wasn't given these files, as no program can have files with such names next to the others", ran.given.left_out)] {
+                    if !files.is_empty() {
+                        more += &format!(" {what}: {}.", NamesFromOutside::that_fit(BYTES_OF_NAMES_THAT_ARE_NEWS_TO_SHOW, files.into_iter()).said());
+                    }
+                }
+                let room = self.room_for_a_file(&effect.of).min(MOST_A_PROGRAM_MAY_SAY);
+                let (mut said, mut is_cut) = text_of(&ran.said, room.max(BYTES_THAT_ARE_SHOWN_AT_MOST));
+                drop(ran.said);
+                let is_long = said.chars().nth(SHOWN_UNLESS_IT_ASKS_FOR_MORE).is_some();
+                let text = if is_long {
+                    is_cut |= said.len() > room;
+                    said.truncate(said.floor_char_boundary(room));
+                    let path = self.state().a_name_that_no_file_has(format!("programs/{id}"));
+                    let text = filed(&format!("{more} It ended"), &path, &said, is_cut);
+                    self.emit(&Actor::System, Body::FileWritten { path, content: said, is_an_answer_that_nobody_asked_to_keep: true, of: effect.of.clone() });
+                    text
+                } else if said.trim().is_empty() {
+                    format!("{more} It said nothing.")
+                } else {
+                    format!("{more} It said:\n{said}")
+                };
+                EffectResult::Ok(text)
+            }
+        };
+        self.effect_done(now, id, result)
+    }
+}
+
+fn text_of(said: &[u8], most: usize) -> (String, bool) {
+    let mut text = String::new();
+    for (n, part) in said.split(|b| *b == ESCAPE).enumerate() {
+        let mut rest = if n == 0 { part } else { after_what_moves_the_cursor(part) };
+        while !rest.is_empty() {
+            let (good, wrong) = match core::str::from_utf8(rest) {
+                Ok(_) => (rest.len(), 0),
+                Err(e) => (e.valid_up_to(), e.error_len().unwrap_or(rest.len() - e.valid_up_to())),
+            };
+            let good_text = core::str::from_utf8(&rest[..good]).unwrap_or("");
+            for c in good_text.chars().filter(|c| printable(*c)).chain((wrong > 0).then_some('\u{fffd}')) {
+                if text.len() + c.len_utf8() > most {
+                    return (text, true);
+                }
+                text.push(c);
+            }
+            rest = &rest[good + wrong..];
+        }
+    }
+    (text, false)
+}
+fn after_what_moves_the_cursor(part: &[u8]) -> &[u8] {
+    let after = |rest: &'_ [u8], is_its_end: fn(&u8) -> bool| rest.iter().position(is_its_end).map_or(rest.len(), |end| end + 1);
+    match part {
+        [b'[', rest @ ..] => &rest[after(rest, u8::is_ascii_alphabetic)..],
+        [b']', rest @ ..] => &rest[after(rest, |b| *b == BELL)..],
+        _ => part,
+    }
+}

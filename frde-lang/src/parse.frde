@@ -80,6 +80,7 @@ pub struct Parser<'t> {
     is_a_file_as_written: bool,
     pub(crate) tags_so_far: u32,
     bodies_can_wait: bool,
+    left_out_by_cfg: Vec<std::ops::Range<usize>>,
 }
 
 const TIGHTER_THAN_AND: u8 = 3;
@@ -111,7 +112,7 @@ impl<'t> Parser<'t> {
         Parser { bodies_can_wait: true, ..self }
     }
     pub fn new(toks: &'t [Token], rust: bool) -> Parser<'t> {
-        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, tags_so_far: 0, bodies_can_wait: false }
+        Parser { toks, at: 0, blocks_of_this_body: vec![], names_in_calls_of_macros: vec![], indexes_of_the_blocks_around: vec![], rust, brace_after_a_path_is_a_block: false, in_an_impl: false, is_a_file_as_written: false, tags_so_far: 0, bodies_can_wait: false, left_out_by_cfg: vec![] }
     }
     pub fn in_an_impl(toks: &'t [Token], rust: bool) -> Parser<'t> {
         Parser { in_an_impl: true, ..Parser::new(toks, rust) }
@@ -235,6 +236,13 @@ impl<'t> Parser<'t> {
         &self.toks[from..self.at]
     }
 
+    fn eat_the_comma_after_what_cfg_may_leave_out(&mut self, from: usize, there: bool) -> bool {
+        let goes_on = self.eat(P::Comma);
+        if !there {
+            self.left_out_by_cfg.push(from..self.at);
+        }
+        goes_on
+    }
     fn attrs_and_whether_cfg_keeps_it(&mut self) -> R<(Attrs, bool)> {
         let (mut out, mut there) = (vec![], true);
         while self.is(P::Pound) {
@@ -388,8 +396,10 @@ impl<'t> Parser<'t> {
             if let Some(json) = (0..toks.len()).filter(|at| toks[*at].sym == kw::cfg_attr).find_map(|at| toks[at..].iter().take_while(|t| t.t != T::P(P::RBrack)).find(|t| t.t == T::Ident && t.sym.str() == "json")) {
                 error(json.span, "`json` can't depend on anything. Write it by itself: without a derive, it says nothing");
             }
+            let left_out = |at: usize| self.left_out_by_cfg.iter().any(|all| all.contains(&at));
+            let toks: Vec<Token> = (from..self.at).filter(|at| !left_out(*at)).map(|at| self.toks[at]).collect();
             let mut all = attrs.to_vec();
-            all.push(Attr { name: kw::Item, toks: keep_toks(toks) });
+            all.push(Attr { name: kw::Item, toks: keep_toks(&toks) });
             i.attrs = keep_all(all);
         }
         Ok(i)
@@ -462,6 +472,7 @@ impl<'t> Parser<'t> {
                 self.expect(P::LBrace)?;
                 let mut variants = vec![];
                 while !self.eat(P::RBrace) {
+                    let from = self.at;
                     let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
                     let name = self.name()?;
                     let fields = self.fields()?;
@@ -469,7 +480,7 @@ impl<'t> Parser<'t> {
                     if there {
                         variants.push(Variant { attrs, name, fields, value });
                     }
-                    if !self.eat(P::Comma) {
+                    if !self.eat_the_comma_after_what_cfg_may_leave_out(from, there) {
                         self.expect(P::RBrace)?;
                         break;
                     }
@@ -623,6 +634,7 @@ impl<'t> Parser<'t> {
         let mut out = vec![];
         let end = if named { P::RBrace } else { P::RParen };
         while !self.eat(end) {
+            let from = self.at;
             let (attrs, there) = self.attrs_and_whether_cfg_keeps_it()?;
             let visibility = self.visibility()?;
             let name = if named {
@@ -636,7 +648,7 @@ impl<'t> Parser<'t> {
             if there {
                 out.push(Field { attrs, visibility, name, ty });
             }
-            if !self.eat(P::Comma) {
+            if !self.eat_the_comma_after_what_cfg_may_leave_out(from, there) {
                 self.expect(end)?;
                 break;
             }
@@ -1838,27 +1850,31 @@ impl<'t> Parser<'t> {
             T::P(P::LBrack) => {
                 self.at += 1;
                 self.free(|p| {
-                    if p.eat(P::RBrack) {
-                        return Ok(ExprKind::Array(&[]));
-                    }
-                    let first = p.expr()?;
-                    if p.eat(P::Semi) {
-                        let n = p.number_that_is_only_read(|p| p.expr())?;
-                        p.expect(P::RBrack)?;
-                        return Ok(ExprKind::Repeat(keep(first), keep(n)));
-                    }
-                    let mut all = vec![first];
-                    if p.eat(P::Comma) {
-                        all.extend(p.comma_until(P::RBrack, |p| p.expr())?);
-                    } else {
-                        p.expect(P::RBrack)?;
+                    let mut all = vec![];
+                    while !p.eat(P::RBrack) {
+                        let (_, there) = p.attrs_and_whether_cfg_keeps_it()?;
+                        let one = p.expr()?;
+                        if all.is_empty() && p.eat(P::Semi) {
+                            let n = p.number_that_is_only_read(|p| p.expr())?;
+                            p.expect(P::RBrack)?;
+                            return Ok(ExprKind::Repeat(keep(one), keep(n)));
+                        }
+                        all.extend(there.then_some(one));
+                        if !p.eat(P::Comma) {
+                            p.expect(P::RBrack)?;
+                            break;
+                        }
                     }
                     Ok(ExprKind::Array(keep_all(all)))
                 })?
             }
             T::P(P::LBrace) => ExprKind::Block(self.block()?, None),
             T::P(P::Pound) => {
-                self.attrs_and_whether_cfg_keeps_it()?;
+                let place = self.span();
+                let (_, there) = self.attrs_and_whether_cfg_keeps_it()?;
+                if !there {
+                    error(place, "nothing can be left out here");
+                }
                 return self.expr();
             }
             T::Ident => match t.sym {

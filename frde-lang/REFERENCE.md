@@ -14,20 +14,20 @@ What it takes and refuses, what its proofs mean, how it's tested and how it's bu
 
 ## The commands
 
-`frde --help` lists what the compiler takes. In this folder there is also:
+`frde --help` lists what the compiler takes. In the folder above this one there is also:
 
 ```sh
-./install.sh [folder]   # frde and its std, in ~/.local or a folder of your choice
-./make.sh               # the compiler makes itself, to target/frde
-./release.sh            # the compiler that others start from
-./k.sh                  # the whole kernel of frde_os, to target/run/kernel.efi
-./web.sh                # what runs in a web page, to target/run/web.wasm
+./os install [folder]   # frde and its std, in ~/.local or a folder of your choice
+./os compiler           # the compiler makes itself, to frde-lang/target/frde
+./os release            # the compiler that others start from
+./os kernel [file]      # the whole kernel of frde_os, to frde-lang/target/run/kernel.efi
+./os page [file]        # what runs in a web page, to frde-lang/target/run/web.wasm
 ```
 
 An installed `frde` finds its library in `lib/frde/std` of the folder that it was installed to, so install it again rather than move it.
 `FRDE_STD=<path to lib.frde>` chooses another one.
 
-What didn't change comes from the last time: `k.sh`, `tests.sh` and `./os run` keep each function that was made, with its instructions, in
+What didn't change comes from the last time: `./os kernel`, `./os test` and `./os run` keep each function that was made, with its instructions, in
 `~/.cache/frde-lang/kept`, so the kernel takes about a quarter of the time after a small change. If only the inside of functions changed, only those are
 checked, and of a library only if something uses them. Everything is checked again, but only what came out different is made fast again, if anything else changed: a new function, an
 import, a comment between functions, or the inside of a function that runs while compiling, returns an `impl Trait` or declares something. The same goes for
@@ -88,7 +88,8 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
     also refuses a few that would be fine, such as `for g in [a.borrow(), b.borrow()]`.
   - The threads of a `thread::scope` in it end first, and the window waits for them (`left`). One that waits for something that only the stopped part could send never ends.
   - A variable that is lent for good isn't on its stack, as in a page, nor one that who never returns lent to who called it (`lends`).
-  - A list or a map that it was sorting or thinning out is as it was before, because nothing in it changes until all answers are known (`sorts`, `changes`). Only a `BinaryHeap` whose
+  - A list or a map that it was sorting or thinning out is as it was before, because nothing in it changes until all answers are known (`sorts`, `changes`). What was
+    already on its way out of one is lost, though what stays is whole: what `drain`, the `extract_if` of a `BTreeMap` or the `append` of one had taken. A `BinaryHeap` whose
     things can't be compared to the end may lose the one in hand, and give the others in another order.
   - A `drop` of yours that would have to stop ends the app, because half of what it drops is gone by then (`drops`).
   - `unsafe` code of your own isn't right in an app if it counts on a `drop` at the end of a function that can stop.
@@ -156,7 +157,7 @@ What is different:
 
 `--web` makes WebAssembly that needs no other program to optimise it, and `--node` the same for a program or tests that
 `node.mjs` runs. With `--room 256`, the browser never lets the program have more than 256 MB of memory. Addresses still have 64 bits, so that everything is laid out as elsewhere, and are cut to 32 where they are
-used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `n.sh` runs the test programs that way, and
+used. `std/page.frde` has the little that takes the place of Linux. Between a program and the page go only `i32`, `u32`, `usize`, `f32`, `f64` and addresses, and one that is too long stops the program. `./os language webassembly` runs the test programs that way, and
 `page.mjs` the whole system, before it goes online.
 A program that makes a `RandomState`, as a `HashMap` or `HashSet` without a hasher of its own does, imports `page.fill_with_random`, or `node.fill_with_random` with `--node`, which gets an address and a number of bytes: `(at, n) => void crypto.getRandomValues(new Uint8Array(memory.buffer, at, n))`.
 It's asked once. No other program has that import.
@@ -170,7 +171,7 @@ A page can show something before all of its program is there:
 - When the first needs the second, it calls `rest.wait`, as often as it takes. The page then makes an instance of the second, once, with the
   exports of the first as `first` and the page's own functions as in the first. After that there is no difference, and both are about as
   fast as one. A list that leaves out something is no mistake: only the page waits earlier.
-- `crates/web/tests/first.mjs` makes such a list from visits that it plays, and `web.sh` puts all of this together.
+- `crates/web/tests/first.mjs` makes such a list from visits that it plays, and `./os page` puts all of this together.
 
 ## As JavaScript, and tags
 
@@ -212,36 +213,40 @@ what it takes and gives derives `Crosses`. Anyone can send it anything of those 
 
 `--serve` makes a program for Linux that has the page in it, answers its `#[server]` functions itself and needs no Node. [WEB.md](WEB.md) has how that is written.
 
-`j.sh` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, and what must not compile.
+`./os language javascript` runs the test programs in Node, random programs against what the pages run on, some pages in Chrome, the same ones begun on a server, some as apps next to Chrome, and what must not compile.
 
 ## How it's tested
 
-`./os check` runs `d.sh`, `p.sh`, `w.sh`, `n.sh`, `s.sh`, `j.sh`, `i.sh`, `r.sh` and `b.sh`, and all tests of the system, which frde-lang compiles.
+`./os check` runs all of these but `random rules`, `doubt` and `sound`, and all tests of the system, which frde-lang compiles.
 
-| script | what it does |
+| `./os language ...` | what it does |
 |---|---|
-| `d.sh`, `n.sh` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly. Those in `.rs` are for the rules of Rust |
-| `s.sh` | the same as `n.sh`, with each program in two files. What is in the first is chosen by chance, also inside functions |
-| `d.sh` | also installs `frde`, and runs the examples with it |
-| `j.sh` | the same programs as JavaScript, and web pages in Chrome, also begun on a server. `SEED=<n>` tries other random programs of values that wait |
-| `p.sh` | contracts and proofs |
-| `w.sh` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
-| `b.sh` | broken functions have to be refused |
-| `r.sh` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
-| `r.sh lives` | random programs, of which none that is accepted may look at something that is gone |
-| `r.sh rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
-| `i.sh` | the compiler makes itself again, the same to the last byte, whoever listens hears what it and its tests do, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
-| `tests.sh` | some of the system's tests, by hand |
-| `F=doubt ./check.sh` | keeps every check that was proven, and stops when one fails after all |
-| `F=sound ./check.sh` | looks over the program after each step, and that every value is where the machine code expects it |
+| `programs`, `webassembly` | run programs and compare what they say with what is written next to them, on Linux and as WebAssembly. Those in `.rs` are for the rules of Rust |
+| `split` | the same as `webassembly`, with each program in two files. What is in the first is chosen by chance, also inside functions |
+| `programs` | also installs `frde`, and runs the examples with it |
+| `javascript` | the same programs as JavaScript, and web pages in Chrome, also begun on a server, and as apps. `SEED=<n>` tries other random programs of values that wait |
+| `proofs` | contracts and proofs |
+| `wrong` | small programs, most of them wrong, that have to be refused or accepted as rustc does. Two holes of rustc are closed here: lifetimes of a function pointer that can't exist, and something borrowed that is taken to last forever because the closure that could return such a thing does |
+| `broken` | broken functions have to be refused |
+| `random` | random functions and programs have to do the same after they are made fast, also as WebAssembly and as instructions of this processor, by comparing with the interpreter of `layers/ir`. First, that each rule in `layers/lives/rules.txt` is still in the code once |
+| `random lives` | random programs, of which none that is accepted may look at something that is gone |
+| `random rules` | takes out the rules for lifetimes one at a time, and a test has to notice |
+| `again` | the compiler makes itself again, the same to the last byte, whoever listens hears what it and its tests do, and a program that changes step by step is the same with what was kept. What is wrong in a library only counts if something uses it. A released compiler that isn't the right one never runs |
+| `doubt` | keeps every check that was proven, and stops when one fails after all |
+| `sound` | looks over the program after each step, and that every value is where the machine code expects it |
 
-- What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `d.sh` instead of `r.sh`.
-- `make.sh` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
-  and refuses one that doesn't have the SHA-256 that `released.sh` names. So every check also shows that a new computer can build the compiler, without Rust.
-- All of these scripts but `tests.sh` also run on a Mac, and test what it makes for one. `mac.sh` has the few commands that a Mac doesn't.
+- The files with small programs have a line above each. `//# name` has to compile and work, `//# name more` too, although Rust refuses it, and `//# right-name` also says
+  what is in `wrong/right.out`. `//# name stops what` has to stop with these words. `//# name refused what` may not compile, and has to say this, and
+  `//# name web what` not for a web page. In `keep.frde`, a line that starts with `//3 ` is only there from the third step on, and one that ends with `//-3` only until then.
+- `./os language random [lives] 500 7` makes 500 programs, from the seed 7 on.
+- `webassembly` leaves out what needs files, other programs or threads. `javascript` also leaves out what looks at the bytes of what isn't a number, or calls itself deeper than JavaScript lets it.
+- What makes functions fast counts with the same functions of `simple.frde` as the interpreter, so a sum that is wrong in there shows in `programs` instead of `random`.
+- `./os compiler` has a released compiler make the new one, and that one makes itself. It downloads the release once, keeps it in `~/.cache/frde-lang`,
+  and refuses one that doesn't have the SHA-256 that `./os` names. So every check also shows that a new computer can build the compiler, without Rust.
+- `tools/` has all of that. It uses nothing but `std`, so it also runs on a Mac, and tests what the compiler makes for one. `./os test` runs the system's own tests, and only on Linux.
 - **A new release.** The compiler's own source can only use what the release understands. To use something new in it, first land a compiler that
-  understands that. Then run `release.sh` on `main`, which makes the same bytes on every computer, put the three files on GitHub as `compiler-<next number>`,
-  and name that and their sums in `released.sh`. One of the files has the `std` of that release, for the system's own tools. Releases stay online, because old commits need theirs.
+  understands that. Then run `./os release` on `main`, which makes the same bytes on every computer, put the three files on GitHub as `compiler-<next number>`,
+  and name that and their sums in `./os`. One of the files has the `std` of that release, for the system's own tools. Releases stay online, because old commits need theirs.
 - A program with tests takes parts of their names, or with `--exact` whole ones. `--list` only names them, `--one` runs them one after the
   other, `--at-once=32` that many side by side instead of 16, and `--marks=folder` keeps which functions each of them enters, if the
   compiler was asked for that too. It takes the other words that rustc's tests take and ignores them, and ends as they do.
@@ -256,7 +261,7 @@ meant is up to you. In `unsafe` code, it says nothing about whether a pointer le
 `ptr::null()` or `ptr::dangling()` to something that is there.
 
 The system's own functions don't need contracts for this. `proven.txt` names those that matter most, such as the
-kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `sure.sh`
+kernel's heap and what reads the head of a disk, and the kernel only builds if they're still proven. `./os sure`
 shows the rest: every place in the system that can still fail, 3299 so far, in the libraries too, which of its functions
 never can, and why the others aren't on that list.
 
@@ -281,7 +286,7 @@ Next to rustc with the settings of the kernel, on the same Linux computer (2026-
 work take about 5% longer, and what the app language does about 2% longer. frde-lang looks for every overflow, and rustc doesn't
 there; with that it's 2% slower itself. Since then the code got faster (2026-12-31): the compiler, as a program, takes 8% more cycles than
 from `rustc -O`, where it was 21%, and twenty small programs take 9% fewer on average, between 0.4 and 1.3 times as many.
-Numbers taken while other work runs on the machine differ by a few percent each time. `./prof.sh` shows where a program spends its time.
+Numbers taken while other work runs on the machine differ by a few percent each time. `./os profile` shows where a program spends its time.
 
 ## How it compiles
 

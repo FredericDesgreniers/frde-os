@@ -1,4 +1,4 @@
-use crate::{connect::Google, fetch::fetch, lang, image::Image, passed::{each, hash_with, hash_of_what_this_program_does, turn, turn_to_build_unless_all_is_fine, Passed, Results}, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, steps, viewer, vm::{self, Machine}};
+use crate::{connect::Google, fetch::fetch, lang, image::Image, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, viewer, vm::{self, Machine}};
 use fos_harness::Moment;
 use fos_net::Request;
 use fos_sim::{net::make_checksums_right_again, Rng};
@@ -15,7 +15,8 @@ use std::{
 };
 
 pub type Case = (&'static str, fn(&mut Machine));
-const DEPENDS_ON_THE_PAGE_TOO: &str = "approvals";
+const DEPEND_ON_THE_PAGE_TOO: [&str; 2] = ["approvals", "player"];
+const RUN_PROGRAMS: [&str; 2] = ["programs", "player"];
 const DEPENDS_ON_SITES_OF_OTHERS: &str = "internet";
 static MADE_FOR_ALL_CASES: OnceLock<PathBuf> = OnceLock::new();
 pub const CASES: &[Case] = &[
@@ -38,7 +39,8 @@ pub const CASES: &[Case] = &[
     ("sharp", a_sharp_screen_is_drawn_sharp),
     ("texts", knows_where_its_texts_are),
     ("elsewhere", a_browser_elsewhere_has_the_same_machine),
-    (DEPENDS_ON_THE_PAGE_TOO, someone_approves_in_a_browser),
+    ("approvals", someone_approves_in_a_browser),
+    ("player", a_program_is_seen_and_used_in_a_browser),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
     ("busy", input_waits_for_the_processor),
@@ -46,58 +48,40 @@ pub const CASES: &[Case] = &[
     ("disk-error", failed_flush_recovers),
     ("registers", interrupts_leave_the_registers),
     ("spaces", nothing_leaves_its_space),
+    ("programs", programs_for_linux_run_and_stay_inside),
 ];
-// WHY: each needs a core and about 700 MB.
-const MACHINES_AT_ONCE: usize = 4;
+pub const DOWNLOADS_WINE_SO_ONLY_WHEN_NAMED: Case = ("windows", programs_for_windows_run);
 const DISK_BYTES: u64 = 64 << 20;
 
-pub fn run(only: &[String], landing_goes_first: bool) {
+pub fn uses_the_page(name: &str) -> bool {
+    DEPEND_ON_THE_PAGE_TOO.contains(&name)
+}
+pub fn runs_programs(name: &str) -> bool {
+    RUN_PROGRAMS.contains(&name)
+}
+pub fn depends_on_sites_of_others(name: &str) -> bool {
+    name == DEPENDS_ON_SITES_OF_OTHERS
+}
+pub fn made_for_a_landing() -> PathBuf {
+    vm::root().join("run/e2e/made-for-a-landing")
+}
+pub fn gets_ready_while_a_landing_is_checked() -> Result<(), String> {
+    MADE_FOR_ALL_CASES.set(made_for_a_landing()).expect("a landing checks once");
+    makes_what_all_cases_need_of_the_system_in_target()
+}
+
+fn makes_what_all_cases_need_of_the_system_in_target() -> Result<(), String> {
+    let made = MADE_FOR_ALL_CASES.get().expect("whoever asks says where");
+    let _of_an_older_run = fs::remove_dir_all(made);
+    fs::create_dir_all(made).map_err(|e| e.to_string())?;
     // WHY: copies, because the next build in this checkout replaces them.
-    let made = MADE_FOR_ALL_CASES.get_or_init(|| vm::root().join(format!("run/e2e/made-{}", std::process::id())));
-    let _of_an_older_run_with_the_same_number = fs::remove_dir_all(made);
-    fs::create_dir_all(made).unwrap();
-    // WHY: this ends before we wait for the turn for e2e, or two checkouts could wait for each other.
-    let build = turn_to_build_unless_all_is_fine(landing_goes_first);
-    fs::copy(vm::build(None, false), kernel()).unwrap();
-    no_registers_that_interrupts_do_not_save(&kernel());
-    fs::copy(lang::kernel(&vm::root().join("extensions/computer.frde"), true, false).unwrap_or_else(|e| panic!("{e}")), kernel_with_tests_inside()).unwrap();
-    let page = site::page_for_this_same_machine().unwrap_or_else(|e| panic!("{e}"));
-    page.write_for_another_process(&made.join("page")).unwrap();
-    drop(build);
-    // WHY: we look at what passed only once it's our turn, because a case can fail for someone else while we wait.
-    let turn = turn("e2e", landing_goes_first);
-    let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Boots);
-    let system = hash_with(&[&kernel(), &kernel_with_tests_inside()], &(hash_of_what_this_program_does() + &vm::hash_of_qemu_and_its_firmware()));
-    let with_page = system.clone() + &page.version;
-    let hash = |name: &str| if name == DEPENDS_ON_THE_PAGE_TOO { &with_page } else { &system };
-    let wanted = |name: &str| match only {
-        [] => !passed.has(&format!("e2e-{name}"), hash(name)),
-        some => some.iter().any(|o| name.starts_with(o.as_str())),
-    };
-    let cases: Vec<Case> = CASES.iter().filter(|c| wanted(c.0)).copied().collect();
-    if only.is_empty() && cases.len() < CASES.len() {
-        println!("{} cases passed before with this same system. To repeat one, name it.", CASES.len() - cases.len());
-    }
-    let all = each(&cases, MACHINES_AT_ONCE, Some(&turn), |(name, _)| {
-        passed.forget_as_it_runs_again(&format!("e2e-{name}"), hash(name));
-        let step = format!("boots/{name}");
-        steps::begins(&step);
-        let t = Instant::now();
-        // WHY: a case that panics ends its process, and the others go on. But none goes on without us, because we have the turn.
-        let ok = Command::new("setpriv").args(["--pdeathsig", "KILL"]).arg(format!("/proc/{}/exe", std::process::id())).arg(ONE_CASE).arg(name).arg(made).status().is_ok_and(|s| s.success());
-        println!("{} {name} ({:.1}s)", if ok { "ok    " } else { "FAILED" }, t.elapsed().as_secs_f32());
-        steps::ends(&step, ok, if ok { "" } else { "what the machine said is in the log" });
-        if ok && *name != DEPENDS_ON_SITES_OF_OTHERS {
-            passed.add(&format!("e2e-{name}"), hash(name));
-        }
-        ok
-    });
-    let _ = fs::remove_dir_all(made);
-    let failed = all.iter().filter(|ok| !**ok).count();
-    println!("{} passed, {failed} failed", cases.len() - failed);
-    if failed > 0 {
-        std::process::exit(1);
-    }
+    let copy = |from: &Path, to: PathBuf| fs::copy(from, to).map_err(|e| format!("{}: {e}", from.display()));
+    let in_target = |name: &str| vm::root().join("target").join(name);
+    copy(&in_target("kernel.efi"), kernel())?;
+    no_registers_that_interrupts_do_not_save(&kernel())?;
+    copy(&in_target("kernel-registers.efi"), kernel_with_tests_inside())?;
+    copy(&in_target("programs.img"), programs_for_tests())?;
+    site::page_for_this_same_machine_of(in_target("page.wasm"), in_target("apps.wasm"))?.write_for_another_process(&made.join("page"))
 }
 
 pub const ONE_CASE: &str = "e2e-case";
@@ -105,7 +89,7 @@ pub fn one_case(name: &str, made: PathBuf) {
     MADE_FOR_ALL_CASES.get_or_init(|| made);
     let dir = vm::root().join("run/e2e").join(name);
     let _ = fs::remove_dir_all(&dir);
-    let (_, case) = CASES.iter().find(|c| c.0 == name).expect("only our own process asks for one");
+    let (_, case) = CASES.iter().chain([&DOWNLOADS_WINE_SO_ONLY_WHEN_NAMED]).find(|c| c.0 == name).expect("only our own process asks for one");
     case(&mut Machine::create(dir, &kernel(), DISK_BYTES));
 }
 
@@ -119,15 +103,15 @@ fn kernel() -> PathBuf {
 // WHY: interrupts only save the first 128 bits of the vector registers (`interrupt` in `frde-lang/layers/code/src/emit.frde`), so whatever uses
 // more could spoil its own results, or keys. Our own compiler can't, so only what
 // rustc makes is looked at: before that, a table between two functions can look like anything.
-fn no_registers_that_interrupts_do_not_save(efi: &Path) {
+fn no_registers_that_interrupts_do_not_save(efi: &Path) -> Result<(), String> {
     let out = Command::new("objdump").arg("-d").arg(efi).output().expect("run objdump, from binutils");
     let code = String::from_utf8_lossy(&out.stdout);
     let what_rustc_made = code.rsplit_once("Disassembly of section .text:").map_or("", |(_, last)| last);
     assert!(out.status.success() && what_rustc_made.contains("rdrand"), "objdump can't read the kernel");
     if let Some(l) = what_rustc_made.lines().find(|l| ["%ymm", "%zmm"].iter().any(|r| l.contains(r))) {
-        eprintln!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/vault.sh:\n{l}");
-        std::process::exit(1);
+        return Err(format!("The kernel uses larger registers than interrupts save. A crate probably renamed its switch in frde-lang/tools/src/vault.frde:\n{l}"));
     }
+    Ok(())
 }
 
 fn boot(m: &mut Machine) {
@@ -779,16 +763,33 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     drop(still_connected_under_the_same_name);
 }
 
+fn in_chrome(address: &str, what_to_do: &str) {
+    let out = Command::new("node").args(["--input-type=module", "-", address]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut out = out.expect("node");
+    out.stdin.take().unwrap().write_all([include_str!("chrome.mjs"), what_to_do].concat().as_bytes()).unwrap();
+    let out = out.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+fn a_program_is_seen_and_used_in_a_browser(m: &mut Machine) {
+    m.image_of_programs = Some(programs_for_tests());
+    m.shares_its_memory_with_us = true;
+    boot_online(m);
+    skip_the_tour(m);
+    m.type_line("/run window");
+    m.expect("shows a window: A green window");
+    let address = viewer::start(m, Page::read_from_another_process(&made_for_all_cases("page")).unwrap(), Some(0)).unwrap();
+    in_chrome(&address, include_str!("player.mjs"));
+    m.expect("wrote heard.txt");
+    m.expect("no program shows a window any more");
+}
+
 fn someone_approves_in_a_browser(m: &mut Machine) {
     m.shares_its_memory_with_us = true;
     boot_online(m);
     let address = viewer::start(m, Page::read_from_another_process(&made_for_all_cases("page")).unwrap(), Some(0)).unwrap();
-    let only_the_finger_is_not_real = include_bytes!("approvals.mjs");
-    let out = Command::new("node").args(["--input-type=module", "-", &address]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-    let mut out = out.expect("node");
-    out.stdin.take().unwrap().write_all(only_the_finger_is_not_real).unwrap();
-    let out = out.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let only_the_finger_is_not_real = include_str!("approvals.mjs");
+    in_chrome(&address, only_the_finger_is_not_real);
     m.expect("passkey Phone added");
     m.expect("the person approved a request");
     m.expect("passkey Tablet added");
@@ -898,6 +899,62 @@ fn kernel_panic_recovers(m: &mut Machine) {
 // WHY: every interrupt in this kernel spoils all registers, so one that isn't given back can't go unnoticed.
 fn kernel_with_tests_inside() -> PathBuf {
     made_for_all_cases("kernel-registers.efi")
+}
+
+fn programs_for_tests() -> PathBuf {
+    made_for_all_cases("programs.img")
+}
+
+fn programs_for_linux_run_and_stay_inside(m: &mut Machine) {
+    m.image_of_programs = Some(programs_for_tests());
+    boot(m);
+    m.type_line("/write words.txt a b a c");
+    m.type_line("/write old.txt x");
+    m.expect("wrote old.txt");
+    m.type_line("/run work");
+    for what in ["deleted old.txt", "wrote made/bytes.base64", "wrote made/here/counts.txt", "effect 1 finished: ok"] {
+        m.expect(what);
+    }
+    m.type_line("/run enemy");
+    m.expect("effect 2 started");
+    m.kill();
+    boot(m);
+    m.expect("effect 2 started");
+    m.expect("effect 2 finished: ok");
+    m.expect("wrote nothing got out");
+    m.type_line("/write old.txt x");
+    m.type_line("/run work");
+    m.expect("deleted old.txt");
+    m.type_line("/run window");
+    m.expect("shows a window");
+    m.keys(&["k"]);
+    m.move_mouse(0, -10);
+    m.click();
+    m.expect("wrote heard.txt");
+    m.expect("no program shows a window any more");
+}
+
+const WINE: &str = "wine.img";
+pub fn makes_an_image_with_wine() -> Result<(), String> {
+    let (root, own) = (vm::root(), vm::root().join("target/no programs of our own"));
+    fs::create_dir_all(&own).map_err(|e| e.to_string())?;
+    frde_tools::run::done(Command::new(root.join("os")).args(["program", "linux", "tools/programs.frde", "wine"]).arg(own).arg(made_for_all_cases(WINE)))
+}
+
+fn programs_for_windows_run(m: &mut Machine) {
+    m.image_of_programs = Some(made_for_all_cases(WINE));
+    boot(m);
+    m.type_line("/run wine winemine");
+    m.expect("shows a window: WineMine");
+    m.keys(&["alt", "f4"]);
+    m.expect("no program shows a window any more");
+    m.type_line("/write words.txt from here");
+    m.type_line("/run /home/p/drive_c/windows/system32/cmd.exe /c copy words.txt made.txt");
+    m.expect("wrote made.txt");
+    m.expect("effect 2 finished: ok");
+    m.type_line("/run wine cmd /c ver > ver.txt");
+    m.expect("wrote ver.txt");
+    m.expect("effect 3 finished: ok");
 }
 
 fn interrupts_leave_the_registers(m: &mut Machine) {

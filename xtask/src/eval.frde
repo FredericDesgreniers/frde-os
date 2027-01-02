@@ -1006,7 +1006,7 @@ fn attempt(model: &Model, task: &Task) -> Run {
                     page
                 }
                 EffectKind::Update { .. } => EffectResult::Ok(String::new()),
-                EffectKind::Power { .. } | EffectKind::App { .. } => EffectResult::Failed("not in this test".into()),
+                EffectKind::Power { .. } | EffectKind::App { .. } | EffectKind::Program(_) => EffectResult::Failed("not in this test".into()),
             };
             rt.effect_done(now, s.id, result).unwrap();
         }

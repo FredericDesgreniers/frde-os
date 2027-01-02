@@ -1,0 +1,85 @@
+use crate::{
+    block::Block,
+    compact::bytes_in_common,
+    run::RunIndex,
+    store::{Level, Store, StoreError},
+};
+use alloc::{rc::Rc, vec::Vec};
+use core::ops::Range;
+use db_disk::{BlockDevice, COPIES};
+
+const NUMBERS_OF_A_KEY: u64 = 3;
+const NUMBERS_OF_A_FACT: u64 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Room {
+    pub bytes: u64,
+    pub facts: u64,
+}
+
+// WHY: many keys are packed together, and nobody can say which of the packed bytes are whose. So each gets its part of them by what it was before.
+fn bytes_before_packing(new_bytes_of_the_key: usize, facts: usize, values: usize) -> u64 {
+    (new_bytes_of_the_key + values) as u64 + NUMBERS_OF_A_KEY + facts as u64 * NUMBERS_OF_A_FACT
+}
+
+fn parts_of(whole: u64, parts: &[u64]) -> impl Iterator<Item = u64> + '_ {
+    let all = parts.iter().sum::<u64>().max(1) as u128;
+    let mut before = 0u128;
+    parts.iter().map(move |p| {
+        let up_to = |n: u128| (whole as u128 * n / all) as u64;
+        let from = up_to(before);
+        before += *p as u128;
+        up_to(before) - from
+    })
+}
+
+fn divide(block: &Block, bytes: u64, stands_for: (u64, u64), prefix: &[u8], each: &mut dyn FnMut(&[u8], Room)) {
+    let before = |k: usize| if k == 0 { &[][..] } else { block.key(k - 1) };
+    let facts: Vec<u64> = (0..block.keys()).map(|k| block.facts_of(k).len() as u64).collect();
+    let sizes: Vec<u64> = (0..block.keys()).map(|k| {
+        let (key, facts) = (block.key(k), block.facts_of(k));
+        bytes_before_packing(key.len() - bytes_in_common(before(k), key), facts.len(), facts.map(|i| block.value(i).len()).sum())
+    }).collect();
+    let all_facts = (facts.iter().sum::<u64>() as u128 * stands_for.0 as u128 / stands_for.1 as u128) as u64;
+    for (k, (bytes, facts)) in parts_of(bytes, &sizes).zip(parts_of(all_facts, &facts)).enumerate() {
+        if block.key(k).starts_with(prefix) {
+            each(block.key(k), Room { bytes, facts });
+        }
+    }
+}
+
+// WHY: what begins or ends in the first and the last block may be little of them, so those only stand for themselves.
+fn groups(all: Range<usize>, size: usize) -> Vec<Range<usize>> {
+    if all.len() <= 2 {
+        return all.map(|n| n..n + 1).collect();
+    }
+    let (first, last) = (all.start, all.end - 1);
+    let middle = (first + 1..last).step_by(size).map(|n| n..(n + size).min(last));
+    [first..first + 1].into_iter().chain(middle).chain([last..last + 1]).collect()
+}
+
+impl<D: BlockDevice> Store<D> {
+    // WHY: a large database takes long to read. So of blocks next to each other one is read, which stands for the others, so the sum stays exact. Says whether all were read.
+    pub fn what_takes_room(&mut self, prefix: &[u8], most_blocks: usize, each: &mut dyn FnMut(&[u8], Room)) -> Result<bool, StoreError> {
+        let Store { files, levels, .. } = self;
+        let all: Vec<(Rc<RunIndex>, Range<usize>)> = levels.iter_mut().flat_map(Level::runs_mut).map(|run| {
+            let index = run.index(files)?;
+            let blocks = index.blocks_with(prefix);
+            Ok((index, blocks))
+        }).collect::<Result<_, StoreError>>()?;
+        let blocks: usize = all.iter().map(|(_, blocks)| blocks.len()).sum();
+        let size = blocks.div_ceil(most_blocks.max(1)).max(1);
+        let mut none_is_lost = true;
+        for (run, blocks) in all {
+            none_is_lost &= blocks.clone().all(|n| !run.is_only_known_to_be_lost(n));
+            for group in groups(blocks, size) {
+                let packed = |n: Range<usize>| run.places[n].iter().map(|p| p.packed_bytes()).sum::<u64>();
+                let Some(read) = group.clone().skip(group.len() / 2).chain(group.clone()).find(|n| !run.is_only_known_to_be_lost(*n)) else { continue };
+                let block = run.block_from_the_disk(files, read)?;
+                let (of_all, of_this) = (packed(group), packed(read..read + 1));
+                divide(&block, of_all * COPIES, (of_all, of_this), prefix, each);
+            }
+        }
+        Ok(size == 1 && none_is_lost)
+    }
+}

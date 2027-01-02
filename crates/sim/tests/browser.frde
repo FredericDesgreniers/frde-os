@@ -580,9 +580,10 @@ fn number(e: &Event) -> usize {
         Event::Locking(_) => 35,
         Event::Unlocked => 36,
         Event::IsMadeForFingers(_) => 37,
+        Event::ForTheProgram(_) => 38,
     }
 }
-const ONE_MORE_THAN_THE_LAST_NUMBER: usize = 38;
+const ONE_MORE_THAN_THE_LAST_NUMBER: usize = 39;
 
 #[test]
 fn a_hostile_page_changes_nothing() {
@@ -629,7 +630,8 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
             let body: Vec<u8> = (0..rng.below(300)).map(|_| rng.next() as u8).collect();
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
-            let e = match rng.below(27) {
+            let e = match rng.below(28) {
+                27 => Event::ForTheProgram(vec![fos_link::ForTheProgram::Key { code: n as u32, down: step % 2 == 0 }, fos_link::ForTheProgram::By(any(&mut rng), any(&mut rng))]),
                 26 => {
                     let the_website_asks_for_a_person = rng.below(2) == 0;
                     if the_website_asks_for_a_person {

@@ -49,6 +49,8 @@ pub struct Host {
     saying: Option<String>,
     out: Vec<Note>,
     joined: Vec<String>,
+    #[cfg(feature = "programs")]
+    pub(crate) window: crate::WindowElsewhere,
 }
 
 pub fn carry_out<D: BlockDevice>(rt: &mut Runtime<D>, screen: u64, now: u64, wanted: Wanted) -> Result<Option<String>, Fatal> {
@@ -135,6 +137,12 @@ impl Host {
                 }
             }
             Note::Enough { tab, n } => self.forget_what_waits(rt, |w| w.tab == tab && w.n == n),
+            #[cfg(feature = "programs")]
+            Note::Drew { tab, picture } => if self.guests.contains_key(&tab) { self.window.drew(tab, picture) },
+            #[cfg(feature = "programs")]
+            Note::Press { tab, what } => self.window.hear(&tab, what),
+            #[cfg(feature = "programs")]
+            Note::Picture { .. } => {}
             Note::Here { .. } | Note::Welcome { .. } | Note::Again { .. } | Note::Full { .. } | Note::Events { .. } | Note::Heard { .. } | Note::Did { .. } | Note::Told { .. } => {}
         }
         Ok(())
@@ -143,6 +151,8 @@ impl Host {
     pub fn gone<D: BlockDevice>(&mut self, rt: &mut Runtime<D>, tab: &str) {
         self.guests.remove(tab);
         self.onlookers.remove(tab);
+        #[cfg(feature = "programs")]
+        self.window.gone(tab);
         self.forget_what_waits(rt, |w| w.tab == tab);
     }
 
@@ -243,6 +253,10 @@ impl Host {
 
     pub fn seen(&self) -> Option<&str> {
         self.guests.iter().find(|(_, g)| g.someone_sees_it).map(|(tab, _)| tab.as_str())
+    }
+    #[cfg(feature = "programs")]
+    pub fn say_what_changed_in_the_window(&mut self) {
+        self.out.extend(self.window.next_picture());
     }
     pub fn say(&mut self, note: Note) {
         self.out.push(note);

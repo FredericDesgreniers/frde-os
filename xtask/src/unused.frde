@@ -61,7 +61,7 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 }
 
 fn is_ours(file: &str) -> bool {
-    ["crates/", "xtask/", "frde-lang/src/", "frde-lang/layers/"].iter().any(|f| file.starts_with(f))
+    ["crates/", "xtask/", "frde-lang/src/", "frde-lang/layers/", "frde-lang/tools/src/", "jobs/"].iter().any(|f| file.starts_with(f))
 }
 
 // WHY: Rust builds some programs with our layers, and says of nothing in them who uses it. So whatever has its name there counts as used,

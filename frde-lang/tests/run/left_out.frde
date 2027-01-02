@@ -20,4 +20,7 @@ fn main() {
     #[cfg(target_arch = "none_like_this")]
     nowhere::again();
     println!("{n}");
+    let some = [1, #[cfg(target_arch = "none_like_this")] nowhere::two(), #[cfg(not(target_arch = "none_like_this"))] 3, #[cfg(target_arch = "none_like_this")] 4];
+    let none: [u8; 0] = [#[cfg(target_arch = "none_like_this")] 1];
+    println!("{some:?} {none:?}");
 }

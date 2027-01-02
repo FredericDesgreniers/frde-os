@@ -1,15 +1,10 @@
-use crate::{
-    check::names,
-    land::git,
-    passed::{hex, Passed},
-    vm::root,
-};
+use crate::{check::names, passed::Passed};
 use fos_sim::rounds::TENTH;
-use crate::sha1::Sha1;
+use frde_tools::{hex, sha1::Sha1};
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     fs,
-    path::{Path, PathBuf},
+    path::PathBuf,
 };
 
 type ListOfFunctions<'a> = &'a [u8];
@@ -61,6 +56,14 @@ pub struct PassedBefore {
     commit: String,
     enough_for_these_rounds: bool,
 }
+impl PassedBefore {
+    pub fn is_enough(&self) -> bool {
+        self.enough_for_these_rounds
+    }
+    pub fn commit(&self) -> &str {
+        &self.commit
+    }
+}
 fn which_rounds(tenth: Option<u8>) -> u8 {
     tenth.map_or(b'a', |n| b'0' + n)
 }
@@ -106,72 +109,6 @@ impl Test {
     }
 }
 
-pub struct FolderUntilDropped(pub PathBuf);
-impl FolderUntilDropped {
-    pub fn new(name: &str) -> FolderUntilDropped {
-        let all = root().join("target/marks");
-        let marks = all.join(format!("{}-{}", name.replace('/', "-"), std::process::id()));
-        let left_by_an_earlier_process_with_our_number = &marks;
-        stop_if_still_there(fs::remove_dir_all(left_by_an_earlier_process_with_our_number));
-        let left_by_one_that_was_stopped = |f: &PathBuf| f.to_string_lossy().rsplit('-').next().is_some_and(|p| p.parse::<u32>().is_ok() && !Path::new("/proc").join(p).exists());
-        fs::read_dir(&all).into_iter().flatten().flatten().map(|e| e.path()).filter(left_by_one_that_was_stopped).for_each(|f| drop(fs::remove_dir_all(f)));
-        fs::create_dir_all(&marks).unwrap();
-        FolderUntilDropped(marks)
-    }
-}
-impl Drop for FolderUntilDropped {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
-
-type CommitAtWhichItPassedAsItIs = String;
-
-pub struct Run {
-    now: Marked,
-    tenth: Option<u8>,
-    tests: Vec<(String, Test, Option<CommitAtWhichItPassedAsItIs>)>,
-    marks: FolderUntilDropped,
-}
-impl Run {
-    pub fn of_those_that_could_do_something_else(passed: &Passed, name: &str, program: &[u8], tests: BTreeSet<String>, tenth: Option<u8>, every: bool) -> Option<Run> {
-        let now = Marked::read(program)?;
-        let tests = tests.into_iter().filter_map(|t| {
-            let its = Test::of(passed, name, &t);
-            let known = its.passed_when_it_did_the_same(&now, tenth);
-            if known.iter().any(|k| k.enough_for_these_rounds) && !every {
-                return None;
-            }
-            its.forget_as_it_runs_again(&known);
-            let commit = known.into_iter().find(|k| k.enough_for_these_rounds).map(|k| k.commit);
-            Some((t, its, commit))
-        }).collect();
-        Some(Run { now, tenth, tests, marks: FolderUntilDropped::new(name) })
-    }
-    pub fn count(&self) -> usize {
-        self.tests.len()
-    }
-    pub fn words(&self) -> Vec<String> {
-        [format!("--marks={}", self.marks.0.display()), "--exact".into()].into_iter().chain(self.tests.iter().map(|t| t.0.clone())).collect()
-    }
-    pub fn remember_what_passed_and_say_which_marks_are_wrong(self) -> Vec<String> {
-        let commit = git(&root(), &["rev-parse", "HEAD"]).unwrap_or_default();
-        let of = |name: &str| fs::read(self.marks.0.join(name)).ok();
-        let never_started = |name: &str| of(name).is_none();
-        let runner = of("the runner").unwrap_or_default();
-        self.tests.iter().filter_map(|(name, its, known)| match of(&format!("{name}.ok")) {
-            Some(marks) => {
-                its.add(&self.now, &commit, self.tenth, [&marks, &runner]);
-                None
-            }
-            None if never_started(name) => None,
-            None => known.as_ref().map(|commit| format!(
-                "THE MARKS ARE WRONG about {name}: it fails, but `./os check` would have skipped it, because every function that it enters is as it was when it passed. \
-                 What it depends on and they don't see is in `git diff {commit}`, or it doesn't always do the same. Solve that before anything else: until then, checks can miss mistakes."
-            )),
-        }).collect()
-    }
-}
 // WHY: what is still there would be believed.
 fn stop_if_still_there(removed: std::io::Result<()>) {
     assert!(removed.as_ref().err().is_none_or(|e| e.kind() == std::io::ErrorKind::NotFound), "{removed:?}");
@@ -180,12 +117,11 @@ fn stop_if_still_there(removed: std::io::Result<()>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{
-        check::{self, nice, usual, Program},
-        lang,
-        passed::{each, HowMuch::{self, ATenthOfTheRounds, Everything, WhatCouldDoSomethingElse}},
-    };
+    use crate::{check::nice, lang, vm::root};
+    use frde_tools::{turn::each, vault};
     use std::{
+        collections::BTreeSet,
+        path::Path,
         process::Command,
         sync::atomic::{AtomicUsize, Ordering::Relaxed},
     };
@@ -275,13 +211,19 @@ mod tests {
             assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
             dir.join("program")
         }
-        fn run(&self, program: &Path, names: BTreeSet<String>) -> Vec<String> {
-            self.run_tenth(program, names, None)
+        fn run(&self, program: &Path, names: &[&str]) {
+            self.run_tenth(program, names, None);
         }
-        fn run_tenth(&self, program: &Path, names: BTreeSet<String>, tenth: Option<u8>) -> Vec<String> {
-            let run = Run::of_those_that_could_do_something_else(&self.passed, &self.name_of_its_own, &fs::read(program).unwrap(), names, tenth, true).unwrap();
-            nice(program.to_str().unwrap()).args(run.words()).env_remove(TENTH).envs(tenth.map(|n| (TENTH, n.to_string()))).output().unwrap();
-            run.remember_what_passed_and_say_which_marks_are_wrong()
+        fn run_tenth(&self, program: &Path, names: &[&str], tenth: Option<u8>) {
+            let (now, marks) = (Marked::read(&fs::read(program).unwrap()).unwrap(), self.dir.join("marks"));
+            names.iter().map(|t| self.test(t)).for_each(|t| t.forget_as_it_runs_again(&t.passed_when_it_did_the_same(&now, tenth)));
+            let _ = fs::remove_dir_all(&marks);
+            fs::create_dir(&marks).unwrap();
+            nice(program.to_str().unwrap()).arg(format!("--marks={}", marks.display())).arg("--exact").args(names).env_remove(TENTH).envs(tenth.map(|n| (TENTH, n.to_string()))).output().unwrap();
+            let runner = fs::read(marks.join("the runner")).unwrap();
+            for (test, its) in names.iter().filter_map(|t| Some((t, fs::read(marks.join(format!("{t}.ok"))).ok()?))) {
+                self.test(test).add(&now, COMMIT, tenth, [&its, &runner]);
+            }
         }
         fn test(&self, name: &str) -> Test {
             Test::of(&self.passed, &self.name_of_its_own, name)
@@ -303,7 +245,7 @@ mod tests {
         let whole = fs::read(&program).unwrap();
         let first = Marked::read(&whole).unwrap();
         assert_eq!(it.have_to_run_again(&first).len(), names().count(), "nothing ran yet");
-        assert_eq!(it.run(&program, names().map(String::from).collect()), [""; 0]);
+        it.run(&program, &names().collect::<Vec<_>>());
         let left = |lib: &str, tests: &str, file: &str| -> BTreeSet<String> {
             let now = Marked::read(&fs::read(it.build(lib, tests, file, &[])).unwrap()).unwrap();
             it.have_to_run_again(&now).into_iter().map(String::from).collect()
@@ -340,7 +282,7 @@ mod tests {
             ("pub fn on_a_thread", "pub fn nobody() -> u32 { count() + 7 } #[inline(never)] pub fn on_a_thread", ""),
         ];
         let changes = [&through_a_table[..], &in_data_that_data_leads_to, &passed_like_the_line_of_a_panic, &put_in_place_where_it_is_called, &what_a_static_starts_as, &on_another_thread, &were_the_same_and_now_one_is_not, &in_one_place, &only_moved_or_entered_by_nobody].concat();
-        each(&changes, 6, None, |(from, to, which)| {
+        each(&changes, 6, |(from, to, which)| {
             assert_eq!(LIB.matches(from).count(), 1, "{from}");
             let changed = left(&LIB.replace(from, to), TESTS, "one");
             let the_compiler_may_have_kept_the_other: BTreeSet<String> = if *which == "like_b" { set("like_a like_b") } else { set(which) };
@@ -390,15 +332,14 @@ mod tests {
     #[test]
     fn all_that_rustc_made_belongs_to_whoever_calls_a_part_of_it() {
         let it = Try::new("marks-vault");
-        assert!(nice("./vault.sh").arg("--if-older").current_dir(root().join("frde-lang")).status().unwrap().success());
-        let (vault, other) = (root().join("frde-lang/target/vault.elf"), it.dir.join("other.elf"));
+        let (vault, other) = (vault::piece_for_the_system(&root()).unwrap(), it.dir.join("other.elf"));
         fs::write(&other, [fs::read(&vault).unwrap(), vec![0]].concat()).unwrap();
         let lib = "extern \"C\" { fn vault_random(to: *mut u8, n: usize); }
             pub fn random() -> bool { let mut b = [0u8; 32]; unsafe { vault_random(b.as_mut_ptr(), 32) }; b != [0; 32] }";
         let tests = "#[test] fn cube() { assert!(a::random()); } #[test] fn ball() {}";
         let build = |with: &Path| it.build(lib, tests, "", &["--with", with.to_str().unwrap()]);
         let first = build(&vault);
-        it.run(&first, ["ball", "cube"].map(String::from).into());
+        it.run(&first, &["ball", "cube"]);
         let left = |program: &Path| it.have_to_run_again(&Marked::read(&fs::read(program).unwrap()).unwrap()).into_iter().filter(|t| ["ball", "cube"].contains(t)).collect::<Vec<_>>();
         assert_eq!((left(&first), left(&build(&other))), (vec![], vec!["cube"]));
         fs::remove_dir_all(&it.dir).unwrap();
@@ -410,97 +351,27 @@ mod tests {
         let lib = "pub mod rounds { #[inline(never)] pub fn tenth() -> bool { std::env::var(\"TENTH\").is_ok() } }";
         let tests = "#[test] fn long() { a::rounds::tenth(); } #[test] fn plain() {}";
         let build = |lib: &str, tests: &str| it.build(lib, tests, "", &[]);
-        let both = || ["long", "plain"].map(String::from).into();
+        let both = &["long", "plain"];
         let enough = |program: &Path| {
             let now = Marked::read(&fs::read(program).unwrap()).unwrap();
             ["long", "plain"].map(|t| [Some(3), Some(4), None].map(|tenth| it.test(t).passed_when_it_did_the_same(&now, tenth).iter().filter(|k| k.enough_for_these_rounds).count()))
         };
         let program = build(lib, tests);
-        it.run_tenth(&program, both(), Some(3));
+        it.run_tenth(&program, both, Some(3));
         assert_eq!(enough(&program), [[1, 0, 0], [1, 1, 1]]);
-        it.run_tenth(&program, both(), Some(4));
+        it.run_tenth(&program, both, Some(4));
         assert_eq!(enough(&program), [[0, 1, 0], [1, 1, 1]], "when it runs again, no earlier time counts");
-        it.run(&program, both());
+        it.run(&program, both);
         assert_eq!(enough(&program), [[1, 1, 1], [1, 1, 1]], "all of them are enough for each");
         let anyone_could_have_asked = build(&lib.replace("tenth()", "part()"), &tests.replace("tenth()", "part()"));
         let program = anyone_could_have_asked;
-        it.run_tenth(&program, both(), Some(3));
+        it.run_tenth(&program, both, Some(3));
         assert_eq!(enough(&program), [[1, 0, 0], [1, 0, 0]]);
         let needs_a_tenth = build(lib, &tests.replace("a::rounds::tenth();", "assert!(a::rounds::tenth());"));
         let program = needs_a_tenth;
-        it.run_tenth(&program, both(), Some(3));
-        assert_eq!((enough(&program), it.run(&program, both())), ([[1, 0, 0], [1, 1, 1]], vec![]), "it fails with all rounds, and the marks aren't why");
+        it.run_tenth(&program, both, Some(3));
+        assert_eq!(enough(&program), [[1, 0, 0], [1, 1, 1]]);
         fs::remove_dir_all(&it.dir).unwrap();
     }
 
-    #[test]
-    fn what_a_stopped_run_left_is_no_result_of_one_with_its_number() {
-        let it = Try::new("marks-left");
-        let program = it.build("pub fn one() -> u32 { 1 }", "#[test] fn good() {} #[test] fn bad() { assert!(a::one() == 2); }", "", &[]);
-        let all = root().join("target/marks");
-        let mine = all.join(format!("{}-{}", it.name_of_its_own, std::process::id()));
-        fs::create_dir_all(&mine).unwrap();
-        let now = Marked::read(&fs::read(&program).unwrap()).unwrap();
-        fs::write(mine.join("bad.ok"), vec![1; (now.functions_in_the_order_of_their_marks.len() - 1).next_multiple_of(4096)]).unwrap();
-        let mut other = Command::new("true").spawn().unwrap();
-        let (dead, runs) = (all.join(format!("left-{}", other.id())), all.join("left-1"));
-        other.wait().unwrap();
-        [&dead, &runs].iter().for_each(|f| fs::create_dir_all(f).unwrap());
-        assert_eq!(it.run(&program, ["bad", "good"].map(String::from).into()), [""; 0]);
-        assert_eq!(["bad", "good"].map(|t| it.test(t).passed_when_it_did_the_same(&now, None).len()), [0, 1]);
-        assert_eq!([&mine, &dead, &runs].map(|f| f.exists()), [false, false, true], "only those whose process is gone");
-        fs::remove_dir(&runs).unwrap();
-        let nobody_asks_how_it_ended = Run::of_those_that_could_do_something_else(&it.passed, &it.name_of_its_own, &fs::read(&program).unwrap(), BTreeSet::new(), None, true).unwrap();
-        drop(nobody_asks_how_it_ended);
-        assert!(!mine.exists());
-        fs::remove_dir_all(&it.dir).unwrap();
-    }
-
-    #[test]
-    fn a_landing_skips_what_would_do_the_same_and_a_run_of_everything_finds_wrong_marks() {
-        if !usual() {
-            return;
-        }
-        let it = Try::new("marks-land");
-        let file = it.dir.join("file");
-        let lib = |n: u32| format!("#[inline(never)] pub fn one() -> u32 {{ {n} }}");
-        let (next, path) = (it.dir.join("next"), it.dir.join("path"));
-        let tests = format!("#[test] fn one() {{ assert!(a::one() > 0); let _ = std::fs::rename({next:?}, {path:?}); }} #[test] fn two() {{ assert!(std::fs::read({file:?}).is_ok()); }}");
-        let build = |n| it.build(&lib(n), &tests, "", &[]);
-        let (one, two) = (build(1), build(2));
-        let name = "crates/sim/tests/history.frde";
-        let of = |path: &Path| Program { file: name.into(), its: vec![], folder: String::new(), path: path.to_str().unwrap().into() };
-        let checks = |path: &Path, how_much: HowMuch| check::run_what_has_not_passed_as_it_is(&[of(path)], &it.passed, how_much, &|| None);
-        fs::write(&file, "").unwrap();
-        assert!(checks(&one, ATenthOfTheRounds));
-        fs::remove_file(&file).unwrap();
-        assert!(checks(&one, WhatCouldDoSomethingElse), "all of it passed as it is");
-        assert!(checks(&two, WhatCouldDoSomethingElse), "nobody sees the file");
-        assert!(!checks(&two, Everything));
-        assert!(!checks(&two, WhatCouldDoSomethingElse), "it isn't believed any more");
-        fs::write(&file, "").unwrap();
-        assert!(checks(&two, Everything));
-        fs::remove_file(&file).unwrap();
-        assert!(checks(&two, WhatCouldDoSomethingElse), "now all of it passed");
-        fs::write(&file, "").unwrap();
-        let three = build(3);
-        fs::hard_link(&three, &path).unwrap();
-        let takes_its_place_while_it_runs = &next;
-        fs::hard_link(&two, takes_its_place_while_it_runs).unwrap();
-        assert!(!checks(&path, ATenthOfTheRounds) && !next.exists());
-        let its = Test::of(&it.passed, name, "one");
-        assert!(its.passed_when_it_did_the_same(&Marked::read(&fs::read(&three).unwrap()).unwrap(), None).is_empty(), "nobody knows which one it was");
-        let names = || ["one", "two"].map(String::from).into();
-        fs::write(&file, "").unwrap();
-        assert_eq!(it.run(&one, names()), [""; 0]);
-        let its = it.test("two").0;
-        let known = fs::read(fs::read_dir(&its).unwrap().next().unwrap().unwrap().path()).unwrap();
-        let passed_in_another_checkout_too = [&known[..20], COMMIT.as_bytes(), &known[60..]].concat();
-        fs::write(its.join(hex(&Sha1::digest(&passed_in_another_checkout_too))), passed_in_another_checkout_too).unwrap();
-        fs::remove_file(&file).unwrap();
-        let wrong = it.run(&two, names());
-        assert!(wrong.len() == 1 && wrong[0].contains("WRONG about two") && wrong[0].contains("git diff"), "{wrong:?}");
-        assert_eq!(it.run(&two, names()), [""; 0], "only once");
-        fs::remove_dir_all(&it.dir).unwrap();
-    }
 }

@@ -1,0 +1,357 @@
+use crate::{node::{Device, Is, Node, KindOf}, number::*, said::Said, sockets::Socket, Machine, Nanoseconds};
+use alloc::{collections::{BTreeMap, VecDeque}, rc::{Rc, Weak}, string::String, vec, vec::Vec};
+use core::cell::{Cell, RefCell};
+
+const FITS_IN_A_PIPE: usize = 1 << 16;
+const NEVER_IN_TWO_PARTS: usize = 4096;
+pub const MOST_OPEN: usize = 1 << 14;
+pub const MOST_AT_ONCE: usize = 1 << 20;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum No {
+    Error(Errno),
+    NotYet { until: Option<Nanoseconds> },
+    RegistersAreSet,
+}
+impl From<Errno> for No {
+    fn from(e: Errno) -> No {
+        No::Error(e)
+    }
+}
+impl From<crate::memory::Fault> for No {
+    fn from(f: crate::memory::Fault) -> No {
+        No::Error(f.into())
+    }
+}
+pub const NOT_YET: No = No::NotYet { until: None };
+
+pub struct Open<M: Machine> {
+    pub is: What<M>,
+    pub flags: Cell<u32>,
+    pub at: Cell<u64>,
+    pub last_name_listed: RefCell<Option<(u64, String)>>,
+    pub path: Rc<str>,
+}
+pub enum What<M: Machine> {
+    Node(Rc<Node<M>>),
+    PipeToRead(Rc<Pipe>, Rc<End>),
+    PipeToWrite(Rc<Pipe>, Rc<End>),
+    Socket(Rc<Socket<M>>),
+    Watch(RefCell<BTreeMap<i32, Watched<M>>>),
+    Count { now: Cell<u64>, one_at_a_time: bool, news: Cell<u64> },
+    Timer { next: Cell<Option<Nanoseconds>>, every: Cell<Nanoseconds>, by_the_clock: bool },
+    Nothing,
+}
+pub struct End;
+pub struct Watched<M: Machine> {
+    pub open: Weak<Open<M>>,
+    pub events: u32,
+    pub data: u64,
+    pub is_over_after_one: bool,
+    pub news_when_told: Option<(u64, u32)>,
+}
+
+#[derive(Default)]
+pub struct Pipe {
+    bytes: RefCell<VecDeque<u8>>,
+    reader: RefCell<Weak<End>>,
+    writer: RefCell<Weak<End>>,
+    news: Cell<u64>,
+}
+impl Pipe {
+    fn has_a_reader(&self) -> bool {
+        self.reader.borrow().strong_count() > 0
+    }
+    fn has_a_writer(&self) -> bool {
+        self.writer.borrow().strong_count() > 0
+    }
+    fn room(&self) -> usize {
+        FITS_IN_A_PIPE - self.bytes.borrow().len().min(FITS_IN_A_PIPE)
+    }
+}
+pub fn pipe<M: Machine>(flags: u32) -> (Rc<Open<M>>, Rc<Open<M>>) {
+    let pipe = Rc::new(Pipe::default());
+    let (r, w) = (Rc::new(End), Rc::new(End));
+    *pipe.reader.borrow_mut() = Rc::downgrade(&r);
+    *pipe.writer.borrow_mut() = Rc::downgrade(&w);
+    let flags = flags & O_NONBLOCK;
+    (open(What::PipeToRead(pipe.clone(), r), flags), open(What::PipeToWrite(pipe, w), flags | O_WRONLY))
+}
+pub fn open<M: Machine>(is: What<M>, flags: u32) -> Rc<Open<M>> {
+    Rc::new(Open { is, flags: Cell::new(flags), at: Cell::new(0), last_name_listed: RefCell::default(), path: "".into() })
+}
+
+pub struct Around<'a, M: Machine> {
+    pub m: &'a M,
+    pub now: Nanoseconds,
+    pub clock: Nanoseconds,
+    pub said: &'a RefCell<Said>,
+    pub given: &'a RefCell<VecDeque<u8>>,
+}
+
+impl<M: Machine> Open<M> {
+    pub fn waits(&self) -> bool {
+        self.flags.get() & O_NONBLOCK == 0
+    }
+    pub fn or_wait(&self) -> No {
+        if self.waits() { NOT_YET } else { No::Error(EAGAIN) }
+    }
+    pub fn node(&self) -> Option<&Rc<Node<M>>> {
+        if let What::Node(n) = &self.is { Some(n) } else { None }
+    }
+    pub fn socket(&self) -> Result<&Rc<Socket<M>>, Errno> {
+        if let What::Socket(s) = &self.is { Ok(s) } else { Err(ENOTSOCK) }
+    }
+
+    pub fn read(&self, around: &Around<M>, at: Option<u64>, len: usize) -> Result<Vec<u8>, No> {
+        let len = len.min(MOST_AT_ONCE);
+        if self.flags.get() & O_ACCMODE == O_WRONLY || self.flags.get() & O_PATH != 0 {
+            return Err(EBADF.into());
+        }
+        if at.is_some() && !matches!(self.is, What::Node(_)) {
+            return Err(ESPIPE.into());
+        }
+        match &self.is {
+            What::Node(n) => match &n.is {
+                Is::File(_) => {
+                    let from = at.unwrap_or(self.at.get());
+                    let n_bytes = n.len().saturating_sub(from).min(len as u64) as usize;
+                    let mut to = vec![0; n_bytes];
+                    let got = n.read(around.m, from, &mut to)?;
+                    to.truncate(got);
+                    if at.is_none() {
+                        self.at.set(from + got as u64);
+                    }
+                    Ok(to)
+                }
+                Is::Device(Device::Null) => Ok(vec![]),
+                Is::Device(Device::Zero | Device::Full) => Ok(vec![0; len]),
+                Is::Device(Device::Random) => Ok(random_bytes(around.m, len)),
+                Is::Device(Device::Console) => {
+                    let mut given = around.given.borrow_mut();
+                    let n = len.min(given.len());
+                    Ok(given.drain(..n).collect())
+                }
+                Is::Folder { .. } => Err(EISDIR.into()),
+                Is::Link(_) | Is::Socket => Err(EINVAL.into()),
+            },
+            What::PipeToRead(p, _) => {
+                let mut bytes = p.bytes.borrow_mut();
+                if bytes.is_empty() {
+                    return if p.has_a_writer() && len > 0 { Err(self.or_wait()) } else { Ok(vec![]) };
+                }
+                let n = len.min(bytes.len());
+                p.news.set(p.news.get() + 1);
+                Ok(bytes.drain(..n).collect())
+            }
+            What::Count { now, one_at_a_time, news } => {
+                if len < 8 {
+                    return Err(EINVAL.into());
+                }
+                let n = match (now.get(), one_at_a_time) {
+                    (0, _) => return Err(self.or_wait()),
+                    (_, true) => 1,
+                    (all, false) => all,
+                };
+                now.set(now.get() - n);
+                news.set(news.get() + 1);
+                Ok(n.to_le_bytes().to_vec())
+            }
+            What::Timer { .. } => {
+                if len < 8 {
+                    return Err(EINVAL.into());
+                }
+                let times = self.take_times(around);
+                if times == 0 {
+                    let until = self.timer_is_due(around);
+                    return Err(if self.waits() { No::NotYet { until } } else { EAGAIN.into() });
+                }
+                Ok(times.to_le_bytes().to_vec())
+            }
+            What::Socket(s) => {
+                let (bytes, _) = s.receive(len, false, self.waits())?;
+                Ok(bytes)
+            }
+            What::PipeToWrite(..) => Err(EBADF.into()),
+            What::Watch(_) | What::Nothing => Err(EINVAL.into()),
+        }
+    }
+
+    pub fn write(&self, around: &Around<M>, at: Option<u64>, from: &[u8]) -> Result<usize, No> {
+        if self.flags.get() & O_ACCMODE == 0 && !matches!(self.is, What::Socket(_) | What::Count { .. }) || self.flags.get() & O_PATH != 0 {
+            return Err(EBADF.into());
+        }
+        if at.is_some() && !matches!(self.is, What::Node(_)) {
+            return Err(ESPIPE.into());
+        }
+        match &self.is {
+            What::Node(n) => match &n.is {
+                Is::File(_) => {
+                    let to = if self.flags.get() & O_APPEND != 0 { n.len() } else { at.unwrap_or(self.at.get()) };
+                    let done = n.write(around.m, to, from, around.clock)?;
+                    if at.is_none() {
+                        self.at.set(to + done as u64);
+                    }
+                    Ok(done)
+                }
+                Is::Device(Device::Full) => Err(ENOSPC.into()),
+                Is::Device(Device::Console) => {
+                    around.said.borrow_mut().add(from);
+                    Ok(from.len())
+                }
+                Is::Device(_) => Ok(from.len()),
+                _ => Err(EBADF.into()),
+            },
+            What::PipeToWrite(p, _) => {
+                if !p.has_a_reader() {
+                    return Err(EPIPE.into());
+                }
+                let room = p.room();
+                if room == 0 || room < from.len() && from.len() <= NEVER_IN_TWO_PARTS {
+                    return Err(self.or_wait());
+                }
+                let n = room.min(from.len());
+                p.bytes.borrow_mut().extend(&from[..n]);
+                p.news.set(p.news.get() + 1);
+                Ok(n)
+            }
+            What::Count { now, news, .. } => {
+                let more = from.first_chunk::<8>().map(|b| u64::from_le_bytes(*b)).filter(|n| *n != u64::MAX).ok_or(EINVAL)?;
+                let sum = now.get().checked_add(more).filter(|n| *n != u64::MAX).ok_or(self.or_wait())?;
+                now.set(sum);
+                news.set(news.get() + 1);
+                Ok(8)
+            }
+            What::Socket(s) => s.send(from, vec![], None, self.waits()),
+            What::PipeToRead(..) => Err(EBADF.into()),
+            What::Watch(_) | What::Timer { .. } | What::Nothing => Err(EINVAL.into()),
+        }
+    }
+
+    fn time_of_the_timer(&self, around: &Around<M>) -> Nanoseconds {
+        if matches!(self.is, What::Timer { by_the_clock: true, .. }) { around.clock } else { around.now }
+    }
+    pub fn timer_is_due(&self, around: &Around<M>) -> Option<Nanoseconds> {
+        let next = match &self.is {
+            What::Timer { next, .. } => next,
+            What::Watch(all) => return all.borrow().values().filter_map(|w| w.open.upgrade()).filter(|o| matches!(o.is, What::Timer { .. })).filter_map(|o| o.timer_is_due(around)).min(),
+            _ => return None,
+        };
+        next.get().map(|n| around.now.saturating_add(n.saturating_sub(self.time_of_the_timer(around))))
+    }
+    fn take_times(&self, around: &Around<M>) -> u64 {
+        let What::Timer { next, every, .. } = &self.is else { return 0 };
+        let now = self.time_of_the_timer(around);
+        let Some(due) = next.get().filter(|d| *d <= now) else { return 0 };
+        if every.get() == 0 {
+            next.set(None);
+            return 1;
+        }
+        let times = (now - due) / every.get() + 1;
+        next.set(Some(due.saturating_add(times.saturating_mul(every.get()))));
+        times
+    }
+
+    pub fn ready(&self, around: &Around<M>) -> u32 {
+        let yes = |is: bool, bits: u32| if is { bits } else { 0 };
+        match &self.is {
+            What::Node(_) => POLLIN | POLLOUT,
+            What::PipeToRead(p, _) => yes(!p.bytes.borrow().is_empty(), POLLIN) | yes(!p.has_a_writer(), POLLHUP),
+            What::PipeToWrite(p, _) => yes(p.room() >= NEVER_IN_TWO_PARTS, POLLOUT) | yes(!p.has_a_reader(), POLLERR),
+            What::Socket(s) => s.ready(),
+            What::Count { now, .. } => yes(now.get() > 0, POLLIN) | yes(now.get() < u64::MAX - 1, POLLOUT),
+            What::Timer { next, .. } => yes(next.get().is_some_and(|d| d <= self.time_of_the_timer(around)), POLLIN),
+            What::Watch(all) => yes(all.borrow().values().any(|w| w.open.upgrade().is_some_and(|o| !matches!(o.is, What::Watch(_)) && o.ready(around) & (w.events | POLLERR | POLLHUP) != 0)), POLLIN),
+            What::Nothing => 0,
+        }
+    }
+    pub fn news(&self) -> u64 {
+        match &self.is {
+            What::PipeToRead(p, _) | What::PipeToWrite(p, _) => p.news.get(),
+            What::Count { news, .. } => news.get(),
+            What::Socket(s) => s.news(),
+            What::Timer { next, .. } => next.get().unwrap_or(0),
+            _ => 0,
+        }
+    }
+    pub fn bytes_to_read(&self) -> Option<usize> {
+        match &self.is {
+            What::PipeToRead(p, _) => Some(p.bytes.borrow().len()),
+            What::Socket(s) => Some(s.bytes_to_read()),
+            What::Node(n) if matches!(n.is, Is::File(_)) => Some(n.len().saturating_sub(self.at.get()) as usize),
+            _ => None,
+        }
+    }
+    pub fn kind(&self) -> KindOf {
+        match &self.is {
+            What::Node(n) => KindOf::Node(n.mode.get()),
+            What::PipeToRead(..) | What::PipeToWrite(..) => KindOf::Pipe,
+            What::Socket(_) => KindOf::Socket,
+            _ => KindOf::Other,
+        }
+    }
+}
+pub fn random_bytes<M: Machine>(m: &M, len: usize) -> Vec<u8> {
+    let mut all = Vec::with_capacity(len + 8);
+    while all.len() < len {
+        all.extend_from_slice(&m.random().to_le_bytes());
+    }
+    all.truncate(len);
+    all
+}
+
+pub struct Files<M: Machine> {
+    all: BTreeMap<i32, (Rc<Open<M>>, bool)>,
+}
+impl<M: Machine> Clone for Files<M> {
+    fn clone(&self) -> Self {
+        Files { all: self.all.clone() }
+    }
+}
+impl<M: Machine> Files<M> {
+    pub fn none() -> Files<M> {
+        Files { all: BTreeMap::new() }
+    }
+    pub fn get(&self, n: i32) -> Result<Rc<Open<M>>, Errno> {
+        self.all.get(&n).map(|(o, _)| o.clone()).ok_or(EBADF)
+    }
+    pub fn add(&mut self, open: Rc<Open<M>>, closes_when_another_starts: bool) -> Result<i32, Errno> {
+        self.add_from(0, open, closes_when_another_starts)
+    }
+    pub fn add_from(&mut self, from: i32, open: Rc<Open<M>>, closes_when_another_starts: bool) -> Result<i32, Errno> {
+        if !(0..MOST_OPEN as i32).contains(&from) {
+            return Err(EINVAL);
+        }
+        if self.all.len() >= MOST_OPEN {
+            return Err(EMFILE);
+        }
+        let mut n = from;
+        for used in self.all.range(from..).map(|(k, _)| *k) {
+            if used != n {
+                break;
+            }
+            n += 1;
+        }
+        self.put(n, open, closes_when_another_starts).map_err(|_| EMFILE)?;
+        Ok(n)
+    }
+    pub fn put(&mut self, n: i32, open: Rc<Open<M>>, closes_when_another_starts: bool) -> Result<(), Errno> {
+        if !(0..MOST_OPEN as i32).contains(&n) {
+            return Err(EBADF);
+        }
+        self.all.insert(n, (open, closes_when_another_starts));
+        Ok(())
+    }
+    pub fn close(&mut self, n: i32) -> Result<Rc<Open<M>>, Errno> {
+        self.all.remove(&n).map(|(o, _)| o).ok_or(EBADF)
+    }
+    pub fn closes_when_another_starts(&mut self, n: i32) -> Result<&mut bool, Errno> {
+        self.all.get_mut(&n).map(|(_, c)| c).ok_or(EBADF)
+    }
+    pub fn another_starts(&mut self) {
+        self.all.retain(|_, (_, closes)| !*closes);
+    }
+    pub fn numbers(&self) -> Vec<i32> {
+        self.all.keys().copied().collect()
+    }
+}

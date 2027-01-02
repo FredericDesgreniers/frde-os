@@ -114,6 +114,25 @@ fn whatever_passes_validation_is_drawn_inside_its_area(seeds: std::ops::Range<u6
     assert!(drawn > least(500), "only {drawn} trees were valid");
     assert!(!all_rounds() || hidden > 5, "only {hidden} controls had to be scrolled to");
 }
+#[test]
+fn a_program_gets_a_screen_that_its_page_shows_whole_and_not_made_smaller() {
+    for (width, height) in [(W, H), (1024, 768), (1920, 1080), (2400, 1400)] {
+        let mut rt = runtime();
+        rt.programs(1000, Some(Programs::on_a_disk("tests", ["game".to_string()].into_iter()))).unwrap();
+        rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
+        rt.pump(1000).unwrap();
+        rt.window(9000, Some("A game")).unwrap();
+        let size = screen_for_a_program(Some(Display { width, height, touch: false, visible: true }));
+        let (mut shell, mut fonts) = (Shell::new(rt.state()), Fonts::new());
+        fonts.pictures().show_the_window(size, &mut vec![0; (size.0 * size.1) as usize]);
+        let mut px = vec![0; (width * height) as usize];
+        shell.draw(rt.state(), 9000, STATUS, &mut Canvas::new(&mut px, width, height, width as usize), &mut fonts);
+        let on_it = |x: i32, y: i32| shell.on_the_window_of_a_program(x, y, size);
+        let left_to_right: Vec<i32> = (0..width).filter_map(|x| on_it(x, height / 2)).map(|(x, _)| x).collect();
+        let down: Vec<i32> = (0..height).filter_map(|y| on_it(width / 2, y)).map(|(_, y)| y).collect();
+        assert_eq!((left_to_right, down), ((0..size.0).collect(), (0..size.1).collect()), "on {width} x {height}");
+    }
+}
 #[test] fn fuzz_trees_a() { whatever_passes_validation_is_drawn_inside_its_area(0..2500) }
 #[test] fn fuzz_trees_b() { whatever_passes_validation_is_drawn_inside_its_area(2500..5000) }
 #[test] fn fuzz_trees_c() { whatever_passes_validation_is_drawn_inside_its_area(5000..7500) }
@@ -692,6 +711,10 @@ fn instructions_name_all_there_is_and_their_examples_work() {
     let only_a_page_has_an_account = IN_A_PAGE.split('`').find(|c| c.starts_with("{\"do\": \"account.skip\"")).unwrap();
     fos_json::from_str::<Command>(only_a_page_has_an_account).expect("a valid command");
     commands.push("account.skip");
+    for about_programs in HOW_TO_RUN_PROGRAMS.split('`').filter(|c| c.starts_with("{\"do\"")) {
+        fos_json::from_str::<Command>(about_programs).expect("a valid command");
+        commands.push(about_programs.split('"').nth(3).unwrap());
+    }
     let names_that_an_error_lists = |error: String| -> Vec<String> { error.split('`').skip(3).step_by(2).map(String::from).collect() };
     let all = names_that_an_error_lists(fos_json::from_value::<Command>(fos_json::json!({"do": "?"})).unwrap_err().to_string());
     assert!(all.len() > 10 && all.iter().all(|c| commands.contains(&c.as_str())), "{all:?} {commands:?}");
@@ -5921,4 +5944,40 @@ fn about_shows_addresses_where_no_browser_can_open_them() {
         let found = read.iter().find(|r| r.text == address).unwrap_or_else(|| panic!("no {address} in {read:?}"));
         assert_eq!(found.role, kind);
     }
+}
+
+#[test]
+fn the_window_of_a_program_gets_keys_and_clicks_until_the_prompt_takes_them() {
+    const SIZE: (i32, i32) = (1232, 640);
+    const PINK: u32 = 0xff40a0;
+    let mut d = Desk::new("Walk", WALKER);
+    d.rt.programs(d.now, Some(Programs::on_a_disk("Tools", ["game"].into_iter().map(String::from)))).unwrap();
+    d.rt.submit(d.now, Actor::User, fos_json::from_value(json!({"do": "program.run", "args": ["game"]})).unwrap()).unwrap();
+    d.now += 2000;
+    d.rt.pump(d.now).unwrap();
+    d.draw();
+    assert!(!d.shell.a_program_has_the_keys());
+    d.rt.window(d.now, Some("A game")).unwrap();
+    d.fonts.pictures().show_the_window(SIZE, &mut vec![PINK; (SIZE.0 * SIZE.1) as usize]);
+    d.draw();
+    while d.shell.glide(100) {}
+    let px = d.draw();
+    let first = px.iter().position(|p| *p == PINK).expect("it's on the page") as i32;
+    let (x, y) = (first % W, first / W);
+    assert!(px.iter().filter(|p| **p == PINK).count() as i32 > SIZE.0 * SIZE.1 * 9 / 10, "it isn't as large as it is");
+    assert!(d.shell.a_program_has_the_keys());
+    let (left, top) = d.shell.on_the_window_of_a_program(x, y, SIZE).unwrap();
+    assert!(left < 30 && top == 0);
+    assert_eq!(d.shell.on_the_window_of_a_program(x + 200, y + 100, SIZE), Some((left + 200, 100)));
+    assert_eq!(d.shell.on_the_window_of_a_program(x, y - 30, SIZE), None);
+    d.key(Key::Agent);
+    d.draw();
+    assert!(!d.shell.a_program_has_the_keys(), "nobody can leave it with the keyboard");
+    d.key(Key::Agent);
+    d.key(Key::Agent);
+    d.draw();
+    d.now += 2000;
+    d.rt.window(d.now, None).unwrap();
+    d.draw();
+    assert!(!d.shell.a_program_has_the_keys() && d.shell.on_the_window_of_a_program(x + 200, y + 100, SIZE).is_none());
 }

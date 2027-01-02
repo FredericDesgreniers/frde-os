@@ -89,8 +89,9 @@ shell       the screen              effects    requests to the outside world
 harness     commands, events, state
 app         what goes into an app and comes out
 ui          components                  layout     what is beside what
-map         where things are        picture    reading picture files
+map         where things are        picture    reading and writing picture files
 frde-db     what is and was true    net        the network
+linux       what programs for Linux are told, and the screen that they draw on
 json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 
@@ -103,7 +104,7 @@ One more, `t3`, runs next to the machine and not in it: it speaks with
 And `web-ui` isn't in the machine either: it has the components of `ui` for [pages in a browser](../frde-lang/WEB.md#the-components-of-the-system), which puts them in place itself.
 `web-data` has those for a page with a lot of data at once, as the one that shows the database. There the sidebar and the pane beside a table
 are as wide as someone drags them, which their browser remembers.
-`web-db` is what such a page shows of a database: its events, each thing in it with all its versions, and what changed between two events. It's told
+`web-db` is what such a page shows of a database: its events, each thing in it with all its versions, what changed between two events, and, if the database says it, what takes how much of the disk. It's told
 who answers its questions, so the page of this system and those of other programs are the same one.
 
 Each one starts with a contract, where an agent will read it before editing. This

@@ -8,11 +8,13 @@ name = "xtask"
 path = "src/main.frde"
 
 [dependencies]
+frde-tools.workspace = true
+frde-jobs.workspace = true
 fos-harness.workspace = true
 fos-link.workspace = true
 fos-net.workspace = true
 fos-picture.workspace = true
-fos-web.workspace = true
+fos-web = { workspace = true, features = ["programs"] }
 frde-db.workspace = true
 fos-sim.workspace = true
 fos-t3.workspace = true

@@ -1,0 +1,331 @@
+use alloc::vec::Vec;
+
+const SIDE: usize = 8;
+const ALL: usize = SIDE * SIDE;
+const NUMBERS_IN_THE_MIDDLE: i32 = 128;
+
+type Table = [u8; ALL];
+#[rustfmt::skip]
+const ORDER_IN_THE_FILE: Table = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20, 13, 6, 7, 14, 21, 28,
+    35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59, 52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+// WHY: these are the examples in the standard, for 5 times as coarse as we write.
+#[rustfmt::skip]
+const COARSE_LIGHT: Table = [
+    16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56, 14, 17, 22, 29, 51, 87, 80, 62,
+    18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92, 49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99,
+];
+#[rustfmt::skip]
+const COARSE_COLOUR: Table = [
+    17, 18, 24, 47, 99, 99, 99, 99, 18, 21, 26, 66, 99, 99, 99, 99, 24, 26, 56, 99, 99, 99, 99, 99, 47, 66, 99, 99, 99, 99, 99, 99,
+    99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99, 99,
+];
+const AS_COARSE_AS_THAT: (u32, u32) = (1, 5);
+
+const SIZES_LIGHT: ([u8; 16], &[u8]) = ([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+const SIZES_COLOUR: ([u8; 16], &[u8]) = ([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0], &[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
+#[rustfmt::skip]
+const RUNS_LIGHT: ([u8; 16], &[u8]) = ([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 0x7d], &[
+    0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21, 0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08, 0x23, 0x42, 0xb1, 0xc1,
+    0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37, 0x38, 0x39,
+    0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+    0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7,
+    0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8,
+    0xd9, 0xda, 0xe1, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
+]);
+#[rustfmt::skip]
+const RUNS_COLOUR: ([u8; 16], &[u8]) = ([0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 0x77], &[
+    0x00, 0x01, 0x02, 0x03, 0x11, 0x04, 0x05, 0x21, 0x31, 0x06, 0x12, 0x41, 0x51, 0x07, 0x61, 0x71, 0x13, 0x22, 0x32, 0x81, 0x08, 0x14, 0x42, 0x91, 0xa1, 0xb1, 0xc1, 0x09,
+    0x23, 0x33, 0x52, 0xf0, 0x15, 0x62, 0x72, 0xd1, 0x0a, 0x16, 0x24, 0x34, 0xe1, 0x25, 0xf1, 0x17, 0x18, 0x19, 0x1a, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x35, 0x36, 0x37, 0x38,
+    0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74,
+    0x75, 0x76, 0x77, 0x78, 0x79, 0x7a, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5,
+    0xa6, 0xa7, 0xa8, 0xa9, 0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6,
+    0xd7, 0xd8, 0xd9, 0xda, 0xe2, 0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7, 0xf8, 0xf9, 0xfa,
+]);
+const NOTHING_MORE_IN_THIS_ONE: u8 = 0;
+const SIXTEEN_TIMES_NOTHING: u8 = 0xf0;
+
+type Code = (u32, u32);
+type Codes = [Code; 256];
+const fn codes((how_many_of_each_length, what): &([u8; 16], &[u8])) -> Codes {
+    let mut all = [(0, 0); 256];
+    let (mut next, mut at, mut length) = (0, 0, 0);
+    while length < 16 {
+        let mut n = 0;
+        while n < how_many_of_each_length[length] {
+            all[what[at] as usize] = (next, length as u32 + 1);
+            (next, at, n) = (next + 1, at + 1, n + 1);
+        }
+        (next, length) = (next * 2, length + 1);
+    }
+    all
+}
+static CODES: [(Codes, Codes); 2] = [(codes(&SIZES_LIGHT), codes(&RUNS_LIGHT)), (codes(&SIZES_COLOUR), codes(&RUNS_COLOUR))];
+
+struct Steps {
+    in_the_file: Table,
+    ones_in_65536ths: [u32; ALL],
+    most_that_is_nothing: [i32; ALL],
+}
+// WHY: what `frequencies` gives is this much larger in each row and column, and 8 times in all.
+const LARGER_IN_10000THS: [u64; SIDE] = [10000, 13870, 13066, 11759, 10000, 7857, 5412, 2759];
+const fn steps(coarse: &Table) -> Steps {
+    let mut s = Steps { in_the_file: [0; ALL], ones_in_65536ths: [0; ALL], most_that_is_nothing: [0; ALL] };
+    let mut at = 0;
+    while at < ALL {
+        let step = (coarse[at] as u32 * AS_COARSE_AS_THAT.0 + AS_COARSE_AS_THAT.1 / 2) / AS_COARSE_AS_THAT.1;
+        let step = if step == 0 { 1 } else { step };
+        s.in_the_file[at] = step as u8;
+        let larger = LARGER_IN_10000THS[at / SIDE] * LARGER_IN_10000THS[at % SIDE];
+        s.ones_in_65536ths[at] = ((65536 * 100_000_000 / 8 / step as u64 + larger / 2) / larger) as u32;
+        s.most_that_is_nothing[at] = (32767 / s.ones_in_65536ths[at]) as i32;
+        at += 1;
+    }
+    s
+}
+static PLACES_IN_THE_FILE: [u64; ALL] = {
+    let mut all = [0; ALL];
+    let mut at = 0;
+    while at < ALL {
+        all[ORDER_IN_THE_FILE[at] as usize] = 1 << at;
+        at += 1;
+    }
+    all
+};
+static STEPS: [Steps; 2] = [steps(&COARSE_LIGHT), steps(&COARSE_COLOUR)];
+
+fn frequencies_of_eight(d: [i32; 8]) -> [i32; 8] {
+    const fn times(n: i32, in_256ths: i32) -> i32 {
+        n * in_256ths >> 8
+    }
+    let (s07, d07, s16, d16) = (d[0] + d[7], d[0] - d[7], d[1] + d[6], d[1] - d[6]);
+    let (s25, d25, s34, d34) = (d[2] + d[5], d[2] - d[5], d[3] + d[4], d[3] - d[4]);
+    let (a, b, c, e) = (s07 + s34, s07 - s34, s16 + s25, s16 - s25);
+    let turned = times(e + b, 181);
+    let (f, g, h) = (d34 + d25, d25 + d16, d16 + d07);
+    let both = times(f - h, 98);
+    let (i, j, k) = (times(f, 139) + both, times(g, 181), times(h, 334) + both);
+    let (l, m) = (d07 + j, d07 - j);
+    [a + c, l + k, b + turned, m - i, a - c, m + i, b - turned, l - k]
+}
+fn frequencies(d: &mut [i32; ALL]) {
+    for row in d.as_chunks_mut::<SIDE>().0 {
+        *row = frequencies_of_eight(*row);
+    }
+    for x in 0..SIDE {
+        let column = frequencies_of_eight([d[x], d[x + 8], d[x + 16], d[x + 24], d[x + 32], d[x + 40], d[x + 48], d[x + 56]]);
+        for (y, n) in column.into_iter().enumerate() {
+            d[y * SIDE + x] = n;
+        }
+    }
+}
+
+struct Bits {
+    out: Vec<u8>,
+    waiting: u64,
+    how_many: u32,
+}
+impl Bits {
+    fn put(&mut self, (bits, how_many): Code) {
+        self.waiting = self.waiting << how_many | bits as u64;
+        self.how_many += how_many;
+        while self.how_many >= 8 {
+            self.how_many -= 8;
+            let byte = (self.waiting >> self.how_many) as u8;
+            self.out.push(byte);
+            if byte == 0xff {
+                self.out.push(0);
+            }
+        }
+    }
+    fn number(&mut self, codes: &Codes, nothing_before_it: u8, n: i32) {
+        let size = 32 - n.unsigned_abs().leading_zeros();
+        let (code, length) = codes[(nothing_before_it << 4 | size as u8) as usize];
+        let as_written = if n < 0 { n - 1 } else { n } as u32 & ((1 << size) - 1);
+        self.put((code << size | as_written, length + size));
+    }
+    fn square(&mut self, of: usize, d: &mut [i32; ALL], last: &mut i32) {
+        let same = d[0];
+        let is_all_the_same = d.iter().all(|n| *n == same);
+        if is_all_the_same {
+            *d = [0; ALL];
+            d[0] = same * ALL as i32;
+        } else {
+            frequencies(d);
+        }
+        let (steps, (sizes, runs)) = (&STEPS[of], &CODES[of]);
+        let mut there = 0u64;
+        for ((n, most), its_place) in d.iter().zip(&steps.most_that_is_nothing).zip(&PLACES_IN_THE_FILE) {
+            let all_ones_if_it_counts = (most.wrapping_sub(*n) | most.wrapping_add(*n)) >> 31;
+            there |= all_ones_if_it_counts as i64 as u64 & *its_place;
+        }
+        let in_steps = |at: usize| {
+            let size = (d[at].unsigned_abs() * steps.ones_in_65536ths[at] + 32768 >> 16) as i32;
+            if d[at] < 0 { -size } else { size }
+        };
+        let first = in_steps(0);
+        self.number(sizes, 0, first - *last);
+        *last = first;
+        there &= !1;
+        let mut before = 0;
+        while there != 0 {
+            let at = there.trailing_zeros();
+            there &= there - 1;
+            let mut nothing = at - before - 1;
+            while nothing >= 16 {
+                self.put(runs[SIXTEEN_TIMES_NOTHING as usize]);
+                nothing -= 16;
+            }
+            self.number(runs, nothing as u8, in_steps(ORDER_IN_THE_FILE[at as usize] as usize));
+            before = at;
+        }
+        if before as usize != ALL - 1 {
+            self.put(runs[NOTHING_MORE_IN_THIS_ONE as usize]);
+        }
+    }
+}
+
+pub struct Part {
+    pub x: usize,
+    pub y: usize,
+    pub w: usize,
+    pub h: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Colours {
+    OfEachDot,
+    OfFourDotsTogether,
+}
+
+fn light([r, g, b]: [i32; 3]) -> i32 {
+    (19595 * r + 38470 * g + 7471 * b + 32768 >> 16) - NUMBERS_IN_THE_MIDDLE
+}
+fn colours([r, g, b]: [i32; 3]) -> [i32; 2] {
+    [32768 * b - 11059 * r - 21709 * g + 32768 >> 16, 32768 * r - 27439 * g - 5329 * b + 32768 >> 16]
+}
+fn parts(dot: u32) -> [i32; 3] {
+    [(dot >> 16 & 255) as i32, (dot >> 8 & 255) as i32, (dot & 255) as i32]
+}
+
+pub fn jpeg(px: &[u32], per_row: usize, part: &Part, colours_are: Colours) -> Vec<u8> {
+    let Part { x, y, w, h } = *part;
+    assert!((1..=0xffff).contains(&w) && (1..=0xffff).contains(&h) && x + w <= per_row && (y + h) * per_row <= px.len(), "only what is in the picture can be written");
+    let mut to = Bits { out: head(w, h, colours_are), waiting: 0, how_many: 0 };
+    let mut last = [0; 3];
+    let row = |n: usize| &px[(y + n.min(h - 1)) * per_row + x..][..w];
+    match colours_are {
+        Colours::OfEachDot => {
+            for top in (0..h).step_by(SIDE) {
+                let rows: [&[u32]; SIDE] = core::array::from_fn(|n| row(top + n));
+                for left in (0..w).step_by(SIDE) {
+                    let mut all = [[0; ALL]; 3];
+                    for (n, row) in rows.iter().enumerate() {
+                        for m in 0..SIDE {
+                            let dot = parts(row[(left + m).min(w - 1)]);
+                            let at = n * SIDE + m;
+                            all[0][at] = light(dot);
+                            [all[1][at], all[2][at]] = colours(dot);
+                        }
+                    }
+                    for (n, one) in all.iter_mut().enumerate() {
+                        to.square(n.min(1), one, &mut last[n]);
+                    }
+                }
+            }
+        }
+        Colours::OfFourDotsTogether => {
+            for top in (0..h).step_by(2 * SIDE) {
+                let rows: [&[u32]; 2 * SIDE] = core::array::from_fn(|n| row(top + n));
+                for left in (0..w).step_by(2 * SIDE) {
+                    let (mut lights, mut both) = ([[0; ALL]; 4], [[0; ALL]; 2]);
+                    for (n, two) in rows.as_chunks::<2>().0.iter().enumerate() {
+                        for m in 0..SIDE {
+                            let (a, b) = ((left + 2 * m).min(w - 1), (left + 2 * m + 1).min(w - 1));
+                            let four = [parts(two[0][a]), parts(two[0][b]), parts(two[1][a]), parts(two[1][b])];
+                            let square = &mut lights[n / 4 * 2 + m / 4];
+                            let at = n % 4 * 2 * SIDE + m % 4 * 2;
+                            (square[at], square[at + 1]) = (light(four[0]), light(four[1]));
+                            (square[at + SIDE], square[at + SIDE + 1]) = (light(four[2]), light(four[3]));
+                            let of_all = core::array::from_fn(|c| four[0][c] + four[1][c] + four[2][c] + four[3][c] + 2 >> 2);
+                            [both[0][n * SIDE + m], both[1][n * SIDE + m]] = colours(of_all);
+                        }
+                    }
+                    for one in &mut lights {
+                        to.square(0, one, &mut last[0]);
+                    }
+                    for (n, one) in both.iter_mut().enumerate() {
+                        to.square(1, one, &mut last[n + 1]);
+                    }
+                }
+            }
+        }
+    }
+    let fills_the_last_byte = (0x7f, 7);
+    to.put(fills_the_last_byte);
+    to.out.extend([0xff, 0xd9]);
+    to.out
+}
+
+fn head(w: usize, h: usize, colours_are: Colours) -> Vec<u8> {
+    let mut out = Vec::with_capacity(w * h / 4 + 1024);
+    out.extend([0xff, 0xd8]);
+    let mut section = |kind: u8, parts: &[&[u8]]| {
+        let size = parts.iter().map(|p| p.len()).sum::<usize>() + 2;
+        out.extend([0xff, kind, (size >> 8) as u8, size as u8]);
+        parts.iter().for_each(|p| out.extend_from_slice(p));
+    };
+    let squares_of_light_for_each_of_colour = if colours_are == Colours::OfEachDot { 0x11 } else { 0x22 };
+    let in_order = |s: &Steps| ORDER_IN_THE_FILE.map(|at| s.in_the_file[at as usize]);
+    section(0xdb, &[&[0], &in_order(&STEPS[0]), &[1], &in_order(&STEPS[1])]);
+    section(0xc0, &[&[8, (h >> 8) as u8, h as u8, (w >> 8) as u8, w as u8, 3, 1, squares_of_light_for_each_of_colour, 0, 2, 0x11, 1, 3, 0x11, 1]]);
+    for (number, (lengths, what)) in [(0, &SIZES_LIGHT), (0x10, &RUNS_LIGHT), (1, &SIZES_COLOUR), (0x11, &RUNS_COLOUR)] {
+        section(0xc4, &[&[number], lengths, what]);
+    }
+    section(0xda, &[&[3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0]]);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Picture;
+    use alloc::vec;
+
+    fn furthest_off(px: &[u32], per_row: usize, part: &Part, colours: Colours) -> i32 {
+        let read = Picture::read(&jpeg(px, per_row, part, colours), (part.w as i32, part.h as i32)).unwrap();
+        assert_eq!((read.w, read.h), (part.w as i32, part.h as i32));
+        let of = |dot: u32| [dot >> 16 & 255, dot >> 8 & 255, dot & 255].map(|n| n as i32);
+        let all = (0..part.w * part.h).flat_map(|n| {
+            let there = of(px[(part.y + n / part.w) * per_row + part.x + n % part.w]);
+            let here = of(read.px[n]);
+            (0..3).map(move |c| (there[c] - here[c]).abs())
+        });
+        all.max().unwrap()
+    }
+
+    #[test]
+    fn what_is_written_is_read_as_the_same_picture() {
+        let (w, h) = (200, 120);
+        let plain = vec![0x1e90ff; w * h];
+        let soft: Vec<u32> = (0..w * h).map(|n| ((n % w) as u32) << 16 | ((n / w) as u32 * 2) << 8 | 90).collect();
+        let sharp: Vec<u32> = (0..w * h).map(|n| if (n % w / 5 + n / w / 3) % 2 == 0 { 0xffffff } else { 0 }).collect();
+        for part in [Part { x: 0, y: 0, w, h }, Part { x: 3, y: 7, w: 1, h: 1 }, Part { x: 190, y: 100, w: 10, h: 20 }, Part { x: 17, y: 31, w: 101, h: 9 }] {
+            for colours in [Colours::OfEachDot, Colours::OfFourDotsTogether] {
+                assert!(furthest_off(&plain, w, &part, colours) <= 2);
+                assert!(furthest_off(&soft, w, &part, colours) <= 8);
+                assert!(furthest_off(&sharp, w, &part, colours) <= 60);
+            }
+        }
+    }
+
+    #[test]
+    fn whatever_is_in_a_picture_it_can_be_written_and_read() {
+        let mut n = 1u32;
+        let px: Vec<u32> = (0..64 * 64).map(|_| { n = n.wrapping_mul(1664525).wrapping_add(1013904223); if n >> 20 & 1 == 0 { n } else { 0xffffff * (n >> 21 & 1) } }).collect();
+        for colours in [Colours::OfEachDot, Colours::OfFourDotsTogether] {
+            furthest_off(&px, 64, &Part { x: 0, y: 0, w: 64, h: 64 }, colours);
+        }
+    }
+}

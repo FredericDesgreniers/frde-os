@@ -1,5 +1,5 @@
 # The rules that matter most, and how each is taken out: the file (of `lives`, if it says no folder), what is there, what goes there instead, who has to notice
-# that (`random` programs, or this one in `tests/wrong`), and the rule. `./r.sh rules` does that one at a time.
+# that (`random` programs, or this one in `tests/wrong`), and the rule. `./os language random rules` does that one at a time.
 declared.frde | look.show(&tr.asked_of_all_that_have_it(), &args); | let _ = &args; | impl_self_static | An impl shows what its trait asks for
 declared.frde | to.iter().zip(params).for_each(|(a, b)| look.relate(*a, b, LONGER_FITS)); | let _ = params; | impl_method_wf | A function of an impl takes all that its trait says
 declared.frde | look.relate(ret, to, LONGER_FITS); | (); | impl_method_wf | A function of an impl returns what its trait says

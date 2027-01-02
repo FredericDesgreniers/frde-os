@@ -152,7 +152,7 @@ pub enum At {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum X86 {
-    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, Syscall, Clone, RepMovs, RepStos,
+    Trap, Pause, Rdtsc, In(T), Out(T), Cli, Sti, Hlt, StiHlt, Flags, ReadCr(u8), WriteCr(u8), Rdmsr, Wrmsr, Lgdt, Lidt, Ltr, Invlpg, Wbinvd, Cpuid, Rdrand, Enter, Switch, Outer, RunUntilItStops, WhereThoseStop, Syscall, Clone, RepMovs, RepStos,
     WhichOf16AreSame, Are64Same, AnyHighBitOf64, GrowWebMemory,
 }
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]

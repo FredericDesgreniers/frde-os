@@ -417,6 +417,17 @@ fn who_may_not_see_the_past_hears_when_a_plan_begins_but_not_that_it_was_called_
 }
 
 #[test]
+fn of_a_machine_with_one_tenant_only_who_sees_all_of_that_hears_how_full_it_is() {
+    let db = Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap();
+    let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
+    let mut w = Guard::that_lends(db, Lent { tenant: 1, user: b"viewer", grants: vec![Grant::under(may_look, b"")] }).of_only_one_tenant(1);
+    for (tenant, user, hears) in [(1, &b"viewer"[..], true), (1, b"ann", false), (2, b"viewer", false), (0, b"viewer", false)] {
+        let mut s = w.session(tenant, user, 30).unwrap();
+        assert_eq!((s.how_full_it_is().is_some(), s.what_takes_room(Which::Under(b""), 9, &mut |_, _| ()).unwrap().is_some()), (hears, hears), "{tenant} {user:?}");
+    }
+}
+
+#[test]
 fn what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do() {
     let db = Db::format(SimDisk::new(4000, 1), 1, 1, Settings::default(), no_marks).unwrap();
     let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
@@ -431,6 +442,7 @@ fn what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do() {
         assert_eq!(s.get(b"{}", 1, now, |r| r.number).unwrap(), None, "{who:?}");
         s.transactions_newest_first(u64::MAX, |t| panic!("{who:?} sees {t:?}")).unwrap();
         assert!(s.how_full_it_is().is_none(), "{who:?}");
+        assert_eq!(s.what_takes_room(Which::Under(b""), 9, &mut |_, _| panic!("{who:?} hears it")).unwrap(), None);
     }
     let mut s = w.session(0, b"viewer", 30).unwrap();
     let now = s.now();
@@ -438,6 +450,7 @@ fn what_is_lent_is_all_that_a_user_of_the_machine_itself_may_do() {
     assert_eq!(s.get(b"{}", 1, At { valid: 10, known: last - 1 }, |r| r.number).unwrap(), Some(last - 2));
     assert_eq!(s.transaction(last).unwrap().unwrap().by, b"owner");
     assert!(s.how_full_it_is().is_some());
+    assert_eq!(s.what_takes_room(Which::Under(b""), 9, &mut |_, _| ()).unwrap(), Some(true));
     let itself = Rule::user(b"viewer", &[]);
     let (name, place) = Db::<SimDisk>::forget_this(&Place::everything(0));
     let hold = Db::<SimDisk>::keep_until(b"");
@@ -595,6 +608,7 @@ fn who_did_what_is_only_told_about_what_they_can_see() {
             let (mut all, mut got) = (vec![], vec![]);
             w.as_the_owner().transactions(0, |t| { all.extend((t.tenant == 1 && everything_there_could_be).then_some(t)); true }).unwrap();
             assert!(w.session(1, user, 100).unwrap().how_full_it_is().is_none(), "it tells of what other tenants have");
+            assert_eq!(w.session(1, user, 100).unwrap().what_takes_room(Which::Under(b""), 9, &mut |_, _| panic!("{user:?} hears it")).unwrap(), None);
             w.session(1, user, 100).unwrap().transactions_newest_first(u64::MAX, |t| { got.push(t); true }).unwrap();
             got.reverse();
             assert_eq!(got, all, "seed {seed} {user:?}");

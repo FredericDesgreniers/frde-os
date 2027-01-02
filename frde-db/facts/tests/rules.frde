@@ -1,6 +1,6 @@
 use db_facts::*;
 use db_sim::{Rng, SimDisk};
-use std::ops::Bound;
+use std::{collections::BTreeMap, ops::Bound};
 
 fn no_marks(_: &[u8], _: &mut Marks) {}
 const KEEPS_ALL: Settings = Settings { packs: Packs::Nothing, forgets_the_oldest_when_full: false };
@@ -369,6 +369,34 @@ fn an_index_made_again_only_finds_what_is_there() {
     assert!(without * 5 < with_old_ones * 3, "{without} of {with_old_ones}: an index that nobody looks at any more takes room for ever");
     assert_eq!(db.get(1, b"e", 1, now, |r| r.value == Value::Text("after")).unwrap(), Some(true));
     assert_eq!((find(&mut db, "before"), find(&mut db, "after")), (0, 1));
+}
+
+#[test]
+fn what_takes_room_is_told_by_whose_it_is() {
+    let mut db = format(16_000, 1);
+    turn_on(&mut db, 1).unwrap();
+    let name = |n: i64| format!("under/\0{n}").into_bytes();
+    for n in 0..200 {
+        let (first, other) = (name(n), [Write::from_now_on(b"under/theirs", 1, n, Value::Int(n))]);
+        let (id, from) = (n.to_le_bytes(), n + 10);
+        let writes = [Write::from_now_on(&first, 1, from, Value::Int(n)), Write::from_now_on(&first, 2, from + 1000, Value::Int(n))];
+        db.commit(n + 2, &[Tx { partition: 5, tenant: 1, by: b"ann", id: &id, writes: &writes, ..Default::default() }, Tx { partition: 5, tenant: 7, writes: &other, ..Default::default() }]).unwrap();
+    }
+    db.put_all_in_files().unwrap();
+    let mut told = |place: Place| {
+        let mut all: BTreeMap<String, u64> = BTreeMap::new();
+        db.what_takes_room(&place, usize::MAX, &mut |whose, room| {
+            let whose = if let Whose::Thing { entity, attribute } = whose { assert!(entity.starts_with(b"under/\0")); format!("{attribute}") } else { format!("{whose:?}") };
+            *all.entry(whose).or_default() += room.facts;
+        }).unwrap();
+        all
+    };
+    let of = |all: &[(&str, u64)]| all.iter().map(|(w, n)| (w.to_string(), *n)).collect::<BTreeMap<_, _>>();
+    let all = told(Place::everything(1));
+    assert_eq!(["1", "2", "AnotherTenant", "IdsOfWrites"].map(|w| all.get(w).copied()), [Some(200), Some(200), Some(599), Some(200)], "{all:?}");
+    assert!(["Index { attribute: 1 }", "WhatIsPlanned", "TheSystem"].iter().all(|w| all.get(*w).is_some_and(|n| *n > 0)), "{all:?}");
+    assert_eq!(told(Place::under(1, b"under/")), of(&[("1", 200), ("2", 200)]), "what the database keeps for itself is in no place");
+    assert_eq!(told(Place::entity(1, &name(3))), of(&[("1", 1), ("2", 1)]));
 }
 
 fn turn_on(db: &mut Db<SimDisk>, time: i64) -> Result<Vec<Committed>, DbError> {
@@ -994,3 +1022,41 @@ fn forgetting_goes_well(seeds: std::ops::Range<u64>) {
 #[test] fn forgetting_goes_well_a() { forgetting_goes_well(0..30) }
 #[test] fn forgetting_goes_well_b() { forgetting_goes_well(30..60) }
 #[test] fn forgetting_goes_well_c() { forgetting_goes_well(60..90) }
+
+#[test]
+fn what_is_said_to_be_written_when_it_is_sent_again_stays_written() {
+    let writes = |db: &mut Db<SimDisk>, id: &str, len: u32| {
+        let value: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+        let writes = [Write::at_all_times(id.as_bytes(), 9, Value::Bytes(&value))];
+        db.commit(1, &[Tx { partition: 1, tenant: 1, by: b"me", id: id.as_bytes(), writes: &writes, ..Default::default() }]).map(|all| all[0])
+    };
+    let mut was_said = 0;
+    for cut in 1.. {
+        let mut db = Db::format(SimDisk::new(1200, 1), 7, 1, KEEPS_ALL, no_marks).unwrap();
+        (0..5).for_each(|n| _ = writes(&mut db, &format!("before {n}"), 300).unwrap());
+        db.put_all_in_files().unwrap();
+        db.device().read_only = vec![601, 605];
+        db.device().crash_after_operations = Some(cut);
+        if writes(&mut db, "large", 170_000).is_ok() {
+            break;
+        }
+        let mut disk = db.into_device();
+        (disk.crashed, disk.crash_after_operations) = (false, None);
+        let mut db = open(disk);
+        let said = db.done(1, b"me", b"large").unwrap().is_some() && matches!(writes(&mut db, "large", 170_000), Ok(Committed::Before { .. }));
+        was_said += said as u32;
+        let mut disk = db.into_device();
+        (disk.unreadable, disk.read_only) = (vec![1, 5], vec![1, 5]);
+        let mut disk = match Db::open(disk, no_marks) {
+            Ok(mut o) => {
+                let _ = writes(&mut o.db, "another", 30);
+                o.db.into_device()
+            }
+            Err((_, disk)) => disk,
+        };
+        (disk.unreadable, disk.read_only) = (vec![], vec![]);
+        let mut db = open(disk);
+        assert!(!said || db.done(1, b"me", b"large").unwrap().is_some(), "cut {cut}");
+    }
+    assert!(was_said > 0);
+}

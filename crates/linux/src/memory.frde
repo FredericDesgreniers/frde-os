@@ -1,0 +1,407 @@
+use crate::{node::Node, number::*, Full, Machine, May, NotRead, Tables, FIRST_THAT_NO_PROGRAM_HAS, PAGE, PAGE_BYTES};
+use alloc::{collections::BTreeMap, rc::Rc, string::String, vec, vec::Vec};
+
+const LOWEST: u64 = 0x1_0000;
+const GAPS_ARE_LOOKED_FOR_BELOW: u64 = 0x7f00_0000_0000;
+const MOST_REGIONS: usize = 1 << 16;
+const LONGEST_TEXT: usize = PAGE;
+
+pub enum From<M: Machine> {
+    Nothing,
+    File { node: Rc<Node<M>>, at: u64 },
+}
+impl<M: Machine> Clone for From<M> {
+    fn clone(&self) -> Self {
+        match self {
+            From::Nothing => From::Nothing,
+            From::File { node, at } => From::File { node: node.clone(), at: *at },
+        }
+    }
+}
+impl<M: Machine> From<M> {
+    fn further(&self, by: u64) -> From<M> {
+        match self {
+            From::Nothing => From::Nothing,
+            From::File { node, at } => From::File { node: node.clone(), at: at.saturating_add(by) },
+        }
+    }
+}
+
+pub struct Region<M: Machine> {
+    pub end: u64,
+    pub may: May,
+    pub shared: bool,
+    pub from: From<M>,
+    pub name: &'static str,
+}
+impl<M: Machine> Clone for Region<M> {
+    fn clone(&self) -> Self {
+        Region { end: self.end, may: self.may, shared: self.shared, from: self.from.clone(), name: self.name }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    NothingIsThere,
+    NotAllowed,
+    BehindTheEndOfTheFile,
+    Full,
+}
+impl core::convert::From<Full> for Fault {
+    fn from(_: Full) -> Fault {
+        Fault::Full
+    }
+}
+impl core::convert::From<NotRead> for Fault {
+    fn from(n: NotRead) -> Fault {
+        match n {
+            NotRead::Full => Fault::Full,
+            NotRead::Broken => Fault::BehindTheEndOfTheFile,
+        }
+    }
+}
+impl core::convert::From<Fault> for Errno {
+    fn from(f: Fault) -> Errno {
+        if f == Fault::Full { ENOMEM } else { EFAULT }
+    }
+}
+
+pub struct Memory<M: Machine> {
+    pub tables: M::Tables,
+    pub regions: BTreeMap<u64, Region<M>>,
+    pub data_ends: u64,
+    pub data_begins: u64,
+}
+
+pub fn down(at: u64) -> u64 {
+    at & !(PAGE_BYTES - 1)
+}
+pub fn up(at: u64) -> Option<u64> {
+    at.checked_add(PAGE_BYTES - 1).map(down)
+}
+
+fn end_of(at: u64, len: u64) -> Option<u64> {
+    up(len).and_then(|l| at.checked_add(l)).filter(|end| at % PAGE_BYTES == 0 && *end <= FIRST_THAT_NO_PROGRAM_HAS)
+}
+
+impl<M: Machine> Memory<M> {
+    pub fn new(m: &M) -> Result<Memory<M>, Full> {
+        Ok(Memory { tables: m.tables()?, regions: BTreeMap::new(), data_begins: 0, data_ends: 0 })
+    }
+    fn region(&self, at: u64) -> Option<(u64, &Region<M>)> {
+        self.regions.range(..=at).next_back().filter(|(_, r)| at < r.end).map(|(s, r)| (*s, r))
+    }
+    pub fn is_shared(&self, at: u64) -> bool {
+        self.region(at).is_some_and(|(_, r)| r.shared)
+    }
+
+    pub fn fault(&mut self, m: &M, at: u64, write: bool, run: bool) -> Result<(), Fault> {
+        let at = down(at);
+        let (start, r) = self.region(at).ok_or(Fault::NothingIsThere)?;
+        let may = r.may;
+        let allowed = if write { may.write } else if run { may.run } else { may.read || may.run || may.write };
+        if !allowed {
+            return Err(Fault::NotAllowed);
+        }
+        if let (From::File { node, .. }, true) = (&r.from, r.shared && may.write) {
+            node.may_change_without_being_asked();
+        }
+        let may_be_written_as_it_is = May { read: true, ..may };
+        let only_read_until_it_has_its_own = May { read: true, write: false, run: may.run };
+        if let Some((page, _)) = self.tables.shown(at) {
+            let page = page.clone();
+            if !write {
+                let how = if r.shared { may_be_written_as_it_is } else { only_read_until_it_has_its_own };
+                return Ok(self.tables.show(at, page, how)?);
+            }
+            if r.shared {
+                return Ok(self.tables.show(at, page, may_be_written_as_it_is)?);
+            }
+            self.tables.hide(at);
+            let own = if m.nobody_else_has(&page) { page } else { copy(m, &page)? };
+            return Ok(self.tables.show(at, own, may_be_written_as_it_is)?);
+        }
+        match &r.from {
+            From::Nothing => {
+                let page = m.empty_page()?;
+                Ok(self.tables.show(at, page, may_be_written_as_it_is)?)
+            }
+            From::File { node, at: offset } => {
+                let (from, shared) = (offset.saturating_add(at - start), r.shared);
+                let page = node.page(m, from / PAGE_BYTES)?.ok_or(Fault::BehindTheEndOfTheFile)?;
+                if shared {
+                    return Ok(self.tables.show(at, page, may_be_written_as_it_is)?);
+                }
+                if write {
+                    let own = copy(m, &page)?;
+                    return Ok(self.tables.show(at, own, may_be_written_as_it_is)?);
+                }
+                Ok(self.tables.show(at, page, only_read_until_it_has_its_own)?)
+            }
+        }
+    }
+
+    fn each(&mut self, m: &M, at: u64, len: usize, write: bool, mut what: impl FnMut(&M::Page, usize, core::ops::Range<usize>)) -> Result<(), Fault> {
+        let mut done = 0;
+        while done < len {
+            let now = at.checked_add(done as u64).filter(|a| *a < FIRST_THAT_NO_PROGRAM_HAS).ok_or(Fault::NothingIsThere)?;
+            let within = (now % PAGE_BYTES) as usize;
+            let n = (PAGE - within).min(len - done);
+            let ready = self.tables.shown(down(now)).is_some_and(|(_, may)| if write { may.write } else { may.read });
+            if !ready {
+                self.fault(m, now, write, false)?;
+            }
+            let (page, _) = self.tables.shown(down(now)).ok_or(Fault::NothingIsThere)?;
+            what(page, within, done..done + n);
+            done += n;
+        }
+        Ok(())
+    }
+    pub fn read_to(&mut self, m: &M, at: u64, to: &mut [u8]) -> Result<(), Fault> {
+        self.each(m, at, to.len(), false, |p, within, part| m.read(p, within, &mut to[part]))
+    }
+    pub fn read(&mut self, m: &M, at: u64, len: usize) -> Result<Vec<u8>, Fault> {
+        let mut all = vec![];
+        if all.try_reserve_exact(len).is_err() {
+            return Err(Fault::Full);
+        }
+        all.resize(len, 0);
+        self.read_to(m, at, &mut all)?;
+        Ok(all)
+    }
+    pub fn write(&mut self, m: &M, at: u64, from: &[u8]) -> Result<(), Fault> {
+        self.each(m, at, from.len(), true, |p, within, part| m.write(p, within, &from[part]))
+    }
+    pub fn word(&mut self, m: &M, at: u64) -> Result<u64, Fault> {
+        let mut b = [0; 8];
+        self.read_to(m, at, &mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+    pub fn half(&mut self, m: &M, at: u64) -> Result<u32, Fault> {
+        let mut b = [0; 4];
+        self.read_to(m, at, &mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+    pub fn text(&mut self, m: &M, at: u64) -> Result<String, Errno> {
+        let mut all = vec![];
+        while all.len() < LONGEST_TEXT {
+            let n = PAGE - ((at + all.len() as u64) % PAGE_BYTES) as usize;
+            let part = self.read(m, at + all.len() as u64, n)?;
+            if let Some(end) = part.iter().position(|b| *b == 0) {
+                all.extend_from_slice(&part[..end]);
+                return String::from_utf8(all).map_err(|_| ENOENT);
+            }
+            all.extend_from_slice(&part);
+        }
+        Err(ENAMETOOLONG)
+    }
+
+    fn has_room_for_more_parts(&self) -> Result<(), Errno> {
+        if self.regions.len() < MOST_REGIONS { Ok(()) } else { Err(ENOMEM) }
+    }
+    fn cut(&mut self, at: u64) {
+        let Some((start, r)) = self.region(at) else { return };
+        if start == at {
+            return;
+        }
+        let rest = Region { from: r.from.further(at - start), ..r.clone() };
+        if let Some(r) = self.regions.get_mut(&start) {
+            r.end = at;
+        }
+        self.regions.insert(at, rest);
+    }
+    fn hide(&mut self, from: u64, to: u64) {
+        let mut at = from;
+        while let Some(next) = self.tables.first_shown_from(at).filter(|n| *n < to) {
+            self.tables.hide(next);
+            at = next + PAGE_BYTES;
+        }
+    }
+    pub fn unmap(&mut self, at: u64, len: u64) -> Result<(), Errno> {
+        let to = end_of(at, len).filter(|to| *to > at).ok_or(EINVAL)?;
+        let is_whole = self.region(at).is_some_and(|(start, r)| start == at && r.end <= to);
+        if !is_whole {
+            self.has_room_for_more_parts()?;
+        }
+        self.remove(at, to);
+        Ok(())
+    }
+    pub fn remove(&mut self, from: u64, to: u64) {
+        self.cut(from);
+        self.cut(to);
+        let gone: Vec<u64> = self.regions.range(from..to).map(|(s, _)| *s).collect();
+        for s in gone {
+            self.regions.remove(&s);
+        }
+        self.hide(from, to);
+    }
+    fn is_free(&self, from: u64, to: u64) -> bool {
+        self.region(from).is_none() && self.regions.range(from..to).next().is_none()
+    }
+    fn gap(&self, len: u64, below: u64) -> Option<u64> {
+        let mut end = below;
+        for (start, r) in self.regions.range(..below).rev() {
+            if r.end <= end && end - r.end >= len {
+                break;
+            }
+            end = end.min(*start);
+        }
+        end.checked_sub(len).filter(|s| *s >= LOWEST)
+    }
+    pub fn add(&mut self, at: u64, len: u64, flags: u64, region: impl FnOnce(u64) -> Region<M>) -> Result<u64, Errno> {
+        let len = up(len).filter(|l| *l > 0 && *l < FIRST_THAT_NO_PROGRAM_HAS).ok_or(ENOMEM)?;
+        self.has_room_for_more_parts()?;
+        let fits = |at: u64| at >= LOWEST && at.checked_add(len).is_some_and(|e| e <= FIRST_THAT_NO_PROGRAM_HAS);
+        let at = if flags & (MAP_FIXED | MAP_FIXED_NOREPLACE) != 0 {
+            if at % PAGE_BYTES != 0 {
+                return Err(EINVAL);
+            }
+            if !fits(at) {
+                return Err(if at < LOWEST { EPERM } else { ENOMEM });
+            }
+            if flags & MAP_FIXED_NOREPLACE != 0 && !self.is_free(at, at + len) {
+                return Err(EEXIST);
+            }
+            self.remove(at, at + len);
+            at
+        } else if at != 0 && fits(down(at)) && self.is_free(down(at), down(at) + len) {
+            down(at)
+        } else {
+            let below = if flags & MAP_32BIT != 0 { 1 << 31 } else { GAPS_ARE_LOOKED_FOR_BELOW };
+            self.gap(len, below).ok_or(ENOMEM)?
+        };
+        self.regions.insert(at, region(at + len));
+        Ok(at)
+    }
+
+    pub fn allow(&mut self, at: u64, len: u64, may: May) -> Result<(), Errno> {
+        if at % PAGE_BYTES != 0 {
+            return Err(EINVAL);
+        }
+        let to = end_of(at, len).ok_or(ENOMEM)?;
+        self.has_room_for_more_parts()?;
+        let mut whole = at;
+        while whole < to {
+            let Some((_, r)) = self.region(whole) else { return Err(ENOMEM) };
+            whole = r.end;
+        }
+        self.cut(at);
+        self.cut(to);
+        for (_, r) in self.regions.range_mut(at..to) {
+            r.may = may;
+        }
+        self.show_again_as_it_may_be_now(at, to)
+    }
+    fn show_again_as_it_may_be_now(&mut self, from: u64, to: u64) -> Result<(), Errno> {
+        let mut at = from;
+        while let Some(next) = self.tables.first_shown_from(at).filter(|n| *n < to) {
+            let may = self.region(next).map(|(_, r)| r.may).unwrap_or_default();
+            let page = self.tables.shown(next).map(|(p, _)| p.clone());
+            if let Some(page) = page {
+                let only_read_until_it_has_its_own = May { read: may.read || may.write || may.run, write: false, run: may.run };
+                self.tables.show(next, page, only_read_until_it_has_its_own).map_err(|_| ENOMEM)?;
+            }
+            at = next + PAGE_BYTES;
+        }
+        Ok(())
+    }
+    pub fn forget(&mut self, at: u64, len: u64) -> Result<(), Errno> {
+        let to = end_of(at, len).ok_or(EINVAL)?;
+        self.hide(at, to);
+        Ok(())
+    }
+
+    pub fn set_end_of_data(&mut self, to: u64) -> u64 {
+        if to < self.data_begins || to >= FIRST_THAT_NO_PROGRAM_HAS {
+            return self.data_ends;
+        }
+        let (Some(now), Some(new)) = (up(self.data_ends), up(to)) else { return self.data_ends };
+        if new < now {
+            self.remove(new, now);
+        } else if new > now {
+            if !self.is_free(now, new) {
+                return self.data_ends;
+            }
+            const HEAP: &str = "[heap]";
+            let may = May { read: true, write: true, run: false };
+            let is_full = self.has_room_for_more_parts().is_err();
+            let before = self.regions.range_mut(..now).next_back().map(|(_, r)| r).filter(|r| r.end == now && r.name == HEAP && r.may == may);
+            match before {
+                Some(r) => r.end = new,
+                None if is_full => return self.data_ends,
+                None => {
+                    self.regions.insert(now, Region { end: new, may, shared: false, from: From::Nothing, name: HEAP });
+                }
+            }
+        }
+        self.data_ends = to;
+        to
+    }
+
+    pub fn resize(&mut self, at: u64, old: u64, new: u64, may_move: bool, to: Option<u64>) -> Result<u64, Errno> {
+        let (old, new) = (up(old).ok_or(EINVAL)?, up(new).filter(|n| *n > 0).ok_or(EINVAL)?);
+        let (ends, would_end) = (end_of(at, old).ok_or(EINVAL)?, end_of(at, new).ok_or(ENOMEM)?);
+        let fits = |t: u64| t >= LOWEST && end_of(t, new).is_some_and(|end| end <= at || t >= ends);
+        if !to.is_none_or(fits) {
+            return Err(EINVAL);
+        }
+        let (start, r) = self.region(at).ok_or(EFAULT)?;
+        if ends > r.end {
+            return Err(EFAULT);
+        }
+        let as_before = Region { from: r.from.further(at - start), ..r.clone() };
+        if to.is_none() && new <= old {
+            if new < old {
+                self.has_room_for_more_parts()?;
+                self.remove(would_end, ends);
+            }
+            return Ok(at);
+        }
+        let can_grow_where_it_is = to.is_none() && ends == r.end && self.is_free(ends, would_end);
+        if can_grow_where_it_is {
+            if let Some(r) = self.regions.get_mut(&start) {
+                r.end = would_end;
+            }
+            return Ok(at);
+        }
+        if !may_move {
+            return Err(ENOMEM);
+        }
+        let flags = if to.is_some() { MAP_FIXED } else { 0 };
+        let new_at = self.add(to.unwrap_or(0), new, flags, |end| Region { end, ..as_before })?;
+        let mut from = at;
+        while let Some(next) = self.tables.first_shown_from(from).filter(|n| *n < ends.min(would_end)) {
+            if let Some((page, may)) = self.tables.shown(next).map(|(p, m)| (p.clone(), m)) {
+                self.tables.show(new_at + (next - at), page, may).map_err(|_| ENOMEM)?;
+            }
+            from = next + PAGE_BYTES;
+        }
+        self.remove(at, ends);
+        Ok(new_at)
+    }
+
+    pub fn same_for_a_child(&mut self, m: &M) -> Result<Memory<M>, Errno> {
+        let mut child = Memory::new(m).map_err(|_| ENOMEM)?;
+        (child.data_begins, child.data_ends) = (self.data_begins, self.data_ends);
+        child.regions = self.regions.iter().map(|(s, r)| (*s, r.clone())).collect();
+        let mut at = 0;
+        while let Some(next) = self.tables.first_shown_from(at) {
+            let shared = self.is_shared(next);
+            if let Some((page, may)) = self.tables.shown(next).map(|(p, m)| (p.clone(), m)) {
+                let may = May { write: may.write && shared, ..may };
+                child.tables.show(next, page.clone(), may).map_err(|_| ENOMEM)?;
+                self.tables.show(next, page, may).map_err(|_| ENOMEM)?;
+            }
+            at = next + PAGE_BYTES;
+        }
+        Ok(child)
+    }
+}
+
+fn copy<M: Machine>(m: &M, page: &M::Page) -> Result<M::Page, Full> {
+    let new = m.empty_page()?;
+    let mut all = [0; PAGE];
+    m.read(page, 0, &mut all);
+    m.write(&new, 0, &all);
+    Ok(new)
+}

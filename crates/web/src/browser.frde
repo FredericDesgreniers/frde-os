@@ -39,6 +39,8 @@ extern "C" {
     fn remember_the_screen(n: f64);
     fn say_over_the_picture_unless_empty(text: *const u8, len: usize);
     fn reconnect();
+    #[cfg(feature = "programs")]
+    fn program_plays(has_the_keys: i32, holds_the_pointer: i32, is_on_it: i32, hides_the_pointer: i32);
     fn limits_of_apps(longest_answer: usize, longest_name_of_a_file: usize, bytes_in_the_page: f64, bytes_on_the_side: f64);
     fn ask(who: f64, what: *const u8, len: usize, ms_it_may_take: f64) -> LengthOrNegative;
     fn put_the_answer(to: *mut u8);
@@ -476,6 +478,11 @@ extern "C" fn step(now: f64, up: f64) {
         let text = out.why_this_tab_cannot_be_used.unwrap_or_default();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { say_over_the_picture_unless_empty(text.as_ptr(), text.len()) }
+    }
+    #[cfg(feature = "programs")]
+    if let Some(p) = out.plays {
+        // SAFETY: it takes numbers.
+        unsafe { program_plays(p.has_the_keys as i32, p.holds_the_pointer as i32, p.is_on_it as i32, p.hides_the_pointer as i32) }
     }
     if out.reconnect {
         // SAFETY: it takes nothing.

@@ -10,7 +10,7 @@ use crate::{
     Fact, STILL_SEEN,
 };
 use alloc::{collections::VecDeque, rc::Rc, vec, vec::Vec};
-use core::cell::{Cell, RefCell};
+use core::{cell::{Cell, RefCell}, ops::Range};
 use db_disk::BlockDevice;
 
 const BYTES_OF_A_BLOCK: usize = 16 << 10;
@@ -33,6 +33,12 @@ pub struct Place {
     pub newest_tx: u64,
     latest_to: i64,
     goes_on_from_the_block_before: bool,
+}
+
+impl Place {
+    pub fn packed_bytes(&self) -> u64 {
+        self.len as u64
+    }
 }
 
 pub struct RunIndex {
@@ -86,6 +92,12 @@ impl RunIndex {
         }
         let starts_there = from < self.places.len() && self.key_of(from) == key && !self.places[from].goes_on_from_the_block_before;
         if starts_there { from } else { from.saturating_sub(1) }
+    }
+
+    pub fn blocks_with(&self, prefix: &[u8]) -> Range<usize> {
+        let first = self.first_block_from(prefix);
+        let many = (first..).take_while(|n| !self.has_nothing_under(prefix, *n)).count();
+        first..first + many
     }
 
     fn load<D: BlockDevice>(files: &mut Files<D>, file: &Rc<File>) -> Result<RunIndex, StoreError> {

@@ -1,6 +1,6 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless]   boot it
+//!   ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless]   boot it
 //!   ./os connect google [file]        let the system read your calendar and mail
 //!   ./os connect t3 [link]            pair with T3 Code on one of your computers
 //!   ./os eval [model...]              score real models on everyday requests
@@ -9,10 +9,12 @@
 //!   ./os build [--edition=file]       just build it: the EFI file, and the page for browsers
 //!   ./os site <folder>                build it for a web page, into a checkout of the website
 //!   ./os check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
+//!   ./os quick                        only what takes a second: layers, comments, and whether rules.toml names code that is there
 //!   ./os rules                        take out each rule in rules.toml, to see that a test notices
 //!   ./os review                       print what a reviewer needs for this branch
 //!   ./os land                         check everything, move main to this branch, and publish it
 //!   ./os publish                      put main on the website, if landing couldn't
+//!   ./os database                     make the database of this computer, or update it, and start it as a service of yours
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
 //! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.
@@ -30,6 +32,7 @@ mod lang;
 mod lz4;
 mod fetch;
 mod gallery;
+mod graph;
 #[cfg(test)]
 mod hostile;
 mod land;
@@ -42,21 +45,28 @@ mod picture;
 mod pictures;
 mod pipe;
 mod relay;
-mod sha1;
 mod site;
 mod socket;
+mod sources;
 mod t3;
 mod toml;
+mod tries;
 mod unused;
 mod updates;
 mod viewer;
 mod vm;
 mod web;
 
+const AND_GOES: &str = "--and-go";
 const ROOM_FOR_YEARS_OF_HISTORY: u64 = 4 << 30;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [what, folder] = &args[..] {
+        if what == frde_jobs::GOES_IN {
+            frde_jobs::go_in_and_start(folder.as_ref());
+        }
+    }
     let has = |f: &str| args.iter().any(|a| a == f);
     let edition_with_its_extensions = args.iter().find_map(|a| a.strip_prefix("--edition="));
     match args.first().map(String::as_str) {
@@ -75,29 +85,40 @@ fn main() {
             });
             let screen = if has("--headless") { Screen::Nowhere } else if port.is_some() || has("--web") { Screen::Browser(port) } else { Screen::WindowOrBrowser };
             let folder_of_the_updater = args.iter().find_map(|a| a.strip_prefix("--updates="));
-            run(name, edition_with_its_extensions, model, folder_of_the_updater, has("--fresh"), screen)
+            let image_of_programs = args.iter().find_map(|a| a.strip_prefix("--programs=")).map(|p| {
+                std::path::Path::new(p).canonicalize().unwrap_or_else(|e| {
+                    eprintln!("{p}: {e}");
+                    std::process::exit(2);
+                })
+            });
+            run(name, edition_with_its_extensions, model, folder_of_the_updater, image_of_programs, has("--fresh"), screen)
         }
         Some("connect") if args.get(1).is_some_and(|a| a == "google") => connect::run(args.get(2).map(String::as_str)),
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
+        Some("database") if args.len() == 1 => {
+            let made = land::or_stop(graph::the_database_of_this_computer());
+            println!("{}", land::or_stop(frde_tools::database::Computer::this_one().gets(&made)));
+        }
         Some("check") => {
             if !has("--all") && check::usual() {
-                steps::let_the_queue_do_it_if_this_computer_has_one(&["check"]);
+                check::quick();
+                steps::let_the_queue_do_it_if_this_computer_has_one("check", &[AND_GOES].map(|o| (o, has(o))));
             }
-            passed::TRY_ALL_AGAIN.store(has("--all"), std::sync::atomic::Ordering::Relaxed);
-            check::run(false)
+            check::run(graph::Only::WhatACheckLooksAt, if has("--all") { passed::HowMuch::Everything } else { passed::HowMuch::ATenthOfTheRounds })
         }
-        Some("rules") => check::rules_only(false),
+        Some("quick") => check::quick(),
+        Some("rules") => check::run(graph::Only::Rules, passed::HowMuch::ATenthOfTheRounds),
         Some("review") => land::print_what_a_reviewer_needs(),
-        Some("land") => land::land(has("--owner-said-yes")),
+        Some("land") => land::land(has(land::OWNER_SAID_YES), has(AND_GOES)),
         Some("bridge") if args.len() == 2 => vm::bridge_from_a_child_of_qemu(&args[1]),
         Some(e2e::ONE_CASE) if args.len() == 3 => e2e::one_case(&args[1], args[2].as_str().into()),
-        Some("e2e") => e2e::run(&args[1..], false),
+        Some("e2e") => check::run(graph::Only::Boots { named: &args[1..] }, passed::HowMuch::ATenthOfTheRounds),
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | rules | review | land | publish");
+            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database");
             std::process::exit(2);
         }
     }
@@ -111,7 +132,7 @@ enum Screen {
 
 type PortIfItStaysTheSame = Option<u16>;
 
-fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, fresh: bool, screen: Screen) {
+fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_updater: Option<&str>, image_of_programs: Option<std::path::PathBuf>, fresh: bool, screen: Screen) {
     std::thread::a_panic_ends_only_its_thread();
     let model = model::Model::choose(model).unwrap_or_else(|why| {
         eprintln!("{why}");
@@ -131,6 +152,7 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         Screen::Nowhere => (false, None),
     };
     m.window = window;
+    m.image_of_programs = image_of_programs;
     m.reaches_the_real_internet = true;
     m.echo = true;
     println!("disk: {}\nmessages go to: {}", m.dir.join("disk.img").display(), m.dir.join("outbox.txt").display());

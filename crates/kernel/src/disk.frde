@@ -74,8 +74,26 @@ pub struct Virtio {
     dead: bool,
 }
 
-pub fn find() -> Option<Disk> {
-    let device = virtio::find(Kind::Disk, CAN_FLUSH)?;
+pub struct Found {
+    pub of_the_system: Option<Disk>,
+    pub with_programs: Option<Disk>,
+}
+pub fn find() -> Found {
+    let (mut of_the_system, mut with_programs) = (None, None);
+    let mut from = 0;
+    while let Some(d) = virtio::find_next(Kind::Disk, CAN_FLUSH, &mut from) {
+        let mut disk = start(d);
+        let mut first = [0; BLOCK];
+        let has_programs = disk.as_mut().is_some_and(|d| (0..crate::TRIES_AS_A_DISK_CAN_FAIL_FOR_A_MOMENT).any(|_| d.read(0, &mut first).is_ok())) && fos_linux::begins_an_image(&first);
+        if has_programs || of_the_system.is_some() {
+            with_programs = with_programs.or(disk);
+        } else {
+            of_the_system = Some(disk);
+        }
+    }
+    Found { of_the_system: of_the_system.flatten(), with_programs }
+}
+fn start(device: Device) -> Option<Disk> {
     let queue = device.queue(0)?;
     device.begin_with_these_queues();
     // SAFETY: a disk has how many sectors it has there.

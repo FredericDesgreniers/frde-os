@@ -29,10 +29,11 @@ pub fn on_interrupt() {
 }
 
 pub enum Input {
-    Key(Key),
+    Key { means: Option<Key>, code: u32, down: bool },
     Move { dx: i32, dy: i32, with_the_button_down: bool },
     ButtonDown,
     ButtonUp,
+    OtherButton { which: u32, down: bool },
     StepsOfTheWheelDownwards(i32),
 }
 
@@ -46,7 +47,8 @@ pub struct Decoder {
     has_a_wheel: bool,
     filled: usize,
     pressed: bool,
-    rest_of_the_last_packet: [Option<Input>; 2],
+    others_pressed: [bool; 2],
+    rest_of_the_last_packet: [Option<Input>; 4],
 }
 
 // SAFETY: whoever calls one of these has turned interrupts off, because an answer would also come as an interrupt.
@@ -124,7 +126,11 @@ impl Decoder {
                     b
                 })
             })?;
-            let out = if mouse { self.mouse(b) } else { self.keyboard(b).map(Input::Key) };
+            let out = if mouse { self.mouse(b) } else { {
+                let extended = self.extended;
+                let means = self.keyboard(b);
+                (b != 0xe0 && b != 0xe1).then(|| Input::Key { means, code: as_linux_counts_keys(b & 0x7f, extended), down: b & 0x80 == 0 })
+            } };
             if out.is_some() {
                 return out;
             }
@@ -151,12 +157,20 @@ impl Decoder {
         let after_it_moved = [
             (held != down).then_some(if down { Input::ButtonDown } else { Input::ButtonUp }),
             (self.has_a_wheel && turned != 0).then_some(Input::StepsOfTheWheelDownwards(turned)),
+            self.other_button(0, flags & 2 != 0),
+            self.other_button(1, flags & 4 != 0),
         ];
         self.rest_of_the_last_packet = after_it_moved;
         let dx = x as i32 - ((flags as i32) << 4 & 0x100);
         let dy = y as i32 - ((flags as i32) << 3 & 0x100);
         let went_too_far_to_say = flags & 0xc0 != 0;
         (!went_too_far_to_say && (dx, dy) != (0, 0)).then_some(Input::Move { dx, dy: -dy, with_the_button_down: held })
+    }
+
+    fn other_button(&mut self, which: usize, down: bool) -> Option<Input> {
+        const RIGHT_AND_MIDDLE: [u32; 2] = [0x111, 0x112];
+        let changed = core::mem::replace(&mut self.others_pressed[which], down) != down;
+        changed.then_some(Input::OtherButton { which: RIGHT_AND_MIDDLE[which], down })
     }
 
     fn travel(&self, code: u8) -> Key {
@@ -230,6 +244,11 @@ impl Decoder {
             }
         })
     }
+}
+
+fn as_linux_counts_keys(code: u8, extended: bool) -> u32 {
+    const THOSE_THAT_CAME_LATER: [(u8, u32); 15] = [(0x48, 103), (0x50, 108), (0x4b, 105), (0x4d, 106), (0x47, 102), (0x4f, 107), (0x52, 110), (0x53, 111), (0x49, 104), (0x51, 109), (0x1c, 96), (0x35, 98), (0x1d, 97), (0x38, 100), (0x5b, 125)];
+    if extended { THOSE_THAT_CAME_LATER.iter().find(|(c, _)| *c == code).map_or(0, |(_, to)| *to) } else { code as u32 }
 }
 
 const PLAIN: &[u8; 58] = b"\0\x001234567890-=\0\0qwertyuiop[]\0\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";

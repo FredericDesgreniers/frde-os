@@ -100,7 +100,7 @@ On x86-64 Linux, or on a Mac with Apple's own processor, with `curl`. It downloa
 
 ```sh
 git clone https://github.com/FredericDesgreniers/frde-os
-cd frde-os/frde-lang && ./install.sh
+cd frde-os && ./os install && cd frde-lang
 
 frde run examples/hello.frde
 frde test examples/search.frde

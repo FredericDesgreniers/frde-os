@@ -1,5 +1,5 @@
-# These functions of the system can never panic, whatever they are given. k.sh proves it each time, and
-# refuses to build the kernel when it's no longer so. `sure.sh` shows which others could be here.
+# These functions of the system can never panic, whatever they are given. Building the kernel proves it each time, and
+# refuses to build the kernel when it's no longer so. `./os sure` shows which others could be here.
 
 # Memory: every other proof stands on this.
 <Heap as GlobalAlloc>::alloc

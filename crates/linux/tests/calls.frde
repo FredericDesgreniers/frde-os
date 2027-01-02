@@ -1,0 +1,2344 @@
+use fos_linux::*;
+mod kernels_heap;
+use kernels_heap::{cpu, heap, on_the_kernels_heap, KernelsHeap, ASKED_FOR, FOR_THE_SYSTEM, HEAP_OF_A_SMALL_MACHINE, HELD, KERNELS_HEAP, MOST_HELD};
+use std::{alloc::Layout, cell::{Cell, RefCell}, collections::BTreeMap, rc::Rc};
+
+const FOR_WHAT_EACH_PAGE_NEEDS: usize = 8 << 20;
+// SAFETY: that is how it's declared for programs in C.
+unsafe extern "C" {
+    fn clock_gettime(which: i32, to: *mut [i64; 2]) -> i32;
+}
+fn ms_that_this_thread_worked() -> i64 {
+    const WORK_OF_THIS_THREAD: i32 = 3;
+    let mut now = [0; 2];
+    // SAFETY: it's as large as what is written there.
+    assert!(unsafe { clock_gettime(WORK_OF_THIS_THREAD, &mut now) } == 0);
+    now[0] * 1000 + now[1] / 1_000_000
+}
+const MOST_MS_THAT_A_STEP_WORKS: i64 = 300;
+const NS_TO_REACH_MEMORY: u64 = 100;
+const NS_TO_ASK_FOR_MEMORY: u64 = 50;
+const BYTES_IN_A_NS: u64 = 10;
+const A_STEP: u64 = 1_000_000;
+const MOST_THAT_A_STEP_TAKES_LONGER: u64 = 15_000_000;
+const MOST_BYTES_THAT_LETTING_GO_TAKES: isize = 1 << 20;
+const MOST_BYTES_THAT_A_STEP_TAKES_BESIDES_PAGES: isize = 24 << 20;
+
+type Bytes = Rc<RefCell<Vec<u8>>>;
+#[derive(Clone)]
+struct Page(Rc<Counted>);
+struct Counted {
+    bytes: Bytes,
+    left: Rc<Cell<usize>>,
+}
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.left.set(self.left.get() + 1);
+    }
+}
+
+struct Shown(BTreeMap<u64, (Page, May)>);
+impl Tables for Shown {
+    type Page = Page;
+    fn show(&mut self, at: u64, page: Page, may: May) -> Result<(), Full> {
+        assert!(at < FIRST_THAT_NO_PROGRAM_HAS && at % PAGE_BYTES == 0, "shows something at {at:#x}");
+        self.0.insert(at, (page, may));
+        Ok(())
+    }
+    fn hide(&mut self, at: u64) {
+        self.0.remove(&at);
+    }
+    fn shown(&self, at: u64) -> Option<(&Page, May)> {
+        self.0.get(&at).map(|(p, m)| (p, *m))
+    }
+    fn first_shown_from(&self, at: u64) -> Option<u64> {
+        self.0.range(at..).next().map(|(at, _)| *at)
+    }
+}
+
+struct Program {
+    image: Vec<u8>,
+    now: Cell<u64>,
+    memory_was_asked_for: Cell<u64>,
+    held_at_the_start: isize,
+    left: Rc<Cell<usize>>,
+    does: RefCell<Box<dyn FnMut(&mut Shown, &mut Registers) -> Stop>>,
+}
+#[derive(Clone)]
+struct Pretend(Rc<Program>);
+impl Pretend {
+    fn takes(&self, bytes: usize) {
+        self.0.now.set(self.0.now.get() + NS_TO_REACH_MEMORY + bytes as u64 / BYTES_IN_A_NS);
+    }
+    fn now(&self) -> u64 {
+        let asked = ASKED_FOR.get() - self.0.memory_was_asked_for.replace(ASKED_FOR.get());
+        self.0.now.set(self.0.now.get() + asked * NS_TO_ASK_FOR_MEMORY);
+        self.0.now.get()
+    }
+}
+impl Machine for Pretend {
+    type Page = Page;
+    type Tables = Shown;
+    fn empty_page(&self) -> Result<Page, Full> {
+        if KERNELS_HEAP.get().is_some_and(|k| k.left() < FOR_WHAT_EACH_PAGE_NEEDS) {
+            return Err(Full);
+        }
+        let left = self.0.left.get().checked_sub(1).ok_or(Full)?;
+        self.0.left.set(left);
+        self.takes(PAGE);
+        Ok(Page(Rc::new(Counted { bytes: Rc::new(RefCell::new(vec![0; PAGE])), left: self.0.left.clone() })))
+    }
+    fn read(&self, page: &Page, at: usize, to: &mut [u8]) {
+        self.takes(to.len());
+        to.copy_from_slice(&page.0.bytes.borrow()[at..at + to.len()]);
+    }
+    fn write(&self, page: &Page, at: usize, from: &[u8]) {
+        self.takes(from.len());
+        page.0.bytes.borrow_mut()[at..at + from.len()].copy_from_slice(from);
+    }
+    fn nobody_else_has(&self, page: &Page) -> bool {
+        Rc::strong_count(&page.0) == 1
+    }
+    fn differs_for_each(&self, page: &Page) -> u64 {
+        Rc::as_ptr(&page.0.bytes) as usize as u64
+    }
+    fn tables(&self) -> Result<Shown, Full> {
+        Ok(Shown(BTreeMap::new()))
+    }
+    fn run(&self, tables: &mut Shown, registers: &mut Registers, until: u64) -> Stop {
+        self.0.now.set(self.now() + 1000);
+        if self.0.now.get() >= until {
+            return Stop::TimeIsUp;
+        }
+        let stop = (self.0.does.borrow_mut())(tables, registers);
+        self.0.memory_was_asked_for.set(ASKED_FOR.get());
+        stop
+    }
+    fn from_the_image(&self, block: u64) -> Result<Page, NotRead> {
+        let at = (block as usize).checked_mul(PAGE).filter(|at| at + PAGE <= self.0.image.len()).ok_or(NotRead::Broken)?;
+        let page = self.empty_page()?;
+        self.write(&page, 0, &self.0.image[at..at + PAGE]);
+        Ok(page)
+    }
+    fn since_the_start(&self) -> u64 {
+        self.now()
+    }
+    fn since_1970(&self) -> u64 {
+        1_800_000_000_000_000_000 + self.0.now.get()
+    }
+    fn random(&self) -> u64 {
+        self.0.now.get().wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+    fn bytes_left(&self) -> usize {
+        if let Some(k) = KERNELS_HEAP.get() {
+            return k.left().saturating_sub(FOR_WHAT_EACH_PAGE_NEEDS);
+        }
+        let pages = (PAGES - self.0.left.get()) * PAGE;
+        let besides = (HELD.get() - self.0.held_at_the_start) as usize;
+        (self.0.left.get() * PAGE).min(ALL_MEMORY_BESIDES_PAGES.saturating_sub(besides.saturating_sub(pages)))
+    }
+}
+
+const A_YEAR: u64 = 365 * 24 * 3600 * 1_000_000_000;
+const PAGES: usize = 4000;
+const MOST_IT_MAY_SAY: usize = 5000;
+const ROOM_FOR_FILES: usize = 10 << 20;
+const LEAST_THAT_AN_EMPTY_FILE_COUNTS: usize = 256;
+fn all_pages() -> usize {
+    if KERNELS_HEAP.get().is_some() { HEAP_OF_A_SMALL_MACHINE / PAGE } else { PAGES }
+}
+const ALL_MEMORY_BESIDES_PAGES: usize = 200 << 20;
+const ITS_MEMORY: u64 = 0x40_0000;
+const SIZE_OF_ITS_MEMORY: u64 = 16 * PAGE_BYTES;
+
+fn program_file() -> Vec<u8> {
+    let mut f = vec![0; 64 + 56];
+    let mut put = |at: usize, bytes: &[u8]| f[at..at + bytes.len()].copy_from_slice(bytes);
+    put(0, b"\x7fELF\x02\x01\x01");
+    put(16, &2u16.to_le_bytes());
+    put(18, &62u16.to_le_bytes());
+    put(24, &ITS_MEMORY.to_le_bytes());
+    put(32, &64u64.to_le_bytes());
+    put(54, &56u16.to_le_bytes());
+    put(56, &1u16.to_le_bytes());
+    let (loaded, may_do_all) = (1u32, 7u32);
+    put(64, &loaded.to_le_bytes());
+    put(68, &may_do_all.to_le_bytes());
+    put(80, &ITS_MEMORY.to_le_bytes());
+    put(96, &120u64.to_le_bytes());
+    put(104, &SIZE_OF_ITS_MEMORY.to_le_bytes());
+    f
+}
+
+fn image_with(program: &[u8]) -> Vec<u8> {
+    let thing = |mode, folder, size, name: &str, leads_to: &str| Thing { mode, folder, size, first_block: 0, changed: 7, name: name.into(), leads_to: leads_to.into() };
+    let mut image = Image { name: "pretend".into(), things: vec![
+        thing(FOLDER | 0o755, 0, 0, "", ""), thing(FOLDER | 0o755, 0, 0, "programs", ""), thing(FILE | 0o755, 1, program.len() as u64, "it", ""), thing(LINK | 0o777, 0, 0, "round", "round"), thing(LINK | 0o777, 0, 0, "there", "/programs/it"),
+    ] };
+    image.things[2].first_block = image.blocks_before_the_files();
+    let mut all = image.all_before_the_files();
+    all.extend_from_slice(program);
+    all.resize(all.len().next_multiple_of(PAGE), 0);
+    all
+}
+fn read_image(all: &[u8]) -> Result<Image, NotAnImage> {
+    Image::read(|n, to| {
+        let Some(from) = (n as usize).checked_mul(PAGE).and_then(|at| all.get(at..at + PAGE)) else { return false };
+        to.copy_from_slice(from);
+        true
+    })
+}
+
+struct Ends {
+    how: String,
+    said: Vec<u8>,
+    said_more_than_there_was_room_for: bool,
+    changed: Vec<(String, After)>,
+    files_left_out: u64,
+    pages_it_keeps: usize,
+}
+fn run(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static) -> Result<Ends, String> {
+    run_while(image, files, steps, does, |_| false)
+}
+type DidSomething = bool;
+fn run_while(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+    run_with_little_time(image, files, steps, u64::MAX, does, in_front_of_it)
+}
+fn run_with_little_time(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, longest_without_a_window: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, mut in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+    let read = read_image(&image).map_err(|_| "not an image")?;
+    let left = Rc::new(Cell::new(all_pages()));
+    let m = Pretend(Rc::new(Program { image, now: Cell::new(1), memory_was_asked_for: Cell::new(ASKED_FOR.get()), held_at_the_start: HELD.get(), left: left.clone(), does: RefCell::new(Box::new(does)) }));
+    let mut run = Run::begin(m.clone(), &read, Asked { args: vec!["it".into(), "one".into()], input: "typed\n".into(), folder: String::new(), files, most_it_may_say: MOST_IT_MAY_SAY, screen: Some((800, 600)), longest_without_a_window })?;
+    let mut how = String::from("it goes on");
+    let mut nothing_happened = false;
+    for _ in 0..steps {
+        let (began, pages, held, worked) = (m.now(), left.get(), HELD.get(), ms_that_this_thread_worked());
+        MOST_HELD.set(held);
+        let did_something = in_front_of_it(&mut run);
+        let next = run.go_on(began + A_STEP);
+        let worked = ms_that_this_thread_worked() - worked;
+        assert!(worked < MOST_MS_THAT_A_STEP_WORKS, "one step worked for {worked} ms");
+        let took = m.now() - began;
+        assert!(took < A_STEP + MOST_THAT_A_STEP_TAKES_LONGER, "all else waited for {} ms", took / 1_000_000);
+        let took = MOST_HELD.get() - held - (pages.saturating_sub(left.get()) * PAGE) as isize;
+        assert!(took < MOST_BYTES_THAT_A_STEP_TAKES_BESIDES_PAGES, "{took} bytes in one step, besides pages");
+        match next {
+            Next::Ended(e) => {
+                how = run.say_how(e);
+                break;
+            }
+            Next::ItsTimeWasUp => {
+                how = "its time was up".into();
+                break;
+            }
+            Next::MoreToDo => nothing_happened = false,
+            Next::NothingUntil(t) if t > A_YEAR => if core::mem::replace(&mut nothing_happened, !did_something) { break },
+            Next::NothingUntil(t) => m.0.now.set(t.max(m.0.now.get())),
+        }
+    }
+    let worked = ms_that_this_thread_worked();
+    let came = run.came(MOST_IT_MAY_SAY, ROOM_FOR_FILES);
+    let held = HELD.get();
+    MOST_HELD.set(held);
+    drop(run);
+    let took = MOST_HELD.get() - held;
+    assert!(took < MOST_BYTES_THAT_LETTING_GO_TAKES, "to let go of it took {took} bytes");
+    let worked = ms_that_this_thread_worked() - worked;
+    assert!(worked < MOST_MS_THAT_A_STEP_WORKS, "its end worked for {worked} ms");
+    drop(read);
+    Ok(Ends { how, said: came.said, said_more_than_there_was_room_for: came.said_more_than_there_was_room_for, changed: came.changed, files_left_out: came.files_left_out, pages_it_keeps: all_pages() - left.get() })
+}
+
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    }
+    fn below(&mut self, n: u64) -> u64 {
+        (self.next() >> 20) % n
+    }
+}
+
+const LAST_CALL: u64 = 462;
+const PATHS: [&str; 16] = ["/files/a", "/files/b/c", "a", "/", "/tmp/x", "/proc/self/fd/1", "/proc/self/maps", "/round", "/there", "/dev/null", "..", "/files", "/proc/self", "/files/b", "/dev/zero", "/proc/self/fd"];
+const AT_PATHS: u64 = ITS_MEMORY + 8 * PAGE_BYTES;
+
+fn a_number(rng: &mut Rng) -> u64 {
+    const LARGE: [u64; 14] = [u64::MAX, u64::MAX - 4095, 1 << 63, (1 << 63) - 1, 1 << 47, FIRST_THAT_NO_PROGRAM_HAS, FIRST_THAT_NO_PROGRAM_HAS - 1, 0xffff_8000_0000_0000, 1 << 31, (1 << 31) - 1, 1 << 32, u32::MAX as u64, 1 << 20, 100 << 12];
+    match rng.below(16) {
+        0..=4 => rng.below(16),
+        5..=8 => ITS_MEMORY + rng.below(8 * PAGE_BYTES / 8) * 8,
+        9 => ITS_MEMORY + rng.below(SIZE_OF_ITS_MEMORY),
+        10 => AT_PATHS + rng.below(PATHS.len() as u64) * 64,
+        11 => LARGE[rng.below(LARGE.len() as u64) as usize],
+        12 => 1 << rng.below(64),
+        13 => rng.below(5000),
+        14 => rng.below(40) << 12,
+        _ => rng.next(),
+    }
+}
+
+fn goes_wild(seed: u64, calls: &'static RefCellOfCounts) -> impl FnMut(&mut Shown, &mut Registers) -> Stop {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let favourites: Vec<u64> = (0..12).map(|_| rng.below(LAST_CALL)).collect();
+    move |tables, r| {
+        for (i, name) in PATHS.iter().enumerate() {
+            if let Some((page, may)) = tables.shown(AT_PATHS) {
+                if may.write {
+                    page.0.bytes.borrow_mut()[i * 64..i * 64 + name.len() + 1].copy_from_slice(&[name.as_bytes(), &[0]].concat());
+                }
+            }
+        }
+        let place = ITS_MEMORY + rng.below(SIZE_OF_ITS_MEMORY / PAGE_BYTES) * PAGE_BYTES;
+        match tables.shown(place) {
+            Some((page, may)) if may.write && place != AT_PATHS => {
+                let mut bytes = page.0.bytes.borrow_mut();
+                for _ in 0..rng.below(60) {
+                    let at = rng.below(PAGE_BYTES / 8) as usize * 8;
+                    bytes[at..at + 8].copy_from_slice(&a_number(&mut rng).to_le_bytes());
+                }
+            }
+            _ => return Stop::Page { at: place, write: true, run: false, error: 6 },
+        }
+        if !tables.shown(AT_PATHS).is_some_and(|(_, may)| may.write) && rng.below(3) > 0 {
+            return Stop::Page { at: AT_PATHS, write: true, run: false, error: 6 };
+        }
+        match rng.below(400) {
+            0 => return Stop::Page { at: a_number(&mut rng), write: rng.below(2) == 0, run: rng.below(2) == 0, error: rng.below(32) },
+            1 => return Stop::Exception { number: rng.below(32), error: rng.next() },
+            2 => return Stop::TimeIsUp,
+            3 => r.stack = a_number(&mut rng),
+            _ => {}
+        }
+        for n in [RDI, RSI, RDX, R10, R8, R9] {
+            r.general[n] = a_number(&mut rng);
+        }
+        let number = if rng.below(2) == 0 { favourites[rng.below(12) as usize] } else { rng.below(LAST_CALL) };
+        let number = if ENDS_IT.contains(&number) && rng.below(20) > 0 { 9 } else { number };
+        r.general[RAX] = number;
+        calls.0.borrow_mut()[number as usize] += 1;
+        Stop::Call
+    }
+}
+struct RefCellOfCounts(RefCell<Vec<u64>>);
+
+#[test]
+fn whatever_a_program_asks_nothing_breaks_and_nothing_stays() {
+    let counts: &'static RefCellOfCounts = Box::leak(Box::new(RefCellOfCounts(RefCell::new(vec![0; LAST_CALL as usize]))));
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let many: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    for seed in only.map_or(1..many, |s| s..s + 1) {
+        if std::env::var("SAY").is_ok() {
+            eprintln!("seed {seed}");
+        }
+        let files = vec![("a".into(), b"hello".to_vec()), ("b/c".into(), vec![7; 9000])];
+        let ends = run(image_with(&program_file()), files, 300, goes_wild(seed, counts)).expect("it starts");
+        assert!(ends.pages_it_keeps == 0, "seed {seed}: {} pages are never given back. {}", ends.pages_it_keeps, ends.how);
+    }
+    assert!(only.is_some() || counts.0.borrow().iter().all(|n| *n > 0), "a call was never tried");
+}
+
+fn a_very_large_number(rng: &mut Rng) -> u64 {
+    let around = [u64::MAX, 1 << 63, 1 << 47, FIRST_THAT_NO_PROGRAM_HAS, 1 << 40, 1 << 32, 1 << 31, 1 << 20, 1 << 16][rng.below(9) as usize];
+    around.wrapping_add(rng.below(3)).wrapping_sub(1 + rng.below(2) * rng.below(64))
+}
+const OPENED: [(u64, [u64; 4]); 11] = [
+    (2, [AT_PATHS, 0o102, 0o644, 0]), (2, [AT_PATHS + 9 * 64, 2, 0, 0]), (2, [AT_PATHS + 11 * 64, 0, 0, 0]), (2, [AT_PATHS + 14 * 64, 2, 0, 0]), (22, [ITS_MEMORY, 0, 0, 0]), (53, [1, 1, 0, ITS_MEMORY]), (53, [1, 2, 0, ITS_MEMORY]), (291, [0; 4]), (283, [0; 4]), (290, [5, 0, 0, 0]), (290, [u64::MAX, 1, 0, 0]),
+];
+const ENDS_IT: [u64; 4] = [60, 231, 62, 59];
+const PUTS_OFF_WHAT_COMES: [u64; 9] = [34, 35, 37, 38, 61, 130, 230, 234, 247];
+
+fn goes_far(seed: u64) -> impl FnMut(&mut Shown, &mut Registers) -> Stop {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    let mut asked = 0;
+    let number = seed % LAST_CALL;
+    move |tables, r| {
+        for page in (ITS_MEMORY..ITS_MEMORY + SIZE_OF_ITS_MEMORY).step_by(PAGE) {
+            let Some((shown, _)) = tables.shown(page).filter(|(_, may)| may.write) else { return if asked < 20 { Stop::Page { at: page, write: true, run: false, error: 6 } } else { Stop::Exception { number: 6, error: 0 } } };
+            let mut bytes = shown.0.bytes.borrow_mut();
+            if page == AT_PATHS {
+                for (i, name) in PATHS.iter().enumerate() {
+                    bytes[i * 64..i * 64 + name.len() + 1].copy_from_slice(&[name.as_bytes(), &[0]].concat());
+                }
+                continue;
+            }
+            for _ in 0..8 {
+                let at = rng.below(32) as usize * 8;
+                let is = match rng.below(4) {
+                    0 | 1 => a_very_large_number(&mut rng),
+                    2 => rng.below(20),
+                    _ => ITS_MEMORY + rng.below(16) * PAGE_BYTES,
+                };
+                bytes[at..at + 8].copy_from_slice(&is.to_le_bytes());
+            }
+        }
+        let (number, args) = match OPENED.get(asked) {
+            Some((n, a)) => (*n, [a[0], a[1], a[2], a[3], 0, 0]),
+            None => {
+                let is_another = rng.below(8) == 0;
+                let number = if is_another { rng.below(LAST_CALL) } else { number };
+                (if ENDS_IT.contains(&number) || is_another && PUTS_OFF_WHAT_COMES.contains(&number) { 72 } else { number }, core::array::from_fn(|_| match rng.below(8) {
+                    0..=2 => a_very_large_number(&mut rng),
+                    3 | 4 => rng.below(18),
+                    5 => AT_PATHS + rng.below(PATHS.len() as u64) * 64,
+                    6 => 0,
+                    _ => ITS_MEMORY + rng.below(8) * PAGE_BYTES,
+                }))
+            }
+        };
+        asked += 1;
+        for (n, a) in [RDI, RSI, RDX, R10, R8, R9].into_iter().zip(args) {
+            r.general[n] = a;
+        }
+        r.general[RAX] = number;
+        Stop::Call
+    }
+}
+
+#[test]
+fn the_largest_numbers_in_every_call_break_nothing() {
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let many: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(4 * LAST_CALL);
+    for seed in only.map_or(0..many, |s| s..s + 1) {
+        if std::env::var("SAY").is_ok() {
+            eprintln!("seed {seed}");
+        }
+        let ends = run(image_with(&program_file()), vec![("a".into(), vec![1; 9000])], 300, goes_far(seed)).expect("it starts");
+        assert!(ends.pages_it_keeps == 0, "seed {seed}: {} pages are never given back. {}", ends.pages_it_keeps, ends.how);
+    }
+}
+
+const PARTS_OF_A_PATH: [&str; 18] = ["a", "b", "c", "a", "b", "c", "..", ".", "/files", "/proc", "/proc/self", "self", "fd", "3", "4", "5", "cwd", "root"];
+
+fn moves_everything_around(seed: u64) -> impl FnMut(&mut Shown, &mut Registers) -> Stop {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    move |tables, r| {
+        let Some((page, _)) = tables.shown(AT).filter(|(_, may)| may.write) else { return Stop::Page { at: AT, write: true, run: false, error: 6 } };
+        for at in [0, 512] {
+            let parts: Vec<&str> = (0..1 + rng.below(5)).map(|_| PARTS_OF_A_PATH[rng.below(PARTS_OF_A_PATH.len() as u64) as usize]).collect();
+            let path = parts.join("/").replace("//", "/");
+            page.0.bytes.borrow_mut()[at..at + path.len() + 1].copy_from_slice(&[path.as_bytes(), &[0]].concat());
+        }
+        let (one, other) = (AT, AT + 512);
+        let from = [HERE, HERE, 3, 4, 5][rng.below(5) as usize];
+        const ONLY_FOLDERS: u64 = 0o200_000;
+        let (number, args) = match rng.below(16) {
+            0..=3 => (258, [from, one, 0o755, 0, 0, 0]),
+            4..=6 => (316, [from, one, HERE, other, [0, 0, 1, 2, 2][rng.below(5) as usize], 0]),
+            7 => (263, [from, one, rng.below(2) * 0x200, 0, 0, 0]),
+            8 => (265, [from, one, HERE, other, 0x400, 0]),
+            9 => (266, [one, from, other, 0, 0, 0]),
+            10 => (80, [one, 0, 0, 0, 0, 0]),
+            11 => (257, [from, one, ONLY_FOLDERS, 0, 0, 0]),
+            12 => (257, [from, one, 0o102, 0o644, 0, 0]),
+            13 => (1, [3 + rng.below(4), AT, 100, 0, 0, 0]),
+            14 => (3, [3 + rng.below(4), 0, 0, 0, 0, 0]),
+            _ => (262, [from, one, B, 0, 0, 0]),
+        };
+        for (n, a) in [RDI, RSI, RDX, R10, R8, R9].into_iter().zip(args) {
+            r.general[n] = a;
+        }
+        r.general[RAX] = number;
+        Stop::Call
+    }
+}
+
+#[test]
+fn however_folders_are_moved_around_none_stays() {
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let many: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(1500);
+    for seed in only.map_or(1..many, |s| s..s + 1) {
+        if std::env::var("SAY").is_ok() {
+            eprintln!("seed {seed}");
+        }
+        let files = vec![("a/b".into(), vec![1; 5000]), ("b/c".into(), vec![7; 9000])];
+        let ends = run(image_with(&program_file()), files, 10, moves_everything_around(seed)).expect("it starts");
+        assert!(ends.pages_it_keeps == 0, "seed {seed}: {} pages are never given back", ends.pages_it_keeps);
+    }
+}
+
+fn a_few_calls_very_often(seed: u64) -> impl FnMut(&mut Shown, &mut Registers) -> Stop {
+    let mut rng = Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
+    const LIKELY: [u64; 44] = [0, 1, 2, 3, 4, 8, 9, 10, 11, 20, 22, 25, 32, 33, 44, 45, 53, 72, 73, 76, 79, 80, 81, 82, 83, 84, 86, 87, 88, 89, 90, 217, 233, 257, 258, 263, 286, 291, 292, 299, 307, 316, 319, 326];
+    const CLOSES: u64 = 3;
+    let few: [u64; 3] = [LIKELY[rng.below(LIKELY.len() as u64) as usize], LIKELY[rng.below(LIKELY.len() as u64) as usize], CLOSES];
+    let paths: [u64; 2] = core::array::from_fn(|_| AT_PATHS + rng.below(PATHS.len() as u64) * 64);
+    let calls: Vec<(u64, [u64; 6])> = (0..2 + rng.below(5)).map(|_| match few[rng.below(3) as usize] {
+        CLOSES => (CLOSES, [3 + rng.below(3), 0, 0, 0, 0, 0]),
+        number => (number, core::array::from_fn(|_| match rng.below(8) {
+            0..=2 => paths[rng.below(2) as usize],
+            3 => 3 + rng.below(3),
+            4 | 5 => 0,
+            6 => 1 << rng.below(22),
+            _ => ITS_MEMORY + rng.below(4) * PAGE_BYTES,
+        })),
+    }).collect();
+    let mut asked = 0;
+    move |tables, r| {
+        if let Some((page, _)) = tables.shown(AT_PATHS).filter(|(_, may)| may.write) {
+            if asked == 0 {
+                for (i, name) in PATHS.iter().enumerate() {
+                    page.0.bytes.borrow_mut()[i * 64..i * 64 + name.len() + 1].copy_from_slice(&[name.as_bytes(), &[0]].concat());
+                }
+            }
+        } else if asked == 0 {
+            return Stop::Page { at: AT_PATHS, write: true, run: false, error: 6 };
+        }
+        let (number, args) = calls[asked % calls.len()];
+        asked += 1;
+        for (n, a) in [RDI, RSI, RDX, R10, R8, R9].into_iter().zip(args) {
+            r.general[n] = a;
+        }
+        r.general[RAX] = number;
+        Stop::Call
+    }
+}
+
+#[test]
+fn a_few_calls_that_are_repeated_very_often_break_nothing() {
+    const SMALL_STACK: usize = 256 << 10;
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let many: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(300);
+    let all = move || for seed in only.map_or(1..many, |s| s..s + 1) {
+        if std::env::var("SAY").is_ok() {
+            eprintln!("seed {seed}");
+        }
+        let files = vec![("a".into(), vec![1; 5000]), ("b/c".into(), vec![7; 9000])];
+        let ends = run(image_with(&program_file()), files, 60, a_few_calls_very_often(seed)).expect("it starts");
+        assert!(ends.pages_it_keeps == 0, "seed {seed}: {} pages are never given back", ends.pages_it_keeps);
+    };
+    std::thread::Builder::new().stack_size(SMALL_STACK).spawn(all).unwrap().join().expect("nothing breaks");
+}
+
+#[derive(Clone)]
+enum Do {
+    Call(u64, [u64; 6]),
+    Write(u64, Vec<u8>),
+    Read(u64),
+    Go(u64),
+    BackFromTheHandler,
+}
+use Do::*;
+const AT: u64 = ITS_MEMORY + PAGE_BYTES;
+const B: u64 = AT + PAGE_BYTES;
+const C: u64 = B + PAGE_BYTES;
+
+// WHY: what step each task is at is in one of its registers, so that a child goes on from where its parent was.
+fn steps(mut what: impl FnMut(u64, u64) -> Do) -> impl FnMut(&mut Shown, &mut Registers) -> Stop {
+    move |tables, r| loop {
+        let step = r.general[RBX];
+        match what(step, r.general[RAX]) {
+            Go(to) => r.general[RBX] = to,
+            BackFromTheHandler => {
+                r.stack += 8;
+                r.general[RAX] = 15;
+                return Stop::Call;
+            }
+            Call(number, args) => {
+                for (n, a) in [RDI, RSI, RDX, R10, R8, R9].into_iter().zip(args) {
+                    r.general[n] = a;
+                }
+                (r.general[RAX], r.general[RBX]) = (number, step + 1);
+                return Stop::Call;
+            }
+            Write(at, bytes) => {
+                let Some((page, _)) = tables.shown(at / PAGE_BYTES * PAGE_BYTES).filter(|(_, may)| may.write) else { return Stop::Page { at, write: true, run: false, error: 6 } };
+                let from = (at % PAGE_BYTES) as usize;
+                page.0.bytes.borrow_mut()[from..from + bytes.len()].copy_from_slice(&bytes);
+                r.general[RBX] = step + 1;
+            }
+            Read(at) => {
+                let Some((page, _)) = tables.shown(at / PAGE_BYTES * PAGE_BYTES).filter(|(_, may)| may.read) else { return Stop::Page { at, write: false, run: false, error: 4 } };
+                let from = (at % PAGE_BYTES) as usize;
+                r.general[RAX] = u64::from_le_bytes(page.0.bytes.borrow()[from..from + 8].try_into().unwrap());
+                r.general[RBX] = step + 1;
+            }
+        }
+    }
+}
+fn ends_well(files: Vec<(String, Vec<u8>)>, what: impl FnMut(u64, u64) -> Do + 'static) -> Ends {
+    let ends = run(image_with(&program_file()), files, 1_000_000, steps(what)).expect("it starts");
+    assert_eq!(ends.pages_it_keeps, 0);
+    ends
+}
+fn call(n: u64, args: &[u64]) -> Do {
+    let mut all = [0; 6];
+    all[..args.len()].copy_from_slice(args);
+    Call(n, all)
+}
+fn text(at: u64, t: &str) -> Do {
+    Write(at, [t.as_bytes(), &[0]].concat())
+}
+const EXIT: u64 = 231;
+const FORK: u64 = 57;
+const WAIT: u64 = 61;
+const EVERYONE: u64 = u64::MAX;
+const HERE: u64 = -100i64 as u64;
+
+#[test]
+fn a_child_has_its_own_memory_and_shares_only_what_is_shared() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(9, &[0x1000_0000, PAGE_BYTES, 3, 0x31, EVERYONE, 0]),
+        1 => Write(AT, vec![1; 8]),
+        2 => call(FORK, &[]),
+        3 if last == 0 => Go(50),
+        3 => call(WAIT, &[EVERYONE, 0, 0, 0]),
+        4 => Read(AT),
+        5 => {
+            assert_eq!(last, 0x0101_0101_0101_0101, "the child changed memory of its parent");
+            Read(0x1000_0000)
+        }
+        6 => {
+            assert_eq!(last, 0x0202_0202_0202_0202, "what both share isn't the same");
+            call(EXIT, &[0])
+        }
+        50 => Write(AT, vec![2; 8]),
+        51 => Write(0x1000_0000, vec![2; 8]),
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+const MANY: u64 = 3 << 20;
+const FIRST_MANY: u64 = 0x1000_0000;
+const OTHER_MANY: u64 = 0x2000_0000;
+
+#[test]
+fn a_file_is_read_and_written_whole_in_one_call() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 | 1 => call(9, &[[FIRST_MANY, OTHER_MANY][step as usize], MANY, 3, 0x32, EVERYONE, 0]),
+        2 => Write(FIRST_MANY + MANY - 8, vec![7; 8]),
+        3 => text(AT, "large"),
+        4 => call(2, &[AT, 0o102, 0o644]),
+        5 => call(1, &[3, FIRST_MANY, MANY]),
+        6 => {
+            assert_eq!(last, MANY);
+            call(17, &[3, OTHER_MANY, MANY, 0])
+        }
+        7 => {
+            assert_eq!(last, MANY);
+            Read(OTHER_MANY + MANY - 8)
+        }
+        _ => {
+            assert_eq!(last, 0x0707_0707_0707_0707);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert_eq!(ends.changed.len(), 1);
+}
+
+#[test]
+fn who_writes_more_than_fits_waits_until_all_of_it_is_read() {
+    let makes_a_pipe_or_a_pair_of_sockets = [(22, [AT, 0, 0, 0]), (53, [1, 1, 0, AT])];
+    for (number, args) in makes_a_pipe_or_a_pair_of_sockets {
+        let mut came = 0;
+        let ends = ends_well(vec![], move |step, last| match step {
+            0 => call(9, &[FIRST_MANY, MANY, 3, 0x32, EVERYONE, 0]),
+            1 => call(number, &args),
+            2 => call(FORK, &[]),
+            3 if last == 0 => Go(20),
+            3 => call(3, &[4]),
+            4 => call(0, &[3, FIRST_MANY, MANY]),
+            5 if last > 0 => {
+                came += last;
+                Go(4)
+            }
+            5 => {
+                assert_eq!(came, MANY);
+                call(WAIT, &[EVERYONE, AT, 0, 0])
+            }
+            6 => Read(AT),
+            7 => call(EXIT, &[last >> 8 & 255]),
+            20 => call(3, &[3]),
+            21 => call(1, &[4, FIRST_MANY, MANY]),
+            _ => {
+                assert_eq!(last, MANY);
+                call(EXIT, &[0])
+            }
+        });
+        assert_eq!(ends.how, "It ended well (code 0).");
+    }
+}
+
+#[test]
+fn no_program_has_memory_where_the_system_is() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(9, &[FIRST_THAT_NO_PROGRAM_HAS - PAGE_BYTES, 2 * PAGE_BYTES, 3, 0x32, EVERYONE, 0]),
+        _ => {
+            assert_eq!(last as i64, -12);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_child_that_lets_itself_write_again_still_has_its_own_memory() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => Write(AT, vec![1; 8]),
+        1 => call(FORK, &[]),
+        2 if last == 0 => Go(20),
+        2 => call(WAIT, &[EVERYONE, 0, 0, 0]),
+        3 => Read(AT),
+        4 => {
+            assert_eq!(last, 0x0101_0101_0101_0101, "the child changed memory of its parent");
+            call(EXIT, &[0])
+        }
+        20 => call(10, &[AT, PAGE_BYTES, 3]),
+        21 => Write(AT, vec![2; 8]),
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+const USER_SIGNAL: u64 = 10;
+const ITS_BIT: u64 = 1 << (USER_SIGNAL - 1);
+
+#[test]
+fn signals_that_are_let_in_during_one_call_are_blocked_again_after_it() {
+    let handles_it = [0x1000u64, 0x0400_0000, 0x1000, 0].map(u64::to_le_bytes).concat();
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => Write(B, handles_it.clone()),
+        1 => call(13, &[USER_SIGNAL, B, 0, 8]),
+        2 => Write(AT, ITS_BIT.to_le_bytes().to_vec()),
+        3 => call(14, &[0, AT, 0, 8]),
+        4 => call(39, &[]),
+        5 => Write(C, last.to_le_bytes().to_vec()),
+        6 => call(FORK, &[]),
+        7 if last == 0 => Go(40),
+        7 => Write(B, vec![0; 8]),
+        8 => call(130, &[B, 8]),
+        9 if last == 0 => BackFromTheHandler,
+        9 => {
+            assert_eq!(last as i64, -4);
+            call(14, &[0, 0, AT, 8])
+        }
+        10 => Read(AT),
+        11 => {
+            assert_eq!(last, ITS_BIT, "the signal isn't blocked any more");
+            call(EXIT, &[0])
+        }
+        40 => Write(AT, [0u64, 1_000_000].map(u64::to_le_bytes).concat()),
+        41 | 43 | 45 => call(35, &[AT, 0]),
+        42 | 44 => call(3, &[(step - 42) / 2]),
+        46 => Read(C),
+        47 => call(62, &[last, USER_SIGNAL]),
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_lock_in_shared_memory_is_the_same_at_another_address_and_one_of_its_own_is_not() {
+    const WAKES: u64 = 1;
+    const SHARED_FILE: u64 = 1;
+    const PRIVATE_AND_NOT_OF_A_FILE: u64 = 0x22;
+    for (how, woken) in [(SHARED_FILE, 1), (PRIVATE_AND_NOT_OF_A_FILE, 0)] {
+        let ends = ends_well(vec![("lock".into(), vec![0; 8])], move |step, last| match step {
+            0 => text(AT, "lock"),
+            1 => call(2, &[AT, 2, 0]),
+            2 => call(9, &[FIRST_MANY, PAGE_BYTES, 3, how | 0x10, 3, 0]),
+            3 => Read(FIRST_MANY),
+            4 => call(FORK, &[]),
+            5 if last == 0 => Go(20),
+            5 => Write(AT, [0u64, 50_000_000].map(u64::to_le_bytes).concat()),
+            6 => call(202, &[FIRST_MANY, 0, 0, AT]),
+            7 => call(WAIT, &[EVERYONE, AT, 0, 0]),
+            8 => Read(AT),
+            9 => call(EXIT, &[last >> 8 & 255]),
+            20 => call(9, &[OTHER_MANY, PAGE_BYTES, 3, how | 0x10, 3, 0]),
+            21 => Write(AT, [0u64, 1_000_000].map(u64::to_le_bytes).concat()),
+            22 => call(35, &[AT, 0]),
+            23 => call(202, &[if how == SHARED_FILE { OTHER_MANY } else { FIRST_MANY }, WAKES, 1]),
+            _ => call(EXIT, &[last]),
+        });
+        assert_eq!(ends.how, if woken == 0 { "It ended well (code 0)." } else { "It ended with code 1." });
+    }
+}
+
+#[test]
+fn a_program_in_folders_without_an_end_has_no_name() {
+    let thing = |mode: u32, folder: usize, name: &str| Thing { mode, folder, size: 0, first_block: 0, changed: 0, name: name.into(), leads_to: String::new() };
+    let mut things = vec![thing(FOLDER | 0o755, 0, ""), thing(FOLDER | 0o755, 0, "programs"), thing(FILE | 0o755, 1, "near")];
+    things.push(thing(FOLDER | 0o755, 1, "in"));
+    (0..5000).for_each(|n| things.push(thing(FOLDER | 0o755, 3 + n, "in")));
+    things.push(thing(FILE | 0o755, 3, "inside"));
+    things.push(thing(FILE | 0o755, 5003, "far"));
+    let image = Image { name: "deep".into(), things };
+    assert_eq!(image.programs_in_their_own_folder().collect::<Vec<_>>(), ["near", "in/inside"]);
+}
+
+#[test]
+fn a_signal_that_is_ignored_doesnt_hide_that_a_child_ended() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(FORK, &[]),
+        1 if last == 0 => call(EXIT, &[3]),
+        1 => call(WAIT, &[EVERYONE, AT, 0, 0]),
+        2 => Read(AT),
+        _ => call(EXIT, &[last >> 8 & 255]),
+    });
+    assert_eq!(ends.how, "It ended with code 3.");
+}
+
+#[test]
+fn what_can_never_go_on_ends() {
+    let ends = ends_well(vec![], |step, _| match step {
+        0 => call(22, &[AT]),
+        1 => call(0, &[3, B, 8]),
+        _ => unreachable!("nobody writes to it"),
+    });
+    assert!(ends.how.contains("waited for something that can't happen any more"), "{}", ends.how);
+}
+
+#[test]
+fn only_files_that_changed_come_back() {
+    let files = vec![("same".into(), b"same".to_vec()), ("gone".into(), b"gone".to_vec()), ("in/other".into(), b"other".to_vec())];
+    let ends = ends_well(files, |step, last| match step {
+        0 => text(AT, "gone"),
+        1 => call(87, &[AT]),
+        2 => text(AT, "in/other"),
+        3 => call(2, &[AT, 1, 0]),
+        4 => text(AT, "another"),
+        5 => call(1, &[last.min(3) | 3, AT, 7]),
+        6 => text(AT, "same"),
+        7 => call(2, &[AT, 0, 0]),
+        8 => call(1, &[1, AT, 4]),
+        _ => call(EXIT, &[0]),
+    });
+    let changed: Vec<(&str, Option<&[u8]>)> = ends.changed.iter().map(|(p, a)| (p.as_str(), if let After::Has(b) = a { Some(&b[..]) } else { None })).collect();
+    assert_eq!(changed, [("gone", None), ("in/other", Some(&b"another"[..]))]);
+    assert_eq!(ends.said, b"same");
+}
+
+#[test]
+fn a_folder_never_gets_into_itself() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => text(AT, "/a"),
+        1 => text(AT + 64, "/a/b"),
+        2 => text(AT + 128, "/a/b/c"),
+        3..=5 => call(83, &[AT + (step - 3) * 64, 0o755]),
+        6 => call(82, &[AT, AT + 128]),
+        7 => {
+            assert_eq!(last as i64, -22);
+            call(316, &[HERE, AT + 128, HERE, AT, 2])
+        }
+        _ => {
+            assert_eq!(last as i64, -22);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn nothing_can_be_put_in_a_folder_that_was_removed() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => text(AT, "/a"),
+        1 => call(83, &[AT, 0o755]),
+        2 => call(80, &[AT]),
+        3 => call(84, &[AT]),
+        4 => {
+            assert_eq!(last, 0);
+            text(AT, "b")
+        }
+        5 => call(83, &[AT, 0o755]),
+        6 => {
+            assert_eq!(last as i64, -2);
+            call(2, &[AT, 0o102, 0o644])
+        }
+        _ => {
+            assert_eq!(last as i64, -2);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn of_folders_that_are_too_deep_only_their_number_comes_back_and_what_was_given_stays() {
+    const LEVELS: u64 = 40_000;
+    let given = vec![("given".into(), vec![1]), ("in/it/too".into(), vec![1])];
+    let ends = ends_well(given, |step, last| match step {
+        0 => text(AT, &"long".repeat(60)),
+        1..=LEVELS if step % 2 == 1 => call(83, &[AT, 0o755]),
+        1..=LEVELS => call(80, &[AT]),
+        40_001 => call(79, &[B, 16]),
+        _ => {
+            assert_eq!(last as i64, -2, "a folder that is too deep has a path");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!((ends.changed.len(), ends.files_left_out), (0, 1));
+}
+
+#[test]
+fn a_file_whose_path_is_too_long_is_only_counted() {
+    let ends = ends_well(vec![], |step, _| match step {
+        0 => text(AT, &"long".repeat(60)),
+        1..=6 if step % 2 == 1 => call(83, &[AT, 0o755]),
+        1..=6 => call(80, &[AT]),
+        7 | 8 => call(2, &[AT, 0o102, 0o644]),
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!((ends.changed.len(), ends.files_left_out), (0, 1));
+}
+
+#[test]
+fn of_calls_that_are_missing_only_some_are_told() {
+    let ends = ends_well(vec![], |step, _| if step < 1000 { call(10_000 + step, &[]) } else { call(EXIT, &[1]) });
+    assert!(ends.how.contains("10000, 10001") && ends.how.len() < 400, "{}", ends.how);
+}
+
+fn words(all: &[u64]) -> Vec<u8> {
+    all.iter().flat_map(|w| w.to_le_bytes()).collect()
+}
+const THREAD: u64 = 0x1_0f00;
+const SHARED_FILE_THERE: u64 = 0x11;
+const PRIVATE_MAPPING: u64 = 0x32;
+
+#[test]
+fn two_that_pass_much_on_leave_time_for_everything_else() {
+    const THE_SAME: u64 = 1 << 20;
+    const TIMES: u64 = 128;
+    const WAITS_FOR_ALL: u64 = 0x100;
+    let parts: Vec<u64> = (0..TIMES).flat_map(|n| [FIRST_MANY + n * THE_SAME, THE_SAME]).collect();
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(319, &[AT, 0]),
+        1 => call(77, &[3, THE_SAME]),
+        2..=129 => call(9, &[FIRST_MANY + (step - 2) * THE_SAME, THE_SAME, 3, SHARED_FILE_THERE, 3, 0]),
+        130 => call(53, &[1, 1, 0, C]),
+        131 => Write(B, words(&parts[..])),
+        132 => Write(AT, words(&[0, 0, B, TIMES, 0, 0, 0])),
+        133 => call(FORK, &[]),
+        134 if last == 0 => call(46, &[4, AT, 0]),
+        134 => call(45, &[5, FIRST_MANY, TIMES * THE_SAME, WAITS_FOR_ALL]),
+        _ => {
+            assert_eq!(last, TIMES * THE_SAME);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn many_that_wait_and_look_again_leave_time_for_everything_else() {
+    const WAIT_FOR_IT: u64 = 1000;
+    const LOOK_AT: u64 = 60_000;
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(9, &[FIRST_MANY, LOOK_AT * 8, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+        1 => call(22, &[AT]),
+        2 if last == 0 => Write(AT, words(&[0, 20_000_000])),
+        n if n < WAIT_FOR_IT => if n > 3 && last == 0 { Go(2000) } else { call(56, &[THREAD, AT + 2048, 0, 0, 0]) },
+        WAIT_FOR_IT if last == 0 => Go(2000),
+        WAIT_FOR_IT => call(35, &[AT, 0]),
+        1001 => call(1, &[4, AT, 1]),
+        1002 => call(35, &[AT, 0]),
+        1003 => call(EXIT, &[0]),
+        _ => call(7, &[FIRST_MANY, LOOK_AT, EVERYONE]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_large_folder_is_looked_through_without_a_copy_and_each_name_comes_once_although_some_go() {
+    const NAMES: u64 = 120_000;
+    const ROOM: u64 = 4096;
+    let name = |n: u64| format!("/many/{n:0>250}");
+    const SIZE_OF_ONE: u64 = 272;
+    let mut seen = 0;
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => text(AT, "/many"),
+        1 => call(83, &[AT, 0o755]),
+        2 => text(AT, "/first"),
+        3 => call(2, &[AT, 0o102, 0o644]),
+        4..=240_003 if step % 2 == 0 => text(B, &name((step - 4) / 2)),
+        4..=240_003 => call(86, &[AT, B]),
+        240_004 => text(AT, "/many"),
+        240_005 => call(84, &[AT]),
+        240_006 => {
+            assert_eq!(last as i64, -39, "a folder with something in it is gone");
+            call(2, &[AT, 0, 0])
+        }
+        240_007 => call(217, &[4, B, ROOM]),
+        240_008 if last == 0 => {
+            assert_eq!(seen, NAMES);
+            call(EXIT, &[0])
+        }
+        240_008 => {
+            let one_of_those_that_were_seen = name(seen);
+            seen += last / SIZE_OF_ONE;
+            text(AT, &one_of_those_that_were_seen)
+        }
+        240_009 => call(87, &[AT]),
+        _ => Go(240_007),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn memory_in_many_parts_ends_and_what_proc_says_of_it_is_made_only_when_it_is_asked_for() {
+    const PAGES_IN_TWO_KINDS: u64 = 200_000;
+    let round = format!("/{}", "proc/self/root/".repeat(36));
+    let mut refused = 0;
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(9, &[FIRST_MANY, PAGES_IN_TWO_KINDS * PAGE_BYTES, 1, PRIVATE_MAPPING, EVERYONE, 0]),
+        1..=100_000 => {
+            refused += (last as i64 == -12) as u64;
+            call(10, &[FIRST_MANY + step * 2 * PAGE_BYTES, PAGE_BYTES, 3])
+        }
+        100_001 => {
+            assert!(refused > 60_000, "it has {} parts", PAGES_IN_TWO_KINDS - refused * 2);
+            text(AT, &format!("{round}proc/self/comm"))
+        }
+        100_002 => call(4, &[AT, B]),
+        _ => {
+            assert_eq!(last, 0);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn many_that_end_at_once_with_locks_in_a_circle_leave_time_for_everything_else() {
+    const THREADS: u64 = 1000;
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => Write(AT, words(&[AT + 64, 0, 0])),
+        1 => Write(AT + 64, words(&[AT + 64])),
+        2..=1001 if step > 2 && last == 0 => Go(2000),
+        2..THREADS => call(56, &[THREAD, AT + 2048, 0, 0, 0]),
+        1000 => Write(B, words(&[0, 50_000_000])),
+        1001 => call(35, &[B, 0]),
+        1002 => call(EXIT, &[0]),
+        2000 => call(273, &[AT, 24]),
+        _ => call(34, &[]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_file_that_was_given_stays_although_there_is_no_room_for_all_names() {
+    const FILES: u64 = 150_000;
+    let ends = ends_well(vec![("zz".into(), vec![1]), ("gone".into(), vec![1])], |step, last| match step {
+        0 => text(AT, "gone"),
+        1 => call(87, &[AT]),
+        2 => text(AT, "a"),
+        3 => call(2, &[AT, 0o102, 0o644]),
+        4..=300_003 if step % 2 == 0 => text(B, &format!("b{step}")),
+        4..=300_003 => call(86, &[AT, B]),
+        _ => {
+            assert_eq!(last, 0);
+            call(EXIT, &[0])
+        }
+    });
+    assert!(ends.files_left_out > 0 && ends.changed.len() as u64 + ends.files_left_out == FILES + 3, "{} and {}", ends.changed.len(), ends.files_left_out);
+    let gone: Vec<&str> = ends.changed.iter().filter(|(_, a)| matches!(a, After::Gone)).map(|(p, _)| p.as_str()).collect();
+    assert_eq!(gone, ["gone"]);
+    let come_back = ends.changed.iter().filter(|(_, a)| matches!(a, After::Has(_))).count();
+    assert!(come_back > 0 && come_back < ROOM_FOR_FILES / LEAST_THAT_AN_EMPTY_FILE_COUNTS, "{come_back} empty files come back");
+}
+
+#[test]
+fn a_lock_on_a_file_goes_when_nobody_has_it_open_any_more() {
+    const ALONE: u64 = 2;
+    let ends = ends_well(vec![("lock".into(), vec![1])], |step, last| match step {
+        0 => text(AT, "lock"),
+        1 => call(FORK, &[]),
+        2 if last == 0 => Go(20),
+        2 => call(WAIT, &[EVERYONE, 0, 0, 0]),
+        3 => call(2, &[AT, 2, 0]),
+        4 => call(73, &[last, ALONE]),
+        20 => call(2, &[AT, 2, 0]),
+        21 => call(73, &[last, ALONE]),
+        _ => {
+            assert_eq!(last, 0);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn of_messages_that_go_together_each_says_what_of_it_was_sent() {
+    const EACH: u64 = 150 << 10;
+    const ALL_THAT_FITS: u64 = 208 << 10;
+    const STREAM_THAT_DOESNT_WAIT: u64 = 0o4001;
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(9, &[FIRST_MANY, EACH, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+        1 => call(53, &[1, STREAM_THAT_DOESNT_WAIT, 0, C]),
+        2 => Write(B, words(&[FIRST_MANY, EACH])),
+        3..=5 => Write(AT + (step - 3) * 64, words(&[0, 0, B, 1, 0, 0, 0, 0])),
+        6 => call(307, &[3, AT, 3, 0]),
+        7 => {
+            assert_eq!(last, 2, "one of which nothing was sent counts as sent");
+            Read(AT + 56)
+        }
+        8 => {
+            assert_eq!(last, EACH);
+            Read(AT + 64 + 56)
+        }
+        _ => {
+            assert_eq!(last, ALL_THAT_FITS - EACH);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn who_writes_much_or_looks_at_many_messages_leaves_time_for_everything_else() {
+    const THE_SAME: u64 = 1 << 20;
+    const LARGE: u64 = 200 << 10;
+    const ONLY_LOOKS: u64 = 2;
+    const MANY_PARTS: u64 = 1024;
+    const BUFFER: u64 = 0x6000_0000;
+    let parts: Vec<u64> = (0..MANY_PARTS / 4).flat_map(|_| [BUFFER, THE_SAME]).collect();
+    let messages: Vec<u64> = (0..MANY_PARTS / 16).flat_map(|_| [0, 0, B, 1, 0, 0, 0, 0]).collect();
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(319, &[AT, 0]),
+        1 => call(77, &[3, THE_SAME]),
+        2 => call(9, &[BUFFER, THE_SAME, 3, SHARED_FILE_THERE, 3, 0]),
+        3 => text(AT, "/dev/null"),
+        4 => call(2, &[AT, 1, 0]),
+        5 => Write(B, words(&parts)),
+        6 => call(20, &[4, B, MANY_PARTS / 4]),
+        7 => {
+            assert_eq!(last, MANY_PARTS / 4 * THE_SAME);
+            call(53, &[1, 2, 0, AT])
+        }
+        8 => call(44, &[6, BUFFER, LARGE, 0, 0, 0]),
+        9 => call(9, &[OTHER_MANY, PAGE_BYTES * 16, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+        10..=25 => Write(OTHER_MANY + (step - 10) * PAGE_BYTES, words(&messages)),
+        26 => call(299, &[5, OTHER_MANY, MANY_PARTS, ONLY_LOOKS, 0]),
+        _ => {
+            assert!(last > 0 && last < MANY_PARTS, "{last}");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn locks_on_files_end_however_they_are_cut() {
+    const SET: u64 = 37;
+    let ends = ends_well(vec![("lock".into(), vec![1])], |step, last| match step {
+        0 => text(AT, "lock"),
+        1 => call(2, &[AT, 2, 0]),
+        2 => Write(B, words(&[0, 0, 0, 0])),
+        3 => call(72, &[3, SET, B]),
+        4..=8003 if step % 2 == 0 => Write(B, words(&[2, step, 1, 0])),
+        4..=8003 => call(72, &[3, SET, B]),
+        8004 => {
+            assert_eq!(last as i64, -37);
+            Write(B, words(&[2, 0, 0, 0]))
+        }
+        8005 => call(72, &[3, SET, B]),
+        _ => {
+            assert_eq!(last, 0, "who has the most locks can't let go of them");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn memory_cant_be_cut_into_parts_without_an_end() {
+    const PAGES_OF_IT: u64 = 200_000;
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(9, &[FIRST_MANY, PAGES_OF_IT * PAGE_BYTES, 1, PRIVATE_MAPPING, EVERYONE, 0]),
+        1..=70_000 => call(11, &[FIRST_MANY + 2 * step * PAGE_BYTES, PAGE_BYTES]),
+        70_001 => {
+            assert_eq!(last as i64, -12);
+            call(11, &[FIRST_MANY, PAGE_BYTES * 2])
+        }
+        _ => {
+            assert_eq!(last as i64, 0, "who has the most parts can't let go of one");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn who_waits_for_a_watch_hears_of_a_timer_in_it() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(291, &[0]),
+        1 => call(283, &[1, 0]),
+        2 => Write(AT, words(&[1, 0])),
+        3 => call(233, &[3, 1, 4, AT]),
+        4 => Write(AT, words(&[0, 0, 0, 5_000_000])),
+        5 => call(286, &[4, 0, AT, 0]),
+        6 => Write(B, words(&[1 << 32 | 3])),
+        7 => call(7, &[B, 1, EVERYONE]),
+        _ => {
+            assert_eq!(last, 1);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn who_has_the_most_of_everything_leaves_time_and_memory_for_everything_else() {
+    const FILES: u64 = 15_000;
+    const WATCHED: u64 = 4000;
+    const PARTS: u64 = 32_600;
+    const THREADS: u64 = 1500;
+    const LOCKS: u64 = 1000;
+    const NAMES: u64 = 20_000;
+    const MESSAGES: u64 = 1000;
+    const BYTES: u64 = 1 << 20;
+    const BUFFER: u64 = 0x6000_0000;
+    const POLLIN_AND_OUT: u64 = 5;
+    let [the_file, watch, pipe, to_socket, from_socket] = [3, 4, 5, 8, 7];
+    let mut all = vec![text(AT, &"long".repeat(60))];
+    (0..16).for_each(|_| all.extend([call(83, &[AT, 0o755]), call(80, &[AT])]));
+    all.extend([call(2, &[AT, 0o102, 0o644]), call(291, &[0]), call(22, &[C]), call(53, &[1, 2, 0, C]), call(77, &[the_file, BYTES]), call(9, &[BUFFER, BYTES, 3, SHARED_FILE_THERE, the_file, 0])]);
+    all.push(Write(B, words(&[POLLIN_AND_OUT, 0])));
+    (0..WATCHED).for_each(|n| all.extend([call(32, &[pipe]), call(233, &[watch, 1, 9 + n, B])]));
+    (9 + WATCHED..FILES).for_each(|_| all.push(call(32, &[the_file])));
+    (0..LOCKS).for_each(|n| all.extend([Write(B, words(&[0, 2 * n, 1, 0])), call(72, &[the_file, 37, B])]));
+    (0..NAMES).for_each(|n| all.extend([text(B, &format!("{n}")), call(86, &[AT, B])]));
+    (0..MESSAGES).for_each(|_| all.push(call(44, &[to_socket, AT, 64, 0, 0, 0])));
+    all.push(call(9, &[FIRST_MANY, 2 * PARTS * PAGE_BYTES, 1, PRIVATE_MAPPING, EVERYONE, 0]));
+    (0..PARTS).for_each(|n| all.push(call(10, &[FIRST_MANY + 2 * n * PAGE_BYTES, PAGE_BYTES, 3])));
+    let first_thread = all.len() as u64;
+    (0..THREADS).for_each(|_| all.push(call(56, &[THREAD, AT + 2048, 0, 0, 0])));
+    let parts: Vec<u64> = (0..256).flat_map(|_| [BUFFER, BYTES]).collect();
+    all.extend([Write(B, words(&parts)), text(AT + 512, "/proc/self/fd"), text(AT + 640, "/proc/self"), text(AT + 768, "/proc/self/maps"), text(AT + 896, "."), text(AT + 1024, "/other"), Write(AT + 1152, words(&[0, 0])), Write(AT + 1280, words(&[2, 1, 1, 0]))]);
+    let [fd_in_proc, proc, maps, here, other, no_time, lock] = [512, 640, 768, 896, 1024, 1152, 1280].map(|n| AT + n);
+    for path in [fd_in_proc, proc, maps, here] {
+        all.extend([call(4, &[path, C]), call(2, &[path, 0, 0]), call(217, &[FILES, BUFFER, BYTES]), call(0, &[FILES, BUFFER, BYTES]), call(3, &[FILES])]);
+    }
+    all.extend([
+        call(79, &[BUFFER, BYTES]), call(7, &[BUFFER, 16_000, 0]), call(232, &[watch, BUFFER, 16_000, 0]), call(202, &[BUFFER, 1, EVERYONE]), call(202, &[BUFFER, 3, EVERYONE, EVERYONE, AT, 0]),
+        Write(C, words(&[0, 0, B, 256, 0, 0, 0, 0])), call(299, &[from_socket, C, 1, 2, 0]), call(47, &[from_socket, C, 0]), call(20, &[the_file, B, 2]), call(19, &[the_file, B, 256]), call(326, &[the_file, 0, the_file, 0, EVERYONE]), call(40, &[the_file, the_file, 0, EVERYONE]),
+        call(23, &[16_000, BUFFER, 0, 0, no_time]), call(72, &[the_file, 37, lock]), call(73, &[the_file, 1]), call(3, &[FILES - 1]), call(33, &[the_file, FILES - 2]), call(83, &[other, 0o755]), call(82, &[here, other]),
+        call(FORK, &[]), call(WAIT, &[EVERYONE, 0, 0, 0]), call(25, &[FIRST_MANY, PAGE_BYTES, 2 * PAGE_BYTES, 1]), call(28, &[FIRST_MANY, 2 * PARTS * PAGE_BYTES, 4]), call(10, &[FIRST_MANY, 2 * PARTS * PAGE_BYTES, 3]), call(11, &[FIRST_MANY, 2 * PARTS * PAGE_BYTES]),
+        call(110, &[]), call(99, &[BUFFER]), call(436, &[0, EVERYONE, 4]), call(436, &[0, EVERYONE, 0]), call(EXIT, &[0]),
+    ]);
+    let threads_begin = first_thread + 1..=first_thread + THREADS;
+    let after_the_fork = all.iter().position(|d| matches!(d, Call(FORK, _))).unwrap() as u64 + 1;
+    let ends = ends_well(vec![], move |step, last| match step {
+        _ if last == 0 && threads_begin.contains(&step) => Go(1 << 40),
+        _ if last == 0 && step == after_the_fork => Go(all.len() as u64 - 1),
+        _ if step >= 1 << 40 => call(34, &[]),
+        _ => {
+            assert!(step > first_thread + THREADS || last as i64 >= 0, "step {step} of taking much: {}", last as i64);
+            if std::env::var("SAY").is_ok() && step > first_thread + THREADS {
+                eprintln!("{step}: {} before {}", last as i64, if let Call(n, _) = &all[step as usize] { *n } else { 0 });
+            }
+            all[step as usize].clone()
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn folders_in_folders_without_an_end_can_be_let_go_of() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => text(AT, "x"),
+        1..400_000 if step % 2 == 1 => call(83, &[AT, 0o755]),
+        1..400_000 => call(80, &[AT]),
+        400_000 => text(AT, "/files/y"),
+        400_001 => call(83, &[AT, 0o755]),
+        400_002 => text(B, "new"),
+        400_003 => call(82, &[AT, B]),
+        _ => {
+            assert_eq!(last as i64, -22, "nobody can tell in time that it doesn't get into itself");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+fn sends_a_file(file: u32) -> Vec<(u64, Vec<u8>)> {
+    let rights: u64 = 1 << 32 | 1;
+    vec![(AT, words(&[0, 0, AT + 64, 1, AT + 128, 24, 0])), (AT + 64, words(&[AT, 1])), (AT + 128, words(&[20, rights, file as u64]))]
+}
+
+#[test]
+fn sockets_that_hold_each_other_are_let_go_of() {
+    let message = sends_a_file(3);
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(53, &[1, 1, 0, B]),
+        1..=3 => Write(message[step as usize - 1].0, message[step as usize - 1].1.clone()),
+        4 => call(46, &[4, AT, 0]),
+        _ => {
+            assert_eq!(last, 1, "its own file was sent to it");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_long_chain_of_sockets_in_sockets_is_let_go_of() {
+    const LESS_THAN_THE_LONGEST_CHAIN_WOULD_TAKE: usize = 1 << 20;
+    std::thread::Builder::new().stack_size(LESS_THAN_THE_LONGEST_CHAIN_WOULD_TAKE).spawn(lets_go_of_a_long_chain_of_sockets).unwrap().join().expect("it's let go of");
+}
+fn lets_go_of_a_long_chain_of_sockets() {
+    const LINKS: u64 = 16_000;
+    const STEPS: u64 = 8;
+    let message = sends_a_file(3);
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(53, &[1, 1, 0, C]),
+        1..=3 => Write(message[step as usize - 1].0, message[step as usize - 1].1.clone()),
+        n if n < STEPS * LINKS => match n % STEPS {
+            4 => call(53, &[1, 1, 0, C]),
+            5 => call(46, &[6, AT, 0]),
+            6 => {
+                assert_eq!(last, 1, "link {}", n / STEPS);
+                call(3, &[3])
+            }
+            7 => call(3, &[4]),
+            0 => call(33, &[5, 3]),
+            1 => call(33, &[6, 4]),
+            2 => call(3, &[5]),
+            _ => call(3, &[6]),
+        },
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn who_takes_all_memory_is_stopped_and_gives_it_back() {
+    let ends = ends_well(vec![], |step, _| match step {
+        0 => call(9, &[0x1000_0000, 1 << 30, 3, 0x32, EVERYONE, 0]),
+        n => Write(0x1000_0000 + n * PAGE_BYTES, vec![1]),
+    });
+    assert!(ends.how.contains("signal 9"), "{}", ends.how);
+    assert!(String::from_utf8_lossy(&ends.said).contains("there is no memory left"));
+}
+
+#[test]
+fn who_takes_all_memory_without_a_page_of_its_own_is_stopped_too() {
+    let ends = ends_well(vec![], |step, _| match step {
+        0 => text(AT, &"/long/way".repeat(450)),
+        n if n % 2 == 1 => text(B, &format!("{n}")),
+        _ => call(88, &[AT, B]),
+    });
+    assert!(ends.how.contains("signal 9"), "{}", ends.how);
+}
+
+#[test]
+fn a_watch_that_is_there_many_times_is_looked_at_once() {
+    const MANY_TIMES: u64 = 7000;
+    const ONLY_IF_IT_BREAKS: u64 = 0;
+    const FIRST_OF_PIPE: u64 = 7;
+    const FIRST_OF_WATCH: u64 = FIRST_OF_PIPE + MANY_TIMES;
+    const BUFFER: u64 = 0x6000_0000;
+    const WATCHES_SET: u64 = 6 + 2 * MANY_TIMES;
+    const BOTH_SET: u64 = WATCHES_SET + 2 * MANY_TIMES;
+    let polled: Vec<u64> = (0..MANY_TIMES).map(|n| 1 << 32 | (FIRST_OF_WATCH + n)).collect();
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 | 1 => call(291, &[0]),
+        2 => call(22, &[AT]),
+        3 => Write(B, words(&[ONLY_IF_IT_BREAKS, 0])),
+        4 => call(9, &[BUFFER, 16 * PAGE_BYTES, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+        5 => call(32, &[5]),
+        6..WATCHES_SET if step % 2 == 0 => call(32, &[5]),
+        6..WATCHES_SET => call(233, &[3, 1, last, B]),
+        WATCHES_SET..BOTH_SET if step % 2 == 0 => {
+            assert!(last as i64 >= 0, "{}", last as i64);
+            call(32, &[3])
+        }
+        WATCHES_SET..BOTH_SET => call(233, &[4, 1, last, B]),
+        BOTH_SET => call(232, &[4, BUFFER, 1, 0]),
+        n if n <= BOTH_SET + 14 => {
+            let page = (n - BOTH_SET - 1) as usize;
+            let part = polled.chunks(512).nth(page).unwrap_or(&[0]);
+            Write(BUFFER + page as u64 * PAGE_BYTES, words(part))
+        }
+        n if n == BOTH_SET + 15 => call(7, &[BUFFER, MANY_TIMES, 0]),
+        _ => {
+            assert_eq!(last, 0);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn to_look_at_what_is_open_in_proc_moves_nothing_and_nothing_can_be_moved_there() {
+    const SO_DEEP_THAT_IT_HAS_NO_PATH: u64 = 2 * 20;
+    let ends = ends_well(vec![("a".into(), vec![1])], |step, last| match step {
+        0 => text(AT, &"long".repeat(60)),
+        1..=SO_DEEP_THAT_IT_HAS_NO_PATH if step % 2 == 1 => call(83, &[AT, 0o755]),
+        1..=SO_DEEP_THAT_IT_HAS_NO_PATH => call(80, &[AT]),
+        41 => text(AT, "r"),
+        42 => text(AT + 64, "r/in"),
+        43 => text(AT + 128, "r/in/r"),
+        44 => text(AT + 192, "/proc/self/fd/3"),
+        45 => text(AT + 256, "/proc/self/fd"),
+        46 => text(AT + 320, "/proc/self/x"),
+        47 | 48 => call(83, &[AT + 64 * (step - 47), 0o755]),
+        49 => call(2, &[AT + 64, 0, 0]),
+        50 => call(4, &[AT + 192, B]),
+        51 => call(82, &[AT, AT + 128]),
+        52 => {
+            assert_eq!(last as i64, -22, "a folder is in itself");
+            call(82, &[AT + 256, AT + 128])
+        }
+        53 => {
+            assert_eq!(last as i64, -2);
+            call(82, &[AT, AT + 320])
+        }
+        54 => {
+            assert_eq!(last as i64, -2);
+            call(84, &[AT + 192])
+        }
+        55 => {
+            assert_eq!(last as i64, -2);
+            call(83, &[AT + 128, 0o755])
+        }
+        _ => {
+            assert_eq!(last, 0, "the folder is gone");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn what_proc_says_of_a_process_is_never_moved() {
+    for each_for_the_other in [0, 2] {
+        let ends = ends_well(vec![], move |step, last| match step {
+            0 => text(AT, "/proc/self"),
+            1 => text(AT + 64, "/files/x"),
+            2 => call(83, &[AT + 64, 0o755]),
+            3 => call(316, &[HERE, AT, HERE, AT + 64, each_for_the_other]),
+            4 => {
+                assert_eq!(last as i64, -1);
+                call(316, &[HERE, AT + 64, HERE, AT, each_for_the_other])
+            }
+            _ => {
+                assert_eq!(last as i64, -1);
+                call(EXIT, &[0])
+            }
+        });
+        assert_eq!(ends.how, "It ended well (code 0).");
+    }
+}
+
+#[test]
+fn folders_without_a_path_that_are_opened_through_proc_make_no_chain() {
+    const ROUNDS: u64 = 200_000;
+    let ends = ends_well(vec![], |step, _| match step {
+        0 => text(AT, "/proc/self/fd"),
+        1 => call(2, &[AT, 0, 0]),
+        n if n < ROUNDS => if n % 2 == 0 { call(2, &[AT, 0, 0]) } else { call(3, &[3 + n / 2 % 2]) },
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_file_without_a_name_can_be_opened_again_through_proc() {
+    let ends = ends_well(vec![], |step, last| match step {
+        0 => call(319, &[AT, 0]),
+        1 => text(AT, "/proc/self/fd/3"),
+        2 => call(1, &[3, AT, 5]),
+        3 => call(2, &[AT, 0, 0]),
+        4 => call(0, &[4, B, 100]),
+        _ => {
+            assert_eq!(last, 5);
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn what_is_written_through_shared_memory_comes_back_whenever_writing_was_allowed() {
+    for reads_again_before_it_writes in [false, true] {
+        let ends = ends_well(vec![("a".into(), vec![1; 8])], move |step, _| match step {
+            0 => text(AT, "a"),
+            1 => call(2, &[AT, 2, 0]),
+            2 => call(9, &[FIRST_MANY, PAGE_BYTES, 1, SHARED_FILE_THERE, 3, 0]),
+            3 => Read(FIRST_MANY),
+            4 => call(10, &[FIRST_MANY, PAGE_BYTES, 3]),
+            5 if !reads_again_before_it_writes => Go(6),
+            5 => Read(FIRST_MANY),
+            6 => Write(FIRST_MANY, vec![2]),
+            _ => call(EXIT, &[0]),
+        });
+        assert!(matches!(&ends.changed[..], [(p, After::Has(b))] if p == "a" && b[0] == 2), "{} changed", ends.changed.len());
+    }
+}
+
+#[test]
+fn shared_memory_and_its_file_stay_the_same_when_it_gets_shorter_and_longer_again() {
+    let ends = ends_well(vec![("a".into(), vec![1; 9000])], |step, last| match step {
+        0 => text(AT, "a"),
+        1 => call(2, &[AT, 2, 0]),
+        2 => call(9, &[FIRST_MANY, 3 * PAGE_BYTES, 3, SHARED_FILE_THERE, 3, 0]),
+        3 => Write(FIRST_MANY + PAGE_BYTES, vec![2; 8]),
+        4 => call(77, &[3, 0]),
+        5 => call(77, &[3, 9000]),
+        6 => Read(FIRST_MANY + PAGE_BYTES),
+        7 => {
+            assert_eq!(last, 0, "what was cut off is there again");
+            Write(FIRST_MANY + PAGE_BYTES, vec![3; 8])
+        }
+        _ => call(EXIT, &[0]),
+    });
+    let [(_, After::Has(a))] = &ends.changed[..] else { panic!("{} changed", ends.changed.len()) };
+    assert_eq!((a.len(), a[0], &a[4096..4104], a[4104]), (9000, 0, &[3; 8][..], 0));
+}
+
+#[test]
+fn links_that_are_made_among_the_files_are_counted_as_left_out() {
+    let ends = ends_well(vec![("a".into(), vec![1])], |step, _| match step {
+        0 => text(AT, "a"),
+        1 => text(B, "to-a"),
+        2 => call(88, &[AT, B]),
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!((ends.changed.len(), ends.files_left_out), (0, 1));
+}
+
+#[test]
+fn files_that_change_places_both_come_back() {
+    const EACH_FOR_THE_OTHER: u64 = 2;
+    for (one, other) in [("in/a", "on/a"), ("in", "on")] {
+        let ends = ends_well(vec![("in/a".into(), vec![1]), ("on/a".into(), vec![2])], move |step, last| match step {
+            0 => text(AT, one),
+            1 => text(AT + 64, other),
+            2 => call(316, &[HERE, AT, HERE, AT + 64, EACH_FOR_THE_OTHER]),
+            _ => {
+                assert_eq!(last, 0);
+                call(EXIT, &[0])
+            }
+        });
+        let changed: Vec<(&str, Option<&[u8]>)> = ends.changed.iter().map(|(p, a)| (p.as_str(), if let After::Has(b) = a { Some(&b[..]) } else { None })).collect();
+        assert_eq!(changed, [("in/a", Some(&[2][..])), ("on/a", Some(&[1][..]))]);
+    }
+}
+
+#[test]
+fn what_is_open_as_here_has_the_path_of_here() {
+    let ends = ends_well(vec![("in/a".into(), vec![1])], |step, last| match step {
+        0 => text(AT, "in"),
+        1 => call(80, &[AT]),
+        2 => text(AT, "."),
+        3 => call(2, &[AT, 0, 0]),
+        4 => text(AT, "/proc/self/fd/3"),
+        5 => call(89, &[AT, B, 100]),
+        6 => {
+            assert_eq!(last, "/files/in".len() as u64);
+            Read(B)
+        }
+        _ => {
+            assert_eq!(last.to_le_bytes(), *b"/files/i");
+            call(EXIT, &[0])
+        }
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_file_in_memory_that_moves_further_and_further_ends_somewhere() {
+    const LARGEST: u64 = 1 << 40;
+    const HALF: u64 = 1 << 45;
+    let ends = ends_well(vec![("a".into(), vec![1])], |step, last| match step {
+        0 => text(AT, "a"),
+        1 => call(2, &[AT, 0, 0]),
+        2 => call(9, &[OTHER_MANY, HALF, 1, SHARED_FILE_THERE, 3, LARGEST]),
+        3..=1_200_000 if step % 2 == 1 => call(25, &[OTHER_MANY, HALF, HALF, 3, OTHER_MANY + HALF]),
+        3..=1_200_000 => call(25, &[OTHER_MANY + HALF + HALF - PAGE_BYTES, PAGE_BYTES, HALF, 3, OTHER_MANY]),
+        _ => {
+            assert_eq!(last, OTHER_MANY, "it can't move any more");
+            Read(OTHER_MANY + HALF - PAGE_BYTES)
+        }
+    });
+    assert!(ends.how.contains("signal 7"), "{}", ends.how);
+}
+
+#[test]
+fn a_damaged_image_or_program_breaks_nothing() {
+    let (mut images, mut programs) = (0, 0);
+    for seed in 1..4000 {
+        let mut rng = Rng(seed * 0x9e37_79b9 | 1);
+        let in_the_program = seed % 2 == 0;
+        let mut all = image_with(&program_file());
+        let begins = if in_the_program { all.len() - PAGE } else { rng.below(2) as usize * PAGE };
+        for _ in 0..1 + rng.below(3) {
+            let at = begins + rng.below(if begins == 0 { 64 } else { 200 }) as usize;
+            let new = match rng.below(3) {
+                0 => vec![rng.next() as u8],
+                1 => a_number(&mut rng).to_le_bytes().to_vec(),
+                _ => vec![[0, 1, 127, 255][rng.below(4) as usize]; 2],
+            };
+            all[at..at + new.len()].copy_from_slice(&new);
+        }
+        let it_starts = run(all, vec![], 50, |_, r| {
+            r.general[RAX] = EXIT;
+            Stop::Call
+        }).is_ok();
+        *(if in_the_program { &mut programs } else { &mut images }) += it_starts as u32;
+    }
+    assert!(images > 100 && programs > 100, "{images} damaged images and {programs} damaged programs still started");
+}
+
+#[test]
+fn files_with_names_that_are_no_path_or_come_twice_are_refused() {
+    for names in [&["a//b"][..], &["/a"], &["a/"], &[""], &["../a"], &["a/./b"], &["a", "a"]] {
+        let files = names.iter().map(|n| (n.to_string(), vec![])).collect();
+        let why = run(image_with(&program_file()), files, 1, |_, _| panic!("it started")).err().expect("it's refused");
+        assert!(why.contains("no file can be called"), "{why}");
+    }
+}
+
+#[test]
+fn an_image_that_says_it_has_endless_names_is_refused_before_it_takes_memory() {
+    const ALL_THINGS: u64 = 200_000;
+    for (names_take, most_blocks) in [(u64::MAX, 1), (1 << 40, 1), (ALL_THINGS * 8228, 1), (33 << 20, 1), (32 << 20, 1 + (32 << 20) / PAGE)] {
+        let mut blocks = 0;
+        let image = Image::read(|n, to| {
+            blocks += 1;
+            if n == 0 {
+                to[..16].copy_from_slice(b"frde programs 1\n");
+                to[16..24].copy_from_slice(&ALL_THINGS.to_le_bytes());
+                to[24..32].copy_from_slice(&names_take.to_le_bytes());
+            }
+            true
+        });
+        assert!(image.is_err() && blocks <= most_blocks, "{blocks} blocks were read");
+    }
+}
+
+#[test]
+fn what_is_said_has_an_end_however_many_run_out_of_memory() {
+    const TAKEN: u64 = PAGES as u64 - 100;
+    const FORKS: u64 = TAKEN + 1;
+    const CHILD: u64 = 10_000;
+    const CHILDREN: u32 = 300;
+    let mut ended = 0;
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => call(9, &[FIRST_MANY, 1 << 30, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+        1..=TAKEN => Write(FIRST_MANY + step * PAGE_BYTES, vec![1]),
+        FORKS => call(FORK, &[]),
+        n if n == FORKS + 1 => if last == 0 { Go(CHILD) } else { call(WAIT, &[EVERYONE, 0, 0, 0]) },
+        n if n == FORKS + 2 => {
+            assert!(last as i64 > 0);
+            ended += 1;
+            if ended < CHILDREN { Go(FORKS) } else { call(EXIT, &[0]) }
+        }
+        n => Write(FIRST_MANY + n * PAGE_BYTES, vec![1]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert_eq!((ends.said.len(), ends.said_more_than_there_was_room_for), (MOST_IT_MAY_SAY, true));
+}
+
+#[test]
+fn what_waits_in_a_pipe_is_never_taken_out_to_be_lost() {
+    const WAITING: u64 = 10_000;
+    const NEVER_WAITS: u64 = 0o4000;
+    for pass_on in [40, 326] {
+        let ends = ends_well(vec![("a".into(), b"from a file".to_vec())], move |step, last| match step {
+            0 => call(293, &[AT, NEVER_WAITS]),
+            1 => call(293, &[AT, NEVER_WAITS]),
+            2 => call(9, &[FIRST_MANY, MANY, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+            3 => call(1, &[6, FIRST_MANY, MANY]),
+            4 => call(1, &[4, FIRST_MANY, WAITING]),
+            5 | 7 => {
+                let from = if step == 5 { 3 } else { 0 };
+                if pass_on == 40 { call(40, &[6, from, 0, MANY]) } else { call(326, &[from, 0, 6, 0, MANY, 0]) }
+            }
+            6 | 8 => {
+                assert_eq!(last as i64, -22, "only a file can be passed on");
+                Go(step + 1)
+            }
+            9 => call(0, &[3, FIRST_MANY, MANY]),
+            10 => {
+                assert_eq!(last, WAITING, "some of it is lost");
+                text(AT, "a")
+            }
+            11 => call(2, &[AT, 0, 0]),
+            12 => call(40, &[1, 7, 0, MANY]),
+            _ => call(EXIT, &[0]),
+        });
+        assert_eq!((ends.how.as_str(), ends.said), ("It ended well (code 0).", b"from a file".to_vec()));
+    }
+}
+
+#[test]
+fn a_file_that_is_passed_on_goes_on_after_what_there_was_room_for() {
+    const NEVER_WAITS: u64 = 0o4000;
+    const ROOM: u64 = 5000;
+    const A_PIPE_HOLDS: u64 = 1 << 16;
+    for pass_on in [40, 326] {
+        let ends = ends_well(vec![("a".into(), vec![1; 9000])], move |step, last| match step {
+            0 => call(293, &[AT, NEVER_WAITS]),
+            1 => call(9, &[FIRST_MANY, MANY, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+            2 => call(1, &[4, FIRST_MANY, A_PIPE_HOLDS - ROOM]),
+            3 => text(B, "a"),
+            4 => call(2, &[B, 0, 0]),
+            5 | 7 => if pass_on == 40 { call(40, &[4, 5, 0, MANY]) } else { call(326, &[5, 0, 4, 0, MANY, 0]) },
+            6 | 8 => {
+                assert_eq!(last as i64, if step == 6 { ROOM as i64 } else { -11 });
+                Go(step * 10)
+            }
+            60 | 80 => call(8, &[5, 0, 1]),
+            61 | 81 => {
+                assert_eq!(last, ROOM, "the rest of the file is lost");
+                Go(if step == 61 { 7 } else { 9 })
+            }
+            _ => call(EXIT, &[0]),
+        });
+        assert_eq!(ends.how, "It ended well (code 0).");
+    }
+}
+
+#[test]
+fn who_passes_a_file_on_to_nobody_is_ended_like_who_writes_to_nobody() {
+    let ends = ends_well(vec![("a".into(), vec![1; 9000])], |step, _| match step {
+        0 => call(22, &[AT]),
+        1 => call(3, &[3]),
+        2 => text(B, "a"),
+        3 => call(2, &[B, 0, 0]),
+        4 => call(40, &[4, 3, 0, MANY]),
+        _ => call(EXIT, &[0]),
+    });
+    assert!(ends.how.contains("signal 13"), "{}", ends.how);
+}
+
+#[test]
+fn files_that_wait_in_all_sockets_together_have_an_end_and_what_is_received_makes_room() {
+    const IN_EACH: u64 = 253;
+    const THAT_FIT: u64 = (1 << 14) / IN_EACH;
+    const NEVER_WAITS: u64 = 0x40;
+    const OF_SOCKETS: [u64; 2] = [1, 1 | 1 << 32];
+    let message = [&words(&[16 + 4 * IN_EACH, OF_SOCKETS[1]])[..], &vec![0; 4 * IN_EACH as usize]].concat();
+    let mut sent = 0;
+    let ends = ends_well(vec![], move |step, last| match step {
+        0 => Write(B, words(&[0, 0, 0, 0, C, message.len() as u64, 0])),
+        1 => Write(C, message.clone()),
+        2 | 3 => call(53, &[OF_SOCKETS[0], 2, 0, AT]),
+        4 => call(46, &[if sent % 2 == 0 { 3 } else { 5 }, B, NEVER_WAITS]),
+        5 if last == 0 => {
+            sent += 1;
+            Go(4)
+        }
+        5 => {
+            assert_eq!((last as i64, sent), (-109, THAT_FIT));
+            call(47, &[4, B, NEVER_WAITS])
+        }
+        6 => {
+            assert_eq!(last, 0);
+            call(46, &[5, B, NEVER_WAITS])
+        }
+        7 => {
+            assert_eq!(last, 0, "what was received still counts");
+            call(3, &[4])
+        }
+        8 => call(46, &[5, B, NEVER_WAITS]),
+        9 => {
+            assert_eq!(last, 0, "what nobody can receive any more still counts");
+            call(EXIT, &[0])
+        }
+        _ => call(EXIT, &[1]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn a_folder_with_endless_names_is_let_go_of_without_more_memory() {
+    const NAMES: u64 = 300_000;
+    let ends = ends_well(vec![("a".into(), vec![1])], |step, last| match step {
+        0 => text(AT, "a"),
+        1 => text(AT + 64, "b"),
+        2 => call(83, &[AT + 64, 0o755]),
+        n if n < 2 * NAMES && n % 2 == 1 => text(B, &format!("b/{n}")),
+        n if n < 2 * NAMES => {
+            assert!(n == 4 || last == 0);
+            call(86, &[AT, B])
+        }
+        _ => call(EXIT, &[0]),
+    });
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn what_comes_back_has_room_together_and_what_is_too_large_is_said() {
+    const LARGE: u64 = ROOM_FOR_FILES as u64 / 3;
+    let ends = ends_well(vec![], |step, _| match step {
+        n if n < 12 => match n % 3 {
+            0 => text(AT, &format!("{}", n / 3)),
+            1 => call(2, &[AT, 0o102, 0o644]),
+            _ => call(77, &[3 + n / 3, if n < 9 { LARGE } else { 1 }]),
+        },
+        _ => call(EXIT, &[0]),
+    });
+    let came: Vec<Option<usize>> = ends.changed.iter().map(|(_, a)| if let After::Has(all) = a { Some(all.len()) } else { None }).collect();
+    assert_eq!(came, [Some(LARGE as usize), Some(LARGE as usize), None, Some(1)]);
+}
+
+const ALL_THERE_IS: u64 = 1 << 30;
+
+#[test]
+fn who_leaves_only_holes_and_sends_much_leaves_the_system_its_memory() {
+    const TAKEN: u64 = 84_000;
+    const LARGE: u64 = 200 << 10;
+    on_the_kernels_heap(|k| {
+        let ends = ends_well(vec![], |step, last| match step {
+            0 => call(9, &[FIRST_MANY, ALL_THERE_IS, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+            1..TAKEN => Write(FIRST_MANY + step * PAGE_BYTES, vec![1]),
+            n if n < 2 * TAKEN => {
+                let page = n - TAKEN;
+                let stays = page % 64 == 0 || page < LARGE / PAGE_BYTES;
+                if stays { Go(n + 1) } else { call(11, &[FIRST_MANY + page * PAGE_BYTES, PAGE_BYTES]) }
+            }
+            n if n % 3 == 0 => call(53, &[1, 2, 0, AT]),
+            n if n % 3 == 1 => {
+                assert_eq!(last, 0);
+                Read(AT)
+            }
+            _ => call(44, &[last >> 32, FIRST_MANY, LARGE, 0, 0, 0]),
+        });
+        assert!(ends.how.contains("signal 9"), "{}", ends.how);
+        k.the_system_has_long_pieces();
+    });
+}
+
+#[test]
+fn who_leaves_large_files_between_holes_leaves_the_system_its_memory() {
+    const PAGES_OF_A_FILE: u64 = 30_000;
+    on_the_kernels_heap(|k| {
+        let ends = ends_well(vec![], |step, _| match step {
+            0 => text(AT, "a"),
+            1 => call(2, &[AT, 0o102, 0o644]),
+            2 => call(77, &[3, PAGES_OF_A_FILE * PAGE_BYTES]),
+            3 => call(9, &[FIRST_MANY, PAGES_OF_A_FILE * PAGE_BYTES, 3, SHARED_FILE_THERE, 3, 0]),
+            4 => call(9, &[OTHER_MANY, PAGES_OF_A_FILE * PAGE_BYTES, 3, PRIVATE_MAPPING, EVERYONE, 0]),
+            n if n < 2 * PAGES_OF_A_FILE => Write(if n % 2 == 0 { FIRST_MANY } else { OTHER_MANY } + n / 2 * PAGE_BYTES, b"text\r\n".to_vec()),
+            n if n == 2 * PAGES_OF_A_FILE => call(11, &[OTHER_MANY, PAGES_OF_A_FILE * PAGE_BYTES]),
+            _ => call(EXIT, &[0]),
+        });
+        assert_eq!(ends.how, "It ended well (code 0).");
+        let [(_, After::CannotBeRead(why))] = &ends.changed[..] else { panic!("it came back") };
+        assert!(why.contains("no room"), "{why}");
+        k.the_system_has_long_pieces();
+    });
+}
+
+#[test]
+fn who_fills_all_memory_with_names_leaves_the_system_its_memory() {
+    on_the_kernels_heap(|k| {
+        let ends = ends_well(vec![("a".into(), vec![1])], |step, _| match step {
+            0 => text(AT, "a"),
+            1 => text(B, "/tmp/b"),
+            2 => call(83, &[B, 0o755]),
+            n if n % 2 == 1 => text(B, &format!("/tmp/b/{n}")),
+            _ => call(86, &[AT, B]),
+        });
+        assert!(ends.how.contains("signal 9"), "{}", ends.how);
+        k.the_system_has_long_pieces();
+    });
+}
+
+#[test]
+fn what_a_program_is_given_lies_one_after_the_other_as_wine_expects() {
+    let mut given_at = vec![];
+    let ends = run(image_with(&program_file()), vec![], 1000, move |tables, r| {
+        const COUNT_TWO_ARGUMENTS_AN_END_AND_TWO_WORDS_AROUND_IT: usize = 6;
+        while given_at.len() < COUNT_TWO_ARGUMENTS_AN_END_AND_TWO_WORDS_AROUND_IT {
+            let at = r.stack + 8 * given_at.len() as u64;
+            let Some((page, _)) = tables.shown(at / PAGE_BYTES * PAGE_BYTES) else { return Stop::Page { at, write: false, run: false, error: 4 } };
+            let from = (at % PAGE_BYTES) as usize;
+            given_at.push(u64::from_le_bytes(page.0.bytes.borrow()[from..from + 8].try_into().unwrap()));
+        }
+        let [count, it, one, end, first_around, second_around] = given_at[..] else { unreachable!() };
+        assert_eq!((count, end), (2, 0));
+        assert_eq!((one - it, first_around - one), (3, 4), "the arguments don't follow each other");
+        assert!(second_around > first_around);
+        (r.general[RAX], r.general[RDI]) = (EXIT, 0);
+        Stop::Call
+    }).expect("it starts");
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+const ITS_SCREEN: u64 = 3;
+const ITS_FILE: u64 = 4;
+const SIDE_OF_ITS_WINDOW: i32 = 16;
+const BYTES_OF_ITS_WINDOW: i32 = 4 * SIDE_OF_ITS_WINDOW * SIDE_OF_ITS_WINDOW;
+const ORANGE: u32 = 0xff8000;
+const SCREEN: (i32, i32) = (800, 600);
+const REGISTRY: u32 = 2;
+const COMPOSITOR: u32 = 3;
+const SHM: u32 = 4;
+const SEAT: u32 = 5;
+const WINDOWS: u32 = 6;
+const SURFACE: u32 = 7;
+const OF_THE_WINDOW: u32 = 8;
+const TOPLEVEL: u32 = 9;
+const POOL: u32 = 10;
+const BUFFER_WITH_PIXELS: u32 = 11;
+const POINTER: u32 = 12;
+const KEYBOARD: u32 = 13;
+const SUBCOMPOSITOR: u32 = 14;
+const FIRST_THAT_IS_FREE: u32 = 20;
+
+fn ask(of: u32, what: u32, words: &[u32]) -> Vec<u8> {
+    let len = 8 + 4 * words.len() as u32;
+    [of, len << 16 | what].iter().chain(words).flat_map(|w| w.to_le_bytes()).collect()
+}
+fn as_words(t: &str) -> Vec<u32> {
+    let mut all = [t.as_bytes(), &[0]].concat();
+    let len = all.len() as u32;
+    all.resize(all.len().next_multiple_of(4), 0);
+    [vec![len], all.chunks(4).map(|c| u32::from_le_bytes(c.try_into().unwrap())).collect()].concat()
+}
+fn wants(name: &str, version: u32, as_id: u32) -> Vec<u8> {
+    ask(REGISTRY, 0, &[vec![1], as_words(name), vec![version, as_id]].concat())
+}
+fn says(bytes: &[u8]) -> Vec<Do> {
+    bytes.chunks(PAGE).flat_map(|b| [Write(AT, b.to_vec()), call(1, &[ITS_SCREEN, AT, b.len() as u64])]).collect()
+}
+fn says_with_its_file(bytes: &[u8]) -> Vec<Do> {
+    let rights: u64 = 1 << 32 | 1;
+    vec![Write(AT, bytes.to_vec()), Write(C, words(&[0, 0, C + 64, 1, C + 128, 24, 0])), Write(C + 64, words(&[AT, bytes.len() as u64])), Write(C + 128, words(&[20, rights, ITS_FILE])), call(46, &[ITS_SCREEN, C, 0])]
+}
+fn is_at_the_screen() -> Vec<Do> {
+    let pixels: Vec<u8> = (0..BYTES_OF_ITS_WINDOW / 4).flat_map(|_| ORANGE.to_le_bytes()).collect();
+    let mut all = vec![
+        call(41, &[1, 1, 0]), Write(AT, [&[1, 0], "/run/screen/wayland-0".as_bytes(), &[0]].concat()), call(42, &[ITS_SCREEN, AT, 24]),
+        text(AT, "pixels"), call(319, &[AT, 0]), Write(AT, pixels), call(1, &[ITS_FILE, AT, BYTES_OF_ITS_WINDOW as u64]),
+    ];
+    all.extend(says(&[
+        ask(1, 1, &[REGISTRY]), wants("wl_compositor", 4, COMPOSITOR), wants("wl_shm", 1, SHM), wants("wl_seat", 5, SEAT), wants("xdg_wm_base", 2, WINDOWS), wants("wl_subcompositor", 1, SUBCOMPOSITOR),
+        ask(SEAT, 0, &[POINTER]), ask(SEAT, 1, &[KEYBOARD]),
+    ].concat()));
+    all
+}
+fn shows_its_window(title: &str) -> Vec<Do> {
+    let side = SIDE_OF_ITS_WINDOW as u32;
+    let mut all = is_at_the_screen();
+    all.extend(says(&[ask(COMPOSITOR, 0, &[SURFACE]), ask(WINDOWS, 2, &[OF_THE_WINDOW, SURFACE]), ask(OF_THE_WINDOW, 1, &[TOPLEVEL]), ask(TOPLEVEL, 2, &as_words(title)), ask(SURFACE, 6, &[])].concat()));
+    all.extend(says_with_its_file(&ask(SHM, 0, &[POOL, BYTES_OF_ITS_WINDOW as u32])));
+    let without_alpha = 1;
+    all.extend(says(&[ask(POOL, 0, &[BUFFER_WITH_PIXELS, 0, side, side, 4 * side, without_alpha]), ask(SURFACE, 1, &[BUFFER_WITH_PIXELS, 0, 0]), ask(SURFACE, 6, &[])].concat()));
+    all
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Told {
+    thing: u32,
+    what: u32,
+    words: Vec<u32>,
+}
+fn all_that_it_was_told(mut bytes: &[u8]) -> Vec<Told> {
+    let word = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap());
+    let mut all = vec![];
+    while bytes.len() >= 8 {
+        let len = (word(bytes, 4) >> 16) as usize;
+        if len > bytes.len() {
+            break;
+        }
+        all.push(Told { thing: word(bytes, 0), what: word(bytes, 4) & 0xffff, words: bytes[8..len].chunks(4).map(|c| word(c, 0)).collect() });
+        bytes = &bytes[len..];
+    }
+    all
+}
+fn does_this_and_listens(all: Vec<Do>, heard: Rc<RefCell<Vec<u8>>>, until: impl Fn(&[Told]) -> bool) -> impl FnMut(u64, u64) -> Do {
+    const LISTENS: u64 = 1 << 40;
+    const AT_ONCE: u64 = 512;
+    let mut left = 0;
+    move |step, last| match step {
+        _ if step < all.len() as u64 => {
+            assert!(step == 0 || last as i64 >= 0 || !matches!(all[step as usize - 1], Call(..)), "step {step}: {}", last as i64);
+            all[step as usize].clone()
+        }
+        LISTENS if until(&all_that_it_was_told(&heard.borrow())) => call(EXIT, &[0]),
+        LISTENS => call(0, &[ITS_SCREEN, B, AT_ONCE]),
+        _ if step < LISTENS => Go(LISTENS),
+        _ => {
+            let k = step - LISTENS - 1;
+            if k == 0 {
+                left = last;
+                if last as i64 <= 0 {
+                    return call(EXIT, &[3]);
+                }
+            } else {
+                let n = left.min(8);
+                heard.borrow_mut().extend(&last.to_le_bytes()[..n as usize]);
+                left -= n;
+            }
+            if left == 0 { Go(LISTENS) } else { Read(B + 8 * k) }
+        }
+    }
+}
+
+#[test]
+fn a_window_is_seen_and_hears_of_keys_the_pointer_and_that_it_should_close() {
+    const LEFT: u32 = 0x110;
+    const A_KEY: u32 = 30;
+    let heard = Rc::new(RefCell::new(vec![]));
+    let program = does_this_and_listens(shows_its_window("A game"), heard.clone(), |told| told.iter().any(|t| (t.thing, t.what) == (TOPLEVEL, 1)));
+    let mut step = 0;
+    let ends = run_while(image_with(&program_file()), vec![], 10_000, steps(program), |run| {
+        let Some(w) = run.window().filter(|w| !w.title.is_empty()) else { return false };
+        assert_eq!(w.title, "A game");
+        let (mut seen, mut picture) = (0, vec![]);
+        if step == 0 {
+            if run.picture_if_it_changed(&mut seen, &mut picture) != Some(SCREEN) || picture[(300 * 800 + 400) as usize] != ORANGE {
+                return false;
+            }
+            assert_eq!(picture.iter().filter(|p| **p == ORANGE).count(), (SIDE_OF_ITS_WINDOW * SIDE_OF_ITS_WINDOW) as usize);
+            [Input::PointerAt(400, 300), Input::Button { which: LEFT, down: true }, Input::Button { which: LEFT, down: false }, Input::Key { code: A_KEY, down: true }, Input::Key { code: A_KEY, down: false }].into_iter().for_each(|i| run.came_in(i));
+            run.close_its_window();
+        }
+        step += 1;
+        step == 1
+    }).expect("it starts");
+    assert_eq!((ends.how.as_str(), ends.pages_it_keeps), ("It ended well (code 0).", 0));
+    let told = all_that_it_was_told(&heard.borrow());
+    let of = |thing, what| told.iter().filter(move |t| (t.thing, t.what) == (thing, what)).map(|t| &t.words[..]).collect::<Vec<_>>();
+    let in_the_middle = 256 * SIDE_OF_ITS_WINDOW as u32 / 2;
+    assert!(matches!(of(POINTER, 0)[..], [[_, SURFACE, x, y]] if (*x, *y) == (in_the_middle, in_the_middle)), "where the pointer came in: {:?}", of(POINTER, 0));
+    assert!(matches!(of(POINTER, 3)[..], [[_, _, LEFT, 1], [_, _, LEFT, 0]]));
+    assert!(matches!(of(KEYBOARD, 3)[..], [[_, _, A_KEY, 1], [_, _, A_KEY, 0]]));
+}
+
+#[test]
+fn who_leaves_the_screen_and_goes_on_has_no_window_any_more() {
+    let waits = || call(7, &[0, 0, 1000]);
+    let all = [shows_its_window("A game"), vec![waits(), call(3, &[ITS_SCREEN]), waits()]].concat();
+    let does = steps(move |step, _| all.get(step as usize).cloned().unwrap_or(call(EXIT, &[0])));
+    let seen = Rc::new(RefCell::new(vec![]));
+    let sees = seen.clone();
+    let ends = run_while(image_with(&program_file()), vec![], 10_000, does, move |run| {
+        sees.borrow_mut().push(run.window().is_some());
+        false
+    }).expect("it starts");
+    assert_eq!(ends.how, "It ended well (code 0).");
+    assert_eq!(*seen.borrow(), [false, true, false], "before it starts, while it waits with a window, and after it left");
+}
+
+#[test]
+fn time_passes_only_without_a_window_and_begins_again_when_it_closes() {
+    const LONGEST: u64 = 2_000_000_000;
+    let waits = |ms: u64| call(7, &[0, 0, ms]);
+    let closes_its_window = || call(3, &[ITS_SCREEN]);
+    let ends = |does: Vec<Do>| {
+        let program = steps(move |step, _| does.get(step as usize).cloned().unwrap_or(call(EXIT, &[0])));
+        run_with_little_time(image_with(&program_file()), vec![], 10_000, LONGEST, program, |_| false).expect("it starts").how
+    };
+    let (well, too_late) = ("It ended well (code 0).", "its time was up");
+    assert_eq!(ends(vec![waits(1500)]), well);
+    assert_eq!(ends(vec![waits(2500)]), too_late);
+    assert_eq!(ends([shows_its_window("A game"), vec![waits(60_000), closes_its_window(), waits(1500)]].concat()), well, "it can't save what it has to");
+    assert_eq!(ends([shows_its_window("A game"), vec![waits(60_000), closes_its_window(), waits(2500)]].concat()), too_late);
+}
+
+#[test]
+fn who_asks_the_screen_for_what_makes_no_sense_is_told_and_loses_only_its_window() {
+    let [a, b, c] = [FIRST_THAT_IS_FREE, FIRST_THAT_IS_FREE + 1, FIRST_THAT_IS_FREE + 2];
+    let part = |n: u32, s: u32, of: u32| ask(SUBCOMPOSITOR, 1, &[FIRST_THAT_IS_FREE + 100 + n, s, of]);
+    let surfaces = [a, b, c].map(|s| ask(COMPOSITOR, 0, &[s])).concat();
+    let a_chain_that_is_too_deep: Vec<u8> = (0..100).flat_map(|n| [ask(COMPOSITOR, 0, &[1000 + n]), if n == 0 { vec![] } else { part(n, 1000 + n, 999 + n) }].concat()).collect();
+    let make_no_sense: [(&str, Vec<u8>); 10] = [
+        ("a part of itself", part(0, a, a)),
+        ("parts in a circle", [part(0, a, b), part(1, b, c), part(2, c, a)].concat()),
+        ("a part of two", [part(0, a, b), part(1, a, c)].concat()),
+        ("a window that is a part", [part(0, SURFACE, a)].concat()),
+        ("parts of parts without an end", a_chain_that_is_too_deep),
+        ("pixels behind the end", ask(POOL, 0, &[c + 1, 4, 16, 16, 64, 1])),
+        ("more pixels than there are numbers", ask(POOL, 0, &[c + 1, 0, 1 << 30, 1 << 30, 0, 1])),
+        ("a number twice", ask(COMPOSITOR, 0, &[SURFACE])),
+        ("somebody that isn't there", ask(999, 0, &[])),
+        ("less than nothing", [SURFACE, 4 << 16].iter().flat_map(|w| w.to_le_bytes()).collect()),
+    ];
+    for (what, asks) in make_no_sense {
+        let heard = Rc::new(RefCell::new(vec![]));
+        let all = [shows_its_window("bad"), says(&[surfaces.clone(), asks].concat())].concat();
+        let ends = run_while(image_with(&program_file()), vec![], 10_000, steps(does_this_and_listens(all, heard.clone(), |_| false)), |_| false).expect("it starts");
+        assert!(ends.how.contains("code 3") && ends.pages_it_keeps == 0, "{what}: {}", ends.how);
+        let told = all_that_it_was_told(&heard.borrow());
+        assert!(told.last().is_some_and(|t| (t.thing, t.what) == (1, 0)), "{what}: it isn't told why");
+    }
+}
+
+#[test]
+fn a_part_of_what_is_drawn_can_be_shown_larger() {
+    const THE_PART_BEGINS_AT: u32 = 8;
+    const ITS_SIDE: u32 = 4;
+    const SHOWN_AS: u32 = 40;
+    const BLUE: u32 = 0x2040ff;
+    let of_the_viewport = FIRST_THAT_IS_FREE + 1;
+    let blue: Vec<u8> = (0..ITS_SIDE).flat_map(|_| BLUE.to_le_bytes()).collect();
+    let mut all = shows_its_window("large");
+    for row in 0..ITS_SIDE {
+        let at = 4 * ((THE_PART_BEGINS_AT + row) * SIDE_OF_ITS_WINDOW as u32 + THE_PART_BEGINS_AT) as u64;
+        all.extend([Write(AT, blue.clone()), call(18, &[ITS_FILE, AT, blue.len() as u64, at])]);
+    }
+    let [at, side] = [THE_PART_BEGINS_AT, ITS_SIDE].map(|n| 256 * n);
+    all.extend(says(&[wants("wp_viewporter", 1, FIRST_THAT_IS_FREE), ask(FIRST_THAT_IS_FREE, 1, &[of_the_viewport, SURFACE]), ask(of_the_viewport, 1, &[at, at, side, side]), ask(of_the_viewport, 2, &[SHOWN_AS, SHOWN_AS]), ask(SURFACE, 6, &[])].concat()));
+    let (mut seen, mut picture) = (0, vec![]);
+    let was_right = Rc::new(Cell::new(false));
+    let right = was_right.clone();
+    let program = does_this_and_listens(all, Rc::new(RefCell::new(vec![])), |_| false);
+    run_while(image_with(&program_file()), vec![], 1000, steps(program), move |run| {
+        if run.picture_if_it_changed(&mut seen, &mut picture).is_some() {
+            right.set(picture.iter().filter(|p| **p == BLUE).count() == (SHOWN_AS * SHOWN_AS) as usize && !picture.contains(&ORANGE));
+        }
+        false
+    }).expect("it starts");
+    assert!(was_right.get());
+}
+
+#[test]
+fn of_many_that_cover_all_of_the_screen_only_those_in_front_are_drawn() {
+    const PARTS: u32 = 30;
+    const MOST_SCREENS_TO_DRAW: u32 = 8;
+    const BLUE_BEHIND_ALL_WINDOWS: u32 = 0x1e;
+    let a_little_more_blue: Vec<u8> = (0..BYTES_OF_ITS_WINDOW / 4).flat_map(|_| [1, 0, 0, 0]).collect();
+    let side = SIDE_OF_ITS_WINDOW as u32;
+    let buffer = FIRST_THAT_IS_FREE + 1;
+    let (to_the_left, up) = ((SIDE_OF_ITS_WINDOW - SCREEN.0) / 2, (SIDE_OF_ITS_WINDOW - SCREEN.1) / 2);
+    let mut all = shows_its_window("much");
+    all.extend([Write(AT, a_little_more_blue), call(18, &[ITS_FILE, AT, BYTES_OF_ITS_WINDOW as u64, 0])]);
+    all.extend(says(&[wants("wp_viewporter", 1, FIRST_THAT_IS_FREE), ask(POOL, 0, &[buffer, 0, side, side, 4 * side, 0])].concat()));
+    for n in 0..PARTS {
+        let [s, part, viewport] = [0, 1, 2].map(|k| 100 + 3 * n + k);
+        all.extend(says(&[
+            ask(COMPOSITOR, 0, &[s]), ask(SUBCOMPOSITOR, 1, &[part, s, SURFACE]), ask(part, 1, &[to_the_left as u32, up as u32]), ask(FIRST_THAT_IS_FREE, 1, &[viewport, s]),
+            ask(viewport, 2, &[SCREEN.0 as u32, SCREEN.1 as u32]), ask(s, 1, &[buffer, 0, 0]), ask(s, 6, &[]),
+        ].concat()));
+    }
+    let (mut seen, mut picture) = (0, vec![]);
+    let last = Rc::new(Cell::new(0));
+    let l = last.clone();
+    run_while(image_with(&program_file()), vec![], 1000, steps(does_this_and_listens(all, Rc::default(), |_| false)), move |run| {
+        if run.picture_if_it_changed(&mut seen, &mut picture).is_some() {
+            l.set(picture[0]);
+        }
+        false
+    }).expect("it starts");
+    assert_eq!(last.get() & 255, BLUE_BEHIND_ALL_WINDOWS + MOST_SCREENS_TO_DRAW);
+}
+
+#[test]
+fn who_has_many_windows_at_the_screen_leaves_the_system_its_memory() {
+    const CLIENTS: u64 = 64;
+    const WINDOWS_OF_EACH: u32 = 5000;
+    const WINDOWS_IN_A_PAGE: u32 = 4;
+    const STEPS_OF_EACH: u64 = 4 + 2 * (WINDOWS_OF_EACH / WINDOWS_IN_A_PAGE) as u64;
+    let longest = as_words(&"\u{1f3ae}".repeat(200));
+    on_the_kernels_heap(|k| {
+        let most = Rc::new(Cell::new(0));
+        let least_left = Rc::new(Cell::new(usize::MAX));
+        let (m, l) = (most.clone(), least_left.clone());
+        let does = steps(move |step, _| {
+            l.set(l.get().min(k.left()));
+            let (client, step) = (step / STEPS_OF_EACH, step % STEPS_OF_EACH);
+            m.set(m.get().max(client));
+            let screen = ITS_SCREEN + client;
+            match step {
+                _ if client == CLIENTS => call(EXIT, &[0]),
+                0 => call(41, &[1, 1, 0]),
+                1 => Write(AT, [&[1, 0], "/run/screen/wayland-0".as_bytes(), &[0]].concat()),
+                2 => call(42, &[screen, AT, 24]),
+                3 => call(24, &[]),
+                _ if step % 2 == 0 => {
+                    let page = (step / 2 - 2) as u32;
+                    let begins = if page == 0 { [ask(1, 1, &[REGISTRY]), wants("wl_compositor", 4, COMPOSITOR), wants("xdg_wm_base", 2, WINDOWS)].concat() } else { vec![] };
+                    let windows = (0..WINDOWS_IN_A_PAGE - (page == 0) as u32).flat_map(|n| {
+                        let s = 100 + 3 * (page * WINDOWS_IN_A_PAGE + n);
+                        [ask(COMPOSITOR, 0, &[s]), ask(WINDOWS, 2, &[s + 1, s]), ask(s + 1, 1, &[s + 2]), ask(s + 2, 2, &longest)].concat()
+                    });
+                    let mut all: Vec<u8> = begins.into_iter().chain(windows).collect();
+                    let rest = PAGE - all.len();
+                    assert!(rest >= 8);
+                    all.extend(ask(1, 0, &vec![u32::MAX; (rest - 8) / 4]));
+                    Write(AT, all)
+                }
+                _ => call(44, &[screen, AT, PAGE_BYTES, 0x4000, 0, 0]),
+            }
+        });
+        let ends = run(image_with(&program_file()), vec![], 1_000_000, does).expect("it starts");
+        assert!(most.get() > 2, "only {} were there", most.get());
+        assert!(least_left.get() > 0, "{} bytes left at least, and {}", least_left.get(), ends.how);
+        k.the_system_has_long_pieces();
+    });
+}
+
+const VIEWPORTER: u32 = 20;
+const RELATIVE_POINTERS: u32 = 21;
+const CONSTRAINTS: u32 = 22;
+struct Asks {
+    rng: Rng,
+    all: Vec<u8>,
+    last: u32,
+    without_a_role: Vec<u32>,
+    shown: Vec<u32>,
+    parts: Vec<(u32, u32)>,
+    viewports: Vec<u32>,
+    positioners: Vec<u32>,
+    buffers: Vec<u32>,
+    locks: Vec<u32>,
+}
+impl Asks {
+    fn of(seed: u64) -> Asks {
+        let mut all = vec![];
+        for (name, id) in [("wp_viewporter", VIEWPORTER), ("zwp_relative_pointer_manager_v1", RELATIVE_POINTERS), ("zwp_pointer_constraints_v1", CONSTRAINTS)] {
+            all.extend(wants(name, 1, id));
+        }
+        Asks { rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), all, last: 100, without_a_role: vec![], shown: vec![SURFACE], parts: vec![], viewports: vec![], positioners: vec![], buffers: vec![BUFFER_WITH_PIXELS], locks: vec![] }
+    }
+    fn new(&mut self) -> u32 {
+        self.last += 1;
+        self.last
+    }
+    fn one_of(&mut self, all: &[u32]) -> Option<u32> {
+        (!all.is_empty()).then(|| all[self.rng.below(all.len() as u64) as usize])
+    }
+    fn number(&mut self) -> u32 {
+        [0, 1, 2, 7, 16, 256, 4096, 100_000, 1 << 24, 0x7fff_ffff, 0x8000_0000, 0xffff_ff00, u32::MAX][self.rng.below(13) as usize]
+    }
+    fn says(&mut self, of: u32, what: u32, words: &[u32]) {
+        self.all.extend(ask(of, what, words));
+    }
+    fn shows(&mut self, s: u32) -> Option<()> {
+        let b = self.one_of(&self.buffers.clone())?;
+        self.says(s, 1, &[b, 0, 0]);
+        self.says(s, 6, &[]);
+        Some(())
+    }
+    fn takes_out(rng: &mut Rng, all: &mut Vec<u32>) -> Option<u32> {
+        (!all.is_empty()).then(|| all.swap_remove(rng.below(all.len() as u64) as usize))
+    }
+    fn something(&mut self) -> Option<()> {
+        let (a, b, c, d) = (self.number(), self.number(), self.number(), self.number());
+        let any = self.one_of(&self.shown.clone())?;
+        match self.rng.below(24) {
+            0 | 1 => {
+                let s = self.new();
+                self.says(COMPOSITOR, 0, &[s]);
+                self.without_a_role.push(s);
+            }
+            2..=4 if self.parts.len() < 25 => {
+                let (s, id) = (Self::takes_out(&mut self.rng, &mut self.without_a_role)?, self.new());
+                self.says(SUBCOMPOSITOR, 1, &[id, s, any]);
+                self.parts.push((id, s));
+                self.shown.push(s);
+                self.shows(s)?;
+            }
+            5 if self.parts.len() < 25 => {
+                let (s, positioner) = (Self::takes_out(&mut self.rng, &mut self.without_a_role)?, self.one_of(&self.positioners.clone())?);
+                let (of, id) = (self.new(), self.new());
+                self.says(WINDOWS, 2, &[of, s]);
+                self.says(of, 2, &[id, OF_THE_WINDOW, positioner]);
+                self.parts.push((id, s));
+                self.shown.push(s);
+                self.shows(s)?;
+            }
+            6 => {
+                let id = self.new();
+                self.says(WINDOWS, 1, &[id]);
+                self.says(id, 1, &[a, b]);
+                self.says(id, 6, &[c, d]);
+                self.positioners.push(id);
+            }
+            7 | 8 => {
+                let id = self.new();
+                self.says(VIEWPORTER, 1, &[id, any]);
+                self.viewports.push(id);
+            }
+            9 | 10 => {
+                let id = self.one_of(&self.viewports.clone())?;
+                self.says(id, 1, &[a, b, c, d]);
+            }
+            11 => {
+                let id = self.one_of(&self.viewports.clone())?;
+                self.says(id, 2, &[a, b]);
+            }
+            12 => {
+                let id = self.new();
+                let side = 1 + self.rng.below(16) as u32;
+                self.says(POOL, 0, &[id, 0, side, side, 4 * side, a % 2]);
+                self.buffers.push(id);
+            }
+            13 if self.buffers.len() > 1 => {
+                let id = self.buffers.pop()?;
+                self.says(id, 0, &[]);
+            }
+            14 => {
+                let s = self.one_of(&self.without_a_role.clone())?;
+                self.says(POINTER, 0, &[0, s, a, b]);
+                self.without_a_role.retain(|o| *o != s);
+                self.shows(s)?;
+            }
+            15 => {
+                let id = self.new();
+                self.says(CONSTRAINTS, 1, &[id, any, POINTER, 0, 1]);
+                self.locks.push(id);
+            }
+            16 => {
+                let id = Self::takes_out(&mut self.rng, &mut self.locks)?;
+                self.says(id, 0, &[]);
+            }
+            17 => self.says(TOPLEVEL, [5, 9, 10, 11, 12][a as usize % 5], &[SEAT, 0]),
+            18 => {
+                let id = self.new();
+                self.says(any, 3, &[id]);
+            }
+            19 => self.says(OF_THE_WINDOW, 3, &[a, b, c, d]),
+            20 if !self.parts.is_empty() => {
+                let (id, s) = self.parts.swap_remove(a as usize % self.parts.len());
+                let first = if b % 2 == 0 { [id, s] } else { [s, id] };
+                first.into_iter().for_each(|i| self.says(i, 0, &[]));
+                self.shown.retain(|o| *o != s);
+            }
+            21 if self.rng.below(50) == 0 => self.says(1 + a % 4000, b % 14, &[c, d]),
+            _ => self.shows(any)?,
+        }
+        Some(())
+    }
+}
+
+#[test]
+fn whatever_is_asked_of_the_screen_and_whatever_is_done_there_breaks_nothing() {
+    let only: Option<u64> = std::env::var("SEED").ok().and_then(|s| s.parse().ok());
+    let many: u64 = std::env::var("CHAOS_RUNS").ok().and_then(|s| s.parse().ok()).unwrap_or(200);
+    let (pictures, whole) = (Rc::new(Cell::new(0)), Cell::new(0));
+    for seed in only.map_or(1..many + 1, |s| s..s + 1) {
+        let mut asks = Asks::of(seed);
+        (0..asks.rng.below(300)).for_each(|_| {
+            asks.something();
+        });
+        let Asks { all: asks, mut rng, .. } = asks;
+        const WAITS_FOR_A_MS: Do = Call(7, [0, 0, 1, 0, 0, 0]);
+        let mut all = shows_its_window("bad");
+        asks.chunks(200).for_each(|part| all.extend([vec![WAITS_FOR_A_MS], says(part)].concat()));
+        let pictures = pictures.clone();
+        let (mut seen, mut picture) = (0, vec![]);
+        let does = steps(move |step, _| match step {
+            _ if step < all.len() as u64 => all[step as usize].clone(),
+            _ if step < all.len() as u64 + 200 && step % 2 == 0 => call(45, &[ITS_SCREEN, B, 512, 0x40, 0, 0]),
+            _ if step < all.len() as u64 + 200 => WAITS_FOR_A_MS,
+            _ => call(EXIT, &[0]),
+        });
+        let ends = run_while(image_with(&program_file()), vec![], 400, does, |run| {
+            let number = [-1, 0, 1, 399, 400, 405, 799, 1 << 20, i32::MAX, i32::MIN][rng.below(10) as usize];
+            let (code, down) = ([0x110, 0x111, 29, 58, u32::MAX][rng.below(5) as usize], rng.below(2) == 0);
+            run.came_in([Input::PointerAt(number, 300), Input::PointerAt(400, number), Input::PointerMovedBy(number, -7), Input::Button { which: code, down }, Input::StepsOfTheWheelDownwards(number), Input::Key { code, down }][rng.below(6) as usize]);
+            if rng.below(20) == 0 {
+                run.close_its_window();
+            }
+            pictures.set(pictures.get() + run.picture_if_it_changed(&mut seen, &mut picture).is_some() as u64);
+            true
+        }).expect("it starts");
+        assert!(ends.pages_it_keeps == 0, "seed {seed}: {} pages are never given back", ends.pages_it_keeps);
+        whole.set(whole.get() + (ends.how == "It ended well (code 0).") as u64);
+    }
+    if only.is_none() {
+        assert!(pictures.get() > 5 * many && whole.get() > many / 2, "{} pictures, and {} said all of it", pictures.get(), whole.get());
+    }
+}

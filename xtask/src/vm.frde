@@ -1,4 +1,5 @@
-use crate::{connect::Google, lang, model::Model, passed::hash_with, t3::T3, updates::Updates, web};
+use crate::{connect::Google, lang, model::Model, t3::T3, updates::Updates, web};
+use frde_tools::hash_with;
 use fos_json::{json, Value};
 use std::{
     fs,
@@ -19,6 +20,11 @@ use std::{
 pub const STUCK: Duration = Duration::from_secs(300);
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
 const FIRMWARE_VARS: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
+
+pub const WHERE_SCREENSHOTS_GO: &str = "SHOTS";
+fn where_screenshots_go() -> PathBuf {
+    std::env::var_os(WHERE_SCREENSHOTS_GO).map_or_else(|| root().join("run/shots"), PathBuf::from)
+}
 
 // WHY: found when it runs and not built in, so that this program is the same in every checkout, and what passed in one counts in the others.
 pub fn root() -> PathBuf {
@@ -143,6 +149,7 @@ pub struct Machine {
     pub fails_the_first_flush_after_power_on: bool,
     pub shares_its_memory_with_us: bool,
     pub has_a_sharp_screen: bool,
+    pub image_of_programs: Option<PathBuf>,
     pub memory: Option<Arc<fs::File>>,
     pub picture: Arc<Mutex<Option<Picture>>>,
     child: Option<Child>,
@@ -154,7 +161,9 @@ pub struct Machine {
 
 fn install(dir: &Path, efi: &Path) {
     fs::create_dir_all(dir.join("esp/EFI/BOOT")).unwrap();
-    fs::copy(efi, dir.join("esp/EFI/BOOT/BOOTX64.EFI")).unwrap();
+    let to = dir.join("esp/EFI/BOOT/BOOTX64.EFI");
+    let _can_be_one_that_nobody_can_write = fs::remove_file(&to);
+    fs::copy(efi, to).unwrap();
 }
 
 impl Machine {
@@ -190,6 +199,7 @@ impl Machine {
             fails_the_first_flush_after_power_on: false,
             shares_its_memory_with_us: false,
             has_a_sharp_screen: false,
+            image_of_programs: None,
             memory: None,
             picture: Arc::default(),
             child: None,
@@ -204,17 +214,18 @@ impl Machine {
         let dir = self.dir.clone();
         let d = |f: &str| dir.join(f).display().to_string();
         let _ = fs::remove_file(d("qmp"));
+        let megabytes = if self.image_of_programs.is_some() { "1024M" } else { "512M" };
         let mut c = Command::new("setpriv");
         // WHY: a panic ends us at once, and nobody else would turn it off.
         c.args(["--pdeathsig", "KILL", "qemu-system-x86_64"]);
-        c.args(["-m", "512", "-vga", "none", "-device", if self.has_a_sharp_screen { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
+        c.args(["-m", megabytes, "-vga", "none", "-device", if self.has_a_sharp_screen { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
         let mut machine = String::from("q35");
         let differs_for_each_machine_of_this_process = dir.file_name().unwrap().display();
         let shared = PathBuf::from(format!("/dev/shm/frde-os-{}-{differs_for_each_machine_of_this_process}", std::process::id()));
         if self.shares_its_memory_with_us {
             let file = fs::OpenOptions::new().read(true).write(true).create_new(true).open(&shared);
             self.memory = Some(Arc::new(file.expect("create shared memory")));
-            c.args(["-object", &format!("memory-backend-file,id=ram,size=512M,share=on,mem-path={}", shared.display())]);
+            c.args(["-object", &format!("memory-backend-file,id=ram,size={megabytes},share=on,mem-path={}", shared.display())]);
             machine += ",memory-backend=ram";
         }
         if fs::OpenOptions::new().write(true).open("/dev/kvm").is_ok() {
@@ -237,6 +248,10 @@ impl Machine {
             }
             c.args(["-drive", &format!("if=none,id=data,format=raw,cache=writeback,file={file}")]);
             c.args(["-device", "virtio-blk-pci,drive=data"]);
+        }
+        if let Some(image) = &self.image_of_programs {
+            c.args(["-drive", &format!("if=none,id=programs,format=raw,readonly=on,file={}", image.display())]);
+            c.args(["-device", "virtio-blk-pci,drive=programs"]);
         }
         c.args(["-display", if self.window { "gtk" } else { "none" }]);
         c.args(["-serial", "stdio"]);
@@ -411,6 +426,8 @@ impl Machine {
                 '/' => self.keys(&["slash"]),
                 '.' => self.keys(&["dot"]),
                 '-' => self.keys(&["minus"]),
+                '_' => self.keys(&["shift", "minus"]),
+                '>' => self.keys(&["shift", "dot"]),
                 ':' => self.keys(&["shift", "semicolon"]),
                 _ => panic!("can't type {c:?}"),
             }
@@ -446,14 +463,14 @@ impl Machine {
     }
 
     pub fn screenshot(&mut self, name: &str) -> PathBuf {
-        let path = root().join("run/shots").join(format!("{name}.png"));
+        let path = where_screenshots_go().join(format!("{name}.png"));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         self.qmp("screendump", json!({"filename": path.to_str(), "format": "png"}));
         path
     }
 
     pub fn pixels_that_only_change_with_the_view(&mut self) -> Vec<u8> {
-        let path = root().join("run/shots").join(format!("middle-{}.ppm", std::process::id()));
+        let path = where_screenshots_go().join(format!("middle-{}.ppm", std::process::id()));
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         self.qmp("screendump", json!({"filename": path.to_str()}));
         let mut all = fs::read(&path).unwrap();

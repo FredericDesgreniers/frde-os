@@ -1,5 +1,5 @@
 use frde_code::seldom::{self, Part, ROOM_FOR_ONE};
-use crate::{defs::*, globals::*, ir::*, layout::layout, link, mono::*, ty::{Abi, Int, Kind}, util::*, whole};
+use crate::{defs::*, globals::*, ir::*, layout::layout, link, mono::*, own_fns::with_closures_by_their_place, ty::{Abi, Int, Kind}, util::*, whole};
 pub use frde_code::web::*;
 
 // WHY: the stack is the first thing in memory, so going too deep ends below 0 and stops the program, and writes over nothing.
@@ -403,7 +403,7 @@ fn put_together(order: &[Gid], codes: &Map<Gid, Code>, failed_check: Gid, for_th
     if tells {
         let mut b = vec![];
         words(&mut b, "blocks");
-        fns.iter().for_each(|g| b.extend(format!("{} {}\n", codes[g].blocks, name(*g)).as_bytes()));
+        fns.iter().for_each(|g| b.extend(format!("{} {}\n", codes[g].blocks, with_closures_by_their_place(&name(*g))).as_bytes()));
         section(&mut made.first, 0, None, b);
     }
     if std::env::var("FRDE_NAMES").is_ok() {

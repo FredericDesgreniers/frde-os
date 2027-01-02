@@ -37,6 +37,8 @@ impl Picture {
 
     pub(crate) fn check(&self) -> Result<(), String> {
         let known = ["https://", "t3://"].iter().any(|s| self.src.len() > s.len() && self.src.starts_with(s));
+        #[cfg(feature = "programs")]
+        let known = known || self.src == fos_picture::THE_WINDOW_OF_A_PROGRAM;
         let plain = self.src.len() <= LONGEST_ADDRESS && self.src.bytes().all(|b| b.is_ascii_graphic());
         if known && plain { Ok(()) } else { Err("a picture needs a `src` where its file is: an address that starts with https://, without spaces".into()) }
     }

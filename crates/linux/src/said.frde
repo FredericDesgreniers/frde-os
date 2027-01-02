@@ -1,0 +1,24 @@
+use alloc::vec::Vec;
+
+#[derive(Default)]
+pub struct Said {
+    all: Vec<u8>,
+    most: usize,
+    is_cut: bool,
+}
+impl Said {
+    pub fn up_to(most: usize) -> Said {
+        Said { most, ..Said::default() }
+    }
+    pub fn add(&mut self, more: &[u8]) {
+        let room = self.most.saturating_sub(self.all.len());
+        self.is_cut |= more.len() > room;
+        self.all.extend_from_slice(&more[..more.len().min(room)]);
+    }
+    pub fn len(&self) -> usize {
+        self.all.len()
+    }
+    pub fn all_and_whether_it_is_cut(self) -> (Vec<u8>, bool) {
+        (self.all, self.is_cut)
+    }
+}

@@ -31,6 +31,8 @@ mod theme;
 
 pub use canvas::{see_through, Canvas, Font, Fonts, Layer, Rect, Style};
 pub use fos_picture::Album;
+#[cfg(feature = "programs")]
+pub use fos_picture::THE_WINDOW_OF_A_PROGRAM;
 pub use fos_map::{Spot, TileId, View};
 pub use geo::{Drawn, Map, Marker, MAX_MARKERS};
 pub use glass::REACH;

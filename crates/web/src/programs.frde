@@ -1,0 +1,68 @@
+use crate::{surface::Surface, Event};
+use fos_harness::unbase64;
+use fos_link::{ForTheProgram, Note, Pointer};
+
+const LEFT_BUTTON: u32 = 0x110;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Plays {
+    pub has_the_keys: bool,
+    pub holds_the_pointer: bool,
+    pub is_on_it: bool,
+    pub hides_the_pointer: bool,
+}
+
+#[derive(Default)]
+pub struct WindowOfAProgram {
+    was_shown: bool,
+    size: Option<(i32, i32)>,
+    pointer: Pointer,
+    is_on_it: bool,
+    button_is_down: bool,
+    told: Plays,
+}
+
+impl WindowOfAProgram {
+    pub fn hear(&mut self, surface: &mut Surface, n: u64, more_follows: bool, (size, at, part): ((i32, i32), (i32, i32), &str), pointer: Pointer) -> Option<u64> {
+        if let Some(file) = unbase64(part).filter(|f| !f.is_empty()) {
+            surface.show_a_part_of_the_window(size, at, &file);
+        }
+        (self.size, self.pointer) = (Some(size), pointer);
+        (self.was_shown && !more_follows).then_some(n)
+    }
+
+    pub fn begins_to_be_shown(&mut self, is_shown: bool) -> bool {
+        let was_shown = core::mem::replace(&mut self.was_shown, is_shown);
+        is_shown && !was_shown
+    }
+
+    pub fn is_for_the_program(&mut self, surface: &Surface, event: &Event) -> (Vec<ForTheProgram>, bool) {
+        let on_it = |x: i32, y: i32| self.size.and_then(|size| surface.shell.on_the_window_of_a_program(x, y, size));
+        let button = |down: bool| ForTheProgram::Button { which: LEFT_BUTTON, down };
+        let there = |at: Option<(i32, i32)>, more: &[ForTheProgram]| at.map_or(vec![], |(x, y)| [&[ForTheProgram::At(x, y)], more].concat());
+        let (what, nobody_else_hears_it) = match event {
+            Event::ForTheProgram(all) => (all.clone(), true),
+            Event::KeyOrEdit(name) => (vec![], surface.shell.a_program_has_the_keys() && name != "Agent"),
+            Event::HoverOrOutside(x, y) | Event::Drag(x, y) => (there(on_it(*x, *y), &[]), false),
+            Event::Down(x, y) => (there(on_it(*x, *y), &[button(true)]), false),
+            Event::Up(..) => (if core::mem::take(&mut self.button_is_down) { vec![button(false)] } else { vec![] }, false),
+            Event::Click(x, y) => (there(on_it(*x, *y), &[button(true), button(false)]), false),
+            _ => (vec![], false),
+        };
+        if let Event::HoverOrOutside(x, y) | Event::Drag(x, y) | Event::Down(x, y) = event {
+            self.is_on_it = on_it(*x, *y).is_some();
+        }
+        self.button_is_down |= what.contains(&button(true));
+        (what, nobody_else_hears_it)
+    }
+
+    pub fn take_if_it_changed(&mut self, surface: &Surface) -> Option<Plays> {
+        let has_the_keys = surface.shell.a_program_has_the_keys();
+        let now = Plays { has_the_keys, holds_the_pointer: has_the_keys && self.pointer.is_held, is_on_it: self.was_shown && self.is_on_it, hides_the_pointer: self.was_shown && self.is_on_it && self.pointer.is_drawn_by_the_program };
+        (core::mem::replace(&mut self.told, now) != now).then_some(now)
+    }
+}
+
+pub fn drew(tab: &str, picture: u64) -> Note {
+    Note::Drew { tab: tab.into(), picture }
+}

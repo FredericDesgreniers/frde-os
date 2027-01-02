@@ -1,0 +1,49 @@
+use db_client::Client;
+use frde_jobs::{Known, Made, OfThisComputer, Took};
+use std::{collections::BTreeMap, fs, path::PathBuf, thread, time::Duration};
+
+fn folder(name: &str) -> PathBuf {
+    let at = std::env::temp_dir().join(format!("frde-jobs-{name}-{}", std::process::id()));
+    fs::create_dir_all(&at).unwrap();
+    at
+}
+
+#[test]
+fn a_real_database_gives_back_what_it_was_told_until_that_is_forgotten() {
+    let at = folder("database");
+    let (file, socket) = (at.join("data"), at.join("socket"));
+    let served = socket.clone();
+    thread::spawn(move || db_server::serve(&file, &served).unwrap());
+    while !socket.exists() {
+        thread::sleep(Duration::from_millis(2));
+    }
+    let it = || OfThisComputer::asks(Client::at(&socket));
+    let many: Vec<String> = (0..1200).map(|n| format!("sum-{n}")).collect();
+    let made: Made = [("a/b \"c\"".to_string(), "sum-1".to_string()), ("d".into(), "sum-2".into())].into();
+    let took = Took { milliseconds: 5, with_all_that_follows: 50, failed_last: true };
+    let writes = it();
+    thread::scope(|s| for some in many.chunks(300) {
+        let (writes, made) = (&writes, &made);
+        s.spawn(move || some.chunks(50).for_each(|few| writes.remember(&few.iter().map(|m| (m.clone(), made.clone())).collect::<Vec<_>>(), &[])));
+    });
+    writes.remember(&[("makes nothing".into(), Made::new())], &[("tests/a b.frde \"x\"".into(), took.clone())]);
+    let reads = it();
+    let all = reads.worked(&many);
+    assert!(all.len() == many.len() && all.values().all(|m| *m == made));
+    assert_eq!(reads.worked(&["makes nothing".into(), "nobody said this".into()]), BTreeMap::from([("makes nothing".to_string(), Made::new())]));
+    assert_eq!(reads.took(&["tests/a b.frde \"x\"".into(), "other".into()]), BTreeMap::from([("tests/a b.frde \"x\"".to_string(), took)]));
+    reads.forget(&many[..600]);
+    assert_eq!(it().worked(&many).len(), 600);
+    fs::remove_dir_all(&at).unwrap();
+}
+
+#[test]
+fn without_a_database_nothing_is_known_and_nobody_waits_twice() {
+    let at = folder("nobody");
+    let it = OfThisComputer::asks(Client::at(&at.join("there is none")).that_waits_at_most(Duration::from_millis(50)));
+    it.remember(&[("a".into(), Made::new())], &[]);
+    let since = std::time::Instant::now();
+    assert!(it.worked(&["a".into()]).is_empty() && it.took(&["a".into()]).is_empty());
+    assert!(since.elapsed() < Duration::from_secs(1));
+    fs::remove_dir_all(&at).unwrap();
+}

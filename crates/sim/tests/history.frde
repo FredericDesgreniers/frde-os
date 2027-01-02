@@ -465,8 +465,13 @@ fn erasing_leaves_the_past_of_others() {
     }
 }
 
-#[test]
-fn erasing_a_large_file_survives_anything() {
+mod erasing_a_large_file_survives_a_cut_at_every_fourth_step {
+    #[test] fn from_the_first() { super::erasing_a_large_file_survives_a_cut_at_every_fourth_step_from(0); }
+    #[test] fn from_the_second() { super::erasing_a_large_file_survives_a_cut_at_every_fourth_step_from(1); }
+    #[test] fn from_the_third() { super::erasing_a_large_file_survives_a_cut_at_every_fourth_step_from(2); }
+    #[test] fn from_the_fourth() { super::erasing_a_large_file_survives_a_cut_at_every_fourth_step_from(3); }
+}
+fn erasing_a_large_file_survives_a_cut_at_every_fourth_step_from(first: u64) {
     let mut rng = Rng::new(1);
     let mut files: Vec<_> = ["a", "b", "c", "d"].map(|n| (n, text_that_hardly_packs(&mut rng, 55_000))).to_vec();
     let diary = text_that_hardly_packs(&mut rng, 60_000);
@@ -477,7 +482,7 @@ fn erasing_a_large_file_survives_anything() {
     rt.submit(5000, Actor::User, Command::FileErase { path: "diary".into() }).unwrap();
     let disk = rt.into_device();
     let mut cuts = 0;
-    for at in 0.. {
+    for at in (first..).step_by(4) {
         let mut rt = fos_sim::open(disk.clone(), 5000, &[]).ok().unwrap().0;
         rt.device().crash_after_operations = Some(at);
         let done = erases_all(&mut rt);

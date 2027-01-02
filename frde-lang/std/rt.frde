@@ -477,8 +477,8 @@ fn run_tests() {
         if running.len() < together {
             if let Some(t) = rest.next() {
                 let p = unsafe { x86_syscall(57, 0, 0, 0, 0, 0, 0) };
-                // WHY: it ends with whoever started it, and after five minutes, so that none is left behind.
-                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 300, 0, 0, 0, 0, 0); } marks(t.name); (t.f)(); exit(0) }
+                // WHY: it ends with whoever started it, and after a quarter of an hour, so that none is left behind. On a busy computer one that is fine can take many times longer.
+                if p == 0 { unsafe { x86_syscall(157, 1, 9, 0, 0, 0, 0); x86_syscall(37, 900, 0, 0, 0, 0, 0); } marks(t.name); (t.f)(); exit(0) }
                 running.push((p, t, crate::time::Instant::now()));
                 #[cfg(unix)]
                 if let Some(l) = &mut listener { l.hears(&["begins", t.name]); }

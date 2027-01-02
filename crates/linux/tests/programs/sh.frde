@@ -1,0 +1,14 @@
+use std::{env, process::{exit, Command}};
+
+fn main() {
+    let line = env::args().nth(2).expect("sh -c line");
+    let mut words = line.split_whitespace();
+    let program = words.next().expect("a program");
+    match Command::new(program).args(words).status() {
+        Ok(s) => exit(s.code().unwrap_or(128)),
+        Err(why) => {
+            eprintln!("{program}: {why}");
+            exit(127)
+        }
+    }
+}

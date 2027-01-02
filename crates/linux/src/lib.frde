@@ -1,0 +1,141 @@
+//! Runs programs that were made for Linux, by answering what they ask its kernel for. None of Linux is here.
+//!
+//! ```text
+//! image (read only) -> nodes -> what is open -> calls <- program <- pages and time of the machine
+//! ```
+//!
+//! Each run begins with the files that it's given and a fresh copy of the image, and ends with what it said and which files it changed.
+//! In between it can do what it wants in here, and nothing of it stays.
+//!
+//! Owns: what a program for Linux is told: its memory, files, processes, threads, signals, pipes and sockets, how a program file is started, and the screen (Wayland) that it shows its windows on.
+//! Never: touches the processor, page tables or a device, reaches the network, or decides what is kept of a run.
+//! Instead: the kernel gives pages, runs a program until it stops, and passes on keys and the mouse, the harness keeps what came out, and the shell shows the picture of the windows.
+//! Distrusts: every program, and the image that they come from.
+#![no_std]
+#![forbid(unsafe_code)]
+extern crate alloc;
+
+mod calls;
+mod files;
+mod image;
+mod memory;
+mod node;
+mod number;
+mod open;
+mod run;
+mod said;
+mod signal;
+mod sockets;
+mod start;
+mod talk;
+mod tasks;
+mod wayland;
+mod windows;
+mod words;
+mod work;
+
+pub use image::{begins_an_image, Image, NotAnImage, Thing, FILE, FOLDER, LINK};
+pub use signal::FLAGS_THAT_A_PROGRAM_SETS;
+pub use run::{After, Asked, Came, Run};
+pub use tasks::{Ended, Next};
+pub use windows::{Input, Window};
+
+pub const PAGE: usize = 4096;
+pub const PAGE_BYTES: u64 = PAGE as u64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct May {
+    pub read: bool,
+    pub write: bool,
+    pub run: bool,
+}
+
+// WHY: whoever shows a page keeps it for as long as it's shown, so that no mistake in here lets a program reach memory that someone else has by now.
+pub trait Tables {
+    type Page: Clone;
+    fn show(&mut self, at: u64, page: Self::Page, may: May) -> Result<(), Full>;
+    fn hide(&mut self, at: u64);
+    fn shown(&self, at: u64) -> Option<(&Self::Page, May)>;
+    fn first_shown_from(&self, at: u64) -> Option<u64>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Full;
+
+pub trait Machine {
+    type Page: Clone;
+    type Tables: Tables<Page = Self::Page>;
+    fn empty_page(&self) -> Result<Self::Page, Full>;
+    fn read(&self, page: &Self::Page, at: usize, to: &mut [u8]);
+    fn write(&self, page: &Self::Page, at: usize, from: &[u8]);
+    fn nobody_else_has(&self, page: &Self::Page) -> bool;
+    fn differs_for_each(&self, page: &Self::Page) -> u64;
+    fn tables(&self) -> Result<Self::Tables, Full>;
+    fn run(&self, tables: &mut Self::Tables, registers: &mut Registers, until: Nanoseconds) -> Stop;
+    fn from_the_image(&self, block: u64) -> Result<Self::Page, NotRead>;
+    fn since_the_start(&self) -> Nanoseconds;
+    fn since_1970(&self) -> Nanoseconds;
+    fn random(&self) -> u64;
+    fn bytes_left(&self) -> usize;
+}
+pub type Nanoseconds = u64;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotRead {
+    Full,
+    Broken,
+}
+impl From<Full> for NotRead {
+    fn from(_: Full) -> NotRead {
+        NotRead::Full
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stop {
+    Call,
+    Page { at: u64, write: bool, run: bool, error: u64 },
+    Exception { number: u64, error: u64 },
+    TimeIsUp,
+}
+
+// WHY: the numbers are those of the order in which the kernel puts them on a stack.
+pub const R15: usize = 0;
+pub const R14: usize = 1;
+pub const R13: usize = 2;
+pub const R12: usize = 3;
+pub const R11: usize = 4;
+pub const R10: usize = 5;
+pub const R9: usize = 6;
+pub const R8: usize = 7;
+pub const RDI: usize = 8;
+pub const RSI: usize = 9;
+pub const RBP: usize = 10;
+pub const RBX: usize = 11;
+pub const RDX: usize = 12;
+pub const RCX: usize = 13;
+pub const RAX: usize = 14;
+
+pub const BYTES_OF_FLOATS: usize = 512;
+
+#[derive(Clone)]
+pub struct Registers {
+    pub general: [u64; 15],
+    pub at: u64,
+    pub flags: u64,
+    pub stack: u64,
+    pub fs: u64,
+    pub gs: u64,
+    pub floats: [u8; BYTES_OF_FLOATS],
+}
+impl Registers {
+    pub fn empty() -> Registers {
+        let mut floats = [0; BYTES_OF_FLOATS];
+        let (usual_rounding_of_old_floats, usual_rounding) = (0x37fu16, 0x1f80u32);
+        floats[..2].copy_from_slice(&usual_rounding_of_old_floats.to_le_bytes());
+        floats[24..28].copy_from_slice(&usual_rounding.to_le_bytes());
+        Registers { general: [0; 15], at: 0, flags: 0x202, stack: 0, fs: 0, gs: 0, floats }
+    }
+}
+
+pub const FIRST_THAT_NO_PROGRAM_HAS: u64 = 0x7fff_ffff_f000;

@@ -74,6 +74,8 @@ page. `/help` lists the commands that work without a model, `/undo`
 among them. Stop it at any
 moment and run it again: everything that was saved is still there.
 
+`--programs=image` adds a disk with [programs for Linux and Windows](#programs-for-linux-and-windows).
+
 Needs `qemu-system-x86`, `ovmf`, a C compiler for the tests, Rust through `rustup`,
 `bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
@@ -103,7 +105,7 @@ publishes `main`, and needs the right to push to the website.
   "Almost ready…", but not over what opens a locked machine. What is typed meanwhile arrives afterwards, and presses don't. If it can't be loaded, the machine stops
   and goes on from its disk as soon as that works. An app never counts as broken because of this (`crates/web/tests/late.mjs`).
 - What the first screen starts to use makes the first file larger. Whatever is large and rarely needed at once is only read when it is, such as the world
-  behind a map (`map/src/atlas.frde`), and the whole fonts: `assets/fonts/common.sh` makes small ones with the letters of most first screens, and
+  behind a map (`map/src/atlas.frde`), and the whole fonts: `./os fonts` makes small ones with the letters of most first screens, and
   the whole one is read for any other letter.
 - Each program has a name made from what is in it. So a browser only downloads what changed, and never mixes two versions. A page whose programs
   are gone loads the new version, at most every 30 seconds.
@@ -224,87 +226,89 @@ publishes `main`, and needs the right to push to the website.
 ```sh
 ./os check                 # layers, clippy, names in the web page, its drawing in Chrome, and simulated disk, network, power cuts, hostile models, fuzzing
 ./os check --all           # the same, with all rounds of the long random tests, and nothing is skipped because it passed before
-xtask/night.sh on          # does that every night with what is in main
+./os quick                 # only what takes a second, and the first thing that a check does
+./os night on              # does that every night with what is in main
 ./os e2e                   # real boots in QEMU, with typed input and pulled plugs
 ./os eval [model...]       # score real models on 119 requests, three times each (--about-itself only asks how the system is and was, --any-screen only for pages that have to fit a large window, a low one and a phone, --full-machine only on one with much on it), and how much of what they read was cached (--detail shows failures)
-frde-lang/tests.sh sim screen undo                     # one test, by a part of its name
-CHAOS_RUNS=700 frde-lang/tests.sh sim world_chaos      # longer soak
-CHAOS_RUNS=700 frde-lang/tests.sh sim net chaos        # the same for the network
-(cd frde-lang; ./target/frde run $(V=1 ./l.sh sim) ../crates/sim/examples/scale.frde 2.5 0.075)   # years of use, in million events and GB of disk
+./os test sim screen undo                              # one test, by a part of its name
+CHAOS_RUNS=700 ./os test sim world_chaos               # longer soak
+CHAOS_RUNS=700 ./os test sim net chaos                 # the same for the network
+./os program sim crates/sim/examples/scale.frde 2.5 0.075   # years of use, in million events and GB of disk
 ```
 
-`tests.sh` and `r.sh` wait for the same turns as `./os check`, and say so: `tests.sh` for each file with tests, and `r.sh`,
-which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
+`./os test` and `./os language random` run one at a time on a computer, and say so when they wait: the first for each file with tests, and the
+second, which makes random programs for the compiler, for all of it. A few tests by name don't wait, unless `CHAOS_RUNS` is set.
 
-A chaos failure prints its seed. `SEED=<n> frde-lang/tests.sh sim world_chaos replay`
-repeats it exactly. Screenshots from `e2e` go to `run/shots`.
+A chaos failure prints its seed. `SEED=<n> ./os test sim world_chaos replay`
+repeats it exactly. Screenshots from `e2e` go to `run/shots`, also of a boot that fails.
 
-`./os check` runs a test program only if its code never passed exactly as it is now,
-in any checkout on this computer. What is only for debuggers doesn't count. Seeds are
-fixed, so the same code does the same. Checkouts that decide in another way whether something passed, as in a branch
-that changes that, don't count on each other: `Results` in `xtask/src/passed.frde` says which files decide about the tests, which about the
-rules and which about e2e. So a change to `e2e.frde` leaves alone what is known of the tests. Always run are test programs that
-contain encryption, since their keys are new every time, the
-tests of a crate that uses files, the clock, the network or other programs, and
-everything when `CHAOS_RUNS`, `SEARCH` or `SEED` is set. A rule in `rules.toml` is tried again when its entry changed, or a function that its
-test enters in the copy, with the rule or without it. Where the test program has no marks, all rules
-of the program are tried again when it or that list changed. The exceptions are the same. `./os e2e` skips a case that passed with the same kernel, the same
-`./os`, QEMU and firmware, except `internet`. To repeat a case, name it. To repeat them all, delete `frde-os-passed` in the
-folder that `git rev-parse --git-common-dir` names.
+`./os check`, `./os rules`, `./os e2e` and a landing are one graph of jobs (`xtask/src/graph.frde`): each compile, test, rule, boot and look at all
+of it is one. A job says which files it sees, what it makes, and how many cores and how much memory it takes. What one makes, others need, and nothing
+else decides the order. What failed last time goes first, and then whatever has the longest work behind it.
+
+A job is closed in a folder with exactly the files that it named, without network, and with nobody's home (`jobs/src/closed.frde`). So a file that somebody forgot
+to name makes it fail, and never makes it be skipped wrongly. What worked is known by the content of all that the job saw, and is taken from there
+by every checkout on this computer: a program that another one compiled, or a boot that went well with the same kernel, `./os`, QEMU and firmware.
+A job that starts tools of this computer, such as Node, Chrome, QEMU or `sh`, says so, or they aren't there (`/usr`, `/etc`, `/opt`). Its result counts only for the same installed packages
+(`/var/lib/dpkg/status`) and the same files in `/usr/local`, and every result only for the same Linux. So these jobs run once more after `apt` changed something, and all do after an update of the kernel.
+Only what works is known, never what failed. Results, and how long each job took, are in the database of this computer. What jobs make is in `~/.cache/frde-jobs/kept`, in files that are called after their
+content, until nobody used them for five days. Without the database everything runs, and the rest stays as it is.
+
+Some jobs look at the whole checkout instead and always run: what `cargo` does, such as clippy and the list of known holes, the tests inside `xtask` and `frde-lang/tools`, and
+what looks at all programs together. So does the e2e case `internet`, and one that is named. If one that is named fails, the next landing doesn't believe an earlier result of it either. With `CHAOS_RUNS`, `SEARCH` or `SEED`, tests are told of them, which makes other jobs of them.
 
 The long random tests take most of the time, so `./os check` does a tenth of their rounds, and says so. The
 content of the test program chooses which tenth: a check that is repeated does the same again, and one after another change
-probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `frde-lang/tests.sh`. What passed with
+probably does others. `./os land` and `./os check --all` do all of them, and so do the rules and `./os test`. What passed with
 a tenth is skipped by the next check, but never by a landing. A seed that once found something belongs in every run. A test
 asks `rounds` in `crates/sim/src/rounds.frde` which seeds to do. What it wants to have happened by then is `least` of that in a tenth, or is only
-asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> frde-lang/tests.sh sim screen` repeats it, with the number that the check says.
+asked for if `all_rounds`, where so few can't promise it. If a tenth fails, `TENTH=<n> ./os test sim screen` repeats it, with the number that the check says.
 Of `drawing.frde`, which leaves nothing to luck, a check only does the first tests, which find most, and a landing all.
 
 Whether the screen is drawn right after more than two changes, or on a page with something random in it, isn't part of a landing.
-`xtask/search.sh on`, once in the main folder, makes a systemd timer of the user that searches for that every night
+`./os search on`, once in the main folder, makes a systemd timer of the user that searches for that every night
 from three o'clock, for two hours at most: one process with the lowest priority, in a checkout of its own under `~/.cache/frde-search`, of what
-is in `main` by then. It takes no turn that a check or a landing waits for. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
+is in `main` by then. No check or landing waits for it. What it finds is in `~/.cache/frde-search/found`, as the fewest changes that
 still go wrong, and `systemctl --user status frde-os-search` says that it failed, every night until that file is taken away. Such a row belongs in `ONCE` in `drawing.frde`, with the fix. If a
 number follows the name of its page, something random was on it, and what it takes of that goes into the page itself.
 `systemctl --user disable --now frde-os-search.timer` ends it. A landing neither turns it on nor waits for it.
 It has rows of three until each had its turn. A part that crashes or takes more than half an hour ends there, and what was left of it isn't tried: the
 next part comes after it. To begin with the first one again, take `~/.cache/frde-search/next` away.
 
-Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
+Each test is a job. Of a test program that changed, `./os check` runs only the tests that enter a function that changed.
 The compiler gives each function a number for its finished code and all data that it leads to, and each test
 keeps a list of the functions that it entered, also on other threads and in what starts the tests. A test is skipped if it passed
-when all of these had the same numbers. Code that only moved is the same. What can't be known runs: a test that never
+when all of these, and the files next to the tests that aren't code, were the same. Code that only moved is the same. What can't be known that way runs, unless the whole program is the same: a test that never
 passed or was stopped, one that has to panic, one that asks for its rounds and only passed with another tenth of
-them, and all tests of a program that always runs or that measures something.
+them, and all tests of a program that encrypts or that measures something. A rule in `rules.toml` is taken out again when its entry changed, or a function that its
+test enters in the code where rules can be switched off, with the rule or without it. Checkouts that decide in another way whether something passed, as in a branch
+that changes that, don't count on each other: `Results` in `xtask/src/passed.frde` says which files decide about that. These lists are in `frde-os-passed` in the
+folder that `git rev-parse --git-common-dir` names.
 
 Most files in `crates/sim/tests` are compiled as one program, because they share almost everything: one for those that do
 the same every time, and one for those that encrypt. `TOGETHER_WITH_THE_SLOWEST_FIRST` in `xtask/src/lang.frde` lists them. A file that isn't there has a program of
 its own, as it needs if it has its own heap or counts steps. In `layers.toml` and `rules.toml`, a test is named after its
-file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `frde-lang/tests.sh` still compiles each file by itself.
+file, wherever it's in. A change to one of these files makes a check and a landing compile all that are in the same program. `./os test` still compiles each file by itself.
 
 `./os land` skips the same tests and rules, but doesn't count what only passed with a tenth of its rounds. `./os check --all` runs
-every one, and `xtask/night.sh on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
+every one, and `./os night on`, once in the main folder, makes a systemd timer of the user that does so at five every night with what
 is in `main` by then, in a checkout of its own under `~/.cache/frde-night`. If it fails or is stopped, every landing says where its text is until a later run is
 fine, except while one runs, and what failed isn't skipped any more. `systemctl --user disable --now frde-os-night.timer` ends it.
 If a test fails there that would have been skipped, it says that the marks are wrong and since which commit. Then something decides
 how the test ends that isn't in its functions. It doesn't say so of a long test that only passed with a tenth, because then the
 other rounds can be why. `frde-lang/src/marks.frde` and `xtask/src/marks.frde` have the details.
 
-`./os check` doesn't compile the kernel, the web page or a test program again if the file that is there was made from exactly the
-same: all files of the repo that can go into it, the libraries, the compiler, the vault and the environment that it
-looks at. The rules' copy is compiled with the `std` that is in it. `hash_of_all_that_decides_what_is_made` in `xtask/src/lang.frde` has the list. `./os land` compiles all of them, and says so if one isn't
-the same although a check would have skipped it. The list of known holes is always asked for.
+With `--all`, everything is compiled again too, and a job that fails out of exactly the same is a mistake, and named. So is a compile
+that makes something else than before. Which functions a test enters can differ a little each time, as its threads aren't always as quick.
 
-Only one checkout at a time builds for its checks, one runs tests, one runs e2e and one lands. The others
-wait, and say so. Building is clippy, the kernel, the web page and all test programs, side by
-side in one turn, and then the compiler's own scripts, three at once, in another. A checkout in which nothing
-changed since a whole `./os check` was fine doesn't wait for that one. A landing goes first: whoever runs test programs or
-e2e without landing finishes what has started, lets it go before, and then goes on with
-the rest. Who builds finishes that. What `check` builds and runs goes behind everything else on the computer, except
-for the tests of the rules. Three test programs run at a time, with 16 tests of each side by side or 32 of one made of several files, and
-those that measure time run alone after them, on the fast cores if the processor has slow ones too.
+All checks on a computer share its cores and its memory, and one begins a job whenever there is room for it (`jobs/src/room.frde`). Two fifths of the memory are
+left to others. While a landing waits for room, nobody else begins a new job. What two of them want to do at the same time is done once. One that
+needs a lot of room gets it after three seconds of smaller ones going first. In one checkout, only one check runs at a time. What a check starts goes behind everything else on the computer.
+What compilers and tests in a closed folder say about themselves while they run (`frde-lang/REFERENCE.md`) is passed on to whoever listens, with the number that the process has
+outside and the place of the checkout (`jobs/src/passes_on.frde`). Nothing comes back, so it can't decide how a job ends.
+A test that measures time gets four cores, on the fast ones if the processor has slow ones too.
 
-What is stuck is stopped after five minutes (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
+What is stuck is stopped after a quarter of an hour (in `world_chaos`, for each life), because on a busy computer everything can take many times longer.
 The tests of what code costs don't measure time. They count the processor's instructions, and the bytes that single
 ones copy (`crates/run/tests/cost`), which are the same however busy it is. So they need a processor with counters, and
 `/proc/sys/kernel/perf_event_paranoid` at most 2. Without those they fail, and say so.
@@ -327,17 +331,26 @@ next to each program which functions it uses (`--used`), and `xtask/src/unused.f
 A build only looks at the bodies of the program itself and of what that uses in its libraries. So the kernel, the web page, the compiler and one of the
 test programs are built with `--all`, and the check fails if a function, also of `std` or a library from elsewhere, was in none that looked at it.
 
+The database for the programs of a computer (`frde-db`) is one of the jobs too, so a landing fails if it doesn't compile, and `./os database` installs what that made instead of making it again. That is found by its content, so it may come from another checkout with exactly the same files.
+
+`./os quick` looks at the layers, the comments, and whether all code that `rules.toml` names is there exactly once. It builds nothing but the tool itself. `./os review`, `./os land` and `./os check` begin with it. `git config core.hooksPath xtask/hooks`, once in any checkout, also runs it at each commit in
+all of them. It looks at the files as they are, not only at what is being committed, and `git commit --no-verify` leaves it out.
+
 `./os land` merges `main` into the branch, asks for a review that passed, runs
-`./os check` and `./os e2e`, moves `main`, and publishes it. The next one can start as
+all jobs of `./os check` and `./os e2e` in one go, moves `main`, and publishes it. The next one can start as
 soon as `main` has moved.
 
 A computer can have a queue for this: a program `~/.local/bin/frde-land` whose `status` ends well. Then `./os land` still merges `main` and looks for the
 review at once, and hands the commit over with `frde-land add`, and `./os check` does so with `frde-land check`. `--all` and runs with `CHAOS_RUNS`, `SEARCH` or `SEED` never wait in it.
 The queue runs the same commands in a folder of its own, and says so with two variables. In `FRDE_REVIEWS` is the folder with the reviews of whoever asked.
-`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a step, a test program, a rule or a boot begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok` or `failed`. A rule is `tried` in between, as whether it's fine also depends on how its test does with every rule in place.
-With it, `./os land` leaves publishing to the queue, which can do it once for several landings. The landings of both kinds take the same turns, so they can't get in each other's way.
+`FRDE_STEPS` names a file to which `xtask` adds a line of JSON when a job begins and ends: `{"step", "state", "at", "said"}`, where the state is `runs`, `ok`, `failed`, or `known` if it was done before.
+A line `{"adds": [[step, [what it waits for], whether it was known], ...]}` comes once it is known which jobs there are, more than once as each built program has tests of its own.
+A step that was added as not known, but has no line of its own at the end, never ran: one that it waits for failed, or the queue stopped it all before.
+`FRDE_OS_LOOKED_AT_IT` tells the queue that `./os` handed something over, which it only does after `./os quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
+A queue can stop a landing at the first step that fails, because others wait. `./os` itself goes on with all that runs at once, and says all that is wrong.
+With `FRDE_STEPS`, `./os land` leaves publishing to the queue, which can do it once for several landings. Landings of both kinds wait for each other, as only one can move `main`.
 
-If `main` moves during the checks, as by a push, a landing merges it, keeps its turn and checks once more, which skips all that would do the same as before.
+If `main` moves during the checks, as by a push, a landing merges it, stays first and checks once more, which skips all that would do the same as before.
 An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
 That goes for this file too, as a test compares it with what the system does.
 
@@ -346,8 +359,8 @@ two by itself and that is exactly what lands: the checks run on the result. What
 counts until another one passes that work or what was built on it. Three things are taken on trust:
 that someone else wrote the review, that `--owner-said-yes` is true, and that an entry in
 `rules.toml` takes out the rule that it names, which `./os review` asks the reviewer to check. The flag is
-needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `check`,
-`comments`, `lang` and the scripts in `frde-lang/` with its `proven.txt`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
+needed to change both `layers.toml`, `deny.toml`, `clippy.toml`, cargo's own `.cargo/config.toml`, a contract, `AGENTS.md`, or the code of `jobs`, `graph`, `sources`, `tries`, `marks`, `check`,
+`comments`, `lang` and `frde-lang/tools` and `proven.txt`, `./os`, `passed`, `rules`, `review` and `land`, and to remove a rule from `rules.toml`. The reviewer looks for tests, e2e cases and entries in `rules.toml` that got weaker,
 and for changes to the code that runs those. Nothing stops anyone from moving
 `main` with plain git.
 
@@ -355,21 +368,25 @@ and for changes to the code that runs those. Nothing stops anyone from moving
 
 `frde-lang/` has a language of our own in the family of Rust, and its compiler. The system is written in it: all of
 `crates/` except for `vault` (the cryptography) and `far` (the other end of the simulated internet), which are Rust, and `xtask`, the tool behind `./os`.
-The compiler makes itself, from a released one that `frde-lang/released.sh` downloads.
+The compiler makes itself, from a released one that `./os` downloads.
 
 - A layer only sees the others that its `Cargo.toml` names, and `layers.toml` says which those can be.
 - The libraries that it compiles have the versions of the project's `Cargo.lock`, and so does the cryptography, which rustc
   makes into one piece that goes into the kernel. What a test encrypts goes through that same piece.
-- `xtask` uses some layers too. `xtask/make.sh` makes it, always with the released compiler and the `std` of that release, because it says
-  whether the compiler here works. So `xtask` and the layers it uses can only use what the release understands.
+- `./os` is the only shell script, for what has to come before our own language. It makes `frde-lang/tools`, which makes and tries the compiler and the layers,
+  and that makes `xtask`, which uses some layers and does everything else. Both always come from the released compiler and the `std` of that release,
+  because they say whether the compiler here works. So they and the layers that `xtask` uses can only use what the release understands.
+- A new checkout takes `xtask` and the cryptography from `~/.cache/frde-lang/shared`, if another one on this computer made them from exactly the same files, and else makes them and
+  leaves them there. What nobody took for two weeks is removed. The queue, `./os night`, and `./os build`, `site`, `publish` and `database` always make their own `xtask` and cryptography. A landing without a queue
+  uses what its checkout has. `FRDE_MAKES_ITS_OWN=yes ./os quick` makes them again in a checkout that took them.
 - `./os check` compiles the layers' tests and the rules in `rules.toml` with frde-lang, runs the compiler's own tests, looks whether
   the compiler makes itself again to the last byte, runs what goes into the web page once in Node and in Chrome, and tries the pages that frde-lang makes. That takes `node` and `google-chrome`. rustc
   has no part in that: it only makes the cryptography and `far`.
-- `./os run` and scripts that are started by hand take functions that didn't change from the last time, out of
-  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `i.sh` checks that both give the same.
+- `./os run` and what is made or tried by hand take functions that didn't change from the last time, out of
+  `~/.cache/frde-lang/kept`. Checks, e2e, landing and `./os build` make everything. `./os language again` checks that both give the same.
 - The kernel can use the vector registers of 128 bits: interrupts save and restore them. The e2e case `registers` boots a
   kernel in which every interrupt spoils all of them.
-- What runs the apps is a program of its own. `k.sh` builds it first, and it's a part of the kernel. Pages load it later.
+- What runs the apps is a program of its own. It's built first, and it's a part of the kernel. Pages load it later.
 - A program doesn't say in which folder it was built, so the same source gives the same file everywhere.
 - [Its README](../frde-lang/README.md) shows it in short, and [its reference](../frde-lang/REFERENCE.md) has the language, how it's tested and how fast it is.
 
@@ -393,6 +410,9 @@ The compiler makes itself, from a released one that `frde-lang/released.sh` down
   never gives it more than 2 GB. The
   e2e case `spaces` starts programs that try to get out, `crates/web/tests/walls.mjs` does so in the page, and `crates/app/tests/hostile.frde` answers as one
   that someone took over. An answer can have at most 64 MiB, and is refused before it's read if that would take more than 128 MiB of memory.
+- **Programs for Linux and Windows.** They run in the outer ring too, with page tables of their own, and aren't trusted either. What they ask goes to `linux`, which has no
+  unsafe code. They reach copies of the files that they were given, and nothing else: no network, no device, no app and no secret. Only files and text come out, and those are
+  checked like what an agent writes. The e2e case `programs` has one that tries to get out, and `crates/linux/tests/calls.frde` asks for random things.
 
 What it doesn't do yet:
 
@@ -853,6 +873,54 @@ stays, also under a build that doesn't offer it, and a newer version of the file
 changes nothing until you install it again, which replaces the code there. When a build comes with a newer one,
 Home says so, with a button that installs it. What the app holds stays, if the new code can work with it.
 
+## Programs for Linux and Windows
+
+The machine can run programs that were made for 64-bit Linux, as they are. There is no Linux in it: `crates/linux` answers
+what they ask its kernel for. Windows programs run on top of that with [Wine](https://www.winehq.org), also as it is.
+
+```sh
+./os program linux tools/programs.frde wine <folder with your own programs> wine.img   # Wine from WineHQ, and a shell and the usual tools from Ubuntu's packages
+./os program linux tools/programs.frde folder "A name for it" <folder> programs.img    # or any folder that looks like the root of a Linux system
+./os run --programs=wine.img
+```
+
+Then `/run hello.exe` starts one, and an agent does it with `program.run`. What isn't in a folder of Linux belongs in `/programs`.
+
+- **What goes in and comes out.** A program gets copies of the files of a folder, or of all files, and begins in that folder. When it has ended, the files that
+  it wrote, changed or deleted there are events like any others, by whoever started it, so they can be undone. Everything else that it did is gone, and the next one
+  starts with everything as the image has it. Links that it made, and files whose path has more than 512 bytes, don't come back, nor do
+  those after about the first 100,000, or more than the system keeps of all files together (32 MB), or than can be kept with the memory that is free by then, which takes up to 32 times as much for a moment (so about 14 to 28 MB with 1 GB), and it says so. That goes for what it deleted, too.
+- **What is not text** has `.base64` after its name in the system, and doesn't for the program, unless another file has the name without it.
+- **Text** has `\n` at the end of each line here, as everywhere in the system. If a program wrote `\r\n`, the next one gets `\n`, and the result says for which files.
+- **What others change meanwhile** stays as they made it. What the program wrote instead isn't kept, and it says so. Nor does a program replace a file
+  that it wasn't given, and it isn't given those whose names it can't have, such as `a//b`, or `a/b` next to a file `a`. That is said too.
+- **The image** is a disk of its own that is only read, with up to 200,000 files and folders whose names take 32 MB together. It isn't part of the log, so a machine without it has no programs, and says so. One that is damaged
+  or can't be read isn't used, and that is said too. The agent is shown the names in `/programs` up to 3 KB, and how many more there are.
+- **The power may fail** at any moment. The program is then started again from the beginning, with the files as they are by then. That's fine, because nothing that it did had left it.
+  One that was running each of the last three times that the system went down isn't started again.
+- **Windows.** A program draws them itself, in memory that it shares with the system over Wayland, the way that programs for Linux do today. They are all on one page,
+  "Running program", which opens with the first and closes with the last. Home has it too while you're elsewhere, with a button that stops the program. While that page is open, every key and the mouse are for the program, until Ctrl+K gives the keys
+  to the prompt and back. That there is a window, and its title, is an event, at most one a second, but for its end. The title may be words of a file that the program was given, so it goes when that file is erased. What is in it, and what is typed and pressed there, isn't, as it's lost with the program anyway.
+  So an agent can start and stop a game, but not see or play it. Of parts that lie on top of each other, the 32 in front are drawn, and at most eight times as many pixels as the screen has.
+- **Direct3D and OpenGL** are drawn by the processor, with [Mesa](https://mesa3d.org). A Windows version of Quake makes about 30 pictures a second in 800 × 600. Vulkan isn't there.
+- **Time.** Without a window, it's stopped after two minutes, or what `secs` says, up to 30 days. While it shows one, that time doesn't pass, and it begins again when the last one closes, so a game can still save. They run one after another, and the system goes on next to them.
+  Only when a program with much memory makes a copy of itself, ends, or makes a large file longer again that it still shows in its memory, it waits until that is done. If all of a program waits
+  for something that can't happen any more, it ends at once.
+- **Memory.** It gets what is free, except for what the system keeps for itself. With `--programs`, a machine has 1 GB. Of what it says, 16 MB is kept, or what half of the free memory can keep in the end, which takes up to 45 times as much (so about 10 MB with 1 GB). What the system keeps for itself
+  stays in long stretches, so a program that leaves only small holes between its pages is stopped although much is free. Like Linux, the system also ends how many
+  files, tasks, locks and waiting messages there can be, and tells the program.
+- **In a browser on another device** the window is shown and used the same way. The machine sends what changed in it since the last picture that the page drew, as JPEG,
+  and never has more than two on their way. So a slow connection gets fewer pictures, and not older ones. Colours are coarser while it moves, and sharp again once it's still.
+  When a game wants the mouse for itself, a click on the window gives it, and Escape gives it back. Escape alone also reaches the game. Keys that were down are let go when the page is left or its connection ends.
+  The size of the screen that a program finds is that of the page that was used last, from 800×600 to 1920×1200, and stays so until it ends.
+- **The website has none of this.** Its page is compiled without it (`for_the_website` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
+  any of the words that only this part says (`xtask/src/site.frde`).
+- **What isn't there:** the network, also not between two programs on the same machine, sound, 32-bit programs, and more than one processor. Of what Linux can do, there is what shells, the usual tools, threads
+  and Wine use. Anything else gets the same answer as on an older Linux that doesn't have it yet.
+- In a web page there are none.
+
+`./os e2e programs` runs some of our own, and `./os e2e windows` downloads Wine and runs a Windows program and a game in its window. The second only runs when you name it.
+
 ## Your calendar and mail
 
 ```sh
@@ -901,7 +969,8 @@ any moment of it can be looked at and brought back. People have Undo for that, a
   where an agent read it, itself or with a script. Copies elsewhere stay, such as in the chat, in other
   files, in an app that was built from it, kept some of it, answered with it or stopped with it in an error, in the agent's plan, in commands that it gave about something else, under a name it had before, and in what was sent to a model, a site or a person.
   What was still on its way when you erased it, such as the model's next step or the answer of a site, is cleaned as it arrives,
-  and isn't saved to a file. What code of the agent printed or answered goes too, if the
+  and isn't saved to a file. A program that was told something of it goes on, but one that still waits isn't started.
+  What code of the agent printed or answered goes too, if the
   request had seen the file, because nobody can tell where it had its words from.
 
 How it works: events are the transactions of [our database](database.md), and each field of the state, each file and each app is a fact in it, which knows
@@ -1042,8 +1111,8 @@ Files and results:
   `file.find` searches files and apps by line, 100 at a time, and with the `path` of a file it gives each
   place in it. `file.list` lists a folder, and `file.edit` changes one piece of a file.
 - `view.read` and `history.read` read on in the same way, and `view.read` can `save` all of it in a file.
-- An answer from the web or of an app that is longer than 32 thousand characters is kept whole in a file
-  under `web/`, and the agent sees its start. When something else needs the room, the oldest of these go
+- An answer from the web, of an app or of a program that is longer than 32 thousand characters is kept whole in a file
+  under `web/` or `programs/`, and the agent sees its start. When something else needs the room, the oldest of these go
   first. One that is renamed or changed stays. If what it answers was made from a file, and that is
   erased, it goes too.
 - The agent sees what it did in this request: each command in short, and its result. The newest results are
@@ -1104,6 +1173,7 @@ place, the check shows what it said.
 - Messages and web requests that change something are never repeated by
   themselves. If one is interrupted, the user or an agent decides. The exception is what goes to T3 Code,
   which does each thing once, however often it's told.
+- A program for Linux or Windows changes nothing but the files of its folder, and those only once, when it has ended.
 - An agent sees what its apps made of the answers they waited for, before its request is over.
 - What is left out of something for lack of room is said, to an agent and to an app.
 - An app hears of each web request it made once, whatever fails, and in one piece with what it does about it.
@@ -1127,6 +1197,7 @@ place, the check shows what it said.
 - **Large storage.** All files and apps are in memory, so together they can take a twelfth
   of the room for files on the disk, and at most 32 MB. In a browser that is about 2 MB.
 - **Isolation.** The system itself runs in one address space on one core. Only apps are apart from it.
+- **Windows of programs.** An agent can't see or use those for Linux and Windows, as no model is shown a picture.
 - **Other services.** Any that speaks HTTPS works, but only Google and T3 Code can be signed
   in to. Nothing can reach the system from outside, so apps have to look for news, except from T3 Code.
 - **Other scripts.** There are letters for Latin, Greek and Cyrillic. Anything else, such as

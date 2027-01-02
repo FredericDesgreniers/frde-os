@@ -363,6 +363,7 @@ async function start(why = "") {
     else if (data.connect) warn();
     // The sheet is only in the page of a machine that can check a signature (`approvals.html` in `xtask`).
     else if (data.approvals) dispatchEvent(new CustomEvent("approvals", { detail: { ...JSON.parse(data.approvals), send } }));
+    /* WHERE PROGRAMS RUN */
     else if (data.prove) prove(data.prove).then((proved) => mine.postMessage({ proved }));
     else if (data.power === false) {
       stop("The machine is off.", true);

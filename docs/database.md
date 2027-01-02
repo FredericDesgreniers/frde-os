@@ -53,7 +53,7 @@ The page that shows the database of the system works like that: it asks with the
 
 ## As a service
 
-`frde-db/install.sh` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
+`./os database` makes one database for all programs of a computer, in `~/.local/share/frde-db`, and starts it with systemd. Only its owner can reach it. They ask through the command, with the crate `db-client`,
 or with lines of JSON on the socket `socket` in that folder:
 
 ```sh
@@ -61,6 +61,7 @@ frde-db put landing/12 state=queued branch=topic   # each of these is an event: 
 frde-db look landing/12                            # or landing/ for all that begins with it, and --time=<ms> for what was true then
 frde-db history landing/12 state
 frde-db events landing/ --most=20                  # what was written there, the newest first, with what each write changed
+frde-db room landing/                              # what takes how much of the disk
 frde-db follow landing/12 --until=state=landed     # what is true now and then each change, until that is so
 ```
 
@@ -83,6 +84,12 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 - **A follower goes on by itself** after the last news that came whole. If the database doesn't have the number that it saw last, as it's another one or an older copy, it `starts_over`:
   what it says then is all there is. An older copy that has grown past that number again can't be told from the right one. After `NoAnswer`, `next` can be called again and misses nothing.
 - **When the disk can't save something**, the service starts again to see what was saved. The writer gets `NoAnswer` with that reason at once, and doesn't ask again by itself.
+- **`./os database` also updates it**, starts it if it's off, and does nothing if the same program is at work already. A new one is first tried on a copy of what is there: for a client of now it has to find the same facts as the one of now, each since the same time,
+  and to still have what it said was saved after it was killed. Then it starts for real. If it doesn't answer there, the one from before is at work again, if that one can go on with a copy of what is there then.
+  An update never touches the file with the data itself. Whoever is stopped in the middle of one, at any moment, is helped by the next: it ends well if the new one works, and is undone otherwise.
+  Copies from right before an update are in `~/.local/share/frde-db-before-update`: `database` is from the last one after which all was well, also if that meant going back. That of one that didn't end stays beside it, as `while-updating-`, until all is well.
+  Nothing starts on the data before there is such a copy. If a new one is found to have lost something, or left what no other can read, then as soon as `./os database` sees that, the database is off and that program is gone, so that it can't lose more. Its copy is called `before-something-was-lost-`, and nothing starts until you put it back, or moved that folder away because nothing is missing. `./os database` says how. Only how far it got is compared: what was written in the moment before the new one started isn't, and a write that comes after it, before anybody looked, can hide that one was lost. An update looks at once, and one that was killed leaves that to the next.
+  A version that can't read the form that the data has by now is refused, also an older one that worked before.
 - systemd holds the socket (`frde-db.socket`), so whoever connects during a restart waits there. To stop the database, stop both: `systemctl --user stop frde-db.socket frde-db`.
   `frde-db serve` by hand refuses to take it away from systemd. Without systemd it makes the socket itself, and who comes while it's away is turned away and tries again.
 
@@ -93,6 +100,7 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 | `{"look": [name, ...]}` | What is true, or was at a `time`, or as it was known at a `number` |
 | `{"history": name, "attribute": a}` | Each value and when it began, or null for when it was taken away. With `from`, the first line is what was there at that time, and its time is `from`, and then comes each change until before `to`. A `from` after `to` is refused |
 | `{"events": [name, ...]}` | Each write that is about one of them, the newest first: its number as `event`, its time and `note`, and in `changes` what each thing was and became. With `attribute`, only changes of that one. At most 100 at once, or `most`, and it looks through 10,000 writes at once. If the last line has `before`, ask again with that for the older ones, also if none came. `without_a_list` counts the writes it looked through that an older version made, about anything: these didn't say what they were about, and `history` has their values |
+| `{"room": name}` | How many bytes of the disk things take, with both copies, and how many values they are: first by the next part of the `name` after this one, the largest first and at most 200 or `most` (`others` is the rest), then by `attribute`. About everything, `""`, `own` says what the database keeps for itself. The last line has the `whole` file: the fixed `log` for new writes, the `journal` of who wrote what, and the files with the `facts`. Things are packed together, so each gets its part of the packed bytes by what it was before. Of a large database only about 400 blocks are read, evenly apart: then, or when a part of it is damaged, `all_was_read` is false, the sum is still right, the parts are about right, and something small may be missing. That takes about 0.1 s, in which nobody else gets an answer. What is only in the log yet isn't counted |
 | `{"follow": [name, ...]}` | What is true, and then what is different after each change. With `since`, only what is different after that number, so nothing is missed between two connections. If nothing is, only the `number` comes. If the database never had that number, `starts_over` comes, and then all that is true |
 
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.
@@ -139,8 +147,13 @@ So a very busy one gets a partition of its own. Moving one that is there already
 compressed. On two hours of the fleet's own data that took 45% of the room it did before. What was merged is in blocks of 64 KB instead of 16, so the first look at a fact that isn't in memory takes about 0.1 ms instead of 0.03.
 Files from before this are read as they are, and become compact when they are merged.
 
-**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. It only happens while all is well: every copy of both roots could be read and is the same, and no write was missed since. Otherwise the room is used again as ever, and goes back after another opening.
+**Giving room back.** What neither of the two newest roots names goes back to the device (`nobody_needs`), also what was half written when the power went. The service makes a hole in its file there. Other devices may do nothing. It only happens while every root that could come back is known, and no write was missed since. Otherwise the room is used again as ever, and goes back after another opening.
 The file system may keep the old bytes where nobody can clear them. So on such a device `forget` hides something, but always says that it may still be somewhere.
+
+**Opening.** A root says which files there are, and the two newest are kept. After a power cut the older one may not lead to all that is there, so opening saves one more where that's needed, and from then on either can be lost.
+If a root can't be read, it may be the newest, and come back later. Then nothing is written but the first block, if that is damaged, and who only reads leaves everything as it was. The first write replaces both roots first, by some that count as newer, and repairs the ring. A root counts by what was saved when it was written, and then by how many came before it. So of two openings that couldn't see each other's roots, the one that saved more wins, and a write that was cut off before anyone was told never wins over one that was told. One case is left: two sides that couldn't see each other, each of one or more openings, and that were both told nothing, but refused or cut off in a write for which they had already written files. Nothing tells which of them is right, so the database may then say that it's damaged.
+If the root that is there is in one copy only, it may be far behind, and its files may be gone. So that first write reads all files before, and is refused with `Unreadable` if one is damaged. Another opening may find the right root. If both stay that way, the database can only be read.
+If the older root can't lead to all without the hidden one, opening says that the disk can't be read now (`Io`), and not that it's damaged. A record that is too large for the ring has a block there, which says before any root has it that it may be in one, and then that it's saved. So if it was cut off, who can't read all roots says `Io` too. That holds for as long as that root can't be read, as nothing else tells whether the record is in it: see what it doesn't do. Clearing the ring leaves blocks that say up to where it was. If its two copies together hold more than one round, one of them is behind, and that is said too. Merging, erasing and putting in files wait until something is written, and until then an erase says that it may still be somewhere.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.
@@ -150,15 +163,15 @@ disk forgets the oldest moments first, whole files at a time. As much room as al
 Each is tested by a disk that fails. Every failure names its seed, and most have a rule in `rules.toml`, which takes the code that sees to it out and wants a test to fail.
 
 - What was committed is there after a power cut at any moment, and what wasn't is gone as a whole.
-- Damage to one copy is repaired. Damage to both is said, and never gives a wrong answer. The one exception is the very last record, which looks like a power cut.
+- Damage to one copy is repaired, but for one case below. Damage to both is said, and never gives a wrong answer. The one exception is the very last record, which looks like a power cut.
 - No bytes on a disk, and no record from outside, make it crash.
 - What was forgotten is in no block of either copy once it says so.
 - A user can't tell what they may not see from what isn't there.
 
 ```sh
-frde-db/tests.sh                                  # all of its tests, and ./os check has them too
-frde-db/tests.sh runs/tests/chaos.frde            # one file
-frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
+./os test database                                # all of its tests, and ./os check has them too
+./os test db_runs chaos                           # one file
+./os program db_finance frde-db/bench/store.frde
 ```
 
 ## What it doesn't do
@@ -177,6 +190,8 @@ frde-db/d.sh $PWD/frde-db/bench/store.frde -o target/bench && target/bench
 - Files can use about 25 to 40% of a disk for what is true now. The rest is the second copy and the room to merge.
 - A version from before files were compact (January 2027) can't read newer files. Keep a copy of the database if you may want to go back.
 - A copy that is too far behind for the journal starts from a copy of the disk.
+- **One place that can't be read can keep it from opening**, if it's one of the four that say which files there are, and the last large write was cut off. Large is what takes more than a quarter of the ring. Nothing is lost, but it can't be read either until that place can. If it stays that way, write zeros over it, which also makes most disks replace it. Then it opens with all that anyone was told of, but for a case in which that place had the only root with the last large write.
+- A large record from a version before January 2, 2027 left nothing in the ring while it was written. If the newest root can't be read the very first time that a newer one opens such a disk, that record can be missing without a word, as before. Once all roots could be read, that's over.
 - What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing. Only a search backwards through the transactions passes over a damaged part without a word.
 - A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.
 - Nothing spans two partitions in one transaction, and nothing speaks over a network yet, only through a socket on the same computer.

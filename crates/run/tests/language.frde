@@ -432,12 +432,16 @@ fn built_ins_are_paid_for_long_texts_also_if_they_do_not_look_at_them() {
     assert!(steps("'x'.repeat(160000)") > steps("'x'") + 100 * 160_000 / 20);
 }
 
+fn on_a_stack_smaller_than_the_kernels(test: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new().stack_size(2 << 20).spawn(test).unwrap().join().unwrap();
+}
+fn a_large_file() -> String {
+    format!("export const a = 1 //{}", "x".repeat(200_000))
+}
+
 #[test]
 fn nothing_runs_away() {
-    all_that_is_built_in_with_the_worst_values();
-    long_code_is_paid_for();
-    large_apps_are_paid_for();
-    let on_a_stack_smaller_than_the_kernels = || {
+    on_a_stack_smaller_than_the_kernels(|| {
         fails("while (true) {}", "too long");
         fails("for (;;) try { while (true) {} } catch (e) {}", "too long");
         fails("const f = () => f(); f()", "too deeply");
@@ -471,12 +475,17 @@ fn nothing_runs_away() {
         let exports: String = (0..4000).map(|n| format!("export const a{n} = 1\n")).collect();
         let names = format!("import {{{}}} from 'l'", "a3999,".repeat(20_000));
         assert!(put_together_quickly(&names, vec![("l.js", &exports)]).is_ok());
-        let large = format!("export const a = 1 //{}", "x".repeat(200_000));
+        let large = a_large_file();
         assert!(put_together_quickly(&"import 'l'\n".repeat(5000), vec![("l.js", &large)]).is_ok());
         let chain: Vec<(String, String)> = (0..200).map(|n| (format!("f{n}"), format!("import 'f{}'", n + 1))).collect();
         let chain = chain.iter().map(|(p, c)| (p.as_str(), c.as_str())).collect();
         assert!(put_together_quickly("import 'f0'", chain).unwrap_err().contains("over 64 deep"));
+    });
+}
 
+#[test]
+fn what_an_app_does_at_its_start_and_in_each_tick_is_paid_for() {
+    on_a_stack_smaller_than_the_kernels(|| {
         let many = |n: usize, part: &str| part.repeat(n);
         let rest = "\nfunction tick() {} function view() { return ['x'] }";
         let slow = [
@@ -507,7 +516,14 @@ fn nothing_runs_away() {
             println!("{what}: {each} for a step, {ticks} ticks");
             assert!(each < cost::MOST_WORK_FOR_NEARLY_ALL_STEPS, "{what}: {each} for a step, {ticks} ticks");
         }
+    });
+}
+
+const PARTS_AS_TOGETHER_THEY_TAKE_LONGER_THAN_ALL_ELSE: usize = 4;
+fn whatever_goes_on_forever_is_paid_for(part: usize) {
+    on_a_stack_smaller_than_the_kernels(move || {
         let long = "let a = 'x'.repeat(900000), b = 'x'.repeat(899999) + 'x', l = Array(1000).fill(a), m = new Map([[a, 1]]), n = '1'.repeat(900000);";
+        let large = a_large_file();
         let variables = format!("let {}z = 1;", (0..30_000).map(|n| format!("v{n},")).collect::<String>());
         let slow = [
             ("finding a variable", format!("{variables} while (true) z")),
@@ -562,7 +578,7 @@ fn nothing_runs_away() {
             ("calls", "const f = (a, b) => a; while (true) f(1, 2)".into()),
             ("printing", "while (true) print('hello')".into()),
         ];
-        for (what, code) in slow {
+        for (what, code) in slow.into_iter().skip(part).step_by(PARTS_AS_TOGETHER_THEY_TAKE_LONGER_THAN_ALL_ELSE) {
             let host = files(vec![("l.js", &large)]);
             let start = worked();
             let ran = fos_run::script(&code, &host);
@@ -571,10 +587,26 @@ fn nothing_runs_away() {
             println!("{what}: {each} for a step ({})", ran.error.unwrap());
             assert!(each < cost::MOST_WORK_FOR_NEARLY_ALL_STEPS, "{what}: {each} for a step");
         }
-    };
-    std::thread::Builder::new().stack_size(2 << 20).spawn(on_a_stack_smaller_than_the_kernels).unwrap().join().unwrap();
+    });
+}
+#[test]
+fn whatever_goes_on_forever_is_paid_for_a() {
+    whatever_goes_on_forever_is_paid_for(0);
+}
+#[test]
+fn whatever_goes_on_forever_is_paid_for_b() {
+    whatever_goes_on_forever_is_paid_for(1);
+}
+#[test]
+fn whatever_goes_on_forever_is_paid_for_c() {
+    whatever_goes_on_forever_is_paid_for(2);
+}
+#[test]
+fn whatever_goes_on_forever_is_paid_for_d() {
+    whatever_goes_on_forever_is_paid_for(3);
 }
 
+#[test]
 fn all_that_is_built_in_with_the_worst_values() {
     let small_objects_that_take_far_more_room_as_json = "(() => { let o = {a: 0}; for (let i = 0; i < 30; i++) o = {a: o}; return Array(24).fill(Array(1000).fill(o)) })()";
     let make = [

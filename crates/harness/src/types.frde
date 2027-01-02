@@ -4,6 +4,8 @@ use fos_app::{Change, Input, MemoryForApps, Press};
 use fos_ui::{Node, Spot};
 use fos_json::{FromJson, Map, ToJson, Value};
 pub use fos_layout::Layout;
+#[cfg(feature = "programs")]
+use crate::{ProgramRun, Programs, Window};
 
 pub const MAX_PATH: usize = 120;
 pub const MAX_NOTICE: usize = 300;
@@ -270,6 +272,9 @@ pub enum Command {
     Notice { text: String },
     #[json(rename = "web.request")]
     Web(Web),
+    #[cfg(feature = "programs")]
+    #[json(rename = "program.run")]
+    Program(ProgramRun),
     #[json(rename = "power")]
     Power { reboot: bool },
     #[json(rename = "system.update")]
@@ -407,6 +412,8 @@ impl Command {
             MessageSend { to, body } => format!("Send a message to {to}: {body}"),
             Notice { text } => format!("Say: {text}"),
             Web(w) => w.describe(),
+            #[cfg(feature = "programs")]
+            Program(p) => p.describe(),
             Power { reboot: true } => "Restart the computer".into(),
             Power { reboot: false } => "Shut the computer down".into(),
             Update => "Update the system".into(),
@@ -447,6 +454,8 @@ pub enum EffectKind {
     Model { turn: u64 },
     Send { to: String, body: String },
     Web(Web),
+    #[cfg(feature = "programs")]
+    Program(ProgramRun),
     Power { reboot: bool },
     Update { from: String },
     App {
@@ -460,24 +469,37 @@ pub enum EffectKind {
 }
 
 impl EffectKind {
+    #[cfg(feature = "programs")]
+    pub(crate) fn is_a_program(&self) -> bool {
+        matches!(self, EffectKind::Program(_))
+    }
+    #[cfg(not(feature = "programs"))]
+    pub(crate) fn is_a_program(&self) -> bool {
+        false
+    }
     pub fn repeatable(&self) -> bool {
         let only_asks = matches!(self, EffectKind::Model { .. });
         let is_ignored_once_it_is_updated = matches!(self, EffectKind::Update { .. });
         let leaves_the_app_as_it_was_until_it_is_done = matches!(self, EffectKind::App { .. });
+        let nothing_of_it_stays_until_it_is_done = self.is_a_program();
         match self {
             EffectKind::Web(w) => w.repeatable(),
-            _ => only_asks || is_ignored_once_it_is_updated || leaves_the_app_as_it_was_until_it_is_done,
+            _ => only_asks || is_ignored_once_it_is_updated || leaves_the_app_as_it_was_until_it_is_done || nothing_of_it_stays_until_it_is_done,
         }
     }
     pub fn watches(&self) -> bool {
         matches!(self, EffectKind::Web(w) if w.watch)
     }
-    pub(crate) fn forget_what_an_app_was_given(&mut self) -> bool {
-        let EffectKind::App { input, .. } = self else { return false };
-        core::mem::replace(input, Input::Tick) != Input::Tick
+    pub(crate) fn forget_what_it_was_given(&mut self) -> bool {
+        match self {
+            EffectKind::App { input, .. } => core::mem::replace(input, Input::Tick) != Input::Tick,
+            #[cfg(feature = "programs")]
+            EffectKind::Program(p) => p.forget(),
+            _ => false,
+        }
     }
     pub fn needs_network(&self) -> bool {
-        !matches!(self, EffectKind::Power { .. } | EffectKind::App { .. })
+        !matches!(self, EffectKind::Power { .. } | EffectKind::App { .. }) && !self.is_a_program()
     }
 }
 
@@ -695,6 +717,10 @@ pub enum Body {
     },
     DiskChanged { disk: Disk },
     MemoryChanged { for_apps: MemoryForApps },
+    #[cfg(feature = "programs")]
+    ProgramsChanged { programs: Option<Programs> },
+    #[cfg(feature = "programs")]
+    WindowChanged { window: Option<Window> },
     CommandRejected { command: Value, reason: String },
     EffectRequested {
         id: u64,
@@ -708,6 +734,9 @@ pub enum Body {
         id: u64,
         #[json(rename = "saw", default, skip_serializing_if = "Vec::is_empty")]
         apps_may_have_shown_the_model: FilesItMayQuote,
+        #[cfg(feature = "programs")]
+        #[json(rename = "given", default, skip_serializing_if = "Vec::is_empty")]
+        a_program_is_given: FilesItMayQuote,
     },
     EffectRetry { id: u64, not_before: u64, reason: String },
     EffectFinished {
@@ -837,6 +866,6 @@ fn is_one(n: &u64) -> bool {
     *n == 1
 }
 
-fn is_zero(n: &u64) -> bool {
+pub(crate) fn is_zero(n: &u64) -> bool {
     *n == 0
 }

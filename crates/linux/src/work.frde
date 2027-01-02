@@ -1,0 +1,756 @@
+use crate::{
+    calls::Answer, memory::{up, From, Memory, Region}, node::LARGEST_FILE, number::*, open::{random_bytes, Files, No, MOST_AT_ONCE, MOST_OPEN, NOT_YET}, signal::*, start::{MOST_GIVEN_TO_IT, SIZE_OF_THE_STACK}, tasks::{Linux, Lock, Place, Process, Task, Waits, WaitsForALock}, words::{half, word, Words}, Machine, May, Nanoseconds, PAGE, PAGE_BYTES, RAX,
+};
+use alloc::{rc::Rc, string::String, vec, vec::Vec};
+use core::cell::RefCell;
+
+const SECOND: u64 = 1_000_000_000;
+pub const CLONE_VM: u64 = 0x100;
+const CLONE_FS: u64 = 0x200;
+const CLONE_FILES: u64 = 0x400;
+const CLONE_SIGHAND: u64 = 0x800;
+pub const CLONE_VFORK: u64 = 0x4000;
+const CLONE_PARENT: u64 = 0x8000;
+const CLONE_THREAD: u64 = 0x1_0000;
+const CLONE_SETTLS: u64 = 0x8_0000;
+const CLONE_PARENT_SETTID: u64 = 0x10_0000;
+const CLONE_CHILD_CLEARTID: u64 = 0x20_0000;
+const CLONE_CHILD_SETTID: u64 = 0x100_0000;
+const CLONE_CLEAR_SIGHAND: u64 = 1 << 32;
+const MOST_ARGS: usize = 4096;
+const PROCESSORS: u64 = 1;
+
+fn may(protection: u64) -> May {
+    May { read: protection & PROT_READ != 0, write: protection & PROT_WRITE != 0, run: protection & PROT_EXEC != 0 }
+}
+
+impl<M: Machine> Linux<M> {
+    pub fn map(&mut self, t: i32, [at, len, protection, flags, fd, offset]: [u64; 6]) -> Answer {
+        let may = may(protection);
+        let memory = self.memory(t)?;
+        if len == 0 || offset % PAGE_BYTES != 0 {
+            return Err(EINVAL.into());
+        }
+        if offset > LARGEST_FILE {
+            return Err(EOVERFLOW.into());
+        }
+        let (shared, from) = match flags & MAP_TYPE {
+            MAP_SHARED | MAP_SHARED_VALIDATE if flags & MAP_ANONYMOUS != 0 => {
+                let n = self.nodes.file(0o600, 0);
+                n.set_len(&self.m, up(len).ok_or(ENOMEM)?, 0)?;
+                (true, From::File { node: n, at: 0 })
+            }
+            MAP_PRIVATE | MAP_DROPPABLE if flags & MAP_ANONYMOUS != 0 => (false, From::Nothing),
+            kind @ (MAP_SHARED | MAP_PRIVATE | MAP_SHARED_VALIDATE) => {
+                let o = self.get(t, fd as i32)?;
+                let n = o.node().ok_or(ENODEV)?;
+                let shared = kind != MAP_PRIVATE;
+                if o.flags.get() & O_ACCMODE == O_WRONLY || shared && may.write && o.flags.get() & O_ACCMODE != O_RDWR {
+                    return Err(EACCES.into());
+                }
+                match &n.is {
+                    crate::node::Is::File(_) => (shared, From::File { node: n.clone(), at: offset }),
+                    crate::node::Is::Device(crate::node::Device::Zero) => (false, From::Nothing),
+                    _ => return Err(ENODEV.into()),
+                }
+            }
+            _ => return Err(EINVAL.into()),
+        };
+        let at = memory.borrow_mut().add(at, len, flags, |end| Region { end, may, shared, from, name: "" })?;
+        Ok(at)
+    }
+    pub fn protect(&mut self, t: i32, at: u64, len: u64, protection: u64) -> Answer {
+        self.memory(t)?.borrow_mut().allow(at, len, may(protection))?;
+        Ok(0)
+    }
+    pub fn unmap(&mut self, t: i32, at: u64, len: u64) -> Answer {
+        self.memory(t)?.borrow_mut().unmap(at, len)?;
+        Ok(0)
+    }
+    pub fn end_of_data(&mut self, t: i32, to: u64) -> Answer {
+        Ok(self.memory(t)?.borrow_mut().set_end_of_data(to))
+    }
+    pub fn remap(&mut self, t: i32, at: u64, old: u64, new: u64, flags: u64, to: u64) -> Answer {
+        let (may_move, fixed) = (flags & 1 != 0, flags & 2 != 0);
+        Ok(self.memory(t)?.borrow_mut().resize(at, old, new, may_move, fixed.then_some(to))?)
+    }
+    pub fn advise(&mut self, t: i32, at: u64, len: u64, what: u64) -> Answer {
+        const NOT_NEEDED: u64 = 4;
+        if what == NOT_NEEDED {
+            self.memory(t)?.borrow_mut().forget(at, len)?;
+        }
+        Ok(0)
+    }
+
+    pub fn put_words_of_four(&mut self, t: i32, all: &[(u64, u32)]) -> Answer {
+        for (at, v) in all.iter().filter(|(at, _)| *at != 0) {
+            self.put(t, *at, &v.to_le_bytes())?;
+        }
+        Ok(0)
+    }
+    pub fn random(&mut self, t: i32, to: u64, len: u64) -> Answer {
+        let all = random_bytes(&self.m, len.min(MOST_AT_ONCE as u64) as usize);
+        self.put(t, to, &all)?;
+        Ok(all.len() as u64)
+    }
+    pub fn system_name(&mut self, t: i32, to: u64) -> Answer {
+        const LENGTH_OF_EACH: usize = 65;
+        let mut w = Words::default();
+        for (n, part) in ["Linux", "frde", "6.8.0", "#1 frde_os", "x86_64", "(none)"].iter().enumerate() {
+            w = w.bytes(part.as_bytes()).up_to((n + 1) * LENGTH_OF_EACH);
+        }
+        self.put(t, to, &w.0)?;
+        Ok(0)
+    }
+    pub fn system_facts(&mut self, t: i32, to: u64) -> Answer {
+        let free = self.m.bytes_left() as u64;
+        let w = Words::default().word(self.now.get() / SECOND).word(0).word(0).word(0).word(free * 2).word(free).word(0).word(0).word(0).word(0).quarter(self.tasks.len() as u16).quarter(0).half(0).word(0).word(0).half(1);
+        self.put(t, to, &w.up_to(112).0)?;
+        Ok(0)
+    }
+    pub fn limits(&mut self, t: i32, which: u64, new: u64, old: u64) -> Answer {
+        let _every_limit_stays_as_it_is = new;
+        let is = match which {
+            3 => SIZE_OF_THE_STACK,
+            4 => 0,
+            7 => MOST_OPEN as u64,
+            0..=15 => u64::MAX,
+            _ => return Err(EINVAL.into()),
+        };
+        if old != 0 {
+            let most = if which == 3 { u64::MAX } else { is };
+            self.put(t, old, &Words::default().word(is).word(most).0)?;
+        }
+        Ok(0)
+    }
+    pub fn usage(&mut self, t: i32, to: u64) -> Answer {
+        let worked = self.now.get() - self.process(t)?.began;
+        let w = Words::default().word(worked / SECOND).word(worked % SECOND / 1000);
+        self.put(t, to, &w.up_to(144).0)?;
+        Ok(0)
+    }
+    pub fn times(&mut self, t: i32, to: u64) -> Answer {
+        let ticks = self.now.get() / (SECOND / 100);
+        if to != 0 {
+            self.put(t, to, &Words::default().word(ticks).up_to(32).0)?;
+        }
+        Ok(ticks)
+    }
+    pub fn capabilities(&mut self, t: i32, _head: u64, to: u64) -> Answer {
+        if to != 0 {
+            self.put(t, to, &[0; 24])?;
+        }
+        Ok(0)
+    }
+    pub fn processors(&mut self, t: i32, len: u64, to: u64) -> Answer {
+        if len < 8 {
+            return Err(EINVAL.into());
+        }
+        self.put(t, to, &PROCESSORS.to_le_bytes())?;
+        Ok(8)
+    }
+    pub fn prctl(&mut self, t: i32, what: u64, with: u64) -> Answer {
+        match what {
+            15 => {
+                let mut name = self.memory(t)?.borrow_mut().text(&self.m, with)?.into_bytes();
+                name.truncate(15);
+                if let Some(task) = self.tasks.get_mut(&t) {
+                    task.name = name;
+                }
+                Ok(0)
+            }
+            16 => {
+                let name = self.tasks.get(&t).map_or(vec![], |t| t.name.clone());
+                self.put(t, with, &Words(name).up_to(16).0)?;
+                Ok(0)
+            }
+            3 => Ok(1),
+            1 | 4 | 8 | 24 | 29 | 36 | 38 | 0x59616d61 | 0x53564d41 => Ok(0),
+            _ => Err(EINVAL.into()),
+        }
+    }
+    pub fn set_segment(&mut self, t: i32, what: u64, at: u64) -> Answer {
+        let (gs, fs) = (0x1001, 0x1002);
+        let task = self.tasks.get_mut(&t).ok_or(ESRCH)?;
+        if (what == gs || what == fs) && at >= crate::FIRST_THAT_NO_PROGRAM_HAS {
+            return Err(EPERM.into());
+        }
+        let is = match what {
+            0x1001 => {
+                task.registers.gs = at;
+                return Ok(0);
+            }
+            0x1002 => {
+                task.registers.fs = at;
+                return Ok(0);
+            }
+            0x1003 => task.registers.fs,
+            0x1004 => task.registers.gs,
+            _ => return Err(EINVAL.into()),
+        };
+        self.put(t, at, &is.to_le_bytes())?;
+        Ok(0)
+    }
+
+    fn clock_of(&self, which: u64) -> Result<Nanoseconds, Errno> {
+        match which {
+            0 | 5 | 8 | 11 => Ok(self.m.since_1970()),
+            1 | 2 | 3 | 4 | 6 | 7 | 9 => Ok(self.m.since_the_start()),
+            n if (n as i32) < 0 => Ok(self.m.since_the_start()),
+            _ => Err(EINVAL),
+        }
+    }
+    pub fn time_of(&mut self, t: i32, which: u64, to: u64) -> Answer {
+        let now = self.clock_of(which)?;
+        self.put(t, to, &Words::default().word(now / SECOND).word(now % SECOND).0)?;
+        Ok(0)
+    }
+    pub fn smallest_time(&mut self, t: i32, to: u64) -> Answer {
+        if to != 0 {
+            self.put(t, to, &Words::default().word(0).word(1).0)?;
+        }
+        Ok(0)
+    }
+    pub fn time_of_day(&mut self, t: i32, to: u64) -> Answer {
+        let now = self.m.since_1970();
+        if to != 0 {
+            self.put(t, to, &Words::default().word(now / SECOND).word(now % SECOND / 1000).0)?;
+        }
+        Ok(0)
+    }
+    pub fn seconds(&mut self, t: i32, to: u64) -> Answer {
+        let s = self.m.since_1970() / SECOND;
+        if to != 0 {
+            self.put(t, to, &s.to_le_bytes())?;
+        }
+        Ok(s)
+    }
+    pub fn time_at(&self, t: i32, at: u64) -> Result<Nanoseconds, Errno> {
+        let b = self.bytes(t, at, 16)?;
+        let (s, ns) = (word(&b, 0), word(&b, 8));
+        if s as i64 >= 0 && ns < SECOND { Ok(s.saturating_mul(SECOND).saturating_add(ns)) } else { Err(EINVAL) }
+    }
+    pub fn time_to_wait_in_nanoseconds(&self, t: i32, at: u64) -> Result<i64, Errno> {
+        if at == 0 { Ok(-1) } else { Ok(self.time_at(t, at)?.min(i64::MAX as u64) as i64) }
+    }
+    pub fn time_to_wait_in_microseconds(&self, t: i32, at: u64) -> Result<i64, Errno> {
+        if at == 0 {
+            return Ok(-1);
+        }
+        let b = self.bytes(t, at, 16)?;
+        Ok(word(&b, 0).saturating_mul(SECOND).saturating_add(word(&b, 8).saturating_mul(1000)).min(i64::MAX as u64) as i64)
+    }
+    pub fn until(&self, t: i32, wait: i64) -> Option<Nanoseconds> {
+        (wait >= 0).then(|| self.waits_since(t).saturating_add(wait as u64))
+    }
+    pub fn sleep(&mut self, t: i32, which: u64, flags: u64, at: u64) -> Answer {
+        const BY_THE_CLOCK: u64 = 1;
+        let wait = self.time_at(t, at)?;
+        let until = if flags & BY_THE_CLOCK != 0 { self.now.get().saturating_add(wait.saturating_sub(self.clock_of(which)?)) } else { self.waits_since(t).saturating_add(wait) };
+        if until <= self.now.get() { Ok(0) } else { Err(No::NotYet { until: Some(until) }) }
+    }
+    pub fn alarm(&mut self, t: i32, seconds: u64) -> Answer {
+        let before = self.replace_alarm(t, seconds.saturating_mul(SECOND), 0)?.0;
+        Ok(before.div_ceil(SECOND))
+    }
+    fn replace_alarm(&mut self, t: i32, after: Nanoseconds, every: Nanoseconds) -> Result<(Nanoseconds, Nanoseconds), Errno> {
+        let now = self.now.get();
+        let p = self.processes.get_mut(&self.tasks.get(&t).ok_or(ESRCH)?.process).ok_or(ESRCH)?;
+        let before = (p.alarm.map_or(0, |a| a.saturating_sub(now).max(1)), p.alarm_every);
+        (p.alarm, p.alarm_every) = ((after > 0).then(|| now.saturating_add(after)), every);
+        Ok(before)
+    }
+    fn alarm_as_linux_writes_it((after, every): (Nanoseconds, Nanoseconds)) -> Vec<u8> {
+        Words::default().word(every / SECOND).word(every % SECOND / 1000).word(after / SECOND).word(after % SECOND / 1000).0
+    }
+    pub fn get_alarm(&mut self, t: i32, which: u64, to: u64) -> Answer {
+        let p = self.process(t)?;
+        let is = if which == 0 { (p.alarm.map_or(0, |a| a.saturating_sub(self.now.get())), p.alarm_every) } else { (0, 0) };
+        self.put(t, to, &Self::alarm_as_linux_writes_it(is))?;
+        Ok(0)
+    }
+    pub fn set_alarm(&mut self, t: i32, which: u64, new: u64, old: u64) -> Answer {
+        if which != 0 {
+            return Err(EINVAL.into());
+        }
+        let b = self.bytes(t, new, 32)?;
+        let time = |n: usize| word(&b, n).saturating_mul(SECOND).saturating_add(word(&b, n + 8).saturating_mul(1000));
+        let before = self.replace_alarm(t, time(16), time(0))?;
+        if old != 0 {
+            self.put(t, old, &Self::alarm_as_linux_writes_it(before))?;
+        }
+        Ok(0)
+    }
+
+    pub fn clear_when_it_ends(&mut self, t: i32, at: u64) -> Answer {
+        self.tasks.get_mut(&t).ok_or(ESRCH)?.cleared_when_it_ends = at;
+        Ok(t as u64)
+    }
+    pub fn set_locks(&mut self, t: i32, at: u64) -> Answer {
+        self.tasks.get_mut(&t).ok_or(ESRCH)?.locks = at;
+        Ok(0)
+    }
+    pub fn clone_by_list(&mut self, t: i32, at: u64, len: u64) -> Answer {
+        if len < 64 {
+            return Err(EINVAL.into());
+        }
+        let b = self.bytes(t, at, len.min(128))?;
+        let [flags, _, child, parent, by, stack, size, tls] = [0, 1, 2, 3, 4, 5, 6, 7].map(|n| word(&b, n * 8));
+        let top = if stack == 0 { 0 } else { stack.checked_add(size).ok_or(EINVAL)? };
+        self.clone_task(t, flags & !0xff | by & 0xff, top, parent, child, tls)
+    }
+    pub fn clone_task(&mut self, t: i32, flags: u64, stack: u64, parent_at: u64, child_at: u64, tls: u64) -> Answer {
+        let has = |f: u64| flags & f != 0;
+        let me = self.tasks.get(&t).ok_or(ESRCH)?;
+        if let Some(child) = me.child_that_uses_its_memory {
+            let mine = self.memory(t)?;
+            if self.processes.get(&child).is_some_and(|c| Rc::ptr_eq(&c.memory, &mine)) {
+                return Err(NOT_YET);
+            }
+            if let Some(task) = self.tasks.get_mut(&t) {
+                task.child_that_uses_its_memory = None;
+            }
+            return Ok(child as u64);
+        }
+        if has(CLONE_THREAD) && !(has(CLONE_VM) && has(CLONE_SIGHAND)) || has(CLONE_SIGHAND) && !has(CLONE_VM) {
+            return Err(EINVAL.into());
+        }
+        if has(CLONE_SETTLS) && tls >= crate::FIRST_THAT_NO_PROGRAM_HAS {
+            return Err(EPERM.into());
+        }
+        let id = self.next_number()?;
+        let now = self.now.get();
+        let me = self.tasks.get(&t).ok_or(ESRCH)?;
+        let mut registers = me.registers.clone();
+        registers.general[RAX] = 0;
+        if stack != 0 {
+            registers.stack = stack;
+        }
+        if has(CLONE_SETTLS) {
+            registers.fs = tls;
+        }
+        let keeps_the_other_stack = !has(CLONE_VM) || has(CLONE_VFORK);
+        let task = Task {
+            process: if has(CLONE_THREAD) { me.process } else { id }, registers, blocked: me.blocked, blocked_after_this_call: None, waiting: Waiting::default(), other_stack: if keeps_the_other_stack { me.other_stack } else { OtherStack::none() },
+            cleared_when_it_ends: if has(CLONE_CHILD_CLEARTID) { child_at } else { 0 }, locks: 0, name: me.name.clone(), waits: None, done_of_this_call: 0, child_that_uses_its_memory: None,
+        };
+        let p = self.process(t)?;
+        let memory = if has(CLONE_VM) { p.memory.clone() } else { Rc::new(RefCell::new(p.memory.borrow_mut().same_for_a_child(&self.m)?)) };
+        if has(CLONE_CHILD_SETTID) {
+            memory.borrow_mut().write(&self.m, child_at, &id.to_le_bytes())?;
+        }
+        if has(CLONE_PARENT_SETTID) {
+            p.memory.borrow_mut().write(&self.m, parent_at, &id.to_le_bytes())?;
+        }
+        if !has(CLONE_THREAD) {
+            let mut actions = p.actions.borrow().clone();
+            if has(CLONE_CLEAR_SIGHAND) {
+                actions.iter_mut().filter(|a| a.handler != IGNORED).for_each(|a| *a = Action::default());
+            }
+            let place = Place { folder: p.place.borrow().folder.clone(), rights_taken_away: p.place.borrow().rights_taken_away };
+            let files: Files<M> = p.files.borrow().clone();
+            let new = Process {
+                parent: if has(CLONE_PARENT) { p.parent } else { self.process_of(t) }, group: p.group, session: p.session, memory,
+                files: if has(CLONE_FILES) { p.files.clone() } else { Rc::new(RefCell::new(files)) }, place: if has(CLONE_FS) { p.place.clone() } else { Rc::new(RefCell::new(place)) },
+                actions: if has(CLONE_SIGHAND) { p.actions.clone() } else { Rc::new(RefCell::new(actions)) },
+                waiting: Waiting::default(), path: p.path.clone(), args: p.args.clone(), words_around_it: p.words_around_it.clone(), tells_its_parent_by: (flags & 0xff) as u32, alarm: None, alarm_every: 0, began: now, tasks: 0,
+            };
+            self.processes.insert(id, new);
+        }
+        self.add_task(id, task);
+        if has(CLONE_VFORK) && !has(CLONE_THREAD) && has(CLONE_VM) {
+            if let Some(task) = self.tasks.get_mut(&t) {
+                task.child_that_uses_its_memory = Some(id);
+            }
+            return Err(NOT_YET);
+        }
+        Ok(id as u64)
+    }
+    pub fn execute(&mut self, t: i32, _folder: i32, path: u64, args: u64, words: u64, _flags: u64) -> Answer {
+        let path = self.text(t, path)?;
+        let (args, words) = (self.list_of_texts(t, args)?, self.list_of_texts(t, words)?);
+        self.start_another(t, &path, args, words)?;
+        Err(No::RegistersAreSet)
+    }
+    fn list_of_texts(&self, t: i32, at: u64) -> Result<Vec<Vec<u8>>, Errno> {
+        let mut all = vec![];
+        let mut bytes = 0;
+        if at == 0 {
+            return Ok(all);
+        }
+        let memory = self.memory(t)?;
+        let mut memory = memory.borrow_mut();
+        loop {
+            let one = memory.word(&self.m, at + all.len() as u64 * 8)?;
+            if one == 0 {
+                return Ok(all);
+            }
+            if all.len() >= MOST_ARGS {
+                return Err(Errno(7));
+            }
+            let mut text = vec![];
+            loop {
+                let here = one + text.len() as u64;
+                let part = memory.read(&self.m, here, PAGE - (here % PAGE_BYTES) as usize)?;
+                if let Some(end) = part.iter().position(|b| *b == 0) {
+                    text.extend_from_slice(&part[..end]);
+                    break;
+                }
+                text.extend_from_slice(&part);
+                if bytes + text.len() > MOST_GIVEN_TO_IT {
+                    return Err(Errno(7));
+                }
+            }
+            bytes += text.len();
+            all.push(text);
+        }
+    }
+    pub fn exit(&mut self, t: i32, status: u64) -> Answer {
+        self.end_task(t, (status as u32 & 0xff) << 8);
+        Err(No::RegistersAreSet)
+    }
+    pub fn exit_all(&mut self, t: i32, status: u64) -> Answer {
+        self.end_process(self.process_of(t), (status as u32 & 0xff) << 8);
+        Err(No::RegistersAreSet)
+    }
+    fn child_that_ended(&self, me: i32, which: impl Fn(i32, i32) -> bool) -> Result<Option<(i32, u32)>, Errno> {
+        if let Some((id, g)) = self.gone.iter().find(|(id, g)| g.parent == me && which(**id, g.group)) {
+            return Ok(Some((*id, g.status)));
+        }
+        if self.processes.iter().any(|(id, p)| p.parent == me && which(*id, p.group)) { Ok(None) } else { Err(ECHILD) }
+    }
+    pub fn wait_for_a_child(&mut self, t: i32, which: i32, status_at: u64, options: u64, usage: u64) -> Answer {
+        const DOES_NOT_WAIT: u64 = 1;
+        let me = self.process_of(t);
+        let my_group = self.process(t)?.group;
+        let found = self.child_that_ended(me, |id, group| match which {
+            -1 => true,
+            0 => group == my_group,
+            n if n > 0 => id == n,
+            n => group == n.wrapping_neg(),
+        })?;
+        let Some((id, status)) = found else { return if options & DOES_NOT_WAIT != 0 { Ok(0) } else { Err(NOT_YET) } };
+        if status_at != 0 {
+            self.put(t, status_at, &status.to_le_bytes())?;
+        }
+        if usage != 0 {
+            self.put(t, usage, &[0; 144])?;
+        }
+        self.gone.remove(&id);
+        Ok(id as u64)
+    }
+    pub fn wait_for_id(&mut self, t: i32, kind: u64, which: i32, to: u64, options: u64) -> Answer {
+        const DOES_NOT_WAIT: u64 = 1;
+        const WANTS_THOSE_THAT_ENDED: u64 = 4;
+        const LEAVES_IT: u64 = 0x100_0000;
+        if options & WANTS_THOSE_THAT_ENDED == 0 || kind > 2 {
+            return Err(EINVAL.into());
+        }
+        let found = self.child_that_ended(self.process_of(t), |id, group| match kind {
+            0 => true,
+            1 => id == which,
+            _ => group == which,
+        })?;
+        let Some((id, status)) = found else {
+            if options & DOES_NOT_WAIT == 0 {
+                return Err(NOT_YET);
+            }
+            if to != 0 {
+                self.put(t, to, &[0; 128])?;
+            }
+            return Ok(0);
+        };
+        if to != 0 {
+            let code = if status & 0x7f == 0 { 1 } else { 2 };
+            self.put(t, to, &Signal { number: SIGCHLD, code, about: About::Child { process: id, status } }.known())?;
+        }
+        if options & LEAVES_IT == 0 {
+            self.gone.remove(&id);
+        }
+        Ok(0)
+    }
+    pub fn parent_of(&self, t: i32) -> Answer {
+        Ok(self.process(t)?.parent as u64)
+    }
+    fn process_or_own(&self, t: i32, id: i32) -> Result<&Process<M>, Errno> {
+        if id == 0 { self.process(t) } else { self.processes.get(&id).ok_or(ESRCH) }
+    }
+    pub fn group_of(&self, t: i32, id: i32) -> Answer {
+        Ok(self.process_or_own(t, id)?.group as u64)
+    }
+    pub fn session_of(&self, t: i32, id: i32) -> Answer {
+        Ok(self.process_or_own(t, id)?.session as u64)
+    }
+    pub fn set_group(&mut self, t: i32, id: i32, group: i32) -> Answer {
+        let id = if id == 0 { self.process_of(t) } else { id };
+        self.processes.get_mut(&id).ok_or(ESRCH)?.group = if group == 0 { id } else { group };
+        Ok(0)
+    }
+    pub fn new_session(&mut self, t: i32) -> Answer {
+        let id = self.process_of(t);
+        let p = self.processes.get_mut(&id).ok_or(ESRCH)?;
+        (p.group, p.session) = (id, id);
+        Ok(id as u64)
+    }
+
+    pub fn set_action(&mut self, t: i32, number: u32, new: u64, old: u64, size: u64) -> Answer {
+        if !(1..=MOST_SIGNALS).contains(&number) || size != 8 {
+            return Err(EINVAL.into());
+        }
+        let p = self.process(t)?;
+        let before = p.actions.borrow()[number as usize];
+        if new != 0 {
+            if matches!(number, SIGKILL | SIGSTOP) {
+                return Err(EINVAL.into());
+            }
+            let action = action_from(&self.bytes(t, new, 32)?);
+            p.actions.borrow_mut()[number as usize] = action;
+        }
+        if old != 0 {
+            self.put(t, old, &as_linux_writes_it(&before))?;
+        }
+        Ok(0)
+    }
+    pub fn mask_at(&self, t: i32, at: u64) -> Result<Option<u64>, Errno> {
+        if at == 0 { Ok(None) } else { Ok(Some(word(&self.bytes(t, at, 8)?, 0) & !NEVER_BLOCKED)) }
+    }
+    pub fn block_signals(&mut self, t: i32, how: u64, new: u64, old: u64) -> Answer {
+        let before = self.tasks.get(&t).ok_or(ESRCH)?.blocked;
+        if let Some(set) = self.mask_at(t, new)? {
+            let blocked = match how {
+                0 => before | set,
+                1 => before & !set,
+                2 => set,
+                _ => return Err(EINVAL.into()),
+            };
+            self.tasks.get_mut(&t).ok_or(ESRCH)?.blocked = blocked;
+        }
+        if old != 0 {
+            self.put(t, old, &before.to_le_bytes())?;
+        }
+        Ok(0)
+    }
+    pub fn block_during_this_call(&mut self, t: i32, mask: Option<u64>) {
+        let Some(mask) = mask else { return };
+        if let Some(task) = self.tasks.get_mut(&t).filter(|t| t.blocked_after_this_call.is_none()) {
+            task.blocked_after_this_call = Some(core::mem::replace(&mut task.blocked, mask));
+        }
+    }
+    pub fn suspend(&mut self, t: i32, at: u64) -> Answer {
+        let mask = self.mask_at(t, at)?;
+        self.block_during_this_call(t, mask);
+        Err(NOT_YET)
+    }
+    pub fn signals_that_wait(&mut self, t: i32, to: u64) -> Answer {
+        let all = self.tasks.get(&t).map_or(0, |t| t.waiting.which() & t.blocked) | self.process(t)?.waiting.which();
+        self.put(t, to, &all.to_le_bytes())?;
+        Ok(0)
+    }
+    pub fn wait_for_a_signal(&mut self, t: i32, set: u64, known: u64, time: u64) -> Answer {
+        let wanted = self.mask_at(t, set)?.ok_or(EFAULT)?;
+        let id = self.process_of(t);
+        let own = self.tasks.get_mut(&t).and_then(|t| t.waiting.take(wanted));
+        if let Some(s) = own.or_else(|| self.processes.get_mut(&id).and_then(|p| p.waiting.take(wanted))) {
+            if known != 0 {
+                self.put(t, known, &s.known())?;
+            }
+            return Ok(s.number as u64);
+        }
+        let until = self.until(t, self.time_to_wait_in_nanoseconds(t, time)?);
+        if until.is_some_and(|u| u <= self.now.get()) { Err(EAGAIN.into()) } else { Err(No::NotYet { until }) }
+    }
+    pub fn back_from_a_handler(&mut self, t: i32) -> Answer {
+        let memory = self.memory(t)?;
+        let task = self.tasks.get_mut(&t).ok_or(ESRCH)?;
+        let back = go_back(&self.m, &mut memory.borrow_mut(), &mut task.registers);
+        match back {
+            Ok(b) => {
+                task.blocked = b.blocked;
+                if !task.other_stack.has(task.registers.stack) {
+                    task.other_stack = b.other;
+                }
+            }
+            Err(_) => self.force(t, Signal { number: SIGSEGV, code: 1, about: About::Nobody }),
+        }
+        Err(No::RegistersAreSet)
+    }
+    pub fn other_stack(&mut self, t: i32, new: u64, old: u64) -> Answer {
+        const SMALLEST: u64 = 2048;
+        let task = self.tasks.get(&t).ok_or(ESRCH)?;
+        let (before, is_on_it) = (task.other_stack.as_linux_writes_it(task.registers.stack), task.other_stack.has(task.registers.stack));
+        if new != 0 {
+            let b = self.bytes(t, new, 24)?;
+            let s = OtherStack { at: word(&b, 0), flags: half(&b, 8), size: word(&b, 16) };
+            if is_on_it {
+                return Err(EPERM.into());
+            }
+            let set = if s.flags & SS_DISABLE != 0 { OtherStack::none() } else if s.size < SMALLEST { return Err(ENOMEM.into()) } else { OtherStack { flags: s.flags & SS_AUTODISARM, ..s } };
+            self.tasks.get_mut(&t).ok_or(ESRCH)?.other_stack = set;
+        }
+        if old != 0 {
+            self.put(t, old, &before)?;
+        }
+        Ok(0)
+    }
+    pub fn broken_pipe(&mut self, t: i32) {
+        if let Some(task) = self.tasks.get_mut(&t) {
+            task.waiting.add(Signal { number: SIGPIPE, code: 0, about: About::Nobody });
+        }
+    }
+    pub fn kill(&mut self, t: i32, whom: i32, number: u32) -> Answer {
+        if number > MOST_SIGNALS {
+            return Err(EINVAL.into());
+        }
+        let me = self.process_of(t);
+        let s = Signal { number, code: 0, about: About::From { process: me, value: 0 } };
+        if whom > 0 {
+            self.tell_process(whom, s)?;
+            return Ok(0);
+        }
+        let group = if whom == 0 { self.process(t)?.group } else { whom.wrapping_neg() };
+        let all: Vec<i32> = self.processes.iter().filter(|(id, p)| if whom == -1 { **id != me } else { p.group == group }).map(|(id, _)| *id).collect();
+        if all.is_empty() {
+            return Err(ESRCH.into());
+        }
+        for id in all {
+            self.tell_process(id, s)?;
+        }
+        Ok(0)
+    }
+    pub fn kill_task(&mut self, t: i32, process: Option<i32>, whom: i32, number: u32) -> Answer {
+        const FROM_A_TASK: i32 = -6;
+        let me = self.process_of(t);
+        let other = self.tasks.get_mut(&whom).filter(|o| process.is_none_or(|p| p == o.process)).ok_or(ESRCH)?;
+        if number > MOST_SIGNALS {
+            return Err(EINVAL.into());
+        }
+        if number != 0 {
+            other.waiting.add(Signal { number, code: FROM_A_TASK, about: About::From { process: me, value: 0 } });
+            self.something_happened();
+        }
+        Ok(0)
+    }
+    pub fn queue_signal(&mut self, t: i32, whom: i32, number: u32, known: u64) -> Answer {
+        let b = self.bytes(t, known, 32)?;
+        if number > MOST_SIGNALS {
+            return Err(EINVAL.into());
+        }
+        self.tell_process(whom, Signal { number, code: half(&b, 8) as i32, about: About::From { process: half(&b, 16) as i32, value: word(&b, 24) } })?;
+        Ok(0)
+    }
+
+    pub fn both_locks_at(&self, memory: &Rc<RefCell<Memory<M>>>, at: u64) -> Vec<Lock> {
+        let own = Lock { of: Rc::as_ptr(memory) as u64, at };
+        let mut mem = memory.borrow_mut();
+        if !mem.is_shared(at) || mem.half(&self.m, at).is_err() {
+            return vec![own];
+        }
+        let shared = crate::Tables::shown(&mem.tables, crate::memory::down(at)).map(|(p, _)| Lock { of: self.m.differs_for_each(p), at: at % PAGE_BYTES });
+        [Some(own), shared].into_iter().flatten().collect()
+    }
+    fn lock_at(&self, t: i32, at: u64, is_only_for_itself: bool) -> Result<Lock, Errno> {
+        let all = self.both_locks_at(&self.memory(t)?, at);
+        let which = if is_only_for_itself { all.first() } else { all.last() };
+        which.copied().ok_or(EFAULT)
+    }
+    pub fn futex(&mut self, t: i32, [at, how, value, time, at2, value3]: [u64; 6]) -> Answer {
+        const ONLY_FOR_ITSELF: u64 = 128;
+        const BY_THE_CLOCK: u64 = 256;
+        const ALL_BITS: u32 = u32::MAX;
+        let (what, value) = (how & 0x7f, value as u32);
+        let own = how & ONLY_FOR_ITSELF != 0;
+        if at % 4 != 0 {
+            return Err(EINVAL.into());
+        }
+        let lock = self.lock_at(t, at, own)?;
+        match what {
+            0 | 9 => {
+                let bits = if what == 9 { value3 as u32 } else { ALL_BITS };
+                if bits == 0 {
+                    return Err(EINVAL.into());
+                }
+                let waits = self.tasks.get(&t).and_then(|t| t.waits);
+                if waits.and_then(|w| w.lock).is_some_and(|l| l.was_woken) {
+                    return Ok(0);
+                }
+                let until = match waits {
+                    Some(w) => w.until,
+                    None => {
+                        let now = self.memory(t)?.borrow_mut().half(&self.m, at)?;
+                        if now != value {
+                            return Err(EAGAIN.into());
+                        }
+                        if time == 0 {
+                            None
+                        } else {
+                            let time = self.time_at(t, time)?;
+                            let is_a_moment = what == 9;
+                            let clock = if how & BY_THE_CLOCK != 0 { self.m.since_1970() } else { self.m.since_the_start() };
+                            Some(self.now.get().saturating_add(if is_a_moment { time.saturating_sub(clock) } else { time }))
+                        }
+                    }
+                };
+                if until.is_some_and(|u| u <= self.now.get()) {
+                    return Err(ETIMEDOUT.into());
+                }
+                let (since, seen) = (self.waits_since(t), self.happened);
+                if let Some(task) = self.tasks.get_mut(&t).filter(|t| t.waits.is_none()) {
+                    task.waits = Some(Waits { since, until, seen, lock: Some(WaitsForALock { at: lock, bits, was_woken: false }) });
+                }
+                Err(No::NotYet { until })
+            }
+            1 => Ok(self.wake(lock, value, ALL_BITS) as u64),
+            10 => Ok(self.wake(lock, value, value3 as u32) as u64),
+            3 | 4 => {
+                if what == 4 && self.memory(t)?.borrow_mut().half(&self.m, at)? != value3 as u32 {
+                    return Err(EAGAIN.into());
+                }
+                let woken = self.wake(lock, value, ALL_BITS);
+                let to = self.lock_at(t, at2, own)?;
+                let most = time as u32;
+                let mut moved = 0;
+                for id in self.in_the_order_in_which_they_began_to_wait(lock).into_iter().take(most as usize) {
+                    if let Some(l) = self.tasks.get_mut(&id).and_then(|t| t.waits.as_mut()).and_then(|w| w.lock.as_mut()) {
+                        l.at = to;
+                        moved += 1;
+                    }
+                }
+                Ok((woken + moved) as u64)
+            }
+            5 => {
+                let to = self.lock_at(t, at2, own)?;
+                let memory = self.memory(t)?;
+                let before = memory.borrow_mut().half(&self.m, at2)?;
+                let code = value3 as u32;
+                let sign = |n: u32| (n << 20) as i32 >> 20;
+                let (kind, compares, with, by) = (code >> 28, code >> 24 & 15, sign(code >> 12 & 0xfff), sign(code & 0xfff));
+                let with = if kind & 8 != 0 { 1i32.wrapping_shl(with as u32) } else { with } as u32;
+                let after = match kind & 7 {
+                    0 => with,
+                    1 => before.wrapping_add(with),
+                    2 => before | with,
+                    3 => before & !with,
+                    4 => before ^ with,
+                    _ => return Err(ENOSYS.into()),
+                };
+                memory.borrow_mut().write(&self.m, at2, &after.to_le_bytes())?;
+                let was = before as i32;
+                let too = match compares {
+                    0 => was == by,
+                    1 => was != by,
+                    2 => was < by,
+                    3 => was <= by,
+                    4 => was > by,
+                    5 => was >= by,
+                    _ => return Err(ENOSYS.into()),
+                };
+                let mut woken = self.wake(lock, value, ALL_BITS);
+                if too {
+                    woken += self.wake(to, time as u32, ALL_BITS);
+                }
+                Ok(woken as u64)
+            }
+            _ => Err(ENOSYS.into()),
+        }
+    }
+}

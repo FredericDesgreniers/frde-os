@@ -169,6 +169,8 @@ async function itFollowsTheMachineAndGoesOnWithoutIt({ open, closeTheTabAt, aPag
   await db.run(`button("What changed since").click()`);
   await db.until(`location.hash.startsWith("#between/") && rows().join() === "one,two" && main().includes("New") && main().includes("Changed")`);
   await db.picture("between");
+  await db.run(`location.hash = "#room/"`);
+  await db.until(`text(".data-bar h1") === "Events" && !side().includes("Storage")`);
   await db.run(`location.hash = "#all"`);
   await db.until(`rows()[0]?.includes("one")`);
   await db.picture("all");

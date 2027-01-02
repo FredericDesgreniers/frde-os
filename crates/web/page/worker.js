@@ -134,6 +134,7 @@ const page = {
   remember_the_screen: (screen) => postMessage({ screen }),
   say_over_the_picture_unless_empty: (at, n) => postMessage({ trouble: text(at, n) }),
   reconnect: () => wayToAnotherComputer?.again(),
+  "WHERE PROGRAMS RUN": null,
   open: (at, n) => postMessage({ open: text(at, n) }),
   ask_to_connect_google: () => postMessage({ connect: true }),
   sheet_for_approvals: (at, n) => postMessage({ approvals: text(at, n) }),

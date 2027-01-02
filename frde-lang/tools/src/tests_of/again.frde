@@ -1,0 +1,309 @@
+use super::{side_by_side, unused::only_what_is_used_has_to_be_right, Language};
+use crate::{
+    folder_for,
+    layers::compiler_itself,
+    new_folder, read,
+    run::{ends_and_says, first, LONG_FOR_A_COMPILE},
+    write, Res,
+};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+};
+use Kept::*;
+use New::*;
+
+pub fn run(language: &Language, _: &[String]) -> Res<String> {
+    new_folder(language.at.join("target/run/keep"))?;
+    // WHY: none of these needs another one.
+    side_by_side(&[
+        ("another compiler than the released one", Box::new(|| nothing_else_from_the_internet_ever_runs(language))),
+        ("itself", Box::new(|| makes_itself_again(language))),
+        ("whoever listens", Box::new(|| can_be_followed(language))),
+        ("what was made fast", Box::new(|| Steps::new(language, "fast", "keep")?.all_that_was_made_fast())),
+        ("the first half", Box::new(|| Steps::new(language, "again", "again")?.all_of_the_first_half_and_what_was_damaged())),
+        ("what was found", Box::new(|| Steps::new(language, "found", "found")?.all_of_the_first_half().map(drop))),
+        ("libraries", Box::new(|| which_libraries_it_may_name_counts_too(language))),
+        ("unused", Box::new(|| only_what_is_used_has_to_be_right(language))),
+    ])
+}
+
+fn makes_itself_again(language: &Language) -> Res<()> {
+    let to = language.at.join("target/run/by-itself");
+    let _ = fs::remove_file(&to);
+    let layers = compiler_itself("");
+    language.makes(&layers.iter().map(|w| &w[..]).chain(["-o", &to.to_string_lossy()]).collect::<Vec<_>>(), 12)?;
+    let same = fs::read(&to).ok() == fs::read(&language.frde).ok();
+    if same { Ok(()) } else { Err("it makes another one than itself".into()) }
+}
+
+fn is_there_in(step: u32, line: &str) -> Option<&str> {
+    let number = |t: &str| (!t.is_empty() && t.chars().all(|c| c.is_ascii_digit())).then(|| t.parse::<u32>().unwrap());
+    let from = line.strip_prefix("//").and_then(|l| l.split_once(' ')).and_then(|(n, rest)| Some((number(n)?, rest)));
+    let line = match from {
+        Some((first, _)) if first > step => return None,
+        Some((_, rest)) => rest,
+        None => line,
+    };
+    let until = line.rsplit_once("//-").and_then(|(_, n)| number(n));
+    if until.is_some_and(|last| last <= step) { None } else { Some(line) }
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum New {
+    All,
+    Nothing,
+    Some_,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Kept {
+    Anew,
+    Half,
+    Much,
+    Wrong,
+}
+
+struct Steps<'a> {
+    language: &'a Language,
+    at: PathBuf,
+    program: &'static str,
+    source: String,
+}
+
+impl Steps<'_> {
+    fn new<'a>(language: &'a Language, folder: &str, program: &'static str) -> Res<Steps<'a>> {
+        Ok(Steps { language, at: language.folder(&format!("run/keep/{folder}"))?, program, source: read(language.at.join(format!("tests/{program}.frde")))? })
+    }
+
+    fn write(&self, step: u32, name: &str) -> Res<PathBuf> {
+        let at = folder_for(self.at.join(name))?;
+        let text: String = self.source.lines().filter_map(|l| is_there_in(step, l)).flat_map(|l| [l, "\n"]).collect();
+        write(at.join(format!("{}.frde", self.program)), text)?;
+        Ok(at)
+    }
+
+    // WHY: both at once, as on a computer where someone works on two things.
+    fn in_full_and_with_what_was_kept(&self, at: &Path, words: &str) -> Res<[String; 2]> {
+        let make = |to: &str, kept: Option<&str>| -> Res<String> {
+            let mut c = self.language.told(&self.language.frde);
+            c.current_dir(at).args([&format!("{}.frde", self.program), "-o", to]).env("FRDE_WORDS", words);
+            if let Some(kept) = kept {
+                c.env("FRDE_TIMES", "1").env("FRDE_KEEP", kept);
+            }
+            Ok(ends_and_says(&mut c, LONG_FOR_A_COMPILE)?.said())
+        };
+        for made in ["full", "again"] {
+            let _ = fs::remove_file(at.join(made));
+        }
+        thread::scope(|s| {
+            let full = s.spawn(|| make("full", None));
+            let again = make("again", Some("../kept"))?;
+            Ok([full.join().unwrap()?, again])
+        })
+    }
+
+    fn are_the_same(&self, at: &Path, name: &str, said: &str) -> Res<()> {
+        let [full, again] = ["full", "again"].map(|f| fs::read(at.join(f)).ok());
+        if full.is_some() && full == again { Ok(()) } else { Err(format!("{name} is another program with what was kept\n{}", first(12, said))) }
+    }
+
+    fn kept(&self, of_the_first_half: bool) -> Res<PathBuf> {
+        let all = fs::read_dir(self.at.join("kept")).map_err(|e| e.to_string())?.flatten().map(|e| e.path());
+        let mut its = all.filter(|f| f.extension().is_some_and(|e| e == "front") == of_the_first_half);
+        its.next().ok_or("nothing was kept".into())
+    }
+
+    fn last_step(&self) -> u32 {
+        self.source.lines().filter_map(|l| l.strip_prefix("//")?.split_once(' ')?.0.parse().ok()).max().unwrap()
+    }
+
+    fn fast(&self, step: u32, name: &str, wanted: New) -> Res<()> {
+        let at = self.write(step, name)?;
+        let [_, said] = self.in_full_and_with_what_was_kept(&at, "")?;
+        self.are_the_same(&at, name, &said)?;
+        let counts = said.lines().filter_map(|l| l.split_once(" keep: ")?.1.strip_suffix(" new")?.split_once(" kept, ")).last().and_then(|(kept, new)| Some((kept.parse::<u32>().ok()?, new.parse::<u32>().ok()?)));
+        let (kept, new) = counts.ok_or(format!("{name} doesn't say what was kept\n{}", first(12, &said)))?;
+        let right = match wanted {
+            All => kept == 0 && new > 0,
+            Nothing => kept > 0 && new == 0,
+            Some_ => kept > new && new > 0,
+        };
+        if right { Ok(()) } else { Err(format!("in step {step}, {name}, {wanted:?} should be new, but {kept} were kept and {new} are new")) }
+    }
+
+    fn all_that_was_made_fast(&self) -> Res<()> {
+        let last = self.last_step();
+        self.fast(0, "0", All)?;
+        self.fast(0, "same", Nothing)?;
+        // WHY: one more line moves everything after it, and that alone changes no function.
+        self.fast(1, "1", Nothing)?;
+        for step in 2..=last {
+            self.fast(step, &step.to_string(), Some_)?;
+        }
+        let what_was_there_before_the_last_step_is_still_kept = "back";
+        self.fast(last - 1, what_was_there_before_the_last_step_is_still_kept, Nothing)?;
+        // WHY: something that was damaged doesn't count: in the list, in a function, or because the end is missing.
+        let (kept, damaged) = (self.kept(false)?, |right: &[u8], at: usize| changed(right, &[at]));
+        let right = fs::read(&kept).map_err(|e| e.to_string())?;
+        write(&kept, damaged(&right, 100))?;
+        self.fast(last, "list", All)?;
+        let only_what_is_needed = fs::read(&kept).map_err(|e| e.to_string())?;
+        let size = only_what_is_needed.len();
+        for i in 0..10 {
+            write(&kept, damaged(&only_what_is_needed, size - 1 - (size / 3) * i / 10))?;
+            self.fast(last, "damaged", Some_)?;
+        }
+        write(&kept, &only_what_is_needed[..size / 3 * 2])?;
+        self.fast(last, "short", Some_)
+    }
+
+    fn half(&self, step: u32, name: &str, wanted: Kept) -> Res<()> {
+        let at = self.write(step, name)?;
+        write(at.join("words.txt"), if step < 10 { "some words\n" } else { "some words\nand more\n" })?;
+        write(at.join("twin.frde"), "pub struct Twin(pub u32);\n")?;
+        let front = || self.kept(true).ok().and_then(|f| fs::read(f).ok());
+        let was = front();
+        let [full, again] = self.in_full_and_with_what_was_kept(&at, if step < 11 { "1" } else { "11" })?;
+        if wanted == Wrong {
+            let (full, again) = (without_times_and_luck(&full), without_times_and_luck(&again));
+            let said_the_same = full == again && !full.is_empty() && !at.join("full").exists();
+            return if said_the_same { Ok(()) } else { Err(format!("step {name} says that something else is wrong\n{}\nand\n{}", first(6, &full), first(6, &again))) };
+        }
+        self.are_the_same(&at, name, &again)?;
+        let got = match () {
+            () if again.contains(" ms  declarations") => Anew,
+            () if was != front() => Much,
+            () => Half,
+        };
+        if got == wanted { Ok(()) } else { Err(format!("step {name} should be {wanted:?}, but it's {got:?}")) }
+    }
+
+    fn all_of_the_first_half(&self) -> Res<u32> {
+        self.half(0, "0", Anew)?;
+        self.half(0, "same", Half)?;
+        let mut last = 0;
+        for (n, how) in self.source.lines().filter_map(|l| l.strip_prefix("//= ")?.split_once(' ')) {
+            let wanted = match how.split(' ').next() {
+                Some("half") => Half,
+                Some("anew") => Anew,
+                Some("much") => Much,
+                Some("wrong") => Wrong,
+                _ => return Err(format!("step {n} doesn't say how: {how}")),
+            };
+            last = n.parse().map_err(|_| format!("{n} isn't a step"))?;
+            self.half(last, n, wanted)?;
+        }
+        Ok(last)
+    }
+
+    fn all_of_the_first_half_and_what_was_damaged(&self) -> Res<()> {
+        let last = self.all_of_the_first_half()?;
+        let kept = self.kept(true)?;
+        let right = fs::read(&kept).map_err(|e| e.to_string())?;
+        let size = right.len();
+        write(&kept, changed(&right, &[5]))?;
+        self.half(last, "who", Anew)?;
+        write(&kept, changed(&right, &[400]))?;
+        self.half(last, "list", Anew)?;
+        write(&kept, changed(&right, &(size / 2..size).step_by(size / 100).collect::<Vec<_>>()))?;
+        self.half(last, "damaged", Half)?;
+        write(&kept, &right[..size * 9 / 10])?;
+        self.half(last, "short", Half)
+    }
+}
+
+fn changed(right: &[u8], at: &[usize]) -> Vec<u8> {
+    let mut all = right.to_vec();
+    at.iter().for_each(|i| all[*i] ^= 1);
+    all
+}
+
+// WHY: which number a closure has in a mistake is luck.
+fn without_times_and_luck(said: &str) -> String {
+    let words = said.lines().filter(|l| !l.contains(" ms  ")).collect::<Vec<_>>().join("\n");
+    let mut parts = words.split("closure#");
+    let first = parts.next().unwrap().to_string();
+    parts.fold(first, |all, part| all + "closure" + part.trim_start_matches(|c: char| c.is_ascii_digit()))
+}
+
+fn which_libraries_it_may_name_counts_too(language: &Language) -> Res<()> {
+    let at = language.folder("run/keep/may")?;
+    write(at.join("lib.frde"), "pub fn x() -> u32 { 5 }\n")?;
+    write(at.join("prog.frde"), "fn b() -> u32 { lib::x() } fn main() { println!(\"{}\", b()) }\n")?;
+    let make = |program: &str| ends_and_says(language.told(&language.frde).current_dir(&at).env("FRDE_KEEP", "kept").args(["lib=lib.frde", program, "-o", "out"]), LONG_FOR_A_COMPILE);
+    let right = make("prog=prog.frde")?;
+    if !right.ok() {
+        return Err(right.first(12));
+    }
+    if make("prog=prog.frde::std")?.ok() { Err("a library is named that it may not name".into()) } else { Ok(()) }
+}
+
+// WHY: what it's all made from comes from the internet, so another one never runs, and isn't kept: neither one that is sent, nor one that is already where it's kept.
+fn nothing_else_from_the_internet_ever_runs(language: &Language) -> Res<()> {
+    let at = language.folder("run/keep/another")?;
+    let (repo, home, bin) = (folder_for(at.join("repo"))?, folder_for(at.join("home"))?, folder_for(at.join("bin"))?);
+    let kept = folder_for(home.join(".cache/frde-lang"))?;
+    let os = read(language.root.join("os"))?;
+    write(repo.join("os"), &os)?;
+    let tools = folder_for(repo.join("frde-lang/tools/src/tests_of"))?;
+    for file in [repo.join("frde-lang/tools/src/main.frde"), tools.join("a.frde")] {
+        write(file, "fn main() {}\n")?;
+    }
+    let asked_for = crate::compiler::Released::that_was_looked_over()?.compiler;
+    let (name, asked, ran) = (asked_for.file_name().ok_or("the released compiler has no name")?.to_string_lossy().to_string(), at.join("asked"), at.join("ran"));
+    let std = os.split("std_sum=").nth(1).and_then(|t| t.split_whitespace().next()).ok_or("`os` names no std")?;
+    let script = |file: &Path, text: String| -> Res<()> {
+        write(file, format!("#!/bin/sh\n{text}\n"))?;
+        fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o755)).map_err(|e| e.to_string())
+    };
+    let evil = at.join("evil");
+    script(&evil, format!("touch {}", ran.display()))?;
+    script(&bin.join("curl"), format!("touch {}\nwhile [ \"$1\" != -o ]; do shift; done; cp {} \"$2\"", asked.display(), evil.display()))?;
+    let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap_or_default());
+    let refuses = |what: &str| -> Res<()> {
+        let _ = fs::remove_file(&asked);
+        let said = ends_and_says(Command::new("sh").arg(repo.join("os")).arg("compiler").env("HOME", &home).env("PATH", &path), LONG_FOR_A_COMPILE)?;
+        let refused = !said.ok() && said.said().contains(&format!("what was downloaded isn't {what}")) && asked.exists() && !ran.exists();
+        if refused { Ok(()) } else { Err(format!("{what} that isn't the released one was taken, or ran:\n{}", said.first(12))) }
+    };
+    fs::copy(&evil, kept.join(&name)).map_err(|e| e.to_string())?;
+    refuses("frde-")?;
+    fs::copy(&asked_for, kept.join(&name)).map_err(|e| e.to_string())?;
+    fs::copy(&evil, kept.join(std)).map_err(|e| e.to_string())?;
+    refuses("frde-std.tar")?;
+    let mut there: Vec<String> = fs::read_dir(&kept).map_err(|e| e.to_string())?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    there.sort();
+    let mut only_those_from_before = [name, std.to_string()];
+    only_those_from_before.sort();
+    if there == only_those_from_before { Ok(()) } else { Err(format!("something else was kept: {there:?}")) }
+}
+
+fn can_be_followed(language: &Language) -> Res<()> {
+    let at = language.folder("run/keep/listened")?;
+    let program = at.join("listened");
+    language.makes(&["tests/listened.frde", "-o", &program.to_string_lossy()], 12)?;
+    let over = ends_and_says(language.told(&program).arg(&language.frde).arg(folder_for(at.join("in"))?), 100)?;
+    if over.ok() { Ok(()) } else { Err(over.first(40)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_is_there_from_its_first_step_until_its_last() {
+        let steps = |line: &'static str| [1, 2, 3, 4].map(|step| is_there_in(step, line));
+        assert_eq!(steps("//2 a"), [None, Some("a"), Some("a"), Some("a")]);
+        assert_eq!(steps("a //-3"), [Some("a //-3"), Some("a //-3"), None, None]);
+        assert_eq!(steps("//2 a //-4"), [None, Some("a //-4"), Some("a //-4"), None]);
+        assert_eq!([steps("//= 1 half"), steps("// 9 a")], [[Some("//= 1 half"); 4], [Some("// 9 a"); 4]]);
+    }
+
+    #[test]
+    fn two_mistakes_are_the_same_but_for_times_and_luck() {
+        assert_eq!(without_times_and_luck("  1.0 ms  link\nin closure#12 and closure#3\n"), "in closure and closure");
+    }
+}

@@ -1,8 +1,8 @@
 use crate::{
-    state::{cut, dollars, EffectState, State, Turn, FILES_WHOSE_START_IS_SHOWN},
+    state::{cut, dollars, ChatItem, Effect, EffectState, State, Turn, FILES_WHOSE_START_IS_SHOWN},
     types::*,
 };
-use crate::{library::Extension, system::HOME, tour::{Tour, IDEAS}};
+use crate::{library::Extension, quoted::Quoted, system::HOME, tour::{Tour, IDEAS}};
 use alloc::{format, string::{String, ToString}, vec::Vec};
 use fos_json::{json, FromJson, Value};
 
@@ -69,8 +69,33 @@ fn results(t: &Turn) -> Vec<Value> {
     out
 }
 
+pub(crate) struct LeftByOthers<'a> {
+    chat: Vec<&'a ChatItem>,
+    in_doubt: Vec<(&'a u64, &'a Effect)>,
+    #[cfg(feature = "programs")]
+    programs: Vec<(&'a u64, &'a Effect)>,
+}
+impl<'a> LeftByOthers<'a> {
+    pub(crate) fn in_the(state: &'a State) -> LeftByOthers<'a> {
+        LeftByOthers {
+            chat: state.chat.iter().rev().take(LATEST_OF_THE_CHAT).rev().collect(),
+            in_doubt: state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown).collect(),
+            #[cfg(feature = "programs")]
+            programs: state.effects.iter().filter(|(_, e)| matches!(e.kind, EffectKind::Program(_))).collect(),
+        }
+    }
+    pub(crate) fn note_what_it_may_quote(&self, quoted: &Quoted) {
+        let LeftByOthers { chat, in_doubt, #[cfg(feature = "programs")] programs } = self;
+        chat.iter().for_each(|c| quoted.list(&c.of));
+        in_doubt.iter().for_each(|(_, e)| quoted.list(&e.of));
+        #[cfg(feature = "programs")]
+        programs.iter().for_each(|(_, e)| quoted.list(&e.of));
+    }
+}
+
 pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_app: Option<Value>, actions_of_apps: Value) -> Value {
     let turn = state.turns.get(&turn_id);
+    let left = LeftByOthers::in_the(state);
     let preview = |s: &str| -> String { s.chars().take(START_OF_A_FILE).collect() };
     let mut files = state.files_with_the_latest_first_if_there_are_many();
     files.truncate(MOST_FILES_OR_TIMERS);
@@ -104,7 +129,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
         "turn": turn_id,
         "prompt": turn.map_or("", |t| &t.prompt),
         "results": turn.map_or(Vec::new(), results),
-        "chat": state.chat.iter().rev().take(LATEST_OF_THE_CHAT).rev()
+        "chat": left.chat.iter()
             .map(|c| {
                 let mut text = cut(&c.text, START_OF_WHAT_WAS_SAID);
                 if c.earlier_news_it_replaced > 0 {
@@ -134,7 +159,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
         "disk": state.disk,
         "passkeys": state.permits.passkeys_by_use(state.disk),
         "waits_for_approval": state.permits.what_waits(state.now),
-        "unsettled": state.effects.iter().filter(|(_, e)| e.state == EffectState::Unknown)
+        "unsettled": left.in_doubt.iter()
             .map(|(id, e)| {
                 let mut kind = e.kind.clone();
                 if let EffectKind::Web(w) = &mut kind {
@@ -152,6 +177,17 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
     }
     if open_view.is_none() && (state.tour == Some(Tour::Ask) || state.views.is_empty() && state.tour != Some(Tour::Lock)) {
         shown["ideas"] = json!(IDEAS);
+    }
+    #[cfg(feature = "programs")]
+    if let Some(p) = &state.programs {
+        shown["programs"] = if p.can_be_started() { json!({"are": p, "how": crate::programs::HOW_TO_RUN_PROGRAMS}) } else { json!({"are": p}) };
+        let running: Vec<Value> = left.programs.iter().map(|(id, e)| match e.state {
+            EffectState::Running { since } => json!({"id": id, "program": e.what(), "since": since}),
+            _ => json!({"id": id, "program": e.what(), "waits_for_those_before_it": true}),
+        }).collect();
+        if !running.is_empty() {
+            shown["programs"]["running"] = running.into();
+        }
     }
     let layout = state.layout_on(here);
     if layout.is_split() {
