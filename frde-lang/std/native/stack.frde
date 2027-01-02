@@ -1,5 +1,5 @@
 // WHY: whoever waits for an answer or meets a failure leaves all that it was in the middle of. So it runs on a stack of its own, which then
-// stays as it is until the answer comes, or is used for something else. Nothing in there is dropped, as in a page in a browser.
+// stays as it is until the answer comes, or is used for something else. Nothing in there is dropped, but what it borrowed or locked is given back, as in a page in a browser.
 use super::{live::{Promise, X}, one_thread::OfOneThread};
 use std::{arch::{x86_switch, x86_syscall}, cell::Cell};
 
@@ -7,9 +7,9 @@ const SIZE: usize = 1 << 20;
 const NOBODY_MAY_GO_THERE: usize = 1 << 14;
 #[derive(Clone, Copy, PartialEq)]
 enum End { Done, Failed(X), Paused }
-pub struct Stack { start: usize, stopped_at: Cell<u64>, goes_back_to: Cell<u64>, job: Cell<Option<&'static dyn Fn()>>, end: Cell<End>, ends: Cell<Option<&'static Promise>>, below: Cell<Option<&'static Stack>> }
-struct All { now: Cell<Option<&'static Stack>>, free: super::live::All<&'static Stack>, paused: super::live::All<&'static Stack> }
-static ALL: OfOneThread<All> = OfOneThread::new(All { now: Cell::new(None), free: super::live::All::new(), paused: super::live::All::new() });
+pub struct Stack { start: usize, who: Cell<u64>, stopped_at: Cell<u64>, goes_back_to: Cell<u64>, job: Cell<Option<&'static dyn Fn()>>, end: Cell<End>, ends: Cell<Option<&'static Promise>>, below: Cell<Option<&'static Stack>> }
+struct All { so_far: Cell<u64>, now: Cell<Option<&'static Stack>>, free: super::live::All<&'static Stack>, paused: super::live::All<&'static Stack> }
+static ALL: OfOneThread<All> = OfOneThread::new(All { so_far: Cell::new(0), now: Cell::new(None), free: super::live::All::new(), paused: super::live::All::new() });
 impl PartialEq for Stack { fn eq(&self, o: &Stack) -> bool { std::ptr::eq(self, o) } }
 
 extern "C" fn begin() -> ! {
@@ -25,7 +25,12 @@ fn leave(s: &'static Stack, how: End) {
 fn enter(s: &'static Stack) -> End {
     s.below.set(ALL.now.get());
     ALL.now.set(Some(s));
-    unsafe { x86_switch(s.goes_back_to.as_ptr(), s.stopped_at.get()) }
+    // SAFETY: it's the one that runs until this comes back.
+    unsafe {
+        let before = std::held::now_runs(s.who.get());
+        x86_switch(s.goes_back_to.as_ptr(), s.stopped_at.get());
+        std::held::now_runs(before);
+    }
     ALL.now.set(s.below.get());
     let end = s.end.get();
     if end == End::Paused { ALL.paused.add(s) } else { ALL.free.push(s) }
@@ -38,12 +43,14 @@ fn fresh() -> &'static Stack {
     let room = unsafe { x86_syscall(MAP, 0, SIZE as u64, 3, 0x22, !0, 0) };
     // WHY: whoever calls itself too often has to stop there, and not go on in what belongs to others.
     if room < 0 || unsafe { x86_syscall(WHO_MAY, room as u64, NOBODY_MAY_GO_THERE as u64, 0, 0, 0, 0) } != 0 { panic!("there is no memory left") }
-    Box::leak(Box::new(Stack { start: room as usize, stopped_at: Cell::new(0), goes_back_to: Cell::new(0), job: Cell::new(None), end: Cell::new(End::Done), ends: Cell::new(None), below: Cell::new(None) }))
+    Box::leak(Box::new(Stack { start: room as usize, who: Cell::new(0), stopped_at: Cell::new(0), goes_back_to: Cell::new(0), job: Cell::new(None), end: Cell::new(End::Done), ends: Cell::new(None), below: Cell::new(None) }))
 }
 // WHY: `f` is only called before this returns, unless it pauses, and then it has to stay.
 fn start(f: &'static dyn Fn()) -> (&'static Stack, End) {
     let s = fresh();
     s.job.set(Some(f));
+    ALL.so_far.set(ALL.so_far.get() + 1);
+    s.who.set(ALL.so_far.get());
     let top = s.start + SIZE - 64;
     unsafe { super::prepare(top as *mut u64, begin as extern "C" fn() -> ! as usize as u64) }
     s.stopped_at.set(top as u64);
@@ -62,7 +69,7 @@ pub fn attempt<T>(f: impl FnOnce() -> T) -> Result<T, X> {
 pub fn fail(x: X) -> ! {
     let Some(s) = ALL.now.get() else { panic!("{}", if let X::Failed(f) = x { f.why } else { "nothing here can wait for an answer" }) };
     // SAFETY: nobody goes on with what failed.
-    unsafe { std::thread::end_the_scopes_of(s.start..s.start + SIZE) }
+    unsafe { std::thread::leaves(s.start..s.start + SIZE, s.who.get()) }
     leave(s, End::Failed(x));
     unreachable!()
 }

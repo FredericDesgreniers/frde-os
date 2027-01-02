@@ -1,0 +1,45 @@
+// WHY: who meets something that isn't there yet in an app never goes on, and nothing of it is dropped. So what it borrowed or locked is written down here,
+// and given back then. Its guards can't be anywhere but on the stack that is left, because the compiler refuses an app that puts one elsewhere.
+use crate::{cell::{Cell, UnsafeCell}, sync::{atomic::AtomicU32, Gate}, vec::Vec};
+
+#[derive(Clone, Copy)]
+pub(crate) enum What { Borrowed(*const Cell<isize>, isize), Locked(*const Gate), Read(*const AtomicU32), Changed(*const AtomicU32) }
+struct One { nth: u64, who: u64, what: What }
+struct All { who: Cell<u64>, so_far: Cell<u64>, all: UnsafeCell<Vec<One>> }
+thread_local! { static ALL: All = const { All { who: Cell::new(NOBODY_WHO_CAN_LEAVE), so_far: Cell::new(0), all: UnsafeCell::new(Vec::new()) } }; }
+const NOBODY_WHO_CAN_LEAVE: u64 = 0;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Held { nth: u64 }
+const NOT_WRITTEN_DOWN: Held = Held { nth: 0 };
+impl Held {
+    #[inline] pub(crate) fn of(out: &Cell<isize>, n: isize) -> Held { NOT_WRITTEN_DOWN.is(What::Borrowed(out, n)) }
+    // WHY: the allocator has a lock too, and writing that down would need the allocator.
+    #[inline] pub(crate) fn of_lock(_: &AtomicU32, _: u32) -> Held { crate::thread::has_locks(1); NOT_WRITTEN_DOWN }
+    #[inline] pub(crate) fn is(self, what: What) -> Held {
+        ALL.with(|a| {
+            let who = a.who.get();
+            if who == NOBODY_WHO_CAN_LEAVE { return self }
+            let nth = a.so_far.get() + 1;
+            a.so_far.set(nth);
+            unsafe { (*a.all.get()).push(One { nth, who, what }); }
+            Held { nth }
+        })
+    }
+    #[inline] pub(crate) fn is_given_back(self) { if self.nth != 0 { ALL.with(|a| unsafe { let all = &mut *a.all.get(); if let Some(i) = all.iter().rposition(|o| o.nth == self.nth) { all.remove(i); } }) } }
+    #[inline] pub(crate) fn let_go_of_lock(self) { crate::thread::has_locks(-1); self.is_given_back() }
+}
+pub(crate) fn so_far() -> u64 { ALL.with(|a| a.so_far.get()) }
+pub(crate) unsafe fn give_back(who: u64, after: u64) {
+    let last = || ALL.with(|a| { let all = &mut *a.all.get(); all.iter().rposition(|o| o.who == who && o.nth > after).map(|i| all.remove(i).what) });
+    while let Some(what) = last() {
+        match what {
+            What::Borrowed(out, n) => (*out).set((*out).get() - n),
+            What::Locked(gate) => (*gate).leave(NOT_WRITTEN_DOWN),
+            What::Read(lock) => crate::sync::is_read_no_more(&*lock),
+            What::Changed(lock) => crate::sync::is_changed_no_more(&*lock),
+        }
+    }
+}
+// SAFETY: for who runs something on a stack of its own, and says so each time that it goes on or stops there.
+pub unsafe fn now_runs(who: u64) -> u64 { ALL.with(|a| a.who.replace(who)) }

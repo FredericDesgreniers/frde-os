@@ -76,6 +76,10 @@ use crate::script::nobody_lets_go;
 fn unlocked(_: &AtomicU32, held: Held, _: u32) { held.give_back() }
 #[cfg(not(target_arch = "js"))]
 #[inline] fn unlocked(at: &AtomicU32, held: Held, n: u32) { held.let_go_of_lock(); if n == 1 { at.fetch_sub(1, SeqCst); } else { at.store(0, SeqCst) } }
+#[cfg(page)]
+pub(crate) fn is_read_no_more(lock: &AtomicU32) { crate::thread::has_locks(-1); lock.fetch_sub(1, SeqCst); wake(lock, EVERYONE) }
+#[cfg(page)]
+pub(crate) fn is_changed_no_more(lock: &AtomicU32) { crate::thread::has_locks(-1); lock.store(0, SeqCst); wake(lock, EVERYONE) }
 const EVERYONE: u32 = 1 << 30;
 const FREE: u32 = 0;
 const TAKEN: u32 = 1;
@@ -114,8 +118,8 @@ impl<G> fmt::Debug for PoisonError<G> { fn fmt(&self, f: &mut fmt::Formatter) ->
 pub enum TryLockError { WouldBlock }
 impl<T> Mutex<T> { pub const fn new(v: T) -> Self { Mutex { gate: Gate::new(), v: UnsafeCell::new(v) } } pub fn into_inner(self) -> Result<T, PoisonError<T>> { Ok(self.v.into_inner()) } }
 impl<T: ?Sized> Mutex<T> {
-    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { let held = self.gate.enter(); Ok(MutexGuard { m: self, held, of: PhantomData }) }
-    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { match self.gate.try_enter() { Some(held) => Ok(MutexGuard { m: self, held, of: PhantomData }), None => Err(TryLockError::WouldBlock) } }
+    pub fn lock(&self) -> Result<MutexGuard<T>, PoisonError<MutexGuard<T>>> { let held = self.gate.enter(); #[cfg(page)] let held = held.is(crate::held::What::Locked(&self.gate)); Ok(MutexGuard { m: self, held, of: PhantomData }) }
+    pub fn try_lock(&self) -> Result<MutexGuard<T>, TryLockError> { match self.gate.try_enter() { Some(held) => Ok({ #[cfg(page)] let held = held.is(crate::held::What::Locked(&self.gate)); MutexGuard { m: self, held, of: PhantomData } }), None => Err(TryLockError::WouldBlock) } }
 }
 impl<T: ?Sized> Drop for MutexGuard<T> { fn drop(&mut self) { self.m.gate.leave(self.held) } }
 impl<T: ?Sized> Deref for MutexGuard<T> { type Target = T; fn deref(&self) -> &T { unsafe { &*self.m.v.get() } } }
@@ -164,8 +168,8 @@ impl<T: ?Sized> RwLock<T> {
         held
     }
     #[inline] fn left(&self) { if self.asleep.load(SeqCst) != 0 { wake(&self.readers_or_one_who_changes_it, EVERYONE) } }
-    #[inline] pub fn read(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> { let held = match self.try_look() { Some(held) => held, None => self.wait(Self::try_look) }; Ok(RwLockReadGuard { l: self, held, of: PhantomData }) }
-    #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { let held = match self.try_change() { Some(held) => held, None => self.wait(Self::try_change) }; Ok(RwLockWriteGuard { l: self, held, of: PhantomData }) }
+    #[inline] pub fn read(&self) -> Result<RwLockReadGuard<T>, PoisonError<RwLockReadGuard<T>>> { let held = match self.try_look() { Some(held) => held, None => self.wait(Self::try_look) }; #[cfg(page)] let held = held.is(crate::held::What::Read(&self.readers_or_one_who_changes_it)); Ok(RwLockReadGuard { l: self, held, of: PhantomData }) }
+    #[inline] pub fn write(&self) -> Result<RwLockWriteGuard<T>, PoisonError<RwLockWriteGuard<T>>> { let held = match self.try_change() { Some(held) => held, None => self.wait(Self::try_change) }; #[cfg(page)] let held = held.is(crate::held::What::Changed(&self.readers_or_one_who_changes_it)); Ok(RwLockWriteGuard { l: self, held, of: PhantomData }) }
 }
 impl<T: Default> Default for RwLock<T> { fn default() -> Self { RwLock::new(T::default()) } }
 impl<T: ?Sized> Drop for RwLockReadGuard<T> { fn drop(&mut self) { unlocked(&self.l.readers_or_one_who_changes_it, self.held, 1); self.l.left() } }

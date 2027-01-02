@@ -9,7 +9,7 @@ pub fn refuse_to_wait_with_a_lock(body: &mir::Body, params: usize, tys: &[Ty], t
         return;
     }
     // WHY: what a function was given is in the closure that waits, and that may only be lent to itself.
-    let has_one: Vec<bool> = tys.iter().map(|t| has_a_lock(match **t { Kind::Ref(_, c) | Kind::Ptr(_, c) if matches!(*c, Kind::Closure(..)) => c, _ => *t })).collect();
+    let has_one: Vec<bool> = tys.iter().map(|t| has_one_of(&LOCKS, match **t { Kind::Ref(_, c) | Kind::Ptr(_, c) if matches!(*c, Kind::Closure(..)) => c, _ => *t })).collect();
     let mut at_start: Vec<Option<Set<u32>>> = vec![None; body.blocks.len()];
     at_start[0] = Some((1..=params as u32).filter(|l| has_one[*l as usize]).collect());
     let mut todo = vec![0];
@@ -20,7 +20,7 @@ pub fn refuse_to_wait_with_a_lock(body: &mir::Body, params: usize, tys: &[Ty], t
         for (s, at) in &block.steps {
             let goes = |now: &mut Set<u32>, p: &mir::Place| {
                 let t = p.path.last().map_or(tys[p.local as usize], |l| ty(l.1));
-                if has_a_lock(t) { now.remove(&p.local); }
+                if has_one_of(&LOCKS, t) { now.remove(&p.local); }
             };
             mir::each_value_used(s, &mut |v| if let Val::Move(p) = v { goes(&mut now, p) });
             match s {
@@ -48,25 +48,28 @@ pub fn refuse_to_wait_with_a_lock(body: &mir::Body, params: usize, tys: &[Ty], t
         }
     }
 }
-fn has_a_lock(t: Ty) -> bool {
-    fn look(t: Ty, seen: &mut Set<Ty>) -> bool {
+const LOCKS: [&str; 3] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard"];
+const ALL_THAT_IS_GIVEN_BACK: [&str; 5] = ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "Ref", "RefMut"];
+fn has_one_of(names: &[&str], t: Ty) -> bool {
+    fn look(names: &[&str], t: Ty, seen: &mut Set<Ty>) -> bool {
         if !seen.insert(t) {
             return false;
         }
         match *t {
-            Kind::Adt(a, _) if is_from_std(adt(a).module) && ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard"].contains(&adt(a).name.sym.str()) => true,
-            Kind::Adt(a, args) => args.iter().any(|t| look(*t, seen)) || (0..adt(a).variants.len() as u32).any(|v| field_types_of(t, v).iter().any(|t| look(*t, seen))),
-            Kind::Tuple(_) | Kind::Closure(..) => field_types_of(t, 0).iter().any(|t| look(*t, seen)),
-            Kind::Array(t, _) => look(t, seen),
+            Kind::Adt(a, _) if is_from_std(adt(a).module) && names.contains(&adt(a).name.sym.str()) => true,
+            Kind::Adt(a, args) => args.iter().any(|t| look(names, *t, seen)) || (0..adt(a).variants.len() as u32).any(|v| field_types_of(t, v).iter().any(|t| look(names, *t, seen))),
+            Kind::Tuple(_) | Kind::Closure(..) => field_types_of(t, 0).iter().any(|t| look(names, *t, seen)),
+            Kind::Array(t, _) => look(names, t, seen),
             _ => false,
         }
     }
-    look(t, &mut Set::default())
+    look(names, t, &mut Set::default())
 }
 
 pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
     crate::whole::refuse_functions_of_the_server_for_any_type();
     let (mut waits, mut can_wait): (Vec<(Inst, Span)>, Set<Inst>) = (vec![], Set::default());
+    let (mut put_away, mut given): (Vec<(Ty, Span)>, Vec<(Ty, Span)>) = (vec![], vec![]);
     for g in all {
         let Global::Code(i) = get(*g) else { continue };
         let (body, args) = match i {
@@ -79,7 +82,15 @@ pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
         let ty = |t: Ty| put(t, args);
         let tys: Vec<Ty> = body.vars.iter().map(|v| ty(v.ty)).collect();
         refuse_to_wait_with_a_lock(&body, crate::lower::sig_of(i).0.len(), &tys, &ty);
+        let of = match i {
+            Inst::Fn(f, _) => Some(f),
+            Inst::Closure(c, _) => if let Some((frde_lives::Whole::Fn(f), _)) = crate::infer::closure(c).of { Some(f) } else { None },
+            _ => None,
+        };
+        let is_ours = of.is_some_and(|f| is_from_std(func(f).module));
         for (s, at) in body.blocks.iter().flat_map(|b| &b.steps) {
+            if let Some(t) = goes_where_it_can_stay(s, &tys, &ty).filter(|t| has_one_of(&ALL_THAT_IS_GIVEN_BACK, *t)) { put_away.push((t, *at)); }
+            if let (false, Step::Call(_, mir::Callee::Fn(_, a, _), _)) = (is_ours, s) { given.extend(a.iter().map(|t| (ty(*t), *at))); }
             if is_called(s, "await") { waits.push((i, *at)); }
             if let (true, Step::Call(_, mir::Callee::Fn(_, a, _), _)) = (is_called(s, "async function"), s) {
                 can_wait.extend(a.iter().filter_map(|t| if let Kind::Closure(c, a) = *ty(*t) { Some(Inst::Closure(c, a)) } else { None }));
@@ -87,4 +98,16 @@ pub fn refuse_what_an_app_has_to_refuse(all: &[Gid]) {
         }
     }
     waits.iter().filter(|w| !can_wait.contains(&w.0)).for_each(|w| error(w.1, "only something `async` can wait"));
+    for (t, at) in put_away {
+        let who_gave_it = given.iter().find(|g| g.0 == t).map_or(at, |g| g.1);
+        error(who_gave_it, "an app can't put away what it has borrowed or locked. Whoever did it may have to stop before the end, and then it's given back");
+    }
+}
+// WHY: who stops before the end gives back what it holds, so nothing that could still be used then may hold it. All that goes through a pointer may stay longer.
+fn goes_where_it_can_stay(s: &Step, tys: &[Ty], ty: &dyn std::ops::Fn(Ty) -> Ty) -> Option<Ty> {
+    match s {
+        Step::Call(_, mir::Callee::Fn(f, a, _), _) if is_from_std(func(*f).module) && ["write", "copy", "copy_apart"].contains(&func(*f).name.sym.str()) => a.first().map(|t| ty(*t)),
+        Step::Set(p, _) | Step::Call(p, ..) if p.path.iter().any(|l| l.0 == Pj::Deref) => Some(p.path.last().map_or(tys[p.local as usize], |l| ty(l.1))),
+        _ => None,
+    }
 }

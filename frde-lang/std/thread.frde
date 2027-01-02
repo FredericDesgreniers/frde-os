@@ -235,7 +235,7 @@ impl<'scope, 'env> Scope<'scope, 'env> {
 }
 pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) -> R) -> R {
     let s = Scope { all: Mutex::new(Vec::new()), scope: PhantomData, env: PhantomData };
-    let open = Open { all: &raw const s.all, before: OPEN.get() };
+    let open = Open { all: &raw const s.all, before: OPEN.get(), #[cfg(page)] held_before: crate::held::so_far() };
     OPEN.set(&raw const open);
     // WHY: its threads use what is on this stack, so nobody may give that back as long as they run. Whoever has a lock never ends alone.
     has_locks(1);
@@ -243,7 +243,7 @@ pub fn scope<'env, R>(f: impl for<'scope> FnOnce(&'scope Scope<'scope, 'env>) ->
     unsafe { open.ends(); }
     r
 }
-struct Open { all: *const Mutex<Vec<Arc<Mutex<Running>>>>, before: *const Open }
+struct Open { all: *const Mutex<Vec<Arc<Mutex<Running>>>>, before: *const Open, #[cfg(page)] held_before: u64 }
 thread_local! { static OPEN: Cell<*const Open> = const { Cell::new(0 as *const Open) }; }
 impl Open {
     unsafe fn ends(&self) {
@@ -261,7 +261,15 @@ impl Open {
     }
 }
 // SAFETY: for who leaves a stack in the middle of what it does, and never goes on there.
-pub unsafe fn end_the_scopes_of(stack: crate::ops::Range<usize>) { while stack.contains(&(OPEN.get() as usize)) { (*OPEN.get()).ends(); } }
+// WHY: as if all of it was dropped, from the last on. Threads can have been lent what was borrowed before they began, but not what was borrowed in their scope, and may wait for that.
+#[cfg(page)]
+pub unsafe fn leaves(stack: crate::ops::Range<usize>, who: u64) {
+    while stack.contains(&(OPEN.get() as usize)) {
+        crate::held::give_back(who, (*OPEN.get()).held_before);
+        (*OPEN.get()).ends();
+    }
+    crate::held::give_back(who, 0);
+}
 pub fn sleep(d: Duration) { let t = [d.as_secs(), d.subsec_nanos() as u64]; unsafe { x86_syscall(35, &raw const t as usize as u64, 0, 0, 0, 0, 0); } }
 pub fn yield_now() { unsafe { x86_syscall(24, 0, 0, 0, 0, 0, 0); } }
 pub fn available_parallelism() -> crate::result::Result<crate::num::NonZeroUsize, AccessError> { let mut set = [0u64; 16]; unsafe { x86_syscall(204, 0, 128, &raw mut set as usize as u64, 0, 0, 0); } crate::num::NonZeroUsize::new(set.iter().map(|w| w.count_ones() as usize).sum::<usize>()).ok_or(AccessError) }
