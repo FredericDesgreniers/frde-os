@@ -113,6 +113,7 @@ pub struct Store<D> {
     layout: Layout,
     generation: u64,
     files_may_be_gone: bool,
+    roots_read_on_from: [Option<Place>; SLOTS as usize],
     pub(crate) levels: Vec<Level>,
     pub(crate) journal: Vec<(Segment, u8)>,
     pub(crate) active: Mem,
@@ -138,7 +139,7 @@ impl<D: BlockDevice> Store<D> {
         let last = (root.last_tx, root.last_time);
         Store {
             files: Files { disk, space, packer: Default::default(), packs: layout.settings.packs, nothing_stays_behind_a_file: false }, cache: Cache::new(32 << 20), unpacked: Default::default(),
-            active: Mem::new(wal.next()), wal, layout, generation: root.generation, files_may_be_gone: false, levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
+            active: Mem::new(wal.next()), wal, layout, generation: root.generation, files_may_be_gone: false, roots_read_on_from: [None; SLOTS as usize], levels: root.levels, journal: root.journal, frozen: None, flush: None, merge: None, join: None,
             horizon: root.horizon, needed_after: u64::MAX, next_level: root.next_level, in_files: (last.0, last.1, root.wal), frozen_at: last, last, not_saved_yet: None, mark, looks_over: (0, 0),
             times_the_past_moved: 0,
         }
@@ -442,6 +443,11 @@ impl<D: BlockDevice> Store<D> {
         Ok(())
     }
 
+    pub(crate) fn make_no_root_need_what_is_cleared(&mut self) -> Result<(), StoreError> {
+        let all_read_on_from_the_newest = self.roots_read_on_from.iter().all(|from| *from == Some(self.in_files.2));
+        if all_read_on_from_the_newest { Ok(()) } else { self.save_root() }
+    }
+
     pub(crate) fn save_root(&mut self) -> Result<(), StoreError> {
         self.replace_what_may_hide_a_newer_root()?;
         self.save_one_root()
@@ -462,6 +468,7 @@ impl<D: BlockDevice> Store<D> {
         self.files.disk.write(self.layout.slot(generation), &bytes)?;
         self.files.disk.flush()?;
         self.generation = generation;
+        self.roots_read_on_from[(generation % SLOTS) as usize] = Some(wal);
         self.files.a_root_was_saved();
         Ok(())
     }
@@ -518,7 +525,6 @@ impl<D: BlockDevice> Store<D> {
     }
 
     fn begin_to_merge(&mut self, r: core::ops::Range<usize>) -> Result<(), StoreError> {
-        self.replace_what_may_hide_a_newer_root()?;
         let tier = self.levels[r.start].tier.max(self.levels[r.end - 1].tier + (r.len() >= LEVELS_THAT_BECOME_ONE) as u8);
         let most = self.most_bytes_of_what_is_over();
         match Merge::new(&mut self.files, &mut self.levels[r], tier, most) {
@@ -528,19 +534,13 @@ impl<D: BlockDevice> Store<D> {
         Ok(())
     }
 
-    fn begin_to_join(&mut self, r: core::ops::Range<usize>) -> Result<(), StoreError> {
-        self.replace_what_may_hide_a_newer_root()?;
-        self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
-        Ok(())
-    }
-
     fn join_as_many_segments_as_fit(&mut self) -> Result<bool, StoreError> {
         self.finish_what_began()?;
         let chunks: Vec<u32> = self.journal.iter().map(|(s, _)| if s.is_damaged { u32::MAX } else { s.file.chunk_count() }).collect();
         let so_few_that_it_can_be_forgotten_in_parts = self.files.space.chunks() / 16;
         let Some(r) = largest_that_fits(&chunks, self.room_to_merge().min(so_few_that_it_can_be_forgotten_in_parts)) else { return Ok(false) };
         let before = self.journal.len();
-        self.begin_to_join(r)?;
+        self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
         self.finish_what_began()?;
         Ok(self.journal.len() < before)
     }
@@ -782,7 +782,7 @@ impl<D: BlockDevice> Store<D> {
         if let Some(r) = self.segments_to_join() {
             let chunks = self.journal[r.clone()].iter().map(|(s, _)| s.file.chunk_count()).sum::<u32>();
             if self.has_room_beside_a_flush(chunks) {
-                self.begin_to_join(r)?;
+                self.join = Some(Join::new(self.journal[r.start].0.first_tx, self.journal[r.end - 1].0.first_tx));
                 return Ok(true);
             }
         }
@@ -798,6 +798,10 @@ impl<D: BlockDevice> Store<D> {
 
     // WHY: whoever draws a screen or answers others waits for a step, so each has at most a few milliseconds of work.
     pub fn step(&mut self) -> Result<bool, StoreError> {
+        let has_to_look_at_all_files_first = self.files.disk.is_only_read();
+        if has_to_look_at_all_files_first {
+            return Ok(false);
+        }
         if self.frozen.is_some() {
             self.flush_step()?;
             return Ok(true);
@@ -1035,5 +1039,5 @@ fn read_roots<D: BlockDevice>(disk: &mut Mirrors<D>, layout: &Layout) -> Result<
     }
     let leads_to_as_much = |(_, r, _): &(u64, Root, Vec<u8>)| r.generation + 1 == generation && r.last_tx == newest.last_tx;
     let is_there_twice = older.iter().filter(|o| leads_to_as_much(o)).count() as u64 == COPIES;
-    Ok(Roots { newest, before_it: older.into_iter().next().map(|(_, r, _)| r), is_there_twice, files_may_be_gone: copies_that_have_it.len() < COPIES as usize })
+    Ok(Roots { newest, before_it: older.into_iter().next().map(|(_, r, _)| r), is_there_twice, files_may_be_gone: !all_could_be_read && copies_that_have_it.len() < COPIES as usize })
 }

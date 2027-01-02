@@ -114,18 +114,17 @@ impl<D: BlockDevice> Store<D> {
                 r.may_still_be_somewhere |= !self.files.disk.clear(from, blocks);
                 if blocks == 0 { Phase::ClearRing { block: 0 } } else { Phase::ClearWhatIsTooSmallForAChunk { from: from + blocks } }
             }
-            Phase::ClearRing { mut block } => match self.wal.clear_unused(&mut self.files.disk, &mut block) {
-                Some(cleared) => {
-                    r.may_still_be_somewhere |= !cleared;
-                    Phase::ClearRing { block }
-                }
-                None => {
+            Phase::ClearRing { mut block } => {
+                self.make_no_root_need_what_is_cleared()?;
+                let Some(cleared) = self.wal.clear_unused(&mut self.files.disk, &mut block) else {
                     self.files.disk.flush()?;
                     self.files.nothing_stays_behind_a_file = false;
                     r.may_still_be_somewhere |= self.writes_missed_by_a_copy() != r.missed_before;
                     return Ok(r.end());
-                }
-            },
+                };
+                r.may_still_be_somewhere |= !cleared;
+                Phase::ClearRing { block }
+            }
             Phase::Done => return Ok(r.end()),
         };
         Ok(Rewritten::More)

@@ -822,6 +822,59 @@ fn a_dead_block_of_a_root_does_not_leave_the_ring_in_one_copy() {
     }
 }
 
+fn erases_while_others_write(s: &mut Store<SimDisk>, all: &mut Vec<Known>, from_step: u64, many: u64) -> Rewritten {
+    let mut r = s.rewrite();
+    for step in 0.. {
+        match s.rewrite_step(&mut r, &mut KeepsAll).unwrap() {
+            Rewritten::More => {}
+            end => return end,
+        }
+        if (from_step..from_step + many).contains(&step) {
+            commit_small_ones(s, all, 1);
+        }
+        if step > from_step && step % 4 == 0 {
+            s.put_all_in_files().unwrap();
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn either_root_can_be_lost_after_an_erase() {
+    for (seed, from_step) in (0..20).flat_map(|seed| (0..12).map(move |step| (seed, step))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 10 + seed);
+        assert_eq!(erases_while_others_write(&mut s, &mut all, from_step, 12), Rewritten::Everywhere);
+        let mut disk = s.into_device();
+        lose_the_newest_root(&mut disk);
+        let mut s = open(disk);
+        let what = format!("seed {seed} from step {from_step}");
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "{what}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &what);
+    }
+}
+
+#[test]
+fn a_cleared_ring_tells_an_older_root_that_something_is_missing() {
+    for (seed, before, after) in (0..20).flat_map(|seed| [(10, 0), (10, 5), (80, 5)].map(|(a, b)| (seed, a, b))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, before);
+        let mut s = open(s.into_device());
+        s.device().read_only = roots_of_the_copy(600);
+        commit_small_ones(&mut s, &mut all, 5 + seed);
+        assert_eq!(erases_while_others_write(&mut s, &mut all, 0, after), Rewritten::MayStillBeSomewhere);
+        let mut disk = s.into_device();
+        disk.read_only.clear();
+        disk.unreadable = roots_of_the_copy(0);
+        let Err((e, mut disk)) = Store::open(disk, no_marks) else { panic!("seed {seed} {before} {after}: it opened with less than all") };
+        assert_eq!(e, OpenError::Io);
+        disk.unreadable.clear();
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), all.last().unwrap().tx);
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
 #[test]
 fn a_cut_while_hidden_roots_are_replaced_loses_nothing() {
     for seed in 0..40 {
@@ -895,6 +948,7 @@ fn who_cannot_read_all_roots_and_only_looks_writes_nothing() {
                 let mut s = open(o.store.into_device());
                 opened += 1;
                 let _ = everything(&mut s, u64::MAX);
+                assert_eq!(s.step(), Ok(false));
                 while s.look_over_some() != Ok(false) {}
                 s.into_device()
             }
@@ -949,7 +1003,28 @@ fn roots_that_hide_or_refuse_never_lead_to_wrong_answers(seeds: std::ops::Range<
                         if rng.one_in(3) {
                             s.device().crash_after_operations = Some(rng.below(120));
                         }
-                        let run = work_with_large_ones(s, all, rng.next(), commits, 10);
+                        let mut run = work_with_large_ones(s, all, rng.next(), commits, 10);
+                        if rng.one_in(3) && !run.disk.crashed && run.saved > last {
+                            let mut s = open(run.disk);
+                            let mut erases = s.rewrite();
+                            for step in 0..rng.below(80) {
+                                if s.rewrite_step(&mut erases, &mut KeepsAll) != Ok(Rewritten::More) {
+                                    break;
+                                }
+                                if step % 3 != 0 {
+                                    continue;
+                                }
+                                let tx = s.last_tx() + 1;
+                                run.all.retain(|f| f.tx < tx);
+                                run.all.extend(small(tx));
+                                if commit(&mut s, tx, tx as i64, &small(tx)).is_err() {
+                                    break;
+                                }
+                                run.saved = tx;
+                            }
+                            s.stop_rewriting(erases);
+                            run.disk = s.into_device();
+                        }
                         (all, saved) = (run.all, run.saved);
                         run.disk
                     } else {

@@ -209,26 +209,27 @@ impl<D: BlockDevice> Mirrors<D> {
     }
 
     pub fn clear(&mut self, block: u64, blocks: u64) -> bool {
+        self.write_over(block, &vec![0; blocks as usize * BLOCK])
+    }
+
+    pub fn write_over(&mut self, block: u64, bytes: &[u8]) -> bool {
         if self.only_reads {
             return false;
         }
-        let mut cleared = true;
+        let mut done = true;
+        let mut is_there = vec![0; bytes.len()];
         for copy in 0..COPIES {
-            let mut buf = vec![0; blocks as usize * BLOCK];
-            let is_clear = |b: &[u8]| b.as_chunks::<16>().0.iter().all(|x| u128::from_ne_bytes(*x) == 0);
-            if self.read_copy(copy, block, &mut buf).is_ok() && is_clear(&buf) {
+            let first = copy * self.blocks_of_a_copy + block;
+            if self.dev.read(first, &mut is_there).is_ok() && is_there == bytes || self.dev.write(first, bytes).is_ok() {
                 continue;
             }
-            buf.fill(0);
-            if self.dev.write(copy * self.blocks_of_a_copy + block, &buf).is_ok() {
-                continue;
-            }
-            for b in block..block + blocks {
-                cleared &= self.dev.write(copy * self.blocks_of_a_copy + b, &buf[..BLOCK]).is_ok();
+            for (at, one) in (first..).zip(bytes.chunks(BLOCK)) {
+                done &= self.dev.write(at, one).is_ok();
             }
         }
-        cleared
+        done
     }
+
 }
 
 static TABLES_FOR_EIGHT_BYTES: [[u32; 256]; 8] = {

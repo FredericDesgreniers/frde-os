@@ -145,7 +145,7 @@ The file system may keep the old bytes where nobody can clear them. So on such a
 **Opening.** A root says which files there are, and the two newest are kept. After a power cut the older one may not lead to all that is there, so opening saves one more where that's needed, and from then on either can be lost.
 If a root can't be read, it may be the newest, and come back later. Then nothing is written but the first block, if that is damaged, and who only reads leaves everything as it was. The first write replaces both roots first, by some that count as newer, and repairs the ring.
 If the root that is there is in one copy only, it may be far behind, and its files may be gone. So that first write reads all files before, and is refused with `Unreadable` if one is damaged. Another opening may find the right root. If both stay that way, the database can only be read.
-If the older root can't lead to all without the hidden one, opening says that the disk can't be read now (`Io`), and not that it's damaged. A record that was too large for the ring leaves a block there that tells of it.
+If the older root can't lead to all without the hidden one, opening says that the disk can't be read now (`Io`), and not that it's damaged. A record that was too large for the ring leaves a block there that tells of it, and clearing the ring leaves blocks that say up to where it was. Background work waits until something is written.
 
 **Room.** A fact that was replaced goes only when nobody can ask for it. With `forgets_the_oldest_when_full`, a full
 disk forgets the oldest moments first, whole files at a time. As much room as all that is true now stays free, because merging has to write it once more. What wouldn't fit even without the past is refused, and the past stays.
