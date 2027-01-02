@@ -2186,8 +2186,9 @@ fn programs_that_take_every_port_leave_time_for_everything_else() {
     const MORE_THAN_HALF_OF_THEM: u64 = 15_000;
     const TAKEN: i64 = -98;
     const TIMES_THAT_IT_ASKS_AGAIN: u64 = 10;
-    let was_refused = Rc::new(Cell::new(0));
-    let refused = was_refused.clone();
+    const PORTS_THAT_ARE_GIVEN_OUT: u64 = 28_232;
+    let (was_refused, was_asked) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let (refused, asked) = (was_refused.clone(), was_asked.clone());
     let ends = ends_well(vec![], move |step, last| {
         let Some(n) = step.checked_sub(2) else { return [call(FORK, &[]), Write(AT, place([127, 0, 0, 1], 0))][step as usize].clone() };
         if last as i64 == TAKEN {
@@ -2196,10 +2197,15 @@ fn programs_that_take_every_port_leave_time_for_everything_else() {
         if n >= 2 * MORE_THAN_HALF_OF_THEM || refused.get() > TIMES_THAT_IT_ASKS_AGAIN {
             return call(EXIT, &[0]);
         }
-        if n % 2 == 0 { call(41, &[INTERNET, PACKETS, 0]) } else { call(49, &[last, AT, 16]) }
+        if n % 2 == 0 {
+            return call(41, &[INTERNET, PACKETS, 0]);
+        }
+        asked.set(asked.get() + 1);
+        call(49, &[last, AT, 16])
     });
     assert_eq!(ends.how, "It ended well (code 0).");
     assert!(was_refused.get() > 0, "they never took all ports");
+    assert_eq!(was_asked.get() - was_refused.get(), PORTS_THAT_ARE_GIVEN_OUT);
 }
 
 #[test]
