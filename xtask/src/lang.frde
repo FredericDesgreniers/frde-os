@@ -206,35 +206,51 @@ pub fn page_in_which_the_whole_system_ran() -> Res<PathBuf> {
     Ok(to)
 }
 
+// WHY: the turn to build is over by then, so another check in this folder can put other files there meanwhile.
+fn try_unless_it_passed(passed: &Passed, name: &str, with: impl Fn() -> String, run: impl FnOnce() -> Res<()>) -> Res<()> {
+    let before = with();
+    passed.run_unless_it_passed(name, &before, || {
+        run()?;
+        if with() == before { Ok(()) } else { Err(format!("what {name} looks at was built again during the checks. Try again.")) }
+    })
+}
+
 fn try_in_node(page: &Path) -> Res<()> {
-    let passed = Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
-    let program = hash(&[page, &rest_of(page), &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
-    passed.run_unless_it_passed("page", &program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))?;
+    let passed = &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
+    let program = || hash(&[page, &rest_of(page), &root().join("frde-lang/page.mjs"), &root().join("crates/web/page/worker.js")]);
+    try_unless_it_passed(passed, "page", program, || done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(page)))?;
     let visits = root().join("crates/web/tests/first.mjs");
-    passed.run_unless_it_passed("first", &hash(&[page, &rest_of(page), &visits]), || done(nice("node").arg(&visits).arg(page)))
+    try_unless_it_passed(passed, "first", || hash(&[page, &rest_of(page), &visits]), || done(nice("node").arg(&visits).arg(page)))
 }
 
 pub const IN_CHROME: [&str; 3] = ["crates/web/tests/draws.mjs", "crates/web/tests/apps.mjs", "crates/web/tests/walls.mjs"];
 
 fn try_in_chrome(page: &Path) -> Res<()> {
-    let (passed, [chrome, worker]) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f)));
+    let passed = &Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests);
+    let [chrome, worker] = ["tests/chrome.mjs", "page/worker.js"].map(|f| root().join("crates/web").join(f));
     for file in IN_CHROME {
         let test = root().join(file);
         let name = &file.replace('/', "-");
         let apps = &page.with_file_name("apps.wasm");
-        let all = hash(&[page, &rest_of(page), apps, &test, &chrome, &worker]);
-        passed.run_unless_it_passed(name, &all, || done(nice("node").arg(&test).args([page, apps])))?;
+        let all = || hash(&[page, &rest_of(page), apps, &test, &chrome, &worker]);
+        try_unless_it_passed(passed, name, all, || done(nice("node").arg(&test).args([page, apps])))?;
     }
     Ok(())
 }
 
+fn hash_of_a_website_and(test: &Path, site: &Path, version: &str) -> String {
+    let files = every_file_in(site);
+    let names: Vec<_> = files.iter().map(|f| f.strip_prefix(site).unwrap().to_str().unwrap()).collect();
+    hash_with(&[&[test][..], &files.iter().map(PathBuf::as_path).collect::<Vec<_>>()].concat(), &[&names[..], &[version]].concat().join("\n"))
+}
+
 fn try_the_website(page: &Path) -> Res<()> {
-    let (passed, site) = (Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"));
+    let (passed, site) = (&Passed::shared_by_checkouts_that_decide_the_same_about(Results::Tests), root().join("target/site"));
     let _ = fs::remove_dir_all(&site);
     let version = site::write_all_that_browsers_get(&site, page, "")?;
     for name in ["lock", "late", "db"] {
         let test = root().join(format!("crates/web/tests/{name}.mjs"));
-        passed.run_unless_it_passed(name, &hash_with(&[&test], &version), || done(nice("node").arg(&test).arg(&site)))?;
+        try_unless_it_passed(passed, name, || hash_of_a_website_and(&test, &site, &version), || done(nice("node").arg(&test).arg(&site)))?;
     }
     Ok(())
 }
@@ -419,6 +435,32 @@ mod tests {
     #[test]
     fn our_scripts_have_our_turn() {
         assert!(script(&root(), "r.sh").get_envs().any(|(name, value)| name == "TURN" && value.is_some_and(|v| !v.is_empty())), "it would wait for the turn that we have while we wait for it");
+    }
+
+    #[test]
+    fn a_website_that_changed_while_it_was_tried_has_not_passed() {
+        let dir = std::env::temp_dir().join(format!("fos-tried-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (site, test, passed) = (dir.join("site"), dir.join("test.mjs"), Passed::at(dir.join("passed")));
+        fs::create_dir_all(site.join("apps")).unwrap();
+        fs::write(&test, "looks").unwrap();
+        let (page, deep) = (site.join("db.html"), site.join("apps/a.js"));
+        fs::write(&page, "bad").unwrap();
+        fs::write(&deep, "1").unwrap();
+        let tried = |meanwhile: &dyn Fn()| {
+            let ran = std::cell::Cell::new(false);
+            let ok = try_unless_it_passed(&passed, "t", || hash_of_a_website_and(&test, &site, "1"), || { ran.set(true); meanwhile(); Ok(()) }).is_ok();
+            (ok, ran.get())
+        };
+        let (failed, went_well, skipped) = ((false, true), (true, true), (true, false));
+        assert_eq!(tried(&|| fs::write(&page, "good").unwrap()), failed);
+        fs::write(&page, "bad").unwrap();
+        assert_eq!(tried(&|| fs::write(&deep, "2").unwrap()), failed, "what was there before must not count as passed");
+        assert_eq!(tried(&|| fs::rename(&deep, site.join("apps/b.js")).unwrap()), failed);
+        assert_eq!([tried(&|| ()), tried(&|| ())], [went_well, skipped]);
+        fs::write(&page, "good").unwrap();
+        assert_eq!(tried(&|| ()), went_well);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
