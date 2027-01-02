@@ -292,7 +292,7 @@ fn help(light: bool, roomy: bool) -> Vec<Node> {
 
 fn update(s: &State) -> Option<Node> {
     if s.updating {
-        let about = "The system restarts once the newest version is there and tested. That can take from a few seconds to several minutes. Everything stays.";
+        let about = "The system restarts once the newest version is there and tested. That can take from a few seconds to several minutes. Everything stays, also what you're typing.";
         return Some(card("Updating", vec![text(about, Tone::Muted)]));
     }
     let ready = s.versions.as_ref()?.ready.as_ref()?;
@@ -302,7 +302,7 @@ fn update(s: &State) -> Option<Node> {
     if rest > 0 {
         inside.push(text(format!("And {rest} more. Ask for the rest."), Tone::Muted));
     }
-    inside.push(text("It's tested. The system restarts, which takes under a minute, and everything stays.", Tone::Muted));
+    inside.push(text("It's tested, and comes by itself once nothing else is going on. That takes a few seconds, and everything stays, also what you're typing.", Tone::Muted));
     inside.push(Node::Row { children: vec![button("Update", json!({"do": "system.update"}))] });
     Some(card("An update is ready", inside))
 }

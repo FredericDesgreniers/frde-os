@@ -8,6 +8,7 @@
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod borrowed;
+mod handed;
 #[cfg(feature = "programs")]
 mod programs;
 mod sites;
@@ -27,6 +28,7 @@ use sites::Fetches;
 use surface::Surface;
 
 pub use borrowed::Borrowed;
+pub use handed::Handed;
 pub use sites::SERVICES;
 pub use sparse::Sparse;
 pub use tabs::Tab;
@@ -85,6 +87,8 @@ pub enum Event {
     #[json(rename = "covered")]
     PixelsThatAKeyboardCovers(i32),
     Online(bool),
+    #[json(rename = "goes_on_from")]
+    GoesOnFromAnotherVersion(Handed),
     #[json(rename = "answer")]
     Answer { id: u64, status: u16, headers: Vec<(String, String)>, truncated: bool },
     #[json(rename = "part")]

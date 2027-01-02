@@ -1,8 +1,8 @@
-use crate::{sites, surface::Surface, Event, Machine, Step};
+use crate::{handed::{self, Handed}, sites, surface::Surface, Event, Machine, Step};
 use fos_harness::{Command, Fatal, Spaces, State};
 use fos_link::{fingerprint, Has, Note, Run, Size, Wanted, GOT_EVERY_MS};
 use frde_db::BlockDevice;
-use fos_shell::{Intent, Status};
+use fos_shell::{HalfDone, Intent, Status};
 use fos_ui::gpu::Gpu;
 use std::collections::BTreeMap;
 
@@ -54,6 +54,7 @@ struct Follower {
     without_a_word_on_this_connection_since: Option<u64>,
     not_confirmed_in_words: BTreeMap<u64, Option<String>>,
     done_while_there_was_no_machine_to_tell: Vec<Wanted>,
+    goes_on_from_another_version: Option<HalfDone>,
     count: u64,
     #[cfg(feature = "programs")]
     window: crate::programs::WindowOfAProgram,
@@ -64,7 +65,7 @@ impl Follower {
         Follower {
             surface: Surface::new(0, &State::default(), !linked), machine_is_on_another_computer: linked, screen, state: None, run: None, last_note: 0, said_that_it_got: 0, said_so_at: None, nobody_sees_the_apps: false, beat: 0, saying: None, joined: false, size_it_told: None,
             asked_to_join_at: None, without_an_answer_since: None, full: false, spaces_that_only_show: spaces, refused_since_we_asked: false, checking_whether_the_way_still_works: false,
-            something_came_since_the_last_step: false, without_a_word_since: None, without_a_word_on_this_connection_since: None, not_confirmed_in_words: BTreeMap::new(), done_while_there_was_no_machine_to_tell: vec![], count: 0,
+            something_came_since_the_last_step: false, without_a_word_since: None, without_a_word_on_this_connection_since: None, not_confirmed_in_words: BTreeMap::new(), done_while_there_was_no_machine_to_tell: vec![], goes_on_from_another_version: None, count: 0,
             #[cfg(feature = "programs")]
             window: Default::default(),
         }
@@ -122,6 +123,7 @@ impl Follower {
                 (self.saying, self.run) = (saying, Some(run));
                 if self.state.is_none() {
                     self.surface.begin_with_a_screen_that_nobody_saw_here(screen, &state);
+                    self.surface.go_on_with(self.goes_on_from_another_version.take());
                 } else {
                     self.surface.go_on_with_a_screen_of_a_machine_that_may_be_another(screen);
                 }
@@ -223,7 +225,9 @@ impl Follower {
                 step.reconnect = true;
             }
             let quiet = up - *self.without_a_word_since.get_or_insert(up);
-            let stuck = up >= *self.without_an_answer_since.get_or_insert(up) + WITHOUT_AN_ANSWER_UNTIL_THE_PERSON_KNOWS_MS;
+            let is_back_in_a_moment = self.state.as_ref().is_some_and(|s| s.updating);
+            let patience = if is_back_in_a_moment { UNTIL_IT_MAY_BE_THE_COMPUTER_MS } else { WITHOUT_AN_ANSWER_UNTIL_THE_PERSON_KNOWS_MS };
+            let stuck = up >= *self.without_an_answer_since.get_or_insert(up) + patience;
             step.why_this_tab_cannot_be_used = stuck.then_some(if self.full {
                 "This machine is open in too many places. Close another tab to use it here."
             } else if self.machine_is_on_another_computer && quiet < UNTIL_IT_MAY_BE_THE_COMPUTER_MS {
@@ -345,6 +349,7 @@ impl<D: BlockDevice> Tab<D> {
             with_what_was_half_typed.go_on_with_a_screen_of_a_machine_that_may_be_another(m.screen);
         } else {
             with_what_was_half_typed.begin_with_a_screen_that_nobody_saw_here(m.screen, m.state());
+            with_what_was_half_typed.go_on_with(f.goes_on_from_another_version.take());
         }
         m.surface = with_what_was_half_typed;
         if let Some(ProofThatIsNeverSaid { token, until }) = &self.google_in_case_the_machine_comes_here {
@@ -403,6 +408,14 @@ impl<D: BlockDevice> Tab<D> {
             }
         }
         match event {
+            Event::GoesOnFromAnotherVersion(Handed { mut half_done, waits }) => {
+                let (understood, lost) = handed::understood(waits);
+                f.done_while_there_was_no_machine_to_tell.extend(understood);
+                if lost {
+                    half_done.says_unless_it_says_something_already("The system was updated before it could do what you asked last, so check whether that happened.".into());
+                }
+                f.goes_on_from_another_version = Some(half_done);
+            }
             Event::PartOfALongNoteCame => f.something_came_since_the_last_step = true,
             Event::Online(true) if f.checking_whether_the_way_still_works => self.out.push(Note::Seen { tab: self.name.clone(), seen: self.seen }),
             Event::Unlocked => f.start_all_waiting_again(),
@@ -425,6 +438,13 @@ impl<D: BlockDevice> Tab<D> {
             }
         }
         Ok(())
+    }
+
+    pub fn hand_over_to_another_version(&mut self) -> Handed {
+        match &mut self.role {
+            Role::Machine(m) => Handed { half_done: m.surface.shell.half_done(), waits: vec![] },
+            Role::Follower(f) => Handed { half_done: f.goes_on_from_another_version.clone().unwrap_or_else(|| f.surface.shell.half_done()), waits: f.done_while_there_was_no_machine_to_tell.iter().map(fos_json::to_value).collect() },
+        }
     }
 
     pub fn step(&mut self, now: u64, up: u64) -> Result<Step, Fatal> {

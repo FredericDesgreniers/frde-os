@@ -581,9 +581,10 @@ fn number(e: &Event) -> usize {
         Event::Unlocked => 36,
         Event::IsMadeForFingers(_) => 37,
         Event::ForTheProgram(_) => 38,
+        Event::GoesOnFromAnotherVersion(_) => 39,
     }
 }
-const ONE_MORE_THAN_THE_LAST_NUMBER: usize = 39;
+const ONE_MORE_THAN_THE_LAST_NUMBER: usize = 40;
 
 #[test]
 fn a_hostile_page_changes_nothing() {
@@ -602,12 +603,37 @@ fn a_hostile_page_changes_nothing() {
     for seed in rounds(0..20) {
         hostile_notes_to_a_follower(seed);
     }
+    (0..8).for_each(hostile_hand_over_to_a_follower);
 }
 
 // WHY: this is a small part of `a_hostile_page_changes_nothing`, so that the rule that it guards is checked quickly.
 #[test]
 fn a_tab_only_joins_a_machine_that_it_asked() {
     (20..24).for_each(hostile_notes_to_a_follower);
+}
+
+fn handed_over_by_an_enemy(rng: &mut Rng) -> Event {
+    let waits = [
+        json!({"user": {"do": "passkey.add", "passkey": {"id": "x", "key": "", "site": "\0", "name": "x"}}}),
+        json!({"user": {"do": "was.never.there"}}),
+        json!({"view": {"name": "\0", "action": {"do": 7}}}),
+        json!(u64::MAX),
+    ];
+    let long = "é".repeat(rng.below(100_000) as usize);
+    let n = *rng.pick(&[0, 1, u32::MAX]);
+    let half = json!({
+        "prompt": long, "marked_in_the_prompt": [n, 1], "talks": true, "notice": long, "types_in": {"input": "\0", "marked": [1, n]},
+        "pages": [{"scrolled": i32::MAX, "typed": {"": long}}, {"leaf": "Ring", "scrolled": i32::MIN, "shows": "\0", "reads_earlier_than_the_end_of": "\u{202e}"}],
+    });
+    fos_json::from_value(json!({"goes_on_from": {"half_done": half, "waits": waits}})).unwrap()
+}
+
+fn hostile_hand_over_to_a_follower(seed: u64) {
+    let (mut rng, mut p) = (Rng::new(seed), HostAndFollower::new(seed));
+    p.follower.event(NOW + p.up, handed_over_by_an_enemy(&mut rng), b"").unwrap();
+    (0..8).for_each(|_| p.run(100));
+    let s = p.follower.state_as_far_as_it_knows().unwrap();
+    assert!(s.permits.passkeys.is_empty() && p.agree(), "seed {seed}");
 }
 
 type HowOftenEachWasSent = [u32; ONE_MORE_THAN_THE_LAST_NUMBER];
@@ -631,6 +657,7 @@ fn hostile_page(seeds: std::ops::Range<u64>) -> (HowOftenEachWasSent, HowOftenAB
             let known = p.waiting.iter().any(|(w, _)| *w == id);
             let any = |rng: &mut Rng| *rng.pick(&[i32::MIN, -1, 0, 200, i32::MAX, n]);
             let e = match rng.below(28) {
+                27 if step % 3 == 0 => handed_over_by_an_enemy(&mut rng),
                 27 => Event::ForTheProgram(vec![fos_link::ForTheProgram::Key { code: n as u32, down: step % 2 == 0 }, fos_link::ForTheProgram::By(any(&mut rng), any(&mut rng))]),
                 26 => {
                     let the_website_asks_for_a_person = rng.below(2) == 0;

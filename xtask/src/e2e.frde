@@ -15,7 +15,7 @@ use std::{
 };
 
 pub type Case = (&'static str, fn(&mut Machine));
-const DEPEND_ON_THE_PAGE_TOO: [&str; 2] = ["approvals", "player"];
+const DEPEND_ON_THE_PAGE_TOO: [&str; 3] = ["approvals", "seamless", "player"];
 const RUN_PROGRAMS: [&str; 2] = ["programs", "player"];
 const DEPENDS_ON_SITES_OF_OTHERS: &str = "internet";
 static MADE_FOR_ALL_CASES: OnceLock<PathBuf> = OnceLock::new();
@@ -40,6 +40,7 @@ pub const CASES: &[Case] = &[
     ("texts", knows_where_its_texts_are),
     ("elsewhere", a_browser_elsewhere_has_the_same_machine),
     ("approvals", someone_approves_in_a_browser),
+    ("seamless", an_open_page_goes_on_as_another_version),
     ("player", a_program_is_seen_and_used_in_a_browser),
     ("history", goes_back_in_time),
     ("editing", keys_and_a_drag_edit_text),
@@ -763,6 +764,91 @@ fn a_browser_elsewhere_has_the_same_machine(m: &mut Machine) {
     assert!(e.comes_to("everything again", |s| ["here", "there"].iter().all(|f| s.files.contains_key(*f))));
     // WHY: until here, because a page can come back on a new connection before its old one has ended.
     drop(still_connected_under_the_same_name);
+}
+
+#[derive(PartialEq)]
+enum ComesWith {
+    AnotherProgram,
+    TheSameProgram,
+    AnotherPageItself,
+}
+
+fn page_of_version(version: &str, comes_with: ComesWith, folder: &Path) -> Page {
+    let made = made_for_all_cases("page");
+    fs::create_dir_all(folder.join("programs")).expect("a folder for a page");
+    let mut another_name = (String::new(), String::new());
+    for p in fs::read_dir(made.join("programs")).expect("programs").flatten() {
+        let mut name = p.file_name().into_string().expect("a name");
+        if comes_with == ComesWith::AnotherProgram && name.starts_with("os.") {
+            another_name = (name, format!("os.{version}.bin"));
+            name = another_name.1.clone();
+        }
+        fs::write(folder.join("programs").join(name), fs::read(p.path()).expect("a program")).expect("its copy");
+    }
+    let read = |name: &str| fs::read_to_string(made.join(name)).expect(name);
+    let was = read("version");
+    for name in ["html", "worker", "database", "looks_for_it", "version"] {
+        let text = read(name).replace(&was, version);
+        let text = match comes_with {
+            ComesWith::AnotherProgram => text.replace(&another_name.0, &another_name.1),
+            ComesWith::TheSameProgram => text,
+            ComesWith::AnotherPageItself => text.replace("\"page\": \"", "\"page\": \"another"),
+        };
+        fs::write(folder.join(name), text).unwrap();
+    }
+    Page::read_from_another_process(folder).unwrap()
+}
+
+// WHY: the address of a real one stays the same when it starts again, and here each start is in this same process, which keeps its ports.
+fn address_that_stays(address: &str, port_now: &'static std::sync::atomic::AtomicU16) -> String {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || for from in listener.incoming().flatten() {
+        let Ok(to) = std::net::TcpStream::connect(("127.0.0.1", port_now.load(SeqCst))) else { continue };
+        for (mut a, mut b) in [(from.try_clone().unwrap(), to.try_clone().unwrap()), (to, from)] {
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut a, &mut b);
+                let _ = (a.shutdown(std::net::Shutdown::Both), b.shutdown(std::net::Shutdown::Both));
+            });
+        }
+    });
+    let (_, path) = address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap();
+    format!("http://localhost:{port}/{path}")
+}
+
+fn an_open_page_goes_on_as_another_version(m: &mut Machine) {
+    static PORT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(0);
+    let port_of = |address: &str| address.strip_prefix("http://localhost:").unwrap().split_once('/').unwrap().0.parse::<u16>().unwrap();
+    let folder = m.dir.join("updates");
+    fs::create_dir_all(&folder).unwrap();
+    m.outside.updates.are_in(folder.clone());
+    let says = |name: &str| fs::write(folder.join("versions.json"), format!(r#"{{"now": {{"name": "{name}"}}}}"#)).unwrap();
+    says("one");
+    m.shares_its_memory_with_us = true;
+    boot_online(m);
+    skip_the_tour(m);
+    m.expect("runs version one");
+    let address = viewer::start(m, page_of_version("111111111111", ComesWith::TheSameProgram, &m.dir.join("page-1")), Some(0)).unwrap();
+    PORT.store(port_of(&address), SeqCst);
+    let address = address_that_stays(&address, &PORT);
+    let pages = [("two", "222222222222", ComesWith::AnotherProgram), ("three", "333333333333", ComesWith::TheSameProgram), ("four", "444444444444", ComesWith::AnotherPageItself)];
+    let pages = pages.map(|(name, version, comes_with)| (name, page_of_version(version, comes_with, &m.dir.join(version))));
+    thread::scope(|t| {
+        t.spawn(|| in_chrome(&address, include_str!("seamless.mjs")));
+        for (name, page) in pages {
+            m.expect("requested: update");
+            m.expect("finished: ok");
+            m.expect(&format!("wrote before-{name} "));
+            let nobody_is_at_the_address_while_it_is_off = 0;
+            PORT.store(nobody_is_at_the_address_while_it_is_off, SeqCst);
+            m.kill();
+            says(name);
+            boot_online(m);
+            m.expect(&format!("runs version {name}"));
+            PORT.store(port_of(&viewer::start(m, page, Some(0)).unwrap()), SeqCst);
+            m.expect(&format!("wrote typed-during-{name} "));
+        }
+    });
 }
 
 fn in_chrome(address: &str, what_to_do: &str) {

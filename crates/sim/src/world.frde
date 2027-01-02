@@ -689,7 +689,7 @@ impl World {
                     self.program_done(w.start.id, w.files_for_a_program);
                     continue;
                 }
-                (EffectKind::Update { from }, _) => {
+                (EffectKind::Update { from, .. }, _) => {
                     let is_not_done_yet = *from == self.computer_outside.says.now.name;
                     self.computer_outside.was_asked_to_update |= is_not_done_yet;
                     EffectResult::Ok(String::new())

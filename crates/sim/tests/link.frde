@@ -223,6 +223,25 @@ impl World {
     }
 }
 
+const FORM: &str = r#"function view() { const rows = Array.from({length: 80}, (_, i) => ({type: "text", text: "Line " + i}));
+return [{type: "input", name: "first", label: "First"}, {type: "input", name: "second", label: "Second"}, ...rows] }"#;
+
+impl World {
+    fn goes_on_as_another_version(&mut self, name: &str) {
+        let old = self.screens.get_mut(name).unwrap();
+        let (screen, handed) = (old.tab.screen(), fos_json::to_string(&old.tab.hand_over_to_another_version()));
+        self.cut(name, Hears::OfIt);
+        self.open(name, screen);
+        self.event(name, fos_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
+    }
+    fn says(&self, name: &str) -> Vec<String> {
+        self.screens[name].words.iter().map(|w| w.text.clone()).collect()
+    }
+    fn types(&mut self, name: &str, keys: &[&str]) {
+        keys.iter().for_each(|k| self.event(name, Event::KeyOrEdit((*k).into())));
+    }
+}
+
 fn two() -> World {
     let mut w = World::new(1);
     w.open("a", None);
@@ -1384,4 +1403,85 @@ fn hostile_players() {
     w.connect("a");
     w.run(10);
     assert!(w.dots_like("a", GREEN).len() > 10_000, "and the next good one is seen again");
+}
+
+fn one_with_a_form() -> World {
+    let mut w = World::new(1);
+    w.at_the_machine(fos_json::json!({"do": "view.save", "name": "Form", "code": FORM}));
+    w.open("a", None);
+    w.event("a", Event::PageSize(800, 600));
+    w.run(5);
+    w.ask("a", "/open Form");
+    w.run(60);
+    assert!(w.says("a").iter().any(|t| t == "Line 3"), "{:?}", w.says("a"));
+    w
+}
+
+#[test]
+fn what_is_half_typed_goes_along_to_another_version() {
+    let mut w = one_with_a_form();
+    w.types("a", &["Tab", "x", "Tab", "a", "b", "c", "ArrowLeft"]);
+    w.run(20);
+    w.power_cut();
+    w.run(5);
+    w.goes_on_as_another_version("a");
+    w.event("a", Event::PageSize(800, 600));
+    w.run(60);
+    assert_eq!(w.state().open_on(w.screens["a"].tab.screen().unwrap()), Some("Form"));
+    w.types("a", &["X"]);
+    w.run(20);
+    let says = w.says("a");
+    assert!(says.contains(&"First: x".into()) && says.contains(&"Second: abXc".into()), "the next key goes where the caret was: {says:?}");
+
+    w.types("a", &["Agent", "h", "é", "l", "p", "ArrowLeft"]);
+    w.event("a", Event::MovedByTouchpadOrFinger(400, 300, 0, 300));
+    w.run(60);
+    let before = w.says("a");
+    w.goes_on_as_another_version("a");
+    w.goes_on_as_another_version("a");
+    w.event("a", Event::PageSize(800, 600));
+    w.run(60);
+    assert_eq!(w.says("a"), before, "also if two versions come so fast that the first never joined");
+}
+
+#[test]
+fn what_is_asked_while_the_machine_changes_its_version_is_done_once() {
+    let mut w = one_with_a_form();
+    w.cut("a", Hears::OfIt);
+    w.power_cut();
+    w.run(5);
+    w.ask("a", "/write while_it_was_off x");
+    assert!(!w.state().files.contains_key("while_it_was_off"));
+    w.goes_on_as_another_version("a");
+    w.run(60);
+    let wrote = |w: &World| w.screens["a"].heard.iter().filter(|n| n.contains("file_written") && n.contains("while_it_was_off") && is(n, "events")).count();
+    assert!(w.state().files.contains_key("while_it_was_off"));
+    let before = wrote(&w);
+    w.goes_on_as_another_version("a");
+    w.run(60);
+    assert_eq!((before, wrote(&w)), (1, 0), "it's done again");
+}
+
+#[test]
+fn what_another_version_handed_over_wrongly_does_no_harm() {
+    let mut w = one_with_a_form();
+    let long = "é".repeat(100_000);
+    for handed in [
+        r#"{"waits": [7, {"user": {"do": "was.removed"}}, {"user": {"do": "file.write", "path": "kept", "content": "x"}}]}"#.to_string(),
+        fos_json::json!({"half_done": {"prompt": long, "marked_in_the_prompt": [u32::MAX, 1], "types_in": {"input": "first", "marked": [3, u32::MAX]}, "pages": [{"leaf": "Form", "typed": {"first": long}, "scrolled": i32::MAX}, {"leaf": "gone", "scrolled": i32::MIN}, {"shows": "nothing"}]}}).to_string(),
+        r#"{"waits": [null]}"#.into(),
+        "{}".into(),
+    ] {
+        w.cut("a", Hears::OfIt);
+        w.open("a", None);
+        w.event("a", fos_json::from_str(&format!(r#"{{"goes_on_from": {handed}}}"#)).unwrap());
+        w.event("a", Event::PageSize(800, 600));
+        w.run(40);
+        w.types("a", &["y", "Backspace"]);
+        w.run(40);
+        if handed.contains("waits") {
+            assert!(w.says("a").iter().any(|t| t.contains("check whether that happened")), "{:?}", w.says("a"));
+        }
+    }
+    assert!(w.state().files.contains_key("kept"), "what can be understood is still done");
 }

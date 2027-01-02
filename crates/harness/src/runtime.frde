@@ -112,6 +112,8 @@ pub struct Runtime<D> {
     library: &'static [Extension],
     account_that_the_person_can_be_asked_for: Option<&'static str>,
     heard_of_versions_since_the_start: bool,
+    a_person_did_something_at: u64,
+    asked_by_itself_for: Option<String>,
     jobs: BTreeMap<EffectId, Job>,
     waits_that_can_be_seen: usize,
     first_picture: FirstPicture,
@@ -123,6 +125,7 @@ struct Job {
     what_it_sees: Rc<Frozen>,
 }
 
+const NOBODY_DID_ANYTHING_FOR_MS: u64 = 10_000;
 const THE_PAST_STAYS_LOADED_FOR_MS: u64 = 60_000;
 const ONLY_TICKS_WAIT_TO_BE_WRITTEN_TOGETHER_FOR_MS: u64 = 250;
 const MOST_INPUTS_OF_APPS_IN_A_ROW: u32 = 32;
@@ -238,7 +241,7 @@ impl<D: BlockDevice> Runtime<D> {
             no_turn_waits_for_this: false, bytes_of_commands_that_wait: 0, from_screen: 0, news_for_who_follows: None, times_only_a_picture_changed: 0, #[cfg(feature = "programs")] window_changed_at: 0,
             inputs_of_apps_in_a_row: 0, something_may_not_wait: false, oldest_not_durable_at: 0, gone_from_history_but_not_yet_said: Vec::new(),
             loaded: None, times_unpacked: 0, last_looked_back_at: 0, oldest_kept: None, unfinished_answer: None, library,
-            account_that_the_person_can_be_asked_for: None, heard_of_versions_since_the_start: false, checks: None, jobs: BTreeMap::new(),
+            account_that_the_person_can_be_asked_for: None, heard_of_versions_since_the_start: false, a_person_did_something_at: now, asked_by_itself_for: None, checks: None, jobs: BTreeMap::new(),
             waits_that_can_be_seen: 0, first_picture: FirstPicture::NotYet,
         };
         rt.tick(now);
@@ -696,6 +699,9 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn submit_on(&mut self, screen: u64, now: u64, actor: Actor, command: Command) -> Result<Outcome, Fatal> {
         self.tick(now);
         self.from_screen = self.state.place(screen);
+        if actor == Actor::User {
+            self.a_person_did_something_at = self.now;
+        }
         let out = self.run(&actor, command);
         self.commit()?;
         Ok(out)
@@ -704,6 +710,7 @@ impl<D: BlockDevice> Runtime<D> {
     pub fn submit_what_a_button_says(&mut self, screen: u64, now: u64, view: &str, command: &Value) -> Result<Outcome, Fatal> {
         self.tick(now);
         self.from_screen = self.state.place(screen);
+        self.a_person_did_something_at = self.now;
         let actor = Actor::Press { view: view.into() };
         let out = self.run_raw(&actor, command);
         self.commit()?;
@@ -1756,7 +1763,7 @@ impl<D: BlockDevice> Runtime<D> {
                 let from = self.state.versions.as_ref().map_or(String::new(), |v| v.now.name.clone());
                 let is_on_its_way_already = self.state.effects.values().any(|e| matches!(e.kind, EffectKind::Update { .. }));
                 if !is_on_its_way_already {
-                    self.request(by, EffectKind::Update { from });
+                    self.request(by, EffectKind::Update { from, only_what_is_ready: false });
                 }
             }
             Command::Web(w) => {
@@ -2134,6 +2141,23 @@ impl<D: BlockDevice> Runtime<D> {
         Ok(())
     }
 
+    pub fn a_person_is_at_it(&mut self, now: u64) {
+        self.a_person_did_something_at = self.a_person_did_something_at.max(now);
+    }
+
+    fn move_to_the_version_that_is_ready_if_that_disturbs_nobody(&mut self) {
+        let Some(Versions { now, ready: Some(ready), last }) = &self.state.versions else { return };
+        let would_fail_again_and_again = last.as_ref().is_some_and(|l| l.failed.is_some()) || self.asked_by_itself_for.as_ref() == Some(&ready.name);
+        let can_ask = self.heard_of_versions_since_the_start && !self.state.updating && self.state.network.is_some() && self.state.is_saved();
+        let someone_is_at_it = self.now < self.a_person_did_something_at.saturating_add(NOBODY_DID_ANYTHING_FOR_MS);
+        if would_fail_again_and_again || !can_ask || someone_is_at_it || !self.jobs.is_empty() || self.state.a_restart_would_cut_something_off() {
+            return;
+        }
+        let from = now.name.clone();
+        self.asked_by_itself_for = Some(ready.name.clone());
+        self.request(&Actor::System, EffectKind::Update { from, only_what_is_ready: true });
+    }
+
     pub fn screen(&mut self, now: u64, screen: u64, there: bool) -> Result<HasRoomForIt, Fatal> {
         let screens = &self.state.screens;
         if screens.contains_key(&screen) == there {
@@ -2337,6 +2361,7 @@ impl<D: BlockDevice> Runtime<D> {
                 self.request(&Actor::System, EffectKind::Model { turn });
             }
         }
+        self.move_to_the_version_that_is_ready_if_that_disturbs_nobody();
         #[cfg(feature = "programs")]
         for id in self.state.programs_that_wait_but_have_forgotten_what_for() {
             self.finish(id, EffectResult::Failed("a file that it was told something of is being erased, so it isn't started".into()));

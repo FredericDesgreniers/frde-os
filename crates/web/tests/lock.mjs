@@ -233,7 +233,7 @@ async function hasASaltThatNoOtherDiskHad(tab, n) {
 }
 const locked = (n) => ({ [`frde_os.${n}`]: "locked" }), open = (n) => ({ [`frde_os.${n}`]: "open" });
 const FILE_OF_SOMEONE_ELSE_THAT_STAYS = { "other.txt": "readable" };
-const CHANNEL = `new BroadcastChannel("frde_os " + document.scripts[document.scripts.length - 1].textContent.match(/BUILD = "([^"]+)"/)[1])`;
+const CHANNEL = `new BroadcastChannel("frde_os " + JSON.parse(document.querySelector("#version").textContent).build)`;
 const asks = `off() === "This machine is locked."`;
 
 setTimeout(() => over(`Chrome wasn't done after 4 minutes. It waited for ${awaited}`), 240_000).unref();

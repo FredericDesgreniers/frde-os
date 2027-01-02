@@ -1,0 +1,117 @@
+use crate::{edit, ease::Ease, pane::Pane, Keys, Page, Shell};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use fos_json::{FromJson, ToJson};
+use fos_ui::{Node, Selection, Target};
+
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+pub struct HalfDone {
+    #[json(default)]
+    prompt: String,
+    #[json(default)]
+    marked_in_the_prompt: (usize, usize),
+    #[json(default)]
+    talks: bool,
+    #[json(default)]
+    notice: Option<String>,
+    #[json(default)]
+    types_in: Option<TypesIn>,
+    #[json(default)]
+    pages: Vec<OnAPage>,
+}
+
+#[derive(Clone, Debug, PartialEq, ToJson, FromJson)]
+struct TypesIn {
+    input: String,
+    marked: (usize, usize),
+}
+
+#[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]
+struct OnAPage {
+    #[json(default)]
+    leaf: Option<String>,
+    #[json(default)]
+    shows: Option<String>,
+    #[json(default)]
+    typed: BTreeMap<String, String>,
+    #[json(default)]
+    scrolled: i32,
+    #[json(default)]
+    reads_earlier_than_the_end_of: Option<String>,
+}
+
+const MOST_PAGES: usize = 16;
+const MOST_FIELDS: usize = 64;
+const FURTHEST_DOWN: i32 = 1 << 24;
+
+fn pair(s: Selection) -> (usize, usize) {
+    (s.anchor, s.caret)
+}
+fn selection((anchor, caret): (usize, usize)) -> Selection {
+    Selection { anchor, caret }
+}
+
+fn on_a_page(pane: &Pane, at_end: bool) -> OnAPage {
+    let follows = if let Node::Frame(f) = &pane.tree { f.follow.clone() } else { String::new() };
+    OnAPage {
+        leaf: pane.leaf.clone(),
+        shows: if let Page::Show(name) = &pane.page { Some(name.clone()) } else { None },
+        typed: pane.fields.clone(),
+        scrolled: pane.scroll.target(),
+        reads_earlier_than_the_end_of: (!follows.is_empty() && !at_end).then_some(follows),
+    }
+}
+
+impl HalfDone {
+    pub fn says_unless_it_says_something_already(&mut self, text: String) {
+        self.notice.get_or_insert(text);
+    }
+}
+
+impl Shell {
+    pub fn holds_something_half_typed(&mut self) -> bool {
+        let in_a_field = |s: &Self| s.on.fields.values().any(|typed| !typed.is_empty());
+        let mut holds = !self.prompt.is_empty() || in_a_field(self);
+        self.for_all_others_in_sight(|s| holds |= in_a_field(s));
+        holds
+    }
+
+    pub fn half_done(&mut self) -> HalfDone {
+        let at_end = |s: &Self| s.ends_page_once_nothing_moves() <= s.on.scroll.target();
+        let mut pages = Vec::from([on_a_page(&self.on, at_end(self))]);
+        self.for_all_others_in_sight(|s| pages.push(on_a_page(&s.on, at_end(s))));
+        let types_in = match self.keys.page().and_then(|i| self.on.scene.hits.get(i)).map(|h| &h.target) {
+            Some(Target::Input { name, .. }) => Some(TypesIn { input: name.clone(), marked: pair(self.selected_in_the_input) }),
+            _ => None,
+        };
+        HalfDone { prompt: self.prompt.clone(), marked_in_the_prompt: pair(self.selected_in_the_prompt), talks: self.agent.is_open(), notice: self.notice.clone(), types_in, pages }
+    }
+
+    pub fn go_on_with(&mut self, half: HalfDone) {
+        self.prompt = half.prompt[..half.prompt.floor_char_boundary(edit::LINE)].into();
+        self.selected_in_the_prompt = selection(half.marked_in_the_prompt).between_characters_of(&self.prompt);
+        if half.talks {
+            self.agent.set_open(true);
+        }
+        if let Some(text) = half.notice {
+            self.notify(text);
+        }
+        for was in half.pages.into_iter().take(MOST_PAGES) {
+            let scrolled = was.scrolled.clamp(0, FURTHEST_DOWN);
+            let Some(pane) = core::iter::once(&mut self.on).chain(&mut self.panes.others).find(|p| p.leaf == was.leaf) else { continue };
+            if let (None, Some(name)) = (&pane.leaf, was.shows) {
+                pane.page = Page::Show(name);
+            }
+            pane.fields = was.typed.into_iter().take(MOST_FIELDS).map(|(name, mut text)| {
+                text.truncate(text.floor_char_boundary(edit::LINES));
+                (name, text)
+            }).collect();
+            pane.scroll = Ease::rest(scrolled);
+            pane.read_at_unless_at_its_end = was.reads_earlier_than_the_end_of.map(|about| (about, scrolled));
+        }
+        self.types_in_once_drawn = half.types_in.map(|t| (t.input, selection(t.marked)));
+    }
+}
+
+pub(crate) fn place_of(input: &str, hits: &[fos_ui::Hit]) -> Option<Keys> {
+    hits.iter().position(|h| matches!(&h.target, Target::Input { name, .. } if name == input)).map(Keys::Page)
+}

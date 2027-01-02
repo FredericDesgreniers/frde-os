@@ -39,7 +39,7 @@ don't wait for the network. What changes something does: it's done once the mach
   kept and then sent, but for keys that an app would get while the page says that it isn't connected: nobody saw what they were for. Something that was on its way may have been done or not, and it tells you to check.
 - A browser that is silent for 50 seconds, because its computer sleeps or lost its network, is gone. It answers by itself when it's asked, every 20 seconds.
   While a long note comes, which can take minutes, it says every 10 seconds that it still listens.
-- A machine that comes back as another version makes the page load itself again.
+- When a machine comes back as another version, the page goes on as that version too, with what is half done (see [Updates](#updates)).
 - At most 15 browsers can join, next to the machine's own screen. A note from one can be 4 MB. Each gets
   the state in turn. If 64 MB waits for a wire that nobody reads, everyone starts from the state again.
 - Browsers only let a page use the clipboard with HTTPS, so without it, what you copy stays in the machine.
@@ -1095,9 +1095,16 @@ connects the two through a folder:
    "ready": {"name": "30 Dec 2026 (1a2b3c4)", "news": ["Updates from inside"], "more": 3},
    "last": {"at": 1798556400000, "failed": "It doesn't start"}}
   ```
-- When there is a `ready`, one line says so and Home shows what is new, with **Update**. That, `/update` and
-  saying "update" to the agent leave an empty file `wanted` in the folder. The updater removes it, looks for the newest version, tests that, and restarts the
-  system with it. So the system can only ask: it never says which version, and nobody in it can choose one.
+- When there is a `ready`, the system asks for it by itself as soon as that disturbs nobody: no person did anything for 10 seconds, and no agent, program or
+  request is at work. It leaves a file `wanted` in the folder that says `ready`. The updater removes it and restarts the system with that version at once.
+- Until then, Home shows what is new, with **Update**. That, `/update` and saying "update" to the agent leave `wanted` empty. Then the updater looks for
+  the newest version first, and tests that. So the system can only ask: it never says which version, and nobody in it can choose one.
+- While `last` has a `failed`, the system doesn't ask by itself, and it asks only once for each version since it started. The updater takes `failed` away once another version is ready.
+- An open page stays as it is meanwhile, for up to 15 seconds before it says that the computer doesn't answer. Then it goes on as the new version:
+  what is half typed, marked or scrolled goes along, and what was asked in between is done once. It only loads again if the page around the system
+  changed too. That shows for a moment, and nothing typed is lost either. While
+  something is half typed at the machine's own screen, without a browser, the system doesn't ask by itself, because that would be gone. The first update from a version that can't do this yet loads the page again.
+- `./os build` in a folder without changes keeps the page that it made under `target/pages`, so that the next start doesn't have to make it.
 - After the restart, `now` has another name, and the system says that it was updated and what is new. If the new one didn't start, the
   updater puts the old one and its disk back, and `last` says why.
 - A request that a power cut interrupts is made again, with the name of the version that it's from. If that isn't `now` any more, it's done and nothing happens.

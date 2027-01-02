@@ -4,6 +4,8 @@ use std::{fs, path::PathBuf, sync::OnceLock, thread, time::{Duration, Instant}};
 const LONGEST_WAIT_FOR_SOMETHING_NEW: Duration = Duration::from_secs(20);
 const BETWEEN_LOOKS: Duration = Duration::from_millis(500);
 
+const THE_ONE_THAT_IS_READY: &str = "ready";
+
 #[derive(Default)]
 pub struct Updates {
     folder_of_the_updater: OnceLock<PathBuf>,
@@ -36,7 +38,7 @@ impl Updates {
         }
     }
 
-    pub fn want_another_than(&self, from: &str) -> (&'static str, String) {
+    pub fn want_another_than(&self, from: &str, only_what_is_ready: bool) -> (&'static str, String) {
         let Some(folder) = self.folder_of_the_updater.get() else { return ("404 Not Found", "nobody updates this machine".into()) };
         let said: Value = self.said().and_then(|t| fos_json::from_str(&t).ok()).unwrap_or_default();
         let Some(now) = said["now"]["name"].as_str() else {
@@ -46,7 +48,7 @@ impl Updates {
         if asks_again_as_it_never_heard_the_answer {
             return ("200 OK", "That was done already.".into());
         }
-        match fs::write(folder.join("wanted"), "") {
+        match fs::write(folder.join("wanted"), if only_what_is_ready { THE_ONE_THAT_IS_READY } else { "" }) {
             Ok(()) => ("200 OK", "Asked.".into()),
             Err(why) => ("500 Internal Server Error", format!("the updater can't be reached: {why}")),
         }
@@ -62,20 +64,32 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("frde-os-updates-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let (u, none) = (Updates::default(), Duration::ZERO);
-        assert_eq!((u.versions_within(none, "").0, u.want_another_than("one").0), ("404 Not Found", "404 Not Found"));
+        assert_eq!((u.versions_within(none, "").0, u.want_another_than("one", false).0), ("404 Not Found", "404 Not Found"));
         u.are_in(folder.clone());
-        assert_eq!((u.versions_within(none, "").0, u.want_another_than("one").0), ("204 No Content", "503 Service Unavailable"));
+        assert_eq!((u.versions_within(none, "").0, u.want_another_than("one", false).0), ("204 No Content", "503 Service Unavailable"));
         let text = r#"{"now": {"name": "one"}}"#;
         fs::write(folder.join("versions.json"), text).unwrap();
         assert_eq!(u.versions_within(none, ""), ("200 OK", text.into()));
         assert_eq!(u.versions_within(none, text).0, "204 No Content");
         let wanted = folder.join("wanted");
         for from in ["", "zero", "../one"] {
-            assert_eq!(u.want_another_than(from).0, "200 OK");
+            assert_eq!(u.want_another_than(from, false).0, "200 OK");
             assert!(!wanted.exists(), "{from}");
         }
-        assert_eq!(u.want_another_than("one"), ("200 OK", "Asked.".into()));
+        assert_eq!(u.want_another_than("one", false), ("200 OK", "Asked.".into()));
         assert_eq!(fs::read(&wanted).unwrap(), b"", "it holds something that the machine said");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_updater_reads_the_word_ready_if_it_should_not_look_for_a_newer_one() {
+        let folder = std::env::temp_dir().join(format!("frde-os-updates-ready-{}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("versions.json"), r#"{"now": {"name": "one"}}"#).unwrap();
+        let u = Updates::default();
+        u.are_in(folder.clone());
+        assert_eq!(u.want_another_than("one", true).0, "200 OK");
+        assert_eq!(fs::read_to_string(folder.join("wanted")).unwrap(), "ready");
         fs::remove_dir_all(folder).unwrap();
     }
 }

@@ -134,6 +134,7 @@ const page = {
   remember_the_screen: (screen) => postMessage({ screen }),
   say_over_the_picture_unless_empty: (at, n) => postMessage({ trouble: text(at, n) }),
   reconnect: () => wayToAnotherComputer?.again(),
+  handed_over: (at, n) => postMessage({ handedOver: JSON.parse(text(at, n)) }),
   "WHERE PROGRAMS RUN": null,
   open: (at, n) => postMessage({ open: text(at, n) }),
   ask_to_connect_google: () => postMessage({ connect: true }),
@@ -956,6 +957,7 @@ onmessage = async ({ data }) => {
   if (data.program) return arrived(data.program);
   if (data.runsApps) return void (runs.code ??= data.runsApps);
   if (data.theRest) return (theRest ??= data.theRest), completeTheMachine();
+  if (data.handOver) return timer ? runOrStartAgainFromTheDisk(() => wasm.hand_over()) : postMessage({ handedOver: null });
   if (data.sharp) return (pixelsNow = 0), sharpen(pixelsWanted = data.sharp);
   if (data.secret) return tryToOpenItFromAnyTab(data.secret);
   if (data.lock) return held ? lockFromAnyTab(data.lock) : others.postMessage({ lock: data.lock });
@@ -998,6 +1000,7 @@ onmessage = async ({ data }) => {
     send({ size });
     send({ online });
     send({ seen });
+    if (data.goesOnFrom) send({ goes_on_from: data.goesOnFrom });
     const sayBeforeTheMachineGoesOnWithWhatWaitsForIt = () => data.connects && send({ can_connect: null });
     sayBeforeTheMachineGoesOnWithWhatWaitsForIt();
     postMessage({ ready: true });

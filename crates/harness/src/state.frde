@@ -1111,7 +1111,6 @@ impl State {
     }
 
     fn hear_of_versions(&mut self, versions: Option<Versions>, heard: Option<Heard>) {
-        const READY: &str = "An update is ready. Home says what's new.";
         let says = match (&versions, heard) {
             (Some(v), Some(Heard::Updated)) => Some(v.now.news_once_it_runs()),
             (Some(v), Some(Heard::Failed)) => Some(format!("The update didn't work, so everything stayed as it was. {}.", v.why_the_last_attempt_failed())),
@@ -1131,16 +1130,11 @@ impl State {
                 }
             }
         }
-        let none_is_ready_any_more = versions.is_none() || heard == Some(Heard::Withdrawn);
-        if none_is_ready_any_more {
-            self.chat.retain(|c| c.app.as_deref() != Some(THE_SYSTEM) || c.text != READY);
-        }
         self.versions = versions;
         let it_looked_by_itself = !someone_asked;
         match (says, heard) {
             (Some(_), Some(Heard::Newest)) if it_looked_by_itself => {}
             (Some(says), _) => self.replace_news_of_the_system(says),
-            (_, Some(Heard::Ready)) if !someone_asked => self.replace_news_of_the_system(READY.into()),
             _ => {}
         }
     }
@@ -1792,7 +1786,8 @@ impl State {
                     EffectResult::Failed(why) => format!("The update couldn't be asked for: {why}"),
                     _ => "The update couldn't be asked for.".into(),
                 };
-                if !self.updating {
+                let someone_waits_for_it = by != Actor::System;
+                if !self.updating && someone_waits_for_it {
                     self.replace_news_of_the_system(text.clone());
                 }
                 if let Actor::Agent { turn } = by {
@@ -1952,6 +1947,14 @@ impl State {
     pub(crate) fn only_what_it_can_read_for_the_app(&self, app: &str) -> State {
         let views = self.views.get_key_value(app).map(|(name, v)| (name.clone(), v.clone()));
         State { files: self.files.clone(), turns: self.turns.clone(), views: views.into_iter().collect(), now: self.now, ..State::default() }
+    }
+
+    pub(crate) fn a_restart_would_cut_something_off(&self) -> bool {
+        self.effects.values().any(|e| {
+            let runs_now = matches!(e.state, EffectState::Running { .. }) && !e.kind.watches();
+            let is_about_to = matches!(e.state, EffectState::Waiting { .. }) && (e.kind.is_a_program() || matches!(e.kind, EffectKind::Model { .. }));
+            runs_now || is_about_to
+        })
     }
 
     pub fn busy(&self, id: u64) -> bool {
