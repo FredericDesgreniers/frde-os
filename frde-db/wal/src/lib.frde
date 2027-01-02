@@ -166,8 +166,8 @@ impl Wal {
 
     // WHY: a record that is too large for the ring has its number there all the same. So whoever reads on from before it finds that it's missing, and doesn't pass over it.
     // The block is only written once the record is saved elsewhere, as a power cut before that means that it never was.
-    pub fn leaves_one_out(&mut self) -> LeftOut {
-        let mut h = Header { salt: self.salt, index: self.next.index, len: IS_ONLY_IN_FILES, chain: self.next.chain, payload_sum: 0, sum: 0 };
+    pub fn leaves_one_out(&mut self, payload: &[u8]) -> LeftOut {
+        let mut h = Header { salt: self.salt, index: self.next.index, len: IS_ONLY_IN_FILES, chain: self.next.chain, payload_sum: crc32c(0, payload), sum: 0 };
         let mut raw = vec![0; BLOCK];
         raw[..HEADER].copy_from_slice(&h.encode());
         let block = self.first_block + self.next.offset;
@@ -201,9 +201,13 @@ impl Wal {
         while *at < self.blocks && *at < from + BLOCKS_AT_ONCE && is_used(*at) == is_used(from) {
             *at += 1;
         }
+        Some(is_used(from) || disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize)))
+    }
+
+    fn says_up_to_where_it_was(&self) -> Vec<u8> {
         let mut block = vec![0; BLOCK];
         block[..HEADER].copy_from_slice(&Header { salt: self.salt, index: self.oldest.index, len: WAS_CLEARED, chain: 0, payload_sum: 0, sum: 0 }.encode());
-        Some(is_used(from) || disk.write_over(self.first_block + from, &block.repeat((*at - from) as usize)))
+        block
     }
 
     pub fn recover<D: BlockDevice>(disk: &mut Mirrors<D>, first_block: u64, blocks: u64, salt: u64, from: Place) -> Result<Recovered, RecoverError> {
@@ -223,7 +227,17 @@ impl Wal {
     }
 
     pub fn repair<D: BlockDevice>(&self, disk: &mut Mirrors<D>) -> Result<(), RecoverError> {
-        Wal::recover(disk, self.first_block, self.blocks, self.salt, self.oldest).map(|_| ())
+        Wal::recover(disk, self.first_block, self.blocks, self.salt, self.oldest)?;
+        if self.used == 0 {
+            self.tells_who_cannot_see_the_root(disk).map_err(|_| RecoverError::Io)?;
+        }
+        Ok(())
+    }
+
+    // WHY: a large record that was cut off may be in the root alone. Who can't see that root would otherwise save others with its number.
+    fn tells_who_cannot_see_the_root<D: BlockDevice>(&self, disk: &mut Mirrors<D>) -> Result<(), IoError> {
+        disk.write(self.first_block + self.oldest.offset, &self.says_up_to_where_it_was())?;
+        disk.flush()
     }
 
     fn next_record<D: BlockDevice>(&mut self, disk: &mut Mirrors<D>, ring: &mut ReadAhead) -> Result<Option<Vec<u8>>, RecoverError> {
@@ -274,12 +288,14 @@ impl Wal {
     }
 
     // WHY: a record that was cut off may be in the root alone, and then others were saved with its number. Only while no root is hidden is it sure that nobody was told of those.
-    fn another_has_the_place_of_the_last<D: BlockDevice>(&self, disk: &mut Mirrors<D>, ring: &mut ReadAhead, copy: u64) -> Result<bool, IoError> {
-        for offset in [(self.next.offset + self.blocks - 1) % self.blocks, 0] {
+    pub fn another_has_the_place_of_the_last<D: BlockDevice>(&self, disk: &mut Mirrors<D>) -> Result<bool, IoError> {
+        let mut ring = ReadAhead::new(self.first_block, self.blocks);
+        let before_the_next = (self.next.offset + self.blocks - 1) % self.blocks;
+        for (copy, offset) in (0..COPIES).flat_map(|copy| [(copy, before_the_next), (copy, 0)]) {
             let raw = ring.read(disk, copy, offset, 1)?;
             let Some(h) = Header::decode(&raw).filter(|h| h.salt == self.salt && h.index + 1 == self.next.index && h.sum != self.next.chain) else { continue };
             let of_the_other = Wal { next: Place { offset, index: h.index, chain: h.chain }, ..*self };
-            if of_the_other.record_at(disk, ring, copy, offset)?.is_some() {
+            if h.len == IS_ONLY_IN_FILES || of_the_other.record_at(disk, &mut ring, copy, offset)?.is_some() {
                 return Ok(true);
             }
         }
@@ -290,9 +306,6 @@ impl Wal {
         let end_of_the_lost_one_at_most = self.blocks.min(2 * self.most_blocks_of_a_record() + 1);
         let mut torn = false;
         for copy in 0..COPIES {
-            if disk.is_only_read() && self.another_has_the_place_of_the_last(disk, ring, copy).map_err(|_| RecoverError::Io)? {
-                return Err(RecoverError::Lost { index: self.next.index });
-            }
             for n in 0..end_of_the_lost_one_at_most {
                 let raw = ring.read(disk, copy, (self.next.offset + n) % self.blocks, 1).map_err(|_| RecoverError::Io)?;
                 let Some(h) = Header::decode(&raw).filter(|h| h.salt == self.salt) else { continue };

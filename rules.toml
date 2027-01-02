@@ -2311,8 +2311,8 @@ test = "frde-db/runs/tests/chaos.frde who_cannot_read_all_roots_and_only_looks_w
 [[rule]]
 rule = "What replaces a root that couldn't be read counts as newer"
 file = "frde-db/runs/src/store.frde"
-code = "self.counts_as(if was_in_the_ring { Standing::ReplacesAfterWhatWasTold } else { Standing::ReplacesWhatIsInFiles })"
-without = "()"
+code = "self.generation = self.at_least(Standing::ReplacesAHiddenOne.after(self.last_saved)) - 1;"
+without = ""
 test = "frde-db/runs/tests/chaos.frde files_written_for_a_refused_write_are_not_taken_for_those_of_a_hidden_root"
 
 [[rule]]
@@ -2351,13 +2351,6 @@ without = "self as u64 * MORE_ROOTS_THAN_ONE_STANDING_EVER_HAS"
 test = "frde-db/runs/tests/chaos.frde what_was_written_last_wins_also_after_each_copy_hid_its_roots_once"
 
 [[rule]]
-rule = "What someone was told is saved counts for more than what was cut off"
-file = "frde-db/runs/src/store.frde"
-code = "self.counts_as(Standing::WasTold)"
-without = "()"
-test = "frde-db/runs/tests/chaos.frde what_someone_was_told_is_saved_wins_over_a_cut_off_one_with_the_same_number"
-
-[[rule]]
 rule = "A session counts for more before it writes in a file that another may use"
 file = "frde-db/runs/src/store.frde"
 code = "self.counts_for_more_than_what_nobody_was_told()"
@@ -2372,18 +2365,18 @@ without = "Standing::Saved.after(self.last.0)"
 test = "frde-db/runs/tests/chaos.frde what_someone_was_told_is_saved_wins_over_a_cut_off_one_with_the_same_number"
 
 [[rule]]
-rule = "Who read the last one in the ring counts for more than who was told of it"
-file = "frde-db/runs/src/store.frde"
-code = "self.last_saved > self.in_files.0"
-without = "false"
-test = "frde-db/runs/tests/chaos.frde who_read_all_that_was_told_counts_for_more_than_who_was_told_of_it"
-
-[[rule]]
 rule = "A root of what was cut off tells that another was saved in its place"
-file = "frde-db/wal/src/lib.frde"
-code = "disk.is_only_read() && self.another_has_the_place_of_the_last(disk, ring, copy).map_err(|_| RecoverError::Io)?"
+file = "frde-db/runs/src/store.frde"
+code = "roots.one_is_hidden && wal.wal.another_has_the_place_of_the_last(&mut disk).map_err(|_| OpenError::Io)?"
 without = "false"
 test = "frde-db/runs/tests/chaos.frde who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing"
+
+[[rule]]
+rule = "The ring tells who can't see the newest root how far that one is"
+file = "frde-db/wal/src/lib.frde"
+code = "self.tells_who_cannot_see_the_root(disk).map_err(|_| RecoverError::Io)?"
+without = "()"
+test = "frde-db/runs/tests/chaos.frde large_ones_that_were_cut_off_one_after_another_never_count_for_more_than_what_was_told"
 
 [[rule]]
 rule = "What is left of two rounds of the ring is never taken for one"
@@ -2500,8 +2493,8 @@ test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
 [[rule]]
 rule = "What was erased is cleared in the ring too"
 file = "frde-db/wal/src/lib.frde"
-code = "is_used(from) || disk.write_over(self.first_block + from, &block.repeat((*at - from) as usize))"
-without = "{ let _ = &block; true }"
+code = "disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize))"
+without = "true"
 test = "frde-db/runs/tests/chaos.frde erased_for_good_a"
 
 [[rule]]

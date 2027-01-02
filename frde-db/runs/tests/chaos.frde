@@ -972,6 +972,7 @@ impl Told {
 }
 
 const LARGE: u64 = 170_000;
+const CUTS: std::ops::RangeInclusive<u64> = 1..=14;
 
 fn cut_off_before_its_end(s: Store<SimDisk>, facts: &[Known], operations: u64) -> SimDisk {
     let disk = s.into_device();
@@ -1046,9 +1047,9 @@ fn goes_through(before: &SimDisk, facts: &[(Vec<u8>, Vec<u8>)], sessions: &[(Roo
     assert!(told.are_all_there(&mut open(s.ok().unwrap().store.into_device())), "something told is gone {what}");
 }
 
-fn a_few_are_told() -> (SimDisk, Vec<(Vec<u8>, Vec<u8>)>) {
-    let (mut s, mut told) = (format(0, 1200), Told { facts: vec![], tried: 0 });
-    for n in 0..4 {
+fn a_few_are_told(many: u64) -> (SimDisk, Vec<(Vec<u8>, Vec<u8>)>) {
+    let (mut s, mut told) = (format(many, 1200), Told { facts: vec![], tried: 0 });
+    for n in 0..many {
         assert!(told.saves(&mut s, 300));
         if n % 3 == 0 {
             s.put_all_in_files().unwrap();
@@ -1058,7 +1059,7 @@ fn a_few_are_told() -> (SimDisk, Vec<(Vec<u8>, Vec<u8>)>) {
 }
 
 fn no_order_of_sessions_loses_what_was_told(many: u32, roots: &[Roots], does: &[Session]) {
-    let (before, facts) = a_few_are_told();
+    let (before, facts) = a_few_are_told(4);
     let kinds: Vec<_> = roots.iter().flat_map(|r| does.iter().map(|d| (*r, *d))).collect();
     for n in 0..kinds.len().pow(many) {
         let sessions: Vec<_> = (0..many).map(|i| kinds[n / kinds.len().pow(i) % kinds.len()]).collect();
@@ -1080,18 +1081,53 @@ fn no_three_sessions_lose_what_was_told() {
 
 #[test]
 fn who_read_all_that_was_told_counts_for_more_than_who_was_told_of_it() {
-    let (before, facts) = a_few_are_told();
-    for (cut, one, other) in (1..=12).flat_map(|cut| [(cut, 0, 600), (cut, 600, 0)]) {
+    let (before, facts) = a_few_are_told(4);
+    for (cut, one, other) in CUTS.flat_map(|cut| [(cut, 0, 600), (cut, 600, 0)]) {
         goes_through(&before, &facts, &[(Roots::AreHiddenIn(one), Session::IsTold(1)), (Roots::AreHiddenIn(other), Session::IsCutOffInALargeOne(cut))]);
     }
 }
 
 #[test]
 fn who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing() {
-    let (before, facts) = a_few_are_told();
-    for (cut, many) in (1..=12).flat_map(|cut| [(cut, 1), (cut, 2)]) {
+    let (before, facts) = a_few_are_told(4);
+    for (cut, many) in CUTS.flat_map(|cut| [(cut, 1), (cut, 2)]) {
         goes_through(&before, &facts, &[(Roots::AreNotWrittenIn(600), Session::IsCutOffInALargeOne(cut)), (Roots::AreHiddenIn(0), Session::IsTold(many)), (Roots::AreHiddenIn(600), Session::IsTold(1))]);
     }
+}
+
+#[test]
+fn large_ones_that_were_cut_off_one_after_another_never_count_for_more_than_what_was_told() {
+    let (before, facts) = a_few_are_told(4);
+    for (cut, times, many) in CUTS.flat_map(|cut| [(cut, 2, 1), (cut, 3, 1), (cut, 3, 2)]) {
+        let mut sessions = vec![(Roots::AreNotWrittenIn(600), Session::IsCutOffInALargeOne(cut)); times];
+        sessions.extend([(Roots::AreHiddenIn(0), Session::IsTold(many)), (Roots::AreHiddenIn(600), Session::IsTold(1))]);
+        goes_through(&before, &facts, &sessions);
+        goes_through(&before, &facts, &sessions[..times + 1]);
+    }
+}
+
+#[test]
+fn what_opened_once_opens_again_while_a_copy_cannot_be_repaired() {
+    let (before, _) = a_few_are_told(7);
+    let large = |s: &Store<SimDisk>, with: u8| vec![Known { key: b"large".to_vec(), tx: s.last_tx() + 1, from: SINCE_EVER, to: FOREVER, value: (0..LARGE).map(|i| (i * i >> 7) as u8 ^ with).collect() }];
+    let mut of_another = 0;
+    for (one, other) in CUTS.flat_map(|one| CUTS.map(move |other| (one, other))) {
+        let mut disk = before.clone();
+        disk.read_only = roots_of_the_copy(600);
+        let s = open(disk);
+        let facts = large(&s, 1);
+        let mut disk = all_can_be_read_again(cut_off_before_its_end(s, &facts, one));
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let Ok(o) = Store::open(disk, no_marks) else { continue };
+        let s = open(o.store.into_device());
+        let facts = large(&s, 2);
+        let mut disk = all_can_be_read_again(cut_off_before_its_end(s, &facts, other));
+        disk.read_only = roots_of_the_copy(0);
+        let Ok(o) = Store::open(disk, no_marks) else { continue };
+        let last = open(o.store.into_device()).last_tx();
+        of_another += (last > 7) as u32;
+    }
+    assert!(of_another > 10, "{of_another}");
 }
 
 #[test]
