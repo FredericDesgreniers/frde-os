@@ -159,6 +159,7 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             if file.exists() && Role(&file).copies_from()?.is_none() {
                 return Err(format!("There is a database at {} already, which would no longer be used. Move that file away first if that is right", file.display()));
             }
+            Role(&file).may_copy_from(how)?;
             Role(&file).now_copies_from(&Other::that_is(how, reached_by, Role(&file).turn()?)?)?;
             writeln!(out, "It's a copy of `{how}` once it's started again.").map_err(|e| e.to_string())
         }
@@ -179,7 +180,8 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
                 }
             }
         }
-        "hands-over" => prints_the_answer(json!({ "hands_over": true }), folder, out),
+        // WHY: whoever asks from the other computer only hears what is printed.
+        "hands-over" => prints_the_answer(json!({ "hands_over": true }), folder, out).or_else(|why| print(&json!({ "error": why }), out)),
         "talk" => talks(&folder.join("socket"), out),
         "snapshot" => {
             let lines = Client::in_folder(folder).ask(json!({ "snapshot": true })).map_err(|e| e.to_string())?;

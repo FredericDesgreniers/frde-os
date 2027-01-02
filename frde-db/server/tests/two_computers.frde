@@ -374,3 +374,29 @@ fn whoever_comes_back_never_forgets_a_copy_that_took_over() {
     assert!(says(&two, 0, &["is-copied-to", "nobody"]).is_err_and(|why| why.contains("took over")));
     until("a follows", &mut two, in_step(1));
 }
+
+#[test]
+fn a_copy_is_never_taken_from_the_one_that_counts_on_it() {
+    let [a, b] = a_leads_and_b_copies_it();
+    let mut all = [a, b, Computer::new("c")];
+    all[2].starts();
+    until("c leads with a database of its own", &mut all, |all| all[2].puts(1).is_ok());
+    let (how_a, how_b, how_c) = (all[0].how_to_reach_it(), all[1].how_to_reach_it(), all[2].how_to_reach_it());
+    let takes_b = |all: &[Computer; 3], how: &str| says(all, 1, &["copies-from", how, &format!("--reached-by={how_b}")]);
+    assert!(takes_b(&all, &how_c).is_err_and(|why| why.contains("only copy")));
+    takes_b(&all, &how_a.replacen("sh ", "sh  ", 1)).unwrap();
+    all[0].cannot_be_reached();
+    assert!(takes_b(&all, &how_c).is_err(), "a may only be off for a moment");
+    all[0].can_be_reached();
+    says(&all, 0, &["is-copied-to", "nobody"]).unwrap();
+    takes_b(&all, &how_c).unwrap();
+}
+
+#[test]
+fn whoever_cannot_hand_over_says_why_to_the_other_computer() {
+    let mut one = [Computer::new("a")];
+    one[0].starts();
+    until("a is there", &mut one, |one| one[0].puts(1).is_ok());
+    let said = Command::new("sh").arg(one[0].folder.join("reach")).arg("hands-over").output().unwrap().stdout;
+    assert!(String::from_utf8_lossy(&said).contains("no other computer copies this one"));
+}

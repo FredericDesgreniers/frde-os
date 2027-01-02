@@ -994,3 +994,10 @@ file = "server/src/command.frde"
 code = 'Role(&folder.join("database")).may_forget_its_copy(says.first().and_then(|l| l["database"].as_str()).unwrap_or_default())?;'
 without = ""
 test = "server/tests/two_computers.frde whoever_comes_back_never_forgets_a_copy_that_took_over"
+
+[[rule]]
+rule = "A copy is never taken from the one that counts on it"
+file = "server/src/command.frde"
+code = "Role(&file).may_copy_from(how)?;"
+without = ""
+test = "server/tests/two_computers.frde a_copy_is_never_taken_from_the_one_that_counts_on_it"

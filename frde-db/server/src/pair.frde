@@ -128,6 +128,17 @@ impl Role<'_> {
         if self.has_to_follow(Some(database))?.is_some() { Err("the copy took over, and this computer follows it within a minute. Say it there".into()) } else { Ok(()) }
     }
 
+    // WHY: whoever has its only copy here would have none from then on, and nobody would say so.
+    pub fn may_copy_from(&self, how: &str) -> Result<(), String> {
+        let Some(now) = self.copies_from()?.filter(|o| o.reached_by != how && o.it_reaches_us_by != NOBODY) else { return Ok(()) };
+        let counts_on_us = |says: &Json| [&says["copied_to"], &says["copies_from"]].iter().any(|it| **it == *now.it_reaches_us_by);
+        let is_the_same_under_another_name = asks_the_other(how, "copies").is_ok_and(|says| says["leads"] == true && counts_on_us(&says) && says["turn"].as_u64() >= Some(now.turn));
+        if is_the_same_under_another_name || asks_the_other(&now.reached_by, "copies").is_ok_and(|says| !counts_on_us(&says)) {
+            return Ok(());
+        }
+        Err(format!("This computer has the only copy of the database that `{}` leads to. Say `frde-db is-copied-to nobody` there first. If that one is gone for good, and what is here isn't needed any more, move {} and its .copies-from away", now.reached_by, self.0.display()))
+    }
+
     // WHY: whoever lost its disk and began an empty one would lead with that, and the only good one is on the other computer.
     pub fn may_begin_a_new_one(&self) -> Result<(), String> {
         let is_copied = self.is_copied_to()?;
