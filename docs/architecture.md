@@ -95,13 +95,13 @@ linux       what programs for Linux are told, and the screen that they draw on
 json        JSON, and its derive    vault      the cryptography, which stays Rust
 ```
 
-Apps themselves run in `run`, which compiles them with the back half of [frde-lang's compiler](../frde-lang/ARCHITECTURE.md). It's a program
+Apps themselves run in `run`, which compiles them with the back half of [frde-lang's compiler](https://github.com/FredericDesgreniers/frde-lang/blob/main/ARCHITECTURE.md). It's a program
 of its own that no layer can use. The kernel and `web` only carry it, and start it in each space.
 
 One more, `t3`, runs next to the machine and not in it: it speaks with
 [T3 Code](reference.md#your-threads-in-t3-code), whose sign-in has to stay outside.
 
-And `web-ui` isn't in the machine either: it has the components of `ui` for [pages in a browser](../frde-lang/WEB.md#the-components-of-the-system), which puts them in place itself.
+And `web-ui` isn't in the machine either: it has the components of `ui` for [pages in a browser](https://github.com/FredericDesgreniers/frde-lang/blob/main/WEB.md#the-components-of-the-system), which puts them in place itself.
 `web-data` has those for a page with a lot of data at once, as the one that shows the database. There the sidebar and the pane beside a table
 are as wide as someone drags them, which their browser remembers.
 `db-page` is what such a page shows of a database: its events, each thing in it with all its versions, what changed between two events, and, if the database says it, what takes how much of the disk. It's told

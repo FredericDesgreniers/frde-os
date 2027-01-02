@@ -66,7 +66,10 @@ like the rest of the system, and fits on a phone.
 simulate a whole machine, power cuts included. Everything it knows is in
 [a database of its own](https://github.com/FredericDesgreniers/frde-db), which keeps what was true and when. The system is written in
 [a language of its own](https://github.com/FredericDesgreniers/frde-lang), which compiles the whole kernel in about two seconds. Every
-change is built, attacked and put online by [xtask](xtask/README.md).
+change is built, attacked and put online by [xtask](xtask/README.md), with [frde-infra](https://github.com/FredericDesgreniers/frde-infra),
+which lands it in all repos that it's about.
+
+These are repos of their own, for anyone to use. [How they work together](https://github.com/FredericDesgreniers/frde-ecosystem).
 
 ## Try it
 
@@ -77,10 +80,13 @@ To boot the real thing, you need Linux, `qemu-system-x86`, `ovmf`, a C compiler
 for the tests, Rust through `rustup`, `bun`, `node`, `curl`, and `cargo install --locked cargo-deny`.
 
 ```sh
+git clone https://github.com/FredericDesgreniers/frde-os && cd frde-os
 ./do run      # boot in a QEMU window, or in your browser if there is no display
 ./do check    # layers, lints and everything simulated
 ./do e2e      # real boots in QEMU
 ```
+
+`./do` gets the other repos by itself the first time.
 
 Without a model, a free script answers a few requests, such as `plan my day` or
 `make a game`. For a real one, put an [OpenRouter](https://openrouter.ai) key in
@@ -99,5 +105,5 @@ the tests guarantee.
 ## License
 
 [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE), whichever you prefer. The fonts
-have [their own](frde-lang/libraries/web-ui/fonts/LICENSES.txt). What you send in to be included is
+have [their own](https://github.com/FredericDesgreniers/frde-lang/blob/main/libraries/web-ui/fonts/LICENSES.txt). What you send in to be included is
 under both, unless you say otherwise.
