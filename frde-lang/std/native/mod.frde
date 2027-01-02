@@ -15,7 +15,7 @@
 #[path = "server.frde"] pub mod server;
 #[cfg(target_os = "macos")] #[path = "hidden_on_a_mac.frde"] mod hidden;
 #[cfg(not(target_os = "macos"))] mod hidden { pub fn connect_hidden(_: &str, _: u16) -> std::io::Result<Box<dyn super::server::Wire>> { Err(std::io::Error::other("only an app for a Mac can hide what it says")) } }
-use super::{Crosses, Event, Html, Js, Node, OfThePage, Promise};
+use super::{Crosses, Event, Html, Js, Part, OfThePage, Promise};
 use one_thread::OfOneThread;
 use home::{all_around, brief, here, kept, new_home, out_of, Hold, H};
 use live::{Sign, All, Key, Same, F, L, NOTHING, V, X};
@@ -51,8 +51,8 @@ fn gives_value(f: Js) -> &'static dyn Fn() -> V { kept(move || run(f, NOTHING, N
 fn makes_node(f: Js) -> &'static dyn Fn(V) -> V { kept(move |v: V| unsafe { out_of::<Html>(run(f, v, NOTHING)) }.0.0) }
 fn l(n: Js) -> L { home::is_there(); unsafe { &*(n as *const live::Live) } }
 fn js_of(n: L) -> Js { n as *const live::Live as Js }
-fn node(n: N) -> Node { Node(n.js()) }
-fn n(n: Node) -> N { home::is_there(); tree::of(n.0) }
+fn node(n: N) -> Part { Part(n.js()) }
+fn n(n: Part) -> N { home::is_there(); tree::of(n.0) }
 
 pub mod js {
     use super::*;
@@ -93,13 +93,13 @@ pub mod js {
         n
     }
     pub fn hear_what_is_shared(name: Js, shape: Js, tell: Js) { server::hear_what_is_shared(text_of(name), reads_of(shape), tell) }
-    pub fn around<T: 'static>(key: u64, v: T, make: Js) -> Node { Node(live::around(key, boxed(v), makes_node(make))) }
+    pub fn around<T: 'static>(key: u64, v: T, make: Js) -> Part { Part(live::around(key, boxed(v), makes_node(make))) }
     pub fn from_around<T>(key: u64) -> *const T { live::from_around(key) as *const T }
     pub fn call<T>(f: Js) -> T { unsafe { out_of(run(f, NOTHING, NOTHING)) } }
     pub fn call_with<A, T>(f: Js, a: A) -> T { unsafe { out_of(run(f, boxed(a), NOTHING)) } }
     pub fn on_gone(f: Js) { live::on_gone(move || { run(f, NOTHING, NOTHING); }) }
-    pub fn one_of(at: Node, which: Js, make: Js) { live::one_of(at.0, gives_value(which), same_of(same::<usize>()), makes_node(make)) }
-    pub fn rows(at: Node, items: &'static dyn Fn() -> (Vec<V>, V), key: Js, make: Js, same: Js) {
+    pub fn one_of(at: Part, which: Js, make: Js) { live::one_of(at.0, gives_value(which), same_of(same::<usize>()), makes_node(make)) }
+    pub fn rows(at: Part, items: &'static dyn Fn() -> (Vec<V>, V), key: Js, make: Js, same: Js) {
         let key: Option<&'static dyn Fn(V) -> Key> = if key.is_null() { None } else { Some(kept(move |v: V| key_in(unsafe { out_of(run(key, v, NOTHING)) }))) };
         let make = makes_node(make);
         live::rows(at.0, items, key, kept(move |o: L| make(boxed(js_of(o)))), same_of(same).unwrap())
@@ -131,19 +131,19 @@ type Acting = (Js, Option<N>, Box<dyn Fn()>, Option<Hold>);
 struct App { acts: RefCell<Vec<Acting>>, once: RefCell<Vec<(&'static str, Js)>>, timers: RefCell<Vec<(Instant, &'static live::Promise, Hold)>>, began: Cell<Option<Instant>> }
 static APP: OfOneThread<App> = OfOneThread::new(App { acts: RefCell::new(vec![]), once: RefCell::new(vec![]), timers: RefCell::new(vec![]), began: Cell::new(None) });
 
-pub unsafe fn page_part(html: OfThePage) -> Node { node(tree::page_part(html)) }
-pub unsafe fn page_parts(html: OfThePage) -> Node { node(tree::page_parts(html)) }
-pub unsafe fn drawn_part(html: OfThePage) -> Node { node(tree::drawn_part(html)) }
-pub unsafe fn drawn_parts(html: OfThePage) -> Node { node(tree::drawn_parts(html)) }
-pub unsafe fn as_one(all: Node) -> Node { node(tree::as_one(n(all))) }
-pub fn node_inside(of: Node, nth: usize) -> Node { node(n(of).inside().nth(nth).unwrap()) }
-pub fn only_inside(of: Node) -> Node { node(n(of).first.get().unwrap()) }
-pub fn put_text(at: Node, v: Js) -> Node { node(tree::put_text(n(at), text_of(v))) }
-pub fn put_nothing(at: Node) -> Node { node(tree::put_nothing(n(at))) }
-pub fn replace(at: Node, with: Node) -> Node { node(tree::replace(n(at), n(with))) }
-pub fn new_nothing() -> Node { node(tree::new_nothing()) }
+pub unsafe fn page_part(html: OfThePage) -> Part { node(tree::page_part(html)) }
+pub unsafe fn page_parts(html: OfThePage) -> Part { node(tree::page_parts(html)) }
+pub unsafe fn drawn_part(html: OfThePage) -> Part { node(tree::drawn_part(html)) }
+pub unsafe fn drawn_parts(html: OfThePage) -> Part { node(tree::drawn_parts(html)) }
+pub unsafe fn as_one(all: Part) -> Part { node(tree::as_one(n(all))) }
+pub fn node_inside(of: Part, nth: usize) -> Part { node(n(of).inside().nth(nth).unwrap()) }
+pub fn only_inside(of: Part) -> Part { node(n(of).first.get().unwrap()) }
+pub fn put_text(at: Part, v: Js) -> Part { node(tree::put_text(n(at), text_of(v))) }
+pub fn put_nothing(at: Part) -> Part { node(tree::put_nothing(n(at))) }
+pub fn replace(at: Part, with: Part) -> Part { node(tree::replace(n(at), n(with))) }
+pub fn new_nothing() -> Part { node(tree::new_nothing()) }
 pub fn signed_float_text(v: f64, is_32: bool) -> Js { js::string(&if is_32 { (v as f32).to_string() } else { v.to_string() }) }
-pub fn set_to(node: Node, name: Js, v: Js) {
+pub fn set_to(node: Part, name: Js, v: Js) {
     let (n, name) = (n(node), text_of(name));
     match (name, of_val(v)) {
         ("value", _) if matches!(n.tag, "input" | "textarea" | "select" | "option" | "progress") => { n.value.set(text_of(v)); tree::PAGE.changed.set(true); }
@@ -153,7 +153,7 @@ pub fn set_to(node: Node, name: Js, v: Js) {
         _ => n.set(name, Some(text_of(v))),
     }
 }
-pub fn set_class(node: Node, name: Js, v: Js) {
+pub fn set_class(node: Part, name: Js, v: Js) {
     let (n, name, on) = (n(node), text_of(name), matches!(of_val(v), Val::Bool(true)));
     if n.has_class(name) == on { return }
     let had = n.attribute("class").unwrap_or("");
@@ -161,7 +161,7 @@ pub fn set_class(node: Node, name: Js, v: Js) {
     if on { all.push(name); }
     n.set("class", Some(&all.join(" ")));
 }
-pub fn set_style(node: Node, name: Js, v: Js) {
+pub fn set_style(node: Part, name: Js, v: Js) {
     let (node, name, v) = (n(node), text_of(name), text_of(v));
     tree::PAGE.changed.set(true);
     let mut all = node.styles.borrow_mut();
@@ -169,21 +169,21 @@ pub fn set_style(node: Node, name: Js, v: Js) {
     if !v.is_empty() { all.push((name, tree::Words::of(v))); }
 }
 // WHY: as in a page, where an address can be a program.
-pub fn set_address(node: Node, name: Js, v: Js) { set_to(node, name, if matches!(of_val(v), Val::Text(to) if kind_of_address(to) == Some("javascript".to_string())) { NOTHING } else { v }) }
+pub fn set_address(node: Part, name: Js, v: Js) { set_to(node, name, if matches!(of_val(v), Val::Text(to) if kind_of_address(to) == Some("javascript".to_string())) { NOTHING } else { v }) }
 // WHY: a browser leaves out these signs before it looks what kind of address it is.
 fn kind_of_address(to: &str) -> Option<String> { to.split_once(':').map(|(kind, _)| kind.chars().filter(|c| *c > ' ').collect::<String>().to_ascii_lowercase()) }
-pub fn set_choice(node: Node, name: Js, v: Js) { set_to(node, name, v) }
-fn show(node: Node, name: Js, read: Js, set: fn(Node, Js, Js)) { live::effect(gives_value(read), kept(move |v: V| set(node, name, unsafe { out_of(v) })), live::Kind::Shows, Sign::OfAnAttribute, node.0) }
-pub fn show_choice(node: Node, name: Js, read: Js) { show(node, name, read, set_choice) }
-pub fn show_address(node: Node, name: Js, read: Js) { show(node, name, read, set_address) }
-pub fn show_set(node: Node, name: Js, read: Js) { show(node, name, read, set_to) }
-pub fn show_class(node: Node, name: Js, read: Js) { show(node, name, read, set_class) }
-pub fn show_style(node: Node, name: Js, read: Js) { show(node, name, read, set_style) }
-pub fn show_text(at: Node, read: Js) { live::effect(gives_value(read), kept(move |v: V| { put_text(at, unsafe { out_of(v) }); }), live::Kind::Shows, Sign::OfAText, at.0) }
-pub fn show_made<T: 'static>(at: Node, read: Js, put: impl Fn(Node, &T) -> Node + 'static) { live::effect(gives_value(read), kept(move |v: V| { put(at, unsafe { &*(v as *const T) }); }), live::Kind::Shows, Sign::OfAText, at.0) }
+pub fn set_choice(node: Part, name: Js, v: Js) { set_to(node, name, v) }
+fn show(node: Part, name: Js, read: Js, set: fn(Part, Js, Js)) { live::effect(gives_value(read), kept(move |v: V| set(node, name, unsafe { out_of(v) })), live::Kind::Shows, Sign::OfAnAttribute, node.0) }
+pub fn show_choice(node: Part, name: Js, read: Js) { show(node, name, read, set_choice) }
+pub fn show_address(node: Part, name: Js, read: Js) { show(node, name, read, set_address) }
+pub fn show_set(node: Part, name: Js, read: Js) { show(node, name, read, set_to) }
+pub fn show_class(node: Part, name: Js, read: Js) { show(node, name, read, set_class) }
+pub fn show_style(node: Part, name: Js, read: Js) { show(node, name, read, set_style) }
+pub fn show_text(at: Part, read: Js) { live::effect(gives_value(read), kept(move |v: V| { put_text(at, unsafe { out_of(v) }); }), live::Kind::Shows, Sign::OfAText, at.0) }
+pub fn show_made<T: 'static>(at: Part, read: Js, put: impl Fn(Part, &T) -> Part + 'static) { live::effect(gives_value(read), kept(move |v: V| { put(at, unsafe { &*(v as *const T) }); }), live::Kind::Shows, Sign::OfAText, at.0) }
 
 pub struct Happened { pub target: N, pub on: Cell<N>, _of: Hold, of: Hold, pub key: String, pub x: f64, pub y: f64, pub is_prevented: Cell<bool>, pub stops: Cell<bool> }
-pub fn listen(node: Node, name: Js, f: Js) { n(node).listeners.push(tree::Listener { name: text_of(name), f, home: here() }); here().hears(n(node), f); }
+pub fn listen(node: Part, name: Js, f: Js) { n(node).listeners.push(tree::Listener { name: text_of(name), f, home: here() }); here().hears(n(node), f); }
 pub fn tell(target: N, name: &str, key: &str, (x, y): (f64, f64)) -> bool {
     // WHY: most of what happens, such as each move of a mouse, is of interest to nobody.
     if !std::iter::successors(Some(target), |n| n.parent.get()).any(|n| n.listeners.now().iter().any(|l| l.name == name)) { return true }
@@ -254,7 +254,7 @@ pub fn remember(name: &str, what: &str) {
     let (whole, half) = (at.join(format!("remembered-{}", as_a_file_name(name))), at.join(format!("half-written-{}", std::process::id())));
     let _ = std::fs::create_dir_all(&at).and_then(|()| std::fs::write(&half, what)).and_then(|()| std::fs::rename(&half, &whole));
 }
-pub fn do_to(node: Node, what: Js) { if !tree::is_there(node.0) { return } WINDOW.asked.borrow_mut().push(Wish::Do(n(node), text_of(what))) }
+pub fn do_to(node: Part, what: Js) { if !tree::is_there(node.0) { return } WINDOW.asked.borrow_mut().push(Wish::Do(n(node), text_of(what))) }
 pub fn settle() { live::settle() }
 pub fn is_changing(n: Js) -> Js { js_of(live::is_changing(l(n))) }
 pub fn newest(n: Js) -> Js { js_of(live::newest(l(n))) }
@@ -284,13 +284,13 @@ pub fn refused(all: Js, why: &str) { let from = APP.acts.borrow().iter().find(|a
 pub fn number_of_this_page() -> f64 { server::number_of_this_app() as f64 }
 pub fn has_come(n: Js) -> bool { live::has_come(l(n)) }
 pub fn wires_so_far() -> f64 { server::wires_so_far() as f64 }
-pub fn shown(make: Js) -> Node { Node(live::shown(makes_node(make), None, None, None)) }
-pub fn loading(instead: Node, make: Js) -> Node { Node(live::loading(instead.0, makes_node(make))) }
-pub fn with_failures(instead: impl Fn(Js, Js) -> Html + 'static, make: Js) -> Node {
-    Node(live::with_failures(kept(move |x: X, again: &'static dyn Fn()| instead(brief(x) as *const X as V, calls(move || again())).0.0), makes_node(make)))
+pub fn shown(make: Js) -> Part { Part(live::shown(makes_node(make), None, None, None)) }
+pub fn loading(instead: Part, make: Js) -> Part { Part(live::loading(instead.0, makes_node(make))) }
+pub fn with_failures(instead: impl Fn(Js, Js) -> Html + 'static, make: Js) -> Part {
+    Part(live::with_failures(kept(move |x: X, again: &'static dyn Fn()| instead(brief(x) as *const X as V, calls(move || again())).0.0), makes_node(make)))
 }
-pub fn together(in_order: bool, make: Js) -> Node { Node(live::together(in_order, makes_node(make))) }
-pub fn elsewhere(make: Js) -> Node {
+pub fn together(in_order: bool, make: Js) -> Part { Part(live::together(in_order, makes_node(make))) }
+pub fn elsewhere(make: Js) -> Part {
     let there = shown(make);
     tree::place(tree::current(n(there)), tree::body(), None);
     live::on_gone(move || tree::take_out(tree::current(n(there))));

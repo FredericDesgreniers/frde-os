@@ -36,18 +36,21 @@ const AGAIN = {
   "a signal of a part that is gone": [[], ["press #giver", "press #gives", "press #giver", "press #n", "press #forget"]],
   "what happened, looked at later": [[], ["press #later", "wait 5"]],
   "a part with a place of its own": [[], ["press #keeps", "press #cell", "press #keeps"]],
+  "what leads to nothing of the page": [[], ["press #plain", "press #says", "press #plain"]],
   "a guess": [[], ["press #act", "wait 8"]],
   "a guess that was wrong": [[], ["press #fail", "wait 8"]],
   "several guesses at once": [[], ["press #act", "press #act", "press #fail"]],
   "all of it": [["press #deep"], ["press #nest", "press #asks", "press #hears", "wait 2", "press #n", "press #deep"]],
 };
+const LONG = "a long enough text";
 // What it says once the part that made it is gone.
 const REACHED = {
-  cell: "[cell 4, cell 4|||none||]2", several: "several 7, several 7", weak: "weak 4, weak 4", thread: "[|thread 6||none||]2", signal: "[||mine 4, signal 6, mine 4, signal 6|none||]2", text: "[|||a text||]2",
-  closure: "[|||none|a closure in 2|]2", task: "[|||none||a task 6 a task 6]2", promise: "[||promise 7, promise 7|none||]2", node: "[|||none||]2", drops: "4", fails: "[|||none||]2", context: "context 7, context 7",
+  cell: "[cell 4, cell 4||none||]2", several: "several 7, several 7", weak: "weak 4, weak 4", signal: "[|mine 4, signal 6, mine 4, signal 6|none||]2", text: "[||a text||]2",
+  closure: "[||none|a closure in 2|]2", task: "[||none||a task 6 a task 6]2", promise: "[|promise 7, promise 7|none||]2", node: "[||none||]2", drops: "164", fails: "[||none||]2", context: "context 7, context 7",
+  thread: "thread 6", static: LONG, constant: LONG, hidden: LONG, dyn: "dyn 3, dyn 3", other: LONG, panic: LONG, tags: "tags",
 };
 // All of these in any order. `SEED=<n>` does one of them again.
-const ANY = [..."n asks hears deep nest giver gives keeps cell turn add clear later forget act fail go back n asks deep".split(" ").map((b) => `press #${b}`), "press .anew", "press .in", "press .in", "press span", "wait 1", "wait 1", "wait 3", "wait 6"];
+const ANY = [..."n asks hears deep nest giver gives keeps plain says cell turn add clear later forget act fail go back n asks deep".split(" ").map((b) => `press #${b}`), "press .anew", "press .in", "press .in", "press span", "wait 1", "wait 1", "wait 3", "wait 6"];
 function by_chance(seed) { let n = seed; return (of) => { n = n + 0x6d2b79f5 | 0; let t = Math.imul(n ^ n >>> 15, 1 | n); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) % of; }; }
 const SEEDS = process.env.SEED ? [+process.env.SEED] : Array.from({ length: 200 }, (_, i) => Date.now() % 1e9 + i);
 if (which === "level") await several(SEEDS.map((seed) => async () => {
@@ -63,7 +66,7 @@ if (which === "level" && !process.env.SEED) await several(Object.entries(AGAIN).
 }));
 if (which === "reaches") await several(Object.entries(REACHED).map(([what, says]) => async () => {
   const { out, ends_well, how } = await run(["press .put", "press .put", "wait 1", "press #off", "wait 60", "press #look", "press #off", "press #look", "says"], what);
-  is(`what is in a ${what} is still there, or is known to be gone`, ends_well && out.trimEnd().endsWith(`says offlook${says}`), `${out} ${how}`);
+  is(`what is in a ${what} is still there, or is known to be gone`, (ends_well || what === "panic") && out.trimEnd().endsWith(`says offlook${says}`), `${out} ${how}`);
 }));
 if (!bad) console.log(`${which}: an app gives back what nobody uses`);
 process.exit(bad ? 1 : 0);

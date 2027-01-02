@@ -3,8 +3,8 @@ use crate::{alloc::{self, Layout}, fmt, ops::*, hash::{Hash, Hasher}, cmp::Order
 #[lang = "box"]
 pub struct Box<T: ?Sized> { p: crate::ptr::NonNull<T> }
 #[lang = "room_that_stays"]
-unsafe fn room_that_stays(size: usize, align: usize) -> *mut u8 {
-    let p = LENT.get().and_then(|l| (l.0)(size, align));
+unsafe fn room_that_stays(size: usize, align: usize, can_be_given: u8) -> *mut u8 {
+    let p = LENT.get().and_then(|l| (l.0)(size, align, can_be_given));
     let is_of_a_page = p.is_some();
     let p = p.unwrap_or_else(|| { let before = align.max(16); alloc::alloc_or_stop(Layout::from_size_align_unchecked(before + size, before)).add(before) });
     (p as *mut bool).sub(1).write(is_of_a_page);
@@ -12,19 +12,21 @@ unsafe fn room_that_stays(size: usize, align: usize) -> *mut u8 {
 }
 // WHY: a page is the only one that knows how long such a variable stays. Anywhere else it stays for good, and so does one from before there was a page. The byte before it says which.
 pub const IS_BEFORE: usize = 1;
-type Room = fn(usize, usize) -> Option<*mut u8>;
-type Over = fn(*mut u8, unsafe fn(*mut u8), u8);
+type Room = fn(usize, usize, u8) -> Option<*mut u8>;
+type Over = fn(*mut u8, unsafe fn(*mut u8));
 static LENT: crate::sync::OnceLock<(Room, Over)> = crate::sync::OnceLock::new();
 static ANYONE_CAN_FIND_IT: crate::sync::atomic::AtomicBool = crate::sync::atomic::AtomicBool::new(false);
 pub fn lent_variables_are_in(room: Room, over: Over) { let _ = LENT.set((room, over)); }
-#[cfg(page)] fn can_be_given<T: ?Sized>() -> u8 { unsafe { crate::intrinsics::can_be_given_what_a_page_made::<T>() } }
-#[cfg(not(page))] fn can_be_given<T: ?Sized>() -> u8 { 0 }
-#[inline] pub fn stays_for_good<T: ?Sized>() { if can_be_given::<T>() > 0 { ANYONE_CAN_FIND_IT.store(true, crate::sync::atomic::Ordering::Relaxed); } }
+#[lang = "anyone_can_find_it"]
+#[cold] fn anyone_can_find_it() { ANYONE_CAN_FIND_IT.store(true, crate::sync::atomic::Ordering::Relaxed) }
+#[inline] pub fn stays_for_good<T: ?Sized>() { #[cfg(page)] if unsafe { crate::intrinsics::can_be_given_what_a_page_made::<T>() } > 0 { anyone_can_find_it() } }
+// WHY: a thread, or what runs at a panic, can use all that it leads to for as long as it wants.
+#[inline] pub fn is_used_by_others<T: ?Sized>(_: &T) { #[cfg(page)] if unsafe { crate::intrinsics::leads_to_what_a_page_made::<T>() } { anyone_can_find_it() } }
 pub fn can_anyone_find_it() -> bool { ANYONE_CAN_FIND_IT.load(crate::sync::atomic::Ordering::Relaxed) }
 #[lang = "variable_is_over"]
 unsafe fn variable_is_over<T>(p: *mut T) {
     unsafe fn drops<T>(p: *mut u8) { crate::ptr::drop_in_place(p as *mut T) }
-    if let Some((_, over)) = LENT.get().filter(|_| *(p as *const bool).sub(1)) { over(p as *mut u8, drops::<T>, can_be_given::<T>()) }
+    if let Some((_, over)) = LENT.get().filter(|_| *(p as *const bool).sub(1)) { over(p as *mut u8, drops::<T>) }
 }
 #[lang = "box_free"]
 #[inline]

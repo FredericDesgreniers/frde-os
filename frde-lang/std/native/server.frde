@@ -56,7 +56,7 @@ pub fn is_anything_under_way() -> bool { UNDER_WAY.load(SeqCst) > 0 || !LEFT_HER
 pub fn wait_for_something(most: Duration) { let all = LEFT_HERE.0.lock().unwrap(); if all.is_empty() && UNDER_WAY.load(SeqCst) > 0 { drop(LEFT_HERE.1.wait_timeout(all, most)); } }
 fn meanwhile(f: impl FnOnce() + Send + 'static) {
     UNDER_WAY.fetch_add(1, SeqCst);
-    let is_begun = thread::Builder::new().stack_size(ENOUGH_FOR_THE_DEEPEST).spawn(move || {
+    let is_begun = thread::Builder::new().stack_size(ENOUGH_FOR_THE_DEEPEST).spawn_and_see_to_what_it_uses(move || {
         f();
         let _nobody_looks_right_now = LEFT_HERE.0.lock().unwrap();
         UNDER_WAY.fetch_sub(1, SeqCst);

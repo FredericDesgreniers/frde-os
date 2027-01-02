@@ -1,5 +1,5 @@
 // What an app does again and again. `level_app.mjs` sees that no more is there than before, and that nobody uses what is gone.
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc, sync::Mutex, thread};
 use web::{action, after, ask, context, effect, hear, memo, on_gone, signal, start, window, Children, Context, Elsewhere, Event, Failed, Html, Live, Loading, Set, Together, Tell, Wrong};
 
 #[derive(Clone, PartialEq)]
@@ -61,6 +61,21 @@ fn Keeps() -> Html {
     let (sum, set_sum) = signal(0);
     <p><button id="cell" on:click={|| { kept.borrow_mut().push(signal(1).0); set_sum.set(kept.borrow().iter().map(|k| k.get()).sum::<u32>()); }}>{sum}</button></p>
 }
+// What leads to nothing of the page can be anywhere.
+static TOLD: Mutex<Vec<String>> = Mutex::new(vec![]);
+static NAMES: [&'static str; 2] = ["one", "two"];
+thread_local! { static SO_FAR: Cell<usize> = const { Cell::new(0) }; }
+fn Plain() -> Html {
+    let (says, set_says) = signal(None::<Rc<dyn Fn() -> String>>);
+    let say = move || {
+        SO_FAR.set(SO_FAR.get() + 1);
+        let name = NAMES[SO_FAR.get() % 2].to_string();
+        let told = name.clone();
+        thread::spawn(move || TOLD.lock().unwrap().push(told)).join().unwrap();
+        set_says.set(Some(Rc::new(move || format!("{name} {}", TOLD.lock().unwrap().pop().is_some()))));
+    };
+    <button id="says" on:click={say}>{says.get().map(|f| f())}</button>
+}
 fn App() -> Html {
     let (n, set_n) = signal(0u32);
     let (part, set_part) = signal(0u32);
@@ -81,7 +96,7 @@ fn App() -> Html {
     <main>
         <button id="n" on:click={|| set_n.update(|n| *n = (*n + 1) % 6)}>"n " {n}</button>
         <button id="asks" on:click={show(1)}>"asks"</button><button id="hears" on:click={show(2)}>"hears"</button><button id="deep" on:click={show(3)}>"deep"</button>
-        <button id="nest" on:click={show(4)}>"nest"</button><button id="giver" on:click={show(5)}>"giver"</button><button id="keeps" on:click={show(6)}>"keeps"</button>
+        <button id="nest" on:click={show(4)}>"nest"</button><button id="giver" on:click={show(5)}>"giver"</button><button id="keeps" on:click={show(6)}>"keeps"</button><button id="plain" on:click={show(7)}>"plain"</button>
         <button id="turn" on:click={|| set_things.update(|t| { let first = t.remove(0); t.push(first); t[0].name.push('.'); t[0].name.truncate(5); })}>"turn"</button>
         <button id="add" on:click={|| set_nested.update(|all| all.push(Nested { id: all.len() as u32, n: signal(1).0 }))}>"add"</button>
         <button id="clear" on:click={|| set_nested.set(vec![])}>"clear"</button>
@@ -93,7 +108,7 @@ fn App() -> Html {
         <ul>{for t in things { <li>{t.name}</li> }}</ul> <ul>{for i in 0..n.get() { <li>{i}</li> }}</ul>
         {match part.get() {
             1 => <Asks n={n} />, 2 => <Hears n={n} />, 3 => <Deep n={n} />, 4 => <ul>{for t in nested { <Row t={t} /> }}</ul>,
-            5 => <Gives give={set_given} />, 6 => <Keeps />, _ => "nothing",
+            5 => <Gives give={set_given} />, 6 => <Keeps />, 7 => <Plain />, _ => "nothing",
         }}
     </main>
 }

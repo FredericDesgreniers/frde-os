@@ -316,20 +316,38 @@ pub fn leads_to_what_a_page_made(t: Ty) -> bool {
             Kind::Slice(e) | Kind::Array(e, _) => look(e, seen),
             Kind::Tuple(_) | Kind::Closure(..) => fields(t).iter().flatten().any(|f| look(*f, seen)),
             Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "node") => false,
-            Kind::Adt(a, _) if adt(a).lang.is_some_and(|l| l.str() == "html") => true,
             Kind::Adt(a, args) => adt(a).lang.is_some_and(|l| l.str() == "phantom") && args.iter().any(|t| look(*t, seen)) || fields(t).iter().flatten().any(|f| look(*f, seen)),
             _ => false,
         }
     }
     look(t, &mut Set::default())
 }
-// WHY: 1 if there is a place for it that only this one has, and 2 if others can have that place too.
+// WHY: 1 if there is a place for it that only this one has, and 2 if others can have that place too. Whatever became a `dyn` was asked when it did.
 pub fn can_be_given_what_a_page_made(t: Ty) -> u32 {
-    fn look(t: Ty, seen: &mut Set<Ty>) -> u32 {
+    how_it_can_be_given(t, 0)
+}
+// WHY: a static or a constant is made before there is a page, and nobody was asked then.
+pub fn a_static_can_be_given_what_a_page_made(t: Ty) -> bool {
+    how_it_can_be_given(t, 2) > 0
+}
+pub fn a_constant_leads_to_what_can_be_given(t: Ty) -> bool {
+    fn look(t: Ty, seen: &mut Set<Ty>) -> bool {
+        seen.insert(t) && match *t {
+            Kind::Ref(_, e) | Kind::Ptr(_, e) => a_static_can_be_given_what_a_page_made(e),
+            Kind::Slice(e) | Kind::Array(e, _) => look(e, seen),
+            Kind::Tuple(_) | Kind::Closure(..) | Kind::Adt(..) => fields(t).iter().flatten().any(|f| look(*f, seen)),
+            _ => false,
+        }
+    }
+    look(t, &mut Set::default())
+}
+fn how_it_can_be_given(t: Ty, a_dyn: u32) -> u32 {
+    fn look(t: Ty, a_dyn: u32, seen: &mut Set<Ty>) -> u32 {
         if !seen.insert(t) { return 0 }
-        let most = |all: &mut dyn Iterator<Item = Ty>, seen: &mut Set<Ty>| all.map(|t| look(t, seen)).max().unwrap_or(0);
+        let most = |all: &mut dyn Iterator<Item = Ty>, seen: &mut Set<Ty>| all.map(|t| look(t, a_dyn, seen)).max().unwrap_or(0);
         match *t {
-            Kind::Ref(_, e) | Kind::Ptr(_, e) | Kind::Slice(e) | Kind::Array(e, _) => look(e, seen),
+            Kind::Dyn(_) => a_dyn,
+            Kind::Ref(_, e) | Kind::Ptr(_, e) | Kind::Slice(e) | Kind::Array(e, _) => look(e, a_dyn, seen),
             Kind::Tuple(_) | Kind::Closure(..) => most(&mut fields(t).iter().flatten().copied(), seen),
             Kind::Adt(a, args) => match adt(a).lang.map_or("", |l| l.str()) {
                 "unsafe_cell" => leads_to_what_a_page_made(t) as u32,
@@ -341,7 +359,7 @@ pub fn can_be_given_what_a_page_made(t: Ty) -> u32 {
             _ => 0,
         }
     }
-    look(t, &mut Set::default())
+    look(t, a_dyn, &mut Set::default())
 }
 pub fn nobody_changes_it_behind_a_ref(t: Ty) -> bool {
     static ALL: MemoOfNow<Ty, bool> = MemoOfNow::new();

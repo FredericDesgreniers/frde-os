@@ -7,9 +7,8 @@ pub use same::*;
 
 // WHY: these are what JavaScript gives us, as they are. Nothing here ever looks behind them.
 pub type Js = *const ();
-#[lang = "node"]
 #[derive(Clone, Copy)]
-pub struct Node(Js);
+pub struct Part(Js);
 type OfThePage = &'static str;
 
 #[cfg(page)] #[path = "native/mod.frde"] mod native;
@@ -20,31 +19,31 @@ type OfThePage = &'static str;
 #[cfg(not(page))]
 #[link(wasm_import_module = "js")]
 extern "C" {
-    pub fn page_part(html: OfThePage) -> Node;
-    pub fn page_parts(html: OfThePage) -> Node;
-    pub fn drawn_part(html: OfThePage) -> Node;
-    pub fn drawn_parts(html: OfThePage) -> Node;
-    pub fn as_one(all: Node) -> Node;
-    fn node_inside(of: Node, n: usize) -> Node;
-    fn only_inside(of: Node) -> Node;
-    fn put_text(at: Node, v: Js) -> Node;
-    fn put_nothing(at: Node) -> Node;
-    fn replace(at: Node, with: Node) -> Node;
-    fn new_nothing() -> Node;
+    pub fn page_part(html: OfThePage) -> Part;
+    pub fn page_parts(html: OfThePage) -> Part;
+    pub fn drawn_part(html: OfThePage) -> Part;
+    pub fn drawn_parts(html: OfThePage) -> Part;
+    pub fn as_one(all: Part) -> Part;
+    fn node_inside(of: Part, n: usize) -> Part;
+    fn only_inside(of: Part) -> Part;
+    fn put_text(at: Part, v: Js) -> Part;
+    fn put_nothing(at: Part) -> Part;
+    fn replace(at: Part, with: Part) -> Part;
+    fn new_nothing() -> Part;
     fn signed_float_text(v: f64, is_32: bool) -> Js;
-    fn set_to(node: Node, name: Js, v: Js);
-    fn set_class(node: Node, name: Js, v: Js);
-    fn set_style(node: Node, name: Js, v: Js);
-    fn set_address(node: Node, name: Js, v: Js);
-    fn set_choice(node: Node, name: Js, v: Js);
-    fn show_choice(node: Node, name: Js, read: Js);
-    fn show_address(node: Node, name: Js, read: Js);
-    fn show_text(at: Node, read: Js);
-    fn show_made(at: Node, read: Js, put: Js, is_a_part: bool);
-    fn show_set(node: Node, name: Js, read: Js);
-    fn show_class(node: Node, name: Js, read: Js);
-    fn show_style(node: Node, name: Js, read: Js);
-    fn listen(node: Node, name: Js, f: Js);
+    fn set_to(node: Part, name: Js, v: Js);
+    fn set_class(node: Part, name: Js, v: Js);
+    fn set_style(node: Part, name: Js, v: Js);
+    fn set_address(node: Part, name: Js, v: Js);
+    fn set_choice(node: Part, name: Js, v: Js);
+    fn show_choice(node: Part, name: Js, read: Js);
+    fn show_address(node: Part, name: Js, read: Js);
+    fn show_text(at: Part, read: Js);
+    fn show_made(at: Part, read: Js, put: Js, is_a_part: bool);
+    fn show_set(node: Part, name: Js, read: Js);
+    fn show_class(node: Part, name: Js, read: Js);
+    fn show_style(node: Part, name: Js, read: Js);
+    fn listen(node: Part, name: Js, f: Js);
     fn value_of(e: Event) -> &'static str;
     fn is_checked(e: Event) -> bool;
     fn key_of(e: Event) -> &'static str;
@@ -73,7 +72,7 @@ extern "C" {
     fn scroll_to(y: f64);
     fn remembered(name: &str) -> &'static str;
     fn remember(name: &str, what: &str);
-    fn do_to(node: Node, what: Js);
+    fn do_to(node: Part, what: Js);
     fn settle();
     fn is_changing(n: Js) -> Js;
     fn newest(n: Js) -> Js;
@@ -89,18 +88,18 @@ extern "C" {
     fn number_of_this_page() -> f64;
     fn has_come(n: Js) -> bool;
     fn wires_so_far() -> f64;
-    fn shown(make: Js) -> Node;
-    fn loading(instead: Node, make: Js) -> Node;
-    fn with_failures(instead: Js, make: Js) -> Node;
-    fn together(in_order: bool, make: Js) -> Node;
-    fn elsewhere(make: Js) -> Node;
+    fn shown(make: Js) -> Part;
+    fn loading(instead: Part, make: Js) -> Part;
+    fn with_failures(instead: Js, make: Js) -> Part;
+    fn together(in_order: bool, make: Js) -> Part;
+    fn elsewhere(make: Js) -> Part;
     fn throw_failure(why: &str) -> !;
     fn why_it_failed(x: Js) -> &'static str;
     fn mount(make: Js);
 }
 #[cfg(not(page))]
 mod js {
-    use super::{Js, Node};
+    use super::{Js, Part};
     macro_rules! of_js { ($($name:literal $f:ident [$($g:ident)*] ($($a:ident: $t:ty),*) -> $r:ty;)*) => { $( #[js = $name] pub fn $f<$($g),*>($($a: $t),*) -> $r { loop {} } )* } }
     of_js! {
         "function" function [F] (f: F) -> Js;
@@ -129,14 +128,14 @@ mod js {
         "hear" hear [] (question: Js, begin: Js, same_question: Js, same: Js) -> Js;
         "once_on_a_page" once_on_a_page [] (name: Js, make: Js) -> Js;
         "hear_what_is_shared" hear_what_is_shared [] (name: Js, shape: Js, tell: Js) -> ();
-        "around" around [T] (key: u64, v: T, make: Js) -> Node;
+        "around" around [T] (key: u64, v: T, make: Js) -> Part;
         "from_around" from_around [T] (key: u64) -> *const T;
         "call" call [T] (f: Js) -> T;
         "call" call_with [A T] (f: Js, a: A) -> T;
         "quietly" quietly [T] (f: Js) -> T;
         "on_gone" on_gone [] (f: Js) -> ();
-        "one_of" one_of [] (at: Node, which: Js, make: Js) -> ();
-        "rows" rows [] (at: Node, items: Js, key: Js, make: Js, same: Js) -> ();
+        "one_of" one_of [] (at: Part, which: Js, make: Js) -> ();
+        "rows" rows [] (at: Part, items: Js, key: Js, make: Js, same: Js) -> ();
     }
 }
 
@@ -194,8 +193,8 @@ pub fn effect<T: 'static>(read: impl Fn() -> T + Calculates + 'static, act: impl
     // WHY: the page may act on the same value twice, and `act` has it for itself.
     js::effect(calls(move || Once::new(read())), lends(move |v: &Once<T>| if let Some(v) = v.take() { act(v) }), EFFECT)
 }
-#[cfg(page)] fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, _: bool) { show_made(at, calls(read), put) }
-#[cfg(not(page))] fn shows<T: 'static>(at: Node, read: impl Fn() -> T + 'static, put: impl Fn(Node, &T) -> Node + 'static, is_a_part: bool) { unsafe { show_made(at, calls(read), js::function(move |at: Node, v: ManuallyDrop<T>| put(at, &v)), is_a_part) } }
+#[cfg(page)] fn shows<T: 'static>(at: Part, read: impl Fn() -> T + 'static, put: impl Fn(Part, &T) -> Part + 'static, _: bool) { show_made(at, calls(read), put) }
+#[cfg(not(page))] fn shows<T: 'static>(at: Part, read: impl Fn() -> T + 'static, put: impl Fn(Part, &T) -> Part + 'static, is_a_part: bool) { unsafe { show_made(at, calls(read), js::function(move |at: Part, v: ManuallyDrop<T>| put(at, &v)), is_a_part) } }
 pub fn on_gone(f: impl FnOnce() + 'static) { js::on_gone(calls_once(f)) }
 pub fn land() { unsafe { settle() } }
 #[cfg(page)] pub use native::live::quietly;
@@ -423,7 +422,7 @@ macro_rules! texts { ($($t:ident)*) => { $(
     impl Show for $t {
         const IS_TEXT: bool = true;
         fn text(&self) -> Js { self.to_js() }
-        fn put(&self, at: Node, _: Js) -> Node { unsafe { put_text(at, self.to_js()) } }
+        fn put(&self, at: Part, _: Js) -> Part { unsafe { put_text(at, self.to_js()) } }
     }
 )* } }
 texts!(str String char Told);
@@ -441,9 +440,8 @@ macro_rules! floats { ($($t:ident)*) => { $(
 )* } }
 floats!(f32 f64);
 
-#[lang = "html"]
 #[derive(Clone, Copy)]
-pub struct Html(pub Node);
+pub struct Html(pub Part);
 #[derive(Clone, Copy)]
 pub struct Children(Js);
 pub fn children(f: impl Fn() -> Html + 'static) -> Children { Children(calls(f)) }
@@ -453,43 +451,43 @@ pub trait Show {
     fn text(&self) -> Js { js::nothing() }
     // WHY: `put` runs once all is known, when nothing that it made would belong to anything. So whatever runs code of the page does it here.
     fn make(&self) -> Js { js::nothing() }
-    fn put(&self, at: Node, made: Js) -> Node;
-    fn stay_at(&self, at: Node) { self.put(at, self.make()); }
+    fn put(&self, at: Part, made: Js) -> Part;
+    fn stay_at(&self, at: Part) { self.put(at, self.make()); }
     fn html(self) -> Html where Self: Sized {
         let at = nothing();
         put(at, &self);
         Html(at)
     }
 }
-impl Show for Html { fn html(self) -> Html { self } fn put(&self, at: Node, _: Js) -> Node { unsafe { replace(at, self.0) } } }
+impl Show for Html { fn html(self) -> Html { self } fn put(&self, at: Part, _: Js) -> Part { unsafe { replace(at, self.0) } } }
 impl Show for Children {
     const IS_MADE_FIRST: bool = true;
     fn make(&self) -> Js { let me = *self; quietly(|| js::call::<Html>(me.0)).0.0 }
-    fn put(&self, at: Node, made: Js) -> Node { unsafe { replace(at, Node(made)) } }
+    fn put(&self, at: Part, made: Js) -> Part { unsafe { replace(at, Part(made)) } }
 }
-impl Show for () { fn put(&self, at: Node, _: Js) -> Node { unsafe { put_nothing(at) } } }
-impl Show for ! { fn put(&self, _: Node, _: Js) -> Node { *self } }
+impl Show for () { fn put(&self, at: Part, _: Js) -> Part { unsafe { put_nothing(at) } } }
+impl Show for ! { fn put(&self, _: Part, _: Js) -> Part { *self } }
 impl<T: Show + ?Sized> Show for &T {
     const IS_MADE_FIRST: bool = T::IS_MADE_FIRST;
     const IS_TEXT: bool = T::IS_TEXT;
     fn text(&self) -> Js { (**self).text() }
     fn make(&self) -> Js { (**self).make() }
-    fn put(&self, at: Node, made: Js) -> Node { (**self).put(at, made) }
-    fn stay_at(&self, at: Node) { (**self).stay_at(at) }
+    fn put(&self, at: Part, made: Js) -> Part { (**self).put(at, made) }
+    fn stay_at(&self, at: Part) { (**self).stay_at(at) }
 }
 impl<T: Show> Show for Option<T> {
     const IS_MADE_FIRST: bool = T::IS_MADE_FIRST;
     fn make(&self) -> Js { self.as_ref().map_or(js::nothing(), |v| v.make()) }
-    fn put(&self, at: Node, made: Js) -> Node { match self { Some(v) => v.put(at, made), None => ().put(at, made) } }
-    fn stay_at(&self, at: Node) { if let Some(v) = self { v.stay_at(at) } else { ().stay_at(at) } }
+    fn put(&self, at: Part, made: Js) -> Part { match self { Some(v) => v.put(at, made), None => ().put(at, made) } }
+    fn stay_at(&self, at: Part) { if let Some(v) = self { v.stay_at(at) } else { ().stay_at(at) } }
 }
 impl<T: Show + 'static> Show for Live<T> {
     const IS_MADE_FIRST: bool = true;
     const IS_TEXT: bool = T::IS_TEXT;
     fn text(&self) -> Js { self.with(|v| v.text()) }
     fn make(&self) -> Js { self.with(|v| v.make()) }
-    fn put(&self, at: Node, made: Js) -> Node { self.with(|v| v.put(at, made)) }
-    fn stay_at(&self, at: Node) {
+    fn put(&self, at: Part, made: Js) -> Part { self.with(|v| v.put(at, made)) }
+    fn stay_at(&self, at: Part) {
         let me = *self;
         if T::IS_TEXT { return unsafe { show_text(at, calls(move || me.text())) } }
         shows(at, move || me.make(), move |at, made: &Js| me.put(at, *made), T::IS_MADE_FIRST);
@@ -549,21 +547,25 @@ pub mod passkeys {
     pub fn make(site: &str, who: &str, challenge: &str) -> Promise<Result<New, String>> { asked(unsafe { make_a_passkey(site, who, challenge) }, |[id, client, auth, key]| New { id, client, auth, key }) }
     pub fn sign(challenge: &str, known: &[String]) -> Promise<Result<Signed, String>> { asked(unsafe { sign_with_a_passkey(challenge, &known.join(" ")) }, |[id, client, auth, signature]| Signed { id, client, auth, signature }) }
 }
+// WHY: a page can put it away for longer than it's there. So nobody can make a part of a page of it again, and whoever does something to it looks first.
+#[lang = "node"]
+#[derive(Clone, Copy)]
+pub struct Node(Js);
 impl Node {
-    pub fn focus(self) { unsafe { do_to(self, js::literal("focus")) } }
-    pub fn select(self) { unsafe { do_to(self, js::literal("select")) } }
-    pub fn show_modal(self) { unsafe { do_to(self, js::literal("showModal")) } }
-    pub fn scroll_into_view(self) { unsafe { do_to(self, js::literal("scrollIntoView")) } }
+    pub fn focus(self) { unsafe { do_to(Part(self.0), js::literal("focus")) } }
+    pub fn select(self) { unsafe { do_to(Part(self.0), js::literal("select")) } }
+    pub fn show_modal(self) { unsafe { do_to(Part(self.0), js::literal("showModal")) } }
+    pub fn scroll_into_view(self) { unsafe { do_to(Part(self.0), js::literal("scrollIntoView")) } }
 }
 
 pub use js::{literal, wait as wait_for};
-pub fn nothing() -> Node { unsafe { new_nothing() } }
-pub fn alone_inside(of: Node) -> Node { unsafe { only_inside(of) } }
-pub fn inside(of: Node, n: usize) -> Node { unsafe { node_inside(of, n) } }
-pub fn put<T: Show + ?Sized>(at: Node, v: &T) { v.stay_at(at) }
-pub fn put_live<T: Show + 'static>(at: Node, f: impl Fn() -> T + Calculates + 'static) { put_made(at, f) }
+pub fn nothing() -> Part { unsafe { new_nothing() } }
+pub fn alone_inside(of: Part) -> Part { unsafe { only_inside(of) } }
+pub fn inside(of: Part, n: usize) -> Part { unsafe { node_inside(of, n) } }
+pub fn put<T: Show + ?Sized>(at: Part, v: &T) { v.stay_at(at) }
+pub fn put_live<T: Show + 'static>(at: Part, f: impl Fn() -> T + Calculates + 'static) { put_made(at, f) }
 // WHY: what is in the tags that it makes can change something later. If it does so itself, the page stops there.
-pub fn put_made<T: Show + 'static>(at: Node, f: impl Fn() -> T + 'static) {
+pub fn put_made<T: Show + 'static>(at: Part, f: impl Fn() -> T + 'static) {
     if T::IS_TEXT { return unsafe { show_text(at, calls(move || f().text())) } }
     if T::IS_MADE_FIRST { return shows(at, move || { let v = f(); let made = v.make(); (v, made) }, |at, v: &(T, Js)| v.0.put(at, v.1), true) }
     shows(at, f, |at, v: &T| v.put(at, js::nothing()), false);
@@ -576,7 +578,7 @@ pub fn way<T: Show + 'static>(f: impl Fn() -> T + 'static) -> Html {
     put_made(at, f);
     Html(at)
 }
-pub fn one_of(at: Node, which: impl Fn() -> usize + Calculates + 'static, make: impl Fn(usize) -> Html + 'static) { js::one_of(at, calls(which), gives(make)) }
+pub fn one_of(at: Part, which: impl Fn() -> usize + Calculates + 'static, make: impl Fn(usize) -> Html + 'static) { js::one_of(at, calls(which), gives(make)) }
 
 pub trait Keyed { fn key(&self) -> Js; }
 impl Keyed for String { fn key(&self) -> Js { self.to_js() } }
@@ -616,7 +618,7 @@ unsafe impl<T: PartialEq + 'static> Rows for Live<Option<T>> {
     fn key(_: &T) -> Js { js::value(true) }
     unsafe fn give(row: Js) -> Live<T> { live(row) }
 }
-pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
+pub fn each<R: Rows + 'static>(at: Part, items: impl Fn() -> R + Calculates + 'static, make: impl Fn(R::Given) -> Html + 'static) {
     let key = if R::HAVE_KEYS { lends(|v: &R::One| R::key(v)) } else { js::nothing() };
     #[cfg(page)] let all = kept(move || { let all = unsafe { &*R::all(items()) }; (all.iter().map(|v| v as *const R::One as Js).collect::<Vec<Js>>(), native::live::whose(all.as_ptr() as Js)) });
     #[cfg(not(page))] let all = calls(move || R::all(items()));
@@ -624,15 +626,15 @@ pub fn each<R: Rows + 'static>(at: Node, items: impl Fn() -> R + Calculates + 's
 }
 
 macro_rules! attributes { ($($f:ident $set:ident $live:ident $show:ident;)*) => { $(
-    pub fn $f<T: Value + ?Sized>(node: Node, name: Js, v: &T) {
+    pub fn $f<T: Value + ?Sized>(node: Part, name: Js, v: &T) {
         if T::IS_LIVE { unsafe { $show(node, name, v.reads()) } } else { unsafe { $set(node, name, v.to_js()) } }
     }
-    pub fn $live<T: Value + 'static>(node: Node, name: Js, f: impl Fn() -> T + Calculates + 'static) { unsafe { $show(node, name, calls(move || f().to_js())) } }
+    pub fn $live<T: Value + 'static>(node: Part, name: Js, f: impl Fn() -> T + Calculates + 'static) { unsafe { $show(node, name, calls(move || f().to_js())) } }
 )* } }
 attributes! { set set_to live_set show_set; address set_address live_address show_address; class set_class live_class show_class; style set_style live_style show_style; choice set_choice live_choice show_choice; }
-pub fn on(node: Node, name: Js, f: impl Fn() + 'static) { unsafe { listen(node, name, calls(f)) } }
-pub fn on_event(node: Node, name: Js, f: impl Fn(Event) + 'static) { unsafe { listen(node, name, gives(f)) } }
-pub fn with_node(node: Node, f: impl FnOnce(Node) + 'static) { #[cfg(page)] native::tree::is_known(node.0); let f = Once::new(f); effect(|| (), move |_: ()| if let Some(f) = f.take() { f(node) }) }
+pub fn on(node: Part, name: Js, f: impl Fn() + 'static) { unsafe { listen(node, name, calls(f)) } }
+pub fn on_event(node: Part, name: Js, f: impl Fn(Event) + 'static) { unsafe { listen(node, name, gives(f)) } }
+pub fn with_node(node: Part, f: impl FnOnce(Node) + 'static) { #[cfg(page)] native::tree::is_known(node.0); let f = Once::new(f); effect(|| (), move |_: ()| if let Some(f) = f.take() { f(Node(node.0)) }) }
 
 pub trait MaybeLive<T> { fn as_live(f: impl Fn() -> Self + Calculates + 'static) -> Live<T> where Self: Sized; }
 impl<T: PartialEq + 'static> MaybeLive<T> for T { fn as_live(f: impl Fn() -> T + Calculates + 'static) -> Live<T> { memo(f) } }

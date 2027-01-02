@@ -35,7 +35,7 @@ pub fn failed(n: L, x: X) {
             live::says_for(n, Some(asked));
             let again = made("button", &[new_text("Try again")]);
             again.set("type", Some("button"));
-            super::listen(super::Node(again.js()), super::js::literal("click"), super::function(move |_, _| {
+            super::listen(super::Part(again.js()), super::js::literal("click"), super::function(move |_, _| {
                 let done = runs(Some(again));
                 look();
                 live::ask_again(asked).then(move |_| { done(); look(); });

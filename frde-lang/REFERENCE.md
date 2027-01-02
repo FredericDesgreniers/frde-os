@@ -107,7 +107,8 @@ JavaScript: the tags, what follows from a signal, the styles, the letters and th
 - What a page no longer uses is given back, without anyone looking for it (`std/native/home.frde`). What a part, a handler or something `async` makes belongs to it and goes with it, and what goes from one to another
   knows how many hold it. The compiler says of each type whether it can lead to something else that a page made. So nothing ever goes through all that is there. It happens once the page is still, and takes as long as what goes.
   - It's given back later than it could be where nobody can see who still has it: what is made below a part that has a `Cell` or a `RefCell` of its own for signals, tags or closures goes with that part. If anyone could
-    find such a place, as one in an `Rc` in a signal, in a `thread_local!` or behind a `Box::leak`, nothing made after it goes any more. A signal instead of a cell does neither.
+    find such a place, as one in an `Rc` in a signal, in a static, in a `thread_local!`, behind a `Box::leak` or in what became a `dyn`, nothing of the page goes any more. Nor does it once a thread of yours or a hook
+    for panics was given something that a page made. A signal instead of a cell does neither, and numbers and texts of their own can be anywhere.
   - While a change waits for an answer nothing is given back, and what was being worked out when it had to stop for an answer or a failure is lost, which is mostly nothing.
   - A list of things with signals of their own in them keeps what each change to it made, for as long as the list is there.
   - A `drop` of yours runs some time after nobody can reach its value any more, and can't use the page, because what it wants may be gone. It would end the app.

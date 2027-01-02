@@ -14,6 +14,8 @@ fn main() { let a = action(async |_, n: i32| ()); let m = memo(|| { a.run(1); 1 
 //# what changes, given once: is given only once
 fn Shown(n: i32) -> Html { <b>{n}</b> }
 fn main() { let (n, _) = signal(1); start(|| <Shown n={n.get()} />); }
+//# a node that a page kept, as tags again: this is `Node`, but `Part` belongs here
+fn main() { start(|| <p with_node={|n: Node| { let again = Html(n); }}>"x"</p>); }
 //# waiting where nothing can wait: only something `async` can wait
 fn main() { after(5).await; }
 //# waiting in a calculation: only something `async` can wait

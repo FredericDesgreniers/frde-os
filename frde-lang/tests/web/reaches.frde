@@ -1,16 +1,14 @@
 // What a page put somewhere and uses after the part that made it is gone. `level_app.mjs` says what it has to find there.
-use std::{cell::{Cell, RefCell}, rc::{Rc, Weak}};
-use web::{action, after, context, effect, memo, promise, quietly, signal, start, wait_for, Context, Html, Live, Node, Promise, Set};
+use std::{cell::{Cell, RefCell}, rc::{Rc, Weak}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, Mutex}, thread, time::Duration};
+use web::{action, after, context, effect, memo, promise, quietly, signal, start, wait_for, Children, Context, Html, Live, Node, Part, Promise, Set};
 
 type Places = RefCell<Vec<Live<String>>>;
-thread_local! { static NEAR: RefCell<Option<Live<String>>> = const { RefCell::new(None) }; }
 fn made(s: &str) -> Live<String> { let text = s.to_string(); let (v, _) = signal(text.clone()); memo(move || format!("{} {}", v.get(), text.len())) }
 fn all_of(all: &Places) -> String { all.borrow().iter().map(|v| v.get()).collect::<Vec<_>>().join(", ") }
 
 fn InACell(to: &'static Places) -> Html { <button class="put" on:click={|| to.borrow_mut().push(made("cell"))}>"put"</button> }
 fn InSeveral(to: Rc<Places>) -> Html { <button class="put" on:click={move || to.borrow_mut().push(made("several"))}>"put"</button> }
 fn InAWeak(to: Weak<Places>) -> Html { <button class="put" on:click={move || to.upgrade().unwrap().borrow_mut().push(made("weak"))}>"put"</button> }
-fn InAThread() -> Html { <button class="put" on:click={|| NEAR.with(|n| *n.borrow_mut() = Some(made("thread")))}>"put"</button> }
 fn InASignal(to: Set<Vec<Live<String>>>) -> Html { let mine = made("mine"); <button class="put" on:click={move || to.update(|all| { all.push(mine); all.push(made("signal")); })}>"put"</button> }
 fn InAText(to: Set<&'static str>) -> Html { let text = format!("a {}", "text"); <button class="put" on:click={|| to.set(&text)}>"put"</button> }
 fn InAClosure(to: Set<Option<Rc<dyn Fn() -> String>>>) -> Html { let (text, v) = (format!("a {}", "closure"), made("in")); <button class="put" on:click={|| to.set(Some(Rc::new(|| format!("{text} {}", v.get()))))}>"put"</button> }
@@ -22,13 +20,17 @@ fn InATask(to: Set<String>) -> Html {
 fn given_late() -> Promise<Live<String>> { promise(|| { wait_for(after(3)); made("promise") }) }
 fn InAPromise(to: Set<Vec<Live<String>>>) -> Html { <button class="put" on:click={move || { promise(move || { let v = wait_for(given_late()); to.update(|all| all.push(v)); }); }}>"put"</button> }
 fn InANode(to: &'static Cell<Option<Node>>) -> Html { <p><button class="put">"put"</button> <input id="gone" with_node={|n: Node| to.set(Some(n))}/></p> }
+fn what_it_gives<T>(f: impl Fn() -> T + 'static) -> T { f() }
 struct Counts { of: &'static Cell<u32>, text: &'static String }
-impl Drop for Counts { fn drop(&mut self) { self.of.set(self.of.get() + self.text.len() as u32); } }
+impl Drop for Counts { fn drop(&mut self) { self.of.set(self.of.get() + self.text.bytes().filter(|b| *b == b'a').count() as u32); } }
 fn Drops(to: &'static Cell<u32>) -> Html {
-    let text = "four".to_string();
+    let text = "aaaa".to_string();
     let counts = Counts { of: to, text: &*Box::leak(Box::new(text)) };
     effect(|| (), move |_| { let _ = &counts; });
-    <button class="put">"put"</button>
+    // WHY: each text is newer than the cell, and goes with it.
+    let all: RefCell<Vec<Counts>> = RefCell::new(vec![]);
+    let put = move || { let text = "a".repeat(80); let counts = || Counts { of: to, text: &text }; all.borrow_mut().push(what_it_gives(counts)); };
+    <button class="put" on:click={put}>"put"</button>
 }
 fn Fails(of: Live<u32>) -> Html {
     let fails = action(async |act, _: ()| { let by = format!("{}", 7); act.guess(of, move |n| *n += by.len() as u32); after(2).await; Err::<(), String>("no".into()) });
@@ -51,15 +53,14 @@ fn App(what: String) -> Html {
     let node = Cell::new(None::<Node>);
     let look = || {
         if let Some(n) = node.get() { n.focus(); }
-        let near = NEAR.with(|n| n.borrow().map_or(String::new(), |v| v.get()));
         let closure: Saying = closure.get();
         set_n.update(|n| *n += 1);
-        set_seen.set(format!("[{}|{near}|{}|{}|{}|{}]", all_of(&places), signals.get().iter().map(|v| v.get()).collect::<Vec<_>>().join(", "), text.get(), closure.map_or(String::new(), |f| f()), task.get()));
+        set_seen.set(format!("[{}|{}|{}|{}|{}]", all_of(&places), signals.get().iter().map(|v| v.get()).collect::<Vec<_>>().join(", "), text.get(), closure.map_or(String::new(), |f| f()), task.get()));
     };
     <main>
         <button id="off" on:click={|| set_on.set(false)}>"off"</button> <button id="look" on:click={look}>"look"</button>
         {if on.get() { match &what[..] {
-            "cell" => <InACell to={&places} />, "thread" => <InAThread />, "signal" => <InASignal to={set_signals} />,
+            "cell" => <InACell to={&places} />, "signal" => <InASignal to={set_signals} />,
             "text" => <InAText to={set_text} />, "closure" => <InAClosure to={set_closure} />, "task" => <InATask to={set_task} />, "promise" => <InAPromise to={set_signals} />, "node" => <InANode to={&node} />,
             _ => <Fails of={n} />,
         } }}
@@ -86,7 +87,48 @@ fn Dropped() -> Html {
         {if on.get() { <Drops to={&dropped} /> }} <p>{seen}</p>
     </main>
 }
+
+// WHY: any place of its own would keep what is put elsewhere too, so nothing here has one but what is tried.
+fn Alone(look: impl Fn() -> String + 'static, children: Children) -> Html {
+    let (on, set_on) = signal(true);
+    let (seen, set_seen) = signal(String::new());
+    <main>
+        <button id="off" on:click={move || set_on.set(false)}>"off"</button> <button id="look" on:click={move || set_seen.set(look())}>"look"</button>
+        {if on.get() { children }} <p>{seen}</p>
+    </main>
+}
+thread_local! { static NEAR: RefCell<Option<Live<String>>> = const { RefCell::new(None) }; }
+static TEXT: Mutex<Option<&'static String>> = Mutex::new(None);
+const THE_TEXT: &'static Mutex<Option<&'static String>> = &TEXT;
+trait Keeps { fn keep(&self, v: Live<String>); fn all(&self) -> String; }
+impl Keeps for Places { fn keep(&self, v: Live<String>) { self.borrow_mut().push(v); } fn all(&self) -> String { all_of(self) } }
+trait KeepsText: Sync { fn keep(&self, t: &'static String); fn said(&self) -> String; }
+impl KeepsText for Mutex<Option<&'static String>> { fn keep(&self, t: &'static String) { *self.lock().unwrap() = Some(t); } fn said(&self) -> String { self.lock().unwrap().map_or(String::new(), |t| t.clone()) } }
+static HIDES_THE_TEXT: &'static dyn KeepsText = &TEXT;
+static GOES_ON: AtomicBool = AtomicBool::new(false);
+static SAID: Mutex<String> = Mutex::new(String::new());
+fn goes_on_later(t: &'static String) { thread::spawn(move || { while !GOES_ON.load(SeqCst) { thread::sleep(Duration::from_millis(1)); } *SAID.lock().unwrap() = t.clone(); }); }
+fn said_by_the_thread() -> String { GOES_ON.store(true, SeqCst); while SAID.lock().unwrap().is_empty() { thread::sleep(Duration::from_millis(1)); } SAID.lock().unwrap().clone() }
+
+fn InAThread() -> Html { <button class="put" on:click={|| NEAR.with(|n| *n.borrow_mut() = Some(made("thread")))}>"put"</button> }
+fn PutsText(to: fn(&'static String)) -> Html { let text = format!("a {}", "long enough text"); <button class="put" on:click={|| to(&text)}>"put"</button> }
+fn InADyn(to: Rc<dyn Keeps>) -> Html { <button class="put" on:click={move || to.keep(made("dyn"))}>"put"</button> }
+fn HasADyn() -> Html { let (all, _) = signal::<Rc<dyn Keeps>>(Rc::new(Places::new(vec![]))); <Alone look={move || all.get().all()}><InADyn to={quietly(|| all.get())} /></Alone> }
+fn Tags(to: &'static Cell<Option<Part>>) -> Html { let tags = <b class="put">"tags"</b>; to.set(Some(tags.0)); tags }
+fn ShowsTagsAgain() -> Html {
+    let (kept, (on, set_on), (again, set_again)) = (Cell::new(None::<Part>), signal(true), signal(false));
+    <main><button id="off" on:click={|| set_on.set(false)}>"off"</button><button id="look" on:click={|| set_again.set(true)}>"look"</button>{if on.get() { <Tags to={&kept} /> }}{if again.get() { Html(kept.get().unwrap()) }}</main>
+}
 fn main() {
     let what = std::env::args().nth(2).unwrap_or_default();
-    start(move || match &what[..] { "several" | "weak" | "context" => <Shared what={what.clone()} />, "drops" => <Dropped />, _ => <App what={what.clone()} /> })
+    start(move || match &what[..] { "several" | "weak" | "context" => <Shared what={what.clone()} />, "drops" => <Dropped />,
+        "thread" => <Alone look={|| NEAR.with(|n| n.borrow().map_or(String::new(), |v| v.get()))}><InAThread /></Alone>,
+        "static" => <Alone look={|| TEXT.said()}><PutsText to={|t| TEXT.keep(t)} /></Alone>,
+        "constant" => <Alone look={|| THE_TEXT.said()}><PutsText to={|t| THE_TEXT.keep(t)} /></Alone>,
+        "hidden" => <Alone look={|| HIDES_THE_TEXT.said()}><PutsText to={|t| HIDES_THE_TEXT.keep(t)} /></Alone>,
+        "dyn" => <HasADyn />,
+        "other" => <Alone look={said_by_the_thread}><PutsText to={goes_on_later} /></Alone>,
+        "panic" => <Alone look={|| panic!("now")}><PutsText to={|t| std::panic::set_hook(Box::new(move |_| println!("says offlook{t}")))} /></Alone>,
+        "tags" => <ShowsTagsAgain />,
+        _ => <App what={what.clone()} /> })
 }

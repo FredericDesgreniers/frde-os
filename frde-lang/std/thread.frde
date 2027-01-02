@@ -38,7 +38,7 @@ pub(crate) unsafe fn pool() -> &mut crate::rt::Pool { &mut (*own()).pool }
 #[inline]
 fn own() -> *mut Own { unsafe { if cfg!(target_arch = "js") { return &raw mut FIRST } x86_first_word_of_this_thread() as usize as *mut Own } }
 
-pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize, near: AtomicU8 }
+pub struct LocalKey<T> { make: fn() -> T, id: AtomicUsize, near: AtomicU8, of: PhantomData<T> }
 unsafe impl<T> Sync for LocalKey<T> {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AccessError;
@@ -46,7 +46,7 @@ static KEYS: AtomicUsize = AtomicUsize::new(0);
 unsafe fn done<T>(p: *mut u8) { crate::ptr::drop_in_place(p as *mut T); SYSTEM.dealloc(p, Layout::new::<T>()); }
 unsafe fn nothing(_: *mut u8) {}
 impl<T> LocalKey<T> {
-    pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0), near: AtomicU8::new(0) } }
+    pub const fn new(make: fn() -> T) -> Self { LocalKey { make, id: AtomicUsize::new(0), near: AtomicU8::new(0), of: PhantomData } }
     #[inline]
     fn get_ref(&self) -> Option<*const T> {
         let near = self.near.load(Relaxed);
@@ -218,7 +218,9 @@ impl Builder {
     pub fn new() -> Builder { Builder { size: None } }
     pub fn stack_size(self, n: usize) -> Builder { Builder { size: Some(n) } }
     pub fn name(self, _: String) -> Builder { self }
-    pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }?; Ok(JoinHandle { r, s }) }
+    pub fn spawn<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { crate::boxed::is_used_by_others(&f); self.spawn_and_see_to_what_it_uses(f) }
+    // WHY: whoever calls this keeps all that a page made and `f` uses, for as long as the thread runs.
+    pub fn spawn_and_see_to_what_it_uses<T: Send + 'static>(self, f: impl FnOnce() -> T + Send + 'static) -> io::Result<JoinHandle<T>> { let (r, s) = unsafe { launch(f, self.size.unwrap_or(8 << 20)) }?; Ok(JoinHandle { r, s }) }
     pub fn spawn_scoped<'scope, 'env, T: Send + 'scope>(self, s: &'scope Scope<'scope, 'env>, f: impl FnOnce() -> T + Send + 'scope) -> io::Result<ScopedJoinHandle<'scope, T>> { s.with_stack(f, self.size.unwrap_or(8 << 20)) }
 }
 // WHY: threads can use what is outside of it, because it only ends after them. What is made inside of it is gone

@@ -10,11 +10,14 @@ pub struct Home { pub own: All<Own>, things: RefCell<Vec<Hold>>, met: RefCell<Ve
 struct Gathers { does: Cell<u8>, is_over: Cell<bool>, got: RefCell<Vec<Hold>>, up: Option<Rc<Gathers>> }
 const FOR_ITSELF: u8 = 1;
 const FOR_OTHERS: u8 = 2;
-struct Head { holds: Cell<u32>, will_be_looked_at: Cell<bool>, is_gone: Cell<bool>, is_ours: Cell<bool>, is_a_home: Cell<bool>, nth: usize, leads: Cell<bool>, size: usize, align: usize, drop: Cell<Option<unsafe fn(V)>>, bye: Cell<Option<fn(V)>>, along: RefCell<Vec<Hold>> }
+// WHY: what has a `drop` that a page wrote can look at variables that go with it, and a variable that is lent never has one.
+#[derive(Clone, Copy, PartialEq)]
+enum Whose { Ours, OfAPage, AVariable }
+struct Head { holds: Cell<u32>, will_be_looked_at: Cell<bool>, is_gone: Cell<bool>, whose: Cell<Whose>, is_a_home: Cell<bool>, leads: Cell<bool>, size: usize, align: usize, drop: Cell<Option<unsafe fn(V)>>, bye: Cell<Option<fn(V)>>, along: RefCell<Vec<Hold>> }
 const HEAD: usize = 112;
 const _: () = assert!(size_of::<Head>() + std::boxed::IS_BEFORE <= HEAD);
-struct Now { home: Cell<Option<H>>, always: Cell<Option<H>>, this_turn: Hold, look_at: RefCell<Vec<V>>, shows_mistakes: Cell<bool>, are_there: Cell<usize>, so_far: Cell<usize>, gives_back: Cell<bool> }
-static NOW: OfOneThread<Now> = OfOneThread::new(Now { home: Cell::new(None), always: Cell::new(None), this_turn: Hold::NOTHING, look_at: RefCell::new(vec![]), shows_mistakes: Cell::new(false), are_there: Cell::new(0), so_far: Cell::new(0), gives_back: Cell::new(false) });
+struct Now { home: Cell<Option<H>>, always: Cell<Option<H>>, this_turn: Hold, look_at: RefCell<Vec<V>>, shows_mistakes: Cell<bool>, are_there: Cell<usize>, gives_back: Cell<bool> }
+static NOW: OfOneThread<Now> = OfOneThread::new(Now { home: Cell::new(None), always: Cell::new(None), this_turn: Hold::NOTHING, look_at: RefCell::new(vec![]), shows_mistakes: Cell::new(false), are_there: Cell::new(0), gives_back: Cell::new(false) });
 
 // SAFETY: for what `room` gave.
 unsafe fn head(v: V) -> &'static Head { &*((v as *const u8).sub(HEAD) as *const Head) }
@@ -25,10 +28,9 @@ unsafe fn room(size: usize, align: usize, leads: bool) -> V {
     let at = alloc::alloc(layout);
     if at.is_null() { alloc::handle_alloc_error(layout) }
     let v = at.add(before(align));
-    (v.sub(HEAD) as *mut Head).write(Head { holds: Cell::new(0), will_be_looked_at: Cell::new(true), is_gone: Cell::new(false), is_ours: Cell::new(false), is_a_home: Cell::new(false), nth: NOW.so_far.get(), leads: Cell::new(leads), size, align, drop: Cell::new(None), bye: Cell::new(None), along: RefCell::new(vec![]) });
+    (v.sub(HEAD) as *mut Head).write(Head { holds: Cell::new(0), will_be_looked_at: Cell::new(true), is_gone: Cell::new(false), whose: Cell::new(Whose::OfAPage), is_a_home: Cell::new(false), leads: Cell::new(leads), size, align, drop: Cell::new(None), bye: Cell::new(None), along: RefCell::new(vec![]) });
     NOW.look_at.borrow_mut().push(v as V);
     NOW.are_there.set(NOW.are_there.get() + 1);
-    NOW.so_far.set(NOW.so_far.get() + 1);
     v as V
 }
 unsafe fn drops<T>(v: V) { ptr::drop_in_place(v as *mut T) }
@@ -41,7 +43,7 @@ pub fn put_away<T>(v: T) -> V {
         at
     }
 }
-fn put_away_ours<T: 'static>(v: T) -> V { let v = put_away(v); unsafe { head(v) }.is_ours.set(true); v }
+fn put_away_ours<T: 'static>(v: T) -> V { let v = put_away(v); unsafe { head(v) }.whose.set(Whose::Ours); v }
 fn stays_here<T: 'static>(v: V) -> &'static T { unsafe { head(v) }.leads.set(false); here().holds(v); unsafe { &*(v as *const T) } }
 pub fn brief<T: 'static>(v: T) -> &'static T { unsafe { &*(put_away_ours(v) as *const T) } }
 // WHY: what belongs to a home would hold itself if it held that home.
@@ -148,24 +150,23 @@ fn turn() -> H {
     NOW.this_turn.set(h.v());
     h
 }
-// WHY: what is dropped can still look at others that go with it, so all of it is dropped before any of it is given back. What a page wrote only looks at what was there
-// before it, so the newest of that goes first, once nobody else has anything to say.
+// WHY: what is dropped can still look at others that go with it, so all of it is dropped before any of it is given back. What a page wrote goes once nobody else
+// has anything to say, and the variables last.
 pub fn give_back() {
     now_in(turn());
     NOW.gives_back.set(true);
-    let (mut gone, mut last) = (vec![], vec![]);
+    let (mut gone, mut of_the_page, mut variables) = (vec![], vec![], vec![]);
     let drops = |v: V| { let h = unsafe { head(v) }; if let Some(f) = h.drop.take() { unsafe { f(v) } } h.along.take(); };
     loop {
         let all: Vec<V> = NOW.look_at.take().into_iter().filter(|v| { let h = unsafe { head(*v) }; h.will_be_looked_at.set(false); h.holds.get() == 0 && !h.is_gone.get() && !(h.is_a_home.get() && is_still_reached(*v)) && !h.is_gone.replace(true) }).collect();
         if all.is_empty() && NOW.look_at.borrow().is_empty() {
-            if last.is_empty() { break }
-            let mut now = std::mem::take(&mut last);
-            now.sort_by_key(|v: &V| std::cmp::Reverse(unsafe { head(*v) }.nth));
+            let now = std::mem::take(if of_the_page.is_empty() { &mut variables } else { &mut of_the_page });
+            if now.is_empty() { break }
             now.into_iter().for_each(drops);
             continue
         }
         for v in &all { if let Some(f) = unsafe { head(*v) }.bye.take() { f(*v) } }
-        for v in all { gone.push(v); if unsafe { head(v) }.is_ours.get() { drops(v) } else { last.push(v) } }
+        for v in all { gone.push(v); match unsafe { head(v) }.whose.get() { Whose::Ours => drops(v), Whose::OfAPage => of_the_page.push(v), Whose::AVariable => variables.push(v) } }
     }
     NOW.gives_back.set(false);
     NOW.are_there.set(NOW.are_there.get() - gone.len());
@@ -183,6 +184,13 @@ pub fn are_there() -> usize { NOW.are_there.get() }
 pub fn show_mistakes() { NOW.shows_mistakes.set(true) }
 
 // WHY: a variable that is lent for good is on no stack, and it belongs to who ran its function. Only the thread of the page has homes.
-fn room_of_a_variable(size: usize, align: usize) -> Option<*mut u8> { if !is_here() { return None } let v = unsafe { room(size, align, true) }; here().holds(v); Some(v as *mut u8) }
-fn variable_is_over(v: *mut u8, drop: unsafe fn(*mut u8), how: u8) { if is_here() { is_given(how); unsafe { head(v as V).drop.set(Some(std::mem::transmute::<unsafe fn(*mut u8), unsafe fn(V)>(drop))); } } }
+fn room_of_a_variable(size: usize, align: usize, can_be_given: u8) -> Option<*mut u8> {
+    if !is_here() { return None }
+    is_given(can_be_given);
+    let v = unsafe { room(size, align, true) };
+    unsafe { head(v) }.whose.set(Whose::AVariable);
+    here().holds(v);
+    Some(v as *mut u8)
+}
+fn variable_is_over(v: *mut u8, drop: unsafe fn(*mut u8)) { if is_here() { unsafe { head(v as V).drop.set(Some(std::mem::transmute::<unsafe fn(*mut u8), unsafe fn(V)>(drop))); } } }
 pub fn has_the_variables() { std::boxed::lent_variables_are_in(room_of_a_variable, variable_is_over) }
