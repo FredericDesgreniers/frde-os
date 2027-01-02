@@ -212,6 +212,10 @@ impl Wal {
         let mut ring = ReadAhead::new(first_block, blocks);
         while let Some(payload) = wal.next_record(disk, &mut ring)? {
             records.push((payload, wal.next));
+            let has_only_what_each_copy_kept_of_another_round = wal.used > wal.blocks;
+            if has_only_what_each_copy_kept_of_another_round {
+                return Err(RecoverError::Lost { index: wal.next.index });
+            }
         }
         let torn_tail = wal.nothing_was_saved_after_this(disk, &mut ring)?;
         disk.flush().map_err(|_| RecoverError::Io)?;

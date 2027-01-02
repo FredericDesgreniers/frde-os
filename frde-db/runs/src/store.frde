@@ -423,7 +423,8 @@ impl<D: BlockDevice> Store<D> {
             self.all_files_can_be_read()?;
         }
         self.files.disk.only_reads(false);
-        let of_an_earlier_time_like_this = self.last.0.saturating_mul(MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ).min(1 << 62);
+        let last_saved = self.not_saved_yet.as_ref().map_or(self.last.0, |n| n.last_before.0);
+        let of_an_earlier_time_like_this = last_saved.saturating_mul(MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ).min(1 << 62);
         self.generation = self.generation % SLOTS + of_an_earlier_time_like_this.max(self.generation / SLOTS * SLOTS + MORE_THAN_ANY_ROOT_HAS_THAT_COULD_NOT_BE_READ);
         self.save_one_root()?;
         self.save_one_root()?;
