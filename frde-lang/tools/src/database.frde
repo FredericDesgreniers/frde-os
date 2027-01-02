@@ -7,7 +7,6 @@ use crate::{
     with_ending, Res,
 };
 use std::{
-    cell::Cell,
     fs,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -119,6 +118,10 @@ impl Computer {
             there_at_once(is, &to)?;
             lasts(&self.copies())?;
         }
+        self.has_to_have_at_least(at)
+    }
+    fn has_to_have_at_least(&self, at: NumberOfTheNewestWrite) -> Res<()> {
+        only_for_its_owner(&self.copies())?;
         if at > self.has_to_have() {
             puts(&self.copies().join(HAS_TO_HAVE), at.to_string().as_bytes(), false)?;
         }
@@ -135,8 +138,8 @@ impl Computer {
         }
         removes(&self.copies().join(HAS_TO_HAVE))
     }
-    fn has(&self, is_at: NumberOfTheNewestWrite, was_at: NumberOfTheNewestWrite) -> Res<()> {
-        if is_at >= was_at { Ok(()) } else { Err(self.lost_something()) }
+    fn has_all_of_it(&self, is_at: NumberOfTheNewestWrite) -> Res<()> {
+        if is_at >= self.has_to_have() { Ok(()) } else { Err(self.lost_something()) }
     }
     fn lost_something(&self) -> String {
         let keeps = || -> Res<()> {
@@ -218,35 +221,37 @@ impl Computer {
 
     // WHY: one that finds too little, or nothing, either can't read it or it's gone. The newest copy, which has all of it, tells these apart.
     fn finds_all_of_it_in_the_copy(&self, program: &Path, trial: &Path) -> bool {
-        let has_to_have = self.has_to_have();
-        has_to_have > 0 && self.copies_called(WHILE_UPDATING).pop().is_some_and(|(_, copy)| self.finds(program, program, trial, &copy).is_ok_and(|at| at >= has_to_have))
+        self.copies_called(WHILE_UPDATING).pop().is_some_and(|(has, copy)| self.finds(program, program, trial, &copy).is_ok_and(|at| at >= has))
     }
     fn why_it_finds_too_little(&self, program: &Path, trial: &Path, is_at: NumberOfTheNewestWrite) -> String {
-        if is_at < self.has_to_have() && self.finds_all_of_it_in_the_copy(program, trial) {
+        if self.finds_all_of_it_in_the_copy(program, trial) {
             return self.lost_something();
         }
         format!("{} only finds what was written up to {is_at}, and more was there", program.display())
     }
 
-    fn can_go_on(&self, program: &Path, trial: &Path, was_at: NumberOfTheNewestWrite) -> Res<()> {
+    fn can_go_on(&self, program: &Path, trial: &Path) -> Res<()> {
+        if self.is_lost() {
+            return Err(self.what_to_do_after_a_loss());
+        }
         if !self.data().join("database").is_file() {
             return Ok(());
         }
         let kept = trial.join("kept-before");
         copy(&self.data().join("database"), &kept)?;
         let is_at = self.finds(program, program, trial, &kept)?;
-        if is_at < was_at { Err(self.why_it_finds_too_little(program, trial, is_at)) } else { self.keeps_a_copy(&kept, is_at) }
+        if is_at < self.has_to_have() { Err(self.why_it_finds_too_little(program, trial, is_at)) } else { self.keeps_a_copy(&kept, is_at) }
     }
 
     // WHY: programs that are at work go on with the client that they were built with. So the one of now asks here, and the new one answers.
-    fn tries_it_on_a_copy(&self, trial: &Path, new: &Path, now: Option<&Path>, was_at: NumberOfTheNewestWrite) -> Res<NumberOfTheNewestWrite> {
+    fn tries_it_on_a_copy(&self, trial: &Path, new: &Path, now: Option<&Path>) -> Res<()> {
         let kept = trial.join("kept");
         copy(&self.data().join("database"), &kept)?;
         let asks = now.unwrap_or(new);
         let all_of = |program: &Path, folder: &Path| -> Res<(NumberOfTheNewestWrite, String)> {
             let mut serves = self.serves(program, folder)?;
             let is_at = self.newest_write_once_it_serves(&mut serves, asks, folder)?;
-            if is_at < was_at {
+            if is_at < self.has_to_have() {
                 return Err(self.why_it_finds_too_little(program, trial, is_at));
             }
             Ok((is_at, self.asks(asks, folder, &["look"])?))
@@ -267,7 +272,7 @@ impl Computer {
         if !self.asks(asks, &by_the_new, &["look", "trial"])?.contains("written") {
             return Err("it forgets what it said was saved, when it's killed".into());
         }
-        self.keeps_a_copy(&kept, is_at).map(|()| is_at)
+        self.keeps_a_copy(&kept, is_at)
     }
 
     fn starts(&self) -> Res<()> {
@@ -311,9 +316,8 @@ impl Computer {
             self.takes_away_the_one_that_lost_something()?;
             return Err(self.what_to_do_after_a_loss());
         }
-        let was_at = Cell::new(self.has_to_have());
-        let answers = || self.has(self.newest_write(&now, &self.data())?, was_at.get());
-        let can_go_on = |program: &Path| self.can_go_on(program, trial, was_at.get());
+        let answers = || self.has_all_of_it(self.newest_write(&now, &self.data())?);
+        let can_go_on = |program: &Path| self.can_go_on(program, trial);
         let update = Update { puts: &puts, began: &with_ending(&self.data(), "-update-began"), starts: &|| self.starts(), answers: &answers, can_go_on_with_what_is_there: &can_go_on };
         let where_to_look = |why: String| format!("{why}\nWhat the database says: journalctl --user -u frde-db\nCopies from right before an update are in {}", self.copies().display());
         let left = update.ends_one_that_was_stopped()?;
@@ -332,16 +336,15 @@ impl Computer {
         let has_data = self.data().join("database").is_file();
         if !(works && update.is_there()) && has_data {
             let at_work = works.then_some(&*now);
-            let is_at = self.tries_it_on_a_copy(trial, &new, at_work, was_at.get()).map_err(|why| {
+            self.tries_it_on_a_copy(trial, &new, at_work).map_err(|why| {
                 if !self.is_lost() && !works && self.finds(&new, &new, trial, &self.data().join("database")).is_err() && self.finds_all_of_it_in_the_copy(&new, trial) {
                     self.lost_something();
                 }
                 if self.is_lost() { self.what_to_do_after_a_loss() } else { where_to_look(format!("The new database doesn't work with a copy of what is there, so it wasn't installed.\n{why}{and_before}")) }
             })?;
-            was_at.set(is_at.max(was_at.get()));
         }
         if works {
-            was_at.set(self.newest_write(&now, &self.data())?.max(was_at.get()));
+            self.has_to_have_at_least(self.newest_write(&now, &self.data())?)?;
         }
         let went = update.goes_after(&left);
         if went.is_ok() || !update.began.is_file() {
@@ -397,7 +400,12 @@ case $1 in
       put*) echo "$2" >> "$file";;
       *) sed 's/.*/{"entity":"a","attribute":"is","value":"&","time":1}/' "$file";;
     esac
-    echo "{\"number\":$(wc -l < "$file"),\"time\":1}";;
+    less=0
+    case "$wrong $FRDE_DB" in
+      "answers less for real"*/frde-db) less=1;;
+      "answers less once for real"*/frde-db) [ -e "$HOME/lessened" ] || less=1; touch "$HOME/lessened";;
+    esac
+    echo "{\"number\":$(($(wc -l < "$file")-less)),\"time\":1}";;
 esac
 "#;
     const A_SYSTEMCTL: &str = r#"#!/bin/sh
@@ -596,22 +604,25 @@ esac
     }
 
     fn whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(begins: &(dyn Fn() -> World + Sync)) {
-        const WRONG: [&str; 10] = ["breaks it and never answers", "writes another form and never answers", "", "never starts on a copy", "never starts for real", "loses the last", "loses the last each time for real", "loses the last each time and never answers", "writes another form", "only reads its own form"];
+        const WRONG: [&str; 12] = ["answers less for real", "answers less once for real", "breaks it and never answers", "writes another form and never answers", "", "never starts on a copy", "never starts for real", "loses the last", "loses the last each time for real", "loses the last each time and never answers", "writes another form", "only reads its own form"];
+        const MOMENTS: usize = 29;
         let all: Vec<_> = WRONG.iter().flat_map(|a| WRONG.iter().map(move |b| [*a, *b])).collect();
         let next = AtomicUsize::new(0);
-        let tries = || while let Some(those) = all.get(next.fetch_add(1, Relaxed)) {
+        let tries = || loop {
+            let nth = next.fetch_add(1, Relaxed);
+            let Some(those) = all.get(nth) else { return };
             let w = begins();
             let mut confirmed: Vec<String> = FACTS.lines().map(String::from).collect();
             let mut somebody_writes = |w: &World, what: String| {
                 let works = w.computer.is_on() && w.computer.newest_write(&w.computer.program(), &w.computer.data()).is_ok();
                 if works && w.computer.asks(&w.computer.program(), &w.computer.data(), &["put", &what, "is=there"]).is_ok() { confirmed.push(what) }
             };
-            let killed_in_the_middle = 9;
             w.version("new", those[1]);
-            w.dies_while_it_gets_the_new_one(killed_in_the_middle);
+            w.dies_while_it_gets_the_new_one(nth % MOMENTS);
             for (n, wrong) in those.iter().chain(those).enumerate() {
                 somebody_writes(&w, format!("write{n}"));
                 let _ = w.computer.gets(&w.version(&format!("v{n}"), wrong));
+                assert!(!w.computer.is_lost() || !w.computer.is_on(), "{those:?}: it says that it's off");
             }
             w.a_person_does_what_it_says_until_a_good_one_works();
             let aside = (0..).map_while(|n| read(w.folder.join(format!("aside{n}"))).ok());
@@ -624,6 +635,15 @@ esac
     #[test]
     fn two_bad_ones_after_one_that_works() {
         whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(&World::with_an_old_one);
+    }
+    #[test]
+    fn two_bad_ones_after_one_that_is_off_and_loses_something_when_it_starts() {
+        whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(&|| {
+            let w = World::with_an_old_one();
+            copy(&w.version("old", "loses the last each time for real"), &w.computer.program()).unwrap();
+            w.computer.systemctl(&["stop", "all"]).unwrap();
+            w
+        });
     }
     #[test]
     fn two_bad_ones_after_none() {
