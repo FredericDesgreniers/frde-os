@@ -84,7 +84,7 @@ the limits and the rules that the tests enforce.
   working in yours. It also pushes `main` and puts it online, once nothing else waits. `frde-land cancel <n>` takes one out, `frde-land log <n>` names the file with all that was said.
 
 - **Land as you go.** As soon as a piece of work is whole, land it and then run
-  `git push origin main`, unless a queue did that, so that the other agents build on it. Don't collect
+  `git push origin main`, first in each repo inside that moved, unless a queue did that, so that the other agents build on it. Don't collect
   finished work in a branch, and merge `main` into yours often.
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If

@@ -191,7 +191,8 @@ fn a_text_before_and_now_is_found_in_whatever_repo_it_is() {
     merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap();
     let texts = Texts::of(&s.outer.0).unwrap();
     assert!(texts.before("lang/same").starts_with("lang\n") && texts.before("same").starts_with("os\n") && texts.now("db/same").starts_with("db\n"));
-    assert_eq!([texts.now("lang/same"), texts.now("same"), texts.now("lang/theirs"), texts.before("lang/theirs")], ["ours", "here", "theirs", "theirs"]);
+    assert_eq!([texts.now("lang/same"), texts.now("same"), texts.now("lang/theirs"), texts.before("lang/theirs")], ["ours", "here", "theirs", ""]);
+    assert!(changed(&s.outer.0).unwrap().contains(&"lang/theirs".into()), "also where this branch has work of its own");
     s.lands_elsewhere("db", "layers.toml", "theirs");
     merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap();
     assert!(changed(&s.outer.0).unwrap().contains(&"db/layers.toml".into()), "what comes with another version is told too");
@@ -229,6 +230,7 @@ fn what_lands_while_mains_move_is_never_thrown_away_and_the_rest_lands_afterward
     s.edits("uses", "new");
     s.commits();
     s.outer.passes();
+    s.lands_elsewhere("lang", "theirs", "");
     let checked = s.outer.prepares();
     s.outer.g(&["checkout", "-q", "main"]);
     let theirs = s.outer.commit("theirs", "");
@@ -353,8 +355,15 @@ fn nobody_loses_what_is_in_no_branch_or_in_an_older_one() {
     s.edits("lang/a", "1");
     git(&lang, &["add", "."]).unwrap();
     git(&lang, &["commit", "-qm", "x"]).unwrap();
-    assert!(merge_main_and_take_the_newest_of_all(os).unwrap_err().contains("Commit your work"));
+    assert!(merge_main_and_take_the_newest_of_all(os).unwrap_err().contains("no branch there"));
     assert!(puts(&lang, &s.main_of("lang")).unwrap_err().contains("is in no branch"));
+    let inner = git(&lang, &["rev-parse", "HEAD"]).unwrap();
+    s.commits();
+    assert!(git(&lang, &["branch", "--show-current"]).unwrap() == "os/topic", "also what was committed with plain git gets a branch");
+    git(&lang, &["checkout", "-q", "--detach"]).unwrap();
+    git(&lang, &["branch", "-qD", "os/topic"]).unwrap();
+    s.outer.refuses("in no branch there");
+    assert_eq!(git(&lang, &["rev-parse", "HEAD"]).unwrap(), inner);
     git(&lang, &["branch", "os/topic"]).unwrap();
     puts(&lang, &s.main_of("lang")).unwrap();
     s.edits("lang/b", "1");
@@ -384,11 +393,26 @@ fn all_conflicts_are_named_and_none_is_committed_before_it_is_solved() {
 }
 
 #[test]
-fn work_is_in_the_name_of_whom_git_knows_or_else_of_who_was_last() {
+fn work_is_in_the_name_of_whom_git_knows() {
     let s = Several::with_a_topic("who");
     let lang = Several::repo(&s.outer.0.join("lang"));
     lang.g(&["-c", "user.name=Somebody Else", "-c", "user.email=else@localhost", "commit", "-q", "--allow-empty", "-m", "x"]);
     s.edits("lang/new", "1");
     s.commits();
     assert_eq!(lang.g(&["log", "-1", "--format=%an"]), "test");
+}
+
+#[test]
+fn a_merge_that_git_refused_is_no_merge() {
+    let s = Several::with_a_topic("refused");
+    s.outer.g(&["checkout", "-q", "main"]);
+    s.outer.commit("left", "theirs");
+    s.outer.g(&["checkout", "-q", "topic"]);
+    fs::write(s.at.join("os/.git/info/exclude"), "left\n").unwrap();
+    s.edits("left", "mine");
+    s.lands_elsewhere("db", "more", "");
+    for _ in 0..2 {
+        assert!(merge_main_and_take_the_newest_of_all(&s.outer.0).unwrap_err().contains("left"));
+    }
+    assert_eq!(fs::read_to_string(s.outer.0.join("left")).unwrap(), "mine");
 }

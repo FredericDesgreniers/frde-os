@@ -54,7 +54,10 @@ pub fn print_what_a_reviewer_needs() {
     println!("Repo: {}\nDiff: git diff {MAIN}...HEAD", dir.display());
     for Version { at, began, now } in or_stop(versions(&dir)) {
         match began {
-            Some(began) if began != now => println!("And in {at}, which is a repo of its own: git -C {at} diff {began} {now}"),
+            Some(began) if began != now => {
+                println!("And in {at}, which is a repo of its own: git -C {at} diff {began} {now}");
+                println!("  Of that, what didn't land there yet is the work of this branch: git -C {at} diff {MAIN}...{now}");
+            }
             None => println!("{at} is a repo of its own now, at {now}. What was in this folder before is in the diff as removed: compare the two."),
             _ => {}
         }
@@ -261,7 +264,9 @@ mod tests {
         assert!(r.0.join("outer/frde-lang/target/made").exists() && r.0.join("outer/target/before-frde-lang/mine").exists());
         g("outer/frde-lang", &["-c", "user.name=a", "-c", "user.email=a@a", "commit", "-q", "--allow-empty", "-m", "ours"]);
         let ours = g("outer/frde-lang", &["rev-parse", "HEAD"]);
-        assert_eq!([wants(&first), wants(&ours), wants(&first)], [&ours[..], &ours, &first]);
+        assert_eq!([wants(&first), wants(&ours), wants(&first)], [&ours[..]; 3], "it's in no branch, and would be lost");
+        g("outer/frde-lang", &["branch", "ours"]);
+        assert_eq!([wants(&ours), wants(&first)], [&ours[..], &first]);
         assert_eq!(g("frde-lang", &["rev-parse", "HEAD"]), second);
     }
 
@@ -290,5 +295,32 @@ mod tests {
         g("topic/frde-lang", &["update-ref", "refs/heads/main", &g("topic/frde-lang", &["-c", "user.name=a", "-c", "user.email=a@a", "commit-tree", "-m", "lands", "HEAD^{tree}"])]);
         let main = |at: &str| g(at, &["rev-parse", "refs/heads/main"]);
         assert_eq!(main("topic/frde-lang"), main("outer/frde-lang"));
+    }
+
+    #[test]
+    fn a_repo_that_main_has_inside_since_is_put_there_by_merging_it() {
+        let r = Repo::new("new-inside");
+        let g = |at: &str, args: &[&str]| git(&r.0.join(at), args).unwrap();
+        for one in ["net", "outer"] {
+            r.g(&["init", "-qb", "main", one]);
+            g(one, &["config", "user.name", "test"]);
+            g(one, &["config", "user.email", "test@localhost"]);
+        }
+        r.write("net/a", "");
+        g("net", &["add", "."]);
+        g("net", &["commit", "-qm", "x"]);
+        let net = g("net", &["rev-parse", "HEAD"]);
+        r.write("outer/do", include_str!("../../do"));
+        g("outer", &["update-index", "--add", "--chmod=+x", "do"]);
+        g("outer", &["commit", "-qm", "x"]);
+        g("outer", &["checkout", "-qfb", "topic"]);
+        g("outer", &["commit", "-q", "--allow-empty", "-m", "x"]);
+        g("outer", &["checkout", "-q", "main"]);
+        g("outer", &["update-index", "--add", "--cacheinfo", &format!("160000,{net},net")]);
+        g("outer", &["commit", "-qm", "x"]);
+        g("outer", &["fetch", "-q", "../net", "main"]);
+        g("outer", &["checkout", "-q", "topic"]);
+        frde_landing::mains::merge_main(&r.0.join("outer")).unwrap();
+        assert_eq!([g("outer/net", &["rev-parse", "HEAD"]), g("outer", &["branch", "--show-current"])], [net, "topic".into()]);
     }
 }

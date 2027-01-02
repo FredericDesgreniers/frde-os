@@ -1,5 +1,5 @@
-use crate::{git::{git, git_as_someone, is_in, MAIN}, whole::{commit_with_all_work_in_it, inside, inside_at_the_base, newer_of, puts, with_work_of_their_own, Inside}, Res};
-use std::{fs, path::{Path, PathBuf}};
+use crate::{git::{git, git_as_someone, is_in, MAIN}, whole::{commit_with_all_work_in_it, inside, inside_at_the_base, is_there, newer_of, puts, with_work_of_their_own, Inside}, reviews::what_git_merged_counts_as_reviewed, Res};
+use std::{fs, path::{Path, PathBuf}, process::Command};
 
 const SOLVE_IT: &str = "Merge main and solve the conflicts first.";
 
@@ -22,6 +22,12 @@ pub fn merge_main_and_take_the_newest_of_all(dir: &Path) -> Res<()> {
     merges(dir, Takes::TheNewestOfAll)
 }
 
+// WHY: only `./do` knows where the clone of one is, or where to get it.
+fn puts_what_is_not_there_yet(dir: &Path, at: &str) -> Res<()> {
+    let out = Command::new(dir.join("do")).arg("put").current_dir(dir).output().map_err(|e| format!("./do: {e}"))?;
+    if out.status.success() && is_there(&dir.join(at)) { Ok(()) } else { Err(format!("./do didn't put {at} there: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+}
+
 fn stay(base: &Inside, mine: &Inside, theirs: &Inside) -> Vec<String> {
     let all = mine.keys().chain(theirs.keys().filter(|at| !mine.contains_key(*at)));
     let nobody_took_it_away = |at: &&String| !base.contains_key(*at) || mine.contains_key(*at) && theirs.contains_key(*at);
@@ -31,10 +37,22 @@ fn stay(base: &Inside, mine: &Inside, theirs: &Inside) -> Vec<String> {
 fn merges(dir: &Path, takes: Takes) -> Res<()> {
     let (mine, own) = (inside(dir, "HEAD")?, with_work_of_their_own(dir, "HEAD")?);
     let (base, theirs) = (inside_at_the_base(dir, "HEAD")?, inside(dir, MAIN)?);
+    let in_conflict = || git(dir, &["diff", "--name-only", "--diff-filter=U"]).map(|all| !all.is_empty());
     let mut conflicts: Vec<String> = if is_in(dir, MAIN, "HEAD") { vec![] } else { takes_main(dir).err().into_iter().collect() };
+    let git_did_not_even_begin = !conflicts.is_empty() && !in_conflict()?;
+    if git_did_not_even_begin {
+        return Err(conflicts.remove(0));
+    }
     let mut to_solve = false;
     for at in stay(&base, &mine, &theirs) {
         let there = dir.join(&at);
+        if !is_there(&there) {
+            if !conflicts.is_empty() {
+                to_solve = true;
+                continue;
+            }
+            puts_what_is_not_there_yet(dir, &at)?;
+        }
         if own.contains_key(&at) {
             if !is_in(&there, MAIN, "HEAD") {
                 if let Err(e) = takes_main(&there) {
@@ -53,7 +71,7 @@ fn merges(dir: &Path, takes: Takes) -> Res<()> {
         }
         git(dir, &["add", &at])?;
     }
-    if to_solve || !git(dir, &["diff", "--name-only", "--diff-filter=U"])?.is_empty() {
+    if to_solve || in_conflict()? {
         return Err(format!("{SOLVE_IT}\n{}", conflicts.join("\n")));
     }
     if !git(dir, &["status", "--porcelain"])?.is_empty() || !conflicts.is_empty() {
@@ -89,7 +107,7 @@ impl MainToMove {
         let _tells_git_which_files_are_the_same = git(&folder, &["update-index", "-q", "--refresh"]);
         // WHY: git only names a file in the way here if it isn't ignored, and a merge refuses for both.
         let added = git(&folder, &["diff", "--name-only", "--no-renames", "--diff-filter=A", &self.from, &self.to])?;
-        if let Some(in_the_way) = added.lines().find(|f| folder.join(f).is_file()) {
+        if let Some(in_the_way) = added.lines().find(|f| fs::symlink_metadata(folder.join(f)).is_ok_and(|there| !there.is_dir())) {
             return Err(self.names_it(&format!("somebody left {in_the_way} in {}", folder.display())));
         }
         git(&folder, &["read-tree", "--dry-run", "-m", "-u", &self.from, &self.to]).map(drop).map_err(|e| self.names_it(&format!("{}: {e}", folder.display())))
@@ -156,6 +174,10 @@ pub fn move_every_main_to_what_was_checked(dir: &Path, checked: &str, merge_agai
         }
     };
     all.iter().try_for_each(MainToMove::can_move)?;
+    let some_can_have_moved_if_it_is_stopped = all.len() > 1;
+    if some_can_have_moved_if_it_is_stopped {
+        what_git_merged_counts_as_reviewed(dir)?;
+    }
     all.iter().try_for_each(MainToMove::moves)?;
     Ok(Moved::To(lands))
 }

@@ -47,16 +47,9 @@ pub struct Version {
     pub now: String,
 }
 
-// WHY: one with work of its own began with its main, as it was others who landed the rest. One that is new here began with nothing.
 pub fn versions(dir: &Path) -> Res<Vec<Version>> {
-    let (before, own) = (inside_at_the_base(dir, "HEAD")?, with_work_of_their_own(dir, "HEAD")?);
-    inside(dir, "HEAD")?.into_iter().map(|(at, now)| {
-        let began = match before.get(&at) {
-            Some(_) if own.contains_key(&at) => Some(git(&dir.join(&at), &["merge-base", MAIN, &now])?),
-            before => before.cloned(),
-        };
-        Ok(Version { at, began, now })
-    }).collect()
+    let before = inside_at_the_base(dir, "HEAD")?;
+    Ok(inside(dir, "HEAD")?.into_iter().map(|(at, now)| Version { began: before.get(&at).cloned(), at, now }).collect())
 }
 
 pub fn changed(dir: &Path) -> Res<Vec<String>> {
@@ -147,8 +140,12 @@ pub fn commit_with_all_work_in_it(dir: &Path) -> Res<String> {
         return Err("This is main itself. Work in a branch of your own.".into());
     }
     for at in inside(dir, "HEAD")?.into_keys() {
-        if is_on_main(&dir.join(&at))? {
+        let there = dir.join(&at);
+        if is_on_main(&there)? {
             return Err(format!("In {at}, this is main itself. `./do commit <message>` goes to a branch there."));
+        }
+        if !is_kept(&there)? {
+            return Err(format!("What is in {at} is in no branch there. `./do commit <message>` gives it one."));
         }
     }
     let left = not_committed(dir)?;
@@ -184,7 +181,7 @@ pub fn commit(dir: &Path, message: &str) -> Res<()> {
     for at in inside(dir, "HEAD")?.into_keys() {
         let there = dir.join(&at);
         let (has_something, on) = (!not_committed(&there)?.is_empty(), git(&there, &["branch", "--show-current"])?);
-        if on == "main" || on.is_empty() && has_something {
+        if on == "main" || on.is_empty() && (has_something || !is_kept(&there)?) {
             let of_this_one = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
             let whose = Path::new(&of_this_one).parent().and_then(Path::file_name).ok_or("git is nowhere")?.to_string_lossy().to_string();
             goes_to_branch(&there, &format!("{whose}/{branch}"))?;
@@ -198,17 +195,34 @@ pub fn commit(dir: &Path, message: &str) -> Res<()> {
 
 pub const PUT_HERE: &str = "put-here-by-do";
 
+fn where_it_was_put(there: &Path) -> Res<PathBuf> {
+    git(there, &["rev-parse", "--path-format=absolute", "--git-path", PUT_HERE]).map(PathBuf::from)
+}
+
+// WHY: git forgets a commit that is in no branch some day, also if the outer repo names it. What `./do` put there, somebody else has.
+fn is_kept(there: &Path) -> Res<bool> {
+    let is = git(there, &["rev-parse", "HEAD"])?;
+    let was_put = fs::read_to_string(where_it_was_put(there)?).is_ok_and(|put| put.trim() == is);
+    Ok(was_put || !git(there, &["for-each-ref", "--count=1", "--contains", &is])?.is_empty())
+}
+
+// WHY: where there is none yet, git would work on the outer repo.
+pub fn is_there(there: &Path) -> bool {
+    there.join(".git").exists()
+}
+
 // WHY: `./do` moves a repo inside on to what the outer one wants only if it's still where `./do` put it, so nobody's work is ever left behind.
 pub fn puts(there: &Path, commit: &str) -> Res<()> {
-    let file: PathBuf = git(there, &["rev-parse", "--path-format=absolute", "--git-path", PUT_HERE])?.into();
+    if !is_there(there) {
+        return Err(format!("{} isn't a repo of its own.", there.display()));
+    }
     let is = git(there, &["rev-parse", "HEAD"])?;
     if is != commit {
-        let was_put = || fs::read_to_string(&file).is_ok_and(|put| put.trim() == is);
-        let stays_in_a_branch = || git(there, &["for-each-ref", "--count=1", "--contains", &is]).is_ok_and(|refs| !refs.is_empty());
-        if !was_put() && !is_in(there, &is, commit) && !stays_in_a_branch() {
+        if !is_in(there, &is, commit) && !is_kept(there)? {
             return Err(format!("{is} is in no branch, and would be lost. Give it one: git -C {} checkout -b <name>", there.display()));
         }
         git(there, &["checkout", "--quiet", "--detach", commit])?;
     }
+    let file = where_it_was_put(there)?;
     fs::write(&file, format!("{commit}\n")).map_err(|e| format!("{}: {e}", file.display()))
 }

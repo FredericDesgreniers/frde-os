@@ -69,6 +69,16 @@ fn review_that_counts(dir: &Path) -> Res<Option<PathBuf>> {
     Ok(nobody_had_a_hand_in_it().unwrap_or(false).then(|| file.clone()))
 }
 
+pub(crate) fn what_git_merged_counts_as_reviewed(dir: &Path) -> Res<()> {
+    let (change, commit) = (name_of_exactly_this_change(dir, "HEAD")?, git(dir, &["rev-parse", "HEAD"])?);
+    let file = review_of_only_this_commit(dir, &commit, &change);
+    let Some(reviewed) = review_that_counts(dir)?.filter(|r| says_pass(r) && !file.exists()) else { return Ok(()) };
+    let asked = commits_and_changes_given_to_reviewers(dir);
+    let before = fs::read_to_string(&asked).unwrap_or_default();
+    fs::write(&asked, format!("{before}{commit} {change}\n")).map_err(|e| e.to_string())?;
+    fs::write(&file, format!("PASS\nGit merged main into what was reviewed: {}\n", reviewed.display())).map_err(|e| e.to_string())
+}
+
 pub type OnlyTheOwnerDecides = fn(&[String], &Texts) -> Vec<String>;
 
 pub fn merge_main_and_name_the_commit_to_check(dir: &Path, owner_said_yes: bool, only_the_owner_decides: OnlyTheOwnerDecides) -> Res<String> {
