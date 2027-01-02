@@ -1,5 +1,5 @@
 // WHY: An app with a window of its own, and the same file is a web page: `frde build --app` or `frde build --js`.
-use fos_web_ui::{icons, *};
+use frde_web_ui::{icons, *};
 use web::{signal, start, Html};
 
 #[derive(Clone, PartialEq)]

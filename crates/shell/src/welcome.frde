@@ -1,7 +1,7 @@
 use crate::{agent::Offer, demo::{Demo, Outside}, ease::Ease, pages::{boxed, button, ideas, ideas_upright, as_wide_as_there_is_room}, Page, Shell, ABOVE_A_PAGE_WITHOUT_A_TITLE, HEIGHT_OF_THE_STATUS_LINE};
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
 use fos_harness::{EffectState, Live, State, Tour, SYSTEM_APPS};
-use fos_json::{json, FromJson, ToJson};
+use frde_json::{json, FromJson, ToJson};
 use fos_ui::{layout, Align, Fill, Flow, Fonts, Frame, Gap, Icon, Node, Pad, Place, Rect, Scene, OWN_MARK, Size, Text, Theme, Tone};
 
 const AIR: i32 = 28;

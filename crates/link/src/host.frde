@@ -193,7 +193,7 @@ impl Host {
     fn what_it_missed_unless_all_is_shorter(&self, state: &State, run: Run, has: Option<Has>) -> Option<(u64, Vec<Rc<Event>>)> {
         let has = has.filter(|h| h.run == run)?;
         let events = self.lately.between(has.events, state.events)?;
-        let is_short = fos_json::to_string(&events).len() <= state.stored_bytes().max(SHORTER_THAN_MOST_STATES);
+        let is_short = frde_json::to_string(&events).len() <= state.stored_bytes().max(SHORTER_THAN_MOST_STATES);
         is_short.then_some((has.events, events))
     }
 

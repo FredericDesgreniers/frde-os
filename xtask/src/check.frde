@@ -5,7 +5,7 @@ use crate::{
     rules, steps,
     vm::root,
 };
-use fos_json::{FromJson, Value};
+use frde_json::{FromJson, Value};
 use fos_sim::rounds::TENTH;
 use frde_tools::layers::{listed, without_feature, Layer, Layers};
 use std::{
@@ -121,7 +121,7 @@ fn whatever_a_layer_uses_is_found() {
 fn what_cargo_gives() -> Vec<(String, Names)> {
     let out = cargo().args(["metadata", "--no-deps", "--format-version=1"]).output().expect("run cargo");
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let all: Value = fos_json::from_slice(&out.stdout).unwrap();
+    let all: Value = frde_json::from_slice(&out.stdout).unwrap();
     let name = |v: &Value| v["name"].as_str().unwrap().to_string();
     all["packages"].as_array().unwrap().iter().map(|p| (name(p), p["dependencies"].as_array().unwrap().iter().map(name).collect())).collect()
 }
@@ -166,7 +166,7 @@ pub fn build_what_stays_rust() -> Result<Vec<Program>, String> {
     let local = |path: &str| path.strip_prefix(root().to_str().unwrap()).unwrap_or(path).trim_start_matches('/').to_string();
     let text = String::from_utf8_lossy(&out.stdout);
     let all = text.lines().filter_map(|line| {
-        let v: Value = fos_json::from_str(line).unwrap_or_default();
+        let v: Value = frde_json::from_str(line).unwrap_or_default();
         let path = v["executable"].as_str().filter(|_| v["profile"]["test"] == true)?;
         Some(Program {
             file: local(v["target"]["src_path"].as_str()?),
@@ -262,8 +262,9 @@ pub fn attacks_that_do_not_happen(running: &BTreeSet<String>) -> Vec<String> {
     that_do_not_happen(&all_layers(), running)
 }
 fn that_do_not_happen(layers: &[Layer], running: &BTreeSet<String>) -> Vec<String> {
-    let all = layers.iter().flat_map(|l| l.attacks.iter().map(move |a| (&l.name, a)));
-    all.filter(|(_, a)| !running.contains(*a))
+    let in_its_repo = |l: &Layer, a: &str| if a.split(' ').next().is_some_and(|file| file.contains('/')) { here(&l.repo.join(a)) } else { a.to_string() };
+    let all = layers.iter().flat_map(|l| l.attacks.iter().map(move |a| (&l.name, in_its_repo(l, a))));
+    all.filter(|(_, a)| !running.contains(a))
         .map(|(name, a)| format!("layers.toml says that \"{a}\" attacks {name}, but no such test runs. If it moved, change it there. Don't remove it."))
         .collect()
 }
@@ -372,7 +373,7 @@ fn problems_between(layers: &[Layer]) -> Vec<String> {
 }
 
 pub fn from_toml<T: FromJson>(text: &str) -> Result<T, String> {
-    fos_json::from_value(crate::toml::read(text)?).map_err(|e| e.to_string())
+    frde_json::from_value(crate::toml::read(text)?).map_err(|e| e.to_string())
 }
 
 pub fn run(only: graph::Only, how_much: HowMuch) {
@@ -534,12 +535,12 @@ mod tests {
 
     #[test]
     fn what_measures_time_is_known() {
-        for (file, measures) in [("xtask/src/main", true), ("crates/sim/examples/scale", true), ("crates/sim/tests/tools", false), ("crates/run/tests/language", false), ("crates/json/tests/hostile", false),
+        for (file, measures) in [("xtask/src/main", true), ("crates/sim/examples/scale", true), ("crates/sim/tests/tools", false), ("crates/run/tests/language", false), ("frde-lang/libraries/json/tests/hostile", false),
             ("crates/sim/tests/history", false), ("crates/sim/tests/screen", false), ("crates/ui/src/lib", false)] {
             let ending = if file.starts_with("xtask") { "rs" } else { "frde" };
             assert_eq!(measures_time(&format!("{file}.{ending}")), measures, "{file}");
         }
-        let counts = ["sim/tests/tools", "run/tests/language", "json/tests/hostile", "sim/tests/history", "sim/tests/screen"].map(|f| measures_time_or_counts_steps(&format!("crates/{f}.frde")));
+        let counts = ["crates/sim/tests/tools", "crates/run/tests/language", "frde-lang/libraries/json/tests/hostile", "crates/sim/tests/history", "crates/sim/tests/screen"].map(|f| measures_time_or_counts_steps(&format!("{f}.frde")));
         assert_eq!(counts, [true, true, true, false, false]);
     }
 

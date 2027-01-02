@@ -4,7 +4,7 @@ use crate::{
 };
 use crate::{library::Extension, quoted::Quoted, system::HOME, tour::{Tour, IDEAS}};
 use alloc::{format, string::{String, ToString}, vec::Vec};
-use fos_json::{json, FromJson, Value};
+use frde_json::{json, FromJson, Value};
 
 const START_OF_A_FILE: usize = 200;
 const START_OF_WHAT_WAS_SAID: usize = 400;
@@ -110,7 +110,7 @@ pub fn model_request(state: &State, library: &[Extension], turn_id: u64, open_ap
     let here = state.place(turn.map_or(0, |t| t.screen));
     let open_view = state.open_on(here);
     let open = open_view.and_then(|v| state.views.get(v));
-    let tree = open.filter(|v| !v.is_app()).map(|v| fos_json::to_value(&v.tree));
+    let tree = open.filter(|v| !v.is_app()).map(|v| frde_json::to_value(&v.tree));
     let mut shown = json!({
         // WHY: a service only keeps what is the same from the start, so what changes least comes first, and what changes at every step last.
         "can_install": library.iter().filter_map(|a| match state.views.get(a.name) {
@@ -227,11 +227,11 @@ pub(crate) fn parse_reply(text: &str) -> Result<Reply, String> {
         return Err("the reply had too much in it at once: give the rest in a next one".into());
     }
     // WHY: it only says where, because the error itself quotes the reply, and that may quote a file that is erased later.
-    let wrong = |e: fos_json::Error| {
+    let wrong = |e: frde_json::Error| {
         let (line, column) = e.place().unwrap_or((1, 1));
         alloc::format!("the reply isn't JSON of the right form: `say` is a text, `commands` a list and `done` true or false, each at most once. It went wrong at line {line}, column {column}")
     };
-    fos_json::from_str(without_what_is_around_it).map_err(wrong)
+    frde_json::from_str(without_what_is_around_it).map_err(wrong)
 }
 
 pub(crate) fn cost_in_millionths(text: &str) -> u64 {
@@ -254,9 +254,9 @@ pub(crate) fn said_so_far(text: &str) -> Option<String> {
         ends
     });
     let said = &said[..end.unwrap_or(said.len())];
-    (0..LONGEST_ESCAPE).find_map(|cut_off_inside_an_escape| fos_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut_off_inside_an_escape)?)?)).ok())
+    (0..LONGEST_ESCAPE).find_map(|cut_off_inside_an_escape| frde_json::from_str(&alloc::format!("\"{}\"", said.get(..said.len().checked_sub(cut_off_inside_an_escape)?)?)).ok())
 }
 
 pub(crate) fn parse_command(v: &Value) -> Result<Command, String> {
-    fos_json::from_value(v.clone()).map_err(|may_quote_any_of_it| fos_app::start(&may_quote_any_of_it, 2000))
+    frde_json::from_value(v.clone()).map_err(|may_quote_any_of_it| fos_app::start(&may_quote_any_of_it, 2000))
 }

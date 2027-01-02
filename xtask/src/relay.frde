@@ -330,7 +330,7 @@ fn whoever_still_reads_a_long_note_is_not_gone() {
         up += ms;
         tab.step(up, up).unwrap();
         for note in tab.notes_for_other_tabs() {
-            b.sends(&fos_json::to_string(&note));
+            b.sends(&frde_json::to_string(&note));
             said += 1;
         }
         said

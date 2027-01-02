@@ -1,6 +1,6 @@
 use fos_effects::{To, Wire};
 use fos_net::{Failure, Request, Response, Url, MAX_BODY};
-use fos_json::FromJson;
+use frde_json::FromJson;
 use std::collections::{BTreeMap, VecDeque};
 
 pub const SERVICES: &str = "/os/api";
@@ -29,7 +29,7 @@ struct Site {
 }
 
 fn sites() -> Vec<Site> {
-    fos_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites")
+    frde_json::from_str(include_str!("../page/sites.json")).expect("sites.json is a list of sites")
 }
 
 type TextAndAddress = (String, String);
@@ -139,10 +139,10 @@ impl Fetches {
     }
 
     fn proof_and_who_may_see_it(&self, now: u64, question: &[u8]) -> Response {
-        let account = fos_json::from_slice::<fos_json::Value>(question).unwrap_or_default();
+        let account = frde_json::from_slice::<frde_json::Value>(question).unwrap_or_default();
         let google = self.google_only_in_memory.as_ref().filter(|p| account["account"] == "google" && now < p.until);
         let (status, body) = match google {
-            Some(Proof { token, .. }) => (200, fos_json::json!({"token": token, "sites": SITES_THAT_MAY_SEE_WHO_THE_VISITOR_IS}).to_string()),
+            Some(Proof { token, .. }) => (200, frde_json::json!({"token": token, "sites": SITES_THAT_MAY_SEE_WHO_THE_VISITOR_IS}).to_string()),
             None => (403, "Google isn't connected, or that was more than an hour ago. Refresh in the app asks to connect it".into()),
         };
         Response { status, headers: vec![], body: body.into_bytes(), truncated: false }
@@ -175,7 +175,7 @@ impl Fetches {
         if r.status != 401 || !request.url.starts_with(SERVICES) || request.headers.iter().any(|(name, _)| name == HEADER_THAT_SAYS_WHETHER_SHOWING_A_PERSON_FAILED) {
             return false;
         }
-        let said = fos_json::from_slice::<fos_json::Value>(&r.body).unwrap_or_default();
+        let said = frde_json::from_slice::<frde_json::Value>(&r.body).unwrap_or_default();
         let Some(key) = said["sitekey"].as_str() else { return false };
         self.show_a_person_with = Some(key.into());
         if !self.wait_until_a_person_was_shown.contains(&id) {
@@ -291,7 +291,7 @@ mod tests {
 
     #[test]
     fn the_model_hears_of_every_site() {
-        let sites: Vec<fos_json::Value> = fos_json::from_str(include_str!("../page/sites.json")).unwrap();
+        let sites: Vec<frde_json::Value> = frde_json::from_str(include_str!("../page/sites.json")).unwrap();
         for s in sites {
             let line = fos_harness::IN_A_PAGE.lines().find(|l| l.starts_with(&format!("- {}. ", s["name"].as_str().unwrap()))).expect("a line about it");
             assert!(line.contains(s["credit"].as_str().unwrap_or("")), "{line}");

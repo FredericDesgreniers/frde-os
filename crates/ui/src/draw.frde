@@ -265,7 +265,7 @@ mod tests {
             format!("pub const {}: Drawing = Drawing(\"{}\");\n", name.replace('-', "_").to_uppercase(), lines.split('|').map(|l| format!("M{l}")).collect::<Vec<_>>().concat())
         };
         let want = format!("use crate::Drawing;\n{}", LUCIDE_ICONS.lines().map(one).collect::<Vec<_>>().concat());
-        assert!(include_str!("../../web-ui/src/icons.frde") == want, "crates/web-ui/src/icons.frde needs to be this:\n{want}");
+        assert!(include_str!("../../../frde-lang/libraries/web-ui/src/icons.frde") == want, "frde-lang/libraries/web-ui/src/icons.frde needs to be this:\n{want}");
     }
 
     #[test]

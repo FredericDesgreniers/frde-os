@@ -1,6 +1,6 @@
 use db_server::{asks_for_what_is_next, hears, Heard, Leader, LeaderIs, Other, Served, WHOEVER_HAS_THIS_COMPUTER};
 use db_sim::{Rng, SimDisk};
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use frde_db::{ACopy, Db, Marks, Packs, Settings};
 use std::{
     collections::BTreeMap,
@@ -174,7 +174,7 @@ impl Two {
                 return;
             }
         }
-        panic!("they never got in step: {}", fos_json::to_string(&self.leader.as_ref().unwrap().how_it_goes(self.time)));
+        panic!("they never got in step: {}", frde_json::to_string(&self.leader.as_ref().unwrap().how_it_goes(self.time)));
     }
 
     fn all_that_is(served: &mut Served<SimDisk>) -> Vec<Json> {

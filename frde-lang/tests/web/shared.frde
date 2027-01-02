@@ -77,7 +77,7 @@ fn main() {
 #[cfg(not(server))]
 mod page {
     use super::*;
-    use fos_web_ui::Card;
+    use frde_web_ui::Card;
     use web::{shared, signal, Event, Html};
     pub fn App() -> Html {
         let all = shared::<Groceries>();

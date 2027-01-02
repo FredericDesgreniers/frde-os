@@ -2,7 +2,7 @@ use crate::pages::{button, card, text};
 use alloc::{format, string::String, vec, vec::Vec};
 use fos_harness::{ABOUT, Passkey, Permission, State};
 use fos_ui::{Node, Tone};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const OPENROUTER: &str = "https://openrouter.ai";
 const FIT_NEXT_TO_EACH_OTHER: usize = 3;

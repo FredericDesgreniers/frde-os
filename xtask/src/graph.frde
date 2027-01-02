@@ -2,10 +2,11 @@ use crate::{
     check::{self, measures_time_or_counts_steps, Program},
     e2e, lang,
     land::git,
+    make::{told_to_the_kernel, FOR_THE_KERNEL, MEGABYTES_FOR_AN_APP, WHERE_AN_APP_IS},
     names,
     passed::{HowMuch, Passed, Results},
     rules, site,
-    sources::{Sources, SEEN_AT},
+    sources::{library_of, Sources, SEEN_AT},
     steps::{self, Added},
     tries::{TestProgram, Tries, PROGRAM, PROGRAMS_THAT_SEE_THE_CHECKOUT},
     unused,
@@ -16,11 +17,10 @@ use frde_jobs::{Done, Hears, Job, Kept, Made, Must, Needs, OfThisComputer, Passe
 use frde_tools::{
     compiler::{self, Compile, Released, IS_MADE_ALREADY, MADE_BY},
     every_file_in, folder_for,
-    layers::{Layers, Tests},
+    layers::{all_that_it_names, listed, Layers, Tests, WHERE_CARGO_KEEPS_LIBRARIES},
     run::{said, LONG_FOR_A_COMPILE},
-    system::{MEGABYTES_FOR_AN_APP, WHERE_AN_APP_IS},
-    tests_of::{ALL_LONGEST_FIRST, LAYERS_OF_THE_DATABASE},
-    vault, Res,
+    tests_of::ALL_LONGEST_FIRST,
+    lock, pieces, Res,
 };
 use std::{
     cell::{OnceCell, RefCell},
@@ -143,7 +143,7 @@ pub enum Only<'a> {
 fn with(layers: Layers, lists_what_is_used: bool) -> Compile {
     let root = layers.root;
     let next_to = lists_what_is_used.then(|| PathBuf::from("/made/list"));
-    Compile { by: root.join(COMPILER), its_std: root.join("frde-lang/std/lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: next_to, politely: false, edition: root.join("extensions/computer.frde"), layers }
+    Compile { by: root.join(COMPILER), its_std: root.join("frde-lang/std/lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: next_to, politely: false, told: if layers.wanted == "kernel" { told_to_the_kernel(root, None) } else { vec![] }, layers }
 }
 
 fn compiles(sources: &Sources, name: &str, with: &Compile, to: &str, more: &[&str]) -> Res<Job> {
@@ -189,9 +189,9 @@ impl Graph<'_> {
         let space = "space.elf";
         let mut all = vec![compiles(self.sources, &builds(space), &up_to("run", "alone"), space, &["--at", WHERE_AN_APP_IS])?];
         for (name, features) in [(KERNEL, ""), (KERNEL_WITH_TESTS_INSIDE, "registers")] {
-            let mut kernel = compiles(self.sources, &builds(name), &up_to("kernel", features), name, &["--efi", "--with", "target/vault.elf", "--proven", "proven.txt"])?;
+            let mut kernel = compiles(self.sources, &builds(name), &up_to("kernel", features), name, &[&["--with", "target/vault.elf"], &FOR_THE_KERNEL[..]].concat())?;
             kernel.needs.push(made_by(APPS_FOR_THE_KERNEL, &builds(space), space));
-            kernel.needs.extend(self.sources.all_needs(self.sources.all_in("extensions/").iter().map(|f| &f[..]).chain([VAULT, "frde-lang/proven.txt"]))?);
+            kernel.needs.extend(self.sources.all_needs(self.sources.all_in("extensions/").iter().map(|f| &f[..]).chain([VAULT, "crates/kernel/proven.txt"]))?);
             kernel.needs = without_twice(kernel.needs);
             all.push(kernel);
         }
@@ -284,7 +284,7 @@ impl Graph<'_> {
         let page = |job: Job| is_given(PAGE, job);
         let mut all = vec![];
         for (name, whose) in [(PAGE, ""), (PAGE_OF_THE_WEBSITE, " of the website")] {
-            for (test, script) in [("runs", "frde-lang/page.mjs"), ("first", "crates/web/tests/first.mjs")] {
+            for (test, script) in [("runs", "crates/web/tests/runs.mjs"), ("first", "crates/web/tests/first.mjs")] {
                 all.push(is_given(name, self.in_node(&format!("page/{test}{whose}"), &[script, &format!("made/{name}")])?));
             }
         }
@@ -294,6 +294,13 @@ impl Graph<'_> {
             all.push(job);
         }
         Ok(all)
+    }
+    fn libraries_of_examples(&self, at: &str) -> Res<Vec<Needs>> {
+        let root = &root();
+        let examples = self.sources.all_in("frde-db/examples/").into_iter().filter(|f| f.ends_with(".frde"));
+        let words: BTreeSet<String> = examples.map(|f| all_that_it_names(root, &root.join(f))).collect::<Res<Vec<_>>>()?.into_iter().flatten().collect();
+        let folders: BTreeSet<PathBuf> = words.iter().filter_map(|w| library_of(w.split_once('=')?.1.split(':').next()?)).collect();
+        Ok(folders.iter().map(|f| self.all_files_in(f, &format!("{at}/registry/src/all/{}", f.file_name().unwrap().to_string_lossy()))).collect::<Res<Vec<_>>>()?.concat())
     }
     fn all_files_in(&self, folder: &Path, at: &str) -> Res<Vec<Needs>> {
         every_file_in(folder).iter().map(|f| Ok(Needs::Kept { at: format!("{at}/{}", f.strip_prefix(folder).unwrap().display()), sum: self.kept.copy_of(f)? })).collect()
@@ -344,7 +351,7 @@ impl Graph<'_> {
     fn builds_tests(sources: &Sources, kept: &Kept, name: &str, p: &TestProgram) -> Res<Job> {
         let (root, file, its) = (&root(), &p.file, &p.its);
         let (folder, test) = lang::folder_and_name_of_a_test(file);
-        let layer = &lang::layer_in(&frde_tools::layers::listed(root)?.layers, folder)?;
+        let layer = &lang::layer_in(&listed(root)?.layers, folder)?;
         let source = format!("target/together/{test}.frde");
         let whole = if its.is_empty() { test.to_string() } else { format!("../{source}") };
         let marks = (!measures_time_or_counts_steps(file)).then_some("--marks");
@@ -387,18 +394,17 @@ impl Graph<'_> {
             let mut tries = self.in_chrome(&name, &["frde-lang/node.mjs"])?;
             let program = format!("compiler-{}", test.name);
             tries.words = vec![format!("{SEEN_AT}/{program}")];
-            let it_sees = ["frde-lang/", "crates/json/", "crates/web-ui/", "crates/web-data/", "crates/web-db/", "assets/fonts/"];
-            let files = it_sees.iter().flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
-            tries.needs = self.sources.all_needs(files.chain(["do".to_string()]))?;
+            let tries_pages_and_apps_of_all_repos = test.name == "javascript";
+            let it_sees = ["layers.toml", "Cargo.lock", "frde-lang/", "frde-db/layers.toml", "frde-infra/layers.toml"].into_iter().chain(tries_pages_and_apps_of_all_repos.then_some("frde-db/"));
+            let files = it_sees.flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
+            tries.needs = without_twice(self.sources.all_needs(files.chain(["do".to_string()]))?);
             tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
             tries.needs.push(made_by(&program, &build, PROGRAM));
             tries.needs.push(Needs::Kept { at: the_released_compiler.clone(), sum: self.sources.sum(&compiler)? });
             tries.told.extend([(IS_MADE_ALREADY, format!("{SEEN_AT}/{THE_COMPILER}")), ("FRDE_RELEASED", format!("{SEEN_AT}/{the_released_compiler}")), ("FRDE_RELEASED_STD", format!("{SEEN_AT}/{its_std}")), ("TURN", "taken".into())].map(|(k, v)| (k.to_string(), v)));
-            if test.name == "javascript" {
-                let database = Layers::up_to(root, "db_server").words()?;
-                tries.needs.extend(self.sources.all_that_goes_into(&database)?);
-                tries.needs = without_twice(tries.needs);
-                tries.told.push((LAYERS_OF_THE_DATABASE.into(), database.iter().map(|w| self.sources.as_a_closed_job_sees_it(w)).collect::<Vec<_>>().join(" ")));
+            if tries_pages_and_apps_of_all_repos {
+                tries.needs.extend(self.libraries_of_examples("cargo")?);
+                tries.told.push((WHERE_CARGO_KEEPS_LIBRARIES.into(), format!("{SEEN_AT}/cargo")));
             }
             tries.writes_in = vec!["frde-lang/target".into()];
             tries.takes = Takes { cores: 5, megabytes: 1500 };
@@ -422,8 +428,8 @@ impl Graph<'_> {
         let job = |name: &str, words: &[&str]| in_the_checkout(name, &[&[&cargo[..]], words, &check::WHAT_STAYS_RUST].concat());
         let mut clippy = job("clippy", &["clippy", "--quiet", "--no-deps", "--all-targets"]);
         clippy.words.extend(["--", "-D", "warnings"].map(String::from));
-        let dependencies = in_the_checkout("dependencies", &[&cargo, "deny", "--log-level=error", "check", "advisories", "sources"]);
-        vec![clippy, dependencies, by_us(NAMES, vec![]), by_us(RUST, vec![])]
+        let dependencies = |name: &str, manifest: &str| in_the_checkout(name, &[&cargo, "deny", "--manifest-path", manifest, "--config", "deny.toml", "--log-level=error", "check", "advisories", "sources"]);
+        vec![clippy, dependencies("dependencies", "Cargo.toml"), dependencies("dependencies of frde-db", "frde-db/Cargo.toml"), by_us(NAMES, vec![]), by_us(RUST, vec![])]
     }
 
     fn first(&self) -> Res<Vec<Job>> {
@@ -603,10 +609,13 @@ fn cores_that_we_may_use() -> usize {
 pub fn run(only: Only, how_much: HowMuch) -> Res<bool> {
     let since = Instant::now();
     let root = root();
-    let _others_would_put_their_programs_where_ours_are = vault::lock(&folder_for(root.join("target"))?.join("checks"))?;
+    let _others_would_put_their_programs_where_ours_are = lock(&folder_for(root.join("target"))?.join("checks"))?;
     let _ = fs::remove_dir_all(root.join(PROGRAMS_THAT_SEE_THE_CHECKOUT));
     compiler::make(&root)?;
-    vault::piece_for_the_system(&root)?;
+    let all = listed(&root)?.layers;
+    for layer in all.iter().filter(|l| l.piece.is_some()) {
+        pieces::of(&root, layer)?;
+    }
     let everyone = folder_for(frde_tools::home().join(".cache/frde-jobs"))?;
     let kept = Kept::in_folder(&everyone.join("kept"))?;
     const LONGER_THAN_MOST_BRANCHES: Duration = Duration::from_secs(5 * 24 * 60 * 60);

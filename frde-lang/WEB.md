@@ -151,10 +151,10 @@ wanted, the plain value does: `title="Rows"`.
 
 ### The components of the system
 
-`crates/web-ui` has the components, colors, icons and letters of the system for a page in a browser, light and dark. Give it to the compiler in front of the page, as `fos_web_ui=crates/web-ui/src/lib.frde`:
+`frde-lang/libraries/web-ui` has the components, colors, icons and letters of the system for a page in a browser, light and dark. Give it to the compiler in front of the page, as `frde_web_ui=frde-lang/libraries/web-ui/src/lib.frde`:
 
 ```rust
-use fos_web_ui::{icons, *};
+use frde_web_ui::{icons, *};
 
 fn Queue(team: Live<String>) -> Html {
     let entries = ask(|| team.get(), queue_of);
@@ -166,8 +166,8 @@ fn Queue(team: Live<String>) -> Html {
 
 The system draws each pixel itself, and here the browser does, so the two aren't the same to the pixel. The colors, sizes, letters and icons are, because tests in `crates/ui` compare them. How wide the window is decides whether a list is beside a page, and in the system it's the room that the page gets, so just above 900 pixels the two can differ. `tests/web/look.frde` shows every component there is.
 
-`crates/web-data` has more of them for a page that shows a lot of data at once: a sidebar with sections that fold (`Bench`, `Fold`, `Go`), narrow tables (`Table`, `Line`, `Cell`), a pane beside them (`Beside`, `Part`, `Facts`), a map in which each box is as large as what it stands for (`Tiles`), several sections below each other in place of a table (`Parts`), the way to where someone is (`Path`, `Step`), and small
-tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves over the page, and the pane takes the place of the table. Where there is room, the sidebar and the pane are as wide as someone drags their edges, and the browser remembers it. While the rows of a `Table` are on their way or after they failed, the sign for that is as wide as the table, and `empty` is only said once there are none. It uses `web-ui`, so it's given after it, as `fos_web_data=crates/web-data/src/lib.frde`. `tests/web/data.frde` shows all of it.
+`frde-lang/libraries/web-data` has more of them for a page that shows a lot of data at once: a sidebar with sections that fold (`Bench`, `Fold`, `Go`), narrow tables (`Table`, `Line`, `Cell`), a pane beside them (`Beside`, `Part`, `Facts`), a map in which each box is as large as what it stands for (`Tiles`), several sections below each other in place of a table (`Parts`), the way to where someone is (`Path`, `Step`), and small
+tools above (`Strip`, `Tool`, `Find`). Without room for the sidebar it moves over the page, and the pane takes the place of the table. Where there is room, the sidebar and the pane are as wide as someone drags their edges, and the browser remembers it. While the rows of a `Table` are on their way or after they failed, the sign for that is as wide as the table, and `empty` is only said once there are none. It uses `web-ui`, so it's given after it, as `frde_web_data=frde-lang/libraries/web-data/src/lib.frde`. `tests/web/data.frde` shows all of it.
 
 ### `server`
 

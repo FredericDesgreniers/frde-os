@@ -1,5 +1,5 @@
 use crate::Rng;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 pub fn scripted(req: &Value) -> String {
     let prompt = req["prompt"].as_str().unwrap_or("").to_lowercase();

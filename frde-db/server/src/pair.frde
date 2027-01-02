@@ -5,7 +5,7 @@ use crate::{
     socket::{now, says_it_and_starts_again, Mailbox, Said},
 };
 use db_client::Lines;
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use frde_db::{ACopy, DbError, Stopped};
 use std::{
     fs::{self, File},
@@ -139,7 +139,7 @@ pub fn asks_the_other(how: &str, word: &str) -> Result<Json, String> {
     let _it_may_have_ended = child.kill();
     let _ = child.wait();
     match line {
-        Ok(Some(line)) => fos_json::from_str(&line).map_err(|e| format!("{how}: {e}")),
+        Ok(Some(line)) => frde_json::from_str(&line).map_err(|e| format!("{how}: {e}")),
         Ok(None) => Err(format!("{how}: it ended without an answer")),
         Err(e) => Err(says(e)),
     }
@@ -161,7 +161,7 @@ impl Connection {
         let (mut lines, said) = (Lines::of(here.try_clone().map_err(says)?, usize::MAX), said.clone());
         thread::spawn(move || {
             while let Ok(Some(line)) = lines.next() {
-                if let Ok(line) = fos_json::from_str(&line) {
+                if let Ok(line) = frde_json::from_str(&line) {
                     said.put(Said::TheLeaderSays(number, line));
                 }
             }
@@ -170,7 +170,7 @@ impl Connection {
         Ok(Connection { child, to: here, number, last_heard: Instant::now() })
     }
     fn asks(&mut self, question: &Json) -> Result<(), String> {
-        self.to.write_all((fos_json::to_string(question) + "\n").as_bytes()).map_err(|e| e.to_string())
+        self.to.write_all((frde_json::to_string(question) + "\n").as_bytes()).map_err(|e| e.to_string())
     }
 }
 

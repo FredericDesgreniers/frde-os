@@ -1,6 +1,6 @@
 use crate::{given::{FilesForAProgram, Given, MayGo}, runtime::Runtime, system::PROGRAM, state::{filed, may_quote, printable, printable_start, EffectState, State, ANY}, types::*, Fatal};
 use alloc::{format, string::String, vec, vec::Vec};
-use fos_json::{FromJson, ToJson};
+use frde_json::{FromJson, ToJson};
 use frde_db::BlockDevice;
 
 const MOST_FILES_BY_NAME: usize = 50;

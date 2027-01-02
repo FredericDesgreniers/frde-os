@@ -1,0 +1,50 @@
+use frde_web_data::*;
+use db_page::*;
+use std::cell::RefCell;
+use web::{after, memo, promise, signal, start, wait_for, window, Html, Live, Promise};
+
+thread_local! { static ASKED_LAST: RefCell<Vec<(PlaceWithOneQuestionAtATime, u32)>> = RefCell::new(vec![]); }
+
+fn once<T: 'static>(place: PlaceWithOneQuestionAtATime, seen: Seen, answer: impl FnOnce() -> T + 'static) -> Promise<Told<T>> {
+    let n = ASKED_LAST.with(|all| {
+        let mut all = all.borrow_mut();
+        let n = all.len() as u32 + all.iter().map(|(_, n)| *n).max().unwrap_or(0) + 1;
+        all.retain(|(p, _)| *p != place);
+        all.push((place.clone(), n));
+        n
+    });
+    promise(move || {
+        wait_for(after(20));
+        let is_the_last_question_of_its_place = || ASKED_LAST.with(|all| all.borrow().iter().any(|(p, last)| *p == place && *last == n));
+        while seen != 0 || !is_the_last_question_of_its_place() { wait_for(after(1000)); }
+        Ok((1, Ok(answer())))
+    })
+}
+fn did() -> Did { Did { number: 1, at: 1000, who: "Someone".into(), what: "Put <b>it</b> there".into() } }
+fn version(name: &str) -> Version { Version { name: name.into(), number: 1, from: None, to: None, bytes: 4, look: "said".into(), is: "kept".into() } }
+fn takes(name: &str, bytes: u64, leads_to: LeadsTo) -> Takes { Takes { name: name.into(), bytes, facts: Some(bytes / 100), leads_to } }
+fn nothing() -> Text { Text { text: String::new(), bytes_left_out: 0 } }
+const ANSWERS: Answers = Answers {
+    transactions: &|place, seen, _, _| once(place, seen, || Rows { rows: vec![did()], has_more: false }),
+    transaction: &|place, seen, _, _| once(place, seen, || WhatWasDone { did: did(), note: nothing(), changed: vec![], changed_more: false }),
+    things: &|place, seen, under, _, _| once(place, seen, move || Rows { rows: if under.starts_with("Empty") { vec![] } else { vec![version(&format!("{under}one"))] }, has_more: false }),
+    history: &|place, seen, _, _| once(place, seen, || Rows { rows: vec![], has_more: false }),
+    value: &|place, seen, name, _, _| once(place, seen, move || WhatIsThere { version: version(&name), about: String::new(), content: nothing() }),
+    differences: &|place, seen, _, _, _| once(place, seen, || Rows { rows: vec![], has_more: false }),
+    room: Some(&|place, seen, name| once(place, seen, move || Room {
+        by_name: vec![
+            takes("large", 6000, LeadsTo::WhatIsInside(format!("{name}large/"))), takes("one", 3000, LeadsTo::Thing("Aa/one".into())), takes("<b>itself</b>", 1000, LeadsTo::Nothing), takes("nothing", 0, LeadsTo::Nothing),
+        ],
+        by_attribute: vec![takes("said", 9000, LeadsTo::Nothing)], says: "about so much".into(),
+    })),
+};
+const WORDS: Words = Words { name_and_text: &|v| (format!("The {}", v.name), "in words".into()), address_in_the_app: &|name| name.starts_with("Aa/").then(|| "#/home".to_string()) };
+
+fn kind(begins_with: &str) -> KindOfThing { KindOfThing { begins_with: begins_with.into(), called: begins_with.into(), icon: "no such icon".into(), how_many: None, only_saved_until: None } }
+fn App() -> Html {
+    let overview = memo(|| Overview { last: 1, kinds: vec![kind("Aa/"), kind("BB/"), kind("Empty/"), kind("Empty too/")], ..Overview::default() });
+    let look = Look::at(window::address(), "/db/", overview, ANSWERS, WORDS).with_words_for_nothing_now(&|kind| (kind == "Empty/").then(|| NothingNow { says: "None runs now", other_kind: "BB/" }));
+    let (sought, _) = signal(String::new());
+    <Looks at={look}><Bench title={look.title()} tools={<Quiet>""</Quiet>} sidebar={<Group><Browse title="Browse" /><NamesOfEach /></Group>}><Inside sought={sought} /></Bench></Looks>
+}
+fn main() { start(|| <App />) }

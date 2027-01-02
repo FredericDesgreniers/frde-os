@@ -40,8 +40,6 @@ pub const ALL_LONGEST_FIRST: [Test; 9] = [
     Test { name: "broken", run: broken::run },
 ];
 
-pub const LAYERS_OF_THE_DATABASE: &str = "FRDE_LAYERS_OF_THE_DATABASE";
-
 pub const BY_HAND: [Test; 2] = [Test { name: "sound", run: looked_over::after_each_step }, Test { name: "doubt", run: looked_over::and_what_was_proven }];
 
 // WHY: with another compiler in `FRDE`, it's that one that is tried. So the tests themselves can be tried with one that does nothing.
@@ -59,7 +57,7 @@ impl Language {
         let another = std::env::var_os(MADE_BY).filter(|f| !f.is_empty()).map(PathBuf::from);
         let is_another_one = another.is_some();
         let made = make(root)?;
-        Ok(Language { root: root.into(), at: root.join("frde-lang"), frde: another.unwrap_or(made), is_another_one })
+        Ok(Language { root: root.into(), at: crate::layers::language(root), frde: another.unwrap_or(made), is_another_one })
     }
 
     pub fn folder(&self, name: &str) -> Res<PathBuf> {

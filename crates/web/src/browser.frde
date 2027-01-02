@@ -74,8 +74,8 @@ impl Space for SpacesThatThePageMakes {
         unsafe { close(who as f64) }
     }
     fn begin_in_a_new_space(&self, job: u64, all: Vec<String>, host: Rc<dyn Host>) {
-        let all_files_as_it_can_ask_for_none_later: fos_json::Map = host.files().into_iter().filter_map(|path| host.read_to_note_later_if_it_is_looked_at(&path).map(|text| (path, text.into()))).collect();
-        let json = fos_json::json!({"all": all, "now": host.now(), "files": all_files_as_it_can_ask_for_none_later, "names": names_of_files_for_a_space(&*host)}).to_string();
+        let all_files_as_it_can_ask_for_none_later: frde_json::Map = host.files().into_iter().filter_map(|path| host.read_to_note_later_if_it_is_looked_at(&path).map(|text| (path, text.into()))).collect();
+        let json = frde_json::json!({"all": all, "now": host.now(), "files": all_files_as_it_can_ask_for_none_later, "names": names_of_files_for_a_space(&*host)}).to_string();
         JOBS.with_borrow_mut(|jobs| jobs.push(Job { number: job, whose_files: host, over: None }));
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { begin(job as f64, json.as_ptr(), json.len()) }
@@ -84,7 +84,7 @@ impl Space for SpacesThatThePageMakes {
         let done: Vec<_> = JOBS.with_borrow_mut(|jobs| jobs.extract_if(.., |j| j.over.is_some()).collect());
         done.into_iter().map(|job| {
             let over = job.over.unwrap_or(Over { said: Err(Gone::Wrong), json_of_what_it_read: vec![] });
-            note_what_it_may_quote(&*job.whose_files, &fos_json::from_slice(&over.json_of_what_it_read).unwrap_or_default());
+            note_what_it_may_quote(&*job.whose_files, &frde_json::from_slice(&over.json_of_what_it_read).unwrap_or_default());
             (job.number, over.said)
         }).collect()
     }
@@ -111,7 +111,7 @@ struct Job {
     whose_files: Rc<dyn Host>,
     over: Option<Over>,
 }
-fn note_what_it_may_quote(whose_files: &dyn Host, read: &fos_json::Value) {
+fn note_what_it_may_quote(whose_files: &dyn Host, read: &frde_json::Value) {
     read["files"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).for_each(|p| drop(whose_files.read(p)));
     if read["listed"] == true {
         whose_files.files();
@@ -266,7 +266,7 @@ fn with_the_tab<T>(f: impl FnOnce(&mut Tab<Disk>) -> Result<T, Fatal>) -> T {
             unsafe { say_when_it_is_closed(name.as_ptr(), name.len()) }
         }
         for note in t.notes_for_other_tabs() {
-            let json = fos_json::to_string(&note);
+            let json = frde_json::to_string(&note);
             // SAFETY: JavaScript only reads the text during the call.
             unsafe { tell_the_other_tabs(json.as_ptr(), json.len()) }
         }
@@ -349,8 +349,8 @@ extern "C" fn look_at_the_disk(bytes: f64) -> OneIfItWorked {
 }
 #[no_mangle]
 extern "C" fn look(length_of_the_question: usize) -> usize {
-    let question = INBOX.with_borrow(|i| fos_json::from_slice::<fos_harness::Question>(&i[..length_of_the_question]));
-    let answer = DISK_THAT_IS_ONLY_LOOKED_AT.with_borrow_mut(|d| fos_json::to_vec(&d.as_mut().expect("it was opened").look(&question.expect("a question"))));
+    let question = INBOX.with_borrow(|i| frde_json::from_slice::<fos_harness::Question>(&i[..length_of_the_question]));
+    let answer = DISK_THAT_IS_ONLY_LOOKED_AT.with_borrow_mut(|d| frde_json::to_vec(&d.as_mut().expect("it was opened").look(&question.expect("a question"))));
     let length = answer.len();
     INBOX.set(answer);
     length
@@ -358,7 +358,7 @@ extern "C" fn look(length_of_the_question: usize) -> usize {
 
 #[no_mangle]
 extern "C" fn graphics() {
-    let json = fos_json::to_string(&Programs::new());
+    let json = frde_json::to_string(&Programs::new());
     // SAFETY: JavaScript only reads it during the call.
     unsafe { programs(json.as_ptr(), json.len()) }
 }
@@ -367,7 +367,7 @@ extern "C" fn graphics() {
 extern "C" fn event(now: f64, length_of_the_json_before_its_body: usize) {
     INBOX.with_borrow(|inbox| {
         let (what, body) = inbox.split_at(length_of_the_json_before_its_body);
-        match fos_json::from_slice::<Event>(what) {
+        match frde_json::from_slice::<Event>(what) {
             Ok(e) => with_the_tab(|t| t.event(now as u64, e, body)),
             Err(e) => say(&format!("an event that isn't one: {e}")),
         }
@@ -386,7 +386,7 @@ extern "C" fn holds_something_half_typed() -> i32 {
 
 #[no_mangle]
 extern "C" fn hand_over() {
-    let json = with_the_tab(|t| Ok(fos_json::to_string(&t.hand_over_to_another_version())));
+    let json = with_the_tab(|t| Ok(frde_json::to_string(&t.hand_over_to_another_version())));
     // SAFETY: JavaScript only reads the text during the call.
     unsafe { handed_over(json.as_ptr(), json.len()) }
 }
@@ -396,18 +396,18 @@ extern "C" fn step(now: f64, up: f64) {
     let out = with_the_tab(|t| t.step(now as u64, up as u64));
     for (id, r) in out.requests {
         let body = String::from_utf8_lossy(&r.body);
-        let json = fos_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body, "onlyHere": r.no_redirects}).to_string();
+        let json = frde_json::json!({"id": id, "method": r.method, "url": r.url, "headers": r.headers, "body": body, "onlyHere": r.no_redirects}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { request(json.as_ptr(), json.len()) }
     }
     if let Some(texts) = out.texts_to_type_in {
         let four = |r: &fos_ui::Rect| [r.x, r.y, r.w, r.h];
-        let json = fos_json::json!({"at": texts.iter().map(four).collect::<Vec<_>>(), "caret": four(&out.caret), "ends": [out.ends.is_at_its_top, out.ends.is_at_its_end]}).to_string();
+        let json = frde_json::json!({"at": texts.iter().map(four).collect::<Vec<_>>(), "caret": four(&out.caret), "ends": [out.ends.is_at_its_top, out.ends.is_at_its_end]}).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { texts_to_type_in(json.as_ptr(), json.len()) }
     }
     if let Some(maps) = out.maps {
-        let json = fos_json::json!(maps.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
+        let json = frde_json::json!(maps.iter().map(|r| [r.x, r.y, r.w, r.h]).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::maps(json.as_ptr(), json.len()) }
     }
@@ -425,9 +425,9 @@ extern "C" fn step(now: f64, up: f64) {
                 Role::Page { .. } => "page",
             };
             let value = if let Role::Page { times_said_where_they_are } = w.role { times_said_where_they_are.to_string() } else { w.typed.clone() };
-            fos_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, value, w.key])
+            frde_json::json!([role, w.text, [w.rect.x, w.rect.y, w.rect.w, w.rect.h], w.here, value, w.key])
         };
-        let json = fos_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
+        let json = frde_json::json!(words.iter().map(one).collect::<Vec<_>>()).to_string();
         // SAFETY: JavaScript only reads the text during the call.
         unsafe { self::words(json.as_ptr(), json.len()) }
     }

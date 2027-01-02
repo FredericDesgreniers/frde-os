@@ -4,7 +4,7 @@ use crate::{
     patience::{NotDone, Patience},
     write::{an_id_that_nobody_else_has, Write, Written},
 };
-use fos_json::{json, FromJson, Value as Json};
+use frde_json::{json, FromJson, Value as Json};
 use std::{
     env, io,
     path::{Path, PathBuf},
@@ -82,7 +82,7 @@ pub(crate) fn is_the_last(line: &Json) -> bool {
 }
 
 pub(crate) fn read<T: FromJson>(line: Json) -> Result<T, NotDone> {
-    fos_json::from_value(line).map_err(|e| NotDone::Wrong(format!("The database says something that isn't known here: {e}")))
+    frde_json::from_value(line).map_err(|e| NotDone::Wrong(format!("The database says something that isn't known here: {e}")))
 }
 
 pub(crate) fn why_not(line: &Json) -> Option<NotDone> {

@@ -4,7 +4,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 // WHY: a relay or a tunnel on the way to T3 Code doesn't take a larger file.
 pub const MAX_FILE: u64 = 50 << 20;

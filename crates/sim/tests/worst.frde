@@ -1,6 +1,6 @@
 use fos_harness::{Live, State};
 use fos_ui::{gpu::{Gpu, QUAD}, layout_scrolled, Canvas, Fonts, Node, Op, Rect, Theme};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use fos_sim::{photo::png, tiles::{drawn, edges_from_side_to_side, field, tiles_that_take_long, page, tile}};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -111,7 +111,7 @@ fn maps_only_take_so_much_memory() {
         json!({"type": "row", "children": four(&shapes)}),
     ];
     for view in &views {
-        let node: Node = fos_json::from_value(view.clone()).unwrap();
+        let node: Node = frde_json::from_value(view.clone()).unwrap();
         node.validate(&mut |_| Ok(())).unwrap();
         for tile in &tiles {
             let mut fonts = Fonts::new();
@@ -149,7 +149,7 @@ fn maps_only_take_so_much_memory() {
         let tile = tile("water", "lake", 3, &line, 1);
         let mut came = 0;
         for pulled_along in 0..60 {
-            let node: Node = fos_json::from_value(json!({"type": "map", "height": 900, "center": [city * 5, pulled_along], "zoom": 14})).unwrap();
+            let node: Node = frde_json::from_value(json!({"type": "map", "height": 900, "center": [city * 5, pulled_along], "zoom": 14})).unwrap();
             layout_scrolled(&node, (900, 0).into(), &mut fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
             while let Some(id) = fonts.maps().wanted() {
                 fonts.maps().put(id, Some(&tile));
@@ -448,7 +448,7 @@ fn pages_full_of_pictures(only: Option<OneOfThem>) {
     for (i, view) in views.iter().enumerate() {
         let many_small_ones_that_only_take_time = i == 1;
         let files = if many_small_ones_that_only_take_time { &files[4..] } else { &files[..] };
-        let node: Node = fos_json::from_value(view.clone()).unwrap();
+        let node: Node = frde_json::from_value(view.clone()).unwrap();
         node.validate(&mut |_| Ok(())).unwrap();
         for (j, file) in files.iter().enumerate().filter(|(j, _)| only.as_ref().is_none_or(|o| *o == OneOfThem { view: i, file: *j })) {
             let mut fonts = Fonts::new();

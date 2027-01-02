@@ -1,6 +1,6 @@
 //! Every component for a page with a lot of data. `data.mjs` looks at it.
-use fos_web_data::*;
-use fos_web_ui::{icons, Tone};
+use frde_web_data::*;
+use frde_web_ui::{icons, Tone};
 use std::cell::Cell;
 use web::{after, ask, memo, signal, start, window, Html, Live};
 

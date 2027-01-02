@@ -1,5 +1,5 @@
 use fos_harness::*;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use fos_sim::disk::{HoldsText, SimDisk};
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
@@ -69,12 +69,12 @@ impl Test {
     }
     fn user(&mut self, c: Value) {
         let now = self.now;
-        let did = self.rt().submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+        let did = self.rt().submit(now, Actor::User, frde_json::from_value(c).unwrap()).unwrap();
         assert!(matches!(did, Outcome::Done(_)), "{did:?}");
     }
     fn run(&mut self, code: &str) -> String {
         let now = self.now;
-        match self.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "run", "code": code})).unwrap()).unwrap() {
+        match self.rt().submit(now, Actor::User, frde_json::from_value(json!({"do": "run", "code": code})).unwrap()).unwrap() {
             Outcome::Done(said) => said,
             Outcome::Rejected(why) => panic!("{why}"),
         }
@@ -374,7 +374,7 @@ fn code_that_is_saved_while_there_is_no_memory_leaves_the_data_alone() {
     assert!(ticks > 5);
     let save = |t: &mut Test| {
         let (now, code) = (t.now, TICKS_AND_HEARS.replace("counts", "counts more"));
-        t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "Clock", "code": code})).unwrap()).unwrap()
+        t.rt().submit(now, Actor::User, frde_json::from_value(json!({"do": "view.save", "name": "Clock", "code": code})).unwrap()).unwrap()
     };
     t.held.full_for.set(Some(ANYTHING));
     assert!(matches!(save(&mut t), Outcome::Rejected(why) if why.contains("more memory")));
@@ -395,7 +395,7 @@ fn an_app_that_saves_another_one_only_hears_of_itself() {
     for (name, itself, other, untried) in [("A", large, small, true), ("B", small, large, false)] {
         let code = format!("os({}); {itself}", json!({"do": "view.save", "name": format!("{name} too"), "code": other}));
         let now = t.now;
-        let said = t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": name, "code": code})).unwrap()).unwrap();
+        let said = t.rt().submit(now, Actor::User, frde_json::from_value(json!({"do": "view.save", "name": name, "code": code})).unwrap()).unwrap();
         assert!(matches!(&said, Outcome::Done(what) if what.contains("Not all of it could be tried out") == untried), "{name}: {said:?}");
         assert!(t.rt().state().views.contains_key(&*format!("{name} too")), "it saved none");
     }
@@ -410,14 +410,14 @@ function view() {{ return ['{words}'] }}");
     for (name, big, untried) in [("New", false, false), ("Old", false, true), ("Large", true, true)] {
         let save = json!({"do": "view.save", "name": name, "code": code(big, name)});
         let now = t.now;
-        let said = t.rt().submit(now, Actor::User, fos_json::from_value(save).unwrap()).unwrap();
+        let said = t.rt().submit(now, Actor::User, frde_json::from_value(save).unwrap()).unwrap();
         let Outcome::Done(what) = said else { panic!("{name}: {said:?}") };
         assert_eq!(what.contains("Not all of it could be tried out"), untried, "{what}");
         assert_eq!(t.var(name, "big"), big || untried);
     }
     t.held.full_for.set(Some("[\"try\""));
     let now = t.now;
-    let said = t.rt().submit(now, Actor::User, fos_json::from_value(json!({"do": "app.install", "name": "Lamp"})).unwrap()).unwrap();
+    let said = t.rt().submit(now, Actor::User, frde_json::from_value(json!({"do": "app.install", "name": "Lamp"})).unwrap()).unwrap();
     assert!(matches!(&said, Outcome::Done(what) if what.contains("Not all of it could be tried out")), "{said:?}");
 }
 
@@ -475,7 +475,7 @@ function view() { return [{type: 'text', text: '' + state.got}] }";
         t.user(json!({"do": "file.write", "path": "other", "content": format!("{n}").repeat(20_000)}));
         t.live(20);
     }
-    let knows = |t: &mut Test| (fos_json::to_string(t.rt().state()).contains("xyzzy"), t.rt().device().holds_even_packed("xyzzy"));
+    let knows = |t: &mut Test| (frde_json::to_string(t.rt().state()).contains("xyzzy"), t.rt().device().holds_even_packed("xyzzy"));
     assert_eq!(knows(&mut t), (true, true));
     t.user(json!({"do": "file.erase", "path": "diary"}));
     assert!(!knows(&mut t).0);

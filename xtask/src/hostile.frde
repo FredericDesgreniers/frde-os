@@ -1,5 +1,5 @@
 // WHY: these tests are here because those in `sim` can't look at a clock.
-use fos_json::json;
+use frde_json::json;
 use fos_sim::tiles::{drawn, tiles_that_take_long, page};
 use fos_ui::Fonts;
 

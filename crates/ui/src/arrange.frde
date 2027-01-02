@@ -1276,7 +1276,7 @@ fn icon_size(i: &Icon) -> i32 {
 mod tests {
     use crate::{layout, layout_scrolled, Canvas, Data, FileRow, Fonts, Node, Op, Rect, Scene, Theme, TimerRow, What};
     use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
-    use fos_json::{json, Value};
+    use frde_json::{json, Value};
 
     struct Nothing;
     impl Data for Nothing {
@@ -1285,7 +1285,7 @@ mod tests {
         fn file(&self, _: &str) -> Option<String> { None }
     }
     fn node(v: Value) -> Node {
-        let n: Node = fos_json::from_value(v).unwrap();
+        let n: Node = frde_json::from_value(v).unwrap();
         n.validate(&mut |_| Ok(())).unwrap();
         n
     }
@@ -1293,7 +1293,7 @@ mod tests {
         layout(&node(v), width, &mut Fonts::new(), &Theme::DARK, &Nothing, &BTreeMap::new(), None)
     }
     fn wrong(v: Value) -> String {
-        match fos_json::from_value::<Node>(v) {
+        match frde_json::from_value::<Node>(v) {
             Ok(n) => n.validate(&mut |_| Ok(())).unwrap_err().0,
             Err(e) => e.to_string(),
         }
@@ -1411,7 +1411,7 @@ mod tests {
         assert!(wide.scrolls[0].most.1 > 0 && wide.scrolls[0].in_sight.h == 100, "the side goes on below what shows");
         assert!(wide.hits[3..].iter().all(|h| h.rect.x >= 400 + SIDE_GAP && h.rect.x + h.rect.w <= 1200), "{:?}", wide.hits);
         let inside = json!({"type": "box", "children": [{"type": "box", "side": true, "children": [{"type": "box", "scroll": true, "children": []}]}]});
-        assert!(fos_json::from_value::<Node>(inside).unwrap().validate(&mut |_| Ok(())).is_err());
+        assert!(frde_json::from_value::<Node>(inside).unwrap().validate(&mut |_| Ok(())).is_err());
     }
 
     #[test]
@@ -1571,7 +1571,7 @@ mod tests {
 
     #[test]
     fn words_belong_to_what_they_are_on_also_out_of_sight_or_around_another() {
-        let go = |of: fos_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
+        let go = |of: frde_json::Value| json!({"type": "box", "action": {"do": "turn.stop"}, "children": of});
         let text = |t: &str| json!({"type": "text", "text": t});
         let page = node(json!({"type": "box", "children": [
             text("before"),
@@ -1681,7 +1681,7 @@ mod tests {
         let all = json!({"type": "box", "columns": [32, {"count": 2, "size": "25%"}, "2fr"], "rows": {"min": 80}, "gap": [4, 8], "pad": [1, 2, 3, 4], "ratio": [16, 9], "fill": ["red", "blue/20"], "align": "right", "col": [2, 3], "y": "50%", "children": [
             {"type": "text", "spans": ["a", {"text": "b", "bold": true}], "strike": true}, {"type": "icon", "name": "sun"}, {"type": "input", "name": "q", "width": "fill", "lines": 1}]});
         let n = node(all);
-        assert_eq!(node(fos_json::to_value(&n)), n);
+        assert_eq!(node(frde_json::to_value(&n)), n);
     }
 
     #[test]
@@ -1857,7 +1857,7 @@ mod tests {
             let is_about = |r: Rect, wanted: Rect| [(r.x, wanted.x), (r.y, wanted.y), (r.w, wanted.w), (r.h, wanted.h)].iter().all(|(a, b)| (a - b).abs() <= 8);
             for (screen, high, wanted) in [(500, 500, Rect::new(140, 90, 320, 320)), (1000, 1000, Rect::new(0, 90, 600, 600)), (200, 340, Rect::new(220, 90, 160, 160))] {
                 let (height, r) = on(screen);
-                assert!(height == high && is_about(r, wanted), "{height} {r:?} on {screen}: {}", &fos_json::to_string(&page)[..160]);
+                assert!(height == high && is_about(r, wanted), "{height} {r:?} on {screen}: {}", &frde_json::to_string(&page)[..160]);
             }
         }
     }
@@ -1873,7 +1873,7 @@ mod tests {
         let cell = |side: i32| show(json!({"type": "box", "children": [{"type": "box", "width": side, "ratio": [1, 1], "children": [{"type": "text", "text": "8", "size": "fill"}]}]}), 600).height;
         assert_eq!([30, 90].map(cell), [30, 90], "it never makes its box larger");
         let written = json!({"type": "text", "text": "8", "size": "fill"});
-        assert_eq!(fos_json::to_value(&node(written.clone())), written);
+        assert_eq!(frde_json::to_value(&node(written.clone())), written);
         assert!(wrong(json!({"type": "text", "text": "8", "size": "huge"})).contains("or \"fill\""));
     }
 

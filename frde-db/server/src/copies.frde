@@ -1,5 +1,5 @@
 use crate::served::{Lines, Served, Waiting, Wrong};
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use frde_db::{ACopy, BlockDevice, DbError, SavedRecord, Transaction};
 use std::collections::VecDeque;
 

@@ -1,4 +1,4 @@
-use crate::{every_file_in, folder_for, hex, home, sha1::Sha1, there_at_once, vault::lock, with_ending, write, Res};
+use crate::{every_file_in, folder_for, hex, home, sha1::Sha1, there_at_once, lock, with_ending, write, Res};
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt},

@@ -1,6 +1,6 @@
-use fos_web_data::*;
-use fos_web_db::{size, Answers, Browse, Group, Inside, Look, Looks, NamesOfEach, Overview, PlaceWithOneQuestionAtATime as Place, Soon, AS_IT_IS};
-use fos_web_ui::{icons, Button, Card, Note, Notice, Page, Progress, Row, Tone};
+use frde_web_data::*;
+use db_page::{size, Answers, Browse, Group, Inside, Look, Looks, NamesOfEach, Overview, PlaceWithOneQuestionAtATime as Place, Soon, AS_IT_IS};
+use frde_web_ui::{icons, Button, Card, Note, Notice, Page, Progress, Row, Tone};
 use web::{action, follow_each, memo, signal, start, window, Html, Live};
 
 mod machine;

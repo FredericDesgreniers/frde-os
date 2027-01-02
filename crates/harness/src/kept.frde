@@ -10,7 +10,7 @@ use alloc::{
     vec::Vec,
 };
 use fos_app::Input;
-use fos_json::{FromJson, ObjectOut, ToFields, ToJson};
+use frde_json::{FromJson, ObjectOut, ToFields, ToJson};
 use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Row, Settings, Start, Transaction, Tx, Used, Value, Which, Write, FOREVER};
 
 pub const FIRST_WORDS_OF_DISKS_THAT_ARE_TOO_OLD: [&[u8; 8]; 2] = [b"FRDEDISK", b"FRDELOG1"];
@@ -37,14 +37,14 @@ pub(crate) fn kinds_on_the_disk_or_of_this_version(written: Vec<(BeginningOfItsN
 }
 pub(crate) fn read_kind(r: &Row) -> Option<(BeginningOfItsNames, AboutAKind)> {
     let Value::Bytes(b) = r.value else { return None };
-    Some((String::from_utf8_lossy(r.entity.strip_prefix(OF_KINDS)?).into(), fos_json::from_slice(b).ok()?))
+    Some((String::from_utf8_lossy(r.entity.strip_prefix(OF_KINDS)?).into(), frde_json::from_slice(b).ok()?))
 }
 pub(crate) fn place_of_kinds() -> Which<'static> {
     Which::Under(OF_KINDS)
 }
 fn kinds_that_the_disk_has_to_be_told<D: BlockDevice>(db: &mut Db<D>) -> Facts {
     let known = all_that_is_known(db.last_number());
-    let all = kinds_of_this_version().into_iter().map(|(names, about)| (name(OF_KINDS, &names), fos_json::to_vec(&about)));
+    let all = kinds_of_this_version().into_iter().map(|(names, about)| (name(OF_KINDS, &names), frde_json::to_vec(&about)));
     all.filter(|(entity, about)| db.get(THIS_MACHINE, entity, EVERYTHING_OF_IT, known, |r| r.value == Value::Bytes(about)) != Ok(Some(true))).map(|(entity, about)| (entity, Fact::Is(about))).collect()
 }
 pub(crate) const EVERYTHING_OF_IT: u32 = 0;
@@ -70,7 +70,7 @@ pub(crate) fn words_that_events_are_marked_with(text: &str) -> impl Iterator<Ite
 }
 
 fn mark_the_words_of_an_event(head: &[u8], marks: &mut Marks) {
-    if let Ok(ev) = fos_json::from_slice::<Event>(note_in(head)) {
+    if let Ok(ev) = frde_json::from_slice::<Event>(note_in(head)) {
         words_that_events_are_marked_with(&summary(&ev, None)).for_each(|w| mark(marks, &w));
     }
 }
@@ -81,7 +81,7 @@ fn name(kind: &[u8], of: &str) -> Vec<u8> {
 
 // WHY: the content comes after the rest as it is, so that a look at a large file doesn't read it letter by letter.
 fn write_file(f: &File) -> Vec<u8> {
-    let mut out = fos_json::to_vec(&File { content: "".into(), ..f.clone() });
+    let mut out = frde_json::to_vec(&File { content: "".into(), ..f.clone() });
     out.push(b'\n');
     out.extend_from_slice(f.content.as_bytes());
     out
@@ -89,7 +89,7 @@ fn write_file(f: &File) -> Vec<u8> {
 fn read_file(b: &[u8]) -> Option<File> {
     let end = b.iter().position(|b| *b == b'\n')?;
     let content = core::str::from_utf8(&b[end + 1..]).ok()?.into();
-    Some(File { content, ..fos_json::from_slice(&b[..end]).ok()? })
+    Some(File { content, ..frde_json::from_slice(&b[..end]).ok()? })
 }
 
 pub(crate) fn content_of<'a>(entity: &[u8], value: &'a [u8]) -> &'a [u8] {
@@ -98,7 +98,7 @@ pub(crate) fn content_of<'a>(entity: &[u8], value: &'a [u8]) -> &'a [u8] {
 }
 
 fn write_view(v: &View) -> Vec<u8> {
-    fos_json::to_vec(v)
+    frde_json::to_vec(v)
 }
 
 type FieldsAsWritten = BTreeMap<String, Vec<u8>>;
@@ -108,7 +108,7 @@ impl ObjectOut for AllButFilesAndViews {
     type Done = ();
     fn add(&mut self, key: &str, v: &(impl ToJson + ?Sized)) {
         if key != "files" && key != "views" {
-            self.0.insert(key.into(), fos_json::to_vec(v));
+            self.0.insert(key.into(), frde_json::to_vec(v));
         }
     }
     fn end(self) {}
@@ -125,12 +125,12 @@ fn read_fields(fields: &FieldsAsWritten) -> Option<State> {
         if json.len() > 1 {
             json.push(b',');
         }
-        json.extend_from_slice(&fos_json::to_vec(name));
+        json.extend_from_slice(&frde_json::to_vec(name));
         json.push(b':');
         json.extend_from_slice(value);
     }
     json.push(b'}');
-    fos_json::from_slice(&json).ok()
+    frde_json::from_slice(&json).ok()
 }
 
 pub(crate) struct FileChange {
@@ -304,7 +304,7 @@ pub(crate) fn when_a_state_was_saved<D: BlockDevice>(db: &mut Db<D>, number: u64
     if number == 0 {
         return Some(0);
     }
-    db.get(THIS_MACHINE, WHEN_THAT_WAS, EVERYTHING_OF_IT, all_that_is_known(number), |r| if let Value::Bytes(b) = r.value { fos_json::from_slice(b).ok() } else { None }).ok()??
+    db.get(THIS_MACHINE, WHEN_THAT_WAS, EVERYTHING_OF_IT, all_that_is_known(number), |r| if let Value::Bytes(b) = r.value { frde_json::from_slice(b).ok() } else { None }).ok()??
 }
 
 pub(crate) fn oldest_saved_state<D: BlockDevice>(db: &mut Db<D>) -> Option<u64> {
@@ -369,7 +369,7 @@ fn read_state_saved_at<D: BlockDevice>(db: &mut Db<D>, number: u64) -> Result<St
         Some(())
     })?;
     each_of(OF_VIEWS, &mut |name, b| {
-        state.views.insert(name.into(), Rc::new(fos_json::from_slice(b).ok()?));
+        state.views.insert(name.into(), Rc::new(frde_json::from_slice(b).ok()?));
         Some(())
     })?;
     state.bring_up_to_date_and_check();
@@ -458,7 +458,7 @@ fn read_what_is_true_now<D: BlockDevice>(db: &mut Db<D>) -> Result<TrueNow, Cann
     let mut saved = SavedState { after: state.events, fields, bytes: bytes_saved_then, ..Default::default() };
     let (mut replayed, mut unreadable, mut should_know) = (0, None, BTreeMap::new());
     db.transactions(state.events + 1, |t| {
-        let Ok(ev) = fos_json::from_slice::<Event>(&t.note) else {
+        let Ok(ev) = frde_json::from_slice::<Event>(&t.note) else {
             unreadable = Some(t.number);
             return false;
         };
@@ -504,16 +504,16 @@ impl<D: BlockDevice> Kept<D> {
     #[cfg(feature = "simulator")]
     pub(crate) fn format_as_it_was(dev: D, salt: u64, state: &[u8], events: &[&[u8]]) -> Result<D, OpenError> {
         let damaged = OpenError::Corrupt { tx: 0 };
-        let state: fos_json::Value = fos_json::from_slice(state).map_err(|_| damaged)?;
+        let state: frde_json::Value = frde_json::from_slice(state).map_err(|_| damaged)?;
         let number = state["events"].as_u64().unwrap_or(0);
         let mut facts = Facts::new();
         for (field, v) in state.as_object().into_iter().flatten() {
             match (field.as_str(), v.as_object()) {
                 ("files", Some(files)) => for (path, f) in files {
-                    facts.insert(name(OF_FILES, path), Fact::Is(write_file(&fos_json::from_slice(&fos_json::to_vec(f)).map_err(|_| damaged)?)));
+                    facts.insert(name(OF_FILES, path), Fact::Is(write_file(&frde_json::from_slice(&frde_json::to_vec(f)).map_err(|_| damaged)?)));
                 },
-                ("views", Some(views)) => facts.extend(views.iter().map(|(n, v)| (name(OF_VIEWS, n), Fact::Is(fos_json::to_vec(v))))),
-                _ => drop(facts.insert(name(OF_THE_REST, field), Fact::Is(fos_json::to_vec(v)))),
+                ("views", Some(views)) => facts.extend(views.iter().map(|(n, v)| (name(OF_VIEWS, n), Fact::Is(frde_json::to_vec(v))))),
+                _ => drop(facts.insert(name(OF_THE_REST, field), Fact::Is(frde_json::to_vec(v)))),
             }
         }
         let mut kept = Self::format(dev, salt, Packs::All)?;
@@ -523,7 +523,7 @@ impl<D: BlockDevice> Kept<D> {
         let Ok(Opened { mut kept, mut state, .. }) = Self::open(kept.into_device()) else { return Err(damaged) };
         let mut batch = vec![];
         for raw in events {
-            let ev: Event = fos_json::from_slice(raw).map_err(|_| damaged)?;
+            let ev: Event = frde_json::from_slice(raw).map_err(|_| damaged)?;
             let changes = apply_and_say_what_changed(&mut state, &ev, raw.len());
             batch.push(Happened { number: state.events, ev, raw: raw.to_vec(), changes });
         }
@@ -758,8 +758,8 @@ impl core::ops::Deref for WithoutWhatIsErased {
 
 impl Redacts for RedactsWhatIsErased<'_> {
     fn note(&mut self, number: u64, note: &[u8]) -> Change {
-        let Ok(mut ev) = fos_json::from_slice::<Event>(note) else { return Change::Keep };
-        if self.0.redact(number, &mut ev) { Change::To(fos_json::to_vec(&ev)) } else { Change::Keep }
+        let Ok(mut ev) = frde_json::from_slice::<Event>(note) else { return Change::Keep };
+        if self.0.redact(number, &mut ev) { Change::To(frde_json::to_vec(&ev)) } else { Change::Keep }
     }
 
     fn value(&mut self, _: u32, entity: &[u8], _: u32, number: u64, value: &Value) -> Change {

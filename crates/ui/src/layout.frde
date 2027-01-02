@@ -16,7 +16,7 @@ use alloc::{
     vec::Vec,
 };
 use core::ops::Range;
-use fos_json::Value;
+use frde_json::Value;
 
 pub const GAP: i32 = 12;
 pub(crate) const RADIUS: i32 = 16;

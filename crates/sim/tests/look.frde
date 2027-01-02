@@ -119,7 +119,7 @@ const COUNTS: &str = "let state = {n: 0}; let every = 50, n = 0; function tick()
 
 type Apps = BTreeMap<String, String>;
 fn apps(s: &State) -> Apps {
-    s.views.iter().map(|(n, v)| (format!("v/{n}"), fos_json::to_string(&**v))).collect()
+    s.views.iter().map(|(n, v)| (format!("v/{n}"), frde_json::to_string(&**v))).collect()
 }
 fn apps_at<D: BlockDevice>(rt: &mut Runtime<D>, known: Option<u64>) -> Vec<Version> {
     rows_of_things(rt.look(&Question::Things { under: "v/".into(), known, most: ALL }).shown)
@@ -166,7 +166,7 @@ fn an_app_is_there_as_soon_as_it_is_made_and_as_it_was_at_any_moment() {
                     continue;
                 }
                 whole += 1;
-                let json = |text: &str| fos_json::from_slice::<fos_json::Value>(text.as_bytes()).unwrap();
+                let json = |text: &str| frde_json::from_slice::<frde_json::Value>(text.as_bytes()).unwrap();
                 assert!(json(&it.content.text) == json(&expected[&v.name]), "seed {seed} {known} {}", v.name);
             }
         }
@@ -222,7 +222,7 @@ fn a_disk_that_has_apps_as_they_were_before_is_told_of_what_changed_since() {
     does(&mut rt, Command::ViewDelete { name: "Gone".into() });
     let (expected, now) = (apps(rt.state()), rt.state().now);
     assert!(expected["v/Kept"] != apps(&saved_then)["v/Kept"] && !expected.contains_key("v/Gone"));
-    let disk = Runtime::format_as_it_was(SimDisk::new(4000, 2), 3, &fos_json::to_vec(&saved_then), &[]).unwrap();
+    let disk = Runtime::format_as_it_was(SimDisk::new(4000, 2), 3, &frde_json::to_vec(&saved_then), &[]).unwrap();
     let disk = with_events_as_an_earlier_version_wrote_them(disk, rt.into_device(), saved_then.events);
     let mut rt = fos_sim::open(disk, now, EXTENSIONS).ok().unwrap().0;
     assert_eq!(rt.kept().number_of_the_last_saved_state(), saved_then.events);
@@ -280,7 +280,7 @@ fn the_database_itself_says_which_kinds_of_things_it_has() {
     let written = rows_of_things(rt.look(&Question::Things { under: "k/".into(), known: None, most: ALL }).shown);
     assert_eq!(written.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["k/f/", "k/s/", "k/v/"]);
     let (number, now) = (rt.kept().last_number() + 1, rt.state().now as i64);
-    let note = fos_json::json!({"at": now, "by": "user", "event": "file_written", "path": "one", "content": "1"}).to_string();
+    let note = frde_json::json!({"at": now, "by": "user", "event": "file_written", "path": "one", "content": "1"}).to_string();
     let mut db = Db::open(rt.into_device(), |_, _| ()).ok().unwrap().db;
     let deals = [Write::at_all_times(b"k/deal/", 0, Value::Bytes(br#"{"called": "Deals", "icon": "banknote"}"#)), Write::at_all_times(b"k/f/", 0, Value::Bytes(br#"{"called": "Papers", "icon": "book"}"#))];
     db.commit(now, &[Tx { partition: 0, tenant: 0, note: note.as_bytes(), number: Some(number), time: Some(now), writes: &deals, ..Default::default() }]).unwrap();
@@ -303,7 +303,7 @@ fn everything_it_can_ask(rt: &mut Runtime<SimDisk>, name: &str) -> String {
         all.push(Question::Differences { since: known.unwrap_or(0), until: last, most: ALL });
         all.push(Question::Transaction { number: known.unwrap_or(0), most: ALL });
     }
-    all.iter().map(|q| fos_json::to_string(&rt.look(q))).collect()
+    all.iter().map(|q| frde_json::to_string(&rt.look(q))).collect()
 }
 
 #[test]
@@ -334,11 +334,11 @@ fn nothing_that_is_said_about_an_event_has_what_is_being_erased() {
     let mut rt = machine(4000, 1);
     does(&mut rt, write("diary", "a swordfish"));
     let (number, now) = (rt.kept().last_number() + 1, rt.state().now as i64);
-    let note = fos_json::json!({"at": now, "by": "system", "event": "turn_feedback", "turn": 1, "text": "diary has \"a swordfish\" on line 1"}).to_string();
+    let note = frde_json::json!({"at": now, "by": "system", "event": "turn_feedback", "turn": 1, "text": "diary has \"a swordfish\" on line 1"}).to_string();
     let mut db = Db::open(rt.into_device(), |_, _| ()).ok().unwrap().db;
     db.commit(now, &[Tx { partition: 0, tenant: 0, note: note.as_bytes(), number: Some(number), time: Some(now), ..Default::default() }]).unwrap();
     let mut rt = fos_sim::open(db.into_device(), now as u64, EXTENSIONS).ok().unwrap().0;
-    let said = |rt: &mut Runtime<SimDisk>| [Question::Transactions { until: None, most: ALL }, Question::Transaction { number, most: ALL }, Question::History { name: "s/turns".into(), most: ALL }].map(|q| fos_json::to_string(&rt.look(&q))).concat();
+    let said = |rt: &mut Runtime<SimDisk>| [Question::Transactions { until: None, most: ALL }, Question::Transaction { number, most: ALL }, Question::History { name: "s/turns".into(), most: ALL }].map(|q| frde_json::to_string(&rt.look(&q))).concat();
     assert!(said(&mut rt).matches("swordfish").count() >= 3, "there is nothing to hide");
     does(&mut rt, Command::FileErase { path: "diary".into() });
     assert!(rt.state().erasing.contains_key("diary"));
@@ -351,7 +351,7 @@ fn no_question_changes_anything_or_ends_the_machine() {
     let (mut rng, mut then) = (Rng::new(7), BTreeMap::new());
     let mut rt = machine(4000, 7);
     a_day(&mut rt, &mut rng, 80, &mut then);
-    let before = (rt.kept().last_number(), fos_json::to_string(rt.state()));
+    let before = (rt.kept().last_number(), frde_json::to_string(rt.state()));
     let names = ["", "f/", "f/note 1", "s/", "s/events", "v/", "é", "\0", "f/note 1\0", "role/", "user/viewer", "forget/", &"x".repeat(100_000)].map(String::from);
     for _ in 0..4000 {
         let mut n = || *rng.pick(&[0, 1, 2, 50, before.0, before.0 + 1, u64::MAX - 1, u64::MAX]);
@@ -369,7 +369,7 @@ fn no_question_changes_anything_or_ends_the_machine() {
         };
         rt.look(&q);
     }
-    assert!((rt.kept().last_number(), fos_json::to_string(rt.state())) == before);
+    assert!((rt.kept().last_number(), frde_json::to_string(rt.state())) == before);
     let mut rt = fos_sim::open(rt.into_device(), NOW * 2, EXTENSIONS).ok().unwrap().0;
     assert_eq!(files(rt.state()), then.pop_last().unwrap().1);
     assert!(rt.look(&Question::Value { name: "user/viewer".into(), known: None, most: 9 }).shown == Shown::Not("There was nothing with this name then.".into()));
@@ -420,7 +420,7 @@ fn what_is_only_true_for_some_time_says_from_when_until_when() {
     let mut rt = machine(4000, 1);
     does(&mut rt, write("one", "1"));
     let (first, now) = (rt.kept().last_number() + 1, rt.state().now as i64);
-    let note = fos_json::json!({"at": now, "by": "user", "event": "file_written", "path": "one", "content": "2"}).to_string();
+    let note = frde_json::json!({"at": now, "by": "user", "event": "file_written", "path": "one", "content": "2"}).to_string();
     let (today, next_month) = ((now - 100, now + 100), (now + 100, FOREVER));
     let mut db = Db::open(rt.into_device(), |_, _| ()).ok().unwrap().db;
     for (number, all) in [(first, vec![(today, "premium 31")]), (first + 1, vec![(today, "premium 35"), (next_month, "premium 40")])] {
@@ -450,7 +450,7 @@ impl Wire {
     }
     fn says(&mut self, who: u32, note: Note) {
         let now = self.rt.state().now;
-        self.door.hear(&mut self.rt, now, &say(who, fos_json::to_string(&note).as_bytes())).unwrap();
+        self.door.hear(&mut self.rt, now, &say(who, frde_json::to_string(&note).as_bytes())).unwrap();
     }
     fn hears(&mut self) -> Vec<(u32, u64, Looked)> {
         let now = self.rt.state().now;
@@ -458,7 +458,7 @@ impl Wire {
         self.door.step(&mut self.rt, now, 0).unwrap();
         Lines::new(64 << 20).read(&self.door.send(usize::MAX)).into_iter().filter_map(|l| match l {
             Line::Start => None,
-            Line::Said(who, note) => match fos_json::from_slice::<Note>(&note).unwrap() {
+            Line::Said(who, note) => match frde_json::from_slice::<Note>(&note).unwrap() {
                 Note::Told { n, looked, .. } => Some((who, n, *looked)),
                 other => panic!("a viewer is told {other:?}"),
             },

@@ -2,7 +2,7 @@ use crate::{
     heap::{Cell, Value, S},
     run::{GlobalNow, Machine, Res},
 };
-use fos_json::{json, Map, Value as Json};
+use frde_json::{json, Map, Value as Json};
 
 const DEEPEST: u32 = 60;
 const MOST_MEMORY_FOR_WHAT_IS_SAVED: usize = 48 << 20;

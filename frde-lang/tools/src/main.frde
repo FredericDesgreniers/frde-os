@@ -1,10 +1,11 @@
-//! What `./do` starts first. It makes and tries the compiler, the layers and their tests, and hands everything else to `xtask`.
+//! What `./do` starts first. It makes and tries the compiler, the layers and their tests, and hands everything else to the tool that the repo names.
 use frde_tools::{
     compiler::{self, Compile},
-    layers::{Layers, Tests},
-    nights, profile, run::done, system,
+    layers::{all_that_it_names, language as where_the_language_is, Layers, Tests},
+    profile,
+    run::done,
     tests_of::{self, Language},
-    tests_of_layers, Res,
+    tests_of_layers, tool, Res,
 };
 use std::{
     os::unix::process::CommandExt,
@@ -14,21 +15,17 @@ use std::{
 
 const WORDS: &str = "To work on the language and the layers:
 
-  ./do test [layer [file, or inside [names]]]   the layers' own tests. With a whole path, the tests in that file, as if they were some of that layer
+  ./do test [layer [file, or inside [names]]]   the layers' own tests, or all of a repo inside this one. With a whole path, the tests in that file, as if they were some of that layer
   ./do language [test [words]]        the compiler's own tests, or one of: NAMES. sound and doubt are only for whoever changes what makes functions fast
   ./do compiler                       the compiler makes itself, to frde-lang/target/frde
   ./do compile <layer> [--words] [--features=x] [--tests=file|inside] [words for the compiler]
                                       compiles the layers up to this one, or only says what the compiler is given
   ./do program <layer> <file> [args]  runs a program that can use the layers up to this one
   ./do app <file> [-o <app>] [--asks <address>]
-                                      makes an app that can use the database and the components of our pages
+                                      makes an app that can use each layer that it names
   ./do profile <layer> <file> [args]  says where the time goes in it
-  ./do kernel | page | apps [file]    builds one of these, and keeps what didn't change
-  ./do sure [how many]                how much of the system is shown to never fail, and what isn't clear
   ./do install [folder]               installs frde and its library for you alone, in ~/.local or that folder
   ./do release                        makes the compilers that others start from
-  ./do fonts                          makes the small fonts from the whole ones
-  ./do night [on] | search [on]       every test there is, or a search for mistakes in what is drawn. on does it every night
 ";
 
 fn absolute(path: &str) -> PathBuf {
@@ -48,23 +45,8 @@ fn compile(root: &Path, words: &[String]) -> Res<()> {
         None => (vec![], more.iter().map(|w| &w[..]).collect()),
     };
     let for_the_compiler: Vec<_> = rest.into_iter().filter(|w| !["--features=", "--tests="].iter().any(|s| w.starts_with(s))).collect();
-    let to = to.first().map_or_else(|| root.join("frde-lang/target").join(layer), |t| absolute(t));
+    let to = to.first().map_or_else(|| where_the_language_is(root).join("target").join(layer), |t| absolute(t));
     Compile::by_hand(layers)?.to(&to, &for_the_compiler)
-}
-
-fn build(root: &Path, what: &str, to: Option<&String>) -> Res<()> {
-    let (layer, file) = match what {
-        "kernel" => ("kernel", "kernel.efi"),
-        "page" => ("web", "web.wasm"),
-        _ => ("run", "apps.wasm"),
-    };
-    let to = to.map_or_else(|| frde_tools::folder_for(root.join("frde-lang/target/run")).map(|f| f.join(file)), |t| Ok(absolute(t)))?;
-    let with = Compile::by_hand(Layers::up_to(root, layer))?;
-    match what {
-        "kernel" => system::kernel(&with, &std::env::var("FEATURES").unwrap_or_default(), &to),
-        "page" => system::page(&with, &to),
-        _ => system::apps_for_pages(&with, &to),
-    }
 }
 
 fn language(root: &Path, words: &[String]) -> Res<()> {
@@ -79,10 +61,9 @@ fn language(root: &Path, words: &[String]) -> Res<()> {
 }
 
 fn app(root: &Path, file: &str, words: &[String]) -> Res<()> {
-    let of_the_page = ["web-ui", "web-data"].map(|layer| format!("fos_{}=../crates/{layer}/src/lib.frde", layer.replace('-', "_")));
     let name = Path::new(file).file_stem().ok_or(format!("{file} isn't a program"))?;
     let to = if words.iter().any(|w| w == "-o") { vec![] } else { vec!["-o".to_string(), absolute("").join(name).display().to_string()] };
-    done(Command::new(compiler::make(root)?).current_dir(root.join("frde-lang")).args(["build", "--app"]).args(Layers::up_to(root, "db_server").words()?).args(of_the_page).arg(absolute(file)).args(words).args(to))
+    done(Command::new(compiler::make(root)?).current_dir(where_the_language_is(root)).args(["build", "--app"]).args(all_that_it_names(root, &absolute(file))?).arg(absolute(file)).args(words).args(to))
 }
 
 fn names_of_tests() -> String {
@@ -90,16 +71,18 @@ fn names_of_tests() -> String {
 }
 
 fn hand_over(root: &Path, words: &[String]) -> Res<()> {
-    let mut tool = Command::new(system::tool(root)?);
     if matches!(words.first().map(String::as_str), None | Some("help")) {
         eprintln!("{}", WORDS.replace("NAMES", &names_of_tests()));
     }
-    Err(format!("target/xtask: {}", tool.args(words).exec()))
+    match tool::of(root)? {
+        Some(tool) => Err(format!("{}: {}", tool.display(), Command::new(&tool).args(words).exec())),
+        None if words.is_empty() || words[0] == "help" => Ok(()),
+        None => Err(format!("there is no {}. ./do says what there is", words[0])),
+    }
 }
 
 fn run(root: &Path, words: &[String]) -> Res<()> {
     let rest = words.get(1..).unwrap_or_default();
-    let on = rest.first().is_some_and(|w| w == "on");
     match (words.first().map_or("", String::as_str), rest) {
         ("test", _) => tests_of_layers::run_those_of(root, rest),
         ("language", _) => language(root, rest),
@@ -108,15 +91,8 @@ fn run(root: &Path, words: &[String]) -> Res<()> {
         ("program", [layer, file, args @ ..]) => tests_of_layers::run_program(root, layer, &absolute(file), args),
         ("app", [file, args @ ..]) => app(root, file, args),
         ("profile", [layer, file, args @ ..]) => profile::show_where_the_time_goes(root, layer, &absolute(file), args),
-        (what @ ("kernel" | "page" | "apps"), _) => build(root, what, rest.first()),
-        ("sure", _) => system::how_much_never_fails(&Compile::by_hand(Layers::up_to(root, "kernel"))?, rest.first().and_then(|n| n.parse().ok()).unwrap_or(20)),
         ("install", _) => compiler::install(root, &rest.first().map_or_else(|| frde_tools::home().join(".local"), |t| absolute(t))).map(|said| println!("{said}")),
         ("release", _) => compiler::release(root),
-        ("fonts", _) => system::small_fonts(root),
-        ("night", _) if on => nights::every_test_every_night(root),
-        ("night", _) => nights::every_test(root),
-        ("search", _) if on => nights::search_every_night(root),
-        ("search", _) => nights::search(root, rest.first().map_or("main", String::as_str)),
         _ => hand_over(root, words),
     }
 }

@@ -7,7 +7,7 @@ use alloc::{
 };
 use fos_app::{labels_and_actions_of_all_that_can_be_pressed, Host, Program};
 use fos_ui::Node;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 pub const ALL_OF_IT: usize = usize::MAX;
 const CODE_SO_SHORT_THAT_IT_IS_SHOWN: usize = 3000;
@@ -44,7 +44,7 @@ pub fn describe(state: &State, name: &str, host: &dyn Host, most_for_variables: 
             out["buttons"] = labels_and_actions_of_all_that_can_be_pressed(&tree).into_iter().map(|(label, _)| label).take(60).collect();
             maps(v, &tree, most_for_variables, &mut out);
             let mut words_on_the_page = Vec::new();
-            add_words_on_the_page(&fos_json::to_value(&tree), &mut words_on_the_page);
+            add_words_on_the_page(&frde_json::to_value(&tree), &mut words_on_the_page);
             out["shows"] = cut(&words_on_the_page.join(" | "), 2000).into();
         }
         Err(e) => out["error"] = e.into(),

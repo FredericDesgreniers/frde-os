@@ -1,4 +1,4 @@
-use fos_web_db::{Changed, Did, Differs, Overview, PlaceWithOneQuestionAtATime as Place, Rows, Seen, Told, Version, WhatIsThere, WhatWasDone};
+use db_page::{Changed, Did, Differs, Overview, PlaceWithOneQuestionAtATime as Place, Rows, Seen, Told, Version, WhatIsThere, WhatWasDone};
 
 // WHY: no server runs these. The script around the page (`db.html`) gives each question to the machine in this browser, or to the one that the page came from.
 fn nobody<T>() -> Told<T> {

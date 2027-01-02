@@ -1,4 +1,4 @@
-#[path = "../../run/tests/cost/mod.frde"]
+#[path = "../../../frde-lang/libraries/cost.frde"]
 mod cost;
 use fos_sim::Rng;
 use std::alloc::{GlobalAlloc, Layout};

@@ -6,7 +6,7 @@ use crate::{
     Fonts, Op, Rect, Style, Target, What,
 };
 use alloc::{string::String, vec::Vec};
-use fos_json::{FromJson, ToJson, Value};
+use frde_json::{FromJson, ToJson, Value};
 use fos_picture::fit;
 
 const LARGEST_SIDE: i32 = 4000;

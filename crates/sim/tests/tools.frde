@@ -1,9 +1,9 @@
-#[path = "../../run/tests/cost/mod.frde"]
+#[path = "../../../frde-lang/libraries/cost.frde"]
 mod cost;
 use cost::{most_megabytes, worked};
 use fos_harness::*;
 use fos_sim::disk::{HoldsText, SimDisk};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const A_LARGE_FILE: usize = 256 * 1024;
 const MANY_APPS: usize = 64;
@@ -356,7 +356,7 @@ fn the_web_keeps_no_words_of_a_file() {
         if known {
             d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
         }
-        for mut left in [d.call.request.clone(), fos_json::to_value(d.rt.state())] {
+        for mut left in [d.call.request.clone(), frde_json::to_value(d.rt.state())] {
             let _the_chat_keeps_whom_a_message_was_for = left["chat"].take();
             assert!(!left.to_string().contains("xyzzy"), "{code}: {left}");
         }
@@ -374,7 +374,7 @@ fn a_wrong_reply_is_not_quoted() {
         let told = d.call.request["results"].to_string();
         assert!(told.contains("the reply ") && told.len() < 300 && !told.contains("xyzzy"), "{told:.300}");
         d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
-        assert!(!fos_json::to_string(d.rt.state()).contains("xyzzy"), "{reply:.60}");
+        assert!(!frde_json::to_string(d.rt.state()).contains("xyzzy"), "{reply:.60}");
     }
 }
 
@@ -441,7 +441,7 @@ fn erasing_a_file_takes_every_quote_along() {
         }
         d.give_and_see_the_results(json!([{"do": "file.erase", "path": "part"}, {"do": "file.erase", "path": "apps/Hi.js"}]));
         assert!(!d.call.request.to_string().contains("xyzzy"), "{way}");
-        let left = fos_json::to_string(d.rt.state());
+        let left = frde_json::to_string(d.rt.state());
         assert!(!left.contains("xyzzy"), "{way}: {left}");
         for n in 0..4000 {
             d.rt.pump(1000 + n * 100).unwrap();
@@ -521,10 +521,10 @@ fn after_an_erase(only_those_with: &[&str], names: &[&str]) {
     ways.extend([page(404), failed()].map(|r| (app.clone(), Some(r))));
     ways.push((save.clone(), Some(page(200))));
     for makes_a_command_of_the_answer in ["os({do: 'file.delete', path: e.body})", "os({do: e.body})", "if (e.tag == 't') os({do: 'web.request', tag: 'u', url: 'https://a.b/?q=' + e.body.slice(0, 7)})"] {
-        let app = fos_json::from_str(&app.to_string().replace("state.n++", makes_a_command_of_the_answer)).unwrap();
+        let app = frde_json::from_str(&app.to_string().replace("state.n++", makes_a_command_of_the_answer)).unwrap();
         ways.push((app, Some(page(404))));
     }
-    let keeps_the_answer = fos_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
+    let keeps_the_answer = frde_json::from_str::<Value>(&app.to_string().replace("state.n++", "state.n = e.body + e.error")).unwrap();
     ways.extend([page(404), failed()].map(|r| (keeps_the_answer.clone(), Some(r))));
     let has = |w: &(Value, Option<EffectResult>), what: &str| w.0.to_string().contains(what);
     assert!(only_those_with.iter().all(|o| ways.iter().any(|w| has(w, o))), "a way isn't there any more");
@@ -600,7 +600,7 @@ fn after_an_erase(only_those_with: &[&str], names: &[&str]) {
                         }
                         erase(&mut d, &mut asked, true);
                         let chat_keeps_why_it_did_not_get_there = matches!((answer, commands == send), (Some(EffectResult::Failed(_)), true));
-                        let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), fos_json::to_value(d.rt.state())];
+                        let mut left = [json!([d.call.request, asked.iter().map(|s| &s.request).collect::<Vec<_>>()]), frde_json::to_value(d.rt.state())];
                         left[0][0]["chat"].take();
                         left[1]["chat"].take();
                         assert!(!left.iter().any(|l| l.to_string().contains("xyzzy")), "{what}: {left:?}");
@@ -646,7 +646,7 @@ fn code_may_have_words_of_deleted_files() {
                 d.give_and_see_the_results(json!([{"do": "app.try", "code": code}, {"do": "run", "code": code}]));
                 user(&mut d, Command::FileErase { path: name.into() });
                 d.give_and_see_the_results(json!([{"do": "file.list"}]));
-                let left = [d.call.request.to_string(), fos_json::to_string(d.rt.state())];
+                let left = [d.call.request.to_string(), frde_json::to_string(d.rt.state())];
                 assert!(!left.iter().any(|l| l.contains("xyzzy")), "{code}, {deleted}: {left:?}");
             }
         }
@@ -668,7 +668,7 @@ fn code_may_have_words_of_files_that_were_shown() {
         d.give_and_see_the_results(json!([{"do": "view.save", "name": "A", "code": app}]));
         assert!(d.give(command.clone()).contains("xyzzy") || command["do"] != "run", "{command}");
         d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
-        let mut state = fos_json::to_value(d.rt.state());
+        let mut state = frde_json::to_value(d.rt.state());
         let _an_app_keeps_what_it_stopped_with = state["views"].take();
         for l in [d.call.request["results"].to_string(), state["turns"].to_string()] {
             assert!(!l.contains("xyzzy"), "{command}: {l}");
@@ -691,7 +691,7 @@ fn code_may_have_words_that_apps_showed() {
         assert!(d.call.request.to_string().contains("xyzzy"), "{shows}");
         assert!(d.give(json!({"do": "run", "code": "print('xyzzy')"})).contains("xyzzy"));
         d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
-        let turns = fos_json::to_string(&d.rt.state().turns);
+        let turns = frde_json::to_string(&d.rt.state().turns);
         assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{shows}: {turns}");
     }
 }
@@ -715,7 +715,7 @@ fn code_may_have_words_of_requests_in_doubt() {
     assert!(d.call.request["unsettled"].to_string().contains("xyzzy"), "{}", d.call.request);
     assert!(d.give(json!({"do": "run", "code": "print('xyzzy')"})).contains("xyzzy"));
     d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
-    let turns = fos_json::to_string(&d.rt.state().turns);
+    let turns = frde_json::to_string(&d.rt.state().turns);
     assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{turns}");
 }
 
@@ -728,7 +728,7 @@ fn what_apps_say_may_have_words_of_files() {
         d.give_and_see_the_results(json!([command]));
         assert!(d.call.request["results"].to_string().contains("xyzzy"), "{command}: {}", d.call.request["results"]);
         d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
-        let turns = fos_json::to_string(&d.rt.state().turns);
+        let turns = frde_json::to_string(&d.rt.state().turns);
         assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{command}: {turns}");
     }
 }
@@ -786,7 +786,7 @@ fn what_is_said_with_the_name_of_an_answer_leaves_with_the_file() {
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
         }
-        assert!(!fos_json::to_string(&d.rt.state().turns).contains("xyzzy"), "late: {late}");
+        assert!(!frde_json::to_string(&d.rt.state().turns).contains("xyzzy"), "late: {late}");
         assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "late: {late}: it's still on the disk");
     }
 }
@@ -837,7 +837,7 @@ fn what_is_said_of_a_long_answer_leaves_with_the_file() {
                 assert!(now < 2_000_000, "erasing never ends");
                 drop(d.rt.pump(now).unwrap());
             }
-            let turns = fos_json::to_string(&d.rt.state().turns);
+            let turns = frde_json::to_string(&d.rt.state().turns);
             assert!(!turns.contains("xyzzy"), "{way}, late: {late}");
             assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{way}, late: {late}: it's still on the disk");
         }
@@ -895,7 +895,7 @@ fn what_is_said_with_the_name_of_an_answer_that_came_later_leaves_with_the_file(
     assert!(said.contains("xyzzy null"), "{said}");
     user(&mut d, Command::FileDelete { path });
     user(&mut d, Command::FileErase { path: "diary".into() });
-    let turns = fos_json::to_string(&d.rt.state().turns);
+    let turns = frde_json::to_string(&d.rt.state().turns);
     assert!(!turns.contains("xyzzy null"), "{turns}");
 }
 
@@ -958,7 +958,7 @@ fn leaves_with_the_file(cases: &[&str]) {
             assert!(now < 2_000_000, "erasing never ends");
             drop(d.rt.pump(now).unwrap());
         }
-        assert!(!fos_json::to_string(&d.rt.state().turns).contains("xyzzy"), "{case}");
+        assert!(!frde_json::to_string(&d.rt.state().turns).contains("xyzzy"), "{case}");
         assert!(!d.rt.into_device().holds_even_packed("xyzzy"), "{case}: it's still on the disk");
     }
 }
@@ -1013,7 +1013,7 @@ fn long_words_of_an_app_leave_with_the_file() {
         let mut d = Desk::with_files_that_the_model_is_not_shown(&[("diary", "dear xyzzy")], 131_072);
         for command in [json!({"do": "view.save", "name": "R", "code": app}), json!({"do": "app.key", "name": "R", "key": key}), json!({"do": "file.erase", "path": "diary"})] {
             if key == "a" || command["do"] != "file.erase" {
-                assert!(matches!(d.rt.submit(1000, Actor::User, fos_json::from_value(command).unwrap()).unwrap(), Outcome::Done(_)));
+                assert!(matches!(d.rt.submit(1000, Actor::User, frde_json::from_value(command).unwrap()).unwrap(), Outcome::Done(_)));
             }
         }
         assert!(d.rt.state().turns.values().any(|t| t.prompt.starts_with("well well")));
@@ -1092,7 +1092,7 @@ fn what_waits_counts_what_it_was_made_from() {
     let code = "files().forEach(f => read(f)); for (let n = 0; n < 200; n++) os({do: 'message.send', to: 'amy', body: `${n}`})";
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
     let s = d.rt.state();
-    let takes = fos_json::to_string(&s.effects).len();
+    let takes = frde_json::to_string(&s.effects).len();
     assert!(s.effects.len() == 200 && takes > 1_500_000 && takes < 2 * s.stored_bytes(), "{takes} bytes, and {} counted", s.stored_bytes());
 }
 
@@ -1139,13 +1139,13 @@ fn going_without_an_account_brings_nothing_back() {
     d.rt.person_can_be_asked_for(Some("google"));
     d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"commands": [{"do": "run", "code": code}]}).to_string())).unwrap();
     assert_eq!(d.rt.pump(1000).unwrap(), [], "it waits for the account");
-    let skip = fos_json::from_value(json!({"do": "account.skip", "account": "google"})).unwrap();
+    let skip = frde_json::from_value(json!({"do": "account.skip", "account": "google"})).unwrap();
     assert!(matches!(d.rt.submit(1000, Actor::User, skip).unwrap(), Outcome::Done(_)));
     d.call = d.rt.pump(1000).unwrap().pop().unwrap();
     let told = d.call.request["results"].to_string();
     assert!(told.contains("q=xyzzy failed: asked to connect google"), "{told}");
     d.give_and_see_the_results(json!([{"do": "file.erase", "path": "diary"}]));
-    let turns = fos_json::to_string(&d.rt.state().turns);
+    let turns = frde_json::to_string(&d.rt.state().turns);
     assert!(!turns.contains("xyzzy") && !d.call.request["results"].to_string().contains("xyzzy"), "{turns}");
 }
 
@@ -1281,7 +1281,7 @@ fn errors_of_the_service_leave_with_the_file() {
                 break;
             }
         }
-        let mut state = fos_json::to_value(d.rt.state());
+        let mut state = frde_json::to_value(d.rt.state());
         assert_eq!(state["chat"].take().to_string().contains("xyzzy"), !before && gives_up);
         assert!(!gives_up || state["signals"].to_string().contains("A request to the agent failed."), "apps only hear that it gave up: {state}");
         if !before {
@@ -1294,7 +1294,7 @@ fn errors_of_the_service_leave_with_the_file() {
                 assert!(!s.request.to_string().contains("xyzzy"));
             }
         }
-        let mut state = fos_json::to_value(d.rt.state());
+        let mut state = frde_json::to_value(d.rt.state());
         state["chat"].take();
         let without_the_chat_which_is_kept = state;
         assert!(!without_the_chat_which_is_kept.to_string().contains("xyzzy"), "{before}: {without_the_chat_which_is_kept}");
@@ -1411,7 +1411,7 @@ fn an_error_is_short() {
     let said = d.give(json!({"do": long}));
     assert!(said.contains("unknown variant") && said.len() < 3000, "{} bytes", said.len());
     let gives = "const k = 'x'.repeat(190000); function key() { for (let i = 0; i < 20; i++) os({do: k}) } function view() { return ['x'] }";
-    let trial = |n: usize| fos_json::from_value(json!({"do": "app.try", "code": gives, "inputs": vec![json!({"key": "a"}); n]})).unwrap();
+    let trial = |n: usize| frde_json::from_value(json!({"do": "app.try", "code": gives, "inputs": vec![json!({"key": "a"}); n]})).unwrap();
     let most = most_megabytes(|| {
         let Outcome::Rejected(why) = d.rt.submit(2000, Actor::User, trial(60)).unwrap() else { panic!("it told all of it") };
         assert!(why.contains("give fewer inputs") && why.len() < 400_000, "{} bytes", why.len());
@@ -1540,7 +1540,7 @@ fn busy_apps_hold_nobody_up() {
     let before = (vars(&d, "n"), vars(&d, "t"));
     let (mut waits, mut busy, mut asked) = (vec![], 0, None);
     let nobody_answers_this = json!({"do": "web.request", "url": "https://x.test/"});
-    d.rt.submit(now, Actor::User, fos_json::from_value(nobody_answers_this).unwrap()).unwrap();
+    d.rt.submit(now, Actor::User, frde_json::from_value(nobody_answers_this).unwrap()).unwrap();
     let (mut started, mut ended_after) = (None, None);
     for n in 0..22 {
         now += 12_000;
@@ -1736,7 +1736,7 @@ fn apps_that_come_back_hold_nobody_up() {
         for n in 0..5 {
             now += 2000;
             for event in [without, with] {
-                let done = d.timed(|rt| rt.submit(now, Actor::User, fos_json::from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap());
+                let done = d.timed(|rt| rt.submit(now, Actor::User, frde_json::from_value(json!({"do": "rewind", "event": event})).unwrap()).unwrap());
                 assert!(matches!(done, Outcome::Done(_)), "{done:?}");
             }
             assert!(d.rt.state().views.len() > 28);
@@ -1926,12 +1926,12 @@ fn a_draft_imports_the_same_files() {
 #[test]
 fn results_from_before_they_had_their_command_are_read() {
     let old = json!({"prompt": "p", "steps": 1, "feedback": ["a contains:\nx"]});
-    let t: Turn = fos_json::from_value(old).unwrap();
+    let t: Turn = frde_json::from_value(old).unwrap();
     assert_eq!((t.feedback[0].text.as_str(), t.feedback[0].did.as_str(), t.oldest_that_had_to_go), ("a contains:\nx", "", 0));
-    let now: Turn = fos_json::from_value(fos_json::to_value(&t)).unwrap();
+    let now: Turn = frde_json::from_value(frde_json::to_value(&t)).unwrap();
     assert_eq!(now, t);
     let event = r#"{"at": 1, "by": {"agent": {"turn": 1}}, "event": "turn_feedback", "turn": 1, "text": "x"}"#;
-    assert!(fos_json::from_str::<Event>(event).is_ok());
+    assert!(frde_json::from_str::<Event>(event).is_ok());
 }
 
 #[test]
@@ -1966,13 +1966,13 @@ fn whoever_looks_something_up_gets_to_answer() {
     looks.extend(["print(Math.cos(0))", "print('os() is a function')"].map(|code| json!({"do": "run", "code": code})));
     looks.push(json!({"do": "run", "file": "s.js"}));
     looks.extend([json!({"do": "history.read", "ago": 0, "file": "notes.txt"}), json!({"do": "history.find", "text": "notes"}), json!({"do": "result.read", "n": 1})]);
-    let all_commands = fos_json::from_value::<Command>(json!({"do": "?"})).unwrap_err().to_string();
+    let all_commands = frde_json::from_value::<Command>(json!({"do": "?"})).unwrap_err().to_string();
     let named_like_a_look = all_commands.split('`').filter(|c| [".read", ".find", ".list"].iter().any(|end| c.ends_with(end)));
     named_like_a_look.for_each(|c| assert!(looks.iter().any(|l| l["do"] == c), "{c}"));
     let ends = [json!({"do": "theme.set", "name": "light"}), json!({"do": "run", "code": "print('saved'); os({do: 'file.write', path: 'a', content: 'b'})"}), json!({"do": "view.read", "name": "V", "save": "v.js"}), json!({"do": "run", "code": "const go = os; go({do: 'file.write', path: 'a', content: 'b'}); print('x')"})];
     for (command, is_asked_again) in looks.iter().map(|c| (c, true)).chain(ends.iter().map(|c| (c, false))) {
         let mut d = Desk::new(&[("notes.txt", "Buy stamps"), ("s.js", "print(read('notes.txt'))")]);
-        d.rt.submit(1000, Actor::User, fos_json::from_value(json!({"do": "view.save", "name": "V", "tree": {"type": "text", "text": "hello"}})).unwrap()).unwrap();
+        d.rt.submit(1000, Actor::User, frde_json::from_value(json!({"do": "view.save", "name": "V", "tree": {"type": "text", "text": "hello"}})).unwrap()).unwrap();
         d.rt.effect_done(1000, d.call.id, EffectResult::Ok(json!({"say": "One moment.", "commands": [{"do": "plan", "text": "look"}, command], "done": true}).to_string())).unwrap();
         assert_eq!(!d.rt.state().turns.is_empty(), is_asked_again, "{command}");
         assert!(d.rt.state().turns.values().all(|t| t.feedback.iter().all(|f| !f.text.contains("rejected"))), "{command}");
@@ -1984,7 +1984,7 @@ fn a_request_names_100_views_and_says_how_many_there_are() {
     let mut d = Desk::new(&[]);
     for n in 0..104 {
         let view = json!({"do": "view.save", "name": format!("v{n:03}"), "tree": {"type": "text", "text": "hello"}});
-        d.rt.submit(1000, Actor::User, fos_json::from_value(view).unwrap()).unwrap();
+        d.rt.submit(1000, Actor::User, frde_json::from_value(view).unwrap()).unwrap();
     }
     let all = d.give(json!({"do": "run", "code": "print(Object.keys(system().views).join(' '))"}));
     let named = d.call.request["views"].as_array().unwrap();

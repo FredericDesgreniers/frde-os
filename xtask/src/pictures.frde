@@ -1,5 +1,5 @@
 use crate::{fetch::{anywhere, fetch_from}, t3::T3};
-use fos_json::Value;
+use frde_json::Value;
 use fos_net::{Request, Url, MAX_BODY};
 use std::{net::{IpAddr, SocketAddr}, time::{Duration, Instant}};
 
@@ -39,7 +39,7 @@ fn from_the_web(from: &str) -> Result<Vec<u8>, String> {
 }
 
 pub fn answer(t3: &T3, asked: &[u8]) -> (&'static str, Vec<u8>) {
-    let v: Value = fos_json::from_slice(asked).unwrap_or_default();
+    let v: Value = frde_json::from_slice(asked).unwrap_or_default();
     let from = v["from"].as_str().unwrap_or("");
     let file = if from.starts_with("t3://") { t3.picture(from) } else { from_the_web(from) };
     match file {
@@ -74,7 +74,7 @@ mod tests {
         }));
         let t3 = T3::default();
         for from in [format!("https://127.0.0.1:{port}/x.png"), format!("https://localhost:{port}/x.png"), format!("https://[::ffff:127.0.0.1]:{port}/"), format!("http://127.0.0.1:{port}/x.png"), format!("https://2130706433:{port}/"), "file:///etc/passwd".into(), "".into(), "t3://threads/x/pictures/y".into()] {
-            let (status, body) = answer(&t3, fos_json::json!({"from": from}).to_string().as_bytes());
+            let (status, body) = answer(&t3, frde_json::json!({"from": from}).to_string().as_bytes());
             assert_eq!(status, "502 Bad Gateway", "{from}: {}", String::from_utf8_lossy(&body));
         }
         assert_eq!(answer(&t3, b"\xff[").0, "502 Bad Gateway");

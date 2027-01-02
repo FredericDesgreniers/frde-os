@@ -3,7 +3,7 @@ use alloc::{
     format,
     string::{String, ToString},
 };
-use fos_json::{FromJson, ToJson, Value as Json};
+use frde_json::{FromJson, ToJson, Value as Json};
 
 const NO_FILE_IS_CALLED_THIS: char = '\u{0}';
 const FOUND: char = '=';
@@ -34,13 +34,13 @@ pub struct Question {
 }
 impl Question {
     pub fn as_name_to_read(&self) -> Option<String> {
-        let all = fos_json::to_value(self);
+        let all = frde_json::to_value(self);
         length_up_to(&all, LONGEST_NAME_OF_A_FILE - 1)?;
         Some(format!("{NO_FILE_IS_CALLED_THIS}{all}"))
     }
     pub fn from_name(name: &str) -> Option<Result<Question, String>> {
         let asked = name.strip_prefix(NO_FILE_IS_CALLED_THIS)?;
-        Some(fos_json::from_str(asked).map_err(|e| e.to_string()))
+        Some(frde_json::from_str(asked).map_err(|e| e.to_string()))
     }
 }
 

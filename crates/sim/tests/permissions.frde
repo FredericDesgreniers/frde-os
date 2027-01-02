@@ -1,5 +1,5 @@
 use fos_harness::*;
-use fos_json::{from_value, json, to_value, Value};
+use frde_json::{from_value, json, to_value, Value};
 use fos_sim::{disk::SimDisk, passkey::{hash, passkey, web, yes, UnsignedAnswer, CHECKS}};
 
 const NOW: u64 = 1_790_000_000_000;

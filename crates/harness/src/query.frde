@@ -11,7 +11,7 @@ use alloc::{
 };
 use core::cell::{Cell, RefCell};
 use fos_app::{Answer, Host, Input, Question, Spaces, Topic};
-use fos_json::{json, Map, Value};
+use frde_json::{json, Map, Value};
 use frde_db::BlockDevice;
 
 const EVENTS_AT_ONCE: usize = 5000;
@@ -194,7 +194,7 @@ fn tell(n: u64, kind: &str, ev: &Event) -> Value {
     if let Some(app) = app {
         row["app"] = app.as_str().into();
     }
-    let mut all = fos_json::to_value(&ev.body);
+    let mut all = frde_json::to_value(&ev.body);
     if let Some(all) = all.as_object_mut() {
         for (key, v) in all.iter_mut() {
             if row.get(key).is_none() {

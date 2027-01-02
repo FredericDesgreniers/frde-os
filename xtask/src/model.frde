@@ -1,5 +1,5 @@
 use crate::fetch::{fetch, post};
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
 // WHY: of 12 cheap ones in December 2026, none was as good and faster. With less thought it's as good at
@@ -57,7 +57,7 @@ impl Model {
         ask.headers.push(("Authorization".into(), format!("Bearer {}", self.key)));
         let r = fetch(&ask, TIMEOUT).map_err(|e| format!("OpenRouter can't be reached: {e}"))?;
         let status = r.status;
-        let v: Value = fos_json::from_slice(&r.body).unwrap_or_default();
+        let v: Value = frde_json::from_slice(&r.body).unwrap_or_default();
         let choice = &v["choices"][0];
         // WHY: OpenRouter also puts a failure inside a successful answer.
         if let Some(why) = [&v["error"], &choice["error"]].iter().find_map(|e| e["message"].as_str()) {

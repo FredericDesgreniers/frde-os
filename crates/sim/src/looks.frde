@@ -2,7 +2,7 @@ use crate::{disk::SimDisk, photo::{photo_when_still, photo_of_the_whole_page, Ph
 use fos_harness::*;
 use fos_shell::{Key, Shell};
 use fos_ui::Fonts;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use std::thread;
 
 pub fn machine_with_only_a_theme(theme: &str) -> (Runtime<SimDisk>, u64) {

@@ -7,7 +7,7 @@ use alloc::{
     vec::Vec,
 };
 use core::cell::Cell;
-use fos_json::{json, FromJson, ToJson, Value as Json};
+use frde_json::{json, FromJson, ToJson, Value as Json};
 use fos_ui::Node;
 
 // WHY: an agent sees all of them in every step.
@@ -115,20 +115,20 @@ impl core::fmt::Debug for Spaces {
 }
 
 fn text(s: &str) -> String {
-    fos_json::to_string(s)
+    frde_json::to_string(s)
 }
 fn open(code: &str, born: u64) -> String {
     format!("[\"open\",{},{born}]", text(code))
 }
 fn run(vars: &Json, input: &Input) -> String {
-    format!("[\"run\",{vars},{}]", fos_json::to_string(input))
+    format!("[\"run\",{vars},{}]", frde_json::to_string(input))
 }
 
 fn lost_its_code() -> Fault {
     Fault::Broke("it lost its code".into())
 }
 pub fn names_of_files_for_a_space(host: &dyn Host) -> String {
-    fos_json::to_string(&host.files())
+    frde_json::to_string(&host.files())
 }
 
 impl Did {

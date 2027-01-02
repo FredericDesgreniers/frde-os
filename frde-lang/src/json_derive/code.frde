@@ -352,7 +352,7 @@ pub fn parse(s: TokenStream) -> Res<Type> {
     Ok(out)
 }
 
-const J: &str = "::fos_json";
+const J: &str = "::frde_json";
 const SOME: &str = "::core::option::Option::Some";
 const NONE: &str = "::core::option::Option::None";
 const OK: &str = "::core::result::Result::Ok";
@@ -468,9 +468,9 @@ fn names(all: &[Variant]) -> String {
     format!("&{:?}", all.iter().map(|v| v.name.as_str()).collect::<Vec<_>>())
 }
 
-const TAKE: &str = "fn take<O: ::fos_json::Object>(p: &mut Self::Partial, key: &str, o: &mut O) -> ::fos_json::Result<bool>";
-const START: &str = "fn start<S: ::fos_json::Source>(from: &S) -> ::fos_json::Result<Self::Partial>";
-const DONE: &str = "fn done(p: Self::Partial) -> ::fos_json::Result<Self>";
+const TAKE: &str = "fn take<O: ::frde_json::Object>(p: &mut Self::Partial, key: &str, o: &mut O) -> ::frde_json::Result<bool>";
+const START: &str = "fn start<S: ::frde_json::Source>(from: &S) -> ::frde_json::Result<Self::Partial>";
+const DONE: &str = "fn done(p: Self::Partial) -> ::frde_json::Result<Self>";
 
 fn from_struct(t: &Type, all: &[Field]) -> String {
     let r = code_to_read(all, t.default, t.strict);

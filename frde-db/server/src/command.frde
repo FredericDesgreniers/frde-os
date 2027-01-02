@@ -3,7 +3,7 @@ use crate::{
     socket::{serve, serve_whoever_waits_at, NOT_IN_STEP},
 };
 use db_client::Client;
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use std::{
     fs::{self, read_link},
     io::{stdin, Write},
@@ -39,7 +39,7 @@ While the database is away, as during an update, all but serve wait for it, up t
 A name that ends with / stands for all that begins with it. The database is in ~/.local/share/frde-db, or where FRDE_DB says.";
 
 fn value(said: &str) -> Json {
-    fos_json::from_str(said).unwrap_or_else(|_| json!(said))
+    frde_json::from_str(said).unwrap_or_else(|_| json!(said))
 }
 
 fn attribute_and_value(said: &str) -> Result<(&str, Json), String> {
@@ -80,7 +80,7 @@ impl Words {
 }
 
 fn print(line: &Json, out: &mut dyn Write) -> Result<(), String> {
-    writeln!(out, "{}", fos_json::to_string(line)).map_err(|e| e.to_string())
+    writeln!(out, "{}", frde_json::to_string(line)).map_err(|e| e.to_string())
 }
 
 fn prints_the_answer(question: Json, folder: &Path, out: &mut dyn Write) -> Result<(), String> {
@@ -181,7 +181,7 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             if sent.is_ok_and(|s| s.success()) { Ok(()) } else { Err("the snapshot wasn't sent whole".into()) }
         }
         "ask" => {
-            let question: Json = rest.first().ok_or(HELP).map(|q| fos_json::from_str(q).map_err(|e| e.to_string()))??;
+            let question: Json = rest.first().ok_or(HELP).map(|q| frde_json::from_str(q).map_err(|e| e.to_string()))??;
             if question.get("follow").is_some() { prints_the_news(question, folder, out, |_| false) } else { prints_the_answer(question, folder, out) }
         }
         _ => Err(HELP.into()),

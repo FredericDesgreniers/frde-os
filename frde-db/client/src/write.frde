@@ -1,5 +1,5 @@
 use crate::patience::at_random;
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use std::sync::{
     atomic::{AtomicU64, Ordering::Relaxed},
     OnceLock,

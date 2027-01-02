@@ -1,6 +1,6 @@
 use crate::{edit, ease::Ease, pane::Pane, Keys, Page, Shell};
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
-use fos_json::{FromJson, ToJson};
+use frde_json::{FromJson, ToJson};
 use fos_ui::{Node, Selection, Target};
 
 #[derive(Clone, Debug, Default, PartialEq, ToJson, FromJson)]

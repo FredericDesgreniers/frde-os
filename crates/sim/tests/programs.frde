@@ -1,6 +1,6 @@
 use fos_app::{base64, unbase64};
 use fos_harness::*;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 use fos_sim::{disk::{HoldsText, SimDisk}, rounds::rounds, Rng};
 
 struct Machine {
@@ -21,7 +21,7 @@ impl Machine {
     }
     fn does(&mut self, command: Value) -> Result<String, String> {
         self.now += 1000;
-        match self.rt.submit(self.now, Actor::User, fos_json::from_value(command).unwrap()).unwrap() {
+        match self.rt.submit(self.now, Actor::User, frde_json::from_value(command).unwrap()).unwrap() {
             Outcome::Done(said) => Ok(said),
             Outcome::Rejected(why) => Err(why),
         }
@@ -157,7 +157,7 @@ fn nothing_of_an_erased_file_comes_back_out_of_a_program() {
         m.ends(id, "hunter2", vec![("copy", After::Has(b"made".to_vec()))]);
         assert_eq!(m.file("copy").is_some(), is_kept);
         m.does(json!({"do": "file.erase", "path": "secret"})).ok();
-        assert!(!fos_json::to_string(m.rt.state()).contains("hunter2"), "the chat or the window still quotes it");
+        assert!(!frde_json::to_string(m.rt.state()).contains("hunter2"), "the chat or the window still quotes it");
         for _ in 0..200 {
             m.now += 1000;
             m.rt.pump(m.now).unwrap();
@@ -198,7 +198,7 @@ fn words_that_a_request_had_from_a_program_go_with_the_file() {
             drop(m.rt.pump(m.now).unwrap());
         }
         assert!(m.rt.state().erasing.is_empty());
-        let kept = fos_json::to_string(m.rt.state());
+        let kept = frde_json::to_string(m.rt.state());
         assert!(!kept.contains("xyzzy"), "{shown_in}: {kept}");
         assert!(!m.rt.into_device().holds_even_packed("xyzzy"), "{shown_in}: it's still on the disk");
     }

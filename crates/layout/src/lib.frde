@@ -24,7 +24,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_json::{Error, FromJson, Map, Sink, Source, ToJson, Value};
+use frde_json::{Error, FromJson, Map, Sink, Source, ToJson, Value};
 
 // WHY: it keeps the work of a layout small, whoever wrote it.
 pub const MAX_PANES: usize = 64;
@@ -363,14 +363,14 @@ impl Layout {
     }
 }
 
-pub fn asked(from: impl Source) -> fos_json::Result<Layout> {
+pub fn asked(from: impl Source) -> frde_json::Result<Layout> {
     let Layout(mut part) = Layout::read(from)?;
     part.make_home_the_empty_pane();
     Layout::checked(part).map_err(Error::new)
 }
 
 impl FromJson for Layout {
-    fn read<S: Source>(from: S) -> fos_json::Result<Self> {
+    fn read<S: Source>(from: S) -> frde_json::Result<Self> {
         Part::read(from.value()?, 0).and_then(Layout::checked).map_err(Error::new)
     }
 }

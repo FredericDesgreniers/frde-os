@@ -489,7 +489,7 @@ pub fn read_all(sources: &[Source]) {
         let m = new_module(sym(s.name), None, None, None, rust, false);
         FEATURES_BY_ROOT.write().unwrap().push((m, keep_all(s.features.iter().map(|f| sym(f)).collect())));
         if let Some(all) = &s.may_only_name {
-            uses.insert(m, all.iter().map(|u| sym(u)).chain([sym(s.name), kw::std, kw::core, kw::alloc]).collect());
+            uses.insert(m, all.iter().map(|u| sym(u)).chain([sym(s.name), kw::std, kw::core, kw::alloc, sym("web")]).collect());
         }
         let mut crates = CRATES.write().unwrap();
         crates.push((sym(s.name), m));

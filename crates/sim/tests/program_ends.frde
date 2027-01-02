@@ -1,7 +1,7 @@
 #[path = "../../linux/tests/kernels_heap/mod.frde"]
 mod kernels_heap;
 use fos_harness::*;
-use fos_json::json;
+use frde_json::json;
 use fos_sim::disk::SimDisk;
 use frde_db::{BlockDevice, IoError};
 use kernels_heap::{cpu, heap, on_the_kernels_heap, what_isnt_in_the_machine, KernelsHeap};
@@ -60,7 +60,7 @@ fn a_program_ends(one_piece: usize, the_rest: TheRest, ran: impl FnOnce(Given) -
             let mut rt = fos_sim::open(disk, 1000, &[]).ok().unwrap().0;
             rt.keep_news_from_now_on();
             rt.programs(1000, Some(Programs::on_a_disk("Tools", ["sh".to_string()].into_iter()))).unwrap();
-            let run = fos_json::from_value(json!({"do": "program.run", "args": ["sh"]})).unwrap();
+            let run = frde_json::from_value(json!({"do": "program.run", "args": ["sh"]})).unwrap();
             assert!(matches!(rt.submit(2000, Actor::User, run).unwrap(), Outcome::Done(_)));
             let id = rt.pump(3000).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Program(_))).unwrap().id;
             let given = rt.files_for_a_program(id).given;

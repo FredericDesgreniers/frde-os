@@ -1,0 +1,869 @@
+use crate::update::{from_before, lasts, moment, puts, removes, Left, Put, Update, Went};
+use frde_tools::{
+    folder_for, lock, new_folder,
+    run::{done, said},
+    there_at_once, with_ending, Res,
+};
+use std::{
+    fs,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::Duration,
+};
+
+// WHY: the system holds the socket, so whoever asks while the database starts again waits at it and isn't turned away.
+pub(crate) const SOCKET: (&str, &str) = ("frde-db.socket", "[Unit]
+Description=Where programs ask the database of this computer
+
+[Socket]
+ListenStream=%h/.local/share/frde-db/socket
+SocketMode=0600
+DirectoryMode=0700
+
+[Install]
+WantedBy=sockets.target
+");
+pub(crate) const SERVICE: (&str, &str) = ("frde-db.service", "[Unit]
+Description=The database of this computer
+Requires=frde-db.socket
+StartLimitIntervalSec=0
+
+[Service]
+ExecStart=%h/.local/bin/frde-db serve --on-stdin
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+Restart=always
+RestartSec=500ms
+
+[Install]
+WantedBy=default.target
+");
+
+pub struct Computer {
+    pub home: PathBuf,
+    pub systemctl: PathBuf,
+    pub ssh: PathBuf,
+    pub waits_for_a_copy: Duration,
+}
+
+pub(crate) type NumberOfTheNewestWrite = u64;
+
+struct Serves(Child);
+impl Drop for Serves {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+// WHY: where the file system can, a copy is made in one moment and takes no room, so it's what a power cut would leave.
+fn copy(from: &Path, to: &Path) -> Res<()> {
+    done(Command::new("cp").args(["--reflink=auto", "--sparse=always"]).arg(from).arg(to))
+}
+
+fn only_for_its_owner(folder: &Path) -> Res<()> {
+    fs::set_permissions(folder_for(folder)?, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", folder.display()))
+}
+
+pub(crate) fn number_in(answer: &str) -> Res<NumberOfTheNewestWrite> {
+    let number = answer.split("\"number\":").nth(1).and_then(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
+    number.ok_or(format!("the database says something else than how far it is: {answer}"))
+}
+
+// WHY: a later version may say more about each fact, and after since when it is.
+fn what_is_true(answer: &str) -> Vec<&str> {
+    const SINCE: &str = ",\"time\":";
+    let up_to_its_time = |l: &'_ str| l.rfind(SINCE).map(|at| at + SINCE.len()).map_or(l.len(), |at| at + l[at..].bytes().take_while(u8::is_ascii_digit).count());
+    let mut all: Vec<_> = answer.lines().filter(|l| l.starts_with("{\"entity\"")).map(|l| &l[..up_to_its_time(l)]).collect();
+    all.sort();
+    all
+}
+
+// WHY: a copy has such a name until an update ended well, and only then it may make room for a later one.
+const WHILE_UPDATING: &str = "while-updating-";
+const HAS_TO_HAVE: &str = "has-to-have";
+const LOST: &str = "before-something-was-lost-";
+
+impl Computer {
+    pub fn this_one() -> Computer {
+        Computer { home: frde_tools::home(), systemctl: "systemctl".into(), ssh: "ssh".into(), waits_for_a_copy: Duration::from_secs(300) }
+    }
+    pub(crate) fn program(&self) -> PathBuf {
+        self.home.join(".local/bin/frde-db")
+    }
+    fn unit(&self, name: &str) -> PathBuf {
+        self.home.join(".config/systemd/user").join(name)
+    }
+    pub(crate) fn data(&self) -> PathBuf {
+        self.home.join(".local/share/frde-db")
+    }
+    fn copies(&self) -> PathBuf {
+        with_ending(&self.data(), "-before-update")
+    }
+    fn copies_called(&self, name: &str) -> Vec<(NumberOfTheNewestWrite, PathBuf)> {
+        let all = fs::read_dir(self.copies()).into_iter().flatten().flatten();
+        let mut those: Vec<_> = all.filter_map(|f| Some((f.file_name().to_str()?.strip_prefix(name)?.parse().ok()?, f.path()))).collect();
+        those.sort();
+        those
+    }
+    fn keeps_a_copy(&self, is: &Path, at: NumberOfTheNewestWrite) -> Res<()> {
+        only_for_its_owner(&self.copies())?;
+        let to = self.copies().join(format!("{WHILE_UPDATING}{at}"));
+        // WHY: one that is there already holds the same, and is from before whatever went wrong since.
+        if !to.is_file() {
+            lasts(is)?;
+            there_at_once(is, &to)?;
+            lasts(&self.copies())?;
+        }
+        // WHY: more than a copy has may never be asked for, or a copy that is put back is refused.
+        if at > self.has_to_have() {
+            puts(&self.copies().join(HAS_TO_HAVE), format!("{at} {}", self.turn()).as_bytes(), false)?;
+        }
+        moment();
+        Ok(())
+    }
+    // WHY: it stays until all is well, also when a person puts the copy back, as whatever starts then has to have all of it too.
+    fn has_to_have(&self) -> NumberOfTheNewestWrite {
+        // WHY: what a copy has to have is for the computer that leads to say, and may be less than it had when it led. So that only counts for the same turn.
+        if self.is_a_copy() {
+            return 0;
+        }
+        let noted = fs::read_to_string(self.copies().join(HAS_TO_HAVE)).unwrap_or_default();
+        let (number, turn) = noted.trim().split_once(' ').unwrap_or((&noted, "0"));
+        if turn == self.turn() { number.trim().parse().unwrap_or(0) } else { 0 }
+    }
+    fn turn(&self) -> String {
+        let role = fs::read_to_string(self.data().join("database.copied-to")).unwrap_or_default();
+        role.lines().nth(2).unwrap_or("0").into()
+    }
+    fn all_is_well(&self) -> Res<()> {
+        for (_, copy) in self.copies_called(WHILE_UPDATING) {
+            there_at_once(&copy, &self.copies().join("database"))?;
+        }
+        removes(&self.copies().join(HAS_TO_HAVE))
+    }
+    fn has_all_of_it(&self, is_at: NumberOfTheNewestWrite) -> Res<()> {
+        if is_at >= self.has_to_have() { Ok(()) } else { Err(self.lost_something()) }
+    }
+    fn lost_something(&self) -> String {
+        let keeps = || -> Res<()> {
+            // WHY: the newest has all that was written, and an older one put back later would take the place of that.
+            if let Some((at, copy)) = self.copies_called(WHILE_UPDATING).pop() {
+                there_at_once(&copy, &self.copies().join(format!("{LOST}{at}")))?;
+                lasts(&self.copies())?;
+            }
+            moment();
+            self.takes_away_the_one_that_lost_something()
+        };
+        keeps().err().unwrap_or_else(|| self.what_to_do_after_a_loss())
+    }
+    // WHY: whatever it writes now would be missing once the copy is put back, and it may lose more each time it starts.
+    fn takes_away_the_one_that_lost_something(&self) -> Res<()> {
+        let (it, before) = (self.program(), from_before(&self.program()));
+        let is_the_one_to_go_back_to = it.is_file() && fs::read(&it).ok() == fs::read(&before).ok();
+        if is_the_one_to_go_back_to {
+            removes(&before)?;
+        }
+        moment();
+        removes(&it)?;
+        moment();
+        let _it_may_be_off_already = self.systemctl(&["stop", SOCKET.0, SERVICE.0]);
+        Ok(())
+    }
+    fn is_lost(&self) -> bool {
+        !self.copies_called(LOST).is_empty()
+    }
+    fn what_to_do_after_a_loss(&self) -> String {
+        let (copies, data) = (self.copies(), self.data().join("database"));
+        let copy = self.copies_called(LOST).pop().map_or(copies.clone(), |(_, copy)| copy);
+        format!("An update lost something that was written. So the database is off until somebody decides, and the program that did it is gone.\nFirst move {} somewhere else, as it may have what was written later. Then move {}, a copy from right before, to its place. Or if nothing is missing, only move the folder {} away. Then run ./do database.", data.display(), copy.display(), copies.display())
+    }
+
+    fn systemctl(&self, words: &[&str]) -> Res<()> {
+        done(Command::new(&self.systemctl).env("HOME", &self.home).arg("--user").args(words))
+    }
+    pub(crate) fn asks(&self, program: &Path, folder: &Path, words: &[&str]) -> Res<String> {
+        said(Command::new(program).env("HOME", &self.home).env("FRDE_DB", folder).args(words))
+    }
+    fn newest_write(&self, program: &Path, folder: &Path) -> Res<NumberOfTheNewestWrite> {
+        let is_a_copy = || folder.join("database.copies-from").is_file();
+        // WHY: one that led may find at its start that the other computer does now, and has whatever that one has.
+        let as_a_copy = || self.asks(program, folder, &["copies"]).map(|says| number_in(&says).unwrap_or(0));
+        if is_a_copy() {
+            return as_a_copy();
+        }
+        match self.asks(program, folder, &["look", "nothing"]) {
+            Err(_) if is_a_copy() => as_a_copy(),
+            says => number_in(&says?),
+        }
+    }
+    // WHY: who asks waits for long until somebody answers, also when that one is known to be gone.
+    fn newest_write_once_it_serves(&self, it: &mut Serves, asks: &Path, folder: &Path) -> Res<NumberOfTheNewestWrite> {
+        let mut asks = Command::new(asks).env("HOME", &self.home).env("FRDE_DB", folder).args(["look", "nothing"]).stdout(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+        loop {
+            let answered = asks.try_wait().map_err(|e| e.to_string())?.is_some();
+            if answered {
+                let out = asks.wait_with_output().map_err(|e| e.to_string())?;
+                return number_in(&String::from_utf8_lossy(&out.stdout));
+            }
+            if let Some(how) = it.0.try_wait().map_err(|e| e.to_string())? {
+                let _ = asks.kill();
+                let _ = asks.wait();
+                return Err(format!("it ended by itself, with {how}"));
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn serves(&self, program: &Path, folder: &Path) -> Res<Serves> {
+        const ENDS_WITH_US: [&str; 2] = ["--pdeathsig", "KILL"];
+        let mut c = Command::new("setpriv");
+        c.args(ENDS_WITH_US).arg(program).env("HOME", &self.home).env("FRDE_DB", folder).arg("serve").stdin(Stdio::null()).stdout(Stdio::null());
+        c.spawn().map(Serves).map_err(|e| format!("{}: {e}", program.display()))
+    }
+
+    fn a_copy_for(&self, name: &str, trial: &Path, of: &Path) -> Res<PathBuf> {
+        let folder = new_folder(trial.join(name))?;
+        copy(of, &folder.join("database"))?;
+        Ok(folder)
+    }
+
+    fn finds(&self, program: &Path, asks: &Path, trial: &Path, of: &Path) -> Res<NumberOfTheNewestWrite> {
+        let folder = self.a_copy_for("finds", trial, of)?;
+        self.newest_write_once_it_serves(&mut self.serves(program, &folder)?, asks, &folder)
+    }
+
+    // WHY: one that finds too little, or nothing, either can't read it or it's gone. The newest copy, which has all of it, tells these apart.
+    fn finds_all_of_it_in_the_copy(&self, program: &Path, trial: &Path) -> bool {
+        self.copies_called(WHILE_UPDATING).pop().is_some_and(|(has, copy)| self.finds(program, program, trial, &copy).is_ok_and(|at| at >= has))
+    }
+    fn why_it_finds_too_little(&self, program: &Path, trial: &Path, is_at: NumberOfTheNewestWrite) -> String {
+        if self.finds_all_of_it_in_the_copy(program, trial) {
+            return self.lost_something();
+        }
+        format!("{} only finds what was written up to {is_at}, and more was there", program.display())
+    }
+
+    fn can_go_on(&self, program: &Path, trial: &Path) -> Res<()> {
+        if self.is_lost() {
+            return Err(self.what_to_do_after_a_loss());
+        }
+        if !self.data().join("database").is_file() {
+            return Ok(());
+        }
+        let kept = trial.join("kept-before");
+        copy(&self.data().join("database"), &kept)?;
+        let is_at = self.finds(program, program, trial, &kept)?;
+        if is_at < self.has_to_have() { Err(self.why_it_finds_too_little(program, trial, is_at)) } else { self.keeps_a_copy(&kept, is_at) }
+    }
+
+    // WHY: programs that are at work go on with the client that they were built with. So the one of now asks here, and the new one answers.
+    fn tries_it_on_a_copy(&self, trial: &Path, new: &Path, now: Option<&Path>) -> Res<()> {
+        let kept = trial.join("kept");
+        copy(&self.data().join("database"), &kept)?;
+        let asks = now.unwrap_or(new);
+        let all_of = |program: &Path, folder: &Path| -> Res<(NumberOfTheNewestWrite, String)> {
+            let mut serves = self.serves(program, folder)?;
+            let is_at = self.newest_write_once_it_serves(&mut serves, asks, folder)?;
+            if is_at < self.has_to_have() {
+                return Err(self.why_it_finds_too_little(program, trial, is_at));
+            }
+            Ok((is_at, self.asks(asks, folder, &["look"])?))
+        };
+        let by_the_new = self.a_copy_for("new", trial, &kept)?;
+        let (is_at, found) = all_of(new, &by_the_new)?;
+        if let Some(now) = now {
+            let (_, was_there) = all_of(now, &self.a_copy_for("now", trial, &kept)?)?;
+            let (found, was_there) = (what_is_true(&found), what_is_true(&was_there));
+            if found != was_there {
+                return Err(format!("it finds {} facts, and {} are there, and they aren't the same", found.len(), was_there.len()));
+            }
+        }
+        let writes = self.serves(new, &by_the_new)?;
+        self.asks(asks, &by_the_new, &["put", "trial", "is=written"])?;
+        drop(writes);
+        let _serves_again_after_it_was_killed = self.serves(new, &by_the_new)?;
+        if !self.asks(asks, &by_the_new, &["look", "trial"])?.contains("written") {
+            return Err("it forgets what it said was saved, when it's killed".into());
+        }
+        self.keeps_a_copy(&kept, is_at)
+    }
+
+    fn starts(&self) -> Res<()> {
+        if self.is_lost() {
+            return Err(self.what_to_do_after_a_loss());
+        }
+        self.systemctl(&["daemon-reload"])?;
+        self.systemctl(&["enable", "--quiet", SOCKET.0, SERVICE.0])?;
+        let one_from_before_made_its_socket_itself = self.systemctl(&["is-active", "--quiet", SOCKET.0]).is_err();
+        if one_from_before_made_its_socket_itself {
+            self.systemctl(&["stop", SERVICE.0])?;
+            moment();
+        }
+        self.systemctl(&["start", SOCKET.0])?;
+        moment();
+        self.systemctl(&["restart", SERVICE.0])
+    }
+
+    fn is_on(&self) -> bool {
+        self.systemctl(&["is-active", "--quiet", SERVICE.0]).is_ok()
+    }
+
+    pub fn gets(&self, made: &Path) -> Res<String> {
+        let share = folder_for(self.home.join(".local/share"))?;
+        let _one_at_a_time = lock(&share.join("frde-db.update"))?;
+        let trial = new_folder(with_ending(&self.data(), "-trial"))?;
+        only_for_its_owner(&trial)?;
+        let went = self.gets_it_by_way_of(&trial, made);
+        let _ = fs::remove_dir_all(&trial);
+        went
+    }
+
+    fn gets_it_by_way_of(&self, trial: &Path, made: &Path) -> Res<String> {
+        let now = self.program();
+        // WHY: whoever builds can put another one in its place at any time, and only the one that was tried may go to work.
+        let new = trial.join("frde-db");
+        copy(made, &new)?;
+        fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).map_err(|e| format!("{}: {e}", made.display()))?;
+        let puts = [
+            Put { to: self.unit(SOCKET.0), is: SOCKET.1.into(), can_run: false },
+            Put { to: self.unit(SERVICE.0), is: SERVICE.1.into(), can_run: false },
+            Put { to: now.clone(), is: fs::read(&new).map_err(|e| e.to_string())?, can_run: true },
+        ];
+        if self.is_lost() {
+            self.takes_away_the_one_that_lost_something()?;
+            return Err(self.what_to_do_after_a_loss());
+        }
+        let answers = || self.has_all_of_it(self.newest_write(&now, &self.data())?);
+        let can_go_on = |program: &Path| self.can_go_on(program, trial);
+        let update = Update { puts: &puts, began: &with_ending(&self.data(), "-update-began"), starts: &|| self.starts(), answers: &answers, can_go_on_with_what_is_there: &can_go_on };
+        let where_to_look = |why: String| format!("{why}\nWhat the database says: journalctl --user -u frde-db\nCopies from right before an update are in {}", self.copies().display());
+        let left = update.ends_one_that_was_stopped()?;
+        let is_off = now.is_file() && !self.is_on();
+        let works = now.is_file() && (!is_off || can_go_on(&now).and_then(|()| self.starts()).is_ok()) && self.newest_write(&now, &self.data()).is_ok();
+        if self.is_lost() {
+            return Err(self.what_to_do_after_a_loss());
+        }
+        let and_before = if let Left::Unfinished { why } = &left { format!("\nThe update before this one didn't end well.\n{why}") } else { String::new() };
+        if works {
+            answers()?;
+            if left == Left::AllWell {
+                self.all_is_well()?;
+            }
+        }
+        let has_data = self.data().join("database").is_file();
+        if !(works && update.is_there()) && has_data {
+            let at_work = works.then_some(&*now);
+            self.tries_it_on_a_copy(trial, &new, at_work).map_err(|why| {
+                if !self.is_lost() && !works && self.finds(&new, &new, trial, &self.data().join("database")).is_err() && self.finds_all_of_it_in_the_copy(&new, trial) {
+                    self.lost_something();
+                }
+                if self.is_lost() { self.what_to_do_after_a_loss() } else { where_to_look(format!("The new database doesn't work with a copy of what is there, so it wasn't installed.\n{why}{and_before}")) }
+            })?;
+        }
+        // WHY: the trial takes a while, and others write meanwhile.
+        if works && !update.is_there() {
+            can_go_on(&now)?;
+        }
+        let went = update.goes_after(&left);
+        if went.is_ok() || !update.began.is_file() {
+            self.all_is_well()?;
+        }
+        if self.is_lost() {
+            return Err(self.what_to_do_after_a_loss());
+        }
+        Ok(match went.map_err(|why| where_to_look(why + &and_before))? {
+            Went::WasThere => "The database at work is this one already.".into(),
+            Went::IsNew if has_data && !works => "The new database is at work, in ~/.local/share/frde-db. The one from before didn't answer, so nobody could compare what they find.".into(),
+            Went::IsNew => "The new database is at work, in ~/.local/share/frde-db.".into(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::update::DIES_AT;
+    use frde_tools::{read, write};
+    use std::{
+        sync::atomic::{AtomicUsize, Ordering::Relaxed},
+        time::Instant,
+    };
+
+    // WHY: what a version of the database does wrong stands in its text. What it holds is a line for each write, and `serves` says which process answers.
+    const A_DATABASE: &str = r#"#!/bin/sh
+file=$FRDE_DB/database
+case $1 in
+  serve)
+    [ -e "$file" ] || : > "$file"
+    echo "$version in $FRDE_DB" >> "$HOME/served"
+    case $FRDE_DB in
+      *-trial/new) real=$HOME/.local/share/frde-db; if [ -e "$HOME/writes-during-a-trial" ] && read -r it < "$real/serves" && [ -e "/proc/$it/stat" ]; then cat "$HOME/writes-during-a-trial" >> "$real/database"; rm "$HOME/writes-during-a-trial"; fi;;
+    esac 2> /dev/null
+    case "$wrong $FRDE_DB" in "never starts on a copy"*-trial/*|"never starts for real"*/frde-db) exit 1;; esac
+    [ "$wrong" != "only reads its own form" ] || ! grep -q form "$file" || exit 1
+    case "$wrong $FRDE_DB" in
+      "never starts while another has the lock"*/frde-db) [ ! -e "$HOME/locked" ] || exit 1;;
+      "loses the last for real"*/frde-db) [ -e "$HOME/lost" ] || sed -i '$d' "$file"; touch "$HOME/lost";;
+      "loses the last each time for real"*/frde-db) sed -i '$d' "$file";;
+      "loses the last each time and never answers"*/frde-db) sed -i '$d' "$file"; exit 1;;
+      "finds that another leads now"*/frde-db) touch "$file.copies-from"; echo one > "$file";;
+      "breaks it and never answers"*/frde-db) echo broken > "$file";;
+      "writes another form and never answers"*/frde-db) echo form >> "$file"; exit 1;;
+      "writes another form"*/frde-db) grep -q form "$file" || echo form >> "$file";;
+    esac
+    ! grep -q broken "$file" || exit 1
+    [ "$wrong" != "loses the last" ] || sed -i '$d' "$file"
+    [ "$wrong" != "reads another value" ] || sed -i '2s/.*/other/' "$file"
+    echo $$ > "$FRDE_DB/serves"; exec sleep 600;;
+  copies) echo '{"leads":false,"number":1}'; exit;;
+  *)
+    [ ! -e "$FRDE_DB/database.copies-from" ] || exit 1
+    n=0; until { read -r it < "$FRDE_DB/serves"; } 2> /dev/null && [ -e "/proc/$it/stat" ]; do n=$((n+1)); [ $n -lt 20 ] || exit 1; sleep 0.02; done
+    case "$1 $2" in
+      "look nothing") ;;
+      "put trial") echo written >> "$file";;
+      put*) echo "$2" >> "$file";;
+      *) sed 's/.*/{"entity":"a","attribute":"is","value":"&","time":1}/' "$file";;
+    esac
+    less=0
+    case "$wrong $FRDE_DB" in
+      "answers less for real"*/frde-db) less=1;;
+      "answers less once for real"*/frde-db) [ -e "$HOME/lessened" ] || less=1; touch "$HOME/lessened";;
+    esac
+    echo "{\"number\":$(($(wc -l < "$file")-less)),\"time\":1}";;
+esac
+"#;
+    const A_SYSTEMCTL: &str = r#"#!/bin/sh
+shift; echo "$*" >> "$HOME/asked"
+data=$HOME/.local/share/frde-db
+stops() { kill -9 "$(cat "$data/serves" 2> /dev/null)" 2> /dev/null; rm -f "$data/serves"; }
+case "$*" in
+  *is-active*socket) [ -e "$HOME/has-a-socket" ];;
+  *is-active*) [ -e "/proc/$(cat "$data/serves" 2> /dev/null || echo none)/stat" ];;
+  enable*) for unit in frde-db.socket frde-db.service; do [ -e "$HOME/.config/systemd/user/$unit" ] || exit 1; done;;
+  "start frde-db.socket") touch "$HOME/has-a-socket";;
+  stop*) stops;;
+  "restart frde-db.service") stops; FRDE_DB=$data "$HOME/.local/bin/frde-db" serve > /dev/null 2>&1 & ;;
+esac
+"#;
+    const FACTS: &str = "one\ntwo\nthree\n";
+    const WHERE: &str = "WHERE_AN_UPDATE_DIES";
+
+    struct World {
+        computer: Computer,
+        folder: PathBuf,
+    }
+    impl World {
+        fn new() -> World {
+            static N: AtomicUsize = AtomicUsize::new(0);
+            let folder = new_folder(std::env::temp_dir().join(format!("frde-database-{}-{}", std::process::id(), N.fetch_add(1, Relaxed)))).unwrap();
+            let w = World::in_folder(folder);
+            w.script("systemctl", A_SYSTEMCTL.to_string());
+            w
+        }
+        fn in_folder(folder: PathBuf) -> World {
+            World { computer: Computer { home: folder_for(folder.join("home")).unwrap(), systemctl: folder.join("systemctl"), ssh: folder.join("ssh"), waits_for_a_copy: Duration::ZERO }, folder }
+        }
+        fn script(&self, name: &str, text: String) -> PathBuf {
+            let file = self.folder.join(name);
+            write(&file, text).unwrap();
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o755)).unwrap();
+            file
+        }
+        fn version(&self, name: &str, wrong: &str) -> PathBuf {
+            self.script(name, A_DATABASE.replacen("file=", &format!("version={name} wrong='{wrong}'\nfile="), 1))
+        }
+        fn with_an_old_one() -> World {
+            World::with("")
+        }
+        fn with(wrong: &str) -> World {
+            let w = has_data_but_no_program();
+            w.computer.gets(&w.version("old", wrong)).unwrap();
+            write(w.asked(), "").unwrap();
+            write(w.data(), FACTS).unwrap();
+            w
+        }
+        fn is_as_if_its_update_was_stopped_right_before_the_end(&self) -> PathBuf {
+            let began = with_ending(&self.computer.data(), "-update-began");
+            write(&began, "").unwrap();
+            for file in [self.computer.unit(SOCKET.0), self.computer.unit(SERVICE.0), self.computer.program()] {
+                copy(&file, &with_ending(&file, ".next")).unwrap();
+            }
+            began
+        }
+        fn dies_while_it_gets_the_new_one(&self, at: usize) -> bool {
+            let how = Command::new(std::env::current_exe().unwrap()).arg("an_update_that_dies").env(WHERE, &self.folder).env(DIES_AT, at.to_string()).output().unwrap();
+            let says = format!("{}{}", String::from_utf8_lossy(&how.stdout), String::from_utf8_lossy(&how.stderr));
+            assert!(how.status.success() || says.contains("was ended by signal 9"), "at {at}: {says}");
+            how.status.success()
+        }
+        fn a_person_does_what_it_says_until_a_good_one_works(&self) {
+            const TRIES: usize = 6;
+            let good = self.version("good", "");
+            let mut said = vec![];
+            for _ in 0..TRIES {
+                let Err(why) = self.computer.gets(&good) else { return };
+                let moves = why.split_once("First move ").and_then(|(_, w)| w.split_once(" somewhere else")).and_then(|(data, w)| Some((data, w.split_once("Then move ")?.1.split_once(", a copy")?.0)));
+                if let Some((data, copy)) = moves {
+                    fs::rename(data, self.folder.join(format!("aside{}", said.len()))).unwrap();
+                    fs::rename(copy, data).unwrap();
+                }
+                said.push(why);
+            }
+            panic!("it never works: {said:?}");
+        }
+        fn asked(&self) -> PathBuf {
+            self.computer.home.join("asked")
+        }
+        fn data(&self) -> PathBuf {
+            self.computer.data().join("database")
+        }
+        fn restarts(&self) -> usize {
+            read(self.asked()).unwrap_or_default().lines().filter(|l| l.starts_with("restart")).count()
+        }
+        fn is_at_work(&self, version: &str) -> bool {
+            let begun = Instant::now();
+            let says = |file: PathBuf| read(file).unwrap_or_default();
+            while !says(self.computer.home.join("served")).lines().rfind(|l| l.ends_with("/frde-db")).is_some_and(|l| l.starts_with(version)) {
+                if begun.elapsed() > Duration::from_secs(5) {
+                    return false;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            says(self.computer.program()).contains(&format!("version={version} ")) && self.computer.newest_write(&self.computer.program(), &self.computer.data()).is_ok()
+        }
+        fn has_all_that_was_there(&self) -> bool {
+            read(self.data()).unwrap().replace("form\n", "") == FACTS
+        }
+    }
+    impl Drop for World {
+        fn drop(&mut self) {
+            let _ = self.computer.systemctl(&["stop", "all"]);
+            let _ = fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    #[test]
+    fn a_computer_without_a_database_gets_one_and_the_same_again_changes_nothing() {
+        let w = World::new();
+        folder_for(w.computer.data()).unwrap();
+        w.computer.gets(&w.version("old", "")).unwrap();
+        assert!(w.is_at_work("old"));
+        let before = w.restarts();
+        assert_eq!(w.computer.gets(&w.folder.join("old")).unwrap(), "The database at work is this one already.");
+        assert_eq!(w.restarts(), before);
+    }
+
+    #[test]
+    fn a_new_one_goes_to_work_with_all_that_was_there_and_nothing_of_the_trial() {
+        let w = World::with_an_old_one();
+        w.computer.gets(&w.version("new", "")).unwrap();
+        assert!(w.is_at_work("new") && w.has_all_that_was_there());
+        assert_eq!(w.restarts(), 1);
+        assert_eq!(read(w.computer.copies().join("database")).unwrap(), FACTS);
+        assert!(!with_ending(&w.computer.data(), "-trial").exists());
+    }
+
+    #[test]
+    fn one_that_is_wrong_about_a_copy_never_touches_the_real_one() {
+        for wrong in ["never starts on a copy", "loses the last", "reads another value"] {
+            let w = World::with_an_old_one();
+            let why = w.computer.gets(&w.version("new", wrong)).unwrap_err();
+            assert!(why.contains("it wasn't installed"), "{wrong}: {why}");
+            assert!(w.is_at_work("old") && w.has_all_that_was_there(), "{wrong}");
+            assert_eq!(w.restarts(), 0, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn one_that_only_fails_for_real_makes_room_for_the_one_from_before_also_the_second_time() {
+        let w = World::with_an_old_one();
+        for _ in 0..2 {
+            let why = w.computer.gets(&w.version("new", "never starts for real")).unwrap_err();
+            assert!(why.contains("the one from before is at work again"), "{why}");
+            assert!(w.is_at_work("old") && w.has_all_that_was_there());
+        }
+    }
+
+    #[test]
+    fn one_that_was_stopped_or_is_broken_works_afterwards() {
+        let w = World::with_an_old_one();
+        w.computer.systemctl(&["stop", "all"]).unwrap();
+        w.computer.gets(&w.folder.join("old")).unwrap();
+        assert!(w.is_at_work("old") && w.has_all_that_was_there());
+
+        copy(&w.version("broken", "never starts for real"), &w.computer.program()).unwrap();
+        w.computer.systemctl(&["stop", "all"]).unwrap();
+        w.computer.gets(&w.version("new", "")).unwrap();
+        assert!(w.is_at_work("new") && w.has_all_that_was_there());
+    }
+
+    #[test]
+    fn only_what_was_tried_goes_to_work_whatever_is_built_meanwhile() {
+        let w = World::with_an_old_one();
+        let (made, other) = (w.version("new", ""), w.version("other", ""));
+        let swaps = format!("  *is-active*socket) cp {} {};;\n  *is-active*) cp {} {}; [ -e", other.display(), made.display(), other.display(), made.display());
+        w.script("systemctl", A_SYSTEMCTL.replace("  *is-active*) [ -e", &swaps));
+        w.computer.gets(&made).unwrap();
+        assert!(read(&made).unwrap().contains("version=other "), "nobody put another one there");
+        assert!(w.is_at_work("new"));
+    }
+
+    #[test]
+    fn a_copy_from_before_something_was_lost_stays_until_a_person_took_it() {
+        for begins in [&World::with_an_old_one as &dyn Fn() -> World, &is_broken, &has_data_but_no_program] {
+            let w = begins();
+            let why = w.computer.gets(&w.version("loses", "loses the last each time for real")).unwrap_err();
+            assert!(why.contains("lost something"), "{why}");
+            let (_, copy) = w.computer.copies_called(LOST).pop().unwrap();
+            for _ in 0..2 {
+                let why = w.computer.gets(&w.version("good", "")).unwrap_err();
+                assert!(why.contains(copy.to_str().unwrap()), "{why}");
+                assert_eq!(read(&copy).unwrap(), FACTS);
+                assert!(!w.computer.is_on());
+            }
+            fs::rename(&copy, w.data()).unwrap();
+            w.computer.gets(&w.version("good", "")).unwrap();
+            assert!(w.is_at_work("good") && w.has_all_that_was_there());
+        }
+    }
+
+    fn whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(begins: &(dyn Fn() -> World + Sync)) {
+        const WRONG: [&str; 12] = ["answers less for real", "answers less once for real", "breaks it and never answers", "writes another form and never answers", "", "never starts on a copy", "never starts for real", "loses the last", "loses the last each time for real", "loses the last each time and never answers", "writes another form", "only reads its own form"];
+        const MOMENTS: usize = 29;
+        let all: Vec<_> = WRONG.iter().flat_map(|a| WRONG.iter().map(move |b| [*a, *b])).collect();
+        let next = AtomicUsize::new(0);
+        let tries = || loop {
+            let nth = next.fetch_add(1, Relaxed);
+            let Some(those) = all.get(nth) else { return };
+            let w = begins();
+            let mut confirmed: Vec<String> = FACTS.lines().map(String::from).collect();
+            let somebody_writes = |w: &World, confirmed: &mut Vec<String>, what: String| {
+                let works = w.computer.is_on() && w.computer.newest_write(&w.computer.program(), &w.computer.data()).is_ok();
+                if works && w.computer.asks(&w.computer.program(), &w.computer.data(), &["put", &what, "is=there"]).is_ok() { confirmed.push(what) }
+            };
+            w.version("new", those[1]);
+            w.dies_while_it_gets_the_new_one(nth % MOMENTS);
+            let writes_during_a_trial = w.computer.home.join("writes-during-a-trial");
+            for (n, wrong) in those.iter().chain(those).enumerate() {
+                somebody_writes(&w, &mut confirmed, format!("write{n}"));
+                write(&writes_during_a_trial, format!("during{n}\n")).unwrap();
+                let _ = w.computer.gets(&w.version(&format!("v{n}"), wrong));
+                if !writes_during_a_trial.exists() { confirmed.push(format!("during{n}")) }
+                assert!(!w.computer.is_lost() || !w.computer.is_on(), "{those:?}: it says that it's off");
+            }
+            w.a_person_does_what_it_says_until_a_good_one_works();
+            let aside = (0..).map_while(|n| read(w.folder.join(format!("aside{n}"))).ok());
+            let is: String = aside.chain([read(w.data()).unwrap()]).collect();
+            assert!(w.is_at_work("good") && confirmed.iter().all(|c| is.lines().any(|l| l == c)), "{those:?}: {confirmed:?} isn't in {is:?}");
+        };
+        thread::scope(|s| for _ in 0..8 { s.spawn(tries); });
+    }
+
+    #[test]
+    fn two_bad_ones_after_one_that_works() {
+        whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(&World::with_an_old_one);
+    }
+    #[test]
+    fn two_bad_ones_after_one_that_is_off_and_loses_something_when_it_starts() {
+        whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(&|| {
+            let w = World::with_an_old_one();
+            copy(&w.version("old", "loses the last each time for real"), &w.computer.program()).unwrap();
+            w.computer.systemctl(&["stop", "all"]).unwrap();
+            w
+        });
+    }
+    #[test]
+    fn two_bad_ones_after_none() {
+        whatever_two_bad_ones_do_in_a_row_nothing_that_was_confirmed_is_lost_for_who_does_what_it_says(&has_data_but_no_program);
+    }
+
+    #[test]
+    fn one_to_go_back_to_that_loses_something_too_is_not_started_again_and_again() {
+        let w = World::with_an_old_one();
+        copy(&w.version("old", "loses the last each time for real"), &w.computer.program()).unwrap();
+        w.computer.gets(&w.version("new", "loses the last each time and never answers")).unwrap_err();
+        w.a_person_does_what_it_says_until_a_good_one_works();
+        assert!(w.is_at_work("good") && w.has_all_that_was_there());
+    }
+
+    #[test]
+    fn a_copy_of_an_update_that_was_stopped_never_takes_the_place_of_a_newer_one() {
+        let w = World::with_an_old_one();
+        w.version("new", "");
+        let made_a_copy = |n: &usize| { w.dies_while_it_gets_the_new_one(*n); !w.computer.copies_called(WHILE_UPDATING).is_empty() };
+        (0..30).find(made_a_copy).unwrap();
+        w.computer.gets(&w.version("bad", "never starts on a copy")).unwrap_err();
+        let newer = format!("{FACTS}four\nfive\n");
+        write(w.data(), &newer).unwrap();
+        w.computer.gets(&w.version("loses", "loses the last each time for real")).unwrap_err();
+        w.a_person_does_what_it_says_until_a_good_one_works();
+        assert_eq!(read(w.data()).unwrap(), newer);
+    }
+
+    #[test]
+    fn one_that_led_and_follows_from_now_on_lost_nothing() {
+        let w = World::with_an_old_one();
+        for _ in 0..2 {
+            w.computer.gets(&w.version("new", "finds that another leads now")).unwrap();
+            assert!(w.computer.is_a_copy() && w.computer.is_on() && !w.computer.is_lost());
+        }
+        write(w.computer.copies().join(HAS_TO_HAVE), "3 0").unwrap();
+        fs::remove_file(w.computer.data().join("database.copies-from")).unwrap();
+        write(w.computer.data().join("database.copied-to"), "there\nhere\n2\n").unwrap();
+        w.computer.gets(&w.version("newer", "")).unwrap();
+        assert!(w.is_at_work("newer") && !w.computer.is_lost());
+    }
+
+    #[test]
+    fn when_nothing_is_missing_after_a_loss_it_goes_on_without_the_copies() {
+        let w = World::with_an_old_one();
+        w.computer.gets(&w.version("loses", "loses the last each time for real")).unwrap_err();
+        fs::rename(w.computer.copies(), w.folder.join("away")).unwrap();
+        w.computer.gets(&w.version("good", "")).unwrap();
+        assert!(w.is_at_work("good"));
+    }
+
+    #[test]
+    fn one_whose_update_never_ended_is_kept_if_only_it_can_go_on() {
+        let w = World::with("only reads its own form");
+        let is_locked = "never starts while another has the lock";
+        w.computer.gets(&w.version("second", is_locked)).unwrap();
+        write(w.data(), format!("{FACTS}form\n")).unwrap();
+        w.is_as_if_its_update_was_stopped_right_before_the_end();
+        write(w.computer.home.join("locked"), "").unwrap();
+        w.computer.systemctl(&["stop", "all"]).unwrap();
+        w.computer.gets(&w.version("third", "never starts for real")).unwrap_err();
+        fs::remove_file(w.computer.home.join("locked")).unwrap();
+        w.computer.gets(&w.version("fourth", "never starts on a copy")).unwrap_err();
+        assert!(w.is_at_work("second") && w.has_all_that_was_there());
+    }
+
+    #[test]
+    fn one_without_its_units_works_afterwards() {
+        let w = World::with_an_old_one();
+        w.computer.systemctl(&["stop", "all"]).unwrap();
+        fs::remove_file(w.computer.unit(SERVICE.0)).unwrap();
+        w.computer.gets(&w.version("new", "")).unwrap();
+        assert!(w.is_at_work("new") && w.has_all_that_was_there());
+    }
+
+    #[test]
+    fn one_that_didnt_answer_for_a_while_is_still_the_one_to_go_back_to() {
+        let w = World::with("only reads its own form");
+        let is_locked = "never starts while another has the lock";
+        w.computer.gets(&w.version("second", is_locked)).unwrap();
+        write(w.data(), format!("{FACTS}form\n")).unwrap();
+        write(w.computer.home.join("locked"), "").unwrap();
+        w.computer.systemctl(&["stop", "all"]).unwrap();
+        w.computer.gets(&w.version("third", is_locked)).unwrap_err();
+        fs::remove_file(w.computer.home.join("locked")).unwrap();
+        let why = w.computer.gets(&w.version("fourth", "never starts on a copy")).unwrap_err();
+        assert!(why.contains("it wasn't installed"), "{why}");
+        assert!((w.is_at_work("third") || w.is_at_work("second")) && w.has_all_that_was_there());
+    }
+
+    #[test]
+    fn one_that_works_stays_when_its_update_was_stopped_right_before_the_end() {
+        let w = World::with("only reads its own form");
+        let new = w.version("new", "writes another form");
+        w.computer.gets(&new).unwrap();
+        let began = w.is_as_if_its_update_was_stopped_right_before_the_end();
+        w.computer.gets(&w.version("next", "never starts on a copy")).unwrap_err();
+        assert!(w.is_at_work("new") && w.has_all_that_was_there() && !began.exists());
+    }
+
+    #[test]
+    fn an_update_that_dies() {
+        let Some(folder) = std::env::var_os(WHERE) else { return };
+        let w = std::mem::ManuallyDrop::new(World::in_folder(folder.into()));
+        let _ = w.computer.gets(&w.folder.join("new"));
+    }
+
+    fn whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(begins: &(dyn Fn() -> World + Sync), wrong: &str) {
+        at_each_moment(&|n| {
+            let w = begins();
+            w.version("new", wrong);
+            let was_over = w.dies_while_it_gets_the_new_one(n);
+            assert!(w.has_all_that_was_there(), "{wrong}, at {n}");
+            let _ = w.computer.gets(&w.version("bad", "never starts on a copy"));
+            assert!(w.has_all_that_was_there(), "{wrong}, at {n}");
+            w.computer.gets(&w.version("next", "")).unwrap_or_else(|why| panic!("{wrong}, at {n}: {why}"));
+            assert!(w.is_at_work("next") && w.has_all_that_was_there(), "{wrong}, at {n}");
+            was_over
+        });
+    }
+
+    fn at_each_moment(dies_at: &(dyn Fn(usize) -> bool + Sync)) {
+        let (next, over) = (AtomicUsize::new(0), std::sync::atomic::AtomicBool::new(false));
+        thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    while !over.load(Relaxed) {
+                        if dies_at(next.fetch_add(1, Relaxed)) { over.store(true, Relaxed) }
+                    }
+                });
+            }
+        });
+        assert!(next.load(Relaxed) >= 20, "it only died {} times", next.load(Relaxed));
+    }
+
+    fn has_data_but_no_program() -> World {
+        let w = World::new();
+        write(folder_for(w.computer.data()).unwrap().join("database"), FACTS).unwrap();
+        w
+    }
+    fn is_broken() -> World {
+        let w = World::with_an_old_one();
+        copy(&w.version("broken", "never starts for real"), &w.computer.program()).unwrap();
+        w.computer.systemctl(&["stop", "all"]).unwrap();
+        w
+    }
+
+    #[test]
+    fn whoever_dies_while_something_is_lost_still_leaves_a_copy_with_all_of_it() {
+        at_each_moment(&|n| {
+            let w = World::with_an_old_one();
+            w.version("new", "loses the last each time for real");
+            let was_over = w.dies_while_it_gets_the_new_one(n);
+            for _ in 0..2 {
+                let _ = w.computer.gets(&w.version("good", ""));
+                let copies = fs::read_dir(w.computer.copies()).unwrap().flatten().map(|f| f.path());
+                assert!(w.has_all_that_was_there() || copies.into_iter().any(|c| read(&c).is_ok_and(|c| c == FACTS)), "at {n}");
+            }
+            if let Some((_, copy)) = w.computer.copies_called(LOST).pop() {
+                fs::rename(copy, w.data()).unwrap();
+                w.computer.gets(&w.version("good", "")).unwrap_or_else(|why| panic!("at {n}: {why}"));
+            }
+            assert!(w.is_at_work("good") && w.has_all_that_was_there(), "at {n}");
+            was_over
+        });
+    }
+    #[test]
+    fn whoever_dies_while_a_good_one_is_installed() {
+        whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(&World::with_an_old_one, "");
+    }
+    #[test]
+    fn whoever_dies_while_one_goes_back() {
+        whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(&World::with_an_old_one, "never starts for real");
+    }
+    #[test]
+    fn whoever_dies_while_the_first_one_is_installed() {
+        whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(&has_data_but_no_program, "");
+    }
+    #[test]
+    fn whoever_dies_while_a_first_one_that_is_bad_is_installed() {
+        whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(&has_data_but_no_program, "never starts for real");
+    }
+    #[test]
+    fn whoever_dies_while_a_broken_one_is_replaced() {
+        whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(&is_broken, "");
+    }
+    #[test]
+    fn whoever_dies_while_one_writes_what_the_one_from_before_cannot_read() {
+        whoever_dies_at_any_moment_leaves_all_data_and_the_next_update_works(&|| World::with("only reads its own form"), "writes another form");
+    }
+}

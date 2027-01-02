@@ -4,7 +4,7 @@ use fos_sim::{disk::SimDisk, rounds::{all_rounds, least, rounds}, t3::{Asks, T3}
 use fos_t3::{trust, Ask, Bridge};
 use fos_net::{Failure, Request, Response};
 use fos_ui::Node;
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const THREAD: &str = "a1f00000-0000-4000-8000-000000000001";
 
@@ -35,7 +35,7 @@ struct Unanswered {
 impl Wire for World {
     fn start(&mut self, now: u64, id: u64, _: To, request: Request) {
         assert!(request.method == "POST" && request.url.ends_with("/t3"), "{request:?}");
-        let ask = Ask::from(&fos_json::from_slice(&request.body).unwrap());
+        let ask = Ask::from(&frde_json::from_slice(&request.body).unwrap());
         let ticket = self.bridge.ask(now, &ask);
         self.waits.push(Unanswered { id, ask, ticket_unless_the_connection_broke: Some(ticket) });
     }
@@ -114,7 +114,7 @@ impl World {
         for _ in 0..100 {
             self.settle();
             if let Some((status, text)) = self.bridge.answer(self.now, ticket) {
-                return (status, fos_json::from_str(&text).unwrap_or(json!(text)));
+                return (status, frde_json::from_str(&text).unwrap_or(json!(text)));
             }
             self.now += 1000;
         }
@@ -273,7 +273,7 @@ fn it_ends_up_seeing_what_is_there(seed: u64, happened: &mut Happened) {
         watching.retain(|(ticket, is_list)| {
             let Some((status, text)) = w.bridge.answer(w.now, *ticket) else { return true };
             if status == 200 {
-                let v: Value = fos_json::from_str(&text).unwrap();
+                let v: Value = frde_json::from_str(&text).unwrap();
                 *(if v["all"] == true { &mut happened.told_all } else { &mut happened.told_news }) += 1;
                 assert!(text.len() < 60_000, "seed {seed}");
                 if *is_list { &mut list } else { &mut thread }.take(&v);
@@ -432,7 +432,7 @@ fn a_new_connection_alone_is_no_news() {
     assert_eq!(w.bridge.answer(w.now + 1000, ticket), None);
     w.t3.says(THREAD, Some(&name), ", nearly done");
     w.settle();
-    let v: Value = fos_json::from_str(&w.bridge.answer(w.now + 2000, ticket).unwrap().1).unwrap();
+    let v: Value = frde_json::from_str(&w.bridge.answer(w.now + 2000, ticket).unwrap().1).unwrap();
     assert_eq!(v["items"], json!([{"id": t["items"][0]["id"], "add": ", nearly done"}]), "only what is new is told");
 }
 
@@ -518,7 +518,7 @@ fn hostile_servers() {
         b.up(0);
         let ticket = [b.ask(0, &get("t3://threads")), b.ask(0, &get(&format!("t3://threads/{THREAD}")))];
         for f in &said_in_a_busy_moment {
-            let mut v: Value = fos_json::from_str(f).unwrap();
+            let mut v: Value = frde_json::from_str(f).unwrap();
             for _ in 0..rng.below(3) {
                 spoil(&mut v, &mut rng, &huge);
             }
@@ -555,7 +555,7 @@ fn hostile_terminals() {
         let mut b = Bridge::new("w", &["laptop".into()]);
         b.up(0);
         let asked = [get(&address), get(&format!("{address}?words=1"))].map(|a| b.ask(0, &a));
-        let said: Vec<Value> = b.say(0).iter().map(|f| fos_json::from_str(f).unwrap()).collect();
+        let said: Vec<Value> = b.say(0).iter().map(|f| frde_json::from_str(f).unwrap()).collect();
         let request = |tag: &str| said.iter().find(|f| f["tag"] == tag).unwrap()["id"].clone();
         let mut told = json!({"_tag": "Chunk", "requestId": request("subscribeTerminalMetadata"), "values": [{"type": "snapshot", "terminals": [{"threadId": THREAD, "terminalId": "term-1", "status": "running", "label": "bash", "hasRunningSubprocess": false}]}]});
         spoil(&mut told["values"], &mut rng, &huge);
@@ -617,7 +617,7 @@ fn a_terminal_that_never_stops() {
             let Some((status, text)) = w.bridge.answer(w.now, ticket) else { continue };
             assert_eq!(status, 200, "{text}");
             heard += text.len();
-            cursor = fos_json::from_str::<Value>(&text).unwrap()["cursor"].as_str().unwrap().into();
+            cursor = frde_json::from_str::<Value>(&text).unwrap()["cursor"].as_str().unwrap().into();
             break;
         }
         slowest = slowest.max(w.now - since);
@@ -765,7 +765,7 @@ fn typed_once() {
             if let Some((status, text)) = w.bridge.answer(w.now, t) {
                 watch = None;
                 if status == 200 {
-                    kept.take(&fos_json::from_str(&text).unwrap());
+                    kept.take(&frde_json::from_str(&text).unwrap());
                 }
             }
         }
@@ -846,7 +846,7 @@ fn a_file_only_goes_to_where_t3_code_takes_files() {
         w.good(&get("t3://threads"));
         let file = w.bridge.offer(w.now, "a.png", "image/png", 9).unwrap();
         w.bridge.ask(w.now, &put(&format!("t3://files/{file}"), json!({"id": "file-12", "to": THREAD})));
-        let asked: Value = fos_json::from_str(&w.bridge.say(0)[0]).unwrap();
+        let asked: Value = frde_json::from_str(&w.bridge.say(0)[0]).unwrap();
         w.bridge.heard(0, &json!({"_tag": "Exit", "requestId": asked["id"], "exit": {"_tag": "Success", "value": {"attachmentId": id, "relativeUrl": path}}}).to_string()).unwrap();
         assert_eq!(w.bridge.uploads(0).len(), fine as usize, "{id} {path:?}");
         assert_eq!(w.bridge.waits(&file), fine);
@@ -902,7 +902,7 @@ fn hostile_answers() {
         w.bridge.say(0).iter().for_each(|f| w.t3.hear(f));
         let friendly_so_that_it_reaches_all = round == 0;
         let mut spoiled = |text: &str| {
-            let mut v: Value = fos_json::from_str(text).unwrap();
+            let mut v: Value = frde_json::from_str(text).unwrap();
             for _ in 0..if friendly_so_that_it_reaches_all { 0 } else { rng.below(4) } {
                 // WHY: if what it's an answer to is spoiled, nobody reads the rest.
                 match v.get_mut("exit").and_then(|e| e.get_mut("value")) {
@@ -992,7 +992,7 @@ impl Desk {
         d
     }
     fn tell(&mut self, c: Value) {
-        let done = self.rt.submit(self.w.now, Actor::User, fos_json::from_value(c.clone()).unwrap()).unwrap();
+        let done = self.rt.submit(self.w.now, Actor::User, frde_json::from_value(c.clone()).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{c}: {done:?}");
     }
     fn pass(&mut self, ms: u64) {
@@ -1040,7 +1040,7 @@ impl Desk {
         tree
     }
     fn shows(&self) -> String {
-        fos_json::to_string(&self.tree())
+        frde_json::to_string(&self.tree())
     }
     fn list_beside_the_page(&self) -> Option<Node> {
         let tree = self.tree();
@@ -1245,7 +1245,7 @@ fn watching() {
         const actions = {other: {about: 'watch something else', run() { state.tag = 'b'; watch() }}, plain: {about: 'x', run() { os({do: 'web.request', method: 'GET', url: 'https://a.test/', tag: 'p', watch: true}) }}};
         function view() { return [{type: 'text', text: state.tag}] }";
     let mut now = NOW;
-    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| rt.submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+    let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| rt.submit(now, Actor::User, frde_json::from_value(c).unwrap()).unwrap();
     submit(&mut rt, now, json!({"do": "view.save", "name": "W", "code": code}));
     let begun = |rt: &mut Runtime<SimDisk>, now: &mut u64, ms: u64| {
         let end = *now + ms;
@@ -1312,7 +1312,7 @@ fn many_watch_at_once() {
         const actions = {more: {about: 'watch', run(w) { for (let n = w.from; n < w.from + 20; n++) watch(n) }}};
         function view() { return [] }";
     let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| {
-        let done = rt.submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+        let done = rt.submit(now, Actor::User, frde_json::from_value(c).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     };
     submit(&mut rt, NOW, json!({"do": "view.save", "name": "W", "code": code}));
@@ -1363,7 +1363,7 @@ fn everyone_gets_a_turn_to_watch() {
         const actions = {ask: {about: 'ask', run(w) { for (let n = w.from; n < w.from + 20; n++) ask(n, w.watch) }}};
         function view() { return [] }";
     let submit = |rt: &mut Runtime<SimDisk>, now: u64, c: Value| {
-        let done = rt.submit(now, Actor::User, fos_json::from_value(c).unwrap()).unwrap();
+        let done = rt.submit(now, Actor::User, frde_json::from_value(c).unwrap()).unwrap();
         assert!(matches!(done, Outcome::Done(_)), "{done:?}");
     };
     submit(&mut rt, NOW, json!({"do": "view.save", "name": "W", "code": code}));
@@ -1412,7 +1412,7 @@ fn watching_at_the_end_of_time() {
     ] {
         let mut ev = json!({"at": at, "by": {"view": {"name": "W"}}});
         body.as_object().unwrap().iter().for_each(|(k, v)| ev[k.as_str()] = v.clone());
-        s.apply(&fos_json::from_value(ev).unwrap());
+        s.apply(&frde_json::from_value(ev).unwrap());
     }
     assert!(!s.awaited(1) && s.effects[&1].attempts == 1);
 }
@@ -1423,7 +1423,7 @@ fn only_threads_are_told_again() {
     let mut rt = runtime(5);
     for url in ["t3://threads/a/send", "https://a.test/order"] {
         let put = json!({"do": "web.request", "method": "PUT", "url": url, "body": "{}"});
-        rt.submit(NOW, Actor::User, fos_json::from_value(put).unwrap()).unwrap();
+        rt.submit(NOW, Actor::User, frde_json::from_value(put).unwrap()).unwrap();
     }
     let ids: Vec<u64> = rt.pump(NOW).unwrap().iter().map(|s| s.id).collect();
     assert_eq!(ids.len(), 2);
@@ -1916,7 +1916,7 @@ fn everything_to_press_has_a_name_of_its_own() {
     let mut d = Desk::new();
     let look = |d: &Desk| {
         let mut names = vec![];
-        all(&fos_json::from_str(&d.shows()).unwrap(), &mut names);
+        all(&frde_json::from_str(&d.shows()).unwrap(), &mut names);
         let count = names.len();
         names.sort();
         names.dedup();
@@ -2284,7 +2284,7 @@ fn a_file_goes_with_the_message_that_is_being_written() {
     let begun = &d.w.t3.other_commands.last().unwrap()["initialMessage"];
     assert_eq!((&begun["attachments"][0]["type"], &begun["attachments"][0]["name"]), (&json!("file"), &json!("logo.svg")), "{begun}");
     assert!(d.state()["files"].as_object().unwrap().is_empty());
-    assert!(!fos_json::to_string(d.state()).contains("upload/"), "the address lets anyone in");
+    assert!(!frde_json::to_string(d.state()).contains("upload/"), "the address lets anyone in");
 }
 
 #[test]
@@ -2335,7 +2335,7 @@ fn a_picture_only_comes_from_its_place() {
         let mut w = World::new();
         w.good(&get("t3://threads"));
         let ticket = w.bridge.picture(w.now, &format!("{of}/a"));
-        let asked: Value = fos_json::from_str(&w.bridge.say(0)[0]).unwrap();
+        let asked: Value = frde_json::from_str(&w.bridge.say(0)[0]).unwrap();
         w.bridge.heard(0, &json!({"_tag": "Exit", "requestId": asked["id"], "exit": {"_tag": "Success", "value": {"relativeUrl": path, "expiresAt": 1}}}).to_string()).unwrap();
         assert_eq!(w.bridge.shown(w.now, ticket).unwrap().is_ok(), fine, "{path:?}");
     }
@@ -2383,7 +2383,7 @@ fn pictures_are_where_they_belong_and_show_alone_once_pressed() {
     d.press("The page", json!({}));
     d.press("Another", json!({}));
     assert!(sources(&d).is_empty() && d.shows().contains("Say something") | d.shows().contains("What should it do"), "{}", d.shows());
-    assert!(!fos_json::to_string(d.state()).contains("api/assets"), "an app knows where T3 Code has its pictures");
+    assert!(!frde_json::to_string(d.state()).contains("api/assets"), "an app knows where T3 Code has its pictures");
 }
 
 #[test]

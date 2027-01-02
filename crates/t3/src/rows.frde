@@ -3,7 +3,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fos_json::{json, Map, Value};
+use frde_json::{json, Map, Value};
 
 const MOST_SHOWN_OF_AN_ANSWER: usize = 24 << 10;
 const MOST_SHOWN_OF_A_MESSAGE: usize = 6 << 10;
@@ -554,7 +554,7 @@ fn fields_and_text_to_show(raw: &Value) -> Option<(Value, String)> {
 }
 
 pub fn all_of_it_as_text(raw: &Value) -> String {
-    let pretty = |v: &Value| v.as_str().map_or_else(|| fos_json::to_string_pretty(v), ToString::to_string);
+    let pretty = |v: &Value| v.as_str().map_or_else(|| frde_json::to_string_pretty(v), ToString::to_string);
     let parts: Vec<String> = match text(&raw["type"]) {
         "command_execution" => alloc::vec![alloc::format!("$ {}", what_a_shell_was_started_for(text(&raw["input"])).trim()), text(&raw["output"]).into()],
         "file_change" if raw["diffStr"].is_string() => alloc::vec![text(&raw["diffStr"]).into()],

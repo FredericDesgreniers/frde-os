@@ -56,7 +56,7 @@ use thing::Things;
 use travel::DataWithMapsWhereHandsHaveThem;
 use welcome::{Greeted, Welcome};
 pub use words::{Read, Role};
-use fos_json::Value;
+use frde_json::Value;
 
 const SKIP: &str = "Skip";
 const DONE: &str = "Done";
@@ -1076,7 +1076,7 @@ impl Shell {
                 };
                 match the_app_does_it_and_not_the_person {
                     Some(name) => Some(Intent::View { name, action }),
-                    None => fos_json::from_value(action).ok().map(Intent::User),
+                    None => frde_json::from_value(action).ok().map(Intent::User),
                 }
             }
         }

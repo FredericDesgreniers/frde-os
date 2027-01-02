@@ -1,6 +1,6 @@
 use crate::Node;
 use alloc::{collections::BTreeMap, format, string::String, string::ToString, vec, vec::Vec};
-use fos_json::{json, Error, FromJson, Sink, Source, ToJson, Value};
+use frde_json::{json, Error, FromJson, Sink, Source, ToJson, Value};
 
 const MOST_PIXELS: i64 = 4000;
 pub(crate) const AS_WIDE_AS_ITS_CONTENT: i32 = 0;
@@ -18,7 +18,7 @@ fn length(v: &Value) -> Option<i32> {
 macro_rules! explain_when_it_cant_be_read {
     ($name:ty, $read:expr, $write:expr, $form:expr) => {
         impl FromJson for $name {
-            fn read<S: Source>(from: S) -> fos_json::Result<Self> {
+            fn read<S: Source>(from: S) -> frde_json::Result<Self> {
                 let v = from.value()?;
                 ($read)(&v).ok_or_else(|| Error::new(format!("{v} isn't {}", $form)))
             }
@@ -346,7 +346,7 @@ pub struct Span {
     pub sought: bool,
 }
 impl FromJson for Span {
-    fn read<S: Source>(from: S) -> fos_json::Result<Self> {
+    fn read<S: Source>(from: S) -> frde_json::Result<Self> {
         let v = from.value()?;
         let word = |k: &str| v[k].as_str().unwrap_or("").to_string();
         match (&v, &v["text"]) {
@@ -405,7 +405,7 @@ pub struct Icon {
 pub struct AsLargeAsFits;
 explain_when_it_cant_be_read!(AsLargeAsFits, |v: &Value| (v == "fill").then_some(AsLargeAsFits), |_: &AsLargeAsFits| Value::from("fill"), "the size of a canvas: use \"fill\", or leave it out and give it a width and height");
 
-fn size_of_text(from: impl Source) -> fos_json::Result<i32> {
+fn size_of_text(from: impl Source) -> frde_json::Result<i32> {
     let v = from.value()?;
     if v == "fill" {
         return Ok(AS_LARGE_AS_FITS);
@@ -416,7 +416,7 @@ fn size_of_text_in_words(size: &i32) -> Value {
     if *size == AS_LARGE_AS_FITS { "fill".into() } else { (*size).into() }
 }
 
-fn scroll(from: impl Source) -> fos_json::Result<Option<i32>> {
+fn scroll(from: impl Source) -> frde_json::Result<Option<i32>> {
     match from.value()? {
         Value::Null | Value::Bool(false) => Ok(None),
         Value::Bool(true) => Ok(Some(AS_WIDE_AS_ITS_CONTENT)),

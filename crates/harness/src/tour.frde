@@ -3,7 +3,7 @@ use crate::{
     types::{Actor, Body, Event},
 };
 use fos_app::Input;
-use fos_json::{FromJson, ToJson};
+use frde_json::{FromJson, ToJson};
 use fos_ui::Node;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ToJson, FromJson)]

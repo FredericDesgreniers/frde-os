@@ -182,9 +182,6 @@ impl<D: BlockDevice> Db<D> {
     pub fn bytes_for_files(&self) -> u64 {
         self.store.bytes_for_files()
     }
-    pub fn repaired(&self) -> u64 {
-        self.store.repaired()
-    }
     pub fn never_forget_after(&mut self, number: u64) {
         self.store.never_forget_after(number);
     }

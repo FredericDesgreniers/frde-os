@@ -94,7 +94,7 @@ impl Browser {
         let tab = &mut self.tabs.get_mut(from).unwrap().0;
         let joined = tab.joined_so_say_when_they_are_closed();
         for note in tab.notes_for_other_tabs() {
-            let note = fos_json::to_string(&note);
+            let note = frde_json::to_string(&note);
             assert!(!note.contains(TOKEN), "a sign-in went to other tabs");
             for (_, (_, inbox)) in self.tabs.iter_mut().filter(|(n, _)| *n != from) {
                 inbox.push_back(note.clone());
@@ -142,7 +142,7 @@ impl Browser {
             self.words.insert(name.into(), words);
         }
         for (id, r) in out.requests {
-            let reply = fos_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
+            let reply = frde_json::from_slice(&r.body).map(|b| scripted(&b)).unwrap_or_default();
             self.answers_that_come_later.push((name.into(), id, reply));
             self.sent_to_the_internet.push(r);
         }
@@ -174,10 +174,10 @@ impl Browser {
         keys.iter().for_each(|k| self.event(name, Event::KeyOrEdit((*k).into())));
     }
     fn note_from_nobody_to(&mut self, name: &str, note: Note) {
-        self.tabs.get_mut(name).unwrap().1.push_back(fos_json::to_string(&note));
+        self.tabs.get_mut(name).unwrap().1.push_back(frde_json::to_string(&note));
     }
-    fn command(&mut self, tab: &str, c: fos_json::Value) {
-        let wanted = Wanted::User(fos_json::from_value(c).unwrap());
+    fn command(&mut self, tab: &str, c: frde_json::Value) {
+        let wanted = Wanted::User(frde_json::from_value(c).unwrap());
         let host = self.host.clone().unwrap();
         self.note_from_nobody_to(&host, Note::Do { tab: tab.into(), n: 1000, wanted });
         self.run(2);
@@ -215,7 +215,7 @@ impl Browser {
         }
         let host = self.state(self.host.as_ref().unwrap());
         for name in self.tabs.keys() {
-            let [mine, theirs] = [self.state(name), host].map(fos_json::to_value);
+            let [mine, theirs] = [self.state(name), host].map(frde_json::to_value);
             for (k, v) in mine.as_object().unwrap() {
                 assert_eq!(*v, theirs[k], "{k} in {name}, with the machine in {:?}", self.host);
             }
@@ -243,12 +243,12 @@ fn every_tab_shows_the_same_machine() {
     b.run(3);
     b.all_agree();
     assert_eq!(b.state("b").files.len(), 2);
-    b.command("b", fos_json::json!({"do": "rewind", "ago": 100000}));
+    b.command("b", frde_json::json!({"do": "rewind", "ago": 100000}));
     b.run(3);
     b.all_agree();
     assert!(b.state("a").files.is_empty());
-    b.command("b", fos_json::json!({"do": "file.write", "path": "one", "content": "1"}));
-    b.command("b", fos_json::json!({"do": "file.write", "path": "two", "content": "2"}));
+    b.command("b", frde_json::json!({"do": "file.write", "path": "one", "content": "1"}));
+    b.command("b", frde_json::json!({"do": "file.write", "path": "two", "content": "2"}));
     b.run(3);
     b.open("c", None);
     b.run(3);
@@ -303,7 +303,7 @@ fn the_model_is_told_on_which_screen_it_was_asked() {
     b.ask("b", "hello");
     b.run(3);
     let turn = *b.state("b").turns.keys().next().unwrap();
-    let shown = fos_harness::model_request(b.state("b"), &[], turn, None, fos_json::Value::Null);
+    let shown = fos_harness::model_request(b.state("b"), &[], turn, None, frde_json::Value::Null);
     assert_eq!(shown["open_view"], "Ring");
     assert_eq!(shown["screens"][0]["asked_here"], false);
     assert_eq!(shown["screens"][1]["asked_here"], true);
@@ -660,7 +660,7 @@ fn two_apps_that_run_do_not_fill_what_just_happened() {
     let mut b = two();
     let code = "let n = 0; let every = 20; function tick() { n++ } function view() { return {type: \"text\", text: `${n}`} }";
     for (tab, name) in [("a", "one"), ("b", "two")] {
-        b.command("b", fos_json::json!({"do": "view.save", "name": name, "code": code}));
+        b.command("b", frde_json::json!({"do": "view.save", "name": name, "code": code}));
         b.ask(tab, &format!("/open {name}"));
     }
     let until_it_is_known_what_each_screen_is_like = 60;
@@ -811,7 +811,7 @@ fn a_second_answer_also_says_what_the_agent_says() {
 fn a_clock_moves_in_every_tab() {
     let mut b = two();
     let code = "let every = 100; function tick() {} function view() { return {type: \"text\", text: `${Math.floor(Date.now() / 100)}`} }";
-    b.command("b", fos_json::json!({"do": "view.save", "name": "clock", "code": code}));
+    b.command("b", frde_json::json!({"do": "view.save", "name": "clock", "code": code}));
     b.ask("b", "/open clock");
     b.run(500);
     assert_eq!(b.shown("b"), Some("clock"));
@@ -874,8 +874,8 @@ fn every_page_knows_where_to_type_also_after_a_change() {
     let until_the_greeting_is_gone = 800;
     b.run(until_the_greeting_is_gone);
     assert!(!b.texts["b"].is_empty() && b.texts["a"] == b.texts["b"]);
-    let tree = fos_json::json!({"type": "input", "name": "who", "label": "Who"});
-    b.command("b", fos_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
+    let tree = frde_json::json!({"type": "input", "name": "who", "label": "Who"});
+    b.command("b", frde_json::json!({"do": "view.save", "name": "Form", "tree": tree}));
     b.ask("b", "/open Form");
     b.run(200);
     const HEIGHT_OF_AN_INPUT: i32 = 40;
@@ -929,8 +929,8 @@ fn an_agent_can_refuse_the_account_for_the_person() {
     b.model_is_slow = true;
     b.ask("b", "never mind my calendar");
     b.run(3);
-    let commands = fos_json::json!([{"do": "account.skip", "account": "google"}, {"do": "view.open", "name": "Calendar"}]);
-    b.answers_that_come_later[0].2 = fos_json::json!({"say": "", "done": true, "commands": commands}).to_string();
+    let commands = frde_json::json!([{"do": "account.skip", "account": "google"}, {"do": "view.open", "name": "Calendar"}]);
+    b.answers_that_come_later[0].2 = frde_json::json!({"say": "", "done": true, "commands": commands}).to_string();
     b.model_is_slow = false;
     b.run(60);
     assert_eq!((b.shown("a"), b.shown("b")), (Some("Calendar"), Some("Calendar")), "the agent goes on where it was asked");
@@ -1086,7 +1086,7 @@ fn a_sign_in_goes_where_the_machine_goes() {
     assert_eq!(b.host.as_deref(), Some("b"));
     b.run(5);
     assert!(b.signed_in_requests_since_the_last_time() > 0, "it wasn't signed in after the move");
-    assert!(!fos_json::to_string(b.state("b")).contains(TOKEN));
+    assert!(!frde_json::to_string(b.state("b")).contains(TOKEN));
     // WHY: the hour goes on too, and the apps look again every 10 minutes.
     b.model_is_slow = false;
     b.run(5);
@@ -1109,16 +1109,16 @@ fn a_hostile_tab_changes_nothing() {
     let mut b = two();
     b.ask("a", "/write one 1");
     b.run(3);
-    let state = fos_json::to_string(b.state("a"));
+    let state = frde_json::to_string(b.state("a"));
     let before = b.state("a").clone();
     let fake = Note::Welcome { tab: "a".into(), n: 1, run: Run { boots: 1, first_joined_at: 1 }, screen: 7, state: Box::default(), saying: None };
     let stranger = Note::Do { tab: "x".into(), n: 1, wanted: Wanted::User(Command::FileDelete { path: "one".into() }) };
     let bad = [
         "".into(), "{}".into(), "[1]".into(), "\0".into(), state,
-        fos_json::to_string(&fake),
-        fos_json::to_string(&stranger),
-        fos_json::to_string(&Note::Events { tab: "a".into(), n: 1, after: 0, events: vec![], beat: 1, saying: None }),
-        fos_json::to_string(&Note::Got { tab: "b".into(), n: u64::MAX }),
+        frde_json::to_string(&fake),
+        frde_json::to_string(&stranger),
+        frde_json::to_string(&Note::Events { tab: "a".into(), n: 1, after: 0, events: vec![], beat: 1, saying: None }),
+        frde_json::to_string(&Note::Got { tab: "b".into(), n: u64::MAX }),
         r#"{"seen":{"tab":"x","seen":true}}"#.into(),
         r#"{"did":{"tab":"a","n":1,"refused":"no"}}"#.into(),
         r#"{"do":{"tab":"b","n":1,"wanted":{"user":{"do":"format.disk"}}}}"#.into(),
@@ -1129,7 +1129,7 @@ fn a_hostile_tab_changes_nothing() {
     b.run(5);
     assert_eq!(b.state("a"), &before);
     let made_up_screen = Some(u64::MAX);
-    let hello = fos_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false, has: None });
+    let hello = frde_json::to_string(&Note::Hello { tab: "y".into(), screen: made_up_screen, seen: false, has: None });
     b.tabs.get_mut("a").unwrap().1.push_back(hello);
     b.run(3);
     assert_eq!(b.state("a").screens.keys().copied().collect::<Vec<_>>(), [0, 1, 2]);
@@ -1143,10 +1143,10 @@ fn a_hostile_tab_changes_nothing() {
 #[test]
 fn a_map_is_the_same_in_every_tab() {
     let mut b = two();
-    b.command("b", fos_json::json!({"do": "view.save", "name": "Trip", "tree": {"type": "map", "center": [48.86, 2.35], "zoom": 6}}));
+    b.command("b", frde_json::json!({"do": "view.save", "name": "Trip", "tree": {"type": "map", "center": [48.86, 2.35], "zoom": 6}}));
     for tab in ["a", "b"] {
         let screen = b.tabs[tab].0.screen().unwrap();
-        b.command("b", fos_json::json!({"do": "view.open", "name": "Trip", "screen": screen}));
+        b.command("b", frde_json::json!({"do": "view.open", "name": "Trip", "screen": screen}));
     }
     b.model_is_slow = true;
     b.event("a", Event::PageSize(700, 700));

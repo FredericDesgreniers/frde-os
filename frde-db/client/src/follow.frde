@@ -3,7 +3,7 @@ use crate::{
     lines::{Answers, Line, SAYS_SOMETHING_AT_LEAST_EVERY},
     patience::{NotDone, Patience},
 };
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use std::{io, time::Duration};
 
 const IS_GONE_AFTER_SAYING_NOTHING_FOR: Duration = Duration::from_secs(3 * SAYS_SOMETHING_AT_LEAST_EVERY.as_secs());

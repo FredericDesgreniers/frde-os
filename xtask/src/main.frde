@@ -16,6 +16,11 @@
 //!   ./do publish                      put main on the website, if landing couldn't
 //!   ./do database                     make the database of this computer, or update it, and start it as a service of yours. If another computer has a copy, that one gets it first
 //!   ./do database --copied-to=<host>  give another computer a copy, which can take over. --reached-as=<host> if it knows this one by another name
+//!   ./do kernel, page or apps [file]  only that part of it, compiled quickly
+//!   ./do sure [how many]              says what in the kernel can't be shown to go well, and has to be looked at while it runs
+//!   ./do fonts                        makes the small fonts for a page's first moment
+//!   ./do night [on]                   all tests, also those that a landing knew. With on: every night from now on
+//!   ./do search [name of a search, or on]  looks for mistakes in how screens are drawn. With on: every night from now on
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
 //! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.
@@ -38,10 +43,12 @@ mod graph;
 #[cfg(test)]
 mod hostile;
 mod land;
+mod make;
 mod marks;
 mod image;
 mod model;
 mod names;
+mod nights;
 mod passed;
 mod picture;
 mod pictures;
@@ -100,15 +107,20 @@ fn main() {
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
         Some("database") if args[1..].iter().all(|a| a.starts_with("--copied-to=") || a.starts_with("--reached-as=")) => {
-            let (here, option) = (frde_tools::database::Computer::this_one(), |name: &str| args.iter().find_map(|a| a.strip_prefix(name)));
+            let (here, option) = (frde_deploys::database::Computer::this_one(), |name: &str| args.iter().find_map(|a| a.strip_prefix(name)));
             let made = land::or_stop(graph::the_database_of_this_computer());
             if let Some(there) = option("--copied-to=") {
                 println!("{}", land::or_stop(here.gets(&made)));
-                println!("{}", land::or_stop(frde_tools::second::gives_a_copy_to(&here, &made, there, option("--reached-as="))));
+                println!("{}", land::or_stop(frde_deploys::second::gives_a_copy_to(&here, &made, there, option("--reached-as="))));
             } else {
                 println!("{}", land::or_stop(here.and_its_copy_get(&made)));
             }
         }
+        Some(what @ ("kernel" | "page" | "apps")) => land::or_stop(make::by_hand(&vm::root(), what, args.get(1).map(String::as_str))),
+        Some("sure") => land::or_stop(make::how_much_never_fails(&vm::root(), args.get(1).and_then(|n| n.parse().ok()).unwrap_or(20))),
+        Some("fonts") => land::or_stop(make::small_fonts(&vm::root())),
+        Some("night") => land::or_stop(if has("on") { nights::every_test_every_night(&vm::root()) } else { nights::every_test(&vm::root()) }),
+        Some("search") => land::or_stop(if has("on") { nights::search_every_night(&vm::root()) } else { nights::search(&vm::root(), args.get(1).map_or("main", String::as_str)) }),
         Some("check") => {
             if !has("--all") && check::usual() {
                 check::quick();
@@ -126,7 +138,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: ./do run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database");
+            eprintln!("usage: ./do run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database | kernel, page or apps [file] | sure [how many] | fonts | night [on] | search [on]");
             std::process::exit(2);
         }
     }

@@ -1,7 +1,7 @@
 use crate::Note;
 use alloc::{collections::{BTreeMap, BTreeSet, VecDeque}, string::String, vec, vec::Vec};
 use fos_harness::base64;
-use fos_json::{FromJson, ToJson};
+use frde_json::{FromJson, ToJson};
 use fos_picture::{jpeg, Colours, Part};
 
 const SIDE: usize = 16;

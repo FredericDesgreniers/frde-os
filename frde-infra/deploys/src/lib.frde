@@ -1,0 +1,11 @@
+//! Puts programs to work on this computer, so that whatever goes wrong, all of the old or all of the new is there.
+//!
+//! Owns: how files and services are changed together and go back to what was before, and how the database of this computer, and the one
+//! that has its copy, gets a new version.
+//! Never: decides what runs on a computer or when, or looks into what a program holds.
+//! Instead: whoever has the program says what it needs, with an `Update`. What was made and tried is in `jobs`.
+//! Distrusts: every new version: it has to answer before it may stay, and to have all that the one before had.
+pub mod database;
+pub mod second;
+pub mod services;
+pub mod update;

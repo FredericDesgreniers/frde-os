@@ -5,7 +5,7 @@ use crate::{
     served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER},
 };
 use db_client::{at_random, Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
-use fos_json::{json, Value as Json};
+use frde_json::{json, Value as Json};
 use frde_db::DbError;
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -205,7 +205,7 @@ fn knows_its_copy(file: &Path, leader: &Leader<OnDisk, Out>, question: &Json) ->
 }
 
 fn send(to: &mut UnixStream, lines: Vec<Json>) -> io::Result<()> {
-    let all: String = lines.iter().map(|l| fos_json::to_string(l) + "\n").collect();
+    let all: String = lines.iter().map(|l| frde_json::to_string(l) + "\n").collect();
     to.write_all(all.as_bytes())
 }
 
@@ -226,7 +226,7 @@ fn talks_with(who: Who, from: UnixStream, said: &Mailbox<Said>) -> io::Result<()
     let mut lines = Lines::of(from, LONGEST_QUESTION);
     let out: Out = Arc::new(Mailbox::new());
     while let Some(line) = lines.next()? {
-        let question: Json = match fos_json::from_str(&line) {
+        let question: Json = match frde_json::from_str(&line) {
             Ok(question) => question,
             Err(why) => {
                 send(&mut to, vec![json!({ "error": why.to_string() })])?;

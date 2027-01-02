@@ -32,7 +32,7 @@ fn main() {
 #[cfg(not(server))]
 mod page {
     use super::*;
-    use fos_web_ui::{icons, *};
+    use frde_web_ui::{icons, *};
     use web::{shared, signal, Html};
     pub fn App() -> Html {
         let all = shared::<Groceries>();

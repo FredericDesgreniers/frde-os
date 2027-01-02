@@ -5,7 +5,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use fos_json::{json, Map, Value};
+use frde_json::{json, Map, Value};
 
 type WhyToHangUp = String;
 
@@ -80,7 +80,7 @@ impl Bridge {
     pub fn fetched(&mut self, ticket: u64, page: Result<&str, &str>) {
         let Some(Ticket::Call { call, .. }) = self.tickets.get(&ticket) else { return };
         let kind = call.kind.clone();
-        let read = page.map_err(String::from).and_then(|p| fos_json::from_str::<Value>(p).map_err(|_| "that page made no sense".into()));
+        let read = page.map_err(String::from).and_then(|p| frde_json::from_str::<Value>(p).map_err(|_| "that page made no sense".into()));
         let result = match (kind, read) {
             (_, Err(why)) => (502, why),
             (Reading::History { thread, before }, Ok(page)) => self.older(&thread, &before, &page),
@@ -114,7 +114,7 @@ impl Bridge {
     }
 
     pub fn heard(&mut self, machine: usize, frame: &str) -> Result<(), WhyToHangUp> {
-        let v: Value = fos_json::from_str(frame).map_err(|_| "it didn't answer in T3 Code's protocol")?;
+        let v: Value = frde_json::from_str(frame).map_err(|_| "it didn't answer in T3 Code's protocol")?;
         match v {
             Value::Array(all) => all.iter().try_for_each(|v| self.message(machine, v)),
             v => self.message(machine, &v),

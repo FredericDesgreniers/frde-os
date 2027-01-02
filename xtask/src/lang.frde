@@ -1,6 +1,7 @@
 use crate::{
     check::{measures_time_or_counts_steps, nice, Program},
     land::Res,
+    make,
     unused::forget_lists_next_to,
     vm::root,
 };
@@ -9,9 +10,8 @@ use frde_tools::{
     every_file_in,
     layers::{listed, Layer, Layers},
     run::{done, said},
-    system, tests_of_layers,
+    tests_of_layers,
     tests_of::ALL_LONGEST_FIRST,
-    vault,
 };
 use std::{
     fs,
@@ -41,12 +41,12 @@ pub fn kernel(edition_with_its_extensions: &Path, checks_its_own_registers: bool
     let root = root();
     let all = makes_all_of(Layers::up_to(&root, "kernel"), &to)?;
     let with = if quick { Compile { keeps: where_unchanged_functions_are_kept(), lists_what_is_used_next_to: None, ..all } } else { all };
-    system::kernel(&Compile { edition: edition_with_its_extensions.into(), ..with }, features, &to)?;
+    make::kernel(&with, Some(edition_with_its_extensions), features, &to)?;
     Ok(to)
 }
 
 pub fn all_programs_of_a_check(tests: &[Program]) -> Vec<PathBuf> {
-    let ours = ["target/kernel.efi", "target/page.wasm", "target/site.wasm", "target/apps.wasm", "frde-lang/target/frde", "target/frde-tools", "target/xtask"].map(|p| root().join(p));
+    let ours = ["target/kernel.efi", "target/page.wasm", "target/site.wasm", "target/apps.wasm", "frde-lang/target/frde", "frde-lang/target/frde-tools", "target/xtask"].map(|p| root().join(p));
     let rust_made_it = |p: &&Program| p.file.ends_with(".rs");
     ours.into_iter().chain(tests.iter().filter(|p| !rust_made_it(p)).map(|p| p.path.clone().into())).collect()
 }
@@ -72,26 +72,29 @@ fn for_browsers(name: &str, layers: Layers) -> Res<PathBuf> {
     forget_lists_next_to(&to)?;
     let of_the_page = layers.wanted == "web";
     let with = makes_all_of(layers, &to)?;
-    if of_the_page { system::page(&with, &to)? } else { system::apps_for_pages(&with, &to)? }
+    if of_the_page { make::page(&with, &to)? } else { make::apps_for_pages(&with, &to)? }
     Ok(to)
 }
 
 pub fn page_of_the_database() -> Res<PathBuf> {
     let to = root().join("target/db.js");
-    let layers = [("fos_web_ui", "web-ui"), ("fos_web_data", "web-data"), ("fos_web_db", "web-db")].map(|(name, layer)| format!("{name}={}", root().join(format!("crates/{layer}/src/lib.frde")).display()));
-    done(compiler()?.env("FRDE_STD", std_of(&root())).args(["build", "--js=asks-a-program"]).args(layers).arg(root().join("crates/web/db/db.frde")).arg("-o").arg(&to))?;
+    let root = root();
+    let page = Layers::up_to(&root, "db-page");
+    done(compiler()?.current_dir(root.join("frde-lang")).env("FRDE_STD", std_of(&root)).args(["build", "--js=asks-a-program"]).args(page.words()?).arg(root.join("crates/web/db/db.frde")).arg("-o").arg(&to))?;
     Ok(to)
 }
 
 pub fn vault_that_locks_the_disk_of_the_page() -> Res<PathBuf> {
     let to = root().join("target/vault.wasm");
-    vault::piece_for_pages(&root(), &to)?;
+    let all = listed(&root())?.layers;
+    let vault = all.iter().find(|l| l.name == "fos-vault").ok_or("there is no fos-vault")?;
+    make::what_locks_the_disk_of_a_page(vault, &root(), &to)?;
     Ok(to)
 }
 
 pub fn page_of_the_website_in_which_the_whole_system_ran() -> Res<PathBuf> {
     let to = page_of_the_website()?;
-    done(Command::new("node").current_dir(root().join("frde-lang")).arg("page.mjs").arg(&to))?;
+    done(Command::new("node").current_dir(root()).arg("crates/web/tests/runs.mjs").arg(&to))?;
     Ok(to)
 }
 

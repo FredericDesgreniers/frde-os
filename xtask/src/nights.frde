@@ -1,0 +1,117 @@
+use frde_deploys::services::{install, systemctl};
+use frde_tools::{
+    compiler::{make, Compile},
+    folder_for, home,
+    layers::{Layers, Tests},
+    read,
+    run::{done, said, wait_at_most},
+    shared,
+    turn::folder_of_all_checkouts,
+    write, Res,
+};
+use std::{
+    fs::{self, File},
+    io::Write,
+    path::{Path, PathBuf},
+    process::Command,
+    time::{Duration, Instant},
+};
+
+fn git(at: &Path, words: &[&str]) -> Res<String> {
+    Ok(said(Command::new("git").current_dir(at).args(words))?.trim_end().into())
+}
+
+fn checkout(root: &Path, to: &Path, of: &str) -> Res<()> {
+    if to.exists() { git(to, &["checkout", "-q", "--detach", of]) } else { git(root, &["worktree", "add", "-qf", "--detach", &to.to_string_lossy(), of]) }.map(drop)
+}
+
+fn every_night(name: &str, what: &str, at: &str, service: String, timer: &str) -> Res<()> {
+    install(&[
+        (&format!("{name}.service"), format!("[Unit]\nDescription={what}\n\n[Service]\nType=oneshot\n{service}")),
+        (&format!("{name}.timer"), format!("[Unit]\nDescription={what}, every night\n\n[Timer]\nOnCalendar={at}\n{timer}\n[Install]\nWantedBy=timers.target\n")),
+    ])?;
+    systemctl(&["enable", "--now", &format!("{name}.timer")])
+}
+
+pub const SAYS_THAT_THE_LAST_NIGHT_FAILED: &str = "frde-os-night-failed";
+
+pub fn every_test_every_night(root: &Path) -> Res<()> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    let service = format!("ExecStart=\"{}/do\" night\nEnvironment=\"PATH={path}\"\nNice=10\nCPUWeight=20\nCPUQuota=1000%\nMemoryHigh=9G\nTimeoutStartSec=2h\n", root.display());
+    every_night("frde-os-night", "Run every test of frde_os", "05:00", service, "Persistent=true\n")
+}
+
+// WHY: also the tests that a landing skips because they would do the same as when they passed. So whatever is skipped wrongly shows within a day.
+pub fn every_test(root: &Path) -> Res<()> {
+    const ENDS_WHAT_IT_STARTED_TOO: [&str; 2] = ["timeout", "110m"];
+    let to = folder_for(home().join(".cache/frde-night"))?;
+    let failed = folder_of_all_checkouts(root)?.join(SAYS_THAT_THE_LAST_NIGHT_FAILED);
+    let lock = File::create(failed.with_extension("lock")).map_err(|e| e.to_string())?;
+    lock.try_lock().map_err(|_| "it already runs")?;
+    let (repo, last) = (to.join("repo"), to.join("last"));
+    // WHY: `./do land` says so while this file is there, unless a run holds the lock. It's there from the start, so also after one that was stopped.
+    write(&failed, format!("The last one began and was stopped before its end. What it did until then: {}\n", last.display()))?;
+    let run = || -> Res<()> {
+        let mut says = File::create(&last).map_err(|e| e.to_string())?;
+        checkout(root, &repo, "main")?;
+        writeln!(says, "{}", git(&repo, &["log", "-1", "--format=%h, %cd"])?).map_err(|e| e.to_string())?;
+        let other = says.try_clone().map_err(|e| e.to_string())?;
+        let [timeout, minutes] = ENDS_WHAT_IT_STARTED_TOO;
+        let check = Command::new(timeout).arg(minutes).arg(repo.join("do")).args(["check", "--all"]).env(shared::MAKES_ITS_OWN, "yes").stdout(says).stderr(other).status();
+        if check.is_ok_and(|over| over.success()) { Ok(()) } else { Err("it failed".into()) }
+    };
+    match run() {
+        Ok(()) => fs::remove_file(&failed).map_err(|e| e.to_string()),
+        Err(why) => {
+            write(&failed, format!("{}\n{why}\n", all_it_said(&last)))?;
+            Err(format!("{why}: {}", failed.display()))
+        }
+    }
+}
+
+pub fn search_every_night(root: &Path) -> Res<()> {
+    let service = format!("ExecStart=\"{}/do\" search\nNice=19\nCPUWeight=1\nCPUQuota=100%\nMemoryMax=3G\nTimeoutStartSec=2h\n", root.display());
+    every_night("frde-os-search", "Search for mistakes in what frde_os draws", "03:00", service, "")
+}
+
+// WHY: one part after the other of what lands in main, and the next time it goes on from there. It never takes a turn that a check or a landing waits for.
+pub fn search(root: &Path, of: &str) -> Res<()> {
+    const LONG_FOR_ONE_PART: u64 = 1800;
+    let until = Instant::now() + Duration::from_secs(5100);
+    let to = folder_for(home().join(".cache/frde-search"))?;
+    let repo = to.join("repo");
+    checkout(root, &repo, of)?;
+    let layers = Layers { tests: Some(Tests::named("drawing")), ..Layers::up_to(&repo, "sim") };
+    let (program, folder) = (to.join("drawing"), layers.folder()?);
+    make(&repo)?;
+    Compile::by_hand(layers)?.to(&program, &[])?;
+    let [next, last, found] = ["next", "last", "found"].map(|f| to.join(f));
+    let mut part: u64 = read(&next).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0);
+    while Instant::now() < until {
+        let says = File::create(&last).map_err(|e| e.to_string())?;
+        let other = says.try_clone().map_err(|e| e.to_string())?;
+        let mut c = Command::new(&program);
+        let mut one = c.args(["--exact", "search"]).current_dir(&folder).env("CARGO_MANIFEST_DIR", &folder).env("SEARCH", part.to_string()).stdout(says).stderr(other).spawn().map_err(|e| e.to_string())?;
+        let over = wait_at_most(&mut one, LONG_FOR_ONE_PART).map_err(|e| e.to_string())?;
+        if !over.success() {
+            remember(&found, &format!("== part {part} of {}, {}, {over}", git(&repo, &["rev-parse", "--short", "HEAD"])?, said(Command::new("date").arg("+%F"))?.trim_end()), &last)?;
+        }
+        part += 1;
+        write(&next, format!("{part}\n"))?;
+    }
+    // WHY: also what an earlier night found, until someone has looked and taken the file away.
+    let nothing_found = fs::metadata(&found).map_or(true, |m| m.len() == 0);
+    if nothing_found { Ok(()) } else { Err(format!("found something: {}", found.display())) }
+}
+
+fn all_it_said(file: &Path) -> String {
+    String::from_utf8_lossy(&fs::read(file).unwrap_or_default()).to_string()
+}
+
+fn remember(found: &PathBuf, what: &str, last: &Path) -> Res<()> {
+    let said = all_it_said(last);
+    let lines: Vec<&str> = said.lines().collect();
+    let all = [what].into_iter().chain(lines.iter().copied().filter(|l| l.starts_with("FOUND"))).chain(lines[lines.len().saturating_sub(4)..].iter().copied()).collect::<Vec<_>>().join("\n");
+    let mut file = File::options().create(true).append(true).open(found).map_err(|e| e.to_string())?;
+    writeln!(file, "{all}").map_err(|e| e.to_string())
+}

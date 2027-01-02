@@ -173,11 +173,11 @@ fn printed_without_what_erasing_may_change(s: &State) -> String {
     for f in s.turns.values_mut().flat_map(|t| &mut t.feedback).filter(|f| is_about_a_secret(&f.did) || is_about_a_secret(&f.text)) {
         (f.did, f.text) = (String::new(), "about a secret".into());
     }
-    fos_json::to_string(&s)
+    frde_json::to_string(&s)
 }
 
 pub fn only_ticks_since(shown: u64, state: &str) -> bool {
-    let s: fos_json::Value = fos_json::from_str(state).expect("a state");
+    let s: frde_json::Value = frde_json::from_str(state).expect("a state");
     let last = s["recent_at"].as_array().expect("a list").last().map_or(0, |n| n.as_u64().expect("a number"));
     let ticks_in_a_row_with_the_number_of_the_first = !s["ticks"].as_object().expect("a map").is_empty();
     shown + ticks_in_a_row_with_the_number_of_the_first as u64 >= last
@@ -456,8 +456,8 @@ impl World {
                 let name = self.rng.pick(&["v", "app"]).to_string();
                 let command = match self.rng.below(9) {
                     7 => {
-                        let layout = fos_json::json!({(*self.rng.pick(&["row", "column"])): [name, *self.rng.pick(&[None, Some("v"), Some("Help")])], "sizes": [1 + self.rng.below(3), 1]});
-                        let Ok(without_the_same_one_twice) = fos_json::from_value(layout) else { return };
+                        let layout = frde_json::json!({(*self.rng.pick(&["row", "column"])): [name, *self.rng.pick(&[None, Some("v"), Some("Help")])], "sizes": [1 + self.rng.below(3), 1]});
+                        let Ok(without_the_same_one_twice) = frde_json::from_value(layout) else { return };
                         Command::LayoutSet { layout: without_the_same_one_twice, focus: self.rng.pick(&[None, Some("v"), Some("")]).map(String::from), screen: None }
                     }
                     6 => Command::MapMove { name, map: "map".into(), center: (self.rng.below(90) as f64, 2.35), zoom: Some(self.rng.below(20) as f64) },
@@ -467,7 +467,7 @@ impl World {
                     2 => Command::AppPress { name, press: Press { button: Some("go".into()), ..Default::default() } },
                     3 => Command::AppPress { name, press: Press { at: Some((3, 4)), ..Default::default() } },
                     4 => {
-                        let values = fos_json::json!({"state.n": self.rng.below(9)});
+                        let values = frde_json::json!({"state.n": self.rng.below(9)});
                         Command::AppSet { name, values: values.as_object().cloned().unwrap_or_default() }
                     }
                     _ => Command::AppRestart { name, fresh: self.rng.below(2) == 0 },
@@ -475,7 +475,7 @@ impl World {
                 self.submit(command);
             }
             _ => {
-                let action = fos_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
+                let action = frde_json::json!({"do": "message.send", "to": "x", "body": "agent button"});
                 let now = self.now;
                 let r = self.rt().submit_what_a_button_says(0, now, "v", &action);
                 self.unwrap_or_restart(r);
@@ -557,9 +557,9 @@ impl World {
 
     fn note_what_the_agent_will_do(&mut self, reply: &str) -> BTreeMap<String, UniqueWordsInIt> {
         let mut erases_if_the_reply_counts = BTreeMap::new();
-        let reply: fos_json::Value = fos_json::from_str(reply).unwrap_or_default();
+        let reply: frde_json::Value = frde_json::from_str(reply).unwrap_or_default();
         for c in reply["commands"].as_array().into_iter().flatten() {
-            let Ok(c) = fos_json::from_value::<Command>(c.clone()) else { continue };
+            let Ok(c) = frde_json::from_value::<Command>(c.clone()) else { continue };
             self.stats.commands_that_agents_tried.insert(number(&c));
             let state = self.rt().state();
             match &c {
@@ -717,7 +717,7 @@ impl World {
                 EffectResult::Ok(reply) if writes_more_than_the_disk_keeps_of_one_batch => {
                     let content = self.rng.next().to_string().repeat(1000);
                     let many = self.rt().kept().bytes_for_files() as usize / 8 / content.len() + 1;
-                    let write = fos_json::json!({"do": "file.write", "path": "f1", "content": content}).to_string() + ",";
+                    let write = frde_json::json!({"do": "file.write", "path": "f1", "content": content}).to_string() + ",";
                     EffectResult::Ok(reply.replacen("\"commands\":[", &format!("\"commands\":[{}", write.repeat(many)), 1))
                 }
                 other => other,

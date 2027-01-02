@@ -318,7 +318,7 @@ async function whileALongAnswerComesItSaysThatItListens({ open, anotherComputer 
 
 function thePageAndTheMachineMeanTheSame() {
   const read = (file) => fs.readFileSync(new URL(file, import.meta.url), "utf8");
-  const [machine, forms, page, asksIt] = ["../../harness/src/look.frde", "../../web-db/src/questions.frde", "../db/machine.frde", "../page/db.html"].map(read);
+  const [machine, forms, page, asksIt] = ["../../harness/src/look.frde", "../../../frde-db/page/src/questions.frde", "../db/machine.frde", "../page/db.html"].map(read);
   const [ofAScreen, ofAViewer] = [["../src/tabs.frde", /SAYS_THAT_IT_STILL_LISTENS_EVERY_MS: u64 = ([\d_]+)/], ["../page/look.js", /EVERY_MS_WHILE_A_LONG_ANSWER_COMES = ([\d_]+)/]].map(([file, says]) => read(file).match(says)[1]);
   if (ofAScreen !== ofAViewer) fail(`a screen says that it listens every ${ofAScreen} ms, and this page every ${ofAViewer}`);
   const names = (fields) => [...fields.matchAll(/(\w+): /g)].map((m) => m[1]).join();

@@ -63,3 +63,29 @@ uses = ["frde-base", "frde-ir", "frde-fast", "frde-code", "frde-form", "frde-liv
 # With `sound`, every step of the optimiser is looked over, for whoever changes it. With `doubt`, programs look for themselves whether what was shown to be so is so.
 features = ["doubt", "sound"]
 attacks = ["frde-lang wrong", "frde-lang proofs", "frde-lang again", "frde-lang javascript"]
+
+# Libraries for everyone, and the tools that make and try all of this.
+
+[frde-tools]
+at = "tools"
+uses = []
+
+[frde-json]
+at = "libraries/json"
+pure = true
+uses = []
+attacks = [
+    "libraries/json/tests/hostile.frde broken_text_is_an_error",
+    "libraries/json/tests/hostile.frde keys_made_to_collide_are_not_slow",
+    "libraries/json/tests/hostile.frde nothing_takes_forever",
+]
+
+# The same components for a web page, where the browser puts them in place. It's made of tags, so only frde-lang can compile it. Tests in `ui` keep its colors, sizes and icons the same.
+[frde-web-ui]
+at = "libraries/web-ui"
+uses = []
+
+# Narrow tables, a sidebar that folds and what else a page with a lot of data needs, in the colors and letters of `web-ui`. Only frde-lang can compile it too.
+[frde-web-data]
+at = "libraries/web-data"
+uses = ["frde-web-ui"]

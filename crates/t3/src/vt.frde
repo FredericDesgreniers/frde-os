@@ -5,7 +5,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
-use fos_json::{json, Value};
+use frde_json::{json, Value};
 
 const LINES_KEPT_ABOVE_THE_SCREEN: usize = 300;
 // WHY: T3 Code allows larger screens, but nobody could read those here.

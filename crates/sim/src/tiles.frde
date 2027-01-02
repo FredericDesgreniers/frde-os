@@ -1,5 +1,5 @@
 use fos_harness::{Live, State};
-use fos_json::Value;
+use frde_json::Value;
 use fos_ui::{layout_scrolled, Canvas, Fonts, Node, Rect, Scene, Theme};
 use std::collections::BTreeMap;
 
@@ -43,7 +43,7 @@ pub fn tiles_that_take_long() -> Vec<(ZoomToSeeIt, Vec<u8>)> {
 }
 
 pub fn page(map: &Value, width: i32, fonts: &mut Fonts, every_tile: Option<&[u8]>) -> Scene {
-    let (node, state): (Node, _) = (fos_json::from_value(map.clone()).unwrap(), State::default());
+    let (node, state): (Node, _) = (frde_json::from_value(map.clone()).unwrap(), State::default());
     loop {
         let scene = layout_scrolled(&node, (width, 0).into(), fonts, &Theme::DARK, &Live(&state, 0), &BTreeMap::new(), None, &BTreeMap::new());
         let mut came = false;
