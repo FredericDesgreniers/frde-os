@@ -1,5 +1,0 @@
-//! Hash tables that get their random start from a web page or from `node.mjs`. `start.mjs` makes and runs it as both.
-use std::hash::{BuildHasher, RandomState};
-#[no_mangle]
-extern "C" fn hash_in_a_new_table() -> u32 { RandomState::new().hash_one(1u8) as u32 }
-fn main() { println!("{} {}", hash_in_a_new_table(), hash_in_a_new_table()); }
