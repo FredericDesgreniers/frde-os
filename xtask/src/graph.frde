@@ -238,7 +238,7 @@ impl Graph<'_> {
         // WHY: the same programs are the same image then, and what booted with it needn't boot again.
         image.told = vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())];
         image.makes = vec![PROGRAMS.into()];
-        for (name, at) in [("work", "programs/work"), ("enemy", "programs/enemy"), ("window", "programs/window"), ("sh", "usr/bin/sh")] {
+        for (name, at) in [("work", "programs/work"), ("enemy", "programs/enemy"), ("window", "programs/window"), ("t3-code", "programs/t3-code"), ("sh", "usr/bin/sh")] {
             let job = one(&format!("the program {name} for tests"), &format!("crates/linux/tests/programs/{name}.frde"))?;
             image.needs.push(made_by(&format!("{folder}/{at}"), &job.name, PROGRAM));
             all.push(job);

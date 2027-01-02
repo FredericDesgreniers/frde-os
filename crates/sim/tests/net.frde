@@ -163,6 +163,60 @@ fn only_the_system_reaches_its_services() {
     let now = i.now();
     i.net.start(now, 1, Asks::TheSystem, post("http://93.1.1.9/"));
     assert_eq!(body(i.finish(1, 60_000).remove(&1).unwrap()), "posted");
+    i.net.start(now, 1, Asks::TheSystem, Request::get("http://93.1.1.9/bytes/5"));
+    assert!(i.finish(1, 60_000).remove(&1).unwrap().is_ok());
+    assert!(reason(fetch(&mut i, "http://93.1.1.9/bytes/5")).contains("only for the system itself"), "what the system opened isn't used by others");
+}
+
+#[test]
+fn lines_that_are_opened_and_let_go_at_once_never_pile_up_and_there_is_room_again_later() {
+    let mut i = internet(5, CLEAN);
+    for _ in 0..2 {
+        let now = i.now();
+        let opened = (0..5000).filter(|_| {
+            let line = i.net.open_line_if_there_is_room(now, 80);
+            i.net.hang_up_all_lines_but(now, &[]);
+            line.is_some()
+        });
+        assert_eq!(opened.count(), MOST_LINES_WITH_THOSE_THAT_JUST_ENDED);
+        for _ in 0..4000 {
+            i.step(4);
+        }
+    }
+}
+
+#[test]
+fn a_line_to_the_services_carries_everything_over_a_terrible_network_and_ends_when_it_is_let_go() {
+    for (seed, trouble) in [(1, CLEAN), (2, Trouble { lost: 10, repeated: 5, damaged: 5, most_ms_late: 40 }), (3, Trouble { lost: 3, repeated: 20, damaged: 0, most_ms_late: 200 })] {
+        const BYTES: usize = 150_000;
+        let mut i = internet(seed, trouble);
+        let now = i.now();
+        let line = i.net.open_line_if_there_is_room(now, 80).unwrap();
+        assert_eq!(i.net.room_on_line(line), 0, "nobody answered yet");
+        let asks = format!("GET /bytes/{BYTES} HTTP/1.1\r\nHost: a.test\r\nConnection: close\r\n\r\n");
+        let (mut said, mut heard) = (0, vec![]);
+        let end = i.now() + 600_000;
+        loop {
+            assert!(i.now() < end, "{seed}: only {} bytes came", heard.len());
+            i.step(4);
+            let n = i.net.room_on_line(line).min(asks.len() - said).min(7);
+            i.net.say_on_line(line, &asks.as_bytes()[said..said + n]);
+            said += n;
+            match i.net.hear_on_line_unless_it_is_over(line) {
+                Some(bytes) => heard.extend(bytes),
+                None => break,
+            }
+        }
+        let heard = String::from_utf8(heard).unwrap();
+        assert!(heard.starts_with("HTTP/1.1 200") && heard.ends_with(&pattern(BYTES)), "{seed}: {} bytes", heard.len());
+        let now = i.now();
+        let [stays, goes] = [0, 1].map(|_| i.net.open_line_if_there_is_room(now, 80).unwrap());
+        for _ in 0..1000 {
+            i.step(4);
+        }
+        i.net.hang_up_all_lines_but(i.now(), &[stays]);
+        assert!(i.net.hear_on_line_unless_it_is_over(goes).is_none() && i.net.hear_on_line_unless_it_is_over(stays).is_some(), "{seed}");
+    }
 }
 
 fn connections_that_it_takes(i: &mut Internet, urls: &[&str]) -> usize {

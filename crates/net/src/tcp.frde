@@ -117,6 +117,9 @@ impl Tcp {
     pub fn all_delivered(&self) -> bool {
         self.unacked.is_empty()
     }
+    pub fn not_delivered_yet(&self) -> usize {
+        self.unacked.len()
+    }
     pub fn other_side_finished(&self) -> bool {
         self.peer_done && self.received.is_empty()
     }

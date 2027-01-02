@@ -1,4 +1,4 @@
-use crate::{connect::Google, fetch::fetch, lang, image::Image, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, viewer, vm::{self, Machine}};
+use crate::{connect::Google, door::T3CodeHere, fetch::fetch, lang, image::Image, site::{self, Packed, Page}, socket::{Message, Nothing, Socket}, viewer, vm::{self, Machine}, web};
 use fos_harness::Moment;
 use fos_net::Request;
 use fos_sim::{net::make_checksums_right_again, Rng};
@@ -6,7 +6,8 @@ use std::{
     collections::VecDeque,
     fs,
     io::Write,
-    os::unix::{fs::FileExt, net::UnixDatagram},
+    net::TcpListener,
+    os::unix::{fs::{FileExt, PermissionsExt}, net::UnixDatagram},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{atomic::Ordering::SeqCst, OnceLock},
@@ -16,7 +17,7 @@ use std::{
 
 pub type Case = (&'static str, fn(&mut Machine));
 const DEPEND_ON_THE_PAGE_TOO: [&str; 2] = ["approvals", "player"];
-const RUN_PROGRAMS: [&str; 2] = ["programs", "player"];
+const RUN_PROGRAMS: [&str; 3] = ["programs", "player", "t3-code"];
 const DEPENDS_ON_SITES_OF_OTHERS: &str = "internet";
 static MADE_FOR_ALL_CASES: OnceLock<PathBuf> = OnceLock::new();
 pub const CASES: &[Case] = &[
@@ -49,6 +50,7 @@ pub const CASES: &[Case] = &[
     ("registers", interrupts_leave_the_registers),
     ("spaces", nothing_leaves_its_space),
     ("programs", programs_for_linux_run_and_stay_inside),
+    ("t3-code", t3_code_is_reached_by_its_own_program_only),
 ];
 pub const DOWNLOADS_WINE_SO_ONLY_WHEN_NAMED: Case = ("windows", programs_for_windows_run);
 const DISK_BYTES: u64 = 64 << 20;
@@ -775,6 +777,7 @@ fn in_chrome(address: &str, what_to_do: &str) {
 
 fn a_program_is_seen_and_used_in_a_browser(m: &mut Machine) {
     m.image_of_programs = Some(programs_for_tests());
+    m.megabytes = ENOUGH_FOR_TESTS_OF_PROGRAMS;
     m.shares_its_memory_with_us = true;
     boot_online(m);
     skip_the_tour(m);
@@ -903,12 +906,48 @@ fn kernel_with_tests_inside() -> PathBuf {
     made_for_all_cases("kernel-registers.efi")
 }
 
+const ENOUGH_FOR_TESTS_OF_PROGRAMS: u32 = 1024;
 fn programs_for_tests() -> PathBuf {
     made_for_all_cases("programs.img")
 }
 
+fn t3_code_that_repeats_what_it_hears() -> (T3CodeHere, PathBuf) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let at = listener.local_addr().unwrap().to_string();
+    thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let Some(r) = web::read(&s) else { continue };
+            match &r.path[..] {
+                "/api/auth/browser-session" => web::answer_with(&s, "200 OK", "application/json", "Set-Cookie: t3=KEY", b"{}"),
+                _ => web::answer(&s, "200 OK", "text/plain", &r.body),
+            }
+        }
+    });
+    let lets_in = std::env::temp_dir().join(format!("frde-os-lets-in-{}", std::process::id()));
+    fs::write(&lets_in, "#!/bin/sh\necho '{\"credential\": \"ABC\"}'\n").unwrap();
+    fs::set_permissions(&lets_in, fs::Permissions::from_mode(0o700)).unwrap();
+    (T3CodeHere::at(at, lets_in.clone()), lets_in)
+}
+
+fn t3_code_is_reached_by_its_own_program_only(m: &mut Machine) {
+    m.image_of_programs = Some(programs_for_tests());
+    m.megabytes = ENOUGH_FOR_TESTS_OF_PROGRAMS;
+    let (t3_code, lets_in) = t3_code_that_repeats_what_it_hears();
+    assert!(m.outside.t3_code_here.set(t3_code).is_ok());
+    boot_online(m);
+    m.type_line("/run t3-code");
+    m.expect("effect 1 finished: ok");
+    m.expect("wrote t3 code answered");
+    m.type_line("/get http://10.0.2.100:3773/ out");
+    m.expect("only for the system itself");
+    m.type_line("/run enemy");
+    m.expect("wrote nothing got out");
+    fs::remove_file(lets_in).unwrap();
+}
+
 fn programs_for_linux_run_and_stay_inside(m: &mut Machine) {
     m.image_of_programs = Some(programs_for_tests());
+    m.megabytes = ENOUGH_FOR_TESTS_OF_PROGRAMS;
     boot(m);
     m.type_line("/write words.txt a b a c");
     m.type_line("/write old.txt x");
@@ -945,6 +984,7 @@ pub fn makes_an_image_with_wine() -> Result<(), String> {
 
 fn programs_for_windows_run(m: &mut Machine) {
     m.image_of_programs = Some(made_for_all_cases(WINE));
+    m.megabytes = ENOUGH_FOR_TESTS_OF_PROGRAMS;
     boot(m);
     m.type_line("/run wine winemine");
     m.expect("shows a window: WineMine");

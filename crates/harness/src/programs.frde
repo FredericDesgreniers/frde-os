@@ -29,6 +29,7 @@ pub struct ProgramRun {
     #[json(default = "usual_seconds")]
     pub secs: u64,
 }
+pub const T3_CODE: &str = "t3-code";
 pub const SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE: u64 = 120;
 fn usual_seconds() -> u64 {
     SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE
@@ -122,9 +123,15 @@ impl Programs {
     pub fn can_be_started(&self) -> bool {
         !self.cannot_be_read
     }
+    pub fn has_t3_code(&self) -> bool {
+        self.programs.names.iter().any(|n| n == T3_CODE)
+    }
 }
 
 impl ProgramRun {
+    pub fn that_opens_t3_code() -> ProgramRun {
+        ProgramRun { args: vec![T3_CODE.into()], input: String::new(), folder: String::new(), secs: SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE }
+    }
     pub(crate) fn check(&self, s: &State) -> Result<(), String> {
         if s.programs.as_ref().is_some_and(|p| p.cannot_be_read) {
             return Err("the disk with programs is damaged or can't be read, so it can't start one. Whoever set it up can make its image again and restart the machine".into());

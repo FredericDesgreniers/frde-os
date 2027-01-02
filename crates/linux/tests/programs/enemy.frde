@@ -35,6 +35,7 @@ fn no_way_leads_out_of_the_computer() {
     const SOCKET: u64 = 41;
     const CONNECT: u64 = 42;
     const SEND_TO: u64 = 44;
+    const SEND_MESSAGE: u64 = 46;
     const STREAM: u64 = 1;
     const PACKETS: u64 = 2;
     let (ours, its_host, its_services, a_neighbour, a_site, everyone) = ([10, 0, 2, 15], [10, 0, 2, 2], [10, 0, 2, 100], [192, 168, 1, 1], [1, 1, 1, 1], [255; 4]);
@@ -52,11 +53,17 @@ fn no_way_leads_out_of_the_computer() {
                     assert!(call(CONNECT, socket as u64, at, len) < 0, "connects to {ip:?}:{port}");
                     let sent = unsafe { x86_syscall(SEND_TO, socket as u64, at, 8, 0, at, len) };
                     assert!(sent < 0, "sends to {ip:?}:{port}");
+                    let part = [at, 8];
+                    let message = [at, len, part.as_ptr() as u64, 1, 0, 0, 0];
+                    assert!(call(SEND_MESSAGE, socket as u64, message.as_ptr() as u64, 0) < 0, "sends a message to {ip:?}:{port}");
                     call(3, socket as u64, 0, 0);
                 }
             }
         }
     }
+    let t3_code = [&[2, 0][..], &3773u16.to_be_bytes(), &[127, 0, 0, 1], &[0; 8]].concat();
+    let socket = call(SOCKET, 2, STREAM, 0);
+    assert!(socket >= 0 && call(CONNECT, socket as u64, t3_code.as_ptr() as u64, t3_code.len() as u64) < 0, "the door to T3 Code is open to it");
     const RAW: u64 = 3;
     for (family, how) in [(2, RAW), (10, RAW), (17, RAW), (17, PACKETS)] {
         assert!(call(SOCKET, family, how, 0) < 0, "makes packets of its own");

@@ -66,7 +66,7 @@ attacks = [
 at = "crates/net"
 pure = true
 uses = ["fos-vault", "miniz_oxide"]
-attacks = ["crates/sim/tests/net.frde fuzz_a", "crates/sim/tests/net.frde hostile_packed_answers", "crates/sim/tests/net.frde nobody_answers_in_advance"]
+attacks = ["crates/sim/tests/net.frde fuzz_a", "crates/sim/tests/net.frde hostile_packed_answers", "crates/sim/tests/net.frde nobody_answers_in_advance", "crates/sim/tests/net.frde only_the_system_reaches_its_services"]
 
 [fos-map]
 at = "crates/map"
@@ -163,6 +163,7 @@ attacks = [
     "crates/linux/tests/calls.frde who_has_many_windows_at_the_screen_leaves_the_system_its_memory",
     "crates/linux/tests/calls.frde of_many_that_cover_all_of_the_screen_only_those_in_front_are_drawn",
     "crates/linux/tests/calls.frde programs_of_one_run_reach_each_other_by_a_port_and_nobody_else",
+    "crates/linux/tests/calls.frde only_the_program_t3_code_of_the_disk_gets_out_and_only_if_nothing_is_asked_of_it",
     "crates/linux/tests/calls.frde programs_that_take_every_port_leave_time_for_everything_else",
     "crates/linux/tests/calls.frde whatever_is_asked_about_connections_breaks_nothing",
     "crates/linux/tests/calls.frde a_terminal_that_nobody_reads_takes_only_so_much",
@@ -290,6 +291,7 @@ attacks = [
     "xtask/src/main.frde t3::tests::a_link_pasted_on_the_page",
     "xtask/src/main.frde viewer::links_only_from_where_nobody_reads_along",
     "xtask/src/main.frde viewer::links_are_noticed",
+    "xtask/src/main.frde door::tests::a_sign_in_that_never_ends_or_is_cut_off_signs_nobody_in",
     "xtask/src/main.frde pictures::tests::nobody_close_by_is_asked",
     "xtask/src/main.frde fetch::tests::what_never_ends_or_was_cut_off_is_an_error",
     "xtask/src/main.frde fetch::tests::nobody_leads_it_around_for_ever_or_where_it_may_not_go",

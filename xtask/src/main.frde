@@ -26,6 +26,7 @@ mod comments;
 mod rules;
 mod steps;
 mod connect;
+mod door;
 mod e2e;
 mod eval;
 mod lang;
@@ -152,6 +153,10 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         Screen::Nowhere => (false, None),
     };
     m.window = window;
+    if image_of_programs.is_some() {
+        const ENOUGH_FOR_CHROME: u32 = 2048;
+        m.megabytes = ENOUGH_FOR_CHROME;
+    }
     m.image_of_programs = image_of_programs;
     m.reaches_the_real_internet = true;
     m.echo = true;
