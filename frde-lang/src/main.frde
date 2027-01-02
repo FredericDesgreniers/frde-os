@@ -422,6 +422,7 @@ fn run() {
         std::fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
         clock.lap("write");
     }
+    listener::hears_which_took_longest(|function| globals::name(function).to_string());
     listener::hears_at_last("ok");
     if go {
         let end = std::process::Command::new(&made).args(args_of_the_program).status();
