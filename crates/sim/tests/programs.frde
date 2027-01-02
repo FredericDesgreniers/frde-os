@@ -231,6 +231,27 @@ fn a_program_that_waits_isnt_started_without_what_it_was_told() {
 }
 
 #[test]
+fn a_program_that_is_told_something_while_it_is_being_erased_isnt_started() {
+    let mut m = Machine::new();
+    m.write("diary", "dear xyzzy");
+    let app = "const actions = {go: {about: 'go', run() { os({do: 'web.request', tag: read('diary'), url: 'https://a.b'}) }}}; function view() { return ['x'] } function event(e) { if (e.type == 'web') os({do: 'program.run', args: ['sort', e.tag]}) }";
+    m.does(json!({"do": "view.save", "name": "A", "code": app})).unwrap();
+    m.does(json!({"do": "app.run", "name": "A", "action": "go"})).unwrap();
+    let asked = (0..20).find_map(|_| {
+        m.now += 1000;
+        m.rt.pump(m.now).unwrap().into_iter().find(|s| matches!(s.kind, EffectKind::Web(_)))
+    }).expect("the app asks a site").id;
+    m.does(json!({"do": "file.erase", "path": "diary"})).unwrap();
+    m.rt.effect_done(m.now, asked, EffectResult::Answer { status: 200, body: "ok".into(), truncated: false }).unwrap();
+    for _ in 0..300 {
+        m.now += 1000;
+        assert!(!m.rt.pump(m.now).unwrap().iter().any(|s| matches!(s.kind, EffectKind::Program(_))), "it starts");
+    }
+    assert!(m.rt.state().chat.iter().any(|c| c.text.starts_with("A program didn't go through")), "nobody asked for it: {:?}", m.rt.state().chat);
+    assert!(m.rt.state().erasing.is_empty() && m.rt.state().effects.is_empty());
+}
+
+#[test]
 fn a_program_is_only_given_what_was_there_when_it_started() {
     let mut m = Machine::new();
     m.write("before", "then");

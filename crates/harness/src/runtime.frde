@@ -1809,7 +1809,7 @@ impl<D: BlockDevice> Runtime<D> {
         Outcome::Done(done)
     }
 
-    fn request(&mut self, by: &Actor, effect: EffectKind) {
+    fn request(&mut self, by: &Actor, mut effect: EffectKind) {
         let id = self.state.next_id();
         if effect.watches() {
             let of_what_happens_now = (self.turn_that_asks.take(), self.cause.take());
@@ -1825,6 +1825,10 @@ impl<D: BlockDevice> Runtime<D> {
             EffectKind::Program(_) => self.what_this_may_quote(false),
             EffectKind::Model { .. } | EffectKind::Power { .. } | EffectKind::Update { .. } | EffectKind::App { .. } => vec![],
         };
+        let may_quote_what_is_being_erased = self.state.erasing.keys().any(|path| may_quote(&of, path));
+        if may_quote_what_is_being_erased {
+            effect.forget_what_it_was_given();
+        }
         self.emit(by, Body::EffectRequested { id, effect, turn_that_waits: turn, of });
     }
 
