@@ -410,11 +410,11 @@ fn Names(of: Live<KindOfThing>, is_the_first: bool) -> Html {
     </Soon></Fold>
 }
 
-pub fn Browse(title: &'static str) -> Html {
+pub fn Browse(title: &'static str, is_open_at_first: bool) -> Html {
     let look = the_look();
     let kind = look.kind();
     let happened = memo(|| matches!(look.what.get(), Where::Happened | Where::Event(_)));
-    <Fold title={title} is_open_at_first>
+    <Fold title={title} is_open_at_first={is_open_at_first}>
         <Go to={look.link(&Where::Happened, look.then.get())} is_here={happened} title="Events" icon={icons::ACTIVITY} side={look.last.get().to_string()} />
         {if look.ask.room.is_some() { <Go to={look.link(&Where::Room(String::new()), None)} is_here={look.what.with(|w| matches!(w, Where::Room(_)))} title="Storage" icon={icons::CHART_COLUMN} /> }}
         {for k in look.kinds { <Go to={look.link(&Where::Under(k.begins_with.get()), look.then.get())} is_here={kind.get() == Some(k.begins_with.get())} title={k.called} icon={k.with(|k| k.drawing())} side={k.how_many.get().map(|n| n.to_string())} /> }}

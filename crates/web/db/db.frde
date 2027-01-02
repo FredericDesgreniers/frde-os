@@ -48,7 +48,7 @@ fn Database(source: Live<String>, told: Live<Result<Overview, String>>, is_lost:
                 "rest" => <Status text="Not running" />,
                 _ => <Status text="No answer" tone={Tone::Warn} />,
             }}</Brand>
-            <Browse title="Browse" />
+            <Browse title="Browse" is_open_at_first />
             <NamesOfEach />
             <Foot><span>"Disk"</span><Progress percent={percent_used} /><span>{format!("{:.0}% of {}", percent_used.get(), size(o.room_bytes.get()))}</span></Foot>
         </Group>}>

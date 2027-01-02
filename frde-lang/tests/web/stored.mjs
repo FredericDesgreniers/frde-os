@@ -18,6 +18,9 @@ export default async function () {
   globalThis.broken = () => { throw Error("the address ran as a script"); };
   await becomes("without an address of its own it shows what happened", () => all("tbody tr").length, 1);
   is("what a database says is text", one("tbody").textContent.includes("Put <b>it</b> there"), true);
+  is("the program says whether the list of all begins open", fold("Browse").ariaExpanded, "false");
+  fold("Browse").click();
+  await becomes("and it opens", () => links(".data-fold nav").includes("#/db/all"), true);
   for (const k of ["Aa/", "BB/"]) if (fold(k).ariaExpanded !== "true") fold(k).click();
   await becomes("each kind gets its answer, whatever it's called", () => all(".data-fold .data-go").map((a) => a.textContent).filter((t) => t.startsWith("The ")).join(), "The Aa/one,The BB/one");
   is("every address begins as the program wants", links(".data-sidebar").every((a) => a.startsWith("#/db/")) && links(".data-sidebar").length > 3, true);
