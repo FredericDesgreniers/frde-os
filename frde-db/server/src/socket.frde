@@ -212,13 +212,15 @@ fn knows_its_copy(file: &Path, leader: &Leader<OnDisk, Out>, question: &Json) ->
 
 fn now_has_its_copy_at(leader: &mut Leader<OnDisk, Out>, file: &Path, question: &Json) -> Result<Json, String> {
     let (role, how) = (Role(file), question["is_copied_to"].as_str().unwrap_or_default());
-    if role.is_asked_by_its_only_copy(how).is_err() {
-        leader.has_another_copy_from_now_on();
-    }
+    let is_another = role.is_asked_by_its_only_copy(how).is_err();
     if how == "nobody" {
         role.has_no_copy()?;
     } else {
         role.now_is_copied_to(&Other::that_is(how, question["reaches_it_by"].as_str().unwrap_or_default(), role.turn()?)?)?;
+    }
+    // WHY: whoever hears it never takes over again, so it has to be true by then.
+    if is_another {
+        leader.has_another_copy_from_now_on();
     }
     Ok(json!({ "copied_to": how, "number": leader.served.last_number() }))
 }

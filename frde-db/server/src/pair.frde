@@ -35,7 +35,7 @@ pub struct Role<'a>(pub &'a Path);
 const ARRIVES: &str = "arrives";
 const COPIES_FROM: &str = "copies-from";
 const IS_COPIED_TO: &str = "copied-to";
-pub const IS_NO_LONGER_THE_COPY: &str = "another computer has the copy now";
+pub const IS_NO_LONGER_THE_COPY: &str = "this computer isn't the copy any more";
 
 const NOBODY: &str = "";
 
@@ -91,7 +91,7 @@ impl Role<'_> {
     }
     // WHY: with two, each would be in step only now and then, and the one that takes over could lack what was told. So only a person puts another in its place.
     pub fn is_asked_by_its_only_copy(&self, reached_by: &str) -> Result<(), String> {
-        let is_another = self.is_copied_to()?.is_some_and(|o| o.reached_by != reached_by);
+        let is_another = self.read(IS_COPIED_TO)?.is_some_and(|o| o.reached_by != reached_by);
         if is_another { Err(IS_NO_LONGER_THE_COPY.into()) } else { Ok(()) }
     }
     pub fn has_no_copy(&self) -> Result<(), String> {
@@ -107,11 +107,17 @@ impl Role<'_> {
         let Some(other) = self.is_copied_to()?.filter(|_| !with_another_ending(self.0, COPIES_FROM).exists()) else { return Ok(false) };
         let Ok(says) = asks_the_other(&other.reached_by, "copies") else { return Ok(false) };
         let is_the_same = database.is_none_or(|d| says["database"] == d.to_string());
-        let turn = says["turn"].as_u64().filter(|its| says["leads"] == true && is_the_same && other.goes_before_us(*its));
-        if let Some(turn) = turn {
+        let Some(turn) = says["turn"].as_u64().filter(|_| is_the_same) else { return Ok(false) };
+        if says["leads"] == true && other.goes_before_us(turn) {
             self.now_copies_from(&Other { turn, ..other })?;
+            return Ok(true);
         }
-        Ok(turn.is_some())
+        // WHY: it led after this one, and handed over to a third computer, which this one doesn't know.
+        let another_leads = says["leads"] == false && turn > other.turn;
+        if another_leads {
+            self.now_copies_from(&Other { turn, it_reaches_us_by: NOBODY.into(), ..other })?;
+        }
+        Ok(another_leads)
     }
 
     // WHY: whoever lost its disk and began an empty one would lead with that, and the only good one is on the other computer.
@@ -305,7 +311,9 @@ impl Follows<'_> {
         }
         (self.copy, self.to_the_leader) = (None, None);
         let arrives = starts_over_with_something_else.or((!self.role.0.exists()).then_some(false));
-        let is_there = arrives.map_or(Ok(()), |something_else| starts_from_what_the_leader_has(self.role, &self.leader.reached_by, has_now.as_ref(), something_else));
+        // WHY: whoever takes over right after it arrived has to take a later turn than the one that leads.
+        let turn = arrives.map_or(Ok(()), |_| asks_the_other(&self.leader.reached_by, "copies").and_then(|says| self.knows_the_turn(&says)));
+        let is_there = turn.and_then(|()| arrives.map_or(Ok(()), |something_else| starts_from_what_the_leader_has(self.role, &self.leader.reached_by, has_now.as_ref(), something_else)));
         match is_there.and_then(|()| open(self.role.0)) {
             Ok(db) => {
                 (self.copy, self.tries_again_at) = (Some(ACopy::of(db)), Instant::now());
@@ -353,8 +361,7 @@ impl Follows<'_> {
             Err(why) => {
                 let why = why.to_string();
                 if why == IS_NO_LONGER_THE_COPY && self.is_the_copy() {
-                    self.leader.it_reaches_us_by = NOBODY.into();
-                    if let Err(why) = self.role.now_copies_from(&self.leader) {
+                    if let Err(why) = self.now_follows(Other { it_reaches_us_by: NOBODY.into(), ..self.leader.clone() }) {
                         eprintln!("{why}");
                     }
                 }
@@ -370,10 +377,19 @@ impl Follows<'_> {
     fn knows_the_turn(&mut self, line: &Json) -> Result<(), String> {
         let turn = line["turn"].as_u64().unwrap_or(0);
         if turn > self.leader.turn {
-            let leader = Other { turn, ..self.leader.clone() };
-            self.role.now_copies_from(&leader)?;
-            self.leader = leader;
+            self.now_follows(Other { turn, ..self.leader.clone() })?;
         }
+        Ok(())
+    }
+
+    // WHY: a person may have set this up in another way since it started, and that counts.
+    fn now_follows(&mut self, leader: Other) -> Result<(), String> {
+        if self.role.copies_from()?.as_ref() != Some(&self.leader) {
+            eprintln!("This computer has another role now, and starts again with it.");
+            exit(1);
+        }
+        self.role.now_copies_from(&leader)?;
+        self.leader = leader;
         Ok(())
     }
 
@@ -407,6 +423,7 @@ impl Follows<'_> {
         let (last, turn) = match asks_the_other(how, "copies").and_then(is_the_same) {
             Ok(says) if without_the_other && says["leads"] == true => return Err("the other computer is there and leads, so take over with it".into()),
             Ok(says) if says["leads"] == true && says["copied_to"] != *self.leader.it_reaches_us_by => return Err(IS_NO_LONGER_THE_COPY.into()),
+            Ok(says) if says["leads"] == false && says["copies_from"] != *self.leader.it_reaches_us_by => return Err("the other computer doesn't lead any more, and has or had its copy from a third one. Take over from that one".into()),
             Ok(says) => {
                 let turn = says["turn"].as_u64().unwrap_or(0);
                 let says = if says["leads"] == true { asks_the_other(how, "hands-over")? } else { says };

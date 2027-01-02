@@ -1,4 +1,4 @@
-use crate::served::{Lines, Served, Waiting, Wrong};
+use crate::{pair::IS_NO_LONGER_THE_COPY, served::{Lines, Served, Waiting, Wrong}};
 use frde_json::{json, Value as Json};
 use frde_db::{ACopy, BlockDevice, DbError, SavedRecord, Transaction};
 use std::collections::VecDeque;
@@ -124,7 +124,7 @@ impl<D: BlockDevice, T> Leader<D, T> {
 
     pub fn has_another_copy_from_now_on(&mut self) {
         self.copy = None;
-        self.nobody_waits_for_more("another computer has the copy now");
+        self.nobody_waits_for_more(IS_NO_LONGER_THE_COPY);
     }
 
     fn a_copy_asks(&mut self, time: i64, question: &Json, to: T) -> Result<(), (Wrong, T)> {

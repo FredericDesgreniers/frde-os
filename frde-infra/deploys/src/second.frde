@@ -98,7 +98,7 @@ impl Second<'_> {
         };
         let goes_back = self.does(&format!("[ -e {PROGRAM}.before ]; cp {PROGRAM}.before {PROGRAM}.kept; mv {PROGRAM}.kept {PROGRAM}; {starts}"), Stdio::null()).and_then(|_| self.works());
         let and = if goes_back.and_then(|()| self.does(&it_is_good, Stdio::null())).is_ok() { "The one from before is at work there again" } else { "It has none that works now" };
-        Err(format!("The new database doesn't work on {name}. {and}, and nothing changed here.\n{why}"))
+        Err(format!("The new database doesn't work on {name}. {and}, and this computer goes on with the program that it had.\n{why}"))
     }
 
     pub fn becomes_a_copy(&self, made: &Path, host: &Host, reaches_here_as: &Host, instead_of_another: bool) -> Res<String> {

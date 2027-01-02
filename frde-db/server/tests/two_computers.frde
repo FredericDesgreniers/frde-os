@@ -155,7 +155,7 @@ fn what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it() 
     let _makes_a_database = db_server::open(&other.folder.join("database")).unwrap();
     for sends in [folder.join("garbage"), other.folder.join("database")] {
         let asks = folder.join("was-asked-to-send");
-        fs::write(&liar, format!("case $1 in talk) echo '{{\"starts_over\":\"it is too far behind\",\"number\":9}}'; sleep 1;; snapshot) tar -cSf - -C {} {}; touch {};; esac", sends.parent().unwrap().display(), sends.file_name().unwrap().to_str().unwrap(), asks.display())).unwrap();
+        fs::write(&liar, format!("case $1 in copies) echo '{{\"leads\":true,\"turn\":0}}';; talk) echo '{{\"starts_over\":\"it is too far behind\",\"number\":9}}'; sleep 1;; snapshot) tar -cSf - -C {} {}; touch {};; esac", sends.parent().unwrap().display(), sends.file_name().unwrap().to_str().unwrap(), asks.display())).unwrap();
         fs::write(&real, format!("sh {}\nnobody\n0\n", liar.display())).unwrap();
         two[1].starts();
         until("it was sent something", &mut two, |_| asks.exists());
@@ -175,6 +175,12 @@ fn whoever_asks_about_another_database_is_not_written_down_as_the_copy() {
     }
     assert_eq!(fs::read(&written_down).unwrap(), before);
     until("both go on", &mut two, in_step(0));
+
+    let mut one = [Computer::new("c")];
+    one[0].starts();
+    until("c is there", &mut one, |one| one[0].puts(1).is_ok());
+    let _ = one[0].client().ask(json!({ "records_after": 1, "which": "x", "database": "999", "reached_by": "stranger", "reaches_it_by": "us" }));
+    assert!(!one[0].folder.join("database.copied-to").exists());
 }
 
 #[test]
@@ -264,7 +270,7 @@ fn a_second_copy_is_refused_until_a_person_puts_it_in_the_place_of_the_first() {
     let mut all = [a, b, Computer::new("c")];
     let (how_a, how_c) = (all[0].how_to_reach_it(), all[2].how_to_reach_it());
     let c_copies_from_a = |all: &[Computer; 3]| says(all, 2, &["copies-from", &how_a, &format!("--reached-by={how_c}")]).unwrap();
-    let is_refused = |c: &Computer| c.how_it_goes()["trouble"] == "another computer has the copy now";
+    let is_refused = |c: &Computer| c.how_it_goes()["trouble"] == "this computer isn't the copy any more";
     let is_in_step_with = |all: &[Computer; 3], who: usize| all[0].how_it_goes()["copy"]["in_step"] == true && all[0].how_it_goes()["number"] == all[who].how_it_goes()["number"];
     c_copies_from_a(&all);
     all[2].starts();
@@ -272,6 +278,7 @@ fn a_second_copy_is_refused_until_a_person_puts_it_in_the_place_of_the_first() {
     for n in 2..30 {
         all[0].puts(n).unwrap();
     }
+    assert!(says(&all, 0, &["is-copied-to", &how_c]).is_err(), "how c reaches a is missing");
     until("b is still the copy", &mut all, |all| is_in_step_with(all, 1));
     assert!((2..30).all(|n| all[0].has(n)) && says(&all, 2, &["takes-over"]).is_err());
     all[0].cannot_be_reached();
@@ -288,4 +295,38 @@ fn a_second_copy_is_refused_until_a_person_puts_it_in_the_place_of_the_first() {
     says(&all, 2, &["takes-over"]).unwrap();
     until("c leads", &mut all, |all| all[2].puts(30).is_ok());
     assert!((1..31).all(|n| all[2].has(n)));
+}
+
+#[test]
+fn whoever_comes_back_never_leads_after_the_lead_went_on_to_a_third_computer() {
+    let [a, b] = a_leads_and_b_copies_it();
+    let mut all = [a, b, Computer::new("c")];
+    let (how_b, how_c) = (all[1].how_to_reach_it(), all[2].how_to_reach_it());
+    all[0].is_off();
+    says(&all, 1, &["takes-over", "--without-the-other"]).unwrap();
+    until("b leads", &mut all, |all| all[1].puts(2).is_ok());
+    says(&all, 2, &["copies-from", &how_b, &format!("--reached-by={how_c}")]).unwrap();
+    says(&all, 1, &["is-copied-to", &how_c, &format!("--reaches-this-by={how_b}")]).unwrap();
+    all[2].starts();
+    until("c is in step", &mut all, |all| all[1].how_it_goes()["copy"]["in_step"] == true);
+    says(&all, 2, &["takes-over"]).unwrap();
+    until("c leads", &mut all, |all| all[2].puts(3).is_ok());
+    until("b follows", &mut all, |all| all[1].how_it_goes()["leads"] == false);
+    all[0].starts();
+    until("a doesn't lead", &mut all, |all| all[0].how_it_goes()["leads"] == false);
+    assert!(all[0].puts(4).is_err());
+    assert!(says(&all, 0, &["takes-over", "--without-the-other"]).is_err(), "it lacks what c was told");
+}
+
+#[test]
+fn a_copy_that_gets_another_name_while_it_runs_stays_the_copy() {
+    let mut two = a_leads_and_b_copies_it();
+    let (how_a, how_b) = (two[0].how_to_reach_it(), two[1].how_to_reach_it());
+    let also_b = how_b.replacen("sh ", "sh  ", 1);
+    says(&two, 1, &["copies-from", &how_a, &format!("--reached-by={also_b}")]).unwrap();
+    says(&two, 0, &["is-copied-to", &also_b, &format!("--reaches-this-by={how_a}")]).unwrap();
+    until("b is in step under its new name", &mut two, |two| two[0].how_it_goes()["copy"]["in_step"] == true && two[0].how_it_goes()["copied_to"] == *also_b);
+    says(&two, 0, &["is-copied-to", "nobody"]).unwrap();
+    until("b is refused", &mut two, |two| two[1].how_it_goes()["trouble"] == "this computer isn't the copy any more");
+    assert!(two[0].puts(2).is_ok() && two[0].how_it_goes()["copied_to"].is_null());
 }
