@@ -1,4 +1,4 @@
 #!/bin/sh
 # Says at once what a landing would refuse minutes later. `git config core.hooksPath xtask/hooks` turns it on for all worktrees.
 unset $(git rev-parse --local-env-vars)
-exec ./os quick
+exec ./do quick

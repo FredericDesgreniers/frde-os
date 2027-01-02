@@ -1,20 +1,20 @@
 //! Build, run and test the OS in QEMU.
 //!
-//!   ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless]   boot it
-//!   ./os connect google [file]        let the system read your calendar and mail
-//!   ./os connect t3 [link]            pair with T3 Code on one of your computers
-//!   ./os eval [model...]              score real models on everyday requests
-//!   ./os gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
-//!   ./os e2e [name...]                boot real VMs and break them
-//!   ./os build [--edition=file]       just build it: the EFI file, and the page for browsers
-//!   ./os site <folder>                build it for a web page, into a checkout of the website
-//!   ./os check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
-//!   ./os quick                        only what takes a second: layers, comments, and whether rules.toml names code that is there
-//!   ./os rules                        take out each rule in rules.toml, to see that a test notices
-//!   ./os review                       print what a reviewer needs for this branch
-//!   ./os land                         check everything, move main to this branch, and publish it
-//!   ./os publish                      put main on the website, if landing couldn't
-//!   ./os database                     make the database of this computer, or update it, and start it as a service of yours
+//!   ./do run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless]   boot it
+//!   ./do connect google [file]        let the system read your calendar and mail
+//!   ./do connect t3 [link]            pair with T3 Code on one of your computers
+//!   ./do eval [model...]              score real models on everyday requests
+//!   ./do gallery [model] [--only=x,y] let a real model design screens, and take pictures of them
+//!   ./do e2e [name...]                boot real VMs and break them
+//!   ./do build [--edition=file]       just build it: the EFI file, and the page for browsers
+//!   ./do site <folder>                build it for a web page, into a checkout of the website
+//!   ./do check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
+//!   ./do quick                        only what takes a second: layers, comments, and whether rules.toml names code that is there
+//!   ./do rules                        take out each rule in rules.toml, to see that a test notices
+//!   ./do review                       print what a reviewer needs for this branch
+//!   ./do land                         check everything, move main to this branch, and publish it
+//!   ./do publish                      put main on the website, if landing couldn't
+//!   ./do database                     make the database of this computer, or update it, and start it as a service of yours
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
 //! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.
@@ -26,6 +26,7 @@ mod comments;
 mod rules;
 mod steps;
 mod connect;
+mod door;
 mod e2e;
 mod eval;
 mod lang;
@@ -118,7 +119,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: ./os run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database");
+            eprintln!("usage: ./do run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database");
             std::process::exit(2);
         }
     }
@@ -152,6 +153,10 @@ fn run(name: &str, edition: Option<&str>, model: Option<&str>, folder_of_the_upd
         Screen::Nowhere => (false, None),
     };
     m.window = window;
+    if image_of_programs.is_some() {
+        const ENOUGH_FOR_CHROME: u32 = 2048;
+        m.megabytes = ENOUGH_FOR_CHROME;
+    }
     m.image_of_programs = image_of_programs;
     m.reaches_the_real_internet = true;
     m.echo = true;

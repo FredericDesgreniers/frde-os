@@ -1,7 +1,8 @@
-use crate::{image::Image, number::ENOMEM, tasks::{Ended, Linux, Next, Start}, windows::{Input, Window}, Machine, Nanoseconds};
+use crate::{door::{self, Outside}, image::Image, number::ENOMEM, tasks::{Ended, Linux, Next, Start}, windows::{Input, Window}, Machine, Nanoseconds};
 use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
 
 const FILES: &str = "/files";
+const WHERE_PROGRAMS_ARE: [&str; 6] = ["/programs/", "/usr/bin/", "/bin/", "/usr/sbin/", "/sbin/", "./"];
 const WORDS_ABOUT_THE_SCREEN: [&str; 2] = ["XDG_RUNTIME_DIR=/run/screen", "WAYLAND_DISPLAY=wayland-0"];
 const WORDS_AROUND_IT: [&str; 5] = ["HOME=/home", "PATH=/programs:/usr/bin:/bin:/usr/sbin:/sbin", "LANG=C.UTF-8", "TERM=dumb", "USER=root"];
 const WHAT_A_FILE_TAKES_BESIDES: usize = 256;
@@ -37,6 +38,7 @@ pub struct Came {
 impl<M: Machine> Run<M> {
     pub fn begin(m: M, image: &Image, asked: Asked) -> Result<Run<M>, String> {
         let mut linux = Linux::new(m, image);
+        let gets_the_door = door::is_open_to(&asked);
         let mut given = BTreeMap::new();
         for (path, content) in asked.files {
             if given.contains_key(&path) || path.split('/').any(|part| matches!(part, "" | "." | "..")) {
@@ -45,10 +47,14 @@ impl<M: Machine> Run<M> {
             let number = linux.put_file(&format!("{FILES}/{path}"), &content)?;
             given.insert(path, number);
         }
+        if gets_the_door {
+            linux.opens_the_door()?;
+        }
+        let looks_in = if gets_the_door { &WHERE_PROGRAMS_ARE[..1] } else { &WHERE_PROGRAMS_ARE[..] };
         let folder = format!("{FILES}/{}", asked.folder);
         let bytes = |t: &str| t.as_bytes().to_vec();
         let words = [&WORDS_AROUND_IT[..], if asked.screen.is_some() { &WORDS_ABOUT_THE_SCREEN } else { &[] }].concat();
-        linux.begin(Start { args: asked.args.iter().map(|a| bytes(a)).collect(), words_around_it: words.iter().map(|w| bytes(w)).collect(), screen: asked.screen, folder: &folder, given: asked.input.as_bytes(), most_it_may_say: asked.most_it_may_say })?;
+        linux.begin(Start { args: asked.args.iter().map(|a| bytes(a)).collect(), words_around_it: words.iter().map(|w| bytes(w)).collect(), looks_in, screen: asked.screen, folder: &folder, given: asked.input.as_bytes(), most_it_may_say: asked.most_it_may_say })?;
         let longest_without_a_window = asked.longest_without_a_window;
         let until_without_a_window = linux.m.since_the_start().saturating_add(longest_without_a_window);
         Ok(Run { linux, given, longest_without_a_window, until_without_a_window })
@@ -65,6 +71,9 @@ impl<M: Machine> Run<M> {
             Next::NothingUntil(t) => Next::NothingUntil(t.min(self.until_without_a_window)),
             _ => next,
         }
+    }
+    pub fn carry_through_the_door(&mut self, outside: &mut impl Outside) -> bool {
+        self.linux.carry_through_the_door(outside)
     }
     pub fn window(&self) -> Option<Window> {
         self.linux.screen.as_ref().and_then(|s| s.window())

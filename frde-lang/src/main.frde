@@ -97,7 +97,7 @@ type HowManyThereWere = (FnsConstsTypesTraits, u32);
 fn declarations(from: HowManyThereWere, to: HowManyThereWere) {
     let there_are_new_impls = to.1 > from.1;
     let outside_of_std: Vec<u32> = (0..to.1).filter(|i| !defs::is_in_std(defs::impl_(*i).module)).collect();
-    // WHY: `./os check` looks at all that std declares, with `--all`. What it declares needs that some types have a trait, so only an impl that
+    // WHY: `./do check` looks at all that std declares, with `--all`. What it declares needs that some types have a trait, so only an impl that
     // takes one away can make it wrong. But any impl can make two others clash that it doesn't name: if a map is an `Iterator`, std has two
     // `IntoIterator` for it.
     let takes_away = there_are_new_impls && outside_of_std.iter().any(|i| defs::could_take_a_trait_away_from_std(*i));

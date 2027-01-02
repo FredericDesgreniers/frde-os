@@ -1,6 +1,6 @@
 use crate::{permits::Permits, system::{system_app, SYSTEM_APPS}, tour::Tour, types::*};
 #[cfg(feature = "programs")]
-use crate::{Programs, Window};
+use crate::{Programs, Window, T3_CODE};
 use alloc::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     format,
@@ -1896,6 +1896,10 @@ impl State {
         self.effects.values().any(|e| e.turn_that_waits == Some(turn) && e.state != EffectState::Unknown)
     }
 
+    #[cfg(feature = "programs")]
+    pub fn runs_t3_code(&self) -> bool {
+        self.effects.values().any(|e| matches!(&e.kind, EffectKind::Program(p) if p.args == [T3_CODE]))
+    }
     pub fn awaited(&self, id: u64) -> bool {
         self.effects.get(&id).is_some_and(|e| {
             let made_way_and_asks_again_later = e.kind.watches() && matches!(e.state, EffectState::Waiting { .. });

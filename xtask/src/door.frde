@@ -1,0 +1,196 @@
+use crate::web;
+use fos_json::{json, Value};
+use std::{io::{Read, Write}, net::{Shutdown, TcpStream}, os::unix::net::UnixStream, path::PathBuf, process::Command, sync::Mutex, thread, time::Duration};
+
+const SIGNS_IN: &[u8] = b"GET /sign-in-from-frde_os ";
+const LONGEST_START: usize = 16 << 10;
+const LONGEST_ANSWER: Duration = Duration::from_secs(20);
+const NOT_RUNNING: &str = "T3 Code isn't running on the computer that runs this one.";
+
+pub struct T3CodeHere {
+    pub at: String,
+    pub command: PathBuf,
+    signed_in: Mutex<Option<Cookie>>,
+}
+impl Default for T3CodeHere {
+    fn default() -> Self {
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        T3CodeHere::at("127.0.0.1:3773".into(), home.join(".local/bin/t3"))
+    }
+}
+
+type Cookie = String;
+
+impl T3CodeHere {
+    pub fn at(at: String, command: PathBuf) -> T3CodeHere {
+        T3CodeHere { at, command, signed_in: Mutex::new(None) }
+    }
+
+    fn ask(&self, line: &str, more: &str, body: &str) -> Result<String, String> {
+        let asked = TcpStream::connect(&self.at).and_then(|mut s| {
+            s.set_read_timeout(Some(LONGEST_ANSWER))?;
+            write!(s, "{line} HTTP/1.1\r\nHost: {}\r\n{more}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", self.at, body.len())?;
+            let mut all = String::new();
+            s.read_to_string(&mut all)?;
+            Ok(all)
+        });
+        asked.map_err(|_| NOT_RUNNING.into())
+    }
+    fn still_counts(&self, cookie: &Cookie) -> bool {
+        let name_and_value = cookie.split(';').next().unwrap_or("");
+        self.ask("GET /api/auth/session", &format!("Cookie: {name_and_value}\r\n"), "").is_ok_and(|said| said.contains("\"authenticated\":true"))
+    }
+    // WHY: the code never leaves this computer, because an address that holds one is shown as the title of a window, and titles are kept in the log.
+    fn signs_in(&self) -> Result<Cookie, String> {
+        const REFUSED: &str = "T3 Code on the computer that runs this one didn't let it in.";
+        let mut signed_in = self.signed_in.lock().unwrap();
+        if let Some(cookie) = signed_in.as_ref().filter(|c| self.still_counts(c)) {
+            return Ok(cookie.clone());
+        }
+        if !self.command.exists() {
+            return Err("T3 Code isn't on the computer that runs this one.".into());
+        }
+        let made = Command::new("timeout").arg(LONGEST_ANSWER.as_secs().to_string()).arg(&self.command).args(["auth", "pairing", "create", "--ttl", "1m", "--label", "frde_os", "--json"]).output();
+        let made = made.map_err(|_| REFUSED)?;
+        let code: Value = fos_json::from_slice(&made.stdout).map_err(|_| REFUSED)?;
+        let said = self.ask("POST /api/auth/browser-session", "Content-Type: application/json\r\n", &json!({"credential": code["credential"]}).to_string())?;
+        let cookie = said.lines().take_while(|l| !l.is_empty()).find_map(|l| l.split_once(':').filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")));
+        let cookie = cookie.filter(|_| said.starts_with("HTTP/1.1 200 ")).ok_or(REFUSED)?.1.trim().to_string();
+        *signed_in = Some(cookie.clone());
+        Ok(cookie)
+    }
+
+    pub fn answer(&self, mut s: UnixStream) {
+        let _ = s.set_read_timeout(Some(LONGEST_ANSWER));
+        let Some(start) = reads_until(&mut s, vec![], |b| b.len() >= SIGNS_IN.len() || !SIGNS_IN.starts_with(b)) else { return };
+        let is_bad = |s: &UnixStream, why: &str| web::answer(s, "502 Bad Gateway", "text/plain", why.as_bytes());
+        if !start.starts_with(SIGNS_IN) {
+            let _ = s.set_read_timeout(None);
+            return match TcpStream::connect(&self.at) {
+                Ok(t3) => pass_on(s, t3, &start),
+                Err(_) => is_bad(&s, NOT_RUNNING),
+            };
+        }
+        let has_ended = |b: &[u8]| b.ends_with(b"\r\n\r\n");
+        let is_enough = |b: &[u8]| has_ended(b) || b.len() > LONGEST_START;
+        let asked = if is_enough(&start) { Some(start) } else { reads_until(&mut s, start, is_enough) };
+        if !asked.is_some_and(|a| has_ended(&a)) {
+            return;
+        }
+        match self.signs_in() {
+            Ok(cookie) => web::answer_with(&s, "302 Found", "text/plain", &format!("Location: /\r\nSet-Cookie: {cookie}\r\nCache-Control: no-store"), b""),
+            Err(why) => is_bad(&s, &why),
+        }
+    }
+}
+
+fn reads_until(s: &mut impl Read, mut all: Vec<u8>, enough: impl Fn(&[u8]) -> bool) -> Option<Vec<u8>> {
+    let mut piece = vec![0; LONGEST_START];
+    loop {
+        let n = s.read(&mut piece).ok().filter(|n| *n > 0)?;
+        all.extend(&piece[..n]);
+        if enough(&all) {
+            return Some(all);
+        }
+    }
+}
+
+fn pass_on(program: UnixStream, mut t3: TcpStream, start: &[u8]) {
+    let (Ok(mut from_program), Ok(mut from_t3), mut to_program) = (program.try_clone(), t3.try_clone(), program) else { return };
+    if t3.write_all(start).is_err() {
+        return;
+    }
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut from_program, &mut t3);
+        let _ = t3.shutdown(Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut from_t3, &mut to_program);
+    let _ = to_program.shutdown(Shutdown::Both);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, net::TcpListener, os::unix::fs::PermissionsExt, sync::{atomic::{AtomicU32, Ordering::SeqCst}, Arc}};
+
+    fn asks(t3: &Arc<T3CodeHere>, pieces: &[&[u8]]) -> String {
+        let (mut program, here) = UnixStream::pair().unwrap();
+        let t3 = t3.clone();
+        let answers = thread::spawn(move || t3.answer(here));
+        for p in pieces {
+            program.write_all(p).unwrap();
+            thread::sleep(Duration::from_millis(5));
+        }
+        program.shutdown(Shutdown::Write).unwrap();
+        let mut all = String::new();
+        program.read_to_string(&mut all).unwrap();
+        answers.join().unwrap();
+        all
+    }
+    fn command_that_says(name: &str, what: &str) -> PathBuf {
+        let file = std::env::temp_dir().join(format!("frde-door-{}-{name}", std::process::id()));
+        fs::write(&file, format!("#!/bin/sh\ncat <<'END'\n{what}\nEND\n")).unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o700)).unwrap();
+        file
+    }
+    const SIGN_IN: [&[u8]; 3] = [b"GET /sign-in-", b"from-frde_os HTTP/1.1\r\nHost: a\r\n", b"\r\n"];
+
+    #[test]
+    fn a_program_is_signed_in_and_everything_else_goes_to_t3_code_as_it_is() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let command = command_that_says("good", r#"{"credential": "ABC234"}"#);
+        let t3 = Arc::new(T3CodeHere::at(listener.local_addr().unwrap().to_string(), command.clone()));
+        let times_signed_in = Arc::new(AtomicU32::new(0));
+        let times = times_signed_in.clone();
+        thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let r = web::read(&s).unwrap();
+                match &r.path[..] {
+                    "/api/auth/browser-session" if r.body == br#"{"credential":"ABC234"}"# => {
+                        times.fetch_add(1, SeqCst);
+                        web::answer_with(&s, "200 OK", "application/json", "set-cookie: t3=KEY; Path=/; HttpOnly", b"{}");
+                    }
+                    "/api/auth/session" => web::answer(&s, "200 OK", "application/json", br#"{"authenticated":true}"#),
+                    other => web::answer(&s, "200 OK", "text/plain", [other.as_bytes(), b" ", &r.body].concat().as_slice()),
+                }
+            }
+        });
+        for _ in 0..2 {
+            let signed_in = asks(&t3, &SIGN_IN);
+            assert!(signed_in.starts_with("HTTP/1.1 302 Found\r\n") && signed_in.contains("\r\nLocation: /\r\nSet-Cookie: t3=KEY; Path=/; HttpOnly\r\n") && !signed_in.contains("ABC234"), "{signed_in}");
+        }
+        assert_eq!(times_signed_in.load(SeqCst), 1, "the sign-in is used again");
+        assert!(asks(&t3, &[b"GET /sign-in-from-frde_osx HTTP/1.1\r\n\r\n"]).ends_with("/sign-in-from-frde_osx "));
+        assert!(asks(&t3, &[b"PO", b"ST /a HTTP/1.1\r\nContent-Length: 4\r\n\r\nmo", b"re"]).ends_with("/a more"));
+        fs::remove_file(command).unwrap();
+    }
+
+    #[test]
+    fn a_sign_in_that_never_ends_or_is_cut_off_signs_nobody_in() {
+        let was_started = std::env::temp_dir().join(format!("frde-door-{}-was-started", std::process::id()));
+        let command = command_that_says("starts", "");
+        fs::write(&command, format!("#!/bin/sh\ntouch {}\n", was_started.display())).unwrap();
+        let t3 = Arc::new(T3CodeHere::at("127.0.0.1:1".into(), command.clone()));
+        let never_ends = vec![b'a'; LONGEST_START];
+        for asked in [&[SIGN_IN[0], SIGN_IN[1]][..], &[SIGN_IN[0]], &[SIGN_IN[0], SIGN_IN[1], &never_ends], &[]] {
+            assert_eq!(asks(&t3, asked), "");
+        }
+        assert!(!was_started.exists());
+        asks(&t3, &SIGN_IN);
+        assert!(was_started.exists(), "a whole one does start it");
+        fs::remove_file(command).unwrap();
+        fs::remove_file(was_started).unwrap();
+    }
+
+    #[test]
+    fn what_goes_wrong_is_said_without_what_t3_code_said() {
+        let odd = command_that_says("odd", "it broke: SECRET");
+        for (command, why) in [(odd.clone(), "didn't let it in"), ("/nowhere/t3".into(), "isn't on the computer")] {
+            let said = asks(&Arc::new(T3CodeHere::at("127.0.0.1:1".into(), command)), &SIGN_IN);
+            assert!(said.starts_with("HTTP/1.1 502") && said.contains(why) && !said.contains("SECRET"), "{said}");
+        }
+        let said = asks(&Arc::new(T3CodeHere::at("127.0.0.1:1".into(), odd.clone())), &[b"GET / HTTP/1.1\r\n\r\n"]);
+        assert!(said.contains(NOT_RUNNING), "{said}");
+        fs::remove_file(odd).unwrap();
+    }
+}

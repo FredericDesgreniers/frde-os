@@ -238,7 +238,7 @@ impl Graph<'_> {
         // WHY: the same programs are the same image then, and what booted with it needn't boot again.
         image.told = vec![("SOURCE_DATE_EPOCH".into(), "1700000000".into())];
         image.makes = vec![PROGRAMS.into()];
-        for (name, at) in [("work", "programs/work"), ("enemy", "programs/enemy"), ("window", "programs/window"), ("sh", "usr/bin/sh")] {
+        for (name, at) in [("work", "programs/work"), ("enemy", "programs/enemy"), ("window", "programs/window"), ("t3-code", "programs/t3-code"), ("sh", "usr/bin/sh")] {
             let job = one(&format!("the program {name} for tests"), &format!("crates/linux/tests/programs/{name}.frde"))?;
             image.needs.push(made_by(&format!("{folder}/{at}"), &job.name, PROGRAM));
             all.push(job);
@@ -389,7 +389,7 @@ impl Graph<'_> {
             tries.words = vec![format!("{SEEN_AT}/{program}")];
             let it_sees = ["frde-lang/", "crates/json/", "crates/json-derive/", "crates/web-ui/", "crates/web-data/", "crates/web-db/", "assets/fonts/"];
             let files = it_sees.iter().flat_map(|f| self.sources.all_in(f)).filter(|f| !f.starts_with("frde-lang/tools/"));
-            tries.needs = self.sources.all_needs(files.chain(["os".to_string()]))?;
+            tries.needs = self.sources.all_needs(files.chain(["do".to_string()]))?;
             tries.needs.push(Needs::Kept { at: THE_COMPILER.into(), sum: self.sources.sum(&root.join(COMPILER))? });
             tries.needs.push(made_by(&program, &build, PROGRAM));
             tries.needs.push(Needs::Kept { at: the_released_compiler.clone(), sum: self.sources.sum(&compiler)? });
@@ -678,7 +678,7 @@ fn runs(graph: Graph, together: &Together, everyone: &Path, how_much: HowMuch, s
     let ok = failed == 0 && wrong.is_empty();
     println!("{} {ran} jobs ran in {} s. {known} did the same before, and so did {} of {} tests.", if ok { "ok    " } else { "FAILED" }, since.elapsed().as_secs(), tries.tests_that_would_do_the_same, tries.tests);
     if tries.did_a_tenth {
-        println!("       The long random tests did a tenth of their rounds. `./os land` does all of them, and so does `./os check --all`.");
+        println!("       The long random tests did a tenth of their rounds. `./do land` does all of them, and so does `./do check --all`.");
     }
     Ok(ok)
 }

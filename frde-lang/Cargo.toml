@@ -1,4 +1,4 @@
-# Cargo can't build the compiler: `./os compiler` does. This says which layers it uses, for `./os check`, and its version.
+# Cargo can't build the compiler: `./do compiler` does. This says which layers it uses, for `./do check`, and its version.
 [package]
 name = "frde-lang"
 version = "0.1.0"

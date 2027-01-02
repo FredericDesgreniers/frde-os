@@ -8,7 +8,7 @@ use alloc::{alloc::{alloc_zeroed, dealloc}, boxed::Box, collections::BTreeMap, r
 use core::{alloc::Layout, arch::x86_run_until_it_stops, cell::RefCell, ptr};
 use fos_harness::{Ended, FilesForAProgram, Given, ProgramRun, Programs, Ran, RoomToComeBack, MOST_A_PROGRAM_MAY_SAY};
 use fos_link::{ForTheProgram, Pointer, WindowElsewhere};
-use fos_linux::{Asked, Full, Image, Machine, May, Nanoseconds, Next, NotAnImage, NotRead, Registers, Input, Run, Stop, Tables, Window, FIRST_THAT_NO_PROGRAM_HAS, FLAGS_THAT_A_PROGRAM_SETS, PAGE, PAGE_BYTES};
+use fos_linux::{Asked, Full, Image, Machine, May, Nanoseconds, Next, NotAnImage, NotRead, Outside, Registers, Input, Run, Stop, Tables, Window, FIRST_THAT_NO_PROGRAM_HAS, FLAGS_THAT_A_PROGRAM_SETS, PAGE, PAGE_BYTES};
 use frde_db::{BlockDevice, BLOCK};
 
 const FOR_WHAT_EACH_PAGE_NEEDS: usize = 8 << 20;
@@ -307,6 +307,17 @@ impl Linux {
             self.shown_elsewhere = Some((version, pointer));
             elsewhere.shows((picture.w, picture.h), &picture.px, pointer);
         }
+    }
+    pub fn carry_through_the_door(&mut self, outside: &mut impl Outside) -> IsBusy {
+        let Some(r) = &mut self.now else {
+            outside.hang_up_all_but(&[]);
+            return false;
+        };
+        let any = r.run.carry_through_the_door(outside);
+        if any {
+            r.waits_until = None;
+        }
+        any
     }
     pub fn go_on_for_about(&mut self, ms: u64) -> (Option<(u64, Ran)>, IsBusy) {
         let now = self.here.since_the_start();

@@ -16,6 +16,8 @@ extern crate alloc;
 
 mod http;
 mod kept;
+mod line;
+pub use line::MOST_LINES_WITH_THOSE_THAT_JUST_ENDED;
 mod stack;
 mod tcp;
 mod unpack;
@@ -76,6 +78,7 @@ pub struct Net {
     tls: Arc<ClientConfig>,
     jobs: BTreeMap<u64, Job>,
     kept: Kept,
+    lines: Vec<u16>,
     done: Vec<(u64, Result<Response, Failure>)>,
 }
 
@@ -84,7 +87,7 @@ impl Net {
     pub fn new(mac: Mac, unpredictable: Box<dyn FnMut() -> u64>, authorities: &[Vec<u8>], only_for_the_system: Ip) -> Self {
         let clock = Clock::default();
         let tls = fos_vault::config(&clock, authorities);
-        Net { stack: Stack::new(mac, unpredictable), only_for_the_system, clock, tls, jobs: BTreeMap::new(), kept: Kept::default(), done: Vec::new() }
+        Net { stack: Stack::new(mac, unpredictable), only_for_the_system, clock, tls, jobs: BTreeMap::new(), kept: Kept::default(), lines: Vec::new(), done: Vec::new() }
     }
 
     pub fn link(&mut self, now: u64, plugged_in: bool) {
@@ -274,7 +277,8 @@ impl Job {
                         let ends_with_the_connection = r.header("content-length").is_none() && r.header("transfer-encoding").is_none();
                         let someone_may_have_cut_it = goodbye == Some(false) || error.is_some();
                         r.truncated |= ends_with_the_connection && someone_may_have_cut_it;
-                        if !over && !r.truncated && self.request.repeatable() && reader.reusable() {
+                        let others_may_use_it = self.asks == Asks::Anyone;
+                        if !over && !r.truncated && others_may_use_it && self.request.repeatable() && reader.reusable() {
                             kept.put(now, stack, self.url.origin(), port, tls.take());
                         } else if r.truncated {
                             stack.abort(now, port);

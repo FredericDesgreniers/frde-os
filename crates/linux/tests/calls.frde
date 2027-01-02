@@ -171,9 +171,12 @@ fn program_file() -> Vec<u8> {
 }
 
 fn image_with(program: &[u8]) -> Vec<u8> {
+    image_with_it_called(program, "it")
+}
+fn image_with_it_called(program: &[u8], name: &str) -> Vec<u8> {
     let thing = |mode, folder, size, name: &str, leads_to: &str| Thing { mode, folder, size, first_block: 0, changed: 7, name: name.into(), leads_to: leads_to.into() };
     let mut image = Image { name: "pretend".into(), things: vec![
-        thing(FOLDER | 0o755, 0, 0, "", ""), thing(FOLDER | 0o755, 0, 0, "programs", ""), thing(FILE | 0o755, 1, program.len() as u64, "it", ""), thing(LINK | 0o777, 0, 0, "round", "round"), thing(LINK | 0o777, 0, 0, "there", "/programs/it"),
+        thing(FOLDER | 0o755, 0, 0, "", ""), thing(FOLDER | 0o755, 0, 0, "programs", ""), thing(FILE | 0o755, 1, program.len() as u64, name, ""), thing(LINK | 0o777, 0, 0, "round", "round"), thing(LINK | 0o777, 0, 0, "there", &format!("/programs/{name}")),
     ] };
     image.things[2].first_block = image.blocks_before_the_files();
     let mut all = image.all_before_the_files();
@@ -204,11 +207,20 @@ type DidSomething = bool;
 fn run_while(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
     run_with_little_time(image, files, steps, u64::MAX, does, in_front_of_it)
 }
-fn run_with_little_time(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, longest_without_a_window: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, mut in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+fn run_with_little_time(image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, longest_without_a_window: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+    run_called(&["it", "one"], image, files, steps, longest_without_a_window, does, in_front_of_it)
+}
+fn that_asks(args: &[&str], files: Vec<(String, Vec<u8>)>, longest_without_a_window: u64) -> Asked {
+    Asked { args: args.iter().map(|a| a.to_string()).collect(), input: "typed\n".into(), folder: String::new(), files, most_it_may_say: MOST_IT_MAY_SAY, screen: Some((800, 600)), longest_without_a_window }
+}
+fn run_called(args: &[&str], image: Vec<u8>, files: Vec<(String, Vec<u8>)>, steps: u64, longest_without_a_window: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
+    run_asked(that_asks(args, files, longest_without_a_window), image, steps, does, in_front_of_it)
+}
+fn run_asked(asked: Asked, image: Vec<u8>, steps: u64, does: impl FnMut(&mut Shown, &mut Registers) -> Stop + 'static, mut in_front_of_it: impl FnMut(&mut Run<Pretend>) -> DidSomething) -> Result<Ends, String> {
     let read = read_image(&image).map_err(|_| "not an image")?;
     let left = Rc::new(Cell::new(all_pages()));
     let m = Pretend(Rc::new(Program { image, now: Cell::new(1), memory_was_asked_for: Cell::new(ASKED_FOR.get()), held_at_the_start: HELD.get(), left: left.clone(), does: RefCell::new(Box::new(does)) }));
-    let mut run = Run::begin(m.clone(), &read, Asked { args: vec!["it".into(), "one".into()], input: "typed\n".into(), folder: String::new(), files, most_it_may_say: MOST_IT_MAY_SAY, screen: Some((800, 600)), longest_without_a_window })?;
+    let mut run = Run::begin(m.clone(), &read, asked)?;
     let mut how = String::from("it goes on");
     let mut nothing_happened = false;
     for _ in 0..steps {
@@ -2206,6 +2218,228 @@ fn programs_that_take_every_port_leave_time_for_everything_else() {
     assert_eq!(ends.how, "It ended well (code 0).");
     assert!(was_refused.get() > 0, "they never took all ports");
     assert_eq!(was_asked.get() - was_refused.get(), PORTS_THAT_ARE_GIVEN_OUT);
+}
+
+const T3_CODE: &str = "t3-code";
+const CONNECT: u64 = 42;
+const WAS_REFUSED: i64 = -111;
+fn connects_to_t3_code(socket: u64, answer: i64) -> Vec<(Do, i64)> {
+    vec![(call(41, &[INTERNET, 1, 0]), socket as i64), (Write(AT, place([127, 0, 0, 1], PORT_OF_T3_CODE)), 0), (call(CONNECT, &[socket, AT, 16]), answer)]
+}
+
+fn as_the_tile_asks(files: Vec<(String, Vec<u8>)>) -> Asked {
+    Asked { input: String::new(), ..that_asks(&[T3_CODE], files, u64::MAX) }
+}
+
+#[derive(Default)]
+struct Line {
+    came: Vec<u8>,
+    was_told: usize,
+    nothing_more_comes: bool,
+}
+struct Echoes {
+    rng: Rng,
+    lines: BTreeMap<u16, Line>,
+    times_without_room: u32,
+    opened: u16,
+    most_at_once: u64,
+    all_that_ever_came: BTreeMap<u16, Vec<u8>>,
+}
+impl Echoes {
+    fn new(seed: u64, most_at_once: u64) -> Echoes {
+        Echoes { rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1), lines: BTreeMap::new(), times_without_room: 0, opened: 0, most_at_once, all_that_ever_came: BTreeMap::new() }
+    }
+}
+impl Outside for Echoes {
+    fn open_if_there_is_room(&mut self) -> Option<u16> {
+        if self.times_without_room > 0 {
+            self.times_without_room -= 1;
+            return None;
+        }
+        self.opened += 1;
+        self.lines.insert(self.opened, Line::default());
+        Some(self.opened)
+    }
+    fn room(&mut self, _: u16) -> usize {
+        self.rng.below(self.most_at_once) as usize
+    }
+    fn say(&mut self, line: u16, bytes: &[u8]) {
+        self.all_that_ever_came.entry(line).or_default().extend(bytes);
+        let line = self.lines.get_mut(&line).unwrap();
+        assert!(!line.nothing_more_comes && !bytes.is_empty());
+        line.came.extend(bytes);
+    }
+    fn said_all(&mut self, line: u16) {
+        self.lines.get_mut(&line).unwrap().nothing_more_comes = true;
+    }
+    fn hear_unless_it_is_over(&mut self, line: u16) -> Option<Vec<u8>> {
+        let n = self.rng.below(self.most_at_once) as usize;
+        let line = self.lines.get_mut(&line).unwrap();
+        if line.nothing_more_comes && line.was_told == line.came.len() {
+            return None;
+        }
+        let more = line.came[line.was_told..].iter().take(n).copied().collect::<Vec<u8>>();
+        line.was_told += more.len();
+        Some(more)
+    }
+    fn hang_up_all_but(&mut self, lines: &[u16]) {
+        self.lines.retain(|l, _| lines.contains(l));
+    }
+}
+
+#[test]
+fn only_the_program_t3_code_of_the_disk_gets_out_and_only_if_nothing_is_asked_of_it() {
+    let opened = |asked: Asked, name: &str, answer: i64| {
+        let mut outside = Echoes::new(1, 100);
+        let all = [connects_to_t3_code(3, answer), vec![(call(1, &[1, AT, 2]), 2)]].concat();
+        let ends = run_asked(asked, image_with_it_called(&program_file(), name), 1000, steps(and_each_answers(all)), |run| run.carry_through_the_door(&mut outside)).expect("it starts");
+        assert_eq!((ends.how.as_str(), ends.pages_it_keeps), ("It ended well (code 0).", 0));
+        outside.opened
+    };
+    opened(as_the_tile_asks(vec![]), T3_CODE, 0);
+    let one_that_an_agent_wrote = || vec![(T3_CODE.to_string(), program_file()), ("a/b".to_string(), vec![1])];
+    let typed = Asked { input: "typed".into(), ..as_the_tile_asks(vec![]) };
+    let in_a_folder = Asked { folder: "a".into(), ..as_the_tile_asks(one_that_an_agent_wrote()) };
+    for asked in [typed, in_a_folder] {
+        assert_eq!(opened(asked, T3_CODE, WAS_REFUSED), 0);
+    }
+    for args in [&["it"][..], &["it", T3_CODE], &["/programs/it"]] {
+        assert_eq!(opened(Asked { input: String::new(), ..that_asks(args, vec![], u64::MAX) }, "it", WAS_REFUSED), 0, "{args:?}");
+    }
+    for args in [&[T3_CODE, "--then=more"][..], &["/programs/t3-code"], &["/there"]] {
+        assert_eq!(opened(Asked { input: String::new(), ..that_asks(args, vec![], u64::MAX) }, T3_CODE, WAS_REFUSED), 0, "{args:?}");
+    }
+    for image in [image_with(&program_file()), image_with_it_called(b"#!/is/not/on/the/disk\n", T3_CODE)] {
+        let why = run_asked(as_the_tile_asks(one_that_an_agent_wrote()), image, 1000, steps(and_each_answers(connects_to_t3_code(3, WAS_REFUSED))), |run| run.carry_through_the_door(&mut Echoes::new(1, 100)));
+        assert_eq!(why.err().as_deref(), Some("there is no program t3-code"));
+    }
+    let its_own = Asked { input: String::new(), ..that_asks(&["./t3-code"], one_that_an_agent_wrote(), u64::MAX) };
+    assert_eq!(opened(its_own, "it", WAS_REFUSED), 0);
+}
+
+#[test]
+fn who_comes_while_there_is_no_room_outside_waits_and_is_served_later() {
+    let mut outside = Echoes { times_without_room: 20, ..Echoes::new(1, 100) };
+    let all = [connects_to_t3_code(3, 0), vec![(Write(B, b"hello".to_vec()), 0), (call(1, &[3, B, 5]), 5), (call(45, &[3, B, 5, 0x100, 0, 0]), 5)]].concat();
+    let ends = run_asked(as_the_tile_asks(vec![]), image_with_it_called(&program_file(), T3_CODE), 10_000, steps(and_each_answers(all)), |run| {
+        let had_no_room = outside.times_without_room > 0;
+        run.carry_through_the_door(&mut outside) || had_no_room
+    }).expect("it starts");
+    assert_eq!((ends.how.as_str(), outside.times_without_room, outside.opened), ("It ended well (code 0).", 0, 1));
+    assert_eq!(outside.all_that_ever_came[&1], b"hello");
+}
+
+#[test]
+fn nobody_in_a_run_takes_the_place_of_t3_code() {
+    let all = vec![(call(41, &[INTERNET, 1, 0]), 3), (Write(AT, place([127, 0, 0, 1], PORT_OF_T3_CODE)), 0), (call(49, &[3, AT, 16]), -98)];
+    let ends = run_asked(as_the_tile_asks(vec![]), image_with_it_called(&program_file(), T3_CODE), 1000, steps(and_each_answers(all)), |_| false).expect("it starts");
+    assert_eq!(ends.how, "It ended well (code 0).");
+}
+
+#[test]
+fn what_goes_through_the_door_comes_whole_at_any_pace_and_the_line_ends_with_it() {
+    const BYTES: usize = 300_000;
+    const AT_ONCE: usize = 4000;
+    const SHUT: u64 = 48;
+    const WRITES: u64 = 1;
+    const ONE_SAYS: u64 = 100;
+    const AND_IS_DONE: u64 = 200;
+    const THE_OTHER_HEARS: u64 = 300;
+    const AND_WAITS_FOR_THE_REST: u64 = 400;
+    let all = || (0..BYTES).map(|n| (n * 7 + n / 251) as u8).collect::<Vec<u8>>();
+    for (seed, most_at_once) in [(1, 60), (2, 900), (3, 5000), (4, 1 << 16)] {
+        let (what, mut said, mut passed_on, mut left) = (all(), 0, 0, 0);
+        let does = move |step: u64, last: u64| match step {
+            0..=2 => connects_to_t3_code(3, 0)[step as usize].0.clone(),
+            3..=5 => connects_to_t3_code(4, 0)[step as usize - 3].0.clone(),
+            6 => call(FORK, &[]),
+            7 => Go(if last == 0 { THE_OTHER_HEARS } else { ONE_SAYS }),
+            ONE_SAYS => Write(B, what[said..BYTES.min(said + AT_ONCE)].to_vec()),
+            101 => call(1, &[3, B, (BYTES - said).min(AT_ONCE) as u64]),
+            102 => {
+                said += last as usize;
+                Go(if said == BYTES { AND_IS_DONE } else { ONE_SAYS })
+            }
+            AND_IS_DONE => call(SHUT, &[3, WRITES]),
+            201 => call(61, &[u64::MAX, 0, 0, 0]),
+            202 => call(SHUT, &[4, WRITES]),
+            203 => Go(AND_WAITS_FOR_THE_REST),
+            THE_OTHER_HEARS => call(0, &[3, C, AT_ONCE as u64]),
+            301 => {
+                (passed_on, left) = (0, last);
+                Go(if last == 0 { 304 } else { 302 })
+            }
+            302 => call(1, &[4, C + passed_on, left]),
+            303 => {
+                (passed_on, left) = (passed_on + last, left - last);
+                Go(if left == 0 { THE_OTHER_HEARS } else { 302 })
+            }
+            AND_WAITS_FOR_THE_REST => call(0, &[4, C, AT_ONCE as u64]),
+            401 if last > 0 => Go(AND_WAITS_FOR_THE_REST),
+            _ => call(EXIT, &[0]),
+        };
+        let mut outside = Echoes::new(seed, most_at_once);
+        let ends = run_asked(as_the_tile_asks(vec![]), image_with_it_called(&program_file(), T3_CODE), 1_000_000, steps(does), |run| {
+            run.carry_through_the_door(&mut outside);
+            let may_do_something_later = true;
+            may_do_something_later
+        }).expect("it starts");
+        assert_eq!((ends.how.as_str(), ends.pages_it_keeps), ("It ended well (code 0).", 0), "{seed}");
+        for line in 1..=2 {
+            assert!(outside.all_that_ever_came[&line] == all(), "line {line} of {seed}");
+        }
+    }
+}
+
+#[test]
+fn who_opens_ever_more_lines_has_only_some_at_once_and_all_end_with_the_program() {
+    const MOST_AT_ONCE: usize = 64;
+    const OPENS: u64 = 150;
+    const CLOSES_FROM: u64 = 3 * OPENS;
+    let most = Rc::new(Cell::new(0));
+    let seen = most.clone();
+    let mut outside = Echoes::new(3, 100);
+    let does = |step: u64, _: u64| match step {
+        _ if step < CLOSES_FROM => connects_to_t3_code(3 + step / 3, 0)[step as usize % 3].0.clone(),
+        _ if step < CLOSES_FROM + OPENS => call(3, &[3 + step - CLOSES_FROM]),
+        _ => call(EXIT, &[0]),
+    };
+    let ends = run_asked(as_the_tile_asks(vec![]), image_with_it_called(&program_file(), T3_CODE), 100_000, steps(does), |run| {
+        let any = run.carry_through_the_door(&mut outside);
+        seen.set(seen.get().max(outside.lines.len()));
+        any
+    }).expect("it starts");
+    assert_eq!((ends.how.as_str(), ends.pages_it_keeps), ("It ended well (code 0).", 0));
+    assert!((1..=MOST_AT_ONCE).contains(&most.get()), "{} at once", most.get());
+}
+
+#[test]
+fn a_program_without_a_window_waits_for_someone_outside_and_hears_when_they_hang_up() {
+    const LOOKS_BEFORE_THEY_HANG_UP: u32 = 50;
+    struct HangsUp(u32);
+    impl Outside for HangsUp {
+        fn open_if_there_is_room(&mut self) -> Option<u16> {
+            Some(1)
+        }
+        fn room(&mut self, _: u16) -> usize {
+            0
+        }
+        fn say(&mut self, _: u16, _: &[u8]) {}
+        fn said_all(&mut self, _: u16) {}
+        fn hear_unless_it_is_over(&mut self, _: u16) -> Option<Vec<u8>> {
+            self.0 += 1;
+            (self.0 < LOOKS_BEFORE_THEY_HANG_UP).then(Vec::new)
+        }
+        fn hang_up_all_but(&mut self, _: &[u16]) {}
+    }
+    let all = [connects_to_t3_code(3, 0), vec![(call(0, &[3, B, 100]), 0), (call(1, &[3, B, 5]), 5)]].concat();
+    let mut outside = HangsUp(0);
+    let ends = run_asked(as_the_tile_asks(vec![]), image_with_it_called(&program_file(), T3_CODE), 1000, steps(and_each_answers(all)), |run| {
+        run.carry_through_the_door(&mut outside);
+        let may_do_something_later = true;
+        may_do_something_later
+    }).expect("it starts");
+    assert_eq!(ends.how, "It ended well (code 0).");
 }
 
 #[test]

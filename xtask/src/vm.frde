@@ -1,4 +1,4 @@
-use crate::{connect::Google, lang, model::Model, t3::T3, updates::Updates, web};
+use crate::{connect::Google, door::T3CodeHere, lang, model::Model, t3::T3, updates::Updates, web};
 use frde_tools::hash_with;
 use fos_json::{json, Value};
 use std::{
@@ -77,6 +77,7 @@ pub struct Outside {
     pub model: Arc<OnceLock<Model>>,
     pub google: Arc<OnceLock<Google>>,
     pub t3: Arc<T3>,
+    pub t3_code_here: Arc<OnceLock<T3CodeHere>>,
     pub updates: Arc<Updates>,
 }
 
@@ -150,6 +151,7 @@ pub struct Machine {
     pub shares_its_memory_with_us: bool,
     pub has_a_sharp_screen: bool,
     pub image_of_programs: Option<PathBuf>,
+    pub megabytes: u32,
     pub memory: Option<Arc<fs::File>>,
     pub picture: Arc<Mutex<Option<Picture>>>,
     child: Option<Child>,
@@ -181,6 +183,8 @@ impl Machine {
         let (o, d) = (outside.clone(), dir.clone());
         answer_at(&dir.join("services"), move |s| serve(s, &o, &d));
         answer_at(&dir.join("site"), a_site_that_anyone_may_visit);
+        let o = outside.clone();
+        answer_at(&dir.join("t3"), move |s| o.t3_code_here.get_or_init(T3CodeHere::default).answer(s));
         Machine {
             dir,
             outside,
@@ -193,6 +197,7 @@ impl Machine {
             shares_its_memory_with_us: false,
             has_a_sharp_screen: false,
             image_of_programs: None,
+            megabytes: 512,
             memory: None,
             picture: Arc::default(),
             child: None,
@@ -207,11 +212,11 @@ impl Machine {
         let dir = self.dir.clone();
         let d = |f: &str| dir.join(f).display().to_string();
         let _ = fs::remove_file(d("qmp"));
-        let megabytes = if self.image_of_programs.is_some() { "1024M" } else { "512M" };
+        let megabytes = format!("{}M", self.megabytes);
         let mut c = Command::new("setpriv");
         // WHY: a panic ends us at once, and nobody else would turn it off.
         c.args(["--pdeathsig", "KILL", "qemu-system-x86_64"]);
-        c.args(["-m", megabytes, "-vga", "none", "-device", if self.has_a_sharp_screen { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
+        c.args(["-m", &megabytes, "-vga", "none", "-device", if self.has_a_sharp_screen { "VGA,xres=2560,yres=1600" } else { "VGA" }]);
         let mut machine = String::from("q35");
         let differs_for_each_machine_of_this_process = dir.file_name().unwrap().display();
         let shared = PathBuf::from(format!("/dev/shm/frde-os-{}-{differs_for_each_machine_of_this_process}", std::process::id()));
@@ -250,7 +255,7 @@ impl Machine {
         c.args(["-serial", "stdio"]);
         let to = |f: &str| format!("{} bridge {}", std::env::current_exe().unwrap().display(), d(f));
         let restrict = if self.reaches_the_real_internet { "off" } else { "on" };
-        c.args(["-netdev", &format!("user,id=net,restrict={restrict},guestfwd=tcp:10.0.2.100:80-cmd:{},guestfwd=tcp:10.0.2.101:80-cmd:{}", to("services"), to("site"))]);
+        c.args(["-netdev", &format!("user,id=net,restrict={restrict},guestfwd=tcp:10.0.2.100:80-cmd:{},guestfwd=tcp:10.0.2.101:80-cmd:{},guestfwd=tcp:10.0.2.100:3773-cmd:{}", to("services"), to("site"), to("t3"))]);
         if self.shares_its_cable_with_us {
             let ends = format!("local.type=unix,local.path={},remote.type=unix,remote.path={}", d("wire"), d("tap"));
             let _ = fs::remove_file(d("wire"));
@@ -568,7 +573,7 @@ fn serve(s: UnixStream, outside: &Outside, dir: &Path) {
             let account = v["account"].as_str().unwrap_or("");
             let pass = match (account, outside.google.get()) {
                 ("google", Some(google)) => google.pass_for_one_request(),
-                ("google", None) => Err("nobody has signed in to Google. Run `./os connect google` on the computer that runs this one, and start this one again".into()),
+                ("google", None) => Err("nobody has signed in to Google. Run `./do connect google` on the computer that runs this one, and start this one again".into()),
                 _ => Err(format!("there's no account called {account}, only google")),
             };
             match pass {

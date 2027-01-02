@@ -57,7 +57,7 @@ pub use past::{Hit, Moment};
 #[cfg(feature = "programs")]
 pub use given::{FilesForAProgram, Given};
 #[cfg(feature = "programs")]
-pub use programs::{After, Ended, NamesFromOutside, ProgramRun, Programs, Ran, Window, HOW_TO_RUN_PROGRAMS, MOST_A_PROGRAM_MAY_SAY, RoomToComeBack, SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE};
+pub use programs::{After, Ended, NamesFromOutside, ProgramRun, Programs, Ran, Window, HOW_TO_RUN_PROGRAMS, MOST_A_PROGRAM_MAY_SAY, RoomToComeBack, SECONDS_THAT_A_PROGRAM_MAY_TAKE_UNLESS_IT_ASKS_FOR_MORE, T3_CODE};
 pub use permits::{Checks, Passkey, Permission, Permits, Proof, What};
 pub use runtime::{Fatal, OpenReport, Outcome, Runtime, Start};
 pub use state::{date, Changed, Chat, ChatItem, Code, Did, Effect, EffectState, Feedback, File, Finished, Live, Screen, Signal, ANY, State, Timer, Turn, View, LATEST_FILES_LISTED, STOPPED_BY_AGENT, STOPPED_BY_YOU, WENT_DOWN, WENT_DOWN_DRAWING_IT, MAY_FIT_AFTER_MS, SAYS_THAT_IT_WORKS_AFTER_MS};

@@ -517,6 +517,10 @@ impl Stack {
         port
     }
 
+    pub fn connections_to(&self, to: (Ip, u16)) -> usize {
+        self.connections.values().filter(|c| c.peer == to).count()
+    }
+
     pub fn tcp(&mut self, port: u16) -> Option<&mut Tcp> {
         self.connections.get_mut(&port).filter(|c| c.released_until.is_none()).map(|c| &mut c.tcp)
     }

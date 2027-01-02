@@ -1,0 +1,19 @@
+use std::{io::{Read, Write}, net::{Shutdown, TcpStream}};
+
+fn asks(what: &str) -> String {
+    let mut s = TcpStream::connect("127.0.0.1:3773").unwrap();
+    s.write_all(what.as_bytes()).unwrap();
+    s.shutdown(Shutdown::Write).unwrap();
+    let mut all = String::new();
+    s.read_to_string(&mut all).unwrap();
+    all
+}
+
+fn main() {
+    let signed_in = asks("GET /sign-in-from-frde_os HTTP/1.1\r\nHost: 127.0.0.1:3773\r\n\r\n");
+    assert!(signed_in.contains("Set-Cookie: t3=KEY"), "{signed_in}");
+    let much = "a b c d ".repeat(40_000);
+    let back = asks(&format!("POST /repeat HTTP/1.1\r\nHost: 127.0.0.1:3773\r\nContent-Length: {}\r\n\r\n{much}", much.len()));
+    assert!(back.ends_with(&much), "only {} bytes came back", back.len());
+    std::fs::write("t3 code answered", "").unwrap();
+}

@@ -1,6 +1,7 @@
 #[path = "wine.frde"]
 mod wine;
 
+use wine::{adds_wine_and, Disk};
 use fos_linux::{Image, Thing, FILE, FOLDER, LINK, PAGE};
 use std::{collections::HashMap, env, ffi::OsStr, fs, hash::{DefaultHasher, Hash, Hasher}, io::Write, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, process::exit, time::UNIX_EPOCH};
 
@@ -77,13 +78,30 @@ fn write(name: &str, folder: &Path, to: &Path) -> std::io::Result<(usize, u64)> 
     Ok((image.things.len(), next * PAGE as u64))
 }
 
-const WORDS: &str = "./os program linux tools/programs.frde folder <name> <folder> <image>   writes a folder of programs for Linux and Windows to an image
-./os program linux tools/programs.frde wine <folder> <image>            the same with Wine and a shell, and your own programs from that folder in /programs";
+const WORDS: &str = "./do program linux tools/programs.frde folder <name> <folder> <image>   writes a folder of programs for Linux and Windows to an image
+./do program linux tools/programs.frde wine <folder> <image>            the same with Wine and a shell, and your own programs from that folder in /programs
+./do program linux tools/programs.frde t3-code <image>                  Chrome, and the program that shows the T3 Code of the computer that runs the system
+./do program linux tools/programs.frde wine-and-t3-code <folder> <image>   both";
 
 fn run(words: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let (name, folder, to) = match words {
         ["folder", name, folder, to] => (*name, PathBuf::from(folder), *to),
-        ["wine", own, to] => ("Wine, and a shell with the usual tools", wine::with_what_it_needs_and(Path::new(own))?, *to),
+        ["wine", own, to] => {
+            let disk = Disk::with_a_shell()?;
+            adds_wine_and(Path::new(own), &disk)?;
+            ("Wine, and a shell with the usual tools", disk.root().into(), *to)
+        }
+        ["t3-code", to] => {
+            let disk = Disk::with_a_shell()?;
+            disk.adds_t3_code()?;
+            ("T3 Code, and a shell with the usual tools", disk.root().into(), *to)
+        }
+        ["wine-and-t3-code", own, to] => {
+            let disk = Disk::with_a_shell()?;
+            disk.adds_t3_code()?;
+            adds_wine_and(Path::new(own), &disk)?;
+            ("Wine, T3 Code, and a shell with the usual tools", disk.root().into(), *to)
+        }
         _ => return Err(WORDS.into()),
     };
     let (count, bytes) = write(name, &folder, Path::new(to))?;

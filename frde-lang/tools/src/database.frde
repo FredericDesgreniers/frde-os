@@ -169,7 +169,7 @@ impl Computer {
     fn what_to_do_after_a_loss(&self) -> String {
         let (copies, data) = (self.copies(), self.data().join("database"));
         let copy = self.copies_called(LOST).pop().map_or(copies.clone(), |(_, copy)| copy);
-        format!("An update lost something that was written. So the database is off until somebody decides, and the program that did it is gone.\nFirst move {} somewhere else, as it may have what was written later. Then move {}, a copy from right before, to its place. Or if nothing is missing, only move the folder {} away. Then run ./os database.", data.display(), copy.display(), copies.display())
+        format!("An update lost something that was written. So the database is off until somebody decides, and the program that did it is gone.\nFirst move {} somewhere else, as it may have what was written later. Then move {}, a copy from right before, to its place. Or if nothing is missing, only move the folder {} away. Then run ./do database.", data.display(), copy.display(), copies.display())
     }
 
     fn systemctl(&self, words: &[&str]) -> Res<()> {

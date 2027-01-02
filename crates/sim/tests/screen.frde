@@ -5947,6 +5947,32 @@ fn about_shows_addresses_where_no_browser_can_open_them() {
 }
 
 #[test]
+fn home_opens_t3_code_once_if_the_disk_has_it() {
+    let mut d = Desk::new("Walk", WALKER);
+    let says = |d: &mut Desk, what: &str| {
+        d.draw();
+        while d.shell.glide(100) {}
+        d.draw();
+        d.shell.read().iter().any(|r| r.text.contains(what))
+    };
+    d.skip_tour();
+    d.rt.submit(d.now, Actor::User, fos_json::from_value(json!({"do": "view.open", "name": HOME})).unwrap()).unwrap();
+    for (disk, has_it) in [(["game", "t3-code-old"], false), (["game", "t3-code"], true)] {
+        d.now += 1000;
+        d.rt.programs(d.now, Some(Programs::on_a_disk("Tools", disk.into_iter().map(String::from)))).unwrap();
+        assert_eq!(says(&mut d, "T3 Code"), has_it);
+    }
+    d.press("program.run");
+    d.now += 1000;
+    d.rt.pump(d.now).unwrap();
+    assert!(d.rt.state().runs_t3_code() && says(&mut d, "Starting…"));
+    d.rt.window(d.now, Some("T3 Code")).unwrap();
+    d.rt.submit(d.now, Actor::User, fos_json::from_value(json!({"do": "view.open", "name": HOME})).unwrap()).unwrap();
+    d.now += 1000;
+    assert!(!says(&mut d, "Starting…") && says(&mut d, "T3 Code"));
+}
+
+#[test]
 fn the_window_of_a_program_gets_keys_and_clicks_until_the_prompt_takes_them() {
     const SIZE: (i32, i32) = (1232, 640);
     const PINK: u32 = 0xff40a0;

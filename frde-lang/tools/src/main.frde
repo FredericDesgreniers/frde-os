@@ -1,4 +1,4 @@
-//! What `./os` starts first. It makes and tries the compiler, the layers and their tests, and hands everything else to `xtask`.
+//! What `./do` starts first. It makes and tries the compiler, the layers and their tests, and hands everything else to `xtask`.
 use frde_tools::{
     compiler::{self, Compile},
     layers::{Layers, Tests},
@@ -14,21 +14,21 @@ use std::{
 
 const WORDS: &str = "To work on the language and the layers:
 
-  ./os test [layer [file, or inside [names]]]   the layers' own tests. With a whole path, the tests in that file, as if they were some of that layer
-  ./os language [test [words]]        the compiler's own tests, or one of: NAMES. sound and doubt are only for whoever changes what makes functions fast
-  ./os compiler                       the compiler makes itself, to frde-lang/target/frde
-  ./os compile <layer> [--words] [--features=x] [--tests=file|inside] [words for the compiler]
+  ./do test [layer [file, or inside [names]]]   the layers' own tests. With a whole path, the tests in that file, as if they were some of that layer
+  ./do language [test [words]]        the compiler's own tests, or one of: NAMES. sound and doubt are only for whoever changes what makes functions fast
+  ./do compiler                       the compiler makes itself, to frde-lang/target/frde
+  ./do compile <layer> [--words] [--features=x] [--tests=file|inside] [words for the compiler]
                                       compiles the layers up to this one, or only says what the compiler is given
-  ./os program <layer> <file> [args]  runs a program that can use the layers up to this one
-  ./os app <file> [-o <app>] [--asks <address>]
+  ./do program <layer> <file> [args]  runs a program that can use the layers up to this one
+  ./do app <file> [-o <app>] [--asks <address>]
                                       makes an app that can use the database and the components of our pages
-  ./os profile <layer> <file> [args]  says where the time goes in it
-  ./os kernel | page | apps [file]    builds one of these, and keeps what didn't change
-  ./os sure [how many]                how much of the system is shown to never fail, and what isn't clear
-  ./os install [folder]               installs frde and its library for you alone, in ~/.local or that folder
-  ./os release                        makes the compilers that others start from
-  ./os fonts                          makes the small fonts from the whole ones
-  ./os night [on] | search [on]       every test there is, or a search for mistakes in what is drawn. on does it every night
+  ./do profile <layer> <file> [args]  says where the time goes in it
+  ./do kernel | page | apps [file]    builds one of these, and keeps what didn't change
+  ./do sure [how many]                how much of the system is shown to never fail, and what isn't clear
+  ./do install [folder]               installs frde and its library for you alone, in ~/.local or that folder
+  ./do release                        makes the compilers that others start from
+  ./do fonts                          makes the small fonts from the whole ones
+  ./do night [on] | search [on]       every test there is, or a search for mistakes in what is drawn. on does it every night
 ";
 
 fn absolute(path: &str) -> PathBuf {

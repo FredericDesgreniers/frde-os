@@ -1,4 +1,4 @@
-// WHY: what is in frde-db, live, and what it was before, which that never forgets. `./os app frde-lang/examples/app/Stock.frde` makes it. The app brings the whole database in its server,
+// WHY: what is in frde-db, live, and what it was before, which that never forgets. `./do app frde-lang/examples/app/Stock.frde` makes it. The app brings the whole database in its server,
 // or uses the one in the folder that `FRDE_DB` names, which other programs can write to at the same time.
 use web::Crosses;
 
