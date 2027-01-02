@@ -374,15 +374,22 @@ fn a_disk_that_fails_now_and_then_loses_nothing_that_was_saved() {
     }
 }
 
+fn slot_of_the_newest_root(disk: &mut SimDisk) -> u64 {
+    let mut generation = |block: u64| u64::from_le_bytes(disk.block(block)[24..32].try_into().unwrap());
+    SLOTS_FOR_ROOTS.into_iter().max_by_key(|slot| generation(*slot).max(generation(600 + slot))).unwrap()
+}
+
 fn lose_the_newest_root(disk: &mut SimDisk) {
-    let mut newest = (0, 0);
-    for slot in [1, 5] {
-        let generation = |b: Vec<u8>| u64::from_le_bytes(b[24..32].try_into().unwrap());
-        newest = newest.max((generation(disk.block(slot)).max(generation(disk.block(600 + slot))), slot));
-    }
+    let slot = slot_of_the_newest_root(disk);
     for copy in [0, 600] {
-        disk.rot_at(newest.1 + copy, 30);
+        disk.rot_at(slot + copy, 30);
     }
+}
+
+fn lose_all_that_was_not_flushed(disk: &mut SimDisk) {
+    let nothing_survives = (0..).find(|seed| Rng::new(*seed).below(101) == 0).unwrap();
+    disk.new_luck(nothing_survives);
+    disk.power_cycle();
 }
 
 fn a_power_cut_with_large_records(seeds: std::ops::Range<u64>, and_the_newest_root_is_lost: bool) {
@@ -572,6 +579,1023 @@ fn nothing_counts_as_erased_on_a_device_that_keeps_what_was_given_back() {
     };
     assert_eq!(end, Rewritten::MayStillBeSomewhere);
 }
+
+#[test]
+fn what_an_opening_showed_is_there_after_a_power_cut() {
+    let mut only_shown = 0;
+    for seed in 0..300 {
+        let mut s = format(seed, 1200);
+        s.device().crash_after_operations = Some(40 + seed % 97);
+        let Run { mut disk, mut all, saved, .. } = work_until_the_disk_fails(s, vec![], seed, 60);
+        assert!(disk.crashed);
+        (disk.crashed, disk.crash_after_operations) = (false, None);
+        let s = open(disk);
+        let shown = s.last_tx();
+        only_shown += (shown > saved) as u64;
+        let mut disk = s.into_device();
+        lose_all_that_was_not_flushed(&mut disk);
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), shown, "seed {seed}");
+        all.retain(|f| f.tx <= shown);
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+    assert!(only_shown > 20, "{only_shown}");
+}
+
+fn what_was_too_large_for_the_ring_outlives_the_newest_root(seeds: std::ops::Range<u64>) {
+    let mut opened = 0;
+    for seed in seeds {
+        for cut in (20..260).step_by(3) {
+            let mut s = format(seed, 1200);
+            s.device().crash_after_operations = Some(cut);
+            let mut run = work_with_large_ones(s, vec![], seed, 60, 3);
+            run.disk.power_cycle();
+            let mut s = open(run.disk);
+            let (last, more) = (s.last_tx(), cut % 4);
+            run.all.retain(|f| f.tx <= last);
+            for tx in last + 1..=last + more {
+                let facts = vec![Known { key: b"small".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8] }];
+                commit(&mut s, tx, tx as i64, &facts).unwrap();
+                run.all.extend(facts);
+            }
+            let mut disk = s.into_device();
+            lose_the_newest_root(&mut disk);
+            let mut s = open(disk);
+            let what = format!("seed {seed} cut after {cut}");
+            assert_eq!(s.last_tx(), last + more, "{what}");
+            is_right(&mut s, &run.all, &mut Rng::new(cut), &what);
+            opened += 1;
+        }
+    }
+    assert!(opened > 500, "{opened}");
+}
+#[test] fn what_was_too_large_for_the_ring_outlives_the_newest_root_a() { what_was_too_large_for_the_ring_outlives_the_newest_root(0..8) }
+#[test] fn what_was_too_large_for_the_ring_outlives_the_newest_root_b() { what_was_too_large_for_the_ring_outlives_the_newest_root(8..16) }
+
+fn small(tx: u64) -> Vec<Known> {
+    vec![Known { key: format!("small{}", tx % 7).into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value: vec![tx as u8; 20] }]
+}
+
+fn commit_small_ones(s: &mut Store<SimDisk>, all: &mut Vec<Known>, many: u64) {
+    for tx in s.last_tx() + 1..=s.last_tx() + many {
+        commit(s, tx, tx as i64, &small(tx)).unwrap();
+        all.extend(small(tx));
+    }
+}
+
+fn roots_of_the_copy(copy: u64) -> Vec<u64> {
+    SLOTS_FOR_ROOTS.map(|slot| copy + slot).to_vec()
+}
+
+#[test]
+fn a_root_from_before_a_record_that_the_ring_never_had_says_that_it_is_missing() {
+    for (before, after) in [(1, 1), (1, 0), (0, 0), (40, 0), (40, 2)] {
+        let (mut s, mut all) = (format(1, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, before);
+        s.device().read_only = roots_of_the_copy(600);
+        let large = vec![Known { key: b"large".to_vec(), tx: before + 1, from: SINCE_EVER, to: FOREVER, value: (0..160_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect() }];
+        commit(&mut s, before + 1, before as i64 + 1, &large).unwrap();
+        all.extend(large);
+        commit_small_ones(&mut s, &mut all, after);
+        let mut disk = s.into_device();
+        disk.read_only.clear();
+        disk.unreadable = roots_of_the_copy(0);
+        let Err((e, mut disk)) = Store::open(disk, no_marks) else { panic!("it opened without the large one, {before} {after}") };
+        assert_eq!(e, OpenError::Io);
+        disk.unreadable.clear();
+        let mut lost = disk.clone();
+        roots_of_the_copy(0).into_iter().for_each(|b| lost.rot_at(b, 30));
+        assert!(matches!(Store::open(lost, no_marks), Err((OpenError::Corrupt { .. }, _))), "{before} {after}");
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), before + 1 + after);
+        is_right(&mut s, &all, &mut Rng::new(1), "with the large one");
+    }
+}
+
+fn a_root_that_could_not_be_read_once_does_no_harm(seeds: std::ops::Range<u64>) {
+    for seed in seeds {
+        let all_of_before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20 + seed % 60);
+        for (commits, refuses) in [0, 1, 20].into_iter().flat_map(|n| [None, Some(0), Some(600)].map(|copy| (n, copy))) {
+            let what = format!("seed {seed}, {commits} commits while {refuses:?} refuses");
+            let mut disk = all_of_before.disk.clone();
+            let slot = slot_of_the_newest_root(&mut disk);
+            disk.unreadable = vec![slot, 600 + slot];
+            disk.read_only = refuses.map(|copy| copy + slot).into_iter().collect();
+            let run = work_until_the_disk_fails(open(disk), all_of_before.all.clone(), seed + 1, commits);
+            assert_eq!(run.saved, all_of_before.saved + commits, "{what}");
+            let mut disk = run.disk;
+            disk.read_only.clear();
+            disk.unreadable = refuses.map(|copy| 600 - copy + slot).into_iter().collect();
+            disk = match Store::open(disk, no_marks) {
+                Err((e, disk)) => {
+                    assert_eq!(e, OpenError::Io, "{what}");
+                    disk
+                }
+                Ok(o) => {
+                    let mut s = open(o.store.into_device());
+                    assert_eq!(s.last_tx(), run.saved, "{what}");
+                    is_right(&mut s, &run.all, &mut Rng::new(seed), &what);
+                    s.into_device()
+                }
+            };
+            disk.unreadable.clear();
+            let mut s = open(disk);
+            assert_eq!(s.last_tx(), run.saved, "{what}");
+            is_right(&mut s, &run.all, &mut Rng::new(seed), &what);
+        }
+    }
+}
+#[test] fn a_root_that_could_not_be_read_once_does_no_harm_a() { a_root_that_could_not_be_read_once_does_no_harm(0..60) }
+#[test] fn a_root_that_could_not_be_read_once_does_no_harm_b() { a_root_that_could_not_be_read_once_does_no_harm(60..120) }
+
+fn has_all_that_was_saved(s: &mut Store<SimDisk>, run: &Run, what: &str) {
+    let last = s.last_tx();
+    assert!(last == run.saved || last == run.in_flight, "{what}: {last} is there, {} was saved", run.saved);
+    let all: Vec<Known> = run.all.iter().filter(|f| f.tx <= last).cloned().collect();
+    is_right(s, &all, &mut Rng::new(last), what);
+}
+
+#[test]
+fn a_root_far_ahead_that_was_hidden_does_not_win_over_what_came_after() {
+    let mut went_on = 0;
+    for seed in 0..60 {
+        let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20);
+        let (mut s, mut all) = (open(before.disk), before.all);
+        s.device().read_only = roots_of_the_copy(600);
+        for _ in 0..6 {
+            commit_small_ones(&mut s, &mut all, 1);
+            s.put_all_in_files().unwrap();
+        }
+        let mut disk = s.into_device();
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let Ok(o) = Store::open(disk, no_marks) else { continue };
+        let mut run = work_until_the_disk_fails(open(o.store.into_device()), all, seed + 2, 40);
+        assert_eq!(run.saved, before.saved + 46, "seed {seed}");
+        run.disk.unreadable.clear();
+        run.disk.read_only.clear();
+        has_all_that_was_saved(&mut open(run.disk.clone()), &run, &format!("seed {seed}"));
+        went_on += 1;
+    }
+    assert!(went_on > 20, "{went_on}");
+}
+
+#[test]
+fn a_root_whose_files_were_used_for_something_else_is_never_made_the_newest() {
+    let mut refused = 0;
+    for seed in 0..40 {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        let works = |s: &mut Store<SimDisk>, all: &mut Vec<Known>, many: u64| {
+            for _ in 0..many {
+                commit_small_ones(s, all, 1);
+                s.put_all_in_files().unwrap();
+                while s.step().unwrap() {}
+            }
+        };
+        works(&mut s, &mut all, 20 + seed % 10);
+        s.device().read_only = roots_of_the_copy(600);
+        works(&mut s, &mut all, 10 + seed);
+        let mut disk = s.into_device();
+        disk.read_only.clear();
+        disk.unreadable = roots_of_the_copy(0);
+        let mut disk = match Store::open(disk, no_marks) {
+            Err((_, disk)) => disk,
+            Ok(o) => {
+                let mut s = open(o.store.into_device());
+                let tx = s.last_tx() + 1;
+                match commit(&mut s, tx, tx as i64, &small(tx)) {
+                    Ok(()) => all.extend(small(tx)),
+                    Err(e) => {
+                        assert_eq!((e, s.has_to_be_opened_again()), (StoreError::Unreadable, false));
+                        refused += 1;
+                    }
+                }
+                s.into_device()
+            }
+        };
+        disk.unreadable.clear();
+        let mut s = open(disk);
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed}");
+    }
+    assert!(refused > 20, "{refused}");
+}
+
+#[test]
+fn what_was_written_last_wins_also_after_each_copy_hid_its_roots_once() {
+    for (seed, first, second) in (0..30).flat_map(|seed| [(1, 1), (10, 1), (10, 10)].map(|(a, b)| (seed, a, b))) {
+        let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20 + seed);
+        let (mut disk, mut all) = (before.disk, before.all);
+        for (hides, many) in [(600, first), (0, second)] {
+            disk.unreadable = roots_of_the_copy(hides);
+            disk.read_only = roots_of_the_copy(hides);
+            let mut s = open(disk);
+            for _ in 0..many {
+                commit_small_ones(&mut s, &mut all, 1);
+                s.put_all_in_files().unwrap();
+            }
+            disk = s.into_device();
+        }
+        disk.unreadable.clear();
+        disk.read_only.clear();
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}, {first} and {second}"));
+    }
+}
+
+#[test]
+fn a_dead_block_of_a_root_does_not_leave_the_ring_in_one_copy() {
+    for seed in 0..40 {
+        let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20 + seed);
+        let (mut s, mut all) = (open(before.disk), before.all);
+        commit_small_ones(&mut s, &mut all, 4);
+        let mut disk = s.into_device();
+        disk.broken = vec![roots_of_the_copy(seed % 2 * 600)[seed as usize / 2 % 2]];
+        (609..684).for_each(|of_the_ring| disk.rot(of_the_ring));
+        let mut s = open(disk);
+        commit_small_ones(&mut s, &mut all, 1);
+        let mut disk = s.into_device();
+        (9..84).for_each(|of_the_ring| disk.rot(of_the_ring));
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+fn puts_others_in_files_for_a_write_that_has_no_room(s: &mut Store<SimDisk>) -> Result<(), StoreError> {
+    let tx = s.last_tx() + 1;
+    commit(s, tx, tx as i64, &[Known { key: b"k".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![7; 3_000_000] }])
+}
+
+fn all_can_be_read_again(mut disk: SimDisk) -> SimDisk {
+    (disk.crashed, disk.crash_after_operations) = (false, None);
+    disk.unreadable.clear();
+    disk.read_only.clear();
+    disk
+}
+
+#[test]
+fn files_written_for_a_refused_write_are_not_taken_for_those_of_a_hidden_root() {
+    for seed in 0..40 {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 3 + seed % 5);
+        s.device().read_only = roots_of_the_copy(600);
+        for _ in 0..16 + seed % 8 {
+            commit_small_ones(&mut s, &mut all, 1);
+            s.put_all_in_files().unwrap();
+        }
+        while s.step().unwrap() {}
+        let mut disk = s.into_device();
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let mut s = open(disk);
+        assert_eq!(puts_others_in_files_for_a_write_that_has_no_room(&mut s), Err(StoreError::Full));
+        let mut s = open(all_can_be_read_again(s.into_device()));
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn a_write_that_was_refused_many_times_never_wins_over_one_that_was_told() {
+    for (many, times) in (4..10).flat_map(|many| (1..6).map(move |times| (many, times))) {
+        let (mut s, mut all) = (format(many, 1200), vec![]);
+        for _ in 0..many {
+            commit_small_ones(&mut s, &mut all, 1);
+            s.put_all_in_files().unwrap();
+        }
+        for _ in 0..times {
+            let mut disk = all_can_be_read_again(s.into_device());
+            (disk.unreadable, disk.read_only) = (roots_of_the_copy(600), roots_of_the_copy(600));
+            s = open(disk);
+            assert_eq!(puts_others_in_files_for_a_write_that_has_no_room(&mut s), Err(StoreError::Full));
+        }
+        let mut disk = all_can_be_read_again(s.into_device());
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let mut s = open(disk);
+        let tx = s.last_tx() + 1;
+        let told = vec![Known { key: b"told".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: vec![3; 9000] }];
+        if commit(&mut s, tx, tx as i64, &told).is_err() {
+            continue;
+        }
+        all.extend(told);
+        s.put_all_in_files().unwrap();
+        let mut s = open(all_can_be_read_again(s.into_device()));
+        assert_eq!(s.last_tx(), tx, "{many} {times}");
+        is_right(&mut s, &all, &mut Rng::new(many), &format!("{many} {times}"));
+    }
+}
+
+#[test]
+fn a_cut_right_after_the_first_write_leaves_no_file_of_another_in_use() {
+    const SO_MANY_THAT_ONE_MORE_PUTS_ALL_IN_FILES: u64 = 27;
+    for (seed, cut) in (0..8).flat_map(|seed| (0..80).map(move |cut| (seed, cut))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 2 + seed);
+        s.put_all_in_files().unwrap();
+        commit_small_ones(&mut s, &mut all, SO_MANY_THAT_ONE_MORE_PUTS_ALL_IN_FILES);
+        let mut disk = s.into_device();
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let mut s = open(disk);
+        assert_eq!(puts_others_in_files_for_a_write_that_has_no_room(&mut s), Err(StoreError::Full));
+        let mut disk = s.into_device();
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(600), roots_of_the_copy(600));
+        let mut s = open(disk);
+        s.device().crash_after_operations = Some(cut);
+        let (tx, saved) = (s.last_tx() + 1, s.last_tx());
+        if commit(&mut s, tx, tx as i64, &small(tx)).is_ok() {
+            while s.step() == Ok(true) {}
+        }
+        let run = Run { disk: all_can_be_read_again(s.into_device()), all: [all, small(tx)].concat(), saved, in_flight: tx };
+        has_all_that_was_saved(&mut open(run.disk.clone()), &run, &format!("seed {seed} cut after {cut}"));
+    }
+}
+
+#[test]
+fn what_someone_was_told_is_saved_wins_over_a_cut_off_one_with_the_same_number() {
+    let mut says_so = 0;
+    for (seed, cut, one_is_hidden_again, many) in (0..12).flat_map(|seed| (0..70).flat_map(move |cut| [(0, 1), (0, 3), (1, 1), (1, 3), (2, 1), (2, 3)].map(|(r, m)| (seed, cut, r, m)))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 4 + seed);
+        s.put_all_in_files().unwrap();
+        let mut disk = s.into_device();
+        let one = vec![SLOTS_FOR_ROOTS[seed as usize % 2]];
+        disk.unreadable = if one_is_hidden_again > 0 { one.clone() } else { vec![] };
+        let mut s = open(disk);
+        s.device().read_only = roots_of_the_copy(600);
+        s.device().crash_after_operations = Some(cut);
+        let tx = s.last_tx() + 1;
+        let large = [Known { key: b"large".to_vec(), tx, from: SINCE_EVER, to: FOREVER, value: (0..160_000u32).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect() }];
+        if commit(&mut s, tx, tx as i64, &large).is_ok() {
+            continue;
+        }
+        let mut disk = all_can_be_read_again(s.into_device());
+        let is_in_a_root = open(disk.clone()).last_tx() == tx;
+        for _ in 1..one_is_hidden_again {
+            (disk.unreadable, disk.read_only) = (one.clone(), roots_of_the_copy(600));
+            let Ok(o) = Store::open(disk.clone(), no_marks) else { break };
+            let mut s = open(o.store.into_device());
+            assert_eq!(puts_others_in_files_for_a_write_that_has_no_room(&mut s), Err(StoreError::Full));
+            disk = s.into_device();
+        }
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let mut s = match Store::open(disk, no_marks) {
+            Err((e, disk)) => {
+                assert_eq!(e, OpenError::Io, "seed {seed} cut {cut}");
+                assert!(open(all_can_be_read_again(disk)).last_tx() >= tx - 1, "seed {seed} cut {cut}");
+                says_so += is_in_a_root as u32;
+                continue;
+            }
+            Ok(o) => open(o.store.into_device()),
+        };
+        assert!(!is_in_a_root || s.last_tx() == tx, "seed {seed} cut {cut}: what may be in the other root is passed over");
+        for _ in 0..many {
+            commit_small_ones(&mut s, &mut all, 1);
+        }
+        let mut s = open(all_can_be_read_again(s.into_device()));
+        let what = format!("seed {seed} cut after {cut}, {many} more, {one_is_hidden_again}");
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "{what}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &what);
+    }
+    assert!(says_so > 40, "{says_so}");
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Roots {
+    AreAllThere,
+    AreHiddenIn(u64),
+    AreNotWrittenIn(u64),
+    OneIsHidden,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Session {
+    IsTold(u64),
+    IsToldAndPutsInFiles,
+    HasNoRoom,
+    SavesALargeOne,
+    IsCutOffInALargeOne(u64),
+    IsCutOffInASmallOne(u64),
+}
+
+struct Told {
+    facts: Vec<(Vec<u8>, Vec<u8>)>,
+    tried: u64,
+}
+
+impl Told {
+    fn another(&mut self, tx: u64, len: u64) -> Vec<Known> {
+        self.tried += 1;
+        let n = self.tried;
+        vec![Known { key: format!("told{n}").into_bytes(), tx, from: SINCE_EVER, to: FOREVER, value: (0..len).map(|i| (i * (i + n) >> 7) as u8 ^ n as u8).collect() }]
+    }
+
+    fn saves(&mut self, s: &mut Store<SimDisk>, len: u64) -> bool {
+        let tx = s.last_tx() + 1;
+        let facts = self.another(tx, len);
+        let done = commit(s, tx, tx as i64, &facts).is_ok();
+        if done {
+            self.facts.extend(facts.into_iter().map(|f| (f.key, f.value)));
+        }
+        done
+    }
+
+    fn are_all_there(&self, s: &mut Store<SimDisk>) -> Result<bool, StoreError> {
+        let last = s.last_tx();
+        everything(s, last).map(|has| self.facts.iter().all(|(key, value)| has.get(key).is_some_and(|f| f.3 == *value)))
+    }
+}
+
+const LARGE: u64 = 170_000;
+const CUTS: std::ops::RangeInclusive<u64> = 1..=14;
+
+fn cut_off_before_its_end(s: Store<SimDisk>, facts: &[Known], operations: u64) -> SimDisk {
+    let disk = s.into_device();
+    let is_saved_with = |cut: u64| {
+        let mut s = open(disk.clone());
+        s.device().crash_after_operations = Some(cut);
+        let tx = facts[0].tx;
+        let done = commit(&mut s, tx, tx as i64, facts).is_ok();
+        (done, s.into_device())
+    };
+    let (mut too_few, mut enough) = (0, 400);
+    while enough - too_few > 1 {
+        let cut = (too_few + enough) / 2;
+        if is_saved_with(cut).0 { enough = cut } else { too_few = cut }
+    }
+    let (done, mut disk) = is_saved_with(enough.saturating_sub(operations));
+    assert!(!done);
+    (disk.crashed, disk.crash_after_operations) = (false, None);
+    disk
+}
+
+fn goes_through(before: &SimDisk, facts: &[(Vec<u8>, Vec<u8>)], sessions: &[(Roots, Session)]) {
+    let (mut disk, mut told) = (before.clone(), Told { facts: facts.to_vec(), tried: 100 });
+    for (roots, session) in sessions {
+        disk = all_can_be_read_again(disk);
+        (disk.unreadable, disk.read_only) = match roots {
+            Roots::AreAllThere => (vec![], vec![]),
+            Roots::AreHiddenIn(copy) => (roots_of_the_copy(*copy), roots_of_the_copy(*copy)),
+            Roots::AreNotWrittenIn(copy) => (vec![], roots_of_the_copy(*copy)),
+            Roots::OneIsHidden => (vec![SLOTS_FOR_ROOTS[0]], roots_of_the_copy(600)),
+        };
+        let mut s = match Store::open(disk, no_marks) {
+            Err((_, as_it_was)) => {
+                disk = as_it_was;
+                continue;
+            }
+            Ok(o) => open(o.store.into_device()),
+        };
+        assert_eq!(told.are_all_there(&mut s), Ok(true), "{session:?} lacks something: {sessions:?}");
+        disk = match *session {
+            Session::IsTold(many) => {
+                let _ = (0..many).all(|_| told.saves(&mut s, 30));
+                s.into_device()
+            }
+            Session::IsToldAndPutsInFiles => {
+                while told.facts.len() < facts.len() + 3 && told.saves(&mut s, 30) && s.put_all_in_files().is_ok() {}
+                while s.step() == Ok(true) {}
+                s.into_device()
+            }
+            Session::HasNoRoom => {
+                let _ = puts_others_in_files_for_a_write_that_has_no_room(&mut s);
+                while s.step() == Ok(true) {}
+                s.into_device()
+            }
+            Session::SavesALargeOne => {
+                told.saves(&mut s, LARGE);
+                s.into_device()
+            }
+            Session::IsCutOffInALargeOne(operations) => {
+                let facts = told.another(s.last_tx() + 1, LARGE);
+                cut_off_before_its_end(s, &facts, operations)
+            }
+            Session::IsCutOffInASmallOne(operations) => {
+                let facts = told.another(s.last_tx() + 1, 30);
+                cut_off_before_its_end(s, &facts, operations)
+            }
+        };
+    }
+    let (disk, what) = (all_can_be_read_again(disk), format!("once all can be read after {sessions:?}"));
+    let s = Store::open(disk, no_marks).map_err(|(e, _)| e);
+    assert!(s.is_ok(), "{:?} {what}", s.err());
+    assert_eq!(told.are_all_there(&mut open(s.ok().unwrap().store.into_device())), Ok(true), "something told is gone {what}");
+}
+
+fn a_few_are_told(many: u64) -> (SimDisk, Vec<(Vec<u8>, Vec<u8>)>) {
+    let (mut s, mut told) = (format(many, 1200), Told { facts: vec![], tried: 0 });
+    for n in 0..many {
+        assert!(told.saves(&mut s, 300));
+        if n % 3 == 0 {
+            s.put_all_in_files().unwrap();
+        }
+    }
+    (s.into_device(), told.facts)
+}
+
+fn no_order_of_sessions_loses_what_was_told(many: u32, roots: &[Roots], does: &[Session]) {
+    let (before, facts) = a_few_are_told(4);
+    let kinds: Vec<_> = roots.iter().flat_map(|r| does.iter().map(|d| (*r, *d))).collect();
+    for n in 0..kinds.len().pow(many) {
+        let sessions: Vec<_> = (0..many).map(|i| kinds[n / kinds.len().pow(i) % kinds.len()]).collect();
+        goes_through(&before, &facts, &sessions);
+    }
+}
+
+#[test]
+fn no_two_sessions_lose_what_was_told() {
+    no_order_of_sessions_loses_what_was_told(2, &[Roots::AreHiddenIn(0), Roots::AreHiddenIn(600), Roots::OneIsHidden], &[
+        Session::IsTold(1), Session::IsToldAndPutsInFiles, Session::HasNoRoom, Session::SavesALargeOne, Session::IsCutOffInALargeOne(1), Session::IsCutOffInASmallOne(1),
+    ]);
+}
+
+#[test]
+fn no_three_sessions_lose_what_was_told() {
+    no_order_of_sessions_loses_what_was_told(3, &[Roots::AreHiddenIn(0), Roots::AreHiddenIn(600)], &[Session::IsTold(1), Session::IsTold(2), Session::HasNoRoom, Session::IsCutOffInALargeOne(1)]);
+}
+
+#[test]
+fn who_read_all_that_was_told_counts_for_more_than_who_was_told_of_it() {
+    let (before, facts) = a_few_are_told(4);
+    for (cut, one, other) in CUTS.flat_map(|cut| [(cut, 0, 600), (cut, 600, 0)]) {
+        goes_through(&before, &facts, &[(Roots::AreHiddenIn(one), Session::IsTold(1)), (Roots::AreHiddenIn(other), Session::IsCutOffInALargeOne(cut))]);
+    }
+}
+
+#[test]
+fn who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing() {
+    let (before, facts) = a_few_are_told(4);
+    for (cut, many) in CUTS.flat_map(|cut| [(cut, 1), (cut, 2)]) {
+        goes_through(&before, &facts, &[(Roots::AreNotWrittenIn(600), Session::IsCutOffInALargeOne(cut)), (Roots::AreHiddenIn(0), Session::IsTold(many)), (Roots::AreHiddenIn(600), Session::IsTold(1))]);
+    }
+}
+
+#[test]
+fn large_ones_that_were_cut_off_one_after_another_never_count_for_more_than_what_was_told() {
+    let (before, facts) = a_few_are_told(4);
+    for (cut, times, many) in CUTS.flat_map(|cut| [(cut, 2, 1), (cut, 3, 1), (cut, 3, 2)]) {
+        let mut sessions = vec![(Roots::AreNotWrittenIn(600), Session::IsCutOffInALargeOne(cut)); times];
+        sessions.extend([(Roots::AreHiddenIn(0), Session::IsTold(many)), (Roots::AreHiddenIn(600), Session::IsTold(1))]);
+        goes_through(&before, &facts, &sessions);
+        goes_through(&before, &facts, &sessions[..times + 1]);
+    }
+}
+
+#[test]
+fn what_can_be_read_opens_while_a_copy_cannot_be_repaired() {
+    let (before, facts) = a_few_are_told(4);
+    for cut in 1..=60 {
+        let mut disk = before.clone();
+        disk.read_only = roots_of_the_copy(600);
+        let (mut s, mut told) = (open(disk), Told { facts: facts.clone(), tried: 100 });
+        assert!(told.saves(&mut s, 30));
+        s.put_all_in_files().unwrap();
+        let facts = told.another(s.last_tx() + 1, LARGE);
+        let disk = open(cut_off_before_its_end(s, &facts, cut)).into_device();
+        assert_eq!(told.are_all_there(&mut open(disk)), Ok(true), "{cut}");
+    }
+}
+
+#[test]
+fn a_root_that_stays_unreadable_after_a_large_one_was_cut_off_only_has_to_be_written_over() {
+    let (before, facts) = a_few_are_told(4);
+    let mut could_not_be_opened = 0;
+    for (cut, dead) in (1..=40).flat_map(|cut| [1, 5, 601, 605].map(|dead| (cut, dead))) {
+        let mut disk = before.clone();
+        (disk.unreadable, disk.read_only) = (vec![dead], vec![dead]);
+        let (s, mut told) = (open(disk), Told { facts: facts.clone(), tried: 100 });
+        let facts = told.another(s.last_tx() + 1, LARGE);
+        let disk = cut_off_before_its_end(s, &facts, cut);
+        let Err((e, disk)) = Store::open(disk, no_marks) else { continue };
+        assert_eq!(e, OpenError::Io);
+        could_not_be_opened += 1;
+        let mut disk = all_can_be_read_again(disk);
+        for block in dead..dead + BLOCKS_OF_A_ROOT {
+            disk.write(block, &vec![0; BLOCK]).unwrap();
+        }
+        let mut s = open(disk);
+        assert_eq!(told.are_all_there(&mut s), Ok(true), "{cut} {dead}");
+        assert!(told.saves(&mut s, 30));
+    }
+    assert!(could_not_be_opened > 50, "{could_not_be_opened}");
+}
+
+#[test]
+fn who_cannot_see_what_was_cut_off_anywhere_is_never_told_something_that_goes() {
+    let (before, facts) = a_few_are_told(4);
+    for (first, second, many) in (1..=14).step_by(3).flat_map(|first| (1..=34).flat_map(move |second| [(first, second, 1), (first, second, 2)])) {
+        goes_through(&before, &facts, &[(Roots::AreNotWrittenIn(600), Session::IsCutOffInALargeOne(first)), (Roots::AreNotWrittenIn(600), Session::IsCutOffInASmallOne(second)), (Roots::AreHiddenIn(0), Session::IsTold(many))]);
+    }
+}
+
+#[test]
+fn no_session_that_sees_all_lets_a_later_one_lose_what_was_told() {
+    no_order_of_sessions_loses_what_was_told(3, &[Roots::AreAllThere, Roots::AreHiddenIn(0)], &[Session::IsTold(1), Session::HasNoRoom, Session::IsCutOffInALargeOne(1)]);
+}
+
+#[test]
+fn either_root_can_be_lost_once_hidden_ones_are_replaced() {
+    for (seed, cut) in (0..12).flat_map(|seed| (0..60).map(move |cut| (seed, cut))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 3 + seed % 5);
+        s.device().read_only = roots_of_the_copy(600);
+        for _ in 0..4 + seed % 6 {
+            commit_small_ones(&mut s, &mut all, 1);
+            s.put_all_in_files().unwrap();
+        }
+        let mut disk = s.into_device();
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), vec![]);
+        let mut s = open(disk);
+        s.device().crash_after_operations = Some(cut);
+        let _ = puts_others_in_files_for_a_write_that_has_no_room(&mut s);
+        let mut disk = all_can_be_read_again(s.into_device());
+        lose_the_newest_root(&mut disk);
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed} cut after {cut}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed} cut after {cut}"));
+    }
+}
+
+#[test]
+fn a_write_that_was_never_saved_does_not_win_over_what_came_after() {
+    for (seed, many) in (0..40).flat_map(|seed| [1, 5, 10].map(|many| (seed, many))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        for _ in 0..3 + seed % 3 {
+            commit_small_ones(&mut s, &mut all, 4);
+            s.put_all_in_files().unwrap();
+        }
+        let mut disk = s.into_device();
+        for hidden in [SLOTS_FOR_ROOTS[seed as usize % 2], SLOTS_FOR_ROOTS[seed as usize / 2 % 2]] {
+            (disk.unreadable, disk.read_only) = (vec![hidden], roots_of_the_copy(600));
+            let mut s = open(disk);
+            assert_eq!(puts_others_in_files_for_a_write_that_has_no_room(&mut s), Err(StoreError::Full));
+            disk = s.into_device();
+        }
+        (disk.unreadable, disk.read_only) = (roots_of_the_copy(0), roots_of_the_copy(0));
+        let mut s = open(disk);
+        for _ in 0..many {
+            commit_small_ones(&mut s, &mut all, 1);
+            s.put_all_in_files().unwrap();
+            while s.step().unwrap() {}
+        }
+        let mut s = open(all_can_be_read_again(s.into_device()));
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn who_only_puts_in_files_does_not_win_over_who_saved_something_later() {
+    for (seed, between, after) in (0..40).flat_map(|seed| [(0, 1), (1, 1), (1, 5), (3, 1)].map(|(a, b)| (seed, a, b))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        for _ in 0..1 + seed % 4 {
+            commit_small_ones(&mut s, &mut all, 1 + seed % 5);
+            s.put_all_in_files().unwrap();
+        }
+        commit_small_ones(&mut s, &mut all, seed % 3);
+        let mut disk = s.into_device();
+        for (hides, refuses, many) in [(Some(0), 0, 0), (None, 0, between), (Some(600), 600, after)] {
+            disk.unreadable = hides.map(roots_of_the_copy).unwrap_or_default();
+            disk.read_only = roots_of_the_copy(refuses);
+            let mut s = open(disk);
+            s.put_all_in_files().unwrap();
+            for _ in 0..many {
+                commit_small_ones(&mut s, &mut all, 1);
+                if refuses == 600 {
+                    s.put_all_in_files().unwrap();
+                }
+            }
+            while s.step().unwrap() {}
+            disk = s.into_device();
+        }
+        disk.unreadable.clear();
+        disk.read_only.clear();
+        let mut s = open(disk);
+        let what = format!("seed {seed}, {between} and {after}");
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "{what}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &what);
+    }
+}
+
+#[test]
+fn nothing_but_a_write_changes_anything_while_a_newer_root_may_be_hidden() {
+    let (mut s, mut all) = (format(1, 1200), vec![]);
+    commit_small_ones(&mut s, &mut all, 9);
+    let mut disk = s.into_device();
+    let before: Vec<_> = (0..1200).map(|b| disk.block(b).to_vec()).collect();
+    disk.unreadable = vec![SLOTS_FOR_ROOTS[0]];
+    let mut s = open(disk);
+    s.put_all_in_files().unwrap();
+    assert_eq!(s.step(), Ok(false));
+    let mut r = s.rewrite();
+    assert_eq!(s.rewrite_step(&mut r, &mut KeepsAll), Ok(Rewritten::MayStillBeSomewhere));
+    let mut disk = s.into_device();
+    disk.unreadable.clear();
+    assert!((0..1200).all(|b| disk.block(b)[..] == before[b as usize][..]));
+    disk.unreadable = vec![SLOTS_FOR_ROOTS[0]];
+    let mut s = open(disk);
+    commit_small_ones(&mut s, &mut all, 1);
+    let mut r = s.rewrite();
+    while s.rewrite_step(&mut r, &mut KeepsAll).unwrap() == Rewritten::More {}
+    is_right(&mut s, &all, &mut Rng::new(1), "after it was written to");
+}
+
+#[test]
+fn a_copy_that_is_a_round_behind_never_replaces_the_newest_records() {
+    let mut said_so = 0;
+    for (seed, many) in (0..40).flat_map(|seed| [8, 12].map(|many| (seed, many))) {
+        let (mut s, mut all) = (format(seed, 240), vec![]);
+        commit_small_ones(&mut s, &mut all, 1 + seed / 2);
+        s.put_all_in_files().unwrap();
+        commit_small_ones(&mut s, &mut all, 2 + seed - seed / 2);
+        s.device().read_only = (0..120).collect();
+        commit_small_ones(&mut s, &mut all, many);
+        let mut disk = s.into_device();
+        disk.read_only.clear();
+        disk.unreadable = SLOTS_FOR_ROOTS.map(|slot| 120 + slot).to_vec();
+        let mut disk = match Store::open(disk, no_marks) {
+            Err((e, disk)) => {
+                assert_eq!(e, OpenError::Io);
+                said_so += 1;
+                disk
+            }
+            Ok(o) => {
+                let mut s = open(o.store.into_device());
+                let tx = s.last_tx() + 1;
+                assert_eq!(tx, all.last().unwrap().tx + 1, "seed {seed}, {many}: it opened with less than all");
+                if commit(&mut s, tx, tx as i64, &small(tx)).is_ok() {
+                    all.extend(small(tx));
+                }
+                s.into_device()
+            }
+        };
+        disk.unreadable.clear();
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "seed {seed}, {many}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}, {many}"));
+    }
+    assert!(said_so > 5, "{said_so}");
+}
+
+fn erases_while_others_write(s: &mut Store<SimDisk>, all: &mut Vec<Known>, from_step: u64, many: u64) -> Rewritten {
+    let mut r = s.rewrite();
+    for step in 0.. {
+        match s.rewrite_step(&mut r, &mut KeepsAll).unwrap() {
+            Rewritten::More => {}
+            end => return end,
+        }
+        if (from_step..from_step + many).contains(&step) {
+            commit_small_ones(s, all, 1);
+        }
+        if step > from_step && step % 4 == 0 {
+            s.put_all_in_files().unwrap();
+        }
+    }
+    unreachable!()
+}
+
+#[test]
+fn either_root_can_be_lost_after_an_erase() {
+    for (seed, from_step) in (0..20).flat_map(|seed| (0..12).map(move |step| (seed, step))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, 10 + seed);
+        assert_eq!(erases_while_others_write(&mut s, &mut all, from_step, 12), Rewritten::Everywhere);
+        let mut disk = s.into_device();
+        lose_the_newest_root(&mut disk);
+        let mut s = open(disk);
+        let what = format!("seed {seed} from step {from_step}");
+        assert_eq!(s.last_tx(), all.last().unwrap().tx, "{what}");
+        is_right(&mut s, &all, &mut Rng::new(seed), &what);
+    }
+}
+
+#[test]
+fn a_cleared_ring_tells_an_older_root_that_something_is_missing() {
+    for (seed, before, after) in (0..20).flat_map(|seed| [(10, 0), (10, 5), (80, 5)].map(|(a, b)| (seed, a, b))) {
+        let (mut s, mut all) = (format(seed, 1200), vec![]);
+        commit_small_ones(&mut s, &mut all, before);
+        let mut s = open(s.into_device());
+        s.device().read_only = roots_of_the_copy(600);
+        commit_small_ones(&mut s, &mut all, 5 + seed);
+        assert_eq!(erases_while_others_write(&mut s, &mut all, 0, after), Rewritten::MayStillBeSomewhere);
+        let mut disk = s.into_device();
+        disk.read_only.clear();
+        disk.unreadable = roots_of_the_copy(0);
+        let Err((e, mut disk)) = Store::open(disk, no_marks) else { panic!("seed {seed} {before} {after}: it opened with less than all") };
+        assert_eq!(e, OpenError::Io);
+        disk.unreadable.clear();
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), all.last().unwrap().tx);
+        is_right(&mut s, &all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+}
+
+#[test]
+fn no_merge_begins_before_the_first_write_while_a_newer_root_may_be_hidden() {
+    let (mut s, mut all) = (format(1, 1200), vec![]);
+    for _ in 0..6 {
+        commit_small_ones(&mut s, &mut all, 1);
+        s.put_all_in_files().unwrap();
+    }
+    let mut disk = s.into_device();
+    disk.unreadable = vec![SLOTS_FOR_ROOTS[0]];
+    let mut s = open(disk);
+    assert_eq!((s.step(), s.has_to_be_opened_again()), (Ok(false), false));
+    commit_small_ones(&mut s, &mut all, 1);
+    assert_eq!(s.step(), Ok(true));
+    is_right(&mut s, &all, &mut Rng::new(1), "after a merge began");
+}
+
+#[test]
+fn a_cut_while_hidden_roots_are_replaced_loses_nothing() {
+    for seed in 0..40 {
+        let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20 + seed);
+        for (cut, refuses) in (0..120).step_by(4).flat_map(|cut| [0, 600].map(|copy| (cut, copy))) {
+            let mut disk = before.disk.clone();
+            let slot = slot_of_the_newest_root(&mut disk);
+            (disk.unreadable, disk.read_only) = (vec![slot, 600 + slot], vec![refuses + slot]);
+            let mut s = open(disk);
+            s.device().crash_after_operations = Some(cut);
+            let mut run = work_until_the_disk_fails(s, before.all.clone(), seed + 1, 30);
+            (run.disk.crashed, run.disk.crash_after_operations) = (false, None);
+            run.disk.read_only.clear();
+            run.disk.unreadable = vec![600 - refuses + slot];
+            let what = format!("seed {seed} cut after {cut} while {refuses} refuses");
+            let mut disk = match Store::open(run.disk.clone(), no_marks) {
+                Err((e, disk)) => {
+                    assert_eq!(e, OpenError::Io, "{what}");
+                    disk
+                }
+                Ok(o) => {
+                    let mut s = open(o.store.into_device());
+                    has_all_that_was_saved(&mut s, &run, &what);
+                    s.into_device()
+                }
+            };
+            disk.unreadable.clear();
+            has_all_that_was_saved(&mut open(disk), &run, &what);
+        }
+    }
+}
+
+#[test]
+fn a_root_that_could_not_be_repaired_keeps_the_files_of_what_is_in_its_place() {
+    let mut led_by_the_older = 0;
+    for seed in 0..100 {
+        let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 20 + seed % 20);
+        let mut disk = before.disk;
+        disk.uses_what_was_given_back = true;
+        let slot = SLOTS_FOR_ROOTS[0] + SLOTS_FOR_ROOTS[1] - slot_of_the_newest_root(&mut disk);
+        disk.read_only = vec![slot];
+        let mut s = open(disk);
+        s.put_all_in_files().unwrap();
+        while s.step().unwrap() {}
+        if slot_of_the_newest_root(s.device()) != slot {
+            continue;
+        }
+        let disk = s.into_device();
+        let given_back = disk.given_back;
+        let mut disk = open(disk).into_device();
+        assert_eq!(disk.given_back, given_back, "seed {seed}");
+        disk.read_only.clear();
+        disk.unreadable = [0, 600].into_iter().flat_map(|copy| SLOTS_FOR_ROOTS.map(|slot| copy + slot)).filter(|b| *b != slot).collect();
+        let Ok(mut o) = Store::open(disk, no_marks) else { continue };
+        assert!(everything(&mut o.store, u64::MAX).is_ok(), "seed {seed}");
+        led_by_the_older += 1;
+    }
+    assert!(led_by_the_older > 10, "{led_by_the_older}");
+}
+
+#[test]
+fn who_cannot_read_all_roots_and_only_looks_writes_nothing() {
+    let mut opened = 0;
+    for seed in 0..60 {
+        let before = work_until_the_disk_fails(format(seed, 1200), vec![], seed, 30);
+        let mut disk = before.disk;
+        disk.read_only = (600..1200).collect();
+        let mut run = work_until_the_disk_fails(open(disk), before.all, seed + 1, 1 + seed % 30);
+        run.disk.read_only.clear();
+        run.disk.unreadable = SLOTS_FOR_ROOTS.to_vec();
+        let as_it_was: Vec<(u64, [u8; 512])> = run.disk.written().into_iter().map(|(at, b)| (at, *b)).collect();
+        let mut disk = match Store::open(run.disk, no_marks) {
+            Err((_, disk)) => disk,
+            Ok(o) => {
+                let mut s = open(o.store.into_device());
+                opened += 1;
+                let _ = everything(&mut s, u64::MAX);
+                assert_eq!(s.step(), Ok(false));
+                while s.look_over_some() != Ok(false) {}
+                s.into_device()
+            }
+        };
+        assert!(disk.written().into_iter().map(|(at, b)| (at, *b)).eq(as_it_was), "seed {seed}");
+        disk.unreadable.clear();
+        let mut s = open(disk);
+        assert_eq!(s.last_tx(), run.saved, "seed {seed}");
+        is_right(&mut s, &run.all, &mut Rng::new(seed), &format!("seed {seed}"));
+    }
+    assert!(opened > 10, "{opened}");
+}
+
+fn is_what_was_saved_or_says_why_not(s: &mut Store<SimDisk>, all: &[Known], what: &str) -> bool {
+    let last = s.last_tx();
+    [last, (last + s.horizon()) / 2].into_iter().all(|known| match everything(s, known) {
+        Err(_) => false,
+        Ok(got) => {
+            assert!(got == by_looking_at_everything(all, b"", b"", At { valid: 500, known }), "{what}: wrong without a word at {known} of {last}");
+            true
+        }
+    })
+}
+
+fn roots_that_hide_or_refuse_never_lead_to_wrong_answers(seeds: std::ops::Range<u64>) {
+    let (mut right, many) = (0, seeds.end - seeds.start);
+    for seed in seeds {
+        let (mut disk, mut all, mut saved) = (format(seed, 1200).into_device(), vec![], 0);
+        let mut rng = Rng::new(seed ^ 0x600d);
+        for round in 0..10 {
+            let roots = [0, 600].map(|copy| SLOTS_FOR_ROOTS.map(|slot| copy + slot));
+            let (copy, slot) = (rng.below(2) as usize, rng.below(2) as usize);
+            match rng.below(8) {
+                0 => disk.unreadable = vec![roots[0][slot], roots[1][slot]],
+                1 => disk.unreadable = roots[copy].to_vec(),
+                2 => disk.unreadable = vec![roots[copy][slot]],
+                3 => disk.read_only = vec![roots[copy][slot]],
+                4 => (disk.unreadable, disk.read_only) = (vec![roots[0][slot], roots[1][slot]], vec![roots[copy][slot]]),
+                _ => {}
+            }
+            let what = format!("seed {seed} round {round}");
+            disk = match Store::open(disk, no_marks) {
+                Err((_, disk)) => disk,
+                Ok(o) => {
+                    let mut s = open(o.store.into_device());
+                    let last = s.last_tx();
+                    assert!(last >= saved, "{what}: only {last} of {saved} are there, without a word");
+                    right += is_what_was_saved_or_says_why_not(&mut s, &all, &what) as u64;
+                    let commits = [0, 0, 1, 1, 2, 1 + rng.below(25), 1 + rng.below(25), 1 + rng.below(25)][rng.below(8) as usize];
+                    if commits > 0 {
+                        all.retain(|f: &Known| f.tx <= last);
+                        if rng.one_in(3) {
+                            s.device().crash_after_operations = Some(rng.below(120));
+                        }
+                        if rng.one_in(2) && s.put_all_in_files().is_ok() && rng.one_in(2) {
+                            while s.step() == Ok(true) {}
+                        }
+                        let mut run = work_with_large_ones(s, all, rng.next(), commits, 10);
+                        if rng.one_in(3) && !run.disk.crashed && run.saved > last {
+                            let cut = run.disk.crash_after_operations.take();
+                            let mut s = open(run.disk);
+                            s.device().crash_after_operations = cut;
+                            let mut erases = s.rewrite();
+                            for step in 0..rng.below(80) {
+                                if s.rewrite_step(&mut erases, &mut KeepsAll) != Ok(Rewritten::More) {
+                                    break;
+                                }
+                                if step % 3 != 0 {
+                                    continue;
+                                }
+                                let tx = s.last_tx() + 1;
+                                run.all.retain(|f| f.tx < tx);
+                                run.all.extend(small(tx));
+                                if commit(&mut s, tx, tx as i64, &small(tx)).is_err() {
+                                    break;
+                                }
+                                run.saved = tx;
+                            }
+                            s.stop_rewriting(erases);
+                            run.disk = s.into_device();
+                        }
+                        let was_only_shown_and_never_said_to_be_saved = run.saved == last;
+                        if !was_only_shown_and_never_said_to_be_saved {
+                            saved = run.saved;
+                        }
+                        all = run.all;
+                        run.disk
+                    } else {
+                        if rng.one_in(2) && s.put_all_in_files().is_ok() {
+                            while s.step() == Ok(true) {}
+                        }
+                        s.into_device()
+                    }
+                }
+            };
+            if disk.crashed {
+                if rng.one_in(2) { disk.power_cycle() } else { (disk.crashed, disk.crash_after_operations) = (false, None) }
+            }
+            disk.crash_after_operations = None;
+            disk.unreadable.clear();
+            disk.read_only.clear();
+            let the_next_fault_comes_before_all_can_be_read = rng.one_in(2);
+            if the_next_fault_comes_before_all_can_be_read {
+                continue;
+            }
+            let mut s = open(disk.clone());
+            assert!(s.last_tx() >= saved && is_what_was_saved_or_says_why_not(&mut s, &all, &what), "{what}: not all is there once all can be read");
+        }
+    }
+    assert!(right > many * 9, "{right}");
+}
+#[test] fn roots_that_hide_or_refuse_never_lead_to_wrong_answers_a() { roots_that_hide_or_refuse_never_lead_to_wrong_answers(0..600) }
+#[test] fn roots_that_hide_or_refuse_never_lead_to_wrong_answers_b() { roots_that_hide_or_refuse_never_lead_to_wrong_answers(600..1200) }
 
 #[test]
 fn a_lost_root_loses_nothing() {
@@ -980,6 +2004,9 @@ fn erased_for_good(seeds: std::ops::Range<u64>, blocks: u64, cuts: bool) {
             }
             if attempt > 3 {
                 s.device().read_only.clear();
+            }
+            if attempt > 6 {
+                commit_small_ones(&mut s, &mut all, 1);
             }
         }
         s.device().crash_after_operations = None;

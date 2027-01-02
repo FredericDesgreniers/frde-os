@@ -17,7 +17,6 @@ pub struct Files<D> {
     pub packs: Packs,
     // WHY: whatever was in the rest of the last chunk before would stay there for as long as the file does, also what was erased.
     pub nothing_stays_behind_a_file: bool,
-    pub no_other_root_can_come_back: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,7 +178,7 @@ impl<D: BlockDevice> Files<D> {
     }
     fn nobody_needs(&mut self, chunks: &[Chunks]) {
         let some_copy_has_an_older_root = self.disk.writes_missed_by_a_copy() > 0;
-        if !self.no_other_root_can_come_back || some_copy_has_an_older_root {
+        if some_copy_has_an_older_root {
             return;
         }
         let (first, size) = (self.space.first_block, self.space.blocks_of_a_chunk);

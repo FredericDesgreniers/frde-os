@@ -59,6 +59,8 @@ attacks = [
     "frde-db/runs/tests/chaos.frde someone_elses_disk_is_refused",
     "frde-db/runs/tests/chaos.frde whatever_is_left_of_its_two_starts_a_disk_opens_or_says_why_not",
     "frde-db/runs/tests/chaos.frde what_rots_in_both_copies_is_never_silent",
+    "frde-db/runs/tests/compact.frde a_few_bytes_never_ask_for_much_memory",
+    "frde-db/runs/tests/compact.frde no_bytes_crash_whoever_expands_them",
 ]
 
 [db-facts]
