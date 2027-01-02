@@ -64,10 +64,11 @@ mod stock {
 }
 #[cfg(server)]
 fn main() {
-    stock::begin();
     let mut given = std::env::args().skip(1);
     let port = given.next().unwrap_or_else(|| "8080".into());
-    web::Server::new([format!("localhost:{port}"), format!("127.0.0.1:{port}")].into_iter().chain(given)).listens(&format!("127.0.0.1:{port}"))
+    let server = web::Server::new([format!("localhost:{port}"), format!("127.0.0.1:{port}")].into_iter().chain(given));
+    stock::begin();
+    server.listens(&format!("127.0.0.1:{port}"))
 }
 
 #[cfg(not(server))]

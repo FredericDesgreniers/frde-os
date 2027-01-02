@@ -1,5 +1,5 @@
 use super::{name_of, parts, try_all, Language, SIX_AS_EACH_IS_SMALL};
-use crate::{new_folder, read, run::{ends_and_says, said, LONG_FOR_A_COMPILE}, write, Res};
+use crate::{layers::Layers, new_folder, read, run::{ends_and_says, said, LONG_FOR_A_COMPILE}, write, Res};
 use std::{fs, path::PathBuf, process::Command};
 
 const PAGES: [&str; 11] = ["tags", "waits", "frail", "holds", "uses", "look", "data", "places", "window", "signs", "again"];
@@ -14,6 +14,8 @@ enum Part {
     Served(String),
     Serves(&'static str),
     App(&'static str),
+    AnAppAndItsServer,
+    AnAppFollowsTheDatabase,
     Wrong { what: String, text: String },
     Library(&'static str),
     LetsNobodyIn,
@@ -34,7 +36,7 @@ pub fn run(language: &Language, given: &[String]) -> Res<String> {
 
     let mut all: Vec<Part> = takes_most_of_a_minute.into_iter().map(Program).collect();
     if given.is_empty() {
-        all.extend([Serves("a-program"), Serves("shared"), words(&["tests/web/live.mjs", "3000", &seed.to_string()]), Small(seed), Styled]);
+        all.extend([Serves("a-program"), Serves("shared"), AnAppAndItsServer, AnAppFollowsTheDatabase, words(&["tests/web/live.mjs", "3000", &seed.to_string()]), Small(seed), Styled]);
         all.extend(APPS.map(App));
         all.extend(["names", "sums", "rows"].map(|t| words(&[&format!("tests/web/{t}.mjs")])));
         all.extend(random("tests/web/crossing.mjs", "target/js/crossing", "4", 2));
@@ -74,6 +76,8 @@ impl Part {
             App(name) => format!("{name} as an app"),
             Wrong { what, .. } => what.clone(),
             Library(of) => format!("a library with {of}"),
+            AnAppAndItsServer => "an app and its server".into(),
+            AnAppFollowsTheDatabase => "an app that follows the database".into(),
             LetsNobodyIn => "serve.mjs".into(),
         }
     }
@@ -81,6 +85,13 @@ impl Part {
 
 // WHY: some of them wait for a browser, which takes long on a computer with much else to do.
 const LONG_FOR_A_BROWSER: u64 = 600;
+
+fn program_of(app: &str) -> String {
+    if cfg!(target_os = "macos") { format!("{app}.app/Contents/MacOS/{}", name_of(app)) } else { app.into() }
+}
+fn style_of(app: &str) -> String {
+    if cfg!(target_os = "macos") { format!("{app}.app/Contents/Resources/page.css") } else { format!("{app}.css") }
+}
 
 struct Tries<'a> {
     language: &'a Language,
@@ -150,14 +161,28 @@ impl Tries<'_> {
                 }
                 let said = self.language.compiles(&["build", "--app", &source, "-o", &self.file(&format!("wrong-{n}.app"))])?;
                 let (ends, says) = match says {
-                    _ if goes_to_a_server => (1, "an app has no server"),
                     only_there if only_there.starts_with("in JavaScript") => (0, ""),
-                    at_the_press if at_the_press.starts_with("this page has no server") => (1, "this app has no server"),
+                    at_the_press if at_the_press.starts_with("this page has no server") => (1, "begins with a `main`"),
                     the_same => (1, the_same),
                 };
                 if said.code == ends && said.said().contains(says) { Ok(()) } else { Err(format!("isn't said of an app\n{}", said.first(6))) }
             }
             Library(of) => self.only_what_is_used_is_looked_at_but_not_what_it_says_can_cross(n, of),
+            AnAppAndItsServer => {
+                let (folder, app, letters) = (self.language.folder("js/asks")?, self.file("asks/own"), self.letters()?);
+                self.builds("--app", "examples/app/Groceries.frde", &app)?;
+                write(style_of(&app), read(style_of(&app))? + &letters)?;
+                write(folder.join("letters.css"), letters)?;
+                self.node(&["tests/web/asks_app.mjs", &self.language.frde.to_string_lossy(), &folder.to_string_lossy(), &app])
+            }
+            AnAppFollowsTheDatabase => {
+                let (folder, app) = (self.language.folder("js/stock")?, self.file("stock/Stock"));
+                let database = Layers::up_to(&self.language.root, "db_server").words()?;
+                let words = [vec!["build", "--app"], database.iter().map(|w| &w[..]).collect(), vec!["fos_web_ui=../crates/web-ui/src/lib.frde", "examples/app/Stock.frde", "-o", &app]].concat();
+                self.language.makes(&words, 12)?;
+                write(style_of(&app), read(style_of(&app))? + &self.letters()?)?;
+                self.node(&["tests/web/stock_app.mjs", &program_of(&app), &folder.to_string_lossy()])
+            }
             LetsNobodyIn => self.node(&["tests/web/hosts.mjs", &self.file("served/served.server.js")]),
         }
     }
@@ -166,11 +191,9 @@ impl Tries<'_> {
         let source = format!("tests/web/{}.frde", name.split('_').next().unwrap());
         let made = self.file(&format!("app-{name}"));
         self.builds("--app", &source, &made)?;
-        let (app, style) = if cfg!(target_os = "macos") { (format!("{made}.app/Contents/MacOS/app-{name}"), format!("{made}.app/Contents/Resources/page.css")) } else { (made.clone(), format!("{made}.css")) };
+        let app = program_of(&made);
         if matches!(name, "signs" | "attacks") {
-            // WHY: these two bring no letters, and not every system has some.
-            let font = said(Command::new("base64").stdin(fs::File::open(self.language.root.join("assets/fonts/mono.ttf")).map_err(|e| e.to_string())?))?;
-            write(&style, format!("{}\n@font-face {{ font-family: own; src: url(\"data:font/ttf;base64,{}\"); }}\nbody {{ font-family: own; }}\n", read(&style)?, font.replace('\n', "")))?;
+            write(style_of(&made), read(style_of(&made))? + &self.letters()?)?;
         }
         match name {
             "signs" => self.node(&["tests/web/signs_app.mjs", &app]),
@@ -180,6 +203,12 @@ impl Tries<'_> {
                 self.node(&["tests/web/app.mjs", &app, &format!("{made}.html"), name])
             }
         }
+    }
+
+    // WHY: these bring no letters, and not every system has some.
+    fn letters(&self) -> Res<String> {
+        let font = said(Command::new("base64").stdin(fs::File::open(self.language.root.join("assets/fonts/mono.ttf")).map_err(|e| e.to_string())?))?;
+        Ok(format!("\n@font-face {{ font-family: own; src: url(\"data:font/ttf;base64,{}\"); }}\nbody {{ font-family: own; }}\n", font.replace('\n', "")))
     }
 
     fn only_what_is_used_is_looked_at_but_not_what_it_says_can_cross(&self, n: usize, of: &str) -> Res<()> {

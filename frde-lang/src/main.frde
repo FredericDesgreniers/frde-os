@@ -437,7 +437,8 @@ fn run() {
             let _ = std::fs::remove_file(format!("{p}-server"));
             if server_elsewhere.is_none() && shared::has_a_server() && !make_server_of_an_app(&all_given, &p) {
                 let _ = std::fs::remove_file(&p);
-                return listener::hears_at_last("failed");
+                listener::hears_at_last("failed");
+                std::process::exit(1);
             }
         }
     }
@@ -472,7 +473,7 @@ fn make_server_of_an_app(all: &[String], app: &str) -> bool {
     let me = std::env::args().next().unwrap();
     let is_made = std::process::Command::new(&me).arg("build").arg("--answers").args(rest).arg("-o").arg(format!("{app}-server")).env("FRDE_PAGE", &page).env("FRDE_PAGE_NAME", name).status().is_ok_and(|s| s.success());
     ["html", "js", "css"].iter().for_each(|e| drop(std::fs::remove_file(page.with_extension(e))));
-    if !is_made { eprintln!("error: that was the server of this app, which needs a `main` of its own, as with --serve. With --asks the app asks one somewhere else"); }
+    if !is_made { eprintln!("error: that was said of the server of this app. It's made of the same program, as with --serve, and begins with a `main` under `#[cfg(server)]`. With --asks there is none in the app, and it asks one somewhere else"); }
     is_made
 }
 // WHY: an app is a folder there, with the program, how its page looks and what the system wants to know of it. It says where the program goes.

@@ -172,17 +172,20 @@ impl Server {
     }
 }
 fn socket_of_an_app() -> Option<PathBuf> { std::env::var_os("FRDE_INSIDE_AN_APP").map(PathBuf::from) }
+fn leaves(with: i32) -> ! {
+    if let Some(socket) = socket_of_an_app() { let _ = (std::fs::remove_file(&socket), socket.parent().map(std::fs::remove_dir)); }
+    std::process::exit(with)
+}
 // WHY: an app that was closed and opened again has to find all that the one before it kept, so the new server waits until the old one is gone.
 fn be_the_only_one_for_this_app() {
     thread::spawn(|| {
         let _ = io::stdin().read_to_end(&mut vec![]);
-        if let Some(socket) = socket_of_an_app() { let _ = (std::fs::remove_file(&socket), socket.parent().map(std::fs::remove_dir)); }
-        std::process::exit(0)
+        leaves(0)
     });
     let here = std::fs::File::create("in-use").expect("the app has a folder");
     let until = Instant::now() + Duration::from_secs(5);
     while here.try_lock().is_err() {
-        if Instant::now() > until { eprintln!("this app is open already"); std::process::exit(1) }
+        if Instant::now() > until { eprintln!("this app is open already"); leaves(1) }
         thread::sleep(Duration::from_millis(20));
     }
     std::mem::forget(here);
