@@ -1022,3 +1022,41 @@ fn forgetting_goes_well(seeds: std::ops::Range<u64>) {
 #[test] fn forgetting_goes_well_a() { forgetting_goes_well(0..30) }
 #[test] fn forgetting_goes_well_b() { forgetting_goes_well(30..60) }
 #[test] fn forgetting_goes_well_c() { forgetting_goes_well(60..90) }
+
+#[test]
+fn what_is_said_to_be_written_when_it_is_sent_again_stays_written() {
+    let writes = |db: &mut Db<SimDisk>, id: &str, len: u32| {
+        let value: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(i) >> 7) as u8).collect();
+        let writes = [Write::at_all_times(id.as_bytes(), 9, Value::Bytes(&value))];
+        db.commit(1, &[Tx { partition: 1, tenant: 1, by: b"me", id: id.as_bytes(), writes: &writes, ..Default::default() }]).map(|all| all[0])
+    };
+    let mut was_said = 0;
+    for cut in 1.. {
+        let mut db = Db::format(SimDisk::new(1200, 1), 7, 1, KEEPS_ALL, no_marks).unwrap();
+        (0..5).for_each(|n| _ = writes(&mut db, &format!("before {n}"), 300).unwrap());
+        db.put_all_in_files().unwrap();
+        db.device().read_only = vec![601, 605];
+        db.device().crash_after_operations = Some(cut);
+        if writes(&mut db, "large", 170_000).is_ok() {
+            break;
+        }
+        let mut disk = db.into_device();
+        (disk.crashed, disk.crash_after_operations) = (false, None);
+        let mut db = open(disk);
+        let said = db.done(1, b"me", b"large").unwrap().is_some() && matches!(writes(&mut db, "large", 170_000), Ok(Committed::Before { .. }));
+        was_said += said as u32;
+        let mut disk = db.into_device();
+        (disk.unreadable, disk.read_only) = (vec![1, 5], vec![1, 5]);
+        let mut disk = match Db::open(disk, no_marks) {
+            Ok(mut o) => {
+                let _ = writes(&mut o.db, "another", 30);
+                o.db.into_device()
+            }
+            Err((_, disk)) => disk,
+        };
+        (disk.unreadable, disk.read_only) = (vec![], vec![]);
+        let mut db = open(disk);
+        assert!(!said || db.done(1, b"me", b"large").unwrap().is_some(), "cut {cut}");
+    }
+    assert!(was_said > 0);
+}

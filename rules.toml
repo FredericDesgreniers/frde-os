@@ -2362,21 +2362,21 @@ rule = "What was never saved doesn't make a root count as newer"
 file = "frde-db/runs/src/store.frde"
 code = "Standing::Saved.after(self.last_saved)"
 without = "Standing::Saved.after(self.last.0)"
-test = "frde-db/runs/tests/chaos.frde what_someone_was_told_is_saved_wins_over_a_cut_off_one_with_the_same_number"
+test = "frde-db/runs/tests/chaos.frde a_write_that_was_refused_many_times_never_wins_over_one_that_was_told"
 
 [[rule]]
-rule = "A root of what was cut off tells that another was saved in its place"
-file = "frde-db/runs/src/store.frde"
-code = "roots.one_is_hidden && wal.wal.another_has_the_place_of_the_last(&mut disk).map_err(|_| OpenError::Io)?"
-without = "false"
-test = "frde-db/runs/tests/chaos.frde who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing"
-
-[[rule]]
-rule = "The ring tells who can't see the newest root how far that one is"
+rule = "The ring tells that a large one may be in a root before it is in one"
 file = "frde-db/wal/src/lib.frde"
-code = "self.tells_who_cannot_see_the_root(disk).map_err(|_| RecoverError::Io)?"
+code = "disk.write(block, &raw)?"
 without = "()"
 test = "frde-db/runs/tests/chaos.frde large_ones_that_were_cut_off_one_after_another_never_count_for_more_than_what_was_told"
+
+[[rule]]
+rule = "Who can't read all roots says so if a large one may be in the other"
+file = "frde-db/runs/src/store.frde"
+code = "roots.one_is_hidden && wal.one_more_may_be_in_files"
+without = "false"
+test = "frde-db/runs/tests/chaos.frde who_sees_only_the_roots_of_what_was_cut_off_says_that_something_is_missing"
 
 [[rule]]
 rule = "What is left of two rounds of the ring is never taken for one"

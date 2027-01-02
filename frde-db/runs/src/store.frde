@@ -191,15 +191,15 @@ impl<D: BlockDevice> Store<D> {
             Err(e) => return Err((e, dev)),
         };
         let mut disk = Mirrors::with_copies_of(dev, layout.blocks_of_a_copy);
-        let (Roots { newest: root, before_it, is_there_twice, one_is_hidden: _, files_may_be_gone }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
+        let (Roots { newest: root, before_it, is_there_twice, files_may_be_gone, .. }, wal) = match read_roots(&mut disk, &layout).and_then(|roots| {
             let root = &roots.newest;
             let wal = Wal::recover(&mut disk, layout.wal(), layout.wal_blocks, layout.salt, root.wal);
             let wal = wal.map_err(|e| match e {
                 RecoverError::Lost { .. } if !disk.is_only_read() => OpenError::Corrupt { tx: root.last_tx + 1 },
                 RecoverError::Lost { .. } | RecoverError::Io => OpenError::Io,
             })?;
-            let something_is_missing = roots.one_is_hidden && wal.wal.another_has_the_place_of_the_last(&mut disk).map_err(|_| OpenError::Io)?;
-            if something_is_missing {
+            let may_be_in_the_hidden_one = roots.one_is_hidden && wal.one_more_may_be_in_files;
+            if may_be_in_the_hidden_one {
                 return Err(OpenError::Io);
             }
             Ok((roots, wal))
@@ -337,7 +337,7 @@ impl<D: BlockDevice> Store<D> {
         if goes_in_the_ring {
             self.wal.append(&mut self.files.disk, record).map_err(|_| StoreError::Failed)?;
         }
-        let left_out = (!goes_in_the_ring).then(|| self.wal.leaves_one_out(record));
+        let left_out = if goes_in_the_ring { None } else { Some(self.wal.leaves_one_out(&mut self.files.disk)?) };
         self.not_saved_yet = None;
         self.active.until = self.wal.next();
         let done = match left_out {
