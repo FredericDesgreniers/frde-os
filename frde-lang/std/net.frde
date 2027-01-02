@@ -286,7 +286,7 @@ impl UdpSocket {
 pub mod unix {
     use super::*;
     use crate::path::Path;
-    pub struct UnixStream(Socket);
+    pub struct UnixStream(pub(crate) Socket);
     streams!(UnixStream);
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct UCred { pub pid: u32, pub uid: u32, pub gid: u32 }

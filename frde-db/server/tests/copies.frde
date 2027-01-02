@@ -1,0 +1,299 @@
+use db_server::{asks_for_what_is_next, hears, Heard, Leader, Served, WHOEVER_HAS_THIS_COMPUTER};
+use db_sim::{Rng, SimDisk};
+use fos_json::{json, Value as Json};
+use frde_db::{ACopy, Db, Marks, Packs, Settings};
+use std::collections::BTreeMap;
+
+const ASKS_AGAIN_AFTER: i64 = 1_500;
+
+fn no_marks(_: &[u8], _: &mut Marks) {}
+
+fn a_new_one(seed: u64) -> SimDisk {
+    Db::format(SimDisk::new(6_000, seed), seed, 1, Settings { packs: Packs::All, forgets_the_oldest_when_full: false }, no_marks).unwrap().into_device()
+}
+
+fn leads(disk: SimDisk) -> Leader<SimDisk, To> {
+    let o = Db::open(disk, no_marks).map_err(|(e, _)| e).unwrap();
+    Leader::new(Served::new(o.db).unwrap(), o.not_in_files_yet)
+}
+fn follows(disk: SimDisk) -> ACopy<SimDisk> {
+    ACopy::of(Db::open(disk, no_marks).map_err(|(e, _)| e).unwrap().db)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum To {
+    AProgram(u64),
+    TheCopy { connection: u64 },
+}
+
+struct Two {
+    leader: Option<Leader<SimDisk, To>>,
+    copy: Option<ACopy<SimDisk>>,
+    rng: Rng,
+    time: i64,
+    connection: u64,
+    is_cut: bool,
+    asked_at: Option<i64>,
+    on_its_way_to_the_leader: Vec<(i64, u64, Json)>,
+    on_its_way_to_the_copy: Vec<(i64, u64, Vec<Json>)>,
+    writes: u64,
+    waits_for_an_answer: BTreeMap<u64, Json>,
+    asked_since: BTreeMap<u64, i64>,
+    told: BTreeMap<u64, bool>,
+    started_over: u32,
+    had_something_else: u32,
+}
+
+impl Two {
+    fn new(seed: u64) -> Two {
+        let disk = a_new_one(seed);
+        Two {
+            leader: Some(leads(disk.clone())), copy: Some(follows(disk)), rng: Rng::new(seed ^ 0xc0b1e5), time: 1_000, connection: 0, is_cut: false, asked_at: None,
+            on_its_way_to_the_leader: vec![], on_its_way_to_the_copy: vec![], writes: 0, waits_for_an_answer: BTreeMap::new(), asked_since: BTreeMap::new(), told: BTreeMap::new(), started_over: 0, had_something_else: 0,
+        }
+    }
+
+    fn hangs_up(&mut self) {
+        self.connection += 1;
+        self.asked_at = None;
+    }
+
+    fn a_program_writes(&mut self) {
+        let Some(leader) = &mut self.leader else { return };
+        self.writes += 1;
+        let n = self.writes;
+        let question = json!({ "write": [[format!("thing/{n}"), "is", n], ["last", "is", "x".repeat(self.rng.below(3_000) as usize)]], "id": format!("id {n}") });
+        leader.answers(WHOEVER_HAS_THIS_COMPUTER, self.time, &question, To::AProgram(n)).map_err(|(why, _)| why).unwrap();
+        self.waits_for_an_answer.insert(n, question);
+        self.asked_since.insert(n, self.time);
+    }
+
+    fn goes_on(&mut self) {
+        self.time += 1 + self.rng.below(60) as i64;
+        if let Some(copy) = &mut self.copy {
+            if self.asked_at.is_some_and(|at| self.time - at > ASKS_AGAIN_AFTER) {
+                self.hangs_up();
+            } else if self.asked_at.is_none() && !self.is_cut {
+                let question = asks_for_what_is_next(copy).unwrap();
+                self.on_its_way_to_the_leader.push((self.time + 1 + self.rng.below(20) as i64, self.connection, question));
+                self.asked_at = Some(self.time);
+            }
+        }
+        let (now, connection, is_cut) = (self.time, self.connection, self.is_cut);
+        let arrives = |at: i64| at <= now;
+        for (_, c, question) in self.on_its_way_to_the_leader.extract_if(.., |m| arrives(m.0)).collect::<Vec<_>>() {
+            if let (Some(leader), false) = (&mut self.leader, is_cut) {
+                leader.answers(WHOEVER_HAS_THIS_COMPUTER, now, &question, To::TheCopy { connection: c }).map_err(|(why, _)| why).unwrap();
+            }
+        }
+        if let Some(leader) = &mut self.leader {
+            let _ = leader.served.works_in_the_background().unwrap();
+            for (to, lines) in leader.what_goes_out(now) {
+                match to {
+                    To::AProgram(n) => {
+                        assert!(lines[0]["number"].as_u64().is_some(), "{lines:?}");
+                        self.waits_for_an_answer.remove(&n);
+                        let waited = now - self.asked_since.remove(&n).unwrap_or(now);
+                        assert!(waited < 3_000, "{n} waited for {waited} ms");
+                        self.told.insert(n, leader.copy_is_in_step());
+                    }
+                    To::TheCopy { connection } => self.on_its_way_to_the_copy.push((now + 1 + self.rng.below(20) as i64, connection, lines)),
+                }
+            }
+        }
+        for (_, c, lines) in self.on_its_way_to_the_copy.extract_if(.., |m| arrives(m.0)).collect::<Vec<_>>() {
+            if c == connection && !is_cut && self.copy.is_some() {
+                self.the_copy_hears(&lines);
+            }
+        }
+    }
+
+    fn the_copy_hears(&mut self, lines: &[Json]) {
+        self.asked_at = None;
+        let many = if self.rng.one_in(10) { self.rng.below(lines.len() as u64) as usize } else { lines.len() };
+        for line in &lines[..many] {
+            match hears(self.copy.as_mut().unwrap(), line).unwrap() {
+                Heard::GoesOn => {}
+                Heard::StartsOver { has_something_else } => {
+                    self.started_over += 1;
+                    self.had_something_else += has_something_else as u32;
+                    let Some(leader) = self.leader.take() else { return };
+                    let mut db = leader.served.into_db();
+                    let as_after_a_power_cut = db.device().clone();
+                    self.leader = Some(leads(db.into_device()));
+                    self.nobody_heard_the_answer();
+                    self.copy = Some(follows(as_after_a_power_cut));
+                    self.hangs_up();
+                    return;
+                }
+            }
+        }
+        if many < lines.len() {
+            self.hangs_up();
+        }
+    }
+
+    fn nobody_heard_the_answer(&mut self) {
+        let Some(leader) = &mut self.leader else { return };
+        for (n, question) in &self.waits_for_an_answer {
+            self.asked_since.insert(*n, self.time);
+            leader.answers(WHOEVER_HAS_THIS_COMPUTER, self.time, question, To::AProgram(*n)).map_err(|(why, _)| why).unwrap();
+        }
+    }
+
+    fn loses_power(mut disk: SimDisk) -> SimDisk {
+        disk.power_cycle();
+        disk
+    }
+
+    fn the_leader_starts_again(&mut self) {
+        if let Some(leader) = self.leader.take() {
+            self.leader = Some(leads(Two::loses_power(leader.served.into_db().into_device())));
+            self.hangs_up();
+            self.nobody_heard_the_answer();
+        }
+    }
+
+    fn the_copy_starts_again(&mut self) {
+        if let Some(copy) = self.copy.take() {
+            self.copy = Some(follows(Two::loses_power(copy.into_device())));
+            self.hangs_up();
+        }
+    }
+
+    fn until_all_is_quiet(&mut self) {
+        self.is_cut = false;
+        for _ in 0..3_000 {
+            self.goes_on();
+            if self.waits_for_an_answer.is_empty() && self.leader.as_ref().unwrap().may_hand_over() {
+                return;
+            }
+        }
+        panic!("they never got in step: {}", fos_json::to_string(&self.leader.as_ref().unwrap().how_it_goes(self.time)));
+    }
+
+    fn all_that_is(served: &mut Served<SimDisk>) -> Vec<Json> {
+        let mut all = served.answer(WHOEVER_HAS_THIS_COMPUTER, 0, &json!({ "look": "" })).unwrap();
+        all.pop();
+        all
+    }
+    fn has(all: &[Json], n: u64) -> bool {
+        all.iter().any(|f| f["entity"] == format!("thing/{n}"))
+    }
+
+    fn the_copy_takes_over_without_the_other(&mut self) -> SimDisk {
+        let the_old_one = self.leader.take().unwrap().served.into_db().into_device();
+        let disk = Two::loses_power(self.copy.take().unwrap().into_device());
+        self.leader = Some(leads(disk));
+        self.hangs_up();
+        let all = Two::all_that_is(&mut self.leader.as_mut().unwrap().served);
+        for (n, _) in self.told.iter().filter(|(_, in_step)| **in_step) {
+            assert!(Two::has(&all, *n), "{n} was told while the copy was in step");
+        }
+        self.told.retain(|n, _| Two::has(&all, *n));
+        self.nobody_heard_the_answer();
+        Two::loses_power(the_old_one)
+    }
+}
+
+fn whatever_happens_to_them(seeds: std::ops::Range<u64>) {
+    let (mut started_over, mut had_something_else, mut told_alone, mut told) = (0, 0, 0, 0);
+    for seed in seeds {
+        let mut two = Two::new(seed);
+        for _ in 0..3 {
+            for _ in 0..150 {
+                match two.rng.below(60) {
+                    0..20 => two.a_program_writes(),
+                    20 => two.hangs_up(),
+                    21 => two.is_cut = !two.is_cut,
+                    22 => two.the_copy_starts_again(),
+                    23 => two.the_leader_starts_again(),
+                    _ => {}
+                }
+                two.goes_on();
+            }
+            told += two.told.len();
+            told_alone += two.told.values().filter(|in_step| !**in_step).count();
+            if two.rng.one_in(2) {
+                let the_old_one = two.the_copy_takes_over_without_the_other();
+                two.a_program_writes();
+                two.copy = Some(follows(the_old_one));
+            }
+            two.until_all_is_quiet();
+            let copy = two.copy.take().unwrap().into_device();
+            let all = Two::all_that_is(&mut two.leader.as_mut().unwrap().served);
+            assert_eq!(Two::all_that_is(&mut Served::new(Db::open(copy.clone(), no_marks).map_err(|(e, _)| e).unwrap().db).unwrap()), all, "seed {seed}");
+            assert!(two.told.keys().all(|n| Two::has(&all, *n)), "seed {seed}");
+            two.copy = Some(follows(copy));
+            two.hangs_up();
+        }
+        started_over += two.started_over;
+        had_something_else += two.had_something_else;
+    }
+    println!("{told} told, {told_alone} alone, {started_over} started over, {had_something_else} had something else");
+    assert!(told > 500 && told_alone > 20 && started_over > 5 && had_something_else > 2, "{told} {told_alone} {started_over} {had_something_else}");
+}
+#[test] fn whatever_happens_what_was_told_is_on_both_a() { whatever_happens_to_them(0..40) }
+#[test] fn whatever_happens_what_was_told_is_on_both_b() { whatever_happens_to_them(40..80) }
+
+#[test]
+fn whatever_a_copy_hears_it_goes_on() {
+    let mut rng = Rng::new(7);
+    let disk = a_new_one(7);
+    let mut leader = leads(disk.clone());
+    let mut copy = follows(disk);
+    let ask = |leader: &mut Leader<SimDisk, To>, copy: &mut ACopy<SimDisk>| {
+        leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &asks_for_what_is_next(copy).unwrap(), To::TheCopy { connection: 0 }).map_err(|(why, _)| why).unwrap();
+        leader.what_goes_out(1).pop().map_or(vec![], |(_, lines)| lines)
+    };
+    for n in 0..200 {
+        ask(&mut leader, &mut copy);
+        leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &json!({ "write": [["a", "is", n]] }), To::AProgram(n)).map_err(|(why, _)| why).unwrap();
+        let lines = ask(&mut leader, &mut copy);
+        let right = lines[0]["record"].as_str().unwrap().to_string();
+        let before = copy.last_number();
+        for _ in 0..20 {
+            let mut wrong = right.clone().into_bytes();
+            let at = rng.below(wrong.len() as u64) as usize;
+            match rng.below(3) { 0 => wrong.truncate(at), 1 => wrong[at] = b"0123456789abcdefg\""[rng.below(18) as usize], _ => wrong.insert(at, b'f') }
+            let wrong = String::from_utf8(wrong).unwrap();
+            if wrong != right {
+                let _it_may_say_no = hears(&mut follows(a_new_one(n)), &json!({ "record": wrong }));
+            }
+        }
+        for nonsense in [json!(null), json!([]), json!({ "record": null }), json!({ "record": "0" }), json!({ "record": [1] })] {
+            let _ = hears(&mut copy, &nonsense);
+        }
+        assert_eq!(copy.last_number(), before);
+        for line in &lines {
+            assert_eq!(hears(&mut copy, line), Ok(Heard::GoesOn));
+        }
+        assert_eq!(copy.last_number(), leader.served.last_number());
+    }
+    let database = asks_for_what_is_next(&mut copy).unwrap()["database"].clone();
+    for (has, which) in [(json!(null), json!("x")), (json!(-1), json!("x")), (json!(3), json!(null)), (json!(3), json!("3-0")), (json!(u64::MAX), json!("")), (json!("3"), json!([]))] {
+        let mut leader = leads(a_new_one(7));
+        let _ = leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &json!({ "records_after": has, "which": which, "database": database }), To::TheCopy { connection: 1 });
+        assert!(!leader.a_copy_was_heard());
+    }
+}
+
+#[test]
+fn a_copy_never_follows_another_database() {
+    let (mut leader, mut copy) = (leads(a_new_one(1)), follows(a_new_one(2)));
+    let answer = leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &asks_for_what_is_next(&mut copy).unwrap(), To::TheCopy { connection: 0 });
+    assert!(answer.is_err() && !leader.a_copy_was_heard());
+}
+
+#[test]
+fn nobody_waits_for_a_copy_that_is_still_far_behind() {
+    let disk = a_new_one(1);
+    let (mut leader, mut copy) = (leads(disk.clone()), follows(disk));
+    let write = |leader: &mut Leader<SimDisk, To>, n: u64| {
+        leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &json!({ "write": [["a", "is", n]] }), To::AProgram(n)).map_err(|(why, _)| why).unwrap();
+        leader.what_goes_out(1).iter().any(|(to, _)| *to == To::AProgram(n))
+    };
+    assert!(write(&mut leader, 1) && write(&mut leader, 2));
+    leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &asks_for_what_is_next(&mut copy).unwrap(), To::TheCopy { connection: 0 }).map_err(|(why, _)| why).unwrap();
+    assert!(write(&mut leader, 3) && !leader.may_hand_over());
+}

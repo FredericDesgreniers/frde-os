@@ -2624,6 +2624,41 @@ without = "false"
 test = "frde-db/runs/tests/chaos.frde nothing_erased_is_left_behind_a_file"
 
 [[rule]]
+rule = "Nobody is told what the copy in step doesn't have"
+file = "frde-db/server/src/copies.frde"
+code = "!is_in_step || h.until_the_copy_has <= has"
+without = "!is_in_step || h.until_the_copy_has <= u64::MAX.max(has)"
+test = "frde-db/server/tests/copies.frde whatever_happens_what_was_told_is_on_both_a"
+
+[[rule]]
+rule = "A copy only goes on from what the one that leads has too"
+file = "frde-db/server/src/copies.frde"
+code = "here.as_deref() == Some(which)"
+without = "here.is_some()"
+test = "frde-db/server/tests/copies.frde whatever_happens_what_was_told_is_on_both_a"
+
+[[rule]]
+rule = "A copy never follows another database"
+file = "frde-db/server/src/copies.frde"
+code = "question[\"database\"].as_str() != Some(&self.served.salt().to_string())"
+without = "question[\"database\"].as_str().is_none()"
+test = "frde-db/server/tests/copies.frde a_copy_never_follows_another_database"
+
+[[rule]]
+rule = "Nobody waits for a copy that is gone"
+file = "frde-db/server/src/copies.frde"
+code = "time - c.heard_at > IS_AWAY_AFTER"
+without = "time - c.heard_at > i64::MAX - IS_AWAY_AFTER"
+test = "frde-db/server/tests/copies.frde whatever_happens_what_was_told_is_on_both_a"
+
+[[rule]]
+rule = "Whoever led follows when it comes back and the other leads"
+file = "frde-db/server/src/pair.frde"
+code = "says[\"leads\"] == true && says[\"database\"] == database.to_string()"
+without = "says[\"leads\"] == 7 && says[\"database\"] == database.to_string()"
+test = "frde-db/server/tests/two_computers.frde two_computers_switch_and_lose_each_other_and_nothing_is_missing"
+
+[[rule]]
 rule = "What was erased is cleared in the ring too"
 file = "frde-db/wal/src/lib.frde"
 code = "disk.write_over(self.first_block + from, &self.says_up_to_where_it_was().repeat((*at - from) as usize))"

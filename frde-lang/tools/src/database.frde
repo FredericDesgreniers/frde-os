@@ -16,7 +16,7 @@ use std::{
 };
 
 // WHY: the system holds the socket, so whoever asks while the database starts again waits at it and isn't turned away.
-const SOCKET: (&str, &str) = ("frde-db.socket", "[Unit]
+pub(crate) const SOCKET: (&str, &str) = ("frde-db.socket", "[Unit]
 Description=Where programs ask the database of this computer
 
 [Socket]
@@ -27,7 +27,7 @@ DirectoryMode=0700
 [Install]
 WantedBy=sockets.target
 ");
-const SERVICE: (&str, &str) = ("frde-db.service", "[Unit]
+pub(crate) const SERVICE: (&str, &str) = ("frde-db.service", "[Unit]
 Description=The database of this computer
 Requires=frde-db.socket
 StartLimitIntervalSec=0
@@ -47,9 +47,10 @@ WantedBy=default.target
 pub struct Computer {
     pub home: PathBuf,
     pub systemctl: PathBuf,
+    pub ssh: PathBuf,
 }
 
-type NumberOfTheNewestWrite = u64;
+pub(crate) type NumberOfTheNewestWrite = u64;
 
 struct Serves(Child);
 impl Drop for Serves {
@@ -68,7 +69,7 @@ fn only_for_its_owner(folder: &Path) -> Res<()> {
     fs::set_permissions(folder_for(folder)?, fs::Permissions::from_mode(0o700)).map_err(|e| format!("{}: {e}", folder.display()))
 }
 
-fn number_in(answer: &str) -> Res<NumberOfTheNewestWrite> {
+pub(crate) fn number_in(answer: &str) -> Res<NumberOfTheNewestWrite> {
     let number = answer.split("\"number\":").nth(1).and_then(|n| n.split(|c: char| !c.is_ascii_digit()).next()?.parse().ok());
     number.ok_or(format!("the database says something else than how far it is: {answer}"))
 }
@@ -89,15 +90,15 @@ const LOST: &str = "before-something-was-lost-";
 
 impl Computer {
     pub fn this_one() -> Computer {
-        Computer { home: crate::home(), systemctl: "systemctl".into() }
+        Computer { home: crate::home(), systemctl: "systemctl".into(), ssh: "ssh".into() }
     }
-    fn program(&self) -> PathBuf {
+    pub(crate) fn program(&self) -> PathBuf {
         self.home.join(".local/bin/frde-db")
     }
     fn unit(&self, name: &str) -> PathBuf {
         self.home.join(".config/systemd/user").join(name)
     }
-    fn data(&self) -> PathBuf {
+    pub(crate) fn data(&self) -> PathBuf {
         self.home.join(".local/share/frde-db")
     }
     fn copies(&self) -> PathBuf {
@@ -175,11 +176,13 @@ impl Computer {
     fn systemctl(&self, words: &[&str]) -> Res<()> {
         done(Command::new(&self.systemctl).env("HOME", &self.home).arg("--user").args(words))
     }
-    fn asks(&self, program: &Path, folder: &Path, words: &[&str]) -> Res<String> {
+    pub(crate) fn asks(&self, program: &Path, folder: &Path, words: &[&str]) -> Res<String> {
         said(Command::new(program).env("HOME", &self.home).env("FRDE_DB", folder).args(words))
     }
     fn newest_write(&self, program: &Path, folder: &Path) -> Res<NumberOfTheNewestWrite> {
-        number_in(&self.asks(program, folder, &["look", "nothing"])?)
+        // WHY: a copy says how far it is, and nothing else.
+        let is_a_copy = folder.join("database.copies-from").is_file();
+        number_in(&self.asks(program, folder, if is_a_copy { &["copies"] } else { &["look", "nothing"] })?)
     }
     // WHY: who asks waits for long until somebody answers, also when that one is known to be gone.
     fn newest_write_once_it_serves(&self, it: &mut Serves, asks: &Path, folder: &Path) -> Res<NumberOfTheNewestWrite> {
@@ -441,7 +444,7 @@ esac
             w
         }
         fn in_folder(folder: PathBuf) -> World {
-            World { computer: Computer { home: folder_for(folder.join("home")).unwrap(), systemctl: folder.join("systemctl") }, folder }
+            World { computer: Computer { home: folder_for(folder.join("home")).unwrap(), systemctl: folder.join("systemctl"), ssh: folder.join("ssh") }, folder }
         }
         fn script(&self, name: &str, text: String) -> PathBuf {
             let file = self.folder.join(name);

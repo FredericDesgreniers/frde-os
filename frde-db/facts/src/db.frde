@@ -69,8 +69,15 @@ pub enum Committed {
     Refused(Refusal),
 }
 
+pub struct SavedRecord {
+    pub after: u64,
+    pub last: u64,
+    pub record: Vec<u8>,
+}
+
 pub struct Opened<D> {
     pub db: Db<D>,
+    pub not_in_files_yet: Vec<SavedRecord>,
     pub torn_tail: bool,
     pub repaired: u64,
 }
@@ -95,6 +102,7 @@ pub struct Db<D> {
     system_changed_at: u64,
     pub(crate) old_values_put_in_an_index: u64,
     pub(crate) follows: bool,
+    for_copies: Option<Vec<SavedRecord>>,
 }
 
 pub(crate) fn hold_name(space: Space, entities: &[u8]) -> Vec<u8> {
@@ -103,7 +111,7 @@ pub(crate) fn hold_name(space: Space, entities: &[u8]) -> Vec<u8> {
 
 impl<D: BlockDevice> Db<D> {
     fn with(store: Store<D>) -> Db<D> {
-        Db { store, partition: 0, indexes: BTreeMap::new(), pending: vec![], watches: Watches::default(), key: vec![], system_changed_at: 0, old_values_put_in_an_index: 0, follows: false }
+        Db { store, partition: 0, indexes: BTreeMap::new(), pending: vec![], watches: Watches::default(), key: vec![], system_changed_at: 0, old_values_put_in_an_index: 0, follows: false, for_copies: None }
     }
 
     pub fn format(dev: D, salt: u64, partition: u64, settings: Settings, mark: Mark) -> Result<Db<D>, OpenError> {
@@ -121,15 +129,17 @@ impl<D: BlockDevice> Db<D> {
         let o = Store::open(dev, mark)?;
         let mut db = Self::with(o.store);
         let mut works = db.read_what_the_system_knows();
-        for (record, until) in &o.not_in_files_yet {
+        let mut not_in_files_yet = vec![];
+        for (record, until) in o.not_in_files_yet {
             works = works.and_then(|()| {
-                let r = Record::decode(record).ok_or(DbError::BadRecord)?;
-                r.all.iter().try_for_each(|t| db.absorb(t))
-            });
-            db.store.a_record_was_read_again(*until);
+                let r = Record::decode(&record).ok_or(DbError::BadRecord)?;
+                r.all.iter().try_for_each(|t| db.absorb(t))?;
+                Ok((r.after, r.all.last().map_or(r.after, |t| t.number)))
+            }).map(|(after, last)| not_in_files_yet.push(SavedRecord { after, last, record }));
+            db.store.a_record_was_read_again(until);
         }
         match works {
-            Ok(()) => Ok(Opened { db, torn_tail: o.torn_tail, repaired: o.repaired }),
+            Ok(()) => Ok(Opened { db, not_in_files_yet, torn_tail: o.torn_tail, repaired: o.repaired }),
             Err(DbError::Failed | DbError::Unreadable) => Err((OpenError::Io, db.into_device())),
             Err(_) => {
                 let tx = db.store.last_tx() + 1;
@@ -149,6 +159,10 @@ impl<D: BlockDevice> Db<D> {
     }
     pub fn last_number(&self) -> u64 {
         self.store.last_tx()
+    }
+    // WHY: a copy has the same salt, and no other database has.
+    pub fn salt(&self) -> u64 {
+        self.store.salt()
     }
     pub fn last_time(&self) -> i64 {
         self.store.last_time()
@@ -198,6 +212,12 @@ impl<D: BlockDevice> Db<D> {
     }
     pub fn stop_watching(&mut self, id: WatchId) {
         self.watches.remove(id);
+    }
+    pub fn keeps_what_it_saves_for_copies(&mut self) {
+        self.for_copies.get_or_insert_default();
+    }
+    pub fn take_for_copies(&mut self) -> Vec<SavedRecord> {
+        self.for_copies.as_mut().map(core::mem::take).unwrap_or_default()
     }
     pub fn take_touched(&mut self) -> Vec<Touched> {
         self.watches.take_touched()
@@ -256,6 +276,7 @@ impl<D: BlockDevice> Db<D> {
     }
 
     fn save(&mut self, record: &[u8], all: &[Logged]) -> Result<(), DbError> {
+        let after = self.last_number();
         if self.try_to_save(record, all)? == Saved::OnlyAfterTheOthersAreInFiles {
             self.store.put_all_in_files()?;
             if self.try_to_save(record, all)? != Saved::Yes {
@@ -264,6 +285,10 @@ impl<D: BlockDevice> Db<D> {
         }
         for t in all {
             t.writes.iter().for_each(|w| self.watches.touch(w.space, t.tenant, w.entity, w.attribute));
+        }
+        let last = self.last_number();
+        if let Some(kept) = &mut self.for_copies {
+            kept.push(SavedRecord { after, last, record: record.to_vec() });
         }
         Ok(())
     }

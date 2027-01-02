@@ -1,4 +1,4 @@
-use crate::{arch::x86_syscall, fs::File, io::{asked, Result, Stdin}, marker::PhantomData, net::{unix::UnixListener, Socket}, process::Stdio};
+use crate::{arch::x86_syscall, fs::File, io::{asked, Result, Stdin}, marker::PhantomData, net::{unix::{UnixListener, UnixStream}, Socket}, process::Stdio};
 pub type RawFd = i32;
 pub trait AsRawFd { fn as_raw_fd(&self) -> RawFd; }
 pub trait AsFd { fn as_fd(&self) -> BorrowedFd<'_>; }
@@ -13,6 +13,7 @@ impl BorrowedFd<'_> {
 }
 impl AsFd for Stdin { fn as_fd(&self) -> BorrowedFd<'_> { BorrowedFd(0, PhantomData) } }
 impl From<OwnedFd> for UnixListener { fn from(f: OwnedFd) -> UnixListener { UnixListener(f.0) } }
+impl From<UnixStream> for OwnedFd { fn from(s: UnixStream) -> OwnedFd { OwnedFd(s.0) } }
 impl From<UnixListener> for OwnedFd { fn from(l: UnixListener) -> OwnedFd { OwnedFd(l.0) } }
 impl From<OwnedFd> for Stdio {
     fn from(f: OwnedFd) -> Stdio {

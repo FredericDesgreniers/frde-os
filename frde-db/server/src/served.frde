@@ -1,5 +1,5 @@
 use fos_json::{json, Map, Value as Json};
-use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, HowFull, Lent, Period, Place, Refusal, Rights, Room, Session, Start, Tx, Value, WatchId, Which, Whose, Woken, Write, FOREVER, LABEL, SINCE_EVER};
+use frde_db::{Answer, At, BlockDevice, Committed, Db, DbError, Decimal, Expect, Grant, Guard, HowFull, Lent, Period, Place, Refusal, Rights, Room, SavedRecord, Session, Start, Transaction, Tx, Value, WatchId, Which, Whose, Woken, Write, FOREVER, LABEL, SINCE_EVER};
 use std::{borrow::Borrow, collections::{BTreeMap, BTreeSet}};
 
 const THE_ONLY_TENANT: u32 = 1;
@@ -24,7 +24,7 @@ pub struct Waiting {
     since: At,
 }
 
-type Lines = Vec<Json>;
+pub(crate) type Lines = Vec<Json>;
 
 const EVENTS_AT_FIRST: usize = 100;
 const EVENTS_LOOKED_THROUGH_AT_ONCE: usize = 10_000;
@@ -541,6 +541,25 @@ impl<D: BlockDevice> Served<D> {
             out.push(up_to(now));
         }
         Ok(out)
+    }
+
+    pub fn last_number(&self) -> u64 {
+        self.guard.db().last_number()
+    }
+    pub(crate) fn salt(&self) -> u64 {
+        self.guard.db().salt()
+    }
+    pub(crate) fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, Wrong> {
+        Ok(self.guard.as_the_owner().transaction(number)?)
+    }
+    pub(crate) fn keeps_what_it_saves_for_copies(&mut self) {
+        self.guard.as_the_owner().keeps_what_it_saves_for_copies();
+    }
+    pub(crate) fn take_for_copies(&mut self) -> Vec<SavedRecord> {
+        self.guard.as_the_owner().take_for_copies()
+    }
+    pub fn into_db(self) -> Db<D> {
+        self.guard.into_db()
     }
 
     pub fn works_in_the_background(&mut self) -> Result<bool, Wrong> {

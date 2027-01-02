@@ -24,7 +24,7 @@ mod record;
 mod value;
 mod watch;
 
-pub use db::{Committed, Db, DbError, Opened, Refusal};
+pub use db::{Committed, Db, DbError, Opened, Refusal, SavedRecord};
 pub use decimal::Decimal;
 pub use copy::{ACopy, Stopped};
 pub use forget::{Forgetting, Forgotten, Gone, OnlyWhatIsPending, Redacts};

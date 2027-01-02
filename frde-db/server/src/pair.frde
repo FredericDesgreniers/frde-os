@@ -1,0 +1,349 @@
+use crate::{
+    copies::{asks_for_what_is_next, hears, Heard},
+    file::{open, with_another_ending, OnDisk},
+    served::Wrong,
+    socket::{now, says_it_and_starts_again, Mailbox, Said},
+};
+use db_client::Lines;
+use fos_json::{json, Value as Json};
+use frde_db::{ACopy, DbError};
+use std::{
+    fs::{self, File},
+    io::{Read, Write},
+    os::{fd::OwnedFd, unix::net::UnixStream},
+    path::{Path, PathBuf},
+    process::{exit, Child, Command, Stdio},
+    sync::Arc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const THE_OTHER_ANSWERS_WITHIN: Duration = Duration::from_secs(5);
+const LOOKS_FOR_IT_AGAIN_AFTER: Duration = Duration::from_secs(1);
+
+// WHY: each computer reaches the other with a command, such as ssh. So nothing listens on the network here, and who may come in is for ssh to say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Other {
+    pub reached_by: String,
+    pub it_reaches_us_by: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Role<'a>(pub &'a Path);
+
+const COPIES_FROM: &str = "copies-from";
+const IS_COPIED_TO: &str = "copied-to";
+
+impl Role<'_> {
+    fn folder(&self) -> &Path {
+        self.0.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."))
+    }
+    fn read(&self, what: &str) -> Option<Other> {
+        let said = fs::read_to_string(with_another_ending(self.0, what)).ok()?;
+        let (reached_by, it_reaches_us_by) = said.trim_end().split_once('\n')?;
+        Some(Other { reached_by: reached_by.into(), it_reaches_us_by: it_reaches_us_by.into() })
+    }
+    fn write(&self, what: &str, other: &Other) -> Result<(), String> {
+        let (path, new) = (with_another_ending(self.0, what), with_another_ending(self.0, &format!("{what}.new")));
+        let written = File::create(&new).and_then(|mut file| {
+            file.write_all(format!("{}\n{}\n", other.reached_by, other.it_reaches_us_by).as_bytes())?;
+            file.sync_all()
+        });
+        written.and_then(|()| fs::rename(&new, &path)).and_then(|()| self.is_kept()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+    fn is_gone(&self, what: &str) -> Result<(), String> {
+        let path = with_another_ending(self.0, what);
+        let gone = if path.exists() { fs::remove_file(&path) } else { Ok(()) };
+        gone.and_then(|()| self.is_kept()).map_err(|e| format!("{}: {e}", path.display()))
+    }
+    fn is_kept(&self) -> std::io::Result<()> {
+        File::open(self.folder())?.sync_all()
+    }
+
+    pub fn copies_from(&self) -> Option<Other> {
+        self.read(COPIES_FROM)
+    }
+    pub fn is_copied_to(&self) -> Option<Other> {
+        self.read(IS_COPIED_TO)
+    }
+    pub fn now_copies_from(&self, other: &Other) -> Result<(), String> {
+        self.write(COPIES_FROM, other)?;
+        self.is_gone(IS_COPIED_TO)
+    }
+    pub fn now_is_copied_to(&self, other: &Other) -> Result<(), String> {
+        if self.is_copied_to().as_ref() == Some(other) { Ok(()) } else { self.write(IS_COPIED_TO, other) }
+    }
+    fn now_leads(&self, the_one_before: &Other) -> Result<(), String> {
+        self.write(IS_COPIED_TO, the_one_before)?;
+        self.is_gone(COPIES_FROM)
+    }
+
+    // WHY: if the copy took over while this one was off, two would write. So whoever led asks before it writes again.
+    pub fn follows_if_the_other_leads_now(&self, database: u64) -> Result<bool, String> {
+        let Some(other) = self.is_copied_to().filter(|_| self.copies_from().is_none()) else { return Ok(false) };
+        let leads = asks_the_other(&other.reached_by, "copies").is_ok_and(|says| says["leads"] == true && says["database"] == database.to_string());
+        if leads {
+            self.now_copies_from(&other)?;
+        }
+        Ok(leads)
+    }
+}
+
+impl Other {
+    pub fn that_is(reached_by: &str, it_reaches_us_by: &str) -> Result<Other, String> {
+        if [reached_by, it_reaches_us_by].iter().any(|how| how.trim().is_empty() || how.contains('\n')) {
+            return Err("each computer needs a command of one line that reaches the other".into());
+        }
+        Ok(Other { reached_by: reached_by.into(), it_reaches_us_by: it_reaches_us_by.into() })
+    }
+}
+
+fn command(how: &str, word: &str) -> Result<Command, String> {
+    let mut words = how.split_whitespace();
+    let mut command = Command::new(words.next().ok_or("nothing says how to reach the other computer")?);
+    command.args(words).arg(word);
+    Ok(command)
+}
+
+pub fn asks_the_other(how: &str, word: &str) -> Result<Json, String> {
+    let says = |e: std::io::Error| format!("{how}: {e}");
+    let (here, there) = UnixStream::pair().map_err(says)?;
+    let mut child = command(how, word)?.stdin(Stdio::null()).stdout(Stdio::from(OwnedFd::from(there))).stderr(Stdio::null()).spawn().map_err(says)?;
+    here.set_read_timeout(Some(THE_OTHER_ANSWERS_WITHIN)).map_err(says)?;
+    let line = Lines::of(here, 1 << 20).next();
+    let _it_may_have_ended = child.kill();
+    let _ = child.wait();
+    match line {
+        Ok(Some(line)) => fos_json::from_str(&line).map_err(|e| format!("{how}: {e}")),
+        Ok(None) => Err(format!("{how}: it ended without an answer")),
+        Err(e) => Err(says(e)),
+    }
+}
+
+struct Connection {
+    child: Child,
+    to: UnixStream,
+    number: u64,
+    last_heard: Instant,
+}
+
+impl Connection {
+    fn to(how: &str, number: u64, said: &Arc<Mailbox<Said>>) -> Result<Connection, String> {
+        let says = |e: std::io::Error| format!("{how}: {e}");
+        let (here, there) = UnixStream::pair().map_err(says)?;
+        let for_its_output = there.try_clone().map_err(says)?;
+        let child = command(how, "talk")?.stdin(Stdio::from(OwnedFd::from(there))).stdout(Stdio::from(OwnedFd::from(for_its_output))).stderr(Stdio::null()).spawn().map_err(says)?;
+        let (mut lines, said) = (Lines::of(here.try_clone().map_err(says)?, usize::MAX), said.clone());
+        thread::spawn(move || {
+            while let Ok(Some(line)) = lines.next() {
+                if let Ok(line) = fos_json::from_str(&line) {
+                    said.put(Said::TheLeaderSays(number, line));
+                }
+            }
+            said.put(Said::TheLeaderHungUp(number));
+        });
+        Ok(Connection { child, to: here, number, last_heard: Instant::now() })
+    }
+    fn asks(&mut self, question: &Json) -> Result<(), String> {
+        self.to.write_all((fos_json::to_string(question) + "\n").as_bytes()).map_err(|e| e.to_string())
+    }
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        let _it_may_have_ended = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+// WHY: what is there may be the only place with something that was told. It's only left out if this one was just behind.
+fn starts_from_what_the_leader_has(role: Role, how: &str, has_something_else: bool) -> Result<(), String> {
+    let says = |e: std::io::Error| e.to_string();
+    let (arrives, here) = (with_another_ending(role.0, "arrives"), role.0);
+    let _ = fs::remove_dir_all(&arrives);
+    fs::create_dir_all(&arrives).map_err(says)?;
+    let mut sends = command(how, "snapshot")?.stdin(Stdio::null()).stdout(Stdio::piped()).spawn().map_err(says)?;
+    let from = sends.stdout.take().ok_or("it sends nothing")?;
+    let unpacked = Command::new("tar").args(["-xSf", "-", "-C"]).arg(&arrives).stdin(Stdio::from(from)).status().map_err(says)?;
+    let sent = sends.wait().map_err(says)?;
+    if !unpacked.success() || !sent.success() {
+        return Err("what the other computer has didn't arrive whole".into());
+    }
+    let new = fs::read_dir(&arrives).map_err(says)?.next().ok_or("nothing arrived")?.map_err(says)?.path();
+    File::open(&new).and_then(|f| f.sync_all()).map_err(says)?;
+    if has_something_else && here.exists() {
+        fs::rename(here, with_another_ending(here, &format!("apart-{}", now()))).map_err(says)?;
+    }
+    fs::rename(&new, here).and_then(|()| role.is_kept()).map_err(says)?;
+    fs::remove_dir_all(&arrives).map_err(says)
+}
+
+pub fn sends_a_snapshot(file: &Path) -> Result<PathBuf, String> {
+    let to = with_another_ending(file, "to-send");
+    let _ = fs::remove_file(&to);
+    let done = Command::new("cp").args(["--reflink=auto", "--sparse=always"]).arg(file).arg(&to).status().map_err(|e| e.to_string())?;
+    if done.success() { Ok(to) } else { Err("there is no room for a snapshot".into()) }
+}
+
+struct Follows<'a> {
+    role: Role<'a>,
+    leader: Other,
+    copy: Option<ACopy<OnDisk>>,
+    to_the_leader: Option<Connection>,
+    connections: u64,
+    tries_again_at: Instant,
+    last_heard: Option<i64>,
+    trouble: Option<String>,
+}
+
+impl Follows<'_> {
+    fn connects_if_it_is_time(&mut self, said: &Arc<Mailbox<Said>>) {
+        let is_silent = self.to_the_leader.as_ref().is_some_and(|c| c.last_heard.elapsed() > THE_OTHER_ANSWERS_WITHIN);
+        if is_silent {
+            self.hangs_up("the other computer says nothing".into());
+        }
+        if self.to_the_leader.is_some() || Instant::now() < self.tries_again_at {
+            return;
+        }
+        if self.copy.is_none() && !self.opens(None) {
+            return;
+        }
+        self.connections += 1;
+        match Connection::to(&self.leader.reached_by, self.connections, said) {
+            Ok(c) => {
+                self.to_the_leader = Some(c);
+                self.asks();
+            }
+            Err(why) => self.hangs_up(why),
+        }
+    }
+
+    fn hangs_up(&mut self, why: String) {
+        if self.trouble.as_ref() != Some(&why) {
+            eprintln!("{why}");
+        }
+        (self.to_the_leader, self.trouble) = (None, Some(why));
+        self.tries_again_at = Instant::now() + LOOKS_FOR_IT_AGAIN_AFTER;
+    }
+
+    fn opens(&mut self, starts_over_with_something_else: Option<bool>) -> bool {
+        (self.copy, self.to_the_leader) = (None, None);
+        let arrives = starts_over_with_something_else.or((!self.role.0.exists()).then_some(false));
+        let is_there = arrives.map_or(Ok(()), |something_else| starts_from_what_the_leader_has(self.role, &self.leader.reached_by, something_else));
+        match is_there.and_then(|()| open(self.role.0)) {
+            Ok(db) => {
+                (self.copy, self.tries_again_at) = (Some(ACopy::of(db)), Instant::now());
+                true
+            }
+            Err(why) => {
+                self.hangs_up(why);
+                false
+            }
+        }
+    }
+
+    fn asks(&mut self) {
+        let (Some(copy), Some(c)) = (&mut self.copy, &mut self.to_the_leader) else { return };
+        let asked = asks_for_what_is_next(copy).map_err(|e| format!("{e:?}")).and_then(|mut question| {
+            question["reached_by"] = json!(self.leader.it_reaches_us_by);
+            question["reaches_it_by"] = json!(self.leader.reached_by);
+            c.asks(&question)
+        });
+        if let Err(why) = asked {
+            self.hangs_up(why);
+        }
+    }
+
+    fn hears(&mut self, line: &Json) {
+        let Some(copy) = &mut self.copy else { return };
+        if let Some(c) = &mut self.to_the_leader {
+            c.last_heard = Instant::now();
+        }
+        match hears(copy, line) {
+            Ok(Heard::GoesOn) if line.get("number").is_some() => {
+                (self.last_heard, self.trouble) = (Some(now()), None);
+                self.asks();
+            }
+            Ok(Heard::GoesOn) => {}
+            Ok(Heard::StartsOver { has_something_else }) => drop(self.opens(Some(has_something_else))),
+            Err(Wrong::TheDatabase(DbError::Failed)) => {
+                eprintln!("The disk couldn't save something. Is it full?");
+                exit(1);
+            }
+            Err(why) => self.hangs_up(why.to_string()),
+        }
+    }
+
+    fn how_it_goes(&self) -> Json {
+        json!({ "leads": false, "copies_from": self.leader.reached_by, "last_heard": self.last_heard, "trouble": self.trouble, "database": self.copy.as_ref().map(|c| c.salt().to_string()), "number": self.copy.as_ref().map(|c| c.last_number()) })
+    }
+
+    // WHY: two that write at a time would each lose what the other saved. So the one that leads has to have stopped, or whoever asks has to say that it's gone.
+    fn takes_over(&mut self, without_the_other: bool) -> Result<u64, String> {
+        let (has, database) = self.copy.as_ref().map(|c| (c.last_number(), c.salt().to_string())).ok_or("there is nothing here yet")?;
+        let how = &self.leader.reached_by;
+        let is_the_same = |says: Json| if says["database"] == database { Ok(says) } else { Err("it has another database now".to_string()) };
+        match asks_the_other(how, "copies").and_then(is_the_same) {
+            Ok(says) if without_the_other && says["leads"] == true => return Err("the other computer is there and leads, so take over with it".into()),
+            Ok(says) => {
+                let says = if says["leads"] == true { asks_the_other(how, "hands-over")? } else { says };
+                let last = says["number"].as_u64().ok_or(says["error"].as_str().unwrap_or("it doesn't say what it has last"))?;
+                if last > has {
+                    return Err(format!("the other computer has {last} and this one only {has}, so wait until it caught up"));
+                }
+            }
+            Err(_) if without_the_other => {}
+            Err(why) => return Err(format!("the other computer can't be asked ({why}). If it's off for good, or has lost its disk, take over with --without-the-other. What it was told since this one last heard from it is missing then")),
+        }
+        self.copy = None;
+        self.role.now_leads(&self.leader)?;
+        Ok(has)
+    }
+}
+
+pub fn copies(file: &Path, leader: Other, said: &Arc<Mailbox<Said>>) -> ! {
+    let mut f = Follows { role: Role(file), leader, copy: None, to_the_leader: None, connections: 0, tries_again_at: Instant::now(), last_heard: None, trouble: None };
+    let mut has_more_to_do = true;
+    loop {
+        f.connects_if_it_is_time(said);
+        match said.take(if has_more_to_do { Duration::ZERO } else { Duration::from_millis(200) }) {
+            Some(Said::TheLeaderSays(number, line)) if f.to_the_leader.as_ref().is_some_and(|c| c.number == number) => {
+                has_more_to_do |= line.get("record").is_some();
+                f.hears(&line);
+            }
+            Some(Said::TheLeaderHungUp(number)) if f.to_the_leader.as_ref().is_some_and(|c| c.number == number) => f.hangs_up("the other computer hung up".into()),
+            Some(Said::Asks(_, question, out)) => {
+                if question.get("copies").is_some() {
+                    out.put(vec![f.how_it_goes()]);
+                } else if let Some(how) = question["takes_over"].as_str() {
+                    match f.takes_over(how == "without the other") {
+                        Ok(number) => says_it_and_starts_again(&out, json!({ "leads": true, "number": number })),
+                        Err(why) => out.put(vec![json!({ "error": why })]),
+                    }
+                } else {
+                    out.put(vec![json!({ "error": "This is a copy of the database on another computer, which has to be asked instead. `frde-db copies` says which" })]);
+                }
+            }
+            Some(_) => {}
+            None => has_more_to_do = f.copy.as_mut().is_some_and(|c| c.step().unwrap_or(false)),
+        }
+    }
+}
+
+pub fn talks(socket: &Path, mut to: impl Write) -> Result<(), String> {
+    let says = |e: std::io::Error| e.to_string();
+    let mut there = UnixStream::connect(socket).map_err(says)?;
+    let mut for_questions = there.try_clone().map_err(says)?;
+    thread::spawn(move || {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut for_questions);
+        exit(0);
+    });
+    let mut some = [0; 64 << 10];
+    loop {
+        let n = there.read(&mut some).map_err(says)?;
+        if n == 0 {
+            return Ok(());
+        }
+        to.write_all(&some[..n]).and_then(|()| to.flush()).map_err(says)?;
+    }
+}

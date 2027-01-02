@@ -1,12 +1,20 @@
-use crate::socket::{serve, serve_whoever_waits_at};
+use crate::{
+    pair::{talks, Other, Role},
+    socket::{serve, serve_whoever_waits_at, NOT_IN_STEP},
+};
 use db_client::Client;
 use fos_json::{json, Value as Json};
 use std::{
-    fs::read_link,
+    fs::{self, read_link},
     io::{stdin, Write},
     os::{fd::AsFd, unix::net::UnixListener},
-    path::Path,
+    path::{Path, PathBuf},
+    process::Command,
+    thread,
+    time::{Duration, Instant},
 };
+
+const WAITS_UNTIL_IT_IS_IN_STEP: Duration = Duration::from_secs(10);
 
 const HELP: &str = "frde-db, a database that never forgets what was true before.
 
@@ -20,6 +28,11 @@ const HELP: &str = "frde-db, a database that never forgets what was true before.
   frde-db follow [<name>...] [--since=<n>] [--until=<attribute>=<value>]
                                              what is true, and then each change, until stopped or until that is so
   frde-db room [<name>] [--most=<n>]         what takes how much of the disk, by the next part of its name and by attribute
+  frde-db copies                             whether this computer leads or is a copy, and how that goes
+  frde-db copies-from <command> --reached-by=<command>
+                                             be a copy of the database on another computer. The commands run frde-db there and, from there, here:
+                                             'ssh that-one .local/bin/frde-db'
+  frde-db takes-over [--without-the-other]   the copy leads from now on, and the other one follows. Only if the other is gone for good: without it
   frde-db ask <JSON>                         any other question, as db-server takes it
 
 While the database is away, as during an update, all but serve wait for it, up to half a minute.
@@ -134,6 +147,38 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             let until = w.option("until").map(attribute_and_value).transpose()?;
             let is_so = |answer: &Json| until.as_ref().is_some_and(|(a, v)| answer["attribute"] == **a && answer["value"] == *v);
             prints_the_news(json!({ "follow": w.names_or_everything(), "since": w.number("since")? }), folder, out, is_so)
+        }
+        "copies" => prints_the_answer(json!({ "copies": true }), folder, out),
+        "copies-from" => {
+            let w = Words::read(rest, &["reached-by"])?;
+            let ([how], Some(reached_by)) = (&w.names[..], w.option("reached-by")) else { return Err(HELP.into()) };
+            only_for_its_owner(folder)?;
+            let file = folder.join("database");
+            if file.exists() && Role(&file).copies_from().is_none() {
+                return Err(format!("There is a database at {} already, which would no longer be used. Move it away first if that is right", file.display()));
+            }
+            Role(&file).now_copies_from(&Other::that_is(how, reached_by)?)?;
+            writeln!(out, "It's a copy of `{how}` once it's started again.").map_err(|e| e.to_string())
+        }
+        "takes-over" => {
+            let how = match rest { [] => "with the other", [how] if how == "--without-the-other" => "without the other", _ => return Err(HELP.into()) };
+            let begun = Instant::now();
+            loop {
+                match prints_the_answer(json!({ "takes_over": how }), folder, out) {
+                    Err(why) if why.contains(NOT_IN_STEP) && begun.elapsed() < WAITS_UNTIL_IT_IS_IN_STEP => thread::sleep(Duration::from_millis(50)),
+                    done => return done,
+                }
+            }
+        }
+        "hands-over" => prints_the_answer(json!({ "hands_over": true }), folder, out),
+        "talk" => talks(&folder.join("socket"), out),
+        "snapshot" => {
+            let lines = Client::in_folder(folder).ask(json!({ "snapshot": true })).map_err(|e| e.to_string())?;
+            let path = PathBuf::from(lines.last().and_then(|l| l["snapshot"].as_str()).ok_or("there is no snapshot")?);
+            let name = path.file_name().ok_or("there is no snapshot")?;
+            let sent = Command::new("tar").args(["-cSf", "-", "-C"]).arg(folder).arg(name).status();
+            let _ = fs::remove_file(&path);
+            if sent.is_ok_and(|s| s.success()) { Ok(()) } else { Err("the snapshot wasn't sent whole".into()) }
         }
         "ask" => {
             let question: Json = rest.first().ok_or(HELP).map(|q| fos_json::from_str(q).map_err(|e| e.to_string()))??;

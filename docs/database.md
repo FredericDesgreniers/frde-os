@@ -106,13 +106,30 @@ db.ask(json!({ "look": "landing/", "attribute": "state" }))?;  // any other ques
 - A value is a text, a number, true, false, or null for what is gone. Whole numbers are right up to 2^63, and others to about 15 digits. Attributes have names, which the service numbers itself. `kind` is the label that a grant can ask for.
 - Whoever follows hears what something is, not each step on the way: two changes close together may come as one, and who reads slowly gets all that is new at once. `history` has every step: writes never share a millisecond, and when the clock goes back, they go on from the last one. An empty line only says that it's still there.
 - The file says that it has 1 TB, and only takes the room of what is in it, and 16 MB for new writes. Merging needs room for a while, at most about as much as the data again. Nothing in it is dropped by age. When the disk is full, it says so and starts again with all that it had confirmed.
-- Everybody who reaches the socket counts as the owner. Other computers can't reach it yet.
+- Everybody who reaches the socket counts as the owner. Another computer only gets there through ssh, as somebody who may run programs here anyway.
+
+## A second computer
+
+`./do database --copied-to=desk` on the computer that has the database makes `desk` a copy of it, which can take over. `desk` needs nothing but Linux with systemd, and ssh without a password both ways, so try `ssh desk` here
+and `ssh <this one>` there once. If `desk` knows this computer by another name than its `hostname`, add `--reached-as=<name>`. It installs the program and its service there, gets all that is here, and says when both are in step. Doing it again changes nothing.
+It refuses if `desk` has a database of its own, or reaches another computer than this one.
+
+- **What was told is on both.** While the copy is in step, nobody hears that something is saved, or sees it, before the copy has it on its disk too. That makes a write take about 10 ms longer.
+- **If the copy is silent for 2 seconds, this computer goes on alone.** The copy catches up by itself once it's back, and nobody waits for it until then. If more than 64 MB is new, or this one started again meanwhile, it may take all of it again.
+- **`frde-db copies`** says on either which one leads, whether the copy is in step, how far each is, and what the trouble is. Nobody is told by themselves when a copy falls silent, so look there.
+- **To switch, run `frde-db takes-over` on the copy.** The other one stops first and follows from then on. Nothing is missing, and it takes about a second.
+- **If the one that leads is gone,** run `frde-db takes-over --without-the-other` on the copy. Nothing that was told while it was in step is missing. What the other one said while it was alone is. Never do it only because the network is gone: then both would lead, and what one of them saved meanwhile is put aside later.
+- **Nothing takes over by itself.** With two computers, neither can tell whether the other is off or only out of reach.
+- **When the old one comes back,** it asks the other first, follows if that one leads now, and takes what it lacks. If it has something that the other never had, its whole file stays beside the new one as `database.apart-<time>`, and nothing of it is used. While it can't reach the other, starting takes up to 5 seconds, and it leads, and asks again every 30 seconds.
+- **Programs on the copy get an error** that says so. They don't reach the other computer by themselves.
+- **`./do database` updates the copy first**, so that it's never the older one, and changes nothing here if the new program doesn't answer there. On the copy it only updates that one.
+- Both computers trust each other with everything: whoever may come in by ssh may do all. There can be one copy. Which role a computer has is in `database.copies-from` and `database.copied-to` beside the database.
 
 ## Copies
 
 `ACopy` applies the records of a leader one after another, refuses to skip one, and says how far it is with each answer. One that has heard nothing
 for the length of its lease stops answering, because a right could have been taken away meanwhile. There is no network in
-here yet: the test for it is a leader and copies with a line between them that loses, repeats and delays.
+here: `server` brings the records to the other computer, and the test here is a leader and copies with a line between them that loses, repeats and delays.
 
 Who takes over the writing has to name the last number of the one before (`Stopped`), and is refused if it doesn't know all up to there. Something
 counts as forgotten once each copy has said that it's gone there, and one that hasn't answered counts as one that still has it.
@@ -192,6 +209,6 @@ Each is tested by a disk that fails. Every failure names its seed, and most have
 - A copy that is too far behind for the journal starts from a copy of the disk.
 - **One place that can't be read can keep it from opening**, if it's one of the four that say which files there are, and the last large write was cut off. Large is what takes more than a quarter of the ring. Nothing is lost, but it can't be read either until that place can. If it stays that way, write zeros over it, which also makes most disks replace it. Then it opens with all that anyone was told of, but for a case in which that place had the only root with the last large write.
 - A large record from a version before January 2, 2027 left nothing in the ring while it was written. If the newest root can't be read the very first time that a newer one opens such a disk, that record can be missing without a word, as before. Once all roots could be read, that's over.
-- What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It always says so, and guesses nothing. Only a search backwards through the transactions passes over a damaged part without a word.
+- What the database itself has to know and is damaged in both copies stops it from opening. Other damage stops only who asks for it. It says so, and guesses nothing, but for one case: if the very last record is damaged in both copies, and nothing that came after it is left, it's as if it had never been. Only a search backwards through the transactions passes over a damaged part without a word.
 - A device whose first copy has a block that can't be repaired doesn't get a database in the place of something else, as the only whole copy would be written over.
 - Nothing spans two partitions in one transaction, and nothing speaks over a network yet, only through a socket on the same computer.

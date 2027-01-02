@@ -1,4 +1,4 @@
-use frde_db::{BlockDevice, Db, IoError, Marks, Packs, Settings, BLOCK};
+use frde_db::{BlockDevice, Db, IoError, Marks, Packs, SavedRecord, Settings, BLOCK};
 use std::{
     fs::{self, File},
     os::unix::fs::{FileExt, OpenOptionsExt},
@@ -40,7 +40,7 @@ impl BlockDevice for OnDisk {
 
 fn no_marks(_: &[u8], _: &mut Marks) {}
 
-fn with_another_ending(path: &Path, ending: &str) -> PathBuf {
+pub(crate) fn with_another_ending(path: &Path, ending: &str) -> PathBuf {
     PathBuf::from(format!("{}.{ending}", path.display()))
 }
 
@@ -66,6 +66,10 @@ fn make(path: &Path, nobody_else_has_it: File) -> Result<File, String> {
 }
 
 pub fn open(path: &Path) -> Result<Db<OnDisk>, String> {
+    Ok(open_with_what_a_copy_may_lack(path)?.0)
+}
+
+pub(crate) fn open_with_what_a_copy_may_lack(path: &Path) -> Result<(Db<OnDisk>, Vec<SavedRecord>), String> {
     let mut lock = only_for_its_owner(&with_another_ending(path, "lock"))?;
     lock.try_lock().map_err(|_| format!("{} is already open in another program", path.display()))?;
     if !path.exists() {
@@ -75,5 +79,5 @@ pub fn open(path: &Path) -> Result<Db<OnDisk>, String> {
     let blocks = file.metadata().map_err(|e| e.to_string())?.len() / BLOCK as u64;
     let mut opened = Db::open(OnDisk { file, blocks, nobody_else_has_it: lock }, no_marks).map_err(|(e, _)| format!("{} can't be opened: {e:?}", path.display()))?;
     opened.db.keep_in_memory_at_most(MEMORY_FOR_WHAT_WAS_READ);
-    Ok(opened.db)
+    Ok((opened.db, opened.not_in_files_yet))
 }

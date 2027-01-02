@@ -14,7 +14,8 @@
 //!   ./do review                       print what a reviewer needs for this branch
 //!   ./do land                         check everything, move main to this branch, and publish it
 //!   ./do publish                      put main on the website, if landing couldn't
-//!   ./do database                     make the database of this computer, or update it, and start it as a service of yours
+//!   ./do database                     make the database of this computer, or update it, and start it as a service of yours. If another computer has a copy, that one gets it first
+//!   ./do database --copied-to=<host>  give another computer a copy, which can take over. --reached-as=<host> if it knows this one by another name
 //!
 //! Owns: building, running and testing the system on a computer with Linux, putting it on the website,
 //! and what the machine asks of the outside: the model, signing in, the files of pictures, the connections to T3 Code with their keys, and passing on that an update is wanted.
@@ -98,9 +99,13 @@ fn main() {
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
-        Some("database") if args.len() == 1 => {
+        Some("database") => {
+            let (here, option) = (frde_tools::database::Computer::this_one(), |name: &str| args.iter().find_map(|a| a.strip_prefix(name)));
             let made = land::or_stop(graph::the_database_of_this_computer());
-            println!("{}", land::or_stop(frde_tools::database::Computer::this_one().gets(&made)));
+            println!("{}", land::or_stop(here.and_its_copy_get(&made)));
+            if let Some(there) = option("--copied-to=") {
+                println!("{}", land::or_stop(frde_tools::second::gives_a_copy_to(&here, &made, there, option("--reached-as="))));
+            }
         }
         Some("check") => {
             if !has("--all") && check::usual() {

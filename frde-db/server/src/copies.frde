@@ -1,0 +1,194 @@
+use crate::served::{Lines, Served, Waiting, Wrong};
+use fos_json::{json, Value as Json};
+use frde_db::{ACopy, BlockDevice, DbError, SavedRecord, Transaction};
+use std::collections::VecDeque;
+
+pub const IS_AWAY_AFTER: i64 = 2_000;
+pub const HEARS_SOMETHING_EVERY: i64 = 500;
+const BYTES_KEPT_FOR_ONE_THAT_IS_BEHIND: usize = 64 << 20;
+const BYTES_SENT_AT_ONCE: usize = 4 << 20;
+
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().flat_map(|b| [b >> 4, b & 15]).map(|n| b"0123456789abcdef"[n as usize] as char).collect()
+}
+
+fn from_hex(text: &str) -> Option<Vec<u8>> {
+    let digit = |b: u8| (b as char).to_digit(16).map(|n| n as u8);
+    if text.len() % 2 != 0 {
+        return None;
+    }
+    text.as_bytes().chunks(2).map(|two| Some(digit(two[0])? << 4 | digit(two[1])?)).collect()
+}
+
+// WHY: two that both wrote have other things under the same number. So whoever asks for what comes next says what they have there.
+fn says_which(number: u64, t: Option<Transaction>) -> String {
+    let Some(t) = t else { return format!("{number}") };
+    let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in t.time.to_le_bytes().iter().chain(&t.by).chain(&t.id).chain(&t.note) {
+        sum = (sum ^ *b as u64).wrapping_mul(0x100_0000_01b3);
+    }
+    format!("{number}-{sum:x}")
+}
+
+struct Copy {
+    has: u64,
+    heard_at: i64,
+    is_in_step: bool,
+}
+
+struct Held<T> {
+    until_the_copy_has: u64,
+    to: T,
+    lines: Lines,
+}
+
+// WHY: what somebody was told has to be there after the other computer took over. So while the copy is in step, nobody hears of anything that it doesn't have.
+pub struct Leader<D, T> {
+    pub served: Served<D>,
+    recent: VecDeque<SavedRecord>,
+    copy: Option<Copy>,
+    asks_for_more: Option<(i64, T)>,
+    held: VecDeque<Held<T>>,
+}
+
+impl<D: BlockDevice, T> Leader<D, T> {
+    pub fn new(mut served: Served<D>, not_in_files_yet: Vec<SavedRecord>) -> Leader<D, T> {
+        served.keeps_what_it_saves_for_copies();
+        Leader { served, recent: not_in_files_yet.into(), copy: None, asks_for_more: None, held: VecDeque::new() }
+    }
+
+    pub fn answers(&mut self, user: &[u8], time: i64, question: &Json, to: T) -> Result<(), (Wrong, T)> {
+        if question.get("records_after").is_some() {
+            return self.a_copy_asks(time, question, to);
+        }
+        match self.served.answer(user, time, question) {
+            Ok(lines) => self.tells(to, lines),
+            Err(why) => return Err((why, to)),
+        }
+        Ok(())
+    }
+
+    pub fn news_for(&mut self, user: &[u8], time: i64, waiting: &mut Waiting, to: T) -> Result<(), (Wrong, T)> {
+        match self.served.news_for(user, time, waiting) {
+            Ok(news) if news.is_empty() => Ok(()),
+            Ok(news) => {
+                self.tells(to, news);
+                Ok(())
+            }
+            Err(why) => Err((why, to)),
+        }
+    }
+
+    pub fn tells(&mut self, to: T, lines: Lines) {
+        self.keeps_what_was_saved();
+        self.held.push_back(Held { until_the_copy_has: self.served.last_number(), to, lines });
+    }
+
+    fn keeps_what_was_saved(&mut self) {
+        self.recent.extend(self.served.take_for_copies());
+        let mut bytes: usize = self.recent.iter().map(|r| r.record.len()).sum();
+        while bytes > BYTES_KEPT_FOR_ONE_THAT_IS_BEHIND {
+            bytes -= self.recent.pop_front().map_or(0, |r| r.record.len());
+        }
+    }
+
+    fn a_copy_asks(&mut self, time: i64, question: &Json, to: T) -> Result<(), (Wrong, T)> {
+        self.keeps_what_was_saved();
+        let (Some(has), Some(which)) = (question["records_after"].as_u64(), question["which"].as_str()) else {
+            return Err(("a copy says which transaction it has".into(), to));
+        };
+        // WHY: who lost its disk may have begun a new one. A copy that started over with that would give up the only good one.
+        if question["database"].as_str() != Some(&self.served.salt().to_string()) {
+            return Err(("this is another database, and not the one that you are a copy of".into(), to));
+        }
+        let last = self.served.last_number();
+        let here = if has > last { Ok(None) } else { self.served.transaction(has).map(|t| Some(says_which(has, t))) };
+        let is_the_same = match here {
+            Ok(here) => here.as_deref() == Some(which),
+            Err(why) => return Err((why, to)),
+        };
+        let can_go_on = has == last || self.recent.iter().any(|r| r.after == has);
+        if !is_the_same || !can_go_on {
+            (self.copy, self.asks_for_more) = (None, None);
+            let why = if is_the_same { "it is too far behind" } else { "it has something else" };
+            self.held.push_front(Held { until_the_copy_has: 0, to, lines: vec![json!({ "starts_over": why, "number": last })] });
+            return Ok(());
+        }
+        let was_in_step = self.copy_is_in_step();
+        self.copy = Some(Copy { has, heard_at: time, is_in_step: was_in_step || has == last });
+        self.asks_for_more = Some((time, to));
+        Ok(())
+    }
+
+    pub fn copy_is_in_step(&self) -> bool {
+        self.copy.as_ref().is_some_and(|c| c.is_in_step)
+    }
+
+    pub fn a_copy_was_heard(&self) -> bool {
+        self.copy.is_some()
+    }
+
+    // WHY: whoever takes over goes on from the last number here. So nothing may be on its way that the copy doesn't have.
+    pub fn may_hand_over(&self) -> bool {
+        self.held.is_empty() && self.copy.as_ref().is_some_and(|c| c.is_in_step && c.has == self.served.last_number())
+    }
+
+    pub fn how_it_goes(&self, time: i64) -> Json {
+        let copy = self.copy.as_ref().map(|c| json!({ "in_step": c.is_in_step, "number": c.has, "heard_ms_ago": time - c.heard_at }));
+        json!({ "leads": true, "copy": copy, "database": self.served.salt().to_string(), "number": self.served.last_number() })
+    }
+
+    pub fn what_goes_out(&mut self, time: i64) -> Vec<(T, Lines)> {
+        self.keeps_what_was_saved();
+        if let Some(c) = self.copy.as_mut().filter(|c| time - c.heard_at > IS_AWAY_AFTER) {
+            c.is_in_step = false;
+        }
+        let mut out = vec![];
+        let (is_in_step, has) = (self.copy_is_in_step(), self.copy.as_ref().map_or(0, |c| c.has));
+        let may_go = self.held.iter().take_while(|h| !is_in_step || h.until_the_copy_has <= has).count();
+        out.extend(self.held.drain(..may_go).map(|h| (h.to, h.lines)));
+        let last = self.served.last_number();
+        if let Some((_, to)) = self.asks_for_more.take_if(|(since, _)| has < last || time - *since >= HEARS_SOMETHING_EVERY) {
+            out.push((to, self.records_after(has)));
+        }
+        out
+    }
+
+    fn records_after(&self, has: u64) -> Lines {
+        let (mut lines, mut bytes) = (vec![], 0);
+        for r in self.recent.iter().skip_while(|r| r.after != has) {
+            if bytes > BYTES_SENT_AT_ONCE {
+                break;
+            }
+            bytes += r.record.len();
+            lines.push(json!({ "record": to_hex(&r.record) }));
+        }
+        lines.push(json!({ "number": self.served.last_number(), "in_step": self.copy_is_in_step() }));
+        lines
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Heard {
+    GoesOn,
+    StartsOver { has_something_else: bool },
+}
+
+pub fn asks_for_what_is_next<D: BlockDevice>(copy: &mut ACopy<D>) -> Result<Json, DbError> {
+    let has = copy.last_number();
+    Ok(json!({ "records_after": has, "database": copy.salt().to_string(), "which": says_which(has, copy.transaction(has)?) }))
+}
+
+pub fn hears<D: BlockDevice>(copy: &mut ACopy<D>, line: &Json) -> Result<Heard, Wrong> {
+    if let Some(why) = line["starts_over"].as_str() {
+        return Ok(Heard::StartsOver { has_something_else: why == "it has something else" });
+    }
+    if let Some(why) = line["error"].as_str() {
+        return Err(why.into());
+    }
+    if let Some(record) = line.get("record") {
+        let record = record.as_str().and_then(from_hex).ok_or("a record that isn't one")?;
+        copy.hears(&record)?;
+    }
+    Ok(Heard::GoesOn)
+}

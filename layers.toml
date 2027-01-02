@@ -102,7 +102,11 @@ attacks = [
 # The database as a service: a file, a socket and words for it. Nothing in the system uses it, as the system has the database in itself.
 [db-server]
 uses = ["db-client", "db-sim", "fos-json", "frde-db"]
-attacks = ["frde-db/server/tests/service.frde whatever_is_asked_it_goes_on"]
+attacks = [
+    "frde-db/server/tests/copies.frde a_copy_never_follows_another_database",
+    "frde-db/server/tests/copies.frde whatever_a_copy_hears_it_goes_on",
+    "frde-db/server/tests/service.frde whatever_is_asked_it_goes_on",
+]
 
 # The cryptography, which stays Rust. The tests reach it as the system does, through the piece that rustc makes of it.
 # What `pure` says is about the Rust: `lib.frde` is the border to that piece, and calls it with `unsafe`.

@@ -1,5 +1,7 @@
 use crate::{
-    file::{open, OnDisk},
+    copies::Leader,
+    file::{open_with_what_a_copy_may_lack, OnDisk},
+    pair::{copies, sends_a_snapshot, Other, Role},
     served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER},
 };
 use db_client::{Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
@@ -19,12 +21,14 @@ use std::{
 
 const ENOUGH_TO_SEND_ONE_LINE: Duration = Duration::from_millis(100);
 const TAKES_NOTHING_FOR: Duration = Duration::from_secs(60);
+const LOOKS_AFTER_A_COPY_EVERY: Duration = Duration::from_millis(50);
+const ASKS_WHO_LEADS_EVERY: Duration = Duration::from_secs(30);
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
 }
 
-struct Mailbox<T> {
+pub(crate) struct Mailbox<T> {
     all: Mutex<VecDeque<T>>,
     something_came: Condvar,
 }
@@ -33,14 +37,14 @@ impl<T> Mailbox<T> {
     fn new() -> Mailbox<T> {
         Mailbox { all: Mutex::new(VecDeque::new()), something_came: Condvar::new() }
     }
-    fn put(&self, one: T) {
+    pub(crate) fn put(&self, one: T) {
         self.all.lock().unwrap().push_back(one);
         self.something_came.notify_all();
     }
     fn is_empty(&self) -> bool {
         self.all.lock().unwrap().is_empty()
     }
-    fn take(&self, wait_at_most: Duration) -> Option<T> {
+    pub(crate) fn take(&self, wait_at_most: Duration) -> Option<T> {
         let mut all = self.all.lock().unwrap();
         let begun = Instant::now();
         loop {
@@ -54,12 +58,41 @@ impl<T> Mailbox<T> {
 }
 
 type Who = u64;
-type Out = Arc<Mailbox<Vec<Json>>>;
+pub(crate) type Out = Arc<Mailbox<Vec<Json>>>;
 
-enum Said {
+pub(crate) enum Said {
     Asks(Who, Json, Out),
     HasSentAllItGot,
     HungUp(Who),
+    TheLeaderSays(u64, Json),
+    TheLeaderHungUp(u64),
+}
+
+pub(crate) fn says_it_and_starts_again(out: &Out, line: Json) -> ! {
+    out.put(vec![line]);
+    thread::sleep(ENOUGH_TO_SEND_ONE_LINE);
+    exit(0);
+}
+
+// WHY: the other computer may have taken over while it couldn't be reached. Then this one follows, which starting again sees to.
+fn stops_if_the_other_leads_now(file: &Path, database: u64) {
+    let file = file.to_path_buf();
+    thread::spawn(move || {
+        if Role(&file).follows_if_the_other_leads_now(database) == Ok(true) {
+            eprintln!("The other computer took over. This one follows it from now on.");
+            exit(1);
+        }
+    });
+}
+
+fn hands_over(leader: &Leader<OnDisk, Out>, file: &Path) -> Result<Json, String> {
+    let role = Role(file);
+    let other = role.is_copied_to().ok_or("no other computer copies this one")?;
+    if !leader.may_hand_over() {
+        return Err(NOT_IN_STEP.into());
+    }
+    role.now_copies_from(&other)?;
+    Ok(json!({ "number": leader.served.last_number() }))
 }
 
 fn says_why(why: &Wrong) -> Vec<Json> {
@@ -75,16 +108,27 @@ fn stop_if_it_has_to_be_opened_again(why: &Wrong) {
 }
 
 // WHY: the database is for one thread only. So that one has it, and each connection has another, which reads and writes.
-fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
+fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said>) -> ! {
     let user = WHOEVER_HAS_THIS_COMPUTER;
     let mut follow: BTreeMap<Who, (Waiting, Out)> = BTreeMap::new();
-    let mut has_more_to_do = true;
+    let (mut has_more_to_do, mut asked_who_leads) = (true, Instant::now());
     loop {
-        match said.take(if has_more_to_do { Duration::ZERO } else { SAYS_SOMETHING_AT_LEAST_EVERY }) {
-            Some(Said::Asks(who, question, out)) if question.get("follow").is_some() => match served.begin_to_follow(user, now(), &question) {
+        let nothing_else_to_do = if leader.a_copy_was_heard() { LOOKS_AFTER_A_COPY_EVERY } else { SAYS_SOMETHING_AT_LEAST_EVERY };
+        match said.take(if has_more_to_do { Duration::ZERO } else { nothing_else_to_do }) {
+            Some(Said::Asks(_, question, out)) if question.get("copies").is_some() => out.put(vec![leader.how_it_goes(now())]),
+            Some(Said::Asks(_, question, out)) if question.get("hands_over").is_some() => match hands_over(&leader, file) {
+                Ok(line) => says_it_and_starts_again(&out, line),
+                Err(why) => out.put(vec![json!({ "error": why })]),
+            },
+            Some(Said::Asks(_, question, out)) if question.get("takes_over").is_some() => out.put(vec![json!({ "error": "this computer leads already" })]),
+            Some(Said::Asks(_, question, out)) if question.get("snapshot").is_some() => out.put(vec![match sends_a_snapshot(file) {
+                Ok(path) => json!({ "snapshot": path.display().to_string(), "number": leader.served.last_number() }),
+                Err(why) => json!({ "error": why }),
+            }]),
+            Some(Said::Asks(who, question, out)) if question.get("follow").is_some() => match leader.served.begin_to_follow(user, now(), &question) {
                 Ok((first, waiting)) => {
                     if !first.is_empty() {
-                        out.put(first);
+                        leader.tells(out.clone(), first);
                     }
                     follow.insert(who, (waiting, out));
                 }
@@ -93,12 +137,9 @@ fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
                     out.put(says_why(&why));
                 }
             },
-            Some(Said::Asks(_, question, out)) => match served.answer(user, now(), &question) {
-                Ok(lines) => {
-                    has_more_to_do |= question.get("write").is_some();
-                    out.put(lines);
-                }
-                Err(why) => {
+            Some(Said::Asks(_, question, out)) => match knows_its_copy(file, &question).map_err(|why| (why, out.clone())).and_then(|()| leader.answers(user, now(), &question, out)) {
+                Ok(()) => has_more_to_do |= question.get("write").is_some(),
+                Err((why, out)) => {
                     if why == Wrong::TheDatabase(DbError::Failed) {
                         out.put(vec![json!({ "unsure": "The disk couldn't save something, so it isn't known whether this is written. Is it full?" })]);
                         // WHY: whoever doesn't hear this asks again, and each time that stops the database for everybody.
@@ -108,13 +149,13 @@ fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
                     out.put(says_why(&why));
                 }
             },
-            Some(Said::HasSentAllItGot) => {}
+            Some(Said::HasSentAllItGot | Said::TheLeaderSays(..) | Said::TheLeaderHungUp(_)) => {}
             Some(Said::HungUp(who)) => {
                 if let Some((waiting, _)) = follow.remove(&who) {
-                    served.stop_following(waiting);
+                    leader.served.stop_following(waiting);
                 }
             }
-            None => match served.works_in_the_background() {
+            None => match leader.served.works_in_the_background() {
                 Ok(more) => has_more_to_do = more,
                 Err(why) => {
                     eprintln!("{why}");
@@ -125,16 +166,23 @@ fn answers_all(mut served: Served<OnDisk>, said: &Mailbox<Said>) -> ! {
         }
         // WHY: whoever takes what they hear slowly gets all that is new at once later, and never makes the others wait.
         for (waiting, out) in follow.values_mut().filter(|(_, out)| out.is_empty()) {
-            match served.news_for(user, now(), waiting) {
-                Ok(news) if news.is_empty() => {}
-                Ok(news) => out.put(news),
-                Err(why) => {
-                    stop_if_it_has_to_be_opened_again(&why);
-                    out.put(says_why(&why));
-                }
+            if let Err((why, out)) = leader.news_for(user, now(), waiting, out.clone()) {
+                stop_if_it_has_to_be_opened_again(&why);
+                out.put(says_why(&why));
             }
         }
+        leader.what_goes_out(now()).into_iter().for_each(|(out, lines)| out.put(lines));
+        if !leader.copy_is_in_step() && asked_who_leads.elapsed() > ASKS_WHO_LEADS_EVERY {
+            asked_who_leads = Instant::now();
+            stops_if_the_other_leads_now(file, leader.served.salt());
+        }
     }
+}
+
+fn knows_its_copy(file: &Path, question: &Json) -> Result<(), Wrong> {
+    let Some(reached_by) = question["reached_by"].as_str() else { return Ok(()) };
+    let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default())?;
+    Ok(Role(file).now_is_copied_to(&other)?)
 }
 
 fn send(to: &mut UnixStream, lines: Vec<Json>) -> io::Result<()> {
@@ -202,28 +250,49 @@ fn lets_everybody_in(listener: &UnixListener, said: &Arc<Mailbox<Said>>) -> ! {
     unreachable!("nobody can count that far")
 }
 
+pub(crate) const NOT_IN_STEP: &str = "the copy isn't in step right now";
+
 pub fn serve(file: &Path, socket: &Path) -> Result<(), String> {
-    let served = opened(file)?;
+    let ready = Ready::with(file)?;
     if UnixStream::connect(socket).is_ok() {
         return Err(format!("Something else has {} open, probably systemd. Start the database there, or stop its frde-db.socket first", socket.display()));
     }
     // WHY: nobody has it open, so it was left by one that ended.
     let _ = fs::remove_file(socket);
     let listener = UnixListener::bind(socket).map_err(|e| format!("{}: {e}", socket.display()))?;
-    lets_in_and_answers(listener, served)
+    ready.lets_in_and_answers(listener, file)
 }
 
 pub fn serve_whoever_waits_at(listener: UnixListener, file: &Path) -> Result<(), String> {
-    lets_in_and_answers(listener, opened(file)?)
+    Ready::with(file)?.lets_in_and_answers(listener, file)
 }
 
-fn opened(file: &Path) -> Result<Served<OnDisk>, String> {
-    Served::new(open(file)?).map_err(|why| why.to_string())
+enum Ready {
+    Leads(Leader<OnDisk, Out>),
+    Copies(Other),
 }
 
-fn lets_in_and_answers(listener: UnixListener, served: Served<OnDisk>) -> ! {
-    let said = Arc::new(Mailbox::new());
-    let hears = said.clone();
-    thread::spawn(move || lets_everybody_in(&listener, &hears));
-    answers_all(served, &said)
+impl Ready {
+    fn with(file: &Path) -> Result<Ready, String> {
+        if let Some(other) = Role(file).copies_from() {
+            return Ok(Ready::Copies(other));
+        }
+        let (db, not_in_files_yet) = open_with_what_a_copy_may_lack(file)?;
+        if Role(file).follows_if_the_other_leads_now(db.salt())? {
+            drop(db);
+            return Ready::with(file);
+        }
+        let served = Served::new(db).map_err(|why| why.to_string())?;
+        Ok(Ready::Leads(Leader::new(served, not_in_files_yet)))
+    }
+
+    fn lets_in_and_answers(self, listener: UnixListener, file: &Path) -> ! {
+        let said = Arc::new(Mailbox::new());
+        let hears = said.clone();
+        thread::spawn(move || lets_everybody_in(&listener, &hears));
+        match self {
+            Ready::Leads(leader) => answers_all(leader, file, &said),
+            Ready::Copies(other) => copies(file, other, &said),
+        }
+    }
 }

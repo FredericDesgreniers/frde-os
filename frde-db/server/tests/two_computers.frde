@@ -1,0 +1,139 @@
+use db_client::{Client, NotDone, Write};
+use fos_json::{json, Value as Json};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const WHERE: &str = "FRDE_DB_OF_ONE_OF_TWO";
+const WORDS: &str = "WHAT_IT_IS_ASKED";
+
+#[test]
+fn frde_db_as_a_program_of_its_own() {
+    let Ok(folder) = env::var(WHERE) else { return };
+    let words: Vec<String> = env::var(WORDS).unwrap().split('|').map(String::from).collect();
+    if words[0] == "serve" {
+        let whoever_kills_it = format!("/proc/{}", env::var("IS_KILLED_BY").unwrap());
+        thread::spawn(move || {
+            while fs::metadata(&whoever_kills_it).is_ok() {
+                thread::sleep(Duration::from_millis(100));
+            }
+            std::process::exit(1);
+        });
+    }
+    let said = db_server::run(&words, Path::new(&folder), &mut std::io::stdout());
+    std::process::exit(said.is_err() as i32);
+}
+
+struct Computer {
+    folder: PathBuf,
+    runs: Option<Child>,
+}
+
+impl Computer {
+    fn new(name: &str) -> Computer {
+        let folder = env::temp_dir().join(format!("frde-db-two-{}-{name}", std::process::id()));
+        fs::create_dir_all(&folder).unwrap();
+        let script = format!("#!/bin/sh\n[ -e {0}/is-off ] && exit 1\n{WHERE}={0} {WORDS}=\"$1\" exec {1} frde_db_as_a_program_of_its_own\n", folder.display(), env::current_exe().unwrap().display());
+        fs::write(folder.join("reach"), script).unwrap();
+        Computer { folder, runs: None }
+    }
+    fn how_to_reach_it(&self) -> String {
+        format!("sh {}/reach", self.folder.display())
+    }
+    fn starts(&mut self) {
+        let _ = fs::remove_file(self.folder.join("is-off"));
+        let mut program = Command::new(env::current_exe().unwrap());
+        program.arg("frde_db_as_a_program_of_its_own").env(WHERE, self.folder.to_str().unwrap()).env(WORDS, "serve").env("IS_KILLED_BY", std::process::id().to_string());
+        self.runs = Some(program.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
+    }
+    fn starts_again_if_it_ended(&mut self) {
+        if self.runs.as_mut().is_some_and(|r| r.try_wait().unwrap().is_some()) {
+            self.starts();
+        }
+    }
+    fn is_off(&mut self) {
+        fs::write(self.folder.join("is-off"), "").unwrap();
+        if let Some(mut runs) = self.runs.take() {
+            runs.kill().unwrap();
+            runs.wait().unwrap();
+        }
+    }
+    fn client(&self) -> Client {
+        Client::in_folder(&self.folder).that_waits_at_most(Duration::from_millis(300))
+    }
+    fn how_it_goes(&self) -> Json {
+        self.client().ask(json!({ "copies": true })).map_or(Json::Null, |lines| lines[0].clone())
+    }
+    fn puts(&self, n: u64) -> Result<u64, NotDone> {
+        Ok(self.client().write(&Write::new().says(&format!("thing/{n}"), "is", n))?.number)
+    }
+    fn has(&self, n: u64) -> bool {
+        self.client().look(&[&format!("thing/{n}")]).is_ok_and(|k| k.facts.len() == 1)
+    }
+}
+
+impl Drop for Computer {
+    fn drop(&mut self) {
+        self.is_off();
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+fn until(what: &str, two: &mut [Computer; 2], is_so: impl Fn(&[Computer; 2]) -> bool) {
+    let begun = Instant::now();
+    while !is_so(two) {
+        assert!(begun.elapsed() < Duration::from_secs(40), "not in time: {what}: {:?}", two.iter().map(|c| fos_json::to_string(&c.how_it_goes())).collect::<Vec<_>>());
+        two.iter_mut().for_each(Computer::starts_again_if_it_ended);
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn in_step(leader: usize) -> impl Fn(&[Computer; 2]) -> bool {
+    move |two| {
+        let (l, c) = (two[leader].how_it_goes(), two[1 - leader].how_it_goes());
+        l["copy"]["in_step"] == true && l["number"] == c["number"] && c["leads"] == false
+    }
+}
+
+#[test]
+fn two_computers_switch_and_lose_each_other_and_nothing_is_missing() {
+    let mut two = [Computer::new("a"), Computer::new("b")];
+    two[0].starts();
+    until("a is there", &mut two, |two| two[0].puts(1).is_ok());
+    let says = |two: &[Computer; 2], who: usize, words: &[&str]| db_server::run(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), &two[who].folder, &mut vec![]);
+    let (a, b) = (two[0].how_to_reach_it(), two[1].how_to_reach_it());
+    says(&two, 1, &["copies-from", &a, &format!("--reached-by={b}")]).unwrap();
+    assert!(says(&two, 0, &["copies-from", &b, &format!("--reached-by={a}")]).is_err(), "it has a database that would be lost");
+    two[1].starts();
+    until("b has all that a has", &mut two, in_step(0));
+    for n in 2..30 {
+        two[0].puts(n).unwrap();
+    }
+    assert!(two[1].puts(1_000).is_err(), "only one of them may write");
+
+    says(&two, 1, &["takes-over"]).unwrap();
+    until("b leads, and a follows", &mut two, in_step(1));
+    assert!((1..30).all(|n| two[1].has(n)) && two[0].puts(1_000).is_err());
+    two[1].puts(30).unwrap();
+
+    two[1].is_off();
+    assert!(says(&two, 0, &["takes-over"]).is_err(), "b might only be out of reach");
+    says(&two, 0, &["takes-over", "--without-the-other"]).unwrap();
+    until("a leads alone", &mut two, |two| two[0].puts(31).is_ok());
+    assert!((1..32).all(|n| two[0].has(n)));
+    two[1].starts();
+    until("b is back, and doesn't lead any more", &mut two, in_step(0));
+
+    says(&two, 1, &["takes-over"]).unwrap();
+    until("b leads once more", &mut two, in_step(1));
+    two[1].is_off();
+    fs::remove_file(two[1].folder.join("database")).unwrap();
+    two[1].starts();
+    until("a says that b has another database", &mut two, |two| two[0].how_it_goes()["trouble"].as_str().is_some_and(|why| why.contains("another database")));
+    says(&two, 0, &["takes-over", "--without-the-other"]).unwrap();
+    until("a has all of it", &mut two, |two| (1..32).all(|n| two[0].has(n)));
+}

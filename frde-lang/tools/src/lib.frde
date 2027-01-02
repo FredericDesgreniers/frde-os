@@ -11,6 +11,7 @@ pub mod layers;
 pub mod nights;
 pub mod profile;
 pub mod run;
+pub mod second;
 pub mod services;
 pub mod sha1;
 pub mod shared;
