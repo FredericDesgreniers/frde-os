@@ -1,0 +1,133 @@
+use crate::{folder_for, there_at_once, with_ending, Res};
+use std::{
+    fs::{self, File},
+    io::Write,
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+};
+
+pub struct Put {
+    pub to: PathBuf,
+    pub is: Vec<u8>,
+    pub can_run: bool,
+}
+
+// WHY: what runs on this computer is only ever all from before or all new, also when whoever changes it is killed in the middle. So nothing here may be about what these programs hold.
+pub struct Update<'a> {
+    pub puts: &'a [Put],
+    pub began: &'a Path,
+    pub starts: &'a dyn Fn() -> Res<()>,
+    pub answers: &'a dyn Fn() -> Res<()>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Went {
+    WasThere,
+    IsNew,
+}
+
+fn from_before(to: &Path) -> PathBuf {
+    with_ending(to, ".before")
+}
+
+fn lasts(file: &Path) -> Res<()> {
+    File::open(file).and_then(|f| f.sync_all()).map_err(|e| format!("{}: {e}", file.display()))
+}
+
+fn puts(to: &Path, is: &[u8], can_run: bool) -> Res<()> {
+    let (folder, new) = (folder_for(to.parent().ok_or("a file in no folder")?)?, with_ending(to, ".new"));
+    let why = |e: std::io::Error| format!("{}: {e}", new.display());
+    File::create(&new).and_then(|mut f| f.write_all(is)).map_err(why)?;
+    fs::set_permissions(&new, fs::Permissions::from_mode(if can_run { 0o755 } else { 0o644 })).map_err(why)?;
+    lasts(&new)?;
+    moment();
+    there_at_once(&new, to)?;
+    lasts(&folder)?;
+    moment();
+    Ok(())
+}
+
+fn copies(from: &Path, to: &Path) -> Res<()> {
+    let why = |e: std::io::Error| format!("{}: {e}", from.display());
+    let can_run = fs::metadata(from).map_err(why)?.permissions().mode() & 0o100 != 0;
+    puts(to, &fs::read(from).map_err(why)?, can_run)
+}
+
+fn removes(file: &Path) -> Res<()> {
+    match fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("{}: {e}", file.display())),
+        _ => Ok(()),
+    }
+}
+
+impl Update<'_> {
+    pub fn is_there(&self) -> bool {
+        self.puts.iter().all(|p| fs::read(&p.to).is_ok_and(|is| is == p.is))
+    }
+
+    fn puts_back_what_was_before(&self) -> Res<()> {
+        for p in self.puts.iter().filter(|p| from_before(&p.to).is_file()) {
+            copies(&from_before(&p.to), &p.to)?;
+        }
+        Ok(())
+    }
+
+    pub fn is_undone_if_it_was_stopped_in_the_middle(&self) -> Res<()> {
+        if self.began.is_file() {
+            self.puts_back_what_was_before()?;
+            (self.starts)()?;
+            moment();
+            removes(self.began)?;
+        }
+        Ok(())
+    }
+
+    pub fn goes(&self) -> Res<Went> {
+        self.is_undone_if_it_was_stopped_in_the_middle()?;
+        let works_as_it_is = (self.answers)().is_ok();
+        if works_as_it_is && self.is_there() {
+            return Ok(Went::WasThere);
+        }
+        // WHY: what doesn't work isn't worth going back to, and the last one that did may still be there.
+        if works_as_it_is {
+            for p in self.puts {
+                if p.to.is_file() { copies(&p.to, &from_before(&p.to))? } else { removes(&from_before(&p.to))? }
+            }
+        }
+        puts(self.began, b"", false)?;
+        let went = self.puts.iter().try_for_each(|p| puts(&p.to, &p.is, p.can_run)).and_then(|()| (self.starts)()).and_then(|()| {
+            moment();
+            (self.answers)()
+        });
+        let Err(why) = went else {
+            removes(self.began)?;
+            return Ok(Went::IsNew);
+        };
+        let can_go_back = self.puts.iter().filter(|p| p.can_run).all(|p| from_before(&p.to).is_file());
+        if !can_go_back {
+            removes(self.began)?;
+            return Err(format!("It doesn't answer, and there is none from before.\n{why}"));
+        }
+        self.is_undone_if_it_was_stopped_in_the_middle()?;
+        match (self.answers)() {
+            Ok(()) => Err(format!("The new one doesn't answer, so the one from before is at work again.\n{why}")),
+            Err(and) => Err(format!("The new one doesn't answer, and the one from before doesn't either.\n{why}\n{and}")),
+        }
+    }
+}
+
+#[cfg(not(test))]
+fn moment() {}
+
+#[cfg(test)]
+pub const DIES_AT: &str = "DIES_AT_MOMENT";
+
+#[cfg(test)]
+pub fn moment() {
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    static N: AtomicUsize = AtomicUsize::new(0);
+    let dies_at: Option<usize> = std::env::var(DIES_AT).ok().and_then(|n| n.parse().ok());
+    if dies_at == Some(N.fetch_add(1, Relaxed)) {
+        let _ = std::process::Command::new("kill").arg("-9").arg(std::process::id().to_string()).status();
+    }
+}
