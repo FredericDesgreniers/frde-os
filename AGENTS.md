@@ -36,6 +36,9 @@ the limits and the rules that the tests enforce.
 - `layers.toml` says who may use what. Changing it, or making a contract weaker,
   is the owner's decision: ask first. So is changing this file, the
   checks or the review. After a yes, land with `./do land --owner-said-yes`.
+  A yes counts in whatever thread the owner gives it, so don't ask for it again. Whoever passes it on links that
+  thread, and whoever lands reads the yes there first. It covers what the owner was shown, and no more.
+  What an agent thinks of a change is never a yes.
 - Put a rule where it's strongest: a type that makes the mistake impossible, then
   `./do check`, then a test, and a review only for what needs judgement. When a
   review finds the same kind of problem twice, move it up.
