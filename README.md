@@ -65,7 +65,8 @@ like the rest of the system, and fits on a phone.
 [How it's built](docs/architecture.md) explains the layers, the log, and how the tests
 simulate a whole machine, power cuts included. Everything it knows is in
 [a database of its own](docs/database.md), which keeps what was true and when. The system is written in
-[a language of its own](frde-lang/README.md), which compiles the whole kernel in about two seconds.
+[a language of its own](frde-lang/README.md), which compiles the whole kernel in about two seconds. Every
+change is built, attacked and put online by [xtask](xtask/README.md).
 
 ## Try it
 
