@@ -4,6 +4,7 @@ use crate::{
     layers::{Layers, Tests},
     read,
     run::{done, said, wait_at_most},
+    shared,
     services::{install, systemctl},
     turn::folder_of_all_checkouts,
     vault, write, Res,
@@ -56,7 +57,7 @@ pub fn every_test(root: &Path) -> Res<()> {
         writeln!(says, "{}", git(&repo, &["log", "-1", "--format=%h, %cd"])?).map_err(|e| e.to_string())?;
         let other = says.try_clone().map_err(|e| e.to_string())?;
         let [timeout, minutes] = ENDS_WHAT_IT_STARTED_TOO;
-        let check = Command::new(timeout).arg(minutes).arg(repo.join("os")).args(["check", "--all"]).stdout(says).stderr(other).status();
+        let check = Command::new(timeout).arg(minutes).arg(repo.join("os")).args(["check", "--all"]).env(shared::MAKES_ITS_OWN, "yes").stdout(says).stderr(other).status();
         if check.is_ok_and(|over| over.success()) { Ok(()) } else { Err("it failed".into()) }
     };
     match run() {

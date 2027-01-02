@@ -1,0 +1,218 @@
+use crate::{every_file_in, folder_for, hex, home, sha1::Sha1, there_at_once, vault::lock, with_ending, write, Res};
+use std::{
+    fs,
+    os::unix::fs::{MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    time::{Duration, SystemTime},
+};
+
+pub const MAKES_ITS_OWN: &str = "FRDE_MAKES_ITS_OWN";
+const SUMS: &str = "sums";
+const NOBODY_TOOK_IT_FOR: Duration = Duration::from_secs(14 * 24 * 60 * 60);
+
+// WHY: nothing that somebody left for others may decide what lands, what the night says, or what is built to run for real.
+fn makes_its_own() -> bool {
+    [MAKES_ITS_OWN, "FRDE_STEPS"].iter().any(|name| std::env::var_os(name).is_some_and(|v| !v.is_empty()))
+}
+
+fn where_checkouts_leave_it_for_each_other() -> PathBuf {
+    home().join(".cache/frde-lang/shared")
+}
+
+// WHY: none of the files may have a path of this checkout in it, or it would be wrong in every other one.
+pub struct Made<'a> {
+    pub root: &'a Path,
+    pub folder: PathBuf,
+    pub names: &'a [&'a str],
+    pub from: &'a dyn Fn() -> Vec<PathBuf>,
+    pub by: &'a dyn Fn() -> Res<()>,
+}
+
+#[derive(PartialEq)]
+struct Sources {
+    hash: String,
+    versions: Vec<(SystemTime, u64)>,
+}
+
+fn sum(of: &[u8]) -> String {
+    hex(&Sha1::digest(of))
+}
+
+impl Made<'_> {
+    fn sources(&self) -> Res<Sources> {
+        let (mut all, mut versions) = (Sha1::new(), vec![]);
+        for file in (self.from)() {
+            let wrong = |e: std::io::Error| format!("{}: {e}", file.display());
+            let about = fs::metadata(&file).map_err(wrong)?;
+            versions.push((about.modified().map_err(wrong)?, about.ino()));
+            all.update(format!("{}\n{}\n", file.strip_prefix(self.root).unwrap_or(&file).display(), sum(&fs::read(&file).map_err(wrong)?)));
+        }
+        Ok(Sources { hash: hex(&all.finalize()), versions })
+    }
+
+    fn here(&self) -> Option<Vec<Vec<u8>>> {
+        self.names.iter().map(|name| fs::read(self.folder.join(name)).ok()).collect()
+    }
+
+    fn beside(&self, ending: &str) -> PathBuf {
+        with_ending(&self.folder.join(self.names[0]), ending)
+    }
+
+    // WHY: an older version of the tools can have put another program there and left the note, so it also says what is there.
+    fn note(&self, sources: &Sources, files: &[Vec<u8>]) -> String {
+        format!("{}\n{}", sources.hash, sums(files))
+    }
+
+    fn take(&self, from: &Path) -> Option<Vec<Vec<u8>>> {
+        let files = whole_ones(from, self.names)?;
+        write(self.beside(".taken"), "").ok()?;
+        for (name, file) in self.names.iter().zip(&files) {
+            let new = self.folder.join(format!("{name}.taking"));
+            write(&new, file).ok()?;
+            fs::set_permissions(&new, fs::Permissions::from_mode(0o755)).ok()?;
+            there_at_once(&new, &self.folder.join(name)).ok()?;
+        }
+        let _ = write(from.join(SUMS), sums(&files));
+        Some(files)
+    }
+
+    fn keep_take_or_make(&self, shared: &Path, makes_its_own: bool) -> Res<()> {
+        let (note, taken) = (self.beside(".of"), self.beside(".taken"));
+        let before = self.sources()?;
+        let may_stay = !(makes_its_own && taken.exists());
+        if may_stay && self.here().is_some_and(|files| fs::read_to_string(&note).is_ok_and(|then| then == self.note(&before, &files))) {
+            return Ok(());
+        }
+        let _ = fs::remove_file(&note);
+        let for_others = shared.join(format!("{}-{}", self.names[0], before.hash));
+        if let Some(files) = (!makes_its_own).then(|| self.take(&for_others)).flatten() {
+            return write(&note, self.note(&before, &files));
+        }
+        (self.by)()?;
+        let _ = fs::remove_file(&taken);
+        let files = self.here().ok_or(format!("{} wasn't made", self.folder.join(self.names[0]).display()))?;
+        let nobody_knows_what_it_was_made_from = self.sources().ok().is_none_or(|after| after != before);
+        if nobody_knows_what_it_was_made_from {
+            return Ok(());
+        }
+        write(&note, self.note(&before, &files))?;
+        let it_works_without = give(shared, &for_others, self.names, &files);
+        drop(it_works_without);
+        Ok(())
+    }
+
+    pub fn here_or_from_another_checkout(&self) -> Res<()> {
+        self.keep_take_or_make(&where_checkouts_leave_it_for_each_other(), makes_its_own())
+    }
+}
+
+fn sums(files: &[Vec<u8>]) -> String {
+    files.iter().map(|f| sum(f) + "\n").collect()
+}
+
+fn whole_ones(from: &Path, names: &[&str]) -> Option<Vec<Vec<u8>>> {
+    let files: Vec<_> = names.iter().map(|name| fs::read(from.join(name)).ok()).collect::<Option<_>>()?;
+    fs::read_to_string(from.join(SUMS)).is_ok_and(|then| then == sums(&files)).then_some(files)
+}
+
+fn give(shared: &Path, to: &Path, names: &[&str], files: &[Vec<u8>]) -> Res<()> {
+    let _one_at_a_time = lock(&with_ending(&folder_for(shared)?, ".lock"))?;
+    forget_what_nobody_takes(shared);
+    if whole_ones(to, names).is_some() {
+        return Ok(());
+    }
+    folder_for(to)?;
+    names.iter().zip(files).try_for_each(|(name, file)| write(to.join(name), file))?;
+    write(to.join(SUMS), sums(files))
+}
+
+// WHY: whoever takes one writes its sums again, so their date says when that was.
+fn forget_what_nobody_takes(shared: &Path) {
+    let old = |folder: &Path| every_file_in(folder).iter().all(|f| fs::metadata(f).and_then(|m| m.modified()).is_ok_and(|m| SystemTime::now().duration_since(m).is_ok_and(|age| age > NOBODY_TOOK_IT_FOR)));
+    for folder in fs::read_dir(shared).into_iter().flatten().flatten().map(|e| e.path()).filter(|f| f.is_dir() && old(f)) {
+        let _ = fs::remove_dir_all(folder);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+
+    struct Checkouts(PathBuf);
+    impl Checkouts {
+        fn new(name: &str) -> Checkouts {
+            let all = Checkouts(crate::new_folder(std::env::temp_dir().join(format!("frde-shared-{name}-{}", std::process::id()))).unwrap());
+            for one in ["a", "b"] {
+                folder_for(all.0.join(one).join("to")).unwrap();
+                all.write(&format!("{one}/source"), "first");
+            }
+            all
+        }
+        fn write(&self, file: &str, text: &str) { write(self.0.join(file), text).unwrap(); }
+        fn has(&self, file: &str) -> String { crate::read(self.0.join(file)).unwrap_or_default() }
+        fn has_it_made(&self, checkout: &str, its_own: bool, while_it_is_made: &dyn Fn(&Path)) -> bool {
+            let (root, made) = (self.0.join(checkout), Cell::new(false));
+            let by = || {
+                made.set(true);
+                while_it_is_made(&root);
+                fs::copy(root.join("source"), root.join("to/list")).unwrap();
+                fs::copy(root.join("source"), root.join("to/program")).map(drop).map_err(|e| e.to_string())
+            };
+            Made { root: &root, folder: root.join("to"), names: &["program", "list"], from: &|| vec![root.join("source")], by: &by }.keep_take_or_make(&self.0.join("shared"), its_own).unwrap();
+            made.get()
+        }
+        fn makes(&self, checkout: &str, its_own: bool) -> bool { self.has_it_made(checkout, its_own, &|_| {}) }
+    }
+    impl Drop for Checkouts {
+        fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); }
+    }
+
+    #[test]
+    fn a_checkout_takes_what_another_one_made_from_the_same_unless_it_makes_its_own() {
+        let all = Checkouts::new("takes");
+        assert!(all.makes("a", false) && !all.makes("a", false) && !all.makes("b", false));
+        assert_eq!([all.has("b/to/program"), all.has("b/to/list")], ["first", "first"]);
+        assert!(all.makes("b", true) && !all.makes("b", true), "what was taken before is made again, once");
+        all.write("b/source", "second");
+        assert!(all.makes("b", false));
+        assert_eq!(all.has("b/to/program"), "second");
+    }
+
+    #[test]
+    fn nobody_takes_what_changed_while_it_was_made() {
+        let edited = |root: &Path| write(root.join("source"), "other").unwrap();
+        let put_back = |root: &Path| {
+            fs::rename(root.join("source"), root.join("as it was")).unwrap();
+            edited(root);
+            fs::copy(root.join("source"), root.join("to/program")).unwrap();
+            write(root.join("source"), "first").unwrap();
+        };
+        for (name, changes) in [("edited", &edited as &dyn Fn(&Path)), ("put-back", &put_back)] {
+            let all = Checkouts::new(name);
+            assert!(all.has_it_made("a", false, changes) && all.makes("b", false), "{name}");
+            assert_eq!(all.has("b/to/program"), "first");
+            all.write("a/source", "first");
+            assert!(!all.makes("a", false) && all.has("a/to/program") == "first", "{name}: nor does it stay where it was made");
+        }
+    }
+
+    #[test]
+    fn a_damaged_one_is_made_again_and_then_taken() {
+        let all = Checkouts::new("damaged");
+        all.makes("a", false);
+        let given = fs::read_dir(all.0.join("shared")).unwrap().flatten().map(|e| e.path()).next().unwrap();
+        write(given.join("program"), "").unwrap();
+        assert!(all.makes("b", false));
+        fs::remove_file(all.0.join("a/to/program")).unwrap();
+        assert!(!all.makes("a", false) && all.has("a/to/program") == "first");
+    }
+
+    #[test]
+    fn a_note_about_another_program_is_not_believed() {
+        let all = Checkouts::new("replaced");
+        all.makes("a", true);
+        all.write("a/to/program", "what older tools made");
+        assert!(all.makes("a", true) && all.has("a/to/program") == "first");
+    }
+}

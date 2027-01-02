@@ -1,8 +1,9 @@
 use crate::{
     compiler::{Compile, Released},
-    every_file_in, folder_for, hash_of_files_and_their_names,
+    every_file_in, folder_for,
     layers::Layers,
     run::{done, nice, said},
+    shared::Made,
     there_at_once,
     vault::{self, lock},
     with_ending, write, Res,
@@ -61,8 +62,8 @@ pub fn page(with: &Compile, to: &Path) -> Res<()> {
 }
 
 fn goes_into_the_tool(root: &Path) -> Vec<PathBuf> {
-    let folders = ["xtask", "assets", "crates", "frde-db", "frde-lang/layers", "frde-lang/tools"].map(|f| root.join(f));
-    let all = folders.iter().flat_map(|f| every_file_in(f)).filter(|f| !f.components().any(|c| ["tests", "target"].iter().any(|n| c.as_os_str() == *n)));
+    let folders = ["xtask", "assets", "crates", "extensions", "frde-db", "frde-lang/layers", "frde-lang/tools"].map(|f| root.join(f));
+    let all = folders.iter().flat_map(|f| every_file_in(f)).filter(|f| !f.strip_prefix(root).unwrap_or(f).components().any(|c| ["tests", "target"].iter().any(|n| c.as_os_str() == *n)) && !(f.ends_with("piece/Cargo.lock") || f.ends_with("page/Cargo.lock")));
     all.chain(["os", "Cargo.lock", "frde-lang/std/json_derive.frde", "frde-lang/std/hashbrown.frde", "frde-lang/target/vault.elf"].map(|f| root.join(f))).collect()
 }
 
@@ -71,18 +72,17 @@ pub fn tool(root: &Path) -> Res<PathBuf> {
     let target = folder_for(root.join("target"))?;
     let vault = vault::piece_for_the_system(root)?;
     let _one_at_a_time = lock(&target.join("xtask.lock"))?;
-    let (to, of) = (target.join("xtask"), target.join("xtask.of"));
-    let now = hash_of_files_and_their_names(&goes_into_the_tool(root), "");
-    if to.is_file() && fs::read_to_string(&of).is_ok_and(|then| then == now) {
-        return Ok(to);
-    }
-    let _ = fs::remove_file(&of);
-    let Released { compiler, its_std } = Released::that_was_looked_over()?;
-    let with = Compile { layers: Layers::up_to(root, "xtask"), by: compiler, its_std: its_std.join("lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: Some(to.clone()), politely: false, edition: PathBuf::new() };
-    let new = target.join("xtask.new");
-    with.to(&new, &["--with", &vault.to_string_lossy()])?;
-    there_at_once(&new, &to)?;
-    write(&of, now)?;
+    let to = target.join("xtask");
+    let by = || {
+        let Released { compiler, its_std } = Released::that_was_looked_over()?;
+        // WHY: with its whole path, the list of what is used would only be right in this checkout.
+        let its_std = Path::new("..").join(its_std.strip_prefix(root).map_err(|_| format!("{} isn't in this checkout", its_std.display()))?);
+        let with = Compile { layers: Layers::up_to(root, "xtask"), by: compiler, its_std: its_std.join("lib.frde"), keeps: PathBuf::new(), lists_what_is_used_next_to: Some(to.clone()), politely: false, edition: PathBuf::new() };
+        let new = target.join("xtask.new");
+        with.to(&new, &["--with", &vault.to_string_lossy()])?;
+        there_at_once(&new, &to)
+    };
+    Made { root, folder: target.clone(), names: &["xtask", "xtask.xtask.used"], from: &|| goes_into_the_tool(root), by: &by }.here_or_from_another_checkout()?;
     Ok(to)
 }
 
@@ -115,4 +115,26 @@ pub fn how_much_never_fails(with: &Compile, shown: usize) -> Res<()> {
     unclear.sort_by(|a, b| b.cmp(a));
     unclear.iter().take(shown).for_each(|(n, why)| println!("{n:7} {why}"));
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_file_that_is_built_into_the_tool_decides_whether_it_can_be_taken() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
+        let known: std::collections::BTreeSet<_> = goes_into_the_tool(&root).into_iter().collect();
+        let not_in_the_tool = ["crates/kernel", "crates/web"].map(|f| root.join(f));
+        let mut looked_at = 0;
+        for file in known.iter().filter(|f| f.extension().is_some_and(|e| e == "frde") && !not_in_the_tool.iter().any(|o| f.starts_with(o))) {
+            let text = fs::read_to_string(file).unwrap();
+            for named in ["include!(\"", "include_str!(\"", "include_bytes!(\""].iter().flat_map(|i| text.split(i).skip(1)).filter_map(|t| t.split_once("\")")).map(|t| t.0) {
+                let Ok(it) = file.parent().unwrap().join(named).canonicalize() else { continue };
+                assert!(known.contains(&it), "{} has {named} in it, which `goes_into_the_tool` doesn't list", file.display());
+                looked_at += 1;
+            }
+        }
+        assert!(looked_at > 20, "only {looked_at} found");
+    }
 }
