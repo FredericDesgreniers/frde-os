@@ -48,6 +48,7 @@ pub struct Computer {
     pub home: PathBuf,
     pub systemctl: PathBuf,
     pub ssh: PathBuf,
+    pub waits_for_a_copy: Duration,
 }
 
 pub(crate) type NumberOfTheNewestWrite = u64;
@@ -90,7 +91,7 @@ const LOST: &str = "before-something-was-lost-";
 
 impl Computer {
     pub fn this_one() -> Computer {
-        Computer { home: crate::home(), systemctl: "systemctl".into(), ssh: "ssh".into() }
+        Computer { home: crate::home(), systemctl: "systemctl".into(), ssh: "ssh".into(), waits_for_a_copy: Duration::from_secs(300) }
     }
     pub(crate) fn program(&self) -> PathBuf {
         self.home.join(".local/bin/frde-db")
@@ -128,6 +129,10 @@ impl Computer {
     }
     // WHY: it stays until all is well, also when a person puts the copy back, as whatever starts then has to have all of it too.
     fn has_to_have(&self) -> NumberOfTheNewestWrite {
+        // WHY: what a copy has to have is for the computer that leads to say, and may be less than it had when it led.
+        if self.is_a_copy() {
+            return 0;
+        }
         fs::read_to_string(self.copies().join(HAS_TO_HAVE)).ok().and_then(|n| n.trim().parse().ok()).unwrap_or(0)
     }
     fn all_is_well(&self) -> Res<()> {
@@ -180,9 +185,16 @@ impl Computer {
         said(Command::new(program).env("HOME", &self.home).env("FRDE_DB", folder).args(words))
     }
     fn newest_write(&self, program: &Path, folder: &Path) -> Res<NumberOfTheNewestWrite> {
-        // WHY: a copy says how far it is, and nothing else.
-        let is_a_copy = folder.join("database.copies-from").is_file();
-        number_in(&self.asks(program, folder, if is_a_copy { &["copies"] } else { &["look", "nothing"] })?)
+        let is_a_copy = || folder.join("database.copies-from").is_file();
+        // WHY: one that led may find at its start that the other computer does now, and has whatever that one has.
+        let as_a_copy = || self.asks(program, folder, &["copies"]).map(|says| number_in(&says).unwrap_or(0));
+        if is_a_copy() {
+            return as_a_copy();
+        }
+        match self.asks(program, folder, &["look", "nothing"]) {
+            Err(_) if is_a_copy() => as_a_copy(),
+            says => number_in(&says?),
+        }
     }
     // WHY: who asks waits for long until somebody answers, also when that one is known to be gone.
     fn newest_write_once_it_serves(&self, it: &mut Serves, asks: &Path, folder: &Path) -> Res<NumberOfTheNewestWrite> {
@@ -391,6 +403,7 @@ case $1 in
       "loses the last for real"*/frde-db) [ -e "$HOME/lost" ] || sed -i '$d' "$file"; touch "$HOME/lost";;
       "loses the last each time for real"*/frde-db) sed -i '$d' "$file";;
       "loses the last each time and never answers"*/frde-db) sed -i '$d' "$file"; exit 1;;
+      "finds that another leads now"*/frde-db) touch "$file.copies-from"; echo one > "$file";;
       "breaks it and never answers"*/frde-db) echo broken > "$file";;
       "writes another form and never answers"*/frde-db) echo form >> "$file"; exit 1;;
       "writes another form"*/frde-db) grep -q form "$file" || echo form >> "$file";;
@@ -399,7 +412,9 @@ case $1 in
     [ "$wrong" != "loses the last" ] || sed -i '$d' "$file"
     [ "$wrong" != "reads another value" ] || sed -i '2s/.*/other/' "$file"
     echo $$ > "$FRDE_DB/serves"; exec sleep 600;;
+  copies) echo '{"leads":false,"number":1}'; exit;;
   *)
+    [ ! -e "$FRDE_DB/database.copies-from" ] || exit 1
     n=0; until { read -r it < "$FRDE_DB/serves"; } 2> /dev/null && [ -e "/proc/$it/stat" ]; do n=$((n+1)); [ $n -lt 20 ] || exit 1; sleep 0.02; done
     case "$1 $2" in
       "look nothing") ;;
@@ -444,7 +459,7 @@ esac
             w
         }
         fn in_folder(folder: PathBuf) -> World {
-            World { computer: Computer { home: folder_for(folder.join("home")).unwrap(), systemctl: folder.join("systemctl"), ssh: folder.join("ssh") }, folder }
+            World { computer: Computer { home: folder_for(folder.join("home")).unwrap(), systemctl: folder.join("systemctl"), ssh: folder.join("ssh"), waits_for_a_copy: Duration::ZERO }, folder }
         }
         fn script(&self, name: &str, text: String) -> PathBuf {
             let file = self.folder.join(name);
@@ -681,6 +696,15 @@ esac
         w.computer.gets(&w.version("loses", "loses the last each time for real")).unwrap_err();
         w.a_person_does_what_it_says_until_a_good_one_works();
         assert_eq!(read(w.data()).unwrap(), newer);
+    }
+
+    #[test]
+    fn one_that_led_and_follows_from_now_on_lost_nothing() {
+        let w = World::with_an_old_one();
+        for _ in 0..2 {
+            w.computer.gets(&w.version("new", "finds that another leads now")).unwrap();
+            assert!(w.computer.is_a_copy() && w.computer.is_on() && !w.computer.is_lost());
+        }
     }
 
     #[test]

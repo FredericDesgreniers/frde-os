@@ -99,12 +99,14 @@ fn main() {
         Some("connect") if args.get(1).is_some_and(|a| a == "t3") => t3::run(&args[2..]),
         Some("site") if args.len() == 2 => land::or_stop(site::build(args[1].as_ref())),
         Some("publish") => land::or_stop(site::publish()),
-        Some("database") => {
+        Some("database") if args[1..].iter().all(|a| a.starts_with("--copied-to=") || a.starts_with("--reached-as=")) => {
             let (here, option) = (frde_tools::database::Computer::this_one(), |name: &str| args.iter().find_map(|a| a.strip_prefix(name)));
             let made = land::or_stop(graph::the_database_of_this_computer());
-            println!("{}", land::or_stop(here.and_its_copy_get(&made)));
             if let Some(there) = option("--copied-to=") {
+                println!("{}", land::or_stop(here.gets(&made)));
                 println!("{}", land::or_stop(frde_tools::second::gives_a_copy_to(&here, &made, there, option("--reached-as="))));
+            } else {
+                println!("{}", land::or_stop(here.and_its_copy_get(&made)));
             }
         }
         Some("check") => {

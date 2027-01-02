@@ -1,10 +1,10 @@
 use crate::{
-    copies::Leader,
+    copies::{Leader, LeaderIs},
     file::{open_with_what_a_copy_may_lack, OnDisk},
     pair::{copies, sends_a_snapshot, Other, Role},
     served::{Served, Waiting, Wrong, WHOEVER_HAS_THIS_COMPUTER},
 };
-use db_client::{Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
+use db_client::{at_random, Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
 use fos_json::{json, Value as Json};
 use frde_db::DbError;
 use std::{
@@ -114,7 +114,9 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
     let (mut has_more_to_do, mut asked_who_leads) = (true, Instant::now());
     loop {
         let nothing_else_to_do = if leader.a_copy_was_heard() { LOOKS_AFTER_A_COPY_EVERY } else { SAYS_SOMETHING_AT_LEAST_EVERY };
-        match said.take(if has_more_to_do { Duration::ZERO } else { nothing_else_to_do }) {
+        let next = said.take(if has_more_to_do { Duration::ZERO } else { nothing_else_to_do });
+        let begun = Instant::now();
+        match next {
             Some(Said::Asks(_, question, out)) if question.get("copies").is_some() => out.put(vec![leader.how_it_goes(now())]),
             Some(Said::Asks(_, question, out)) if question.get("hands_over").is_some() => match hands_over(&leader, file) {
                 Ok(line) => says_it_and_starts_again(&out, line),
@@ -137,7 +139,7 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
                     out.put(says_why(&why));
                 }
             },
-            Some(Said::Asks(_, question, out)) => match knows_its_copy(file, &question).map_err(|why| (why, out.clone())).and_then(|()| leader.answers(user, now(), &question, out)) {
+            Some(Said::Asks(_, question, out)) => match knows_its_copy(file, &leader, &question).map_err(|why| (why, out.clone())).and_then(|()| leader.answers(user, now(), &question, out)) {
                 Ok(()) => has_more_to_do |= question.get("write").is_some(),
                 Err((why, out)) => {
                     if why == Wrong::TheDatabase(DbError::Failed) {
@@ -171,6 +173,7 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
                 out.put(says_why(&why));
             }
         }
+        leader.was_busy_for(begun.elapsed().as_millis() as i64);
         leader.what_goes_out(now()).into_iter().for_each(|(out, lines)| out.put(lines));
         if !leader.copy_is_in_step() && asked_who_leads.elapsed() > ASKS_WHO_LEADS_EVERY {
             asked_who_leads = Instant::now();
@@ -179,9 +182,13 @@ fn answers_all(mut leader: Leader<OnDisk, Out>, file: &Path, said: &Mailbox<Said
     }
 }
 
-fn knows_its_copy(file: &Path, question: &Json) -> Result<(), Wrong> {
+fn knows_its_copy(file: &Path, leader: &Leader<OnDisk, Out>, question: &Json) -> Result<(), Wrong> {
+    if question.get("records_after").is_none() {
+        return Ok(());
+    }
+    leader.is_asked_by_a_copy_of_it(question)?;
     let Some(reached_by) = question["reached_by"].as_str() else { return Ok(()) };
-    let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default())?;
+    let other = Other::that_is(reached_by, question["reaches_it_by"].as_str().unwrap_or_default(), Role(file).turn())?;
     Ok(Role(file).now_is_copied_to(&other)?)
 }
 
@@ -283,7 +290,8 @@ impl Ready {
             return Ready::with(file);
         }
         let served = Served::new(db).map_err(|why| why.to_string())?;
-        Ok(Ready::Leads(Leader::new(served, not_in_files_yet)))
+        let what_it_is = LeaderIs { turn: Role(file).turn(), has_a_copy: Role(file).is_copied_to().is_some(), nobody_else_writes_as: at_random() };
+        Ok(Ready::Leads(Leader::new(served, not_in_files_yet, what_it_is)))
     }
 
     fn lets_in_and_answers(self, listener: UnixListener, file: &Path) -> ! {

@@ -28,7 +28,7 @@ impl fmt::Display for NotDone {
 }
 impl std::error::Error for NotDone {}
 
-pub(crate) fn at_random() -> u64 {
+pub fn at_random() -> u64 {
     RandomState::new().build_hasher().finish()
 }
 

@@ -2666,6 +2666,34 @@ without = "time - c.heard_at > i64::MAX - IS_AWAY_AFTER"
 test = "frde-db/server/tests/copies.frde whatever_happens_what_was_told_is_on_both_a"
 
 [[rule]]
+rule = "The one that took over last is right when two lead"
+file = "frde-db/server/src/pair.frde"
+code = "(its, &self.reached_by) > (self.turn, &self.it_reaches_us_by)"
+without = "(its, &self.reached_by) > (0, &String::new())"
+test = "frde-db/server/tests/two_computers.frde an_old_leader_that_is_back_never_takes_the_lead_from_the_one_that_took_over"
+
+[[rule]]
+rule = "What two wrote in the same millisecond is told apart"
+file = "frde-db/server/src/served.frde"
+code = "format!(\"{writes_as:x}-{number:x}\")"
+without = "format!(\"{:x}-{number:x}\", writes_as * 0)"
+test = "frde-db/server/tests/copies.frde two_that_wrote_other_things_in_the_same_millisecond_are_told_apart"
+
+[[rule]]
+rule = "What arrives is looked at before it takes the place of a database"
+file = "frde-db/server/src/pair.frde"
+code = "has_what_it_should(&new, has_now, has_something_else)?;"
+without = "if false { has_what_it_should(&new, has_now, has_something_else)?; }"
+test = "frde-db/server/tests/two_computers.frde what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it"
+
+[[rule]]
+rule = "Only a copy of this database is written down as its copy"
+file = "frde-db/server/src/socket.frde"
+code = "leader.is_asked_by_a_copy_of_it(question)?;"
+without = ""
+test = "frde-db/server/tests/two_computers.frde whoever_asks_about_another_database_is_not_written_down_as_the_copy"
+
+[[rule]]
 rule = "Whoever led follows when it comes back and the other leads"
 file = "frde-db/server/src/pair.frde"
 code = "says[\"leads\"] == true && says[\"database\"] == database.to_string()"

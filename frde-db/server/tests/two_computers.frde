@@ -46,17 +46,26 @@ impl Computer {
     }
     fn starts(&mut self) {
         let _ = fs::remove_file(self.folder.join("is-off"));
+        self.starts_while_as_it_is();
+    }
+    fn starts_while_as_it_is(&mut self) {
         let mut program = Command::new(env::current_exe().unwrap());
         program.arg("frde_db_as_a_program_of_its_own").env(WHERE, self.folder.to_str().unwrap()).env(WORDS, "serve").env("IS_KILLED_BY", std::process::id().to_string());
         self.runs = Some(program.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap());
     }
     fn starts_again_if_it_ended(&mut self) {
         if self.runs.as_mut().is_some_and(|r| r.try_wait().unwrap().is_some()) {
-            self.starts();
+            self.starts_while_as_it_is();
         }
     }
-    fn is_off(&mut self) {
+    fn cannot_be_reached(&self) {
         fs::write(self.folder.join("is-off"), "").unwrap();
+    }
+    fn can_be_reached(&self) {
+        fs::remove_file(self.folder.join("is-off")).unwrap();
+    }
+    fn is_off(&mut self) {
+        self.cannot_be_reached();
         if let Some(mut runs) = self.runs.take() {
             runs.kill().unwrap();
             runs.wait().unwrap();
@@ -99,12 +108,80 @@ fn in_step(leader: usize) -> impl Fn(&[Computer; 2]) -> bool {
     }
 }
 
+fn says(two: &[Computer; 2], who: usize, words: &[&str]) -> Result<(), String> {
+    db_server::run(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), &two[who].folder, &mut vec![])
+}
+
+fn a_leads_and_b_copies_it() -> [Computer; 2] {
+    let mut two = [Computer::new("a"), Computer::new("b")];
+    two[0].starts();
+    until("a is there", &mut two, |two| two[0].puts(1).is_ok());
+    let (a, b) = (two[0].how_to_reach_it(), two[1].how_to_reach_it());
+    says(&two, 1, &["copies-from", &a, &format!("--reached-by={b}")]).unwrap();
+    two[1].starts();
+    until("b has all that a has", &mut two, in_step(0));
+    two
+}
+
+#[test]
+fn an_old_leader_that_is_back_never_takes_the_lead_from_the_one_that_took_over() {
+    let mut two = a_leads_and_b_copies_it();
+    two[0].is_off();
+    says(&two, 1, &["takes-over", "--without-the-other"]).unwrap();
+    until("b leads", &mut two, |two| two[1].puts(2).is_ok());
+    two[1].cannot_be_reached();
+    two[0].starts();
+    until("a leads too, as it can't reach b", &mut two, |two| two[0].how_it_goes()["leads"] == true);
+    two[1].is_off();
+    two[1].starts_while_as_it_is();
+    until("b is there again", &mut two, |two| two[1].how_it_goes()["leads"].as_bool().is_some());
+    assert!(two[1].how_it_goes()["leads"] == true && two[1].has(2), "b gave up what only it has");
+    two[1].can_be_reached();
+    two[0].is_off();
+    two[0].starts();
+    until("a follows", &mut two, in_step(1));
+    assert!(two[0].how_it_goes()["turn"] == 1 && two[1].has(2));
+}
+
+#[test]
+fn what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it() {
+    let mut two = a_leads_and_b_copies_it();
+    let salt = two[1].how_it_goes()["database"].as_str().unwrap().to_string();
+    two[1].is_off();
+    let (folder, real) = (two[1].folder.clone(), two[1].folder.join("database.copies-from"));
+    let liar = folder.join("liar");
+    fs::write(folder.join("garbage"), vec![7; 100_000]).unwrap();
+    let other = Computer::new("other");
+    let _makes_a_database = db_server::open(&other.folder.join("database")).unwrap();
+    for sends in [folder.join("garbage"), other.folder.join("database")] {
+        let asks = folder.join("was-asked-to-send");
+        fs::write(&liar, format!("case $1 in talk) echo '{{\"starts_over\":\"it is too far behind\",\"number\":9}}'; sleep 1;; snapshot) tar -cSf - -C {} {}; touch {};; esac", sends.parent().unwrap().display(), sends.file_name().unwrap().to_str().unwrap(), asks.display())).unwrap();
+        fs::write(&real, format!("sh {}\nnobody\n0\n", liar.display())).unwrap();
+        two[1].starts();
+        until("it was sent something", &mut two, |_| asks.exists());
+        until("b has what it had", &mut two, |two| two[1].how_it_goes()["database"] == *salt && two[1].how_it_goes()["number"].as_u64() > Some(0));
+        two[1].is_off();
+        fs::remove_file(&asks).unwrap();
+    }
+}
+
+#[test]
+fn whoever_asks_about_another_database_is_not_written_down_as_the_copy() {
+    let mut two = a_leads_and_b_copies_it();
+    let written_down = two[0].folder.join("database.copied-to");
+    let before = fs::read(&written_down).unwrap();
+    for question in [json!({ "records_after": 1, "which": "x", "database": "999", "reached_by": "stranger", "reaches_it_by": "us" }), json!({ "look": ["a"], "reached_by": "stranger", "reaches_it_by": "us" })] {
+        let _ = two[0].client().ask(question);
+    }
+    assert_eq!(fs::read(&written_down).unwrap(), before);
+    until("both go on", &mut two, in_step(0));
+}
+
 #[test]
 fn two_computers_switch_and_lose_each_other_and_nothing_is_missing() {
     let mut two = [Computer::new("a"), Computer::new("b")];
     two[0].starts();
     until("a is there", &mut two, |two| two[0].puts(1).is_ok());
-    let says = |two: &[Computer; 2], who: usize, words: &[&str]| db_server::run(&words.iter().map(|w| w.to_string()).collect::<Vec<_>>(), &two[who].folder, &mut vec![]);
     let (a, b) = (two[0].how_to_reach_it(), two[1].how_to_reach_it());
     says(&two, 1, &["copies-from", &a, &format!("--reached-by={b}")]).unwrap();
     assert!(says(&two, 0, &["copies-from", &b, &format!("--reached-by={a}")]).is_err(), "it has a database that would be lost");

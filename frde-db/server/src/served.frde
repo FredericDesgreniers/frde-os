@@ -15,6 +15,7 @@ pub struct Served<D> {
     numbers: BTreeMap<String, u32>,
     names: BTreeMap<u32, String>,
     woken: BTreeSet<WatchId>,
+    writes_as: u64,
 }
 
 pub struct Waiting {
@@ -25,6 +26,11 @@ pub struct Waiting {
 }
 
 pub(crate) type Lines = Vec<Json>;
+
+// WHY: two computers that both wrote have other things under the same number, maybe of the same time. What tells them apart is who wrote.
+fn its_own_id(writes_as: u64, number: u64) -> String {
+    format!("{writes_as:x}-{number:x}")
+}
 
 const EVENTS_AT_FIRST: usize = 100;
 const EVENTS_LOOKED_THROUGH_AT_ONCE: usize = 10_000;
@@ -190,7 +196,7 @@ fn up_to(at: At) -> Json {
 impl<D: BlockDevice> Served<D> {
     pub fn new(db: Db<D>) -> Result<Served<D>, Wrong> {
         let may_do_all = Lent { tenant: THE_ONLY_TENANT, user: WHOEVER_HAS_THIS_COMPUTER, grants: vec![Grant::under(Rights::ALL, b"")] };
-        let mut s = Served { guard: Guard::that_lends(db, may_do_all).of_only_one_tenant(THE_ONLY_TENANT), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new() };
+        let mut s = Served { guard: Guard::that_lends(db, may_do_all).of_only_one_tenant(THE_ONLY_TENANT), numbers: BTreeMap::new(), names: BTreeMap::new(), woken: BTreeSet::new(), writes_as: 0 };
         s.is_named(NAME_OF_THE_LABEL.into(), LABEL);
         let mut all = vec![];
         let db = s.guard.as_the_owner();
@@ -221,10 +227,11 @@ impl<D: BlockDevice> Served<D> {
         }
         let next = self.names.keys().last().map_or(LABEL, |n| *n) + 1;
         let entity = [NAMES, name].concat();
+        let number = self.last_number();
         let db = self.guard.as_the_owner();
         let now = db.now(time).valid;
         let writes = [Write::from_now_on(entity.as_bytes(), NUMBER_OF_THE_NAME, SINCE_EVER, Value::Int(next as i64))];
-        let done = db.commit(now, &[Tx { partition: db.partition(), tenant: THE_ONLY_TENANT, writes: &writes, ..Default::default() }])?;
+        let done = db.commit(now, &[Tx { partition: db.partition(), tenant: THE_ONLY_TENANT, writes: &writes, id: its_own_id(self.writes_as, number).as_bytes(), ..Default::default() }])?;
         if !matches!(done[..], [Committed::At { .. }]) {
             return Err(format!("the name `{name}` can't be written: {done:?}").into());
         }
@@ -291,11 +298,13 @@ impl<D: BlockDevice> Served<D> {
             numbers.push(self.number_of(attribute, time)?);
         }
         let expects: Vec<Expect> = expected.iter().map(|(entity, attribute, since, _)| Expect { nothing_new_in: Place { attribute: *attribute, ..place(entity) }, since: *since }).collect();
-        let (id, note) = (text(question, "id")?, note_of(text(question, "note")?, &all, &numbers));
+        let (said, note) = (text(question, "id")?, note_of(text(question, "note")?, &all, &numbers));
         let time = self.a_moment_of_its_own(time);
+        let nobody_elses = its_own_id(self.writes_as, self.last_number());
         let mut session = self.session(user, time)?;
         let now = session.now().valid;
         let writes: Vec<Write> = all.iter().zip(&numbers).map(|((entity, _, value), n)| Write::from_now_on(entity.as_bytes(), *n, now, *value)).collect();
+        let id = if said.is_empty() { nobody_elses } else { said.into() };
         let done = session.commit(id.as_bytes(), note.as_bytes(), &expects, &writes)?;
         for w in self.guard.woken(time)? {
             let (Woken::SomethingChanged(id) | Woken::RightsChanged(id)) = w;
@@ -551,6 +560,9 @@ impl<D: BlockDevice> Served<D> {
     }
     pub(crate) fn transaction(&mut self, number: u64) -> Result<Option<Transaction>, Wrong> {
         Ok(self.guard.as_the_owner().transaction(number)?)
+    }
+    pub(crate) fn writes_as(&mut self, one_that_nobody_else_is: u64) {
+        self.writes_as = one_that_nobody_else_is;
     }
     pub(crate) fn keeps_what_it_saves_for_copies(&mut self) {
         self.guard.as_the_owner().keeps_what_it_saves_for_copies();

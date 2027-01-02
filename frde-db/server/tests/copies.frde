@@ -1,8 +1,11 @@
-use db_server::{asks_for_what_is_next, hears, Heard, Leader, Served, WHOEVER_HAS_THIS_COMPUTER};
+use db_server::{asks_for_what_is_next, hears, Heard, Leader, LeaderIs, Served, WHOEVER_HAS_THIS_COMPUTER};
 use db_sim::{Rng, SimDisk};
 use fos_json::{json, Value as Json};
 use frde_db::{ACopy, Db, Marks, Packs, Settings};
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::atomic::{AtomicU64, Ordering::Relaxed},
+};
 
 const ASKS_AGAIN_AFTER: i64 = 1_500;
 
@@ -13,8 +16,10 @@ fn a_new_one(seed: u64) -> SimDisk {
 }
 
 fn leads(disk: SimDisk) -> Leader<SimDisk, To> {
+    static LEADERS: AtomicU64 = AtomicU64::new(1);
     let o = Db::open(disk, no_marks).map_err(|(e, _)| e).unwrap();
-    Leader::new(Served::new(o.db).unwrap(), o.not_in_files_yet)
+    let what_it_is = LeaderIs { turn: 0, has_a_copy: true, nobody_else_writes_as: LEADERS.fetch_add(1, Relaxed) };
+    Leader::new(Served::new(o.db).unwrap(), o.not_in_files_yet, what_it_is)
 }
 fn follows(disk: SimDisk) -> ACopy<SimDisk> {
     ACopy::of(Db::open(disk, no_marks).map_err(|(e, _)| e).unwrap().db)
@@ -296,4 +301,38 @@ fn nobody_waits_for_a_copy_that_is_still_far_behind() {
     assert!(write(&mut leader, 1) && write(&mut leader, 2));
     leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &asks_for_what_is_next(&mut copy).unwrap(), To::TheCopy { connection: 0 }).map_err(|(why, _)| why).unwrap();
     assert!(write(&mut leader, 3) && !leader.may_hand_over());
+}
+
+#[test]
+fn two_that_wrote_other_things_in_the_same_millisecond_are_told_apart() {
+    let disk = a_new_one(3);
+    let (mut one, mut other) = (leads(disk.clone()), leads(disk));
+    for (leader, value) in [(&mut one, 1), (&mut other, 2)] {
+        leader.answers(WHOEVER_HAS_THIS_COMPUTER, 9, &json!({ "write": [["a", "is", value]] }), To::AProgram(1)).map_err(|(why, _)| why).unwrap();
+    }
+    let mut copy = follows(other.served.into_db().into_device());
+    assert_eq!(copy.last_number(), one.served.last_number());
+    one.answers(WHOEVER_HAS_THIS_COMPUTER, 9, &asks_for_what_is_next(&mut copy).unwrap(), To::TheCopy { connection: 0 }).map_err(|(why, _)| why).unwrap();
+    let lines = one.what_goes_out(9).into_iter().find(|(to, _)| *to != To::AProgram(1)).unwrap().1;
+    assert_eq!(hears(&mut copy, &lines[0]), Ok(Heard::StartsOver { has_something_else: true }));
+}
+
+#[test]
+fn only_one_that_is_known_to_be_behind_is_replaced_without_keeping_it() {
+    let mut copy = follows(a_new_one(1));
+    for (why, has_something_else) in [("it is too far behind", false), ("it has something else", true), ("a reason of a later version", true)] {
+        assert_eq!(hears(&mut copy, &json!({ "starts_over": why })), Ok(Heard::StartsOver { has_something_else }));
+    }
+}
+
+#[test]
+fn a_leader_that_was_busy_does_not_take_its_own_silence_for_that_of_the_copy() {
+    let disk = a_new_one(1);
+    let (mut leader, mut copy) = (leads(disk.clone()), follows(disk));
+    leader.answers(WHOEVER_HAS_THIS_COMPUTER, 1, &asks_for_what_is_next(&mut copy).unwrap(), To::TheCopy { connection: 0 }).map_err(|(why, _)| why).unwrap();
+    leader.was_busy_for(5_000);
+    leader.what_goes_out(5_001);
+    assert!(leader.copy_is_in_step());
+    leader.what_goes_out(9_001);
+    assert!(!leader.copy_is_in_step());
 }

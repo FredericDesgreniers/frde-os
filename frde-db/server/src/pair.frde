@@ -1,12 +1,12 @@
 use crate::{
-    copies::{asks_for_what_is_next, hears, Heard},
+    copies::{asks_for_what_is_next, hears, says_which, Heard},
     file::{open, with_another_ending, OnDisk},
     served::Wrong,
     socket::{now, says_it_and_starts_again, Mailbox, Said},
 };
 use db_client::Lines;
 use fos_json::{json, Value as Json};
-use frde_db::{ACopy, DbError};
+use frde_db::{ACopy, DbError, Stopped};
 use std::{
     fs::{self, File},
     io::{Read, Write},
@@ -26,6 +26,7 @@ const LOOKS_FOR_IT_AGAIN_AFTER: Duration = Duration::from_secs(1);
 pub struct Other {
     pub reached_by: String,
     pub it_reaches_us_by: String,
+    pub turn: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -40,13 +41,13 @@ impl Role<'_> {
     }
     fn read(&self, what: &str) -> Option<Other> {
         let said = fs::read_to_string(with_another_ending(self.0, what)).ok()?;
-        let (reached_by, it_reaches_us_by) = said.trim_end().split_once('\n')?;
-        Some(Other { reached_by: reached_by.into(), it_reaches_us_by: it_reaches_us_by.into() })
+        let mut lines = said.lines();
+        Some(Other { reached_by: lines.next()?.into(), it_reaches_us_by: lines.next()?.into(), turn: lines.next()?.parse().ok()? })
     }
     fn write(&self, what: &str, other: &Other) -> Result<(), String> {
         let (path, new) = (with_another_ending(self.0, what), with_another_ending(self.0, &format!("{what}.new")));
         let written = File::create(&new).and_then(|mut file| {
-            file.write_all(format!("{}\n{}\n", other.reached_by, other.it_reaches_us_by).as_bytes())?;
+            file.write_all(format!("{}\n{}\n{}\n", other.reached_by, other.it_reaches_us_by, other.turn).as_bytes())?;
             file.sync_all()
         });
         written.and_then(|()| fs::rename(&new, &path)).and_then(|()| self.is_kept()).map_err(|e| format!("{}: {e}", path.display()))
@@ -68,20 +69,24 @@ impl Role<'_> {
     }
     pub fn now_copies_from(&self, other: &Other) -> Result<(), String> {
         self.write(COPIES_FROM, other)?;
-        self.is_gone(IS_COPIED_TO)
+        let _it_no_longer_counts = self.is_gone(IS_COPIED_TO);
+        Ok(())
+    }
+    pub fn turn(&self) -> u64 {
+        self.copies_from().or(self.is_copied_to()).map_or(0, |o| o.turn)
     }
     pub fn now_is_copied_to(&self, other: &Other) -> Result<(), String> {
         if self.is_copied_to().as_ref() == Some(other) { Ok(()) } else { self.write(IS_COPIED_TO, other) }
     }
-    fn now_leads(&self, the_one_before: &Other) -> Result<(), String> {
-        self.write(IS_COPIED_TO, the_one_before)?;
+    fn now_leads(&self, the_one_before: &Other, turn: u64) -> Result<(), String> {
+        self.write(IS_COPIED_TO, &Other { turn, ..the_one_before.clone() })?;
         self.is_gone(COPIES_FROM)
     }
 
     // WHY: if the copy took over while this one was off, two would write. So whoever led asks before it writes again.
     pub fn follows_if_the_other_leads_now(&self, database: u64) -> Result<bool, String> {
         let Some(other) = self.is_copied_to().filter(|_| self.copies_from().is_none()) else { return Ok(false) };
-        let leads = asks_the_other(&other.reached_by, "copies").is_ok_and(|says| says["leads"] == true && says["database"] == database.to_string());
+        let leads = asks_the_other(&other.reached_by, "copies").is_ok_and(|says| says["leads"] == true && says["database"] == database.to_string() && other.goes_before_us(says["turn"].as_u64()));
         if leads {
             self.now_copies_from(&other)?;
         }
@@ -90,11 +95,16 @@ impl Role<'_> {
 }
 
 impl Other {
-    pub fn that_is(reached_by: &str, it_reaches_us_by: &str) -> Result<Other, String> {
+    // WHY: both may ask at the same moment, and exactly one has to follow, also if both took over without the other.
+    pub fn goes_before_us(&self, its_turn: Option<u64>) -> bool {
+        its_turn.is_some_and(|its| (its, &self.reached_by) > (self.turn, &self.it_reaches_us_by))
+    }
+
+    pub fn that_is(reached_by: &str, it_reaches_us_by: &str, turn: u64) -> Result<Other, String> {
         if [reached_by, it_reaches_us_by].iter().any(|how| how.trim().is_empty() || how.contains('\n')) {
             return Err("each computer needs a command of one line that reaches the other".into());
         }
-        Ok(Other { reached_by: reached_by.into(), it_reaches_us_by: it_reaches_us_by.into() })
+        Ok(Other { reached_by: reached_by.into(), it_reaches_us_by: it_reaches_us_by.into(), turn })
     }
 }
 
@@ -156,8 +166,30 @@ impl Drop for Connection {
     }
 }
 
-// WHY: what is there may be the only place with something that was told. It's only left out if this one was just behind.
-fn starts_from_what_the_leader_has(role: Role, how: &str, has_something_else: bool) -> Result<(), String> {
+struct HasNow {
+    database: u64,
+    number: u64,
+    which: String,
+}
+
+fn has_what_it_should(arrived: &Path, has_now: Option<&HasNow>, has_something_else: bool) -> Result<(), String> {
+    if !fs::symlink_metadata(arrived).is_ok_and(|m| m.is_file()) {
+        return Err("what arrived isn't a database".into());
+    }
+    let mut db = open(arrived)?;
+    let Some(now) = has_now else { return Ok(()) };
+    if db.salt() != now.database {
+        return Err("another database arrived".into());
+    }
+    let mut goes_on_from_ours = || db.transaction(now.number).map(|t| t.is_some() && says_which(now.number, t) == now.which).map_err(|e| format!("what arrived can't be read: {e:?}"));
+    if !has_something_else && now.number > 0 && !goes_on_from_ours()? {
+        return Err("what arrived lacks something that is here".into());
+    }
+    Ok(())
+}
+
+// WHY: what is there may be the only place with something that was told. It's only left out if what arrived has all of it.
+fn starts_from_what_the_leader_has(role: Role, how: &str, has_now: Option<&HasNow>, has_something_else: bool) -> Result<(), String> {
     let says = |e: std::io::Error| e.to_string();
     let (arrives, here) = (with_another_ending(role.0, "arrives"), role.0);
     let _ = fs::remove_dir_all(&arrives);
@@ -170,6 +202,7 @@ fn starts_from_what_the_leader_has(role: Role, how: &str, has_something_else: bo
         return Err("what the other computer has didn't arrive whole".into());
     }
     let new = fs::read_dir(&arrives).map_err(says)?.next().ok_or("nothing arrived")?.map_err(says)?.path();
+    has_what_it_should(&new, has_now, has_something_else)?;
     File::open(&new).and_then(|f| f.sync_all()).map_err(says)?;
     if has_something_else && here.exists() {
         fs::rename(here, with_another_ending(here, &format!("apart-{}", now()))).map_err(says)?;
@@ -227,9 +260,17 @@ impl Follows<'_> {
     }
 
     fn opens(&mut self, starts_over_with_something_else: Option<bool>) -> bool {
+        let has_now = self.copy.as_mut().and_then(|c| {
+            let (database, number) = (c.salt(), c.last_number());
+            Some(HasNow { database, number, which: says_which(number, c.transaction(number).ok()?) })
+        });
+        if starts_over_with_something_else.is_some() && has_now.is_none() {
+            self.hangs_up("what is here can't be read".into());
+            return false;
+        }
         (self.copy, self.to_the_leader) = (None, None);
         let arrives = starts_over_with_something_else.or((!self.role.0.exists()).then_some(false));
-        let is_there = arrives.map_or(Ok(()), |something_else| starts_from_what_the_leader_has(self.role, &self.leader.reached_by, something_else));
+        let is_there = arrives.map_or(Ok(()), |something_else| starts_from_what_the_leader_has(self.role, &self.leader.reached_by, has_now.as_ref(), something_else));
         match is_there.and_then(|()| open(self.role.0)) {
             Ok(db) => {
                 (self.copy, self.tries_again_at) = (Some(ACopy::of(db)), Instant::now());
@@ -237,6 +278,7 @@ impl Follows<'_> {
             }
             Err(why) => {
                 self.hangs_up(why);
+                self.copy = self.role.0.exists().then(|| open(self.role.0).ok().map(ACopy::of)).flatten();
                 false
             }
         }
@@ -261,6 +303,9 @@ impl Follows<'_> {
         }
         match hears(copy, line) {
             Ok(Heard::GoesOn) if line.get("number").is_some() => {
+                if let Err(why) = self.knows_the_turn(line) {
+                    return self.hangs_up(why);
+                }
                 (self.last_heard, self.trouble) = (Some(now()), None);
                 self.asks();
             }
@@ -274,8 +319,33 @@ impl Follows<'_> {
         }
     }
 
+    fn knows_the_turn(&mut self, line: &Json) -> Result<(), String> {
+        let turn = line["turn"].as_u64().unwrap_or(0);
+        if turn > self.leader.turn {
+            let leader = Other { turn, ..self.leader.clone() };
+            self.role.now_copies_from(&leader)?;
+            self.leader = leader;
+        }
+        Ok(())
+    }
+
+    // WHY: after an error while saving nobody knows what was saved until the database is opened again, which is what starting again does.
+    fn works_in_the_background(&mut self) -> bool {
+        match self.copy.as_mut().map_or(Ok(false), |c| c.step()) {
+            Ok(more) => more,
+            Err(DbError::Failed) => {
+                eprintln!("The disk couldn't save something. Is it full?");
+                exit(1);
+            }
+            Err(why) => {
+                self.trouble = Some(format!("the copy can't tidy up: {why:?}"));
+                false
+            }
+        }
+    }
+
     fn how_it_goes(&self) -> Json {
-        json!({ "leads": false, "copies_from": self.leader.reached_by, "last_heard": self.last_heard, "trouble": self.trouble, "database": self.copy.as_ref().map(|c| c.salt().to_string()), "number": self.copy.as_ref().map(|c| c.last_number()) })
+        json!({ "leads": false, "turn": self.leader.turn, "copies_from": self.leader.reached_by, "last_heard": self.last_heard, "trouble": self.trouble, "database": self.copy.as_ref().map(|c| c.salt().to_string()), "number": self.copy.as_ref().map(|c| c.last_number()) })
     }
 
     // WHY: two that write at a time would each lose what the other saved. So the one that leads has to have stopped, or whoever asks has to say that it's gone.
@@ -283,20 +353,22 @@ impl Follows<'_> {
         let (has, database) = self.copy.as_ref().map(|c| (c.last_number(), c.salt().to_string())).ok_or("there is nothing here yet")?;
         let how = &self.leader.reached_by;
         let is_the_same = |says: Json| if says["database"] == database { Ok(says) } else { Err("it has another database now".to_string()) };
-        match asks_the_other(how, "copies").and_then(is_the_same) {
+        let (last, turn) = match asks_the_other(how, "copies").and_then(is_the_same) {
             Ok(says) if without_the_other && says["leads"] == true => return Err("the other computer is there and leads, so take over with it".into()),
             Ok(says) => {
+                let turn = says["turn"].as_u64().unwrap_or(0);
                 let says = if says["leads"] == true { asks_the_other(how, "hands-over")? } else { says };
-                let last = says["number"].as_u64().ok_or(says["error"].as_str().unwrap_or("it doesn't say what it has last"))?;
-                if last > has {
-                    return Err(format!("the other computer has {last} and this one only {has}, so wait until it caught up"));
-                }
+                (says["number"].as_u64().ok_or(says["error"].as_str().unwrap_or("it doesn't say what it has last"))?, turn)
             }
-            Err(_) if without_the_other => {}
+            Err(_) if without_the_other => (has, 0),
             Err(why) => return Err(format!("the other computer can't be asked ({why}). If it's off for good, or has lost its disk, take over with --without-the-other. What it was told since this one last heard from it is missing then")),
+        };
+        let copy = self.copy.take().ok_or("there is nothing here yet")?;
+        if let Err((_, copy)) = copy.becomes_the_one_that_writes(Stopped { last_number: last }) {
+            self.copy = Some(copy);
+            return Err(format!("the other computer has {last} and this one only {has}, so wait until it caught up"));
         }
-        self.copy = None;
-        self.role.now_leads(&self.leader)?;
+        self.role.now_leads(&self.leader, self.leader.turn.max(turn) + 1)?;
         Ok(has)
     }
 }
@@ -325,7 +397,7 @@ pub fn copies(file: &Path, leader: Other, said: &Arc<Mailbox<Said>>) -> ! {
                 }
             }
             Some(_) => {}
-            None => has_more_to_do = f.copy.as_mut().is_some_and(|c| c.step().unwrap_or(false)),
+            None => has_more_to_do = f.works_in_the_background(),
         }
     }
 }

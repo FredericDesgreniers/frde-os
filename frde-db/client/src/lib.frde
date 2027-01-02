@@ -19,5 +19,5 @@ mod write;
 pub use client::{folder_of_this_computer, Change, Client, Event, Events, Fact, Known, Moment, Step};
 pub use follow::{Follower, News};
 pub use lines::{Lines, LONGEST_QUESTION, SAYS_SOMETHING_AT_LEAST_EVERY};
-pub use patience::NotDone;
+pub use patience::{at_random, NotDone};
 pub use write::{Write, Written};

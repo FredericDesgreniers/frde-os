@@ -115,14 +115,14 @@ and `ssh <this one>` there once. If `desk` knows this computer by another name t
 It refuses if `desk` has a database of its own, or reaches another computer than this one.
 
 - **What was told is on both.** While the copy is in step, nobody hears that something is saved, or sees it, before the copy has it on its disk too. That makes a write take about 10 ms longer.
-- **If the copy is silent for 2 seconds, this computer goes on alone.** The copy catches up by itself once it's back, and nobody waits for it until then. If more than 64 MB is new, or this one started again meanwhile, it may take all of it again.
+- **If the copy is silent for 2 seconds, this computer goes on alone.** The copy catches up by itself once it's back, and nobody waits for it until then. If more than 64 MB is new, or this one started again meanwhile, it may take all of it again, which it looks at before it gives up its own. Where the file system can't copy a file at once (XFS and Btrfs can), everybody waits while that is made ready.
 - **`frde-db copies`** says on either which one leads, whether the copy is in step, how far each is, and what the trouble is. Nobody is told by themselves when a copy falls silent, so look there.
 - **To switch, run `frde-db takes-over` on the copy.** The other one stops first and follows from then on. Nothing is missing, and it takes about a second.
-- **If the one that leads is gone,** run `frde-db takes-over --without-the-other` on the copy. Nothing that was told while it was in step is missing. What the other one said while it was alone is. Never do it only because the network is gone: then both would lead, and what one of them saved meanwhile is put aside later.
+- **If the one that leads is gone,** run `frde-db takes-over --without-the-other` on the copy. Nothing that was told while it was in step is missing. What the other one said while it was alone is. Never do it only because the network is gone: then both would lead, and what one of them saved meanwhile is put aside later. If that happened, the one that took over last goes on, and the other follows. Each knows how often the lead changed hands, as `turn` in `frde-db copies`. If the network goes in the middle of a switch, neither leads: run `takes-over` again.
 - **Nothing takes over by itself.** With two computers, neither can tell whether the other is off or only out of reach.
 - **When the old one comes back,** it asks the other first, follows if that one leads now, and takes what it lacks. If it has something that the other never had, its whole file stays beside the new one as `database.apart-<time>`, and nothing of it is used. While it can't reach the other, starting takes up to 5 seconds, and it leads, and asks again every 30 seconds.
 - **Programs on the copy get an error** that says so. They don't reach the other computer by themselves.
-- **`./do database` updates the copy first**, so that it's never the older one, and changes nothing here if the new program doesn't answer there. On the copy it only updates that one.
+- **`./do database` updates the copy first**, so that it's never the older one, and changes nothing here if the new program can't read the database there. On the copy it only updates that one, so do it on the one that leads too, before you switch.
 - Both computers trust each other with everything: whoever may come in by ssh may do all. There can be one copy. Which role a computer has is in `database.copies-from` and `database.copied-to` beside the database.
 
 ## Copies

@@ -106,6 +106,8 @@ attacks = [
     "frde-db/server/tests/copies.frde a_copy_never_follows_another_database",
     "frde-db/server/tests/copies.frde whatever_a_copy_hears_it_goes_on",
     "frde-db/server/tests/service.frde whatever_is_asked_it_goes_on",
+    "frde-db/server/tests/two_computers.frde what_arrives_never_takes_the_place_of_a_database_unless_it_goes_on_from_it",
+    "frde-db/server/tests/two_computers.frde whoever_asks_about_another_database_is_not_written_down_as_the_copy",
 ]
 
 # The cryptography, which stays Rust. The tests reach it as the system does, through the piece that rustc makes of it.

@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 pub const IS_AWAY_AFTER: i64 = 2_000;
 pub const HEARS_SOMETHING_EVERY: i64 = 500;
 const BYTES_KEPT_FOR_ONE_THAT_IS_BEHIND: usize = 64 << 20;
+const IS_TOO_FAR_BEHIND: &str = "it is too far behind";
 const BYTES_SENT_AT_ONCE: usize = 4 << 20;
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -21,7 +22,7 @@ fn from_hex(text: &str) -> Option<Vec<u8>> {
 }
 
 // WHY: two that both wrote have other things under the same number. So whoever asks for what comes next says what they have there.
-fn says_which(number: u64, t: Option<Transaction>) -> String {
+pub(crate) fn says_which(number: u64, t: Option<Transaction>) -> String {
     let Some(t) = t else { return format!("{number}") };
     let mut sum: u64 = 0xcbf2_9ce4_8422_2325;
     for b in t.time.to_le_bytes().iter().chain(&t.by).chain(&t.id).chain(&t.note) {
@@ -42,19 +43,31 @@ struct Held<T> {
     lines: Lines,
 }
 
+// WHY: after both led for a while, the one that took over last is right. So each knows how often the lead changed hands.
+#[derive(Clone, Copy, Debug)]
+pub struct LeaderIs {
+    pub turn: u64,
+    pub has_a_copy: bool,
+    pub nobody_else_writes_as: u64,
+}
+
 // WHY: what somebody was told has to be there after the other computer took over. So while the copy is in step, nobody hears of anything that it doesn't have.
 pub struct Leader<D, T> {
     pub served: Served<D>,
+    what_it_is: LeaderIs,
     recent: VecDeque<SavedRecord>,
+    bytes_of_recent: usize,
     copy: Option<Copy>,
     asks_for_more: Option<(i64, T)>,
     held: VecDeque<Held<T>>,
 }
 
 impl<D: BlockDevice, T> Leader<D, T> {
-    pub fn new(mut served: Served<D>, not_in_files_yet: Vec<SavedRecord>) -> Leader<D, T> {
+    pub fn new(mut served: Served<D>, not_in_files_yet: Vec<SavedRecord>, what_it_is: LeaderIs) -> Leader<D, T> {
+        served.writes_as(what_it_is.nobody_else_writes_as);
         served.keeps_what_it_saves_for_copies();
-        Leader { served, recent: not_in_files_yet.into(), copy: None, asks_for_more: None, held: VecDeque::new() }
+        let bytes_of_recent = not_in_files_yet.iter().map(|r| r.record.len()).sum();
+        Leader { served, what_it_is, recent: not_in_files_yet.into(), bytes_of_recent, copy: None, asks_for_more: None, held: VecDeque::new() }
     }
 
     pub fn answers(&mut self, user: &[u8], time: i64, question: &Json, to: T) -> Result<(), (Wrong, T)> {
@@ -85,22 +98,33 @@ impl<D: BlockDevice, T> Leader<D, T> {
     }
 
     fn keeps_what_was_saved(&mut self) {
-        self.recent.extend(self.served.take_for_copies());
-        let mut bytes: usize = self.recent.iter().map(|r| r.record.len()).sum();
-        while bytes > BYTES_KEPT_FOR_ONE_THAT_IS_BEHIND {
-            bytes -= self.recent.pop_front().map_or(0, |r| r.record.len());
+        for r in self.served.take_for_copies() {
+            self.bytes_of_recent += r.record.len();
+            self.recent.push_back(r);
+        }
+        let keeps = if self.what_it_is.has_a_copy { BYTES_KEPT_FOR_ONE_THAT_IS_BEHIND } else { 0 };
+        while self.bytes_of_recent > keeps {
+            self.bytes_of_recent -= self.recent.pop_front().map_or(0, |r| r.record.len());
         }
     }
 
+    // WHY: who lost its disk may have begun a new one. A copy that started over with that would give up the only good one.
+    pub fn is_asked_by_a_copy_of_it(&self, question: &Json) -> Result<(), Wrong> {
+        if question["database"].as_str() != Some(&self.served.salt().to_string()) {
+            return Err("this is another database, and not the one that you are a copy of".into());
+        }
+        Ok(())
+    }
+
     fn a_copy_asks(&mut self, time: i64, question: &Json, to: T) -> Result<(), (Wrong, T)> {
+        if let Err(why) = self.is_asked_by_a_copy_of_it(question) {
+            return Err((why, to));
+        }
+        self.what_it_is.has_a_copy = true;
         self.keeps_what_was_saved();
         let (Some(has), Some(which)) = (question["records_after"].as_u64(), question["which"].as_str()) else {
             return Err(("a copy says which transaction it has".into(), to));
         };
-        // WHY: who lost its disk may have begun a new one. A copy that started over with that would give up the only good one.
-        if question["database"].as_str() != Some(&self.served.salt().to_string()) {
-            return Err(("this is another database, and not the one that you are a copy of".into(), to));
-        }
         let last = self.served.last_number();
         let here = if has > last { Ok(None) } else { self.served.transaction(has).map(|t| Some(says_which(has, t))) };
         let is_the_same = match here {
@@ -110,8 +134,8 @@ impl<D: BlockDevice, T> Leader<D, T> {
         let can_go_on = has == last || self.recent.iter().any(|r| r.after == has);
         if !is_the_same || !can_go_on {
             (self.copy, self.asks_for_more) = (None, None);
-            let why = if is_the_same { "it is too far behind" } else { "it has something else" };
-            self.held.push_front(Held { until_the_copy_has: 0, to, lines: vec![json!({ "starts_over": why, "number": last })] });
+            let why = if is_the_same { IS_TOO_FAR_BEHIND } else { "it has something else" };
+            self.held.push_front(Held { until_the_copy_has: 0, to, lines: vec![json!({ "starts_over": why, "number": last, "turn": self.what_it_is.turn })] });
             return Ok(());
         }
         let was_in_step = self.copy_is_in_step();
@@ -124,18 +148,25 @@ impl<D: BlockDevice, T> Leader<D, T> {
         self.copy.as_ref().is_some_and(|c| c.is_in_step)
     }
 
+    // WHY: what the copy said meanwhile wasn't read yet, so that time is no silence of the copy.
+    pub fn was_busy_for(&mut self, time: i64) {
+        if let Some(c) = &mut self.copy {
+            c.heard_at += time;
+        }
+    }
+
     pub fn a_copy_was_heard(&self) -> bool {
         self.copy.is_some()
     }
 
     // WHY: whoever takes over goes on from the last number here. So nothing may be on its way that the copy doesn't have.
     pub fn may_hand_over(&self) -> bool {
-        self.held.is_empty() && self.copy.as_ref().is_some_and(|c| c.is_in_step && c.has == self.served.last_number())
+        self.held.is_empty() && self.copy.as_ref().is_some_and(|c| c.has == self.served.last_number())
     }
 
     pub fn how_it_goes(&self, time: i64) -> Json {
         let copy = self.copy.as_ref().map(|c| json!({ "in_step": c.is_in_step, "number": c.has, "heard_ms_ago": time - c.heard_at }));
-        json!({ "leads": true, "copy": copy, "database": self.served.salt().to_string(), "number": self.served.last_number() })
+        json!({ "leads": true, "turn": self.what_it_is.turn, "copy": copy, "database": self.served.salt().to_string(), "number": self.served.last_number() })
     }
 
     pub fn what_goes_out(&mut self, time: i64) -> Vec<(T, Lines)> {
@@ -163,7 +194,7 @@ impl<D: BlockDevice, T> Leader<D, T> {
             bytes += r.record.len();
             lines.push(json!({ "record": to_hex(&r.record) }));
         }
-        lines.push(json!({ "number": self.served.last_number(), "in_step": self.copy_is_in_step() }));
+        lines.push(json!({ "number": self.served.last_number(), "in_step": self.copy_is_in_step(), "turn": self.what_it_is.turn }));
         lines
     }
 }
@@ -181,7 +212,7 @@ pub fn asks_for_what_is_next<D: BlockDevice>(copy: &mut ACopy<D>) -> Result<Json
 
 pub fn hears<D: BlockDevice>(copy: &mut ACopy<D>, line: &Json) -> Result<Heard, Wrong> {
     if let Some(why) = line["starts_over"].as_str() {
-        return Ok(Heard::StartsOver { has_something_else: why == "it has something else" });
+        return Ok(Heard::StartsOver { has_something_else: why != IS_TOO_FAR_BEHIND });
     }
     if let Some(why) = line["error"].as_str() {
         return Err(why.into());
