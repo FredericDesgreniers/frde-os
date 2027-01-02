@@ -514,8 +514,9 @@ pub fn run(landing: bool) {
         let its = part();
         let built = s.spawn(move || {
             steps::begins("the kernel and the web page");
-            let built = lang::make_the_system(landing).and_then(|()| if landing { e2e::gets_ready_while_a_landing_is_checked() } else { Ok(()) });
+            let built = lang::make_the_system(landing);
             drop(its);
+            let built = built.and_then(|()| if landing { e2e::gets_ready_while_a_landing_is_checked() } else { Ok(()) });
             let built = built.and_then(|()| lang::try_the_page());
             steps::ends("the kernel and the web page", built.is_ok(), built.as_ref().err().map_or("", |why| why));
             match built {
