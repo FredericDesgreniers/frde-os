@@ -118,10 +118,7 @@ impl Computer {
             there_at_once(is, &to)?;
             lasts(&self.copies())?;
         }
-        self.has_to_have_at_least(at)
-    }
-    fn has_to_have_at_least(&self, at: NumberOfTheNewestWrite) -> Res<()> {
-        only_for_its_owner(&self.copies())?;
+        // WHY: more than a copy has may never be asked for, or a copy that is put back is refused.
         if at > self.has_to_have() {
             puts(&self.copies().join(HAS_TO_HAVE), at.to_string().as_bytes(), false)?;
         }
@@ -276,6 +273,9 @@ impl Computer {
     }
 
     fn starts(&self) -> Res<()> {
+        if self.is_lost() {
+            return Err(self.what_to_do_after_a_loss());
+        }
         self.systemctl(&["daemon-reload"])?;
         self.systemctl(&["enable", "--quiet", SOCKET.0, SERVICE.0])?;
         let one_from_before_made_its_socket_itself = self.systemctl(&["is-active", "--quiet", SOCKET.0]).is_err();
@@ -343,8 +343,9 @@ impl Computer {
                 if self.is_lost() { self.what_to_do_after_a_loss() } else { where_to_look(format!("The new database doesn't work with a copy of what is there, so it wasn't installed.\n{why}{and_before}")) }
             })?;
         }
-        if works {
-            self.has_to_have_at_least(self.newest_write(&now, &self.data())?)?;
+        // WHY: the trial takes a while, and others write meanwhile.
+        if works && !update.is_there() {
+            can_go_on(&now)?;
         }
         let went = update.goes_after(&left);
         if went.is_ok() || !update.began.is_file() {
@@ -377,6 +378,9 @@ case $1 in
   serve)
     [ -e "$file" ] || : > "$file"
     echo "$version in $FRDE_DB" >> "$HOME/served"
+    case $FRDE_DB in
+      *-trial/new) real=$HOME/.local/share/frde-db; if [ -e "$HOME/writes-during-a-trial" ] && read -r it < "$real/serves" && [ -e "/proc/$it/stat" ]; then cat "$HOME/writes-during-a-trial" >> "$real/database"; rm "$HOME/writes-during-a-trial"; fi;;
+    esac 2> /dev/null
     case "$wrong $FRDE_DB" in "never starts on a copy"*-trial/*|"never starts for real"*/frde-db) exit 1;; esac
     [ "$wrong" != "only reads its own form" ] || ! grep -q form "$file" || exit 1
     case "$wrong $FRDE_DB" in
@@ -613,15 +617,18 @@ esac
             let Some(those) = all.get(nth) else { return };
             let w = begins();
             let mut confirmed: Vec<String> = FACTS.lines().map(String::from).collect();
-            let mut somebody_writes = |w: &World, what: String| {
+            let somebody_writes = |w: &World, confirmed: &mut Vec<String>, what: String| {
                 let works = w.computer.is_on() && w.computer.newest_write(&w.computer.program(), &w.computer.data()).is_ok();
                 if works && w.computer.asks(&w.computer.program(), &w.computer.data(), &["put", &what, "is=there"]).is_ok() { confirmed.push(what) }
             };
             w.version("new", those[1]);
             w.dies_while_it_gets_the_new_one(nth % MOMENTS);
+            let writes_during_a_trial = w.computer.home.join("writes-during-a-trial");
             for (n, wrong) in those.iter().chain(those).enumerate() {
-                somebody_writes(&w, format!("write{n}"));
+                somebody_writes(&w, &mut confirmed, format!("write{n}"));
+                write(&writes_during_a_trial, format!("during{n}\n")).unwrap();
                 let _ = w.computer.gets(&w.version(&format!("v{n}"), wrong));
+                if !writes_during_a_trial.exists() { confirmed.push(format!("during{n}")) }
                 assert!(!w.computer.is_lost() || !w.computer.is_on(), "{those:?}: it says that it's off");
             }
             w.a_person_does_what_it_says_until_a_good_one_works();
