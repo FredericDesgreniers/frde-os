@@ -187,6 +187,13 @@ code = "self.belongs_again_to_whoever_made_it(ev.for_turn(), *view, name, *is_ag
 without = "let _ = (view, name, is_again_as_after_event);"
 test = "crates/sim/tests/screen.frde undoing_everything_ends_at_the_start"
 
+[[rule]]
+rule = "A disk of an earlier version is told of the apps that it was never told of"
+file = "crates/harness/src/kept.frde"
+code = "facts.entry(entity).or_insert(fact);"
+without = "_ = (entity, fact);"
+test = "crates/sim/tests/look.frde a_disk_that_was_never_told_of_its_apps_is_told_with_the_next_event"
+
 # Erasing
 
 [[rule]]

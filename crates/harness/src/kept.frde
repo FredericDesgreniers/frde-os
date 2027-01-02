@@ -9,6 +9,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use fos_app::Input;
 use fos_json::{FromJson, ObjectOut, ToFields, ToJson};
 use frde_db::{empty_the_start_if_it_is_of_an_old_disk, mark, note_in, At, BlockDevice, Change, Committed, Db, DbError, Forgetting, Forgotten, Grant, Guard, Lent, Marks, OpenError, Packs, Place, Redacts, Rights, Row, Settings, Start, Transaction, Tx, Used, Value, Which, Write, FOREVER};
 
@@ -58,7 +59,7 @@ const BYTES_OF_EVENTS_FOR_EACH_OF_A_SAVED_STATE: usize = 8;
 const PART_OF_THE_DISK_FOR_EVENTS_WITHOUT_A_SAVED_STATE: u64 = 16;
 const PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE: u64 = 8;
 const SMALL_ENOUGH_TO_SAVE_WITH_EACH_CHANGE: usize = 1024;
-const BYTES_OF_A_FILE_FOR_EACH_OF_ITS_EVENT: usize = 8;
+const BYTES_OF_A_THING_FOR_EACH_OF_ITS_EVENT: usize = 8;
 const MEMORY_FOR_WHAT_WAS_READ: usize = 8 << 20;
 const LOOK_FOR_DAMAGE_EVERY_MS: u64 = 10_000;
 const TRY_TO_ERASE_AGAIN_AFTER_MS: u64 = 600_000;
@@ -94,6 +95,10 @@ fn read_file(b: &[u8]) -> Option<File> {
 pub(crate) fn content_of<'a>(entity: &[u8], value: &'a [u8]) -> &'a [u8] {
     let end_of_what_is_about_it = value.iter().position(|b| *b == b'\n').filter(|_| entity.starts_with(OF_FILES));
     end_of_what_is_about_it.map_or(value, |end| &value[end + 1..])
+}
+
+fn write_view(v: &View) -> Vec<u8> {
+    fos_json::to_vec(v)
 }
 
 type FieldsAsWritten = BTreeMap<String, Vec<u8>>;
@@ -133,30 +138,60 @@ pub(crate) struct FileChange {
     now: Option<File>,
 }
 
-pub(crate) fn apply_and_say_which_files_changed(state: &mut State, ev: &Event) -> Vec<FileChange> {
+enum ViewNow {
+    Gone,
+    SmallEnough(Rc<View>),
+    KeptLater,
+}
+struct ViewChange {
+    name: String,
+    now: ViewNow,
+}
+
+pub(crate) struct Changes {
+    files: Vec<FileChange>,
+    views: Vec<ViewChange>,
+}
+
+fn most_to_save_with(bytes_of_the_event: usize) -> usize {
+    SMALL_ENOUGH_TO_SAVE_WITH_EACH_CHANGE.max(bytes_of_the_event * BYTES_OF_A_THING_FOR_EACH_OF_ITS_EVENT)
+}
+
+pub(crate) fn apply_and_say_what_changed(state: &mut State, ev: &Event, bytes_of_the_event: usize) -> Changes {
     let paths = match &ev.body {
         Body::FileWritten { path, .. } | Body::FileEdited { path, .. } | Body::FileDeleted { path } => vec![path.clone()],
         Body::EraseStarted { path } => state.files_that_may_quote(path).into_iter().chain([path.clone()]).collect(),
         Body::Rewound { back, .. } => back.iter().filter(|b| !b.view).map(|b| b.name.clone()).collect(),
         _ => vec![],
     };
+    state.views_that_changed.clear();
     state.apply(ev);
     let paths: BTreeSet<String> = paths.into_iter().collect();
-    paths.into_iter().map(|path| FileChange { now: state.files.get(&path).cloned(), path }).collect()
+    let files = paths.into_iter().map(|path| FileChange { now: state.files.get(&path).cloned(), path }).collect();
+    let happens_many_times_a_second = matches!(ev.body, Body::AppRan { input: Input::Tick, .. });
+    let views = core::mem::take(&mut state.views_that_changed).into_iter().map(|name| {
+        let now = match state.views.get(&name) {
+            None => ViewNow::Gone,
+            Some(v) if !happens_many_times_a_second && v.bytes_of_what_it_has() <= most_to_save_with(bytes_of_the_event) => ViewNow::SmallEnough(v.clone()),
+            Some(_) => ViewNow::KeptLater,
+        };
+        ViewChange { name, now }
+    }).collect();
+    Changes { files, views }
 }
 
 pub(crate) struct Happened {
     pub number: u64,
     pub ev: Event,
     pub raw: Vec<u8>,
-    pub files: Vec<FileChange>,
+    pub changes: Changes,
 }
 
 #[derive(Clone, PartialEq)]
 enum Fact {
     Is(Vec<u8>),
     Gone,
-    // WHY: a small change of a large file only says that there was one. Then what it was is worked out from the state before.
+    // WHY: a small change of something large only says that there was one. Then what it was is worked out from the state before.
     IsInTheStateOfThen,
 }
 type Facts = BTreeMap<Vec<u8>, Fact>;
@@ -175,7 +210,7 @@ impl Fact {
 struct SavedState {
     after: u64,
     fields: FieldsAsWritten,
-    views: BTreeMap<String, Rc<View>>,
+    views_to_save: BTreeSet<String>,
     files_to_save: BTreeSet<String>,
     bytes: usize,
     events_since: u64,
@@ -183,10 +218,10 @@ struct SavedState {
 }
 
 impl SavedState {
-    fn note(&mut self, bytes_of_the_event: usize, files: Vec<FileChange>) -> Facts {
+    fn note(&mut self, bytes_of_the_event: usize, Changes { files, views }: Changes) -> Facts {
         self.events_since += 1;
         self.bytes_of_events_since += bytes_of_the_event;
-        let most = SMALL_ENOUGH_TO_SAVE_WITH_EACH_CHANGE.max(bytes_of_the_event * BYTES_OF_A_FILE_FOR_EACH_OF_ITS_EVENT);
+        let most = most_to_save_with(bytes_of_the_event);
         let mut out = Facts::new();
         for FileChange { path, now } in files {
             let fact = match now {
@@ -196,6 +231,17 @@ impl SavedState {
             };
             out.insert(name(OF_FILES, &path), fact.clone());
             if fact == Fact::IsInTheStateOfThen { self.files_to_save.insert(path) } else { self.files_to_save.remove(&path) };
+        }
+        for ViewChange { name: view, now } in views {
+            let fact = match now {
+                ViewNow::Gone => Fact::Gone,
+                ViewNow::SmallEnough(v) => Fact::Is(write_view(&v)),
+                ViewNow::KeptLater => Fact::IsInTheStateOfThen,
+            };
+            let is_said_already = if fact == Fact::IsInTheStateOfThen { !self.views_to_save.insert(view.clone()) } else { self.views_to_save.remove(&view); false };
+            if !is_said_already {
+                out.insert(name(OF_VIEWS, &view), fact);
+            }
         }
         out
     }
@@ -212,17 +258,16 @@ impl SavedState {
         for (k, v) in fields.iter().filter(|(k, v)| self.fields.get(*k) != Some(v)) {
             out.insert(name(OF_THE_REST, k), Fact::Is(v.clone()));
         }
-        for (k, v) in state.views.iter().filter(|(k, v)| self.views.get(*k).is_none_or(|old| !Rc::ptr_eq(old, v))) {
-            out.insert(name(OF_VIEWS, k), Fact::Is(fos_json::to_vec(&**v)));
-        }
         let gone = self.fields.keys().filter(|k| !fields.contains_key(*k)).map(|k| name(OF_THE_REST, k));
-        let gone = gone.chain(self.views.keys().filter(|k| !state.views.contains_key(*k)).map(|k| name(OF_VIEWS, k)));
         out.extend(gone.map(|k| (k, Fact::Gone)));
         for path in &self.files_to_save {
             out.insert(name(OF_FILES, path), state.files.get(path).map_or(Fact::Gone, |f| Fact::Is(write_file(f))));
         }
+        for view in &self.views_to_save {
+            out.insert(name(OF_VIEWS, view), state.views.get(view).map_or(Fact::Gone, |v| Fact::Is(write_view(v))));
+        }
         let bytes = out.values().map(|f| if let Fact::Is(b) = f { b.len() } else { 0 }).sum();
-        *self = SavedState { after: state.events, fields, views: state.views.clone(), bytes, ..Default::default() };
+        *self = SavedState { after: state.events, fields, bytes, ..Default::default() };
         out
     }
 }
@@ -351,6 +396,7 @@ pub struct Kept<D> {
     guard: Guard<D>,
     saved: SavedState,
     kinds_to_tell: Facts,
+    views_to_tell: Facts,
     erases: Option<(Erasing, Forgetting)>,
     tries_to_erase_again: Option<(Erasing, u64)>,
     looked_for_damage_at: u64,
@@ -370,7 +416,32 @@ pub(crate) enum CannotOpen {
     ThisVersionCantRead { event: u64 },
 }
 
-fn read_what_is_true_now<D: BlockDevice>(db: &mut Db<D>) -> Result<(State, SavedState, usize), CannotOpen> {
+type EventThatToldOfIt = u64;
+
+// WHY: an earlier version only saved apps with the whole state, so its disk may not know of one, or have it as it was before.
+fn views_that_the_disk_has_to_be_told<D: BlockDevice>(db: &mut Db<D>, state: &State, saved: &mut SavedState, should_know: BTreeMap<Vec<u8>, EventThatToldOfIt>) -> Facts {
+    let (known, mut out) = (all_that_is_known(db.last_number()), Facts::new());
+    for (entity, since) in should_know {
+        let Some(view) = entity.strip_prefix(OF_VIEWS).and_then(|v| core::str::from_utf8(v).ok()) else { continue };
+        let has_it_whole = db.get(THIS_MACHINE, &entity, EVERYTHING_OF_IT, known, |r| (r.number >= since).then_some(!matches!(r.value, Value::Bool(_)))).ok().flatten().flatten();
+        if has_it_whole != Some(true) {
+            saved.views_to_save.insert(view.into());
+        }
+        if has_it_whole.is_none() {
+            out.insert(entity.clone(), if state.views.contains_key(view) { Fact::IsInTheStateOfThen } else { Fact::Gone });
+        }
+    }
+    out
+}
+
+struct TrueNow {
+    state: State,
+    saved: SavedState,
+    views_to_tell: Facts,
+    replayed: usize,
+}
+
+fn read_what_is_true_now<D: BlockDevice>(db: &mut Db<D>) -> Result<TrueNow, CannotOpen> {
     let last = db.last_number();
     let because = |e| CannotOpen::Because(if matches!(e, DbError::Failed | DbError::Unreadable) { OpenError::Io } else { OpenError::Corrupt { tx: last } });
     let then = state_saved_before(db, last).map_err(|e| match e {
@@ -381,15 +452,15 @@ fn read_what_is_true_now<D: BlockDevice>(db: &mut Db<D>) -> Result<(State, Saved
     if why_not_a_later_one == Some(DbError::Unreadable) {
         return Err(because(DbError::Unreadable));
     }
-    let mut saved = SavedState { after: state.events, fields, views: state.views.clone(), bytes: bytes_saved_then, ..Default::default() };
-    let (mut replayed, mut unreadable) = (0, None);
+    let mut saved = SavedState { after: state.events, fields, bytes: bytes_saved_then, ..Default::default() };
+    let (mut replayed, mut unreadable, mut should_know) = (0, None, BTreeMap::new());
     db.transactions(state.events + 1, |t| {
         let Ok(ev) = fos_json::from_slice::<Event>(&t.note) else {
             unreadable = Some(t.number);
             return false;
         };
-        let files = apply_and_say_which_files_changed(&mut state, &ev);
-        saved.note(t.note.len(), files);
+        let changes = apply_and_say_what_changed(&mut state, &ev, t.note.len());
+        should_know.extend(saved.note(t.note.len(), changes).into_keys().filter(|e| e.starts_with(OF_VIEWS)).map(|e| (e, t.number)));
         replayed += 1;
         state.events == t.number
     }).map_err(because)?;
@@ -402,28 +473,29 @@ fn read_what_is_true_now<D: BlockDevice>(db: &mut Db<D>) -> Result<(State, Saved
     if why_not_a_later_one.is_some() {
         saved = SavedState { after: saved.after, events_since: MOST_EVENTS_BEFORE_THE_STATE_IS_SAVED, ..SavedState::with_all_to_save(&state) };
     }
-    Ok((state, saved, replayed))
+    let views_to_tell = views_that_the_disk_has_to_be_told(db, &state, &mut saved, should_know);
+    Ok(TrueNow { state, saved, views_to_tell, replayed })
 }
 
 impl SavedState {
     fn with_all_to_save(state: &State) -> SavedState {
-        SavedState { files_to_save: state.files.keys().cloned().collect(), ..Default::default() }
+        SavedState { files_to_save: state.files.keys().cloned().collect(), views_to_save: state.views.keys().cloned().collect(), ..Default::default() }
     }
 }
 
 impl<D: BlockDevice> Kept<D> {
-    fn with(mut db: Db<D>, saved: SavedState) -> Kept<D> {
+    fn with(mut db: Db<D>, saved: SavedState, views_to_tell: Facts) -> Kept<D> {
         db.keep_in_memory_at_most(MEMORY_FOR_WHAT_WAS_READ);
         db.never_forget_after(saved.after);
         let kinds_to_tell = kinds_that_the_disk_has_to_be_told(&mut db);
         let may_look = Rights::SEE.and(Rights::SEE_THE_PAST).and(Rights::SEE_WHO_DID_WHAT);
         let guard = Guard::that_lends(db, Lent { tenant: THIS_MACHINE, user: WHOEVER_ONLY_LOOKS, grants: vec![Grant::under(may_look, b"")] });
-        Kept { guard, saved, kinds_to_tell, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
+        Kept { guard, saved, kinds_to_tell, views_to_tell, erases: None, tries_to_erase_again: None, looked_for_damage_at: 0, has_more_to_do: true }
     }
 
     pub(crate) fn format(dev: D, salt: u64, packs: Packs) -> Result<Kept<D>, OpenError> {
         let settings = Settings { packs, forgets_the_oldest_when_full: true };
-        Ok(Self::with(Db::format(dev, salt, THE_ONLY_PARTITION, settings, mark_the_words_of_an_event)?, SavedState::default()))
+        Ok(Self::with(Db::format(dev, salt, THE_ONLY_PARTITION, settings, mark_the_words_of_an_event)?, SavedState::default(), Facts::new()))
     }
 
     #[cfg(feature = "simulator")]
@@ -449,8 +521,8 @@ impl<D: BlockDevice> Kept<D> {
         let mut batch = vec![];
         for raw in events {
             let ev: Event = fos_json::from_slice(raw).map_err(|_| damaged)?;
-            let files = apply_and_say_which_files_changed(&mut state, &ev);
-            batch.push(Happened { number: state.events, ev, raw: raw.to_vec(), files });
+            let changes = apply_and_say_what_changed(&mut state, &ev, raw.len());
+            batch.push(Happened { number: state.events, ev, raw: raw.to_vec(), changes });
         }
         if !batch.is_empty() {
             kept.commit(&state, batch).map_err(|_| OpenError::Io)?;
@@ -464,7 +536,7 @@ impl<D: BlockDevice> Kept<D> {
         }
         let mut o = Db::open(dev, mark_the_words_of_an_event).map_err(|(e, d)| (CannotOpen::Because(e), d))?;
         match read_what_is_true_now(&mut o.db) {
-            Ok((state, saved, replayed)) => Ok(Opened { kept: Self::with(o.db, saved), state, replayed, torn_tail: o.torn_tail, repaired: o.repaired }),
+            Ok(TrueNow { state, saved, views_to_tell, replayed }) => Ok(Opened { kept: Self::with(o.db, saved, views_to_tell), state, replayed, torn_tail: o.torn_tail, repaired: o.repaired }),
             Err(why) => Err((why, o.db.into_device())),
         }
     }
@@ -494,6 +566,9 @@ impl<D: BlockDevice> Kept<D> {
     pub fn times_the_past_moved(&self) -> u64 {
         self.guard.db().times_the_past_moved()
     }
+    pub(crate) fn has_every_view(&self) -> bool {
+        self.views_to_tell.is_empty()
+    }
     pub fn number_of_the_last_saved_state(&self) -> u64 {
         self.saved.after
     }
@@ -502,12 +577,13 @@ impl<D: BlockDevice> Kept<D> {
         let (room, bytes) = (self.guard.db().bytes_for_files(), batch.iter().map(|h| h.raw.len() as u64).sum::<u64>());
         let is_so_much_that_only_the_state_is_kept = bytes > room / PART_OF_THE_DISK_THAT_IS_TOO_MUCH_AT_ONCE;
         if is_so_much_that_only_the_state_is_kept {
-            self.saved.files_to_save.extend(batch.iter().flat_map(|h| &h.files).map(|f| f.path.clone()));
+            self.saved.files_to_save.extend(batch.iter().flat_map(|h| &h.changes.files).map(|f| f.path.clone()));
+            self.saved.views_to_save.extend(batch.iter().flat_map(|h| &h.changes.views).map(|v| v.name.clone()));
             let facts = self.saved.save(state);
             return self.write(vec![(state.events, state.now, vec![], facts)]);
         }
         let mut all: Vec<(u64, u64, Vec<u8>, Facts)> = batch.into_iter().map(|h| {
-            let facts = self.saved.note(h.raw.len(), h.files);
+            let facts = self.saved.note(h.raw.len(), h.changes);
             (h.number, h.ev.at, h.raw, facts)
         }).collect();
         let events_that_get_emptied_would_be_read_again = state.erasing.values().any(|last| *last > self.saved.after);
@@ -518,6 +594,11 @@ impl<D: BlockDevice> Kept<D> {
     }
 
     fn write(&mut self, mut all: Vec<(u64, u64, Vec<u8>, Facts)>) -> Result<(), DbError> {
+        if let Some((.., facts)) = all.first_mut() {
+            for (entity, fact) in core::mem::take(&mut self.views_to_tell) {
+                facts.entry(entity).or_insert(fact);
+            }
+        }
         if let Some((.., facts)) = all.last_mut() {
             facts.append(&mut self.kinds_to_tell);
         }
