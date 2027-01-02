@@ -42,7 +42,7 @@ impl Second<'_> {
         let how = role.lines().next().unwrap_or_default();
         let mut reached_by: Vec<_> = how.split_whitespace().map(String::from).collect();
         if reached_by.pop().is_none_or(|last| last != PROGRAM) || reached_by.len() < 2 {
-            return Err(format!("A copy is reached by `{how}`, and nothing can be sent there that way, so its program would stay older than the one here. Say where it is with --copied-to=<host>."));
+            return Err(format!("A copy is reached by `{how}`, and nothing can be sent there that way, so its program would stay older than the one here. Say where it is with --copied-to=<host>. If it's gone for good, remove {} and start the database again.", here.data().join("database.copied-to").display()));
         }
         Ok(Some(Second { here, reached_by }))
     }
@@ -55,12 +55,12 @@ impl Second<'_> {
         said(Command::new(program).args(&self.reached_by[1..]).arg(format!("set -e; {script}")).stdin(gets)).map_err(|why| format!("{}: {why}", self.name()))
     }
 
-    // WHY: a program that can't read the database there still answers, and says no number.
+    // WHY: a program that can't read the database there still answers, and says no number. While it gets all of it, which may take long, it doesn't answer.
     fn works(&self) -> Res<()> {
         let begun = Instant::now();
         loop {
-            let says = self.does(&format!("{PROGRAM} copies; if ! [ -e .local/share/frde-db/database ]; then echo is new; fi"), Stdio::null())?;
-            if number_in(&says).is_ok() || says.contains("is new") {
+            let says = self.does(&format!("if [ -e .local/share/frde-db/database ] && ! [ -e .local/share/frde-db/database.arrives ]; then {PROGRAM} copies; else echo it gets all of it; fi"), Stdio::null())?;
+            if number_in(&says).is_ok() || says.contains("it gets all of it") {
                 return Ok(());
             }
             if begun.elapsed() > self.here.waits_for_a_copy.min(Duration::from_secs(30)) {
@@ -105,10 +105,12 @@ impl Second<'_> {
         if !found.contains(&format!("\"database\":\"{database}\"")) {
             return Err(format!("what {} reaches as {} is another computer than this one", there.0, here.0));
         }
-        self.does(&format!("if [ -e .local/share/frde-db/database ] && ! [ -e .local/share/frde-db/database.copies-from ]; then echo {} has a database of its own, which would no longer be used. Move .local/share/frde-db away there first. >&2; exit 1; fi", there.0), Stdio::null())?;
+        self.does(&format!("if [ -e .local/share/frde-db/database ] && ! [ -e .local/share/frde-db/database.copies-from ]; then echo {} has a database of its own, which would no longer be used. Move .local/share/frde-db/database away there first, and only that file. >&2; exit 1; fi", there.0), Stdio::null())?;
         let program = File::open(made).map_err(|e| format!("{}: {e}", made.display()))?;
         self.does(&format!("mkdir -p .local/bin; cat > {PROGRAM}.first; chmod 755 {PROGRAM}.first; ./{PROGRAM}.first copies-from '{}' --reached-by='{}'; rm {PROGRAM}.first", here.is_reached_by(), there.is_reached_by()), program.into())?;
         self.gets(made)?;
+        // WHY: if it had this program already, it's still at work with what it was told before.
+        self.does(&format!("systemctl --user restart {}", SERVICE.0), Stdio::null())?;
         let begun = Instant::now();
         while begun.elapsed() < self.here.waits_for_a_copy {
             if let Some(number) = self.here.number_that_both_have()? {
@@ -230,7 +232,21 @@ cd "$home" && HOME=$home PATH="$(dirname "$0"):$PATH" exec sh -c "$*"
         let role = w.has_there(".local/share/frde-db/database.copies-from").unwrap();
         assert_eq!(role.lines().collect::<Vec<_>>(), ["here", "there"].map(|h| Host::named(h).unwrap().is_reached_by()));
         assert!(w.has_there(PROGRAM).unwrap().contains("version=new ") && w.has_there(".config/systemd/user/frde-db.service").unwrap() == SERVICE.1);
+        w.script("systemctl", "#!/bin/sh\necho \"$*\" >> \"$HOME/systemctl-was-asked\"\n");
         w.becomes_a_copy("here").unwrap();
+        assert!(w.has_there("systemctl-was-asked").unwrap().contains("restart frde-db.service"), "it goes on with what it was told before");
+    }
+
+    #[test]
+    fn a_copy_that_does_not_answer_while_it_gets_all_of_it_is_no_failure() {
+        let w = World::new("slow");
+        let is_busy = "[ \"$1\" != copies ] || [ ! -e \"$d/database.copies-from\" ] || { mkdir -p \"$d/database.arrives\"; exit 1; }\ncase \"$1\" in\n  copies-from)";
+        let busy = w.script("busy", &read(w.version("new", "")).unwrap().replacen("case \"$1\" in\n  copies-from)", is_busy, 1));
+        let there = Host::named("there").unwrap();
+        Second::named(&w.here, &there).becomes_a_copy(&busy, &there, &Host::named("here").unwrap()).unwrap();
+        w.is_copied_to(&there.is_reached_by());
+        folder_for(w.folder.join("there/.local/share/frde-db/database.arrives")).unwrap();
+        Second::of(&w.here).unwrap().unwrap().gets(&busy).unwrap();
     }
 
     #[test]
@@ -249,6 +265,7 @@ cd "$home" && HOME=$home PATH="$(dirname "$0"):$PATH" exec sh -c "$*"
         let w = World::new(name);
         w.becomes_a_copy("here").unwrap();
         w.is_copied_to(&Host::named("there").unwrap().is_reached_by());
+        write(w.folder.join("there/.local/share/frde-db/database"), "").unwrap();
         w
     }
 

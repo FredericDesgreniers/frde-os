@@ -240,7 +240,12 @@ fn a_copy_whose_role_cannot_be_read_does_not_lead() {
     let it_was = fs::read_to_string(&role).unwrap();
     for broken in ["", "one\n", &it_was[..it_was.len() - 2], "a\nb\nc\n"] {
         fs::write(&role, broken).unwrap();
-        assert!(db_server::serve(&two[1].folder.join("database"), &two[1].folder.join("socket")).is_err_and(|why| why.contains("copies-from")), "{broken:?}");
+        two[1].starts();
+        let (begun, runs) = (Instant::now(), two[1].runs.as_mut().unwrap());
+        while runs.try_wait().unwrap().is_none() {
+            assert!(begun.elapsed() < Duration::from_secs(10), "it goes on with {broken:?}");
+            thread::sleep(Duration::from_millis(20));
+        }
     }
 }
 

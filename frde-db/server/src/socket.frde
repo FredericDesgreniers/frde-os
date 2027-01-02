@@ -293,10 +293,10 @@ enum Ready {
 
 impl Ready {
     fn with(file: &Path) -> Result<Ready, String> {
+        no_snapshot_is_left(file);
         if let Some(other) = Role(file).copies_from()? {
             return Ok(Ready::Copies(other));
         }
-        no_snapshot_is_left(file);
         if !file.exists() {
             if Role(file).follows_if_the_other_leads_now(None)? {
                 return Ready::with(file);

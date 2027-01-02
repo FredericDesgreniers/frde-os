@@ -155,7 +155,7 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             only_for_its_owner(folder)?;
             let file = folder.join("database");
             if file.exists() && Role(&file).copies_from()?.is_none() {
-                return Err(format!("There is a database at {} already, which would no longer be used. Move it away first if that is right", file.display()));
+                return Err(format!("There is a database at {} already, which would no longer be used. Move that file away first if that is right", file.display()));
             }
             Role(&file).now_copies_from(&Other::that_is(how, reached_by, Role(&file).turn()?)?)?;
             writeln!(out, "It's a copy of `{how}` once it's started again.").map_err(|e| e.to_string())
@@ -178,7 +178,8 @@ pub fn run(all: &[String], folder: &Path, out: &mut dyn Write) -> Result<(), Str
             let name = path.file_name().ok_or("there is no snapshot")?;
             let sent = Command::new("tar").args(["-cSf", "-", "-C"]).arg(folder).arg(name).status();
             let _ = fs::remove_file(&path);
-            if sent.is_ok_and(|s| s.success()) { Ok(()) } else { Err("the snapshot wasn't sent whole".into()) }
+            // WHY: older ones of tar say 1 if the file had no name any more at the end, and whoever gets it looks at all of it anyway.
+            if sent.is_ok_and(|s| matches!(s.code(), Some(0 | 1))) { Ok(()) } else { Err("the snapshot wasn't sent whole".into()) }
         }
         "ask" => {
             let question: Json = rest.first().ok_or(HELP).map(|q| frde_json::from_str(q).map_err(|e| e.to_string()))??;
