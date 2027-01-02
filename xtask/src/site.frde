@@ -1,4 +1,4 @@
-use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root, web};
+use crate::{lang, land::{git, Res}, passed::turn, steps, viewer::with_sheets, vm::root, web};
 use frde_landing::mains::is_main_but_for_what_only_people_read;
 use fos_ui::Theme;
 use crate::fetch::fetch;
@@ -267,6 +267,7 @@ pub fn write_all_that_browsers_get(public: &Path, program: &Path, apps: &Path, p
 }
 
 pub fn publish() -> Res<()> {
+    steps::only_the_computer_with_the_queue_puts_it_online()?;
     let _nobody_else_replaces_what_we_wait_to_see = turn("publishing");
     let copy = root().join("run/site");
     push(&root(), WEBSITE_THAT_A_PUSH_PUTS_ONLINE, &copy, &|site| {

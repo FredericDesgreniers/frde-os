@@ -133,7 +133,7 @@ fn main() {
         Some("quick") => check::quick(),
         Some("rules") => check::run(graph::Only::Rules, passed::HowMuch::ATenthOfTheRounds),
         Some("commit") if args.len() == 2 => land::or_stop(frde_landing::whole::commit(&vm::root(), &args[1])),
-        Some("update") => land::or_stop(frde_landing::mains::merge_main_and_take_the_newest_of_all(&vm::root())),
+        Some("update") => land::or_stop(steps::main_here_is_the_newest().and_then(|()| frde_landing::mains::merge_main_and_take_the_newest_of_all(&vm::root()))),
         Some("review") => land::print_what_a_reviewer_needs(),
         Some("land") => land::land(has(land::OWNER_SAID_YES), has(AND_GOES)),
         Some("bridge") if args.len() == 2 => vm::bridge_from_a_child_of_qemu(&args[1]),

@@ -100,6 +100,7 @@ pub const OWNER_SAID_YES: &str = "--owner-said-yes";
 pub fn land(owner_said_yes: bool, and_goes_if_a_queue_does_it: bool) {
     let dir = root();
     let before = or_stop(commit_with_all_work_in_it(&dir));
+    or_stop(steps::main_here_is_the_newest());
     let merge_or_why_not = || merge_main_and_name_the_commit_to_check(&dir, owner_said_yes, only_the_owner_decides_about);
     let merge_or_say_what_is_missing = || or_stop(merge_or_why_not());
     // WHY: also before our turn, or who misses something only hears it after waiting for the others.

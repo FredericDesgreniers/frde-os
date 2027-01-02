@@ -81,10 +81,11 @@ the limits and the rules that the tests enforce.
 - **Don't run `check` and `e2e` before you land.** Landing runs both, and would do it again. Run the tests for what
   you changed, get a review, and land. `./do check` is for when you want to know about all of it earlier.
 - **Landings and checks may wait in a queue**, if this computer has one (`frde-land status`). It works in a folder of its own, so go on
-  working in yours. It also pushes `main` and puts it online, once nothing else waits. `frde-land cancel <n>` takes one out, `frde-land log <n>` names the file with all that was said.
+  working in yours. It also pushes `main` of each repo and puts it online, once nothing else waits. `frde-land cancel <n>` takes one out, `frde-land log <n>` names the file with all that was said.
+- **If the queue is on another computer**, as on a Mac, `./do land` and `./do check` hand over to it, and nothing lands if it can't be reached. `./do update` gets the newest `main` from there first.
 
-- **Land as you go.** As soon as a piece of work is whole, land it and then run
-  `git push origin main`, first in each repo inside that moved, unless a queue did that, so that the other agents build on it. Don't collect
+- **Land as you go.** As soon as a piece of work is whole, land it, so that the other agents build on it. Never push `main` if there is a queue: only it does.
+  Without one, run `git push origin main` then, first in each repo inside that moved. GitHub may be only a copy of `origin`, and then nobody pushes there. Don't collect
   finished work in a branch, and take `main` into yours often, with `./do update`: git alone can't merge the repos inside.
 - **What lands goes online**, to everyone. If a change also needs one in the
   website, push that there first, in a form that works with both versions. If
