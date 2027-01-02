@@ -1,7 +1,0 @@
-#[no_mangle]
-extern "C" fn pixel(x: f64, y: f64, seconds: f64) -> u32 {
-    let far = (x * x + y * y).sqrt();
-    let edge = 0.6 + 0.2 * (seconds * 2.0).sin();
-    let brightness = ((edge - far) * 2000.0).clamp(0.0, 255.0);
-    brightness as u32
-}
