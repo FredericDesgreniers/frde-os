@@ -12,6 +12,8 @@
 #[path = "paint.frde"] pub mod paint;
 #[path = "view.frde"] pub mod view;
 #[path = "server.frde"] pub mod server;
+#[cfg(target_os = "macos")] #[path = "hidden_on_a_mac.frde"] mod hidden;
+#[cfg(not(target_os = "macos"))] mod hidden { pub fn connect_hidden(_: &str, _: u16) -> std::io::Result<Box<dyn super::server::Wire>> { Err(std::io::Error::other("only an app for a Mac can hide what it says")) } }
 use super::{Crosses, Event, Html, Js, Node, OfThePage, Promise};
 use one_thread::OfOneThread;
 use live::{kept, Sign, All, Key, Same, F, L, NOTHING, V, X};

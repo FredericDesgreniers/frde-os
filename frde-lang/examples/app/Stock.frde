@@ -1,0 +1,100 @@
+// WHY: what is in frde-db, live, and what it was before, which that never forgets. `./os app frde-lang/examples/app/Stock.frde` makes it. The app brings the whole database in its server,
+// or uses the one in the folder that `FRDE_DB` names, which other programs can write to at the same time.
+use web::Crosses;
+
+#[derive(Clone, PartialEq, Crosses)]
+struct Part { #[key] name: String, count: i64, before: Vec<i64> }
+
+#[server]
+async fn parts(seen: u64) -> Result<(u64, Vec<Part>), String> { Ok(stock::after(seen)) }
+#[server]
+async fn change(name: String, by: i64) -> Result<(), String> { stock::change(name.trim(), by) }
+
+#[cfg(server)]
+mod stock {
+    use super::Part;
+    use db_client::{folder_of_this_computer, Client, NotDone, Write};
+    use std::{path::PathBuf, process::exit, thread, time::Duration};
+
+    static NOW: web::Changing<Vec<Part>> = web::Changing::new(vec![]);
+    const MOST_BEFORE: usize = 5;
+
+    fn folder() -> PathBuf { if is_elsewhere() { folder_of_this_computer() } else { "database".into() } }
+    fn is_elsewhere() -> bool { std::env::var_os("FRDE_DB").is_some() }
+    fn db() -> Client { Client::in_folder(&folder()) }
+
+    pub fn begin() {
+        if !is_elsewhere() {
+            thread::spawn(|| if let Err(why) = db_server::run(&["serve".into()], &folder(), &mut std::io::stdout()) { eprintln!("the database: {why}"); exit(1) });
+        }
+        thread::spawn(|| {
+            let mut news = db().follow(&["part/"], None);
+            loop {
+                match news.next().and_then(|_| all()) {
+                    Ok(all) => NOW.change(|now| *now = all),
+                    Err(why) => { eprintln!("the database: {why}"); thread::sleep(Duration::from_secs(1)) }
+                }
+            }
+        });
+    }
+    fn all() -> Result<Vec<Part>, NotDone> {
+        let count = |f: &db_client::Fact| Some((f.entity.strip_prefix("part/")?.to_string(), f.value.as_i64().filter(|_| f.attribute == "count")?));
+        db().look(&["part/"])?.facts.iter().filter_map(count).map(|(name, count)| {
+            let steps = db().history(&format!("part/{name}"), "count", None, None)?;
+            let before = steps.iter().filter_map(|s| s.value.as_i64()).rev().skip(1).take(MOST_BEFORE).collect();
+            Ok(Part { name, count, before })
+        }).collect()
+    }
+    pub fn after(seen: u64) -> (u64, Vec<Part>) { NOW.after(seen, Duration::from_secs(25)) }
+    // WHY: two can change the same one at once, and then the second one counts again from what the first one left.
+    pub fn change(name: &str, by: i64) -> Result<(), String> {
+        if name.is_empty() { return Err("Type a name first".into()) }
+        let part = format!("part/{name}");
+        loop {
+            let known = db().look(&[&part]).map_err(|e| e.to_string())?;
+            let is = known.facts.iter().find(|f| f.attribute == "count").and_then(|f| f.value.as_i64()).unwrap_or(0);
+            let Some(count) = is.checked_add(by).filter(|n| *n >= 0) else { return Err(format!("There is no {name} left")) };
+            match db().write(&Write::new().says(&part, "count", count).unless_it_changed(&part, "count", known.at.number)) {
+                Ok(_) => return Ok(()),
+                Err(NotDone::Changed { .. }) => {}
+                Err(why) => return Err(why.to_string()),
+            }
+        }
+    }
+}
+#[cfg(server)]
+fn main() {
+    stock::begin();
+    let mut given = std::env::args().skip(1);
+    let port = given.next().unwrap_or_else(|| "8080".into());
+    web::Server::new([format!("localhost:{port}"), format!("127.0.0.1:{port}")].into_iter().chain(given)).listens(&format!("127.0.0.1:{port}"))
+}
+
+#[cfg(not(server))]
+mod page {
+    use super::*;
+    use fos_web_ui::{icons, *};
+    use web::{action, follow, memo, signal, Html};
+    pub fn App() -> Html {
+        let all = follow(|seen| parts(seen));
+        let (name, set_name) = signal(String::new());
+        let (add, more) = (action(async |_, name: String| change(name, 1).await), action(async |_, (name, by): (String, i64)| change(name, by).await));
+        let pieces = memo(|| all.is.with(|a| a.iter().map(|p| p.count).sum::<i64>()));
+        <Page title="Stock" beside={<Badge text={if all.is_lost.get() { "Not up to date".to_string() } else { format!("{} pieces", pieces.get()) }} tone={if all.is_lost.get() { Tone::Warn } else { Tone::Good }} icon={icons::DATABASE} />}>
+            <Card>
+                <form on:submit={|e| { e.prevent(); add.run(name.get()); set_name.set(String::new()); }}><Field label="Another part" value={name} set={set_name} placeholder="Screws" /></form>
+                {for w in add.wrong { <Notice tone={Tone::Bad}>{w}</Notice> }}
+            </Card>
+            <Card>
+                <List empty="There is nothing in stock.">
+                    {for p in all.is { <Item title={p.name} side={p.count.get().to_string()} detail={p.before.with(|b| if b.is_empty() { None } else { Some(format!("Before: {}", b.iter().map(|n| n.to_string()).collect::<Vec<_>>().join(", "))) })}>
+                        <Row><Button press={|| more.run((p.name.get(), -1))}>"Take one"</Button><Button press={|| more.run((p.name.get(), 1))}>"Add one"</Button></Row>
+                    </Item> }}
+                </List>
+                {for w in more.wrong { <Notice tone={Tone::Bad}>{w}</Notice> }}
+            </Card>
+        </Page>
+    }
+}
+#[cfg(not(server))]
+fn main() { web::start(|| <page::App />) }

@@ -29,7 +29,6 @@ fn bytes_of_png(v: &View) -> Vec<u8> {
 fn words_of(n: N) -> String { n.all_text().split_whitespace().collect::<Vec<_>>().join(" ") }
 // WHY: whoever drives this looks for news itself.
 pub fn wake() {}
-pub fn connect_hidden(_: &str, _: u16) -> std::io::Result<Box<dyn server::Wire>> { Err(std::io::Error::new(std::io::ErrorKind::Other, "only an app for a Mac can hide what it says")) }
 pub fn open(begin: &dyn Fn()) {
     let mut lines = std::io::stdin().lines().map(|l| l.unwrap());
     let first = lines.next().unwrap_or_default();

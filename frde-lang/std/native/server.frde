@@ -6,11 +6,11 @@ use std::{cell::{Cell, RefCell}, io::{self, Read, Write}, net::TcpStream, os::un
 const ITS_ADDRESS: &str = env!("FRDE_ITS_SERVER");
 
 pub trait Wire: Read + Write + Send {
-    fn wait_at_most(&self, d: Duration) -> io::Result<()>;
+    fn wait_at_most(&mut self, d: Duration) -> io::Result<()>;
     fn is_still_open(&mut self) -> bool;
 }
 macro_rules! wires { ($($t:ty)*) => { $( impl Wire for $t {
-    fn wait_at_most(&self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) }
+    fn wait_at_most(&mut self, d: Duration) -> io::Result<()> { self.set_read_timeout(Some(d))?; self.set_write_timeout(Some(d)) }
     // WHY: nobody says anything here unasked, so there is either nothing yet or its end.
     fn is_still_open(&mut self) -> bool {
         if self.set_nonblocking(true).is_err() { return false }
@@ -67,7 +67,7 @@ fn connect() -> io::Result<Box<dyn Wire>> {
         Place::InTheApp => Ok(Box::new(connect_inside()?)),
         Place::Elsewhere { is_hidden, host, port } => {
             let name = host.rsplit_once(':').map_or(host, |h| h.0);
-            if is_hidden { return super::super::window_of_the_system::connect_hidden(name, port) }
+            if is_hidden { return super::hidden::connect_hidden(name, port) }
             let s = TcpStream::connect((name, port))?;
             let _ = s.set_nodelay(true);
             Ok(Box::new(s))
@@ -78,11 +78,11 @@ fn connect() -> io::Result<Box<dyn Wire>> {
 struct Inside { server: Child, socket: PathBuf }
 static INSIDE: Mutex<Option<Inside>> = Mutex::new(None);
 const TO_BEGIN: Duration = Duration::from_secs(10);
-fn other(why: &'static str) -> io::Error { io::Error::other(why) }
+pub fn other(why: &'static str) -> io::Error { io::Error::other(why) }
 fn connect_inside() -> io::Result<UnixStream> {
     let mut inside = INSIDE.lock().unwrap();
     if inside.as_mut().is_none_or(|i| !matches!(i.server.try_wait(), Ok(None))) {
-        if let Some(room) = inside.take().and_then(|i| i.socket.parent().map(PathBuf::from)) { let _ = std::fs::remove_dir_all(room); }
+        if let Some(i) = inside.take() { let _ = (std::fs::remove_file(&i.socket), i.socket.parent().map(std::fs::remove_dir)); }
         *inside = Some(begin_inside()?);
     }
     let it = inside.as_mut().unwrap();
@@ -101,12 +101,16 @@ fn begin_inside() -> io::Result<Inside> {
     let name = me.file_name().ok_or_else(|| other("no name"))?.to_string_lossy().to_string();
     let keeps = folder_of_the_app().ok_or_else(|| other("no home"))?;
     std::fs::create_dir_all(&keeps)?;
-    let room = std::env::temp_dir().join(format!("frde-{}-{:x}", std::process::id(), by_chance()));
-    std::fs::create_dir(&room)?;
-    std::fs::set_permissions(&room, std::fs::Permissions::from_mode(0o700))?;
+    let room = new_room()?;
     let socket = room.join("server");
     let server = Command::new(me.with_file_name(format!("{name}-server"))).current_dir(&keeps).env("FRDE_INSIDE_AN_APP", &socket).stdin(Stdio::piped()).stdout(Stdio::null()).spawn()?;
     Ok(Inside { server, socket })
+}
+pub fn new_room() -> io::Result<PathBuf> {
+    let room = std::env::temp_dir().join(format!("frde-{}-{:x}", std::process::id(), by_chance()));
+    std::fs::create_dir(&room)?;
+    std::fs::set_permissions(&room, std::fs::Permissions::from_mode(0o700))?;
+    Ok(room)
 }
 fn by_chance() -> u64 { use std::hash::{BuildHasher, Hasher, RandomState}; RandomState::new().build_hasher().finish() }
 
@@ -194,7 +198,7 @@ pub fn call(name: &'static str, given: String, reads: Reads, ends: &'static live
         let said = match ask(name, &given) {
             Ok((200, b)) => reads(&b).ok_or("The server and this app don't fit together"),
             Ok(_) => Err("The server couldn't do this"),
-            Err(_) => Err("The server can't be reached"),
+            Err(why) => { eprintln!("the server can't be reached: {why}"); Err("The server can't be reached") }
         };
         tell_the_window(move || {
             let ends = unsafe { &*(ends as *const live::Promise) };
@@ -221,8 +225,9 @@ fn open_soon(ms: f64) {
     if SHARED.will_open.replace(true) { return }
     later(ms, || { SHARED.will_open.set(false); open_wire(); });
 }
-fn is_lost() {
+fn is_lost(why: &str) {
     if SHARED.is_lost_since.get().is_some() { return }
+    eprintln!("not connected to the server: {why}");
     SHARED.is_lost_since.set(Some(Instant::now()));
     later(BEFORE_IT_SAYS_SO.as_millis() as f64, || if SHARED.is_lost_since.get().is_some_and(|s| s.elapsed() >= BEFORE_IT_SAYS_SO) { signs::is_lost(true); });
 }
@@ -231,10 +236,11 @@ fn open_wire() {
     let all: Vec<(&'static str, Reads)> = SHARED.all.borrow().iter().map(|o| (o.name, o.reads)).collect();
     let nth = WIRES.fetch_add(1, SeqCst) + 1;
     meanwhile(move || {
-        let is_only_for_a_moment = hear(nth, &asked, &all).is_ok_and(|closed_well| closed_well);
+        let end = hear(nth, &asked, &all);
         tell_the_window(move || {
             if wires_so_far() != nth { return }
-            if !is_only_for_a_moment { is_lost(); }
+            let is_only_for_a_moment = matches!(end, Ok(true));
+            if !is_only_for_a_moment { is_lost(&end.err().map_or("it ended".into(), |e| e.to_string())); }
             open_soon(if is_only_for_a_moment { 0.0 } else { BEFORE_IT_TRIES_AGAIN });
         });
     });

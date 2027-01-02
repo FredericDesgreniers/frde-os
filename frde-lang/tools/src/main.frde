@@ -2,7 +2,7 @@
 use frde_tools::{
     compiler::{self, Compile},
     layers::{Layers, Tests},
-    nights, profile, system,
+    nights, profile, run::done, system,
     tests_of::{self, Language},
     tests_of_layers, Res,
 };
@@ -20,6 +20,8 @@ const WORDS: &str = "To work on the language and the layers:
   ./os compile <layer> [--words] [--features=x] [--tests=file|inside] [words for the compiler]
                                       compiles the layers up to this one, or only says what the compiler is given
   ./os program <layer> <file> [args]  runs a program that can use the layers up to this one
+  ./os app <file> [-o <app>] [--asks <address>]
+                                      makes an app that can use the database and the components of our pages
   ./os profile <layer> <file> [args]  says where the time goes in it
   ./os kernel | page | apps [file]    builds one of these, and keeps what didn't change
   ./os sure [how many]                how much of the system is shown to never fail, and what isn't clear
@@ -76,6 +78,13 @@ fn language(root: &Path, words: &[String]) -> Res<()> {
     Ok(())
 }
 
+fn app(root: &Path, file: &str, words: &[String]) -> Res<()> {
+    let of_the_page = ["web-ui", "web-data"].map(|layer| format!("fos_{}=../crates/{layer}/src/lib.frde", layer.replace('-', "_")));
+    let name = Path::new(file).file_stem().ok_or(format!("{file} isn't a program"))?;
+    let to = if words.iter().any(|w| w == "-o") { vec![] } else { vec!["-o".to_string(), absolute("").join(name).display().to_string()] };
+    done(Command::new(compiler::make(root)?).current_dir(root.join("frde-lang")).args(["build", "--app"]).args(Layers::up_to(root, "db_server").words()?).args(of_the_page).arg(absolute(file)).args(words).args(to))
+}
+
 fn names_of_tests() -> String {
     tests_of::ALL_LONGEST_FIRST.iter().chain(&tests_of::BY_HAND).map(|t| t.name).collect::<Vec<_>>().join(" ")
 }
@@ -97,6 +106,7 @@ fn run(root: &Path, words: &[String]) -> Res<()> {
         ("compiler", _) => compiler::make(root).map(drop),
         ("compile", _) => compile(root, rest),
         ("program", [layer, file, args @ ..]) => tests_of_layers::run_program(root, layer, &absolute(file), args),
+        ("app", [file, args @ ..]) => app(root, file, args),
         ("profile", [layer, file, args @ ..]) => profile::show_where_the_time_goes(root, layer, &absolute(file), args),
         (what @ ("kernel" | "page" | "apps"), _) => build(root, what, rest.first()),
         ("sure", _) => system::how_much_never_fails(&Compile::by_hand(Layers::up_to(root, "kernel"))?, rest.first().and_then(|n| n.parse().ok()).unwrap_or(20)),

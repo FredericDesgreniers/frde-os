@@ -1,0 +1,272 @@
+// WHY: A wire to a server elsewhere that nobody on the way can read, also not with a quantum computer later. Only a Mac has it.
+// Apple's own library hides what is said and checks who answers, with the same list of trusted names as the rest of the Mac. It has no way to ask for a key that is safe from
+// a quantum computer, and doesn't say which one was agreed on. So all it sends goes through here, and a server whose first answer names any other key hears nothing more.
+use super::server::{new_room, other, Wire};
+use std::{fs, io::{self, Read, Write}, net::{Shutdown, TcpStream}, os::unix::{ffi::OsStrExt, net::{UnixListener, UnixStream}}, path::Path, sync::{atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst}, Arc}, thread, time::{Duration, Instant}};
+
+type Id = *const u8;
+const NO: Id = std::ptr::null();
+#[link(name = "objc.A")]
+extern "C" { fn objc_retain(what: Id) -> Id; fn objc_release(what: Id); }
+#[link(name = "System")]
+extern "C" {
+    fn dlsym(of: isize, name: *const u8) -> Id;
+    fn calloc(n: usize, size: usize) -> *mut u8;
+    fn free(what: *mut u8);
+    fn dispatch_queue_create(name: *const u8, how: Id) -> Id;
+    fn dispatch_data_create(from: *const u8, n: usize, queue: Id, ends: Id) -> Id;
+    fn dispatch_data_create_map(what: Id, at: *mut *const u8, n: *mut usize) -> Id;
+    fn dispatch_semaphore_create(n: i64) -> Id;
+    fn dispatch_semaphore_signal(s: Id) -> i64;
+    fn dispatch_semaphore_wait(s: Id, until: u64) -> i64;
+    fn dispatch_time(from: u64, more: i64) -> u64;
+}
+#[link(name = "Security", kind = "framework")]
+extern "C" {
+    fn sec_protocol_options_set_min_tls_protocol_version(all: Id, v: u16);
+    fn sec_protocol_options_set_tls_server_name(all: Id, name: *const u8);
+}
+#[link(name = "Network", kind = "framework")]
+extern "C" {
+    fn nw_endpoint_create_address(at: *const u8) -> Id;
+    fn nw_parameters_create_secure_tcp(hides: *const Block, tcp: Id) -> Id;
+    fn nw_parameters_set_prefer_no_proxy(all: Id, yes: i8);
+    fn nw_tls_copy_sec_protocol_options(of: Id) -> Id;
+    fn nw_connection_create(to: Id, how: Id) -> Id;
+    fn nw_connection_set_queue(c: Id, queue: Id);
+    fn nw_connection_set_state_changed_handler(c: Id, f: *const Block);
+    fn nw_connection_start(c: Id);
+    fn nw_connection_cancel(c: Id);
+    fn nw_connection_send(c: Id, what: Id, context: Id, is_last: i8, f: *const Block);
+    fn nw_connection_receive(c: Id, least: u32, most: u32, f: *const Block);
+}
+// WHY: what a library has that isn't a function is found by its name only here.
+const IN_ANY_LIBRARY: isize = -2;
+fn place_of(name: &str) -> Id { let at = unsafe { dlsym(IN_ANY_LIBRARY, name.as_ptr()) }; assert!(!at.is_null(), "this Mac doesn't have {name}"); at }
+fn value_of(name: &str) -> Id { unsafe { *(place_of(name) as *const Id) } }
+
+// SAFETY: the system tells what happened on threads of its own, which have nothing that a thread of a program has here. So there can be no lock, no memory from here and nothing that can panic:
+// only these numbers, and what the system itself counts and gives.
+#[repr(C)]
+struct Told { users: AtomicUsize, state: AtomicUsize, came: AtomicUsize, is_over: AtomicUsize, has_failed: AtomicUsize, is_new: Id, has_come: Id, is_sent: Id }
+#[repr(C)]
+struct Kind { zero: usize, size: usize, copied: extern "C" fn(*const Block, *const Block), over: extern "C" fn(*const Block) }
+static KIND: Kind = Kind { zero: 0, size: 56, copied, over };
+// WHY: this is how the compilers of Apple hand over a function that remembers something, and the only way to hand one to this library.
+#[repr(C)]
+struct Block { kind: usize, flags: i32, zero: i32, does: usize, about: *const Kind, told: *const Told, name: *const u8 }
+const REMEMBERS_MORE: i32 = 1 << 25;
+extern "C" fn copied(new: *const Block, _: *const Block) { unsafe { (*(*new).told).users.fetch_add(1, SeqCst); } }
+extern "C" fn over(b: *const Block) { unsafe { no_longer_used((*b).told) } }
+unsafe fn no_longer_used(t: *const Told) {
+    if (*t).users.fetch_sub(1, SeqCst) != 1 { return }
+    let came = (*t).came.load(SeqCst) as Id;
+    if !came.is_null() { objc_release(came); }
+    objc_release((*t).is_new);
+    objc_release((*t).has_come);
+    objc_release((*t).is_sent);
+    free(t as *mut u8);
+}
+extern "C" fn hides(b: *const Block, all: Id) {
+    unsafe {
+        let how = nw_tls_copy_sec_protocol_options(all);
+        sec_protocol_options_set_min_tls_protocol_version(how, 0x0304);
+        sec_protocol_options_set_tls_server_name(how, (*b).name);
+        objc_release(how);
+    }
+}
+extern "C" fn is_now(b: *const Block, state: i32, _: Id) { unsafe { let t = (*b).told; (*t).state.store(state as usize, SeqCst); dispatch_semaphore_signal((*t).is_new); } }
+extern "C" fn came(b: *const Block, what: Id, _: Id, is_last: i8, wrong: Id) {
+    unsafe {
+        let t = (*b).told;
+        if !what.is_null() { objc_retain(what); }
+        (*t).came.store(what as usize, SeqCst);
+        if is_last != 0 || !wrong.is_null() { (*t).is_over.store(1, SeqCst); }
+        dispatch_semaphore_signal((*t).has_come);
+    }
+}
+extern "C" fn sent(b: *const Block, wrong: Id) { unsafe { let t = (*b).told; if !wrong.is_null() { (*t).has_failed.store(1, SeqCst); } dispatch_semaphore_signal((*t).is_sent); } }
+
+// SAFETY: `told` is there as long as this is one of its users, and the connection until `drop`.
+struct Hidden { c: Id, told: *const Told, patience: Duration, has: Vec<u8>, is_asked: bool, way: Arc<Way> }
+unsafe impl Send for Hidden {}
+fn block(told: *const Told, does: usize, name: *const u8) -> Block { Block { kind: place_of("_NSConcreteStackBlock\0") as usize, flags: REMEMBERS_MORE, zero: 0, does, about: &KIND, told, name } }
+impl Hidden {
+    fn told(&self) -> &Told { unsafe { &*self.told } }
+    fn waits(&self, s: Id, most: Duration) -> io::Result<()> {
+        if unsafe { dispatch_semaphore_wait(s, dispatch_time(0, most.as_nanos() as i64)) } == 0 { return Ok(()) }
+        self.way.is_over.store(true, SeqCst);
+        Err(io::Error::new(io::ErrorKind::TimedOut, "the server says nothing"))
+    }
+    fn begins(&self) -> io::Result<()> {
+        let until = Instant::now() + TO_AGREE;
+        loop {
+            self.waits(self.told().is_new, until.saturating_duration_since(Instant::now()))?;
+            match self.told().state.load(SeqCst) {
+                READY => return Ok(()),
+                WAITS | FAILED | GONE => return Err(other(if self.way.is_not_safe.load(SeqCst) { NOT_SAFE } else { "the server isn't who it should be, or can't hide what is said" })),
+                _ => {}
+            }
+        }
+    }
+}
+const TO_AGREE: Duration = Duration::from_secs(20);
+const NOT_SAFE: &str = "a quantum computer could read what this server hides, so nothing was said to it. An older Mac can't hide it either: that takes macOS 26";
+const WAITS: usize = 1;
+const READY: usize = 3;
+const FAILED: usize = 4;
+const GONE: usize = 5;
+impl Read for Hidden {
+    fn read(&mut self, to: &mut [u8]) -> io::Result<usize> {
+        while self.has.is_empty() {
+            if !self.is_asked {
+                if self.told().is_over.load(SeqCst) != 0 { return Ok(0) }
+                unsafe { nw_connection_receive(self.c, 1, 64 << 10, &block(self.told, came as extern "C" fn(*const Block, Id, Id, i8, Id) as usize, NO)); }
+                self.is_asked = true;
+            }
+            self.waits(self.told().has_come, self.patience)?;
+            self.is_asked = false;
+            let what = self.told().came.swap(0, SeqCst) as Id;
+            if what.is_null() { continue }
+            let (mut at, mut n) = (NO, 0);
+            unsafe {
+                let whole = dispatch_data_create_map(what, &mut at, &mut n);
+                self.has.extend_from_slice(std::slice::from_raw_parts(at, n));
+                objc_release(whole);
+                objc_release(what);
+            }
+        }
+        let n = to.len().min(self.has.len());
+        to[..n].copy_from_slice(&self.has[..n]);
+        self.has.drain(..n);
+        Ok(n)
+    }
+}
+impl Write for Hidden {
+    fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        unsafe {
+            let what = dispatch_data_create(b.as_ptr(), b.len(), NO, NO);
+            nw_connection_send(self.c, what, value_of("_nw_content_context_default_message\0"), 1, &block(self.told, sent as extern "C" fn(*const Block, Id) as usize, NO));
+            objc_release(what);
+        }
+        self.waits(self.told().is_sent, self.patience)?;
+        if self.told().has_failed.load(SeqCst) != 0 { Err(other("the server is gone")) } else { Ok(b.len()) }
+    }
+    fn flush(&mut self) -> io::Result<()> { Ok(()) }
+}
+impl Wire for Hidden {
+    fn wait_at_most(&mut self, d: Duration) -> io::Result<()> { self.patience = d; Ok(()) }
+    fn is_still_open(&mut self) -> bool { self.has.is_empty() && !self.is_asked && !self.way.is_over.load(SeqCst) && self.told().is_over.load(SeqCst) == 0 }
+}
+impl Drop for Hidden { fn drop(&mut self) { unsafe { nw_connection_cancel(self.c); objc_release(self.c); no_longer_used(self.told); } } }
+
+pub fn connect_hidden(name: &str, port: u16) -> io::Result<Box<dyn Wire>> {
+    let server = TcpStream::connect((name, port))?;
+    let _ = server.set_nodelay(true);
+    let room = new_room()?;
+    let here = room.join("hidden");
+    let way = Arc::new(Way { is_over: AtomicBool::new(false), is_not_safe: AtomicBool::new(false) });
+    let listens = UnixListener::bind(&here);
+    let began = listens.and_then(|l| {
+        let w = way.clone();
+        thread::Builder::new().spawn(move || { if let Ok((app, _)) = l.accept() { w.carry(app, server); } })?;
+        let hidden = begin(name, &here, way)?;
+        // WHY: whoever waits for the first one to come would wait forever if nobody does.
+        let went = hidden.begins();
+        drop(UnixStream::connect(&here));
+        went.map(|_| hidden)
+    });
+    let _ = (fs::remove_file(&here), fs::remove_dir(&room));
+    Ok(Box::new(began?))
+}
+fn begin(name: &str, here: &Path, way: Arc<Way>) -> io::Result<Hidden> {
+    let name = [name.as_bytes(), &[0]].concat();
+    let here = here.as_os_str().as_bytes();
+    if here.len() > 103 { return Err(other("the folder for what is temporary has too long a name")) }
+    let mut at = [0u8; 106];
+    at[..2].copy_from_slice(&[106, 1]);
+    at[2..2 + here.len()].copy_from_slice(here);
+    unsafe {
+        let told = calloc(1, 64) as *mut Told;
+        told.write(Told { users: AtomicUsize::new(1), state: AtomicUsize::new(0), came: AtomicUsize::new(0), is_over: AtomicUsize::new(0), has_failed: AtomicUsize::new(0), is_new: dispatch_semaphore_create(0), has_come: dispatch_semaphore_create(0), is_sent: dispatch_semaphore_create(0) });
+        let told = told as *const Told;
+        let how = nw_parameters_create_secure_tcp(&block(told, hides as extern "C" fn(*const Block, Id) as usize, name.as_ptr()), value_of("_nw_parameters_configure_protocol_default_configuration\0"));
+        nw_parameters_set_prefer_no_proxy(how, 1);
+        let (to, queue) = (nw_endpoint_create_address(at.as_ptr()), dispatch_queue_create("frde\0".as_ptr(), NO));
+        let c = nw_connection_create(to, how);
+        nw_connection_set_queue(c, queue);
+        nw_connection_set_state_changed_handler(c, &block(told, is_now as extern "C" fn(*const Block, i32, Id) as usize, NO));
+        nw_connection_start(c);
+        for o in [to, how, queue] { objc_release(o); }
+        Ok(Hidden { c, told, patience: TO_AGREE, has: vec![], is_asked: false, way })
+    }
+}
+
+struct Way { is_over: AtomicBool, is_not_safe: AtomicBool }
+impl Way {
+    fn carry(self: Arc<Way>, app: UnixStream, server: TcpStream) {
+        let (Ok(mut app2), Ok(mut server2)) = (app.try_clone(), server.try_clone()) else { return };
+        let _ = thread::Builder::new().spawn(move || { let _ = copy(&mut app2, &mut server2, |_| true); let _ = server2.shutdown(Shutdown::Both); });
+        let (mut app, mut server) = (app, server);
+        let (mut first, mut is_known) = (vec![], false);
+        let _ = copy(&mut server, &mut app, |b| {
+            if is_known { return true }
+            first.extend_from_slice(b);
+            match is_safe(&first) { Some(true) => is_known = true, Some(false) => self.is_not_safe.store(true, SeqCst), None => {} }
+            !self.is_not_safe.load(SeqCst)
+        });
+        self.is_over.store(true, SeqCst);
+        let _ = app.shutdown(Shutdown::Both);
+        let _ = server.shutdown(Shutdown::Both);
+    }
+}
+fn copy(from: &mut dyn Read, to: &mut dyn Write, mut may: impl FnMut(&[u8]) -> bool) -> io::Result<()> {
+    let mut b = [0; 16 << 10];
+    loop {
+        let n = match from.read(&mut b) { Err(e) if e.kind() == io::ErrorKind::Interrupted => continue, r => r? };
+        if n == 0 || !may(&b[..n]) { return Ok(()) }
+        to.write_all(&b[..n])?;
+    }
+}
+
+const KEY_SAFE_FROM_A_QUANTUM_COMPUTER: [u8; 2] = [0x11, 0xec];
+const LONGEST_BEFORE_THE_KEY: usize = 32 << 10;
+// WHY: a server that wants the app to begin anew says so with this instead of something random, and only then names its key.
+const AGAIN: [u8; 32] = [0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02, 0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e, 0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c];
+/// None as long as the server hasn't named a key.
+fn is_safe(said: &[u8]) -> Option<bool> {
+    if said.len() > LONGEST_BEFORE_THE_KEY { return Some(false) }
+    let mut rest = said;
+    loop {
+        let (head, more) = rest.split_at_checked(5)?;
+        let (one, after) = more.split_at_checked(number(&head[3..]))?;
+        rest = after;
+        match head[0] {
+            SAYS_WHAT_IS_WRONG | CHANGES => {}
+            AGREES => match key_in(one) { Some((key, is_again)) if key == KEY_SAFE_FROM_A_QUANTUM_COMPUTER => if !is_again { return Some(true) }, _ => return Some(false) },
+            _ => return Some(false),
+        }
+    }
+}
+const CHANGES: u8 = 20;
+const SAYS_WHAT_IS_WRONG: u8 = 21;
+const AGREES: u8 = 22;
+fn number(b: &[u8]) -> usize { b.iter().fold(0, |n, b| n << 8 | *b as usize) }
+fn key_in(hello: &[u8]) -> Option<([u8; 2], bool)> {
+    const HELLO: u8 = 2;
+    const KEY: [u8; 2] = [0, 51];
+    let (head, more) = hello.split_at_checked(4)?;
+    if head[0] != HELLO { return None }
+    let more = more.get(..number(&head[1..]))?;
+    let is_again = more.get(2..34)? == AGAIN;
+    let after_the_name = 35 + *more.get(34)? as usize + 3;
+    let n = number(more.get(after_the_name..after_the_name + 2)?);
+    let mut all = more.get(after_the_name + 2..after_the_name + 2 + n)?;
+    while !all.is_empty() {
+        let (head, more) = all.split_at_checked(4)?;
+        let (one, after) = more.split_at_checked(number(&head[2..]))?;
+        if head[..2] == KEY { return Some((one.get(..2)?.try_into().ok()?, is_again)) }
+        all = after;
+    }
+    None
+}

@@ -176,7 +176,7 @@ fn socket_of_an_app() -> Option<PathBuf> { std::env::var_os("FRDE_INSIDE_AN_APP"
 fn be_the_only_one_for_this_app() {
     thread::spawn(|| {
         let _ = io::stdin().read_to_end(&mut vec![]);
-        if let Some(folder) = socket_of_an_app().as_deref().and_then(|s| s.parent()) { let _ = std::fs::remove_dir_all(folder); }
+        if let Some(socket) = socket_of_an_app() { let _ = (std::fs::remove_file(&socket), socket.parent().map(std::fs::remove_dir)); }
         std::process::exit(0)
     });
     let here = std::fs::File::create("in-use").expect("the app has a folder");

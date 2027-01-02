@@ -20,10 +20,13 @@ fn tick(all: &mut Groceries, id: Id) { for i in &mut all.items { if i.id == id {
 #[change]
 fn clear(all: &mut Groceries) { all.items.retain(|i| !i.is_done); }
 
+// WHY: after the port come the names that others know it by, such as `groceries.example.org`, if something before it hides what is said.
 #[cfg(server)]
 fn main() {
-    let port = std::env::args().nth(1).unwrap_or_else(|| "8080".into());
-    web::Server::new([format!("localhost:{port}"), format!("127.0.0.1:{port}")]).keeps_in("groceries").listens(&format!("127.0.0.1:{port}"))
+    let mut given = std::env::args().skip(1);
+    let port = given.next().unwrap_or_else(|| "8080".into());
+    let names = [format!("localhost:{port}"), format!("127.0.0.1:{port}")].into_iter().chain(given);
+    web::Server::new(names).keeps_in("groceries").listens(&format!("127.0.0.1:{port}"))
 }
 
 #[cfg(not(server))]

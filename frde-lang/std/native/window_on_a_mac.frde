@@ -180,7 +180,6 @@ pub fn wake() {
     unsafe { objc_autoreleasePoolPop(pool) };
 }
 static APP: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-pub use super::script::connect_hidden;
 pub fn open(begin: &dyn Fn()) {
     if std::env::args().nth(1).as_deref() == Some("--script") { return super::script::open(begin) }
     unsafe { NSApplicationLoad(); }
