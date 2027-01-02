@@ -77,10 +77,47 @@ enum ComesFrom {
     ALandingThatHasTheTurn,
 }
 
+fn home() -> PathBuf {
+    PathBuf::from(env::var_os("HOME").unwrap_or_default())
+}
+
+fn program_of_the_queue(home: &Path) -> PathBuf {
+    home.join(".local/bin/frde-land")
+}
+
+fn queue_is_on_another_computer(home: &Path) -> bool {
+    home.join(".config/frde-land/server").exists()
+}
+
+pub fn only_the_computer_with_the_queue_puts_it_online() -> Result<(), String> {
+    nothing_goes_online_from_here_if_the_queue_is_elsewhere(&home())
+}
+
+fn nothing_goes_online_from_here_if_the_queue_is_elsewhere(home: &Path) -> Result<(), String> {
+    if queue_is_on_another_computer(home) { Err("The landing queue is on another computer, and only that one puts things online.".into()) } else { Ok(()) }
+}
+
+pub fn main_here_is_the_newest() -> Result<(), String> {
+    main_is_the_newest(&home(), &root())
+}
+
+fn main_is_the_newest(home: &Path, dir: &Path) -> Result<(), String> {
+    if !queue_is_on_another_computer(home) || a_queue_started_this() { return Ok(()); }
+    let program = program_of_the_queue(home);
+    let it_says_why_not_itself = Command::new(&program).arg("newest").current_dir(dir).status().map_err(|e| format!("{}: {e}", program.display()))?;
+    if it_says_why_not_itself.success() { Ok(()) } else { Err("So main here may be old, and this stopped.".into()) }
+}
+
 fn queue_that_answers(program: &Path, this: ComesFrom) -> Option<Command> {
     const SECONDS: &str = "10";
     let answers = || Command::new("timeout").arg(SECONDS).arg(program).arg("status").output().is_ok_and(|o| o.status.success());
     (this == ComesFrom::Someone && answers()).then(|| Command::new(program))
+}
+
+// WHY: if it's on another computer, main moves there and never here, so it gets it even if it's away. Then it says so itself, and nothing lands.
+fn queue_for(home: &Path, this: ComesFrom) -> Option<Command> {
+    let program = program_of_the_queue(home);
+    if queue_is_on_another_computer(home) && this != ComesFrom::TheQueue { Some(Command::new(program)) } else { queue_that_answers(&program, this) }
 }
 
 // WHY: one worker that does all of them keeps what it built, and lets who waits see why.
@@ -90,10 +127,9 @@ pub fn let_the_queue_do_it_if_this_computer_has_one(what: &str, options: &[(&str
         () if env::var_os(HAS_TURN).is_some() => ComesFrom::ALandingThatHasTheTurn,
         () => ComesFrom::Someone,
     };
-    let program = PathBuf::from(env::var_os("HOME").unwrap_or_default()).join(".local/bin/frde-land");
-    if let Some(mut queue) = queue_that_answers(&program, this) {
+    if let Some(mut queue) = queue_for(&home(), this) {
         let why = queue.arg(what).args(options.iter().filter(|(_, on)| *on).map(|(option, _)| option)).env(SAYS_THAT_OS_LOOKED_AT_IT, "yes").current_dir(root()).exec();
-        eprintln!("{}: {why}", program.display());
+        eprintln!("{}: {why}", program_of_the_queue(&home()).display());
         exit(1);
     }
 }
@@ -134,5 +170,32 @@ mod tests {
         assert!(queue_that_answers(&its_database_is_gone, ComesFrom::Someone).is_none());
         assert!(queue_that_answers(&dir.join("missing"), ComesFrom::Someone).is_none());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_computer_whose_queue_is_elsewhere_never_lands_or_puts_online_itself() {
+        let home = env::temp_dir().join(format!("fos-elsewhere-{}", std::process::id()));
+        let program = program_of_the_queue(&home);
+        fs::create_dir_all(program.parent().unwrap()).unwrap();
+        fs::create_dir_all(home.join(".config/frde-land")).unwrap();
+        let does = |what: &str| {
+            fs::write(&program, format!("#!/bin/sh\necho \"$@\" >> \"{}\"\n{what}\n", home.join("asked").display())).unwrap();
+            fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        does("exit 1");
+        assert!(queue_for(&home, ComesFrom::Someone).is_none(), "here it's off, so this computer lands itself");
+        assert!(main_is_the_newest(&home, &home).is_ok() && nothing_goes_online_from_here_if_the_queue_is_elsewhere(&home).is_ok());
+        fs::remove_file(home.join("asked")).unwrap();
+
+        fs::write(home.join(".config/frde-land/server"), "me@hub\n").unwrap();
+        for who in [ComesFrom::Someone, ComesFrom::ALandingThatHasTheTurn] {
+            assert!(queue_for(&home, who).is_some(), "it's away, and still gets it");
+        }
+        assert!(nothing_goes_online_from_here_if_the_queue_is_elsewhere(&home).is_err());
+        assert!(main_is_the_newest(&home, &home).is_err(), "nobody merges an old main without hearing it");
+        does("exit 0");
+        assert!(main_is_the_newest(&home, &home).is_ok());
+        assert_eq!(fs::read_to_string(home.join("asked")).unwrap(), "newest\nnewest\n");
+        fs::remove_dir_all(&home).unwrap();
     }
 }

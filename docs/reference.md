@@ -377,6 +377,8 @@ A step that was added as not known, but has no line of its own at the end, never
 `FRDE_OS_LOOKED_AT_IT` tells the queue that `./do` handed something over, which it only does after `./do quick` was fine. `--and-go` is passed on to it: then nobody waits for the end.
 A queue can stop a landing at the first step that fails, because others wait. `./do` itself goes on with all that runs at once, and says all that is wrong.
 With `FRDE_STEPS`, `./do land` leaves publishing to the queue, which can do it once for several landings. Landings of both kinds wait for each other, as only one can move `main`.
+If `~/.config/frde-land/server` is there, the queue is on another computer, and `~/.local/bin/frde-land` is the script from `frde-infra/queue/elsewhere`. Then `main` never moves here by a landing of this computer,
+also if the other one is away, and `./do publish` refuses. `./do land` and `./do update` first bring `main` here to what it is there (`frde-land newest`).
 
 If `main` moves during the checks, as by a push, a landing merges it, stays first and checks once more, which skips all that would do the same as before.
 An `.md` needs no other round and lands along, and doesn't stop what is being published. One that is built into code with `include_str!` counts as code.
