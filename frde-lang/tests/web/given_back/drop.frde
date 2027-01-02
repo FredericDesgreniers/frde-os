@@ -1,8 +1,0 @@
-use std::sync::Mutex;
-use web::{signal, start, Html};
-static LAST: Mutex<Option<&'static String>> = Mutex::new(None);
-struct Leaves(&'static String);
-impl Drop for Leaves { fn drop(&mut self) { *LAST.lock().unwrap() = Some(self.0); } }
-fn App() -> Html { <p><button class="put" on:click={|| { let text = format!("a {}", "text that is left in a static"); let _ = signal(lend(|| Leaves(&text))); }}>"put"</button><button class="see" on:click={|| println!("has {:?}", LAST.lock().unwrap())}>"see"</button></p> }
-fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
-fn main() { start(|| <App />) }

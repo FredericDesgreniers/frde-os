@@ -1,8 +1,0 @@
-use web::{signal, start, Html, Live, Loading};
-#[derive(Clone, PartialEq)] struct Two { a: String, b: u32 }
-fn Inner(v: Live<Two>) -> Html { let a = v.a; <i>{a}</i> }
-fn Outer() -> Html { let (v, _) = signal(Two { a: "text".to_string(), b: 2 }); let (on, set) = signal(true); <div><button class="in" on:click={move || set.set(false)}>"in"</button>{if on.get() { <Loading instead="..."><Inner v={v} /></Loading> }}</div> }
-fn fill() { let all = (0..3000).map(|i| vec![0u8; i % 300 + 1]).collect::<Vec<_>>().leak(); println!("{}", all.len()) }
-fn App() -> Html { let (on, set) = signal(true); <p><button class="off" on:click={move || set.set(false)}>"off"</button><button class="fill" on:click={|| fill()}>"fill"</button>{if on.get() { <Outer /> }}</p> }
-fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
-fn main() { start(|| <App />) }

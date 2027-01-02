@@ -1,9 +1,0 @@
-use std::{env, io::stdout, process::exit};
-
-fn main() {
-    let all: Vec<String> = env::args().skip(1).collect();
-    if let Err(why) = db_server::run(&all, &db_client::folder_of_this_computer(), &mut stdout()) {
-        eprintln!("{why}");
-        exit(1);
-    }
-}

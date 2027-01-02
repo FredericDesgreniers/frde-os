@@ -1,8 +1,0 @@
-use std::cell::OnceCell;
-use web::{start, Html};
-fn App() -> Html {
-    let first: OnceCell<&'static String> = OnceCell::new();
-    <p><button class="put" on:click={|| { let text = format!("a {}", "text that came first"); let _ = first.set(lend(|| &text)); }}>"put"</button><button class="see" on:click={|| println!("has {:?}", first.get())}>"see"</button></p>
-}
-fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
-fn main() { start(|| <App />) }

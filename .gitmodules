@@ -1,0 +1,9 @@
+[submodule "frde-lang"]
+	path = frde-lang
+	url = ../frde-lang.git
+[submodule "frde-db"]
+	path = frde-db
+	url = ../frde-db.git
+[submodule "frde-infra"]
+	path = frde-infra
+	url = ../frde-infra.git

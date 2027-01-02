@@ -1,6 +1,0 @@
-use web::{signal, start, Event, Html};
-struct Saw(Event);
-impl Drop for Saw { fn drop(&mut self) { println!("dropped {:?}", self.0.key()); } }
-fn App() -> Html { <p><input class="in" on:keydown={|e: Event| { let _ = signal(Saw(e)); }}/></p> }
-fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
-fn main() { start(|| <App />) }

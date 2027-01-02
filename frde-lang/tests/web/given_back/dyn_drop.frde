@@ -1,8 +1,0 @@
-use web::{signal, start, Html};
-struct Says(&'static String);
-impl Drop for Says { fn drop(&mut self) { println!("dropped {}", self.0) } }
-trait Any { fn any(&self) {} }
-impl Any for Says {}
-fn App() -> Html { <p><button class="put" on:click={|| { let b: Box<dyn Any> = { let text = format!("a {}", "text of a dyn"); Box::new(lend(|| Says(&text))) }; let _ = signal(b); }}>"put"</button></p> }
-fn lend<T: 'static>(f: impl Fn() -> T + 'static) -> T { f() }
-fn main() { start(|| <App />) }
