@@ -1,4 +1,5 @@
-use crate::{lang, land::{git, is_main_but_for_what_only_people_read, Res}, passed::turn, viewer::with_sheets, vm::root, web};
+use crate::{lang, land::{git, Res}, passed::turn, viewer::with_sheets, vm::root, web};
+use frde_landing::mains::is_main_but_for_what_only_people_read;
 use fos_ui::Theme;
 use crate::fetch::fetch;
 use frde_tools::sha1::Sha1;

@@ -1,0 +1,228 @@
+use crate::{git::{bytes_of_git, git, git_as_someone, is_in, sum_of, MAIN}, Res};
+use std::{collections::BTreeMap, fs, path::{Path, PathBuf}};
+
+pub type Inside = BTreeMap<String, String>;
+
+pub fn inside(dir: &Path, commit: &str) -> Res<Inside> {
+    let all = git(dir, &["ls-tree", "-r", commit])?;
+    Ok(all.lines().filter_map(|l| l.strip_prefix("160000 commit ")?.split_once('\t')).map(|(commit, at)| (at.into(), commit.into())).collect())
+}
+
+// WHY: what its main has too came by another way, was looked at there, and isn't work of this branch.
+pub fn with_work_of_their_own(dir: &Path, commit: &str) -> Res<Inside> {
+    Ok(inside(dir, commit)?.into_iter().filter(|(at, its)| !is_in(&dir.join(at), its, MAIN)).collect())
+}
+
+pub fn inside_at_the_base(dir: &Path, commit: &str) -> Res<Inside> {
+    inside(dir, &git(dir, &["merge-base", MAIN, commit])?)
+}
+
+// WHY: as git merges a line of a file, but for the last case, where the main of that repo has both.
+pub fn newer_of(there: &Path, base: Option<&String>, mine: Option<&String>, theirs: Option<&String>) -> Res<String> {
+    match (mine, theirs) {
+        (Some(one), None) | (None, Some(one)) => Ok(one.clone()),
+        (Some(mine), Some(theirs)) if base == Some(theirs) => Ok(mine.clone()),
+        (Some(mine), Some(theirs)) if base == Some(mine) || is_in(there, mine, theirs) => Ok(theirs.clone()),
+        (Some(mine), Some(theirs)) if is_in(there, theirs, mine) => Ok(mine.clone()),
+        _ => git(there, &["rev-parse", MAIN]),
+    }
+}
+
+pub fn files(dir: &Path, which: &[&str]) -> Res<Vec<String>> {
+    let of = |dir: &Path| git(dir, &[&["ls-files", "-z"], which].concat()).map(|all| all.split_terminator('\0').filter(|f| dir.join(f).is_file()).map(String::from).collect::<Vec<_>>());
+    let mut all = of(dir)?;
+    for at in inside(dir, "HEAD")?.into_keys() {
+        all.extend(of(&dir.join(&at))?.into_iter().map(|f| format!("{at}/{f}")));
+    }
+    Ok(all)
+}
+
+fn names(dir: &Path, args: &[&str]) -> Res<Vec<String>> {
+    Ok(git(dir, &[&["diff", "--name-only", "--no-renames"], args].concat())?.lines().map(String::from).collect())
+}
+
+pub struct Version {
+    pub at: String,
+    pub began: Option<String>,
+    pub now: String,
+}
+
+pub fn versions(dir: &Path) -> Res<Vec<Version>> {
+    let before = inside_at_the_base(dir, "HEAD")?;
+    Ok(inside(dir, "HEAD")?.into_iter().map(|(at, now)| Version { began: before.get(&at).cloned(), at, now }).collect())
+}
+
+pub fn changed(dir: &Path) -> Res<Vec<String>> {
+    let mut all = names(dir, &[&format!("{MAIN}...HEAD")])?;
+    for Version { at, began, now } in versions(dir)? {
+        if let Some(began) = began.filter(|b| *b != now) {
+            all.extend(names(&dir.join(&at), &[&began, &now])?.into_iter().map(|f| format!("{at}/{f}")));
+        }
+    }
+    Ok(all)
+}
+
+pub struct Texts<'a> {
+    dir: &'a Path,
+    base: String,
+    inside: Vec<Version>,
+}
+
+impl Texts<'_> {
+    pub fn of(dir: &Path) -> Res<Texts<'_>> {
+        Ok(Texts { dir, base: git(dir, &["merge-base", MAIN, "HEAD"])?, inside: versions(dir)? })
+    }
+    fn text(&self, file: &str, before: bool) -> String {
+        // WHY: what has become a repo of its own was in a folder here until then.
+        let its = self.inside.iter().find_map(|v| Some((self.dir.join(&v.at), if before { v.began.as_deref()? } else { &v.now[..] }, file.strip_prefix(&v.at[..])?.strip_prefix('/')?)));
+        let (dir, commit, file) = its.unwrap_or((self.dir.into(), if before { &self.base[..] } else { "HEAD" }, file));
+        git(&dir, &["show", &format!("{commit}:{file}")]).unwrap_or_default()
+    }
+    pub fn before(&self, file: &str) -> String {
+        self.text(file, true)
+    }
+    pub fn now(&self, file: &str) -> String {
+        self.text(file, false)
+    }
+}
+
+pub fn name_of_exactly_this_change(dir: &Path, commit: &str) -> Res<String> {
+    let base = git(dir, &["merge-base", MAIN, commit])?;
+    let also_says_the_commit_of_each_repo_inside = ["diff-tree", "-p", "--binary", "--full-index", "--submodule=short", "--ignore-submodules=none", &base, commit];
+    let all = bytes_of_git(dir, &also_says_the_commit_of_each_repo_inside)?;
+    if all.is_empty() { Err("There is nothing here that main doesn't have.".into()) } else { sum_of(dir, &all) }
+}
+
+fn what_git_makes_of_main_and(dir: &Path, commit: &str, may_differ: &Inside) -> Option<String> {
+    let out = std::process::Command::new("git").current_dir(dir).args(["merge-tree", "--write-tree", "--name-only", "--no-messages", MAIN, commit]).output().ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let (tree, conflicts) = text.split_once('\n')?;
+    (out.status.code()? < 2 && conflicts.lines().filter(|l| !l.is_empty()).all(|f| may_differ.contains_key(f))).then(|| tree.into())
+}
+
+pub fn merges_by_itself_into_what_is_here(dir: &Path, commit: &str) -> bool {
+    let same = || -> Option<bool> {
+        let (then, now) = (inside(dir, commit).ok()?, inside(dir, "HEAD").ok()?);
+        let merged = what_git_makes_of_main_and(dir, commit, &now)?;
+        let differs = git(dir, &["diff-tree", "-r", "--name-only", &merged, "HEAD^{tree}"]).ok()?;
+        let own = with_work_of_their_own(dir, commit).ok()?;
+        let (base, theirs) = (inside_at_the_base(dir, commit).ok()?, inside(dir, MAIN).ok()?);
+        let as_it_was = |(at, its): (&String, &String)| {
+            let there = dir.join(at);
+            let tree = |of: &str| git(&there, &["rev-parse", &format!("{of}^{{tree}}")]).ok();
+            match own.get(at) {
+                Some(reviewed) => what_git_makes_of_main_and(&there, reviewed, &Inside::new()).is_some_and(|merged| tree(its) == Some(merged)),
+                None => newer_of(&there, base.get(at), then.get(at), theirs.get(at)).is_ok_and(|n| n == *its),
+            }
+        };
+        Some(differs.lines().all(|f| now.contains_key(f)) && then.keys().all(|at| now.contains_key(at)) && now.iter().all(as_it_was))
+    };
+    same().unwrap_or(false)
+}
+
+pub fn git_brings_nothing_that_a_reviewer_could_not_see(dir: &Path, commit: &str) -> Res<bool> {
+    let only_one = |dir: &Path, commit: &str| git(dir, &["merge-base", "--all", MAIN, commit]).map(|all| all.lines().count() == 1);
+    let mut fine = only_one(dir, commit)?;
+    for (at, its) in with_work_of_their_own(dir, commit)? {
+        fine &= only_one(&dir.join(at), &its)?;
+    }
+    Ok(fine)
+}
+
+// WHY: git's settings can hide what isn't committed in a repo inside.
+fn not_committed(dir: &Path) -> Res<String> {
+    git(dir, &["status", "--porcelain", "--ignore-submodules=none"])
+}
+
+pub fn commit_with_all_work_in_it(dir: &Path) -> Res<String> {
+    let is_on_main = |dir: &Path| git(dir, &["branch", "--show-current"]).map(|b| b == "main");
+    if is_on_main(dir)? {
+        return Err("This is main itself. Work in a branch of your own.".into());
+    }
+    for at in inside(dir, "HEAD")?.into_keys() {
+        let there = dir.join(&at);
+        if is_on_main(&there)? {
+            return Err(format!("In {at}, this is main itself. `./do commit <message>` goes to a branch there."));
+        }
+        if !is_kept(&there)? {
+            return Err(format!("What is in {at} is in no branch there. `./do commit <message>` gives it one."));
+        }
+    }
+    let left = not_committed(dir)?;
+    if !left.is_empty() {
+        return Err(format!("Commit your work first: only commits are reviewed and landed. `./do commit <message>` does it in all repos here.\n{left}"));
+    }
+    git(dir, &["rev-parse", "HEAD"])
+}
+
+fn goes_to_branch(there: &Path, branch: &str) -> Res<()> {
+    let old_end = git(there, &["rev-parse", "--verify", "--quiet", &format!("refs/heads/{branch}")]);
+    if old_end.is_ok_and(|old| !is_in(there, &old, "HEAD")) {
+        return Err(format!("There is a branch {branch} in {} already, with work that isn't here. Rename it, or merge it.", there.display()));
+    }
+    git(there, &["checkout", "--quiet", "-B", branch]).map(drop)
+}
+
+fn commits_all(dir: &Path, message: &str) -> Res<()> {
+    let still_in_conflict = git(dir, &["diff", "--name-only", "--diff-filter=U"])?;
+    let not_solved = still_in_conflict.lines().find(|f| fs::read_to_string(dir.join(f)).is_ok_and(|text| text.lines().any(|l| l.starts_with("<<<<<<< "))));
+    if let Some(file) = not_solved {
+        return Err(format!("Solve the conflicts in {} first.", dir.join(file).display()));
+    }
+    git(dir, &["add", "--all"])?;
+    git_as_someone(dir, &["commit", "--quiet", "-m", message]).map(drop)
+}
+
+pub fn commit(dir: &Path, message: &str) -> Res<()> {
+    let branch = git(dir, &["branch", "--show-current"])?;
+    if branch.is_empty() || branch == "main" {
+        return Err("Work in a branch of your own.".into());
+    }
+    for at in inside(dir, "HEAD")?.into_keys() {
+        let there = dir.join(&at);
+        let (has_something, on) = (!not_committed(&there)?.is_empty(), git(&there, &["branch", "--show-current"])?);
+        if on == "main" || on.is_empty() && (has_something || !is_kept(&there)?) {
+            let of_this_one = git(dir, &["rev-parse", "--path-format=absolute", "--git-common-dir"])?;
+            let whose = Path::new(&of_this_one).parent().and_then(Path::file_name).ok_or("git is nowhere")?.to_string_lossy().to_string();
+            goes_to_branch(&there, &format!("{whose}/{branch}"))?;
+        }
+        if has_something {
+            commits_all(&there, message)?;
+        }
+    }
+    if not_committed(dir)?.is_empty() { Ok(()) } else { commits_all(dir, message) }
+}
+
+pub const PUT_HERE: &str = "put-here-by-do";
+
+fn where_it_was_put(there: &Path) -> Res<PathBuf> {
+    git(there, &["rev-parse", "--path-format=absolute", "--git-path", PUT_HERE]).map(PathBuf::from)
+}
+
+// WHY: git forgets a commit that is in no branch some day, also if the outer repo names it. What `./do` put there, somebody else has.
+fn is_kept(there: &Path) -> Res<bool> {
+    let is = git(there, &["rev-parse", "HEAD"])?;
+    let was_put = fs::read_to_string(where_it_was_put(there)?).is_ok_and(|put| put.trim() == is);
+    Ok(was_put || !git(there, &["for-each-ref", "--count=1", "--contains", &is])?.is_empty())
+}
+
+// WHY: where there is none yet, git would work on the outer repo.
+pub fn is_there(there: &Path) -> bool {
+    there.join(".git").exists()
+}
+
+// WHY: `./do` moves a repo inside on to what the outer one wants only if it's still where `./do` put it, so nobody's work is ever left behind.
+pub fn puts(there: &Path, commit: &str) -> Res<()> {
+    if !is_there(there) {
+        return Err(format!("{} isn't a repo of its own.", there.display()));
+    }
+    let is = git(there, &["rev-parse", "HEAD"])?;
+    if is != commit {
+        if !is_in(there, &is, commit) && !is_kept(there)? {
+            return Err(format!("{is} is in no branch, and would be lost. Give it one: git -C {} checkout -b <name>", there.display()));
+        }
+        git(there, &["checkout", "--quiet", "--detach", commit])?;
+    }
+    let file = where_it_was_put(there)?;
+    fs::write(&file, format!("{commit}\n")).map_err(|e| format!("{}: {e}", file.display()))
+}

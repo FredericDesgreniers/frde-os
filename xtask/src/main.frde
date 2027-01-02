@@ -11,6 +11,8 @@
 //!   ./do check [--all]                layers, clippy and simulated tests: a tenth of the long random ones, or all
 //!   ./do quick                        only what takes a second: layers, comments, and whether rules.toml names code that is there
 //!   ./do rules                        take out each rule in rules.toml, to see that a test notices
+//!   ./do commit <message>             commit all that changed, in this repo and those inside it
+//!   ./do update                       merge main, and take the newest of each repo inside this one
 //!   ./do review                       print what a reviewer needs for this branch
 //!   ./do land                         check everything, move main to this branch, and publish it
 //!   ./do publish                      put main on the website, if landing couldn't
@@ -123,6 +125,8 @@ fn main() {
         }
         Some("quick") => check::quick(),
         Some("rules") => check::run(graph::Only::Rules, passed::HowMuch::ATenthOfTheRounds),
+        Some("commit") if args.len() == 2 => land::or_stop(frde_landing::whole::commit(&vm::root(), &args[1])),
+        Some("update") => land::or_stop(frde_landing::mains::merge_main_and_take_the_newest_of_all(&vm::root())),
         Some("review") => land::print_what_a_reviewer_needs(),
         Some("land") => land::land(has(land::OWNER_SAID_YES), has(AND_GOES)),
         Some("bridge") if args.len() == 2 => vm::bridge_from_a_child_of_qemu(&args[1]),
@@ -131,7 +135,7 @@ fn main() {
         Some("eval") => eval::run(&args[1..]),
         Some("gallery") => gallery::run(&args[1..]),
         _ => {
-            eprintln!("usage: ./do run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | review | land | publish | database | kernel, page or apps [file] | sure [how many] | fonts | night [on] | search [on]");
+            eprintln!("usage: ./do run [--fresh] [--name=x] [--model=x] [--edition=file] [--updates=folder] [--programs=image] [--web | --port=n | --headless] | connect google [file] | connect t3 [link] | e2e [name...] | eval [model...] | gallery [model] [--only=x,y] | build [--edition=file] | site <folder> | check [--all] | quick | rules | commit <message> | update | review | land | publish | database | kernel, page or apps [file] | sure [how many] | fonts | night [on] | search [on]");
             std::process::exit(2);
         }
     }

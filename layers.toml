@@ -253,7 +253,7 @@ tests = ["fos-effects", "fos-link", "fos-t3", "fos-web"]
 
 [xtask]
 at = "xtask"
-uses = ["fos-app", "fos-harness", "frde-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "frde-deploys", "frde-jobs", "frde-tools", "miniz_oxide"]
+uses = ["fos-app", "fos-harness", "frde-json", "fos-link", "fos-net", "fos-picture", "fos-sim", "fos-t3", "fos-ui", "fos-vault", "fos-web", "frde-db", "frde-deploys", "frde-jobs", "frde-landing", "frde-tools", "miniz_oxide"]
 reads = ["assets", "extensions"]
 attacks = [
     "xtask/src/main.frde web::junk_from_visitors_is_harmless",

@@ -172,6 +172,11 @@ impl Runner<'_> {
                         };
                         waits_for_room = waits_for_room.filter(|(name, _)| *name != job.name);
                         let runs_although_it_could_be_known = !self.believes_what_is_known || job.remembered == Remembered::Never;
+                        let somebody_did_it_since_we_asked = self.believes_what_is_known && job.is_remembered() && self.known.worked(&[alone.sum.clone()]).values().any(whole);
+                        if somebody_did_it_since_we_asked {
+                            asked.remove(&job.name);
+                            continue;
+                        }
                         if job.place == Place::Closed && runs_although_it_could_be_known {
                             self.known.forget(&[alone.sum.clone()]);
                         }
