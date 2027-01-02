@@ -12,7 +12,7 @@ const A_COUNT: &str = "a count of instructions";
 
 // WHY: whoever isn't here runs in both places, so that is what a new test does. Of these files, only the tests that end because they don't get it are left out, and
 // `node.mjs` refuses what is here for nothing.
-const LACK_IN_WEBASSEMBLY: [(&str, &[&str]); 19] = [
+const LACK_IN_WEBASSEMBLY: [(&str, &[&str]); 22] = [
     ("crates/linux/tests/calls.frde", &[THREADS]),
     ("crates/picture/tests/files.frde", &[FILES]),
     ("crates/run/tests/language.frde", &[THREADS]),
@@ -26,11 +26,14 @@ const LACK_IN_WEBASSEMBLY: [(&str, &[&str]); 19] = [
     ("frde-db/client/tests/restarts.frde", &[SOCKETS, THREADS]),
     ("frde-db/server/tests/restarts.frde", &[FILES]),
     ("frde-db/server/tests/service.frde", &[FILES, SOCKETS, THREADS]),
+    ("frde-infra/dashboard/src/lib.frde", &[SOCKETS]),
+    ("frde-infra/dashboard/tests/enemy.frde", &[FILES]),
     ("frde-infra/deploys/src/lib.frde", &[FILES, THREADS]),
     ("frde-infra/jobs/tests/database.frde", &[FILES]),
     ("frde-infra/jobs/tests/runs.frde", &[FILES]),
     ("frde-infra/landing/tests/lands.frde", &[FILES]),
     ("frde-infra/landing/tests/several.frde", &[FILES]),
+    ("frde-infra/queue/tests/queue.frde", &[FILES]),
     ("frde-lang/libraries/json/tests/hostile.frde", &[THREADS]),
 ];
 const END_FOR_LACK_OF_IT_IN_THEIR_OWN_WORDS: [(&str, &str, &str); 3] = [
