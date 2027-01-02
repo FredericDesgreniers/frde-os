@@ -51,7 +51,6 @@ pub const CASES: &[Case] = &[
 const MACHINES_AT_ONCE: usize = 4;
 const DISK_BYTES: u64 = 64 << 20;
 
-// WHY: while the check still builds its tests, so that the machines can start as soon as it ends.
 pub fn gets_ready_while_a_landing_is_checked() -> Result<(), String> {
     let only_one_lands_in_a_checkout = vm::root().join("run/e2e/made-for-a-landing");
     MADE_FOR_ALL_CASES.set(only_one_lands_in_a_checkout).expect("a landing checks once");
