@@ -259,10 +259,21 @@ impl<M: Machine> Linux<M> {
             _ => Err(Errno(94)),
         }
     }
-    pub fn socket(&mut self, t: i32, family: u64, how: u64, _protocol: u64) -> Answer {
+    pub fn socket(&mut self, t: i32, family: u64, how: u64, protocol: u64) -> Answer {
+        const AS_IT_COMES: u64 = 3;
         let family = Family::of(family)?;
         let who = self.me(t);
-        let s = self.names.socket(Self::kind_of(how)?, family, who);
+        let s = if family == Family::AboutConnections {
+            if protocol != 0 {
+                return Err(EPROTONOSUPPORT.into());
+            }
+            let kind = if how & 15 == AS_IT_COMES { Kind::Packets { one_partner: false } } else { Self::kind_of(how)? };
+            let s = self.names.socket(kind, family, who);
+            *s.name.borrow_mut() = Some(format!("connections {}", who.process));
+            s
+        } else {
+            self.names.socket(Self::kind_of(how)?, family, who)
+        };
         self.add_open(t, open(What::Socket(s), how as u32 & O_NONBLOCK | O_RDWR), how as u32)
     }
     pub fn socket_pair(&mut self, t: i32, family: u64, how: u64, to: u64) -> Answer {
@@ -347,6 +358,9 @@ impl<M: Machine> Linux<M> {
     pub fn bind(&mut self, t: i32, fd: i32, at: u64, len: u64) -> Answer {
         let o = self.get(t, fd)?;
         let s = o.socket()?;
+        if s.family == Family::AboutConnections {
+            return Ok(0);
+        }
         if s.name.borrow().is_some() {
             return Err(EINVAL.into());
         }
@@ -415,9 +429,11 @@ impl<M: Machine> Linux<M> {
     }
     fn put_name(&self, t: i32, family: Family, is: Option<String>, at: u64, len_at: u64) -> Result<(), Errno> {
         let mut w = Words::default().quarter(family.number());
-        if let Family::Internet { six } = family {
-            let port = is.and_then(|n| n.rsplit(' ').next()?.parse::<u16>().ok()).unwrap_or(0);
-            w = w.bytes(&port.to_be_bytes());
+        let its_number = || is.as_ref().and_then(|n| n.rsplit(' ').next()?.parse::<u32>().ok()).unwrap_or(0);
+        if family == Family::AboutConnections {
+            w = w.quarter(0).half(its_number()).half(0);
+        } else if let Family::Internet { six } = family {
+            w = w.bytes(&(its_number() as u16).to_be_bytes());
             w = if six { w.up_to(23).bytes(&[1]).up_to(28) } else { w.bytes(&[127, 0, 0, 1]).up_to(16) };
         } else if let Some(n) = is {
             w = w.bytes(n.as_bytes());
@@ -496,9 +512,15 @@ impl<M: Machine> Linux<M> {
         };
         if s.kind == Kind::Stream { self.until_all_is_done(t, length_of(parts), send) } else { send(self, 0) }
     }
+    fn to_whom(&self, t: i32, s: &Socket<M>, name: u64, len: u64) -> Result<Option<Rc<Socket<M>>>, Errno> {
+        if name == 0 || s.family == Family::AboutConnections {
+            return Ok(None);
+        }
+        self.socket_named(t, &self.name_at(t, s, name, len, ENETUNREACH)?).map(Some)
+    }
     pub fn send_to(&mut self, t: i32, fd: i32, [at, len, flags, name, name_len]: [u64; 5]) -> Answer {
         let o = self.get(t, fd)?;
-        let to = if name == 0 { None } else { Some(self.socket_named(t, &self.name_at(t, o.socket()?, name, name_len, ENETUNREACH)?)?) };
+        let to = self.to_whom(t, o.socket()?, name, name_len)?;
         self.send(t, &o, &[(at, len)], vec![], to, flags)
     }
     pub fn receive_from(&mut self, t: i32, fd: i32, [at, len, flags, name, name_len]: [u64; 5]) -> Answer {
@@ -543,7 +565,7 @@ impl<M: Machine> Linux<M> {
         if files.len() > MOST_FILES_IN_A_MESSAGE {
             return Err(EINVAL.into());
         }
-        let to = if word(&h, 0) == 0 { None } else { Some(self.socket_named(t, &self.name_at(t, o.socket()?, word(&h, 0), half(&h, 8) as u64, ENETUNREACH)?)?) };
+        let to = self.to_whom(t, o.socket()?, word(&h, 0), half(&h, 8) as u64)?;
         self.send(t, &o, &parts, files, to, flags)
     }
     pub fn receive_message(&mut self, t: i32, fd: i32, at: u64, flags: u64) -> Answer {
@@ -585,7 +607,11 @@ impl<M: Machine> Linux<M> {
             }
         }
         self.put(t, extra, &w.0)?;
-        self.put(t, at + 8, &0u32.to_le_bytes())?;
+        if word(&h, 0) != 0 && s.family == Family::AboutConnections {
+            self.put_name(t, s.family, None, word(&h, 0), at + 8)?;
+        } else {
+            self.put(t, at + 8, &0u32.to_le_bytes())?;
+        }
         self.put(t, at + 40, &Words::default().word(w.0.len() as u64).half(said).0)?;
         self.something_happened();
         Ok(bytes.len() as u64)

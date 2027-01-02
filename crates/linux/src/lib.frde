@@ -16,6 +16,7 @@
 extern crate alloc;
 
 mod calls;
+mod connections;
 mod files;
 mod image;
 mod memory;

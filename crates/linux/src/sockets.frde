@@ -1,4 +1,4 @@
-use crate::{node::Node, number::*, open::{No, Open, NOT_YET}, Machine};
+use crate::{connections, node::Node, number::*, open::{No, Open, NOT_YET}, Machine};
 use alloc::{collections::VecDeque, rc::{Rc, Weak}, string::String, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
 
@@ -22,6 +22,7 @@ pub enum Kind {
 pub enum Family {
     Unix,
     Internet { six: bool },
+    AboutConnections,
 }
 impl Family {
     pub fn number(self) -> u16 {
@@ -29,10 +30,11 @@ impl Family {
             Family::Unix => 1,
             Family::Internet { six: false } => 2,
             Family::Internet { six: true } => 10,
+            Family::AboutConnections => 16,
         }
     }
     pub fn of(number: u64) -> Result<Family, Errno> {
-        [Family::Unix, Family::Internet { six: false }, Family::Internet { six: true }].into_iter().find(|f| f.number() as u64 == number).ok_or(EAFNOSUPPORT)
+        [Family::Unix, Family::Internet { six: false }, Family::Internet { six: true }, Family::AboutConnections].into_iter().find(|f| f.number() as u64 == number).ok_or(EAFNOSUPPORT)
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,7 +139,23 @@ impl<M: Machine> Socket<M> {
         self.listens.borrow_mut().as_mut().map(VecDeque::pop_front).ok_or(EINVAL)
     }
 
+    fn answer_about_connections(&self, asked: &[u8]) -> Result<usize, No> {
+        for said in connections::answers(asked, self.made_by.process) {
+            let mut came = self.came.borrow_mut();
+            let size = self.size.get() + said.len();
+            if size > FITS || came.len() >= MOST_MESSAGES_THAT_WAIT {
+                return Err(ENOBUFS.into());
+            }
+            self.size.set(size);
+            came.push_back(Message { bytes: said.into(), files: vec![], from: Who::default() });
+            self.is_news();
+        }
+        Ok(asked.len())
+    }
     pub fn send(&self, bytes: &[u8], files: Vec<Rc<Open<M>>>, to: Option<Rc<Socket<M>>>, waits: bool) -> Result<usize, No> {
+        if self.family == Family::AboutConnections {
+            return self.answer_about_connections(bytes);
+        }
         let or_wait = if waits { NOT_YET } else { No::Error(EAGAIN) };
         if self.writes_no_more.get() {
             return Err(EPIPE.into());

@@ -1,0 +1,68 @@
+use crate::{number::{EOPNOTSUPP, Errno}, words::{half, number, Words}};
+use alloc::vec::Vec;
+
+const HEAD: usize = 16;
+const ERROR: u16 = 2;
+const THAT_WAS_ALL: u16 = 3;
+const IS_ONE_OF_MANY: u16 = 2;
+const ALL_OF_THEM: u64 = 0x300;
+const WHICH_CONNECTIONS: u64 = 18;
+const WHICH_ADDRESSES: u64 = 22;
+const WHICH_ROUTES: u64 = 26;
+const A_CONNECTION: u16 = 16;
+const AN_ADDRESS: u16 = 20;
+const THE_COMPUTER_ITSELF: u32 = 1;
+
+fn with(w: Words, which: u16, value: &[u8]) -> Words {
+    let w = w.quarter(4 + value.len() as u16).quarter(which).bytes(value);
+    let whole = w.0.len().next_multiple_of(4);
+    w.up_to(whole)
+}
+fn message(kind: u16, flags: u16, asked: &[u8], who: i32, body: Words) -> Vec<u8> {
+    Words::default().half((HEAD + body.0.len()) as u32).quarter(kind).quarter(flags).half(half(asked, 8)).half(who as u32).bytes(&body.0).0
+}
+fn itself() -> Words {
+    const LOOPBACK: u16 = 772;
+    const IS_UP_AND_ONLY_HERE: u32 = 0x10049;
+    let w = Words::default().quarter(0).quarter(LOOPBACK).half(THE_COMPUTER_ITSELF).half(IS_UP_AND_ONLY_HERE).half(0);
+    with(with(with(with(w, 1, &[0; 6]), 2, &[0; 6]), 3, b"lo\0"), 4, &65536u32.to_le_bytes())
+}
+fn address(family: u8, address: &[u8]) -> Words {
+    const STAYS: u8 = 0x80;
+    const ONLY_HERE: u8 = 254;
+    let w = Words::default().bytes(&[family, 8 * if family == 2 { 1 } else { 16 }, STAYS, ONLY_HERE]).half(THE_COMPUTER_ITSELF);
+    let w = with(w, 1, address);
+    if family == 2 { with(with(w, 2, address), 3, b"lo\0") } else { w }
+}
+
+pub struct Asked<'a> {
+    left: &'a [u8],
+    who: i32,
+}
+pub fn answers(asked: &[u8], who: i32) -> Asked<'_> {
+    Asked { left: asked, who }
+}
+impl Iterator for Asked<'_> {
+    type Item = Vec<u8>;
+    fn next(&mut self) -> Option<Vec<u8>> {
+        let len = self.left.get(..HEAD).map(|h| half(h, 0) as usize)?;
+        let asked = self.left.get(..len).filter(|a| a.len() >= HEAD)?;
+        self.left = self.left.get(len.next_multiple_of(4)..).unwrap_or_default();
+        let family = asked.get(HEAD).copied().unwrap_or(0);
+        let all = match (number(asked, 4, 2), number(asked, 6, 2) & ALL_OF_THEM) {
+            (WHICH_CONNECTIONS, ALL_OF_THEM) => vec![(A_CONNECTION, itself())],
+            (WHICH_ADDRESSES, ALL_OF_THEM) => {
+                let all: [(u8, &[u8]); 2] = [(2, &[127, 0, 0, 1]), (10, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])];
+                all.into_iter().filter(|(f, _)| family == 0 || family == *f).map(|(f, a)| (AN_ADDRESS, address(f, a))).collect()
+            }
+            (WHICH_ROUTES, ALL_OF_THEM) => vec![],
+            _ => {
+                let Errno(why) = EOPNOTSUPP;
+                return Some(message(ERROR, 0, asked, self.who, Words::default().half(-why as u32).bytes(&asked[..HEAD])));
+            }
+        };
+        let mut said: Vec<u8> = all.into_iter().flat_map(|(kind, body)| message(kind, IS_ONE_OF_MANY, asked, self.who, body)).collect();
+        said.extend(message(THAT_WAS_ALL, IS_ONE_OF_MANY, asked, self.who, Words::default().half(0)));
+        Some(said)
+    }
+}

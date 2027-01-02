@@ -2015,6 +2015,50 @@ fn place_6(last: u8, port: u16) -> Vec<u8> {
     [&[INTERNET_6 as u8, 0][..], &port.to_be_bytes(), &[0; 19], &[last], &[0; 4]].concat()
 }
 
+fn and_each_answers(all: Vec<(Do, i64)>) -> impl FnMut(u64, u64) -> Do {
+    move |step, last| {
+        if let Some((Call(..), wanted)) = (step as usize).checked_sub(1).and_then(|n| all.get(n)) {
+            assert_eq!(last as i64, *wanted, "step {}", step - 1);
+        }
+        all.get(step as usize).map_or(call(EXIT, &[0]), |(does, _)| does.clone())
+    }
+}
+
+#[test]
+fn who_asks_for_the_connections_hears_only_of_the_computer_itself() {
+    const ABOUT_CONNECTIONS: u64 = 16;
+    const CONNECTIONS: u16 = 18;
+    const ADDRESSES: u16 = 22;
+    const ROUTES: u16 = 26;
+    const A_NEW_CONNECTION: u16 = 16;
+    const SEQUENCE: u32 = 77;
+    const NO_SUCH_KIND: i64 = -93;
+    let asks = |kind: u16, all: bool| {
+        let flags: u16 = if all { 0x301 } else { 1 };
+        [&20u32.to_le_bytes()[..], &kind.to_le_bytes(), &flags.to_le_bytes(), &SEQUENCE.to_le_bytes(), &[0; 8]].concat()
+    };
+    let questions = [asks(CONNECTIONS, true), asks(ADDRESSES, true), asks(ROUTES, true), asks(A_NEW_CONNECTION, false)].concat();
+    let mut all = vec![
+        (call(41, &[ABOUT_CONNECTIONS, 3, 15]), NO_SUCH_KIND), (call(41, &[ABOUT_CONNECTIONS, 3, 0]), 3),
+        (Write(AT, questions.clone()), 0), (call(44, &[3, AT, questions.len() as u64, 0, 0, 0]), questions.len() as i64),
+    ];
+    for len in [92, 112, 20, 36] {
+        all.extend([(Write(B, vec![0; 4096]), 0), (call(45, &[3, B, 4096, 0x40, 0, 0]), len), (call(1, &[1, B, len as u64]), len)]);
+    }
+    all.push((call(45, &[3, B, 4096, 0x40, 0, 0]), -11));
+    let ends = ends_well(vec![], and_each_answers(all));
+    assert_eq!(ends.how, "It ended well (code 0).");
+    let mut kinds = vec![];
+    let mut left = &ends.said[..];
+    while let [a, b, c, d, kind, _, _, _, s, _, _, _, ..] = left {
+        assert_eq!(*s as u32, SEQUENCE);
+        kinds.push(*kind);
+        left = &left[u32::from_le_bytes([*a, *b, *c, *d]) as usize..];
+    }
+    assert_eq!(kinds, [16, 3, 20, 20, 3, 3, 2], "one connection, its two addresses, no way out, and a no to a change");
+    assert!(ends.said.windows(4).any(|w| w == [127, 0, 0, 1]));
+}
+
 #[test]
 fn programs_of_one_run_reach_each_other_by_a_port_and_nobody_else() {
     const SOCKET: u64 = 41;
@@ -2041,13 +2085,7 @@ fn programs_of_one_run_reach_each_other_by_a_port_and_nobody_else() {
         (Write(AT, [&[INTERNET_6 as u8, 0, 0, 80, 0, 0, 0, 0, 0x20, 1][..], &[0; 18]].concat()), 0), (call(BIND, &[other, AT, 28]), NOT_OURS),
         (Write(AT, place_6(1, 0)), 0), (call(BIND, &[other, AT, 28]), 0),
     ];
-    let does = move |step: u64, last: u64| {
-        if let Some((Call(..), wanted)) = (step as usize).checked_sub(1).and_then(|n| all.get(n)) {
-            assert_eq!(last as i64, *wanted, "step {}", step - 1);
-        }
-        all.get(step as usize).map_or(call(EXIT, &[0]), |(does, _)| does.clone())
-    };
-    let ends = ends_well(vec![], does);
+    let ends = ends_well(vec![], and_each_answers(all.into()));
     assert_eq!(ends.how, "It ended well (code 0).");
     assert_eq!(ends.said, [b"hello".to_vec(), place_6(1, 3999)].concat());
 }
