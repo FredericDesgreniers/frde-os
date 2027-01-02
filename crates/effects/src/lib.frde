@@ -75,10 +75,7 @@ pub trait Wire {
 
 impl Wire for Net {
     fn start(&mut self, now: u64, id: u64, to: To, request: Request) {
-        let asks = match to {
-            To::Service => Asks::TheSystem,
-            To::Site | To::Account | To::Streets => Asks::Anyone,
-        };
+        let asks = if to == To::Service { Asks::TheSystem } else { Asks::Anyone };
         Net::start(self, now, id, asks, request);
     }
     fn keep(&mut self, now: u64, wanted: impl Fn(u64) -> bool) {

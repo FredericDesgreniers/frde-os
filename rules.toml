@@ -730,8 +730,8 @@ test = "crates/sim/tests/net.frde only_the_system_reaches_its_services"
 [[rule]]
 rule = "What an agent or an app chose never counts as asked by the system"
 file = "crates/effects/src/lib.frde"
-code = "To::Site | To::Account | To::Streets => Asks::Anyone"
-without = "To::Site | To::Account | To::Streets => Asks::TheSystem"
+code = "to == To::Service"
+without = "true"
 test = "crates/sim/tests/effects.frde what_someone_chose_never_reaches_our_services"
 
 [[rule]]
