@@ -112,7 +112,160 @@ fn each_event_is_there_with_who_did_it_and_what_it_changed() {
     let Shown::Overview(o) = rt.look(&Question::Overview).shown else { panic!() };
     assert_eq!((o.last, o.oldest_transaction), (last, 1));
     let kinds: Vec<_> = o.kinds.iter().map(|k| (k.begins_with.as_str(), k.called.as_str(), k.how_many, k.only_saved_until.is_some())).collect();
-    assert_eq!(kinds, [("f/", "Files", Some(rt.state().files.len() as u64), false), ("s/", "System", None, true), ("v/", "Apps", Some(rt.state().views.len() as u64), true)]);
+    assert_eq!(kinds, [("f/", "Files", Some(rt.state().files.len() as u64), false), ("s/", "System", None, true), ("v/", "Apps", Some(rt.state().views.len() as u64), false)]);
+}
+
+const COUNTS: &str = "let state = {n: 0}; let every = 50, n = 0; function tick() { n++ } function key(k) { state.n++ } function view() { return [{type: 'text', text: '' + state.n}] }";
+
+type Apps = BTreeMap<String, String>;
+fn apps(s: &State) -> Apps {
+    s.views.iter().map(|(n, v)| (format!("v/{n}"), fos_json::to_string(&**v))).collect()
+}
+fn apps_at<D: BlockDevice>(rt: &mut Runtime<D>, known: Option<u64>) -> Vec<Version> {
+    rows_of_things(rt.look(&Question::Things { under: "v/".into(), known, most: ALL }).shown)
+}
+fn names(all: &[Version]) -> Vec<&str> {
+    all.iter().map(|v| v.name.as_str()).collect()
+}
+const TICKS: &str = "let state = {n: 0}; let every = 50; function tick() { state.n++ } function view() { return [{type: 'text', text: '' + state.n}] }";
+fn save_app(name: &str, more: usize) -> Command {
+    Command::ViewSave { name: name.into(), tree: None, code: Some(format!("{COUNTS} /* {} */", "x".repeat(more))), file: None }
+}
+
+#[test]
+fn an_app_is_there_as_soon_as_it_is_made_and_as_it_was_at_any_moment() {
+    let (mut whole, mut later, mut states_saved) = (0, 0, 0);
+    for seed in 0..4 {
+        let (mut rng, mut then) = (Rng::new(seed), BTreeMap::new());
+        let mut rt = machine(4000, seed);
+        for n in 0..700 {
+            let (name, saved) = (format!("App {}", rng.below(4)), rt.kept().number_of_the_last_saved_state());
+            match rng.below(8) {
+                0 => does(&mut rt, Command::ViewDelete { name }),
+                1 => does(&mut rt, save_app(&name, rng.below(6000) as usize)),
+                2 => does(&mut rt, save_app(&name, 0)),
+                3 => does(&mut rt, write("note", &n.to_string())),
+                _ => does(&mut rt, Command::AppKey { name, key: "a".into() }),
+            }
+            rt.pump(rt.state().now).unwrap();
+            states_saved += (rt.kept().number_of_the_last_saved_state() > saved) as u64;
+            then.insert(rt.kept().last_number(), apps(rt.state()));
+            if rng.below(60) == 0 {
+                let (before, now) = (apps(rt.state()), rt.state().now);
+                rt = fos_sim::open(rt.into_device(), now, EXTENSIONS).ok().unwrap().0;
+                assert_eq!(apps(rt.state()), before, "seed {seed} {n}");
+            }
+        }
+        for (known, expected) in &then {
+            let got = apps_at(&mut rt, Some(*known));
+            assert_eq!(names(&got), expected.keys().collect::<Vec<_>>(), "seed {seed} {known}");
+            for v in got {
+                let Shown::Value(it) = rt.look(&Question::Value { name: v.name.clone(), known: Some(*known), most: 100_000 }).shown else { panic!("{v:?}") };
+                if v.is == Kind::KeptLater {
+                    later += 1;
+                    continue;
+                }
+                whole += 1;
+                let json = |text: &str| fos_json::from_slice::<fos_json::Value>(text.as_bytes()).unwrap();
+                assert!(json(&it.content.text) == json(&expected[&v.name]), "seed {seed} {known} {}", v.name);
+            }
+        }
+    }
+    assert!(whole > 300 && later > 20 && states_saved > 0, "{whole} {later} {states_saved}");
+}
+
+#[test]
+fn an_app_that_ticks_all_the_time_is_noted_once_and_not_each_time() {
+    let mut rt = machine(4000, 1);
+    does(&mut rt, Command::ViewSave { name: "Counts".into(), tree: None, code: Some(TICKS.into()), file: None });
+    does(&mut rt, Command::ViewOpen { name: "Counts".into(), screen: None });
+    let (before, start) = (rt.kept().last_number(), rt.state().now);
+    for n in 0..300 {
+        rt.pump(start + n * 50).unwrap();
+    }
+    let ticks = rt.kept().last_number() - before;
+    let Shown::History(h) = rt.look(&Question::History { name: "v/Counts".into(), most: ALL }).shown else { panic!() };
+    assert!(ticks > 200 && h.rows.len() < 5, "{ticks} {}", h.rows.len());
+    assert_eq!(h.rows[0].version.is, Kind::KeptLater);
+}
+
+fn with_events_as_an_earlier_version_wrote_them(disk: SimDisk, from: SimDisk, after: u64) -> SimDisk {
+    let mut events = vec![];
+    Db::open(from, |_, _| ()).ok().unwrap().db.transactions(after + 1, |t| {
+        events.push((t.number, t.time, t.note.to_vec()));
+        true
+    }).unwrap();
+    let mut db = Db::open(disk, |_, _| ()).ok().unwrap().db;
+    for (number, time, note) in &events {
+        db.commit(*time, &[Tx { partition: 0, tenant: 0, note, number: Some(*number), time: Some(*time), ..Default::default() }]).unwrap();
+    }
+    db.into_device()
+}
+fn until_the_next_state_is_saved(rt: &mut Runtime<SimDisk>) {
+    let saved = rt.kept().number_of_the_last_saved_state();
+    for n in 0.. {
+        does(rt, write("note", &n.to_string()));
+        if rt.kept().number_of_the_last_saved_state() > saved {
+            return;
+        }
+    }
+}
+
+#[test]
+fn a_disk_that_has_apps_as_they_were_before_is_told_of_what_changed_since() {
+    let mut rt = machine(4000, 1);
+    for c in [save_app("Kept", 0), save_app("Gone", 0)] {
+        does(&mut rt, c);
+    }
+    let saved_then = rt.state().clone();
+    does(&mut rt, Command::AppKey { name: "Kept".into(), key: "a".into() });
+    does(&mut rt, Command::ViewDelete { name: "Gone".into() });
+    let (expected, now) = (apps(rt.state()), rt.state().now);
+    assert!(expected["v/Kept"] != apps(&saved_then)["v/Kept"] && !expected.contains_key("v/Gone"));
+    let disk = Runtime::format_as_it_was(SimDisk::new(4000, 2), 3, &fos_json::to_vec(&saved_then), &[]).unwrap();
+    let disk = with_events_as_an_earlier_version_wrote_them(disk, rt.into_device(), saved_then.events);
+    let mut rt = fos_sim::open(disk, now, EXTENSIONS).ok().unwrap().0;
+    assert_eq!(rt.kept().number_of_the_last_saved_state(), saved_then.events);
+    until_the_next_state_is_saved(&mut rt);
+    let rt = fos_sim::open(rt.into_device(), now * 2, EXTENSIONS).ok().unwrap().0;
+    assert_eq!(apps(rt.state()), expected);
+}
+
+#[test]
+fn an_app_is_as_it_became_after_it_did_more_at_once_than_the_disk_keeps() {
+    let mut rt = machine(800, 1);
+    let code = "let state = {n: 0}; function key(k) { state.n++; for (let i = 0; i < 6; i++) os({do: 'file.write', path: 'large', content: `${i}`.repeat(50000)}) } function view() { return ['x'] }";
+    does(&mut rt, Command::ViewSave { name: "Writes".into(), tree: None, code: Some(code.into()), file: None });
+    does(&mut rt, Command::AppKey { name: "Writes".into(), key: "a".into() });
+    assert_eq!(rt.kept().number_of_the_last_saved_state(), rt.state().events);
+    assert!(rt.state().files["large"].content.starts_with('5'));
+    let (expected, now) = (apps(rt.state()), rt.state().now);
+    let rt = fos_sim::open(rt.into_device(), now, EXTENSIONS).ok().unwrap().0;
+    assert_eq!(apps(rt.state()), expected);
+}
+
+#[test]
+fn a_disk_that_was_never_told_of_its_apps_is_told_with_the_next_event() {
+    let mut rt = machine(4000, 1);
+    for c in [save_app("Kept", 0), save_app("Gone", 0), Command::ViewDelete { name: "Gone".into() }] {
+        does(&mut rt, c);
+    }
+    let (expected, now) = (apps(rt.state()), rt.state().now);
+    let mut disk = with_events_as_an_earlier_version_wrote_them(Runtime::format(SimDisk::new(4000, 2), 3).unwrap(), rt.into_device(), 0);
+    let kind_of_apps = |s: Shown| if let Shown::Overview(o) = s { o.kinds.into_iter().find(|k| k.begins_with == "v/").unwrap() } else { panic!() };
+    let mut rest = AtRest::open(Borrowed::new(NeverWritten(&mut disk))).ok().unwrap();
+    assert!(kind_of_apps(rest.look(&Question::Overview).shown).only_saved_until == Some(0), "it says so while they aren't there");
+    let mut rt = fos_sim::open(disk, now, EXTENSIONS).ok().unwrap().0;
+    does(&mut rt, write("note", "anything"));
+    assert_eq!(names(&apps_at(&mut rt, None)), expected.keys().collect::<Vec<_>>());
+    assert_eq!(kind_of_apps(rt.look(&Question::Overview).shown).only_saved_until, None);
+    let mut disk = rt.into_device();
+    let mut rest = AtRest::open(Borrowed::new(NeverWritten(&mut disk))).ok().unwrap();
+    assert_eq!(kind_of_apps(rest.look(&Question::Overview).shown).only_saved_until, None, "it was told of all, also of the one that is gone");
+    let mut rt = fos_sim::open(disk, now * 2, EXTENSIONS).ok().unwrap().0;
+    until_the_next_state_is_saved(&mut rt);
+    let kept = apps_at(&mut rt, None);
+    assert!(kept.iter().all(|v| v.is == Kind::Kept) && names(&kept) == expected.keys().collect::<Vec<_>>(), "the next state that is saved has it whole");
 }
 
 #[test]
@@ -134,7 +287,7 @@ fn the_database_itself_says_which_kinds_of_things_it_has() {
     let mut disk = db.into_device();
     let mut rest = AtRest::open(Borrowed::new(NeverWritten(&mut disk))).ok().unwrap();
     let Shown::Overview(o) = rest.look(&Question::Overview).shown else { panic!() };
-    assert_eq!(o.kinds.iter().filter(|k| k.only_saved_until.is_some()).map(|k| k.called.as_str()).collect::<Vec<_>>(), ["System", "Apps"], "nobody knows that of the others");
+    assert_eq!(o.kinds.iter().filter(|k| k.only_saved_until.is_some()).map(|k| k.called.as_str()).collect::<Vec<_>>(), ["System"], "nobody knows that of the others");
     assert_eq!(kinds(rest.look(&Question::Overview).shown).iter().map(|(_, called, _)| called.as_str()).collect::<Vec<_>>(), ["Deals", "Papers", "System", "Apps"]);
     let mut rt = fos_sim::open(disk, now as u64, EXTENSIONS).ok().unwrap().0;
     does(&mut rt, write("one", "2"));
