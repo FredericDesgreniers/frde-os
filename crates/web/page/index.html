@@ -337,7 +337,7 @@ async function lookForAnotherVersion() {
     await new Promise((r) => setTimeout(r, 2000));
   }
 }
-const A_STUCK_TAB_MAY_HOLD_TEXT_AFTER_MS = 3000;
+const A_STUCK_TAB_MAY_HOLD_TEXT_AFTER_MS = 3000, THE_OTHERS_ANSWER_WITHIN_MS = 4000;
 const howItIs = () => new Promise((done) => {
   tellsWhetherItRests = done;
   worker?.postMessage({ rests: true });
@@ -347,13 +347,14 @@ const wouldLoseSomethingIfItLoaded = ({ holdsText, isLocked }) => !document.hidd
 let anotherTabWouldLoseSomething;
 async function wouldDisturbNobody(next) {
   const now = await howItIs();
-  if (!now.rests || covers()) return false;
+  if (!now.rests || covers() || inPlace) return false;
   if (next.page === version.page) return true;
   if (wouldLoseSomethingIfItLoaded(now)) return false;
   anotherTabWouldLoseSomething = false;
   tabs.postMessage({ wouldLoad: true });
-  await new Promise((r) => setTimeout(r, A_STUCK_TAB_MAY_HOLD_TEXT_AFTER_MS + 1000));
-  return !wouldLoseSomethingIfItLoaded(await howItIs()) && !anotherTabWouldLoseSomething;
+  await new Promise((r) => setTimeout(r, THE_OTHERS_ANSWER_WITHIN_MS));
+  const after = await howItIs();
+  return after.rests && !wouldLoseSomethingIfItLoaded(after) && !anotherTabWouldLoseSomething;
 }
 function loadThePageAndLeaveItWhatIsHalfDone() {
   addEventListener("pagehide", () => {
@@ -791,6 +792,7 @@ new BroadcastChannel("signed-in").onmessage = ({ data }) => {
   const answer = new URLSearchParams(data);
   if (!asked || answer.get("state") !== asked) return;
   asked = undefined;
+  asksGoogleUntil = 0;
   const allowed = answer.get("scope")?.split(" ") ?? [];
   if (!SCOPES.every((s) => allowed.includes(s))) {
     return send({ connected: false });
@@ -1247,7 +1249,10 @@ if (PHONE) {
   for (const type of ["resize", "scroll"]) visualViewport?.addEventListener(type, measure);
   measure();
 }
-document.addEventListener("visibilitychange", () => send({ seen: !document.hidden }));
+document.addEventListener("visibilitychange", () => {
+  send({ seen: !document.hidden });
+  if (!document.hidden) tabs.postMessage({ stays: true });
+});
 // The browser is about to stop this tab, and would keep the disk from the others. They can go on with it, and
 // this one starts again once its clock runs again.
 // One that is still starting or waits for a passkey may have the disk too.
