@@ -318,9 +318,10 @@ ones copy (`crates/run/tests/cost`), which are the same however busy it is. So t
 ## Layers
 
 `layers.toml` says which layer may use what, and the top of each `lib.frde` or
-`main.frde` says what the layer owns. The compiler has its own list, `frde-lang/layers.toml`,
-and neither can use what is in the other, except for `run`, which compiles apps with the back half of it. `./do check` enforces the first. For the
-second, `./do review` prints a brief for an agent that didn't write the change.
+`main.frde` says what the layer owns. The tools compile a layer from this list, so there is no other.
+The compiler has its own, `frde-lang/layers.toml`, which `repos` at the top of the first one names. It can't use what is in the first,
+and its parts are `private`: only `run` can use them (`uses_private`), which compiles apps with the back half of it. `./do check` enforces the lists,
+and refuses code with tests that is in no layer. For what each layer owns, `./do review` prints a brief for an agent that didn't write the change.
 
 `./do check` also refuses comments in `.frde`, `.rs`, `.js` and `.mjs` files, except for the contract at the top of a layer, the text
 at the top of an extension, examples that are tested, and what starts with `// WHY: `, or with `// SAFETY: ` directly above unsafe code. The programs in
@@ -919,7 +920,7 @@ Then `/run hello.exe` starts one, and an agent does it with `program.run`. What 
   and never has more than two on their way. So a slow connection gets fewer pictures, and not older ones. Colours are coarser while it moves, and sharp again once it's still.
   When a game wants the mouse for itself, a click on the window gives it, and Escape gives it back. Escape alone also reaches the game. Keys that were down are let go when the page is left or its connection ends.
   The size of the screen that a program finds is that of the page that was used last, from 800×600 to 1920×1200, and stays so until it ends.
-- **The website has none of this.** Its page is compiled without it (`for_the_website` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
+- **The website has none of this.** Its page is compiled without it (`without_what_is_usual` in `frde-lang/tools/src/layers.frde`, which leaves out the feature `programs`), into `target/site.wasm`. Publishing refuses a page that still has
   any of the words that only this part says (`xtask/src/site.frde`).
 - **Between programs.** The programs of one run reach each other by pipes, sockets and ports, as on any computer, so a server and the browser that shows its page work together. No other run, no app and nobody
   outside reaches these ports, and a program that asks which connections there are hears only of the computer itself. Terminals are there too (`/dev/ptmx`), for programs that run a shell inside them, but Ctrl-Z stops nothing.

@@ -12,6 +12,8 @@
 #
 # `features` are parts of a layer that can be left out. "layer/feature" under `uses` turns one on, and so does `usual` wherever it's known.
 #
+# `private` layers are only for their own repo, and for the one that has `uses_private`: `fos-run`, which makes instructions of apps.
+#
 # `attacks` are the tests that play the enemy: they feed a layer the worst of what
 # its contract says it distrusts, as the file of the test program and the name of
 # the test, "e2e" and a case, or "frde-lang" and one of the compiler's own tests. Every layer that distrusts something needs one.
@@ -117,6 +119,7 @@ attacks = ["crates/app/tests/hostile.frde a_space_that_lies"]
 # page in one of WebAssembly. The kernel and the page only carry the finished program. It has the back half of the compiler, which no other layer can use.
 [fos-run]
 at = "crates/run"
+uses_private = true
 uses = ["fos-app", "fos-json", "fos-ui", "frde-base", "frde-code", "frde-fast", "frde-ir", "libm"]
 # `alone` is a program of its own, for the real machine. With `clean`, what nobody can reach any more is cleared away at every place where that can happen, for the tests.
 features = ["alone", "clean"]

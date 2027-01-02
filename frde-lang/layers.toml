@@ -4,6 +4,8 @@
 # A change here is a change to the architecture, so ask the owner first. For the split of the compiler into the layers of
 # `ARCHITECTURE.md`, the owner said: "Do whatever you think is needed for layers".
 #
+# `private` layers are only for this repo. One elsewhere needs `uses_private`, which is for what compiles programs itself.
+#
 # It reads like `layers.toml` of the system. What each layer is for is at the top of its `lib.frde`, and where all of
 # this is going is in `ARCHITECTURE.md`. `tools/src/layers.frde` has the order in which the compiler is made of them.
 
@@ -13,31 +15,37 @@ at = "std/hashbrown.frde"
 
 [frde-base]
 at = "layers/base"
+private = true
 uses = []
 
 [frde-ir]
 at = "layers/ir"
+private = true
 uses = ["frde-base"]
 attacks = ["frde-lang broken"]
 
 [frde-fast]
 at = "layers/fast"
+private = true
 uses = ["frde-base", "frde-ir"]
 features = ["doubt", "sound"]
 attacks = ["frde-lang random"]
 
 [frde-code]
 at = "layers/code"
+private = true
 uses = ["frde-base", "frde-ir", "frde-fast"]
 features = ["sound"]
 attacks = ["frde-lang random"]
 
 [frde-form]
 at = "layers/form"
+private = true
 uses = ["frde-base", "frde-ir"]
 
 [frde-lives]
 at = "layers/lives"
+private = true
 uses = ["frde-base", "frde-form"]
 attacks = ["frde-lang random"]
 
@@ -45,6 +53,7 @@ attacks = ["frde-lang random"]
 # the last time that are damaged, and requests that no browser of ours would send.
 [frde-lang]
 at = "."
+private = true
 uses = ["frde-base", "frde-ir", "frde-fast", "frde-code", "frde-form", "frde-lives"]
 # With `sound`, every step of the optimiser is looked over, for whoever changes it. With `doubt`, programs look for themselves whether what was shown to be so is so.
 features = ["doubt", "sound"]
